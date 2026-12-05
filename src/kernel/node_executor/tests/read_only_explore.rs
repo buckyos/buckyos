@@ -170,7 +170,7 @@ async fn an_exploration_reads_on_a_read_only_runtime() {
     libopendan::runtime::set_node_connector(Arc::new(InProcess { exec: exec.clone() }));
 
     let agent_root = host.join("agent_root");
-    for f in ["agent.toml", "role.md", "self.md", "behaviors/explore.toml", "behaviors/work_simple.toml"] {
+    for f in ["agent.toml", "role.md", "behaviors/explore.toml", "behaviors/work_simple.toml"] {
         copy(f, &agent_root);
     }
     let channels = Arc::new(KmsgChannels::dir(&host.join("kmsg")).unwrap());

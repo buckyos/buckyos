@@ -137,6 +137,9 @@ pub enum WorklogBody {
         #[serde(default)]
         objective: String,
         at_ms: u64,
+        /// The LLM usecase its creator chose for it (`--model`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// The input batch that opened a logical Turn.
     TurnStarted {
@@ -240,6 +243,11 @@ pub enum WorklogBody {
         next_behavior: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report: Option<String>,
+        /// Why the run ended so (`error`, `budget`, …): the error's kind and
+        /// the first line of its message, shown to the model with the
+        /// outcome so it can tell the user what happened.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The session closed a logical Turn.
     TurnEnded {

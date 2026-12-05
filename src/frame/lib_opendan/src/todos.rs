@@ -17,7 +17,7 @@ use std::path::PathBuf;
 pub use agent_tool::todo_tools::{
     one_line, AttemptTarget, ChildObservation, DispatchState, NewTodo, ReportRef, TodoAttempt,
     TodoList, TodoMode, TodoPatch, TodoRecord, TodoStatus, TodoStore, TodoSummary,
-    UpdateOutcome, TODO_LIST_FILE, TODO_LIST_SCHEMA,
+    UpdateOutcome, TODO_LIST_FILE, TODO_LIST_SCHEMA, work_model_arg,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -128,7 +128,15 @@ fn todo_behavior(t: &TodoRecord) -> String {
 }
 
 fn child_spec(list: &TodoList, t: &TodoRecord, attempt: u32, opts: &DispatchOptions) -> SubSessionSpec {
-    let mut task = t.task_text(list, attempt);
+    // The task is said once, as the session's objective (in its system
+    // text, where it stays as the history moves on); the first message only
+    // points at it (prompt review TODO P1-2a).
+    let mut task = format!(
+        "Todo {} (attempt {attempt}, {}): {}. Its task — what to do, the acceptance criteria, the scope, what it builds on — is this session's objective (`## objective`).\n",
+        t.todo_id,
+        t.mode.as_str(),
+        t.title.trim()
+    );
     let note = match t.mode {
         TodoMode::Explore => {
             "\nYou are an exploration of a plan session: do exactly this Todo, within its scope. \
@@ -155,6 +163,7 @@ Finish with a final report (is_end): what the Todo asks it to give, and the evid
         cmd_skills: (!t.skills.is_empty()).then(|| t.skills.clone()),
         workspace: todo_workspace(t),
         runtime_id: t.runtime_id.clone(),
+        model: t.model.clone(),
         report: ReportMode::Final,
         queued: true,
         key: Some(attempt_key(&t.todo_id, attempt)),

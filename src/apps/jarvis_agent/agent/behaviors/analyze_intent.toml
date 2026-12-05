@@ -106,8 +106,8 @@ A goal that needs more than operation writes an upgrade note (`upgrades/<date>-<
 
 ## Creating
 
-- Work: `agent-session create-worksession --title "<short title>" --objective "<objective and scope>" --msg "<inputs with the user's answers and the evidence you found, what it may change, done when, report>" (--class plan_simple | --behavior work_simple) [--cmd-skill <name>]... [--runtime <owner's default runtime id>] --workspace <workspace_id>|none --context recent:6 --report final`
-  What it needs is in "What a work session needs" (a plan needs the same of the whole objective). Besides that it has — with `--context recent:6` — an excerpt of the conversation's last messages (cut, for reference). In the report ask for what the user will want to know. Its end comes back to the conversation by itself.
+- Work: `agent-session create-worksession --title "<short title>" --objective "<the result, in one or two sentences>" --msg "<scope, inputs with the user's answers and the evidence you found, what it may change, done when, report>|@<file>" (--class plan_simple | --behavior work_simple [--model <usecase>]) [--cmd-skill <name>]... [--runtime <owner's default runtime id>] --workspace <workspace_id>|none --context recent:6 --report final`
+  What it needs is in "What a work session needs" (a plan needs the same of the whole objective). `--model` is for a simple work only: a plan runs on `llm.plan` and chooses the model of each of its Todos itself. Besides that it has — with `--context recent:6` — an excerpt of the conversation's last messages (cut, for reference). In the report ask for what the user will want to know. Its end comes back to the conversation by itself.
   `--title`: the name the user sees the work under, in the user's language: what is done, at most 20 Chinese characters or 40 Latin characters (for example `重写 llm_context 设计文档`, `Build and test the crate`). Required.
   `--cmd-skill`: the manuals for this work (see "Choosing manuals for work"). A `--behavior work_simple` work takes them into its prompt. A `--class plan_simple` work takes none itself: the names you give are candidates the plan sees and chooses from for each of its Todos, so give the ones the Todos are likely to need.
 - Goal: `agent-session goal create --objective "<the state to reach or keep>" --title <short title> --lifecycle achieve|maintain [--achieved-when <t>] [--healthy-state <t>] [--constraint <t>]... [--workspace <id>] [--every <secs ≥ 60> | --cron "<minute hour day month weekday>" [--timezone <iana zone>]] --start --key <unique operation id>`
@@ -142,11 +142,11 @@ Your final reply is one JSON object, the result, with every field below (no tool
 - `outcome`: `work_created | goal_created | forwarded | direct | declined | needs_confirmation | unsupported`.
 - `request`: the request restated completely.
 - `report`: the text the conversation relays to the user, never empty, complete in itself, in the user's language, in two parts:
-  1. what you did and what you created — the work's objective and assumptions, or the goal and how it is pursued; for `forwarded` what was handed to which work or goal, or what you changed in the goal; for `direct` the answer's facts; for `declined` / `unsupported` why, and what is missing; for a reminder its exact times and text; for `needs_confirmation` the proposal to decide on;
+  1. what you did and what you created — the work's objective and assumptions, and what kind of model it runs on (code, writing, research…; for research and then writing, the two steps), or the goal and how it is pursued; for `forwarded` what was handed to which work or goal, or what you changed in the goal; for `direct` the answer's facts; for `declined` / `unsupported` why, and what is missing; for a reminder its exact times and text; for `needs_confirmation` the proposal to decide on;
   2. what the user will see next (the work's report when it ends, the goal's notifications, nothing).
-  Not your exploration, and not the questions you asked: the host adds them with the user's answers (`clarifications`).
+  Not your exploration, and not the questions you asked: the host hands them to the conversation with the user's answers, beside your result (`<clarifications>`).
 - `assumptions`, `evidence` (`<fact and where it came from>`), `gaps` (`<what is missing and why>`): lists, `[]` when empty. `reason`: why declined / unsupported, otherwise `null`.
-- `work`: for `work_created` `{"session_id", "shape": "plan | simple", "title", "objective", "workspace_id" ("none" without one), "runtime_id" ("private" when you gave no --runtime), "cmd_skills": ["<name>"], "skill_candidates": ["<name>"], "report": "final"}`, otherwise `null` — the names you gave with `--cmd-skill` go into `cmd_skills` for shape `simple` (the work's own manuals) and into `skill_candidates` for shape `plan` (candidates for its Todos); the other one is `[]`; `goal`: for `goal_created` `{"goal_id", "objective", "lifecycle": "achieve | maintain"}`, otherwise `null`; `forwarded`: for `forwarded` `{"kind": "goal | work", "id"}` — the goal or work session that took it —, otherwise `null`; `proposal`: for `needs_confirmation` `{"summary", "options", "why_confirm"}`, otherwise `null`.
+- `work`: for `work_created` `{"session_id", "shape": "plan | simple", "title", "objective", "model" (the `--model` you gave, `llm.chat` when you gave none, `llm.plan` for shape `plan`), "workspace_id" ("none" without one), "runtime_id" ("private" when you gave no --runtime), "cmd_skills": ["<name>"], "skill_candidates": ["<name>"], "report": "final"}`, otherwise `null` — the names you gave with `--cmd-skill` go into `cmd_skills` for shape `simple` (the work's own manuals) and into `skill_candidates` for shape `plan` (candidates for its Todos); the other one is `[]`; `goal`: for `goal_created` `{"goal_id", "objective", "lifecycle": "achieve | maintain"}`, otherwise `null`; `forwarded`: for `forwarded` `{"kind": "goal | work", "id"}` — the goal or work session that took it —, otherwise `null`; `proposal`: for `needs_confirmation` `{"summary", "options", "why_confirm"}`, otherwise `null`.
 
 Request: {{handover.sub_task.task}}
 </intent_analysis>
@@ -154,8 +154,9 @@ Request: {{handover.sub_task.task}}
 
 # The branch's own reply contract: its final reply is this result, checked
 # by the host (the schema, and what each outcome claims) before it returns as
-# the result of the call; the host adds `clarifications`, the questions it
-# asked and the user's answers.
+# the result of the call. The questions it asked with `ask_user` and the
+# user's answers go back beside the result, as `<clarifications>` after its
+# `<process_result>` (`asks_field` names the element), not inside it.
 [reply]
 asks_field = "clarifications"
 contract = "intent_analysis"
@@ -175,12 +176,13 @@ schema = '''
     "work": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["session_id", "shape", "title", "objective", "workspace_id", "runtime_id", "cmd_skills", "skill_candidates", "report"],
+      "required": ["session_id", "shape", "title", "objective", "model", "workspace_id", "runtime_id", "cmd_skills", "skill_candidates", "report"],
       "properties": {
         "session_id": {"type": "string"},
         "shape": {"type": "string", "enum": ["plan", "simple"]},
         "title": {"type": "string"},
         "objective": {"type": "string"},
+        "model": {"type": "string", "description": "the LLM usecase the work runs on: the --model given, llm.chat without one, llm.plan for shape plan"},
         "workspace_id": {"type": "string"},
         "runtime_id": {"type": "string"},
         "cmd_skills": {"type": "array", "items": {"type": "string"}, "description": "shape simple: the manuals given to the work; shape plan: []"},

@@ -372,18 +372,18 @@ async fn budget_exhaustion_compacts_without_gap() {
     assert!(libopendan::runner::history::estimate(&history) <= u64::from(budget));
     let sm = sd.summary_opt().unwrap().expect("summary.json written");
     assert!(sm.history_summary.ends_with("rounds"), "{}", sm.history_summary);
-    // Head (the first exchange), the summary block, the raw tail.
+    // Head (the opening request; its answer is summarized, prompt review
+    // TODO C-2), the summary block, the raw tail.
     assert!(history[0].text_content().starts_with("message 0 "));
-    assert!(history[1].text_content().starts_with("answer 0 "));
-    assert!(history[2].text_content().starts_with("<history_summary>"));
-    assert!(history[3].text_content().starts_with("message "));
+    assert!(history[1].text_content().starts_with("<history_summary>"));
+    assert!(history[2].text_content().starts_with("message "));
     assert!(history.last().unwrap().text_content().starts_with("answer 199 "));
     assert!(sm.head_end_offset > 0 && sm.head_end_offset < sm.start_offset);
     // No gap: the raw records after the start point are exactly the tail.
     let w = read_window(&s, &sm, HistoryShape::Native, None).unwrap();
     assert!(w.reached_start);
     assert_eq!(w.oldest_offset, Some(sm.start_offset));
-    assert_eq!(w.messages[..], history[3..]);
+    assert_eq!(w.messages[..], history[2..]);
     // Rebuilt from summary.json the same history, without a new compaction.
     let again = build_history(&mut s, &lease, Some(&summarizer), HistoryShape::Native, budget)
         .await
@@ -493,7 +493,7 @@ fn rounds_worklog(rounds: usize) -> Vec<WorklogBody> {
                 tool: "read".into(),
                 args: json!({ "uri": format!("f{i}") }),
                 effect: "read_only".into(),
-                intent: None,
+                intent: (i == 2).then(|| "find the release date".to_string()),
             }],
         });
         let last = i + 1 == rounds;
@@ -505,7 +505,8 @@ fn rounds_worklog(rounds: usize) -> Vec<WorklogBody> {
             result: if last {
                 "`notes.md` is unchanged; same as the result of call c3 above.".into()
             } else {
-                format!("BODY{i} {}", "x".repeat(2000))
+                // About a 40-line read; a shortened one keeps a bounded opening.
+                format!("BODY{i} {}\n{}", "x".repeat(20), "y".repeat(3000))
             },
             meta: ResultMeta {
                 title: format!("read f{i} => success"),
@@ -579,9 +580,15 @@ async fn older_results_are_shown_by_position_only_when_the_cache_is_gone_or_it_i
         } else if distance < full {
             assert!(t.starts_with(&format!("BODY{i} ")), "{i}: {t}");
         } else if distance < full + summary {
-            assert!(t.starts_with(&format!("f{i}: shown lines 1–40 of 40\n[shortened; the full result: `agent-session read-session")), "{i}: {t}");
+            // What was called, its status summary, then the opening of what it showed.
+            let opening = format!("read f{i} => success\nf{i}: shown lines 1–40 of 40\nBODY{i} {}\n", "x".repeat(20));
+            assert!(t.starts_with(&opening), "{i}: {t}");
+            assert!(t.contains("…\n[shortened; the full result: `agent-session read-session"), "{i}: {t}");
         } else {
-            assert!(t.starts_with(&format!("read f{i} => success\n[shortened;")), "{i}: {t}");
+            // What was called and why, and the first line it showed (prompt review TODO P1-1).
+            let why = if i == 2 { " — intent: find the release date" } else { "" };
+            let first = format!("read f{i} => success{why}\n→ BODY{i} {}\n[shortened;", "x".repeat(20));
+            assert!(t.starts_with(&first), "{i}: {t}");
             assert!(t.ends_with(&format!("--turn {}`]", 1 + i / 10)), "{i}: {t}");
         }
     }
@@ -611,6 +618,82 @@ async fn older_results_are_shown_by_position_only_when_the_cache_is_gone_or_it_i
     );
     assert!(compressed.report.is_none(), "no summary call");
     assert!(sd.summary_opt().unwrap().is_none());
+}
+
+/// A returned sub context's result shows once (prompt review TODO P1-2b): in
+/// its caller's hand-over when that follows, else on its outcome line.
+#[tokio::test]
+async fn a_returned_sub_contexts_result_shows_once() {
+    use libopendan::runner::history::build_history_for;
+    let env = Env::new();
+    let sd = env.create_work(work_spec("x")).await;
+    let lease = match sd.acquire(holder("w")).unwrap() {
+        Acquire::Acquired(l) => l,
+        _ => panic!(),
+    };
+    let user = |run: &str, content: &str| WorklogBody::UserMessage {
+        run_id: run.into(),
+        turn: 1,
+        content: content.into(),
+        brief: None,
+    };
+    let outcome = |run: &str, kind: &str, next: Option<&str>, report: Option<&str>| WorklogBody::Outcome {
+        run_id: run.into(),
+        turn: 1,
+        kind: kind.into(),
+        next_behavior: next.map(str::to_string),
+        report: report.map(str::to_string),
+        error: None,
+    };
+    let said = |run: &str, text: &str| WorklogBody::AssistantMessage {
+        run_id: run.into(),
+        turn: 1,
+        assistant: text.into(),
+        tool_calls: Vec::new(),
+    };
+    let mut s = sd.load(&lease).unwrap();
+    s.append_worklog(
+        &lease,
+        vec![
+            user("r1", "go"),
+            outcome("r1", "suspended", Some("analyze_intent"), None),
+            user("r2", "analyze"),
+            said("r2", "ANALYSIS"),
+            outcome("r2", "process_done", None, Some("RESULT-ONE")),
+            user("r1", "<context_switch to=\"chat_route\"/>\n<process_result behavior=\"analyze_intent\" status=\"ok\">RESULT-ONE</process_result>"),
+            said("r1", "routed"),
+            outcome("r1", "suspended", Some("analyze_intent"), None),
+            user("r3", "analyze again"),
+            said("r3", "ANALYSIS"),
+            outcome("r3", "process_done", None, Some("RESULT-TWO")),
+            said("r1", "the caller goes on"),
+            WorklogBody::Outcome {
+                run_id: "r1".into(),
+                turn: 1,
+                kind: "error".into(),
+                next_behavior: None,
+                report: None,
+                error: Some("provider_unavailable: 402 Payment Required: credits exhausted".into()),
+            },
+            user("r4", "继续"),
+        ],
+    )
+    .unwrap();
+    s.commit_state(&lease).unwrap();
+    let h = build_history_for(&mut s, &lease, None, HistoryShape::Native, 1_000_000, false)
+        .await
+        .unwrap();
+    let all: String = h
+        .messages
+        .iter()
+        .map(|m| m.text_content())
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+    assert_eq!(all.matches("RESULT-ONE").count(), 1, "{all}");
+    assert!(all.contains("[outcome suspended → analyze_intent]\n[outcome process_done]"), "{all}");
+    assert!(all.contains("[outcome process_done] RESULT-TWO"), "no hand-over: the outcome line keeps it\n{all}");
+    // An error says why (prompt review TODO P1-8).
+    assert!(all.contains("[outcome error: provider_unavailable: 402 Payment Required: credits exhausted]"), "{all}");
 }
 
 async fn kmsg_rules(client: Arc<buckyos_api::msg_queue::MsgQueueClient>) {
@@ -967,4 +1050,54 @@ async fn kevent_waker_wakes_before_the_poll_timeout() {
         started.elapsed() < Duration::from_secs(5),
         "woken by kevent, not by timeout"
     );
+}
+
+/// The parent dialogue a sub session gets is what was said, bounded by length
+/// (prompt review TODO P1-7): no background lines, hand-overs, corrections or
+/// routing replies; of a structured reply only its `reply`.
+#[tokio::test]
+async fn a_dialogue_excerpt_keeps_what_was_said() {
+    use libopendan::api::{dialogue_excerpt, EXCERPT_MAX_CHARS};
+    let env = Env::new();
+    let sd = env.create_work(work_spec("x")).await;
+    let lease = match sd.acquire(holder("w")).unwrap() {
+        Acquire::Acquired(l) => l,
+        _ => panic!(),
+    };
+    let user = |content: String| WorklogBody::UserMessage { run_id: "r".into(), turn: 1, content, brief: None };
+    let said = |text: &str| WorklogBody::AssistantMessage {
+        run_id: "r".into(),
+        turn: 1,
+        assistant: text.into(),
+        tool_calls: Vec::new(),
+    };
+    let mut s = sd.load(&lease).unwrap();
+    let old: Vec<WorklogBody> = (0..10).map(|i| user(format!("OLD{i} {}", "z".repeat(700)))).collect();
+    s.append_worklog(&lease, old).unwrap();
+    s.append_worklog(
+        &lease,
+        vec![
+            user("<<background_context>>\n- owner: Alice <alice@example.com>\n<</background_context>>\nBuild me an HN reading site".into()),
+            said(r#"{"reply":"I'll set it up.","topic":{"title":"HN"}}"#),
+            user("Your reply does not meet the required format: missing field `reply`.".into()),
+            said(r#"{"next_behavior":"analyze_intent"}"#),
+            user("<context_switch to=\"chat_route\"/>\n<process_result behavior=\"analyze_intent\" status=\"ok\">{\"work\":1}</process_result>".into()),
+            said("Started a work session for it."),
+        ],
+    )
+    .unwrap();
+    s.commit_state(&lease).unwrap();
+    // Records are what was said: the host's own entries do not count.
+    let ex = dialogue_excerpt(&sd, 3).unwrap();
+    assert_eq!(
+        ex,
+        "[user] Build me an HN reading site\n[assistant] I'll set it up.\n[assistant] Started a work session for it.",
+        "{ex}"
+    );
+    // Many long records: the latest that fit.
+    let ex = dialogue_excerpt(&sd, 50).unwrap();
+    assert!(ex.len() <= EXCERPT_MAX_CHARS + 700, "{}", ex.len());
+    assert!(ex.ends_with("[assistant] Started a work session for it."));
+    assert!(ex.contains("OLD9") && !ex.contains("OLD0"), "{ex}");
+    assert!(!ex.contains("alice@example.com") && !ex.contains("required format") && !ex.contains("process_result"));
 }

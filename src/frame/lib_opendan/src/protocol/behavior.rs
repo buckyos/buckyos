@@ -181,9 +181,11 @@ pub const BEHAVIOR_TOOL_PREFIX: &str = "behavior:";
 pub struct BehaviorReply {
     /// JSON Schema of the reply (an object schema).
     pub schema: Value,
-    /// A field the host adds to the reply: every question the context asked
-    /// the user (`ask_user`) with the user's answer, as the notification
-    /// holds them. The schema does not declare it.
+    /// The element the host hands back beside the reply: every question the
+    /// context asked the user (`ask_user`) with the user's answer, as the
+    /// notification holds them, as `<{asks_field}>` after the
+    /// `<process_result>` (not inside the reply). The schema does not declare
+    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks_field: Option<String>,
     /// Checks of the reply a schema cannot state, by name.
@@ -861,11 +863,14 @@ impl BehaviorConfig {
     }
 }
 
-/// Identity text of the agent (`role.md`, `self.md`, `i18n/`).
+/// Identity text of the agent (`role.md` with the owner's supplement,
+/// `i18n/`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IdentityText {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
+    /// `self.md` of sessions frozen before the mechanism was turned off
+    /// (12-04); no longer filled, and not assembled.
     #[serde(default, rename = "self", skip_serializing_if = "String::is_empty")]
     pub self_text: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

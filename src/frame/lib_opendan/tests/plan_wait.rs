@@ -187,6 +187,38 @@ async fn a_tick_tells_how_long_a_todo_runs_and_its_progress() {
     std::fs::write(std::path::Path::new(&entry.location).join("done"), "").unwrap();
 }
 
+/// A work session created and never driven is not "running": the tick says
+/// it has not started (prompt review TODO P1-6).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_tells_a_work_session_that_never_started() {
+    let env = setup();
+    let sd = env.create_work(plan_spec(&env, "a stuck job")).await;
+    let ticks: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = ticks.clone();
+    let llm = ScriptedLlm::new(move |req, n| match role(req) {
+        Role::Plan if n == 0 => shell("p1", "One Todo.", "agent-session todo add \"stuck job\" --content \"Do it.\" --accept \"done\""),
+        Role::Plan => {
+            let input = last_input(req);
+            if input.contains("<tick timer=") {
+                kept.lock().unwrap().push(input);
+            }
+            text("It waits.")
+        }
+        _ => text("never asked"),
+    });
+    look(&env, &sd, &llm).await;
+    assert_eq!(list_of(sd.path()).get("T01").unwrap().status, TodoStatus::Running);
+    for _ in 1..=3 {
+        pass_time(&sd, 600);
+        look(&env, &sd, &llm).await;
+    }
+    let ticks = ticks.lock().unwrap().clone();
+    assert!(!ticks.is_empty(), "the plan had a tick");
+    let line = ticks[0].lines().find(|l| l.starts_with("- T01 stuck job (attempt 1): ")).unwrap_or_default();
+    assert!(line.contains(": created 30m") && line.ends_with(" ago, not started yet</tick>"), "{}", ticks[0]);
+    assert!(!ticks[0].contains("running for"), "{}", ticks[0]);
+}
+
 /// D3: a plan waits; its host restarts. It was going to infer by itself: it
 /// stays interrupted until its owner resumes it, and waits on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

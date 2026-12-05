@@ -30,7 +30,18 @@ json_schema:
   additionalProperties: false
 ```
 
-`--format json` wraps the CLI result with `run_id`, `status`, `answer`, `usage`, `error`, `response_model` and `resume_command`; it can be combined with `--json`. `--result-format result.a.b` selects a JSON/XML field. Set `--model` to a Zone route (default `llm.chat`) or exact `model[:variant]@provider`. Check the actual `response_model`.
+`--format json` wraps the CLI result with `run_id`, `status`, `answer`, `usage`, `error`, `response_model` and `resume_command`; it can be combined with `--json`. `--result-format result.a.b` selects a JSON/XML field. Set `--model` to a Zone usecase (default `llm.chat`) or an exact `model[:variant]@provider`, and check the actual `response_model`. Choose the usecase by the purpose of the step; a usecase's limits are part of its purpose:
+- `llm.swift`: a quick one-shot judgment or classification; thinking off or low.
+- `llm.summarize`: condense or extract from a text; small models, local first.
+- `llm.translate`: translate a text.
+- `llm.write`: draft or polish text for people; no web search.
+- `llm.code`: write or explain code; no web search.
+- `llm.explore`: look one thing up on the web.
+- `llm.research`: study a subject on the web in depth; flagship models, costly.
+- `llm.vision`: a question about an image.
+- `llm.chat` (default): anything else; may search the web.
+
+Media files and PDFs go to `llm_understand_media`. `llm.plan` belongs to plan sessions. `buckyos ai routing` shows the model each usecase uses in this Zone.
 
 #### Web search
 
@@ -40,7 +51,7 @@ json_schema:
 agent_tool xllm --web-search "Search the web for this week's reports on <topic>. List at most 5 pages, one per line: URL, title, why it matters."
 ```
 
-It works on `llm.chat` (default), `llm.plan`, `llm.vision` and exact models; other routes keep it off. The model must declare it (GPT, Claude, Gemini, Qwen and DeepSeek models do) and its Provider's protocol must carry it: OpenAI Responses (OpenAI, SN, Bailian), OpenRouter Responses, Gemini, Claude Messages or another Zone's AICC. Chat Completions endpoints do not, and the DeepSeek, Doubao and MiniMax Providers and some SN models turn it off. None is tested against a real Provider yet. `buckyos ai routing` shows which model a route uses; xllm asks that model. When that model cannot search, the run exits 1 with `last_error.kind` `unsupported_operation` and ``web search unavailable: `llm.chat` uses `<model>` …``. An exact model fails with `no_candidate_model` (`required_feature_missing`). AICC never switches to a model that can search. When search is unavailable or finds nothing, open a search engine's result page with `agent-browser` (`browser` skill).
+It works on `llm.chat` (default), `llm.explore`, `llm.research`, `llm.vision` and exact models; the other usecases have no web search by design (`llm.code`, `llm.write` work from the text they are given), and the flag leaves them off. A step that needs the web uses one of these four. The model must declare it (GPT, Claude, Gemini, Qwen and DeepSeek models do) and its Provider's protocol must carry it: OpenAI Responses (OpenAI, SN, Bailian), OpenRouter Responses, Gemini, Claude Messages or another Zone's AICC. Chat Completions endpoints do not, and the DeepSeek, Doubao and MiniMax Providers and some SN models turn it off. None is tested against a real Provider yet. `buckyos ai routing` shows which model a route uses; xllm asks that model. When that model cannot search, the run exits 1 with `last_error.kind` `unsupported_operation` and ``web search unavailable: `llm.chat` uses `<model>` …``. An exact model fails with `no_candidate_model` (`required_feature_missing`). AICC never switches to a model that can search. When the model of one of those four cannot search, or its search finds nothing, open a search engine's result page with `agent-browser` (`browser` skill).
 
 #### Bounded tool work
 

@@ -98,12 +98,14 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
   ctl activity ... | ctl perceive <text> | sessions [--active | --finished <n>] [--children] [--json]
   recall <word|tag>... [--object <path>]... [--alias <name>]... [--limit <n>] [--json] | recall --read <ref> [--json]
   read-session <sid> [--report] [--worklog <n>] | read-session <sid> [--turn <n>] [--after|--before <cursor>] [--limit <n>] | artifact head <aid> | artifact list
-  create-worksession --title <t> --objective <t> [--msg <t>]... [--attach <obj_id>[=<name>]]... [--context recent:<n>|none]
+  create-worksession --title <t> --objective <t|@file> [--msg <t|@file>]... [--attach <obj_id>[=<name>]]... [--context recent:<n>|none]
         [--class <c>] [--behavior <b>] [--cmd-skill <name>]... [--workspace inherit|none|<id>] [--runtime inherit|<id>]
-        [--report final|progress|none] [--interactive]
+        [--model <llm usecase>] [--report final|progress|none] [--interactive]
         (--title: a short name of the work, at most 60 chars, shown where the work is listed;
          --cmd-skill: up to 8 manuals from `skill list`, fixed for the session's life; none given: a work
-         session inherits its parent work's, a conversation's or a goal's are not inherited; its end comes back as input)
+         session inherits its parent work's, a conversation's or a goal's are not inherited;
+         --model: the LLM usecase it runs on (llm.code, llm.write, …; `buckyos ai routing`), never inherited;
+         none given: its behavior's; a plan keeps llm.plan and chooses its Todos'; its end comes back as input)
   skill list [--kind work|plan|goal] [--scope ui|work] [--all] [--stats] [--json]   (a skill package the owner asks for: `buckyos skill install|uninstall`; disabling, drafts, a high-risk package: the owner's — Skills page or `buckyos skill`)
   skill revise <name> --file <new SKILL.md> --reason <why> [--kind work|plan|goal]   rewrite the text of a manual that is not a package's; the old text is kept
   skill add <name> --file <SKILL.md> --reason <why>   a new work manual of the agent's own (the self improvement goal and the work it sends)
@@ -118,14 +120,14 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
         (run / try exit 0 succeeded, 1 failed, 3 still running)
   post <sid> --msg <t>
   todo add <title> (--content <t> | --content - | --content-file <path>) [--accept <criterion>]... [--scope <t>] [--evidence <t>]... [--skill <cmd_skill>]...
-           [--after <todo_id>|none]... [--batch <b>] [--runtime <id>] [--workspace inherit|none|<id>] [--behavior <b>]
+           [--after <todo_id>|none]... [--batch <b>] [--runtime <id>] [--workspace inherit|none|<id>] [--model <llm usecase>] [--behavior <b>]
            (work in a work session of its own, default behavior work_simple; without --after it runs after the latest
             Todo that is not cancelled; it starts by itself as soon as every Todo it runs after completed)
   todo explore <title> --content <t> [same options]  (a read-only investigation, behavior explore; no prerequisite unless --after)
   todo update <todo_id> --reason <t> [--title <t>] [--content <t> | --content -] [--accept <c>]... [--clear-accept] [--scope <t>]
-           [--evidence <t>]... [--after <todo_id>|none]... [--runtime <id>] [--workspace inherit|none|<id>] [--skill <s>]...
-           (a running Todo's work session gets the update as its next input; --after / --runtime / --workspace / --skill
-            only while no attempt runs)
+           [--evidence <t>]... [--after <todo_id>|none]... [--runtime <id>] [--workspace inherit|none|<id>] [--model <usecase>|default] [--skill <s>]...
+           (a running Todo's work session gets the update as its next input; --after / --runtime / --workspace / --model /
+            --skill only while no attempt runs)
   todo pause|resume|stop <todo_id> --reason <t>   (its work session: no more inference / on from its checkpoint / stopped)
   todo list [--json] | todo show <todo_id> [--report]
   todo cancel <todo_id> --reason <t> | todo clean --reason <t> | todo retry <todo_id> --reason <t>
@@ -1516,10 +1518,25 @@ async fn cmd_create_worksession(a: Args) -> R<i32> {
         .get("title")
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| bad("missing --title (a short name of the work)"))?;
+    // A long text is written to a file first and passed as `@<path>` (prompt
+    // review TODO P1-5): a shell argument invites telegram style.
+    let text_arg = |flag: &str, v: &str| -> R<String> {
+        match v.strip_prefix('@') {
+            Some(path) => std::fs::read_to_string(path).map_err(|e| {
+                bad(format!("--{flag} @{path}: cannot read {path}: {e} (a value starting with @ names a file)"))
+            }),
+            None => Ok(v.to_string()),
+        }
+    };
+    let objective = text_arg("objective", &a.get("objective").ok_or_else(|| bad("missing --objective"))?)?;
+    if objective.trim().is_empty() {
+        return Err(bad("--objective is empty"));
+    }
+    let msgs = a.all("msg").iter().map(|m| text_arg("msg", m)).collect::<R<Vec<_>>>()?;
     let sub = SubSessionSpec {
-        objective: a.get("objective").ok_or_else(|| bad("missing --objective"))?,
+        objective,
         title: Some(title),
-        msgs: a.all("msg"),
+        msgs,
         attachments: a
             .all("attach")
             .into_iter()
@@ -1538,6 +1555,7 @@ async fn cmd_create_worksession(a: Args) -> R<i32> {
             Some(id) => SubWorkspace::Id(id.to_string()),
         },
         runtime_id: a.get("runtime").filter(|r| r != "inherit"),
+        model: a.get("model"),
         report,
         interactive: a.has("interactive"),
         queued: false,
@@ -1546,7 +1564,8 @@ async fn cmd_create_worksession(a: Args) -> R<i32> {
         key: a.get("key"),
     };
     let sd = create_sub_session(c.agent.as_ref(), &c.who, &parent, sub, c.channels.as_ref()).await?;
-    print(&json!({ "session_id": sd.sid(), "status": "created", "path": sd.path() }));
+    let model = sd.config()?.session.model;
+    print(&json!({ "session_id": sd.sid(), "status": "created", "path": sd.path(), "model": model }));
     Ok(0)
 }
 
@@ -1929,6 +1948,7 @@ fn new_todo(a: &mut Args, mode: crate::todos::TodoMode) -> R<crate::todos::NewTo
         batch: a.get("batch"),
         runtime_id: a.get("runtime"),
         workspace: a.get("workspace"),
+        model: a.get("model"),
         behavior: a.get("behavior"),
     })
 }
@@ -1940,6 +1960,16 @@ async fn check_todo_skills(c: &Ctx, names: &[String]) -> R<()> {
         return Ok(());
     }
     crate::state::check_named_skills(c.agent.behaviors(), names).await.map_err(|e| bad(format!("--skill: {e}")))?;
+    Ok(())
+}
+
+/// A Todo's `--model` is an LLM usecase the Zone has a model for (checked
+/// again when its work session is created).
+async fn check_todo_model(model: Option<&str>) -> R<()> {
+    let model = crate::todos::work_model_arg(model.map(str::to_string)).map_err(|e| bad(e.to_string()))?;
+    if let Some(m) = model {
+        crate::api::check_zone_usecase(&m).await?;
+    }
     Ok(())
 }
 
@@ -1990,6 +2020,7 @@ fn todo_patch(a: &Args) -> R<crate::todos::TodoPatch> {
         after: after_arg(a)?,
         runtime_id: a.get("runtime"),
         workspace: a.get("workspace"),
+        model: a.get("model"),
         skills: (!skills.is_empty()).then_some(skills),
     })
 }
@@ -2027,6 +2058,7 @@ async fn cmd_todo(mut a: Args) -> R<i32> {
             let mode = if sub == "add" { TodoMode::Serial } else { TodoMode::Explore };
             let new = new_todo(&mut a, mode)?;
             check_todo_skills(&c, &new.skills).await?;
+            check_todo_model(new.model.as_deref()).await?;
             let unchecked = mode == TodoMode::Serial && new.accept.is_empty();
             let id = store.update(|l| l.add(new, now)).map_err(todo_fail)?;
             let scheduled = todo_schedule(&c, &sd).await?;
@@ -2071,6 +2103,7 @@ async fn cmd_todo(mut a: Args) -> R<i32> {
             let id = a.next("<todo_id>")?;
             let reason = a.get("reason").ok_or_else(|| bad("missing --reason <why the todo changes>"))?;
             let patch = todo_patch(&a)?;
+            check_todo_model(patch.model.as_deref()).await?;
             let out = store
                 .update(|l| l.update(&id, patch, &reason, Some(c.who.clone()), now))
                 .map_err(todo_fail)?;

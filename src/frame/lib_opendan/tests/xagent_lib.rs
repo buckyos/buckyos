@@ -1517,6 +1517,77 @@ async fn a_plan_sees_candidates_and_hands_on_nothing() {
     assert_eq!(usage["work:image"].frozen, 1);
 }
 
+/// A work runs on the LLM usecase its creator chose, over its behavior's (prompt review TODO §5 M1): never
+/// inherited, refused for a plan, and only an LLM usecase name.
+#[tokio::test]
+async fn a_work_runs_on_the_usecase_its_creator_chose() {
+    let env = Env::new();
+    write_catalog(&env);
+    write(
+        &env.agent_root.join("behaviors/worker.toml"),
+        "[prompt]\nmode = \"function_call\"\nsystem = \"WORKER\"\n[model]\npreferred = \"llm.chat\"\n",
+    );
+    write(
+        &env.agent_root.join("behaviors/planner.toml"),
+        "[prompt]\nmode = \"function_call\"\nsystem = \"PLANNER\"\n[model]\npreferred = \"llm.plan\"\n",
+    );
+    let agent = env.agent();
+    let ch = env.channels();
+    let mut ui = frozen_spec("conversation");
+    ui.prompt.llm_context = json!({ "model": "llm.chat", "tools": { "enabled": true } });
+    ui.policy.max_sub_sessions = 32;
+    ui.policy.max_session_depth = 4;
+    let ui = env.create_work(ui).await;
+    let sub = |key: &str, behavior: &str, model: Option<&str>| SubSessionSpec {
+        objective: "child work".into(),
+        key: Some(key.into()),
+        msgs: vec!["go".into()],
+        behavior: Some(behavior.into()),
+        model: model.map(str::to_string),
+        report: ReportMode::None,
+        ..Default::default()
+    };
+    let models = Arc::new(Mutex::new(Vec::new()));
+    let seen = models.clone();
+    let llm = ScriptedLlm::new(move |req, _| {
+        seen.lock().unwrap().push(req.model_alias.clone());
+        done("ok")
+    });
+    let deps = frozen_deps(&env, agent.clone(), llm);
+
+    let code = create_sub_session(agent.as_ref(), APP, ui.sid(), sub("code", "worker", Some("llm.code")), ch.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(code.config().unwrap().session.model.as_deref(), Some("llm.code"));
+    let plain = create_sub_session(agent.as_ref(), APP, ui.sid(), sub("plain", "worker", None), ch.as_ref())
+        .await
+        .unwrap();
+    for sd in [&code, &plain] {
+        let r = drive(sd, &deps, StopWhen::Finished).await;
+        assert!(r.is_finished(), "{r:?}");
+    }
+    assert_eq!(*models.lock().unwrap(), ["llm.code", "llm.chat"], "the chosen usecase, else the behavior's");
+
+    // Work split off a work starts from its behavior's model again.
+    let split = create_sub_session(agent.as_ref(), APP, code.sid(), sub("split", "worker", None), ch.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(split.config().unwrap().session.model, None);
+
+    // A plan keeps its own model; the plan's model, the fallback and anything but a usecase name are refused.
+    let err = create_sub_session(agent.as_ref(), APP, ui.sid(), sub("plan", "planner", Some("llm.code")), ch.as_ref())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("`planner` is a plan"), "{err}");
+    for bad in ["llm.plan", "llm.fallback", "gpt-6@openai", "llm.code.x", "code"] {
+        let key = format!("bad-{bad}");
+        let err = create_sub_session(agent.as_ref(), APP, ui.sid(), sub(&key, "worker", Some(bad)), ch.as_ref())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(&format!("--model {bad}")), "{bad}: {err}");
+    }
+}
+
 /// A Zone host's sessions name the objects they start from (agent-object-url TODO A5): stable lines in the
 /// system text, before the commands; a host whose `read` cannot reach objects names none.
 #[tokio::test]
@@ -1623,6 +1694,7 @@ async fn work_sessions_take_the_cmd_skills_chosen_at_creation() {
         batch: None,
         runtime_id: None,
         workspace: None,
+        model: None,
         behavior: None,
     };
     let t1 = store.update(|l| l.add(todo("with", vec!["image".into()]), 1)).unwrap();

@@ -246,7 +246,9 @@ fn s04_s34_topic_lifecycle_and_valve() {
     o.set_topic("调整游戏背景", &[], later, &cfg).unwrap();
     assert!(o.topic.tags.is_empty(), "{:?}", o.topic.tags);
     assert_eq!(o.topic.base_scope.objects, vec![ALPHA_GAME.to_string()]);
-    // Switch and clear keep the read set.
+    // Switch and clear keep the read set, and what was shown: its lines are
+    // still in the context (prompt review TODO P1-2d).
+    o.shown.insert("item_x".into(), "Active@1".into());
     let before = o.topic.revision;
     let sw = o
         .set_topic("beta 计分数据", &tags(&["计分"]), later + 1, &cfg)
@@ -255,6 +257,9 @@ fn s04_s34_topic_lifecycle_and_valve() {
     o.clear_topic();
     assert!(o.topic.title.is_empty() && o.tags().is_empty() && o.topic.revision == before + 2);
     assert_eq!(o.read_set.get("item_x"), Some(&1));
+    assert!(o.shown.contains_key("item_x"), "a switch does not show it again");
+    o.bump_context_generation();
+    assert!(o.shown.is_empty(), "a rebuilt context does");
     // Persistence round trip.
     let tmp = TempDir::new().unwrap();
     o.save(&tmp.path().join("obs.json")).unwrap();

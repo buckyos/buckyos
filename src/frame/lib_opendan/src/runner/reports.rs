@@ -837,12 +837,13 @@ impl ReplyValidator {
     }
 }
 
-/// What the host adds to a reply under its contract: the questions this
-/// context asked the user and their answers, in the notifications' words.
-pub(super) async fn complete_reply(sh: &Shared, run: &RunHandle, reply: &mut Value) {
-    let Some(field) = reply_extra(run, "asks_field").and_then(|f| f.as_str().map(str::to_string)) else {
-        return;
-    };
+/// What the host hands over with a reply under its contract (`asks_field`):
+/// the questions this context asked the user and their answers, in the
+/// notifications' words — `(element name, questions)`. They go beside the
+/// result, not into it (prompt review TODO P1-3): a field the host adds to
+/// the reply is one the model copies into its next reply.
+pub(super) async fn asks_of(sh: &Shared, run: &RunHandle) -> Option<(String, Vec<Value>)> {
+    let field = reply_extra(run, "asks_field").and_then(|f| f.as_str().map(str::to_string))?;
     let asked = match questions_of(sh, run).await {
         Ok(asked) => asked,
         Err(e) => {
@@ -850,9 +851,7 @@ pub(super) async fn complete_reply(sh: &Shared, run: &RunHandle, reply: &mut Val
             Vec::new()
         }
     };
-    if let Some(o) = reply.as_object_mut() {
-        o.insert(field, Value::Array(asked));
-    }
+    Some((field, asked))
 }
 
 /// Questions (`ask_user`) of this run, oldest first.

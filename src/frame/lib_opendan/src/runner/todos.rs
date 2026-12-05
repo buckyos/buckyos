@@ -95,8 +95,11 @@ pub(super) fn view_for_batch(sh: &Shared, state: &SessionState) -> Option<(Strin
     Some((list.render_view(), list.rev))
 }
 
-/// One line per Todo that runs: for how long, and the latest progress of
-/// its work session.
+/// One line per Todo that runs: what its work session is doing — not
+/// started yet, paused, waiting for an answer, backing off after errors,
+/// running — since when, and its latest progress. The attempt alone does not
+/// tell: a work session created and never driven is not running (prompt
+/// review TODO P1-6).
 pub(super) async fn running_lines(sh: &Shared, now_ms: u64) -> Vec<String> {
     let list = load(sh);
     let mut out = Vec::new();
@@ -105,29 +108,39 @@ pub(super) async fn running_lines(sh: &Shared, now_ms: u64) -> Vec<String> {
             continue;
         };
         let since = super::ticks::fmt_secs(now_ms.saturating_sub(a.started_at_ms));
-        let mut line = format!("{} {} (attempt {}): ", t.todo_id, t.title, a.attempt);
-        line.push_str(&match a.paused() {
-            true => format!("paused, started {since} ago"),
-            false => format!("running for {since}"),
+        let child = child_state(sh, a.child_sid.as_deref()).await;
+        let model = t.model.as_deref().map(|m| format!(", {m}")).unwrap_or_default();
+        let mut line = format!("{} {} (attempt {}{model}): ", t.todo_id, t.title, a.attempt);
+        line.push_str(&match child.as_ref().map(|(_, st)| st) {
+            _ if a.paused() => format!("paused, started {since} ago"),
+            Some(st) if st.paused.is_some() => format!("paused, started {since} ago"),
+            Some(st) if st.turn_seq == 0 && st.open_turn.is_none() && st.run_state != RunState::Finished => {
+                format!("created {since} ago, not started yet")
+            }
+            Some(st) if st.needs_input(false) => format!("waiting for an answer, started {since} ago"),
+            Some(st) if st.retry.is_some() => format!("backing off after errors, started {since} ago"),
+            _ => format!("running for {since}"),
         });
-        if let Some((progress, at_ms)) = progress_of(sh, a.child_sid.as_deref()).await {
-            line.push_str(&format!(
-                "; latest progress, {} ago: {progress}",
-                super::ticks::fmt_secs(now_ms.saturating_sub(at_ms))
-            ));
+        if let Some((sd, st)) = &child {
+            let progress = crate::work_card::progress_line(sd, st);
+            if !progress.is_empty() {
+                line.push_str(&format!(
+                    "; latest progress, {} ago: {progress}",
+                    super::ticks::fmt_secs(now_ms.saturating_sub(st.updated_at_ms))
+                ));
+            }
         }
         out.push(line);
     }
     out
 }
 
-/// The latest progress a work session shows, and when it was committed.
-async fn progress_of(sh: &Shared, child_sid: Option<&str>) -> Option<(String, u64)> {
+/// A work session's directory and state.
+async fn child_state(sh: &Shared, child_sid: Option<&str>) -> Option<(crate::session::SessionDir, SessionState)> {
     let e = sh.agent().sessions().lookup(child_sid?).await.ok()??;
     let sd = crate::session::SessionDir::open(&e.location).ok()?;
     let state = sd.state().ok()?;
-    let line = crate::work_card::progress_line(&sd, &state);
-    (!line.is_empty()).then_some((line, state.updated_at_ms))
+    Some((sd, state))
 }
 
 /// The Todo a work session executes, as the list binds it.

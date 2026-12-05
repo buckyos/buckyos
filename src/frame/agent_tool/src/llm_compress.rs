@@ -69,6 +69,12 @@ pub const DEFAULT_SUMMARY_CHUNK_TOKENS: u32 = 100_000;
 /// `max_completion_tokens` of one summary call; also what a rewrite reserves
 /// for the summary block.
 pub const SUMMARY_MAX_TOKENS: u32 = 6144;
+/// Output budget of one summary call: what a reasoning model may spend
+/// before it writes, plus twice the summary it is asked for (~3000 words), so
+/// the summary is not what runs out (prompt review TODO C-1; the 11-23 call
+/// spent all of 6144 on reasoning). AICC routes `llm.summarize` only to
+/// models whose output limit allows it.
+pub const SUMMARY_CALL_MAX_TOKENS: u32 = 8_192 + 2 * 4_096;
 /// Upper bound of the rendered keep_exact block.
 pub const KEEP_EXACT_MAX_TOKENS: u32 = 2048;
 /// A verbatim entry longer than this is not an exact string to keep.
@@ -464,10 +470,20 @@ fn clip_in_place(text: &mut String) -> bool {
 
 /// The summary block as one user message.
 pub fn summary_message(summary: &CompressedSummary, note: Option<&str>) -> AiMessage {
-    let mut s = format!("{SUMMARY_OPEN}{}{SUMMARY_CLOSE}", summary.summary.trim());
-    if !summary.keep_exact.is_empty() {
+    let body = summary.summary.trim();
+    let mut s = format!("{SUMMARY_OPEN}{body}{SUMMARY_CLOSE}");
+    // An exact string the summary already says is not said twice (prompt
+    // review TODO C-3 / Q8); the summary keeps the whole list for the next
+    // fold.
+    let extra: Vec<String> = summary
+        .keep_exact
+        .iter()
+        .filter(|e| !body.contains(e.as_str()))
+        .cloned()
+        .collect();
+    if !extra.is_empty() {
         s.push('\n');
-        s.push_str(&render_keep_exact(&summary.keep_exact));
+        s.push_str(&render_keep_exact(&extra));
     }
     if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
         s.push('\n');
@@ -576,8 +592,13 @@ fn starts_round(prev: &AiMessage, m: &AiMessage, has_assistant: bool) -> bool {
     }
 }
 
-/// End of the head: the first round when it fits its share of the target,
-/// else its opening user messages alone, else nothing.
+/// End of the head kept ahead of a summary: the opening request — the
+/// opening user messages up to the first one a person or the session's
+/// creator wrote (not a host note or a lone background block) — when it fits
+/// its share of the target, else nothing. The first round's calls and
+/// results go into the summary like any other (prompt review TODO C-2: a
+/// head of `[control]` notes, an old background block and two exploratory
+/// calls helped nobody).
 fn choose_head(
     history: &[AiMessage],
     units: &[Unit],
@@ -589,19 +610,34 @@ fn choose_head(
         return prefix_end;
     };
     let cap = (target as f64 * HEAD_MAX_SHARE) as u64;
-    if est(&history[first.start..first.end]) <= cap {
-        return first.end;
-    }
     let users_end = history[first.start..first.end]
         .iter()
         .position(|m| m.role != AiRole::User)
         .map(|p| first.start + p)
         .unwrap_or(first.end);
-    if users_end > first.start && est(&history[first.start..users_end]) <= cap {
-        users_end
-    } else {
-        prefix_end
+    let request_end = history[first.start..users_end]
+        .iter()
+        .position(is_request)
+        .map(|p| first.start + p + 1);
+    match request_end {
+        Some(end) if est(&history[first.start..end]) <= cap => end,
+        _ => prefix_end,
     }
+}
+
+/// A user message that asks something: not a host note (`[control] …`,
+/// `[outcome …]`, a Turn line) and not a background block alone.
+fn is_request(m: &AiMessage) -> bool {
+    let text = m.text_content();
+    let mut rest = text.trim();
+    if let Some(after) = rest
+        .strip_prefix("<<background_context>>")
+        .and_then(|r| r.split_once("<</background_context>>"))
+        .map(|(_, after)| after.trim())
+    {
+        rest = after;
+    }
+    !rest.is_empty() && !rest.starts_with('[') && !rest.starts_with("── turn")
 }
 
 /// The previous summary blocks (merged) and the raw messages of a range.
@@ -730,7 +766,7 @@ async fn summarize_once(
         model_alias: opts.model_alias.clone(),
         fallbacks: Vec::new(),
         temperature: None,
-        max_completion_tokens: Some(SUMMARY_MAX_TOKENS),
+        max_completion_tokens: Some(SUMMARY_CALL_MAX_TOKENS),
         force_json: true,
         json_schema: Some(summary_schema()),
         provider_options: None,
@@ -743,11 +779,38 @@ async fn summarize_once(
         abort: llm_context::InferenceAbortToken::noop(),
     };
     let resp = deps.llm.infer(req).await?;
-    let out = parse_summary_output(resp.text_content().trim());
+    let text = resp.text_content();
+    // What the failure log needs to tell a budget spent on reasoning from a
+    // reply in the wrong shape (prompt review TODO C-1).
+    let facts = || {
+        format!(
+            "finish_reason={}, reasoning_tokens={}, output_tokens={}, output_chars={}",
+            resp.finish_reason.as_deref().unwrap_or("-"),
+            resp.usage.as_ref().and_then(|u| u.reasoning_tokens).map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+            resp.usage.as_ref().and_then(|u| u.output_tokens).map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+            text.chars().count()
+        )
+    };
+    if text.trim().is_empty() {
+        let why = match resp.finish_reason.as_deref() {
+            Some("max_output_tokens" | "length" | "max_tokens") => ": the output budget went into reasoning",
+            _ => "",
+        };
+        return Err(LLMComputeError::OutputParse(format!(
+            "compress: summarizer returned empty text{why} ({})",
+            facts()
+        )));
+    }
+    // A reply that is not the summary object is a failure, never the summary
+    // (prompt review TODO C-3): the caller falls back to clipping.
+    let out = parse_summary_output(text.trim()).map_err(|e| {
+        LLMComputeError::OutputParse(format!("compress: {e} ({})", facts()))
+    })?;
     if out.summary.trim().is_empty() {
-        return Err(LLMComputeError::OutputParse(
-            "compress: summarizer returned empty text".to_string(),
-        ));
+        return Err(LLMComputeError::OutputParse(format!(
+            "compress: the summary object has an empty `summary` ({})",
+            facts()
+        )));
     }
     Ok(out)
 }
@@ -765,23 +828,41 @@ fn summary_schema() -> Value {
     })
 }
 
-fn parse_summary_output(text: &str) -> SummaryOutput {
-    let fenced = text
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    for candidate in [text, fenced] {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(candidate) {
-            if let Ok(out) = serde_json::from_value::<SummaryOutput>(Value::Object(map)) {
-                return out;
+/// The summary object of a reply: the reply itself, or the outermost JSON
+/// object in it (a sentence before it, a code fence around it). One cut off
+/// or not of that shape is an error.
+fn parse_summary_output(text: &str) -> Result<SummaryOutput, String> {
+    let object = outermost_json_object(text).ok_or_else(|| {
+        format!(
+            "the summarizer's reply has no complete JSON object (it starts `{}`)",
+            text.chars().take(80).collect::<String>()
+        )
+    })?;
+    let value: Value = serde_json::from_str(object).map_err(|e| format!("the summary object does not parse: {e}"))?;
+    serde_json::from_value::<SummaryOutput>(value).map_err(|e| format!("the summary object is not of the asked shape: {e}"))
+}
+
+/// The first `{…}` of `text` whose braces balance, strings and escapes
+/// considered (`None`: there is none, or it is cut off).
+fn outermost_json_object(text: &str) -> Option<&str> {
+    let start = text.find('{')?;
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for (i, c) in text[start..].char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            '{' if !in_string => depth += 1,
+            '}' if !in_string => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[start..start + i + 1]);
+                }
             }
+            _ => {}
         }
     }
-    SummaryOutput {
-        summary: text.to_string(),
-        ..Default::default()
-    }
+    None
 }
 
 fn value_text(v: &Value) -> String {
@@ -1151,14 +1232,15 @@ mod tests {
         let msgs = &out.messages;
         assert_eq!(out.report.strategy, "llm");
         assert_eq!(llm.models.lock().unwrap().as_slice(), [SUMMARIZE_MODEL_ALIAS]);
-        // system + head (opening input + first round) + summary + raw tail.
-        assert_eq!(out.head_end, 4);
-        assert_eq!(&msgs[..4], &history[..4]);
-        assert!(is_summary_message(&msgs[4]));
-        assert!(msgs[4].text_content().contains("SUMMARY_1"));
-        assert!(msgs[4].text_content().ends_with("NOTE"));
-        assert_eq!(&msgs[5..], &history[out.tail_start..]);
-        assert_eq!(msgs[5].role, AiRole::Assistant);
+        // system + head (the opening request; its first round is summarized,
+        // prompt review TODO C-2) + summary + raw tail.
+        assert_eq!(out.head_end, 2);
+        assert_eq!(&msgs[..2], &history[..2]);
+        assert!(is_summary_message(&msgs[2]));
+        assert!(msgs[2].text_content().contains("SUMMARY_1"));
+        assert!(msgs[2].text_content().ends_with("NOTE"));
+        assert_eq!(&msgs[3..], &history[out.tail_start..]);
+        assert_eq!(msgs[3].role, AiRole::Assistant);
         assert_eq!(summaries(msgs), 1);
         assert_paired(msgs);
         assert!(est(&deps, msgs) <= u64::from(target));
@@ -1190,6 +1272,24 @@ mod tests {
         assert!(out.report.tail_rounds > 2, "{:?}", out.report);
     }
 
+    /// The head is the opening request; notes before it come with it, the
+    /// first round's calls do not (prompt review TODO C-2).
+    #[test]
+    fn the_head_is_the_opening_request() {
+        let deps = deps_with(&[]).0;
+        let est_fn = |m: &[AiMessage]| est(&deps, m);
+        let head_of = |opening: &[&str]| {
+            let mut h = vec![AiMessage::text(AiRole::System, "sys")];
+            h.extend(opening.iter().map(|t| AiMessage::text(AiRole::User, *t)));
+            h.extend(round(0, 100));
+            let units = segment(&h, 1);
+            choose_head(&h, &units, 1, 100_000, &est_fn)
+        };
+        assert_eq!(head_of(&["[control] perceive", "<<background_context>>\n- old\n<</background_context>>", "fix the bug"]), 4);
+        assert_eq!(head_of(&["<<background_context>>\n- old\n<</background_context>>\nfix the bug", "[control] later"]), 2);
+        assert_eq!(head_of(&["[control] perceive", "── turn 1 ──"]), 1, "no request: no head");
+    }
+
     #[tokio::test]
     async fn rolling_merge_keeps_a_single_summary() {
         let (deps, llm) = deps_with(&[reply("FIRST", &[]), reply("SECOND", &[])]);
@@ -1204,10 +1304,10 @@ mod tests {
         let second = compress_history(&history, &deps, &opts).await.unwrap();
         let msgs = &second.messages;
         assert_eq!(summaries(msgs), 1);
-        assert_eq!(&msgs[..4], &first.messages[..4], "the head stays");
-        assert!(is_summary_message(&msgs[4]));
-        assert!(msgs[4].text_content().contains("SECOND"));
-        assert!(!msgs[4].text_content().contains("FIRST"));
+        assert_eq!(&msgs[..2], &first.messages[..2], "the head stays");
+        assert!(is_summary_message(&msgs[2]));
+        assert!(msgs[2].text_content().contains("SECOND"));
+        assert!(!msgs[2].text_content().contains("FIRST"));
         assert!(second.report.previous_summary);
         let prompts = llm.prompts.lock().unwrap();
         assert!(prompts[1].contains("<previous_summary>\nFIRST\n</previous_summary>"));
@@ -1251,7 +1351,7 @@ mod tests {
         let second = compress_history(&history, &deps, &opts).await.unwrap();
         let kept = second.summary.clone().unwrap();
         assert_eq!(kept.keep_exact, vec![phone, sha, url]);
-        assert_eq!(parse_summary_message(&second.messages[4]), Some(kept));
+        assert_eq!(parse_summary_message(&second.messages[2]), Some(kept));
         // The summarizer saw the kept entries as read-only input.
         assert!(llm.prompts.lock().unwrap()[1].contains(&format!("- {phone}")));
     }
@@ -1307,7 +1407,7 @@ mod tests {
         assert_eq!(llm.prompts.lock().unwrap().len(), 2);
         assert!(out.report.reached_target, "{:?}", out.report);
         assert!(est(&deps, &out.messages) <= u64::from(target));
-        assert!(out.messages[4].text_content().contains("SMALL"));
+        assert!(out.messages[2].text_content().contains("SMALL"));
         assert_paired(&out.messages);
     }
 
@@ -1320,13 +1420,45 @@ mod tests {
         assert!(matches!(err, LLMComputeError::OutputParse(_)), "{err:?}");
     }
 
+    /// The summary is the object in the reply, wherever it stands in it; a
+    /// reply without a whole one is a failure, never the summary (prompt
+    /// review TODO C-3).
     #[tokio::test]
-    async fn plain_text_reply_is_the_summary() {
-        let (deps, _) = deps_with(&["just markdown".to_string()]);
-        let out = compress_history(&fc_history(12, 8_000), &deps, &CompressOptions::new(16_000, "m"))
-            .await
-            .unwrap();
-        assert_eq!(out.summary.unwrap().summary, "just markdown");
+    async fn the_summary_is_the_object_in_the_reply_or_a_failure() {
+        let object = r#"{"summary": "the {braces} and \"quotes\" stay", "verbatim": ["C:\\x"]}"#;
+        for text in [
+            object.to_string(),
+            format!("Here is the summary:\n```json\n{object}\n```"),
+            format!("{object}\nDone."),
+        ] {
+            let (deps, _) = deps_with(&[text.clone()]);
+            let out = compress_history(&fc_history(12, 8_000), &deps, &CompressOptions::new(16_000, "m"))
+                .await
+                .unwrap();
+            let summary = out.summary.unwrap();
+            assert_eq!(summary.summary, r#"the {braces} and "quotes" stay"#, "{text}");
+            assert_eq!(summary.keep_exact, [r"C:\x"]);
+        }
+        for text in ["just markdown", r#"{"summary": "cut off here"#, r#"{"summary": 3}"#] {
+            let (deps, _) = deps_with(&[text.to_string()]);
+            let err = compress_history(&fc_history(12, 8_000), &deps, &CompressOptions::new(16_000, "m"))
+                .await
+                .unwrap_err();
+            assert!(matches!(&err, LLMComputeError::OutputParse(m) if m.contains("output_chars=")), "{text}: {err:?}");
+        }
+    }
+
+    /// An exact string the summary already says is not listed again (Q8).
+    #[test]
+    fn keep_exact_lists_only_what_the_summary_does_not_say() {
+        let s = CompressedSummary {
+            summary: "Deploy to 10.0.0.7 on Friday.".into(),
+            keep_exact: vec!["10.0.0.7".into(), "ticket BK-42".into()],
+        };
+        let text = summary_message(&s, None).text_content();
+        assert!(text.ends_with("<keep_exact>\n- ticket BK-42\n</keep_exact>"), "{text}");
+        let only_said = CompressedSummary { keep_exact: vec!["10.0.0.7".into()], ..s };
+        assert!(!summary_message(&only_said, None).text_content().contains("keep_exact"));
     }
 
     #[tokio::test]

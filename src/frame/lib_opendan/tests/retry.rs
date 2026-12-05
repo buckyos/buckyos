@@ -239,6 +239,17 @@ async fn retries_used_up_fail_the_session_as_provider_unavailable() {
         })
         .collect();
     assert_eq!(ended, vec![TurnStatus::Failed]);
+    // The outcome says why, for a history built later (prompt review TODO P1-8).
+    let why: Vec<String> = read_worklog(&sd)
+        .into_iter()
+        .filter_map(|w| match w.body {
+            WorklogBody::Outcome { kind, error, .. } if kind == "error" => error,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(why.len(), 3, "each attempt: {why:?}");
+    assert!(why.iter().all(|w| w.contains("503 upstream overloaded")), "{why:?}");
+    assert!(why[2].starts_with(PROVIDER_UNAVAILABLE), "{why:?}");
     // What a plan sees of this Todo's work session.
     let entry = env
         .agent()

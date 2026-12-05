@@ -858,21 +858,21 @@ async fn a_rewrite_fills_the_history_budget_with_head_summary_and_raw_tail() {
         .iter()
         .find(|r| render(&r.messages).contains("<history_summary>"))
         .expect("a rewritten request");
-    // system + head (input + first round) + summary block + raw tail, every
+    // system + head (the opening input; its first round goes into the
+    // summary, prompt review TODO C-2) + summary block + raw tail, every
     // tool call with its result.
     let m = &rewritten.messages;
     assert_eq!(m[0].role, AiRole::System);
     assert_eq!(m[1].role, AiRole::User);
-    assert_eq!(m[2].tool_calls()[0].call_id, "c0");
-    assert!(has_tool_result(rewritten, "c0").is_some());
+    assert!(has_tool_result(rewritten, "c0").is_none(), "the first round is summarized");
     let summary_at = m
         .iter()
         .position(|m| m.text_content().starts_with("<history_summary>"))
         .unwrap();
-    assert_eq!(summary_at, 4);
-    assert!(m[4].text_content().contains(libopendan::runner::history::COMPRESSED_NOTE));
-    assert!(m[4].text_content().contains("agent-session read-session"));
-    assert_eq!(m[5].role, AiRole::Assistant);
+    assert_eq!(summary_at, 2);
+    assert!(m[2].text_content().contains(libopendan::runner::history::COMPRESSED_NOTE));
+    assert!(m[2].text_content().contains("agent-session read-session"));
+    assert_eq!(m[3].role, AiRole::Assistant);
     let calls: Vec<String> = m.iter().flat_map(|m| m.tool_calls()).map(|c| c.call_id).collect();
     let results: Vec<String> = m
         .iter()
@@ -886,7 +886,7 @@ async fn a_rewrite_fills_the_history_budget_with_head_summary_and_raw_tail() {
     assert!(calls.len() > 2, "raw rounds stay after the summary: {calls:?}");
     // The rounds between head and tail reached the summarizer in full.
     let prompt = summarizer.prompts.lock().unwrap()[0].clone();
-    assert!(prompt.contains("result #c1 [ok]"), "{prompt}");
+    assert!(prompt.contains("result #c0 [ok]") && prompt.contains("result #c1 [ok]"), "{prompt}");
 
     // The history fills the budget the 30% line leaves after the prefix.
     let mut prefix = rewritten.clone();

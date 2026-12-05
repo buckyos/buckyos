@@ -561,6 +561,13 @@ async fn own_run_context(
         Some(e) => context_config(session_cfg, e),
         None => session_cfg.clone(),
     };
+    // The model its creator chose for the session, over the behavior's.
+    if let Some(model) = &session_cfg.session.model {
+        if !cfg.prompt.llm_context.is_object() {
+            cfg.prompt.llm_context = default_llm_context();
+        }
+        cfg.prompt.llm_context["model"] = json!(model);
+    }
     if !new.behavior.is_empty() {
         // The run's own view: the assembler renders this behavior's system.
         cfg.prompt.behavior = Some(new.behavior.clone());
@@ -1328,6 +1335,7 @@ async fn rewrite_for_limit_inner(
                 kind: "context_rewritten".into(),
                 next_behavior: None,
                 report: None,
+                error: None,
             });
         }
         s.append_worklog(&sh.lease, bodies)?;
@@ -1481,6 +1489,7 @@ pub(super) async fn suspend_run(
         kind: "suspended".into(),
         next_behavior: Some(next_behavior.to_string()),
         report: None,
+        error: None,
     });
     s.append_worklog(&sh.lease, bodies)?;
     let entry = s

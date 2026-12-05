@@ -141,7 +141,7 @@ async fn chat_compacts_when_native_history_exceeds_the_budget() {
         0 => text(r#"{"reply":"first answer","topic":null,"artifacts":[]}"#),
         1 => {
             assert!(render(&req.messages).contains("history compressor"));
-            text("The user supplied a long request and received the first answer.")
+            text(&json!({ "summary": "The user supplied a long request and received the first answer." }).to_string())
         }
         2 => {
             let history = req.messages[1].text_content();
@@ -176,15 +176,29 @@ fn after_system(req: &llm_context::deps::LlmInferenceRequest) -> Vec<buckyos_api
 /// small window. `Turns` of about 6k tokens each; returns what each chat
 /// inference was sent.
 async fn long_chat(window: u32, turns: usize) -> (Env, libopendan::SessionDir, Vec<Vec<buckyos_api::AiMessage>>) {
+    long_chat_capped(window, turns, None).await
+}
+
+/// [`long_chat`] with the conversation's own history ceiling
+/// (`[session.ui] history_trigger_tokens` / `history_target_tokens`).
+async fn long_chat_capped(
+    window: u32,
+    turns: usize,
+    cap: Option<(u32, u32)>,
+) -> (Env, libopendan::SessionDir, Vec<Vec<buckyos_api::AiMessage>>) {
     let env = Env::new();
     let mut spec = ui_spec();
     spec.prompt.llm_context["context_window"] = json!(window);
+    if let Some((trigger, target)) = cap {
+        spec.prompt.history_trigger_tokens = Some(trigger);
+        spec.prompt.history_target_tokens = Some(target);
+    }
     let sd = env.create_work(spec).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s2 = seen.clone();
     let llm = ScriptedLlm::new(move |req, _| {
         if render(&req.messages).contains("history compressor") {
-            return text("What was said so far.");
+            return text(&json!({ "summary": "What was said so far." }).to_string());
         }
         s2.lock().unwrap().push(after_system(req));
         text(r#"{"reply":"noted","topic":null,"artifacts":[]}"#)
@@ -218,6 +232,12 @@ async fn a_long_chat_keeps_its_prefix_in_a_large_window_and_is_compressed_in_a_s
     let extends = seen.windows(2).filter(|p| p[1].len() > p[0].len() && p[1][..p[0].len()] == p[0][..]).count();
     assert!(extends >= 3, "{extends}");
     assert!(seen.iter().all(|m| libopendan::runner::history::estimate(m) <= 24_000 * 8 / 10), "every request stays below the line");
+
+    // A conversation's own ceiling holds in a large window too (prompt review
+    // TODO P2-3: the runner's is 128k, brought down to 48k).
+    let (_env, sd, seen) = long_chat_capped(200_000, 6, Some((20_000, 8_000))).await;
+    assert!(sd.summary_opt().unwrap().is_some(), "compressed below the window's line");
+    assert!(seen.iter().all(|m| libopendan::runner::history::estimate(m) <= 20_000 + 7_000), "a Turn over the ceiling at most");
 }
 
 /// Chat route TODO §4: what the conversation recorded and the way to its
@@ -236,7 +256,7 @@ async fn recorded_notes_and_the_original_words_survive_compressions() {
         let all = render(&req.messages);
         if all.contains("history compressor") {
             // A summarizer that keeps nothing of it.
-            return text("Some long messages were exchanged.");
+            return text(&json!({ "summary": "Some long messages were exchanged." }).to_string());
         }
         let last = last_user_text(req);
         let noted = has_tool_result(req, "p1").is_some() || has_tool_result(req, "p5").is_some();

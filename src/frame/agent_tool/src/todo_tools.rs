@@ -239,6 +239,10 @@ pub struct TodoRecord {
     pub runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// The LLM usecase its work session runs on (`None`: the behavior's
+    /// model); see [`work_model_arg`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The behavior a sub session executing the Todo starts with (`None`:
     /// the mode's default); set when it is first dispatched, so a retry
     /// runs the same way.
@@ -435,6 +439,9 @@ impl TodoRecord {
         if let Some(w) = a.and_then(|a| a.workspace_id.as_deref()).or(self.workspace.as_deref()) {
             attrs.push_str(&format!(" workspace=\"{}\"", crate::escape_xml_attr(w)));
         }
+        if let Some(m) = &self.model {
+            attrs.push_str(&format!(" model=\"{}\"", crate::escape_xml_attr(m)));
+        }
         if self.retry.is_some() {
             attrs.push_str(" retry=\"pending\"");
         }
@@ -505,6 +512,7 @@ pub struct NewTodo {
     pub batch: Option<String>,
     pub runtime_id: Option<String>,
     pub workspace: Option<String>,
+    pub model: Option<String>,
     pub behavior: Option<String>,
 }
 
@@ -523,6 +531,8 @@ pub struct TodoPatch {
     pub after: Option<Vec<String>>,
     pub runtime_id: Option<String>,
     pub workspace: Option<String>,
+    /// `default` goes back to the behavior's model.
+    pub model: Option<String>,
     /// Replaces the cmd_skills.
     pub skills: Option<Vec<String>>,
 }
@@ -695,6 +705,7 @@ impl TodoList {
         self.check_after(None, &after)?;
         let runtime_id = runtime_arg(new.runtime_id);
         let workspace = workspace_arg(new.workspace)?;
+        let model = work_model_arg(new.model)?;
         let seq = self.next_seq;
         self.next_seq += 1;
         let todo_id = format!("T{seq:02}");
@@ -716,6 +727,7 @@ impl TodoList {
             batch: new.batch,
             runtime_id,
             workspace,
+            model,
             behavior: new.behavior.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()),
             attempts: Vec::new(),
             updates: Vec::new(),
@@ -991,6 +1003,7 @@ impl TodoList {
             self.check_after(Some(todo_id), after)?;
         }
         let workspace = workspace_arg(patch.workspace.clone())?;
+        let model = patch.model.clone().map(|m| work_model_arg(Some(m))).transpose()?;
         let t = self.get_mut(todo_id)?;
         if t.status == TodoStatus::Cancelled {
             return Err(invalid(format!("todo {todo_id} is cancelled; add a new one")));
@@ -1002,6 +1015,7 @@ impl TodoList {
             ("after", patch.after.is_some()),
             ("runtime", patch.runtime_id.is_some()),
             ("workspace", workspace.is_some()),
+            ("model", model.is_some()),
             ("skills", patch.skills.is_some()),
         ];
         let fixed: Vec<&str> = placement.iter().filter(|(_, set)| *set).map(|(f, _)| *f).collect();
@@ -1070,6 +1084,12 @@ impl TodoList {
         if workspace.is_some() && workspace != t.workspace {
             t.workspace = workspace;
             changed.push("workspace");
+        }
+        if let Some(model) = model {
+            if model != t.model {
+                t.model = model;
+                changed.push("model");
+            }
         }
         if let Some(skills) = patch.skills {
             let skills = clean(skills);
@@ -1259,6 +1279,9 @@ impl TodoList {
             if !t.after.is_empty() {
                 s.push_str(&format!(", after {}", t.after.join(" ")));
             }
+            if let Some(m) = &t.model {
+                s.push_str(&format!(", {m}"));
+            }
             s.push_str(&format!("] {}\n", t.title));
         }
         s
@@ -1277,6 +1300,37 @@ fn runtime_arg(runtime: Option<String>) -> Option<String> {
     runtime
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty() && r != "inherit")
+}
+
+/// The LLM usecases a work session never runs on: the plan's own and the
+/// fallback LLM.
+pub const NOT_A_WORK_MODEL: [&str; 2] = ["llm.plan", "llm.fallback"];
+
+/// `--model <usecase>` of a work session or a Todo: an LLM usecase of the
+/// Zone's usecase table (`llm.<name>`), never a spec, a family or an exact
+/// model; `default` (or nothing): the behavior's model. Whether the Zone has
+/// the usecase is checked against AICC where the work is created.
+pub fn work_model_arg(model: Option<String>) -> Result<Option<String>, AgentToolError> {
+    let Some(model) = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "default") else {
+        return Ok(None);
+    };
+    let name = model.strip_prefix("llm.").unwrap_or_default();
+    let one_segment = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !one_segment {
+        return Err(invalid(format!(
+            "--model {model}: takes an LLM usecase such as llm.code or llm.write (`buckyos ai routing` lists them), not an exact model, a family or a spec"
+        )));
+    }
+    if NOT_A_WORK_MODEL.contains(&model.as_str()) {
+        return Err(invalid(format!(
+            "--model {model}: not a model for work ({} is the plan session's own, llm.fallback is the administrator's stopgap); choose the usecase of what the work does, or leave --model out",
+            NOT_A_WORK_MODEL[0]
+        )));
+    }
+    Ok(Some(model))
 }
 
 fn workspace_arg(workspace: Option<String>) -> Result<Option<String>, AgentToolError> {
@@ -1603,6 +1657,28 @@ mod tests {
         l.update(&d, TodoPatch { after: Some(vec![]), ..Default::default() }, "c is gone", None, 11)
             .unwrap();
         assert!(l.ready().contains(&d));
+    }
+
+    /// A Todo's model is an LLM usecase, shown in the list, kept for a retry
+    /// and fixed while an attempt runs; `default` goes back to the behavior's.
+    #[test]
+    fn a_todo_runs_on_the_usecase_chosen_for_it() {
+        let mut l = TodoList::default();
+        let a = l.add(NewTodo { model: Some("llm.research".into()), mode: TodoMode::Explore, ..free("study") }, 1).unwrap();
+        assert!(l.get(&a).unwrap().view_line(&l).contains(" model=\"llm.research\""));
+        for bad in ["llm.plan", "llm.fallback", "gpt-6@openai", "llm.gpt.mini", "research"] {
+            let err = l.add(NewTodo { model: Some(bad.into()), ..free("x") }, 2).unwrap_err();
+            assert!(err.to_string().contains(&format!("--model {bad}")), "{bad}: {err}");
+        }
+        start(&mut l, &a, "work-a1", 3);
+        let err = l
+            .update(&a, TodoPatch { model: Some("llm.write".into()), ..Default::default() }, "write it", None, 4)
+            .unwrap_err();
+        assert!(err.to_string().contains("model"), "{err}");
+        l.observe_child(&a, 1, done(TodoStatus::Failed, "no sources"), 5).unwrap();
+        l.update(&a, TodoPatch { model: Some("default".into()), ..Default::default() }, "the behavior's", None, 6)
+            .unwrap();
+        assert_eq!(l.get(&a).unwrap().model, None);
     }
 
     /// A dispatch held back by a limit leaves the Todo pending; one that

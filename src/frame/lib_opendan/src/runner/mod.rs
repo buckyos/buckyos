@@ -174,6 +174,14 @@ pub struct RunnerOptions {
     /// History budget (tokens) when `prompt.history_budget_tokens` is unset;
     /// the floor of a mid-run rewrite's history.
     pub history_budget_tokens: u32,
+    /// A conversation's history between Turns: compressed past this many
+    /// tokens, down to `ui_history_target_tokens`, whatever its model's
+    /// window (prompt review TODO P2-3: an old Turn of a long-lived
+    /// conversation is worth little, and every reply pays for it); 0: up to
+    /// the window. `prompt.history_trigger_tokens` / `_target_tokens` (agent.toml
+    /// `[session.ui]`) override them.
+    pub ui_history_trigger_tokens: u32,
+    pub ui_history_target_tokens: u32,
     pub compact_ratio: f32,
     /// Context window of a run whose model states none (and the session
     /// sets none); `None`: such a run has no window (only the provider's
@@ -260,6 +268,8 @@ impl Default for RunnerOptions {
             poll_interval: Duration::from_secs(5),
             max_wait: Duration::from_secs(600),
             history_budget_tokens: 24_000,
+            ui_history_trigger_tokens: 128_000,
+            ui_history_target_tokens: 48_000,
             compact_ratio: 0.75,
             default_context_window: Some(128_000),
             max_context_window: None,

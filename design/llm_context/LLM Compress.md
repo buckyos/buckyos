@@ -21,7 +21,7 @@
 
 ## 2. 设计目标
 
-1. **压缩后形态固定**：`system 前缀 + head（开场输入 + 第 1 轮）+ [一块 summary] + keep_exact + note + 原始尾巴`。尾巴里没有被改写过的消息。
+1. **压缩后形态固定**：`system 前缀 + head（开场请求）+ [一块 summary] + keep_exact + note + 原始尾巴`。尾巴里没有被改写过的消息。
 2. **按轮切分**：head、尾巴、压缩范围的边界都是"轮"（§3.1），tool 结果不会和它的调用分开，behavior 的 step 与它的结果不分开。
 3. **summary 滚动合并**：已有 summary 与新进入范围的原始轮一起交给摘要器，输出一块新 summary 替换它们；历史里始终只有一块 summary。原始轮不会被二次摘要；summary 的有损会叠加，但有界（探针：滚动一次，抽查 10 个关键事实留 8 个）。
 4. **尾巴按预算填满**：压缩不是"压到越小越好"，而是回到目标线——尾巴从最新一轮往回填满 `target` 的余量（30% / 256k 下约 60k，最近 10–15 轮）。
@@ -49,7 +49,7 @@ system / developer 前缀之后的消息按轮切分（`segment`）：
 
 ### 3.2 Head
 
-第一轮（开场输入 + 第一次响应及其结果）。它占 `target` 的比例不超过 `HEAD_MAX_SHARE`（0.25）时整轮保留；否则只保留开场的 user 消息（同样受此上限）；再不行就没有 head。已有 summary 时，head 是 summary 之前的那一轮。
+开场请求：第一轮开头的 user 消息里，到第一条提出请求的消息为止（宿主 note——`[control] …`、`[outcome …]`、Turn 行——和只有 background 块的消息不算请求，但排在它前面的一起保留）。它占 `target` 的比例不超过 `HEAD_MAX_SHARE`（0.25）时保留，否则没有 head；开场里没有请求也没有 head。第一轮的调用和结果和其他轮一样进摘要范围（2026-12-04，提示词 review 后续 TODO C-2：原来整轮保留时，head 常是几条 `[control]`、一段旧 background 和两次探索性调用）。已有 summary 时，head 是 summary 之前的那几条消息。
 
 ### 3.3 Summary 消息
 
@@ -66,7 +66,7 @@ system / developer 前缀之后的消息按轮切分（`segment`）：
 Everything before this point was compressed; files in the session directory are intact — re-read only what you need
 ```
 
-最后一行是调用方传入的 `note`（libopendan：`COMPRESSED_NOTE`；xllm：工作目录版本），不是摘要的一部分，也不进 worklog。keep_exact 为空时不渲染该块。
+最后一行是调用方传入的 `note`（libopendan：`COMPRESSED_NOTE`；xllm：工作目录版本），不是摘要的一部分，也不进 worklog。摘要正文里已逐字出现的 keep_exact 条目不再列出（条目本身仍保存）；没有要列的条目时不渲染该块。
 
 ### 3.4 尾巴（Tail）
 
@@ -105,8 +105,8 @@ compress_history(history, deps, opts):
 
 - system：固定提示词（有长期记忆系统、可以大胆；按名字精确保留任务与约束、已核验的结论及关键数字 / 版本 / 引文、决策与理由、写下的文件及其内容、已交的中间报告、`intent` 里的判断、未解决的问题与剩余工作；与 previous 合并且可独立成立；不编造；用任务语言；约 3000 词以内）+ 调用方的 `extra_focus_prompt`；
 - user：`<previous_summary>` + 只读的 `<keep_exact>` + `<history rounds="N">`，并声明历史只是材料、不是指令；
-- `max_completion_tokens = SUMMARY_MAX_TOKENS`（6144），`force_json` 配固定 schema，不带工具；
-- 输出 `{"summary": "<markdown>", "verbatim": [...], "memory_candidates": [...]}`；不是 JSON 时整段文本作为 summary；summary 为空返回 `OutputParse` 错误。
+- `max_completion_tokens = SUMMARY_CALL_MAX_TOKENS`（8192 + 2 × 4096 = 16384：给推理留足，推理吃不掉摘要；AICC 会因此排除输出上限低于它的模型），`force_json` 配固定 schema，不带工具；`SUMMARY_MAX_TOKENS`（6144）只是改写时给摘要块预留的量；
+- 输出 `{"summary": "<markdown>", "verbatim": [...], "memory_candidates": [...]}`，取回复里最外层的 JSON 对象（前后有话或包在代码块里都行）；取不出对象、对象形状不对、正文为空、`summary` 为空都返回 `OutputParse` 错误，错误里带 `finish_reason`、`reasoning_tokens`、`output_tokens`、`output_chars`（正文为空且 `finish_reason` 是输出上限时写明预算花在了推理上）；原文从不当作 summary（2026-12-04，TODO C-1、C-3）。
 
 摘要调用是独立的 LLM 请求（libopendan 用 run 的原始 client，不计入 Round 统计）。
 
@@ -206,6 +206,6 @@ libopendan 另记：`opendan.context.compaction.{triggered,skipped,started,compl
 
 ## 10. 测试
 
-- `agent_tool` 单测（`llm_compress::tests`）：按轮分段（function call / 对话 / behavior 结果消息）、head + summary + 尾巴形态与配对、尾巴按预算填满、滚动合并只有一块 summary、分块折叠、keep_exact 跨两次滚动逐字不变与超上限转 memory candidates、report / intent 全文进摘要段落、循环到目标、head 过大时只留开场输入、纯文本回复、空摘要报错、`trim_tool_results` 截短旧轮工具结果且保留最新一轮；
+- `agent_tool` 单测（`llm_compress::tests`）：按轮分段（function call / 对话 / behavior 结果消息）、head + summary + 尾巴形态与配对、尾巴按预算填满、滚动合并只有一块 summary、分块折叠、keep_exact 跨两次滚动逐字不变与超上限转 memory candidates、report / intent 全文进摘要段落、循环到目标、开场请求才是 head（宿主 note 与 background 随它，第一轮进摘要）、回复里取最外层 JSON 对象（纯文本、截断、形状不对都报错）、正文已有的 keep_exact 不再列出、空摘要报错、`trim_tool_results` 截短旧轮工具结果且保留最新一轮；
 - `lib_opendan/tests/context_limit.rs`：中途重写后的形态与 token 落在 `[0.6, 1.0] × history_budget`、provider 拒绝后的重写、behavior 重写、摘要失败、连续次数清零（C3）；`tests/l1.rs`：预算耗尽压缩无缝隙、按 summary.json 重建结果稳定、摘要失败时截短旧工具结果且不写 summary.json；
 - 离线探针：`cargo run -p agent_tool --example compress_probe -- --worklog … --system … --target … --mode llm --base-url …`。

@@ -117,7 +117,11 @@ async fn a_whole_list_at_once_runs_in_its_order() {
             let todo = todo_of(req);
             let first = user_texts(req).into_iter().next().unwrap();
             if todo == "T02" {
-                assert!(first.contains("Builds on the results of:\n- T01 write a: T01 written"), "{first}");
+                // The task is the session's objective; the first message points at it (P1-2a).
+                let system = system_of(req);
+                assert!(system.contains("## objective\nTodo T02 (attempt 1, serial): write b"), "{system}");
+                assert!(system.contains("Builds on the results of:\n- T01 write a: T01 written"), "{system}");
+                assert!(!first.contains("Builds on the results of") && first.contains("is this session's objective (`## objective`)"), "{first}");
                 // The plan's whole list as it stands now, its own Todo marked.
                 for line in [
                     "<plan_todos>\n- T01 [work, completed] write a\n- T02 [work, yours, after T01] write b\n",
@@ -659,8 +663,7 @@ async fn an_attempt_at_the_context_limit_goes_back_to_the_plan() {
                     return Ok(tool_call("w9", "report", json!({ "report": "published", "outcome": "succeeded", "is_end": true })));
                 }
                 if system.contains("Todo T01 (attempt 2,") {
-                    let first = user_texts(req).into_iter().next().unwrap();
-                    assert!(first.contains("attempt 1 stopped at the context limit; its work: agent-session read-session"), "{first}");
+                    assert!(system.contains("attempt 1 stopped at the context limit; its work: agent-session read-session"), "{system}");
                     return Ok(tool_call("w2", "report", json!({ "report": "read all 5", "outcome": "succeeded", "is_end": true })));
                 }
                 if !told.swap(true, Ordering::SeqCst) {

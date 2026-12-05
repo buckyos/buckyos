@@ -334,6 +334,7 @@ async fn fail_workspace(sh: &Shared, session: &mut Session, error: &OpenDanError
             kind: "workspace_binding_invalid".into(),
             next_behavior: None,
             report: Some(failure_report),
+            error: None,
         }];
         if let Some(turn) = session.state.open_turn.take() {
             super::turn_task::close_turn_task(
@@ -998,6 +999,7 @@ async fn end_open_work(
                 kind: "stopped".into(),
                 next_behavior: None,
                 report: None,
+                error: None,
             }];
             if let Some(open) = s.state.open_turn.take() {
                 super::outbound::queue_reply(

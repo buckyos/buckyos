@@ -2,9 +2,11 @@
 //! session (§6.3).
 //!
 //! File layout: `<agent_root>/behaviors/<name>.toml` (`__INCLUDE(path)__`
-//! expanded relative to the including file), `role.md`, `self.md`,
-//! `i18n/<lang>.md`, and the owner's supplement to the role
-//! (`.meta/role_supplement.md`, written by the host).
+//! expanded relative to the including file), `role.md`, `i18n/<lang>.md`,
+//! and the owner's supplement to the role (`.meta/role_supplement.md`,
+//! written by the host). `self.md` is not read: the self-description
+//! mechanism is off (12-04 owner ruling: an update of it while two sessions
+//! start made their prompts disagree under the provider's cache).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -196,7 +198,7 @@ impl BehaviorCatalog for FsBehaviorCatalog {
         .join("\n\n");
         Ok(IdentityText {
             role,
-            self_text: read_trimmed(&self.root.join("self.md")),
+            self_text: String::new(),
             i18n,
         })
     }
@@ -245,7 +247,6 @@ impl BehaviorCatalog for FsBehaviorCatalog {
         let mut files: Vec<PathBuf> = vec![
             self.root.join("role.md"),
             self.root.join(ROLE_SUPPLEMENT_FILE),
-            self.root.join("self.md"),
         ];
         for d in [self.dir(), self.root.join("i18n")] {
             if let Ok(rd) = std::fs::read_dir(d) {
@@ -513,14 +514,11 @@ pub async fn refrozen(
 }
 
 /// What differs between two freezes, by the file it comes from (`role.md`,
-/// `self.md`, `i18n`, `behaviors/<name>`, `cmd_skills/<name>`).
+/// `i18n`, `behaviors/<name>`, `cmd_skills/<name>`).
 pub fn frozen_changes(old: &FrozenPrompt, new: &FrozenPrompt) -> Vec<String> {
     let mut changed = Vec::new();
     if old.identity.role != new.identity.role {
         changed.push("role.md".to_string());
-    }
-    if old.identity.self_text != new.identity.self_text {
-        changed.push("self.md".to_string());
     }
     if old.identity.i18n != new.identity.i18n {
         changed.push("i18n".to_string());
@@ -644,7 +642,7 @@ mod tests {
         std::fs::write(dir.path().join(ROLE_SUPPLEMENT_FILE), "Answer in Japanese.\n").unwrap();
         let with = catalog.identity().await.unwrap();
         assert_eq!(with.role, "You are Jarvis.\n\nAnswer in Japanese.");
-        assert_eq!(with.self_text, "I keep notes.");
+        assert_eq!(with.self_text, "", "self.md is not read");
         let after = catalog.revision().await.unwrap();
         assert_ne!(before, after, "the supplement is part of the catalog revision");
 

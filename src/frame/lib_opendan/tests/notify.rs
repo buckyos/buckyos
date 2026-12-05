@@ -415,10 +415,14 @@ async fn the_analysis_result_is_checked_and_gets_its_questions() {
             }
             5 => {
                 let last = last_user_text(req);
-                for part in ["Which color?", "Beta one\\\\nbut darker", "started", "answered"] {
-                    assert!(last.contains(part) || last.contains(&part.replace("\\\\n", "\\n")), "{part}: {last}");
+                for part in ["Which color?", "<answer>Beta one\nbut darker</answer>", "started"] {
+                    assert!(last.contains(part), "{part}: {last}");
                 }
                 assert!(last.contains("clarifications") && !last.contains("Other?"), "{last}");
+                // Beside the result, not in it (prompt review TODO P1-3).
+                let result = last.split("<process_result").nth(1).and_then(|r| r.split("</process_result>").next()).expect(&last);
+                assert!(!result.contains("clarifications") && !result.contains("Which color?"), "{last}");
+                assert!(last.contains("</process_result>\n<clarifications>\n<asked>\n<question>Which color?</question>"), "{last}");
                 text("it is under way")
             }
             _ => panic!("unexpected inference {n}: {}", last_user_text(req)),

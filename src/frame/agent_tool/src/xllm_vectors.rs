@@ -3251,8 +3251,8 @@ async fn compress_cases() -> Vec<Value> {
         )
         .await,
         compress_case(
-            "plain_text_reply_is_the_summary",
-            "llm_compress tests::plain_text_reply_is_the_summary",
+            "a_plain_text_reply_is_an_error",
+            "llm_compress tests::the_summary_is_the_object_in_the_reply_or_a_failure",
             fc_history(10, 800),
             CompressOptions::new(2_000, "m"),
             &r("just markdown"),

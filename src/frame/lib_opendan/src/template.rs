@@ -65,6 +65,11 @@ pub struct SessionTemplate {
     /// session's prompt knows (`chat | work | all`; a UI session `chat`, a
     /// plan `all`).
     pub runtime_view: RuntimeView,
+    /// `agent.toml [session.<class>] history_trigger_tokens` /
+    /// `history_target_tokens`: a conversation's history ceiling (prompt
+    /// review TODO P2-3; `None`: the runner's).
+    pub history_trigger_tokens: Option<u32>,
+    pub history_target_tokens: Option<u32>,
 }
 
 /// Objective of a one-to-one UI session: what the conversation is for,
@@ -219,6 +224,8 @@ impl SessionTemplate {
             waits_idle: policy.waits_idle,
             max_life_secs: policy.max_life_secs,
             runtime_view: if kind == SessionKind::Ui { RuntimeView::Chat } else { RuntimeView::Work },
+            history_trigger_tokens: None,
+            history_target_tokens: None,
         };
         Some(match class {
             // A Work Session has many Turns: every reply closes one (the
@@ -416,6 +423,14 @@ impl SessionTemplate {
                     .ok_or_else(|| bad(key))?;
             }
         }
+        for (key, slot) in [
+            ("history_trigger_tokens", &mut t.history_trigger_tokens),
+            ("history_target_tokens", &mut t.history_target_tokens),
+        ] {
+            if let Some(v) = over.get(key) {
+                *slot = Some(v.as_integer().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad(key))?);
+            }
+        }
         if let Some(v) = over.get("waits_idle") {
             t.waits_idle = v.as_bool().ok_or_else(|| bad("waits_idle"))?;
         }
@@ -552,6 +567,8 @@ impl SessionTemplate {
         spec.policy = self.policy();
         spec.prompt.behavior = self.default_behavior.clone();
         spec.prompt.cmd_skills = self.default_cmd_skills.clone();
+        spec.prompt.history_trigger_tokens = self.history_trigger_tokens;
+        spec.prompt.history_target_tokens = self.history_target_tokens;
         spec.subscriptions = self.implicit_subscriptions.clone();
         spec.input_channel = Some(self.input);
         self.settle_input(&mut spec);

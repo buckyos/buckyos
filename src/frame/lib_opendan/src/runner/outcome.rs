@@ -171,6 +171,10 @@ pub(super) struct Next {
     /// A retryable error kept the run: when it infers again
     /// (`state.retry`; every other outcome clears it).
     pub(super) retry: Option<RetryState>,
+    /// `ProcessDone` under a reply contract with `asks_field`: the questions
+    /// the sub context asked and their answers, handed to the caller beside
+    /// the result (`(element name, questions)`).
+    pub(super) asks: Option<(String, Vec<Value>)>,
 }
 
 /// A UI session's structured reply `{reply, topic, artifacts}` (`topic` may be
@@ -696,10 +700,10 @@ async fn interpret_outcome(
                 }
             );
             let mut reply_error = None;
-            let mut output = output;
-            if let ContextOutput::Json { content } = &mut output {
-                super::reports::complete_reply(sh, &lc.run, content).await;
-            }
+            let asks = match site.child {
+                true => super::reports::asks_of(sh, &lc.run).await,
+                false => None,
+            };
             let text = match &output {
                 ContextOutput::Invalid { content, error } if contract => {
                     log::warn!(
@@ -742,6 +746,7 @@ async fn interpret_outcome(
             );
             next.usage = Some(usage);
             next.reply_error = reply_error;
+            next.asks = asks;
             if is_ui_reply(&cfg, &snapshot, site.child) {
                 apply_ui_reply(sh, &lc.run, &cfg, &mut next, &output).await;
             }
@@ -1042,6 +1047,7 @@ pub(super) async fn commit_kept(
             kind: next.kind.as_str().into(),
             next_behavior: None,
             report: next.answer.clone(),
+            error: next.error.as_ref().and_then(error_line),
         });
         if let Some(l) = s.state.live_run.as_mut() {
             marks.apply(l);
@@ -1241,6 +1247,31 @@ fn nudged(next: &mut Next) {
     };
 }
 
+/// What an outcome entry says of the run's error (prompt review TODO P1-8):
+/// its kind and the first line of its message, so a later history tells the
+/// model why the run ended (`[outcome error: …]`), not only that it did.
+fn error_line(error: &Value) -> Option<String> {
+    let kind = error.get("kind").and_then(Value::as_str).unwrap_or_default().trim();
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .and_then(|m| m.lines().map(str::trim).find(|l| !l.is_empty()))
+        .map(|m| {
+            let mut s: String = m.chars().take(240).collect();
+            if s.len() < m.len() {
+                s.push('…');
+            }
+            s
+        });
+    match (kind.is_empty(), message) {
+        (_, Some(m)) if m.contains(kind) => Some(m),
+        (false, Some(m)) => Some(format!("{kind}: {m}")),
+        (true, Some(m)) => Some(m),
+        (false, None) => Some(kind.to_string()),
+        (true, None) => None,
+    }
+}
+
 /// The reply ends the session as failed: only a final report would have
 /// ended it otherwise.
 fn missing_end_report(next: &mut Next) {
@@ -1431,6 +1462,7 @@ async fn commit_run_end(
                 })
                 .map(|a| a.chars().take(2000).collect())
         },
+        error: next.error.as_ref().and_then(error_line),
     });
     if let Some(status) = turn_closed {
         bodies.push(WorklogBody::TurnEnded {
@@ -1513,6 +1545,9 @@ async fn commit_run_end(
             });
             if let Some(report) = &next.report {
                 result["submission"] = serde_json::to_value(report).unwrap_or(Value::Null);
+            }
+            if let Some((field, asked)) = next.asks.as_ref().filter(|(_, a)| !a.is_empty()) {
+                result["asks"] = json!({ "element": field, "items": asked });
             }
             // Whatever triggered it, the result reaches the caller as its
             // hand-over batch (a tool trigger names its call).

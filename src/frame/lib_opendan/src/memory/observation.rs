@@ -108,8 +108,10 @@ pub struct ObservationState {
     /// item_id → revision delivered (read → watched, M-21).
     #[serde(default)]
     pub read_set: BTreeMap<String, u64>,
-    /// reference → state already shown in this topic phase (cleared when
-    /// the topic switches, is cleared, or the model context is rebuilt).
+    /// reference → state already shown while its line is still in the
+    /// model's context (cleared only when that context is rebuilt: fork,
+    /// compaction, rebuild). A topic switch keeps it: the lines shown under
+    /// the old title are still there (prompt review TODO P1-2d).
     #[serde(default)]
     pub shown: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,13 +251,6 @@ impl ObservationState {
             self.topic.revision += 1;
             self.topic.title = title.to_string();
         }
-        // A new topic phase (re-showing is allowed) starts on a switch, not
-        // on a refinement of the same topic, nor when a conversation that
-        // had no title yet gets its first one (what its first batches showed
-        // is still in its context).
-        if switched {
-            self.shown.clear();
-        }
         let ratio = (added.len() + evicted.len()) as f64 / prev_len.max(1) as f64;
         let valve = match &self.last_query {
             _ if self.resync_required => Valve::Deep,
@@ -331,7 +326,6 @@ impl ObservationState {
             self.topic.title.clear();
             self.topic.tags.clear();
             self.topic.revision += 1;
-            self.shown.clear();
         }
     }
 
@@ -540,8 +534,9 @@ pub struct TopicOutcome {
 }
 
 /// Session-side `set_topic` (A.9): update the topic, then recall through
-/// `query_topic` when the valve opens. Hints already shown in this topic
-/// phase are not repeated; an unchanged light recall answers `Unchanged`.
+/// `query_topic` when the valve opens. Hints already shown in this context
+/// (since its last rebuild) are not repeated; an unchanged light recall
+/// answers `Unchanged`.
 pub fn set_topic(
     memory: &Memory,
     caller: &Caller,
@@ -645,7 +640,7 @@ pub struct BatchDelivery {
 /// snapshot (pending refs first); the topic recall runs when the batch asks
 /// for it (`entry.recall`) and whenever the observation must be rebuilt.
 /// Both feed one candidate list: deduplicated by reference and state,
-/// what this topic phase already showed left out, then split by `budget`
+/// what this context already showed left out, then split by `budget`
 /// (validity changes first, shares borrowed). Nothing is accepted here:
 /// [`ObservationState::commit_batch`] does that once the batch is rendered.
 pub fn observe_batch(
@@ -739,8 +734,8 @@ pub fn observe_batch(
             changed.push(c);
         }
     }
-    // A recall may show again what an earlier topic phase showed (the
-    // phase's `shown` was cleared), never what this one did; the same
+    // A recall may show again what a context before its last rebuild
+    // showed (`shown` was cleared), never what this one did; the same
     // material found by the observation keeps the observation's kind.
     let recalled: Vec<Change> = recalled
         .into_iter()

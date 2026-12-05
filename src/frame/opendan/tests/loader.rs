@@ -1869,7 +1869,7 @@ async fn the_jarvis_package_loads_and_answers() {
     assert_eq!(reply.content.content, "你好");
     assert!(reply.meta["delivery_failure_notice"].as_str().unwrap().contains("没能送达"));
     let system = seen.lock().unwrap().clone();
-    assert!(system.contains("primary personal Agent"), "identity is part of the system text");
+    assert!(system.contains("You are the owner's personal Agent"), "identity is part of the system text");
     assert!(system.contains("Your name is jarvis"), "{system}");
     assert!(!system.contains("You are Jarvis"), "the template does not name the instance: {system}");
     assert!(system.contains("This is a one-to-one chat with your owner (bob, DID did:bns:bob)"), "{system}");

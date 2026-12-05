@@ -3,8 +3,8 @@
 //!
 //! Fixed order of the system section (the app prompt cannot replace the first
 //! two parts, S-08):
-//! 1. agent identity (`role.md` + the owner's supplement / `self.md` of the
-//!    AgentRoot)
+//! 1. agent identity (`role.md` + the owner's supplement of the AgentRoot;
+//!    `self.md` is no longer read)
 //! 2. non-overridable constraints (incl. the avoidance rule of §6.7)
 //! 3. application system prompt (`prompt.system_prompt`)
 //! 4. initial context material (`prompt.context`)
@@ -294,14 +294,14 @@ impl SessionAssembler for DefaultAssembler {
         let mut identity = String::new();
         if let Some(f) = &cfg.prompt.frozen {
             // Frozen with the session: the AgentRoot is not read again.
-            for t in [&f.identity.role, &f.identity.self_text] {
-                if !t.trim().is_empty() {
-                    identity.push_str(t.trim());
-                    identity.push_str("\n\n");
-                }
+            // `self_text` of sessions frozen before self.md was turned off
+            // is left out too.
+            if !f.identity.role.trim().is_empty() {
+                identity.push_str(f.identity.role.trim());
+                identity.push_str("\n\n");
             }
         } else if let Some(root) = agent_root {
-            for f in ["role.md", ROLE_SUPPLEMENT_FILE, "self.md"] {
+            for f in ["role.md", ROLE_SUPPLEMENT_FILE] {
                 if let Ok(t) = std::fs::read_to_string(root.join(f)) {
                     if !t.trim().is_empty() {
                         identity.push_str(t.trim());
@@ -524,6 +524,35 @@ struct Blocks {
     runtime_lines: String,
 }
 
+/// The questions a returned sub context asked and their answers, as an
+/// element of their own after its `<process_result>` (prompt review TODO
+/// P1-3): `{element, items: [{question, answer, status}]}`.
+fn clarifications_text(asks: Option<&Value>) -> String {
+    let Some(items) = asks.and_then(|a| a.get("items")).and_then(Value::as_array).filter(|i| !i.is_empty()) else {
+        return String::new();
+    };
+    let element = asks
+        .and_then(|a| a.get("element"))
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or("clarifications");
+    let mut s = format!("<{element}>\n");
+    for i in items {
+        let text = |k: &str| i.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let answer = match text("answer") {
+            a if !a.is_empty() => a,
+            _ => format!("(not answered: {})", i.get("status").map(|s| s.to_string()).unwrap_or_default().trim_matches('"')),
+        };
+        s.push_str(&format!(
+            "<asked>\n<question>{}</question>\n<answer>{}</answer>\n</asked>\n",
+            esc(&text("question")),
+            esc(&answer)
+        ));
+    }
+    s.push_str(&format!("</{element}>\n"));
+    s
+}
+
 impl Blocks {
     fn of(cfg: &SessionConfig, state: &SessionState, m: &InputMaterial) -> Self {
         let mut handover = String::new();
@@ -536,8 +565,9 @@ impl Blocks {
                     .and_then(Value::as_str)
                     .map(|c| format!(" call_id=\"{}\"", escape_xml_attr(c)))
                     .unwrap_or_default();
+                let asks = clarifications_text(r.get("asks"));
                 handover.push_str(&format!(
-                    "<process_result behavior=\"{}\" status=\"{}\"{call}>{}</process_result>\n",
+                    "<process_result behavior=\"{}\" status=\"{}\"{call}>{}</process_result>\n{asks}",
                     escape_xml_attr(r.get("behavior").and_then(Value::as_str).unwrap_or_default()),
                     escape_xml_attr(r.get("status").and_then(Value::as_str).unwrap_or("ok")),
                     r.get("submission")

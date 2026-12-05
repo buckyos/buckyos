@@ -420,6 +420,11 @@ pub struct SessionSection {
     /// A short name of the work (Work sessions created by another session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The LLM usecase its creator chose for it (`create-worksession
+    /// --model`): every run of the session uses it over its behavior's
+    /// `[model] preferred`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub end_condition: EndCondition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -537,6 +542,14 @@ pub struct PromptSection {
     /// runner default (0.30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_target_ratio: Option<f32>,
+    /// A conversation's history between Turns (UI sessions): compressed once
+    /// it passes this many tokens, down to `history_target_tokens`, however
+    /// large the model's window (`agent.toml [session.ui]`; 0: up to the
+    /// window). `None` → runner default ([`crate::runner::RunnerOptions`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_trigger_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_target_tokens: Option<u32>,
 }
 
 impl PromptSection {

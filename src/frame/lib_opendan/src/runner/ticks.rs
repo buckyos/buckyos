@@ -165,7 +165,7 @@ async fn tick_summary(
         format!("Nothing you started is running; no other input came for {quiet}.")
     } else {
         format!(
-            "{} still running, {quiet} since your last reply. New output since you last saw it, if any, is in <<background_context>>.",
+            "{} not finished yet (each line below says how far), {quiet} since your last reply. New output since you last saw it, if any, is in <<background_context>>.",
             running.join(" and ")
         )
     };

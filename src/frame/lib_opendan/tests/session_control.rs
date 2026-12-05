@@ -418,7 +418,7 @@ async fn a_conversation_takes_the_current_prompt_after_its_history_is_compacted(
     assert!(frozen(&sd).identity.role.contains("version one"));
     let llm = ScriptedLlm::new(|req, n| match n {
         0 => text("first answer"),
-        1 => text("The user sent a long request and got the first answer."),
+        1 => text(&json!({ "summary": "The user sent a long request and got the first answer." }).to_string()),
         2 => {
             assert!(system_text(req).contains("version one"), "the run after the compaction still has the old prompt");
             text("second answer")
@@ -505,7 +505,7 @@ async fn a_conversation_back_after_a_long_pause_takes_a_changed_prompt() {
     let sd = env.create_work(spec).await;
     let llm = ScriptedLlm::new(|req, _| {
         if render(&req.messages).contains("history compressor") {
-            return text("The user sent a long request and got an answer.");
+            return text(&json!({ "summary": "The user sent a long request and got an answer." }).to_string());
         }
         text(&format!("answer in {}", if system_text(req).contains("version one") { "one" } else { "two" }))
     });

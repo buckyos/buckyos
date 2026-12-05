@@ -201,7 +201,7 @@ pub fn normalize_tool_name(name: &str) -> String {
     name.trim().to_string()
 }
 
-const HISTORY_COMPACT_CMD_MAX_CHARS: usize = 96;
+const HISTORY_COMPACT_CMD_MAX_CHARS: usize = 120;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -528,9 +528,19 @@ impl AgentToolResult {
             });
         if let Some(first) = tokens.first() {
             self.cmd_name = Some(first.clone());
-            if tokens.len() > 1 {
-                self.cmd_args = Some(tokens[1..].join(" "));
-            }
+            // The arguments are shown as written: splitting them by bash's
+            // rules eats another shell's backslashes (`C:\…`, `$env:X\y`)
+            // and quotes. Only a quoted or escaped name is taken from the
+            // tokens.
+            let raw = cmd_line.trim();
+            self.cmd_args = match raw
+                .strip_prefix(first.as_str())
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                Some(rest) => Some(rest.trim().to_string()),
+                None if tokens.len() > 1 => Some(tokens[1..].join(" ")),
+                None => None,
+            };
         }
         self
     }
@@ -1373,6 +1383,23 @@ mod tests {
         assert!(rendered.contains(format!("line-{:04}", PROMPT_STDIO_MAX_LINES - 1).as_str()));
         assert!(!rendered.contains(format!("line-{:04}", PROMPT_STDIO_MAX_LINES).as_str()));
         assert!(rendered.contains("TRUNCATED FOR ACTION PREVIEW"));
+    }
+
+    /// A command is shown as written (prompt review TODO P1-1): a PowerShell
+    /// line keeps its backslashes and quotes; only a quoted name is unquoted.
+    #[test]
+    fn a_command_line_is_shown_as_written() {
+        let ps = r#"shell Get-Content $env:OPENDAN_AGENT_ROOT\cmd_skills\browser\references\reading-site.md -Encoding UTF8"#;
+        let r = build_builtin_tool_result(json!({}), ps, "exit=0 in 680ms");
+        assert_eq!(r.command_line_text().as_deref(), Some(ps));
+        assert!(r.title.starts_with(r"shell Get-Content $env:OPENDAN_AGENT_ROOT\cmd_skills\browser\"), "{}", r.title);
+        let r = build_builtin_tool_result(json!({}), r#"shell dir "C:\Program Files\x"  'a b'"#, "ok");
+        assert_eq!(r.cmd_args.as_deref(), Some(r#"dir "C:\Program Files\x"  'a b'"#));
+        let r = AgentToolResult::from_details(json!({})).with_cmd_line(r#""my tool" --flag"#);
+        assert_eq!(r.cmd_name.as_deref(), Some("my tool"));
+        assert_eq!(r.cmd_args.as_deref(), Some("--flag"));
+        let r = AgentToolResult::from_details(json!({})).with_cmd_line("status");
+        assert_eq!((r.cmd_name.as_deref(), r.cmd_args.as_deref()), (Some("status"), None));
     }
 
     #[test]

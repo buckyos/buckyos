@@ -48,7 +48,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// The Jarvis package as the AgentRoot.
 fn install_jarvis(env: &Env) {
     let pkg = Path::new(PACKAGE);
-    for f in ["agent.toml", "role.md", "self.md"] {
+    for f in ["agent.toml", "role.md"] {
         std::fs::copy(pkg.join(f), env.agent_root.join(f)).unwrap();
     }
     for d in ["behaviors", "cmd_skills"] {

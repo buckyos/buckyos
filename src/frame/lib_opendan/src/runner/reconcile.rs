@@ -254,7 +254,7 @@ async fn derive_next(
                         .map(|m| m.text_content()),
                 )
             };
-            let mut answer = answer.or_else(|| record.result.as_ref().map(|r| r.raw.clone()));
+            let answer = answer.or_else(|| record.result.as_ref().map(|r| r.raw.clone()));
             // A terminal record has no hand-over left (a hosted run that
             // hands over stays `paused`, see `redo_transfer`): whatever the
             // last step named, the run delivered its result.
@@ -274,17 +274,11 @@ async fn derive_next(
                 .and_then(|h| h.extra.get("reports"))
                 .and_then(|v| serde_json::from_value::<Vec<ReportSubmission>>(v.clone()).ok())
                 .and_then(|r| r.into_iter().find(|r| r.is_end));
-            // A branch's result gets what the host adds to it.
-            if child {
-                if let Some(mut value) = answer
-                    .as_deref()
-                    .and_then(|a| llm_context::json_check::parse_reply(a).ok())
-                    .filter(serde_json::Value::is_object)
-                {
-                    super::reports::complete_reply(sh, run, &mut value).await;
-                    answer = Some(value.to_string());
-                }
-            }
+            // A branch's result gets what the host hands over beside it.
+            let asks = match child {
+                true => super::reports::asks_of(sh, run).await,
+                false => None,
+            };
             let output = if is_ui_reply(&cfg, snapshot, child) && final_report.is_none() {
                 let content = answer.as_deref().unwrap_or_default();
                 let validator = super::reports::ReplyValidator {
@@ -328,6 +322,7 @@ async fn derive_next(
                 final_report,
             );
             next.usage = record.usage.main.clone();
+            next.asks = asks;
             if let Some(output) = output {
                 apply_ui_reply(sh, run, &cfg, &mut next, &output).await;
             }

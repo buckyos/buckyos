@@ -1883,8 +1883,8 @@ Session 侧的库函数（组件提供实现，状态由 Session 保存）：
 
 实现补充（组件阶段）：
 
-- `ObservationState` 另存 `shown`（本 topic 阶段已显露的引用与状态，用于去重；有效性状态变化不被它压掉）、`context_generation`（Fork、压缩、重建后加一，使“未变化”失效）、`resync_required`；`last_query` 另记缓存键（身份、范围、上下文代次）、快照、是否显露过纠正和最早到期时间。`pending` 的引用编码为 `c:<item>`、`p:<sid>:<seq>`、`r:<item>`（待复核）、`q:<sid>:<seq>`（澄清），送出前按当前状态重新推导并重新校验可见性。
-- `set_topic`：标题漂移达到阈值（标题全文词的 Jaccard 距离 ≥ 0.5）视为切换话题，未再次提及的 tag 随之退出，`shown` 清空开始新阶段；只追加 tag 是细化，不清空 `shown`。tag 衰减到 0.05 以下时移除。`resync_required` 时阀门直接走深检索。轻检索在缓存键、快照、话题 revision 都相同、没有显露过纠正、也没有到期项时返回“未变化”。
+- `ObservationState` 另存 `shown`（当前模型上下文里已显露的引用与状态，用于去重；有效性状态变化不被它压掉；只在 Fork、压缩、重建时清空）、`context_generation`（Fork、压缩、重建后加一，使“未变化”失效）、`resync_required`；`last_query` 另记缓存键（身份、范围、上下文代次）、快照、是否显露过纠正和最早到期时间。`pending` 的引用编码为 `c:<item>`、`p:<sid>:<seq>`、`r:<item>`（待复核）、`q:<sid>:<seq>`（澄清），送出前按当前状态重新推导并重新校验可见性。
+- `set_topic`：标题漂移达到阈值（标题全文词的 Jaccard 距离 ≥ 0.5）视为切换话题，未再次提及的 tag 随之退出；切换不清空 `shown`：旧标题下显露的行还在上下文里，再显示一遍只是重复（2026-12-04，提示词 review 后续 TODO P1-2d：一次长对话里同一条 hint 因标题改写被显示了 4 次）。tag 衰减到 0.05 以下时移除。`resync_required` 时阀门直接走深检索。轻检索在缓存键、快照、话题 revision 都相同、没有显露过纠正、也没有到期项时返回“未变化”。
 - `accept_recall`：首次召回或需要重建时采用召回结果的快照；之后的召回不前移快照，让两次之间的已读修订仍经 `observe` 送达，重叠由 `shown` 去重。`observe` 返回 `resync_required` 时，确认只把 Session 标为需要重建，下一次 `set_topic` 走深检索并采用新快照。
 - 已显露过的感知也算“读过即关注”：`observe` 把 `shown` 中的感知引用并入传给 `changes_since` 的 `read_set`（值为 0），这些感知被处置时，即使清理后已不再匹配 topic，也会收到处置标记；清理保留 `tags`。
 - Hint 的来源事件、关系展开与来源视图中的已吸收感知只列调用者可见的部分。

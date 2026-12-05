@@ -96,4 +96,4 @@ max_tool_iterations = 80
 max_consecutive_errors = 4
 
 [model]
-preferred = "llm.chat"
+preferred = "llm.write"

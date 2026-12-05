@@ -179,6 +179,8 @@ struct TierCtx {
     rounds: u64,
     round_of: HashMap<String, u64>,
     results: HashMap<String, (String, ResultMeta, u64)>,
+    /// Why each call was made, as it said (`intent`).
+    intents: HashMap<String, String>,
     /// The command that reads a Turn's original messages again.
     recover: Option<String>,
 }
@@ -194,27 +196,42 @@ impl TierCtx {
             rounds: 0,
             round_of: HashMap::new(),
             results: HashMap::new(),
+            intents: HashMap::new(),
             recover,
         };
+        let mut note_intents = |calls: &[ActionEntry]| {
+            for c in calls {
+                if let Some(i) = c.intent.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+                    ctx.intents.insert(c.call_id.clone(), i.to_string());
+                }
+            }
+        };
+        let mut rounds = 0;
+        let mut results = Vec::new();
         for body in bodies {
             match body {
                 WorklogBody::AssistantMessage { tool_calls, .. } if !tool_calls.is_empty() => {
-                    ctx.rounds += 1
+                    note_intents(tool_calls);
+                    rounds += 1
                 }
-                WorklogBody::Step { .. } => ctx.rounds += 1,
+                WorklogBody::Step { actions, .. } => {
+                    note_intents(actions);
+                    rounds += 1
+                }
                 WorklogBody::ActionResult {
                     call_id,
                     result,
                     meta,
                     turn,
                     ..
-                } => {
-                    ctx.round_of.insert(call_id.clone(), ctx.rounds);
-                    ctx.results
-                        .insert(call_id.clone(), (result.clone(), meta.clone(), *turn));
-                }
+                } => results.push((call_id, rounds, result, meta, *turn)),
                 _ => {}
             }
+        }
+        ctx.rounds = rounds;
+        for (call_id, round, result, meta, turn) in results {
+            ctx.round_of.insert(call_id.clone(), round);
+            ctx.results.insert(call_id.clone(), (result.clone(), meta.clone(), turn));
         }
         ctx
     }
@@ -261,7 +278,7 @@ impl TierCtx {
         };
         let tier = self.tier(call_id);
         if tier != Tier::Full {
-            let short = self.shorten(tier, result, meta, turn);
+            let short = self.shorten(tier, call_id, result, meta, turn);
             if short.len() < result.len() {
                 return (short, None);
             }
@@ -269,7 +286,11 @@ impl TierCtx {
         (result.to_string(), Some(meta.keys()))
     }
 
-    fn shorten(&self, tier: Tier, result: &str, meta: &ResultMeta, turn: u64) -> String {
+    /// A result shown shorter: what was called and why (its title, its
+    /// `intent`), then what came out — its summary when it is one, else the
+    /// opening of the text the model saw (its first line at the title tier),
+    /// since a tool's summary is often a bare status (`exit=0 in 680ms`).
+    fn shorten(&self, tier: Tier, call_id: &str, result: &str, meta: &ResultMeta, turn: u64) -> String {
         let clip = |s: &str, n: usize| -> String {
             let mut out: String = s.chars().take(n).collect();
             if out.len() < s.len() {
@@ -278,14 +299,47 @@ impl TierCtx {
             out
         };
         let nonempty = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
-        let body = match tier {
-            Tier::Summary => nonempty(&meta.summary)
-                .or_else(|| nonempty(&meta.title))
-                .unwrap_or_else(|| clip(result.trim(), SUMMARY_TIER_CHARS)),
-            _ => nonempty(&meta.title)
-                .or_else(|| meta.summary.lines().next().and_then(nonempty))
-                .unwrap_or_else(|| clip(result.trim(), TITLE_TIER_CHARS)),
-        };
+        let summary = nonempty(&meta.summary);
+        let mut lines: Vec<String> = Vec::new();
+        let mut head = nonempty(&meta.title)
+            .or_else(|| summary.as_deref().and_then(|s| s.lines().next()).and_then(nonempty))
+            .unwrap_or_default();
+        if let Some(intent) = self.intents.get(call_id) {
+            head = match head.is_empty() {
+                true => format!("intent: {}", clip(intent, TITLE_TIER_CHARS)),
+                false => format!("{head} — intent: {}", clip(intent, TITLE_TIER_CHARS)),
+            };
+        }
+        if !head.is_empty() {
+            lines.push(head);
+        }
+        let shown = |lines: &[String], s: &str| lines.iter().any(|l| l.contains(s));
+        // A summary of more than a status line says what came out itself.
+        let telling = summary
+            .as_deref()
+            .filter(|s| s.contains('\n') || s.chars().count() > TITLE_TIER_CHARS);
+        match (tier, telling) {
+            (Tier::Summary, Some(s)) => lines.push(s.to_string()),
+            (Tier::Summary, None) => {
+                if let Some(s) = summary.as_deref().filter(|s| !shown(&lines, s)) {
+                    lines.push(s.to_string());
+                }
+                let opening = clip(result.trim(), SUMMARY_TIER_CHARS);
+                if !opening.is_empty() && !shown(&lines, &opening) {
+                    lines.push(opening);
+                }
+            }
+            _ => {
+                let first = result.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+                let first = clip(first, TITLE_TIER_CHARS);
+                if !first.is_empty() && !shown(&lines, &first) {
+                    lines.push(format!("→ {first}"));
+                } else if lines.is_empty() {
+                    lines.extend(summary);
+                }
+            }
+        }
+        let body = lines.join("\n");
         match &self.recover {
             Some(cmd) => format!("{body}\n[shortened; the full result: `{cmd} --turn {turn}`]"),
             None => format!("{body}\n[shortened: call again if you need it in full]"),
@@ -343,11 +397,22 @@ impl HistoryLine {
             prefix_tokens,
             options.history_budget_tokens,
         );
-        Some(Self {
+        // Well below the line that triggers it, also in a small window.
+        let mut line = Self {
             trigger,
-            // Well below the line that triggers it, also in a small window.
             target: line.history_budget.min(trigger / 2),
-        })
+        };
+        // The conversation's own ceiling, below a large window's.
+        let cap = cfg.prompt.history_trigger_tokens.unwrap_or(options.ui_history_trigger_tokens);
+        if cap > 0 && cap < line.trigger {
+            line.trigger = cap.max(MIN_TRIGGER_TOKENS);
+        }
+        let target = cfg.prompt.history_target_tokens.unwrap_or(options.ui_history_target_tokens);
+        if target > 0 {
+            line.target = line.target.min(target);
+        }
+        line.target = line.target.min(line.trigger);
+        Some(line)
     }
 
     /// A fixed budget: what fits it stays, what does not is brought to it.
@@ -533,6 +598,9 @@ struct Render<'a> {
     results: Option<(Pos, String)>,
     results_header: String,
     notes: Option<(Pos, String)>,
+    /// A returned sub context's report, held until it is known whether its
+    /// caller's hand-over shows it: where it goes in `notes`, and the text.
+    done_report: Option<(usize, String)>,
 }
 
 impl<'a> Render<'a> {
@@ -550,6 +618,39 @@ impl<'a> Render<'a> {
             results: None,
             results_header: format!("{}>>", llm_compress::STEP_RESULTS_PREFIX),
             notes: None,
+            done_report: None,
+        }
+    }
+
+    /// A returned sub context's report shows once (prompt review TODO
+    /// P1-2b): in its caller's hand-over (`<process_result>`) when that is
+    /// the next message, else on its outcome line. Notes in between (a Turn
+    /// line) do not decide it.
+    fn settle_done_report(&mut self, next: Option<&WorklogBody>) {
+        if self.done_report.is_none() {
+            return;
+        }
+        let handed_over = match next {
+            Some(WorklogBody::UserMessage { content, .. }) => content.contains("<process_result"),
+            Some(
+                WorklogBody::AssistantMessage { .. }
+                | WorklogBody::Step { .. }
+                | WorklogBody::ReportDelivery { .. }
+                | WorklogBody::ActionResult { .. },
+            )
+            | None => false,
+            Some(_) => return,
+        };
+        let Some((at, report)) = self.done_report.take() else {
+            return;
+        };
+        if handed_over {
+            return;
+        }
+        if let Some((_, text)) = &mut self.notes {
+            if text.is_char_boundary(at) && at <= text.len() {
+                text.insert_str(at, &format!(" {report}"));
+            }
         }
     }
 
@@ -633,6 +734,7 @@ impl<'a> Render<'a> {
     }
 
     fn entry(&mut self, pos: Pos, body: &WorklogBody) {
+        self.settle_done_report(Some(body));
         if let WorklogBody::ActionResult {
             call_id,
             status,
@@ -759,6 +861,7 @@ impl<'a> Render<'a> {
                 kind,
                 next_behavior,
                 report,
+                error,
                 ..
             } => {
                 // A run's normal end, a message it stopped for and the rewrite
@@ -766,20 +869,24 @@ impl<'a> Render<'a> {
                 if matches!(kind.as_str(), "done" | "wait" | "message" | "context_rewritten") {
                     return;
                 }
-                self.note(
-                    pos,
-                    format!(
-                        "[outcome {kind}{}]{}",
-                        next_behavior
-                            .as_ref()
-                            .map(|b| format!(" → {b}"))
-                            .unwrap_or_default(),
-                        report
-                            .as_ref()
-                            .map(|r| format!(" {r}"))
-                            .unwrap_or_default()
-                    ),
+                let line = format!(
+                    "[outcome {kind}{}{}]",
+                    error.as_deref().map(|e| format!(": {e}")).unwrap_or_default(),
+                    next_behavior
+                        .as_ref()
+                        .map(|b| format!(" → {b}"))
+                        .unwrap_or_default()
                 );
+                let report = report.as_deref().filter(|r| !r.trim().is_empty());
+                match report {
+                    Some(r) if kind == "process_done" => {
+                        self.note(pos, line);
+                        let at = self.notes.as_ref().map(|(_, t)| t.len()).unwrap_or_default();
+                        self.done_report = Some((at, r.to_string()));
+                    }
+                    Some(r) => self.note(pos, format!("{line} {r}")),
+                    None => self.note(pos, line),
+                }
             }
             WorklogBody::Created { objective, .. } => {
                 self.note(pos, format!("[created] {objective}"))
@@ -844,6 +951,7 @@ impl<'a> Render<'a> {
     }
 
     fn finish(mut self) -> Rendered {
+        self.settle_done_report(None);
         self.flush_results();
         self.close_calls();
         self.flush_notes();

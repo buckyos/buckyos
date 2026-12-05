@@ -193,7 +193,15 @@ impl Prepared {
     /// The line standing for an error (`None`: there is none).
     pub fn error_line(&self) -> Option<BackgroundLine> {
         self.error.as_ref().map(|e| {
-            BackgroundLine::new(KEY_UNAVAILABLE, format!("memory unavailable: {}", one_line(e, 300)))
+            // Said to the model: what it lacks and that it goes on (prompt
+            // review TODO P1-8); the error itself is in the log.
+            BackgroundLine::new(
+                KEY_UNAVAILABLE,
+                format!(
+                    "memory unavailable: no recalled hints for this input ({}); go on as usual",
+                    one_line(e, 160)
+                ),
+            )
         })
     }
 

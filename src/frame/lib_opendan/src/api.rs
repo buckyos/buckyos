@@ -40,6 +40,9 @@ pub struct SessionSpec {
     /// [`TITLE_MAX_CHARS`]).
     #[serde(default)]
     pub title: Option<String>,
+    /// The LLM usecase the session runs on, over its behaviors' own.
+    #[serde(default)]
+    pub model: Option<String>,
     #[serde(default)]
     pub end_condition: EndCondition,
     #[serde(default)]
@@ -128,6 +131,7 @@ impl SessionSpec {
             origin: None,
             objective: objective.into(),
             title: None,
+            model: None,
             end_condition: EndCondition::default(),
             scope: None,
             input_policy: InputPolicy::Any,
@@ -444,6 +448,7 @@ pub async fn create_session(
             origin: spec.origin.clone(),
             objective: spec.objective.clone(),
             title: spec.title.as_deref().and_then(clip_title),
+            model: spec.model.clone(),
             end_condition: spec.end_condition.clone(),
             scope: spec.scope.clone(),
             input_policy: spec.input_policy,
@@ -508,6 +513,7 @@ pub async fn create_session(
         by: who.to_string(),
         objective: spec.objective.clone(),
         at_ms: crate::now_ms(),
+        model: spec.model.clone(),
     };
     let readme = render_readme(&config);
     // ACL: no file-level ACL exists yet (§1.5); `acl` is recorded only.
@@ -760,6 +766,10 @@ pub struct SubSessionSpec {
     /// Data objects attached to the first message.
     #[serde(default)]
     pub attachments: Vec<(String, Option<String>)>,
+    /// The LLM usecase the sub session runs on (`None`: its behavior's
+    /// model; never inherited from the parent).
+    #[serde(default)]
+    pub model: Option<String>,
     /// Attach an excerpt of the parent's last `n` dialogue records.
     #[serde(default)]
     pub context_recent: usize,
@@ -800,33 +810,105 @@ pub struct SubSessionSpec {
     pub key: Option<String>,
 }
 
-/// Last `n` dialogue records of a session (user / assistant text), oldest
-/// first: a labelled excerpt, not the session's context.
+/// An objective longer than this is logged: it is meant to be one or two
+/// sentences of the result, with the details in the first message.
+pub const OBJECTIVE_NOTE_CHARS: usize = 600;
+
+/// Most a dialogue excerpt carries (prompt review TODO P1-7, Q4: by length,
+/// not by time): the latest records that fit, each cut to
+/// [`EXCERPT_RECORD_CHARS`].
+pub const EXCERPT_MAX_CHARS: usize = 3_000;
+pub const EXCERPT_RECORD_CHARS: usize = 600;
+
+/// Last `n` dialogue records of a session (what the user and the agent said),
+/// oldest first, at most [`EXCERPT_MAX_CHARS`]: a labelled excerpt, not the
+/// session's context. What the host added is left out — background lines,
+/// hand-overs (`<process_result>`), format corrections, control notes — and
+/// of a structured reply only its `reply` text is kept.
 pub fn dialogue_excerpt(sd: &SessionDir, n: usize) -> Result<String> {
     if n == 0 {
         return Ok(String::new());
     }
     let state = sd.state()?;
     let mut lines = Vec::new();
+    let mut used = 0usize;
     let mut r = sd.worklog().reverse(state.worklog.committed_bytes, 0)?;
     while lines.len() < n {
         let Some((_, e)) = r.next_json::<WorklogEntry>()? else {
             break;
         };
         let (role, text) = match e.body {
-            WorklogBody::UserMessage { content, .. } => ("user", content),
-            WorklogBody::AssistantMessage { assistant, .. }
-            | WorklogBody::Step { assistant, .. } => ("assistant", assistant),
+            WorklogBody::UserMessage { content, .. } => ("user", excerpt_user_text(&content)),
+            WorklogBody::AssistantMessage { assistant, .. } => ("assistant", excerpt_reply_text(&assistant)),
+            WorklogBody::Step { assistant, correction: false, .. } => ("assistant", excerpt_reply_text(&assistant)),
             _ => continue,
         };
-        if text.trim().is_empty() {
+        let Some(text) = text else {
             continue;
+        };
+        let mut cut: String = text.chars().take(EXCERPT_RECORD_CHARS).collect();
+        if cut.len() < text.len() {
+            cut.push('…');
         }
-        let cut: String = text.trim().chars().take(600).collect();
-        lines.push(format!("[{role}] {cut}"));
+        let line = format!("[{role}] {cut}");
+        if used + line.len() > EXCERPT_MAX_CHARS && !lines.is_empty() {
+            break;
+        }
+        used += line.len() + 1;
+        lines.push(line);
     }
     lines.reverse();
     Ok(lines.join("\n"))
+}
+
+/// What a person said in an input: without the background block, the
+/// hand-over of a returned sub context and the host's own corrections and
+/// notes (`None`: nothing is left).
+fn excerpt_user_text(content: &str) -> Option<String> {
+    let mut text = content.to_string();
+    for (open, close) in [
+        ("<<background_context>>", "<</background_context>>"),
+        ("<process_result", "</process_result>"),
+        ("<plan_todos", "</plan_todos>"),
+    ] {
+        while let Some(at) = text.find(open) {
+            let end = text[at..].find(close).map(|e| at + e + close.len()).unwrap_or(text.len());
+            text.replace_range(at..end, "");
+        }
+    }
+    let text: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("<context_switch "))
+        .collect();
+    let text = text.join("\n");
+    let host = ["Your reply does not meet the required format", "[control]", "[outcome"];
+    (!text.is_empty() && !host.iter().any(|h| text.starts_with(h))).then_some(text)
+}
+
+/// What the agent said: the `reply` of a structured reply (one without a
+/// reply — a routing decision — says nothing to the user), else the text.
+fn excerpt_reply_text(assistant: &str) -> Option<String> {
+    let text = assistant.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let body = text
+        .strip_prefix("```json")
+        .and_then(|t| t.strip_suffix("```"))
+        .unwrap_or(text)
+        .trim();
+    if body.starts_with('{') {
+        if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(body) {
+            return m
+                .get("reply")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(str::to_string);
+        }
+    }
+    Some(text.to_string())
 }
 
 /// The routing group in force for a session and the session that set it.
@@ -1081,6 +1163,49 @@ async fn check_ready(
 /// call. Refused beyond the parent's `max_sub_sessions` (not finished at the
 /// same time) and `max_session_depth`, and when it is not ready
 /// ([`check_ready`]).
+/// `usecase` is an LLM usecase of the Zone's usecase table with a model
+/// (`routing.usecases`, the caller's own view). Where AICC cannot be asked
+/// (no BuckyOS runtime, AICC unreachable) it is not checked.
+pub async fn check_zone_usecase(usecase: &str) -> Result<()> {
+    let Ok(rt) = buckyos_api::get_buckyos_api_runtime() else {
+        return Ok(());
+    };
+    let table: buckyos_api::RoutingUsecasesResponse = match rt.get_aicc_client().await {
+        Ok(client) => match client
+            .routing_call(
+                buckyos_api::routing_methods::ROUTING_USECASES,
+                &buckyos_api::RoutingUsecasesRequest::default(),
+            )
+            .await
+        {
+            Ok(table) => table,
+            Err(e) => {
+                log::warn!("opendan.work_model.unchecked {usecase}: routing.usecases: {e}");
+                return Ok(());
+            }
+        },
+        Err(e) => {
+            log::warn!("opendan.work_model.unchecked {usecase}: no AICC client: {e}");
+            return Ok(());
+        }
+    };
+    let row = table.rows.iter().find(|r| r.usecase == usecase && !r.removed);
+    match row {
+        None => Err(OpenDanError::InvalidArgument(format!(
+            "--model {usecase}: the Zone has no such usecase (`buckyos ai routing` lists them)"
+        ))),
+        Some(r) if r.api_type != "llm" => Err(OpenDanError::InvalidArgument(format!(
+            "--model {usecase}: an `{}` usecase, not an LLM one",
+            r.api_type
+        ))),
+        Some(r) if r.coverage == buckyos_api::UsecaseCoverage::Uncovered => Err(OpenDanError::InvalidArgument(format!(
+            "--model {usecase}: the Zone has no model for it ({}); the owner chooses one on the AI Center usecase page — or choose another usecase",
+            r.coverage_reason.as_deref().unwrap_or("uncovered")
+        ))),
+        Some(_) => Ok(()),
+    }
+}
+
 pub async fn create_sub_session(
     agent: &dyn AgentStateClient,
     who: &str,
@@ -1200,6 +1325,28 @@ pub async fn create_sub_session(
         // (TODO B4), not the class default (a plan with Todos), unless it
         // asks for a class.
         spec.prompt.behavior = Some(crate::todos::WORK_BEHAVIOR.to_string());
+    }
+    let objective_chars = sub.objective.chars().count();
+    if objective_chars > OBJECTIVE_NOTE_CHARS {
+        // Not refused (prompt review TODO Q3): noted for the prompts' review.
+        log::warn!(
+            "opendan.sub_session.long_objective parent={parent_sid} chars={objective_chars}: the objective is one or two sentences of the result, the details go into --msg"
+        );
+    }
+    spec.model = agent_tool::todo_tools::work_model_arg(sub.model.clone())
+        .map_err(|e| OpenDanError::InvalidArgument(e.to_string()))?;
+    if let Some(model) = &spec.model {
+        if let Some(b) = spec.prompt.behavior.as_deref() {
+            let plan_model = agent_tool::todo_tools::NOT_A_WORK_MODEL[0];
+            if let Some(cfg) = agent.behaviors().get(b).await? {
+                if cfg.model.preferred.as_deref() == Some(plan_model) {
+                    return Err(OpenDanError::InvalidArgument(format!(
+                        "--model {model}: `{b}` is a plan, it runs on {plan_model} and chooses the model of each of its Todos; leave --model out, or create one bounded task with --behavior work_simple"
+                    )));
+                }
+            }
+        }
+        check_zone_usecase(model).await?;
     }
     spec.require_cmd_skills = sub.cmd_skills.is_some();
     spec.prompt.cmd_skills = match &sub.cmd_skills {

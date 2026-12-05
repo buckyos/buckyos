@@ -1345,6 +1345,39 @@ fn create_worksession_requires_a_title_and_cuts_it() {
     assert_eq!(st["entry"]["title"], title.as_str());
 }
 
+/// `--objective` / `--msg` take `@<path>`: a long task is written as full
+/// sentences in a file, not squeezed into a shell argument (prompt review
+/// TODO P1-5); `--model` is checked and kept (§5 M1).
+#[test]
+fn create_worksession_reads_its_texts_from_files() {
+    let cli = Cli::new();
+    let parent = cli.create(&["--objective", "parent work"]);
+    let dir = tempfile::tempdir().unwrap();
+    let task = dir.path().join("task.md");
+    std::fs::write(&task, "Fix the date parser.\n\nC:\\data\\in.csv has 100 rows; keep 3 notes at most.\n").unwrap();
+    let at = format!("@{}", task.display());
+    let create = |args: &[&str]| {
+        let mut all = vec!["create-worksession", "--title", "t", "--report", "none"];
+        all.extend_from_slice(args);
+        parse(cli.command(&all).env("OPENDAN_SESSION_ID", parent.sid()).output().unwrap())
+    };
+    let (code, v, err) = create(&["--objective", "Fix the date parser.", "--msg", &at, "--model", "llm.code", "--key", "k1"]);
+    assert_eq!(code, 0, "{v} {err}");
+    assert_eq!(v["model"], "llm.code");
+    let child = SessionDir::open(v["path"].as_str().unwrap()).unwrap();
+    assert_eq!(child.config().unwrap().session.model.as_deref(), Some("llm.code"));
+    let (code, v, err) = create(&["--objective", &at, "--key", "k2"]);
+    assert_eq!(code, 0, "{v} {err}");
+    let objective = SessionDir::open(v["path"].as_str().unwrap()).unwrap().config().unwrap().session.objective;
+    assert!(objective.contains("C:\\data\\in.csv has 100 rows"), "{objective}");
+    let (code, _, err) = create(&["--objective", "@/no/such/file.md", "--key", "k3"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--objective @/no/such/file.md: cannot read"), "{err}");
+    let (code, _, err) = create(&["--objective", "x", "--model", "gpt-6@openai", "--key", "k4"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--model gpt-6@openai"), "{err}");
+}
+
 /// On Windows the session's `agent-session` is the `xagent` program itself:
 /// PowerShell, `cmd`, `Start-Process` (which would hand a script to its file
 /// association) and a direct process start all run it with its words intact.
