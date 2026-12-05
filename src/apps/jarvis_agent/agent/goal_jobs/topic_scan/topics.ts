@@ -24,7 +24,8 @@
 //               `mode: notes`) or last_at;
 //               null without a paper, or when AI Workspace did not answer
 //     due       issue: {key, at} of the last issue time at or before this run (key `yyyymmdd-hhmm` on the wall clock
-//               of `schedule.timezone`); null for living or without one
+//               of `schedule.timezone`); null for living, without one, or when that time came before following
+//               began (`follow.since`)
 //     next      issue: {key, at} of the next issue time after this run
 //     key       issue: due.key; living: the key an update now takes, `yyyymmdd-hhmm` in UTC of when the newest new
 //               item joined (before the first update: the newest item), null with nothing new
@@ -204,7 +205,9 @@ async function topicOf(thread: Json, deps: Deps, now: number): Promise<Topic> {
     try {
       cron = f.schedule?.cron ? parseCron(f.schedule.cron) : null;
       if (cron) {
-        topic.due = lastIssue(cron, tz, now);
+        // An issue time from before following began is no issue of this Topic: none is due yet.
+        const due = lastIssue(cron, tz, now);
+        topic.due = due && due.at >= (f.since ?? 0) ? due : null;
         topic.next = nextIssue(cron, tz, now);
         topic.key = topic.due?.key ?? null;
       } else errors.push(`schedule: no cron the job reads (${JSON.stringify(f.schedule?.cron ?? null)})`);

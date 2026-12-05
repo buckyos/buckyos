@@ -88,6 +88,9 @@ pub fn error_from_wire(text: &str) -> OpenDanError {
         "session_id_conflict" => OpenDanError::SessionIdConflict(detail("session id conflict: ")),
         "artifact" => OpenDanError::Artifact(detail("artifact error: ")),
         "goal_conflict" => OpenDanError::GoalConflict(detail("goal conflict: ")),
+        "workspace_unavailable" => OpenDanError::WorkspaceUnavailable(
+            detail("workspace unavailable: ").trim_end_matches("; retry later").to_string(),
+        ),
         "goal_budget_exhausted" => {
             OpenDanError::GoalBudgetExhausted(detail("goal budget exhausted: "))
         }

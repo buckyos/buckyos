@@ -1979,6 +1979,99 @@ async fn a_workspace_lost_mid_activation_closes_it_as_failed() {
     h.shutdown().await;
 }
 
+/// The runtime of the workspace is out for a while (switched off, or
+/// registered by another host for a moment): the Goal Session waits instead
+/// of ending, and the activation that came due meanwhile runs once the
+/// runtime is back, in the same session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runtime_out_for_a_while_holds_the_goal_session_instead_of_ending_it() {
+    let env = Env::new();
+    let directory = env.root.join("project");
+    std::fs::create_dir(&directory).unwrap();
+    let ws = env.workspace(&directory).await;
+    let llm = ScriptedLlm::new(|_, _| no_action());
+    let h = hosted(&env, llm.clone());
+    let mut req = goal_req("keep the project tidy");
+    req.schedule.every_secs = Some(SLOT);
+    req.schedule.start_on_create = true;
+    req.scope.workspace = Some(ws.workspace_id.clone());
+    let g = h.agent.goals().create(&req, &owner()).await.unwrap();
+    h.until("activation 1", |h| h.activations(&g.goal_id).len() == 1).await;
+    h.agent.workspaces().set_runtime_available("local", false, "test").await.unwrap();
+    h.clock.advance(SLOT * 1000);
+    for _ in 0..40 {
+        h.tick().await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let state = h.session(&g.goal_id).state().unwrap();
+    assert_ne!(state.run_state, RunState::Finished, "the session waits: {:?}", state.last_error);
+    assert_eq!(h.activations(&g.goal_id).len(), 1, "nothing ran meanwhile");
+    assert!(h.state(&g.goal_id).unwrap().last_error.is_none());
+    h.agent.workspaces().set_runtime_available("local", true, "test").await.unwrap();
+    h.until("activation 2", |h| h.activations(&g.goal_id).len() == 2).await;
+    assert_eq!(h.goal(&g.goal_id).await.session.epoch, 1, "the same session went on");
+    assert_eq!(llm.count(), 2);
+    h.shutdown().await;
+}
+
+/// A Goal Session that ended on its workspace is replaced by the host once
+/// the workspace is usable again. When an epoch the host started ends the
+/// same way soon after, the Goal waits for the user, who is told once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_host_restarts_a_goal_whose_session_lost_its_workspace_once_it_is_back() {
+    let env = Env::new();
+    let directory = env.root.join("project");
+    let moved = env.root.join("moved");
+    std::fs::create_dir(&directory).unwrap();
+    let ws = env.workspace(&directory).await;
+    let llm = ScriptedLlm::new(|_, _| no_action());
+    let h = hosted(&env, llm.clone());
+    let mut req = goal_req("keep the project tidy");
+    req.schedule.every_secs = Some(SLOT);
+    req.schedule.start_on_create = true;
+    req.scope.workspace = Some(ws.workspace_id.clone());
+    let g = h.agent.goals().create(&req, &owner()).await.unwrap();
+    let ended = |h: &Hosted| h.session(&g.goal_id).state().unwrap().run_state == RunState::Finished;
+    h.until("activation 1", |h| h.activations(&g.goal_id).len() == 1).await;
+
+    std::fs::rename(&directory, &moved).unwrap();
+    h.clock.advance(SLOT * 1000);
+    h.until("epoch 1 ended", ended).await;
+    for _ in 0..5 {
+        h.tick().await;
+    }
+    assert_eq!(h.goal(&g.goal_id).await.session.epoch, 1, "not while the workspace is gone");
+    std::fs::rename(&moved, &directory).unwrap();
+    h.clock.advance(61_000);
+    h.until("restarted by the host", |h| h.goal_now(&g.goal_id).session.epoch == 2).await;
+    let changes = h.agent.goals().changes(&g.goal_id, 50).await.unwrap();
+    let restart = changes.iter().rev().find(|c| c.kind == "restarted").expect("a restart change");
+    assert!(restart.reason.as_deref().unwrap().contains("usable again"), "{restart:?}");
+    h.until("an activation of epoch 2", |h| {
+        h.activations(&g.goal_id).iter().any(|a| a.epoch == 2 && a.outcome == ActivationOutcome::Completed)
+    })
+    .await;
+
+    // Lost again soon after: no second restart; the user is told once the
+    // host has waited for the workspace long enough.
+    std::fs::rename(&directory, &moved).unwrap();
+    h.clock.advance(SLOT * 1000);
+    h.until("epoch 2 ended", ended).await;
+    std::fs::rename(&moved, &directory).unwrap();
+    h.clock.advance(61_000);
+    for _ in 0..5 {
+        h.tick().await;
+    }
+    assert_eq!(h.goal(&g.goal_id).await.session.epoch, 2, "the host does not restart an epoch it started that ended soon");
+    let refused = h.sup.goal_activate(&g.goal_id, "meanwhile", "look").await.unwrap_err();
+    assert!(refused.to_string().contains("restart the goal"), "{refused}");
+    assert_eq!(schedule_of(&h, &g.goal_id).ended_notified_epoch, 0, "not told before the wait is over");
+    h.clock.advance(600_000);
+    h.until("told", |h| schedule_of(h, &g.goal_id).ended_notified_epoch == 2).await;
+    assert_eq!(h.goal(&g.goal_id).await.session.epoch, 2);
+    h.shutdown().await;
+}
+
 /// A Goal Session's shell names its Goal in `OPENDAN_GOAL_ID`, as the
 /// Goal's jobs do: the manuals build paths and keys from it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

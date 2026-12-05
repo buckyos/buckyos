@@ -73,6 +73,11 @@ pub enum OpenDanError {
     RuntimeMismatch { bound: String, provided: String },
     #[error("workspace binding invalid: {0}")]
     WorkspaceBindingInvalid(String),
+    /// The workspace is still where its binding says, but the runtime it
+    /// lives on cannot be used right now (switched off, registered by
+    /// another host for a moment): the session waits for it; retry later.
+    #[error("workspace unavailable: {0}; retry later")]
+    WorkspaceUnavailable(String),
     #[error("bind error: {0}")]
     Bind(String),
     #[error("{0}")]
@@ -150,6 +155,7 @@ impl OpenDanError {
             OpenDanError::RuntimeMismatch { .. } => "runtime_mismatch",
             OpenDanError::Bind(_) => "bind_failed",
             OpenDanError::WorkspaceBindingInvalid(_) => "workspace_binding_invalid",
+            OpenDanError::WorkspaceUnavailable(_) => "workspace_unavailable",
             OpenDanError::RecoveryBlocked(_) => "recovery_blocked",
             OpenDanError::Channel(_) => "channel",
             OpenDanError::Llm(_) => "llm",
@@ -169,6 +175,9 @@ impl OpenDanError {
         });
         if let OpenDanError::RecoveryBlocked(b) = self {
             v["recovery"] = serde_json::to_value(b).unwrap_or(Value::Null);
+        }
+        if let OpenDanError::WorkspaceUnavailable(_) = self {
+            v["recoverable"] = Value::Bool(true);
         }
         v
     }

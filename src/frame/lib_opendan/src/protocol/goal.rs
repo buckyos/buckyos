@@ -1412,6 +1412,18 @@ pub struct GoalSchedule {
     /// The row of failed Activations (its start) the user was told about.
     #[serde(default)]
     pub failing_notified_for_ms: u64,
+    /// The epoch whose Goal Session finished while the Goal was active and
+    /// the user was told about: one notice per epoch.
+    #[serde(default)]
+    pub ended_notified_epoch: u64,
+    /// When the host last restarted the Goal by itself (its session had
+    /// lost a workspace that is usable again), and the epoch that started:
+    /// an epoch it started that ends again within the cool-down is not
+    /// restarted by it again.
+    #[serde(default)]
+    pub auto_restarted_at_ms: u64,
+    #[serde(default)]
+    pub auto_restarted_epoch: u64,
     /// A built-in Goal switched off in `agent.toml`: no session, no checks.
     #[serde(default)]
     pub switched_off: bool,
@@ -1443,6 +1455,9 @@ impl GoalSchedule {
             guarantee_posted_for_ms: 0,
             guarantee_posted_for_errors: false,
             failing_notified_for_ms: 0,
+            ended_notified_epoch: 0,
+            auto_restarted_at_ms: 0,
+            auto_restarted_epoch: 0,
             switched_off: false,
             updated_at_ms: 0,
         }

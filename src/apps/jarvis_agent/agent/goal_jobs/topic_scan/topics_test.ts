@@ -225,6 +225,22 @@ Deno.test("an issue Topic: its due and next issue, what is new since the last on
   }
 });
 
+Deno.test("an issue Topic followed after today's issue time: nothing is due until the next one", async () => {
+  const hs = new FakeHomeStation();
+  // Following began at 07:05 in Los Angeles, after the 07:00 issue of the day.
+  hs.threads = [morning({ since: NOW - 5 * 60_000 })];
+  const t = await setUp(hs);
+  try {
+    const topic = (await t.run()).metrics.topics![0];
+    assertEquals([topic.due, topic.key], [null, null]);
+    assertEquals(topic.next, { key: "20261201-0700", at: Date.parse("2026-12-01T15:00:00Z") });
+    const tomorrow = (await t.run(Date.parse("2026-12-01T15:10:00Z"))).metrics.topics![0];
+    assertEquals(tomorrow.due, { key: "20261201-0700", at: Date.parse("2026-12-01T15:00:00Z") });
+  } finally {
+    await t.close();
+  }
+});
+
 Deno.test("a living Topic: the key of an update now, the first update before any, nothing new after one", async () => {
   const hs = new FakeHomeStation();
   const since = NOW - 3 * DAY;

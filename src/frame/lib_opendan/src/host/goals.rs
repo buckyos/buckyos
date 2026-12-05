@@ -32,7 +32,7 @@ use crate::goal_jobs::{JobEnv, JobFiles, JobHost};
 use crate::goal_time::Timetable;
 use crate::protocol::*;
 use crate::session::SessionDir;
-use crate::state::{ActivationQuery, GoalCaller, GoalDeleted, GoalStore};
+use crate::state::{ActivationQuery, GoalCaller, GoalDeleted, GoalRestart, GoalStore};
 use crate::template::GoalDefaults;
 
 use super::maintenance;
@@ -268,6 +268,25 @@ impl ScheduleBackend for LocalScheduleBackend {
 /// paused (a resume that could not be posted at once is retried meanwhile).
 const WAKE_WINDOW_MS: u64 = 600_000;
 
+/// A Goal whose session ended on its workspace: how often the host looks
+/// whether the workspace is usable again (a look writes its record).
+const ENDED_LOOK_MS: u64 = 60_000;
+/// … how long it waits for that before it tells the user.
+const ENDED_TELL_AFTER_MS: u64 = 600_000;
+/// An epoch the host started by itself has to last this long before the host
+/// restarts its Goal again: a session that keeps ending is the user's to
+/// look at.
+const AUTO_RESTART_COOLDOWN_MS: u64 = 3_600_000;
+
+/// A Goal Session of the current epoch seen finished while its Goal is active.
+struct EndedSession {
+    sid: String,
+    /// When this process first saw it (the Goal clock).
+    seen_ms: u64,
+    /// When its workspace was looked at last.
+    looked_ms: Option<u64>,
+}
+
 /// How the host runs Goals.
 #[derive(Clone)]
 pub struct GoalHostOptions {
@@ -362,6 +381,8 @@ pub struct GoalHost {
     main_agent_next: Mutex<Option<std::time::Instant>>,
     /// When the budget of a Goal was read last (pausing its Work).
     budget_checked: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// Goals whose current session finished while they are active.
+    ended: Mutex<std::collections::HashMap<String, EndedSession>>,
     /// The jobs of the Goals.
     pub jobs: Arc<JobHost>,
 }
@@ -387,6 +408,7 @@ impl GoalHost {
             seeded: AtomicBool::new(false),
             main_agent_next: Mutex::new(None),
             budget_checked: Mutex::new(std::collections::HashMap::new()),
+            ended: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -615,6 +637,7 @@ impl GoalHost {
         self.jobs.stop_goal(goal_id);
         self.answers_checked.lock().expect("answers checked").remove(goal_id);
         self.budget_checked.lock().expect("budget checked").remove(goal_id);
+        self.ended.lock().expect("ended sessions").remove(goal_id);
         Ok(deleted)
     }
 
@@ -910,11 +933,9 @@ impl GoalHost {
             }
         };
         if entry.status.run_state == RunState::Finished {
-            return Err(OpenDanError::GoalConflict(format!(
-                "the goal session {sid} of epoch {epoch} finished while the goal is {}; restart the goal for a new context",
-                goal.status.as_str()
-            )));
+            return self.session_ended(sup, goal, &entry).await;
         }
+        self.ended.lock().expect("ended sessions").remove(&goal.goal_id);
         if let Err(e) = self.collect_answers(sup, goal).await {
             self.error(&goal.goal_id, format!("answers: {e}"));
         }
@@ -938,6 +959,111 @@ impl GoalHost {
         // keeps failing.
         self.guarantee(sup, goal, &d, state.as_ref(), now).await?;
         self.scheduled(sup, goal, &d, state.as_ref(), now).await
+    }
+
+    /// The Goal Session of the current epoch finished while the Goal is
+    /// active (it lost its workspace, or it was stopped): nothing would run
+    /// the Goal any more. One that lost a workspace that is usable again is
+    /// restarted by the host, unless the host started that epoch itself less
+    /// than [`AUTO_RESTART_COOLDOWN_MS`] before (no loop); otherwise the user
+    /// is told once per epoch, after [`ENDED_TELL_AFTER_MS`], and the Goal
+    /// waits for a restart. A paused Goal waits as it is.
+    async fn session_ended(&self, sup: &Supervisor, goal: &GoalDefinition, entry: &RegistryEntry) -> Result<()> {
+        if goal.status != GoalStatus::Active {
+            return Ok(());
+        }
+        let agent = sup.host.agent.as_ref();
+        let goals = agent.goals();
+        let now = self.now();
+        let (epoch, sid) = (goal.session.epoch, goal.session.sid.as_str());
+        let seen_ms = {
+            let mut ended = self.ended.lock().expect("ended sessions");
+            let e = ended.entry(goal.goal_id.clone()).or_insert_with(|| EndedSession {
+                sid: sid.to_string(),
+                seen_ms: now,
+                looked_ms: None,
+            });
+            if e.sid != sid {
+                *e = EndedSession { sid: sid.to_string(), seen_ms: now, looked_ms: None };
+            }
+            e.seen_ms
+        };
+        let error = entry.status.last_error.as_ref();
+        let kind = error.and_then(|e| e.get("kind")).and_then(Value::as_str);
+        let message = error.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or_default().trim();
+        let schedule = schedule_of(goals, &goal.goal_id).await?;
+        // An epoch this host started that ended again soon is not restarted
+        // by it again: the cause is still there.
+        let may_restart = schedule.auto_restarted_epoch != epoch
+            || now.saturating_sub(schedule.auto_restarted_at_ms) >= AUTO_RESTART_COOLDOWN_MS;
+        if kind == Some("workspace_binding_invalid") && may_restart && self.workspace_usable(sup, goal, now).await {
+            let reason = format!(
+                "its goal session {sid} ended when its workspace could not be used ({}); the workspace is usable again",
+                message.chars().take(300).collect::<String>()
+            );
+            let restarted = goals
+                .restart(&goal.goal_id, &GoalRestart { reason: reason.clone(), carry_state: false }, &GoalCaller::owner(agent.agent_did()))
+                .await?;
+            let mut schedule = schedule_of(goals, &goal.goal_id).await?;
+            schedule.auto_restarted_at_ms = now;
+            schedule.auto_restarted_epoch = restarted.session.epoch;
+            schedule.updated_at_ms = now;
+            goals.write_schedule(&schedule).await?;
+            self.ended.lock().expect("ended sessions").remove(&goal.goal_id);
+            log::info!("goals: {}: restarted by the host: {reason}", goal.goal_id);
+            return Ok(());
+        }
+        if schedule.ended_notified_epoch >= epoch || now.saturating_sub(seen_ms) < ENDED_TELL_AFTER_MS {
+            return Ok(());
+        }
+        log::warn!(
+            "goals: {}: the goal session {sid} of epoch {epoch} finished while the goal is active ({}); it waits for a restart",
+            goal.goal_id,
+            kind.unwrap_or("no error")
+        );
+        if let Some(notify) = sup.host.notify.clone() {
+            let title = if goal.title.trim().is_empty() { goal.objective.as_str() } else { goal.title.as_str() };
+            let mut text = String::from("Its working session ended, so it does nothing until it is restarted.");
+            if !message.is_empty() {
+                text.push_str(&format!("\n{}", message.chars().take(600).collect::<String>()));
+            }
+            text.push_str("\nRestart it once the cause is fixed, or put it to sleep.");
+            let mut req = crate::notify::NotifySendReq::notice(
+                String::new(),
+                format!("Goal “{}” stopped working", title.chars().take(120).collect::<String>()),
+                text,
+                format!("goal:{}:ended:{epoch}", goal.goal_id),
+            );
+            req.source = Some(self.goal_source(sup, goal, None).await);
+            let id = notify.send(req).await?.notify_id;
+            log::info!("goals: {}: the user was told its session ended ({id})", goal.goal_id);
+        }
+        let mut schedule = schedule_of(goals, &goal.goal_id).await?;
+        schedule.ended_notified_epoch = epoch;
+        schedule.updated_at_ms = now;
+        goals.write_schedule(&schedule).await
+    }
+
+    /// The Goal's workspace is there and its runtime usable (looked at once
+    /// per [`ENDED_LOOK_MS`]; a Goal without one has nothing to wait for).
+    async fn workspace_usable(&self, sup: &Supervisor, goal: &GoalDefinition, now: u64) -> bool {
+        let Some(id) = goal.scope.workspace.as_deref() else {
+            return true;
+        };
+        {
+            let mut ended = self.ended.lock().expect("ended sessions");
+            let Some(e) = ended.get_mut(&goal.goal_id) else {
+                return false;
+            };
+            if e.looked_ms.is_some_and(|t| now.saturating_sub(t) < ENDED_LOOK_MS) {
+                return false;
+            }
+            e.looked_ms = Some(now);
+        }
+        matches!(
+            sup.host.agent.workspaces().check(id).await,
+            Ok(r) if r.lifecycle == WorkspaceLifecycle::Active && r.availability == WorkspaceAvailability::Available
+        )
     }
 
     /// The user is told once that a Goal keeps failing (its prompts' own way
@@ -1366,9 +1492,27 @@ impl Supervisor {
                 goal.status.as_str()
             )));
         }
-        if let Some(g) = &self.goals {
-            // Its session exists before anything is posted to it.
-            g.tick_one(self, goal_id).await?;
+        let Some(g) = &self.goals else {
+            return Ok(goal);
+        };
+        // Its session exists before anything is posted to it (the host may
+        // have restarted the Goal for a new one meanwhile).
+        g.tick_one(self, goal_id).await?;
+        let goal = self
+            .host
+            .agent
+            .goals()
+            .get(goal_id)
+            .await?
+            .ok_or_else(|| OpenDanError::NotFound(format!("goal {goal_id}")))?;
+        let entry = self.host.agent.sessions().lookup(&goal.session.sid).await?;
+        if entry.is_some_and(|e| e.status.run_state == RunState::Finished) {
+            return Err(OpenDanError::GoalConflict(format!(
+                "the goal session {} of epoch {} finished while the goal is {}; restart the goal for a new context",
+                goal.session.sid,
+                goal.session.epoch,
+                goal.status.as_str()
+            )));
         }
         Ok(goal)
     }

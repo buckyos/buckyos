@@ -327,6 +327,15 @@ pub async fn resolve_workspace(
     }))
 }
 
+/// The runtime was removed from the agent for good. A registry that cannot be
+/// read says nothing: the caller waits and looks again.
+async fn runtime_retired(agent: &dyn crate::state::AgentStateClient, runtime_id: &str) -> bool {
+    matches!(
+        agent.runtimes().lookup(runtime_id).await,
+        Ok(Some(r)) if r.lifecycle == RuntimeLifecycle::Retired
+    )
+}
+
 pub async fn verify_workspace(
     agent: &dyn crate::state::AgentStateClient,
     cfg: &SessionConfig,
@@ -353,13 +362,26 @@ pub async fn verify_workspace(
                     OpenDanError::Busy { .. } | OpenDanError::LeaseLost(_) => e,
                     _ => invalid(e.to_string()),
                 })?;
-            if record.location != binding.location
-                || record.runtime_host != binding.runtime_host
-                || binding.runtime_host != native_host_id()
-                || record.location_revision != binding.location_revision
-                || record.lifecycle != WorkspaceLifecycle::Active
-                || record.availability != WorkspaceAvailability::Available
+            let unmoved = record.location == binding.location
+                && record.runtime_host == binding.runtime_host
+                && binding.runtime_host == native_host_id()
+                && record.location_revision == binding.location_revision
+                && record.lifecycle == WorkspaceLifecycle::Active;
+            // Its runtime out for a while (switched off, registered by another
+            // host for a moment) is no reason to end the session: it waits.
+            // Only a retired runtime is gone for good.
+            if unmoved
+                && record.availability == WorkspaceAvailability::RuntimeUnavailable
+                && !runtime_retired(agent, &record.location.runtime_id).await
             {
+                return Err(OpenDanError::WorkspaceUnavailable(format!(
+                    "workspace {}: its runtime `{}` cannot be used now{}",
+                    binding.workspace_id,
+                    record.location.runtime_id,
+                    record.last_error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+                )));
+            }
+            if !unmoved || record.availability != WorkspaceAvailability::Available {
                 return Err(invalid(format!(
                     "workspace {} no longer matches location revision {} ({:?}, {:?})",
                     binding.workspace_id,

@@ -388,7 +388,13 @@ pub(super) async fn verify_workspace_admission(sh: &Arc<Shared>) -> Result<()> {
                 "session workspace configuration changed".into(),
             ));
         }
-        crate::runtime::verify_workspace(sh.agent(), &cfg).await?;
+        // Inside a run nothing waits: a runtime lost in the middle ends the
+        // session as a moved workspace does (a Goal's host restarts it once
+        // the workspace is usable again).
+        crate::runtime::verify_workspace(sh.agent(), &cfg).await.map_err(|e| match e {
+            OpenDanError::WorkspaceUnavailable(m) => OpenDanError::WorkspaceBindingInvalid(m),
+            e => e,
+        })?;
         if let Some(binding) = sh.dir.binding_opt()? {
             if binding.workspace != cfg.workspace_binding
                 || Some(binding.workdir.as_str()) != sh.deps.runtime.config().workdir.as_deref()
