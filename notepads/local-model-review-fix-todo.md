@@ -1,6 +1,6 @@
 # 本地模型 Review 修复 TODO
 
-日期：2026-12-04。代码基线 buckyos `53171995d`，websdk `80e7333`，cyfs-ndn `9b64939`。状态：12-04 两轮全部实施并提交；ext-model-loader 1.0.0 发布、`local-models` 签发、本机 Zone DV 见 §7 末尾；§7.1 有第二轮新的待裁决。
+日期：2026-12-04。代码基线 buckyos `53171995d`，websdk `80e7333`，cyfs-ndn `9b64939`。状态：12-04 两轮全部实施、提交并推送；ext-model-loader 1.0.0 已发布，线上 `local-models` 已签发（2027-01-04 到期），本机 Zone 已清理并做了 DV（§7 末尾）；§7.1 有第二轮新的待裁决。
 
 来源：12-04 对本地模型八个提交（`82fb52479`、`4938aea9e`、`bd47a86d2`、`f62efe3fa`、`cc7f698ce`、`8950929e2`、`cdf2995c0`、`f120f2cc1`）的 review，按三条线看：用户（选、装、在 AICC 里可见、在任务里用）、运维（引擎和权重的构建、打包、上传、发布）、内核（调度器怎样启动一个模型实例）。
 
@@ -535,6 +535,14 @@
 - 12-04 合跑（协调者，各组都改完以后）：`cargo test -p buckyos-api local_models` 23 过、`ext_tools` 36 过 2 忽略；`-p node_daemon model_runtime` 40 过 4 忽略；`-p scheduler` 115 过 2 忽略 + 21 过；`-p control_panel` 296 过 1 忽略；`-p config_feed` 全过；`-p aicc` 1011 过；`-p local_models` 56 过；`cargo check --workspace --tests` 通过（新出现的警告都在这次没改的文件里）。Desktop 的 `pnpm check` 和安装器、本地模型的 e2e 见上面 E2 一条。共 96 个文件（4 个新文件），未提交。
 - 12-04 第二轮合跑（协调者，五个执行者都完成后）：`cargo check --workspace --tests` 通过（警告都在没改的文件里，如 aicc `settings/mod.rs`）；`cargo test -p buckyos-api` 513 过 3 忽略（另 5 个测试目标全过）；`-p node_daemon model_runtime` 42 过 4 忽略；`-p scheduler` 119 + 21 过、0 忽略；`-p local_models` 58 过（连跑 5 次）；`-p control_panel` 296 过 1 忽略；`-p config_feed` 全过；`-p aicc` 1016 过。Python：`.github/scripts` 66、`model_apps` 9、`ext-model-loader` 13 全过。websdk：`pnpm build` 重建 `dist/`、`cli/dist/`；`check:cli`、`test:cli` 226 过 3 忽略、`test:cli-conformance` 过；`jest` 1708 过 1 失败（`file_meta.test.ts` 读仓库外 `../../media_samples` 的 `dk10000.pdf`，没改过的文件）。Desktop：`pnpm check` 过；`playwright.aicc.config.ts` 55 过 1 失败（已知无关的 `aicc-usage.spec.ts`）；`settings.config-feed`、`settings.ext-tools`、`app-installer-real` 25 过；datamodel 30 过。中文稿 `aios-overview.md`、`kernel-scheduler.md`、`flow-scheduler-loop.md` 改了，英文、法文译文按 `harness/SKILLS/doc-translate` 只改对应段落，`doc_translations.py check` 全部 current。
 
+- 12-04 提交与推送（owner 答复 6“发布一下”）：websdk `0404a42`（pikg 闭包忽略名单）、`a7c3a3a`（AICC profile、重建 `dist/`）；cyfs-ndn `2fd158e`；buckyos `deca0f82f`（CI：钉 action、ext-core/ext-fonts 发布）、`1551d63e6`（本 TODO 的实现）、`e8b989a50`（引擎包条目）。
+- 12-04 发布 ext-model-loader 1.0.0：在 `1551d63e6` 上 dispatch `ext-model-loader.yml`（`publish=true`），run 47453274661 四个作业全过（引擎表与下载、打包、node_daemon 用 CPU 构建跑最小模型、发布），release `ext-model-loader-v1.0.0` 带五个平台的 tar.gz、`.pikg`、gcc-10 源码和 `manifest.json`。产物 `ext-model-loader-feed-item` 提交为 `model_apps/engine_packages/ext-model-loader.engine_package.json`，`config-feed lock` 后 `cargo test -p local_models feed` 9 过；`ext_tools.py resolve` 通过（build-all 之前卡在这一步）。R2 上 linux-x86_64 包的 sha256（`caad5527…`）和本机 `prepare_ext_tools.py` 打的种子相同：打包可复现。
+- 12-04 aimeta：`ndn-dir-serve` 换成 cyfs-ndn `2fd158e` 的 musl 静态版（旧的备份在 `/root/backups/aimeta-models/ndn-dir-serve.20261203`），重启后 `build_model_apps.py verify` 六个模型全 ok。网关 `/etc/aimeta/gateway*.yaml` 的 `public_feed` 加了两行 `/local-models/stable/snapshot.jwt`、`/local-models/items/*.json` → `call-server feed`（备份在 `/root/backups/aimeta-gateway-config/20261204/`），建了 `/srv/aimeta/feed/local-models/{stable,items}`（`aimeta-cyfs`，0750）；重启后 aicc 快照、`/ndn/` 照常 200。
+- 12-04 签发线上 `local-models`：按 config_feed §8.6（`check-lock` → `build` → `sign --namespace local-models` → `verify`），7 项（6 个模型 App + ext-model-loader 引擎包），`iat` 1796430627（2026-12-05T00:30:27Z），`exp` 1799022627（2027-01-04，30 天，到期前要重签）；上传时远端确认原来没有快照再原子 `mv`。公网下载整份发布后 `verify` 通过，快照和 7 个条目与暂存逐字节相同。
+- 12-04 本机 DV 环境清理（test.buckyos.io）：部署前 Zone 已坏，verify-hub 从 13:06 起每次都报 `Key not exist: devices/verify-hub/doc`，所有登录被拒；`uv run buckyos-build.py` + 不带参数的 `uv run start.py` 重新部署后恢复。节点因 ext-llm 也声明了 `llama-cpu` 拒绝种子（`seed failed: ext-llm already declares the online item llama-cpu`）；`ext_tools.set_desired {id: "ext-llm", enabled: false}` 后节点移除 ext-llm、从种子装上 ext-model-loader 1.0.0。本机构建产物 `src/rootfs/bin/ext-tools/` 里改名前留下的 ext-llm 1.1.0（清单项和 tar）删了：`prepare_ext_tools.py` 只在 ext-core 变了时重写种子清单，别的开发机要跑一次 `prepare_ext_tools.py --force`。`ext_tools.check_feed`：Zone 收到线上签发（发布者 `did:web:buckyos.org`、`snapshot_iat` 与公网一致），1.0.0 和种子同版本，记为已处理、不重装。
+- 12-04 本机真实 Zone DV：`hardware.get` 报 `model_node: ood1`；引擎 `llama-cpu` 来自 ext-model-loader、`probe: usable`。U9：devtest 直接 `chat qwen3.5-4b@local`，冷启动 16.5 s 成功（之前留下的失败记录随这次请求清除）。K12：`unload` 后立刻再请求，18.9 s 成功（不是卡到 600 s 加载超时）。K4：卸载重绑后预留按实测（4337）。U9(b)：`routing.usecase.set {target: "zone", usecase: "embedding.text", profile: "local_first"}` 后这个用途的默认路由从 `gemini-embedding-001@gemini-default` 换成 `qwen3-embedding-0.6b@local`，`profile_source: zone`；`target: "user"` 带 profile 报 `invalid_request`；`clear: ["profile"]` 后恢复原样。embedding、reranker、tts-0.6b 三个模型“立即加载”10–15 s 就绪，再卸载。Desktop `tests/dv/local-models.spec.ts`（只读：列表、硬件、安装器对话框、App 管理、桌面）1 过，安装器显示“Signed by did:web:buckyos.org via the official model feed”。新调度器一轮约 5 s，和之前相同，没有新的告警。DV 结束时：4B 就绪（空闲后自己停），另三个停着，没有 failed。
+- 没验证的：K6（引擎以 root 运行，没有 sudo 密码杀不掉）；K3、U1 的部署进度、U3（这台机器没 GPU，`llama-cpu` 已下载，没有要下载的引擎构建；没装新模型）；O12 的自动升级（线上和种子都是 1.0.0，没有更新的版本可升）；U10；Windows、macOS 节点。
+
 ### 7.1 待 owner（12-04）
 
 **owner 12-04 的答复**（按下面“要裁决的”编号，对应关系由协调者整理）：
@@ -573,6 +581,9 @@
 5. **滚动 tag**（O7，未改未验）：`ext-core-latest`、`agent-daemon-latest` 仍用 `git push --force` 移动；推 tag 的提交不在任何分支上时，可能遇到 ext-model-loader 那次同样的 403。只在 main 的提交上推发布 tag 可以避开。
 6. **ext-fonts 上传后不查 R2**：`r2-upload-action` 遇到 HTTP 412 会跳过文件、步骤照样成功；ext-core、ext-model-loader 上传后有 `resolve` 能发现，ext-fonts 没有，要等 build-all 才暴露。可以给 ext-fonts 加一步 `resolve`。
 
+7. **过时的失败原因**（本机 DV 看到）：按设计“启动失败带原因进 failed，下次成功启动时清除”。本机 Zone 装上 ext-model-loader 以后，没再被请求的模型一直显示红色 Failed 和“ext-model-loader is not installed on this node”，直到有人用它或点“立即加载”。要不要在原因已经不成立时清掉（比如节点的引擎状态从不可用变成可用时），还是保持现在这样？
+8. **ext-model-loader 1.0.0 的 Windows/macOS 发布包没有实跑过**：发布作业只在 Linux 上跑了真实引擎；mlx-serve 的一致性检查要在 Mac 上手工跑（工作流注释里写了）。
+
 我替 owner 做了、请过目的取舍：
 
 - U4 第 2 点选了“安装器拒绝第二个变体”（`model_variant_installed`），理由见 §7。
@@ -594,4 +605,4 @@
 - U9(b)：profile 来自 admin 的根或上级目录策略时 `profile_source` 也报 `zone`，这时“使用内置设置”发出的 clear 不改变什么；和上层锁冲突报 `policy_denied`；没锁的 `strict_local` 仍可被请求的 `profile` 改掉（原有行为）；界面文案“调度方式”“仅本地”。
 - D 顺带看到、没改的通用行为：运行中的 Zone 里 RBAC 和每个节点的网关配置约每 30 秒重新生成一次（节点信息里有内存占用）；模型每次启动、停止、涨内存都会把节点的 `gateway_config`、`gateway_info` 用同样的内容重写一次。
 
-**没做的验证**：没有在真实 Zone 上跑任何一项。本机 Zone 装的是 ext-llm 1.1.0，部署这一版会让共用这个 Zone 的会话都用不了本地模型，除非同时本地打一个 ext-model-loader 包导入、停用 ext-llm。建议在 PVE 的测试 Zone 上做（或 ext-model-loader 1.0.0 发布后）：U9（AICC 接受 0 价和策略写入，新 Zone 里 owner 能直接用本地模型）、U1（部署进度和失败在模型页上）、K3/K6/K12（真实引擎的失败、崩溃重启、探活）、U3（部署中卸载）、O12（本机测试源发 1.0.1，“立即检查”后节点装上，模型停下再起用新引擎）。
+**真实 Zone 验证**：见 §7 末尾的本机 DV 一条；没验证的 K6、K3、U1 部署进度、U3、O12 自动升级、U10 要 GPU 机器或下一个版本（例如 PVE 测试 Zone，或本机测试源发 1.0.1，config_feed §9）。
