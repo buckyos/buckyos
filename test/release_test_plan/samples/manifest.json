@@ -1,0 +1,621 @@
+{
+ "about": "样本集清单（计划 §5.4）。build.py 据此准备样本，rtp.py samples 据此检查。real: 的样本从 --real 指定的真实素材目录取。",
+ "files": [
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/pdf/text.pdf",
+   "what": "文字版 PDF，几页，能选中文字（冒烟、MSG）",
+   "source": "repo:src/frame/nfs_server/tests/fixtures/preview/pages.pdf"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/pdf/text-cn.pdf",
+   "what": "文字版 PDF，10 页以内，中文正文、一张图片、一张表格（WS）",
+   "source": "soffice:S-DOC/office/report-cn.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/pdf/scanned.pdf",
+   "what": "扫描版 PDF：每页是图片，没有文字层（最好是真实扫描件）",
+   "source": "real:scanned.pdf",
+   "fallback": "scanpdf:S-DOC/pdf/text-cn.pdf"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/pdf/password.pdf",
+   "what": "带密码的 PDF，密码 buckyos",
+   "source": "pdfpass:S-DOC/office/report-cn.docx",
+   "password": "buckyos"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/report-cn.docx",
+   "what": "中文 Word：多级标题、正文、列表、一张表格、一张图片",
+   "source": "real:report-cn.docx",
+   "fallback": "gen:report-cn"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/report-cn.doc",
+   "what": "同上，doc 格式",
+   "source": "soffice:S-DOC/office/report-cn.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/report-cn.odt",
+   "what": "同上，odt 格式",
+   "source": "soffice:S-DOC/office/report-cn.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/report-cn.rtf",
+   "what": "同上，rtf 格式",
+   "source": "soffice:S-DOC/office/report-cn.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/sales.xlsx",
+   "what": "一个工作表，表头一行、30 行，有文本、数字、日期列（数据和 sales.csv 相同）",
+   "source": "gen:sales-xlsx",
+   "rows": 30,
+   "seed": 1
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/sales.xls",
+   "what": "同上，xls 格式",
+   "source": "soffice:S-DOC/office/sales.xlsx",
+   "note": "要 LibreOffice Calc"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/sales.ods",
+   "what": "同上，ods 格式",
+   "source": "gen:sales-ods",
+   "rows": 30,
+   "seed": 1
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/slides-cn.pptx",
+   "what": "中文 PPT，5 页以上：标题页、图片页、表格页",
+   "source": "real:slides-cn.pptx",
+   "fallback": "gen:slides-cn"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/slides-cn.ppt",
+   "what": "同上，ppt 格式",
+   "source": "soffice:S-DOC/office/slides-cn.pptx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/slides-cn.odp",
+   "what": "同上，odp 格式",
+   "source": "soffice:S-DOC/office/slides-cn.pptx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/broken.docx",
+   "what": "真实的 docx 截掉后半截：开头还是 zip，内容不完整",
+   "source": "truncate:S-DOC/office/report-cn.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/text/sales.csv",
+   "what": "UTF-8 CSV，表头一行、30 行，单元格里没有逗号和换行",
+   "source": "gen:sales",
+   "rows": 30,
+   "seed": 1
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/text/notes-cn.md",
+   "what": "中文 Markdown：标题、列表、代码块、表格",
+   "source": "gen:text",
+   "content": "# 会议笔记\n\n## 决定\n\n- 下个月上线\n- 预算还差财务确认\n\n## 代码\n\n```python\nprint('你好')\n```\n\n## 预算\n\n| 项目 | 负责人 | 预算 |\n| --- | --- | --- |\n| 需求调研 | 林 | 4827 |\n| 原型设计 | 王 | 12000 |\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/text/plain.txt",
+   "what": "中文纯文本",
+   "source": "gen:text",
+   "content": "这是一份纯文本文件。\n第二行：BuckyOS 发布前测试。\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/text/中文说明.txt",
+   "what": "文件名和内容都是中文，放进 zip 测中文文件名",
+   "source": "gen:text",
+   "content": "压缩包里的中文文件名要正常显示。\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/ebook/book.epub",
+   "what": "epub 电子书",
+   "source": "repo:src/frame/nfs_server/tests/fixtures/preview/book.epub"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/folder/readme.txt",
+   "what": "带文件夹的消息用（MSG-16）：顶层一个文件",
+   "source": "gen:text",
+   "content": "文件夹里的说明文件。\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/folder/sub/notes.txt",
+   "what": "同上：子文件夹里一个文件",
+   "source": "gen:text",
+   "content": "子文件夹里的笔记。\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/archive/中文文件名.zip",
+   "what": "zip，里面有中文文件名",
+   "source": "zip:S-DOC/text/中文说明.txt,S-DOC/text/notes-cn.md,S-DOC/folder"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/archive/bundle.tar.gz",
+   "what": "tar.gz",
+   "source": "targz:S-DOC/text/plain.txt,S-DOC/folder"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/archive/bundle.7z",
+   "what": "7z",
+   "source": "7z:S-DOC/text/plain.txt,S-DOC/folder",
+   "format": "7z",
+   "note": "要 7z（p7zip-full / 7-Zip）或 bsdtar"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/archive/password.zip",
+   "what": "带密码的 zip，密码 buckyos",
+   "source": "zipcrypto:S-DOC/text/plain.txt,S-DOC/text/notes-cn.md",
+   "password": "buckyos"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/unknown.xyz",
+   "what": "产品不支持的格式：应说明不支持并可以下载",
+   "source": "gen:random",
+   "bytes": 4096
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/photo.jpg",
+   "what": "手机拍的照片，最好带 EXIF 方向标记（例如 6，竖拍）",
+   "source": "real:photo.jpg",
+   "fallback": "ffmpeg:-f lavfi -i testsrc=size=1600x1200:rate=1 -frames:v 1 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/landscape.jpg",
+   "what": "横幅 jpg，8 MiB 以内",
+   "source": "real:landscape.jpg",
+   "fallback": "ffmpeg:-f lavfi -i testsrc2=size=1920x1080:rate=1 -frames:v 1 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/screenshot.png",
+   "what": "带透明区域的 png，宽高不相等",
+   "source": "ffmpeg:-f lavfi -i color=c=0x3366cc@0.6:s=1280x720,format=rgba -frames:v 1 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/animated.gif",
+   "what": "动图",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=320x240:rate=10:duration=2 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/picture.webp",
+   "what": "webp",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=800x600:rate=1 -frames:v 1 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/picture.avif",
+   "what": "AVIF",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=800x600:rate=1 -frames:v 1 -c:v libaom-av1 -still-picture 1 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/picture.tiff",
+   "what": "TIFF",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=800x600:rate=1 -frames:v 1 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/vector.svg",
+   "what": "SVG",
+   "source": "gen:text",
+   "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"200\"><rect width=\"400\" height=\"200\" fill=\"#eef\"/><circle cx=\"100\" cy=\"100\" r=\"60\" fill=\"#36c\"/><text x=\"190\" y=\"110\" font-size=\"28\">矢量图 SVG</text></svg>\n"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/raw.dng",
+   "what": "相机 RAW（DNG）",
+   "source": "real:raw.dng",
+   "fallback": "repo:src/frame/nfs_server/tests/fixtures/preview/raw.dng"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/iphone-hdr.heic",
+   "what": "iPhone 实拍的 HDR HEIC 照片",
+   "source": "real:iphone-hdr.heic",
+   "fallback": "repo:src/frame/nfs_server/tests/fixtures/preview/hdr_pq.heic"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/image/iphone-portrait.heic",
+   "what": "iPhone 竖拍的 HEIC 照片（文件名里有 portrait）",
+   "source": "real:iphone-portrait.heic",
+   "fallback": "repo:src/frame/nfs_server/tests/fixtures/preview/portrait_grid.heic"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/audio/song.mp3",
+   "what": "mp3，带标题和艺术家标签",
+   "source": "ffmpeg:-f lavfi -i sine=frequency=440:duration=20 -metadata title=RTP-Song -metadata artist=BuckyOS -c:a libmp3lame {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/audio/tone.wav",
+   "what": "wav",
+   "source": "ffmpeg:-f lavfi -i sine=frequency=523:duration=10 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/audio/tone.flac",
+   "what": "flac",
+   "source": "ffmpeg:-f lavfi -i sine=frequency=587:duration=10 {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/audio/tone.m4a",
+   "what": "m4a（AAC）",
+   "source": "ffmpeg:-f lavfi -i sine=frequency=659:duration=10 -c:a aac {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/audio/tone.ogg",
+   "what": "ogg（Vorbis）",
+   "source": "ffmpeg:-f lavfi -i sine=frequency=698:duration=10 -c:a libvorbis {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/video/clip.mp4",
+   "what": "H.264/AAC 短视频，10 秒",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=1280x720:rate=30:duration=10 -f lavfi -i sine=frequency=440:duration=10 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/video/clip.mkv",
+   "what": "mkv",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=1280x720:rate=30:duration=10 -f lavfi -i sine=frequency=440:duration=10 -c:v libx264 -pix_fmt yuv420p -c:a libvorbis -shortest {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/video/clip.avi",
+   "what": "avi",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=640x360:rate=25:duration=10 -f lavfi -i sine=frequency=440:duration=10 -c:v mjpeg -q:v 5 -c:a libmp3lame -shortest {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/video/clip.webm",
+   "what": "webm（VP9/Opus）",
+   "source": "ffmpeg:-f lavfi -i testsrc=size=1280x720:rate=30:duration=10 -f lavfi -i sine=frequency=440:duration=10 -c:v libvpx-vp9 -b:v 1M -c:a libopus -shortest {out}"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/video/iphone-hevc.mov",
+   "what": "iPhone 拍的 HEVC MOV 视频，不到 32 MiB",
+   "source": "real:iphone-hevc.mov",
+   "fallback": "repo:src/frame/nfs_server/tests/fixtures/preview/hevc_aac.mov"
+  },
+  {
+   "set": "S-MEDIA",
+   "path": "S-MEDIA/video/iphone-portrait.mov",
+   "what": "iPhone 竖拍的 HEVC MOV 视频",
+   "source": "real:iphone-portrait.mov",
+   "fallback": "repo:src/frame/nfs_server/tests/fixtures/preview/portrait_hevc.mov"
+  },
+  {
+   "set": "S-BIG",
+   "path": "S-BIG/big-2g.bin",
+   "what": "2 GB 随机内容",
+   "source": "gen:random",
+   "bytes": 2147483648
+  },
+  {
+   "set": "S-BIG",
+   "path": "S-BIG/small-5000",
+   "what": "5,000 个小文件，共约 1 GB，分在 d00～d09 十个子文件夹",
+   "source": "gen:smallfiles",
+   "count": 5000,
+   "bytes": 1073741824,
+   "kind": "dir"
+  },
+  {
+   "set": "S-BIG",
+   "path": "S-BIG/deep",
+   "what": "10 层目录 level01/…/level10，最底层一个 bottom.txt",
+   "source": "gen:deep",
+   "levels": 10,
+   "kind": "dir"
+  },
+  {
+   "set": "S-BIG",
+   "path": "S-BIG/names",
+   "what": "一层文件，名字带中文、连续空格、emoji、超长名、#&%、重音字母、以点开头、以点结尾",
+   "source": "gen:names",
+   "kind": "dir"
+  },
+  {
+   "set": "S-BIG",
+   "path": "S-BIG/convert-hevc.mov",
+   "what": "200 MB 以上、HEVC 编码的 MOV，浏览器不能直接播放",
+   "source": "ffmpeg:-f lavfi -i testsrc2=size=1920x1080:rate=30:duration=180 -f lavfi -i sine=frequency=440:duration=180 -c:v libx265 -b:v 10M -tag:v hvc1 -c:a aac -shortest {out}",
+   "minBytes": 209715200
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/image/scene.png",
+   "what": "粉色花朵、岩石和绿叶",
+   "source": "repo:test/jarvis_media_dv/assets/image_primary.png"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/image/mountain.png",
+   "what": "蓝天、山地和盘山公路",
+   "source": "repo:test/jarvis_media_dv/assets/image_secondary.png"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/image/text.png",
+   "what": "只有一行字 BUCKYOS-DV-4827",
+   "source": "repo:test/jarvis_media_dv/assets/image_ocr.png"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/audio/speech_zh.wav",
+   "what": "中文人声“今天的测试编号是四八二七”",
+   "source": "repo:test/jarvis_media_dv/assets/audio_speech.wav"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/audio/sfx.wav",
+   "what": "蜂鸣、敲击和底噪，没有人声",
+   "source": "repo:test/jarvis_media_dv/assets/audio_sfx.wav"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/video/flower.mp4",
+   "what": "粉色花朵轻轻摆动，4 秒",
+   "source": "repo:test/jarvis_media_dv/assets/video_fresh.mp4"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/video/flower.vtt",
+   "what": "字幕，含 AICC-SUBTITLE-2468",
+   "source": "repo:test/jarvis_media_dv/assets/video_subtitle.vtt"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.md",
+   "what": "AICC-DOC-7319，负责人 Lin，预算 4827",
+   "source": "repo:test/jarvis_media_dv/assets/document_facts.md"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.html",
+   "what": "AICC-FIXTURE-7319",
+   "source": "repo:test/aicc_test/fixtures/facts.html"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.xlsx",
+   "what": "A1 AICC-FIXTURE-7319，B1 4827",
+   "source": "repo:test/aicc_test/fixtures/facts.xlsx"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.csv",
+   "what": "AICC-FIXTURE-7319、Lin、4827",
+   "source": "repo:test/aicc_test/fixtures/facts.csv"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.pdf",
+   "what": "AICC-FIXTURE-7319 owner Lin budget 4827",
+   "source": "repo:test/aicc_test/fixtures/facts.pdf"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.docx",
+   "what": "同上",
+   "source": "repo:test/aicc_test/fixtures/facts.docx"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.pptx",
+   "what": "AICC-FIXTURE-7319",
+   "source": "repo:test/aicc_test/fixtures/facts.pptx"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/doc/facts.epub",
+   "what": "AICC-FIXTURE-7319",
+   "source": "repo:test/aicc_test/fixtures/facts.epub"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/archive/mixed.zip",
+   "what": "含 AICC-ZIP-8642 的中英文文档、CSV、图片和空目录",
+   "source": "repo:test/jarvis_media_dv/assets/archive_mixed.zip"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/archive/encrypted.zip",
+   "what": "带加密标志的 zip",
+   "source": "repo:test/aicc_test/fixtures/zip_encrypted_flag.zip"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/text/long_article.md",
+   "what": "一万多字的中文长文",
+   "source": "repo:doc/zh_CN/system-services.md"
+  },
+  {
+   "set": "S-LLM",
+   "path": "S-LLM/long/zh-docs.pdf",
+   "what": "数百页的长 PDF：doc/zh_CN 的文章按文件名顺序拼起来",
+   "source": "gen:concat-pdf",
+   "glob": "doc/zh_CN/*.md"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-native.wav",
+   "what": "执行的人用母语清楚地问一个问题，5～15 秒，16 位 PCM 单声道",
+   "source": "real:question-native.wav"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-native.txt",
+   "what": "第一行是 question-native.wav 里的问题，第二行起是应当答出的内容",
+   "source": "real:question-native.txt"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-en.wav",
+   "what": "用英文清楚地问一个问题，5～15 秒，16 位 PCM 单声道",
+   "source": "real:question-en.wav"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-en.txt",
+   "what": "第一行是问题，第二行起是应当答出的内容",
+   "source": "real:question-en.txt"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-noisy.wav",
+   "what": "被背景噪音盖住、听不清的一条提问，16 位 PCM 单声道",
+   "source": "real:question-noisy.wav"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-noisy.txt",
+   "what": "本来想问的内容（期望 Agent 说没听清）",
+   "source": "real:question-noisy.txt"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/passage-en.wav",
+   "what": "执行的人朗读 ai-ext.md 里「我的声音」那段英文，30 秒以内，16 位 PCM 单声道",
+   "source": "real:passage-en.wav"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/script-native.txt",
+   "what": "约一分钟的母语口播文字稿（AI-53）",
+   "source": "real:script-native.txt"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/script-en.txt",
+   "what": "约一分钟的英文口播文字稿（AI-53）",
+   "source": "real:script-en.txt"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/mic.wav",
+   "what": "脚本默认的假麦克风声音（Chromium --use-file-for-fake-audio-capture），一段中文人声；要别的声音时设 RTP_FAKE_AUDIO",
+   "source": "repo:test/jarvis_media_dv/assets/audio_speech.wav"
+  },
+  {
+   "set": "S-PIKG",
+   "path": "S-PIKG/Z1/rtp-lianliankan-0.1.0.pikg",
+   "what": "用 Z1 所有者的身份打包的连连看（samples/pikg/lianliankan），步骤见 sys.md 的 SYS-25.1",
+   "source": "manual"
+  },
+  {
+   "set": "S-PIKG",
+   "path": "S-PIKG/Z1/rtp-note-0.1.0.pikg",
+   "what": "用 Z1 所有者的身份打包的便签（samples/pikg/static-page），步骤见 sys.md 的 SYS-26.1",
+   "source": "manual"
+  },
+  {
+   "set": "S-PIKG",
+   "path": "S-PIKG/Z2/rtp-lianliankan-0.1.0.pikg",
+   "what": "用 Z2 所有者的身份打包的连连看（samples/pikg/lianliankan），步骤见 sys.md 的 SYS-25.1",
+   "source": "manual"
+  },
+  {
+   "set": "S-PIKG",
+   "path": "S-PIKG/Z2/rtp-note-0.1.0.pikg",
+   "what": "用 Z2 所有者的身份打包的便签（samples/pikg/static-page），步骤见 sys.md 的 SYS-26.1",
+   "source": "manual"
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/project",
+   "what": "一个项目文件夹：需求 Word、报价表、会议纪要（纪要里有“预算还差某人确认”，报价表里有对应金额），另加十几份不同主题的文件；其中“去年的报价”某一页写了保修期",
+   "source": "real:project",
+   "kind": "dir"
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/photos",
+   "what": "30 张以上、多个主题的照片",
+   "source": "real:photos",
+   "kind": "dir"
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/study",
+   "what": "一份孩子的学习材料：试卷、错题、老师评语",
+   "source": "real:study",
+   "kind": "dir"
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/sales/sales-1.csv",
+   "what": "第一份销售数据",
+   "source": "gen:sales",
+   "rows": 200,
+   "seed": 11
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/sales/sales-2.csv",
+   "what": "第二份销售数据，结构与第一份相同",
+   "source": "gen:sales",
+   "rows": 200,
+   "seed": 12
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/deck.pptx",
+   "what": "一份真实的 PPT",
+   "source": "real:deck.pptx",
+   "fallback": "soffice:S-DOC/office/slides-cn.pptx"
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/trip-chat.txt",
+   "what": "一段真实的出游群聊：两三个地点、集合时间，有一句会改变页面的话（例如“这次各付各的，照片按地点收”）",
+   "source": "real:trip-chat.txt"
+  },
+  {
+   "set": "S-STORY",
+   "path": "S-STORY/big.pdf",
+   "what": "数百 MB、上千页的 PDF",
+   "source": "real:big.pdf",
+   "minBytes": 104857600
+  }
+ ]
+}

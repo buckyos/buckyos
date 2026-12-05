@@ -62,6 +62,7 @@ pub fn records() -> Vec<(&'static str, Value)> {
             tunnel: None,
             context: false,
             trigger: None,
+            transcript: None,
         },
     )
     .unwrap();

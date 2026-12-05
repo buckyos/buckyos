@@ -1561,7 +1561,10 @@ async fn resolve_resource(
 }
 
 /// What the content says, unless it only says "zip" and the name says more
-/// (office documents); then the name, the declared type and the caller's hint.
+/// (office documents), or names a video container while the name or the
+/// declared type says audio (a recording: the header of an MP4 or WebM file
+/// does not tell its tracks); then the name, the declared type and the
+/// caller's hint.
 fn named_media_mime(
     head: &[u8],
     name: Option<&str>,
@@ -1569,8 +1572,17 @@ fn named_media_mime(
     hint: Option<String>,
 ) -> Option<String> {
     let by_name = name.and_then(|n| mime_from_path_extension(Path::new(n)));
+    let audio = by_name
+        .iter()
+        .chain(declared.iter())
+        .find(|m| is_audio_mime(m))
+        .cloned();
     sniff_mime(head)
         .filter(|m| !is_archive_mime(m) || by_name.is_none())
+        .map(|m| match &audio {
+            Some(audio) if is_video_mime(&m) => audio.clone(),
+            _ => m,
+        })
         .or(by_name)
         .or_else(|| declared.clone().filter(|m| m != "application/octet-stream"))
         .or(hint)
@@ -3670,6 +3682,14 @@ mod tests {
             Some("application/vnd.openxmlformats-officedocument.presentationml.presentation")
         );
         assert_eq!(named_media_mime(zip, None, None, None).as_deref(), Some("application/zip"));
+        let m4a = b"\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00";
+        assert_eq!(named_media_mime(m4a, Some("memo.m4a"), None, None).as_deref(), Some("audio/mp4"));
+        assert_eq!(named_media_mime(m4a, Some("clip.mp4"), None, None).as_deref(), Some("video/mp4"));
+        let webm = b"\x1a\x45\xdf\xa3\x9fB\x86\x81\x01";
+        assert_eq!(
+            named_media_mime(webm, Some("voice.webm"), Some("audio/webm".to_string()), None).as_deref(),
+            Some("audio/webm")
+        );
         assert_eq!(
             named_media_mime(b"%PDF-1.7", Some("a.bin"), Some("text/plain".to_string()), None).as_deref(),
             Some("application/pdf")

@@ -28,7 +28,7 @@ use opendan::records::{self, AgentRecords, LocalRecords, ZoneRecords};
 use opendan::service::Access;
 use opendan::objects::NamedStoreObjects;
 use opendan::tasks::ZoneTaskService;
-use opendan::ui::ZoneMailService;
+use opendan::ui::{ZoneMailService, ZoneSpeechService};
 
 const USAGE: &str = "\
 opendan — Agent Loader
@@ -335,6 +335,7 @@ async fn zone_env(args: &Args) -> Result<LoaderEnv> {
         },
         kevent,
         mail: Some(Arc::new(ZoneMailService)),
+        speech: Some(Arc::new(ZoneSpeechService)),
         tasks: Some(Arc::new(ZoneTaskService)),
         objects: Some(Arc::new(NamedStoreObjects)),
         notify: Some(Arc::new(opendan::notify::ZoneNotify {
@@ -415,6 +416,7 @@ async fn dev_env(args: &Args) -> Result<LoaderEnv> {
         waker: Arc::new(PollWaker),
         kevent: None,
         mail: None,
+        speech: None,
         tasks: None,
         objects: None,
         notify: Some(notify),

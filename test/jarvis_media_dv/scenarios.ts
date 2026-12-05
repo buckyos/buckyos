@@ -4,6 +4,8 @@ export type AssetKey =
   | "image_ocr"
   | "audio_sfx"
   | "audio_speech"
+  | "voice_webm"
+  | "voice_m4a"
   | "video_fresh"
   | "video_subtitle"
   | "document_facts"
@@ -42,6 +44,11 @@ export interface ScenarioStep {
   prompt: string;
   attachment?: AssetKey;
   attachments?: AssetKey[];
+  /**
+   * Send the step's only attachment as MessageHub sends a voice note: no
+   * text, the recording under its file name, `voice` in the message's meta.
+   */
+  voice?: { fileName: string; durationMs: number };
   replyToStep?: string;
   expect: StepExpectation;
   maxWaitMs?: number;
@@ -269,6 +276,8 @@ export const ASSET_ENV: Record<AssetKey, string> = {
   image_ocr: "JARVIS_DV_IMAGE_OCR_ID",
   audio_sfx: "JARVIS_DV_AUDIO_SFX_ID",
   audio_speech: "JARVIS_DV_AUDIO_SPEECH_ID",
+  voice_webm: "JARVIS_DV_VOICE_WEBM_ID",
+  voice_m4a: "JARVIS_DV_VOICE_M4A_ID",
   video_fresh: "JARVIS_DV_VIDEO_FRESH_ID",
   video_subtitle: "JARVIS_DV_VIDEO_SUBTITLE_ID",
   document_facts: "JARVIS_DV_DOCUMENT_FACTS_ID",
@@ -291,6 +300,8 @@ export const ASSET_FILE: Record<AssetKey, string> = {
   image_ocr: "assets/image_ocr.png",
   audio_sfx: "assets/audio_sfx.wav",
   audio_speech: "assets/audio_speech.wav",
+  voice_webm: "assets/voice_note.webm",
+  voice_m4a: "assets/voice_note.m4a",
   video_fresh: "assets/video_fresh.mp4",
   video_subtitle: "assets/video_subtitle.vtt",
   document_facts: "assets/document_facts.md",
@@ -313,6 +324,8 @@ export const ASSET_LABEL: Record<AssetKey, string> = {
   image_ocr: "image/png",
   audio_sfx: "audio/wav",
   audio_speech: "audio/wav",
+  voice_webm: "audio/webm",
+  voice_m4a: "audio/mp4",
   video_fresh: "video/mp4",
   video_subtitle: "text/vtt",
   document_facts: "text/markdown",
@@ -335,6 +348,8 @@ export const ASSET_DESCRIPTION: Record<AssetKey, string> = {
   image_ocr: "包含唯一文字 BUCKYOS-DV-4827 的图片",
   audio_sfx: "只有蜂鸣、敲击或环境音效且完全没有人声的短音频",
   audio_speech: "清晰朗读“今天的测试编号是四八二七”的短音频",
+  voice_webm: "同一句话的 WebM/Opus 录音，Chrome 和 Android 录语音条的格式",
+  voice_m4a: "同一句话的 M4A/AAC 录音，Safari 和 iPhone 录语音条的格式",
   video_fresh: "用户上传的 CC0 花朵 MP4，并非当前 Provider 生成的视频",
   video_subtitle: "带时间码和事实码 AICC-SUBTITLE-2468 的确定性 WebVTT 字幕",
   document_facts: "包含唯一事实码 AICC-DOC-7319 和结构化项目数据的 Markdown 文档",
@@ -447,6 +462,32 @@ export const SCENARIOS: Scenario[] = [
       },
     ],
   },
+  ...([
+    ["voice_note_webm", "voice_webm", "voice-20261204-101500.webm", "WebM/Opus（Chrome、Android）"],
+    ["voice_note_m4a", "voice_m4a", "voice-20261204-101502.m4a", "M4A/AAC（Safari、iPhone）"],
+  ] as const).map(([id, asset, fileName, format]): Scenario => ({
+    id,
+    suite: "smoke",
+    title: `语音条提问：${format}`,
+    purpose: "验证 MessageHub 发给 Agent 的语音条在投递前被转写成文字，Agent 把它当作用户说的话处理。",
+    requiredAssets: [asset],
+    steps: [
+      {
+        id: "speak",
+        prompt: "",
+        attachment: asset,
+        voice: { fileName, durationMs: 3533 },
+        expect: { textRequired: true },
+        review: ["回复针对语音里说的话，而不是说收到了一个音频或视频文件"],
+      },
+      {
+        id: "recall",
+        prompt: "我上一条语音里说的测试编号是多少？只回答编号。",
+        expect: { textRequired: true, textAny: ["四八二七", "4827"] },
+        review: ["编号来自语音条的转写"],
+      },
+    ],
+  })),
   {
     id: "speech_roundtrip",
     suite: "smoke",

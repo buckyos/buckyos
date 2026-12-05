@@ -873,7 +873,10 @@ fn plain_msg(m: &MessageView, prefix: Option<String>) -> String {
     for a in &m.attachments {
         let name = a.name.clone().unwrap_or_default();
         let target = a.path.clone().unwrap_or_else(|| a.obj_id.clone());
-        s.push_str(&format!("[attachment {} \"{name}\" -> {target}]\n", a.media));
+        match &a.voice {
+            Some(_) => s.push_str(&format!("[{} -> {target}]\n", super::input_view::media_label(a))),
+            None => s.push_str(&format!("[attachment {} \"{name}\" -> {target}]\n", a.media)),
+        }
     }
     s
 }
@@ -969,5 +972,44 @@ impl SessionAssembler for BehaviorAssembler {
             crate::state::freeze_behavior(&mut next, agent.behaviors(), b).await?;
         }
         Ok((&next != cfg).then_some(next))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::input_view::{message_view, InputItem};
+
+    #[test]
+    fn a_voice_note_reads_as_a_voice_message_line_in_a_chat() {
+        let from = parse_did("did:bns:bob").unwrap();
+        let to = parse_did("did:bns:jarvis").unwrap();
+        let mut msg = text_msg(&from, &to, "");
+        let obj_id = format!("cyfile:{}", "c3".repeat(32));
+        msg.content.refs.push(ndn_lib::RefItem {
+            role: ndn_lib::RefRole::Input,
+            target: ndn_lib::RefTarget::DataObj {
+                obj_id: ndn_lib::ObjId::new(&obj_id).unwrap(),
+                uri_hint: None,
+            },
+            label: Some("voice-20261204-101500.webm".into()),
+        });
+        let line = |msg: &ndn_lib::MsgObject, heard: Option<&str>| {
+            let delivery = MsgDelivery { transcript: heard.map(str::to_string), ..Default::default() };
+            let m = SessionMsg { msg: msg.clone(), delivery };
+            let item = InputItem::Msg(message_view("k", 1, &m, "did:bns:jarvis"));
+            chat_inputs(&InputView::new("on_input", 1, vec![item]), false, None)
+        };
+        assert_eq!(
+            line(&msg, None),
+            format!("[attachment video \"voice-20261204-101500.webm\" -> {obj_id}]")
+        );
+        msg.meta.insert("voice".into(), json!({"duration_ms": 75_400}));
+        assert_eq!(line(&msg, None), format!("[voice message 1:15 -> {obj_id}]"));
+        // Transcribed by the host: the words, then the recording they came from.
+        assert_eq!(
+            line(&msg, Some("what is on today")),
+            format!("what is on today\n[voice message 1:15, transcribed -> {obj_id}]")
+        );
     }
 }

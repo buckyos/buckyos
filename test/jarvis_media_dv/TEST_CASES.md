@@ -10,6 +10,7 @@
 | `image_ocr` | 含 `BUCKYOS-DV-4827` 的图片 | OCR/媒体理解路由 | 回复包含唯一文字 | 没有被额外 OCR 失败覆盖 |
 | `image_edit` | 花朵图片 + 添加大黄蜂 | edit_image、附件回传 | 返回 image Named Object | 编辑对象、位置、背景正确 |
 | `audio_sfx` | 无人声音效，随后要求转写 | 音频描述与 ASR 可信度 | 有文本且不含已知幻觉句 | 判断为非语音，保持不确定性 |
+| `voice_note_webm`、`voice_note_m4a` | 语音条（没有文字，消息带 `voice`），随后问语音里的编号 | 宿主在投递前转写（`delivery.transcript`），Agent 把文字当作用户说的话，不必再调工具；WebM 和 M4A 两种录音容器 | 有文本终态；追问的回复包含编号 | 回复针对语音内容，而不是说收到了一个音频或视频文件 |
 | `speech_roundtrip` | 清晰语音，随后合成上一句 | ASR → 历史引用 → TTS | 包含编号并返回 audio | 合成语音内容与转写一致 |
 | `image_to_video` | 图片 + 4 秒动画要求 | gen_video --first-frame（video.generate 首帧条件）、长任务、语言 | 返回 video Named Object | 视频选图正确、终态中文 |
 | `archive_process_and_repack` | 文档媒体混合 ZIP | 安全解包、事实提取、重新打包 | 固定事实码和 ZIP 附件 | 输出清单与内容可读 |

@@ -126,7 +126,7 @@ agent_tool llm_understand_media --media <json | locator> [--goal <text>] [option
 - **chunk id 与只有 msg-center 才能读的附件**：没有可用的 FileObject 或 NDM 读权限，工具读出字节后按本地内容处理。
 - **禁止作为长期 history 引用**：`Base64 { mime, data_base64 }`——一旦写回主干 `tool_result`，base64 永久驻留 history，违背本设计的核心收益。`llm_understand_media` 在写回时**必须**剔除 inline base64。详见 §6.1。
 - **MIME 来源**：模型路由必须基于媒体 MIME / media kind，而不是仅基于 `obj_id`。
-  - `NamedObject`：头部 magic sniff（识别为归档但文件名有更具体的类型时不采用）→ 文件名扩展名 → FileObject meta 的 `mime_type`（`application/octet-stream` 不算）→ 调用方 `mime_hint`。
+  - `NamedObject`：头部 magic sniff（识别为归档但文件名有更具体的类型时不采用；识别为视频容器（MP4、WebM）而文件名或 FileObject meta 说是音频时按音频，容器头部分不出只有音轨的录音，如 `.m4a`）→ 文件名扩展名 → FileObject meta 的 `mime_type`（`application/octet-stream` 不算）→ 调用方 `mime_hint`。
   - `local_file`：`mime_hint` → 扩展名 → sniff。
   - `Url`：`ResourceRef.mime_hint` → `media.mime_hint` → sniff → URL 文件名的扩展名。当前不读 HTTP `Content-Type`。
   - `Base64`：自带 `mime`。

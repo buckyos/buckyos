@@ -31,7 +31,7 @@ use crate::records::{self, AgentRecords};
 use crate::rootfs::{self, RootIdentity};
 use crate::service::{Access, LoaderInfo, ModuleStatus, StateService, SERVICE_PATH, WEB_API_PATH};
 use crate::tasks::{owner_of, CancelBridge, TaskService, TurnTasks};
-use crate::ui::{MailService, MsgCenterSink, OutboundTexts, UiModule};
+use crate::ui::{MailService, MsgCenterSink, OutboundTexts, SpeechService, UiModule};
 
 /// The AgentSpec this process hosts the agent of.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +70,9 @@ pub struct LoaderEnv {
     pub kevent: Option<Arc<KEventClient>>,
     /// `None`: no msg-center (development host); ui rules stay idle.
     pub mail: Option<Arc<dyn MailService>>,
+    /// `None`: no speech recognition; a voice note reaches its session as
+    /// a recording, without what is said in it.
+    pub speech: Option<Arc<dyn SpeechService>>,
     /// `None`: no TaskMgr (development host); Turns get no task.
     pub tasks: Option<Arc<dyn TaskService>>,
     /// `None`: no NamedStore (development host); report artifacts stay
@@ -423,6 +426,7 @@ impl Loader {
                     &env.settings,
                     env.records.clone(),
                     mail.clone(),
+                    env.speech.clone(),
                     env.channels.clone(),
                     supervisor.clone(),
                     env.agent_root.join("sessions"),

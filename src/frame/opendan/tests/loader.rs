@@ -31,7 +31,7 @@ use opendan::loader::{Loader, LoaderEnv, SpecRef};
 use opendan::records::{self, AgentRecords, LocalRecords};
 use opendan::service::{Access, SERVICE_PATH, WEB_API_PATH};
 use opendan::tasks::{NewTask, TaskService, TaskView};
-use opendan::ui::MailService;
+use opendan::ui::{MailService, SpeechService};
 use serde_json::{json, Value};
 
 #[cfg(unix)]
@@ -298,6 +298,25 @@ impl MailService for Mail {
     }
 }
 
+/// Speech recognition as far as the tunnel uses it.
+#[derive(Default)]
+struct Speech {
+    /// What is heard in a recording (by its id); any other recording fails.
+    says: Mutex<std::collections::BTreeMap<String, String>>,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl SpeechService for Speech {
+    async fn transcribe(&self, recording: &ObjId, _trace: &str) -> Result<Option<String>, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        match self.says.lock().unwrap().get(&recording.to_string()) {
+            Some(heard) => Ok(Some(heard.clone())),
+            None => Err("speech recognition is not available".into()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct FakeTask {
     id: String,
@@ -418,6 +437,7 @@ struct World {
     root: PathBuf,
     queue: PathBuf,
     mail: Arc<Mail>,
+    speech: Arc<Speech>,
     /// `Some`: the Loader has a task service.
     tasks: Option<Arc<Tasks>>,
     /// The agent's settings / profile / info records.
@@ -466,6 +486,7 @@ impl World {
             root,
             _tmp: tmp,
             mail: Arc::new(Mail::default()),
+            speech: Arc::new(Speech::default()),
             tasks: None,
             records: Arc::new(LocalRecords::memory()),
             settings: AgentSettings::default(),
@@ -522,6 +543,7 @@ impl World {
             waker: Arc::new(PollWaker),
             kevent: None,
             mail: Some(self.mail.clone()),
+            speech: Some(self.speech.clone()),
             tasks: self.tasks.clone().map(|t| t as Arc<dyn TaskService>),
             objects: None,
             notify: self
@@ -1673,6 +1695,124 @@ async fn a_full_session_queue_holds_the_inbox() {
     })
     .await;
     assert!(!w.mail.sent().is_empty());
+    loader.shutdown().await;
+}
+
+/// A voice note: `voice` and its recording, no text.
+fn voice(from: &str, recording: &str) -> MsgObject {
+    let mut msg = chat(from, "");
+    msg.content.refs.push(ndn_lib::RefItem {
+        role: ndn_lib::RefRole::Input,
+        target: ndn_lib::RefTarget::DataObj {
+            obj_id: ObjId::new(recording).unwrap(),
+            uri_hint: None,
+        },
+        label: Some("voice-20261204-101500.webm".into()),
+    });
+    msg.meta.insert("voice".into(), json!({"duration_ms": 3533, "waveform": []}));
+    msg
+}
+
+/// A voice note is transcribed before it is delivered: the session reads
+/// what was said and keeps the recording; without a transcript it gets the
+/// recording alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voice_note_reaches_its_session_as_what_was_said() {
+    let w = World::new();
+    let llm = Llm::new(|req, _| format!("got: {}", last_user(req)));
+    let loader = w.start(llm).await;
+    let session = format!("dm:{BOB}");
+    let heard = format!("cyfile:{}", "c3".repeat(32));
+    let unheard = format!("cyfile:{}", "d4".repeat(32));
+    w.speech.says.lock().unwrap().insert(heard.clone(), "what is on today".into());
+
+    let said = voice(BOB, &heard);
+    w.mail.deliver(&session, said.clone());
+    until("the transcribed note is answered", || w.mail.sent().len() == 1).await;
+    let reply = w.mail.sent()[0].1.content.content.clone();
+    assert!(
+        reply.contains(&format!("what is on today\n[voice message 0:04, transcribed -> {heard}]")),
+        "{reply}"
+    );
+    assert_eq!(w.speech.calls.load(Ordering::SeqCst), 1);
+
+    // The message object is delivered as it was sent (its key is still its
+    // ObjId); the words are in its delivery layer.
+    assert_eq!(
+        w.mail.sent()[0].1.thread.reply_to.as_ref().unwrap().to_string(),
+        msg_key(&said)
+    );
+
+    // No transcript: the recording alone, for the session to listen to.
+    w.mail.deliver(&session, voice(BOB, &unheard));
+    until("the other note is answered", || w.mail.sent().len() == 2).await;
+    let reply = w.mail.sent()[1].1.content.content.clone();
+    assert!(reply.contains(&format!("[voice message 0:04 -> {unheard}]")), "{reply}");
+    assert!(!reply.contains("transcribed"), "{reply}");
+    assert_eq!(w.speech.calls.load(Ordering::SeqCst), 2);
+
+    // Typed messages are never sent to speech recognition.
+    w.mail.deliver(&session, chat(BOB, "typed"));
+    until("the typed message is answered", || w.mail.sent().len() == 3).await;
+    assert_eq!(w.speech.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(w.mail.unread(), 0);
+    loader.shutdown().await;
+}
+
+/// A voice note waiting at a full session queue is transcribed once, however
+/// many scans find it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_voice_note_is_transcribed_once() {
+    let w = World::new();
+    let gate = Arc::new(AtomicBool::new(false));
+    let g = gate.clone();
+    let llm = Llm::new(move |_, n| {
+        // The worker is handed over while the model waits, so the timers of
+        // this test go on.
+        tokio::task::block_in_place(|| {
+            while !g.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        format!("answer {n}")
+    });
+    let loader = w.start(llm).await;
+    let session = format!("dm:{BOB}");
+    let heard = format!("cyfile:{}", "c3".repeat(32));
+    w.speech.says.lock().unwrap().insert(heard.clone(), "what is on today".into());
+    let total = MAX_PENDING_INPUTS + 12;
+    for _ in 0..total {
+        w.mail.deliver(&session, voice(BOB, &heard));
+    }
+    let route = MailboxAddress::new(parse_did(AGENT).unwrap(), Some(session.clone()))
+        .unwrap()
+        .to_string();
+    let ui = loader.ui.clone().unwrap();
+    let held = || {
+        ui.status()
+            .inboxes
+            .iter()
+            .any(|i| i.route_key == route && i.held.as_deref().is_some_and(|h| h.contains("input_full")))
+    };
+    // The model is released before anything is asserted: a failed check
+    // must not leave it waiting.
+    let started = Instant::now();
+    while !held() && started.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let was_held = held();
+    let scans = ui.status().scans;
+    while ui.status().scans < scans + 3 && started.elapsed() < Duration::from_secs(40) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let rescanned = ui.status().scans >= scans + 3;
+    // Posted notes were heard; the one at the full queue at most once more.
+    let (calls, unread) = (w.speech.calls.load(Ordering::SeqCst), w.mail.unread());
+    gate.store(true, Ordering::SeqCst);
+    assert!(was_held && rescanned, "held: {was_held}, scanned again: {rescanned}");
+    assert!(calls <= total - unread + 1, "{calls} transcriptions for {} posted notes", total - unread);
+    until("everything delivered", || w.mail.unread() == 0).await;
+    assert_eq!(w.speech.calls.load(Ordering::SeqCst), total, "every note once");
     loader.shutdown().await;
 }
 

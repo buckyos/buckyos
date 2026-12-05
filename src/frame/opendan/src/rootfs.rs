@@ -50,20 +50,38 @@ fn is_empty_dir(dir: &Path) -> Result<bool> {
     }
 }
 
-/// Make `agent_root` the AgentRoot of `identity`. An AgentRoot recorded as
-/// another agent's, or an earlier agent's of the same name, is moved to
-/// `<parent>/.archived/<name>-<ms>` (returned) and a new one is started:
-/// nothing is inherited from it. A directory nobody claimed yet (prepared
-/// by hand) is taken as it is.
-/// Moves an AgentRoot aside. In a container the AgentRoot is its own bind mount
-/// (renaming it is EBUSY, moving out of it EXDEV): its content is copied to
-/// `target` and then removed, the mount point itself stays.
-fn archive_root(agent_root: &Path, target: &Path) -> std::io::Result<()> {
-    match fs::rename(agent_root, target) {
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::ResourceBusy | std::io::ErrorKind::CrossesDevices) => {
-            archive_by_copy(agent_root, target)
+/// Move the AgentRoot aside without replacing an earlier archive.
+fn archive_root(agent_root: &Path, timestamp: u64) -> Result<PathBuf> {
+    use std::io::ErrorKind;
+
+    let parent = agent_root.parent().unwrap_or(Path::new("."));
+    let archives = parent.join(ARCHIVE_DIR);
+    fs::create_dir_all(&archives)?;
+    let name = agent_root.file_name().map(|n| n.to_string_lossy()).unwrap_or("agent".into());
+    let stem = format!("{name}-{timestamp}");
+    let mut target = archives.join(&stem);
+    let mut suffix = 0u64;
+    loop {
+        match libopendan::fsutil::publish_dir(agent_root, &target) {
+            Ok(true) => return Ok(target),
+            Ok(false) => {}
+            Err(libopendan::OpenDanError::Io { source, .. })
+                if matches!(source.kind(), ErrorKind::ResourceBusy | ErrorKind::CrossesDevices) =>
+            {
+                // A bind mount stays in place. Reserve an empty destination before copying into it.
+                match fs::create_dir(&target) {
+                    Ok(()) => {
+                        archive_by_copy(agent_root, &target)?;
+                        return Ok(target);
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Err(e) => return Err(e.into()),
         }
-        other => other,
+        suffix += 1;
+        target = archives.join(format!("{stem}-{suffix}"));
     }
 }
 
@@ -101,6 +119,8 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Claim a new or hand-prepared AgentRoot. A conflicting identity moves the old root into
+/// `<parent>/.archived/<name>-<ms>`, with a numeric suffix if that name is occupied.
 pub fn claim(agent_root: &Path, identity: &RootIdentity) -> Result<Option<PathBuf>> {
     let path = agent_root.join(IDENTITY_FILE);
     let mut archived = None;
@@ -118,19 +138,8 @@ pub fn claim(agent_root: &Path, identity: &RootIdentity) -> Result<Option<PathBu
                 }
             }
             Some(stored) => {
-                let name = agent_root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "agent".to_string());
-                let parent = agent_root.parent().unwrap_or(Path::new("."));
-                let target = parent
-                    .join(ARCHIVE_DIR)
-                    .join(format!("{name}-{}", libopendan::now_ms()));
-                fs::create_dir_all(target.parent().unwrap_or(parent))
-                    .with_context(|| format!("create {}", parent.join(ARCHIVE_DIR).display()))?;
-                archive_root(agent_root, &target).with_context(|| {
-                    format!("archive {} to {}", agent_root.display(), target.display())
-                })?;
+                let target = archive_root(agent_root, libopendan::now_ms())
+                    .with_context(|| format!("archive {}", agent_root.display()))?;
                 log::warn!(
                     "rootfs: {} belonged to {}; archived to {}",
                     agent_root.display(),
@@ -1181,6 +1190,24 @@ mod tests {
         assert_eq!(fs::read_link(target.join("link")).unwrap(), Path::new("memory/deep/notes.md"));
         assert!(root.is_dir(), "the mount point stays");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn archives_created_in_the_same_millisecond_remain_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agent");
+        let empty = dir.path().join(ARCHIVE_DIR).join("agent-42");
+        fs::create_dir_all(&empty).unwrap();
+        let mut archived = Vec::new();
+        for note in ["first", "second"] {
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("notes"), note).unwrap();
+            archived.push(archive_root(&root, 42).unwrap());
+        }
+        assert!(is_empty_dir(&empty).unwrap());
+        assert_ne!(archived[0], archived[1]);
+        assert_eq!(fs::read_to_string(archived[0].join("notes")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(archived[1].join("notes")).unwrap(), "second");
     }
 
     #[test]

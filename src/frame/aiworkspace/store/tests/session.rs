@@ -421,6 +421,8 @@ fn speaking_is_granted_one_by_one_kept_and_seen_only_by_whom_it_concerns() {
     let env = env.reopen();
     let s = fresh(&env, &s);
     assert!(env.svc.actor_speaks(&s, &env.svc.require_actor(&s, &bob(), None).unwrap()).unwrap());
+    let participant = env.svc.sessions.participant(&s.session_id, "bob").unwrap().unwrap();
+    assert_eq!(participant.speak_by.as_deref(), Some("alice"));
     assert_eq!(env.svc.speakers(&s).unwrap().into_iter().collect::<Vec<_>>(), vec!["alice".to_string(), "bob".to_string()]);
 }
 
@@ -487,7 +489,7 @@ fn a_speaker_link_lets_its_guests_of_honour_speak() {
 }
 
 #[test]
-fn a_registry_from_before_gets_the_speaking_columns() {
+fn opening_an_unversioned_registry_preserves_its_existing_data() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sessions.sqlite");
     {
@@ -499,13 +501,13 @@ fn a_registry_from_before_gets_the_speaking_columns() {
         )
         .unwrap();
     }
-    let reg = aiworkspace_store::session::registry::Sessions::open(&path).unwrap();
-    let bob = reg.participant("se_1", "bob").unwrap().unwrap();
-    assert_eq!(bob.speak, None);
-    assert!(reg.set_speak("se_1", "bob", Some(true), "alice", 2).unwrap());
-    assert_eq!(reg.participant("se_1", "bob").unwrap().unwrap().speak, Some(true));
-    drop(reg);
-    // and opening it again changes nothing
-    let reg = aiworkspace_store::session::registry::Sessions::open(&path).unwrap();
-    assert_eq!(reg.participant("se_1", "bob").unwrap().unwrap().speak_by.as_deref(), Some("alice"));
+    let err = aiworkspace_store::session::registry::Sessions::open(&path).err().expect("reject unversioned registry");
+    assert_eq!(err.code, aiworkspace_core::Code::StorageIoError);
+    assert!(err.detail.contains("unsupported SQLite schema 0"), "{err:?}");
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(version, 0);
+    let name: String = conn.query_row("SELECT name FROM session_participants WHERE session_id='se_1' AND principal='bob'", [], |row| row.get(0)).unwrap();
+    assert_eq!(name, "Bob");
 }

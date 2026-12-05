@@ -47,6 +47,9 @@ pub const MAX_PAYLOAD_BYTES: usize = 250 * 1024;
 pub const MAX_KEY_BYTES: usize = 256;
 pub const MAX_FROM_BYTES: usize = 256;
 pub const MAX_DELIVERY_FIELD_BYTES: usize = 256;
+/// A five-minute voice note says a few kilobytes; a longer transcript is
+/// left out and the session hears the recording itself.
+pub const MAX_TRANSCRIPT_BYTES: usize = 32 * 1024;
 pub const MAX_EVENT_NAME_BYTES: usize = 64;
 pub const MAX_EVENT_SOURCE_ID_BYTES: usize = 256;
 pub const MAX_EVENT_SUMMARY_BYTES: usize = 1024;
@@ -65,6 +68,36 @@ pub struct SessionMsg {
     pub msg: MsgObject,
     #[serde(default, skip_serializing_if = "MsgDelivery::is_empty")]
     pub delivery: MsgDelivery,
+}
+
+/// A voice note: a message whose sender spoke instead of typing — `voice`
+/// in its meta (MessageHub's `VoiceNote`) and the recording as its only
+/// data object. Returns the recording and its length in milliseconds.
+pub fn voice_note(msg: &MsgObject) -> Option<(&ObjId, u64)> {
+    let ms = msg.meta.get("voice")?.get("duration_ms")?.as_f64()?;
+    if !ms.is_finite() || ms <= 0.0 {
+        return None;
+    }
+    let mut recordings = msg.content.refs.iter().filter_map(|item| match &item.target {
+        RefTarget::DataObj { obj_id, .. } => Some(obj_id),
+        _ => None,
+    });
+    match (recordings.next(), recordings.next()) {
+        (Some(recording), None) => Some((recording, ms.round().max(1.0) as u64)),
+        _ => None,
+    }
+}
+
+impl SessionMsg {
+    /// What the message says: its text, or — for a voice note the host
+    /// transcribed — what speech recognition heard in it.
+    pub fn said(&self) -> &str {
+        let text = self.msg.content.content.trim();
+        match (text.is_empty(), &self.delivery.transcript) {
+            (true, Some(heard)) => heard.trim(),
+            _ => text,
+        }
+    }
 }
 
 /// Delivery layer information; everything optional.
@@ -90,6 +123,11 @@ pub struct MsgDelivery {
     /// A group message that started a turn: what let it through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<MsgTrigger>,
+    /// What speech recognition heard in the message's voice note (a message
+    /// with `voice`, no text and one recording), when the host transcribed
+    /// it before delivery. The recording stays the message's attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
 }
 
 /// Why a group message reached the session.
@@ -110,6 +148,7 @@ impl MsgDelivery {
             && self.tunnel.is_none()
             && !self.context
             && self.trigger.is_none()
+            && self.transcript.is_none()
     }
 }
 
@@ -518,6 +557,12 @@ fn parse_msg(key: &str, payload: &Value) -> std::result::Result<SessionMsg, Reje
                 format!("delivery.{name} exceeds {MAX_DELIVERY_FIELD_BYTES} bytes"),
             ));
         }
+    }
+    if delivery.transcript.as_ref().is_some_and(|t| t.len() > MAX_TRANSCRIPT_BYTES) {
+        return Err(bad(
+            RejectReason::InvalidPayload,
+            format!("delivery.transcript exceeds {MAX_TRANSCRIPT_BYTES} bytes"),
+        ));
     }
     Ok(SessionMsg { msg, delivery })
 }

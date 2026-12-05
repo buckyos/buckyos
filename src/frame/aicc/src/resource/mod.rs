@@ -1819,6 +1819,33 @@ fn mime_matches(declared: &str, detected: &str) -> bool {
             (declared, detected),
             ("application/x-zip-compressed", "application/zip") | ("image/jpg", "image/jpeg")
         )
+        || same_container(declared, detected)
+}
+
+/// `sniff_mime` reads the container of an ISO media, Matroska or Ogg file,
+/// not what it holds: a voice recording (`audio/mp4`, `audio/webm`), a
+/// QuickTime movie or a HEIF picture sniffs as `video/mp4` / `video/webm`,
+/// an Ogg video as `audio/ogg`. The declared type says more and is kept.
+fn same_container(declared: &str, detected: &str) -> bool {
+    match detected {
+        "video/mp4" => matches!(
+            declared,
+            "audio/mp4"
+                | "audio/x-m4a"
+                | "audio/m4a"
+                | "audio/aac"
+                | "video/quicktime"
+                | "image/heic"
+                | "image/heif"
+                | "image/avif"
+        ),
+        "video/webm" => matches!(
+            declared,
+            "audio/webm" | "video/x-matroska" | "audio/x-matroska"
+        ),
+        "audio/ogg" => matches!(declared, "video/ogg" | "audio/opus"),
+        _ => false,
+    }
 }
 
 fn validate_resource_file_name(file_name: Option<&str>) -> Result<(), ResourceError> {
@@ -3003,6 +3030,34 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.failure, ResourceFailure::MimeMismatch);
+    }
+
+    #[tokio::test]
+    async fn a_recording_keeps_its_audio_type_in_a_container_that_sniffs_as_video() {
+        let manager = manager(
+            Arc::new(RecordingAuthorizer::default()),
+            Arc::new(FakeStore::default()),
+            ResourceLimits::default(),
+        );
+        for (mime, header) in [
+            ("audio/mp4", &b"\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00"[..]),
+            ("audio/webm", &b"\x1a\x45\xdf\xa3\x9fB\x86\x81\x01B\xf7\x81\x01"[..]),
+        ] {
+            let inspected = manager
+                .inspect(
+                    &context(),
+                    &[ResourceRef::base64(mime.to_string(), BASE64_STANDARD.encode(header))],
+                )
+                .await
+                .unwrap();
+            let materialized = manager
+                .materialize_after_provider_selected(&context(), "selected", inspected)
+                .await
+                .unwrap();
+            assert_eq!(materialized[0].metadata.mime.as_deref(), Some(mime));
+        }
+        assert!(!mime_matches("audio/mp4", "image/png"));
+        assert!(!mime_matches("audio/webm", "video/mp4"));
     }
 
     #[test]

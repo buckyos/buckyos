@@ -57,6 +57,14 @@ pub struct AttachmentView {
     #[serde(default)]
     pub path: Option<String>,
     pub role: String,
+    /// Length (`m:ss`) of a voice note: the speaker recorded the message
+    /// instead of typing it (`MsgObject.voice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// The message's text is what speech recognition heard in this voice
+    /// note (`delivery.transcript`), not something the speaker typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transcribed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -258,6 +266,12 @@ fn is_placeholder_text(text: &str) -> bool {
     )
 }
 
+/// Length of a recording as `m:ss`.
+fn voice_length(ms: u64) -> String {
+    let total = ((ms as f64) / 1000.0).round().max(1.0) as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
 /// `MsgObject` (+ delivery) → the view a template sees. Pure: no download,
 /// no lookup; `attachments[].path` is filled by the host afterwards.
 pub fn message_view(key: &str, at_ms: u64, m: &SessionMsg, agent_did: &str) -> MessageView {
@@ -297,11 +311,28 @@ pub fn message_view(key: &str, at_ms: u64, m: &SessionMsg, agent_did: &str) -> M
             obj_id: obj_id.to_string(),
             path: None,
             role: ref_role_name(item.role),
+            voice: None,
+            transcribed: false,
         });
     }
     let mut text = msg.content.content.trim().to_string();
     if !attachments.is_empty() && is_placeholder_text(&text) {
         text.clear();
+    }
+    // A voice note is the audio of the message's only attachment, whatever
+    // its container is called (a `.webm` recording has no picture). What the
+    // host heard in it stands where the speaker would have typed.
+    if let ([a], Some((_, ms))) = (attachments.as_mut_slice(), voice_note(msg)) {
+        a.media = "audio".to_string();
+        if let Some(mime) = a.mime.as_mut().filter(|m| m.starts_with("video/")) {
+            *mime = mime.replacen("video/", "audio/", 1);
+        }
+        a.voice = Some(voice_length(ms));
+        let heard = m.delivery.transcript.as_deref().map(str::trim).unwrap_or_default();
+        if text.is_empty() && !heard.is_empty() {
+            text = heard.to_string();
+            a.transcribed = true;
+        }
     }
     let format = format
         .and_then(|f| serde_json::to_value(f).ok())
@@ -419,6 +450,12 @@ pub fn render_attachment_xml(a: &AttachmentView) -> String {
     if let Some(m) = &a.mime {
         attr(&mut s, "mime", m);
     }
+    if let Some(v) = &a.voice {
+        attr(&mut s, "voice", v);
+    }
+    if a.transcribed {
+        attr(&mut s, "transcribed", "true");
+    }
     attr(&mut s, "obj_id", &a.obj_id);
     if let Some(p) = &a.path {
         attr(&mut s, "path", p);
@@ -438,6 +475,16 @@ pub fn render_attachments_xml(list: &[AttachmentView]) -> String {
         .join("\n")
 }
 
+/// `audio`, or `voice message 0:04` for a voice note (`…, transcribed`
+/// when the message's text is what was heard in it).
+pub(crate) fn media_label(a: &AttachmentView) -> String {
+    match (&a.voice, a.transcribed) {
+        (Some(length), true) => format!("voice message {length}, transcribed"),
+        (Some(length), false) => format!("voice message {length}"),
+        (None, _) => a.media.clone(),
+    }
+}
+
 /// `attachments.list`: one line of plain text, each item with a readable
 /// source (the path when the host resolved one, else the ObjId).
 pub fn render_attachments_list(list: &[AttachmentView]) -> String {
@@ -448,7 +495,7 @@ pub fn render_attachments_list(list: &[AttachmentView]) -> String {
                 Some(p) => format!("path={p}"),
                 None => format!("obj_id={}", a.obj_id),
             };
-            format!("[{}] {} ({}, {})", a.index, name, a.media, source)
+            format!("[{}] {} ({}, {})", a.index, name, media_label(a), source)
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -607,7 +654,7 @@ pub fn render_msg_markdown(m: &MessageView) -> String {
                 Some(p) => format!("path={p}"),
                 None => format!("obj_id={}", a.obj_id),
             };
-            s.push_str(&format!("- [{}] {} ({}, {})\n", a.index, name, a.media, source));
+            s.push_str(&format!("- [{}] {} ({}, {})\n", a.index, name, media_label(a), source));
         }
     }
     s.trim_end().to_string()
@@ -781,7 +828,72 @@ mod tests {
             obj_id: format!("cyfile:{}", "b2".repeat(32)),
             path: path.map(str::to_string),
             role: "input".into(),
+            voice: None,
+            transcribed: false,
         }
+    }
+
+    #[test]
+    fn a_voice_note_is_audio_with_its_length_whatever_its_file_is_called() {
+        let from = parse_did("did:bns:bob").unwrap();
+        let to = parse_did("did:bns:jarvis").unwrap();
+        let mut msg = text_msg(&from, &to, "");
+        let obj_id = ObjId::new(&format!("cyfile:{}", "c3".repeat(32))).unwrap();
+        msg.content.refs.push(ndn_lib::RefItem {
+            role: RefRole::Input,
+            target: RefTarget::DataObj { obj_id: obj_id.clone(), uri_hint: None },
+            label: Some("voice-20261204-101500.webm".into()),
+        });
+        let plain = SessionMsg { msg: msg.clone(), delivery: MsgDelivery::default() };
+        let file = &message_view("k", 1, &plain, "did:bns:jarvis").attachments[0];
+        assert_eq!((file.media.as_str(), file.voice.as_deref()), ("video", None));
+
+        msg.meta.insert("voice".into(), serde_json::json!({"duration_ms": 3600, "waveform": [1, 2]}));
+        let voice = SessionMsg { msg, delivery: MsgDelivery::default() };
+        let view = message_view("k", 1, &voice, "did:bns:jarvis");
+        let a = &view.attachments[0];
+        let obj_id = obj_id.to_string();
+        assert_eq!(a.media, "audio");
+        assert_eq!(a.mime.as_deref(), Some("audio/webm"));
+        assert_eq!(a.voice.as_deref(), Some("0:04"));
+        assert_eq!(
+            render_attachment_xml(a),
+            format!(r#"<attachment index="0" media="audio" name="voice-20261204-101500.webm" mime="audio/webm" voice="0:04" obj_id="{obj_id}"/>"#)
+        );
+        assert_eq!(
+            render_attachments_list(&view.attachments),
+            format!("[0] voice-20261204-101500.webm (voice message 0:04, obj_id={obj_id})")
+        );
+        assert_eq!((view.text.as_str(), a.transcribed), ("", false));
+
+        // What the host heard stands where the speaker would have typed; the
+        // recording stays attached.
+        let mut heard = voice.clone();
+        heard.delivery.transcript = Some(" what is on today \n".into());
+        let view = message_view("k", 1, &heard, "did:bns:jarvis");
+        assert_eq!(view.text, "what is on today");
+        assert!(view.attachments[0].transcribed);
+        assert_eq!(
+            render_msg_xml(&view).lines().skip(1).collect::<Vec<_>>(),
+            vec![
+                "what is on today".to_string(),
+                format!(r#"<attachment index="0" media="audio" name="voice-20261204-101500.webm" mime="audio/webm" voice="0:04" transcribed="true" obj_id="{obj_id}"/>"#),
+                "</msg>".to_string(),
+            ]
+        );
+        assert_eq!(heard.said(), "what is on today");
+
+        // Typed words are the message; a transcript never replaces them, and
+        // it means nothing on a message that is no voice note.
+        let mut typed = heard.clone();
+        typed.msg.content.content = "see the recording".into();
+        let view = message_view("k", 1, &typed, "did:bns:jarvis");
+        assert_eq!((view.text.as_str(), view.attachments[0].transcribed), ("see the recording", false));
+        assert_eq!(typed.said(), "see the recording");
+        let mut file = heard.clone();
+        file.msg.meta.remove("voice");
+        let view = message_view("k", 1, &file, "did:bns:jarvis");
+        assert_eq!((view.text.as_str(), view.attachments[0].transcribed), ("", false));
     }
 
     #[test]

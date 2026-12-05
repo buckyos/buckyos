@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>连连看</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f4ef; color: #222; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; font-size: 14px; }
+  input, button { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid #bbb; background: #fff; }
+  button { cursor: pointer; }
+  #board { display: grid; gap: 4px; width: max-content; }
+  .tile { width: 44px; height: 44px; font-size: 26px; display: grid; place-items: center; background: #fff; border: 1px solid #ccc; border-radius: 8px; cursor: pointer; user-select: none; }
+  .tile.gone { visibility: hidden; }
+  .tile.sel { outline: 3px solid #2a7; }
+  #msg { min-height: 20px; color: #555; }
+  ol { padding-left: 20px; }
+</style>
+</head>
+<body>
+<h1>连连看</h1>
+<p id="backend" data-testid="llk-backend">正在连接后端…</p>
+<div class="bar">
+  <label>玩家名字 <input id="name" data-testid="llk-name-input" maxlength="40"></label>
+  <button id="saveName" data-testid="llk-name-save">保存名字</button>
+  <span>当前玩家：<b id="player" data-testid="llk-player">（未设置）</b></span>
+</div>
+<div class="bar">
+  <button id="restart" data-testid="llk-restart">重新开局</button>
+  <span>用时 <b id="time">0</b> 秒</span>
+  <span>剩余 <b id="left" data-testid="llk-left">0</b> 块</span>
+</div>
+<div id="board" data-testid="llk-board"></div>
+<p id="msg" data-testid="llk-msg"></p>
+<h2 style="font-size:16px">最好成绩</h2>
+<ol id="scores" data-testid="llk-scores"></ol>
+<script>
+const $ = (id) => document.getElementById(id)
+let rows = 0, cols = 0, grid = [], pick = null, started = 0, timer = 0
+
+async function api(path, init) {
+  const res = await fetch(path, { ...init, headers: { 'content-type': 'application/json' } })
+  const body = await res.json()
+  if (!res.ok) throw new Error(body.error || res.status)
+  return body
+}
+
+function showScores(scores) {
+  $('scores').innerHTML = ''
+  for (const s of scores) {
+    const li = document.createElement('li')
+    li.textContent = `${s.player}：${s.seconds} 秒`
+    $('scores').append(li)
+  }
+}
+
+async function refresh() {
+  const state = await api('/api/state')
+  $('player').textContent = state.player || '（未设置）'
+  showScores(state.scores)
+  $('backend').textContent = `后端正常（v${state.version}），已开局 ${state.boards} 次`
+}
+
+async function newBoard() {
+  const b = await api('/api/board')
+  rows = b.rows; cols = b.cols
+  // 四周留一圈空格，连线可以从外面绕
+  grid = Array.from({ length: rows + 2 }, () => Array(cols + 2).fill(null))
+  b.tiles.forEach((t, i) => { grid[Math.floor(i / cols) + 1][(i % cols) + 1] = t })
+  pick = null; started = Date.now()
+  clearInterval(timer); timer = setInterval(() => { $('time').textContent = Math.floor((Date.now() - started) / 1000) }, 500)
+  $('backend').textContent = `后端正常（v${b.version}），已开局 ${b.boards} 次`
+  $('msg').textContent = ''
+  draw()
+}
+
+function draw() {
+  const board = $('board')
+  board.style.gridTemplateColumns = `repeat(${cols}, 44px)`
+  board.innerHTML = ''
+  let left = 0
+  for (let r = 1; r <= rows; r++) for (let c = 1; c <= cols; c++) {
+    const el = document.createElement('div')
+    el.className = 'tile' + (grid[r][c] ? '' : ' gone') + (pick && pick[0] === r && pick[1] === c ? ' sel' : '')
+    el.textContent = grid[r][c] || ''
+    el.setAttribute('data-testid', 'llk-tile')
+    el.onclick = () => choose(r, c)
+    board.append(el)
+    if (grid[r][c]) left++
+  }
+  $('left').textContent = left
+}
+
+// 两块之间能不能用不超过两个拐弯的线连起来
+function linked(a, b) {
+  const H = rows + 2, W = cols + 2, dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+  const best = Array.from({ length: H }, () => Array.from({ length: W }, () => [9, 9, 9, 9]))
+  const queue = []
+  for (let d = 0; d < 4; d++) { queue.push([a[0], a[1], d, 0]); best[a[0]][a[1]][d] = 0 }
+  while (queue.length) {
+    const [r, c, d, turns] = queue.shift()
+    for (let nd = 0; nd < 4; nd++) {
+      const nt = turns + (nd === d ? 0 : 1)
+      if (nt > 2) continue
+      const nr = r + dirs[nd][0], nc = c + dirs[nd][1]
+      if (nr < 0 || nc < 0 || nr >= H || nc >= W) continue
+      if (nr === b[0] && nc === b[1]) return true
+      if (grid[nr][nc]) continue
+      if (best[nr][nc][nd] <= nt) continue
+      best[nr][nc][nd] = nt
+      queue.push([nr, nc, nd, nt])
+    }
+  }
+  return false
+}
+
+async function choose(r, c) {
+  if (!grid[r][c]) return
+  if (!pick) { pick = [r, c]; return draw() }
+  const [pr, pc] = pick
+  if ((pr !== r || pc !== c) && grid[pr][pc] === grid[r][c] && linked(pick, [r, c])) {
+    grid[pr][pc] = null; grid[r][c] = null
+  }
+  pick = null
+  draw()
+  if (grid.every((row) => row.every((t) => !t))) {
+    clearInterval(timer)
+    const seconds = Math.max(1, Math.round((Date.now() - started) / 1000))
+    $('msg').textContent = `通关，用时 ${seconds} 秒`
+    showScores((await api('/api/score', { method: 'POST', body: JSON.stringify({ seconds }) })).scores)
+  }
+}
+
+$('saveName').onclick = async () => {
+  try {
+    const { player } = await api('/api/player', { method: 'PUT', body: JSON.stringify({ name: $('name').value }) })
+    $('player').textContent = player
+    $('msg').textContent = '名字已保存'
+  } catch (e) { $('msg').textContent = '保存失败：' + e.message }
+}
+$('restart').onclick = () => newBoard().catch((e) => { $('msg').textContent = '开局失败：' + e.message })
+
+refresh().then(newBoard).catch((e) => { $('backend').textContent = '后端连不上：' + e.message })
+</script>
+</body>
+</html>

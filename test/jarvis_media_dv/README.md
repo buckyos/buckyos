@@ -100,7 +100,7 @@ Gateway URL 没有默认值，是所有运行模式的必填参数。可通过 `
 | Jarvis DID | `JARVIS_DV_AGENT_DID` |
 | 可选 Group DID | `JARVIS_DV_GROUP_DID` |
 
-msg-center 默认使用测试工程 `assets/` 中已提交的六类素材。runner 登录后会把当前场景需要的文件上传到 Named Object Store，并使用生成的 `chunk:` ID 发送附件。也可以通过 `--image-primary-id`、`--image-secondary-id`、`--image-ocr-id`、`--audio-sfx-id`、`--audio-speech-id`、`--video-fresh-id` 或示例 TOML 中的对应字段提供已有的完整类型化 Named Object ID（例如 `cyfile:...` 或 `chunk:...`）；显式 ID 优先于工程素材。
+msg-center 默认使用测试工程 `assets/` 中已提交的六类素材。runner 登录后会把当前场景需要的文件上传到 Named Object Store，并使用生成的 `chunk:` ID 发送附件。也可以通过 `--image-primary-id`、`--image-secondary-id`、`--image-ocr-id`、`--audio-sfx-id`、`--audio-speech-id`、`--video-fresh-id` 或示例 TOML 中的对应字段提供已有的完整类型化 Named Object ID（例如 `cyfile:...` 或 `chunk:...`）；显式 ID 优先于工程素材。语音条场景（`voice_note_*`）的素材按 MessageHub 的方式上传：除了数据块，还写入一个带文件名和 `mime` 的 FileObject，消息里引用的是这个 `cyfile:` ID，并带上 `voice` 字段。Telegram 的语音消息不带 `voice`，这两个场景在 Telegram 通道记为平台限制。
 
 ## Telegram
 

@@ -1,0 +1,6 @@
+# 每次执行的结果和证据，按 §10 另行归档
+runs/
+# 含密码的环境配置
+e2e/release.env.json
+# 生成或手工收集的样本文件
+samples/data/

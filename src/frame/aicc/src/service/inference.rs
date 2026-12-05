@@ -734,7 +734,13 @@ impl RuntimeInferencePort {
             materialized.extend(protected);
         }
         for resource in materialized {
-            let parts = resource.into_codec_parts().map_err(resource_rpc_error)?;
+            let mut parts = resource.into_codec_parts().map_err(resource_rpc_error)?;
+            if matches!(
+                call.api_type,
+                buckyos_api::ApiType::AudioSpeechRecognition | buckyos_api::ApiType::AudioCaption
+            ) {
+                parts.mime = parts.mime.map(recording_mime);
+            }
             if let Some(url) = parts.url.clone() {
                 // The codec is handed this resource as a URL, so there are no
                 // bytes and therefore no content digest. An object-form input
@@ -851,6 +857,17 @@ impl RuntimeInferencePort {
         // it needs the audio's length, which is known only from here on.
         crate::protocol::audio_caption::settle_time_range(&mut call.input, &call.context)
             .map_err(|reason| inference_error(AiccErrorCode::InvalidRequest, reason))
+    }
+}
+
+/// What `audio.asr` and `audio.caption` read is a recording. One stored or
+/// sniffed under the video type of its container (WebM, MP4: the header does
+/// not say which tracks follow) goes to the Provider under the audio type.
+fn recording_mime(mime: String) -> String {
+    match mime.as_str() {
+        "video/webm" => "audio/webm".to_string(),
+        "video/mp4" => "audio/mp4".to_string(),
+        _ => mime,
     }
 }
 
@@ -2423,6 +2440,18 @@ pub(crate) trait DriverMetadataPort: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_in_a_video_container_is_handed_over_as_audio() {
+        for (stored, sent) in [
+            ("video/webm", "audio/webm"),
+            ("video/mp4", "audio/mp4"),
+            ("audio/ogg", "audio/ogg"),
+            ("video/quicktime", "video/quicktime"),
+        ] {
+            assert_eq!(recording_mime(stored.to_string()), sent);
+        }
+    }
 
     /// A ratio price in CNY gives a CNY estimate: no currency is converted
     /// (a USD cost ceiling then rejects it, `routing::policy` tests).

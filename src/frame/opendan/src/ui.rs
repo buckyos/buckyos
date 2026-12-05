@@ -74,6 +74,72 @@ pub trait MailService: Send + Sync {
     async fn edit_capability(&self, msg: MsgObject) -> Result<MsgEditCapability, String>;
 }
 
+/// Speech recognition for the voice notes of a conversation.
+#[async_trait]
+pub trait SpeechService: Send + Sync {
+    /// What is said in `recording`; `None` when no words were heard.
+    /// `trace`: the message the recording came with, for the usage record.
+    async fn transcribe(&self, recording: &ndn_lib::ObjId, trace: &str) -> Result<Option<String>, String>;
+}
+
+/// The zone's AICC (`audio.asr`), as this process's app.
+pub struct ZoneSpeechService;
+
+#[async_trait]
+impl SpeechService for ZoneSpeechService {
+    async fn transcribe(&self, recording: &ndn_lib::ObjId, trace: &str) -> Result<Option<String>, String> {
+        let client = buckyos_api::get_buckyos_api_runtime()
+            .map_err(|e| e.to_string())?
+            .get_aicc_client()
+            .await
+            .map_err(|e| e.to_string())?;
+        let model = client
+            .route_resolve(buckyos_api::RouteResolveRequest::new(
+                buckyos_api::ApiType::AudioSpeechRecognition,
+                buckyos_api::ai_methods::AUDIO_ASR,
+            ))
+            .await
+            .map_err(|e| format!("route.resolve audio.asr: {e}"))?
+            .selected_exact_model;
+        let mut request = buckyos_api::AudioSpeechRecognitionRequest::new(
+            model,
+            buckyos_api::ResourceRef::named_object(recording.clone()),
+        );
+        request.trace_id = Some(trace.to_string());
+        let response = client
+            .audio_speech_recognition(request)
+            .await
+            .map_err(|e| format!("audio.asr: {e}"))?;
+        match response.status {
+            buckyos_api::AiMethodStatus::Succeeded => {
+                let text = match response.text.filter(|t| !t.trim().is_empty()) {
+                    Some(text) => text,
+                    None => response
+                        .segments
+                        .iter()
+                        .map(|s| s.text.trim())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                };
+                Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
+            }
+            buckyos_api::AiMethodStatus::Failed => Err(format!(
+                "audio.asr failed: {}",
+                response
+                    .error
+                    .as_ref()
+                    .and_then(|e| serde_json::to_string(e).ok())
+                    .unwrap_or_default()
+            )),
+            // A voice note is answered now or by the session itself.
+            buckyos_api::AiMethodStatus::Running => {
+                Err(format!("audio.asr went on as task {}", response.task_id))
+            }
+        }
+    }
+}
+
 /// msg-center of the zone this process runs in. The client is taken from
 /// the runtime for every call: the process's session token is renewed.
 pub struct ZoneMailService;
@@ -508,6 +574,11 @@ pub struct UiModule {
     group: Mutex<GroupRules>,
     records: Arc<dyn AgentRecords>,
     pub mail: Arc<dyn MailService>,
+    /// `None`: voice notes reach the session as recordings only.
+    speech: Option<Arc<dyn SpeechService>>,
+    /// What was heard in the voice notes not posted yet (message key →
+    /// transcript): a record held at a full queue is transcribed once.
+    heard: Mutex<BTreeMap<String, Option<String>>>,
     pub channels: Arc<dyn InputChannelFactory>,
     pub supervisor: Arc<Supervisor>,
     /// Where session directories are created.
@@ -523,6 +594,10 @@ pub struct UiModule {
 
 /// How long `rotate` waits for the archived session to end.
 const ARCHIVE_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a voice note waits for its transcript before it is delivered
+/// as a recording (the inbox is held meanwhile).
+const TRANSCRIBE_WAIT: Duration = Duration::from_secs(60);
 
 /// Built-in words of the chat commands, for a package without `[commands]`
 /// in its i18n.
@@ -557,6 +632,7 @@ impl UiModule {
         settings: &AgentSettings,
         records: Arc<dyn AgentRecords>,
         mail: Arc<dyn MailService>,
+        speech: Option<Arc<dyn SpeechService>>,
         channels: Arc<dyn InputChannelFactory>,
         supervisor: Arc<Supervisor>,
         sessions_dir: PathBuf,
@@ -570,6 +646,8 @@ impl UiModule {
             group: Mutex::new(GroupRules::new(settings.allow_group, settings.group_chat.clone())),
             records,
             mail,
+            speech,
+            heard: Mutex::new(BTreeMap::new()),
             channels,
             supervisor,
             sessions_dir,
@@ -1055,6 +1133,39 @@ impl UiModule {
         trigger.check(&input).await
     }
 
+    /// What speech recognition hears in the voice note `msg`, asked once per
+    /// message. `None`: no voice note, no words, or no transcript in time —
+    /// the session gets the recording alone and can listen itself.
+    async fn transcript(&self, msg: &MsgObject, key: &str) -> Option<String> {
+        let speech = self.speech.as_ref()?;
+        if !msg.content.content.trim().is_empty() {
+            return None;
+        }
+        let (recording, _) = voice_note(msg)?;
+        if let Some(known) = self.heard.lock().expect("heard").get(key) {
+            return known.clone();
+        }
+        let heard = match tokio::time::timeout(TRANSCRIBE_WAIT, speech.transcribe(recording, key)).await {
+            Ok(Ok(text)) => text
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty() && t.len() <= MAX_TRANSCRIPT_BYTES),
+            Ok(Err(e)) => {
+                log::warn!("ui: voice note {key} was not transcribed: {e}");
+                None
+            }
+            Err(_) => {
+                log::warn!("ui: voice note {key} was not transcribed in {TRANSCRIBE_WAIT:?}");
+                None
+            }
+        };
+        let mut known = self.heard.lock().expect("heard");
+        if known.len() >= 64 {
+            known.clear();
+        }
+        known.insert(key.to_string(), heard.clone());
+        heard
+    }
+
     /// Post one record to a session. `false`: the session cannot take it
     /// now (back-pressure, or its queue is being recreated by its driver);
     /// the inbox is held, nothing is acknowledged upstream.
@@ -1152,7 +1263,10 @@ impl UiModule {
                 };
             }
             let key = msg_key(&msg);
-            let output = route_msg_record(&record, &msg, &ctx);
+            let mut output = route_msg_record(&record, &msg, &ctx);
+            if let MsgBridgeOutput::Deliver { delivery } = &mut output {
+                delivery.transcript = self.transcript(&msg, &key).await;
+            }
             let posted = match &output {
                 MsgBridgeOutput::Drop { reason } => {
                     log::debug!("ui: record {} of {route_key} dropped: {reason}", record.record_id);
@@ -1231,6 +1345,7 @@ impl UiModule {
                 }
             };
             self.mail.mark_read(&record.record_id).await?;
+            self.heard.lock().expect("heard").remove(&key);
             match posted {
                 Some(sid) => {
                     self.note(&route_key, |s| {

@@ -1612,7 +1612,7 @@ pub(super) async fn commit_input_batch(
     let mut title = batch
         .picked
         .iter()
-        .find_map(|m| m.msg().map(|msg| msg.msg.content.content.clone()))
+        .find_map(|m| m.msg().map(|msg| msg.said().to_string()))
         .or_else(|| {
             batch.picked.iter().find_map(|m| match &m.input {
                 Ok(SessionInput::Event(ev)) if ev.source.kind == crate::todos::TODO_EVENT_SOURCE => {

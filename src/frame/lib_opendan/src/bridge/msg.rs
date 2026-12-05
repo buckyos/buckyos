@@ -149,6 +149,7 @@ fn delivery(record: &MsgRecord, ctx: &MsgBridgeCtx) -> MsgDelivery {
             .map(|d| d.to_string()),
         context: false,
         trigger: None,
+        transcript: None,
     }
 }
 
@@ -329,6 +330,7 @@ pub fn outbound_base(reply: &ReplyRoute, agent_did: &str) -> Result<Option<MsgOb
 mod tests {
     use super::*;
     use crate::runner::input_view::{message_view, render_msg_xml};
+    use ndn_lib::{RefItem, RefRole, RefTarget};
 
     const AGENT: &str = "did:bns:jarvis";
     const OWNER: &str = "did:bns:bob";
@@ -400,6 +402,50 @@ mod tests {
             MsgBridgeOutput::Drop { reason } => reason,
             o => panic!("not dropped: {o:?}"),
         }
+    }
+
+    #[test]
+    fn a_voice_note_is_one_recording_and_its_transcript_travels_with_the_delivery() {
+        let recording = ObjId::new(&format!("cyfile:{}", "c3".repeat(32))).unwrap();
+        let attach = |msg: &mut MsgObject, obj_id: &ObjId| {
+            msg.content.refs.push(RefItem {
+                role: RefRole::Input,
+                target: RefTarget::DataObj { obj_id: obj_id.clone(), uri_hint: None },
+                label: Some("voice-20261204-101500.webm".into()),
+            })
+        };
+        let mut msg = chat(OWNER, "");
+        attach(&mut msg, &recording);
+        assert_eq!(voice_note(&msg), None, "a recording alone is a file");
+        msg.meta.insert("voice".into(), serde_json::json!({"duration_ms": 3533.4}));
+        assert_eq!(voice_note(&msg), Some((&recording, 3533)));
+        let mut two = msg.clone();
+        attach(&mut two, &ObjId::new(&format!("cyfile:{}", "d4".repeat(32))).unwrap());
+        assert_eq!(voice_note(&two), None, "a voice note is one recording");
+
+        // The bridge leaves the transcript to its host; the message object
+        // (and with it the key) stays what the sender signed.
+        let out = route_msg_record(&record(OWNER, &msg), &msg, &ctx());
+        let MsgBridgeOutput::Deliver { mut delivery } = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(delivery.transcript, None);
+        delivery.transcript = Some("what is on today".into());
+        let posted = MsgBridgeOutput::Deliver { delivery: delivery.clone() }
+            .into_input("app:msg-bridge@alice", &msg)
+            .unwrap()
+            .unwrap();
+        assert_eq!(posted.key, msg_key(&msg));
+        let SessionInput::Msg(m) = &posted.input else {
+            panic!()
+        };
+        assert_eq!((m.msg.clone(), m.said()), (msg.clone(), "what is on today"));
+
+        delivery.transcript = Some("a".repeat(MAX_TRANSCRIPT_BYTES + 1));
+        let refused = MsgBridgeOutput::Deliver { delivery }
+            .into_input("app:msg-bridge@alice", &msg)
+            .unwrap_err();
+        assert!(refused.to_string().contains("delivery.transcript"), "{refused}");
     }
 
     #[test]

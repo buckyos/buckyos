@@ -934,7 +934,8 @@ async fn sign_ins_are_noticed_checked_and_forgotten() {
     let file = b.root.join("state").join("browser").join("sign_ins.json");
     let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let first = saved["sign_ins"][0].as_object().unwrap();
-    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), vec!["account", "checked_at_ms", "host", "signed_in_at_ms", "state", "via"]);
+    assert_eq!(first.keys().map(String::as_str).collect::<Vec<_>>(), vec!["account", "checked_at_ms", "host", "signed_in_at_ms", "state", "url", "via"]);
+    assert!(first["url"].is_null(), "the sign-in popup was closed before its page could be recorded");
     assert_eq!(saved["sign_ins"].as_array().unwrap().len(), 2);
 
     // The room the browser takes: measured when asked, at most once a minute.

@@ -56,6 +56,7 @@ type NdmProxyClient = {
     body: ReadableStream<Uint8Array> | null;
     totalSize: number | null;
   }>;
+  putObject: (request: { obj_id: string; obj_data: string }) => Promise<unknown>;
   removeChunk: (request: { chunk_id: string }) => Promise<unknown>;
   removeObject: (request: { obj_id: string }) => Promise<unknown>;
 };
@@ -317,6 +318,8 @@ const FLAG_TO_ASSET: Record<string, AssetKey> = {
   "image-ocr-id": "image_ocr",
   "audio-sfx-id": "audio_sfx",
   "audio-speech-id": "audio_speech",
+  "voice-webm-id": "voice_webm",
+  "voice-m4a-id": "voice_m4a",
   "video-fresh-id": "video_fresh",
   "video-subtitle-id": "video_subtitle",
   "document-facts-id": "document_facts",
@@ -339,6 +342,8 @@ const FLAG_TO_TELEGRAM_ASSET: Record<string, AssetKey> = {
   "image-ocr-file": "image_ocr",
   "audio-sfx-file": "audio_sfx",
   "audio-speech-file": "audio_speech",
+  "voice-webm-file": "voice_webm",
+  "voice-m4a-file": "voice_m4a",
   "video-fresh-file": "video_fresh",
   "video-subtitle-file": "video_subtitle",
   "document-facts-file": "document_facts",
@@ -850,6 +855,8 @@ Options:
   --image-ocr-id <obj_id>
   --audio-sfx-id <obj_id>
   --audio-speech-id <obj_id>
+  --voice-webm-id <obj_id>
+  --voice-m4a-id <obj_id>
   --video-fresh-id <obj_id>
   --document-facts-id <obj_id>
   --archive-mixed-id <obj_id>
@@ -858,6 +865,8 @@ Options:
   --image-ocr-file <path>
   --audio-sfx-file <path>
   --audio-speech-file <path>
+  --voice-webm-file <path>
+  --voice-m4a-file <path>
   --video-fresh-file <path>
   --document-facts-file <path>
   --archive-mixed-file <path>
@@ -927,11 +936,11 @@ function deriveJarvisDid(zoneDid: string): string {
   return `did:${match[1]}:jarvis.${match[2]}`;
 }
 
-function assetRef(asset: AssetKey, objectId: string): ndn.RefItem {
+function assetRef(asset: AssetKey, objectId: string, label = ASSET_LABEL[asset]): ndn.RefItem {
   return {
     role: "input",
     target: { type: "data_obj", obj_id: objectId },
-    label: ASSET_LABEL[asset],
+    label,
   };
 }
 
@@ -972,9 +981,11 @@ function makeMessage(input: {
   sourceDid?: string;
   replyTo?: string;
   attachments?: { asset: AssetKey; objectId: string }[];
+  voice?: ScenarioStep["voice"];
 }): ndn.MsgObject {
+  const voice = input.attachments?.length === 1 ? input.voice : undefined;
   const refs = input.attachments?.length
-    ? input.attachments.map((item) => assetRef(item.asset, item.objectId))
+    ? input.attachments.map((item) => assetRef(item.asset, item.objectId, voice?.fileName))
     : undefined;
   return {
     from: input.userDid,
@@ -993,6 +1004,7 @@ function makeMessage(input: {
       content: input.prompt,
       ...(refs ? { refs } : {}),
     },
+    ...(voice ? { voice: { duration_ms: voice.durationMs, waveform: [] } } : {}),
     dv_trace_id: input.traceId,
   };
 }
@@ -1670,6 +1682,10 @@ async function runMsgCenter(
   const generatedArtifactIds = new Set<string>();
   const createdSessionIds = new Set<string>();
   const defaultAssets = selectedAssets(scenarios).filter((asset) => !options.assets[asset]);
+  const voiceNotes = new Map<AssetKey, string>();
+  for (const step of scenarios.flatMap((scenario) => scenario.steps)) {
+    if (step.voice && step.attachment) voiceNotes.set(step.attachment, step.voice.fileName);
+  }
   if (defaultAssets.length > 0) {
     for (const asset of defaultAssets) {
       const path = ASSET_FILE[asset];
@@ -1686,6 +1702,22 @@ async function runMsgCenter(
         await ndmProxy.putChunk(objId, bytes);
         uploadedFixtureIds.push(objId);
         options.assets[asset] = objId;
+        const voiceName = voiceNotes.get(asset);
+        if (voiceName) {
+          // MessageHub sends a recording as a file object whose meta carries
+          // the type the SDK found in it, not as bare bytes.
+          const mime = ASSET_LABEL[asset];
+          const meta = await ndn.probeFileMeta(new Blob([bytes], { type: mime }), {
+            name: voiceName,
+            declaredMime: mime,
+          });
+          const [fileId, fileData] = ndn.buildFileObject(voiceName, bytes.byteLength, objId, meta)
+            .genObjId();
+          await ndmProxy.putObject({ obj_id: fileId.toString(), obj_data: fileData });
+          uploadedFixtureIds.push(fileId.toString());
+          options.assets[asset] = fileId.toString();
+          console.log(`[asset] voice note ${asset}: ${voiceName} (${meta.mime}) -> ${fileId}`);
+        }
         options.parameterSources[`msg:${asset}`] = `project asset:${path}`;
         console.log(`[asset] uploaded ${asset}: ${path} -> ${objId}`);
       } catch (error) {
@@ -1801,6 +1833,7 @@ async function runMsgCenter(
         sourceDid: step.sourceDid,
         replyTo,
         attachments,
+        voice: step.voice,
       });
       const sentMsgId = await postMessage(msgCenter, outboundMessage, traceId);
       if (step.duplicateInbound) {
@@ -2006,7 +2039,8 @@ async function runMsgCenter(
   const residual: string[] = [];
   for (const objId of uploadedFixtureIds) {
     try {
-      await ndmProxy.removeChunk({ chunk_id: objId });
+      if (objId.startsWith("cyfile:")) await ndmProxy.removeObject({ obj_id: objId });
+      else await ndmProxy.removeChunk({ chunk_id: objId });
       removedFixtures.push(objId);
     } catch {
       residual.push(objId);
@@ -2197,7 +2231,7 @@ async function runTelegram(
         }
         continue;
       }
-      if (scenario.requiresGroup || scenario.steps.some((step) => step.sourceDid)) {
+      if (scenario.requiresGroup || scenario.steps.some((step) => step.sourceDid || step.voice)) {
         for (const step of scenario.steps) {
           report.results.push({
             transport: "telegram",
@@ -2215,6 +2249,8 @@ async function runTelegram(
             review: step.review,
             notes: scenario.requiresGroup
               ? "Telegram DV is configured for a direct bot dialog; no parameterized group chat target is available"
+              : scenario.steps.some((step) => step.voice)
+              ? "a MessageHub voice note is sent through msg-center only"
               : "Telegram client submission does not expose a deterministic original forward source in this runner",
           });
         }

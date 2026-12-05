@@ -335,7 +335,7 @@ Agent Session 是协议，所以要先说清 Agent 在一个 Session 里**能感
 ```rust
 pub struct SessionMsg {
     pub msg: MsgObject,            // cyfs-ndn MsgObject v2（CYFS 标准对象 §16）
-    pub delivery: MsgDelivery,     // from_name / conversation_name / record_id / tunnel，全部可选
+    pub delivery: MsgDelivery,     // from_name / conversation_name / record_id / tunnel / transcript（语音消息的转写），全部可选
 }
 ```
 

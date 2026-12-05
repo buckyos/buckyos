@@ -714,17 +714,21 @@ async fn a_jarvis_conversation_is_told_what_to_perceive() {
     let system = seen.lock().unwrap().clone();
     let memory = system.find("## Memory").expect("the route's Memory section");
     let commands = system.find("## Commands").expect("the manual");
+    let guide = "cmd_skills/ui_core/references/memory.md";
     for needle in [
         "Memory: what to perceive",
-        "It is the only source of memory material",
-        "The same words, different records",
-        "Keep exact values exact",
-        "Do not perceive:",
+        "attribution, exact values, scope, conditions and uncertainty",
+        "Leave out secrets",
+        guide,
     ] {
         assert!(system[commands..].contains(needle), "the manual lacks `{needle}`:\n{system}");
     }
+    let reference = std::fs::read_to_string(env.agent_root.join(guide)).unwrap();
+    for needle in ["leave no memory material unless someone perceives it", "One-off query. Skip it.", "long-term residence"] {
+        assert!(reference.contains(needle), "the memory reference lacks `{needle}`");
+    }
     for needle in ["agent-session ctl perceive", "a finished work included", "the agent's inference"] {
-        assert!(system[memory..].contains(needle), "the route lacks `{needle}`:\n{system}");
+        assert!(system[memory..commands].contains(needle), "the route lacks `{needle}`:\n{system}");
     }
 }
 

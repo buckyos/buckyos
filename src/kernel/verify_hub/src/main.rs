@@ -5668,15 +5668,16 @@ MC4CAQAwBQYDK2VwBCIEIMDp9endjUnT2o4ImedpgvhVFyZEunZqG+ca0mka8oRp
             fed.target
                 .handle_delegate_user_session(Some(&fed.caller), &token_pair.session_token, target)
                 .await
-                .unwrap()
         };
-        for other in [app_target("notes@bob"), system_target("nfs-server")] {
-            assert!(matches!(
-                delegate(&other).await,
-                DelegateUserSessionResult::AccessDenied
-            ));
-        }
-        let DelegateUserSessionResult::Issued(child) = delegate(&workspace).await else {
+        assert!(matches!(
+            delegate(&app_target("notes@bob")).await.unwrap(),
+            DelegateUserSessionResult::AccessDenied
+        ));
+        assert!(matches!(
+            delegate(&system_target("nfs-server")).await,
+            Err(RPCErrors::NoPermission(_))
+        ));
+        let DelegateUserSessionResult::Issued(child) = delegate(&workspace).await.unwrap() else {
             panic!("expected a workspace session");
         };
         let family = |pair: &TokenPair| {

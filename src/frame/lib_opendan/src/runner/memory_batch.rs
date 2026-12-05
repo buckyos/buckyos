@@ -145,7 +145,7 @@ pub(super) async fn prepare(
     let text: Vec<String> = if kind == SessionKind::Ui {
         picked
             .iter()
-            .filter_map(|m| m.msg().map(|msg| msg.msg.content.content.trim().to_string()))
+            .filter_map(|m| m.msg().map(|msg| msg.said().to_string()))
             .filter(|t| !t.is_empty())
             .collect()
     } else {

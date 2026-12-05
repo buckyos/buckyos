@@ -93,7 +93,9 @@ fn recorded_deltas_replay_without_the_planner() {
         old.apply(c);
     }
     assert_eq!(state_digest(&old).unwrap(), file["digest"], "the recorded deltas no longer reproduce their digest");
-    assert_eq!(file["digest"], digest, "the planner now writes a different state for the same history; if intended, re-record with AIWS_REGEN=1");
+    // New documents record the linked Loro version. Compare the rest of the state across versions.
+    old.richtexts.get_mut("doc").unwrap().meta.engine_version = aiworkspace_core::richtext::engine_version().into();
+    assert_eq!(state_digest(&old).unwrap(), digest, "the planner now writes a different state for the same history; if intended, re-record with AIWS_REGEN=1");
 }
 
 #[test]
