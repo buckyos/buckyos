@@ -3,7 +3,6 @@
 // mail gives the same object whoever fetched it. Remote pictures of the HTML are never fetched: that would tell
 // the sender the mail was opened.
 
-import PostalMime from "postal-mime";
 import { ndn } from "buckyos";
 import type { RecordDraft } from "./types.ts";
 
@@ -17,6 +16,38 @@ interface Address {
   name?: string;
   address?: string;
   group?: Address[];
+}
+
+/** What this file reads of a postal-mime `Email`. */
+interface ParsedMail {
+  from?: unknown;
+  sender?: unknown;
+  replyTo?: unknown;
+  to?: unknown;
+  cc?: unknown;
+  bcc?: unknown;
+  subject?: string;
+  messageId?: string;
+  inReplyTo?: string;
+  date?: string;
+  headers: { key: string; value: string }[];
+  text?: string;
+  html?: string;
+  attachments: { filename: string | null; mimeType: string; contentId?: string; content: unknown }[];
+}
+
+type ParseMail = (raw: string, options: { attachmentEncoding: "arraybuffer" }) => Promise<ParsedMail>;
+
+let parser: Promise<ParseMail> | undefined;
+
+/** postal-mime, loaded when a mail is first parsed. */
+function loadParser(): Promise<ParseMail> {
+  // A distributed copy imports the bundle in vendor/, which has no types: the entry point is typed here.
+  parser ??= import("postal-mime").then((module) => {
+    const PostalMime = (module as unknown as { default: { parse: ParseMail } }).default;
+    return (raw, options) => PostalMime.parse(raw, options);
+  });
+  return parser;
 }
 
 export interface MailParts {
@@ -46,7 +77,8 @@ const header = (headers: { key: string; value: string }[], key: string) =>
 
 /** The whole of a mail: its data (no ObjIds yet) and the parts the pipeline stores as files. */
 export async function mailParts(raw: string): Promise<MailParts> {
-  const mail = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer" });
+  const parse = await loadParser();
+  const mail = await parse(raw, { attachmentEncoding: "arraybuffer" });
   const text = (mail.text ?? "").replace(/\r\n?/g, "\n");
   const cut = ndn.cleanPara(text, MAIL_TEXT_CHARS);
   const whole = ndn.cleanPara(text, Number.MAX_SAFE_INTEGER);

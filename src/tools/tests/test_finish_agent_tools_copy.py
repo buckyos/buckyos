@@ -66,6 +66,38 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             self.assertNotEqual(module.finish(directory, "/bin/false"), 0)
             self.assertEqual(json.loads((directory / "deno.json").read_text(encoding="utf-8"))["imports"]["linkedom"], "npm:linkedom@0.18.12")
 
+    @staticmethod
+    def _fake_deno(directory: Path, refuses_default: bool) -> str:
+        """A Deno whose `bundle` writes the entry it was given as the bundle (refusing `export { default }` when asked)."""
+        path = directory / "fake-deno"
+        path.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:1] == ['info']:\n"
+            "    print('{\"npmPackages\": {}}' if len(args) > 2 else '{\"npmCache\": \"/nonexistent\"}')\n"
+            "    sys.exit(0)\n"
+            "text = open(args[-1], encoding='utf-8').read()\n"
+            f"if {refuses_default!r} and 'default' in text:\n"
+            "    sys.exit('No matching export for import \"default\"')\n"
+            "open(args[args.index('--output') + 1], 'w', encoding='utf-8').write(text)\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        return str(path)
+
+    def test_the_bundle_keeps_the_default_export(self) -> None:
+        # `export *` alone left postal-mime's only export out, and `import PostalMime from "postal-mime"` failed to load.
+        module = _load()
+        for refuses_default in (False, True):
+            with self.subTest(refuses_default=refuses_default), tempfile.TemporaryDirectory() as temporary:
+                directory = self._copy(temporary, {"postal-mime": "npm:postal-mime@4.2.1"})
+                self.assertEqual(module.finish(directory, self._fake_deno(Path(temporary), refuses_default)), 0)
+                bundle = (directory / "vendor" / "postal-mime.mjs").read_text(encoding="utf-8")
+                self.assertIn('export * from "npm:postal-mime@4.2.1";', bundle)
+                self.assertEqual('export { default } from "npm:postal-mime@4.2.1";' in bundle, not refuses_default)
+                self.assertEqual(json.loads((directory / "deno.json").read_text(encoding="utf-8"))["imports"]["postal-mime"], "./vendor/postal-mime.mjs")
+
 
     def _package(self, directory: Path, snapshot: bytes = b'{"format":"aiws-template/1"}\n') -> Path:
         source = directory / "aiws-packages" / "demo"
