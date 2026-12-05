@@ -1572,6 +1572,52 @@ async fn a_failed_deploy_fails_the_request_at_once(lag: bool) {
     until("request withdrawn", || !h.spec("alice", "qwen").running).await;
 }
 
+/// Owner 12-04 (TODO §7.1 item 7): a failure whose reason no longer holds is cleared. A deploy failure no longer holds
+/// once the node reports the model deployed (local DV: ext-model-loader installed after the failure; the models stayed
+/// `failed` with "ext-model-loader is not installed" until each was used again).
+#[tokio::test]
+async fn a_failed_deploy_is_cleared_once_the_node_deploys_the_model() {
+    let h = Harness::new(16_000, defaults(300, 840, 600), &[]).await;
+    h.install(model("qwen", 4000)).await;
+    h.filled("alice", "qwen").await;
+    let failed = |updated_at| ModelNodeReport {
+        state: ModelNodeState::Failed,
+        failure: Some(ModelFailure::Deploy),
+        reason: Some("no build of llama.cpp works on this node: linux-x86_64-cpu: ext-model-loader is not installed on this node".into()),
+        updated_at,
+        ..Default::default()
+    };
+    h.report("qwen", failed(T0 - 100));
+    let r = chat(&h.svc, "qwen").await;
+    assert_eq!((r.status, code(&r)), (502, "engine_failed"), "{}", r.json);
+    until("request withdrawn", || !h.spec("alice", "qwen").running).await;
+    h.svc.invalidate().await;
+    assert_eq!(h.entry_of("qwen").await.state, LmModelState::Failed);
+
+    // The node tried again and failed again: still failed.
+    h.report("qwen", failed(T0));
+    h.svc.invalidate().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let entry = h.entry_of("qwen").await;
+    assert_eq!(entry.state, LmModelState::Failed);
+    assert!(entry.reason.unwrap().contains("not installed"));
+
+    // Deployed now: the failure and its backoff are gone, a request starts the model at once.
+    h.report("qwen", ModelNodeReport { state: ModelNodeState::Deployed, updated_at: T0 + 1, ..Default::default() });
+    let mut entry = h.entry_of("qwen").await;
+    for _ in 0..400 {
+        if entry.state != LmModelState::Failed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        h.svc.invalidate().await;
+        entry = h.entry_of("qwen").await;
+    }
+    assert_eq!((entry.state, entry.reason), (LmModelState::Stopped, None));
+    let r = chat(&h.svc, "qwen").await;
+    assert_eq!(r.status, 200, "no backoff left: {}", r.json);
+}
+
 #[tokio::test]
 async fn a_failed_deploy_fails_the_request_at_once_() {
     a_failed_deploy_fails_the_request_at_once(false).await;

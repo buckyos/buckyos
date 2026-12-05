@@ -743,6 +743,27 @@ async fn weights_that_arrive_end_the_backoff() {
     until("deployed", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
 }
 
+/// Owner 12-04 (TODO §7.1 item 7): a failure whose reason may no longer hold is not waited out. Installing or upgrading
+/// ext-model-loader ends a failed deploy's backoff, as a new detection does (local DV: a node without the package
+/// failed every deploy, and waited up to ten minutes after the package was installed).
+#[tokio::test]
+async fn an_ext_model_loader_install_ends_the_deploy_backoff() {
+    let f = fixture().await;
+    let copied = f.weights("copied", &[("model.gguf", b"chunks in the store, no file")], false).await;
+    let config = model_config("copied", &copied, free_port(), ServiceInstanceState::Stopped);
+    let item = f.item(&config);
+    ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap();
+    until("the deploy to fail", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
+    let again = ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap_err().to_string();
+    assert!(again.contains("is not linked"), "backs off with the reason: {again}");
+
+    install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.1", &current_platform(), &[]);
+    ensure_run_item_state(&item, RunItemTargetState::Stopped).await.expect("deployed again at once, not backing off");
+    until("the deploy to fail again", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
+    let again = ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap_err().to_string();
+    assert!(again.contains("is not linked"), "the same package: backs off again: {again}");
+}
+
 /// An engine that dies while loading is a start failure: reported with its log, never started again while the target
 /// stays started; once stopped, the next start is a fresh one.
 #[tokio::test]

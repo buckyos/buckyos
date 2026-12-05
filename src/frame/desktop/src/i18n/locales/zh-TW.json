@@ -8611,6 +8611,7 @@
   "appInstaller.model.diskShort": "磁碟空間不夠：需要 {{size}}，只剩 {{free}}。",
   "appInstaller.model.noEngine": "這個 Zone 的裝置上沒有能執行這個模型的引擎。",
   "appInstaller.model.noEngineOn": "{{node}} 上的 {{engine}}：{{reason}}",
+  "appInstaller.model.otherNode": "這個 Zone 暫時不支援本地模型：模型會下載到一台裝置上，卻要在另一台裝置上執行。有多台裝置的 Zone 以後會支援。",
   "appInstaller.model.variantInstalled": "{{model}} 的 {{variant}} 量化已經安裝，一個 Zone 裡一個模型只裝一種量化。請先在「AI 中心 › 模型」裡刪除它。",
   "appInstaller.model.memory": "需要的記憶體",
   "appInstaller.model.fit": "在你的裝置上",

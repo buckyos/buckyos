@@ -8610,6 +8610,7 @@
   "appInstaller.model.diskShort": "Nicht genug Speicherplatz: {{size}} werden gebraucht, {{free}} sind frei.",
   "appInstaller.model.noEngine": "Keine Engine kann dieses Modell auf einem Gerät dieser Zone ausführen.",
   "appInstaller.model.noEngineOn": "{{engine}} auf {{node}}: {{reason}}",
+  "appInstaller.model.otherNode": "Lokale Modelle werden in dieser Zone noch nicht unterstützt: Das Modell würde auf ein Gerät heruntergeladen, aber auf einem anderen ausgeführt. Zonen mit mehreren Geräten werden später unterstützt.",
   "appInstaller.model.variantInstalled": "Die Quantisierung {{variant}} von {{model}} ist bereits installiert, und eine Zone behält eine Quantisierung pro Modell. Lösche sie zuerst unter KI-Center › Modelle.",
   "appInstaller.model.memory": "Benötigter Speicher",
   "appInstaller.model.fit": "Auf deinen Geräten",

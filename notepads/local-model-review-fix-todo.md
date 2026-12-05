@@ -1,6 +1,6 @@
 # 本地模型 Review 修复 TODO
 
-日期：2026-12-04。代码基线 buckyos `53171995d`，websdk `80e7333`，cyfs-ndn `9b64939`。状态：12-04 两轮全部实施、提交并推送；ext-model-loader 1.0.0 已发布，线上 `local-models` 已签发（2027-01-04 到期），本机 Zone 已清理并做了 DV（§7 末尾）；§7.1 有第二轮新的待裁决。
+日期：2026-12-04。代码基线 buckyos `53171995d`，websdk `80e7333`，cyfs-ndn `9b64939`。状态：12-04 两轮全部实施、提交并推送；ext-model-loader 1.0.0 已发布，线上 `local-models` 已签发（2027-01-04 到期），本机 Zone 已清理并做了 DV（§7 末尾）；§7.1 第二轮的 1、2、7 条已答并实施（未提交），其余待裁决。
 
 来源：12-04 对本地模型八个提交（`82fb52479`、`4938aea9e`、`bd47a86d2`、`f62efe3fa`、`cc7f698ce`、`8950929e2`、`cdf2995c0`、`f120f2cc1`）的 review，按三条线看：用户（选、装、在 AICC 里可见、在任务里用）、运维（引擎和权重的构建、打包、上传、发布）、内核（调度器怎样启动一个模型实例）。
 
@@ -543,6 +543,16 @@
 - 12-04 本机真实 Zone DV：`hardware.get` 报 `model_node: ood1`；引擎 `llama-cpu` 来自 ext-model-loader、`probe: usable`。U9：devtest 直接 `chat qwen3.5-4b@local`，冷启动 16.5 s 成功（之前留下的失败记录随这次请求清除）。K12：`unload` 后立刻再请求，18.9 s 成功（不是卡到 600 s 加载超时）。K4：卸载重绑后预留按实测（4337）。U9(b)：`routing.usecase.set {target: "zone", usecase: "embedding.text", profile: "local_first"}` 后这个用途的默认路由从 `gemini-embedding-001@gemini-default` 换成 `qwen3-embedding-0.6b@local`，`profile_source: zone`；`target: "user"` 带 profile 报 `invalid_request`；`clear: ["profile"]` 后恢复原样。embedding、reranker、tts-0.6b 三个模型“立即加载”10–15 s 就绪，再卸载。Desktop `tests/dv/local-models.spec.ts`（只读：列表、硬件、安装器对话框、App 管理、桌面）1 过，安装器显示“Signed by did:web:buckyos.org via the official model feed”。新调度器一轮约 5 s，和之前相同，没有新的告警。DV 结束时：4B 就绪（空闲后自己停），另三个停着，没有 failed。
 - 没验证的：K6（引擎以 root 运行，没有 sudo 密码杀不掉）；K3、U1 的部署进度、U3（这台机器没 GPU，`llama-cpu` 已下载，没有要下载的引擎构建；没装新模型）；O12 的自动升级（线上和种子都是 1.0.0，没有更新的版本可升）；U10；Windows、macOS 节点。
 
+- 12-04 第二轮答复后（§7.1 第 1、2、7 条）：
+  - 第 7 条“清掉”，按“原因不再成立就清”两处都改：
+    - node_daemon：`DeployTask::Failed` 记下失败时本节点 ext-model-loader 的安装记录（版本 + 包摘要，`loader_install`）；装上、升级或移除后，下一轮不再等退避，像 `detect_seq` 变了一样（`mod.rs` 的 `deploy()`）。测试 `an_ext_model_loader_install_ends_the_deploy_backoff`（先失败：退避期间装包后仍返回退避错误）。
+    - local-models：失败来自节点报的部署失败时，`ModelRt.deploy_failed_at` 记下那份报告的 `updated_at`；之后节点报告更新且不是 `deploying`、`failed`，就清 `last_error` 和退避，模型回到 `stopped`，请求立即启动（`service.rs` 的 tick）。测试 `a_failed_deploy_is_cleared_once_the_node_deploys_the_model`（先失败：模型一直停在 `failed`）。节点再报一次部署失败时不清。
+  - 第 1 条“按建议”：不加放置规则，安装前拒绝。Control Panel 的 `apps.inspect`（`complete_inspection`）在本节点（`device_config.name`）不是 `local-models` 所在节点时加阻断 `local_models_on_another_node`；`local-models` 所在节点按调度器的规则取：节点配置里有 `kernel.local-models` 条目、节点 id 最小的。`local-models` 还没放置、或读不到本节点名时不拦。纯函数 `other_node_issue`，测试 `a_model_is_refused_where_the_weights_and_local_models_are_on_different_nodes`（先编译失败）。Desktop 安装器认这个代码，显示“这个 Zone 暂时不支持本地模型……”（10 种语言，UI 里节点叫“设备”），安装按钮禁用；e2e `app-installer-real.spec.ts` 的阻断用例加了这一段（先失败）。
+  - 第 2 条“可以接受”：不改，只记录。
+  - 文档：`design/aicc/local_models.md` §4（安装检查的阻断原因）、§6（部署退避）、§7（模型状态）；`providers.md` 的本地模型一段。
+  - 测试：`-p node_daemon model_runtime` 43 过 4 忽略；`-p local_models` 59 过；`-p control_panel` 297 过 1 忽略；`cargo check --workspace --tests` 通过；Desktop `pnpm check` 通过，`app-installer-real.spec.ts` 13 过。`desktop-i18n.spec.ts` 8 种语言失败，缺的都是以前的键（`filebrowser.mount.*` 432 条、`appInstaller.trustedBy.*`、`settings.configFeed.*` 等），这次加的键不在其中，没修。
+  - 没做真实 Zone DV：本机是单节点 Zone，第 1 条的阻断碰不到；第 7 条要让部署失败再恢复，需要卸掉 ext-model-loader。
+
 ### 7.1 待 owner（12-04）
 
 **owner 12-04 的答复**（按下面“要裁决的”编号，对应关系由协调者整理）：
@@ -555,6 +565,8 @@
 - 8 ext-llm：把当前的 DV 环境（本机 Zone）清理好；别的测试环境 owner 手工清理。
 - 9 U9(b)：开放编辑。
   - AICC 原来没有写 `local_first` / `strict_local` 的接口（它们是路由 profile，只在管理员的路由策略里）。owner 12-04 认可的做法：`routing.usecase.set` 在 `zone` 目标上按用途接受可锁定的 `profile`（和 `clear: ["profile"]`），只给管理员（现有 §12.4 规则不变），取值沿用现有的 profile，不加 `local_only` 开关；用途表的行带 `profile`、`profile_source`、`profile_locked`；websdk 类型和 `buckyos ai usecase set --profile` 一起补。
+
+**owner 12-04 对第二轮的答复**：1 按建议（多节点 Zone 先不支持本地模型，0.8.0 再做；不加放置规则）；2 可以接受（内核服务条目不迁移、多余条目不自动删）；7 清掉（原因不再成立时清掉失败）。实施见 §7 末尾。
 
 第一轮的 1–9 条 owner 已答复（见上），问题原文不再保留。O7 钉的提交（12-04 各 ref 指向的提交，已写进工作流）：
 
@@ -574,14 +586,14 @@
 
 第二轮新出现、要裁决的：
 
-1. **权重和模型要在同一个节点（多节点 Zone）**：Control Panel 把权重下载到它所在节点的 named store（`get_local_named_store`），node_daemon 也只查本节点的 named store，模型又只放在 `local-models` 所在的节点；`control-panel` 和 `local-models` 是两个单实例内核服务，各自按打分放置，在有 Server 节点或多个 OOD 的 Zone 里可能不在一起，那时部署失败（K3 让请求立即失败并给出原因）。单 OOD 的 Zone 不受影响。这是原来就有的多节点限制，不是这次引入的。可选：多节点 Zone 先不支持本地模型（和 0.8.0 一起做），或者加一条“和某服务同节点”的放置规则。建议前者（机制越少越好）。另：`local-models` 也可能落在 Server 节点上（普通放置允许），那里 K7 的修复不生效（Server 读不到用户的 spec）；可以把 `local-models` 限定在 OOD 上。
-2. **K2 的条目不迁移**：节点没了或不再 Ready，内核服务的条目也不迁走，要换由管理员手工删 system-config 里的条目；以前的调度器在一个 Zone 里留下的多余 `local-models` 条目也不自动删（模型取节点 ID 最小的那个、每轮告警）。可以接受吗？要不要调度器删掉单实例内核服务多余的条目？
+1. **权重和模型要在同一个节点（多节点 Zone）**（已答：先不支持，0.8.0 再做；安装前拒绝，已实施，见 §7）：Control Panel 把权重下载到它所在节点的 named store（`get_local_named_store`），node_daemon 也只查本节点的 named store，模型又只放在 `local-models` 所在的节点；`control-panel` 和 `local-models` 是两个单实例内核服务，各自按打分放置，在有 Server 节点或多个 OOD 的 Zone 里可能不在一起，那时部署失败（K3 让请求立即失败并给出原因）。单 OOD 的 Zone 不受影响。这是原来就有的多节点限制，不是这次引入的。可选：多节点 Zone 先不支持本地模型（和 0.8.0 一起做），或者加一条“和某服务同节点”的放置规则。建议前者（机制越少越好）。另：`local-models` 也可能落在 Server 节点上（普通放置允许），那里 K7 的修复不生效（Server 读不到用户的 spec）；可以把 `local-models` 限定在 OOD 上。
+2. **K2 的条目不迁移**（已答：可以接受，只记录）：节点没了或不再 Ready，内核服务的条目也不迁走，要换由管理员手工删 system-config 里的条目；以前的调度器在一个 Zone 里留下的多余 `local-models` 条目也不自动删（模型取节点 ID 最小的那个、每轮告警）。可以接受吗？要不要调度器删掉单实例内核服务多余的条目？
 3. **升级期间的启动申请会丢**（K9 剩下的）：升级本身写 `state: stopped`，升级期间（或刚好之前）的一次 `running` 申请会丢，用户要再发一次请求。
 4. **`build-all` 成了硬门槛**（O7）：没钉的 action 合进 main 后 `resolve-ext-tools` 失败，挡住 Linux、macOS、Windows 构建。钉的提交和 `buckyos@0.7.220` 都要手工升，没有 Dependabot。
 5. **滚动 tag**（O7，未改未验）：`ext-core-latest`、`agent-daemon-latest` 仍用 `git push --force` 移动；推 tag 的提交不在任何分支上时，可能遇到 ext-model-loader 那次同样的 403。只在 main 的提交上推发布 tag 可以避开。
 6. **ext-fonts 上传后不查 R2**：`r2-upload-action` 遇到 HTTP 412 会跳过文件、步骤照样成功；ext-core、ext-model-loader 上传后有 `resolve` 能发现，ext-fonts 没有，要等 build-all 才暴露。可以给 ext-fonts 加一步 `resolve`。
 
-7. **过时的失败原因**（本机 DV 看到）：按设计“启动失败带原因进 failed，下次成功启动时清除”。本机 Zone 装上 ext-model-loader 以后，没再被请求的模型一直显示红色 Failed 和“ext-model-loader is not installed on this node”，直到有人用它或点“立即加载”。要不要在原因已经不成立时清掉（比如节点的引擎状态从不可用变成可用时），还是保持现在这样？
+7. **过时的失败原因**（本机 DV 看到）（已答：清掉，已实施，见 §7）：按设计“启动失败带原因进 failed，下次成功启动时清除”。本机 Zone 装上 ext-model-loader 以后，没再被请求的模型一直显示红色 Failed 和“ext-model-loader is not installed on this node”，直到有人用它或点“立即加载”。要不要在原因已经不成立时清掉（比如节点的引擎状态从不可用变成可用时），还是保持现在这样？
 8. **ext-model-loader 1.0.0 的 Windows/macOS 发布包没有实跑过**：发布作业只在 Linux 上跑了真实引擎；mlx-serve 的一致性检查要在 Mac 上手工跑（工作流注释里写了）。
 
 我替 owner 做了、请过目的取舍：

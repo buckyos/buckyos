@@ -8610,6 +8610,7 @@
   "appInstaller.model.diskShort": "No hay espacio suficiente en disco: se necesitan {{size}} y hay {{free}} libres.",
   "appInstaller.model.noEngine": "Ningún motor puede ejecutar este modelo en ningún dispositivo de esta Zona.",
   "appInstaller.model.noEngineOn": "{{engine}} en {{node}}: {{reason}}",
+  "appInstaller.model.otherNode": "Esta Zona todavía no admite modelos locales: el modelo se descargaría en un dispositivo, pero se ejecutaría en otro. Las Zonas con más de un dispositivo se admitirán más adelante.",
   "appInstaller.model.variantInstalled": "La cuantización {{variant}} de {{model}} ya está instalada, y una Zona conserva una cuantización por modelo. Elimínala primero en Centro de IA › Modelos.",
   "appInstaller.model.memory": "Memoria necesaria",
   "appInstaller.model.fit": "En tus dispositivos",

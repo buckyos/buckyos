@@ -51,6 +51,11 @@ export const modelNoFit = (inspection: WireInspection) => isModelApp(inspection)
 
 const isNoEngineIssue = (issue: string) => issue.endsWith('(no_engine)')
 const isVariantInstalledIssue = (issue: string) => issue.endsWith('(model_variant_installed)')
+const isOtherNodeIssue = (issue: string) => issue.endsWith('(local_models_on_another_node)')
+
+/** The weights would land on the Control Panel's node and the model run on another one: not supported yet, blocks. */
+export const modelOnAnotherNode = (inspection: WireInspection) => isModelApp(inspection)
+  && (inspection.status.target_issues ?? []).some(isOtherNodeIssue)
 
 /**
  * Issues and warnings the model page says in its own words. The code at the end only picks the issue; what the page
@@ -59,7 +64,7 @@ const isVariantInstalledIssue = (issue: string) => issue.endsWith('(model_varian
 export const modelOwnIssue = (inspection: WireInspection, text: string) => {
   if (!isModelApp(inspection)) return false
   const model = inspection.status.model
-  return isDiskFullIssue(text) || isModelNoFitWarning(text)
+  return isDiskFullIssue(text) || isModelNoFitWarning(text) || isOtherNodeIssue(text)
     || (isNoEngineIssue(text) && Boolean(model?.no_engine?.length))
     || (isVariantInstalledIssue(text) && model?.variant_installed !== undefined)
 }

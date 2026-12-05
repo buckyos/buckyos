@@ -106,8 +106,9 @@ enum DeployTask {
     Running { key: String, abort: Option<tokio::task::AbortHandle> },
     /// `waiting_for_weights`: the weights were not complete in the named store. The backoff still holds the deploy
     /// back, but every round looks at the store and deploys as soon as they are there. A `detect_seq` past the one it
-    /// failed under (the administrator asked to detect again) ends the backoff.
-    Failed { key: String, reason: String, at: u64, attempts: u32, waiting_for_weights: bool, detect_seq: u64 },
+    /// failed under (the administrator asked to detect again) ends the backoff, and so does another ext-model-loader than
+    /// `loader` (installed, upgraded or removed since: `loader_install`).
+    Failed { key: String, reason: String, at: u64, attempts: u32, waiting_for_weights: bool, detect_seq: u64, loader: Option<String> },
 }
 
 /// The node's model runtime: where it keeps things, the Zone, and what it remembers between rounds.
@@ -329,6 +330,12 @@ fn take_reading(report: &mut ModelNodeReport, reading: detect::Measured, now: u6
     }
 }
 
+/// The ext-model-loader installed on this node (version and payload), if any.
+fn loader_install(env: &ModelEnv) -> Option<String> {
+    let record = buckyos_api::ext_tools_install::ToolsRoot::new(env.tools_root()).install_record(EXT_MODEL_LOADER_PACKAGE_ID)?;
+    Some(format!("{} {}", record.version, record.payload_digest))
+}
+
 fn deploy_retry_secs(attempts: u32) -> u64 {
     DEPLOY_RETRY_MIN_SECS.saturating_mul(1u64 << attempts.saturating_sub(1).min(10)).min(DEPLOY_RETRY_MAX_SECS)
 }
@@ -472,14 +479,16 @@ impl<'a> ModelInstance<'a> {
         let want = deploy_key(&spec);
         let failed = match self.env.deploys.lock().unwrap().get(&self.key) {
             Some(DeployTask::Running { key, .. }) if *key == want => return Ok(()),
-            Some(DeployTask::Failed { key, reason, at, attempts, waiting_for_weights, detect_seq }) if *key == want => {
-                Some((reason.clone(), *at, *attempts, *waiting_for_weights, *detect_seq))
+            Some(DeployTask::Failed { key, reason, at, attempts, waiting_for_weights, detect_seq, loader }) if *key == want => {
+                Some((reason.clone(), *at, *attempts, *waiting_for_weights, *detect_seq, loader.clone()))
             }
             _ => None,
         };
         let mut attempts = 0;
-        if let Some((reason, at, tried, waiting_for_weights, failed_seq)) = failed {
-            let backing_off = buckyos_get_unix_timestamp() < at + deploy_retry_secs(tried) && self.env.cached_settings().detect_seq <= failed_seq;
+        if let Some((reason, at, tried, waiting_for_weights, failed_seq, failed_loader)) = failed {
+            let backing_off = buckyos_get_unix_timestamp() < at + deploy_retry_secs(tried)
+                && self.env.cached_settings().detect_seq <= failed_seq
+                && loader_install(&self.env) == failed_loader;
             if backing_off && !(waiting_for_weights && self.weights_complete(&spec).await) {
                 self.report(|m| {
                     m.report.state = ModelNodeState::Failed;
@@ -533,7 +542,9 @@ impl<'a> ModelInstance<'a> {
                     let at = buckyos_get_unix_timestamp();
                     let waiting_for_weights = !instance.weights_complete(&spec).await;
                     let detect_seq = env.cached_settings().detect_seq;
-                    let failed = DeployTask::Failed { key: want, reason: reason.clone(), at, attempts: attempts + 1, waiting_for_weights, detect_seq };
+                    let loader = loader_install(&env);
+                    let failed =
+                        DeployTask::Failed { key: want, reason: reason.clone(), at, attempts: attempts + 1, waiting_for_weights, detect_seq, loader };
                     env.deploys.lock().unwrap().insert(instance.key.clone(), failed);
                     instance.update(|m| {
                         m.report.state = ModelNodeState::Failed;

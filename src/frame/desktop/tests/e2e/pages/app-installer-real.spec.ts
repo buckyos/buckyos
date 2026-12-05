@@ -507,6 +507,13 @@ test('a model App no engine can run, or another quantization of which is install
   await expect(page.getByTestId('app-installer-blocking-reason')).toHaveText(VARIANT_ISSUE)
   await expect(page.getByTestId('app-installer-model-variant-installed')).toHaveCount(0)
   await expect(page.getByTestId('app-installer-model-install')).toBeDisabled()
+
+  // Owner 12-04: the Control Panel and local-models on two nodes; the code alone says it, in words, and blocks.
+  current = blocked('local models run on ood2, where local-models runs, but their weights would be downloaded to ood1, where the Control Panel runs; local models are not supported yet in a Zone where these are two nodes (local_models_on_another_node)', {})
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-model-other-node')).toHaveText('Local models aren’t supported in this Zone yet: the model would be downloaded to one device but run on another. Zones with more than one device will be supported later.')
+  await expect(page.getByText('(local_models_on_another_node)')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-model-install')).toBeDisabled()
 })
 
 test('a model App that fits no node warns and asks again; too little disk blocks', async ({ page }, testInfo) => {

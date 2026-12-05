@@ -5,7 +5,7 @@ import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { FitLines, unavailableText } from '../../app/ai-center/components/models/local-format'
 import { BACKEND_LABELS } from '../../app/ai-center/datamodel/local-models'
 import { submit, toInstallerError, type InstallerCallError } from './rpc'
-import { isSatisfied, modelDiskShort, modelNoFit, modelOwnIssue, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
+import { isSatisfied, modelDiskShort, modelNoFit, modelOnAnotherNode, modelOwnIssue, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
 import { Button, CallError, Footer, formatBytes, Notice, Row } from './ui'
 import { useApproval } from './useApproval'
 import type { WireSubmitResult } from './wire'
@@ -46,8 +46,9 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
   const diskShort = modelDiskShort(inspection)
   const noEngine = model?.no_engine?.length ? model.no_engine : null
   const variantInstalled = model?.variant_installed ?? null
+  const otherNode = modelOnAnotherNode(inspection)
   const issues = [...inspection.status.target_issues ?? [], ...(inspection.status.config_issues ?? [])].filter(issue => !modelOwnIssue(inspection, issue))
-  const blocked = diskShort || noEngine !== null || variantInstalled !== null || issues.length > 0
+  const blocked = diskShort || otherNode || noEngine !== null || variantInstalled !== null || issues.length > 0
     || !READY_INSTALLS.has(inspection.status.readiness.install) || packageBlockers(inspection).length > 0
   const noFit = modelNoFit(inspection)
 
@@ -126,6 +127,9 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
             })}</li>)}
           </ul>
         </Notice>
+      ) : null}
+      {otherNode ? (
+        <Notice tone="danger" testId="app-installer-model-other-node">{t('appInstaller.model.otherNode')}</Notice>
       ) : null}
       {variantInstalled ? (
         <Notice tone="danger" testId="app-installer-model-variant-installed">{t('appInstaller.model.variantInstalled', undefined, { model: variantInstalled.catalog_id, variant: variantInstalled.variant })}</Notice>

@@ -123,6 +123,7 @@ const messages: Record<string, [string, string]> = {
   'appInstaller.model.diskUnknown': ['Unknown', '未知'],
   'appInstaller.model.noEngine': ['No engine can run this model on any device of this Zone.', '这个 Zone 的设备上没有能运行这个模型的引擎。'],
   'appInstaller.model.noEngineOn': ['{{engine}} on {{node}}: {{reason}}', '{{node}} 上的 {{engine}}：{{reason}}'],
+  'appInstaller.model.otherNode': ['Local models aren’t supported in this Zone yet: the model would be downloaded to one device but run on another. Zones with more than one device will be supported later.', '这个 Zone 暂时不支持本地模型：模型会下载到一台设备上，却要在另一台设备上运行。有多台设备的 Zone 以后会支持。'],
   'appInstaller.model.variantInstalled': ['The {{variant}} quantization of {{model}} is installed already, and a Zone keeps one quantization of a model. Delete it in AI Center › Models first.', '{{model}} 的 {{variant}} 量化已经装了，一个 Zone 里一个模型只装一种量化。请先在“AI 中心 › 模型”里删除它。'],
   'appInstaller.model.diskShort': ['Not enough disk space: {{size}} is needed and {{free}} is free.', '磁盘空间不够：需要 {{size}}，只剩 {{free}}。'],
   'appInstaller.model.memory': ['Memory needed', '需要的内存'],

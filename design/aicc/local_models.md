@@ -137,7 +137,7 @@ Control Panel 每次订阅更新后（启动时一次，扩展工具页的“立
 模型页的“部署”打开系统的安装对话框 `/sysdlg/app_installer?identifier=<App DID>`，和装别的 App 一样走 `apps.inspect` / `apps.submit`：
 
 - Control Panel 订阅 `local-models` 命名空间，把验过签的 AppDoc 登记给自己的解析器，所以按标识解析得到“可信签名”，确认页写明是哪个发布者。
-- `apps.inspect` 对 `model` 类型多给 `status.model`（`ModelInspectInfo`）：总字节数、还要下载的字节数（`download_bytes`，已在本 Zone 的块不算）、cache 分区的剩余空间（按要下载的量判断，不够是阻塞原因 `disk_full`）、估算内存、每个节点的适配判断（`fit_class`：完全放进 GPU / 部分在 CPU / 纯 CPU / 放不下；放不下只提示、再确认，不拦）、许可，以及装好后用的引擎（`engine`：模型页选过的，或推荐的）。另有两个阻塞原因：报过硬件的节点上没有一个引擎能跑这个变体（`no_engine`，列出每个“引擎 × 节点”的原因，如 `platform darwin-arm64`、`engine_outdated 1.2.0`、`not_in_package`；还没有节点报过、或者只是 `not_detected`、`node_disabled` 时不拦）；Zone 里已经装了同一目录模型的另一个变体（`model_variant_installed`）：AICC 按服务名认本地模型，只有先装的那个变体用目录 id，所以一个 Zone 一个模型只装一个变体，同一个 App 的升级不受影响。
+- `apps.inspect` 对 `model` 类型多给 `status.model`（`ModelInspectInfo`）：总字节数、还要下载的字节数（`download_bytes`，已在本 Zone 的块不算）、cache 分区的剩余空间（按要下载的量判断，不够是阻塞原因 `disk_full`）、估算内存、每个节点的适配判断（`fit_class`：完全放进 GPU / 部分在 CPU / 纯 CPU / 放不下；放不下只提示、再确认，不拦）、许可，以及装好后用的引擎（`engine`：模型页选过的，或推荐的）。另有三个阻塞原因：Control Panel 和 `local-models` 不在同一个节点（`local_models_on_another_node`：权重下载到 Control Panel 所在节点的 named store，节点只从自己的 named store 部署，模型又只放在 `local-models` 所在的节点；多节点 Zone 里这两个服务分在两个节点时先不支持本地模型，0.8.0 再做，安装前就拒绝，不先下载；`local-models` 还没放置时不拦）；报过硬件的节点上没有一个引擎能跑这个变体（`no_engine`，列出每个“引擎 × 节点”的原因，如 `platform darwin-arm64`、`engine_outdated 1.2.0`、`not_in_package`；还没有节点报过、或者只是 `not_detected`、`node_disabled` 时不拦）；Zone 里已经装了同一目录模型的另一个变体（`model_variant_installed`）：AICC 按服务名认本地模型，只有先装的那个变体用目录 id，所以一个 Zone 一个模型只装一个变体，同一个 App 的升级不受影响。
 - 模型页的部署先调 `deploy.prepare {app_did, engine}`（§9）记下选的引擎，再打开安装对话框；从应用管理、命令行装的取推荐的引擎。
 - 取内容：PackageMeta，再用 `CyfsNdnClient::pull_dir_resumable` 取 `cydir` 的闭包到权重目录，按 chunk 校验、可续传、按字节报进度、可以取消；Control Panel 重启后接着下，已完成的块不重取。
 - 取消安装会删掉已经下载的权重（文件、Local Link、pin），别的已装模型 App 或正在进行的下载用着同一份时不删。失败的安装留着权重，重试时已完成的文件不重取；不想重试时 `apps.install.abandon {task_id}` 删掉它们，并给任务记一条 `model_install_abandoned`。`apps.install.model_failures` 列出每个模型 App 最近一次失败、没放弃、也没装上的安装（含原因和已下载的字节数），供 Desktop 显示“重试 / 放弃”。
@@ -174,7 +174,7 @@ Control Panel 每次订阅更新后（启动时一次，扩展工具页的“立
 
 node_daemon 的运行时 `Model`：
 
-- **部署**（目标是停止时也做，在后台任务里做，不卡住别的实例）：确保选中后端的引擎构建在本机（没有就请求 `ext-model-loader` 的在线项）；向 named store 核对 `model.content` 的闭包是否完整，文件路径取自 chunk 的 Local Link 记录。named store 里没有时部署失败并写明原因，节点不去下载服务取。失败后退避重试（30 秒起，逐次加倍，最长 10 分钟）；失败是因为权重还不完整时（安装还在下载），退避期间每轮还会再看一眼 named store，齐了马上部署，不等退避到期；管理员点“检测”（`detect_seq` 加一）也结束退避，下载失败的在线项马上重新请求。部署失败时报告是 `failed`、`failure: deploy`，退避期间请求启动也拿到这份报告和原因。下载引擎构建期间报告带 `deploying`（哪个构建、总字节、已下载字节），最多 5 秒更新一次。目标是停止的实例在后台部署时，观察结果是 `Stopped`（等实例停下的卸载不等下载）；节点配置条目带了 `removal`，正在跑的部署被取消。卸载后的实例条目还留在节点配置里（目标停止、带 `removal`），这样的实例不部署；重装写的是不带 `removal` 的新条目。
+- **部署**（目标是停止时也做，在后台任务里做，不卡住别的实例）：确保选中后端的引擎构建在本机（没有就请求 `ext-model-loader` 的在线项）；向 named store 核对 `model.content` 的闭包是否完整，文件路径取自 chunk 的 Local Link 记录。named store 里没有时部署失败并写明原因，节点不去下载服务取。失败后退避重试（30 秒起，逐次加倍，最长 10 分钟）；失败是因为权重还不完整时（安装还在下载），退避期间每轮还会再看一眼 named store，齐了马上部署，不等退避到期；管理员点“检测”（`detect_seq` 加一）也结束退避，下载失败的在线项马上重新请求；本节点的 ext-model-loader 装上、升级或移除（安装记录的版本和包摘要变了）也结束退避，因为失败可能正是缺它。部署失败时报告是 `failed`、`failure: deploy`，退避期间请求启动也拿到这份报告和原因。下载引擎构建期间报告带 `deploying`（哪个构建、总字节、已下载字节），最多 5 秒更新一次。目标是停止的实例在后台部署时，观察结果是 `Stopped`（等实例停下的卸载不等下载）；节点配置条目带了 `removal`，正在跑的部署被取消。卸载后的实例条目还留在节点配置里（目标停止、带 `removal`），这样的实例不部署；重装写的是不带 `removal` 的新条目。
 - **构建的下载失败不降级**：auto 时只有构建在本机用不了（驱动、系统版本、`ext-model-loader` 太旧或没有它的在线项）或引擎探测（`--list-devices`）判定不可用，才退到下一个构建；在线项下载失败，部署按失败处理，不退到 CPU。
 - **`ext-model-loader` 的核对**：引擎表里每个构建写着它要的最低包版本（`min_package`）。节点上没有 `ext-model-loader`、没有构建的在线项、或在线项是别的包声明的，这个构建不可用（`status` 里 `unavailable: not_in_package`）；包版本低于 `min_package` 时报 `unavailable: engine_outdated` 和 `requires`（要的版本），部署失败的原因写明要的版本。这样的构建不下载、不算候选，auto 时退下一个，管理员指定了这个后端时部署失败。节点只用 `ext-model-loader` 声明的在线项；安装器也不装声明了别的包已经声明过的在线项 id 的包。
 - **重新部署**：部署记下构建的版本（`build_versions`：在线项和 `ext-model-loader` 的版本）。版本变了，或 auto 时链里更靠前的构建后来被探测为可用，实例停着时重新部署；运行中的引擎不动，停下后再换。
@@ -207,7 +207,7 @@ node_daemon 的运行时 `Model`：
 
 - 其余路径：按请求体里的 `model`（multipart 读同名表单项）找到模型，当前引擎提供这个路径、并且它属于这个模型的模式，就转给它的实例（key 换成引擎自己的，路径加上引擎表的前缀，两个引擎都是 `/v1`），请求体和响应体都原样。llama.cpp 提供 `POST /chat/completions`（`chat`）、`/embeddings`（`embedding`）、`/rerank`（`rerank`）、`/audio/speech`（`tts`）；mlx-serve 只提供 `/chat/completions`。
 
-**一个模型的状态**：`stopped` → `waiting`（已申请，调度器没激活）→ `starting`（已激活，引擎没就绪）→ `ready` ⇄ `busy` → `stopping` → `stopped`；启动失败带原因进 `failed`，下次成功启动时清除。
+**一个模型的状态**：`stopped` → `waiting`（已申请，调度器没激活）→ `starting`（已激活，引擎没就绪）→ `ready` ⇄ `busy` → `stopping` → `stopped`；启动失败带原因进 `failed`，下次成功启动时清除；失败是节点报的部署失败时，节点之后报这个模型已经部署好（报告比那次失败新，且不是 `deploying`、`failed`），失败和退避也清除，因为原因已经不成立（例如 ext-model-loader 后来装上了）。
 
 **等待规则**：
 

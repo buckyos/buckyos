@@ -8610,6 +8610,7 @@
   "appInstaller.model.diskShort": "Espace disque insuffisant : {{size}} nécessaires, {{free}} libres.",
   "appInstaller.model.noEngine": "Aucun moteur ne peut exécuter ce modèle sur un appareil de cette Zone.",
   "appInstaller.model.noEngineOn": "{{engine}} sur {{node}} : {{reason}}",
+  "appInstaller.model.otherNode": "Les modèles locaux ne sont pas encore pris en charge dans cette Zone : le modèle serait téléchargé sur un appareil mais exécuté sur un autre. Les Zones à plusieurs appareils seront prises en charge plus tard.",
   "appInstaller.model.variantInstalled": "La quantification {{variant}} de {{model}} est déjà installée, et une Zone garde une seule quantification par modèle. Supprimez-la d’abord dans Centre IA › Modèles.",
   "appInstaller.model.memory": "Mémoire nécessaire",
   "appInstaller.model.fit": "Sur vos appareils",

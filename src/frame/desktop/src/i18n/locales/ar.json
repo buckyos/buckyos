@@ -8610,6 +8610,7 @@
   "appInstaller.model.diskShort": "لا توجد مساحة كافية على القرص: المطلوب {{size}} والمتاح {{free}}.",
   "appInstaller.model.noEngine": "لا يوجد محرك يمكنه تشغيل هذا النموذج على أي جهاز في هذه المنطقة.",
   "appInstaller.model.noEngineOn": "{{engine}} على {{node}}: {{reason}}",
+  "appInstaller.model.otherNode": "النماذج المحلية غير مدعومة بعد في هذه المنطقة: سيُنزَّل النموذج على جهاز ويعمل على جهاز آخر. ستُدعم المناطق التي فيها أكثر من جهاز لاحقًا.",
   "appInstaller.model.variantInstalled": "التكميم {{variant}} من {{model}} مثبّت بالفعل، والمنطقة تحتفظ بتكميم واحد لكل نموذج. احذفه أولًا من مركز الذكاء الاصطناعي › النماذج.",
   "appInstaller.model.memory": "الذاكرة المطلوبة",
   "appInstaller.model.fit": "على أجهزتك",

@@ -8611,6 +8611,7 @@
   "appInstaller.model.diskShort": "ディスクの空きが足りません：{{size}} 必要で、空きは {{free}} です。",
   "appInstaller.model.noEngine": "この Zone のどのデバイスでも、このモデルを実行できるエンジンがありません。",
   "appInstaller.model.noEngineOn": "{{node}} の {{engine}}: {{reason}}",
+  "appInstaller.model.otherNode": "この Zone ではまだローカルモデルを使えません。モデルをダウンロードするデバイスと実行するデバイスが別になるためです。複数のデバイスがある Zone には今後対応します。",
   "appInstaller.model.variantInstalled": "{{model}} の {{variant}} 量子化がすでにインストールされています。Zone には 1 つのモデルにつき 1 つの量子化しか置けません。先に「AI センター › モデル」で削除してください。",
   "appInstaller.model.memory": "必要なメモリ",
   "appInstaller.model.fit": "あなたのデバイスでは",

@@ -420,6 +420,39 @@ pub(crate) fn other_variant(catalog_id: &str, app_did: &str, installed: &[Instal
     Some(LmInstalledVariant { catalog_id: other.catalog_id.clone(), app_id: other.app_id.clone(), variant: other.variant.clone() })
 }
 
+/// Owner 12-04 (TODO §7.1 item 1): the Control Panel downloads the weights into its own node's named store and a node
+/// deploys only from its own, while model Apps run only on the node `local-models` runs on. Where those are two nodes
+/// local models are not supported yet (0.8.0), so the install is refused before anything is downloaded.
+pub(crate) fn other_node_issue(this_node: &str, models_node: Option<&str>) -> Option<String> {
+    let models_node = models_node.filter(|node| *node != this_node)?;
+    Some(format!(
+        "local models run on {models_node}, where local-models runs, but their weights would be downloaded to \
+         {this_node}, where the Control Panel runs; local models are not supported yet in a Zone where these are two \
+         nodes (local_models_on_another_node)"
+    ))
+}
+
+/// The node model Apps run on: the first node (by id) whose config holds the `local-models` kernel service, as the
+/// scheduler picks it.
+async fn local_models_node() -> Option<String> {
+    let runtime = get_buckyos_api_runtime().ok()?;
+    let client = runtime.get_system_config_client().await.ok()?;
+    let mut nodes = client.list("nodes").await.ok()?;
+    nodes.sort();
+    for node in nodes {
+        let Ok(value) = client.get(&buckyos_api::node_config_key(&node)).await else {
+            continue;
+        };
+        let holds = serde_json::from_str::<serde_json::Value>(&value.value)
+            .ok()
+            .is_some_and(|config| config.get("kernel").and_then(|kernel| kernel.get(buckyos_api::LOCAL_MODELS_UNIQUE_ID)).is_some());
+        if holds {
+            return Some(node);
+        }
+    }
+    None
+}
+
 /// The `model_variant_installed` blocker.
 pub(crate) fn variant_installed_issue(other: &LmInstalledVariant) -> String {
     format!(
@@ -508,6 +541,12 @@ pub(crate) async fn complete_inspection(inspection: &mut InstallInspection) {
     let mut info = inspect_info(&weights, disk_free_bytes(&weights_root()), &nodes, missing_bytes);
     let app_did = inspection.plan.app_doc.app_did().to_string();
     let mut blockers = Vec::new();
+    let this_node = get_buckyos_api_runtime().ok().and_then(|runtime| runtime.device_config.as_ref().map(|device| device.name.clone()));
+    if let Some(this_node) = this_node {
+        if let Some(issue) = other_node_issue(&this_node, local_models_node().await.as_deref()) {
+            blockers.push(issue);
+        }
+    }
     if let Ok(app_id) = AppId::from_app_did(inspection.plan.app_doc.app_did()) {
         let options = variant_options(&app_did, app_id.as_str(), &weights, info.need_mb, &nodes);
         let settings = local_models_settings().await;
@@ -1377,6 +1416,16 @@ mod tests {
         assert_eq!(unavailable[0].requires.as_deref(), Some("1.2.0"));
         let issue = no_engine_issue(&unavailable);
         assert!(issue.contains("llama.cpp on ood1: engine_outdated 1.2.0"), "{issue}");
+    }
+
+    /// Owner 12-04 (TODO §7.1 item 1): the weights land on the Control Panel's node, models run on the local-models
+    /// node; when the two differ the install is refused before any download.
+    #[test]
+    fn a_model_is_refused_where_the_weights_and_local_models_are_on_different_nodes() {
+        let issue = other_node_issue("ood1", Some("ood2")).unwrap();
+        assert!(issue.contains("ood1") && issue.contains("ood2") && issue.ends_with("(local_models_on_another_node)"), "{issue}");
+        assert_eq!(other_node_issue("ood1", Some("ood1")), None);
+        assert_eq!(other_node_issue("ood1", None), None, "local-models not placed yet: nothing to say");
     }
 
     #[test]

@@ -189,6 +189,9 @@ pub(crate) struct ModelRt {
     pub backoff_until: u64,
     pub backoff_secs: u64,
     pub last_error: Option<String>,
+    /// `last_error` came from the node's deploy failure, reported at this time (the node's `updated_at`): cleared once
+    /// the node reports the model deployed after it, since its reason no longer holds.
+    pub deploy_failed_at: Option<u64>,
     /// A keep_loaded model unloaded for a settings change: load it again once it stopped.
     pub reload_after_stop: bool,
     pub slots: Arc<Semaphore>,
@@ -209,6 +212,7 @@ impl Default for ModelRt {
             backoff_until: 0,
             backoff_secs: 0,
             last_error: None,
+            deploy_failed_at: None,
             reload_after_stop: false,
             slots: Arc::new(Semaphore::new(1)),
             parallel: 1,
@@ -353,6 +357,11 @@ pub(crate) fn derive_state(spec: &SpecView, inst: Option<&InstanceView>, rt: Opt
         Some(r) if r.ready => LmModelState::Ready,
         _ => LmModelState::Starting,
     }
+}
+
+/// The node has the model deployed: it is not deploying it, and its deploy did not fail.
+fn deployed(report: &ModelNodeReport) -> bool {
+    !matches!(report.state, ModelNodeState::Deploying | ModelNodeState::Failed)
 }
 
 /// A start that cannot succeed. A failed deploy counts whenever it was reported (the node tries it again only after
@@ -774,12 +783,20 @@ impl LocalModels {
             let idle = self.idle_secs(&spec.app_id);
             let mut probe = None;
             let mut fail = None;
+            let mut fail_deploy_at = None;
             let mut stop_idle = false;
             let mut reload = false;
             {
                 let mut st = self.state.lock().unwrap();
                 let rt = st.models.entry(spec.app_id.clone()).or_default();
                 rt.ensure_slots(section.parallel);
+                if rt.deploy_failed_at.is_some_and(|at| report.is_some_and(|r| r.updated_at > at && deployed(r))) {
+                    log::info!("{name}: the node deployed it after its failed deploy; the failure is cleared");
+                    rt.deploy_failed_at = None;
+                    rt.last_error = None;
+                    rt.backoff_until = 0;
+                    rt.backoff_secs = 0;
+                }
                 if !spec.running {
                     rt.activated_at = None;
                     rt.ready = false;
@@ -808,6 +825,7 @@ impl LocalModels {
                     }
                     let activated = *since;
                     if let Some(reason) = node_failure(report, section.requested_at) {
+                        fail_deploy_at = report.filter(|r| r.failure == Some(ModelFailure::Deploy)).map(|r| r.updated_at);
                         fail = Some(reason);
                     } else if now.saturating_sub(activated) > load_timeout {
                         fail = Some(format!("loading did not finish within {load_timeout} s"));
@@ -830,6 +848,9 @@ impl LocalModels {
             }
             if let Some(reason) = fail {
                 self.engine_failed(spec, reason).await;
+                if let Some(rt) = self.state.lock().unwrap().models.get_mut(&spec.app_id) {
+                    rt.deploy_failed_at = fail_deploy_at;
+                }
                 continue;
             }
             if let Some(port) = probe {
@@ -839,6 +860,7 @@ impl LocalModels {
                     if rt.activated_at.is_some() {
                         rt.ready = true;
                         rt.last_error = None;
+                        rt.deploy_failed_at = None;
                         rt.backoff_secs = 0;
                         if rt.in_flight == 0 && rt.waiters == 0 {
                             rt.idle_since = Some(now);
