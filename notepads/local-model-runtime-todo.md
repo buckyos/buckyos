@@ -4,7 +4,7 @@
 
 目标：BuckyOS 自己管理本地模型的运行。系统按节点的硬件带上合适的推理引擎，下载模型权重，在请求到来时加载模型，空闲后退出并让出资源。对 AICC 来说，这一切只是多了一个地址在 `127.0.0.1` 的 Provider。
 
-相关文档：[AI Center PRD](../product/ai_center/AI_Center_PRD.md) §3.7、§5.4、§8；[调度器](../doc/arch/04_scheduler.md)；[App 安装协议](../doc/App%20安装协议.md)；[PIKG 格式](../doc/pikg/format.md)、[PIKG 类型登记](../doc/pikg/types.md)；[配置订阅 config_feed](../doc/arch/config_feed.md)；[个人音色 TODO](aicc-audio-tts-personal-voice-todo.md)（本地 TTS 后端，分支 `feature/qwen3-tts-server`）；[自定义 Provider 自动探测 TODO](aicc-custom-provider-auto-probe-todo.md)；[扩展包跨平台 TODO](opendan-exttools-cross-platform-todo.md)；[协议客户端清单](../doc/aicc/protocol_clients.md)；[用户策略](../doc/aicc/aicc_user_policy.md)；[路径规则](../doc/path_usage.md)；[端口](../doc/port_usage.md)；[接入系统服务的手册](../harness/SKILLS/buckyos-intergate-service/SKILL.md)。
+相关文档：[AI Center PRD](../product/ai_center/AI_Center_PRD.md) §3.7、§5.4、§8；[调度器](../doc/arch/04_scheduler.md)；[App 安装协议](../doc/App%20安装协议.md)；[PIKG 格式](../doc/pikg/format.md)、[PIKG 类型登记](../doc/pikg/types.md)；[配置订阅 config_feed](../doc/arch/config_feed.md)；[个人音色 TODO](aicc-audio-tts-personal-voice-todo.md)（本地 TTS 后端，分支 `feature/qwen3-tts-server`）；[自定义 Provider 自动探测 TODO](done/aicc-custom-provider-auto-probe-todo.md)；[扩展包跨平台 TODO](opendan-exttools-cross-platform-todo.md)；[协议客户端清单](../doc/aicc/protocol_clients.md)；[用户策略](../doc/aicc/aicc_user_policy.md)；[路径规则](../doc/path_usage.md)；[端口](../doc/port_usage.md)；[接入系统服务的手册](../harness/SKILLS/buckyos-intergate-service/SKILL.md)。
 
 > 文中的文件位置和行号来自 2026-12-02 的调研，动手前以代码为准。`cyfs-ndn/…` 指同级的 cyfs-ndn 仓库，`buckyos-websdk/…` 指同级的 websdk 仓库，其余路径在本仓库的 `src/` 下。
 
@@ -746,7 +746,7 @@ beta 2.2 只有一个节点（M6），实例和 `local-models` 在同一个节�
 - cyfs-ndn 仓库：`CyfsNdnClient` 增加可续传的 `cydir` 下载；cyfs-ndn-dir 补四处（§4.6）。应用安装和消息附件以后也用得上前者。
 - [配置订阅](aicc-config-subscription-todo.md)：模型 App 的 AppDoc 是 config_feed 的第二类内容，新增命名空间 `local-models`，使用者是 `local-models` 和 Control Panel；不改 config_feed 本身。官方源上要多发布一个命名空间，发布流程照 `doc/arch/config_feed.md` §8。
 - [扩展包跨平台](opendan-exttools-cross-platform-todo.md)：引擎分发复用它的在线项；本单不改扩展包的格式和安装引擎。
-- [自定义 Provider 自动探测](aicc-custom-provider-auto-probe-todo.md)：用户自己装的 Ollama、LM Studio、vLLM 仍然走自定义 Provider。本单管的是系统自己装、自己起停的模型。
+- [自定义 Provider 自动探测](done/aicc-custom-provider-auto-probe-todo.md)：用户自己装的 Ollama、LM Studio、vLLM 仍然走自定义 Provider。本单管的是系统自己装、自己起停的模型。
 - [个人音色](aicc-audio-tts-personal-voice-todo.md)：它留下的“打包、谁来启动、API Key 怎么分发”由本单的第二期承接（§4.13）；“本地模型没有价格项”按 Q8 不特殊处理，由管理员在价格页配；DV 发现的第 1、2 条由 §4.11 的通用修复承接。
 - [用途路由](aicc-user-centric-routing-todo.md)：AICC 不自动换模型。本地模型等不到资源或内存不足时返回真实错误，备选只来自用途表里手工配置的“不可用时”策略。
 - [AI Center PRD](../product/ai_center/AI_Center_PRD.md) §5.4、§8 写的是“安装模型统一跳转 Store”，按 Q10 要改这两节。`doc/aicc/aicc-mgr.md:168-172` 写的“没有部署 RPC”和“七个”可部署模型也要更新。

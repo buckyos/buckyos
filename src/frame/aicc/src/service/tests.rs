@@ -234,7 +234,9 @@ impl ProviderValidator for FakeValidator {
             errors: Vec::new(),
             error_details: Vec::new(),
             resolved_protocol_adapter_id: request
-                .protocol_adapter_id
+                .protocol_adapters
+                .first()
+                .map(|client| client.id.clone())
                 .or(Some("openai-responses".to_string())),
             ..Default::default()
         })
@@ -448,7 +450,6 @@ fn provider_add() -> ProviderAddRequest {
         "https://api.example/v1",
         serde_json::from_value(json!({"api_token": {"inline_secret": "top-secret"}})).unwrap(),
     );
-    request.protocol_adapter_id = Some("openai-responses".to_string());
     request
 }
 
@@ -463,8 +464,7 @@ fn sn_provider(name: &str, auth: Value) -> ProviderSettings {
         provider_instance_name: name.to_string(),
         provider_type: ProviderInstanceType::CloudApi,
         provider_profile_id: "sn".to_string(),
-        protocol_family_id: Some("openai".to_string()),
-        protocol_adapter_id: None,
+        protocol_adapters: Vec::new(),
         base_url: "https://sn.buckyos.ai/api/v1/ai".to_string(),
         operation_base_urls: BTreeMap::new(),
         credentials: serde_json::from_value(credentials).unwrap(),
@@ -493,7 +493,12 @@ fn provider_public_view(provider: &ProviderSettings) -> ProviderInstanceView {
         provider_instance_name: provider.provider_instance_name.clone(),
         provider_type: provider.provider_type.clone(),
         provider_profile_id: provider.provider_profile_id.clone(),
-        protocol_adapter_id: provider.protocol_adapter_id.clone().unwrap_or_default(),
+        protocol_adapter_id: provider
+            .protocol_adapters
+            .first()
+            .map(|client| client.id.clone())
+            .unwrap_or_default(),
+        protocol_adapters: provider.protocol_adapters.clone(),
         base_url: provider.base_url.clone(),
         operation_base_urls: provider.operation_base_urls.clone(),
         enabled: provider.enabled,
@@ -896,8 +901,7 @@ async fn provider_list_returns_disabled_instances_revision_and_no_credentials() 
         provider_instance_name: "disabled-provider".to_string(),
         provider_type: ProviderInstanceType::CloudApi,
         provider_profile_id: "openai".to_string(),
-        protocol_family_id: Some("openai".to_string()),
-        protocol_adapter_id: None,
+        protocol_adapters: Vec::new(),
         base_url: "https://api.example/v1".to_string(),
         operation_base_urls: BTreeMap::new(),
         credentials: serde_json::from_value(
@@ -1287,6 +1291,7 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
         provider_instance_name: "sn-token".into(),
         provider_profile_id: "sn".into(),
         protocol_adapter_id: "sn-openai".into(),
+        protocol_clients: Vec::new(),
         base_url: "https://sn.example/api/v1/ai".into(),
         operation_base_urls: BTreeMap::new(),
         credential: CredentialReference {
@@ -1319,6 +1324,7 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
             models: ids
                 .into_iter()
                 .map(|id| DiscoveredModel {
+                    match_id: None,
                     provider_model_id: id.into(),
                     api_types: None,
                     supported_features: None,
@@ -1453,6 +1459,7 @@ fn buckyos_local_qwen_keeps_its_served_window_and_both_reasoning_presets() {
         provider_instance_name: "local".into(),
         provider_profile_id: "buckyos-local".into(),
         protocol_adapter_id: "openai-chat-completions".into(),
+        protocol_clients: Vec::new(),
         base_url: "http://127.0.0.1:3180/kapi/local-models/v1".into(),
         operation_base_urls: BTreeMap::new(),
         credential: CredentialReference {
@@ -1476,6 +1483,7 @@ fn buckyos_local_qwen_keeps_its_served_window_and_both_reasoning_presets() {
                 discovered_at_ms: 1,
                 health: ProviderHealthState::Healthy,
                 models: vec![DiscoveredModel {
+                    match_id: None,
                     provider_model_id: "qwen3.5-4b".into(),
                     api_types: None,
                     supported_features: None,
@@ -2385,8 +2393,7 @@ async fn management_reads_and_krpc_dispatch_use_one_runtime_view() {
             provider_instance_name: "primary".to_string(),
             provider_type: ProviderInstanceType::CloudApi,
             provider_profile_id: "openai".to_string(),
-            protocol_family_id: Some("openai".to_string()),
-            protocol_adapter_id: None,
+            protocol_adapters: Vec::new(),
             base_url: "https://api.example/v1".to_string(),
             operation_base_urls: BTreeMap::new(),
             credentials: serde_json::from_value(
@@ -3086,7 +3093,7 @@ async fn provider_list_hides_editable_rule_catalogs_from_non_managers() {
 fn protocol_adapter_views_export_the_runtime_default_operations() {
     let catalog = crate::model::llm_tests::builtin_catalog();
     let codecs = builtin_provider_registry(&catalog).unwrap().codecs();
-    let view = protocol_adapter_response(&codecs, &catalog.custom_provider_adapter_ids());
+    let view = protocol_adapter_response(&codecs);
     let openai = view.adapters.iter().find(|adapter| adapter.protocol_adapter_id == "openai-responses").unwrap();
     assert_eq!(openai.default_operations["image.txt2img"], "responses.create");
     assert_eq!(openai.default_operations["llm"], "responses.create");
@@ -3578,7 +3585,7 @@ fn z3_another_aicc_signed_in_across_zones_stays_deletable() {
         BTreeMap::new(),
     );
     request.auth = Some(auth.clone());
-    assert!(!provider_from_add(request, None).unwrap().lifecycle.non_deletable);
+    assert!(!provider_from_add(request).unwrap().lifecycle.non_deletable);
     let mut sn = ProviderAddRequest::new(
         "sn",
         ProviderInstanceType::CloudApi,
@@ -3587,7 +3594,7 @@ fn z3_another_aicc_signed_in_across_zones_stays_deletable() {
         BTreeMap::new(),
     );
     sn.auth = Some(auth);
-    assert!(provider_from_add(sn, None).unwrap().lifecycle.non_deletable);
+    assert!(provider_from_add(sn).unwrap().lifecycle.non_deletable);
 }
 
 /// Z4-2, the upstream half: what `aicc-krpc` of contract version 1 sends
@@ -3759,7 +3766,7 @@ async fn z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http() {
     let binding = registry
         .resolve(crate::provider::BuiltinProviderRequest {
             provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID,
-            protocol_adapter_id: crate::protocol::AICC_KRPC_ADAPTER_ID,
+            protocol_clients: &[],
             auth_mode: crate::provider::ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,
@@ -3769,6 +3776,7 @@ async fn z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http() {
         provider_instance_name: "zone-b".into(),
         provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID.into(),
         protocol_adapter_id: crate::protocol::AICC_KRPC_ADAPTER_ID.into(),
+        protocol_clients: Vec::new(),
         base_url: base_url.clone(),
         operation_base_urls: BTreeMap::new(),
         credential: crate::provider::CredentialReference { reference: "secret://zone-b".into() },

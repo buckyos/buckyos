@@ -2,7 +2,7 @@
 
 日期：2026-12-04。状态：owner 当天已答复 Q1–Q14 和由答复引出的 R1–R3，全部裁决见 §4，按裁决改了 §1、§3、§5、§6；没有待定项，可以开工。代码未实施。行号基于 `0299b3294`，动手前先复核。
 
-本文替代 `notepads/aicc-custom-provider-auto-probe-todo.md`：那份的目标（§1）和待定问题（§5）在这里有了裁决（§4），第二步思路（`aicc-provider-protocol-client-todo.md` §6 的 S1–S6）并入这里的任务。review 通过后旧文件归档。
+本文替代 `notepads/done/aicc-custom-provider-auto-probe-todo.md`：那份的目标（§1）和待定问题（§5）在这里有了裁决（§4），第二步思路（`aicc-provider-protocol-client-todo.md` §6 的 S1–S6）并入这里的任务。review 通过后旧文件归档。
 
 路径约定：AICC 路径相对 `src/frame/aicc/src/`，Desktop 路径相对 `src/frame/desktop/`，`buckyos-api` 指 `src/kernel/buckyos-api/src/aicc_client.rs`。
 
@@ -285,7 +285,7 @@ R1–R3 是由上面的答复引出的问题：
 - [ ] `src/frame/aicc/protocol_clients.md`：自定义开放的来源、探测声明、新发现行为。
 - [ ] `design/aicc/provider_server_defaults.md`：C6。
 - [ ] `buckyos_admin` 手册（`references/providers.md:14`、`:15`）：去掉“不能新建 custom”，写清三类入口和网关 Profile。
-- [ ] 归档 `notepads/aicc-custom-provider-auto-probe-todo.md`。
+- [ ] 归档 `notepads/done/aicc-custom-provider-auto-probe-todo.md`。
 
 ### C12 测试与验收
 
@@ -324,3 +324,21 @@ R1–R3 是由上面的答复引出的问题：
 - CLIProxyAPI：[API overview](https://mintlify.com/router-for-me/CLIProxyAPI/api/overview)、[authentication](https://mintlify.com/router-for-me/CLIProxyAPI/api/authentication)、[v7 package](https://pkg.go.dev/github.com/router-for-me/CLIProxyAPI/v7)
 - LM Studio：[Anthropic compat](https://lmstudio.ai/docs/developer/anthropic-compat)、[REST list models](https://lmstudio.ai/docs/developer/rest/list)、[API changelog](https://lmstudio.ai/docs/developer/api-changelog)
 - Ollama：[Anthropic compatibility](https://docs.ollama.com/api/anthropic-compatibility)、[show model details](https://docs.ollama.com/api-reference/show-model-details)、[blog: Claude Code](https://ollama.com/blog/claude)
+
+## 8. 实施记录（2026-12-04）
+
+C1–C11 已实现，C12 只做了自动化部分。
+
+- 后端：C9 的 `provider.probe` 在 `provider/builtin/probe.rs`，管理入口要求 settings 写权限；探测声明、`default_base_url`、`custom_provider_selectable` 都在客户端描述里。§3.3 第 5 步的“预演每个模型走哪个客户端”没有放进探测结果：用户确认列表后由 `provider.validate` 预演（Validation、Review 页）。
+- 共享类型和 SDK：`buckyos-api` 的 `ProviderProbe*` 类型和 `probe_provider`；WebSDK 的 `probeProvider` 和新类型。
+- Desktop：添加页按 `ui_hints.category` 分三组；“其他兼容端点”默认探测，另有高级模式（`wizard/CustomEndpointClients.tsx`）；详情页只读显示客户端列表；mock 的 `store.probe` 按地址给出确定结果（`:11434` 是 Ollama，`gateway`、`responses`、`flaky`、`down`，key `wrong`）。
+- 文档：`provider_profile_schema.md`、`provider_ui_backend_mapping.md`、`protocol_clients.md`、`aicc-mgr.md`、`frozen_provider_implementation.md`、`frozen_trait_protocol.md`、`provider_architecture_durable_data_schema.md`、`maintenance/how_to_add_provider.md`、`buckyos_admin/references/providers.md`、`doc/zh_CN/aios-overview.md`（译文待按 `doc_translations.py check` 重新生成）；旧 TODO 移到 `notepads/done/`。
+- 验证：`cargo test -p aicc`、`cargo test -p buckyos-api`；Desktop `pnpm check`、datamodel 测试；`ai-center.spec.ts` 恢复 4 个 skip 并新增探测、高级模式、网关 Profile 3 个用例，全部通过。该文件第一个用例在豆包一步失败：mock 的豆包已经没有 `tts.unidirectional`，与本 TODO 无关。
+
+未做、未核对：
+
+- C12 的真实验收全部未做，需要在本机安装各网关软件。
+- 网关 Profile 的端口、路径、凭据头、`software_signature` 没有对真实实例核对。只有 LiteLLM、LM Studio、Ollama、llama.cpp 声明了特征；CLIProxyAPI、vLLM、SGLang、LocalAI、Xinference 没有，探测认不出它们，只给出客户端状态。
+- 网关规则里的 `remove_features: ["web_search"]` 没有实测；LiteLLM 的 `model_driver_vendor_prefixes` 没有声明。
+- 探测时几个协议族的模型列表可能是同一个地址（例如都落到 `{origin}/v1/models`），这时几族都会显示“存在”；预选只看各客户端自己的探测结果，不受影响。
+- 豆包三个 ASR 模型在库存 golden 里改记为 `ambiguous_binding`（C1 的预期行为）；Ollama 匹配 ID 把 `:` 换成 `-`，调用仍发原始 ID（`upstream_model_id`）。

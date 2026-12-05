@@ -1,7 +1,8 @@
 use buckyos_api::{
     AiMessage, AiMethodStatus, AiRole, AiccError, AiccErrorCode, AiccExecutionMode,
-    LlmChatInvokeRequest, LlmChatInvokeResponse, ProviderAddRequest, ProviderCredentials,
-    ProviderInstanceType,
+    LlmChatInvokeRequest, LlmChatInvokeResponse, ProviderAddRequest, ProviderClientCredential,
+    ProviderCredentialKind, ProviderCredentials, ProviderInstanceType, ProviderProtocolAdapter,
+    ProviderUpdateRequest,
 };
 use serde_json::{json, Value};
 
@@ -104,12 +105,37 @@ fn provider_add_accepts_only_the_current_credential_source_schema() {
         "http://127.0.0.1:18081/v1",
         serde_json::from_value(json!({"api_token": {"inline_secret": "mock-secret"}})).unwrap(),
     );
-    request.protocol_adapter_id = Some("openai-responses".to_owned());
+    request.protocol_adapters = vec![
+        ProviderProtocolAdapter::new("openai-responses"),
+        ProviderProtocolAdapter {
+            id: "claude-messages".to_owned(),
+            base_url: Some("{origin}".to_owned()),
+            credential: Some(ProviderClientCredential {
+                kind: ProviderCredentialKind::Bearer,
+                header_name: None,
+            }),
+        },
+    ];
     request.auto_sync_models = Some(true);
 
     let value = serde_json::to_value(&request).unwrap();
     assert_eq!(value["base_url"], "http://127.0.0.1:18081/v1");
+    assert_eq!(
+        value["protocol_adapters"],
+        json!([
+            {"id": "openai-responses"},
+            {"id": "claude-messages", "base_url": "{origin}", "credential": {"kind": "bearer"}}
+        ])
+    );
     assert_eq!(ProviderAddRequest::from_json(value).unwrap(), request);
+    let mut legacy = serde_json::to_value(&request).unwrap();
+    legacy["protocol_adapter_id"] = json!("openai-responses");
+    assert!(ProviderAddRequest::from_json(legacy).is_err());
+    for field in ["protocol_adapters", "protocol_adapter_id", "protocol_family_id"] {
+        let mut update = serde_json::to_value(ProviderUpdateRequest::new("t15-openai", 1)).unwrap();
+        update[field] = json!("openai-responses");
+        assert!(ProviderUpdateRequest::from_json(update).is_err(), "{field}");
+    }
     for credential in [
         json!({"inline_secret": "mock-secret"}),
         json!({"secret_ref": "vault://aicc/openai"}),
@@ -149,9 +175,11 @@ fn provider_add_accepts_only_the_current_credential_source_schema() {
 #[test]
 fn protocol_adapter_view_accepts_optional_and_future_catalog_fields() {
     let mut value = json!({"protocol_family_id":"openai", "protocol_adapter_id":"openai-responses",
-        "interface_generation":"responses", "status":"stable", "probe_priority":1, "future_field":true});
+        "interface_generation":"responses", "status":"stable", "default_base_url":"{base}",
+        "probe":{"base_url":"{base}","path":"responses"}, "future_field":true});
     let view: buckyos_api::ProtocolAdapterView = serde_json::from_value(value.clone()).unwrap();
     assert!(!view.custom_provider_selectable);
+    assert_eq!(view.probe.unwrap().path, "responses");
     value["custom_provider_selectable"] = json!(true);
     let view: buckyos_api::ProtocolAdapterView = serde_json::from_value(value).unwrap();
     assert!(view.custom_provider_selectable);

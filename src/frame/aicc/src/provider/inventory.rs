@@ -232,7 +232,10 @@ impl ProviderConnectionContract {
 pub(crate) struct ProviderInstanceConfig {
     pub provider_instance_name: String,
     pub provider_profile_id: String,
+    /// The default protocol client.
     pub protocol_adapter_id: String,
+    /// A custom instance's clients, default first; empty for a Known Provider.
+    pub protocol_clients: Vec<ProtocolClientProfile>,
     pub base_url: String,
     pub operation_base_urls: BTreeMap<String, String>,
     pub credential: CredentialReference,
@@ -284,10 +287,9 @@ impl ProviderInstanceConfig {
                         "server defaults require explicit physical model IDs".into(),
                     ));
                 }
-                if routes.is_empty()
-                    || routes
-                        .iter()
-                        .any(|route| !route.starts_with("llm.") || route.contains([':', '@', '/']))
+                if routes
+                    .iter()
+                    .any(|route| !route.starts_with("llm.") || route.contains([':', '@', '/']))
                 {
                     return Err(ProviderError::InvalidConfiguration(
                         "server defaults require explicit LLM task paths".into(),
@@ -347,6 +349,10 @@ impl CredentialResolver for StaticCredentialResolver {
         descriptor: &CredentialDescriptor,
         reference: &CredentialReference,
     ) -> ProviderResult<ResolvedCredential> {
+        if reference.is_anonymous() {
+            return ResolvedCredential::none(&reference.reference, descriptor.kind)
+                .map_err(|error| ProviderError::Credential(error.to_string()));
+        }
         let value = self.values.get(&reference.reference).ok_or_else(|| {
             ProviderError::Credential("credential reference was not resolved".into())
         })?;
@@ -377,6 +383,14 @@ pub(crate) struct DiscoveryContext<'a> {
     pub profile: &'a ProviderProfile,
     pub instance: &'a ProviderInstanceConfig,
     pub credential: &'a ResolvedCredential,
+}
+
+impl DiscoveryContext<'_> {
+    /// The default client's base URL; the model list is read from it.
+    pub(crate) fn base_url(&self) -> ProviderResult<String> {
+        self.profile
+            .client_base_url(&self.profile.default_protocol_adapter_id, &self.instance.base_url)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -422,6 +436,10 @@ pub(crate) enum ProviderHealthState {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoveredModel {
     pub provider_model_id: String,
+    /// The ID matched against the model catalog when the channel's own ID is
+    /// an alias or a local spelling; calls still use `provider_model_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_types: Option<Vec<ApiType>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -605,6 +623,7 @@ pub(crate) fn catalog_only_inventory(
     let models = model_ids
         .into_iter()
         .map(|provider_model_id| DiscoveredModel {
+            match_id: None,
             provider_model_id,
             api_types: None,
             supported_features: None,
@@ -667,6 +686,13 @@ pub(crate) struct ProviderInventoryModel {
     pub variant_rules: Vec<crate::catalog::ProviderVariantRule>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub server_default_routes: BTreeSet<String>,
+    /// Joins the tasks its specifications mount in, with endpoint defaults.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_default_auto: bool,
+    /// The endpoint's own model ID when it holds `:`, which an AICC model
+    /// name cannot: `provider_model_id` writes it as `-`, calls send this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_model_id: Option<String>,
     pub inventory_source: String,
     pub provider_model_id: String,
     /// The model's default protocol client: its rule's client, else the
@@ -774,6 +800,10 @@ impl ProviderInventorySnapshot {
                             serde_json::json!(model.server_default_routes),
                         ),
                         (
+                            "server_default_auto".into(),
+                            Value::Bool(model.server_default_auto),
+                        ),
+                        (
                             "pricing".into(),
                             model
                                 .pricing
@@ -836,6 +866,14 @@ impl InventoryBuilder {
         matcher: Option<&dyn ProviderDiscovery>,
     ) -> ProviderResult<ProviderInventorySnapshot> {
         validate_discovery(&discovery)?;
+        let mut upstream_model_ids = BTreeMap::new();
+        for model in &mut discovery.models {
+            if model.provider_model_id.contains(':') {
+                let id = model.provider_model_id.replace(':', "-");
+                upstream_model_ids.insert(id.clone(), std::mem::replace(&mut model.provider_model_id, id));
+            }
+        }
+        validate_discovery(&discovery)?;
         let clients = profile.protocol_clients();
         let adapter = codecs
             .adapter(&clients.default)
@@ -850,7 +888,9 @@ impl InventoryBuilder {
                 "unknown provider_rules_id: {rules_id}"
             )));
         }
-        let default_rules_id = if rules.is_none() {
+        let default_rules_id = if rules.is_none()
+            || profile.provider_profile_id == crate::provider::CUSTOM_PROVIDER_PROFILE_ID
+        {
             catalog.protocol_default_rules_id(
                 &adapter.protocol_family_id,
                 &adapter.protocol_adapter_id,
@@ -878,7 +918,7 @@ impl InventoryBuilder {
                     .map(|identity| (model.provider_model_id.clone(), identity))
             })
             .collect::<BTreeMap<_, _>>();
-        let resolve_identity = |id: &str| {
+        let resolve_identity = |id: &str, match_id: &str| {
             if let Some(identity) = reported_identities
                 .get(id)
                 .filter(|_| !instance_rules.model_driver_overrides.contains_key(id))
@@ -915,16 +955,16 @@ impl InventoryBuilder {
                 identity.map(|identity| (identity, ModelIdentitySource::Provider))
             } else {
                 match matcher
-                    .map(|matcher| matcher.match_model_driver(id, catalog))
+                    .map(|matcher| matcher.match_model_driver(match_id, catalog))
                     .unwrap_or(ProviderModelMatch::NotHandled)
                 {
                     ProviderModelMatch::NotHandled => {
-                        match catalog.provider_vendor_prefixed_identity(rules_id, id) {
+                        match catalog.provider_vendor_prefixed_identity(rules_id, match_id) {
                             Some(identity) => {
                                 identity.map(|identity| (identity, ModelIdentitySource::Provider))
                             }
                             None => catalog
-                                .match_model(id)
+                                .match_model(match_id)
                                 .map(|id| (id, ModelIdentitySource::Catalog)),
                         }
                     }
@@ -958,10 +998,11 @@ impl InventoryBuilder {
                 {
                     continue;
                 }
-                let Ok((identity, _)) = resolve_identity(id) else {
+                let Ok((identity, _)) = resolve_identity(id, id) else {
                     if !rules.supplemental_inventory_api_types.is_empty() {
                         static_models.insert(id.clone());
                         discovery.models.push(DiscoveredModel {
+                            match_id: None,
                             provider_model_id: id.clone(),
                             api_types: None,
                             supported_features: None,
@@ -989,6 +1030,7 @@ impl InventoryBuilder {
                 }) {
                     static_models.insert(id.clone());
                     discovery.models.push(DiscoveredModel {
+                        match_id: None,
                         provider_model_id: id.clone(),
                         api_types: None,
                         supported_features: None,
@@ -1042,7 +1084,13 @@ impl InventoryBuilder {
             if excluded {
                 continue;
             }
-            let identity = resolve_identity(&discovered.provider_model_id);
+            let identity = resolve_identity(
+                &discovered.provider_model_id,
+                discovered
+                    .match_id
+                    .as_deref()
+                    .unwrap_or(&discovered.provider_model_id),
+            );
             let (identity, identity_source) = match identity {
                 Ok(identity) => identity,
                 Err(reason) => {
@@ -1175,7 +1223,7 @@ impl InventoryBuilder {
                 .unwrap_or_else(|| clients.default.clone());
             for api_type_name in static_api_types {
                 let api_type = parse_api_type(&api_type_name)?;
-                let resolved = crate::protocol::resolve_binding(
+                let resolved = match crate::protocol::resolve_binding(
                     codecs,
                     &crate::protocol::BindingQuery {
                         clients: &clients,
@@ -1187,14 +1235,33 @@ impl InventoryBuilder {
                             .get(api_type.typed_method())
                             .or_else(|| default_operations.get(&api_type_name))
                             .map(String::as_str),
+                        model_protocol_family: catalog.model_protocol_family(&model_driver_id),
                     },
-                )
-                .map_err(|error| {
-                    ProviderError::Inventory(format!(
-                        "provider instance {:?} model {:?}: {error}",
-                        instance.provider_instance_name, discovered.provider_model_id
-                    ))
-                })?;
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(crate::protocol::BindingResolveError::Ambiguous { candidates, .. }) => {
+                        log::warn!(
+                            "provider instance {:?} model {:?}: api_type `{api_type_name}` has ambiguous bindings {candidates:?}",
+                            instance.provider_instance_name,
+                            discovered.provider_model_id
+                        );
+                        filtered_capabilities.push(buckyos_api::FilteredProviderCapability {
+                            provider_model_id: discovered.provider_model_id.clone(),
+                            protocol_adapter_id: model_adapter_id.clone(),
+                            api_type: api_type_name,
+                            operation_id: None,
+                            reason: "ambiguous_binding".into(),
+                            candidates,
+                        });
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(ProviderError::Inventory(format!(
+                            "provider instance {:?} model {:?}: {error}",
+                            instance.provider_instance_name, discovered.provider_model_id
+                        )))
+                    }
+                };
                 let Some(resolved) = resolved else {
                     filtered_capabilities.push(buckyos_api::FilteredProviderCapability {
                         provider_model_id: discovered.provider_model_id.clone(),
@@ -1202,6 +1269,7 @@ impl InventoryBuilder {
                         api_type: api_type_name,
                         operation_id: None,
                         reason: "unsupported_api_type".into(),
+                        candidates: Vec::new(),
                     });
                     continue;
                 };
@@ -1212,6 +1280,7 @@ impl InventoryBuilder {
                         api_type: api_type_name,
                         operation_id: Some(resolved.operation_id.clone()),
                         reason: "unregistered_binding".into(),
+                        candidates: Vec::new(),
                     });
                     continue;
                 }
@@ -1241,6 +1310,7 @@ impl InventoryBuilder {
                             api_type: api_type_name,
                             operation_id: Some(resolved.operation_id.clone()),
                             reason: "unregistered_binding".into(),
+                            candidates: Vec::new(),
                         });
                         continue;
                     }
@@ -1371,14 +1441,20 @@ impl InventoryBuilder {
                 "discovery"
             }
             .to_owned();
-            let mut server_default_routes = instance_rules
+            let explicit_routes = instance_rules
                 .server_default_routes
                 .get(&discovered.provider_model_id)
                 .or_else(|| {
                     rules.and_then(|rules| rules.server_default_routes.get(&discovered.provider_model_id))
-                })
-                .cloned()
-                .unwrap_or_default();
+                });
+            let server_default_auto = explicit_routes.is_none()
+                && llm.is_some()
+                && variants.is_empty()
+                && api_types.contains(&ApiType::Llm)
+                && instance_rules
+                    .auto_server_defaults
+                    .unwrap_or_else(|| rules.is_some_and(|rules| rules.auto_server_defaults));
+            let mut server_default_routes = explicit_routes.cloned().unwrap_or_default();
             if !api_types.contains(&ApiType::Llm)
                 && filtered_capabilities[filtered_start..]
                     .iter()
@@ -1395,6 +1471,8 @@ impl InventoryBuilder {
             models.push(ProviderInventoryModel {
                 variant_rules,
                 server_default_routes,
+                server_default_auto,
+                upstream_model_id: upstream_model_ids.get(&discovered.provider_model_id).cloned(),
                 inventory_source,
                 provider_model_id: discovered.provider_model_id,
                 protocol_adapter_id: model_adapter_id,

@@ -482,6 +482,7 @@ pub(crate) fn provider_view_snapshot(
                 })
                 .collect::<Vec<_>>();
             DiscoveredModel {
+                match_id: None,
                 provider_model_id: format!("{instance}/{provider_model_id}"),
                 api_types: Some(api_types),
                 supported_features: Some(
@@ -603,6 +604,7 @@ pub(super) fn snapshot_samples(catalog: &crate::catalog::CatalogSnapshot) -> Vec
         picked
             .entry(provider_model_id.clone())
             .or_insert_with(|| DiscoveredModel {
+                match_id: None,
                 provider_model_id,
                 api_types: None,
                 supported_features: None,

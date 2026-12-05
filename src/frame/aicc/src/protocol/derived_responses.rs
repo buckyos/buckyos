@@ -100,8 +100,9 @@ pub(crate) fn responses_dialect_adapter(
         interface_generation: "responses-v1".to_string(),
         base_adapter_id: Some(contract.base_adapter_id.to_string()),
         status: AdapterStatus::Stable,
-        probe_priority: 200,
-        probe_path: None,
+        custom_provider_selectable: false,
+        default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+        probe: None,
         credential: super::AdapterCredentialContract::bearer(),
         operations: BTreeMap::from([(operation.operation_id.clone(), operation.clone())]),
     };

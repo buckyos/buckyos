@@ -123,6 +123,9 @@ pub(crate) struct BindingQuery<'a> {
     pub api_type: ApiType,
     /// The operation the protocol default rules name, used to break a tie.
     pub default_operation: Option<&'a str>,
+    /// The protocol family of the model maker's own API: when no rule names
+    /// a client, a tie goes to a client of this family first.
+    pub model_protocol_family: Option<&'a str>,
 }
 
 impl BindingQuery<'_> {
@@ -140,8 +143,10 @@ pub(crate) fn api_type_name(api_type: ApiType) -> String {
 
 /// Resolves which client operation serves `api_type`. An `operations` entry
 /// wins; otherwise the highest positive `default_priority` across the
-/// instance's clients, preferring the primary client on a tie, and a binding
-/// of priority 0 is only chosen when it is the primary client's only one.
+/// instance's clients. A tie goes to a client of the model's own protocol
+/// family (unless a rule names the client), then to the primary client. A
+/// binding of priority 0 is only chosen when it is the primary client's only
+/// one.
 pub(crate) fn resolve_binding(
     codecs: &CodecRegistry,
     query: &BindingQuery<'_>,
@@ -182,6 +187,8 @@ pub(crate) fn resolve_binding(
         let adapter = codecs
             .adapter(adapter_id)
             .ok_or_else(|| BindingResolveError::UnknownAdapter(adapter_id.to_owned()))?;
+        let origin_family = query.rule_adapter_id.is_none()
+            && query.model_protocol_family == Some(adapter.protocol_family_id.as_str());
         for operation in adapter.operations.values() {
             let Some(priority) = operation
                 .bindings
@@ -192,17 +199,18 @@ pub(crate) fn resolve_binding(
             else {
                 continue;
             };
-            candidates.push((
-                BindingRef::new(adapter_id, &operation.operation_id),
+            candidates.push(Candidate {
+                binding: BindingRef::new(adapter_id, &operation.operation_id),
                 priority,
-                adapter_id == primary,
-            ));
+                primary: adapter_id == primary,
+                origin_family,
+            });
         }
     }
     if let Some(methods) = query.remote_methods {
         let exact = candidates
             .iter()
-            .filter(|(binding, _, _)| methods.contains(&binding.operation_id))
+            .filter(|candidate| methods.contains(&candidate.binding.operation_id))
             .cloned()
             .collect::<Vec<_>>();
         candidates = if !exact.is_empty() {
@@ -215,52 +223,58 @@ pub(crate) fn resolve_binding(
     }
     let highest = candidates
         .iter()
-        .map(|(_, priority, _)| *priority)
+        .map(|candidate| candidate.priority)
         .max()
         .unwrap_or_default();
     let mut pool = if highest > 0 {
         let top = candidates
             .into_iter()
-            .filter(|(_, priority, _)| *priority == highest)
+            .filter(|candidate| candidate.priority == highest)
             .collect::<Vec<_>>();
-        if top.iter().any(|(_, _, is_primary)| *is_primary) {
-            top.into_iter()
-                .filter(|(_, _, is_primary)| *is_primary)
-                .collect()
-        } else {
-            top
-        }
+        let top = prefer(top, |candidate| candidate.origin_family);
+        prefer(top, |candidate| candidate.primary)
     } else {
         candidates
             .into_iter()
-            .filter(|(_, _, is_primary)| *is_primary)
+            .filter(|candidate| candidate.primary)
             .collect::<Vec<_>>()
     };
     if pool.len() > 1 {
         if let Some(default) = default_binding
             .as_ref()
-            .filter(|default| pool.iter().any(|(binding, _, _)| binding == *default))
+            .filter(|default| pool.iter().any(|candidate| &candidate.binding == *default))
         {
             return Ok(Some(default.clone()));
         }
     }
     match pool.len() {
         0 => Ok(None),
-        1 => Ok(Some(pool.remove(0).0)),
+        1 => Ok(Some(pool.remove(0).binding)),
         _ => Err(BindingResolveError::Ambiguous {
             protocol_adapter_id: primary.to_owned(),
             api_type: api_name,
             candidates: pool
                 .into_iter()
-                .map(|(binding, _, _)| {
-                    if binding.protocol_adapter_id == primary {
-                        binding.operation_id
-                    } else {
-                        binding.qualified()
-                    }
-                })
+                .map(|candidate| candidate.binding.qualified())
                 .collect(),
         }),
+    }
+}
+
+#[derive(Clone)]
+struct Candidate {
+    binding: BindingRef,
+    priority: u8,
+    primary: bool,
+    origin_family: bool,
+}
+
+/// The candidates `preferred` keeps, unless it keeps none.
+fn prefer(candidates: Vec<Candidate>, preferred: impl Fn(&Candidate) -> bool) -> Vec<Candidate> {
+    if candidates.iter().any(&preferred) {
+        candidates.into_iter().filter(preferred).collect()
+    } else {
+        candidates
     }
 }
 
@@ -291,6 +305,7 @@ mod tests {
                 remote_methods: None,
                 api_type,
                 default_operation: None,
+                model_protocol_family: None,
             },
         )
     }
@@ -351,6 +366,55 @@ mod tests {
         assert_eq!(
             resolve(&clients, None, &[], ApiType::Llm).unwrap(),
             Some(BindingRef::new("openai-responses", "responses.create"))
+        );
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_model_family_unless_a_rule_names_the_client() {
+        let codecs = codecs();
+        let clients = ProtocolClientSet {
+            default: "openai-images".into(),
+            extras: vec!["openai-chat-completions".into(), "claude-messages".into()],
+        };
+        let overrides = BTreeMap::new();
+        let query = |model_protocol_family, rule_adapter_id| BindingQuery {
+            clients: &clients,
+            rule_adapter_id,
+            overrides: &overrides,
+            remote_methods: None,
+            api_type: ApiType::Llm,
+            default_operation: None,
+            model_protocol_family,
+        };
+        assert_eq!(
+            resolve_binding(&codecs, &query(Some("claude"), None)).unwrap(),
+            Some(BindingRef::new("claude-messages", "messages.create"))
+        );
+        assert_eq!(
+            resolve_binding(&codecs, &query(Some("openai"), None)).unwrap(),
+            Some(BindingRef::new(
+                "openai-chat-completions",
+                "chat.completions.create"
+            ))
+        );
+        assert!(matches!(
+            resolve_binding(&codecs, &query(None, None)),
+            Err(BindingResolveError::Ambiguous { .. })
+        ));
+        assert!(matches!(
+            resolve_binding(&codecs, &query(Some("gemini"), None)),
+            Err(BindingResolveError::Ambiguous { .. })
+        ));
+        assert_eq!(
+            resolve_binding(
+                &codecs,
+                &query(Some("claude"), Some("openai-chat-completions"))
+            )
+            .unwrap(),
+            Some(BindingRef::new(
+                "openai-chat-completions",
+                "chat.completions.create"
+            ))
         );
     }
 

@@ -102,7 +102,8 @@ AiccServerHandler<T: AiccHandler>
 - `protocol_adapter_id`：具体代际或 dialect 的稳定 ID；
 - `interface_generation`：接口代际；
 - `base_adapter_id`：可选基础 adapter，只有 descriptor 完全兼容的 operation 才能继承 codec；
-- `status`、`probe_priority`、`probe_path`；
+- `status`；
+- `custom_provider_selectable`、`default_base_url`、`probe`：能否列进自定义实例、没写模板时的 base、`provider.probe` 发的空请求；
 - `credential`；
 - `operations: BTreeMap<String, OperationDescriptor>`。
 

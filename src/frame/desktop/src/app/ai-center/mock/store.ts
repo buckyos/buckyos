@@ -5,6 +5,9 @@ import type {
   ApiNamespace,
   LocalModel,
   ModelMetadata,
+  ProviderProbeClient,
+  ProviderProbeResult,
+  ProviderProbeStatus,
   ProviderView,
   RouteTrace,
   GlobalRoutingView,
@@ -83,9 +86,112 @@ function zoneAiccValidation(draft: WizardDraft): ValidationResult {
   return { base_url_reachable: true, auth_valid: true, models_discovered: discoveredModelsByType['zone-aicc'], balance_available: false, resolved_protocol_adapter_id: 'aicc-krpc', errors: [], error_details: [] }
 }
 
+function draftModelNames(draft: WizardDraft): string[] {
+  if (draft.provider_profile_id === 'custom' && draft.manual_models?.length) return draft.manual_models
+  return discoveredModelsByType[draft.provider_profile_id ?? 'custom'] ?? []
+}
+
+/** The probe paths of the clients a custom instance may list, in default-client preference order. */
+const MOCK_PROBED_CLIENTS: Array<[string, string, string, string]> = [
+  ['legacy-openai-chat-completions', 'openai', 'POST', '{base}/chat/completions'],
+  ['openai-chat-completions', 'openai', 'POST', '{base}/chat/completions'],
+  ['openai-responses', 'openai', 'POST', '{base}/responses'],
+  ['legacy-claude-messages', 'claude', 'POST', '{origin}/v1/messages'],
+  ['claude-messages', 'claude', 'POST', '{origin}/v1/messages'],
+  ['gemini-generate-content', 'gemini', 'GET', '{origin}/v1beta/models'],
+  ['openai-audio', 'openai', 'POST', '{base}/audio/speech'],
+  ['openai-embeddings', 'openai', 'POST', '{base}/embeddings'],
+  ['openai-images', 'openai', 'POST', '{base}/images/generations'],
+  ['openai-videos', 'openai', 'POST', '{base}/videos'],
+]
+
+const MOCK_DERIVED_FROM: Record<string, string> = {
+  'legacy-openai-chat-completions': 'openai-chat-completions',
+  'legacy-claude-messages': 'claude-messages',
+}
+
+/**
+ * A deterministic stand-in for `provider.probe`, chosen by the address:
+ * `:11434` is an Ollama server, `gateway` also serves Claude Messages with a
+ * Bearer token, `responses` serves only Responses, `flaky` leaves Gemini
+ * undecided, `down` never answers; the key `wrong` is refused everywhere.
+ */
+export function mockProbe(baseUrl: string, apiKey: string): ProviderProbeResult {
+  let url: URL
+  try { url = new URL(baseUrl.trim()) } catch { throw new Error('probe base URL must be an http(s) URL') }
+  const origin = url.origin
+  const base = url.pathname.replace(/\/+$/, '') ? baseUrl.trim().replace(/\/+$/, '') : `${origin}/v1`
+  const text = baseUrl.toLowerCase()
+  const present = new Set(text.includes('responses')
+    ? ['openai-responses']
+    : ['legacy-openai-chat-completions', 'openai-chat-completions', 'openai-embeddings',
+      ...(text.includes('gateway') ? ['openai-responses', 'legacy-claude-messages', 'claude-messages'] : [])])
+  const status = (id: string): ProviderProbeStatus => {
+    if (text.includes('down')) return 'unknown'
+    if (apiKey.trim() === 'wrong') return 'unauthorized'
+    if (id === 'gemini-generate-content' && text.includes('flaky')) return 'unknown'
+    return present.has(id) ? 'present' : 'absent'
+  }
+  const statusCode = (value: ProviderProbeStatus, method: string) => value === 'present'
+    ? method === 'GET' ? 200 : 400
+    : value === 'unauthorized' ? 401 : value === 'absent' ? 404 : value === 'unknown' && !text.includes('down') ? 503 : undefined
+  const bearerClaude = text.includes('gateway') && apiKey.trim() !== ''
+  const clients: ProviderProbeClient[] = MOCK_PROBED_CLIENTS.map(([protocol_adapter_id, protocol_family_id, method, template]) => {
+    const value = status(protocol_adapter_id)
+    const http_status = statusCode(value, method)
+    const clientBase = protocol_family_id === 'claude' ? '{origin}' : protocol_family_id === 'gemini' ? '{origin}/v1beta' : undefined
+    return {
+      protocol_adapter_id,
+      protocol_family_id,
+      status: value,
+      evidence: {
+        method,
+        url: template.replace('{base}', base).replace('{origin}', origin),
+        ...(http_status ? { http_status } : { error: 'HTTP request timed out after 5s' }),
+      },
+      selected: false,
+      needs_confirmation: value === 'unknown' || value === 'unauthorized',
+      ...(clientBase ? { base_url: clientBase } : {}),
+      ...(protocol_family_id === 'claude' && bearerClaude && value === 'present' ? { credential: { kind: 'bearer' as const } } : {}),
+    }
+  })
+  const superseded = new Set(clients
+    .filter((client) => client.status === 'present' && MOCK_DERIVED_FROM[client.protocol_adapter_id])
+    .map((client) => MOCK_DERIVED_FROM[client.protocol_adapter_id]))
+  for (const client of clients) client.selected = client.status === 'present' && !superseded.has(client.protocol_adapter_id)
+  const family = (protocol_family_id: string, url: string, models: string[]) => {
+    const value = protocol_family_id === 'gemini' ? status('gemini-generate-content') : status(protocol_family_id === 'claude' ? 'claude-messages' : 'openai-chat-completions')
+    const http_status = statusCode(value, 'GET')
+    return {
+      protocol_family_id,
+      status: value,
+      evidence: { method: 'GET', url, ...(http_status ? { http_status } : { error: 'HTTP request timed out after 5s' }) },
+      models: value === 'present' ? models : [],
+    }
+  }
+  return {
+    base_url: base,
+    recognized: url.port === '11434' && !text.includes('down')
+      ? [{ provider_profile_id: 'ollama', display_name: 'Ollama', evidence: { method: 'GET', url: `${origin}/api/version`, http_status: 200 } }]
+      : [],
+    families: [
+      family('openai', `${base}/models`, ['custom-chat-model', 'custom-embedding']),
+      family('claude', `${origin}/v1/models`, ['claude-sonnet-5']),
+      family('gemini', `${origin}/v1beta/models`, []),
+    ],
+    clients,
+    protocol_adapters: clients.filter((client) => client.selected).map((client) => ({
+      id: client.protocol_adapter_id,
+      ...(client.base_url ? { base_url: client.base_url } : {}),
+      ...(client.credential ? { credential: client.credential } : {}),
+    })),
+    needs_confirmation: clients.some((client) => client.needs_confirmation),
+  }
+}
+
 function modelsForDraft(draft: WizardDraft, instanceName: string): ModelMetadata[] {
   const selection = draft.selected_inventory_models
-  const names = (discoveredModelsByType[draft.provider_profile_id ?? 'custom'] ?? [])
+  const names = draftModelNames(draft)
     .filter((exactName) => {
       if (!Array.isArray(selection)) return true
       const providerModelId = exactName.split('@')[0] ?? exactName
@@ -236,7 +342,8 @@ export class MockDataStore {
         provider_instance_name: instanceName,
         provider_runtime_type: 'cloud_api',
         provider_profile_id: providerType,
-        protocol_adapter_id: draft.protocol_adapter_id ?? 'mock-adapter',
+        protocol_adapter_id: draft.protocol_adapters[0]?.id ?? 'mock-adapter',
+        ...(providerType === 'custom' ? { protocol_adapters: draft.protocol_adapters } : {}),
         provider_origin: 'user_config',
         provider_rules_id: draft.provider_rules_id,
         instance_rules: toProviderInstanceRules(draft),
@@ -251,7 +358,7 @@ export class MockDataStore {
         provider_instance_name: instanceName,
         provider_type: 'cloud_api',
         provider_profile_id: providerType,
-        protocol_adapter_id: draft.protocol_adapter_id ?? 'mock-adapter',
+        protocol_adapter_id: draft.protocol_adapters[0]?.id ?? 'mock-adapter',
         provider_origin: 'user_config',
         inventory_revision: `${instanceName}-rev-now`,
         version: 'mock',
@@ -365,6 +472,10 @@ export class MockDataStore {
     this.notify()
   }
 
+  probe(baseUrl: string, apiKey: string): ProviderProbeResult {
+    return mockProbe(baseUrl, apiKey)
+  }
+
   validateConnection(draft: WizardDraft): ValidationResult {
     if (draft.provider_profile_id === 'zone-aicc') return zoneAiccValidation(draft)
     const errors: string[] = []
@@ -379,24 +490,21 @@ export class MockDataStore {
       errorDetails.push({ kind: 'base_url', message })
     }
 
-    if (draft.provider_profile_id !== 'sn' && !draft.api_key) {
+    if (draft.provider_profile_id !== 'sn' && !draft.credential_optional && !draft.api_key) {
       authValid = false
       const message = 'API Key is required'
       errors.push(message)
       errorDetails.push({ kind: 'authentication', message })
     }
 
-    const models =
-      baseUrlReachable && authValid
-        ? discoveredModelsByType[draft.provider_profile_id ?? 'custom'] ?? []
-        : []
+    const models = baseUrlReachable && authValid ? draftModelNames(draft) : []
 
     return {
       base_url_reachable: baseUrlReachable,
       auth_valid: authValid,
       models_discovered: models,
       balance_available: draft.provider_profile_id !== 'custom' && authValid,
-      resolved_protocol_adapter_id: draft.protocol_adapter_id ?? `${draft.protocol_family_id ?? 'openai'}-mock`,
+      resolved_protocol_adapter_id: draft.protocol_adapters[0]?.id,
       errors,
       error_details: errorDetails,
     }

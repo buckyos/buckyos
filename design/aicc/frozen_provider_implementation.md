@@ -176,7 +176,7 @@ Provider 停止、禁用、删除、reload 替换或服务退出时，必须先�
 
 ## 8. Custom Provider
 
-`custom` 要求用户显式选择一个对自定义开放的客户端（Provider Rules 的 `custom_provider_adapters`）作为默认客户端，实例同时带上同一协议族里其余开放的客户端，并使用 `{}` Provider Rules 接入兼容 endpoint；后端不探测协议。其边界冻结为：
+`custom` 的客户端集合是添加时确认的显式列表 `protocol_adapters`（第一项是默认客户端，每项必须是客户端描述里对自定义开放的客户端，可以跨协议族），默认使用内置 `custom` Provider Rules 接入兼容 endpoint。列表来自 `provider.probe` 的探测结果或用户手填；探测只在添加时发生，`provider.validate` 和运行时不探测、不回退。其边界冻结为：
 
 - 原始模型名直接参与所有 Model Driver 匹配；
 - AICC 不自动去除厂商前缀、生成别名或猜 origin；

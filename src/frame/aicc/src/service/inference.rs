@@ -452,8 +452,16 @@ impl RuntimeInferencePort {
                         &decision.selected.exact_model,
                     )
                     .is_ok_and(|model| model.variant().is_none())
-                        && inventory_model.is_some_and(|model| !model.server_default_routes.is_empty()),
+                        && inventory_model.is_some_and(|model| {
+                            model.server_default_auto || !model.server_default_routes.is_empty()
+                        }),
                     base_url: provider.config.base_url.clone(),
+                    client_base_urls: provider
+                        .profile
+                        .client_base_urls(&provider.config.base_url)
+                        .map_err(|error| {
+                            inference_error(AiccErrorCode::ProviderError, error.to_string())
+                        })?,
                     operation_base_urls: provider.config.operation_base_urls.clone(),
                     credential,
                     credential_reference: provider.config.credential.reference.clone(),
@@ -473,6 +481,8 @@ impl RuntimeInferencePort {
                     },
                     pricing,
                     match_dimensions,
+                    upstream_model_id: inventory_model
+                        .and_then(|model| model.upstream_model_id.clone()),
                     video_contract,
                     video_facts: video_facts.clone(),
                 },
@@ -2380,6 +2390,12 @@ pub(crate) trait ProviderValidator: Send + Sync {
     ) -> Result<(ProviderValidateResponse, Option<crate::model::ProviderInventory>), RPCErrors>
     {
         Ok((self.validate(request).await?, None))
+    }
+
+    async fn probe(&self, _request: ProviderProbeRequest) -> Result<ProviderProbeResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            buckyos_api::ai_methods::PROVIDER_PROBE.to_string(),
+        ))
     }
 }
 

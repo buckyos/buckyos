@@ -1,8 +1,9 @@
 {
   "format": "buckyos.aicc.model-driver-catalog",
   "schema_version": 2,
-  "schema_revision": 0,
+  "schema_revision": 2,
   "model_driver_id": "gemini",
+  "protocol_family_id": "gemini",
   "required_features": [],
   "models": [
     {

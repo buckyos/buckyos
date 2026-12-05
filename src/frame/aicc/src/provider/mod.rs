@@ -6,8 +6,9 @@ mod runtime;
 pub(crate) use builtin::AiccModelsDiscovery;
 pub(crate) use builtin::{
     builtin_provider_codecs, builtin_provider_registry, install_cross_zone_login,
-    resolve_sn_provider_instance_with_config, BuiltinProviderRequest, SnCredentialBroker,
-    SnProviderInstanceInput, ZONE_AICC_PROVIDER_PROFILE_ID,
+    resolve_sn_provider_instance_with_config, BuiltinProviderRequest, ProbeLimits,
+    SnCredentialBroker, SnProviderInstanceInput, CUSTOM_PROVIDER_PROFILE_ID,
+    ZONE_AICC_PROVIDER_PROFILE_ID,
 };
 pub(crate) use inventory::{
     catalog_only_inventory, CatalogOnlyDiscovery, CredentialResolver, DiscoveredModel,
@@ -102,15 +103,23 @@ pub(crate) struct ProviderProfile {
     pub refresh: RefreshPolicy,
     pub default_inventory: Option<ProviderDiscoverySnapshot>,
     pub accepts_any_adapter: bool,
+    /// The default client's base URL template; filled in with the client's
+    /// own default when the Provider names none.
+    pub default_protocol_adapter_base_url: Option<String>,
     /// Further protocol clients of this Provider, after the default one.
     pub extra_protocol_adapters: Vec<ProtocolClientProfile>,
     pub state_namespace: Option<String>,
+    /// `false`: an instance may have no credential and sends no
+    /// authentication header.
+    pub credential_required: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ProtocolClientProfile {
     pub protocol_adapter_id: String,
     pub credential: Option<CredentialDescriptor>,
+    /// The client's base URL template (`{base}`, `{origin}`, or absolute).
+    pub base_url: Option<String>,
 }
 
 impl ProviderProfile {
@@ -160,6 +169,63 @@ impl ProviderProfile {
                     requested.as_str()
                 ))
             })
+    }
+
+    /// Gives every client without a base URL template its own default.
+    pub(crate) fn fill_client_base_urls(&mut self, codecs: &CodecRegistry) -> ProviderResult<()> {
+        let default_template = |adapter_id: &str| {
+            codecs
+                .adapter(adapter_id)
+                .map(|adapter| adapter.default_base_url.clone())
+                .ok_or_else(|| ProviderError::UnknownAdapter(adapter_id.to_owned()))
+        };
+        if self.default_protocol_adapter_base_url.is_none() {
+            self.default_protocol_adapter_base_url =
+                Some(default_template(&self.default_protocol_adapter_id)?);
+        }
+        for client in &mut self.extra_protocol_adapters {
+            if client.base_url.is_none() {
+                client.base_url = Some(default_template(&client.protocol_adapter_id)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The base URL one of this Provider's clients calls for an instance
+    /// whose base URL is `base_url`.
+    pub(crate) fn client_base_url(
+        &self,
+        protocol_adapter_id: &str,
+        base_url: &str,
+    ) -> ProviderResult<String> {
+        let template = if protocol_adapter_id == self.default_protocol_adapter_id {
+            self.default_protocol_adapter_base_url.as_deref()
+        } else {
+            self.extra_protocol_adapters
+                .iter()
+                .find(|client| client.protocol_adapter_id == protocol_adapter_id)
+                .ok_or_else(|| {
+                    ProviderError::InvalidConfiguration(format!(
+                        "provider profile `{}` does not use protocol adapter `{protocol_adapter_id}`",
+                        self.provider_profile_id
+                    ))
+                })?
+                .base_url
+                .as_deref()
+        };
+        crate::protocol::render_client_base_url(
+            template.unwrap_or(crate::protocol::DEFAULT_CLIENT_BASE_URL),
+            base_url,
+        )
+        .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))
+    }
+
+    /// Every client's base URL for an instance base URL.
+    pub(crate) fn client_base_urls(&self, base_url: &str) -> ProviderResult<BTreeMap<String, String>> {
+        self.protocol_clients()
+            .iter()
+            .map(|id| Ok((id.to_owned(), self.client_base_url(id, base_url)?)))
+            .collect()
     }
 
     pub(crate) fn protocol_clients(&self) -> crate::protocol::ProtocolClientSet {
@@ -219,6 +285,22 @@ impl ProviderProfile {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CredentialReference {
     pub reference: String,
+}
+
+const ANONYMOUS_CREDENTIAL_SCHEME: &str = "anonymous://";
+
+impl CredentialReference {
+    /// The reference of an instance without a credential; it resolves to no
+    /// authentication header.
+    pub(crate) fn anonymous(provider_instance_name: &str) -> Self {
+        Self {
+            reference: format!("{ANONYMOUS_CREDENTIAL_SCHEME}{provider_instance_name}"),
+        }
+    }
+
+    pub(crate) fn is_anonymous(&self) -> bool {
+        self.reference.starts_with(ANONYMOUS_CREDENTIAL_SCHEME)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -496,7 +578,8 @@ pub(crate) struct ProviderDraftConfig {
     pub instance_rules: Option<buckyos_api::ProviderInstanceRules>,
     pub provider_instance_name: String,
     pub provider_profile_id: String,
-    pub protocol_adapter_id: String,
+    /// A custom instance's clients, default first; empty for a Known Provider.
+    pub protocol_clients: Vec<ProtocolClientProfile>,
     pub provider_rules_id: Option<String>,
     pub base_url: Option<String>,
     pub operation_base_urls: BTreeMap<String, String>,
@@ -513,7 +596,7 @@ impl fmt::Debug for ProviderDraftConfig {
             .debug_struct("ProviderDraftConfig")
             .field("provider_instance_name", &self.provider_instance_name)
             .field("provider_profile_id", &self.provider_profile_id)
-            .field("protocol_adapter_id", &self.protocol_adapter_id)
+            .field("protocol_clients", &self.protocol_clients)
             .field("provider_rules_id", &self.provider_rules_id)
             .field("base_url", &self.base_url)
             .field("operation_base_urls", &self.operation_base_urls)

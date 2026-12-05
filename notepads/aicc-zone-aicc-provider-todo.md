@@ -4,7 +4,7 @@
 
 目标：Zone A（下游）的 AICC 把 Zone B（上游）的 AICC 加成一个 Provider。A 的应用、Agent、AIWorkspace 照常调用 A 的 AICC；A 的路由选中“来自 B 的模型”时，请求交给 B 的 AICC 执行，B 用自己的 API key 调真实厂商。B 向谁开放、开放什么、怎么收费，用 B 现有的用户组、用户策略和 Credit 表达。同一套机制还让 B 的用户能用 API Token 把自己的 AI 资源以标准协议开放给其他软件。
 
-相关文档：[用户策略与 Credit 实现说明](../doc/aicc/aicc_user_policy.md)、[协议客户端清单](../doc/aicc/protocol_clients.md)、[Provider 冻结设计](../doc/aicc/frozen_provider_implementation.md)、[Trait/Protocol 冻结设计](../doc/aicc/frozen_trait_protocol.md)、[用户接口冻结文档](../doc/aicc/frozen_user_api.md)、[用户类型](../product/users_and_agents/UserType.md)、[跨 Zone 通信](../doc/sdk/cross-zone-communication.md)、[用途路由 TODO](aicc-user-centric-routing-todo.md)、[自定义 Provider 自动探测 TODO](aicc-custom-provider-auto-probe-todo.md)。
+相关文档：[用户策略与 Credit 实现说明](../doc/aicc/aicc_user_policy.md)、[协议客户端清单](../doc/aicc/protocol_clients.md)、[Provider 冻结设计](../doc/aicc/frozen_provider_implementation.md)、[Trait/Protocol 冻结设计](../doc/aicc/frozen_trait_protocol.md)、[用户接口冻结文档](../doc/aicc/frozen_user_api.md)、[用户类型](../product/users_and_agents/UserType.md)、[跨 Zone 通信](../doc/sdk/cross-zone-communication.md)、[用途路由 TODO](aicc-user-centric-routing-todo.md)、[自定义 Provider 自动探测 TODO](done/aicc-custom-provider-auto-probe-todo.md)。
 
 > 2026-11-23 起 AICC 不自动换模型或 Provider，Provider 不可用时返回真实错误，备选只来自手工配置；这部分现在由[用途路由 TODO](aicc-user-centric-routing-todo.md) 承接。本文所有“失败后怎么办”都按它处理。
 
@@ -82,7 +82,7 @@
 | --- | --- | --- |
 | Provider 的组成 | Known Provider（`driver_metadata/known-providers/*.json`）+ Provider Rules + 协议客户端 + discovery + 实例。discovery 行为注册在 `registry.rs:30`，连接行为在 `:534`（目前只有 `standard`、`sn`）；SN 用 `dynamic_login_behavior_id` 登录，`instance_fields.account` 同时允许 `api_key` 和 `dynamic_login` 两种方式 | `frame/aicc/src/provider/builtin/registry.rs`；`known-providers/sn.known-provider.json` |
 | 协议客户端清单 | 22 个，`doc/aicc/protocol_clients.md` 由测试生成；新增客户端要同时改清单 | `protocol/client_catalog_tests.rs` |
-| 自定义 Provider | 本版本已关闭添加入口；“只填 endpoint 和 token、自动探测”的 TODO 未实施 | `notepads/aicc-custom-provider-auto-probe-todo.md` |
+| 自定义 Provider | 本版本已关闭添加入口；“只填 endpoint 和 token、自动探测”的 TODO 未实施 | `notepads/done/aicc-custom-provider-auto-probe-todo.md` |
 | 用途路由 | `same_model` 按 `model_driver_id` + `origin_model_id` 找“同一模型的另一个 Provider”（未实施）。上游 AICC 的模型只要带上原厂身份，就能当备用渠道 | `notepads/aicc-user-centric-routing-todo.md` §3.4 |
 | 模型列表 | `models.list` 按调用者过滤，每个模型带调用者的 `credit_price`；不含 `canonical_fields` 和执行模式，还附带很大的 catalog | `service/management.rs:739` |
 | 原厂身份 | `DiscoveredModel` 没有 `model_driver_id`、`origin_model_id` 字段 | `provider/inventory.rs:405` |

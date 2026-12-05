@@ -216,8 +216,9 @@ pub(crate) fn doubao_media_adapter() -> (AdapterDescriptor, CodecRegistration) {
             interface_generation: "ark-v3".to_owned(),
             base_adapter_id: None,
             status: AdapterStatus::Stable,
-            probe_priority: 200,
-            probe_path: None,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
             credential: super::AdapterCredentialContract::bearer(),
             operations: operations
                 .into_iter()

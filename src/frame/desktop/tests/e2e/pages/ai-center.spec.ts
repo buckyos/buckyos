@@ -1,5 +1,5 @@
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test('AI Center exposes the complete catalog and expands multi-currency totals', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
@@ -19,7 +19,8 @@ test('AI Center exposes the complete catalog and expands multi-currency totals',
   for (const provider of ['OpenAI', 'Anthropic Claude', 'Google Gemini', 'fal', 'OpenRouter', 'MiniMax', 'Moonshot Kimi', 'Z.ai GLM', 'DeepSeek', 'Doubao (Volcengine Ark)', '阿里云百炼']) {
     await expect(page.getByRole('button').filter({ has: page.getByText(provider, { exact: true }) })).toBeVisible()
   }
-  await expect(page.getByRole('button', { name: /Custom Provider/ })).toHaveCount(0)
+  await expect(page.getByTestId('provider-group-gateway').getByRole('button', { name: /Ollama/ })).toBeVisible()
+  await expect(page.getByTestId('provider-group-other').getByTestId('provider-choice-custom')).toBeVisible()
 
   await page.getByRole('button', { name: /Doubao/i }).click()
   await page.getByRole('button', { name: 'Next' }).click()
@@ -52,18 +53,42 @@ test('AI Center exposes the complete catalog and expands multi-currency totals',
   await expect(page.getByRole('combobox', { name: /^Base URL\s*\*?$/ })).toHaveValue('https://{workspace}.{region}.maas.aliyuncs.com/compatible-mode/v1')
 })
 
-// Adding a custom Provider is closed in this version; see notepads/aicc-custom-provider-auto-probe-todo.md.
-test.skip('custom provider advanced setup only selects channel preset rules', async ({ page }) => {
-  await page.goto('/?scenario=normal&aiccScenario=populated')
+async function openCustomEndpoint(page: Page) {
   await page.getByTestId('desktop-app-ai-center').click()
   await page.getByRole('button', { name: 'Providers', exact: true }).click()
   await page.getByRole('button', { name: 'Add Provider' }).click()
-  await page.getByRole('button', { name: /Custom Provider/ }).click()
-  await page.getByRole('button', { name: 'Next' }).click()
-  await page.getByRole('combobox', { name: 'Protocol family', exact: true }).selectOption('openai-chat-completions')
+  await page.getByTestId('provider-choice-custom').click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+}
+
+async function listClients(page: Page, ids: string[]) {
+  await page.getByTestId('custom-mode').getByRole('radio', { name: 'Advanced: list them' }).click()
+  for (const [index, id] of ids.entries()) {
+    await page.getByTestId('custom-client-add').click()
+    await page.getByTestId(`custom-client-${index}`).getByRole('combobox', { name: 'Client', exact: true }).selectOption(id)
+  }
+}
+
+test('custom endpoint advanced mode lists the clients by hand and keeps the channel preset', async ({ page }) => {
+  await page.goto('/?scenario=normal&aiccScenario=populated')
+  await openCustomEndpoint(page)
+  const next = page.getByRole('button', { name: 'Next', exact: true })
   await page.getByPlaceholder('custom-main').fill('custom-review')
-  await page.getByPlaceholder('sk-...').fill('mock-key')
   await page.getByRole('combobox', { name: /^Base URL/ }).fill('https://example.test/v1')
+  await page.getByTestId('custom-mode').getByRole('radio', { name: 'Advanced: list them' }).click()
+  await expect(next).toBeDisabled()
+  await listClients(page, ['openai-chat-completions', 'claude-messages'])
+  const claude = page.getByTestId('custom-client-1')
+  await claude.getByRole('textbox', { name: 'Base URL template', exact: true }).fill('{origin}/v1')
+  await claude.getByRole('combobox', { name: 'Key sent as', exact: true }).selectOption('named_header')
+  await expect(next).toBeDisabled()
+  await claude.getByRole('textbox', { name: 'Header name', exact: true }).fill('x-api-key')
+  await expect(next).toBeEnabled()
+  await claude.getByRole('button', { name: 'Move up', exact: true }).click()
+  await expect(page.getByTestId('custom-client-0').getByRole('combobox', { name: 'Client', exact: true })).toHaveValue('claude-messages')
+  await expect(page.getByTestId('custom-client-0').getByRole('textbox', { name: 'Base URL template', exact: true })).toHaveValue('{origin}/v1')
+  await page.getByTestId('custom-client-0').getByRole('button', { name: 'Move down', exact: true }).click()
+  await page.getByTestId('custom-manual-models').fill('local-model\n\nother-model')
   await page.getByText('Advanced model and routing settings', { exact: true }).click()
   const advanced = page.locator('details').filter({ hasText: 'Advanced model and routing settings' })
   await expect(advanced.getByRole('combobox')).toHaveCount(1)
@@ -71,16 +96,96 @@ test.skip('custom provider advanced setup only selects channel preset rules', as
   await expect(page.getByRole('group', { name: 'Model aliases', exact: true })).toHaveCount(0)
   await expect(page.getByRole('group', { name: 'Server default routes', exact: true })).toHaveCount(0)
   await page.getByRole('combobox', { name: 'Channel preset rules', exact: true }).selectOption('deepseek')
-  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
+  await expect(next).toBeEnabled()
   await page.getByRole('button', { name: 'Previous' }).click()
-  await page.getByRole('button', { name: 'Next' }).click()
+  await next.click()
   await page.getByText('Advanced model and routing settings', { exact: true }).click()
-  await expect(page.getByRole('combobox', { name: 'Protocol family', exact: true })).toHaveValue('openai-chat-completions')
+  await expect(page.getByTestId('custom-client-0').getByRole('combobox', { name: 'Client', exact: true })).toHaveValue('openai-chat-completions')
+  await expect(page.getByTestId('custom-client-1').getByRole('combobox', { name: 'Client', exact: true })).toHaveValue('claude-messages')
   await expect(page.getByRole('combobox', { name: 'Channel preset rules', exact: true })).toHaveValue('deepseek')
+  await next.click()
+  await expect(page.getByText('2 models discovered')).toBeVisible()
+  await next.click()
+  await next.click()
+  await expect(page.getByText('openai-chat-completions, claude-messages')).toBeVisible()
+  await expect(page.getByText('No key', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.getByRole('button', { name: 'Providers', exact: true }).click()
+  await page.getByRole('button').filter({ hasText: 'custom-review/custom' }).click()
+  const clients = page.getByTestId('provider-protocol-clients')
+  await expect(clients).toContainText('openai-chat-completions')
+  await expect(clients).toContainText('claude-messages')
+  await expect(clients).toContainText('{origin}/v1')
+  await expect(clients).toContainText('delete this Provider and add it again')
 })
 
-// Adding a custom Provider is closed in this version; see notepads/aicc-custom-provider-auto-probe-todo.md.
-test.skip('provider validation shows filtered capabilities without blocking setup', async ({ page }) => {
+test('custom endpoint probe preselects the answering clients and asks about the undecided ones', async ({ page }) => {
+  await page.goto('/?scenario=normal&aiccScenario=populated')
+  await openCustomEndpoint(page)
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  const baseUrl = page.getByRole('combobox', { name: /^Base URL/ })
+  await baseUrl.fill('http://flaky.example.test')
+  await page.getByTestId('custom-probe-run').click()
+  await expect(baseUrl).toHaveValue('http://flaky.example.test/v1')
+  const chat = page.getByTestId('probe-client-legacy-openai-chat-completions')
+  await expect(chat).toHaveAttribute('data-status', 'present')
+  await expect(chat).toContainText('POST http://flaky.example.test/v1/chat/completions → 400')
+  await expect(chat.getByRole('checkbox')).toBeChecked()
+  await expect(page.getByTestId('probe-client-openai-chat-completions').getByRole('checkbox')).not.toBeChecked()
+  await expect(page.getByTestId('probe-client-openai-embeddings').getByRole('checkbox')).toBeChecked()
+  await expect(page.getByTestId('probe-client-openai-images').getByRole('checkbox')).toBeDisabled()
+  const gemini = page.getByTestId('probe-client-gemini-generate-content')
+  await expect(gemini).toHaveAttribute('data-status', 'unknown')
+  await expect(gemini).toContainText('Needs confirmation')
+  await expect(next).toBeDisabled()
+  await page.getByTestId('custom-probe-confirm').check()
+  await expect(next).toBeEnabled()
+  await page.getByTestId('probe-client-openai-embeddings').getByRole('checkbox').uncheck()
+  await page.getByTestId('custom-mode').getByRole('radio', { name: 'Advanced: list them' }).click()
+  await expect(page.getByTestId('custom-client-0').getByRole('combobox', { name: 'Client', exact: true })).toHaveValue('legacy-openai-chat-completions')
+  await expect(page.getByTestId('custom-client-1')).toHaveCount(0)
+  await page.getByTestId('custom-mode').getByRole('radio', { name: 'Probe the endpoint' }).click()
+  await expect(page.getByTestId('probe-client-openai-embeddings').getByRole('checkbox')).toBeChecked()
+  await baseUrl.fill('http://flaky.example.test/v2')
+  await expect(chat).toHaveCount(0)
+  await expect(next).toBeDisabled()
+
+  await baseUrl.fill('http://down.example.test/v1')
+  await page.getByTestId('custom-probe-run').click()
+  await expect(page.getByTestId('probe-client-openai-responses')).toContainText('timed out')
+  await expect(page.getByText('No protocol client answered', { exact: false })).toHaveCount(0)
+
+  await baseUrl.fill('http://192.168.1.5:11434')
+  await page.getByTestId('custom-probe-run').click()
+  await page.getByTestId('custom-probe-recognized-ollama').getByRole('button', { name: 'Use Ollama', exact: true }).click()
+  await expect(page.getByTestId('custom-endpoint-clients')).toHaveCount(0)
+  await expect(baseUrl).toHaveValue('http://192.168.1.5:11434/v1')
+  await expect(next).toBeEnabled()
+})
+
+test('a gateway Profile is added without a key at its default address', async ({ page }) => {
+  await page.goto('/?scenario=normal&aiccScenario=populated')
+  await page.getByTestId('desktop-app-ai-center').click()
+  await page.getByRole('button', { name: 'Providers', exact: true }).click()
+  await page.getByRole('button', { name: 'Add Provider' }).click()
+  await page.getByTestId('provider-group-gateway').getByRole('button', { name: /vLLM/ }).click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: /^Base URL/ })).toHaveValue('http://127.0.0.1:8000/v1')
+  await expect(page.getByText(/^API Key\s*\*$/)).toHaveCount(0)
+  await expect(page.getByTestId('custom-endpoint-clients')).toHaveCount(0)
+  await page.getByPlaceholder('vllm-main').fill('vllm-local')
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByText('Base URL reachable')).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.getByRole('button', { name: 'Providers', exact: true }).click()
+  await expect(page.getByRole('button').filter({ hasText: 'vllm-local/vllm' })).toBeVisible()
+})
+
+test('provider validation shows filtered capabilities without blocking setup', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
   await page.evaluate(async () => {
     const modulePath = '/src/api/aicc_mgr.ts'
@@ -101,12 +206,8 @@ test.skip('provider validation shows filtered capabilities without blocking setu
       }],
     })
   })
-  await page.getByTestId('desktop-app-ai-center').click()
-  await page.getByRole('button', { name: 'Providers', exact: true }).click()
-  await page.getByRole('button', { name: 'Add Provider' }).click()
-  await page.getByRole('button', { name: /Custom Provider/ }).click()
-  await page.getByRole('button', { name: 'Next', exact: true }).click()
-  await page.getByRole('combobox', { name: 'Protocol family', exact: true }).selectOption('openai-responses')
+  await openCustomEndpoint(page)
+  await listClients(page, ['openai-responses'])
   await page.getByPlaceholder('custom-main').fill('custom-filtered')
   await page.getByPlaceholder('sk-...').fill('mock-key')
   await page.getByRole('combobox', { name: /^Base URL/ }).fill('https://example.test/v1')
@@ -118,25 +219,20 @@ test.skip('provider validation shows filtered capabilities without blocking setu
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
 })
 
-// Adding a custom Provider is closed in this version; see notepads/aicc-custom-provider-auto-probe-todo.md.
-test.skip('custom provider rules use structured model editing and whole-file JSON preview', async ({ page }, testInfo) => {
+test('custom provider rules use structured model editing and whole-file JSON preview', async ({ page }, testInfo) => {
   await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'en'))
   await page.goto('/?scenario=normal&aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
-  await page.getByRole('button', { name: 'Providers', exact: true }).click()
-  await page.getByRole('button', { name: 'Add Provider' }).click()
-  await page.getByRole('button', { name: /Custom Provider/ }).click()
-  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await openCustomEndpoint(page)
   await page.getByPlaceholder('custom-main').fill('custom-rules')
   await page.getByPlaceholder('sk-...').fill('mock-key')
   await page.getByRole('combobox', { name: /^Base URL/ }).fill('https://example.test/v1')
-  await page.getByRole('combobox', { name: 'Protocol family', exact: true }).selectOption('openai-responses')
+  await listClients(page, ['openai-responses'])
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
-  await expect(page.getByRole('button', { name: /Est\. cost/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
   await page.getByRole('button', { name: 'Providers', exact: true }).click()
   await page.getByRole('button').filter({ hasText: 'custom-rules/custom' }).click()
   await page.getByRole('button', { name: 'Provider rules', exact: true }).click()
@@ -255,24 +351,19 @@ test.skip('custom provider rules use structured model editing and whole-file JSO
   await expect(page.getByRole('region', { name: 'Provider rules', exact: true })).toHaveCount(0)
 })
 
-// Adding a custom Provider is closed in this version; see notepads/aicc-custom-provider-auto-probe-todo.md.
-test.skip('custom provider rules: the full JSON file is chosen in the Zone through the system picker', async ({ page }) => {
+test('custom provider rules: the full JSON file is chosen in the Zone through the system picker', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'en'))
   await page.goto('/?scenario=normal&aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
-  await page.getByRole('button', { name: 'Providers', exact: true }).click()
-  await page.getByRole('button', { name: 'Add Provider' }).click()
-  await page.getByRole('button', { name: /Custom Provider/ }).click()
-  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await openCustomEndpoint(page)
   await page.getByPlaceholder('custom-main').fill('custom-rules')
   await page.getByPlaceholder('sk-...').fill('mock-key')
   await page.getByRole('combobox', { name: /^Base URL/ }).fill('https://example.test/v1')
-  await page.getByRole('combobox', { name: 'Protocol family', exact: true }).selectOption('openai-responses')
+  await listClients(page, ['openai-responses'])
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
-  await expect(page.getByRole('button', { name: /Est\. cost/i })).toBeVisible()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
   await page.getByRole('button', { name: 'Providers', exact: true }).click()
   await page.getByRole('button').filter({ hasText: 'custom-rules/custom' }).click()
   await page.getByRole('button', { name: 'Provider rules', exact: true }).click()

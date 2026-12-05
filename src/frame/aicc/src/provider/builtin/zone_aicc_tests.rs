@@ -226,7 +226,7 @@ fn instance(catalog: &CatalogSnapshot) -> (crate::provider::ProviderProfile, Pro
     let binding = registry
         .resolve(BuiltinProviderRequest {
             provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID,
-            protocol_adapter_id: "aicc-krpc",
+            protocol_clients: &[],
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,
@@ -238,6 +238,7 @@ fn instance(catalog: &CatalogSnapshot) -> (crate::provider::ProviderProfile, Pro
             provider_instance_name: "zone-b".into(),
             provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID.into(),
             protocol_adapter_id: "aicc-krpc".into(),
+            protocol_clients: Vec::new(),
             base_url: BASE_URL.into(),
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
@@ -565,7 +566,7 @@ async fn validation_failures_land_in_authentication_models_and_protocol() {
         registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: "aicc-krpc",
+                protocol_clients: &[],
                 auth_mode: mode,
                 credential_kind: None,
                 configured_inventory: None,
@@ -576,7 +577,7 @@ async fn validation_failures_land_in_authentication_models_and_protocol() {
         instance_rules: None,
         provider_instance_name: "zone-b".into(),
         provider_profile_id: ZONE_AICC_PROVIDER_PROFILE_ID.into(),
-        protocol_adapter_id: "aicc-krpc".into(),
+        protocol_clients: Vec::new(),
         provider_rules_id: Some(ZONE_AICC_PROVIDER_PROFILE_ID.into()),
         base_url: Some(BASE_URL.into()),
         operation_base_urls: BTreeMap::new(),

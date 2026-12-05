@@ -889,8 +889,7 @@ mod tests {
                         provider_instance_name: (*name).into(),
                         provider_type: buckyos_api::ProviderInstanceType::CloudApi,
                         provider_profile_id: "openai".into(),
-                        protocol_family_id: Some("openai".into()),
-                        protocol_adapter_id: None,
+                        protocol_adapters: Vec::new(),
                         base_url: "https://api.example/v1".into(),
                         operation_base_urls: BTreeMap::new(),
                         credentials: serde_json::from_value(

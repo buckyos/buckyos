@@ -57,7 +57,8 @@ use buckyos_api::{
     ProviderInstanceInventoryState, ProviderInstanceInventoryView, ProviderInstanceType,
     ProviderInstanceView, ProviderListRequest, ProviderListResponse, ProviderRefreshModelsRequest,
     ProviderRefreshModelsResponse, ProviderReloadResult, ProviderUpdateRequest,
-    ProviderUpdateResponse, ProviderValidateRequest, ProviderValidateResponse,
+    ProviderProbeRequest, ProviderProbeResponse, ProviderUpdateResponse, ProviderValidateRequest,
+    ProviderValidateResponse,
     QueryRouteTraceRequest, QueryRouteTraceResponse, QueryUsageRequest, QueryUsageResponse,
     QuotaState, RequestControlResult, RequestDelegatedControlReq, RerankRequest, RerankResponse,
     ResourceRef, RouteResolveRequest, RouteResolveResponse, RouteTrace,
@@ -1362,8 +1363,7 @@ fn validate_request(request: &ProviderAddRequest) -> ProviderValidateRequest {
         provider_instance_name: Some(request.provider_instance_name.clone()),
         provider_type: request.provider_type.clone(),
         provider_profile_id: request.provider_profile_id.clone(),
-        protocol_family_id: request.protocol_family_id.clone(),
-        protocol_adapter_id: request.protocol_adapter_id.clone(),
+        protocol_adapters: request.protocol_adapters.clone(),
         base_url: request.base_url.clone(),
         operation_base_urls: request.operation_base_urls.clone(),
         credentials: request.credentials.clone(),
@@ -1384,8 +1384,7 @@ fn validate_settings_provider(provider: &ProviderSettings) -> ProviderValidateRe
         provider_instance_name: Some(provider.provider_instance_name.clone()),
         provider_type: provider.provider_type.clone(),
         provider_profile_id: provider.provider_profile_id.clone(),
-        protocol_family_id: provider.protocol_family_id.clone(),
-        protocol_adapter_id: provider.protocol_adapter_id.clone(),
+        protocol_adapters: provider.protocol_adapters.clone(),
         base_url: provider.base_url.clone(),
         operation_base_urls: provider.operation_base_urls.clone(),
         credentials: provider.credentials.clone(),
@@ -1401,22 +1400,7 @@ fn validate_settings_provider(provider: &ProviderSettings) -> ProviderValidateRe
     }
 }
 
-fn provider_from_add(
-    request: ProviderAddRequest,
-    resolved_adapter: Option<String>,
-) -> Result<ProviderSettings, RPCErrors> {
-    let protocol_adapter_id = if request.provider_profile_id == "custom" {
-        Some(
-            request
-                .protocol_adapter_id
-                .or(resolved_adapter)
-                .ok_or_else(|| {
-                    RPCErrors::ReasonError("provider adapter was not resolved".to_string())
-                })?,
-        )
-    } else {
-        None
-    };
+fn provider_from_add(request: ProviderAddRequest) -> Result<ProviderSettings, RPCErrors> {
     // Only the Zone's own SN login is managed by the system; another AICC
     // signed in to across Zones is an ordinary Provider the admin may delete.
     let dynamic_login = request.provider_profile_id != ZONE_AICC_PROVIDER_PROFILE_ID
@@ -1428,8 +1412,7 @@ fn provider_from_add(
         provider_instance_name: request.provider_instance_name,
         provider_type: request.provider_type,
         provider_profile_id: request.provider_profile_id,
-        protocol_family_id: request.protocol_family_id,
-        protocol_adapter_id,
+        protocol_adapters: request.protocol_adapters,
         base_url: request.base_url,
         operation_base_urls: request.operation_base_urls,
         credentials: request.credentials,
@@ -1468,14 +1451,6 @@ fn apply_provider_update(provider: &mut ProviderSettings, request: ProviderUpdat
     }
     if let Some(profile) = request.provider_profile_id {
         provider.provider_profile_id = profile;
-    }
-    if let Some(family) = request.protocol_family_id {
-        provider.protocol_family_id = Some(family);
-    }
-    if let Some(adapter) = request.protocol_adapter_id {
-        if provider.provider_profile_id == "custom" {
-            provider.protocol_adapter_id = Some(adapter);
-        }
     }
     if let Some(discovery) = request.discovery {
         provider.discovery = Some(discovery);
@@ -2005,8 +1980,9 @@ fn runtime_admin_snapshot(
                 provider_type: settings.provider_type.clone(),
                 provider_profile_id: settings.provider_profile_id.clone(),
                 protocol_adapter_id: settings
-                    .protocol_adapter_id
-                    .clone()
+                    .protocol_adapters
+                    .first()
+                    .map(|client| client.id.clone())
                     .or_else(|| {
                         snapshot
                             .catalog
@@ -2014,6 +1990,7 @@ fn runtime_admin_snapshot(
                             .map(|provider| provider.protocol_adapter_id.clone())
                     })
                     .unwrap_or_default(),
+                protocol_adapters: settings.protocol_adapters.clone(),
                 base_url: settings.base_url.clone(),
                 operation_base_urls: settings.operation_base_urls.clone(),
                 enabled: settings.enabled,
@@ -2080,10 +2057,7 @@ fn runtime_admin_snapshot(
                 })
                 .collect(),
         },
-        protocol_adapters: protocol_adapter_response(
-            codecs,
-            &snapshot.catalog.custom_provider_adapter_ids(),
-        ),
+        protocol_adapters: protocol_adapter_response(codecs),
         models: json!({
             "catalog": model_catalog_json(&snapshot.catalog, &snapshot.models, &providers),
             "models": snapshot.models.model_views().into_iter().map(|model| {
@@ -2296,10 +2270,7 @@ fn provider_health_state(health: ProviderHealthState) -> ProviderInstanceHealthS
     }
 }
 
-fn protocol_adapter_response(
-    codecs: &CodecRegistry,
-    custom_provider_adapter_ids: &BTreeSet<String>,
-) -> ProtocolAdapterListResponse {
+fn protocol_adapter_response(codecs: &CodecRegistry) -> ProtocolAdapterListResponse {
     ProtocolAdapterListResponse {
         adapters: codecs
             .adapters()
@@ -2314,21 +2285,24 @@ fn protocol_adapter_response(
                             remote_methods: None,
                             api_type: binding.api_type,
                             default_operation: None,
+                            model_protocol_family: None,
                         }).ok()??;
                         Some((api_type, operation.operation_id))
                     }).collect(),
                 protocol_family_id: adapter.protocol_family_id.clone(),
                 protocol_adapter_id: adapter.protocol_adapter_id.clone(),
-                custom_provider_selectable: custom_provider_adapter_ids
-                    .contains(&adapter.protocol_adapter_id),
+                custom_provider_selectable: adapter.custom_provider_selectable,
                 interface_generation: adapter.interface_generation.clone(),
                 status: match adapter.status {
                     AdapterStatus::Stable => buckyos_api::ProtocolAdapterStatus::Stable,
                     AdapterStatus::Preview => buckyos_api::ProtocolAdapterStatus::Preview,
                     AdapterStatus::Deprecated => buckyos_api::ProtocolAdapterStatus::Deprecated,
                 },
-                probe_priority: adapter.probe_priority,
-                probe_path: adapter.probe_path.clone(),
+                default_base_url: adapter.default_base_url.clone(),
+                probe: adapter.probe.as_ref().map(|probe| buckyos_api::ProtocolAdapterProbe {
+                    base_url: probe.base_url.clone(),
+                    path: probe.path.clone(),
+                }),
                 base_adapter_id: adapter.base_adapter_id.clone(),
                 operations: adapter
                     .operations

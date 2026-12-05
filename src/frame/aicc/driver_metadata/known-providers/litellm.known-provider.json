@@ -1,0 +1,77 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 4,
+  "catalog_id": "litellm",
+  "providers": [
+    {
+      "provider_profile_id": "litellm",
+      "display_name": "LiteLLM Proxy",
+      "base_url": "http://127.0.0.1:4000/v1",
+      "protocol_adapter_id": "openai-responses",
+      "extra_protocol_adapters": [
+        {
+          "id": "openai-chat-completions"
+        },
+        {
+          "id": "claude-messages",
+          "base_url": "{origin}",
+          "credential": {
+            "kind": "bearer"
+          }
+        },
+        {
+          "id": "openai-embeddings"
+        },
+        {
+          "id": "openai-images"
+        },
+        {
+          "id": "openai-audio"
+        }
+      ],
+      "discovery_behavior_id": "litellm-model-info",
+      "provider_rules_id": "litellm",
+      "credential": {
+        "kind": "bearer",
+        "required": false
+      },
+      "connection": {
+        "region": {
+          "mode": "unsupported"
+        },
+        "workspace": {
+          "mode": "unsupported"
+        },
+        "account": {
+          "mode": "unsupported"
+        }
+      },
+      "software_signature": {
+        "url": "{origin}/model/info",
+        "json_pointer": "/data"
+      },
+      "ui_hints": {
+        "category": "gateway",
+        "description": "LiteLLM proxy. Model aliases are matched through /model/info; only prices the administrator configured are used.",
+        "base_url_template": "http://{host}:4000/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": false,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "unsupported"
+          },
+          "workspace": {
+            "mode": "unsupported"
+          },
+          "account": {
+            "mode": "unsupported"
+          }
+        }
+      }
+    }
+  ]
+}

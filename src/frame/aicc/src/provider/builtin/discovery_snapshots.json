@@ -45,6 +45,21 @@
       }
     ]
   },
+  "cliproxyapi|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /v1/models HTTP/1.1"
+      }
+    ]
+  },
   "deepseek|*|discovery": {
     "outcome": {
       "models": 0
@@ -120,6 +135,66 @@
       }
     ]
   },
+  "litellm|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /model/info HTTP/1.1"
+      }
+    ]
+  },
+  "llama-cpp|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /v1/models HTTP/1.1"
+      }
+    ]
+  },
+  "lmstudio|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /api/v1/models HTTP/1.1"
+      }
+    ]
+  },
+  "localai|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /v1/models HTTP/1.1"
+      }
+    ]
+  },
   "minimax|*|discovery": {
     "outcome": {
       "models": 0
@@ -132,6 +207,21 @@
           "x-request-id": "<id>"
         },
         "request": "GET /anthropic/v1/models?limit=1000 HTTP/1.1"
+      }
+    ]
+  },
+  "ollama|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /api/tags HTTP/1.1"
       }
     ]
   },
@@ -165,6 +255,21 @@
       }
     ]
   },
+  "sglang|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /v1/models HTTP/1.1"
+      }
+    ]
+  },
   "sn|*|discovery": {
     "outcome": {
       "models": 0
@@ -181,6 +286,36 @@
     ]
   },
   "vllm-omni|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /v1/models HTTP/1.1"
+      }
+    ]
+  },
+  "vllm|*|discovery": {
+    "outcome": {
+      "models": 0
+    },
+    "requests": [
+      {
+        "headers": {
+          "accept": "*/*",
+          "authorization": "Bearer ***",
+          "x-request-id": "<id>"
+        },
+        "request": "GET /v1/models HTTP/1.1"
+      }
+    ]
+  },
+  "xinference|*|discovery": {
     "outcome": {
       "models": 0
     },

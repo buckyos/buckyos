@@ -604,7 +604,7 @@ owner 2026-11-27 的答复，引号里是原话。
 ### 9.5 核对结论与报告项
 
 - **自定义实例选媒体客户端做默认时，LLM 报歧义**：默认客户端是 `openai-audio`、`openai-embeddings`、`openai-images`、`openai-videos` 时，它没有 LLM 和 vision 绑定，集合里 `openai-responses`、`openai-chat-completions`、`legacy-openai-chat-completions` 同为 1，按 §4.3 第 3 条报歧义。歧义在库存构建里是错误，网关列表里只要有一个 LLM 模型，整个实例的库存就建不起来。默认客户端是 `openai-responses` 或 `openai-chat-completions` 时没有这个问题。要 owner 定：歧义改成只过滤该模型的这个 API 类型；或在协议族默认规则里写 LLM 的默认绑定；或向导里不让媒体客户端做默认；或维持现状，要求用户写映射。
-  - owner 11-27 的处理：常见 Provider 也可能像官方一样由多个协议客户端组合而成，只选一个，其余就要靠猜。以后自定义 Provider 改成只填 endpoint 和 token，客户端经标准探测流程得出；本版本先关闭添加入口（Desktop 向导去掉 Custom Provider 卡片，`buckyos_admin` 手册同步，4 个经向导新建 custom 的 e2e 用例改为 skip；后端和已有实例不变）。另立 TODO：`notepads/aicc-custom-provider-auto-probe-todo.md`，§6 的第二步思路并入那里。
+  - owner 11-27 的处理：常见 Provider 也可能像官方一样由多个协议客户端组合而成，只选一个，其余就要靠猜。以后自定义 Provider 改成只填 endpoint 和 token，客户端经标准探测流程得出；本版本先关闭添加入口（Desktop 向导去掉 Custom Provider 卡片，`buckyos_admin` 手册同步，4 个经向导新建 custom 的 e2e 用例改为 skip；后端和已有实例不变）。另立 TODO：`notepads/done/aicc-custom-provider-auto-probe-todo.md`，§6 的第二步思路并入那里。
 
 - **SN 视频**：OpenAI 文档写的 Videos API 下线日期是 2026-09-24。官方 `POST /videos/extensions`、`/videos/edits` 用 JSON `video: {id}`，不带 `model`；没有取消接口，`DELETE` 是删除已完成或失败的视频，而 `openai-videos` 把 `DELETE` 当取消用。SN（LiteLLM）的 extend 和 edit 要带 `model`。SN 的 wan-3.0 在规则里是排除的，所以这几条都不可达，没有进 `openai-videos`。
 - **Gemini**（P1-12 review，详见 review 文件 §0）：LiteLLM 实现了 Interactions，与 Q6 和 §3.3 “只有官方” 的判断不一致，`gemini-interactions` 是否对自定义开放请 owner 重新确认；Google 已把 `generateContent` 称为 legacy（仍完全支持）；v1 已是稳定版、SDK 默认 v1，新客户端在 base 无路径时仍补 `/v1beta`。
@@ -650,7 +650,7 @@ owner 2026-11-27 的答复，引号里是原话。
 
 - `qwen-responses` 去掉 `enable_thinking`：百炼官方已标为将废弃、推荐 `reasoning.effort`；内置的 Qwen 规则本来就只用 `reasoning.effort`，`enable_thinking` 只出现在百炼经 Chat Completions 提供的 DeepSeek、GLM、Kimi 变体里（走生态口径 Chat，不受影响）。wire 快照不变，817 过。
 - 百炼的区域已覆盖北京、新加坡、弗吉尼亚、法兰克福、东京、香港和 workspace 域名，没有要补的。
-- 本地部署 Qwen 引出的两点（平台功能记在 Model Driver 里、Ollama 写法的模型 ID 匹配不上）记进 `notepads/aicc-custom-provider-auto-probe-todo.md` §5.1。
+- 本地部署 Qwen 引出的两点（平台功能记在 Model Driver 里、Ollama 写法的模型 ID 匹配不上）记进 `notepads/done/aicc-custom-provider-auto-probe-todo.md` §5.1。
 - **Provider 改名 `bailian`**（owner 定：Provider 是百炼，模型名还是 `qwen`）：Known Provider、Provider Rules 的 ID 改为 `bailian`，显示名“阿里云百炼”，`state_namespace` 改为 `bailian`；文件改名为 `bailian.known-provider.json`、`bailian.provider.json`。Model Driver `qwen`（模型事实、`origin_provider`）不变。百炼平台的两个客户端一并改名：`qwen-responses` → `bailian-responses`，`qwen-media` → `bailian-media`（协议族 `bailian`，模块 `protocol/bailian_media.rs`）；operation ID（`dashscope.*`）不变。按改名映射比对，wire、库存、发现请求三组快照的内容都不变（wire 里只有 `provider_profile_id`、客户端 ID 和 provider state 的命名空间换成新名字）。817 过；Desktop 检查和 38 个用例过。已有的 `qwen` 实例要重新添加（不迁移）。
 - **没改**：`test/aicc_test/acceptance` 的基线和合同文件从第一轮起就没同步（还写着 `kimi-chat`、`sn-openai`、`doubao-responses` 等），这次的 `bailian` 也没改；`doc/aicc/maintenance/acceptance/` 的 Provider 列表同样。T1、T1.5、T2 本来就要在真实 Zone 上跑，需要单独整理一遍。
 

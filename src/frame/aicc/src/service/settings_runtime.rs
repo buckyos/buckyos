@@ -1,6 +1,7 @@
 use super::model_defaults::assemble_registry;
 use super::*;
-use buckyos_api::ApiType;
+use crate::provider::{CredentialDescriptor, ProtocolClientProfile};
+use buckyos_api::{ApiType, ProviderProtocolAdapter};
 
 pub(crate) struct ServiceRuntimeFactory {
     storage: Arc<AiccStorage>,
@@ -87,22 +88,7 @@ impl RuntimeFactory for ServiceRuntimeFactory {
             .filter(|provider| provider.enabled)
         {
             let started: Result<(), RuntimeError> = async {
-                let known_default = builtins
-                    .profiles()
-                    .find(|profile| profile.provider_profile_id == provider.provider_profile_id)
-                    .filter(|profile| !profile.accepts_any_adapter)
-                    .map(|profile| profile.default_protocol_adapter_id.clone());
-                let protocol_adapter_id = match known_default {
-                    Some(default) => default,
-                    None => builtins
-                        .codecs()
-                        .resolve_adapter_id(
-                            provider.protocol_family_id.as_deref(),
-                            provider.protocol_adapter_id.as_deref(),
-                            None,
-                        )
-                        .map_err(|error| RuntimeError::Backend(error.to_string()))?,
-                };
+                let protocol_clients = protocol_client_profiles(&provider.protocol_adapters);
                 let provider_auth = auth
                     .get(&provider.provider_instance_name)
                     .ok_or_else(|| {
@@ -121,7 +107,7 @@ impl RuntimeFactory for ServiceRuntimeFactory {
                 let binding = builtins
                     .resolve(BuiltinProviderRequest {
                         provider_profile_id: &provider.provider_profile_id,
-                        protocol_adapter_id: &protocol_adapter_id,
+                        protocol_clients: &protocol_clients,
                         auth_mode: provider_auth.mode(),
                         credential_kind: provider_auth.credential_kind(),
                         configured_inventory,
@@ -160,7 +146,8 @@ impl RuntimeFactory for ServiceRuntimeFactory {
                     } => ProviderInstanceConfig {
                         provider_instance_name: provider.provider_instance_name.clone(),
                         provider_profile_id: provider.provider_profile_id.clone(),
-                        protocol_adapter_id: protocol_adapter_id.clone(),
+                        protocol_adapter_id: binding.profile.default_protocol_adapter_id.clone(),
+                        protocol_clients: protocol_clients.clone(),
                         base_url: connection.base_url,
                         operation_base_urls: connection.operation_base_urls,
                         credential: CredentialReference {
@@ -198,6 +185,7 @@ impl RuntimeFactory for ServiceRuntimeFactory {
                         resolved.runtime
                     }
                 };
+                runtime_config.protocol_clients = protocol_clients;
                 runtime_config.request_timeout = request_timeout;
                 runtime_config.auto_sync_models = provider.auto_sync_models.unwrap_or(true);
                 runtime_config.instance_rules = provider
@@ -280,6 +268,11 @@ fn settings_credentials(
                     }
                     value
                 }
+                None if provider.credentials.is_empty() => ProviderAuthConfig::ApiKey {
+                    credential_ref: CredentialReference::anonymous(&provider.provider_instance_name)
+                        .reference,
+                    credential_kind: None,
+                },
                 None => {
                     let (reference, secret) = first_resolvable_credential(
                         &provider.provider_instance_name,
@@ -300,19 +293,39 @@ fn settings_credentials(
     (StaticCredentialResolver::new(values), auth)
 }
 
+fn credential_kind(kind: ApiProviderCredentialKind) -> CredentialKind {
+    match kind {
+        ApiProviderCredentialKind::Bearer => CredentialKind::Bearer,
+        ApiProviderCredentialKind::NamedHeader => CredentialKind::NamedHeader,
+        ApiProviderCredentialKind::FalKey => CredentialKind::FalKey,
+        ApiProviderCredentialKind::GlmJwt => CredentialKind::GlmJwt,
+    }
+}
+
+pub(super) fn protocol_client_profiles(
+    adapters: &[ProviderProtocolAdapter],
+) -> Vec<ProtocolClientProfile> {
+    adapters
+        .iter()
+        .map(|adapter| ProtocolClientProfile {
+            protocol_adapter_id: adapter.id.clone(),
+            credential: adapter.credential.as_ref().map(|credential| CredentialDescriptor {
+                kind: credential_kind(credential.kind),
+                header_name: credential.header_name.clone(),
+            }),
+            base_url: adapter.base_url.clone(),
+        })
+        .collect()
+}
+
 pub(super) fn provider_auth_config(settings: &ProviderAuthSettings) -> ProviderAuthConfig {
     match settings {
         ProviderAuthSettings::ApiKey {
             credential_ref,
-            credential_kind,
+            credential_kind: kind,
         } => ProviderAuthConfig::ApiKey {
             credential_ref: credential_ref.clone(),
-            credential_kind: credential_kind.map(|kind| match kind {
-                ApiProviderCredentialKind::Bearer => CredentialKind::Bearer,
-                ApiProviderCredentialKind::NamedHeader => CredentialKind::NamedHeader,
-                ApiProviderCredentialKind::FalKey => CredentialKind::FalKey,
-                ApiProviderCredentialKind::GlmJwt => CredentialKind::GlmJwt,
-            }),
+            credential_kind: kind.map(credential_kind),
         },
         ProviderAuthSettings::DynamicLogin {
             login_profile,
@@ -377,6 +390,26 @@ impl ProviderValidator for RuntimeProviderValidator {
         Ok(self.validate_with_inventory(request).await?.0)
     }
 
+    async fn probe(&self, request: ProviderProbeRequest) -> Result<ProviderProbeResponse, RPCErrors> {
+        let snapshot = self.runtime.capture().await;
+        let builtins =
+            builtin_provider_registry(snapshot.catalog.as_ref()).map_err(to_rpc_error)?;
+        let secret = if request.credentials.is_empty() {
+            None
+        } else {
+            Some(first_resolvable_credential("provider-probe", &request.credentials)?.1)
+        };
+        builtins
+            .probe(
+                snapshot.catalog.as_ref(),
+                &request.base_url,
+                secret.as_deref(),
+                crate::provider::ProbeLimits::default(),
+            )
+            .await
+            .map_err(to_rpc_error)
+    }
+
     async fn validate_with_inventory(
         &self,
         request: ProviderValidateRequest,
@@ -389,30 +422,7 @@ impl ProviderValidator for RuntimeProviderValidator {
             .provider_instance_name
             .clone()
             .unwrap_or_else(|| "provider-validation".to_string());
-        let profile = builtins
-            .profiles()
-            .find(|profile| profile.provider_profile_id == request.provider_profile_id);
-        let profile_default = profile
-            .filter(|profile| !profile.accepts_any_adapter)
-            .map(|profile| profile.default_protocol_adapter_id.as_str());
-        if profile.is_some_and(|profile| profile.accepts_any_adapter)
-            && request.protocol_adapter_id.is_none()
-        {
-            return Err(RPCErrors::ReasonError(
-                "custom providers require an explicit protocol adapter".to_owned(),
-            ));
-        }
-        let adapter = match profile_default {
-            Some(default) => default.to_owned(),
-            None => builtins
-                .codecs()
-                .resolve_adapter_id(
-                    request.protocol_family_id.as_deref(),
-                    request.protocol_adapter_id.as_deref(),
-                    None,
-                )
-                .map_err(to_rpc_error)?,
-        };
+        let protocol_clients = protocol_client_profiles(&request.protocol_adapters);
         let auth = request.auth.as_ref().map(provider_auth_config);
         let (auth, credentials) = match auth {
             Some(auth @ ProviderAuthConfig::DynamicLogin { .. }) => (auth, BTreeMap::new()),
@@ -425,6 +435,13 @@ impl ProviderValidator for RuntimeProviderValidator {
                     first_resolvable_credential(&provider_name, &request.credentials)?;
                 (auth, BTreeMap::from([(credential_ref, secret)]))
             }
+            None if request.credentials.is_empty() => (
+                ProviderAuthConfig::ApiKey {
+                    credential_ref: CredentialReference::anonymous(&provider_name).reference,
+                    credential_kind: None,
+                },
+                BTreeMap::new(),
+            ),
             None => {
                 let (reference, secret) =
                     first_resolvable_credential(&provider_name, &request.credentials)?;
@@ -465,12 +482,13 @@ impl ProviderValidator for RuntimeProviderValidator {
         let binding = builtins
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: &request.provider_profile_id,
-                protocol_adapter_id: &adapter,
+                protocol_clients: &protocol_clients,
                 auth_mode: auth.mode(),
                 credential_kind: auth.credential_kind(),
                 configured_inventory,
             })
             .map_err(to_rpc_error)?;
+        let adapter = binding.profile.default_protocol_adapter_id.clone();
         let manager = ProviderRuntimeManager::new(
             builtins.profiles().cloned().collect::<Vec<_>>(),
             Arc::new(StaticCredentialResolver::new(credentials)),
@@ -482,7 +500,7 @@ impl ProviderValidator for RuntimeProviderValidator {
         let draft = ProviderDraftConfig {
             provider_instance_name: provider_name,
             provider_profile_id: request.provider_profile_id,
-            protocol_adapter_id: adapter.clone(),
+            protocol_clients,
             provider_rules_id: rules_id,
             instance_rules: request.instance_rules.or(binding.instance_rules.clone()),
             base_url: Some(request.base_url),
@@ -686,6 +704,11 @@ mod startup_tests {
             provider_instance_name: "readiness".into(),
             provider_profile_id: "custom".into(),
             protocol_adapter_id: "sn-openai".into(),
+            protocol_clients: vec![ProtocolClientProfile {
+                protocol_adapter_id: "sn-openai".into(),
+                credential: None,
+                base_url: None,
+            }],
             base_url: "https://sn.example/api/v1/ai".into(),
             operation_base_urls: Default::default(),
             credential: CredentialReference {
@@ -707,6 +730,7 @@ mod startup_tests {
             models: ["qwen3.8-max-0902", "unknown-model"]
                 .into_iter()
                 .map(|id| DiscoveredModel {
+                    match_id: None,
                     provider_model_id: id.into(),
                     api_types: None,
                     supported_features: None,
@@ -734,6 +758,7 @@ mod startup_tests {
                 api_type: "image.img2img".into(),
                 operation_id: Some("images.generate".into()),
                 reason: "unregistered_binding".into(),
+                candidates: Vec::new(),
             });
         let response = provider_inventory_validation(&catalog, &inventory, "sn-openai".into());
         assert_eq!(
@@ -751,7 +776,8 @@ mod startup_tests {
         assert_eq!(response.unmatched_models.len(), 1);
         assert_eq!(response.unavailable_presets.len(), 4);
         assert!(response.usecase_coverage.is_empty());
-        assert_eq!(response.warnings.len(), 3);
+        assert_eq!(response.warnings.len(), 2);
+        assert!(!response.warnings.iter().any(|warning| warning.contains("llm.chat")));
     }
 
     #[tokio::test]
@@ -803,15 +829,14 @@ mod startup_tests {
             format!("http://{address}/v1"),
             serde_json::from_value(json!({"api_token": {"inline_secret": "mock-key"}})).unwrap(),
         );
-        request.protocol_family_id = Some("openai".into());
         assert!(validator
             .validate(request.clone())
             .await
             .unwrap_err()
             .to_string()
-            .contains("explicit protocol adapter"));
+            .contains("at least one protocol client"));
         for adapter in ["openai-chat-completions", "openai-responses"] {
-            request.protocol_adapter_id = Some(adapter.into());
+            request.protocol_adapters = vec![buckyos_api::ProviderProtocolAdapter::new(adapter)];
             let response = validator.validate(request.clone()).await.unwrap();
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             assert_eq!(
@@ -932,8 +957,7 @@ mod startup_tests {
             "provider_instance_name":"disabled-custom",
             "provider_type":"cloud_api",
             "provider_profile_id":"custom",
-            "protocol_family_id":"openai",
-            "protocol_adapter_id":"openai-responses",
+            "protocol_adapters":[{"id":"openai-responses"}],
             "base_url":"https://unused.example/v1",
             "credentials":{"api_token":{"inline_secret":"not-used"}},
             "enabled":false,
@@ -958,7 +982,6 @@ mod startup_tests {
         assert_eq!(view.providers[0].discovered_model_ids, BTreeSet::from(["local-model".into(), "unknown-model".into()]));
         assert_eq!(view.providers[0].rules_catalog.as_ref().unwrap()["model_variants"]["local-model"], json!([]));
         assert_eq!(view.providers[0].rules_catalog.as_ref().unwrap()["provider_profile_id"], "openai");
-        assert_eq!(view.providers[0].rules_catalog.as_ref().unwrap()["custom_provider_adapters"], view.provider_catalog.providers.iter().find(|preset| preset.provider_profile_id == "openai").unwrap().rules_catalog.as_ref().unwrap()["custom_provider_adapters"]);
         assert_eq!(view.providers[0].inventory.state, ProviderInstanceInventoryState::Disabled);
         let preset = view.provider_catalog.providers.iter().find(|preset| preset.provider_profile_id == "openrouter").unwrap();
         let preview = adapter.preview_provider_rules(ProviderRulesPreviewRequest {
@@ -1028,8 +1051,7 @@ mod startup_tests {
             "provider_instance_name":"my-gemini",
             "provider_type":"cloud_api",
             "provider_profile_id":"custom",
-            "protocol_family_id":"gemini",
-            "protocol_adapter_id":"gemini-generate-content",
+            "protocol_adapters":[{"id":"gemini-generate-content"}],
             "base_url":format!("http://{address}/v1beta"),
             "credentials":{"api_token":{"inline_secret":"local-test"}},
             "auto_sync_models":false
@@ -1118,7 +1140,7 @@ mod startup_tests {
         ] {
             settings.providers.push(serde_json::from_value(json!({
                 "provider_instance_name": adapter, "provider_type": "cloud_api",
-                "provider_profile_id": "custom", "protocol_adapter_id": adapter,
+                "provider_profile_id": "custom", "protocol_adapters": [{"id": adapter}],
                 "base_url": "https://example.invalid/v1", "credentials": {"api_token":{"inline_secret":"test-secret"}},
                 "auto_sync_models": false
             })).unwrap());
@@ -1126,7 +1148,7 @@ mod startup_tests {
         settings.providers.push(
             serde_json::from_value(json!({
                 "provider_instance_name": "healthy", "provider_type": "cloud_api",
-                "provider_profile_id": "doubao", "protocol_adapter_id": "doubao-responses",
+                "provider_profile_id": "doubao",
                 "base_url": "https://ark.cn-beijing.volces.com/api/v3",
                 "credentials": {"api_token":{"inline_secret":"test-secret"}}, "auto_sync_models": false
             }))

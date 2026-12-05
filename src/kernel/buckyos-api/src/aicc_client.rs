@@ -102,6 +102,7 @@ pub mod ai_methods {
     pub const PROVIDER_PREVIEW_RULES: &str = "provider.preview_rules";
     pub const PROVIDER_CATALOG: &str = "provider.catalog";
     pub const PROTOCOL_ADAPTER_LIST: &str = "protocol_adapter.list";
+    pub const PROVIDER_PROBE: &str = "provider.probe";
     pub const PROVIDER_VALIDATE: &str = "provider.validate";
     pub const PROVIDER_ADD: &str = "provider.add";
     pub const PROVIDER_LIST: &str = "provider.list";
@@ -164,6 +165,7 @@ pub mod ai_methods {
                 | PROVIDER_PREVIEW_RULES
                 | PROVIDER_CATALOG
                 | PROTOCOL_ADAPTER_LIST
+                | PROVIDER_PROBE
                 | PROVIDER_VALIDATE
                 | PROVIDER_ADD
                 | PROVIDER_LIST
@@ -750,6 +752,7 @@ mod canonical_contract_tests {
             ai_methods::PROVIDER_PREVIEW_RULES,
             ai_methods::PROVIDER_CATALOG,
             ai_methods::PROTOCOL_ADAPTER_LIST,
+            ai_methods::PROVIDER_PROBE,
             ai_methods::PROVIDER_VALIDATE,
             ai_methods::PROVIDER_ADD,
             ai_methods::PROVIDER_DELETE,
@@ -1010,6 +1013,7 @@ mod canonical_contract_tests {
             provider_type: ProviderInstanceType::CloudApi,
             provider_profile_id: "openai".to_string(),
             protocol_adapter_id: "openai-responses".to_string(),
+            protocol_adapters: Vec::new(),
             base_url: "https://api.openai.com/v1".to_string(),
             operation_base_urls: BTreeMap::new(),
             enabled,
@@ -1145,6 +1149,17 @@ mod canonical_contract_tests {
             Ok(ProtocolAdapterListResponse::default())
         }
 
+        async fn handle_probe_provider(
+            &self,
+            request: ProviderProbeRequest,
+            _ctx: RPCContext,
+        ) -> std::result::Result<ProviderProbeResponse, RPCErrors> {
+            Ok(ProviderProbeResponse {
+                base_url: request.base_url,
+                ..Default::default()
+            })
+        }
+
         async fn handle_validate_provider(
             &self,
             _request: ProviderValidateRequest,
@@ -1263,6 +1278,11 @@ mod canonical_contract_tests {
             .list_protocol_adapters(ProtocolAdapterListRequest::new())
             .await
             .unwrap();
+        let probe = client
+            .probe_provider(ProviderProbeRequest::new("http://127.0.0.1:4000"))
+            .await
+            .unwrap();
+        assert_eq!(probe.base_url, "http://127.0.0.1:4000");
         client
             .validate_provider(provider_validate_request())
             .await
@@ -1307,6 +1327,10 @@ mod canonical_contract_tests {
             (
                 ai_methods::PROTOCOL_ADAPTER_LIST,
                 serde_json::to_value(ProtocolAdapterListRequest::new()).unwrap(),
+            ),
+            (
+                ai_methods::PROVIDER_PROBE,
+                serde_json::to_value(ProviderProbeRequest::new("http://127.0.0.1:4000")).unwrap(),
             ),
             (
                 ai_methods::PROVIDER_VALIDATE,
@@ -5096,13 +5120,23 @@ pub struct ProtocolAdapterView {
     pub custom_provider_selectable: bool,
     pub interface_generation: String,
     pub status: ProtocolAdapterStatus,
-    pub probe_priority: u32,
+    /// The client's base URL template when an instance names none.
+    pub default_base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub probe_path: Option<String>,
+    pub probe: Option<ProtocolAdapterProbe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_adapter_id: Option<String>,
     #[serde(default)]
     pub operations: Vec<ProtocolAdapterOperation>,
+}
+
+/// How `provider.probe` tells whether an endpoint serves a client: an empty
+/// JSON POST to `path` under the rendered `base_url` template.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolAdapterProbe {
+    pub base_url: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -5164,6 +5198,40 @@ impl ProviderCredential {
 
 pub type ProviderCredentials = BTreeMap<String, ProviderCredential>;
 
+/// How the instance secret is presented to one protocol client.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderClientCredential {
+    pub kind: ProviderCredentialKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_name: Option<String>,
+}
+
+/// One protocol client of a custom Provider instance. The list is ordered and
+/// its first item is the default client.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProtocolAdapter {
+    pub id: String,
+    /// `{base}` is the instance base URL, `{origin}` its scheme and host, or
+    /// an absolute URL for another host; the client's own default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// The client's own credential contract when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<ProviderClientCredential>,
+}
+
+impl ProviderProtocolAdapter {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            base_url: None,
+            credential: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderDiscoveryHealth {
@@ -5212,6 +5280,115 @@ pub struct ProviderDiscoverySettings {
     pub models: Vec<ProviderDiscoveredModel>,
 }
 
+/// What `provider.probe` asks of an endpoint: its base URL and the secret
+/// the instance would carry, if any. The probe writes no settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeRequest {
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub credentials: ProviderCredentials,
+}
+
+impl_request_json!(ProviderProbeRequest);
+
+impl ProviderProbeRequest {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            credentials: BTreeMap::new(),
+        }
+    }
+}
+
+/// What one probe request says about an interface: `present` (it answered
+/// 2xx, 400, 415 or 422), `unauthorized` (401 or 403: it exists but refused
+/// the credential), `absent` (404 or 405), `unknown` (a timeout, 5xx, or
+/// any other answer).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderProbeStatus {
+    Present,
+    Unauthorized,
+    Absent,
+    #[default]
+    Unknown,
+}
+
+/// The request a probe result rests on and how the endpoint answered.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeEvidence {
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A Known Provider whose software signature the endpoint answers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeSoftware {
+    pub provider_profile_id: String,
+    pub display_name: String,
+    pub evidence: ProviderProbeEvidence,
+}
+
+/// One protocol family's model list.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeFamily {
+    pub protocol_family_id: String,
+    pub status: ProviderProbeStatus,
+    pub evidence: ProviderProbeEvidence,
+    /// How the list accepted the secret, when that differs from the family's
+    /// own credential header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<ProviderClientCredential>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+/// One client a custom instance may list, as the endpoint answered its probe.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeClient {
+    pub protocol_adapter_id: String,
+    pub protocol_family_id: String,
+    pub status: ProviderProbeStatus,
+    pub evidence: ProviderProbeEvidence,
+    /// In `protocol_adapters`: the client is present and no ecosystem-style
+    /// client derived from it is.
+    pub selected: bool,
+    /// The status is `unknown` or `unauthorized`: the user decides whether to
+    /// list the client.
+    pub needs_confirmation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<ProviderClientCredential>,
+}
+
+/// A draft for a custom instance: `protocol_adapters` and `base_url` go
+/// unchanged into `provider.validate` and `provider.add`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbeResponse {
+    pub base_url: String,
+    #[serde(default)]
+    pub recognized: Vec<ProviderProbeSoftware>,
+    #[serde(default)]
+    pub families: Vec<ProviderProbeFamily>,
+    #[serde(default)]
+    pub clients: Vec<ProviderProbeClient>,
+    #[serde(default)]
+    pub protocol_adapters: Vec<ProviderProtocolAdapter>,
+    /// Some client needs the user's decision before the draft is saved.
+    pub needs_confirmation: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderValidateRequest {
@@ -5219,10 +5396,9 @@ pub struct ProviderValidateRequest {
     pub provider_instance_name: Option<String>,
     pub provider_type: ProviderInstanceType,
     pub provider_profile_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_family_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_adapter_id: Option<String>,
+    /// A custom instance's protocol clients; empty for a Known Provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocol_adapters: Vec<ProviderProtocolAdapter>,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_base_urls: BTreeMap<String, String>,
@@ -5260,8 +5436,7 @@ impl ProviderValidateRequest {
             provider_instance_name: None,
             provider_type,
             provider_profile_id: provider_profile_id.into(),
-            protocol_family_id: None,
-            protocol_adapter_id: None,
+            protocol_adapters: Vec::new(),
             base_url: base_url.into(),
             operation_base_urls: BTreeMap::new(),
             credentials,
@@ -5303,7 +5478,11 @@ pub struct FilteredProviderCapability {
     pub protocol_adapter_id: String,
     pub api_type: String,
     pub operation_id: Option<String>,
+    /// `unsupported_api_type`, `unregistered_binding`, or `ambiguous_binding`
+    /// (several clients tie for the API type; `candidates` lists them).
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -5340,10 +5519,9 @@ pub struct ProviderAddRequest {
     pub provider_instance_name: String,
     pub provider_type: ProviderInstanceType,
     pub provider_profile_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_family_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_adapter_id: Option<String>,
+    /// A custom instance's protocol clients; empty for a Known Provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocol_adapters: Vec<ProviderProtocolAdapter>,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_base_urls: BTreeMap<String, String>,
@@ -5382,8 +5560,7 @@ impl ProviderAddRequest {
             provider_instance_name: provider_instance_name.into(),
             provider_type,
             provider_profile_id: provider_profile_id.into(),
-            protocol_family_id: None,
-            protocol_adapter_id: None,
+            protocol_adapters: Vec::new(),
             base_url: base_url.into(),
             operation_base_urls: BTreeMap::new(),
             credentials,
@@ -5548,8 +5725,14 @@ pub enum ProviderInstanceType {
 pub struct ProviderInstanceRules {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<Value>,
+    /// Per provider model: the LLM tasks it serves with endpoint defaults. An
+    /// empty set keeps that model out of the tasks it would join on its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub server_default_routes: BTreeMap<String, BTreeSet<String>>,
+    /// Whether recognized LLMs join the tasks their specifications mount in
+    /// with endpoint defaults; `None` follows the Provider Rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_server_defaults: Option<bool>,
     /// Legal/account residency used by Provider metadata policy matching.
     /// `unknown` deliberately remains routable unless a rule explicitly denies it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5621,6 +5804,9 @@ pub struct ProviderInstanceView {
     pub provider_type: ProviderInstanceType,
     pub provider_profile_id: String,
     pub protocol_adapter_id: String,
+    /// A custom instance's protocol clients, in order; read-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocol_adapters: Vec<ProviderProtocolAdapter>,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_base_urls: BTreeMap<String, String>,
@@ -5680,10 +5866,6 @@ pub struct ProviderUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_family_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_adapter_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<ProviderDiscoverySettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_rules: Option<ProviderInstanceRules>,
@@ -5705,8 +5887,6 @@ impl ProviderUpdateRequest {
             operation_base_urls: None,
             credential: None,
             provider_profile_id: None,
-            protocol_family_id: None,
-            protocol_adapter_id: None,
             discovery: None,
             instance_rules: None,
             marked_faulty: None,
@@ -6682,6 +6862,13 @@ impl AiccClient {
         ProtocolAdapterListResponse
     );
     client_typed_method!(
+        probe_provider,
+        handle_probe_provider,
+        ai_methods::PROVIDER_PROBE,
+        ProviderProbeRequest,
+        ProviderProbeResponse
+    );
+    client_typed_method!(
         validate_provider,
         handle_validate_provider,
         ai_methods::PROVIDER_VALIDATE,
@@ -7341,6 +7528,16 @@ pub trait AiccHandler: Send + Sync {
         ))
     }
 
+    async fn handle_probe_provider(
+        &self,
+        _request: ProviderProbeRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<ProviderProbeResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::PROVIDER_PROBE.to_string(),
+        ))
+    }
+
     async fn handle_validate_provider(
         &self,
         _request: ProviderValidateRequest,
@@ -7825,6 +8022,11 @@ impl<T: AiccHandler> AiccServerHandler<T> {
                         ProtocolAdapterListRequest::from_json(req.params)?,
                         ctx
                     )
+                    .await?
+            )),
+            ai_methods::PROVIDER_PROBE => RPCResult::Success(json!(
+                self.0
+                    .handle_probe_provider(ProviderProbeRequest::from_json(req.params)?, ctx)
                     .await?
             )),
             ai_methods::PROVIDER_VALIDATE => RPCResult::Success(json!(

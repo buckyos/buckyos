@@ -60,8 +60,7 @@ pub(crate) fn legacy_claude_messages_adapter() -> (AdapterDescriptor, super::Cod
     let mut descriptor = codecs[0].adapter_descriptor();
     descriptor.protocol_adapter_id = LEGACY_CLAUDE_MESSAGES_ADAPTER_ID.to_string();
     descriptor.base_adapter_id = Some(CLAUDE_MESSAGES_ADAPTER_ID.to_string());
-    descriptor.probe_priority = 200;
-    descriptor.probe_path = None;
+    descriptor.custom_provider_selectable = true;
     (
         descriptor,
         super::CodecRegistration {
@@ -116,8 +115,9 @@ impl ClaudeMessagesCodec {
             interface_generation: CLAUDE_MESSAGES_VERSION.to_string(),
             base_adapter_id: None,
             status: AdapterStatus::Stable,
-            probe_priority: 0,
-            probe_path: Some("messages".to_owned()),
+            custom_provider_selectable: true,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: Some(super::AdapterProbe::new("{origin}", "v1/messages")),
             credential: super::AdapterCredentialContract::named_header("x-api-key"),
             operations: BTreeMap::from([(
                 self.descriptor.operation_id.clone(),

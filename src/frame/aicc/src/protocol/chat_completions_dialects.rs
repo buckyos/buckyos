@@ -54,8 +54,9 @@ pub(crate) fn openrouter_native_adapter() -> (AdapterDescriptor, CodecRegistrati
             interface_generation: "v1".to_owned(),
             base_adapter_id: None,
             status: AdapterStatus::Stable,
-            probe_priority: 200,
-            probe_path: None,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
             credential: super::AdapterCredentialContract::bearer(),
             operations: [speech, music, images, decisions, videos.clone()]
                 .into_iter()
@@ -82,8 +83,9 @@ pub(crate) fn rerank_adapter() -> (AdapterDescriptor, CodecRegistration) {
             interface_generation: "v1".to_owned(),
             base_adapter_id: None,
             status: AdapterStatus::Stable,
-            probe_priority: 200,
-            probe_path: None,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
             credential: super::AdapterCredentialContract::bearer(),
             operations: BTreeMap::from([(descriptor.operation_id.clone(), descriptor.clone())]),
         },
@@ -266,10 +268,16 @@ fn rerank_http_error(response: &HttpResponse) -> ProtocolError {
 /// may omit `object`, and the common thinking switches are accepted. Which of
 /// them a Provider sends is up to its rules.
 pub(crate) fn legacy_openai_chat_completions_adapter() -> (AdapterDescriptor, CodecRegistration) {
-    derived_adapter(
+    let (mut descriptor, registration) = derived_adapter(
         LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
         Arc::new(LegacyChatCompletionsDialect),
-    )
+    );
+    descriptor.custom_provider_selectable = true;
+    descriptor.probe = Some(super::AdapterProbe::new(
+        super::DEFAULT_CLIENT_BASE_URL,
+        "chat/completions",
+    ));
+    (descriptor, registration)
 }
 
 #[derive(Debug)]
@@ -368,8 +376,9 @@ fn derived_adapter(
             interface_generation: "v1".to_owned(),
             base_adapter_id: Some(OPENAI_CHAT_COMPLETIONS_ADAPTER_ID.to_owned()),
             status: AdapterStatus::Stable,
-            probe_priority: 200,
-            probe_path: None,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
             credential: super::AdapterCredentialContract::bearer(),
             operations: BTreeMap::from([(operation.operation_id.clone(), operation)]),
         },

@@ -255,6 +255,7 @@ fn descriptor(
             refresh: RefreshPolicy::default(),
             default_inventory: None,
             accepts_any_adapter: false,
+            default_protocol_adapter_base_url: known_provider.protocol_adapter_base_url.clone(),
             extra_protocol_adapters: known_provider
                 .extra_protocol_adapters
                 .iter()
@@ -264,9 +265,11 @@ fn descriptor(
                         .credential
                         .as_ref()
                         .map(super::registry::credential_from_catalog),
+                    base_url: client.base_url.clone(),
                 })
                 .collect(),
             state_namespace: known_provider.state_namespace.clone(),
+            credential_required: known_provider.credential.required,
         },
         connection,
         discovery,
@@ -286,6 +289,7 @@ fn configured_provider(profile_id: &str) -> BuiltinProviderDescriptor {
 
 fn catalog_model(provider_model_id: String) -> DiscoveredModel {
     DiscoveredModel {
+        match_id: None,
         provider_model_id,
         api_types: None,
         supported_features: None,
@@ -500,7 +504,7 @@ fn openai_compatible_models_request(
     context: &DiscoveryContext<'_>,
     provider_profile_id: &str,
 ) -> ProviderResult<HttpRequest> {
-    let mut base = reqwest::Url::parse(&context.instance.base_url).map_err(|_| {
+    let mut base = reqwest::Url::parse(&context.base_url()?).map_err(|_| {
         ProviderError::InvalidConfiguration(format!("{provider_profile_id} base_url is invalid"))
     })?;
     if !base.path().ends_with('/') {
@@ -520,7 +524,7 @@ fn openai_compatible_models_request(
     Ok(request)
 }
 
-fn ensure_openai_compatible_models_success(
+pub(super) fn ensure_openai_compatible_models_success(
     response: &HttpResponse,
     provider_profile_id: &str,
 ) -> ProviderResult<()> {
@@ -922,6 +926,7 @@ mod tests {
             provider_instance_name: "deepseek-main".to_owned(),
             provider_profile_id: DEEPSEEK_PROFILE_ID.to_owned(),
             protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID.to_owned(),
+            protocol_clients: Vec::new(),
             base_url: deepseek().known_provider().base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
@@ -992,6 +997,7 @@ mod tests {
                 provider_instance_name: format!("{profile_id}-main"),
                 provider_profile_id: profile_id.clone(),
                 protocol_adapter_id: provider.profile.default_protocol_adapter_id.clone(),
+                protocol_clients: Vec::new(),
                 base_url,
                 operation_base_urls: BTreeMap::new(),
                 credential: CredentialReference {
@@ -1128,6 +1134,7 @@ mod tests {
             provider_instance_name: "doubao-speech-main".to_owned(),
             provider_profile_id: DOUBAO_SPEECH_PROFILE_ID.to_owned(),
             protocol_adapter_id: provider.profile.default_protocol_adapter_id.clone(),
+            protocol_clients: Vec::new(),
             base_url: "https://openspeech.bytedance.com/api/v3/tts".to_owned(),
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {

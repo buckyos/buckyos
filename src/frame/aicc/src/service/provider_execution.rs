@@ -1151,7 +1151,7 @@ impl RuntimeProviderExecutionPort {
                     return Err(NativeTaskResumeError::CredentialUnavailable);
                 }
                 let resolved = provider
-                    .resolve_credential()
+                    .resolve_client_credential(&binding.protocol_adapter_id)
                     .await
                     .map_err(|_| NativeTaskResumeError::CredentialUnavailable)?;
                 if resume_credential_kind(resolved.audit().kind) != expected.kind {

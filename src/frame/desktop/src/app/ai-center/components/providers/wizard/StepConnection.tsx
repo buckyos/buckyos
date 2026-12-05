@@ -1,8 +1,9 @@
 import { useEffect, useId, useState } from 'react'
 import { Check, ChevronDown, Eye, EyeOff, MapPin } from 'lucide-react'
 import { useI18n } from '../../../../../i18n/provider'
-import type { ProviderSetupCatalog, WizardDraft } from '../../../../../api/aicc_mgr'
+import type { ProviderSetupCatalog, ProviderType, WizardDraft } from '../../../../../api/aicc_mgr'
 import { Segmented } from '../../policy/PolicyWidgets'
+import { CustomEndpointClients } from './CustomEndpointClients'
 import { ZONE_AICC_PROFILE, baseUrlHost, zoneAiccBaseUrl, zoneAiccHost } from './zoneAicc'
 import { CopyValue } from '../../shared/CopyValue'
 import { fetchZoneDevices } from '../../../../../api/settings'
@@ -11,6 +12,7 @@ interface StepConnectionProps {
   draft: WizardDraft
   catalog: ProviderSetupCatalog | null
   onUpdate: (partial: Partial<WizardDraft>) => void
+  onSwitchProfile: (type: ProviderType) => void
 }
 
 function InputField({
@@ -184,7 +186,7 @@ function EditableUrlCombobox({
 }
 
 /** Another Zone's AICC: sign in to it as this Zone (no key), or its endpoint and an API Token it issued. */
-function ZoneAiccConnection({ draft, onUpdate }: Omit<StepConnectionProps, 'catalog'>) {
+function ZoneAiccConnection({ draft, onUpdate }: Pick<StepConnectionProps, 'draft' | 'onUpdate'>) {
   const { t } = useI18n()
   const login = draft.auth_mode === 'dynamic_login'
   const [zone, setZone] = useState(() => (login ? baseUrlHost(draft.base_url) : ''))
@@ -273,12 +275,17 @@ function isEndpointOf(template: string, url: string): boolean {
   return new RegExp(`^${pattern}$`, 'i').test(url.trim().replace(/\/+$/, ''))
 }
 
-export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps) {
+export function StepConnection({ draft, catalog, onUpdate: update, onSwitchProfile }: StepConnectionProps) {
   const { t } = useI18n()
   const [showPolicyRegion, setShowPolicyRegion] = useState(
     Boolean(draft.policy_region && draft.policy_region !== 'unknown'),
   )
   const providerType = draft.provider_profile_id
+  const onUpdate = (partial: Partial<WizardDraft>) => update(
+    providerType === 'custom' && draft.custom_mode !== 'advanced' && ('base_url' in partial || 'api_key' in partial)
+      ? { ...partial, probe: undefined, probe_confirmed: false, protocol_adapters: [] }
+      : partial,
+  )
   const profile = catalog?.providers.find((item) => item.provider_profile_id === providerType)
   const isDynamicSn = providerType === 'sn' && draft.auth_mode === 'dynamic_login'
   const usesCustomBase = profile && draft.base_url && ![profile.base_url, ...Object.values(profile.region_base_urls)]
@@ -359,7 +366,7 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
           onChange={(v) => onUpdate({ api_key: v })}
           type="password"
           placeholder="sk-..."
-          required
+          required={!draft.credential_optional}
         />
       )}
 
@@ -501,32 +508,8 @@ export function StepConnection({ draft, catalog, onUpdate }: StepConnectionProps
         </div>
       )}
 
-      {/* Protocol Type (custom only) */}
       {providerType === 'custom' && (
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>
-            {t('aiCenter.wizard.protocolFamily', 'Protocol family')}
-            <span style={{ color: 'var(--aic-ink-error)' }}> *</span>
-          </label>
-          <select
-            aria-label={t('aiCenter.wizard.protocolFamily', 'Protocol family')}
-            value={draft.protocol_adapter_id ?? ''}
-            onChange={(event) => {
-              const option = catalog?.protocol_families.find((family) => family.protocol_adapter_id === event.target.value)
-              onUpdate({ protocol_family_id: option?.protocol_family_id ?? null, protocol_adapter_id: option?.protocol_adapter_id })
-            }}
-            className="w-full rounded-lg px-3 py-2.5 text-sm outline-none appearance-none"
-            style={{
-              background: 'var(--cp-bg)',
-              border: '1px solid var(--aic-line)',
-              color: 'var(--cp-text)',
-              height: 44,
-            }}
-          >
-            <option value="">{t('aiCenter.wizard.selectProtocolFamily', 'Select a protocol family')}</option>
-            {(catalog?.protocol_families ?? []).map((family) => <option key={family.protocol_adapter_id} value={family.protocol_adapter_id}>{family.display_name}</option>)}
-          </select>
-        </div>
+        <CustomEndpointClients draft={draft} catalog={catalog} onUpdate={update} onSwitchProfile={onSwitchProfile} />
       )}
 
       {providerType === 'custom' && (

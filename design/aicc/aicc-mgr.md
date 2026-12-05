@@ -22,6 +22,7 @@ Provider Instance、Provider Profile 和 Protocol Adapter 是不同身份：
 - `models.list`
 - `provider.catalog`
 - `protocol_adapter.list`
+- `provider.probe`
 - `provider.validate`
 - `provider.add` / `provider.update` / `provider.delete`
 - `provider.refresh_models`
@@ -75,7 +76,6 @@ Provider credential 只存在于统一 Provider Instance 的 typed credential so
       "provider_instance_name": "openai-main",
       "provider_type": "cloud_api",
       "provider_profile_id": "openai",
-      "protocol_adapter_id": "openai-responses",
       "base_url": "https://api.openai.com/v1",
       "credentials": {
         "api_token": { "inline_secret": "..." }
@@ -97,9 +97,9 @@ Provider credential 只存在于统一 Provider Instance 的 typed credential so
 - `routing`（旧名 `session_config`）是管理员的路由配置 `AiccRouteOverlay`：用途表的管理员层 `usecases`、`provider_weights`、`routing_commands`、`logical_tree`、`policy` 等，见 [aicc_router.md §11](aicc_router.md#11-用途表与配置层次)。
 - Provider 条目的 `marked_faulty: true` 表示管理员手工标记为故障，见 §4.4。
 - `public_named_object_base_url` 可选；仅在 Zone 已部署第三方 Provider 可访问、且无需用户鉴权的 HTTPS Named Object 下载入口时配置。它也是 `UrlOnly` 原始 URL 被 Provider 明确拒绝后的重试能力开关：AICC 下载内容、写入带 tenant/user owner 记录的 Named Object，再用该公网入口生成的新 URL 重试。省略时 `UrlOnly` 保留原失败且不重试。`UrlOrBytes` 的 fallback 使用 bytes，不依赖此配置。直接输入的 tenant/user 私有 Named Object 不因此公开：字节兼容协议由 AICC 鉴权读取后传输，URL-only 协议明确失败。
-- `protocol_family_id` 表达 OpenAI、Claude、Gemini 等协议族；`custom` Provider 必须同时显式提交该族已开放的 `protocol_adapter_id`。
-- Known Provider 的客户端集合只来自 catalog（默认客户端 `protocol_adapter_id` 加 `extra_protocol_adapters`）；settings 里的 `protocol_adapter_id` 对 Known Provider 可省略，提交了也不读取。`custom` Provider 在 UI 中明确选择默认客户端，例如 `openai-chat-completions`、`legacy-openai-chat-completions` 或 `openai-responses`，实例再带上同族其余对自定义开放的客户端。跨族组合必须拒绝，选择结果固化到 settings。
-- 接入验证不自动探测或切换协议，配置错误由选定 Adapter 的验证返回。
+- `custom` Provider 提交有序的 `protocol_adapters`（`[{id, base_url?, credential?}]`，第一项是默认客户端），每项必须是对自定义开放的客户端，可以跨协议族。settings 没有 `protocol_family_id`、`protocol_adapter_id` 字段。
+- Known Provider 的客户端集合只来自 catalog（默认客户端 `protocol_adapter_id` 加 `extra_protocol_adapters`）；`custom` 的列表在添加时由探测结果或手填确认后固化到 settings，`provider.update` 不能改。
+- `provider.validate` 不探测或切换协议，配置错误由列表里的客户端验证返回。探测只由添加前的 `provider.probe` 做（要求 settings 写权限），结果不保存。
 - `credentials` 是 `map<string, ProviderCredential>`；`ProviderCredential` 是 `inline_secret|secret_ref|runtime_ref` 枚举，分别表达内嵌敏感值、外部 Secret Store 引用和运行时凭据引用。
 - `inline_secret` 当前由 system-config 持久化，必须按敏感值处理；`runtime_ref` 只保存运行时来源，`secret_ref` 在配置 Secret Resolver 前明确拒绝解析。凭据不进入 catalog、inventory、trace 或日志。
 - Catalog 更新不得修改实例名称、`base_url`、凭据、区域、账号或协议选择。
@@ -119,9 +119,9 @@ Provider credential 只存在于统一 Provider Instance 的 typed credential so
 
 `provider.catalog` 返回当前 active Known Provider catalog，至少包含 `provider_profile_id`、显示名、默认 `base_url`、默认客户端 `protocol_adapter_id`、有序的 `extra_protocol_adapters`、可选 `state_namespace` 和 UI hints。客户端集合由后端按 catalog 装配，不要求 UI 暴露 API 版本选择。Catalog 只提供表单默认值，不能覆盖 Provider Instance 私有配置。
 
-`protocol_adapter.list` 返回当前实际注册的 `protocol_family_id`、adapter ID、接口代际/状态、探测元数据、可选 `base_adapter_id`、支持的 operation 和协议能力。Custom Provider 下拉框仅列出 `custom_provider_selectable=true` 的 Adapter，直接提交所选 ID，不执行自动探测。`provider.catalog` 的每个条目还返回所选 `provider_rules_id` 的 `model_driver_overrides` 和完整 `rules_catalog`。自定义 Provider 向导的高级设置仅选择 Channel preset rules，不展开别名、用途等规则细节；详情规则页复用同一预设列表导入完整目录。
+`protocol_adapter.list` 返回当前实际注册的 `protocol_family_id`、adapter ID、接口代际/状态、探测元数据、可选 `base_adapter_id`、支持的 operation 和协议能力。自定义 Provider 的客户端只能从 `custom_provider_selectable=true` 的 Adapter 里选，列表由 `provider.probe` 预选或在高级模式手填。`provider.catalog` 的每个条目还返回所选 `provider_rules_id` 的 `model_driver_overrides` 和完整 `rules_catalog`。自定义 Provider 向导的高级设置仅选择 Channel preset rules，不展开别名、用途等规则细节；详情规则页复用同一预设列表导入完整目录。
 
-Provider Wizard 每次打开只读取一次完整 catalog；catalog 不可用时仍允许进入手工模式。手工模式让用户从对自定义开放的客户端里选一个默认客户端（OpenAI 族的 Responses、Chat Completions 等，Claude compatible，Gemini compatible）。保存前由后端对所选客户端执行 `base_url`、认证和 discovery 验证；返回的 `resolved_protocol_adapter_id` 就是所选客户端，后端不探测、不替换。
+Provider Wizard 每次打开只读取一次完整 catalog；catalog 不可用时仍允许进入手工模式。手工模式让用户列出对自定义开放的客户端，第一项是默认客户端。保存前由后端对这份列表执行 `base_url`、认证和 discovery 验证；返回的 `resolved_protocol_adapter_id` 是列表第一项，后端不替换。
 
 ### 4.1 `models.list`
 
@@ -169,6 +169,12 @@ Model Driver v2 的 exact rule、有限 pattern 和 defaults 新增可选布尔�
 
 WebUI 的 `fetchModelCatalog()` 只读取此方法的 `catalog`，独立于 usage 查询。能装哪些本地模型、装了没有、状态如何不在这里：它们来自 `local-models` 服务的 `catalog.list` / `model.list`（[本地模型](local_models.md) §9），“部署”打开系统安装对话框，走 Control Panel 的 `apps.inspect` / `apps.submit`，AICC 不提供部署 RPC。装好的模型经 Provider 实例 `local` 进入本方法的 `models[]`。
 
+### 4.1.1 `provider.probe`
+
+用途：对应 `AICCMgr.probeProvider(baseUrl, apiKey)`，添加“其他兼容端点”前探测它支持哪些协议客户端。要求 settings 写权限，不写 settings，结果不保存。
+
+Request 是 `{ "base_url": "http://192.168.1.5:11434", "credentials": { "api_token": { "inline_secret": "..." } } }`，`credentials` 可省略。Response 的 `base_url` 是胜出的 base 候选（用户的 base，路径为空时还有 `{origin}/v1`），`recognized` 是按网关 Profile 的 `software_signature` 认出的软件，`families` 是各协议族模型列表的状态、证据和模型 ID，`clients` 是每个对自定义开放的客户端的 `status`（`present`、`unauthorized`、`absent`、`unknown`）、`evidence`（方法、URL、HTTP 状态或错误）、`selected`、`needs_confirmation` 以及与客户端默认不同的 `base_url`、`credential`；`protocol_adapters` 是预选的列表，可直接用于 `provider.validate` / `provider.add`。流程和判定见 [Provider schema §4](provider_profile_schema.md#4-custom-provider-的最小规则)；每个请求 5 秒、整次 30 秒封顶，超时返回错误。
+
 ### 4.2 `provider.validate`
 
 用途：对应 `AICCMgr.validateConnection(draft)`。
@@ -180,7 +186,6 @@ Request：
   "provider_instance_name": "openai-work",
   "provider_type": "cloud_api",
   "provider_profile_id": "openai",
-  "protocol_adapter_id": "openai-responses",
   "base_url": "https://api.openai.com/v1",
   "credentials": {
     "api_token": { "inline_secret": "sk-..." }
@@ -228,7 +233,6 @@ Request：
   "provider_instance_name": "openai-work",
   "provider_type": "cloud_api",
   "provider_profile_id": "openai",
-  "protocol_adapter_id": "openai-responses",
   "base_url": "https://api.openai.com/v1",
   "credentials": {
     "api_token": { "inline_secret": "sk-..." }
@@ -287,7 +291,6 @@ Response：
     "provider_instance_name": "openai-work",
     "provider_type": "cloud_api",
     "provider_profile_id": "openai",
-    "protocol_adapter_id": "openai-responses",
     "base_url": "https://api.openai.com/v1",
     "credentials": {
       "api_token": {
@@ -675,6 +678,7 @@ let next = config_client.get("services/aicc/settings").await?;
 | `addProvider(draft)` | `provider.add`，成功后 `refresh()` |
 | `deleteProvider(id)` | `provider.delete`，成功后 `refresh()` |
 | `refreshProviderModels(id)` | `provider.refresh_models`，成功后 `refresh()` |
+| `probeProvider(baseUrl, apiKey)` | `provider.probe` |
 | `validateConnection(draft)` | `provider.validate` |
 | `previewProviderRules(provider, catalog, modelIds)` | `provider.preview_rules` |
 | `getUsageSummary()` | 基于缓存的 `usage.query` 结果 |
@@ -686,7 +690,7 @@ let next = config_client.get("services/aicc/settings").await?;
 
 1. Provider 写接口要求调用者有 `services/aicc/settings` 写权限。
 2. Provider 写接口必须使用 request token 调 system_config；AICC 服务身份只用于 reload 自身 settings，不用于替调用者写配置。
-3. `provider.validate` 不落盘，但会使用用户传入 token 访问外部 endpoint，应限制日志脱敏。
+3. `provider.probe`、`provider.validate` 不落盘，但会使用用户传入 token 访问外部 endpoint，应限制日志脱敏。
 4. 所有日志必须复用 `redact_settings_for_log()` 的规则，至少脱敏 `api_token`、`api_key`、`authorization`。
 5. `models.list` 不返回明文 API Key。
 6. 静态 API Key 使用 Provider Instance 的 `inline_secret`；外部 Secret Store 使用 `secret_ref`；动态登录使用 `runtime_ref`，换取的动态 token 只保存在 SN 动态登录行为的运行时凭据缓存，不写回 system-config。
@@ -797,4 +801,4 @@ ProtocolAdapterView.default_operations 按运行时相同的操作解析器返�
 
 Provider 文件字段保持原 schema 的名称、值类型及嵌套结构：operations 留在 models/patterns，request_rules 保留 when/defaults/set/remove/canonical_fields，能力移除使用 remove_api_types/remove_features，思考映射使用 variants。编辑器里的价格只读，显示该实例 inventory 的实际价格（实时价，或第一次拉取订阅后的官方比例价），按 Provider 的币种、每 token 单价原样显示，不换算。导入时只作结构检查，最终由同一 Rust schema 编译校验；revision_seq 超出 JavaScript 安全整数范围时拒绝导入，避免静默改值。
 
-管理快照返回保存的原始实例规则目录，未保存时返回显式绑定的预设；保留 provider_profile_id、custom_provider_adapters 和 schema/revision 字段，不把文件标识重写成 custom 或清空 adapter 声明。实例的 provider_profile_id 和所选 protocol_adapter_id 继续由实例连接设置管理。实例编译器内部隔离规则 ID 和 adapter 声明，不影响文件回读。没有显式用途配置时，不自动补写 server_default_routes 空对象；该字段是本次新增的可选目录字段，并非 operations 的另一种名称。回归对 15 份内置 *.provider.json 的全部原有字段逐项检查导入导出后的 JSON 值与结构。
+管理快照返回保存的原始实例规则目录，未保存时返回显式绑定的预设；保留 provider_profile_id 和 schema/revision 字段，不把文件标识重写成 custom。实例的 provider_profile_id 和自定义实例的客户端列表 protocol_adapters 继续由实例连接设置管理。实例编译器内部隔离规则 ID，不影响文件回读。没有显式用途配置时，不自动补写 server_default_routes 空对象；该字段是本次新增的可选目录字段，并非 operations 的另一种名称。回归对 15 份内置 *.provider.json 的全部原有字段逐项检查导入导出后的 JSON 值与结构。

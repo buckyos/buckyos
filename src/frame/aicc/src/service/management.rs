@@ -609,6 +609,15 @@ impl AiccHandler for AiccService {
         Ok(self.runtime.capture().await?.protocol_adapters)
     }
 
+    async fn handle_probe_provider(
+        &self,
+        request: ProviderProbeRequest,
+        ctx: RPCContext,
+    ) -> Result<ProviderProbeResponse, RPCErrors> {
+        self.authorize(&ctx, "write", RESOURCE_SETTINGS).await?;
+        self.validator.probe(request).await
+    }
+
     async fn handle_validate_provider(
         &self,
         request: ProviderValidateRequest,
@@ -641,7 +650,7 @@ impl AiccHandler for AiccService {
         }
         let name = request.provider_instance_name.clone();
         let mutation_name = name.clone();
-        let provider = provider_from_add(request, validation.resolved_protocol_adapter_id)?;
+        let provider = provider_from_add(request)?;
         let snapshot = self
             .mutate_settings(&caller, None, move |settings| {
                 if settings

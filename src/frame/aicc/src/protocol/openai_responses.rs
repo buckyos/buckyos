@@ -67,7 +67,7 @@ pub(crate) fn openai_responses_adapter() -> (AdapterDescriptor, CodecRegistratio
 pub(crate) fn openai_embeddings_adapter() -> (AdapterDescriptor, CodecRegistration) {
     openai_platform_client(
         OPENAI_EMBEDDINGS_ADAPTER_ID,
-        None,
+        Some("embeddings"),
         &[OPENAI_EMBEDDINGS_OPERATION_ID],
     )
 }
@@ -75,7 +75,7 @@ pub(crate) fn openai_embeddings_adapter() -> (AdapterDescriptor, CodecRegistrati
 pub(crate) fn openai_images_adapter() -> (AdapterDescriptor, CodecRegistration) {
     openai_platform_client(
         OPENAI_IMAGES_ADAPTER_ID,
-        None,
+        Some("images/generations"),
         &[OPENAI_IMAGES_GENERATE_OPERATION_ID, OPENAI_IMAGES_EDIT_OPERATION_ID],
     )
 }
@@ -83,7 +83,7 @@ pub(crate) fn openai_images_adapter() -> (AdapterDescriptor, CodecRegistration) 
 pub(crate) fn openai_audio_adapter() -> (AdapterDescriptor, CodecRegistration) {
     openai_platform_client(
         OPENAI_AUDIO_ADAPTER_ID,
-        None,
+        Some("audio/speech"),
         &[
             OPENAI_AUDIO_SPEECH_OPERATION_ID,
             OPENAI_AUDIO_TRANSCRIPTIONS_OPERATION_ID,
@@ -94,7 +94,7 @@ pub(crate) fn openai_audio_adapter() -> (AdapterDescriptor, CodecRegistration) {
 pub(crate) fn openai_videos_adapter() -> (AdapterDescriptor, CodecRegistration) {
     openai_platform_client(
         OPENAI_VIDEOS_ADAPTER_ID,
-        None,
+        Some("videos"),
         &[OPENAI_VIDEOS_OPERATION_ID],
     )
 }
@@ -114,8 +114,9 @@ pub(super) fn openai_platform_client(
             interface_generation: "v1".to_string(),
             base_adapter_id: None,
             status: AdapterStatus::Stable,
-            probe_priority: 0,
-            probe_path: probe_path.map(str::to_owned),
+            custom_provider_selectable: true,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: probe_path.map(|path| super::AdapterProbe::new(super::DEFAULT_CLIENT_BASE_URL, path)),
             credential: super::AdapterCredentialContract::bearer(),
             operations: operations
                 .into_iter()

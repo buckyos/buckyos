@@ -9,7 +9,9 @@
 //! diffing and `AICC_WIRE_SNAPSHOT_UPDATE=1` rewrites the golden file.
 
 use super::inventory_snapshot_tests::sample_model_ids;
-use super::registry::{BuiltinProviderRegistry, CUSTOM_PROVIDER_PROFILE_ID};
+use super::registry::{
+    test_protocol_clients, BuiltinProviderRegistry, CUSTOM_PROVIDER_PROFILE_ID,
+};
 use super::*;
 use crate::call::{CallResolver, ProviderCallTarget};
 use crate::catalog::{CatalogBuildOptions, CatalogSnapshot};
@@ -101,6 +103,7 @@ fn catalog() -> Arc<CatalogSnapshot> {
 
 fn discovered(id: &str) -> DiscoveredModel {
     DiscoveredModel {
+        match_id: None,
         provider_model_id: id.into(),
         api_types: None,
         supported_features: None,
@@ -802,6 +805,10 @@ impl ProfileRun<'_> {
                 .is_ok_and(|model| model.variant().is_none())
                 && inventory_model.is_some_and(|model| !model.server_default_routes.is_empty()),
             base_url: self.instance.base_url.clone(),
+            client_base_urls: self
+                .profile
+                .client_base_urls(&self.instance.base_url)
+                .map_err(|error| format!("client base urls: {error}"))?,
             operation_base_urls: self.instance.operation_base_urls.clone(),
             credential,
             credential_reference: self.instance.credential.reference.clone(),
@@ -813,6 +820,7 @@ impl ProfileRun<'_> {
             },
             pricing: None,
             match_dimensions,
+            upstream_model_id: None,
             video_contract: inventory_model.and_then(|model| {
                 crate::video::VideoGenerationContract::from_capabilities(&model.capabilities)
             }),
@@ -1086,7 +1094,7 @@ async fn profile_run<'a>(
     let binding = registry
         .resolve(BuiltinProviderRequest {
             provider_profile_id: profile_id,
-            protocol_adapter_id: &default_adapter,
+            protocol_clients: &test_protocol_clients(profile_id, &default_adapter),
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind,
             configured_inventory: None,
@@ -1108,6 +1116,7 @@ async fn profile_run<'a>(
         provider_instance_name: INSTANCE.into(),
         provider_profile_id: profile_id.into(),
         protocol_adapter_id: default_adapter,
+        protocol_clients: Vec::new(),
         base_url: connection.base_url,
         operation_base_urls: connection.operation_base_urls,
         credential: CredentialReference {

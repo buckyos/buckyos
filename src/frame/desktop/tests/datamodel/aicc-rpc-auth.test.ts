@@ -93,7 +93,7 @@ Deno.test('provider inventory displays only direct LLM family mounts from the ex
   }
 })
 
-Deno.test('custom catalog aliases and explicit OpenAI adapters survive the RPC boundary', async () => {
+Deno.test('custom catalog aliases and a custom client list survive the RPC boundary', async () => {
   const { createAICCMgr } = await import('../../src/api/aicc_mgr.ts')
   const sdk = buckyos as unknown as {
     getAccountInfo: () => Promise<unknown>
@@ -129,22 +129,29 @@ Deno.test('custom catalog aliases and explicit OpenAI adapters survive the RPC b
     assert(deepseek.model_driver_overrides?.['deepseek-flash'] === 'deepseek/deepseek-v4.1-flash', 'preset aliases must be available to Connection')
     assert(deepseek.rules_catalog?.provider_profile_id === 'deepseek', 'preset import must receive the complete rules catalog')
     assert(JSON.stringify(deepseek.rules_catalog?.patterns).includes('chat.completions'), 'protocol rules must survive the RPC boundary')
-    assert(catalog.protocol_families.length === 2, 'only selectable OpenAI adapters must be shown')
-    for (const protocol_adapter_id of ['openai-chat-completions', 'openai-responses']) {
-      assert(catalog.protocol_families.some((option) => option.protocol_adapter_id === protocol_adapter_id), 'OpenAI APIs must be separate choices')
-      await manager.validateConnection({
-        provider_profile_id: 'custom', protocol_family_id: 'openai', protocol_adapter_id,
-        base_url: 'https://example.test/v1', operation_base_urls: {},
-        display_name: 'custom', auth_mode: 'api_key', api_key: 'mock-key', auto_sync_models: true,
-      })
-      assert(sent.at(-1)?.protocol_adapter_id === protocol_adapter_id, 'validation must transmit the chosen adapter')
-    }
+    assert(catalog.protocol_clients.map((option) => option.protocol_adapter_id).sort().join() === 'openai-chat-completions,openai-responses', 'only selectable clients must be shown')
+    assert(catalog.protocol_clients.every((option) => option.default_base_url === '{base}'), 'a client without a declared base uses the Base URL')
+    const protocol_adapters = [
+      { id: 'openai-responses' },
+      { id: 'claude-messages', base_url: '{origin}/v1', credential: { kind: 'bearer' as const } },
+    ]
     await manager.validateConnection({
-      provider_profile_id: 'glm', protocol_family_id: null, protocol_adapter_id: 'legacy-openai-chat-completions',
+      provider_profile_id: 'custom', protocol_adapters, manual_models: ['local-model', ' local-model ', ''],
+      base_url: 'https://example.test/v1', operation_base_urls: {},
+      display_name: 'custom', auth_mode: 'api_key', api_key: '', auto_sync_models: true,
+    })
+    const custom = sent.at(-1)!
+    assert(JSON.stringify(custom.protocol_adapters) === JSON.stringify(protocol_adapters), 'validation must transmit the listed clients in order')
+    assert(!('protocol_adapter_id' in custom) && !('protocol_family_id' in custom), 'a custom instance has no single client field')
+    assert(JSON.stringify(custom.credentials) === '{}', 'an empty key sends no credential')
+    const discovery = custom.discovery as { models: Array<{ provider_model_id: string }> }
+    assert(discovery.models.map((model) => model.provider_model_id).join() === 'local-model', 'typed model names become the discovery snapshot')
+    await manager.validateConnection({
+      provider_profile_id: 'glm', protocol_adapters: [],
       base_url: 'https://api.z.ai/api/paas/v4', operation_base_urls: {},
       display_name: 'GLM', auth_mode: 'api_key', api_key: 'mock-key', auto_sync_models: true,
     })
-    assert(sent.at(-1)?.protocol_adapter_id === undefined, 'a Known Provider takes its protocol clients from the catalog')
+    assert(sent.at(-1)?.protocol_adapters === undefined && sent.at(-1)?.discovery === undefined, 'a Known Provider takes its protocol clients from the catalog')
   } finally {
     sdk.getAccountInfo = originalAccountInfo
     sdk.getServiceRpcClient = originalClient

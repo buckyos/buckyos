@@ -68,6 +68,8 @@ pub(crate) struct ProviderCallTarget {
     pub state_namespace: Option<String>,
     pub use_server_defaults: bool,
     pub base_url: String,
+    /// Each protocol client's base URL, rendered from its template.
+    pub client_base_urls: BTreeMap<String, String>,
     pub operation_base_urls: BTreeMap<String, String>,
     pub credential: ResolvedCredential,
     pub credential_reference: String,
@@ -75,6 +77,8 @@ pub(crate) struct ProviderCallTarget {
     pub limits: CodecLimits,
     pub pricing: Option<ResolvedPricing>,
     pub match_dimensions: MatchContext,
+    /// The model ID the endpoint takes, when it differs from the AICC one.
+    pub upstream_model_id: Option<String>,
     /// The selected inventory model's video contract (`video.generate` only).
     pub video_contract: Option<VideoGenerationContract>,
     /// Facts measured for the request's conditions before the final route.
@@ -87,6 +91,7 @@ impl fmt::Debug for ProviderCallTarget {
             .debug_struct("ProviderCallTarget")
             .field("provider_rules_id", &self.provider_rules_id)
             .field("base_url", &self.base_url)
+            .field("client_base_urls", &self.client_base_urls)
             .field("operation_base_urls", &self.operation_base_urls)
             .field("credential", &self.credential.audit())
             .field("limits", &self.limits)
@@ -548,7 +553,12 @@ impl<'a> CallResolver<'a> {
             provider_parameters(&normalized, option_keys, &canonical_provider_options);
         resolved_parameters.insert(
             "provider_model_id".into(),
-            Value::String(decision.selected.provider_model_id.clone()),
+            Value::String(
+                target
+                    .upstream_model_id
+                    .clone()
+                    .unwrap_or_else(|| decision.selected.provider_model_id.clone()),
+            ),
         );
         // Any binding that declares `web_search` can act on it. Gemini grounds
         // image generation through the same `google_search` tool, so gating the
@@ -655,6 +665,11 @@ impl<'a> CallResolver<'a> {
         let base_url = target
             .operation_base_urls
             .get(&operation)
+            .or_else(|| {
+                target
+                    .client_base_urls
+                    .get(&decision.selected.protocol_adapter_id)
+            })
             .cloned()
             .unwrap_or(target.base_url);
         let context = CodecContext {
@@ -745,6 +760,7 @@ impl<'a> CallResolver<'a> {
                 rule.and_then(|rule| rule.action.protocol_adapter_id.as_deref()),
                 mappings,
                 api_type,
+                self.catalog.model_protocol_family(&selected.model_driver_id),
             )?
         };
         if routed != lowered {
@@ -824,6 +840,7 @@ fn select_operation(
     rule_adapter_id: Option<&str>,
     mappings: &BTreeMap<String, String>,
     api_type: ApiType,
+    model_protocol_family: Option<&str>,
 ) -> Result<crate::protocol::BindingRef, CallLoweringError> {
     let query = crate::protocol::BindingQuery {
         clients,
@@ -832,6 +849,7 @@ fn select_operation(
         remote_methods: None,
         api_type,
         default_operation: None,
+        model_protocol_family,
     };
     let adapter_id = query.primary_adapter_id().to_owned();
     let binding = crate::protocol::resolve_binding(codecs, &query)
@@ -1453,7 +1471,7 @@ mod tests {
         mappings: &BTreeMap<String, String>,
         api_type: ApiType,
     ) -> String {
-        select_operation(codecs, clients, None, mappings, api_type)
+        select_operation(codecs, clients, None, mappings, api_type, None)
             .unwrap()
             .qualified()
     }
@@ -1470,7 +1488,7 @@ mod tests {
         } else {
             crate::protocol::ProtocolClientSet::single(adapter_id)
         };
-        select_operation(codecs, &clients, None, mappings, api_type).map(|binding| {
+        select_operation(codecs, &clients, None, mappings, api_type, None).map(|binding| {
             if binding.protocol_adapter_id == adapter_id {
                 binding.operation_id
             } else {
@@ -1800,6 +1818,7 @@ mod tests {
             state_namespace: None,
             use_server_defaults: false,
             base_url: "https://api.openai.test/v1".into(),
+            client_base_urls: BTreeMap::new(),
             operation_base_urls: BTreeMap::new(),
             credential: ResolvedCredential::bearer("secret://openai/main", secret).unwrap(),
             credential_reference: "secret://openai/main".into(),
@@ -1811,6 +1830,7 @@ mod tests {
             },
             pricing: None,
             match_dimensions: MatchContext::new(),
+            upstream_model_id: None,
             video_contract: None,
             video_facts: VideoMaterialFacts::new(),
         }
@@ -1865,6 +1885,33 @@ mod tests {
         for key in ["reasoning", "thinking", "reasoning_effort"] {
             assert!(body.get(key).is_none(), "{body}");
         }
+    }
+
+    #[test]
+    fn a_call_sends_the_endpoint_its_own_model_id() {
+        let catalog = catalog();
+        let codecs = codecs();
+        let call = call();
+        let route = decision(call_exact_model(&call).unwrap());
+        let mut destination = target("test-secret");
+        destination.upstream_model_id = Some("gpt-5.2:latest".into());
+        let lowered = CallResolver::new(&catalog, &codecs)
+            .lower(&route, &call, destination)
+            .unwrap();
+        assert_eq!(lowered.provider_model_id, route.selected.provider_model_id);
+        let wire = codecs
+            .encode(
+                "openai-responses",
+                &lowered.operation,
+                lowered.api_type,
+                &lowered.input,
+                &lowered.context,
+            )
+            .unwrap();
+        let crate::protocol::HttpBody::Json(body) = wire.body else {
+            panic!("expected JSON")
+        };
+        assert_eq!(body["model"], "gpt-5.2:latest");
     }
 
     #[test]
@@ -2593,7 +2640,7 @@ mod tests {
         let catalog = metadata_snapshot();
         let registry = crate::provider::builtin_provider_registry(&catalog).unwrap();
         let codecs = registry.codecs();
-        for adapter_id in registry.custom_provider_adapter_ids() {
+        for adapter_id in &registry.custom_provider_adapter_ids() {
             let adapter = codecs.adapter(adapter_id).unwrap();
             for binding in adapter
                 .operations
@@ -2993,6 +3040,15 @@ mod tests {
                 "typesafe",
                 "vllm-omni",
                 "zone-aicc",
+                "cliproxyapi",
+                "litellm",
+                "llama-cpp",
+                "lmstudio",
+                "localai",
+                "ollama",
+                "sglang",
+                "vllm",
+                "xinference",
             ])
         );
 
@@ -3020,7 +3076,7 @@ mod tests {
                 for (key, expected_operation) in mappings {
                     let api_type = api_type_from_mapping_key(key);
                     let actual =
-                        select_operation(&codecs, &clients, rule_adapter, mappings, api_type)
+                        select_operation(&codecs, &clients, rule_adapter, mappings, api_type, None)
                             .unwrap();
                     assert_eq!(
                         actual,

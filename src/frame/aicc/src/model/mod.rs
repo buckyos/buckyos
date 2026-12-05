@@ -982,6 +982,61 @@ impl ModelRegistry {
         &mut self,
         catalog: &CatalogSnapshot,
     ) -> Result<(), ModelRegistryError> {
+        let derived = self
+            .models
+            .iter()
+            .filter(|(_, model)| {
+                model.exact_model.variant().is_none()
+                    && model
+                        .attributes
+                        .get("server_default_auto")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            })
+            .filter_map(|(key, model)| {
+                let family = catalog.llm_model(
+                    &model.identity.model_driver_id,
+                    &model.identity.origin_model_id,
+                )?;
+                let specs = family
+                    .semantics
+                    .spec_bindings()
+                    .map(|(spec, _, _)| format!("llm.{spec}"))
+                    .collect::<BTreeSet<_>>();
+                if specs.iter().any(|spec| {
+                    self.specs
+                        .get(spec)
+                        .is_none_or(|(_, direct_only)| *direct_only)
+                }) {
+                    return None;
+                }
+                let routes = self
+                    .logical_nodes
+                    .iter()
+                    .filter(|(path, node)| {
+                        path_namespace(path) == "llm"
+                            && !self.specs.contains_key(*path)
+                            && node.family.is_none()
+                            && node
+                                .definition
+                                .as_ref()
+                                .is_some_and(|definition| definition.api_type == ApiType::Llm)
+                            && node.items.iter().any(|item| {
+                                specs.contains(item.target.split(':').next().unwrap_or_default())
+                            })
+                    })
+                    .map(|(path, _)| Value::String(path.clone()))
+                    .collect::<Vec<_>>();
+                Some((key.clone(), routes))
+            })
+            .collect::<Vec<_>>();
+        for (key, routes) in derived {
+            if let Some(model) = self.models.get_mut(&key) {
+                model
+                    .attributes
+                    .insert("server_default_routes".into(), Value::Array(routes));
+            }
+        }
         for model in self
             .models
             .values_mut()

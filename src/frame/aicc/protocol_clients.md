@@ -19,38 +19,44 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 - **方言**：某一家对标准客户端的偏离，配置表达不了的部分才留在这里。目标是逐步并入标准客户端或配置。
 - **C 原生**：平台自己的媒体或任务协议。
 
-实例的客户端集合：Known Provider 在 `known-providers/*.json` 里声明默认客户端 `protocol_adapter_id` 和有序的 `extra_protocol_adapters`；自定义实例的集合是它选的默认客户端，加上同一协议族里所有对自定义开放的客户端。模型规则里的 operation 写成 `<客户端>/<operation>` 时指定客户端，裸写时属于规则级 `protocol_adapter_id`，再没有就属于实例的默认客户端。
+实例的客户端集合：Known Provider 在 `known-providers/*.json` 里声明默认客户端 `protocol_adapter_id` 和有序的 `extra_protocol_adapters`；自定义实例的集合就是它 settings 里的 `protocol_adapters` 列表，第一项是默认客户端，可以跨协议族，每项只能是“对自定义开放”的客户端。每个客户端有自己的 base：列表项或 extra 项写的模板（`{base}` 是实例 base，`{origin}` 是协议加主机，或者绝对地址），没写时用客户端描述的 `default_base_url`，目前全部是 `{base}`。凭据同理：列表项写了就用写的，没写用客户端自己声明的头。模型规则里的 operation 写成 `<客户端>/<operation>` 时指定客户端，裸写时属于规则级 `protocol_adapter_id`，再没有就属于实例的默认客户端。
 
-模型发现按默认客户端的协议族选：OpenAI 族 `{base}/models`，Claude 族 `/v1/models`（官方口径发 `anthropic-version`，生态口径不发），Gemini 族 `models`。只有方舟的 `status`、OpenRouter 的目录协议和 SN 的信封另有实现，见 `discovery_behavior_id`：`standard-models`、`catalog-only`、`volcengine-ark-models`、`openrouter-models`、`sn-models`。
+模型发现按默认客户端的协议族选，地址从默认客户端解析出的 base 算：OpenAI 族 `{base}/models`，Claude 族 `/v1/models`（官方口径发 `anthropic-version`，生态口径不发），Gemini 族 `models`。自定义实例同样用 `standard-models`，协议族取列表第一项的族。另有实现的见 `discovery_behavior_id`：`standard-models`、`catalog-only`、`volcengine-ark-models`（方舟的 `status`）、`openrouter-models`（OpenRouter 目录协议）、`sn-models`（SN 的信封）、`aicc-models`（另一个 Zone 的 AICC），以及网关的三个：
+
+- `litellm-model-info`：`GET {origin}/model/info`。`model_name` 是调用用的 ID，`litellm_params.model` 去掉厂商前缀后用于匹配目录，`model_info.mode` 决定 API 类型；管理员配置的每 token 价格带进库存，LiteLLM 内置价格表的数不取。
+- `lmstudio-models`：`GET {origin}/api/v1/models`。`type` 决定 API 类型，上下文窗口取 `max_context_length` 或 `context_length`；未加载的模型照样列出（LM Studio 按需加载）。
+- `ollama-tags`：`GET {origin}/api/tags`，再逐个 `POST {origin}/api/show`（限并发）。`capabilities` 决定 API 类型，上下文窗口取 `model_info.<arch>.context_length`；用于匹配的 ID 把 `:` 换成 `-` 并去掉 `:latest`，调用时仍发原始 ID。
+
+“对自定义开放”和“探测”两列由客户端描述声明（`custom_provider_selectable`、`probe`），不在 Provider Rules 里。探测只在添加自定义实例时由 `provider.probe` 用：对每个声明了探测的客户端发一个空 JSON 的 POST，404/405 是不存在，400/415/422 是存在，401/403 是凭据被拒，超时和 5xx 是未知；没有探测声明的客户端（`gemini-generate-content`）取 Gemini 族模型列表 `{origin}/v1beta/models` 的结果。存在的客户端按偏好顺序 `legacy-openai-chat-completions`、`openai-chat-completions`、`openai-responses`、`legacy-claude-messages`、`claude-messages`、`gemini-generate-content`、其余按表格顺序预选，生态口径客户端存在时不再预选它的基础客户端。运行时不探测。
 
 <!-- BEGIN GENERATED CLIENTS -->
-| 客户端 | 层 | 平台 | 协议族 | 基础客户端 | 对自定义开放 | operation |
-| --- | --- | --- | --- | --- | --- | --- |
-| `openai-responses` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `responses.background`<br>`responses.create` |
-| `openai-chat-completions` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `chat.completions.create` |
-| `openai-embeddings` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `embeddings.create` |
-| `openai-images` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `images.edit`<br>`images.generate` |
-| `openai-audio` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `audio.speech`<br>`audio.transcriptions` |
-| `openai-videos` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `videos.create` |
-| `claude-messages` | A 标准，官方口径 | Anthropic | `claude` | — | 是 | `messages.create` |
-| `gemini-generate-content` | A 标准，官方口径 | Google | `gemini` | — | 是 | `models.embedContent`<br>`models.generateContent`<br>`models.predictLongRunning` |
-| `rerank` | A 标准，官方口径 | Cohere / Jina 口径 | `rerank` | — | 否 | `rerank.create` |
-| `legacy-openai-chat-completions` | A 标准，生态口径 | OpenAI 兼容生态 | `openai` | `openai-chat-completions` | 是 | `chat.completions.create` |
-| `legacy-claude-messages` | A 标准，生态口径 | Anthropic 兼容生态 | `claude` | `claude-messages` | 是 | `messages.create` |
-| `legacy-openai-audio` | A 标准，生态口径 | vLLM-Omni 语音口径 | `openai` | `openai-audio` | 否 | `audio.speech` |
-| `llama-server-tts` | A 标准，生态口径 | llama.cpp 语音口径 | `openai` | `openai-audio` | 否 | `audio.speech` |
-| `gemini-interactions` | B 官方独有 | Google | `gemini` | — | 否 | `interactions.background`<br>`interactions.create` |
-| `aicc-krpc` | B 官方独有 | BuckyOS | `aicc` | — | 否 | `agent.computer_use`<br>`audio.asr`<br>`audio.caption`<br>`audio.enhance`<br>`audio.music`<br>`audio.tts`<br>`chat.completions.create`<br>`decision.evaluate`<br>`embedding.multimodal`<br>`embedding.text`<br>`image.bg_remove`<br>`image.img2img`<br>`image.inpaint`<br>`image.upscale`<br>`images.generate`<br>`rerank`<br>`vision.caption`<br>`vision.detect`<br>`vision.ocr`<br>`vision.segment` |
-| `bailian-responses` | 方言 | 阿里云百炼 | `openai` | `openai-responses` | 否 | `responses.create` |
-| `openrouter-responses` | 方言 | OpenRouter | `openai` | `openai-responses` | 否 | `responses.create` |
-| `fal-queue` | C 原生 | fal | `fal` | — | 否 | `queue.submit` |
-| `minimax-media` | C 原生 | MiniMax | `minimax` | — | 否 | `image_generation.create`<br>`music_generation.create`<br>`speech_to_text.create`<br>`t2a.create`<br>`video_generation.create`<br>`video_generation.v2.create` |
-| `doubao-media` | C 原生 | 火山方舟 | `doubao` | — | 否 | `ark.contents.generate`<br>`ark.embeddings.multimodal`<br>`ark.images.generate` |
-| `doubao-speech` | C 原生 | 豆包语音 | `doubao` | — | 否 | `asr.recognize.flash`<br>`asr.recognize.idle.submit`<br>`asr.recognize.submit`<br>`tts.unidirectional` |
-| `bailian-media` | C 原生 | 阿里云百炼 | `bailian` | — | 否 | `dashscope.image_edit`<br>`dashscope.image_generation`<br>`dashscope.image_synthesis`<br>`dashscope.video_synthesis` |
-| `glm-video` | C 原生 | 智谱 | `glm` | — | 否 | `videos.generate` |
-| `openrouter-native` | C 原生 | OpenRouter | `openrouter` | — | 否 | `audio.speech`<br>`chat.completions.create`<br>`decisions.create`<br>`images.generate`<br>`videos.create` |
-| `typesafe-systemone` | C 原生 | TypeSafe | `typesafe-systemone` | — | 否 | `systemone.evaluate` |
+| 客户端 | 层 | 平台 | 协议族 | 基础客户端 | 对自定义开放 | 探测 | operation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `openai-responses` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `POST {base}/responses` | `responses.background`<br>`responses.create` |
+| `openai-chat-completions` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `POST {base}/chat/completions` | `chat.completions.create` |
+| `openai-embeddings` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `POST {base}/embeddings` | `embeddings.create` |
+| `openai-images` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `POST {base}/images/generations` | `images.edit`<br>`images.generate` |
+| `openai-audio` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `POST {base}/audio/speech` | `audio.speech`<br>`audio.transcriptions` |
+| `openai-videos` | A 标准，官方口径 | OpenAI | `openai` | — | 是 | `POST {base}/videos` | `videos.create` |
+| `claude-messages` | A 标准，官方口径 | Anthropic | `claude` | — | 是 | `POST {origin}/v1/messages` | `messages.create` |
+| `gemini-generate-content` | A 标准，官方口径 | Google | `gemini` | — | 是 | — | `models.embedContent`<br>`models.generateContent`<br>`models.predictLongRunning` |
+| `rerank` | A 标准，官方口径 | Cohere / Jina 口径 | `rerank` | — | 否 | — | `rerank.create` |
+| `legacy-openai-chat-completions` | A 标准，生态口径 | OpenAI 兼容生态 | `openai` | `openai-chat-completions` | 是 | `POST {base}/chat/completions` | `chat.completions.create` |
+| `legacy-claude-messages` | A 标准，生态口径 | Anthropic 兼容生态 | `claude` | `claude-messages` | 是 | `POST {origin}/v1/messages` | `messages.create` |
+| `legacy-openai-audio` | A 标准，生态口径 | vLLM-Omni 语音口径 | `openai` | `openai-audio` | 否 | — | `audio.speech` |
+| `llama-server-tts` | A 标准，生态口径 | llama.cpp 语音口径 | `openai` | `openai-audio` | 否 | — | `audio.speech` |
+| `gemini-interactions` | B 官方独有 | Google | `gemini` | — | 否 | — | `interactions.background`<br>`interactions.create` |
+| `aicc-krpc` | B 官方独有 | BuckyOS | `aicc` | — | 否 | — | `agent.computer_use`<br>`audio.asr`<br>`audio.caption`<br>`audio.enhance`<br>`audio.music`<br>`audio.tts`<br>`chat.completions.create`<br>`decision.evaluate`<br>`embedding.multimodal`<br>`embedding.text`<br>`image.bg_remove`<br>`image.img2img`<br>`image.inpaint`<br>`image.upscale`<br>`images.generate`<br>`rerank`<br>`vision.caption`<br>`vision.detect`<br>`vision.ocr`<br>`vision.segment` |
+| `bailian-responses` | 方言 | 阿里云百炼 | `openai` | `openai-responses` | 否 | — | `responses.create` |
+| `openrouter-responses` | 方言 | OpenRouter | `openai` | `openai-responses` | 否 | — | `responses.create` |
+| `fal-queue` | C 原生 | fal | `fal` | — | 否 | — | `queue.submit` |
+| `minimax-media` | C 原生 | MiniMax | `minimax` | — | 否 | — | `image_generation.create`<br>`music_generation.create`<br>`speech_to_text.create`<br>`t2a.create`<br>`video_generation.create`<br>`video_generation.v2.create` |
+| `doubao-media` | C 原生 | 火山方舟 | `doubao` | — | 否 | — | `ark.contents.generate`<br>`ark.embeddings.multimodal`<br>`ark.images.generate` |
+| `doubao-speech` | C 原生 | 豆包语音 | `doubao` | — | 否 | — | `asr.recognize.flash`<br>`asr.recognize.idle.submit`<br>`asr.recognize.submit`<br>`tts.unidirectional` |
+| `bailian-media` | C 原生 | 阿里云百炼 | `bailian` | — | 否 | — | `dashscope.image_edit`<br>`dashscope.image_generation`<br>`dashscope.image_synthesis`<br>`dashscope.video_synthesis` |
+| `glm-video` | C 原生 | 智谱 | `glm` | — | 否 | — | `videos.generate` |
+| `openrouter-native` | C 原生 | OpenRouter | `openrouter` | — | 否 | — | `audio.speech`<br>`chat.completions.create`<br>`decisions.create`<br>`images.generate`<br>`videos.create` |
+| `typesafe-systemone` | C 原生 | TypeSafe | `typesafe-systemone` | — | 否 | — | `systemone.evaluate` |
 <!-- END GENERATED CLIENTS -->
 
 ## 方言的残余差异

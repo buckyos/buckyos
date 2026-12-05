@@ -367,11 +367,23 @@ fn provider_exact_and_ordered_pattern_indexes_preserve_actions() {
 #[test]
 fn schema_revision_required_features_and_references_are_validated() {
     let mut unsupported_schema = model_driver("openai", json!([]), json!([]));
-    unsupported_schema["schema_revision"] = json!(2);
+    unsupported_schema["schema_revision"] = json!(3);
     assert!(matches!(
         build(vec![file(CatalogKind::ModelDriver, unsupported_schema)]),
         Err(CatalogBuildError::UnsupportedSchema { .. })
     ));
+
+    let mut family = model_driver("openai", json!([]), json!([]));
+    family["protocol_family_id"] = json!("openai");
+    assert!(matches!(
+        build(vec![file(CatalogKind::ModelDriver, family.clone())]),
+        Err(CatalogBuildError::InvalidValue { field, .. }) if field == "schema_revision"
+    ));
+    family["schema_revision"] = json!(2);
+    let snapshot = build(vec![file(CatalogKind::ModelDriver, family.clone())]).unwrap();
+    assert_eq!(snapshot.model_protocol_family("openai"), Some("openai"));
+    family["protocol_family_id"] = json!("Open AI");
+    assert!(build(vec![file(CatalogKind::ModelDriver, family)]).is_err());
 
     let mut revision_zero_variant_options = model_driver("openai", json!([]), json!([]));
     revision_zero_variant_options["variants"] = json!([{
@@ -467,26 +479,66 @@ fn schema_revision_required_features_and_references_are_validated() {
         vec!["claude-special".to_owned()]
     );
 
-    let mut revision_zero_custom_adapters = provider_rules();
-    revision_zero_custom_adapters["custom_provider_adapters"] = json!(["openai-responses"]);
+    let mut custom_adapters = provider_rules();
+    custom_adapters["schema_revision"] = json!(1);
+    custom_adapters["custom_provider_adapters"] = json!(["openai-responses"]);
     let mut files = complete_files();
-    files[1] = file(CatalogKind::ProviderRules, revision_zero_custom_adapters);
+    files[1] = file(CatalogKind::ProviderRules, custom_adapters);
+    assert!(build(files).is_err());
+
+    let known_with = |revision: u64, edit: &dyn Fn(&mut Value)| {
+        let mut known = known_providers();
+        known["schema_revision"] = json!(revision);
+        edit(&mut known["providers"][0]);
+        let mut files = complete_files();
+        files[0] = file(CatalogKind::KnownProvider, known);
+        build(files)
+    };
+    let client_base = |provider: &mut Value| {
+        provider["protocol_adapter_base_url"] = json!("{origin}/v1");
+        provider["extra_protocol_adapters"] =
+            json!([{"id": "claude-messages", "base_url": "{origin}"}]);
+    };
     assert!(matches!(
-        build(files),
+        known_with(2, &client_base),
         Err(CatalogBuildError::InvalidValue { field, .. }) if field == "schema_revision"
     ));
-
-    let mut duplicate_custom_adapters = provider_rules();
-    duplicate_custom_adapters["schema_revision"] = json!(1);
-    duplicate_custom_adapters["custom_provider_adapters"] =
-        json!(["openai-responses", "openai-responses"]);
-    let mut files = complete_files();
-    files[1] = file(CatalogKind::ProviderRules, duplicate_custom_adapters);
+    let snapshot = known_with(3, &client_base).unwrap();
+    let provider = snapshot.known_provider("openai").unwrap();
+    assert_eq!(provider.protocol_adapter_base_url.as_deref(), Some("{origin}/v1"));
+    assert_eq!(
+        provider.extra_protocol_adapters[0].base_url.as_deref(),
+        Some("{origin}")
+    );
+    for template in ["/v1", "{base}?x=1", "ftp://host", "{base}/{origin}", "{host}/v1"] {
+        assert!(
+            known_with(3, &|provider: &mut Value| {
+                provider["protocol_adapter_base_url"] = json!(template)
+            })
+            .is_err(),
+            "{template}"
+        );
+    }
+    let optional = |provider: &mut Value| {
+        provider["credential"] = json!({"kind": "bearer", "required": false});
+    };
     assert!(matches!(
-        build(files),
-        Err(CatalogBuildError::InvalidValue { field, .. })
-            if field == "custom_provider_adapters"
+        known_with(2, &optional),
+        Err(CatalogBuildError::InvalidValue { field, .. }) if field == "schema_revision"
     ));
+    assert!(!known_with(3, &optional)
+        .unwrap()
+        .known_provider("openai")
+        .unwrap()
+        .credential
+        .required);
+    assert!(known_with(3, &|provider: &mut Value| {
+        provider["extra_protocol_adapters"] = json!([{
+            "id": "claude-messages",
+            "credential": {"kind": "named_header", "header_name": "x-api-key", "required": false}
+        }]);
+    })
+    .is_err());
 
     let mut missing_driver_rules = provider_rules();
     missing_driver_rules["model_driver_overrides"] = json!({});

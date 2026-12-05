@@ -1,0 +1,57 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 3,
+  "catalog_id": "sglang",
+  "providers": [
+    {
+      "provider_profile_id": "sglang",
+      "display_name": "SGLang",
+      "base_url": "http://127.0.0.1:30000/v1",
+      "protocol_adapter_id": "legacy-openai-chat-completions",
+      "extra_protocol_adapters": [
+        {
+          "id": "openai-embeddings"
+        }
+      ],
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "sglang",
+      "credential": {
+        "kind": "bearer",
+        "required": false
+      },
+      "connection": {
+        "region": {
+          "mode": "unsupported"
+        },
+        "workspace": {
+          "mode": "unsupported"
+        },
+        "account": {
+          "mode": "unsupported"
+        }
+      },
+      "ui_hints": {
+        "category": "gateway",
+        "description": "SGLang OpenAI-compatible server.",
+        "base_url_template": "http://{host}:30000/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": false,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "unsupported"
+          },
+          "workspace": {
+            "mode": "unsupported"
+          },
+          "account": {
+            "mode": "unsupported"
+          }
+        }
+      }
+    }
+  ]
+}

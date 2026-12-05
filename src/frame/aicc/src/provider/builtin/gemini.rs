@@ -100,7 +100,7 @@ impl ProviderDiscovery for GeminiDiscovery {
         for _ in 0..MAX_DISCOVERY_PAGES {
             let mut request = HttpRequest::new(
                 Method::GET,
-                models_endpoint(&context.instance.base_url, page_token.as_deref())?,
+                models_endpoint(&context.base_url()?, page_token.as_deref())?,
             );
             context
                 .credential
@@ -226,6 +226,7 @@ impl ModelObject {
             model_id(&value)?;
         }
         Ok(DiscoveredModel {
+            match_id: None,
             provider_model_id,
             api_types: None,
             supported_features: None,
@@ -348,6 +349,7 @@ mod tests {
             provider_instance_name: "google-gemini-main".to_owned(),
             provider_profile_id: GEMINI_PROVIDER_PROFILE_ID.to_owned(),
             protocol_adapter_id: GEMINI_ADAPTER_ID.to_owned(),
+            protocol_clients: Vec::new(),
             base_url: known.base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
@@ -569,6 +571,7 @@ mod tests {
                 models: ["gemini-3.8-flash", "gemini-4-argon"]
                     .into_iter()
                     .map(|model_id| DiscoveredModel {
+                        match_id: None,
                         provider_model_id: model_id.to_owned(),
                         api_types: None,
                         supported_features: None,
@@ -641,6 +644,7 @@ mod tests {
                     discovered_at_ms: 1,
                     health: ProviderHealthState::Healthy,
                     models: vec![DiscoveredModel {
+                        match_id: None,
                         provider_model_id: model_id.to_owned(),
                         api_types: None,
                         supported_features: None,
@@ -895,6 +899,7 @@ mod tests {
                     discovered_at_ms: 1,
                     health: ProviderHealthState::Healthy,
                     models: vec![DiscoveredModel {
+                        match_id: None,
                         provider_model_id: model_id.to_owned(),
                         api_types: None,
                         supported_features: None,
@@ -1002,6 +1007,7 @@ mod tests {
                     discovered_at_ms: 1,
                     health: ProviderHealthState::Healthy,
                     models: vec![DiscoveredModel {
+                        match_id: None,
                         provider_model_id: model_id.to_owned(),
                         api_types: None,
                         supported_features: None,

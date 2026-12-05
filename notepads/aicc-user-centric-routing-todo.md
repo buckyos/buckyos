@@ -408,7 +408,7 @@ resolve(用途 U, 调用者 C, 请求 R):
 - [显式 fallback TODO](aicc-explicit-fallback-todo.md)：被本文取代，见文首。
 - [用户策略与 Credit TODO](aicc-user-policy-credit-todo.md)：可见性决定用途表里能选哪些模型；存储升级合并为一次；Credit 价目表上线后 `not_pricier` 的价格来源见 Q3。两者的主体写法保持一致（`user:<id>`、`app:<app_id>`）。
 - [配置订阅更新 TODO](aicc-config-subscription-todo.md)：metadata 订阅更新直接改变默认路由（Q1：常规的默认模型升级），不需要确认。
-- [自定义 Provider 自动探测 TODO](aicc-custom-provider-auto-probe-todo.md)：探测完成后同样走 R5 的覆盖步骤。
+- [自定义 Provider 自动探测 TODO](done/aicc-custom-provider-auto-probe-todo.md)：探测完成后同样走 R5 的覆盖步骤。
 - [AICC 当另一个 AICC 的 Provider](aicc-zone-aicc-provider-todo.md)：远端 AICC 作为一个 Provider 实例参与用途表，三种策略同样适用；远端自己的路由不在本文范围内。
 
 ## 8. 文档同步

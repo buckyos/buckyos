@@ -6,30 +6,51 @@
 
 `.model.json` 记录原厂公开参数与规格；渠道支持的子集、参数转换和禁用的 API 放在 `.provider.json`。例如 Qwen Max 原厂支持 `none/low/medium/xhigh`，SN/OpenRouter 的强制思考渠道仅映射 `low/medium/xhigh`；`minimal/high` 的兼容别名不生成新的原厂预设。原厂参数调整后，引用模型的各渠道映射和 T1.5 协议预期须同步检查。
 
-`llm.chat` 只显式引用批准的规格，包含 Kimi Flagship、Qwen Max；并非发现任意 LLM 就自动准入。每个模型独立构建库存进行回归，避免其他可用模型遮盖缺失映射。普通逻辑树 item 仍不得把基础 exact model 直接挂入 LLM 任务。
+`llm.chat` 等用途只引用批准的规格，包含 Kimi Flagship、Qwen Max。云服务商渠道的模型经渠道预设进入规格，发现到 LLM 不会让基础 exact model 自动进入用途。每个模型独立构建库存进行回归，避免其他可用模型遮盖缺失映射。普通逻辑树 item 仍不得把基础 exact model 直接挂入 LLM 任务。
 
-## 显式默认模式
+## 端点默认模式
 
-自定义 Provider 向导的高级配置仅选择渠道预设。创建后可在详情的 Provider rules 页设置别名和服务端默认用途，也可导入 JSON 文件或内置规则。例如：
+模型以“端点默认”进入 LLM 用途有两种来源：Provider Rules 打开自动准入，或者规则里为该模型写明用途。
+
+### 自动准入
+
+Provider Rules 写 `"auto_server_defaults": true`（schema revision 3）时，该渠道上满足以下条件的模型自动以端点默认进入用途：
+
+- 对上了模型目录，且有 LLM metadata；
+- 这次库存里支持 LLM，也没有渠道预设（有预设的模型经预设进入规格，不重复准入）；
+- 规则里没有为它写 `server_default_routes`。
+
+进入哪些用途由逻辑树推导：凡是 item 引用了该模型任一规格（`llm.<spec>` 或 `llm.<spec>:<effort>`）的 LLM 任务都算，管理员改过的用途表同样生效。模型的任一规格仅供直连时不自动准入；实验模型照常进入，但候选标记为实验。
+
+内置的 `custom` 规则和网关 Profile 的规则打开了自动准入，所以“其他兼容端点”和网关上认识的模型不写规则就能进入用途。`custom` 规则同时用 `{"match": "*", "remove_features": ["web_search"]}` 去掉依赖平台的功能，名单随规则在线更新。
+
+### 覆盖
+
+实例规则可以关掉或逐模型覆盖自动准入：
 
 ```json
 {
   "provider_profile_id": "custom",
-  "protocol_adapter_id": "openai-responses",
+  "protocol_adapters": [{ "id": "openai-responses" }],
   "instance_rules": {
+    "auto_server_defaults": false,
     "model_driver_overrides": {
       "my-model": "qwen/qwen3.7-plus"
     },
     "server_default_routes": {
-      "my-model": ["llm.chat"]
+      "my-model": ["llm.chat"],
+      "other-model": []
     }
   }
 }
 ```
 
-`server_default_routes` 的键是端点原始模型 ID，值是已存在的 LLM 任务路径。它不接受通配符、未知任务、规格或家族路径。模型须已被识别并支持 LLM；缺少 LLM metadata 或仅供直连的规格不能通过默认模式绕过准入。实验模型、能力、地域、权限和额度检查继续生效（健康度不参与路由）。
+- `auto_server_defaults`：`false` 关掉这个实例的自动准入，`true` 在规则没打开时打开；省略时跟随 Provider Rules。
+- `server_default_routes`：键是端点原始模型 ID，值是已存在的 LLM 任务路径。写了就只进这些用途，不再推导；空列表表示这个模型不以端点默认进入任何用途。实例规则优先于 Provider Rules。它不接受通配符、未知任务、规格或家族路径。模型须已被识别并支持 LLM；缺少 LLM metadata 或仅供直连的规格不能通过显式用途绕过准入。
 
-默认模式将无 variant 的基础 exact model 显式加入所选用途，标记来源 `provider_default`。它不制造 `native`、`reasoning-none` 或其他 effort。执行时省略思考档位控制参数；不会把“使用端点默认行为”解释为“关闭思考”。调用者显式给出的其他 canonical 参数及协议必填字段仍被处理，渠道的 operation、请求转换和约束仍适用。该模式不是可复现的固定 effort 承诺。
+实验模型、能力、地域、权限和额度检查继续生效（健康度不参与路由）。
+
+默认模式将无 variant 的基础 exact model 加入推导出或写明的用途，标记来源 `provider_default`。它不制造 `native`、`reasoning-none` 或其他 effort。执行时省略思考档位控制参数；不会把“使用端点默认行为”解释为“关闭思考”。调用者显式给出的其他 canonical 参数及协议必填字段仍被处理，渠道的 operation、请求转换和约束仍适用。该模式不是可复现的固定 effort 承诺。
 
 选择显式 effort 的 exact model 继续要求当前渠道映射；未支持的 effort 仍拒绝。别名映射只解决身份，不能生成这些预设。默认模式与显式预设可以共存；列出的任务只使用该物理模型的基础候选，不再被同模型的预设候选抢占。其他任务和显式 exact effort 调用仍使用已配置预设。
 

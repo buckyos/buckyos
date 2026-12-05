@@ -80,6 +80,7 @@ enum CredentialMaterial {
     NamedHeader { name: HeaderName, value: String },
     FalKey(String),
     GlmJwt(String),
+    None,
 }
 
 #[derive(Clone)]
@@ -130,6 +131,12 @@ impl ResolvedCredential {
         )
     }
 
+    /// An instance without a credential: requests carry no authentication
+    /// header. `kind` is what the client would otherwise present, for audit.
+    pub(crate) fn none(reference: &str, kind: CredentialKind) -> ProtocolResultValue<Self> {
+        Self::new(reference, kind, CredentialMaterial::None)
+    }
+
     pub(crate) fn fal_key(reference: &str, secret: impl Into<String>) -> ProtocolResultValue<Self> {
         Self::new(
             reference,
@@ -162,6 +169,7 @@ impl ResolvedCredential {
             | CredentialMaterial::FalKey(secret)
             | CredentialMaterial::GlmJwt(secret) => secret.is_empty(),
             CredentialMaterial::NamedHeader { value, .. } => value.is_empty(),
+            CredentialMaterial::None => false,
         };
         if secret_is_empty {
             return Err(ProtocolError::new(
@@ -198,6 +206,7 @@ impl ResolvedCredential {
             }
             CredentialMaterial::FalKey(secret) => (AUTHORIZATION, format!("Key {secret}")),
             CredentialMaterial::NamedHeader { name, value } => (name.clone(), value.clone()),
+            CredentialMaterial::None => return Ok(()),
         };
         let value = HeaderValue::from_str(&value).map_err(|_| {
             ProtocolError::new(
@@ -303,6 +312,17 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_credential_sends_no_header() {
+        let credential =
+            ResolvedCredential::none("anonymous://local", CredentialKind::NamedHeader).unwrap();
+        let mut headers = HeaderMap::new();
+        credential.apply(&mut headers).unwrap();
+        assert!(headers.is_empty());
+        assert!(credential.bearer_token().is_none());
+        assert_eq!(credential.audit().kind, CredentialKind::NamedHeader);
+    }
 
     #[test]
     fn credential_debug_and_audit_never_expose_reference_or_secret() {

@@ -52,6 +52,8 @@ pub(crate) use binding::{
 };
 pub(crate) use aicc_krpc::{AICC_ATTEMPT_KEY_PARAMETER, AICC_KRPC_ADAPTER_ID, AICC_UPSTREAM_BASE_URL_PARAMETER};
 pub(crate) use adapter::{
+    render_client_base_url, validate_client_base_url_template, AdapterProbe,
+    DEFAULT_CLIENT_BASE_URL,
     AdapterCredentialContract, AdapterDescriptor, AdapterStatus, ArtifactDownloadProtocol, ArtifactUrlReader, CodecCall, CodecContext, CodecInput, CodecLimits,
     CodecRegistration, CodecRegistry, ExecutionMode, MaterializedResource, NativeTaskCodec,
     NativeTaskInput, NativeTaskOperation, NativeTaskOutput, OperationBinding, OperationCodec,
@@ -68,7 +70,8 @@ pub(crate) use chat_completions_dialects::{
 #[cfg(test)]
 pub(crate) use claude_messages::CLAUDE_MESSAGES_OPERATION_ID;
 pub(crate) use claude_messages::{
-    claude_messages_adapter, legacy_claude_messages_adapter, LEGACY_CLAUDE_MESSAGES_ADAPTER_ID,
+    claude_messages_adapter, legacy_claude_messages_adapter, CLAUDE_MESSAGES_VERSION,
+    LEGACY_CLAUDE_MESSAGES_ADAPTER_ID,
 };
 #[cfg(test)]
 pub(crate) use contract::{GoldenBody, ProtocolContractHarness};

@@ -81,6 +81,7 @@ fn instance_at_test_url(profile: &ProviderProfile, name: &str) -> ProviderInstan
         provider_instance_name: name.into(),
         provider_profile_id: profile.provider_profile_id.clone(),
         protocol_adapter_id: profile.default_protocol_adapter_id.clone(),
+        protocol_clients: Vec::new(),
         base_url: "https://example.test/v1".into(),
         operation_base_urls: BTreeMap::new(),
         credential: CredentialReference {
@@ -104,6 +105,7 @@ fn discovery(ids: &[&str]) -> ProviderDiscoverySnapshot {
         models: ids
             .iter()
             .map(|id| DiscoveredModel {
+                match_id: None,
                 provider_model_id: (*id).into(),
                 api_types: None,
                 supported_features: None,
@@ -765,6 +767,7 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
                 state_namespace: profile.state_namespace.clone(),
                 use_server_defaults: false,
                 base_url: config.base_url.clone(),
+                client_base_urls: profile.client_base_urls(&config.base_url).unwrap(),
                 operation_base_urls: BTreeMap::new(),
                 credential,
                 credential_reference: "secret://test".into(),
@@ -776,6 +779,7 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
                 },
                 pricing: None,
                 match_dimensions: Default::default(),
+                upstream_model_id: None,
                 video_contract: None,
                 video_facts: Default::default(),
             };
@@ -2403,7 +2407,7 @@ fn custom_base_urls_override_inherited_operation_endpoints_and_policy_region_is_
     let binding = registry
         .resolve(BuiltinProviderRequest {
             provider_profile_id: "doubao-agent-plan",
-            protocol_adapter_id: "doubao-responses",
+            protocol_clients: &[],
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,

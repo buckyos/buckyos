@@ -76,8 +76,9 @@ pub(crate) fn gemini_generate_content_adapter() -> (AdapterDescriptor, CodecRegi
         interface_generation: "generate-content-v1beta".to_string(),
         base_adapter_id: None,
         status: AdapterStatus::Preview,
-        probe_priority: 0,
-        probe_path: None,
+        custom_provider_selectable: true,
+        default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+        probe: None,
         credential: super::AdapterCredentialContract::named_header("x-goog-api-key"),
         operations: BTreeMap::from([
             (generate.operation_id.clone(), generate.clone()),
@@ -1123,7 +1124,7 @@ mod tests {
         assert_eq!(descriptor.protocol_family_id, "gemini");
         assert_eq!(descriptor.protocol_adapter_id, "gemini-generate-content");
         assert!(descriptor.base_adapter_id.is_none());
-        assert!(descriptor.probe_path.is_none());
+        assert!(descriptor.probe.is_none());
         assert_eq!(descriptor.status, AdapterStatus::Preview);
         assert_eq!(
             descriptor.credential,

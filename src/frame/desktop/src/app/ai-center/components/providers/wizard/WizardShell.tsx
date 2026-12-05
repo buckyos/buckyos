@@ -29,7 +29,7 @@ const INITIAL_DRAFT: WizardDraft = {
   display_name: '',
   base_url: '',
   operation_base_urls: {},
-  protocol_family_id: null,
+  protocol_adapters: [],
   auth_mode: 'api_key',
   api_key: '',
   auto_sync_models: true,
@@ -178,6 +178,13 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   useMobileHeader(isMobile ? { title: t('aiCenter.wizard.title', 'Add Provider'), second_row: null } : null)
   useMobileBackHandler(isMobile ? handlePrev : null)
 
+  /** The probe recognized known software: switch to its profile, keeping the endpoint and key. */
+  const switchProfile = (type: ProviderType) => {
+    const { base_url, api_key } = draft
+    handleTypeSelect(type)
+    updateDraft({ base_url, api_key })
+  }
+
   const handleTypeSelect = (type: ProviderType) => {
     const profile = catalog?.providers.find((item) => item.provider_profile_id === type)
     const displayName = type === 'sn' ? t('aiCenter.wizard.snRouter', 'SN Router') : profile?.display_name ?? ''
@@ -197,8 +204,11 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
       provider_rules_id: undefined,
       model_driver_overrides_json: undefined,
       server_default_routes_json: undefined,
-      protocol_family_id: null,
-      protocol_adapter_id: profile?.protocol_adapter_id,
+      protocol_adapters: [],
+      custom_mode: type === 'custom' ? 'probe' : undefined,
+      probe: undefined,
+      probe_confirmed: false,
+      manual_models: undefined,
       region: defaultRegion,
       workspace: profile?.connection_fields.workspace?.default_value,
       account: profile?.connection_fields.account?.default_value,
@@ -207,6 +217,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
         : undefined,
       auth_mode: type === ZONE_AICC_PROFILE ? 'dynamic_login' : 'api_key',
       api_key: '',
+      credential_optional: type === 'custom' || profile?.credential_optional === true,
       discovery_behavior_id: profile?.discovery_behavior_id,
       selectable_inventory_models: profile?.selectable_inventory_models?.map((model) => model.id),
       selected_inventory_models: profile?.selectable_inventory_models?.length
@@ -334,6 +345,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
             draft={draft}
             catalog={catalog}
             onUpdate={updateDraft}
+            onSwitchProfile={switchProfile}
           />
         )}
         {!created && currentStep === 'models' && (

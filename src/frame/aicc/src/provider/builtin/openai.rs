@@ -99,6 +99,7 @@ mod tests {
             provider_instance_name: "openai-main".to_owned(),
             provider_profile_id: OPENAI_PROVIDER_PROFILE_ID.to_owned(),
             protocol_adapter_id: known.protocol_adapter_id,
+            protocol_clients: Vec::new(),
             base_url: known.base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
@@ -348,6 +349,7 @@ mod tests {
                 ]
                 .into_iter()
                 .map(|model_id| DiscoveredModel {
+                    match_id: None,
                     provider_model_id: model_id.to_owned(),
                     api_types: None,
                     supported_features: None,

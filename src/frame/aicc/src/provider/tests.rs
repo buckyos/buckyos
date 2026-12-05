@@ -29,6 +29,7 @@ fn openai_family_clients() -> Vec<ProtocolClientProfile> {
     .map(|id| ProtocolClientProfile {
         protocol_adapter_id: id.into(),
         credential: None,
+        base_url: None,
     })
     .collect()
 }
@@ -53,6 +54,7 @@ fn resolve_operation(
             remote_methods,
             api_type,
             default_operation,
+            model_protocol_family: None,
         },
     )
     .map(|binding| binding.map(|binding| binding.operation_id))
@@ -347,9 +349,19 @@ fn profile() -> ProviderProfile {
         },
         default_inventory: None,
         accepts_any_adapter: false,
+        default_protocol_adapter_base_url: None,
         extra_protocol_adapters: Vec::new(),
         state_namespace: None,
+        credential_required: true,
     }
+}
+
+fn custom_clients(protocol_adapter_id: &str) -> Vec<ProtocolClientProfile> {
+    vec![ProtocolClientProfile {
+        protocol_adapter_id: protocol_adapter_id.into(),
+        credential: None,
+        base_url: None,
+    }]
 }
 
 fn instance(name: &str) -> ProviderInstanceConfig {
@@ -357,6 +369,7 @@ fn instance(name: &str) -> ProviderInstanceConfig {
         provider_instance_name: name.into(),
         provider_profile_id: "openai".into(),
         protocol_adapter_id: "openai-responses".into(),
+        protocol_clients: Vec::new(),
         base_url: "https://api.example.test/v1/".into(),
         operation_base_urls: BTreeMap::new(),
         credential: CredentialReference {
@@ -379,6 +392,7 @@ fn discovery(model_id: &str) -> ProviderDiscoverySnapshot {
         discovered_at_ms: 100,
         health: ProviderHealthState::Healthy,
         models: vec![DiscoveredModel {
+            match_id: None,
             provider_model_id: model_id.into(),
             api_types: Some(vec![ApiType::Llm, ApiType::EmbeddingText]),
             unsupported_features: BTreeSet::new(),
@@ -597,8 +611,9 @@ fn codecs() -> Arc<CodecRegistry> {
         interface_generation: "responses-v1".into(),
         base_adapter_id: None,
         status: AdapterStatus::Stable,
-        probe_priority: 0,
-        probe_path: Some("probe".to_owned()),
+        custom_provider_selectable: true,
+        default_base_url: crate::protocol::DEFAULT_CLIENT_BASE_URL.to_owned(),
+        probe: None,
         credential: crate::protocol::AdapterCredentialContract::bearer(),
         operations: BTreeMap::from([("responses.create".into(), descriptor.clone())]),
     };
@@ -650,7 +665,7 @@ fn draft(auth: ProviderAuthConfig) -> ProviderDraftConfig {
         instance_rules: None,
         provider_instance_name: "draft-provider".into(),
         provider_profile_id: "openai".into(),
-        protocol_adapter_id: "openai-responses".into(),
+        protocol_clients: Vec::new(),
         provider_rules_id: None,
         base_url: None,
         operation_base_urls: BTreeMap::new(),
@@ -937,6 +952,65 @@ async fn draft_validation_resolves_dynamic_login_without_exposing_token() {
     assert!(manager.runtimes.lock().await.is_empty());
 }
 
+struct HeaderRecordingDiscovery {
+    snapshot: ProviderDiscoverySnapshot,
+    headers: Mutex<Vec<reqwest::header::HeaderMap>>,
+}
+
+#[async_trait]
+impl ProviderDiscovery for HeaderRecordingDiscovery {
+    async fn discover(
+        &self,
+        context: &DiscoveryContext<'_>,
+    ) -> ProviderResult<ProviderDiscoverySnapshot> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        context.credential.apply(&mut headers).unwrap();
+        self.headers.lock().await.push(headers);
+        Ok(self.snapshot.clone())
+    }
+}
+
+#[tokio::test]
+async fn an_instance_without_a_credential_needs_a_provider_that_allows_it() {
+    let anonymous = || ProviderAuthConfig::ApiKey {
+        credential_ref: CredentialReference::anonymous("draft-provider").reference,
+        credential_kind: None,
+    };
+    let discovery_impl = HeaderRecordingDiscovery {
+        snapshot: discovery("gpt-test"),
+        headers: Mutex::new(Vec::new()),
+    };
+    let (manager, _) = manager(
+        Arc::new(MemoryStore::default()),
+        Arc::new(ScriptedDiscovery::new([], discovery("gpt-test"))),
+    );
+    let error = manager
+        .validate_draft(&draft(anonymous()), &connection_contract(), &discovery_impl, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.stage, ProviderDraftValidationStage::Authentication);
+    assert!(error.message.contains("requires a credential"));
+    assert!(discovery_impl.headers.lock().await.is_empty());
+
+    let mut optional = profile();
+    optional.credential_required = false;
+    let manager = ProviderRuntimeManager::new(
+        [optional],
+        resolver("test-secret"),
+        catalog(),
+        codecs(),
+        Arc::new(MemoryStore::default()),
+    )
+    .unwrap();
+    manager
+        .validate_draft(&draft(anonymous()), &connection_contract(), &discovery_impl, None)
+        .await
+        .unwrap();
+    let headers = discovery_impl.headers.lock().await;
+    assert_eq!(headers.len(), 1);
+    assert!(headers[0].is_empty());
+}
+
 #[tokio::test]
 async fn draft_validation_classifies_connection_auth_discovery_and_adapter_failures() {
     let store = Arc::new(MemoryStore::default());
@@ -983,8 +1057,12 @@ async fn draft_validation_classifies_connection_auth_discovery_and_adapter_failu
         credential_ref: "system-config://secrets/aicc/openai".into(),
         credential_kind: None,
     });
-    invalid_adapter.protocol_adapter_id = "missing-adapter".into();
-    let negotiated = manager
+    invalid_adapter.protocol_clients = vec![ProtocolClientProfile {
+        protocol_adapter_id: "openai-chat-completions".into(),
+        credential: None,
+        base_url: None,
+    }];
+    let error = manager
         .validate_draft(
             &invalid_adapter,
             &connection_contract(),
@@ -992,8 +1070,9 @@ async fn draft_validation_classifies_connection_auth_discovery_and_adapter_failu
             None,
         )
         .await
-        .unwrap();
-    assert_eq!(negotiated.protocol_adapter_id, "openai-responses");
+        .unwrap_err();
+    assert_eq!(error.stage, ProviderDraftValidationStage::Protocol);
+    assert!(error.message.contains("takes its protocol clients from its catalog"));
 
     let failed_discovery = ScriptedDiscovery::new(
         [Err(
@@ -1029,7 +1108,7 @@ async fn draft_validation_classifies_connection_auth_discovery_and_adapter_failu
     assert_eq!(error.stage, ProviderDraftValidationStage::Authentication);
     assert_eq!(error.kind, ProviderRefreshFailure::Credential);
 
-    assert_eq!(discovery_impl.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(discovery_impl.calls.load(Ordering::SeqCst), 0);
     assert_eq!(store.commits.load(Ordering::SeqCst), 0);
     assert!(manager.runtimes.lock().await.is_empty());
     assert!(manager.registry().await.list().is_empty());
@@ -1459,6 +1538,7 @@ fn instance_rules_exclude_models_before_inventory_publication() {
     config.instance_rules = Some(buckyos_api::ProviderInstanceRules {
         catalog: None,
         server_default_routes: BTreeMap::new(),
+        auto_server_defaults: None,
         policy_region: None,
         exclude_models: BTreeSet::from(["gpt-test".to_string()]),
         model_driver_overrides: BTreeMap::new(),
@@ -1482,6 +1562,7 @@ fn instance_driver_override_maps_endpoint_ids_without_global_provider_rules() {
     config.instance_rules = Some(buckyos_api::ProviderInstanceRules {
         catalog: None,
         server_default_routes: BTreeMap::new(),
+        auto_server_defaults: None,
         policy_region: None,
         exclude_models: BTreeSet::new(),
         model_driver_overrides: BTreeMap::from([(
@@ -1701,6 +1782,7 @@ fn backoff_is_bounded_and_fingerprint_is_order_independent() {
     let first = vec![
         discovered.models.remove(0),
         DiscoveredModel {
+            match_id: None,
             provider_model_id: "gpt-other".into(),
             api_types: None,
             supported_features: None,
@@ -1829,6 +1911,8 @@ fn custom_openai_inventory_uses_model_operations_and_discovery_limits() {
     let registry = builtin_provider_registry(&catalog).unwrap();
     let mut config = instance("custom-provider");
     config.provider_profile_id = "custom".into();
+    config.protocol_clients = custom_clients(&config.protocol_adapter_id);
+    config.protocol_clients.extend(openai_family_clients());
     config.instance_rules = Some(buckyos_api::ProviderInstanceRules {
         model_driver_overrides: BTreeMap::from([(
             "ep-custom".into(),
@@ -1937,6 +2021,7 @@ fn custom_provider_explicit_efforts_populate_logical_directories() {
     let providers = builtin_provider_registry(&catalog).unwrap();
     let mut config = instance("custom-provider");
     config.provider_profile_id = "custom".into();
+    config.protocol_clients = custom_clients(&config.protocol_adapter_id);
     config.provider_rules_id = Some("openai".into());
     let binding = providers
         .resolve_instance(&config, ProviderAuthMode::ApiKey, None)
@@ -2051,6 +2136,7 @@ fn custom_provider_efforts_respect_adapter_rules_and_discovery() {
         let mut config = instance("custom-provider");
         config.provider_profile_id = "custom".into();
         config.protocol_adapter_id = adapter.into();
+        config.protocol_clients = custom_clients(&config.protocol_adapter_id);
         config.provider_rules_id = rules.map(str::to_owned);
         let binding = providers
             .resolve_instance(&config, ProviderAuthMode::ApiKey, None)
@@ -2118,7 +2204,7 @@ fn custom_provider_adapters_have_unique_defaults_for_every_api_type() {
     let catalog = crate::model::llm_tests::builtin_catalog();
     let registry = builtin_provider_registry(&catalog).unwrap();
     let codecs = registry.codecs();
-    for adapter_id in registry.custom_provider_adapter_ids() {
+    for adapter_id in &registry.custom_provider_adapter_ids() {
         let adapter = codecs.adapter(adapter_id).unwrap();
         for binding in adapter
             .operations
@@ -2138,6 +2224,68 @@ fn custom_provider_adapters_have_unique_defaults_for_every_api_type() {
             .is_some());
         }
     }
+}
+
+#[test]
+fn an_ambiguous_binding_filters_only_that_api_type() {
+    let catalog = crate::model::llm_tests::builtin_catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let mut config = instance("custom-images-first");
+    config.provider_profile_id = "custom".into();
+    config.protocol_adapter_id = "openai-images".into();
+    config.protocol_clients = ["openai-images", "openai-chat-completions", "openai-responses"]
+        .into_iter()
+        .flat_map(custom_clients)
+        .collect();
+    let binding = registry
+        .resolve_instance(&config, ProviderAuthMode::ApiKey, None)
+        .unwrap();
+    let mut discovered = discovery("gpt-image-2");
+    discovered.models.extend(discovery("gpt-5.6-luna").models);
+    for model in &mut discovered.models {
+        model.api_types = None;
+        model.supported_features = None;
+        model.remote_methods = None;
+    }
+    let inventory = InventoryBuilder::build(
+        &binding.profile,
+        &config,
+        discovered,
+        &catalog,
+        &registry.codecs(),
+    )
+    .unwrap();
+    let image = inventory
+        .models
+        .iter()
+        .find(|model| model.provider_model_id == "gpt-image-2")
+        .unwrap();
+    assert!(image.api_types.contains(&ApiType::ImageTextToImage));
+    assert_eq!(
+        image.operation_ids()["image.txt2img"],
+        "images.generate"
+    );
+    let llm = inventory
+        .models
+        .iter()
+        .find(|model| model.provider_model_id == "gpt-5.6-luna")
+        .unwrap();
+    assert!(!llm.api_types.contains(&ApiType::Llm));
+    let filtered = inventory
+        .filtered_capabilities
+        .iter()
+        .find(|item| item.provider_model_id == "gpt-5.6-luna" && item.api_type == "llm")
+        .unwrap();
+    assert_eq!(filtered.reason, "ambiguous_binding");
+    assert_eq!(filtered.operation_id, None);
+    assert_eq!(
+        filtered.candidates,
+        [
+            "openai-chat-completions/chat.completions.create",
+            "openai-responses/responses.create"
+        ]
+    );
+    assert_eq!(inventory.health, ProviderHealthState::Healthy);
 }
 
 #[test]
@@ -2222,6 +2370,7 @@ fn custom_operation_priority_ties_are_rejected() {
                 remote_methods: None,
                 api_type: ApiType::Llm,
                 default_operation: None,
+                model_protocol_family: None,
             },
         ),
         Err(crate::protocol::BindingResolveError::Ambiguous { .. })
@@ -2554,6 +2703,7 @@ fn custom_provider_unconfigured_efforts_are_not_published() {
         let mut config = instance("custom-explicit");
         config.provider_profile_id = "custom".into();
         config.protocol_adapter_id = adapter.into();
+        config.protocol_clients = custom_clients(&config.protocol_adapter_id);
         let binding = providers.resolve_instance(&config, ProviderAuthMode::ApiKey, None).unwrap();
         let mut discovered = discovery(id);
         discovered.models[0].remote_methods = None;

@@ -149,8 +149,9 @@ pub(crate) fn gemini_interactions_adapter() -> (AdapterDescriptor, CodecRegistra
         interface_generation: "interactions-v1beta".to_string(),
         base_adapter_id: None,
         status: AdapterStatus::Preview,
-        probe_priority: 0,
-        probe_path: Some("interactions".to_owned()),
+        custom_provider_selectable: false,
+        default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+        probe: None,
         credential: super::AdapterCredentialContract::named_header("x-goog-api-key"),
         operations: BTreeMap::from([
             (interactions.operation_id.clone(), interactions.clone()),

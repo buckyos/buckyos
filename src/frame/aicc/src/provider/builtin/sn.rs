@@ -110,6 +110,7 @@ pub(crate) fn resolve_sn_provider_instance_with_config(
             provider_instance_name: input.provider_instance_name.to_owned(),
             provider_profile_id: profile.provider_profile_id.clone(),
             protocol_adapter_id: profile.default_protocol_adapter_id.clone(),
+            protocol_clients: Vec::new(),
             base_url: connection.base_url,
             operation_base_urls: connection.operation_base_urls,
             credential,
@@ -304,6 +305,7 @@ fn parse_sn_models(
                     ProviderError::Discovery("SN model entry has no model ID".to_owned())
                 })?;
             Ok(DiscoveredModel {
+                match_id: None,
                 provider_model_id: provider_model_id.clone(),
 
                 api_types: None,
@@ -1244,6 +1246,7 @@ mod tests {
                 ]
                 .into_iter()
                 .map(|provider_model_id| DiscoveredModel {
+                    match_id: None,
                     provider_model_id: provider_model_id.to_owned(),
                     api_types: None,
                     supported_features: None,
@@ -1380,9 +1383,14 @@ mod tests {
             instance.provider_profile_id = "custom".into();
             instance.provider_rules_id = None;
             instance.protocol_adapter_id = "openai-responses".into();
-            crate::provider::builtin::custom_profile_for_adapter(
+            instance.protocol_clients = vec![crate::provider::ProtocolClientProfile {
+                protocol_adapter_id: "openai-responses".into(),
+                credential: None,
+                base_url: None,
+            }];
+            crate::provider::builtin::custom_profile_for_clients(
                 source,
-                providers.codecs().adapter("openai-responses").unwrap(),
+                &instance.protocol_clients,
                 None,
                 &providers.codecs(),
             )
@@ -1401,6 +1409,7 @@ mod tests {
                 models: ids
                     .iter()
                     .map(|id| DiscoveredModel {
+                        match_id: None,
                         provider_model_id: (*id).into(),
                         api_types: None,
                         supported_features: None,
@@ -1455,47 +1464,52 @@ mod tests {
     }
 
     #[test]
-    fn issue666_custom_defaults_are_explicit_and_survive_inventory_reload() {
+    fn issue666_custom_defaults_follow_specs_unless_rules_override_them() {
+        let candidates = |rules: &buckyos_api::ProviderInstanceRules, path: &str| {
+            let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
+            let restored: crate::provider::ProviderInventorySnapshot =
+                serde_json::from_value(serde_json::to_value(&inventory).unwrap()).unwrap();
+            assert!(!restored.models[0].capabilities.contains_key("web_search"));
+            crate::service::builtin_registry_for_test(&catalog, &[restored.as_model_inventory()])
+                .resolve_candidates(path, buckyos_api::ApiType::Llm)
+                .unwrap()
+                .candidates
+                .into_iter()
+                .map(|candidate| candidate.model.exact_model.to_string())
+                .collect::<Vec<_>>()
+        };
         let mut rules = buckyos_api::ProviderInstanceRules::default();
         rules
             .model_driver_overrides
             .insert("my-model".into(), "qwen/qwen3.7-plus".into());
         let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
+        assert!(inventory.models[0].server_default_auto);
         let registry =
             crate::service::builtin_registry_for_test(&catalog, &[inventory.as_model_inventory()]);
-        assert!(registry.exact_model("my-model@sn-main").is_some());
-        assert!(registry
-            .resolve_candidates("llm.chat", buckyos_api::ApiType::Llm)
-            .unwrap()
-            .candidates
-            .is_empty());
         assert!(registry
             .exact_model("my-model:reasoning-none@sn-main")
             .is_none());
+        assert_eq!(candidates(&rules, "llm.chat"), ["my-model@sn-main"]);
+        assert_eq!(candidates(&rules, "llm.write"), ["my-model@sn-main"]);
+        assert!(candidates(&rules, "llm.plan").is_empty());
+
         rules
             .server_default_routes
             .insert("my-model".into(), BTreeSet::from(["llm.chat".into()]));
-        let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
-        let restored: crate::provider::ProviderInventorySnapshot =
-            serde_json::from_value(serde_json::to_value(&inventory).unwrap()).unwrap();
-        assert_eq!(
-            restored.models[0].server_default_routes,
-            rules.server_default_routes["my-model"]
-        );
-        let registry =
-            crate::service::builtin_registry_for_test(&catalog, &[restored.as_model_inventory()]);
-        let candidates = registry
-            .resolve_candidates("llm.chat", buckyos_api::ApiType::Llm)
-            .unwrap()
-            .candidates;
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].model.exact_model.as_str(), "my-model@sn-main");
-        assert!(candidates[0].model.exact_model.variant().is_none());
-        assert!(registry
-            .resolve_candidates("llm.plan", buckyos_api::ApiType::Llm)
-            .unwrap()
-            .candidates
-            .is_empty());
+        let (_, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
+        assert!(!inventory.models[0].server_default_auto);
+        assert_eq!(candidates(&rules, "llm.chat"), ["my-model@sn-main"]);
+        assert!(candidates(&rules, "llm.write").is_empty());
+
+        rules
+            .server_default_routes
+            .insert("my-model".into(), BTreeSet::new());
+        assert!(candidates(&rules, "llm.chat").is_empty());
+
+        rules.server_default_routes.clear();
+        rules.auto_server_defaults = Some(false);
+        assert!(candidates(&rules, "llm.chat").is_empty());
+
         for path in ["llm.missing", "llm.qwen-plus"] {
             rules
                 .server_default_routes
@@ -1513,6 +1527,35 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn auto_server_defaults_skip_direct_only_specs_and_keep_experimental_marks() {
+        let mut rules = buckyos_api::ProviderInstanceRules::default();
+        rules
+            .model_driver_overrides
+            .insert("my-model".into(), "qwen/qwen2-5-72b-20240919".into());
+        let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules.clone());
+        let registry =
+            crate::service::builtin_registry_for_test(&catalog, &[inventory.as_model_inventory()]);
+        assert!(registry.exact_model("my-model@sn-main").is_some());
+        assert!(registry
+            .resolve_candidates("llm.chat", buckyos_api::ApiType::Llm)
+            .unwrap()
+            .candidates
+            .is_empty());
+        rules
+            .model_driver_overrides
+            .insert("my-model".into(), "qwen/qwen3.6-max-preview".into());
+        let (catalog, inventory) = issue666_inventory(&["my-model"], true, rules);
+        let registry =
+            crate::service::builtin_registry_for_test(&catalog, &[inventory.as_model_inventory()]);
+        let candidates = registry
+            .resolve_candidates("llm.chat", buckyos_api::ApiType::Llm)
+            .unwrap()
+            .candidates;
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].experimental);
     }
 
     #[test]

@@ -460,11 +460,31 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
 
       <dl className="aic-card flex flex-col px-5 py-1">
         <Row label={t('aiCenter.providers.profile', 'Profile')} value={config.provider_profile_id} copyValue={config.provider_profile_id} />
-        <Row
-          label={t('aiCenter.providers.protocolClients', 'Protocol clients')}
-          value={[`${protocolClients[0]} (${t('aiCenter.rules.default', 'default')})`, ...protocolClients.slice(1)].join(', ')}
-          expandable
-        />
+        {config.provider_profile_id === 'custom' ? (
+          <Row
+            label={t('aiCenter.providers.protocolClients', 'Protocol clients')}
+            value={
+              <div className="flex min-w-0 flex-col items-end gap-1" data-testid="provider-protocol-clients">
+                {(config.protocol_adapters ?? []).map((adapter, index) => (
+                  <span key={adapter.id} className="aic-id text-xs">
+                    {adapter.id}{index === 0 ? ` (${t('aiCenter.rules.default', 'default')})` : ''}
+                    {adapter.base_url ? ` · ${adapter.base_url}` : ''}
+                    {adapter.credential ? ` · ${adapter.credential.kind === 'bearer' ? 'Bearer' : adapter.credential.header_name}` : ''}
+                  </span>
+                ))}
+                <span className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+                  {t('aiCenter.providers.clientsFixed', 'To change the protocol clients, delete this Provider and add it again.')}
+                </span>
+              </div>
+            }
+          />
+        ) : (
+          <Row
+            label={t('aiCenter.providers.protocolClients', 'Protocol clients')}
+            value={[`${protocolClients[0]} (${t('aiCenter.rules.default', 'default')})`, ...protocolClients.slice(1)].join(', ')}
+            expandable
+          />
+        )}
         <Row label={t('aiCenter.providers.enabled', 'Enabled')} value={config.enabled ? t('common.on', 'On') : t('common.off', 'Off')} />
         <Row label={t('aiCenter.providers.routingWeight', 'Routing weight')} value={`${formatWeight(routingWeight)} / ${routingWeightLabel}`} />
         <Row label={t('aiCenter.providers.runtimeType', 'Runtime type')} value={config.provider_runtime_type} copyValue={config.provider_runtime_type} />

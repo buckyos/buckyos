@@ -76,6 +76,7 @@ mod tests {
             provider_profile_id: KIMI_PROVIDER_PROFILE_ID.to_owned(),
             protocol_adapter_id: crate::protocol::LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID
                 .to_owned(),
+            protocol_clients: Vec::new(),
             base_url: kimi_known_provider().base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {

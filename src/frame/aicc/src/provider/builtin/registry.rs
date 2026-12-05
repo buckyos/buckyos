@@ -26,12 +26,25 @@ enum BuiltinDiscoveryFactory {
     Sn,
     Standard,
     AiccModels,
+    Gateway(super::gateway_models::GatewayModels),
 }
 
 fn discovery_behaviors() -> BTreeMap<&'static str, BuiltinDiscoveryFactory> {
     BTreeMap::from([
         ("aicc-models", BuiltinDiscoveryFactory::AiccModels),
         ("catalog-only", BuiltinDiscoveryFactory::CatalogOnly),
+        (
+            "litellm-model-info",
+            BuiltinDiscoveryFactory::Gateway(super::gateway_models::GatewayModels::LiteLlm),
+        ),
+        (
+            "lmstudio-models",
+            BuiltinDiscoveryFactory::Gateway(super::gateway_models::GatewayModels::LmStudio),
+        ),
+        (
+            "ollama-tags",
+            BuiltinDiscoveryFactory::Gateway(super::gateway_models::GatewayModels::Ollama),
+        ),
         ("openrouter-models", BuiltinDiscoveryFactory::OpenRouter),
         (
             "volcengine-ark-models",
@@ -115,7 +128,8 @@ pub(crate) struct BuiltinProviderBinding {
 
 pub(crate) struct BuiltinProviderRequest<'a> {
     pub provider_profile_id: &'a str,
-    pub protocol_adapter_id: &'a str,
+    /// A custom instance's clients, default first; empty for a Known Provider.
+    pub protocol_clients: &'a [ProtocolClientProfile],
     pub auth_mode: ProviderAuthMode,
     pub credential_kind: Option<CredentialKind>,
     pub configured_inventory: Option<ProviderDiscoverySnapshot>,
@@ -124,7 +138,6 @@ pub(crate) struct BuiltinProviderRequest<'a> {
 pub(crate) struct BuiltinProviderRegistry {
     providers: BTreeMap<String, BuiltinProviderRegistration>,
     codecs: Arc<CodecRegistry>,
-    custom_provider_adapter_ids: BTreeSet<String>,
     transport_config: HttpTransportConfig,
     dynamic_login_resolvers: BTreeMap<String, Arc<dyn DynamicLoginCredentialResolver>>,
 }
@@ -159,29 +172,18 @@ impl BuiltinProviderRegistry {
         catalog: &CatalogSnapshot,
         transport_config: HttpTransportConfig,
     ) -> ProviderResult<Self> {
-        let providers = builtin_provider_registrations(catalog)?
-            .into_iter()
-            .map(|registration| {
-                (
-                    registration.profile.provider_profile_id.clone(),
-                    registration,
-                )
-            })
-            .collect();
         let codecs = Arc::new(builtin_codec_registry()?);
-        let custom_provider_adapter_ids =
-            configured_custom_provider_adapters(catalog, codecs.as_ref())?;
-        validate_catalog_bindings(catalog, codecs.as_ref())?;
-        let mut providers: BTreeMap<String, BuiltinProviderRegistration> = providers;
-        if let Some(custom) = providers.get_mut(CUSTOM_PROVIDER_PROFILE_ID) {
-            custom.profile.extra_protocol_adapters = custom_provider_adapter_ids
-                .iter()
-                .map(|id| ProtocolClientProfile {
-                    protocol_adapter_id: id.clone(),
-                    credential: None,
-                })
-                .collect();
+        let mut providers = BTreeMap::new();
+        for mut registration in builtin_provider_registrations(catalog)? {
+            if !registration.supports_any_adapter {
+                registration.profile.fill_client_base_urls(codecs.as_ref())?;
+            }
+            providers.insert(
+                registration.profile.provider_profile_id.clone(),
+                registration,
+            );
         }
+        validate_catalog_bindings(catalog, codecs.as_ref())?;
         let dynamic_login_resolvers: BTreeMap<_, Arc<dyn DynamicLoginCredentialResolver>> =
             BTreeMap::from([
                 (
@@ -199,7 +201,6 @@ impl BuiltinProviderRegistry {
         Ok(Self {
             providers,
             codecs,
-            custom_provider_adapter_ids,
             transport_config,
             dynamic_login_resolvers,
         })
@@ -213,9 +214,19 @@ impl BuiltinProviderRegistry {
         self.codecs.clone()
     }
 
+    pub(super) fn probe_transport(&self) -> ProviderResult<HttpTransport> {
+        HttpTransport::new(self.transport_config.clone())
+            .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))
+    }
+
+    /// The clients a custom instance may list: the ones that say so.
     #[cfg(test)]
-    pub(crate) fn custom_provider_adapter_ids(&self) -> &BTreeSet<String> {
-        &self.custom_provider_adapter_ids
+    pub(crate) fn custom_provider_adapter_ids(&self) -> BTreeSet<String> {
+        self.codecs
+            .adapters()
+            .filter(|adapter| adapter.custom_provider_selectable)
+            .map(|adapter| adapter.protocol_adapter_id.clone())
+            .collect()
     }
 
     /// Every dynamic-login behavior, chosen by the instance's login profile.
@@ -248,20 +259,10 @@ impl BuiltinProviderRegistry {
             .providers
             .get(request.provider_profile_id)
             .ok_or_else(|| ProviderError::UnknownProfile(request.provider_profile_id.to_owned()))?;
-        let protocol_adapter_id = if registration.supports_any_adapter {
-            request.protocol_adapter_id
-        } else {
-            registration.profile.default_protocol_adapter_id.as_str()
-        };
-        let adapter = self
-            .codecs
-            .adapter(protocol_adapter_id)
-            .ok_or_else(|| ProviderError::UnknownAdapter(protocol_adapter_id.to_owned()))?;
-        if registration.supports_any_adapter
-            && !self.custom_provider_adapter_ids.contains(protocol_adapter_id)
-        {
+        if !registration.supports_any_adapter && !request.protocol_clients.is_empty() {
             return Err(ProviderError::InvalidConfiguration(format!(
-                "protocol adapter `{protocol_adapter_id}` is reserved for a built-in provider"
+                "provider profile `{}` takes its protocol clients from its catalog",
+                request.provider_profile_id
             )));
         }
         let dynamic_login_resolver = if request.auth_mode == ProviderAuthMode::DynamicLogin {
@@ -288,9 +289,9 @@ impl BuiltinProviderRegistry {
             None
         };
         let profile = if registration.supports_any_adapter {
-            custom_profile_for_adapter(
+            custom_profile_for_clients(
                 &registration.profile,
-                adapter,
+                request.protocol_clients,
                 request.credential_kind,
                 &self.codecs,
             )?
@@ -302,7 +303,7 @@ impl BuiltinProviderRegistry {
         let discovery = self.discovery(
             &registration.discovery_behavior_id,
             request.provider_profile_id,
-            protocol_adapter_id,
+            &profile.default_protocol_adapter_id,
             request.configured_inventory,
             registration.profile.default_inventory.clone(),
         )?;
@@ -324,7 +325,7 @@ impl BuiltinProviderRegistry {
     ) -> ProviderResult<BuiltinProviderBinding> {
         self.resolve(BuiltinProviderRequest {
             provider_profile_id: &instance.provider_profile_id,
-            protocol_adapter_id: &instance.protocol_adapter_id,
+            protocol_clients: &instance.protocol_clients,
             auth_mode,
             credential_kind: instance.credential_kind,
             configured_inventory,
@@ -380,6 +381,9 @@ impl BuiltinProviderRegistry {
             }
             BuiltinDiscoveryFactory::Sn => Arc::new(SnDiscovery::new(transport()?)),
             BuiltinDiscoveryFactory::AiccModels => Arc::new(AiccModelsDiscovery::new(transport()?)),
+            BuiltinDiscoveryFactory::Gateway(kind) => Arc::new(
+                super::gateway_models::GatewayModelsDiscovery::new(kind, transport()?),
+            ),
             BuiltinDiscoveryFactory::Standard => {
                 let adapter = self.codecs.adapter(protocol_adapter_id).ok_or_else(|| {
                     ProviderError::InvalidConfiguration(format!(
@@ -419,76 +423,77 @@ impl BuiltinProviderRegistry {
     }
 }
 
-fn configured_custom_provider_adapters(
-    catalog: &CatalogSnapshot,
-    codecs: &CodecRegistry,
-) -> ProviderResult<BTreeSet<String>> {
-    let mut configured = BTreeSet::new();
-    for provider in catalog.known_providers() {
-        let Some(rules_id) = provider.provider_rules_id.as_deref() else {
-            continue;
-        };
-        let Some(rules) = catalog.provider_rules(rules_id) else {
-            continue;
-        };
-        let provider_adapter = codecs
-            .adapter(&provider.protocol_adapter_id)
-            .ok_or_else(|| {
-                ProviderError::InvalidConfiguration(format!(
-                    "known provider `{}` references unknown adapter `{}`",
-                    provider.provider_profile_id, provider.protocol_adapter_id
-                ))
-            })?;
-        for adapter_id in &rules.custom_provider_adapters {
-            let adapter = codecs.adapter(adapter_id).ok_or_else(|| {
-                ProviderError::InvalidConfiguration(format!(
-                    "provider rules `{rules_id}` expose unknown custom-provider adapter `{adapter_id}`"
-                ))
-            })?;
-            if adapter.protocol_family_id != provider_adapter.protocol_family_id {
-                return Err(ProviderError::InvalidConfiguration(format!(
-                    "provider rules `{rules_id}` cannot expose adapter `{adapter_id}` from another protocol family"
-                )));
-            }
-            if !configured.insert(adapter_id.clone()) {
-                return Err(ProviderError::InvalidConfiguration(format!(
-                    "custom-provider adapter `{adapter_id}` is exposed by more than one provider rules catalog"
-                )));
-            }
-        }
-    }
-    Ok(configured)
-}
-
-/// A custom instance uses every custom-selectable client of its default
-/// client's protocol family; `profile` lists them all.
-pub(crate) fn custom_profile_for_adapter(
+/// A custom instance uses exactly the clients it lists, the first being its
+/// default; each presents the instance secret as the item says, else as the
+/// client's own contract says. The list may span protocol families.
+pub(crate) fn custom_profile_for_clients(
     profile: &ProviderProfile,
-    adapter: &crate::protocol::AdapterDescriptor,
+    clients: &[ProtocolClientProfile],
     requested: Option<CredentialKind>,
     codecs: &CodecRegistry,
 ) -> ProviderResult<ProviderProfile> {
-    let credential = CredentialDescriptor {
+    let (default, extras) = clients.split_first().ok_or_else(|| {
+        ProviderError::InvalidConfiguration(
+            "custom providers require at least one protocol client".into(),
+        )
+    })?;
+    let mut seen = BTreeSet::new();
+    for client in clients {
+        let adapter = codecs
+            .adapter(&client.protocol_adapter_id)
+            .ok_or_else(|| ProviderError::UnknownAdapter(client.protocol_adapter_id.clone()))?;
+        if !adapter.custom_provider_selectable {
+            return Err(ProviderError::InvalidConfiguration(format!(
+                "protocol adapter `{}` is reserved for a built-in provider",
+                client.protocol_adapter_id
+            )));
+        }
+        if !seen.insert(client.protocol_adapter_id.as_str()) {
+            return Err(ProviderError::InvalidConfiguration(format!(
+                "protocol adapter `{}` is listed twice",
+                client.protocol_adapter_id
+            )));
+        }
+        if let Some(template) = &client.base_url {
+            crate::protocol::validate_client_base_url_template(template)
+                .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
+        }
+        if let Some(credential) = &client.credential {
+            if credential.kind == CredentialKind::NamedHeader
+                && credential.header_name.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(ProviderError::InvalidConfiguration(
+                    "named-header credentials require a header name".into(),
+                ));
+            }
+            if credential.kind != CredentialKind::NamedHeader && credential.header_name.is_some() {
+                return Err(ProviderError::InvalidConfiguration(
+                    "a header name is only valid for named-header credentials".into(),
+                ));
+            }
+        }
+    }
+    let adapter = codecs
+        .adapter(&default.protocol_adapter_id)
+        .ok_or_else(|| ProviderError::UnknownAdapter(default.protocol_adapter_id.clone()))?;
+    let credential = default.credential.clone().unwrap_or_else(|| CredentialDescriptor {
         kind: adapter.credential.kind,
         header_name: adapter.credential.header_name.clone(),
-    };
+    });
     if requested.is_some_and(|kind| kind != credential.kind) {
         return Err(ProviderError::InvalidConfiguration(format!(
-            "custom provider adapter `{}` requires credential kind `{}`",
-            adapter.protocol_adapter_id,
+            "custom provider client `{}` presents credential kind `{}`",
+            default.protocol_adapter_id,
             credential.kind.as_str()
         )));
     }
     let mut selected = profile.clone();
-    selected.default_protocol_adapter_id = adapter.protocol_adapter_id.clone();
+    selected.default_protocol_adapter_id = default.protocol_adapter_id.clone();
+    selected.default_protocol_adapter_base_url = default.base_url.clone();
     selected.credential = credential;
     selected.credential_variants.clear();
-    selected.extra_protocol_adapters.retain(|client| {
-        client.protocol_adapter_id != adapter.protocol_adapter_id
-            && codecs
-                .adapter(&client.protocol_adapter_id)
-                .is_some_and(|candidate| candidate.protocol_family_id == adapter.protocol_family_id)
-    });
+    selected.extra_protocol_adapters = extras.to_vec();
+    selected.fill_client_base_urls(codecs)?;
     Ok(selected)
 }
 
@@ -629,15 +634,18 @@ fn profile_from_catalog(configuration: &ResolvedProviderConfiguration) -> Provid
         refresh: RefreshPolicy::default(),
         default_inventory: None,
         accepts_any_adapter: false,
+        default_protocol_adapter_base_url: configuration.protocol_adapter_base_url.clone(),
         extra_protocol_adapters: configuration
             .extra_protocol_adapters
             .iter()
             .map(|client| ProtocolClientProfile {
                 protocol_adapter_id: client.id.clone(),
                 credential: client.credential.as_ref().map(credential_from_catalog),
+                base_url: client.base_url.clone(),
             })
             .collect(),
         state_namespace: configuration.state_namespace.clone(),
+        credential_required: configuration.credential.required,
     }
 }
 
@@ -702,8 +710,10 @@ fn custom_registration() -> BuiltinProviderRegistration {
             refresh: RefreshPolicy::default(),
             default_inventory: None,
             accepts_any_adapter: true,
+            default_protocol_adapter_base_url: None,
             extra_protocol_adapters: Vec::new(),
             state_namespace: None,
+            credential_required: false,
         },
         connection: BuiltinConnectionFactory::Configured(ProviderConnectionContract {
             default_base_url: String::new(),
@@ -726,6 +736,24 @@ fn builtin_codec_registry() -> ProviderResult<CodecRegistry> {
     crate::protocol::register_builtin_adapter_plugins(&mut registry)
         .map_err(|error| ProviderError::InvalidConfiguration(error.to_string()))?;
     Ok(registry)
+}
+
+/// The clients a test instance of `provider_profile_id` lists: only a custom
+/// instance names any, and then just `protocol_adapter_id`.
+#[cfg(test)]
+pub(crate) fn test_protocol_clients(
+    provider_profile_id: &str,
+    protocol_adapter_id: &str,
+) -> Vec<ProtocolClientProfile> {
+    if provider_profile_id == CUSTOM_PROVIDER_PROFILE_ID {
+        vec![ProtocolClientProfile {
+            protocol_adapter_id: protocol_adapter_id.to_owned(),
+            credential: None,
+            base_url: None,
+        }]
+    } else {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -784,7 +812,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: "typesafe",
-                protocol_adapter_id: "typesafe-systemone",
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -817,7 +845,7 @@ mod tests {
         assert!(registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: "custom",
-                protocol_adapter_id: "typesafe-systemone",
+                protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, "typesafe-systemone"),
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: Some(configured_inventory()),
@@ -854,6 +882,15 @@ mod tests {
                 "typesafe",
                 "vllm-omni",
                 "zone-aicc",
+                "cliproxyapi",
+                "litellm",
+                "llama-cpp",
+                "lmstudio",
+                "localai",
+                "ollama",
+                "sglang",
+                "vllm",
+                "xinference",
             ])
         );
         assert_eq!(registry.profiles().len(), profile_ids.len());
@@ -899,7 +936,7 @@ mod tests {
         );
         assert_eq!(
             registry.custom_provider_adapter_ids(),
-            &BTreeSet::from([
+            BTreeSet::from([
                 CLAUDE_MESSAGES_ADAPTER_ID.to_owned(),
                 "gemini-generate-content".to_owned(),
                 "legacy-claude-messages".to_owned(),
@@ -955,6 +992,7 @@ mod tests {
                 provider_instance_name: format!("{}-golden", profile.provider_profile_id),
                 provider_profile_id: profile.provider_profile_id.clone(),
                 protocol_adapter_id: profile.default_protocol_adapter_id.clone(),
+                protocol_clients: Vec::new(),
                 base_url: "https://provider.example/v1".to_owned(),
                 operation_base_urls: BTreeMap::new(),
                 credential: CredentialReference {
@@ -1094,7 +1132,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: "vendor",
-                protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1121,7 +1159,7 @@ mod tests {
     fn metadata_source_manager_supplies_all_builtin_catalogs_to_registry() {
         let registry = registry();
         let files = load_builtin_metadata().unwrap();
-        assert_eq!(files.len(), 50);
+        assert_eq!(files.len(), 69);
         assert_eq!(
             files
                 .iter()
@@ -1134,14 +1172,14 @@ mod tests {
                 .iter()
                 .filter(|file| file.kind == CatalogKind::KnownProvider)
                 .count(),
-            16
+            25
         );
         assert_eq!(
             files
                 .iter()
                 .filter(|file| file.kind == CatalogKind::ProviderRules)
                 .count(),
-            18
+            28
         );
         assert_eq!(
             files
@@ -1167,7 +1205,7 @@ mod tests {
                     .is_none());
                 assert!(snapshot
                     .provider_rules(CUSTOM_PROVIDER_PROFILE_ID)
-                    .is_none());
+                    .is_some_and(|rules| rules.auto_server_defaults));
                 continue;
             }
             assert!(snapshot
@@ -1180,36 +1218,112 @@ mod tests {
     }
 
     #[test]
-    fn updated_provider_rules_control_custom_provider_adapter_visibility() {
-        let mut openai_rules: Value = serde_json::from_slice(include_bytes!(
-            "../../../driver_metadata/providers/openai.provider.json"
-        ))
-        .unwrap();
-        openai_rules["custom_provider_adapters"] = json!([OPENAI_RESPONSES_ADAPTER_ID]);
-        let updated = MetadataFile::parse(
-            MetadataSource::Local,
-            CatalogKind::ProviderRules,
-            serde_json::to_vec(&openai_rules).unwrap(),
-        )
-        .unwrap();
-        let catalog = MetadataSources {
-            builtin: load_builtin_metadata().unwrap(),
-            local: vec![updated],
-            ..MetadataSources::default()
-        }
-        .build_snapshot(
-            crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
-            &crate::catalog::CatalogBuildOptions::default(),
-        )
-        .unwrap();
-        let registry = builtin_provider_registry(catalog.as_ref()).unwrap();
+    fn custom_instances_use_exactly_the_clients_they_list() {
+        let registry = registry();
+        let codecs = registry.codecs();
+        let custom = registry
+            .profiles()
+            .find(|profile| profile.provider_profile_id == CUSTOM_PROVIDER_PROFILE_ID)
+            .unwrap();
+        let client = |id: &str, base_url: Option<&str>, credential: Option<CredentialDescriptor>| {
+            ProtocolClientProfile {
+                protocol_adapter_id: id.to_owned(),
+                credential,
+                base_url: base_url.map(str::to_owned),
+            }
+        };
+        let clients = [
+            client(OPENAI_RESPONSES_ADAPTER_ID, None, None),
+            client(CLAUDE_MESSAGES_ADAPTER_ID, Some("{origin}"), None),
+            client(
+                "gemini-generate-content",
+                Some("{origin}/v1beta"),
+                Some(CredentialDescriptor {
+                    kind: CredentialKind::Bearer,
+                    header_name: None,
+                }),
+            ),
+        ];
+        let profile = custom_profile_for_clients(custom, &clients, None, &codecs).unwrap();
+        assert_eq!(profile.default_protocol_adapter_id, OPENAI_RESPONSES_ADAPTER_ID);
+        assert_eq!(
+            profile.protocol_clients().extras,
+            [CLAUDE_MESSAGES_ADAPTER_ID, "gemini-generate-content"]
+        );
+        assert_eq!(
+            profile.client_base_urls("http://gateway.local:8317/v1/").unwrap(),
+            BTreeMap::from([
+                (
+                    OPENAI_RESPONSES_ADAPTER_ID.to_owned(),
+                    "http://gateway.local:8317/v1".to_owned()
+                ),
+                (
+                    CLAUDE_MESSAGES_ADAPTER_ID.to_owned(),
+                    "http://gateway.local:8317".to_owned()
+                ),
+                (
+                    "gemini-generate-content".to_owned(),
+                    "http://gateway.local:8317/v1beta".to_owned()
+                ),
+            ])
+        );
+        assert_eq!(
+            profile
+                .credential_for_client(CLAUDE_MESSAGES_ADAPTER_ID, None, &codecs)
+                .unwrap()
+                .header_name
+                .as_deref(),
+            Some("x-api-key")
+        );
+        assert_eq!(
+            profile
+                .credential_for_client("gemini-generate-content", None, &codecs)
+                .unwrap()
+                .kind,
+            CredentialKind::Bearer
+        );
 
-        assert!(registry
-            .custom_provider_adapter_ids()
-            .contains(OPENAI_RESPONSES_ADAPTER_ID));
-        assert!(!registry
-            .custom_provider_adapter_ids()
-            .contains(OPENAI_CHAT_COMPLETIONS_ADAPTER_ID));
+        let claude_first = custom_profile_for_clients(
+            custom,
+            &[client(CLAUDE_MESSAGES_ADAPTER_ID, None, None)],
+            None,
+            &codecs,
+        )
+        .unwrap();
+        assert_eq!(claude_first.credential.kind, CredentialKind::NamedHeader);
+        assert!(claude_first.extra_protocol_adapters.is_empty());
+
+        for (clients, message) in [
+            (vec![], "at least one protocol client"),
+            (vec![client("missing-adapter", None, None)], "missing-adapter"),
+            (
+                vec![client("typesafe-systemone", None, None)],
+                "reserved for a built-in provider",
+            ),
+            (
+                vec![
+                    client(OPENAI_RESPONSES_ADAPTER_ID, None, None),
+                    client(OPENAI_RESPONSES_ADAPTER_ID, None, None),
+                ],
+                "listed twice",
+            ),
+            (
+                vec![client(OPENAI_RESPONSES_ADAPTER_ID, Some("{host}/v1"), None)],
+                "template",
+            ),
+        ] {
+            let error = custom_profile_for_clients(custom, &clients, None, &codecs)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(message), "{error}");
+        }
+        assert!(custom_profile_for_clients(
+            custom,
+            &[client(CLAUDE_MESSAGES_ADAPTER_ID, None, None)],
+            Some(CredentialKind::Bearer),
+            &codecs,
+        )
+        .is_err());
     }
 
     #[test]
@@ -1254,7 +1368,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: OPENAI_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: &profile.default_protocol_adapter_id,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1426,7 +1540,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: "buckyos-local",
-                protocol_adapter_id: "openai-chat-completions",
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1440,6 +1554,7 @@ mod tests {
             provider_instance_name: "local".to_owned(),
             provider_profile_id: "buckyos-local".to_owned(),
             protocol_adapter_id: "openai-chat-completions".to_owned(),
+            protocol_clients: Vec::new(),
             base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference { reference: "secret://local".to_owned() },
@@ -1470,7 +1585,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: FAL_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: FAL_QUEUE_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1524,7 +1639,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: SN_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::DynamicLogin,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1539,7 +1654,7 @@ mod tests {
         let glm = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: GLM_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: Some(CredentialKind::GlmJwt),
                 configured_inventory: Some(configured_inventory()),
@@ -1571,7 +1686,7 @@ mod tests {
         let minimax = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: MINIMAX_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: LEGACY_CLAUDE_MESSAGES_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1592,7 +1707,7 @@ mod tests {
         assert!(matches!(
             registry.resolve(BuiltinProviderRequest {
                 provider_profile_id: OPENAI_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: Some(CredentialKind::GlmJwt),
                 configured_inventory: None,
@@ -1640,6 +1755,10 @@ mod tests {
                 provider_instance_name: format!("{}-main", profile.provider_profile_id),
                 provider_profile_id: profile.provider_profile_id.clone(),
                 protocol_adapter_id: profile.default_protocol_adapter_id.clone(),
+                protocol_clients: test_protocol_clients(
+                    &profile.provider_profile_id,
+                    &profile.default_protocol_adapter_id,
+                ),
                 base_url: "https://provider.example/v1".to_owned(),
                 operation_base_urls: BTreeMap::new(),
                 credential: CredentialReference {
@@ -1673,7 +1792,7 @@ mod tests {
         let sn = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: SN_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+                protocol_clients: &[],
                 auth_mode: ProviderAuthMode::DynamicLogin,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1688,7 +1807,7 @@ mod tests {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: CUSTOM_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+                protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, OPENAI_RESPONSES_ADAPTER_ID),
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: Some(configured_inventory()),
@@ -1721,7 +1840,7 @@ mod tests {
         let missing_inventory = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: CUSTOM_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+                protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, OPENAI_RESPONSES_ADAPTER_ID),
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -1734,7 +1853,7 @@ mod tests {
 
         let dynamic_login = registry.resolve(BuiltinProviderRequest {
             provider_profile_id: CUSTOM_PROVIDER_PROFILE_ID,
-            protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+            protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, OPENAI_RESPONSES_ADAPTER_ID),
             auth_mode: ProviderAuthMode::DynamicLogin,
             credential_kind: None,
             configured_inventory: Some(configured_inventory()),
@@ -1761,7 +1880,7 @@ mod tests {
             let binding = registry
                 .resolve(BuiltinProviderRequest {
                     provider_profile_id: CUSTOM_PROVIDER_PROFILE_ID,
-                    protocol_adapter_id: adapter,
+                    protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, adapter),
                     auth_mode: ProviderAuthMode::ApiKey,
                     credential_kind: None,
                     configured_inventory: Some(configured_inventory()),
@@ -1778,7 +1897,7 @@ mod tests {
         ] {
             let result = registry.resolve(BuiltinProviderRequest {
                 provider_profile_id: CUSTOM_PROVIDER_PROFILE_ID,
-                protocol_adapter_id: adapter,
+                protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, adapter),
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: Some(configured_inventory()),
@@ -1798,7 +1917,7 @@ mod tests {
         let registry = registry();
         let unknown_profile = registry.resolve(BuiltinProviderRequest {
             provider_profile_id: "missing-profile",
-            protocol_adapter_id: OPENAI_RESPONSES_ADAPTER_ID,
+            protocol_clients: &[],
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,
@@ -1810,7 +1929,7 @@ mod tests {
 
         let unknown_adapter = registry.resolve(BuiltinProviderRequest {
             provider_profile_id: CUSTOM_PROVIDER_PROFILE_ID,
-            protocol_adapter_id: "missing-adapter",
+            protocol_clients: &test_protocol_clients(CUSTOM_PROVIDER_PROFILE_ID, "missing-adapter"),
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,

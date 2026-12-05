@@ -19,6 +19,16 @@ pub(super) fn validate_model_driver(
         &catalog.required_features,
         options,
     )?;
+    if let Some(family) = &catalog.protocol_family_id {
+        if catalog.schema_revision < 2 {
+            return Err(CatalogBuildError::InvalidValue {
+                owner: catalog.model_driver_id.clone(),
+                field: "schema_revision",
+                reason: "protocol_family_id requires schema_revision 2".to_owned(),
+            });
+        }
+        validate_segment(&catalog.model_driver_id, "protocol_family_id", family)?;
+    }
     validate_nonempty_strings(
         CatalogKind::ModelDriver,
         &catalog.model_driver_id,
@@ -258,7 +268,6 @@ pub(super) fn validate_provider_rules(
         if model.is_empty()
             || model.contains(['*', '?', '@', ':'])
             || model.chars().any(char::is_whitespace)
-            || routes.is_empty()
             || routes.iter().any(|route| {
                 !route.starts_with("llm.")
                     || route.len() <= 4
@@ -272,7 +281,7 @@ pub(super) fn validate_provider_rules(
             return Err(CatalogBuildError::InvalidValue {
                 owner: catalog.provider_profile_id.clone(),
                 field: "server_default_routes",
-                reason: "requires explicit model IDs mapped to nonempty LLM task paths".into(),
+                reason: "requires explicit model IDs mapped to LLM task paths".into(),
             });
         }
     }
@@ -305,19 +314,6 @@ pub(super) fn validate_provider_rules(
         catalog.schema_version,
         catalog.schema_revision,
     )?;
-    validate_unique_nonempty(
-        CatalogKind::ProviderRules,
-        &catalog.provider_profile_id,
-        "custom_provider_adapters",
-        catalog.custom_provider_adapters.iter().map(String::as_str),
-    )?;
-    if catalog.schema_revision == 0 && !catalog.custom_provider_adapters.is_empty() {
-        return Err(CatalogBuildError::InvalidValue {
-            owner: catalog.provider_profile_id.clone(),
-            field: "schema_revision",
-            reason: "custom_provider_adapters requires schema_revision 1".to_owned(),
-        });
-    }
     validate_unique_nonempty(
         CatalogKind::ProviderRules,
         &catalog.provider_profile_id,
@@ -392,6 +388,13 @@ pub(super) fn validate_provider_rules(
                 reason: format!("`{vendor}` must be a lowercase prefix without `/`"),
             });
         }
+    }
+    if catalog.schema_revision < 3 && catalog.auto_server_defaults {
+        return Err(CatalogBuildError::InvalidValue {
+            owner: catalog.provider_profile_id.clone(),
+            field: "schema_revision",
+            reason: "auto_server_defaults requires schema_revision 3".to_owned(),
+        });
     }
     if catalog.schema_revision < 2 && names_clients {
         return Err(CatalogBuildError::InvalidValue {
@@ -1100,8 +1103,54 @@ pub(super) fn validate_known_provider_catalog(
                     .to_owned(),
             });
         }
+        let names_client_bases = provider.protocol_adapter_base_url.is_some()
+            || provider
+                .extra_protocol_adapters
+                .iter()
+                .any(|extra| extra.base_url.is_some())
+            || !provider.credential.required;
+        if catalog.schema_revision < 3 && names_client_bases {
+            return Err(CatalogBuildError::InvalidValue {
+                owner: catalog.catalog_id.clone(),
+                field: "schema_revision",
+                reason: "client base_url templates and optional credentials require schema_revision 3"
+                    .to_owned(),
+            });
+        }
+        let validate_template = |field: &'static str, template: &str| {
+            crate::protocol::validate_client_base_url_template(template).map_err(|error| {
+                CatalogBuildError::InvalidValue {
+                    owner: catalog.catalog_id.clone(),
+                    field,
+                    reason: error.to_string(),
+                }
+            })
+        };
+        if let Some(template) = &provider.protocol_adapter_base_url {
+            validate_template("providers.protocol_adapter_base_url", template)?;
+        }
+        if let Some(signature) = &provider.software_signature {
+            if catalog.schema_revision < 4 {
+                return Err(CatalogBuildError::InvalidValue {
+                    owner: catalog.catalog_id.clone(),
+                    field: "schema_revision",
+                    reason: "software_signature requires schema_revision 4".to_owned(),
+                });
+            }
+            validate_template("providers.software_signature.url", &signature.url)?;
+            if !signature.json_pointer.starts_with('/') {
+                return Err(CatalogBuildError::InvalidValue {
+                    owner: catalog.catalog_id.clone(),
+                    field: "providers.software_signature.json_pointer",
+                    reason: "must be a JSON Pointer starting with `/`".to_owned(),
+                });
+            }
+        }
         let mut clients = BTreeSet::from([provider.protocol_adapter_id.as_str()]);
         for extra in &provider.extra_protocol_adapters {
+            if let Some(template) = &extra.base_url {
+                validate_template("providers.extra_protocol_adapters.base_url", template)?;
+            }
             validate_nonempty_field(
                 CatalogKind::KnownProvider,
                 &catalog.catalog_id,
@@ -1120,6 +1169,7 @@ pub(super) fn validate_known_provider_catalog(
             }
             if let Some(credential) = &extra.credential {
                 validate_provider_credential(&catalog.catalog_id, credential)?;
+                validate_client_credential_required(&catalog.catalog_id, credential)?;
             }
         }
         if let Some(namespace) = &provider.state_namespace {
@@ -1154,6 +1204,9 @@ fn validate_provider_configuration(
             });
         }
         validate_provider_credential(owner, credential)?;
+    }
+    for credential in &provider.credential_variants {
+        validate_client_credential_required(owner, credential)?;
     }
     for (field, schema) in [
         ("providers.connection.region", &provider.connection.region),
@@ -1233,6 +1286,20 @@ fn validate_provider_configuration(
                 reason: "operation base URLs must use http or https".to_owned(),
             });
         }
+    }
+    Ok(())
+}
+
+fn validate_client_credential_required(
+    owner: &str,
+    credential: &ProviderCredentialDescriptor,
+) -> Result<(), CatalogBuildError> {
+    if !credential.required {
+        return Err(CatalogBuildError::InvalidValue {
+            owner: owner.to_owned(),
+            field: "providers.credential.required",
+            reason: "only the Provider's own credential may be optional".to_owned(),
+        });
     }
     Ok(())
 }

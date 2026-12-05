@@ -451,17 +451,6 @@ impl ProviderRuntimeManager {
                     &ProviderError::UnknownProfile(draft.provider_profile_id.clone()),
                 )
             })?;
-        let mut draft = draft.clone();
-        if !profile.accepts_any_adapter {
-            draft.protocol_adapter_id = profile.default_protocol_adapter_id.clone();
-        }
-        let draft = &draft;
-        if self.codecs.adapter(&draft.protocol_adapter_id).is_none() {
-            return Err(ProviderDraftValidationError::from_provider_error(
-                ProviderDraftValidationStage::Protocol,
-                &ProviderError::UnknownAdapter(draft.protocol_adapter_id.clone()),
-            ));
-        }
         let connection = connection_contract
             .resolve(ProviderConnectionInput {
                 base_url: draft.base_url.as_deref(),
@@ -483,27 +472,19 @@ impl ProviderRuntimeManager {
             )
         })?;
         let profile = Arc::new(
-            if profile.accepts_any_adapter {
-                let adapter = self.codecs.adapter(&draft.protocol_adapter_id).ok_or_else(|| {
-                    ProviderDraftValidationError::from_provider_error(
-                        ProviderDraftValidationStage::Protocol,
-                        &ProviderError::UnknownAdapter(draft.protocol_adapter_id.clone()),
-                    )
-                })?;
-                crate::provider::builtin::custom_profile_for_adapter(
-                    profile.as_ref(),
-                    adapter,
-                    draft.auth.credential_kind(),
-                    &self.codecs,
-                )
-            } else {
-                profile.with_credential(draft.auth.credential_kind())
-            }
+            instance_profile(
+                &profile,
+                &draft.protocol_clients,
+                draft.auth.credential_kind(),
+                &self.codecs,
+            )
             .map_err(|error| {
-                ProviderDraftValidationError::from_provider_error(
-                    ProviderDraftValidationStage::Authentication,
-                    &error,
-                )
+                let stage = if profile.accepts_any_adapter || !draft.protocol_clients.is_empty() {
+                    ProviderDraftValidationStage::Protocol
+                } else {
+                    ProviderDraftValidationStage::Authentication
+                };
+                ProviderDraftValidationError::from_provider_error(stage, &error)
             })?,
         );
         let (credential_reference, credential) = match &draft.auth {
@@ -514,6 +495,12 @@ impl ProviderRuntimeManager {
                 let reference = CredentialReference {
                     reference: credential_ref.clone(),
                 };
+                require_credential(&profile, &reference).map_err(|error| {
+                    ProviderDraftValidationError::from_provider_error(
+                        ProviderDraftValidationStage::Authentication,
+                        &error,
+                    )
+                })?;
                 let descriptor = profile.credential_for(*credential_kind).map_err(|error| {
                     ProviderDraftValidationError::from_provider_error(
                         ProviderDraftValidationStage::Authentication,
@@ -569,7 +556,8 @@ impl ProviderRuntimeManager {
         let instance = ProviderInstanceConfig {
             provider_instance_name: draft.provider_instance_name.clone(),
             provider_profile_id: draft.provider_profile_id.clone(),
-            protocol_adapter_id: draft.protocol_adapter_id.clone(),
+            protocol_adapter_id: profile.default_protocol_adapter_id.clone(),
+            protocol_clients: draft.protocol_clients.clone(),
             base_url: connection.base_url.clone(),
             operation_base_urls: connection.operation_base_urls.clone(),
             credential: credential_reference,
@@ -659,27 +647,14 @@ impl ProviderRuntimeManager {
             .get(&config.provider_profile_id)
             .cloned()
             .ok_or_else(|| ProviderError::UnknownProfile(config.provider_profile_id.clone()))?;
-        if !profile.accepts_any_adapter {
-            config.protocol_adapter_id = profile.default_protocol_adapter_id.clone();
-        }
-        let profile = if profile.accepts_any_adapter {
-            let adapter = self
-                .codecs
-                .adapter(&config.protocol_adapter_id)
-                .ok_or_else(|| ProviderError::UnknownAdapter(config.protocol_adapter_id.clone()))?;
-            crate::provider::builtin::custom_profile_for_adapter(
-                profile.as_ref(),
-                adapter,
-                config.credential_kind,
-                &self.codecs,
-            )?
-        } else {
-            profile.with_credential(config.credential_kind)?
-        };
-        let profile = Arc::new(profile);
-        if self.codecs.adapter(&config.protocol_adapter_id).is_none() {
-            return Err(ProviderError::UnknownAdapter(config.protocol_adapter_id));
-        }
+        let profile = Arc::new(instance_profile(
+            &profile,
+            &config.protocol_clients,
+            config.credential_kind,
+            &self.codecs,
+        )?);
+        require_credential(&profile, &config.credential)?;
+        config.protocol_adapter_id = profile.default_protocol_adapter_id.clone();
         let config = Arc::new(config);
         let generation_cell = {
             let mut generations = self.generations.lock().await;
@@ -1037,5 +1012,45 @@ fn empty_inventory(
         filtered_capabilities: Vec::new(),
         unmatched_models: Vec::new(),
         unavailable_presets: Vec::new(),
+    }
+}
+
+/// An instance without a credential runs only where its Provider says one is
+/// not required.
+fn require_credential(
+    profile: &ProviderProfile,
+    reference: &CredentialReference,
+) -> ProviderResult<()> {
+    if reference.is_anonymous() && profile.credential_required {
+        return Err(ProviderError::Credential(format!(
+            "provider profile `{}` requires a credential",
+            profile.provider_profile_id
+        )));
+    }
+    Ok(())
+}
+
+/// The profile one instance runs with: a custom instance's own clients, or a
+/// Known Provider's with the credential kind the instance chose.
+fn instance_profile(
+    profile: &ProviderProfile,
+    protocol_clients: &[ProtocolClientProfile],
+    credential_kind: Option<CredentialKind>,
+    codecs: &CodecRegistry,
+) -> ProviderResult<ProviderProfile> {
+    if profile.accepts_any_adapter {
+        crate::provider::builtin::custom_profile_for_clients(
+            profile,
+            protocol_clients,
+            credential_kind,
+            codecs,
+        )
+    } else if !protocol_clients.is_empty() {
+        Err(ProviderError::InvalidConfiguration(format!(
+            "provider profile `{}` takes its protocol clients from its catalog",
+            profile.provider_profile_id
+        )))
+    } else {
+        profile.with_credential(credential_kind)
     }
 }

@@ -31,6 +31,8 @@ AICC 不应把所有 Provider 都实现成同一种声明式配置，但 Provide
 
 复用客户端现有 Protocol Adapter、且不需要专用 discovery、签名认证、动态登录或任务状态机的渠道，应作为配置型 Provider 接入。配置型 Provider 可以是云 catalog 正式发布的独立 Provider Profile，也可以是用户自行添加的 `custom` Provider。典型情况是兼容现有协议的厂商、小型 Provider 或用户自建代理。
 
+自建推理服务和网关（LiteLLM、CLIProxyAPI、LM Studio、Ollama、llama.cpp、vLLM、SGLang、LocalAI、Xinference）作为网关 Profile 发布：Known Provider 的 `ui_hints.category` 是 `gateway`（向导据此分组），默认地址是本机端口，凭据可以不填（`credential.required: false`，§3.0），可以声明 `software_signature` 让添加时的探测认出它（§4）。它们的 Provider Rules 打开 `auto_server_defaults`，认识的模型不写规则就进入用途（[provider_server_defaults.md](provider_server_defaults.md)）。
+
 配置型 Provider 适合处理：
 
 - OpenAI-compatible 等已有协议的兼容服务；
@@ -113,11 +115,11 @@ derived protocol_adapter_id
 
 每个 Provider 实例有一个客户端集合，第一个是默认客户端：
 
-- **Known Provider**：`protocol_adapter_id` 是默认客户端；可选的有序列表 `extra_protocol_adapters` 声明这家还用到的客户端，每项是 `{id, credential?}`（凭据见 §3.0）。实例的客户端集合只从 catalog 来，settings 里的 `protocol_adapter_id` 对 Known Provider 不读取，管理接口也不要求提交。让一家 Provider 多用一个已有的客户端，只改 Known Provider 和它的 Provider Rules。
-- **自定义实例**：settings 里的 `protocol_adapter_id` 是默认客户端，必须由用户显式选择，后端不探测、不自动识别；客户端集合是这个默认客户端，加上同一协议族里所有对自定义开放的客户端。哪些客户端对自定义开放由 Provider Rules 的 `custom_provider_adapters` 声明（§4）。
+- **Known Provider**：`protocol_adapter_id` 是默认客户端；可选的有序列表 `extra_protocol_adapters` 声明这家还用到的客户端，每项是 `{id, base_url?, credential?}`（凭据见 §3.0）。`base_url` 是这个客户端的 base 模板：`{base}` 是实例的 base，`{origin}` 是它的协议加主机，写绝对地址表示另一台主机；默认客户端的模板写在 `protocol_adapter_base_url`。没写模板时用客户端描述自己的 `default_base_url`（Claude 两个客户端是 `{base}`，并保留“base 以 `/v1` 结尾时不再补”的行为）。实例的客户端集合只从 catalog 来，settings 里的 `protocol_adapter_id` 对 Known Provider 不读取，管理接口也不要求提交。让一家 Provider 多用一个已有的客户端，只改 Known Provider 和它的 Provider Rules。
+- **自定义实例**：settings 里的 `protocol_adapters` 是有序的 `[{id, base_url?, credential?}]`，第一项是默认客户端，客户端集合就是这份列表，不按协议族补齐。列表非空、不重复，每项必须是对自定义开放的客户端（客户端描述的 `custom_provider_selectable`，见 `protocol_clients.md`），可以跨协议族。`base_url` 模板同上；`credential` 是这一项发送密钥的方式（`bearer` 或带 `header_name` 的 `named_header`），没写时用客户端自己声明的凭据。列表在添加时由用户确认（§4），之后不能改，要换客户端就删除实例再添加；`provider.update` 不接受客户端字段。
 - Known Provider 的 Provider Rules 引用的客户端必须在它的集合内，每个限定绑定必须在注册表里存在，否则 catalog 装配失败。自定义实例的规则指向集合外的客户端时，只滤除该能力项（`unregistered_binding`）。
 
-Provider Profile/Rules 必须在路由前得到一个确定的客户端和 operation。内置 Provider 的选择由 Known Provider catalog 和 `.provider.json` 固定；用户添加 `custom` Provider 时必须显式选择 `protocol_adapter_id`，可同时提交所属 `protocol_family_id`，两者不一致时拒绝。OpenAI Responses、官方口径和生态口径的 Chat Completions 是独立选项。接入验证不发送协议探测请求，不枚举候选 Adapter；运行时只使用已固化的客户端集合，不在一次调用中切换新旧 Adapter。
+Provider Profile/Rules 必须在路由前得到一个确定的客户端和 operation。内置 Provider 的选择由 Known Provider catalog 和 `.provider.json` 固定；`custom` 实例的客户端列表由用户在添加时确认。OpenAI Responses、官方口径和生态口径的 Chat Completions 是独立的客户端。探测只在添加时由 `provider.probe` 做（§4），`provider.validate` 和运行时都不探测；运行时只使用已固化的客户端集合，不在一次调用中切换新旧 Adapter，也不回退。
 
 实例没有 Provider Rules 时，inventory 先按 discovery 的 `remote_methods` 和 binding 的 `default_priority` 在实例的客户端集合里选择 operation（§5.2）。若仍有多个候选，且实例的默认客户端与该协议族 Known Provider 的默认客户端完全一致，则按 `origin_model_id` 查询其 Provider Rules，用 `operations` 中属于当前候选集的映射消除歧义。例如 OpenAI 协议下 GPT 的图像能力使用 `responses.create`，独立图像模型使用 `images.generate` / `images.edit`；没有有效映射时仍报告歧义。
 
@@ -188,12 +190,15 @@ Known Provider catalog schema v1 是 Provider Profile 默认静态配置的唯�
 `schema_revision: 2` 起，Known Provider 还可以声明客户端集合与命名空间（§2.1）：
 
 - `protocol_adapter_id` 是默认客户端；`extra_protocol_adapters` 是有序的 `[{id, credential?}]`，ID 必须已注册、不重复、不等于默认客户端。
-- 实例只有一份密钥，按本次请求选中的客户端决定怎么放进请求：实例显式选了 `credential_kind` 时，所有客户端都按它（取自 `credential` / `credential_variants`）；否则默认客户端用 `credential`，extra 客户端用该项的 `credential`，没写时用客户端自己声明的凭据（`AdapterDescriptor.credential`）。自定义实例没有这层声明，每个客户端用自己声明的凭据，`credential_kind` 只能等于默认客户端的凭据类型。
+- 实例只有一份密钥，按本次请求选中的客户端决定怎么放进请求：实例显式选了 `credential_kind` 时，所有客户端都按它（取自 `credential` / `credential_variants`）；否则默认客户端用 `credential`，extra 客户端用该项的 `credential`，没写时用客户端自己声明的凭据（`AdapterDescriptor.credential`）。自定义实例的每个客户端用列表项的 `credential`，没写时用客户端自己声明的凭据。
+- Provider 自己的 `credential` 可以写 `required: false`（只有它可以，variants 和 extra 不行）：实例可以不带凭据，这时不发送鉴权头，用于不设密钥的本机推理服务。自定义实例的凭据总是可选。
 - 可选 `state_namespace` 是这家 Provider 的 provider state 命名空间：客户端按所属协议族的命名空间写 provider state，执行层把它改写成声明的值；不声明时保持客户端自己的命名空间。它取代了原来各方言客户端各自改写命名空间的代码。
 
-行为 registry 以稳定 behavior ID 注册 discovery、动态登录或其它不可声明执行行为，不是 Provider Profile 白名单。Known Provider 必须在 metadata 中选择已注册 discovery behavior。通用发现是 `standard-models`，按实例默认客户端的协议族选择：OpenAI 族 `{base}/models`，Claude 族 `/v1/models`（官方口径发 `anthropic-version`，生态口径不发），Gemini 族 `models`；任意新 Profile 都可复用。另外只有 `catalog-only`（不联网，库存来自规则）、`volcengine-ark-models`（标准列表加方舟的 `status`）、`openrouter-models`（OpenRouter 目录协议）和 `sn-models`（SN 的信封）。发现不从模型列表读取模型事实，模型事实只从 Model Driver 读；方舟的 `status` 是渠道当前的可用状态，保留。refresh 时从当前 Provider Rules 的 `static_inventory_models` 重建显式 default inventory。任何未知或冲突 behavior 均拒绝装配，不允许读取 `ui_hints`、按 Provider ID 猜测或静默 first-match。
+行为 registry 以稳定 behavior ID 注册 discovery、动态登录或其它不可声明执行行为，不是 Provider Profile 白名单。Known Provider 必须在 metadata 中选择已注册 discovery behavior。通用发现是 `standard-models`，按实例默认客户端的协议族选择：OpenAI 族 `{base}/models`，Claude 族 `/v1/models`（官方口径发 `anthropic-version`，生态口径不发），Gemini 族 `models`；任意新 Profile 都可复用。另外只有 `catalog-only`（不联网，库存来自规则）、`volcengine-ark-models`（标准列表加方舟的 `status`）、`openrouter-models`（OpenRouter 目录协议）、`sn-models`（SN 的信封）、`aicc-models`（另一个 Zone 的 AICC），以及网关用的 `litellm-model-info`、`lmstudio-models`、`ollama-tags`（各自读什么见 `protocol_clients.md`）。发现不从模型列表读取模型事实，模型事实只从 Model Driver 读；方舟的 `status` 是渠道当前的可用状态，保留。refresh 时从当前 Provider Rules 的 `static_inventory_models` 重建显式 default inventory。任何未知或冲突 behavior 均拒绝装配，不允许读取 `ui_hints`、按 Provider ID 猜测或静默 first-match。
 
 可选 credential 由 typed `credential_variants[]` 声明，实例在 `auth.mode=api_key` 时用 `credential_kind` 显式选择；省略则使用 `credential` 默认值。区域入口由 typed `connection.region_base_urls` 声明，只有实例未显式提供 `base_url` 时才按解析后的 region 选择；管理 UI 选择某个接入点时应直接把该映射 URL 写入实例 `base_url`，从而使 Review、验证和实际调用看到同一个地址。`region` 表示 API 接入点及其渠道计价维度，`instance_rules.policy_region` 表示居住地/账号地区及模型访问政策，两者不得混用。GLM 的 `glm_jwt` 和 GLM/MiniMax 的区域入口均通过这两个 typed 字段进入 production registry。SN 的 `device_jwt` 是 SN 登录实现支持的稳定行为 ID，由显式 `auth.login_profile` 选择和校验，不从可选的 `ui_hints` 推断。
+
+`ui_hints.category` 决定向导里的分组：`gateway` 归入“自建与网关”，不写归入“云服务商”；`ui_hints.description` 是卡片上的一句说明。`software_signature` 是 `{url, json_pointer}`：对 `url`（客户端 base 模板）发一个 GET，JSON 应答在 `json_pointer` 处有值，就认为端点是这个软件；只有 `provider.probe` 读它。
 
 `ui_hints.setup_group` 可以把同一服务商的多个 Provider Profile 合并成一个向导入口。每个成员声明相同的 `id`/`display_name`，以及自身的 `account_type`、`account_type_label` 和唯一默认项 `default=true`。该字段仅影响展示；运行时 identity、discovery、库存、连接配置和 Provider Rules 始终来自用户最终选择的 profile。
 
@@ -205,7 +210,6 @@ Model Driver v2 声明精确模型 ID、API/能力、LLM 规格和 supported_eff
 
 | 字段 | 职责 |
 | --- | --- |
-| `custom_provider_adapters` | 对自定义 Provider 开放的客户端，必须与本 Provider 的默认客户端同协议族；自定义实例自动带上同族的全部开放客户端 |
 | `static_inventory_models` | 明确的渠道库存，不从技术/价格规则推导 |
 | `model_driver_overrides` | 聚合渠道稳定物理 ID 到精确 `<model_driver_id>/<model_id>` 的映射；不改写实际调用 ID。渠道发布的浮动别名（如 TypeSafe 的 `jev-latest`）也写在这里 |
 | `model_driver_vendor_prefixes` | `schema_revision: 2`。声明后，`<vendor>/<model>` 形式的 ID 在该 vendor 对应的 Model Driver 里匹配（未列出的 vendor 用同名 Driver），例如 OpenRouter 的 `anthropic` 对 `claude` |
@@ -213,6 +217,7 @@ Model Driver v2 声明精确模型 ID、API/能力、LLM 规格和 supported_eff
 | `models` / `patterns` | 客户端与 operation、参数、排除、能力收窄 |
 | `variants` | 渠道可准确执行的参数映射，与 Model Driver supported_efforts 求交 |
 | `reported_cost` | 自报实际费用的 currency 和 `total_request_cost` 语义；它不是价格，只声明 Provider 报来的费用是什么币种 |
+| `auto_server_defaults` | `schema_revision: 3`。认识的、有 LLM 规格且没有渠道预设的基础模型以端点默认自动进入用途，见 [provider_server_defaults.md](provider_server_defaults.md) |
 
 Provider Rules 没有任何价格字段：`model_pricing` 已删除，写了会因 `deny_unknown_fields` 被拒（内置文件、本机覆盖和实例规则体都一样）。价格来源见 [provider_pricing_sources.md](provider_pricing_sources.md)。
 
@@ -252,7 +257,12 @@ LLM 通过 `规格 -> 家族预设 -> exact model` 动态挂载，原始 `logica
 {"instance_rules":{"policy_region":"cn","exclude_models":[],"enabled_inventory_models":["doubao-seed-tts-2.0"]}}
 ```
 
-Custom Provider 只能选择 Provider Rules 的 `custom_provider_adapters` 显式开放的 Adapter 作为默认客户端，实例同时带上同一协议族里其余开放的客户端（§2.1）；每个 Adapter 必须与声明它的内置 Provider 的默认客户端属于同一 protocol family，且不能被多个 Provider Rules 重复开放。用户必须显式选择，后端不探测、不按协议族自动挑选。
+自定义实例的客户端列表（§2.1）在添加时确认，有两种得到方式，结果相同：
+
+- **探测**（默认）：`provider.probe` 拿用户填的 base 和可选密钥，只发不产生费用的请求。base 路径为空时再试 `{origin}/v1`；按网关 Profile 的 `software_signature` 识别软件，认出来时提示改用该 Profile；按协议族列模型（OpenAI 族 `{base}/models` 发 Bearer，Claude 族 `{origin}/v1/models` 发 `x-api-key`，Gemini 族 `{origin}/v1beta/models` 发 `x-goog-api-key`）；再对每个声明了 `probe` 的客户端 POST 空 JSON：404/405 记为不存在，400/415/422 记为存在，401/403 记为凭据被拒，超时和 5xx 记为未知。非 Bearer 的凭据被拒时用 Bearer 再试一次，接受的写法记进该项的 `credential`。存在的客户端按 `protocol_clients.md` 的偏好顺序预选，派生客户端存在时不再选它的官方客户端；未知和被拒的标为“需要确认”。每个请求 5 秒、整次 30 秒封顶，超时报错并提示改用高级模式。探测结果不保存，实例创建后不再探测，刷新模型也不重跑。
+- **高级模式**：用户直接列出客户端，每项可写 base 模板和凭据形式；端点没有模型列表时可以手填模型名，作为实例的 `discovery` 快照保存。
+
+客户端列表之外的规则照常：没有渠道规则时用内置 `custom` 规则（`auto_server_defaults` 打开，`remove_features: ["web_search"]`），可以在实例规则或渠道预设里覆盖。
 
 ## 5. 模型规则
 
@@ -336,14 +346,14 @@ method exact key > api_type key > 实例客户端集合里的默认 operation
 没有任何映射命中时，在实例客户端集合的全部绑定里按各自声明的默认优先级 `default_priority` 收窄候选：
 
 - 有 discovery 的 `remote_methods` 时，先只保留其中列出的 operation。
-- 取最高的正分，跨客户端比较；最高分并列时只保留主客户端的绑定。例如自定义 OpenAI 实例的默认客户端是
+- 取最高的正分，跨客户端比较；最高分并列时，规则没指定客户端的模型先保留与模型原厂协议族（Model Driver 的 `protocol_family_id`，目前只有 `openai`、`claude`、`gemini` 三家填写）相同的客户端，再只保留主客户端的绑定。例如同时有 `openai-chat-completions` 和 `claude-messages` 的自定义实例，Claude 模型的 `llm` 落到 `claude-messages`，其它模型落到默认客户端。例如自定义 OpenAI 实例的默认客户端是
   `openai-responses` 时，`image.txt2img` 选 `openai-images/images.generate`（100），不选 `responses.create`（1）；
   `llm` 在 `responses.create` 与两个 Chat Completions 客户端之间同为 1 分，选主客户端的 `responses.create`。
 - `0` 表示该绑定一般只能被显式选中：只有所有候选都是 0 分时，主客户端上唯一的 0 分绑定才会被选中，
   其它客户端的 0 分绑定从不作为默认。例如 `openai-chat-completions` 的 `audio.asr` 是 0 分，SN 规则
   显式写 `openai-chat-completions/chat.completions.create` 才会用它做 ASR。
-- 仍然并列时，实例没有 Provider Rules 而使用协议族默认 Rules（§2.1）的，用其中的映射消除歧义；否则报
-  `multiple default operations`，要求 Provider 显式配置，不做猜测。
+- 仍然并列时，实例没有 Provider Rules 而使用协议族默认 Rules（§2.1）的，用其中的映射消除歧义；否则库存只滤除这一项能力
+  （`filtered_capabilities` 的 `reason: "ambiguous_binding"`，带上候选），实例不因此失败；要用它就在规则里显式写 operation，不做猜测。
 - 内置 Gemini 的取值是 `interactions.background`（30）> `models.predictLongRunning`（20）>
   `interactions.create`（10），前两者分属 `gemini-interactions` 与 `gemini-generate-content`。因此 Gemini
   官方 Provider 的视频在规则没写映射时落到 `gemini-generate-content/models.predictLongRunning`。

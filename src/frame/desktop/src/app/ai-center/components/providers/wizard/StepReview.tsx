@@ -27,7 +27,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
       label: `${t('aiCenter.wizard.operationBaseUrl', 'Operation base URL')} · ${operation}`,
       value: url,
     })),
-    { label: t('aiCenter.providers.adapter', 'Protocol adapter'), value: validation?.resolved_protocol_adapter_id ?? draft.protocol_adapter_id ?? t('aiCenter.wizard.detectedOnValidation', 'Detected during validation') },
+    { label: t('aiCenter.providers.adapter', 'Protocol adapter'), value: draft.protocol_adapters.length > 0 ? draft.protocol_adapters.map((adapter) => adapter.id).join(', ') : validation?.resolved_protocol_adapter_id ?? t('aiCenter.wizard.detectedOnValidation', 'Detected during validation') },
     ...(['region', 'workspace', 'account', 'policy_region'] as const)
       .filter((name) => Boolean(draft[name]) && draft[name] !== 'unknown')
       .map((name) => ({
@@ -36,7 +36,7 @@ export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PR
           : t(`aiCenter.wizard.${name}`, name),
         value: draft[name] ?? '-',
       })),
-    { label: t('aiCenter.providers.auth', 'Authentication'), value: draft.auth_mode === 'api_key' ? t('aiCenter.wizard.apiKey', 'API Key') : t('aiCenter.providers.dynamicLogin', 'Dynamic login') },
+    { label: t('aiCenter.providers.auth', 'Authentication'), value: draft.auth_mode !== 'api_key' ? t('aiCenter.providers.dynamicLogin', 'Dynamic login') : draft.api_key.trim() ? t('aiCenter.wizard.apiKey', 'API Key') : t('aiCenter.wizard.noKey', 'No key') },
     {
       label: t('aiCenter.providers.connection', 'Connection'),
       value: (

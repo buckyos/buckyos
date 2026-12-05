@@ -8,6 +8,7 @@
 //! `AICC_INVENTORY_SNAPSHOT_UPDATE=1` rewrites the golden file.
 
 use super::registry::{
+    test_protocol_clients,
     BuiltinProviderRegistry, BuiltinProviderRequest, CUSTOM_PROVIDER_PROFILE_ID,
 };
 use super::*;
@@ -32,6 +33,7 @@ fn catalog() -> std::sync::Arc<CatalogSnapshot> {
 
 fn discovered(id: &str) -> DiscoveredModel {
     DiscoveredModel {
+        match_id: None,
         provider_model_id: id.into(),
         api_types: None,
         supported_features: None,
@@ -137,7 +139,7 @@ fn profile_inventory_of(
     let binding = registry
         .resolve(BuiltinProviderRequest {
             provider_profile_id: profile_id,
-            protocol_adapter_id: &default_adapter,
+            protocol_clients: &test_protocol_clients(profile_id, &default_adapter),
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind,
             configured_inventory: None,
@@ -168,6 +170,7 @@ fn profile_inventory_of(
         provider_instance_name: "snap".into(),
         provider_profile_id: profile_id.into(),
         protocol_adapter_id: default_adapter,
+        protocol_clients: Vec::new(),
         base_url: connection.base_url,
         operation_base_urls: connection.operation_base_urls,
         credential: CredentialReference {
@@ -402,7 +405,7 @@ fn ratio_prices_need_the_pulled_price_items() {
     let binding = registry
         .resolve(BuiltinProviderRequest {
             provider_profile_id: "doubao",
-            protocol_adapter_id: "openai-responses",
+            protocol_clients: &[],
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,
@@ -412,6 +415,7 @@ fn ratio_prices_need_the_pulled_price_items() {
         provider_instance_name: "plan".into(),
         provider_profile_id: "doubao".into(),
         protocol_adapter_id: "openai-responses".into(),
+        protocol_clients: Vec::new(),
         base_url: "https://ark.cn-beijing.volces.com/api/v3".into(),
         operation_base_urls: BTreeMap::new(),
         credential: CredentialReference {
@@ -470,7 +474,7 @@ async fn builtin_provider_inventory_pricing_by_region() {
         let binding = registry
             .resolve(BuiltinProviderRequest {
                 provider_profile_id: profile_id,
-                protocol_adapter_id: &profile.default_protocol_adapter_id,
+                protocol_clients: &test_protocol_clients(profile_id, &profile.default_protocol_adapter_id),
                 auth_mode: ProviderAuthMode::ApiKey,
                 credential_kind: None,
                 configured_inventory: None,
@@ -517,7 +521,7 @@ async fn discovery_requests(
     let binding = registry
         .resolve(BuiltinProviderRequest {
             provider_profile_id: profile_id,
-            protocol_adapter_id: &default_adapter,
+            protocol_clients: &test_protocol_clients(profile_id, &default_adapter),
             auth_mode: ProviderAuthMode::ApiKey,
             credential_kind: None,
             configured_inventory: None,
@@ -599,6 +603,7 @@ async fn discovery_requests(
         provider_instance_name: "snap".into(),
         provider_profile_id: profile_id.into(),
         protocol_adapter_id: default_adapter,
+        protocol_clients: Vec::new(),
         base_url: format!("http://{address}{}", real.path()),
         operation_base_urls: BTreeMap::new(),
         credential: CredentialReference {
@@ -684,6 +689,7 @@ fn local_models_lose_what_their_engine_lacks_and_reach_their_clients() {
     let catalog = catalog();
     let registry = builtin_provider_registry(&catalog).unwrap();
     let local = |id: &str, unsupported: &[&str]| DiscoveredModel {
+        match_id: None,
         unsupported_features: unsupported.iter().map(|f| (*f).to_owned()).collect(),
         ..discovered(id)
     };
@@ -720,4 +726,82 @@ fn local_models_lose_what_their_engine_lacks_and_reach_their_clients() {
     assert_eq!(blind.api_types, vec![ApiType::Llm]);
     assert!(!blind.operations.contains_key("vision.caption"));
     assert!(blind.logical_mounts.iter().all(|mount| !mount.starts_with("vision")), "{:?}", blind.logical_mounts);
+}
+
+/// A gateway sends each model through its maker's own client and puts every recognized LLM into its tasks without
+/// rules; an alias matches through the ID its discovery reports for matching.
+#[test]
+fn gateways_route_each_family_to_its_own_client_and_join_tasks() {
+    let catalog = catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let models = |inventory: &ProviderInventorySnapshot| {
+        inventory
+            .models
+            .iter()
+            .map(|m| (m.provider_model_id.clone(), m.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let proxy = profile_inventory_of(&catalog, &registry, "cliproxyapi", None, None, Some(vec![
+        discovered("claude-sonnet-5"),
+        discovered("gemini-3.8-flash"),
+        discovered("gpt-6.2-sol"),
+        discovered("qwen3.8-max"),
+    ]));
+    let proxy = models(&proxy);
+    let llm = |id: &str| proxy[id].operations["llm"].clone();
+    assert_eq!(llm("claude-sonnet-5"), "claude-messages/messages.create");
+    assert_eq!(llm("gemini-3.8-flash"), "gemini-generate-content/models.generateContent");
+    assert_eq!(llm("gpt-6.2-sol"), "openai-responses/responses.create");
+    assert_eq!(llm("qwen3.8-max"), "openai-responses/responses.create");
+    assert!(proxy
+        .values()
+        .all(|model| model.server_default_auto && !model.capabilities.contains_key("web_search")));
+
+    let alias = DiscoveredModel {
+        match_id: Some("anthropic/claude-sonnet-5".into()),
+        ..discovered("my-claude")
+    };
+    let gateway = profile_inventory_of(&catalog, &registry, "litellm", None, None, Some(vec![alias]));
+    let claude = &models(&gateway)["my-claude"];
+    assert_eq!(
+        (claude.model_driver_id.as_str(), claude.origin_model_id.as_str()),
+        ("claude", "claude-sonnet-5")
+    );
+    assert_eq!(claude.operations["llm"], "claude-messages/messages.create");
+    let tasks = crate::service::builtin_registry_for_test(&catalog, &[gateway.as_model_inventory()]);
+    let chat = tasks
+        .resolve_candidates("llm.chat", ApiType::Llm)
+        .unwrap()
+        .candidates;
+    assert_eq!(chat.len(), 1);
+    assert_eq!(chat[0].model.exact_model.as_str(), "my-claude@snap");
+
+    let tagged = DiscoveredModel {
+        match_id: Some("qwen3.8-27b".into()),
+        ..discovered("qwen3.8:27b")
+    };
+    let latest = DiscoveredModel {
+        match_id: Some("qwen3.8-27b".into()),
+        ..discovered("qwen3.8-27b:latest")
+    };
+    let local = profile_inventory_of(&catalog, &registry, "ollama", None, None, Some(vec![tagged, latest]));
+    let local_models = models(&local);
+    let tagged = &local_models["qwen3.8-27b"];
+    assert_eq!(tagged.origin_model_id, "qwen3.8-27b");
+    assert_eq!(tagged.upstream_model_id.as_deref(), Some("qwen3.8:27b"));
+    assert_eq!(
+        local_models["qwen3.8-27b-latest"].upstream_model_id.as_deref(),
+        Some("qwen3.8-27b:latest")
+    );
+    let tasks = crate::service::builtin_registry_for_test(&catalog, &[local.as_model_inventory()]);
+    let chat = tasks
+        .resolve_candidates("llm.chat", ApiType::Llm)
+        .unwrap()
+        .candidates;
+    assert_eq!(
+        chat.iter()
+            .map(|candidate| candidate.model.exact_model.as_str())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["qwen3.8-27b-latest@snap", "qwen3.8-27b@snap"])
+    );
 }

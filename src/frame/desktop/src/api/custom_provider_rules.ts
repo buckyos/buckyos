@@ -124,16 +124,16 @@ export function providerRulesFile(draft: CustomRulesDraft): RuleObject {
 export function parseProviderRulesFile(source: string, base?: CustomRulesDraft): CustomRulesDraft {
   const catalog = ruleObject(JSON.parse(source))
   const fields = ['format', 'schema_version', 'schema_revision', 'provider_profile_id',
-    'reported_cost', 'custom_provider_adapters', 'static_inventory_models', 'model_driver_overrides',
-    'model_driver_vendor_prefixes', 'server_default_routes', 'supplemental_inventory_api_types', 'models', 'patterns', 'access_rules',
-    'variants']
+    'reported_cost', 'static_inventory_models', 'model_driver_overrides',
+    'model_driver_vendor_prefixes', 'server_default_routes', 'auto_server_defaults', 'discovered_variants',
+    'supplemental_inventory_api_types', 'models', 'patterns', 'access_rules', 'variants']
   if (catalog.format !== 'buckyos.aicc.provider-rules-catalog' || catalog.schema_version !== 1
-    || !Number.isInteger(catalog.schema_revision) || ![0, 1, 2].includes(Number(catalog.schema_revision))
+    || !Number.isInteger(catalog.schema_revision) || ![0, 1, 2, 3].includes(Number(catalog.schema_revision))
     || typeof catalog.provider_profile_id !== 'string' || !catalog.provider_profile_id.trim()
     || Object.keys(catalog).some((key) => !fields.includes(key))) {
     throw new Error('Invalid .provider.json rules catalog')
   }
-  for (const key of ['models', 'patterns', 'variants', 'access_rules', 'custom_provider_adapters', 'static_inventory_models', 'supplemental_inventory_api_types']) {
+  for (const key of ['models', 'patterns', 'variants', 'access_rules', 'static_inventory_models', 'supplemental_inventory_api_types']) {
     if (catalog[key] !== undefined && !Array.isArray(catalog[key])) throw new Error(`${key} must be an array`)
   }
   for (const key of ['model_driver_overrides', 'server_default_routes']) {
@@ -389,17 +389,15 @@ export function bindingLabel(value: string): string {
   return client ? `${client} · ${operation}` : operation
 }
 
+/** A custom instance lists its own clients; a Known Provider's come from its catalog entry. */
 export function providerProtocolClients(
-  config: { provider_profile_id: string; protocol_adapter_id: string },
-  catalog: Pick<ProviderSetupCatalog, 'providers' | 'protocol_families'> | null,
+  config: { provider_profile_id: string; protocol_adapter_id: string; protocol_adapters?: Array<{ id: string }> },
+  catalog: Pick<ProviderSetupCatalog, 'providers'> | null,
 ): string[] {
   const primary = config.protocol_adapter_id
   if (config.provider_profile_id === 'custom') {
-    const family = catalog?.protocol_families.find((option) => option.protocol_adapter_id === primary)?.protocol_family_id
-    const extras = (catalog?.protocol_families ?? [])
-      .filter((option) => family && option.protocol_family_id === family && option.protocol_adapter_id !== primary)
-      .map((option) => option.protocol_adapter_id)
-    return [primary, ...[...new Set(extras)].sort()]
+    const listed = (config.protocol_adapters ?? []).map((adapter) => adapter.id)
+    return listed.length > 0 ? listed : [primary]
   }
   const extras = catalog?.providers.find((profile) => profile.provider_profile_id === config.provider_profile_id)?.extra_protocol_adapters ?? []
   return [primary, ...extras.filter((id) => id !== primary)]

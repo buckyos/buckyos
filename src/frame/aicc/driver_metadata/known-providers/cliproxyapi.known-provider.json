@@ -1,0 +1,65 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 3,
+  "catalog_id": "cliproxyapi",
+  "providers": [
+    {
+      "provider_profile_id": "cliproxyapi",
+      "display_name": "CLIProxyAPI",
+      "base_url": "http://127.0.0.1:8317/v1",
+      "protocol_adapter_id": "openai-responses",
+      "extra_protocol_adapters": [
+        {
+          "id": "legacy-openai-chat-completions"
+        },
+        {
+          "id": "claude-messages",
+          "base_url": "{origin}"
+        },
+        {
+          "id": "gemini-generate-content",
+          "base_url": "{origin}/v1beta"
+        }
+      ],
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "cliproxyapi",
+      "credential": {
+        "kind": "bearer",
+        "required": false
+      },
+      "connection": {
+        "region": {
+          "mode": "unsupported"
+        },
+        "workspace": {
+          "mode": "unsupported"
+        },
+        "account": {
+          "mode": "unsupported"
+        }
+      },
+      "ui_hints": {
+        "category": "gateway",
+        "description": "CLIProxyAPI. Claude models use Messages and Gemini models use generateContent; other models use Responses.",
+        "base_url_template": "http://{host}:8317/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": false,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "unsupported"
+          },
+          "workspace": {
+            "mode": "unsupported"
+          },
+          "account": {
+            "mode": "unsupported"
+          }
+        }
+      }
+    }
+  ]
+}

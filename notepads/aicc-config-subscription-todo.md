@@ -740,7 +740,7 @@ owner 11-28：“旧 TODO 可以结合现有实现整体过一下，很多流程
 | [用户策略与 Credit](aicc-user-policy-credit-todo.md)（`413814fe1` 已实施，`4a823aa86` 拆成定义和分配、去掉默认策略） | 管理员给 Zone 内用户定价走它的价目表（N3）；它的单价来源第 3 种用 Provider 成本，删除静态价格、以及第一次拉取之前没有比例价，会让一批模型对按 Provider 成本计费的用户不可用，新 Zone 也不再默认免费；它计划复用本单的相对价格（“某价格组的 1.0 = N Credit”）；AICC 存储现在是版本 6 | §7.3 算价纯函数、§7.6 第 3 条、§7.7；`generation_floor` 代替再升存储版本（§6.2） |
 | [旧 PR 回收](aicc-stale-pr-salvage-todo.md)（11-28 立项，未实施） | 价格数据全部归本单；它交过来 `Pricing` 的视频 token 维度、token 计价带附加费、OpenRouter 按次费；Provider 报的费用折算成 Credit、走 Provider 级 `reported_cost`（它的 B2-8），本单保留这个声明 | §1.2、§6.1、§7.3、§7.4、A7 |
 | [协议客户端](aicc-provider-protocol-client-todo.md) | 目标第 7 条“除 API 类型和协议客户端外都靠配置更新”的通道就是本单；fal 价格地址在它的 P1-11 | §1.2、§7.5 |
-| [自定义 Provider 自动探测](aicc-custom-provider-auto-probe-todo.md) | custom Provider 默认没有价格（P8）；探测结果写进实例配置，不走订阅；实例规则体也不再带 `revision_seq` | §6.1、§6.4 |
+| [自定义 Provider 自动探测](done/aicc-custom-provider-auto-probe-todo.md) | custom Provider 默认没有价格（P8）；探测结果写进实例配置，不走订阅；实例规则体也不再带 `revision_seq` | §6.1、§6.4 |
 | [AICC 当另一个 AICC 的 Provider](aicc-zone-aicc-provider-todo.md) | 上游 AICC 的价格经 discovery 以 `credit:<上游主机>` 币种到达下游（它的 §4.11），属于本单 §7.4 的第 1 种来源；管理员定价的设计在它和 Credit 那边（N3） | §7.1、§7.4 |
 
 ## 16. 实施记录（2026-11-29）

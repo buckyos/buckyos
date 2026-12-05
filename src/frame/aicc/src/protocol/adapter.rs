@@ -164,10 +164,85 @@ pub(crate) struct AdapterDescriptor {
     pub interface_generation: String,
     pub base_adapter_id: Option<String>,
     pub status: AdapterStatus,
-    pub probe_priority: u32,
-    pub probe_path: Option<String>,
+    /// Custom Provider instances may list this client.
+    pub custom_provider_selectable: bool,
+    /// The client's base URL when a Provider names no template for it:
+    /// `{base}` is the instance base URL, `{origin}` its scheme and host.
+    pub default_base_url: String,
+    /// How `provider.probe` checks that an endpoint serves this client.
+    pub probe: Option<AdapterProbe>,
     pub credential: AdapterCredentialContract,
     pub operations: BTreeMap<String, OperationDescriptor>,
+}
+
+/// The base URL every client uses unless it declares another.
+pub(crate) const DEFAULT_CLIENT_BASE_URL: &str = "{base}";
+
+/// The probe of one client: a POST with an empty JSON object to `path`
+/// below `base_url` (a client base template). The empty body never reaches
+/// inference, so it costs nothing; the status tells whether the route exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AdapterProbe {
+    pub base_url: String,
+    pub path: String,
+}
+
+impl AdapterProbe {
+    pub(crate) fn new(base_url: &str, path: &str) -> Self {
+        Self {
+            base_url: base_url.to_owned(),
+            path: path.to_owned(),
+        }
+    }
+}
+
+/// Renders a client base URL template against an instance base URL.
+pub(crate) fn render_client_base_url(template: &str, base_url: &str) -> ProtocolResultValue<String> {
+    let base = reqwest::Url::parse(base_url)
+        .map_err(|_| ProtocolError::invalid_configuration("provider base URL is invalid"))?;
+    let origin = base.origin().ascii_serialization();
+    let rendered = template
+        .replace("{base}", base_url.trim_end_matches('/'))
+        .replace("{origin}", &origin);
+    validate_client_base_url_template(template)?;
+    let url = reqwest::Url::parse(&rendered).map_err(|_| {
+        ProtocolError::invalid_configuration("client base URL template renders an invalid URL")
+    })?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.cannot_be_a_base()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ProtocolError::invalid_configuration(
+            "client base URL must be an http(s) URL without credentials, query, or fragment",
+        ));
+    }
+    Ok(rendered.trim_end_matches('/').to_owned())
+}
+
+/// A client base URL template starts with `{base}`, `{origin}`, or an
+/// absolute http(s) URL, and has no other placeholder.
+pub(crate) fn validate_client_base_url_template(template: &str) -> ProtocolResultValue<()> {
+    let rest = if let Some(rest) = template.strip_prefix("{base}") {
+        rest
+    } else if let Some(rest) = template.strip_prefix("{origin}") {
+        rest
+    } else if template.starts_with("http://") || template.starts_with("https://") {
+        template
+    } else {
+        return Err(ProtocolError::invalid_configuration(
+            "client base URL template must start with `{base}`, `{origin}`, or http(s)://",
+        ));
+    };
+    if rest.contains(['{', '}', '?', '#']) || (!rest.is_empty() && !rest.starts_with('/') && rest != template)
+    {
+        return Err(ProtocolError::invalid_configuration(
+            "client base URL template may only append a path to `{base}` or `{origin}`",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -205,18 +280,22 @@ impl AdapterDescriptor {
                 ));
             }
         }
-        if self.probe_path.as_ref().is_some_and(|path| {
-            path.is_empty()
-                || path.starts_with('/')
-                || path.contains('?')
-                || path.contains('#')
-                || path
+        validate_client_base_url_template(&self.default_base_url)?;
+        if let Some(probe) = &self.probe {
+            validate_client_base_url_template(&probe.base_url)?;
+            if probe.path.is_empty()
+                || probe.path.starts_with('/')
+                || probe.path.contains('?')
+                || probe.path.contains('#')
+                || probe
+                    .path
                     .split('/')
                     .any(|segment| segment.is_empty() || segment == "..")
-        }) {
-            return Err(ProtocolError::invalid_configuration(
-                "adapter probe path must be a safe relative path",
-            ));
+            {
+                return Err(ProtocolError::invalid_configuration(
+                    "adapter probe path must be a safe relative path",
+                ));
+            }
         }
         if self.operations.is_empty() {
             return Err(ProtocolError::invalid_configuration(
@@ -1148,83 +1227,6 @@ impl CodecRegistry {
         self.adapters.values()
     }
 
-    pub(crate) fn adapters_for_family<'a>(
-        &'a self,
-        protocol_family_id: &'a str,
-    ) -> impl Iterator<Item = &'a AdapterDescriptor> + 'a {
-        self.adapters
-            .values()
-            .filter(move |adapter| adapter.protocol_family_id == protocol_family_id)
-    }
-
-    pub(crate) fn probe_candidates(
-        &self,
-        protocol_family_id: &str,
-    ) -> ProtocolResultValue<Vec<String>> {
-        let mut candidates = self
-            .adapters_for_family(protocol_family_id)
-            .filter(|adapter| adapter.base_adapter_id.is_none())
-            .filter(|adapter| adapter.probe_path.is_some())
-            .map(|adapter| (adapter.probe_priority, adapter.protocol_adapter_id.clone()))
-            .collect::<Vec<_>>();
-        candidates.sort();
-        if candidates.is_empty() {
-            return Err(ProtocolError::new(
-                super::ProtocolErrorKind::UnknownAdapter,
-                format!("protocol family `{protocol_family_id}` has no probeable adapter"),
-            ));
-        }
-        Ok(candidates
-            .into_iter()
-            .map(|(_, adapter_id)| adapter_id)
-            .collect())
-    }
-
-    pub(crate) fn resolve_adapter_id(
-        &self,
-        protocol_family_id: Option<&str>,
-        protocol_adapter_id: Option<&str>,
-        default_adapter_id: Option<&str>,
-    ) -> ProtocolResultValue<String> {
-        if let Some(adapter_id) = protocol_adapter_id {
-            let adapter = self.adapter(adapter_id).ok_or_else(|| {
-                ProtocolError::new(
-                    super::ProtocolErrorKind::UnknownAdapter,
-                    format!("protocol adapter `{adapter_id}` is not registered"),
-                )
-            })?;
-            if protocol_family_id.is_some_and(|family_id| family_id != adapter.protocol_family_id) {
-                return Err(ProtocolError::invalid_configuration(format!(
-                    "protocol adapter `{adapter_id}` does not belong to family `{}`",
-                    protocol_family_id.unwrap_or_default()
-                )));
-            }
-            return Ok(adapter_id.to_owned());
-        }
-
-        if let Some(family_id) = protocol_family_id {
-            if let Some(default_id) = default_adapter_id {
-                if self
-                    .adapter(default_id)
-                    .is_some_and(|adapter| adapter.protocol_family_id == family_id)
-                {
-                    return Ok(default_id.to_owned());
-                }
-            }
-            return Ok(self.probe_candidates(family_id)?.remove(0));
-        }
-
-        default_adapter_id
-            .filter(|adapter_id| self.adapter(adapter_id).is_some())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                ProtocolError::new(
-                    super::ProtocolErrorKind::UnknownAdapter,
-                    "provider adapter cannot be resolved without a family, adapter, or registered default",
-                )
-            })
-    }
-
     fn registered(
         &self,
         adapter_id: &str,
@@ -1855,8 +1857,9 @@ mod tests {
             interface_generation: "v1".to_string(),
             base_adapter_id: None,
             status: AdapterStatus::Stable,
-            probe_priority: 0,
-            probe_path: Some("probe".to_owned()),
+            custom_provider_selectable: false,
+            default_base_url: DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: Some(AdapterProbe::new(DEFAULT_CLIENT_BASE_URL, "probe")),
             credential: AdapterCredentialContract::bearer(),
             operations: BTreeMap::from([(operation.operation_id.clone(), operation)]),
         }
@@ -1997,93 +2000,6 @@ mod tests {
             ],
         );
         assert!(duplicate.validate().is_err());
-    }
-
-    #[test]
-    fn adapter_resolution_honors_family_and_rejects_cross_family_adapter() {
-        let operation = operation(
-            "interactions.create",
-            vec![OperationBinding::new(
-                ApiType::Llm,
-                [ExecutionMode::Immediate],
-            )],
-        );
-        let mut registry = CodecRegistry::default();
-        registry
-            .register(
-                adapter("test-default", operation.clone()),
-                vec![Arc::new(FakeCodec {
-                    descriptor: operation.clone(),
-                    api_type: ApiType::Llm,
-                })],
-            )
-            .unwrap();
-        let mut other = adapter("other-default", operation.clone());
-        other.protocol_family_id = "other".to_string();
-        registry
-            .register(
-                other,
-                vec![Arc::new(FakeCodec {
-                    descriptor: operation,
-                    api_type: ApiType::Llm,
-                })],
-            )
-            .unwrap();
-
-        assert_eq!(
-            registry
-                .resolve_adapter_id(Some("test"), None, Some("test-default"))
-                .unwrap(),
-            "test-default"
-        );
-        assert!(registry
-            .resolve_adapter_id(Some("test"), Some("other-default"), None)
-            .is_err());
-    }
-
-    #[test]
-    fn probe_candidates_use_priority_and_exclude_provider_dialects() {
-        let operation = operation(
-            "interactions.create",
-            vec![OperationBinding::new(
-                ApiType::Llm,
-                [ExecutionMode::Immediate],
-            )],
-        );
-        let mut registry = CodecRegistry::default();
-        let mut current = adapter("current", operation.clone());
-        current.probe_priority = 0;
-        registry
-            .register(
-                current,
-                vec![Arc::new(FakeCodec {
-                    descriptor: operation.clone(),
-                    api_type: ApiType::Llm,
-                })],
-            )
-            .unwrap();
-        let mut legacy = adapter("legacy", operation.clone());
-        legacy.probe_priority = 100;
-        registry
-            .register(
-                legacy,
-                vec![Arc::new(FakeCodec {
-                    descriptor: operation.clone(),
-                    api_type: ApiType::Llm,
-                })],
-            )
-            .unwrap();
-        let mut dialect = adapter("vendor-dialect", operation);
-        dialect.base_adapter_id = Some("current".to_owned());
-        dialect.probe_priority = 1;
-        registry
-            .register_derived(dialect, CodecRegistration::default())
-            .unwrap();
-
-        assert_eq!(
-            registry.probe_candidates("test").unwrap(),
-            vec!["current", "legacy"]
-        );
     }
 
     #[test]

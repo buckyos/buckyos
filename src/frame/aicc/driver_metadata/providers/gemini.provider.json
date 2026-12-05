@@ -3,7 +3,6 @@
   "schema_version": 1,
   "schema_revision": 2,
   "provider_profile_id": "gemini",
-  "custom_provider_adapters": ["gemini-generate-content"],
   "models": [
     {
       "id": "gemini-4-argon",

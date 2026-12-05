@@ -49,6 +49,10 @@ pub(crate) struct ModelDriverCatalog {
     pub schema_version: u32,
     pub schema_revision: u32,
     pub model_driver_id: String,
+    /// The protocol family of the model maker's own API (`openai`, `claude`,
+    /// `gemini`); a tie between an instance's clients goes to that family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_family_id: Option<String>,
     #[serde(default)]
     pub required_features: Vec<String>,
     #[serde(default)]
@@ -651,8 +655,6 @@ pub(crate) struct ProviderRulesCatalog {
     pub provider_profile_id: String,
     #[serde(default)]
     pub reported_cost: Option<ReportedCostPolicy>,
-    #[serde(default)]
-    pub custom_provider_adapters: Vec<String>,
     /// Variants are the ones the channel's discovery lists and carry no
     /// provider options: the channel resolves them itself (another AICC).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -668,6 +670,10 @@ pub(crate) struct ProviderRulesCatalog {
     pub model_driver_vendor_prefixes: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub server_default_routes: BTreeMap<String, BTreeSet<String>>,
+    /// Recognized LLMs without an entry in `server_default_routes` join the
+    /// tasks their specifications mount in, with endpoint defaults.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_server_defaults: bool,
     #[serde(default)]
     pub supplemental_inventory_api_types: BTreeSet<String>,
     #[serde(default)]
@@ -1029,6 +1035,10 @@ pub(crate) struct KnownProvider {
     pub base_url: String,
     /// The default protocol client.
     pub protocol_adapter_id: String,
+    /// The default client's base URL template; the client's own default
+    /// (normally `{base}`) when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_adapter_base_url: Option<String>,
     /// Further protocol clients this Provider's rules may bind, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_protocol_adapters: Vec<KnownProviderProtocolAdapter>,
@@ -1047,14 +1057,30 @@ pub(crate) struct KnownProvider {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credential_variants: Vec<ProviderCredentialDescriptor>,
     pub connection: ProviderConnectionSchema,
+    /// How `provider.probe` recognizes this software at an endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software_signature: Option<SoftwareSignature>,
     #[serde(default)]
     pub ui_hints: BTreeMap<String, Value>,
+}
+
+/// A GET of `url` (a client base URL template) whose JSON answer has a
+/// value at `json_pointer`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SoftwareSignature {
+    pub url: String,
+    pub json_pointer: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KnownProviderProtocolAdapter {
     pub id: String,
+    /// The client's base URL template: `{base}` is the instance base URL,
+    /// `{origin}` its scheme and host, or an absolute URL for another host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     /// How the instance secret is presented to this client; the client's
     /// own credential contract when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1076,6 +1102,19 @@ pub(crate) struct ProviderCredentialDescriptor {
     pub kind: ProviderCredentialKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_name: Option<String>,
+    /// `false`: an instance may have no credential, and then sends no
+    /// authentication header (a local inference server). Only the Provider's
+    /// own `credential` may say so.
+    #[serde(default = "credential_required", skip_serializing_if = "is_required")]
+    pub required: bool,
+}
+
+fn credential_required() -> bool {
+    true
+}
+
+fn is_required(required: &bool) -> bool {
+    *required
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1119,6 +1158,7 @@ pub(crate) struct ResolvedProviderConfiguration {
     pub credential_variants: Vec<ProviderCredentialDescriptor>,
     pub connection: ProviderConnectionSchema,
     pub protocol_adapter_id: String,
+    pub protocol_adapter_base_url: Option<String>,
     pub extra_protocol_adapters: Vec<KnownProviderProtocolAdapter>,
     pub state_namespace: Option<String>,
     pub discovery_behavior_id: String,

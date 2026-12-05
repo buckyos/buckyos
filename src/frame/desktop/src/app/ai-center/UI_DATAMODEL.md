@@ -10,7 +10,7 @@ AI Center management and inference use `/kapi/aicc`. Playground local files use 
 interface ProviderSetupCatalog {
   generation: number // the metadata generation the catalog was built from
   providers: KnownProviderProfile[]
-  protocol_families: ProtocolFamilyOption[]
+  protocol_clients: ProtocolClientOption[] // custom-selectable clients with their default_base_url
 }
 
 interface WizardDraft {
@@ -19,14 +19,18 @@ interface WizardDraft {
   display_name: string
   base_url: string
   operation_base_urls: Record<string, string>
-  protocol_family_id: string | null
-  protocol_adapter_id?: string
+  protocol_adapters: { id: string; base_url?: string; credential?: { kind: 'bearer' | 'named_header'; header_name?: string } }[]
+  custom_mode?: 'probe' | 'advanced'
+  probe?: ProviderProbeResult // the last provider.probe of base_url + api_key
+  probe_confirmed?: boolean
+  manual_models?: string[]
   region?: string
   workspace?: string
   account?: string
   policy_region?: string
   auth_mode: 'api_key' | 'dynamic_login'
   api_key: string
+  credential_optional?: boolean
   auto_sync_models: boolean
   discovery_behavior_id?: string
   selectable_inventory_models?: string[]
@@ -34,7 +38,7 @@ interface WizardDraft {
 }
 ```
 
-`provider_profile_id`, `protocol_adapter_id`, `base_url`, and `operation_base_urls` are contract fields. `protocol_adapter_id` is written only for custom providers; AICC ignores it for a Known Provider, whose protocol clients come from its catalog entry: the default `protocol_adapter_id` followed by the ordered `extra_protocol_adapters` (`KnownProviderProfile.extra_protocol_adapters`). `operation_base_urls` maps an operation such as `tts.unidirectional` to the endpoint used instead of the provider's default `base_url`. `ui_hints` is extensible. `display_name` is UI-only. For built-in profiles the protocol clients, default URLs, and optional/required region, workspace, and account fields are selected by the catalog. The UI presents `base_url` as an editable combobox backed by catalog `region_base_urls`: its independent dropdown always shows every configured endpoint regardless of the current text; selecting one updates both `base_url` and `region`, while a custom URL sets `region` to `unknown`. Each `operation_base_urls` value uses the same editable-combobox behavior and at minimum lists its configured default so it can be restored after manual editing. Optional workspace/account fields are shown and become required only when the selected base or operation URL contains the corresponding placeholder. The catalog region `default_value` is the broadest applicable endpoint and is selected initially; even a single configured endpoint remains available as a reset choice. `policy_region` is the separate residence/account-policy dimension and never changes a URL. Custom providers expose an editable, required `base_url` and explicitly select `protocol_family_id` plus `protocol_adapter_id`, the instance's default client; the instance also uses every other custom-selectable client of the same family. Each custom-selectable client (OpenAI Responses, Chat Completions, Embeddings, Images, Audio, Videos, Claude Messages, Gemini generateContent) is a separate choice; validation does not probe for an adapter. The optional advanced section is the final Connection field and only selects Channel preset rules. Detailed alias/task/protocol/effort/price edits belong to the PC-only Provider rules tab; the wizard leaves hidden overrides unset so the selected catalog supplies them.
+`provider_profile_id`, `protocol_adapters`, `base_url`, and `operation_base_urls` are contract fields. `protocol_adapters` is written only for custom providers; a Known Provider's protocol clients come from its catalog entry: the default `protocol_adapter_id` followed by the ordered `extra_protocol_adapters` (`KnownProviderProfile.extra_protocol_adapters`). `operation_base_urls` maps an operation such as `tts.unidirectional` to the endpoint used instead of the provider's default `base_url`. `ui_hints` is extensible. `display_name` is UI-only. For built-in profiles the protocol clients, default URLs, and optional/required region, workspace, and account fields are selected by the catalog. The UI presents `base_url` as an editable combobox backed by catalog `region_base_urls`: its independent dropdown always shows every configured endpoint regardless of the current text; selecting one updates both `base_url` and `region`, while a custom URL sets `region` to `unknown`. Each `operation_base_urls` value uses the same editable-combobox behavior and at minimum lists its configured default so it can be restored after manual editing. Optional workspace/account fields are shown and become required only when the selected base or operation URL contains the corresponding placeholder. The catalog region `default_value` is the broadest applicable endpoint and is selected initially; even a single configured endpoint remains available as a reset choice. `policy_region` is the separate residence/account-policy dimension and never changes a URL. The Add Provider page groups the catalog by `ui_hints.category` (cloud providers, self-hosted and gateways) and ends with the custom “other compatible endpoint” card. A custom provider has an editable, required `base_url`, an optional key, and an explicit ordered client list, the first being the default; the instance uses exactly those clients. Probe mode (the default) calls `provider.probe` with the Base URL and key and shows each client's status (`present`, `unauthorized`, `absent`, `unknown`) with its HTTP evidence; present clients are preselected, unknown or refused ones are marked “Needs confirmation” and must be acknowledged before the draft is valid, and a recognized gateway offers to switch to its Profile, keeping the Base URL and key. Editing the Base URL or key discards the probe. Advanced mode lists the clients by hand from `protocol_clients`, each with an optional base template (`{base}`, `{origin}`) and credential form, plus model names for an endpoint without a model list, sent as the `discovery` snapshot. Both modes produce the same `protocol_adapters`. A custom instance's client list is read-only afterwards: changing it means deleting and adding the Provider again. The optional advanced section is the final Connection field and only selects Channel preset rules. Detailed alias/task/protocol/effort/price edits belong to the PC-only Provider rules tab; the wizard leaves hidden overrides unset so the selected catalog supplies them.
 
 Profiles may declare `ui_hints.selectable_inventory_models` — an ordered `[{ id, label }]` list — when account entitlement cannot be inferred reliably. The Wizard inserts a **Models** step between *Connection* and *Validation* and lists every entry pre-selected, with select-all/clear shortcuts. For `catalog-only` profiles the reviewed subset is written to `instance_rules.enabled_inventory_models`, so only selected static models join the inventory. For profiles with live discovery, unselected entries are written to `instance_rules.exclude_models`; `enabled_inventory_models` is omitted so first-party and other discovered models outside the selectable list remain published. Profiles without `ui_hints.selectable_inventory_models` skip the step entirely.
 
@@ -109,8 +113,9 @@ API Token creation sends the selected `policy_id` and billing `kind` to `api_tok
 | UI field | Method | Backend field |
 | --- | --- | --- |
 | Known provider profiles | `provider.catalog` | `providers[]` |
-| Custom protocol families | `protocol_adapter.list` | `adapters[custom_provider_selectable=true]`, identified by `protocol_adapter_id` |
-| Provider protocol clients | `provider.list` + `provider.catalog` / `protocol_adapter.list` | instance `protocol_adapter_id` (effective default) followed by the Known Provider's `extra_protocol_adapters`, or for a custom instance the other selectable clients of its family sorted by ID |
+| Custom protocol clients | `protocol_adapter.list` | `adapters[custom_provider_selectable=true]`, identified by `protocol_adapter_id`, with `default_base_url` |
+| Custom endpoint probe | `provider.probe` | `base_url`, `credentials` → `recognized`, `families`, `clients`, `protocol_adapters`, `needs_confirmation`; nothing is stored |
+| Provider protocol clients | `provider.list` + `provider.catalog` / `protocol_adapter.list` | instance `protocol_adapter_id` (effective default) followed by the Known Provider's `extra_protocol_adapters`, or a custom instance's `protocol_adapters` in order |
 | Provider instances | `provider.list` | `providers[]` |
 | Provider revision | `provider.list` | `settings_revision` |
 | Provider credential/status update | `provider.update` | typed update request |
@@ -233,4 +238,4 @@ Imported JSON and builtin presets obtain per-model resolved rules through provid
 
 Provider files use the existing variants array exclusively. Model-specific effort changes are held only in local draft state, then serialized to variants with match.provider_model_id; the edited endpoint is excluded from inherited shared rules using existing match conditions. Preview/export/save never emit model_variants, and file import rejects it. Imported built-in variants are preserved unchanged until a model’s efforts are edited. Complex provider-model glob conditions that cannot be narrowed losslessly require editing the match in JSON instead of silently changing other models.
 
-The file audit round-trips every original top-level field of all 15 builtin provider catalogs with unchanged JSON values and nested structure. Runtime management returns the saved source catalog (or explicitly bound preset) without rewriting provider_profile_id or custom_provider_adapters. Absent task mappings do not insert an empty server_default_routes field; this field is an explicit optional schema extension, not an operation mapping. Prices retain per-token units and raw numeric values. Catalogs carry no `revision_seq` (the item's `iat` in the configuration subscription replaced it); the importer rejects a file that still has one, as AICC does.
+The file audit round-trips every original top-level field of every builtin provider catalog with unchanged JSON values and nested structure. Runtime management returns the saved source catalog (or explicitly bound preset) without rewriting provider_profile_id. Absent task mappings do not insert an empty server_default_routes field; this field is an explicit optional schema extension, not an operation mapping. Prices retain per-token units and raw numeric values. Catalogs carry no `revision_seq` (the item's `iat` in the configuration subscription replaced it); the importer rejects a file that still has one, as AICC does.

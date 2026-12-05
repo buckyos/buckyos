@@ -1,8 +1,9 @@
 {
   "format": "buckyos.aicc.model-driver-catalog",
   "schema_version": 2,
-  "schema_revision": 1,
+  "schema_revision": 2,
   "model_driver_id": "openai",
+  "protocol_family_id": "openai",
   "specs": [
     {"id": "gpt-nano"},
     {"id": "gpt-mini"},

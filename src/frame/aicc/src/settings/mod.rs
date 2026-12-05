@@ -7,8 +7,9 @@ use crate::catalog::{
 use crate::error::SettingsError;
 use async_trait::async_trait;
 use buckyos_api::{
-    AiccRouteOverlay, ProviderAuthSettings, ProviderCredential, ProviderCredentials,
-    ProviderDiscoverySettings, ProviderInstanceRules, ProviderInstanceType,
+    AiccRouteOverlay, ProviderAuthSettings, ProviderCredential, ProviderCredentialKind,
+    ProviderCredentials, ProviderDiscoverySettings, ProviderInstanceRules, ProviderInstanceType,
+    ProviderProtocolAdapter,
 };
 
 mod metadata_feed;
@@ -55,12 +56,10 @@ pub(crate) struct ProviderSettings {
     pub provider_instance_name: String,
     pub provider_type: ProviderInstanceType,
     pub provider_profile_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_family_id: Option<String>,
-    /// A custom instance's default protocol client. A Known Provider's clients
-    /// come from its catalog entry, so the field is ignored for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_adapter_id: Option<String>,
+    /// A custom instance's protocol clients, the default one first. A Known
+    /// Provider's clients come from its catalog entry, so it has none here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocol_adapters: Vec<ProviderProtocolAdapter>,
     pub base_url: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub operation_base_urls: BTreeMap<String, String>,
@@ -106,8 +105,7 @@ impl fmt::Debug for ProviderSettings {
             .field("provider_instance_name", &self.provider_instance_name)
             .field("provider_type", &self.provider_type)
             .field("provider_profile_id", &self.provider_profile_id)
-            .field("protocol_family_id", &self.protocol_family_id)
-            .field("protocol_adapter_id", &self.protocol_adapter_id)
+            .field("protocol_adapters", &self.protocol_adapters)
             .field("base_url", &self.base_url)
             .field("operation_base_urls", &self.operation_base_urls)
             .field("credentials", &"<redacted>")
@@ -209,19 +207,7 @@ impl ProviderSettings {
     fn validate(&self) -> Result<(), SettingsError> {
         validate_id("provider_instance_name", &self.provider_instance_name)?;
         validate_id("provider_profile_id", &self.provider_profile_id)?;
-        if let Some(protocol_family_id) = &self.protocol_family_id {
-            validate_id("protocol_family_id", protocol_family_id)?;
-        }
-        match &self.protocol_adapter_id {
-            Some(protocol_adapter_id) => validate_id("protocol_adapter_id", protocol_adapter_id)?,
-            None if self.provider_profile_id == "custom" => {
-                return Err(SettingsError::InvalidField {
-                    field: "protocol_adapter_id",
-                    reason: "custom providers require a protocol adapter".into(),
-                })
-            }
-            None => {}
-        }
+        validate_protocol_adapters(&self.provider_profile_id, &self.protocol_adapters)?;
         if let Some(provider_rules_id) = &self.provider_rules_id {
             validate_id("provider_rules_id", provider_rules_id)?;
         }
@@ -248,11 +234,27 @@ impl ProviderSettings {
                 reason: "must not contain credentials, query, or fragment".into(),
             });
         }
-        if self.credentials.is_empty() {
+        self.validate_credentials()?;
+        if self.timeout_ms == Some(0) {
             return Err(SettingsError::InvalidField {
-                field: "credentials",
-                reason: "must not be empty".into(),
+                field: "timeout_ms",
+                reason: "must be greater than zero".into(),
             });
+        }
+        Ok(())
+    }
+
+    /// No credential at all (and no `auth`) is an anonymous instance; whether
+    /// its Provider allows that is checked when it starts.
+    fn validate_credentials(&self) -> Result<(), SettingsError> {
+        if self.credentials.is_empty() {
+            if self.auth.is_some() {
+                return Err(SettingsError::InvalidField {
+                    field: "credentials",
+                    reason: "must not be empty when auth is configured".into(),
+                });
+            }
+            return Ok(());
         }
         if self
             .credentials
@@ -292,12 +294,6 @@ impl ProviderSettings {
                 }
             }
         }
-        if self.timeout_ms == Some(0) {
-            return Err(SettingsError::InvalidField {
-                field: "timeout_ms",
-                reason: "must be greater than zero".into(),
-            });
-        }
         Ok(())
     }
 }
@@ -308,6 +304,54 @@ fn validate_nonempty(field: &'static str, value: &str) -> Result<(), SettingsErr
             field,
             reason: "must not be empty".into(),
         });
+    }
+    Ok(())
+}
+
+fn validate_protocol_adapters(
+    provider_profile_id: &str,
+    protocol_adapters: &[ProviderProtocolAdapter],
+) -> Result<(), SettingsError> {
+    let custom = provider_profile_id == crate::provider::CUSTOM_PROVIDER_PROFILE_ID;
+    if custom && protocol_adapters.is_empty() {
+        return Err(SettingsError::InvalidField {
+            field: "protocol_adapters",
+            reason: "custom providers require at least one protocol client".into(),
+        });
+    }
+    if !custom && !protocol_adapters.is_empty() {
+        return Err(SettingsError::InvalidField {
+            field: "protocol_adapters",
+            reason: "only custom providers list their protocol clients".into(),
+        });
+    }
+    let mut ids = BTreeSet::new();
+    for client in protocol_adapters {
+        validate_id("protocol_adapters", &client.id)?;
+        if !ids.insert(client.id.as_str()) {
+            return Err(SettingsError::InvalidField {
+                field: "protocol_adapters",
+                reason: format!("protocol client `{}` is listed twice", client.id),
+            });
+        }
+        if let Some(template) = &client.base_url {
+            crate::protocol::validate_client_base_url_template(template).map_err(|error| {
+                SettingsError::InvalidField {
+                    field: "protocol_adapters",
+                    reason: error.to_string(),
+                }
+            })?;
+        }
+        if let Some(credential) = &client.credential {
+            let named = credential.kind == ProviderCredentialKind::NamedHeader;
+            if named != credential.header_name.as_deref().is_some_and(|name| !name.trim().is_empty()) {
+                return Err(SettingsError::InvalidField {
+                    field: "protocol_adapters",
+                    reason: "a header name is required for, and only valid for, named_header credentials"
+                        .into(),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -652,7 +696,6 @@ mod tests {
             "provider_instance_name": name,
             "provider_type": "cloud_api",
             "provider_profile_id": "openai",
-            "protocol_adapter_id": "openai-responses",
             "base_url": "https://api.example/v1",
             "credentials": {
                 "api_token": {"inline_secret": "opaque"}
@@ -690,7 +733,14 @@ mod tests {
         assert!(document.settings.providers[0].enabled);
 
         assert!(parse_payload(1, json!({"openai": {"instances": []}})).is_err());
-        for legacy_field in ["provider_driver", "endpoint", "instance_id", "api_key"] {
+        for legacy_field in [
+            "provider_driver",
+            "endpoint",
+            "instance_id",
+            "api_key",
+            "protocol_family_id",
+            "protocol_adapter_id",
+        ] {
             let mut legacy_provider = provider("legacy");
             legacy_provider[legacy_field] = json!("old-value");
             let legacy = json!({"providers": [legacy_provider]});
@@ -699,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_names_invalid_urls_and_empty_credentials() {
+    fn rejects_duplicate_names_invalid_urls_and_bad_credentials() {
         let duplicate = json!({"providers": [provider("same"), provider("same")]});
         assert!(matches!(
             parse_payload(1, duplicate),
@@ -712,6 +762,8 @@ mod tests {
 
         let mut empty = provider("empty");
         empty["credentials"] = json!({});
+        assert!(parse_payload(1, json!({"providers": [empty.clone()]})).is_ok());
+        empty["auth"] = json!({"mode": "api_key", "credential_ref": "secret://x"});
         assert!(parse_payload(1, json!({"providers": [empty]})).is_err());
 
         let mut plaintext = provider("plaintext");
@@ -738,6 +790,39 @@ mod tests {
         static_with_runtime_ref["credentials"] =
             json!({"device_token": {"runtime_ref": "runtime://device-jwt"}});
         assert!(parse_payload(1, json!({"providers": [static_with_runtime_ref]})).is_err());
+    }
+
+    #[test]
+    fn only_custom_providers_list_valid_protocol_clients() {
+        let parse = |profile: &str, clients: Value| {
+            let mut value = provider("p");
+            value["provider_profile_id"] = json!(profile);
+            value["protocol_adapters"] = clients;
+            parse_payload(1, json!({"providers": [value]}))
+        };
+        let parsed = parse(
+            "custom",
+            json!([
+                {"id": "openai-responses"},
+                {"id": "claude-messages", "base_url": "{origin}",
+                 "credential": {"kind": "named_header", "header_name": "x-api-key"}}
+            ]),
+        )
+        .unwrap();
+        let clients = &parsed.settings.providers[0].protocol_adapters;
+        assert_eq!(clients[0].id, "openai-responses");
+        assert_eq!(clients[1].base_url.as_deref(), Some("{origin}"));
+        assert!(parse("custom", json!([])).is_err());
+        assert!(parse("openai", json!([{"id": "openai-responses"}])).is_err());
+        assert!(parse("custom", json!([{"id": "a"}, {"id": "a"}])).is_err());
+        assert!(parse("custom", json!([{"id": "a", "base_url": "/v1"}])).is_err());
+        assert!(parse("custom", json!([{"id": "a", "credential": {"kind": "named_header"}}])).is_err());
+        assert!(parse(
+            "custom",
+            json!([{"id": "a", "credential": {"kind": "bearer", "header_name": "x"}}])
+        )
+        .is_err());
+        assert!(parse("custom", json!([{"id": "a", "family": "openai"}])).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 mod anthropic_models;
 mod claude;
 mod fal;
+mod gateway_models;
 mod gemini;
 mod glm;
 mod kimi;
@@ -8,6 +9,7 @@ mod minimax;
 mod openai;
 mod openai_responses_compatible;
 mod openrouter;
+mod probe;
 mod registry;
 mod sn;
 mod zone_aicc;
@@ -76,15 +78,18 @@ fn builtin_profile(
         refresh: crate::provider::RefreshPolicy::default(),
         default_inventory: None,
         accepts_any_adapter: false,
+        default_protocol_adapter_base_url: known.protocol_adapter_base_url.clone(),
         extra_protocol_adapters: known
             .extra_protocol_adapters
             .iter()
             .map(|client| crate::provider::ProtocolClientProfile {
                 protocol_adapter_id: client.id.clone(),
                 credential: client.credential.as_ref().map(credential_from_catalog),
+                base_url: client.base_url.clone(),
             })
             .collect(),
         state_namespace: known.state_namespace,
+        credential_required: known.credential.required,
     }
 }
 
@@ -177,9 +182,10 @@ use openrouter::{
     openrouter_provider_rules,
 };
 pub(crate) use openrouter::OpenRouterDiscovery;
+pub(crate) use probe::ProbeLimits;
 pub(crate) use registry::{
-    builtin_provider_codecs, builtin_provider_registry, custom_profile_for_adapter,
-    BuiltinProviderRequest,
+    builtin_provider_codecs, builtin_provider_registry, custom_profile_for_clients,
+    BuiltinProviderRequest, CUSTOM_PROVIDER_PROFILE_ID,
 };
 pub(crate) use sn::{
     resolve_sn_provider_instance_with_config, SnCredentialBroker, SnDiscovery,
@@ -262,6 +268,7 @@ mod wp08d_tests {
             provider_instance_name: format!("{profile}-main"),
             provider_profile_id: profile.to_owned(),
             protocol_adapter_id: adapter.to_owned(),
+            protocol_clients: Vec::new(),
             base_url: "https://example.test/v1".to_owned(),
             operation_base_urls: Default::default(),
             credential: CredentialReference {
@@ -287,6 +294,7 @@ mod wp08d_tests {
             discovered_at_ms: 1,
             health: ProviderHealthState::Healthy,
             models: vec![DiscoveredModel {
+                match_id: None,
                 provider_model_id: provider_model_id.to_owned(),
                 api_types: Some(vec![ApiType::Llm]),
                 supported_features: None,

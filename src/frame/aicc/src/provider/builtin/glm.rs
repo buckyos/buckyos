@@ -139,6 +139,7 @@ mod tests {
             discovered_at_ms: 1,
             health: ProviderHealthState::Healthy,
             models: vec![DiscoveredModel {
+                match_id: None,
                 provider_model_id: "glm-5.3".to_owned(),
                 api_types: None,
                 supported_features: None,
@@ -159,6 +160,7 @@ mod tests {
                 provider_instance_name: "glm-main".to_owned(),
                 provider_profile_id: GLM_PROVIDER_PROFILE_ID.to_owned(),
                 protocol_adapter_id: LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID.to_owned(),
+                protocol_clients: Vec::new(),
                 base_url: glm_known_provider().base_url,
                 operation_base_urls: BTreeMap::new(),
                 credential: CredentialReference {

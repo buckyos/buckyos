@@ -51,10 +51,10 @@ const CLIENTS: &[(&str, &str, &str)] = &[
     ("typesafe-systemone", "C 原生", "TypeSafe"),
 ];
 
-fn render(codecs: &CodecRegistry, custom: &BTreeSet<String>) -> Vec<String> {
+fn render(codecs: &CodecRegistry) -> Vec<String> {
     let mut lines = vec![
-        "| 客户端 | 层 | 平台 | 协议族 | 基础客户端 | 对自定义开放 | operation |".to_owned(),
-        "| --- | --- | --- | --- | --- | --- | --- |".to_owned(),
+        "| 客户端 | 层 | 平台 | 协议族 | 基础客户端 | 对自定义开放 | 探测 | operation |".to_owned(),
+        "| --- | --- | --- | --- | --- | --- | --- | --- |".to_owned(),
     ];
     for (id, layer, platform) in CLIENTS {
         let adapter = codecs
@@ -67,13 +67,17 @@ fn render(codecs: &CodecRegistry, custom: &BTreeSet<String>) -> Vec<String> {
             .collect::<Vec<_>>()
             .join("<br>");
         lines.push(format!(
-            "| `{id}` | {layer} | {platform} | `{}` | {} | {} | {operations} |",
+            "| `{id}` | {layer} | {platform} | `{}` | {} | {} | {} | {operations} |",
             adapter.protocol_family_id,
             adapter
                 .base_adapter_id
                 .as_deref()
                 .map_or("—".to_owned(), |base| format!("`{base}`")),
-            if custom.contains(*id) { "是" } else { "否" },
+            if adapter.custom_provider_selectable { "是" } else { "否" },
+            adapter.probe.as_ref().map_or("—".to_owned(), |probe| format!(
+                "`POST {}/{}`",
+                probe.base_url, probe.path
+            )),
         ));
     }
     lines
@@ -106,7 +110,7 @@ fn protocol_client_catalog_document_matches_the_registry() {
         listed, registered,
         "the catalog must list every registered client"
     );
-    let rendered = render(&codecs, &catalog.custom_provider_adapter_ids());
+    let rendered = render(&codecs);
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/protocol_clients.md"

@@ -182,6 +182,7 @@ mod tests {
 
     fn model<const N: usize>(provider_model_id: &str, api_types: [ApiType; N]) -> DiscoveredModel {
         DiscoveredModel {
+            match_id: None,
             provider_model_id: provider_model_id.to_owned(),
             api_types: Some(api_types.into_iter().collect()),
             supported_features: Some(BTreeSet::new()),
@@ -202,6 +203,7 @@ mod tests {
             provider_instance_name: "fal-main".to_owned(),
             provider_profile_id: FAL_PROVIDER_PROFILE_ID.to_owned(),
             protocol_adapter_id: FAL_QUEUE_ADAPTER_ID.to_owned(),
+            protocol_clients: Vec::new(),
             base_url: fal_connection_contract().default_base_url,
             operation_base_urls: Default::default(),
             credential: CredentialReference {

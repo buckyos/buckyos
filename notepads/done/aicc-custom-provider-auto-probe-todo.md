@@ -1,6 +1,6 @@
 # 添加自定义 Provider：只填 endpoint 和 token，协议客户端自动探测
 
-2026-11-27 立项，未实施。来源：协议客户端重构（`notepads/aicc-provider-protocol-client-todo.md`）实施后发现的问题，owner 当天的判断。
+2026-11-27 立项。2026-12-04 由 `notepads/aicc-custom-provider-v2-todo.md` 替代并实施，本文归档。来源：协议客户端重构（`notepads/aicc-provider-protocol-client-todo.md`）实施后发现的问题，owner 当天的判断。
 
 ## 1. 目标
 

@@ -21,6 +21,12 @@
     },
     {
       "kind": "known_provider",
+      "id": "cliproxyapi",
+      "content_obj_id": "cfgcontent:8fbec68859cc45150852e8b5179fafbde2f9ca7bd01e2233d2d4e0dfe740d64a",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
       "id": "deepseek",
       "content_obj_id": "cfgcontent:5842069119809c3ef226df93ec609238c809e578c31d574dadab2a92c048de91",
       "iat": 1795974861
@@ -57,9 +63,39 @@
     },
     {
       "kind": "known_provider",
+      "id": "litellm",
+      "content_obj_id": "cfgcontent:caf2fbb2c2f4117e90050ebaaca9dc302296a8c8803e28a15faf6eec23b4d2f1",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "llama-cpp",
+      "content_obj_id": "cfgcontent:547e9ca773442f7b556131f3d289ea9fc745bd09a625bcc3929c8ebee3384668",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "lmstudio",
+      "content_obj_id": "cfgcontent:1abdf7af33cb39a95b716a4eab5b684038b7d2c58339af361718fcdfadae6e9e",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "localai",
+      "content_obj_id": "cfgcontent:2dc3216a1683f47cd744f182942a4242db018437232eec88a9616350ae22139e",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
       "id": "minimax",
       "content_obj_id": "cfgcontent:27e922b7335cfe062bea875ba0d2e2f3317db08180b83a9939d6defb5bb88e7d",
       "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "ollama",
+      "content_obj_id": "cfgcontent:301267bf45d43e9ed0bd56c2b0c358b017547747045c0f40731b1d3cc8a41a04",
+      "iat": 1796433135
     },
     {
       "kind": "known_provider",
@@ -75,6 +111,12 @@
     },
     {
       "kind": "known_provider",
+      "id": "sglang",
+      "content_obj_id": "cfgcontent:29d66ff7716ec5ba566f9ad398d3750a9c733c2df3dd85cb4b6c137cc346dd8c",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
       "id": "sn",
       "content_obj_id": "cfgcontent:964bf0894a28f61a85343191b8e0ada530c6aea164a4d3e2d39087d2d7661451",
       "iat": 1795974861
@@ -87,9 +129,21 @@
     },
     {
       "kind": "known_provider",
+      "id": "vllm",
+      "content_obj_id": "cfgcontent:863e8a35477540d44d3c592a0ef5929217bdf1d86b75af5990678fcbd6f12d4b",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
       "id": "vllm-omni",
       "content_obj_id": "cfgcontent:c095498be04ffa05db9ab1f718b3598e6f31fe61f1ef062d14bc531f13c4087e",
       "iat": 1796092555
+    },
+    {
+      "kind": "known_provider",
+      "id": "xinference",
+      "content_obj_id": "cfgcontent:a321ef3a0899a996c3c1ac455f28be8e93282e807ae7197254ea94948e32c541",
+      "iat": 1796433135
     },
     {
       "kind": "known_provider",
@@ -112,8 +166,8 @@
     {
       "kind": "model_driver",
       "id": "claude",
-      "content_obj_id": "cfgcontent:7af4419d96c8b7cc7d4fcf7b4d16bdefef3d2720dda282365e060c792638ff07",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:3f1eb2e89f8fbf11d73fdd7dab72ad1462f927dda4c904c3a6e0da8c732159ae",
+      "iat": 1796431571
     },
     {
       "kind": "model_driver",
@@ -142,8 +196,8 @@
     {
       "kind": "model_driver",
       "id": "gemini",
-      "content_obj_id": "cfgcontent:a42f69bac8247aa4c221045e0a694261e409b5bd33d03510f90acbc72e176a5b",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:0fb05752eacf155db68aec4cf22db4f494d1ebcad9d77da14ead52fe534fb15c",
+      "iat": 1796431571
     },
     {
       "kind": "model_driver",
@@ -172,8 +226,8 @@
     {
       "kind": "model_driver",
       "id": "openai",
-      "content_obj_id": "cfgcontent:afa48f3f0439332348406a6eae84ab2bc7f555781f54b5c88b4f7cc37bf5b2a9",
-      "iat": 1796113151
+      "content_obj_id": "cfgcontent:1e018bcbfddc87a4bdb12765471c9353e50a86345422f78d89dc94ceff8e1e77",
+      "iat": 1796431571
     },
     {
       "kind": "model_driver",
@@ -280,8 +334,20 @@
     {
       "kind": "provider_rules",
       "id": "claude",
-      "content_obj_id": "cfgcontent:4f06c1dfd8f3f684c788291ea0a3763119e068db6e153f014eca5c3b6a96f65f",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:29a3d46d696edd4834f87656afe784be0d069d2da76b4ec2e2c10050aa3c0a2a",
+      "iat": 1796430740
+    },
+    {
+      "kind": "provider_rules",
+      "id": "cliproxyapi",
+      "content_obj_id": "cfgcontent:00d0408ce85d249c7b9ad6af388bec6d8ff9edf31d031c2a4306145d4b97ba6d",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "custom",
+      "content_obj_id": "cfgcontent:dffe41be45f005fd44570620d79f18654a264ee786caca10c7c5c4b1f1159498",
+      "iat": 1796432028
     },
     {
       "kind": "provider_rules",
@@ -316,8 +382,8 @@
     {
       "kind": "provider_rules",
       "id": "gemini",
-      "content_obj_id": "cfgcontent:53bf5ce304696bc7fe85e1e28b4a13be0f5acace0cd29956a9f9817a41f57f54",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:58da2e77855d7eb22ed5606342881e346da3edcbf9f670dcdc3139d602bef858",
+      "iat": 1796430740
     },
     {
       "kind": "provider_rules",
@@ -333,21 +399,57 @@
     },
     {
       "kind": "provider_rules",
+      "id": "litellm",
+      "content_obj_id": "cfgcontent:06cab42f07d212b5ffc3b240dc6f189ddb6a7c35b23b24bf2a8150ed782ace84",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "llama-cpp",
+      "content_obj_id": "cfgcontent:7352e26c71080f613df9e78b1a0c174737908d7827d17d45f3d0bff56156c3d7",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "lmstudio",
+      "content_obj_id": "cfgcontent:66c974107df36eb70aab3990e54479e14bdf6f2e90cad169a99e75b4cedd1911",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "localai",
+      "content_obj_id": "cfgcontent:220cb92bd1a445a3e69fd38a793469120360fb68f5c1953cb8d74ca3fe053d36",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
       "id": "minimax",
       "content_obj_id": "cfgcontent:8433996a2ed090ea3b4bc95d442b3cb70f38a0b961ad07aba046b2701534ea0d",
       "iat": 1795974861
     },
     {
       "kind": "provider_rules",
+      "id": "ollama",
+      "content_obj_id": "cfgcontent:64b8d14914671b3549eea8644962a8e8e9af2017de7e03e960e3d0b6bffc2e60",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
       "id": "openai",
-      "content_obj_id": "cfgcontent:5cc7c8c14f5395864301a01c6422b20fc4a2fde13007351a064d79d49be1ef70",
-      "iat": 1796113151
+      "content_obj_id": "cfgcontent:40284a5651ab1aa18d792f070fb10520900cbf233aa6a5f795a36422d00d3dfe",
+      "iat": 1796430740
     },
     {
       "kind": "provider_rules",
       "id": "openrouter",
       "content_obj_id": "cfgcontent:60fa92329847a75e16a69bd53ed6fd1a1837953c73f92aa5937b978df4976cbe",
       "iat": 1796113151
+    },
+    {
+      "kind": "provider_rules",
+      "id": "sglang",
+      "content_obj_id": "cfgcontent:d51f4d1fd8632dcaa35ec6a506b3d6c053bd6e4d69735d342b90b234065cf078",
+      "iat": 1796433135
     },
     {
       "kind": "provider_rules",
@@ -363,9 +465,21 @@
     },
     {
       "kind": "provider_rules",
+      "id": "vllm",
+      "content_obj_id": "cfgcontent:261b8a48b5d23005b31d8d8518a4106fae1ae968cec36c5ae56dd15f0954934e",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
       "id": "vllm-omni",
       "content_obj_id": "cfgcontent:309b29f18f5b84a875bd808e202f638e79aefd214c51d022a4c29aef41a33f92",
       "iat": 1796092555
+    },
+    {
+      "kind": "provider_rules",
+      "id": "xinference",
+      "content_obj_id": "cfgcontent:93d610e4926b87be7c4231fb2417925c1c3889492008fef21c6633ada27e4402",
+      "iat": 1796433135
     },
     {
       "kind": "provider_rules",

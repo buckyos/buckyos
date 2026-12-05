@@ -44,6 +44,9 @@ import type {
   ModelMetadata,
   PricingMode,
   ProviderConfig,
+  ProviderProbeResult,
+  ProviderProbeStatus,
+  ProviderProtocolAdapter,
   ProviderSetupCatalog,
   ProviderRuntimeType,
   ProviderSetupGroup,
@@ -73,7 +76,12 @@ export type {
   LogicalNode,
   ModelMetadata,
   ProviderView,
-  ProtocolFamilyOption,
+  ProtocolClientOption,
+  ProviderClientCredential,
+  ProviderProbeClient,
+  ProviderProbeResult,
+  ProviderProbeStatus,
+  ProviderProtocolAdapter,
   ProviderSetupCatalog,
   ProviderType,
   RoutePolicy,
@@ -158,7 +166,29 @@ const BUILTIN_PROVIDER_NAMES: Array<[ProviderType, string, string, string, strin
   ['bailian', '阿里云百炼', 'https://{workspace}.{region}.maas.aliyuncs.com/compatible-mode/v1', 'bailian-responses', ['legacy-openai-chat-completions', 'bailian-media']],
   ['zone-aicc', 'BuckyOS AICC', 'https://<zone>/kapi/aicc', 'aicc-krpc'],
   ['buckyos-local', 'BuckyOS local models', 'http://127.0.0.1:3180/kapi/local-models/v1', 'openai-chat-completions', ['openai-embeddings', 'rerank']],
+  ['litellm', 'LiteLLM Proxy', 'http://127.0.0.1:4000/v1', 'openai-responses', ['openai-chat-completions', 'claude-messages', 'openai-embeddings', 'openai-images', 'openai-audio']],
+  ['cliproxyapi', 'CLIProxyAPI', 'http://127.0.0.1:8317/v1', 'openai-responses', ['legacy-openai-chat-completions', 'claude-messages', 'gemini-generate-content']],
+  ['lmstudio', 'LM Studio', 'http://127.0.0.1:1234/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
+  ['ollama', 'Ollama', 'http://127.0.0.1:11434/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
+  ['llama-cpp', 'llama.cpp (llama-server)', 'http://127.0.0.1:8080/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
+  ['vllm', 'vLLM', 'http://127.0.0.1:8000/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
+  ['sglang', 'SGLang', 'http://127.0.0.1:30000/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
+  ['localai', 'LocalAI', 'http://127.0.0.1:8080/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
+  ['xinference', 'Xinference', 'http://127.0.0.1:9997/v1', 'legacy-openai-chat-completions', ['openai-embeddings']],
 ]
+
+/** Self-hosted software and gateways (`ui_hints.category: "gateway"`); their key is optional. */
+const MOCK_GATEWAY_DESCRIPTIONS: Record<string, string> = {
+  litellm: 'LiteLLM proxy. Model aliases are matched through /model/info; only prices the administrator configured are used.',
+  cliproxyapi: 'CLIProxyAPI. Claude models use Messages and Gemini models use generateContent; other models use Responses.',
+  lmstudio: 'LM Studio local server. Models that are not loaded are loaded on demand.',
+  ollama: "Ollama. The context window shown is the model's limit; the server actually uses its num_ctx setting.",
+  'llama-cpp': 'llama.cpp llama-server. A model file name that does not match the catalog can be mapped in the Provider rules.',
+  vllm: 'vLLM OpenAI-compatible server.',
+  sglang: 'SGLang OpenAI-compatible server.',
+  localai: 'LocalAI OpenAI-compatible server.',
+  xinference: 'Xorbits Inference OpenAI-compatible server.',
+}
 
 const PROVIDER_INFLUENCE_ORDER = new Map<ProviderType, number>(
   BUILTIN_PROVIDER_NAMES.map(([profile], index) => [profile, index]),
@@ -237,7 +267,12 @@ const MOCK_PROVIDER_SETUP_CATALOG: ProviderSetupCatalog = {
           ? { selectable_inventory_models: MOCK_DOUBAO_SPEECH_MODELS }
           : {}),
       }
-      : {},
+      : MOCK_GATEWAY_DESCRIPTIONS[provider_profile_id]
+        ? { category: 'gateway', description: MOCK_GATEWAY_DESCRIPTIONS[provider_profile_id], credential: { kind: 'bearer', required: false } }
+        : {},
+    category: MOCK_GATEWAY_DESCRIPTIONS[provider_profile_id] ? 'gateway' : undefined,
+    description: MOCK_GATEWAY_DESCRIPTIONS[provider_profile_id],
+    credential_optional: Boolean(MOCK_GATEWAY_DESCRIPTIONS[provider_profile_id]),
     setup_group: isDoubaoProfile(provider_profile_id) ? doubaoSetupGroup(provider_profile_id) : undefined,
     endpoint_hints: provider_profile_id === 'openrouter'
       ? {
@@ -262,16 +297,20 @@ const MOCK_PROVIDER_SETUP_CATALOG: ProviderSetupCatalog = {
           ? { policy_region: { mode: 'optional', default_value: 'unknown', allowed_values: ['unknown', 'cn', 'other'] } }
           : {},
   })),
-  protocol_families: [
-    { protocol_family_id: 'openai', protocol_adapter_id: 'openai-chat-completions', display_name: 'OpenAI Chat Completions' },
-    { protocol_family_id: 'openai', protocol_adapter_id: 'openai-responses', display_name: 'OpenAI Responses' },
-    { protocol_family_id: 'openai', protocol_adapter_id: 'openai-embeddings', display_name: 'OpenAI Embeddings' },
-    { protocol_family_id: 'openai', protocol_adapter_id: 'openai-images', display_name: 'OpenAI Images' },
-    { protocol_family_id: 'openai', protocol_adapter_id: 'openai-audio', display_name: 'OpenAI Audio' },
-    { protocol_family_id: 'openai', protocol_adapter_id: 'openai-videos', display_name: 'OpenAI Videos' },
-    { protocol_family_id: 'claude', protocol_adapter_id: 'claude-messages', display_name: 'Claude compatible' },
-    { protocol_family_id: 'gemini', protocol_adapter_id: 'gemini-generate-content', display_name: 'Gemini compatible' },
-  ],
+  protocol_clients: [
+    ['openai', 'legacy-openai-chat-completions', '{base}'],
+    ['openai', 'openai-chat-completions', '{base}'],
+    ['openai', 'openai-responses', '{base}'],
+    ['claude', 'legacy-claude-messages', '{base}'],
+    ['claude', 'claude-messages', '{base}'],
+    ['gemini', 'gemini-generate-content', '{base}'],
+    ['openai', 'openai-embeddings', '{base}'],
+    ['openai', 'openai-images', '{base}'],
+    ['openai', 'openai-audio', '{base}'],
+    ['openai', 'openai-videos', '{base}'],
+  ].map(([protocol_family_id, protocol_adapter_id, default_base_url]) => ({
+    protocol_family_id, protocol_adapter_id, default_base_url, display_name: protocolClientLabel(protocol_adapter_id),
+  })),
 }
 
 type Listener = () => void
@@ -365,6 +404,7 @@ interface RawProviderInstanceView {
   provider_type?: unknown
   provider_profile_id?: unknown
   protocol_adapter_id?: unknown
+  protocol_adapters?: unknown
   base_url?: unknown
   enabled?: unknown
   auth?: unknown
@@ -453,6 +493,7 @@ interface AiccDataProvider {
   setProviderMarkedFaulty(provider: ProviderView, marked: boolean): Promise<void>
   setProviderWeight(providerInstanceName: string, weight: number): Promise<void>
   validateConnection(draft: WizardDraft): Promise<ValidationResult>
+  probeProvider(baseUrl: string, apiKey: string): Promise<ProviderProbeResult>
   getUsageSummary(): UsageSummary
   getUsageTrend(granularity?: string): UsageTrendPoint[]
   queryUsageTotals(scope: UsageScope): Promise<UsageTotals>
@@ -494,6 +535,8 @@ export interface AICCMgr {
   setProviderMarkedFaulty(provider: ProviderView, marked: boolean): Promise<void>
   setProviderRoutingWeight(providerInstanceName: string, weight: number): Promise<void>
   validateConnection(draft: WizardDraft): Promise<ValidationResult>
+  /** `provider.probe`: which protocol clients the endpoint serves; nothing is stored. */
+  probeProvider(baseUrl: string, apiKey: string): Promise<ProviderProbeResult>
   queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage>
   fetchRoutingWorkspace(view?: string): Promise<RoutingWorkspace>
   getRoutingState(): Promise<RoutingState>
@@ -780,6 +823,10 @@ export class AICCModelStore implements AICCMgr {
     return this.provider.validateConnection(draft)
   }
 
+  probeProvider(baseUrl: string, apiKey: string): Promise<ProviderProbeResult> {
+    return this.provider.probeProvider(baseUrl, apiKey)
+  }
+
   queryUsageEvents(params: UsageEventsQuery): Promise<UsageEventsPage> {
     return this.provider.queryUsageEvents(params)
   }
@@ -940,6 +987,11 @@ class MockAiccProvider implements AiccDataProvider {
 
   async setProviderWeight(providerInstanceName: string, weight: number): Promise<void> {
     this.store.setProviderWeight(providerInstanceName, weight)
+  }
+
+  async probeProvider(baseUrl: string, apiKey: string): Promise<ProviderProbeResult> {
+    await delay(300)
+    return this.store.probe(baseUrl, apiKey)
   }
 
   async validateConnection(draft: WizardDraft): Promise<ValidationResult> {
@@ -1253,6 +1305,14 @@ class BuckyOSAiccProvider implements AiccDataProvider {
     this.settingsRevision = asNumber(result.settings_revision, revision)
   }
 
+  async probeProvider(baseUrl: string, apiKey: string): Promise<ProviderProbeResult> {
+    const result = await this.call<Record<string, unknown>>('provider.probe', {
+      base_url: baseUrl.trim(),
+      credentials: toCredential(apiKey),
+    }, { requireSession: true })
+    return toProbeResult(result)
+  }
+
   async validateConnection(draft: WizardDraft): Promise<ValidationResult> {
     const result = await this.call<Record<string, unknown>>('provider.validate', toProviderWritePayload(draft))
     return {
@@ -1557,8 +1617,7 @@ function toProviderWritePayload(draft: WizardDraft): Record<string, unknown> {
     provider_type: 'cloud_api',
     provider_rules_id: draft.provider_rules_id?.trim() || undefined,
     provider_profile_id: providerType,
-    protocol_family_id: providerType === 'custom' ? draft.protocol_family_id : undefined,
-    protocol_adapter_id: providerType === 'custom' ? draft.protocol_adapter_id : undefined,
+    protocol_adapters: providerType === 'custom' ? draft.protocol_adapters : undefined,
     base_url: draft.base_url.trim(),
     operation_base_urls: Object.fromEntries(
       Object.entries(draft.operation_base_urls)
@@ -1572,7 +1631,19 @@ function toProviderWritePayload(draft: WizardDraft): Record<string, unknown> {
     workspace: draft.workspace?.trim() || undefined,
     account: draft.account?.trim() || undefined,
     instance_rules: toProviderInstanceRules(draft),
+    discovery: providerType === 'custom' ? manualDiscovery(draft.manual_models) : undefined,
     auto_sync_models: draft.auto_sync_models,
+  }
+}
+
+/** Typed model names, kept as the instance's inventory for an endpoint that lists none. */
+function manualDiscovery(models: string[] | undefined): Record<string, unknown> | undefined {
+  const names = [...new Set((models ?? []).map((model) => model.trim()).filter(Boolean))]
+  if (names.length === 0) return undefined
+  return {
+    discovered_at_ms: Date.now(),
+    health: 'unknown',
+    models: names.map((provider_model_id) => ({ provider_model_id, availability: 'unknown' })),
   }
 }
 
@@ -1580,8 +1651,74 @@ function urlOrigin(url: string): string {
   try { return new URL(url.trim()).origin } catch { return url.trim() }
 }
 
+/** No key, no credential: the instance sends no authentication header. */
 function toCredential(apiKey: string): Record<string, unknown> {
-  return { api_token: { inline_secret: apiKey.trim() } }
+  const secret = apiKey.trim()
+  return secret ? { api_token: { inline_secret: secret } } : {}
+}
+
+const PROBE_STATUSES: ProviderProbeStatus[] = ['present', 'unauthorized', 'absent', 'unknown']
+
+function toProbeStatus(value: unknown): ProviderProbeStatus {
+  return PROBE_STATUSES.find((status) => status === value) ?? 'unknown'
+}
+
+function toProbeEvidence(value: unknown): ProviderProbeResult['clients'][number]['evidence'] {
+  const evidence = asRecord(value)
+  return {
+    method: asNonEmptyString(evidence.method, 'GET'),
+    url: asNonEmptyString(evidence.url, ''),
+    http_status: asOptionalNumber(evidence.http_status),
+    error: asOptionalString(evidence.error),
+  }
+}
+
+function toClientCredential(value: unknown): ProviderProtocolAdapter['credential'] {
+  const credential = asRecord(value)
+  if (credential.kind === 'bearer') return { kind: 'bearer' }
+  const header = asOptionalString(credential.header_name)
+  return credential.kind === 'named_header' && header ? { kind: 'named_header', header_name: header } : undefined
+}
+
+function toProtocolAdapters(value: unknown): ProviderProtocolAdapter[] {
+  return (Array.isArray(value) ? value : []).map(asRecord).flatMap((item) => {
+    const id = asOptionalString(item.id)
+    if (!id) return []
+    const base_url = asOptionalString(item.base_url)
+    const credential = toClientCredential(item.credential)
+    return [{ id, ...(base_url ? { base_url } : {}), ...(credential ? { credential } : {}) }]
+  })
+}
+
+function toProbeResult(raw: Record<string, unknown>): ProviderProbeResult {
+  const items = (value: unknown) => (Array.isArray(value) ? value : []).map(asRecord)
+  return {
+    base_url: asNonEmptyString(raw.base_url, ''),
+    recognized: items(raw.recognized).map((item) => ({
+      provider_profile_id: asNonEmptyString(item.provider_profile_id, ''),
+      display_name: asNonEmptyString(item.display_name, asNonEmptyString(item.provider_profile_id, '')),
+      evidence: toProbeEvidence(item.evidence),
+    })),
+    families: items(raw.families).map((item) => ({
+      protocol_family_id: asNonEmptyString(item.protocol_family_id, ''),
+      status: toProbeStatus(item.status),
+      evidence: toProbeEvidence(item.evidence),
+      credential: toClientCredential(item.credential),
+      models: toStringArray(item.models),
+    })),
+    clients: items(raw.clients).map((item) => ({
+      protocol_adapter_id: asNonEmptyString(item.protocol_adapter_id, ''),
+      protocol_family_id: asNonEmptyString(item.protocol_family_id, ''),
+      status: toProbeStatus(item.status),
+      evidence: toProbeEvidence(item.evidence),
+      selected: item.selected === true,
+      needs_confirmation: item.needs_confirmation === true,
+      base_url: asOptionalString(item.base_url),
+      credential: toClientCredential(item.credential),
+    })),
+    protocol_adapters: toProtocolAdapters(raw.protocol_adapters),
+    needs_confirmation: raw.needs_confirmation === true,
+  }
 }
 
 function toUsageByApp(raw: RawUsageQueryResponse): Record<string, number> {
@@ -2352,6 +2489,7 @@ function toProviderView(raw: RawProviderInstanceView, allModels: RawModelMetadat
     provider_runtime_type: normalizeRuntimeType(raw.provider_type),
     provider_profile_id: profile,
     protocol_adapter_id: adapter,
+    protocol_adapters: toProtocolAdapters(raw.protocol_adapters),
     provider_origin: 'system_config',
     provider_rules_id: asOptionalString(raw.provider_rules_id),
     instance_rules: asRecord(raw.instance_rules),
@@ -2940,6 +3078,9 @@ function toProviderSetupCatalog(
         model_driver_overrides: asStringRecord(entry.model_driver_overrides),
         rules_catalog: isRecord(entry.rules_catalog) ? entry.rules_catalog : undefined,
         ui_hints: asRecord(entry.ui_hints),
+        category: asOptionalString(asRecord(entry.ui_hints).category),
+        description: asOptionalString(asRecord(entry.ui_hints).description),
+        credential_optional: asRecord(asRecord(entry.ui_hints).credential).required === false,
         setup_group: toProviderSetupGroup(entry.ui_hints),
         endpoint_hints: toProviderEndpointHints(entry.ui_hints),
         connection_fields: toProviderConnectionFields(entry.ui_hints),
@@ -2947,7 +3088,7 @@ function toProviderSetupCatalog(
       }
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
-  const protocol_families = (Array.isArray(adapters.adapters) ? adapters.adapters : [])
+  const protocol_clients = (Array.isArray(adapters.adapters) ? adapters.adapters : [])
     .map(asRecord)
     .filter((adapter) => adapter.custom_provider_selectable === true)
     .map((adapter) => {
@@ -2955,17 +3096,24 @@ function toProviderSetupCatalog(
       return {
         protocol_family_id: asNonEmptyString(adapter.protocol_family_id, ''),
         protocol_adapter_id,
-        display_name: protocol_adapter_id.startsWith('openai-')
-          ? `OpenAI ${labelFromPath(protocol_adapter_id.slice('openai-'.length))}`
-          : labelFromPath(protocol_adapter_id),
+        display_name: protocolClientLabel(protocol_adapter_id),
+        default_base_url: asNonEmptyString(adapter.default_base_url, '{base}'),
       }
     })
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
   return {
     generation: asNumber(catalog.generation, 0),
     providers: sortProviderProfiles(providers),
-    protocol_families,
+    protocol_clients,
   }
+}
+
+/** `legacy-*` clients are the ecosystem-style variants generic endpoints implement. */
+function protocolClientLabel(protocolAdapterId: string): string {
+  const legacy = protocolAdapterId.startsWith('legacy-')
+  const id = legacy ? protocolAdapterId.slice('legacy-'.length) : protocolAdapterId
+  const label = id.startsWith('openai-') ? `OpenAI ${labelFromPath(id.slice('openai-'.length))}` : labelFromPath(id)
+  return legacy ? `${label} (compatible)` : label
 }
 
 function toSelectableInventoryModels(value: unknown): SelectableInventoryModel[] {

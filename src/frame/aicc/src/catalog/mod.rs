@@ -50,9 +50,9 @@ const LOGICAL_TREE_FORMAT: &str = "buckyos.aicc.logical-tree-catalog";
 const MODEL_DRIVER_SCHEMA_VERSION: u32 = 2;
 const PROVIDER_RULES_SCHEMA_VERSION: u32 = 1;
 const KNOWN_PROVIDER_SCHEMA_VERSION: u32 = 1;
-const MODEL_DRIVER_SUPPORTED_SCHEMA_REVISION: u32 = 1;
-const PROVIDER_RULES_SUPPORTED_SCHEMA_REVISION: u32 = 2;
-const KNOWN_PROVIDER_SUPPORTED_SCHEMA_REVISION: u32 = 2;
+const MODEL_DRIVER_SUPPORTED_SCHEMA_REVISION: u32 = 2;
+const PROVIDER_RULES_SUPPORTED_SCHEMA_REVISION: u32 = 3;
+const KNOWN_PROVIDER_SUPPORTED_SCHEMA_REVISION: u32 = 4;
 
 #[derive(Clone, Debug)]
 struct CompiledModelDriverCatalog {
@@ -404,6 +404,14 @@ impl CatalogSnapshot {
         self.model_drivers.get(id).map(|catalog| &catalog.document)
     }
 
+    /// The protocol family of the model maker's own API, when the Model
+    /// Driver names one.
+    pub(crate) fn model_protocol_family(&self, model_driver_id: &str) -> Option<&str> {
+        self.model_driver(model_driver_id)?
+            .protocol_family_id
+            .as_deref()
+    }
+
     pub(crate) fn model_drivers(&self) -> impl Iterator<Item = &ModelDriverCatalog> {
         self.model_drivers.values().map(|catalog| &catalog.document)
     }
@@ -446,7 +454,6 @@ impl CatalogSnapshot {
             })?;
         let id = Self::instance_rules_id(name);
         document.provider_profile_id = id.clone();
-        document.custom_provider_adapters.clear();
         validate_provider_rules(&document)?;
         let compiled = compile_provider_rules(document)?;
         let mut snapshot = self.clone();
@@ -525,13 +532,6 @@ impl CatalogSnapshot {
         })
     }
 
-    pub(crate) fn custom_provider_adapter_ids(&self) -> BTreeSet<String> {
-        self.known_providers()
-            .filter_map(|provider| provider.provider_rules_id.as_deref())
-            .filter_map(|rules_id| self.provider_rules(rules_id))
-            .flat_map(|rules| rules.custom_provider_adapters.iter().cloned())
-            .collect()
-    }
 
     pub(crate) fn known_provider(&self, provider_profile_id: &str) -> Option<&KnownProvider> {
         let (catalog_id, position) = self.known_provider_index.get(provider_profile_id)?;
@@ -595,6 +595,7 @@ impl CatalogSnapshot {
             credential_variants: provider.credential_variants.clone(),
             connection: provider.connection.clone(),
             protocol_adapter_id: provider.protocol_adapter_id.clone(),
+            protocol_adapter_base_url: provider.protocol_adapter_base_url.clone(),
             extra_protocol_adapters: provider.extra_protocol_adapters.clone(),
             state_namespace: provider.state_namespace.clone(),
             discovery_behavior_id: provider.discovery_behavior_id.clone(),

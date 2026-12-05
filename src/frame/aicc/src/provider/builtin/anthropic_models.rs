@@ -72,7 +72,7 @@ impl ProviderDiscovery for AnthropicModelsDiscovery {
         for _ in 0..MAX_DISCOVERY_PAGES {
             let mut request = HttpRequest::new(
                 Method::GET,
-                models_endpoint(&context.instance.base_url, after_id.as_deref())?,
+                models_endpoint(&context.base_url()?, after_id.as_deref())?,
             );
             context
                 .credential
@@ -107,6 +107,7 @@ impl ProviderDiscovery for AnthropicModelsDiscovery {
                     )));
                 }
                 models.entry(model.id.clone()).or_insert(DiscoveredModel {
+                    match_id: None,
                     provider_model_id: model.id,
                     api_types: None,
                     supported_features: None,
@@ -305,6 +306,7 @@ mod tests {
             provider_instance_name: "claude-main".to_owned(),
             provider_profile_id: "claude".to_owned(),
             protocol_adapter_id: "claude-messages".to_owned(),
+            protocol_clients: Vec::new(),
             base_url: claude_connection_contract().default_base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {

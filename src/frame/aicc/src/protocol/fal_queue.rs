@@ -50,8 +50,9 @@ pub(crate) fn fal_queue_adapter() -> (AdapterDescriptor, CodecRegistration) {
         interface_generation: "queue-v1".to_string(),
         base_adapter_id: None,
         status: AdapterStatus::Stable,
-        probe_priority: 0,
-        probe_path: None,
+        custom_provider_selectable: false,
+        default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+        probe: None,
         credential: super::AdapterCredentialContract {
             kind: super::CredentialKind::FalKey,
             header_name: None,

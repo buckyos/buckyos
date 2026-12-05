@@ -104,6 +104,8 @@ export interface ProviderConfig {
   provider_runtime_type: ProviderRuntimeType
   provider_profile_id: string
   protocol_adapter_id: string
+  /** A custom instance's protocol clients, the default first; fixed once the instance is added. */
+  protocol_adapters?: ProviderProtocolAdapter[]
   provider_origin: ProviderOrigin
   auth_mode?: AuthMode
   credential_configured: boolean
@@ -342,6 +344,66 @@ export interface AIStatus {
 
 // ========== Wizard ==========
 
+/** How the instance secret is presented to one protocol client. */
+export interface ProviderClientCredential {
+  kind: 'bearer' | 'named_header'
+  header_name?: string
+}
+
+/** One protocol client of a custom instance: `{base}` is the instance base URL, `{origin}` its scheme and host. */
+export interface ProviderProtocolAdapter {
+  id: string
+  base_url?: string
+  credential?: ProviderClientCredential
+}
+
+export type ProviderProbeStatus = 'present' | 'unauthorized' | 'absent' | 'unknown'
+
+export interface ProviderProbeEvidence {
+  method: string
+  url: string
+  http_status?: number
+  error?: string
+}
+
+export interface ProviderProbeClient {
+  protocol_adapter_id: string
+  protocol_family_id: string
+  status: ProviderProbeStatus
+  evidence: ProviderProbeEvidence
+  selected: boolean
+  needs_confirmation: boolean
+  base_url?: string
+  credential?: ProviderClientCredential
+}
+
+export interface ProviderProbeFamily {
+  protocol_family_id: string
+  status: ProviderProbeStatus
+  evidence: ProviderProbeEvidence
+  credential?: ProviderClientCredential
+  models: string[]
+}
+
+export interface ProviderProbeSoftware {
+  provider_profile_id: string
+  display_name: string
+  evidence: ProviderProbeEvidence
+}
+
+/** `provider.probe`: what an endpoint serves, and the client list it suggests. */
+export interface ProviderProbeResult {
+  base_url: string
+  recognized: ProviderProbeSoftware[]
+  families: ProviderProbeFamily[]
+  clients: ProviderProbeClient[]
+  protocol_adapters: ProviderProtocolAdapter[]
+  needs_confirmation: boolean
+}
+
+/** A custom endpoint's clients come from a probe, or are listed by hand in advanced mode. */
+export type CustomProviderMode = 'probe' | 'advanced'
+
 export interface WizardDraft {
   rules_config_json?: string
   rules_settings_revision?: number
@@ -353,14 +415,23 @@ export interface WizardDraft {
   display_name: string
   base_url: string
   operation_base_urls: Record<string, string>
-  protocol_family_id: string | null
-  protocol_adapter_id?: string
+  /** A custom instance's protocol clients, the default first. */
+  protocol_adapters: ProviderProtocolAdapter[]
+  custom_mode?: CustomProviderMode
+  /** The last probe of `base_url` with `api_key`; editing either clears it. */
+  probe?: ProviderProbeResult
+  /** The user reviewed the clients the probe could not decide. */
+  probe_confirmed?: boolean
+  /** Model names for an endpoint without a model list (advanced mode). */
+  manual_models?: string[]
   region?: string
   workspace?: string
   account?: string
   policy_region?: string
   auth_mode: AuthMode
   api_key: string
+  /** The Provider works without a key: a custom endpoint, or a profile whose credential is optional. */
+  credential_optional?: boolean
   auto_sync_models: boolean
   discovery_behavior_id?: string
   /** Complete profile-owned list used to derive exclusions for live discovery. */
@@ -387,6 +458,11 @@ export interface KnownProviderProfile {
   model_driver_overrides?: Record<string, string>
   rules_catalog?: Record<string, unknown>
   ui_hints: Record<string, unknown>
+  /** `ui_hints.category`: `gateway` for self-hosted software and gateways. */
+  category?: string
+  description?: string
+  /** `ui_hints.credential.required` is false: the instance may carry no key. */
+  credential_optional?: boolean
   endpoint_hints: Record<string, ProviderEndpointHint>
   connection_fields: Partial<Record<'region' | 'workspace' | 'account' | 'policy_region', ProviderConnectionField>>
   setup_group?: ProviderSetupGroup
@@ -413,17 +489,20 @@ export interface ProviderConnectionField {
   allowed_values: string[]
 }
 
-export interface ProtocolFamilyOption {
+/** A protocol client a custom instance may list. */
+export interface ProtocolClientOption {
   protocol_adapter_id: string
   protocol_family_id: string
   display_name: string
+  /** The base URL template the client uses when an item names none. */
+  default_base_url: string
 }
 
 export interface ProviderSetupCatalog {
   /** The metadata generation the catalog was built from. */
   generation: number
   providers: KnownProviderProfile[]
-  protocol_families: ProtocolFamilyOption[]
+  protocol_clients: ProtocolClientOption[]
 }
 
 export interface FilteredProviderCapability {

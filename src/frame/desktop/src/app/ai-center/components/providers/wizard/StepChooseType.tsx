@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleAlert, CircleDashed, Cloud, Loader2, RefreshCw } from 'lucide-react'
+import { CheckCircle2, CircleAlert, CircleDashed, Cloud, HardDrive, Loader2, RefreshCw, Server } from 'lucide-react'
 import { useI18n } from '../../../../../i18n/provider'
 import { LOCAL_MODELS_PROVIDER_PROFILE, type KnownProviderProfile, type ProviderSetupCatalog, type ProviderType, type ProviderView } from '../../../../../api/aicc_mgr'
 
@@ -65,6 +65,33 @@ export function StepChooseType({ selected, onSelect, providers, catalog, loading
   const profiles = (catalog?.providers ?? []).filter((profile) => profile.provider_profile_id !== LOCAL_MODELS_PROVIDER_PROFILE)
   if (profiles.length === 0) return <div className="flex min-h-48 items-center justify-center text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.emptyCatalog', 'No provider profiles are available.')}</div>
   const choices = groupedChoices(profiles)
+  const gateway = (choice: ProviderChoice) => defaultProfile(choice).category === 'gateway'
+  const sections: Array<[string, string, ProviderChoice[]]> = [
+    ['cloud', t('aiCenter.wizard.groupCloud', 'Cloud providers'), choices.filter((choice) => !gateway(choice))],
+    ['gateway', t('aiCenter.wizard.groupGateway', 'Self-hosted and gateways'), choices.filter(gateway)],
+  ]
+  const customActive = selected === 'custom'
+  const customCounts = providerCounts(providers, ['custom'])
+  return <div className="flex flex-col gap-6">
+    {sections.filter(([, , items]) => items.length > 0).map(([id, title, items]) => <section key={id} className="flex flex-col gap-3" data-testid={`provider-group-${id}`}>
+      <h3 className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--cp-muted)' }}>{title}</h3>
+      <ProviderChoiceGrid choices={items} selected={selected} onSelect={onSelect} providers={providers} />
+    </section>)}
+    <section className="flex flex-col gap-3" data-testid="provider-group-other">
+      <h3 className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.groupOther', 'Other compatible endpoints')}</h3>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+        <button type="button" data-testid="provider-choice-custom" onClick={() => { void onSelect('custom') }} className="flex min-h-32 flex-col gap-3 rounded-xl p-4 text-left transition-colors" style={{ background: customActive ? 'var(--aic-selected)' : 'var(--cp-surface)', border: '1px solid var(--aic-line)', boxShadow: customActive ? 'inset 0 0 0 1px var(--cp-accent)' : undefined, borderColor: customActive ? 'var(--cp-accent)' : 'var(--aic-line)' }}>
+          <span className="flex min-w-0 items-center gap-2"><Server size={16} strokeWidth={1.5} className="shrink-0" style={{ color: customActive ? 'var(--cp-text)' : 'var(--cp-muted)' }} /><span className="min-w-0 truncate text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.wizard.customProvider', 'Custom Provider')}</span></span>
+          <span className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.customProviderHint', 'Enter the address and key; the endpoint’s interfaces are probed.')}</span>
+          <span className="aic-num mt-auto flex items-center gap-4 text-xs" style={{ color: 'var(--cp-muted)' }}><span className="inline-flex items-center gap-1.5"><span className="aic-dot" data-tone={customCounts.enabled > 0 ? 'ok' : 'muted'} />{customCounts.enabled}</span><span className="inline-flex items-center gap-1.5"><span className="aic-dot" data-tone={customCounts.disabled > 0 ? 'warning' : 'muted'} />{customCounts.disabled}</span></span>
+        </button>
+      </div>
+    </section>
+  </div>
+}
+
+function ProviderChoiceGrid({ choices, selected, onSelect, providers }: Pick<StepChooseTypeProps, 'selected' | 'onSelect' | 'providers'> & { choices: ProviderChoice[] }) {
+  const { t } = useI18n()
   return <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
     {choices.map((choice) => {
       const selectedProfile = choice.profiles.find((profile) => profile.provider_profile_id === selected) ?? defaultProfile(choice)
@@ -80,7 +107,9 @@ export function StepChooseType({ selected, onSelect, providers, catalog, loading
           : t('aiCenter.wizard.providerPendingAdd', 'Not added')
       return <div key={choice.id} className="flex min-h-32 flex-col gap-3 rounded-xl p-4 text-left transition-colors" style={{ background: active ? 'var(--aic-selected)' : 'var(--cp-surface)', border: '1px solid var(--aic-line)', boxShadow: active ? 'inset 0 0 0 1px var(--cp-accent)' : undefined, borderColor: active ? 'var(--cp-accent)' : 'var(--aic-line)' }}>
         <button type="button" onClick={() => { void onSelect(selectedProfile.provider_profile_id) }} className="flex items-start justify-between gap-3 text-left">
-          <div className="flex min-w-0 items-center gap-2"><Cloud size={16} strokeWidth={1.5} className="shrink-0" style={{ color: active ? 'var(--cp-text)' : 'var(--cp-muted)' }} /><span className="min-w-0 truncate text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{choice.name}</span>{selectedProfile.provider_profile_id === 'sn' && <span className="aic-tag shrink-0">{t('aiCenter.wizard.apiKey', 'API Key')}</span>}</div>
+          <div className="flex min-w-0 items-center gap-2">{selectedProfile.category === 'gateway'
+            ? <HardDrive size={16} strokeWidth={1.5} className="shrink-0" style={{ color: active ? 'var(--cp-text)' : 'var(--cp-muted)' }} />
+            : <Cloud size={16} strokeWidth={1.5} className="shrink-0" style={{ color: active ? 'var(--cp-text)' : 'var(--cp-muted)' }} />}<span className="min-w-0 truncate text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{choice.name}</span>{selectedProfile.provider_profile_id === 'sn' && <span className="aic-tag shrink-0">{t('aiCenter.wizard.apiKey', 'API Key')}</span>}</div>
           <StateIcon size={16} strokeWidth={1.5} className="shrink-0" aria-label={stateLabel} style={{ color: stateColor }} />
         </button>
         {choice.profiles.length > 1 && <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--cp-muted)' }}>
@@ -90,6 +119,7 @@ export function StepChooseType({ selected, onSelect, providers, catalog, loading
           </select>
         </label>}
         <span className="aic-id text-xs" style={{ color: 'var(--cp-muted)' }}>{selectedProfile.base_url}</span>
+        {selectedProfile.description && <span className="line-clamp-2 text-xs leading-5" title={selectedProfile.description} style={{ color: 'var(--cp-muted)' }}>{selectedProfile.description}</span>}
         <div className="aic-num mt-auto flex items-center gap-4 text-xs" style={{ color: 'var(--cp-muted)' }}><span className="inline-flex items-center gap-1.5" aria-label={t('aiCenter.wizard.providerEnabledCount', 'Enabled: {{count}}', { count: counts.enabled })} title={t('aiCenter.wizard.providerEnabledCount', 'Enabled: {{count}}', { count: counts.enabled })}><span className="aic-dot" data-tone={counts.enabled > 0 ? 'ok' : 'muted'} />{counts.enabled}</span><span className="inline-flex items-center gap-1.5" aria-label={t('aiCenter.wizard.providerDisabledCount', 'Disabled: {{count}}', { count: counts.disabled })} title={t('aiCenter.wizard.providerDisabledCount', 'Disabled: {{count}}', { count: counts.disabled })}><span className="aic-dot" data-tone={counts.disabled > 0 ? 'warning' : 'muted'} />{counts.disabled}</span></div>
       </div>
     })}

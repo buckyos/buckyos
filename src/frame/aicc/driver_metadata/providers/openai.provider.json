@@ -3,15 +3,6 @@
   "schema_version": 1,
   "schema_revision": 2,
   "provider_profile_id": "openai",
-  "custom_provider_adapters": [
-    "openai-responses",
-    "openai-chat-completions",
-    "legacy-openai-chat-completions",
-    "openai-embeddings",
-    "openai-images",
-    "openai-audio",
-    "openai-videos"
-  ],
   "models": [
     {
       "id": "gpt-6.2-astra",

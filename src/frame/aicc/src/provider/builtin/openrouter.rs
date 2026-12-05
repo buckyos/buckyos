@@ -208,6 +208,7 @@ impl ProviderDiscovery for OpenRouterDiscovery {
             models.insert(
                 model.id.clone(),
                 DiscoveredModel {
+                    match_id: None,
                     provider_model_id: model.id,
 
                     api_types: Some(api_types),
@@ -1003,6 +1004,7 @@ mod tests {
             provider_instance_name: "openrouter-main".to_owned(),
             provider_profile_id: OPENROUTER_PROVIDER_PROFILE_ID.to_owned(),
             protocol_adapter_id: OPENROUTER_RESPONSES_ADAPTER_ID.to_owned(),
+            protocol_clients: Vec::new(),
             base_url: openrouter_known_provider().base_url,
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
@@ -1225,6 +1227,7 @@ mod tests {
             provider_instance_name: "openrouter-main".into(),
             provider_profile_id: "openrouter".into(),
             protocol_adapter_id: "openrouter-responses".into(),
+            protocol_clients: Vec::new(),
             base_url: "https://openrouter.ai/api/v1".into(),
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
@@ -1445,6 +1448,7 @@ mod tests {
             provider_instance_name: "openrouter-test".into(),
             provider_profile_id: "openrouter".into(),
             protocol_adapter_id: "openrouter-responses".into(),
+            protocol_clients: Vec::new(),
             base_url: "https://proxy.test/api/v1".into(),
             operation_base_urls: BTreeMap::new(),
             credential: CredentialReference {
