@@ -2,6 +2,12 @@
   "namespace": "local-models",
   "items": [
     {
+      "kind": "engine_package",
+      "id": "ext-model-loader",
+      "content_obj_id": "cfgcontent:9a33951e75e02edb061443c1ceda8ccd0406da84480dc7025a4e3f72b4bcb7d3",
+      "iat": 1796430594
+    },
+    {
       "kind": "model_app",
       "id": "did:bns:qwen3-5-4b-mlx-4bit.buckyos",
       "content_obj_id": "cfgcontent:c61ddd207cae21b7a5c6e12f23351e947a035980db7db8c04bfaa76f4a2b801b",

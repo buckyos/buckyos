@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "ext-model-loader",
+  "app_id": "ext-model-loader.buckyos.bns.did",
+  "version": "1.0.0",
+  "url": "https://buckyos-installer.tbudr.top/ext-tools/ext-model-loader/1.0.0/ext-model-loader-1.0.0.pikg",
+  "pikg_digest": "sha256:3d4825abb23292c86459dd05acf98bcac3831b87ffa838f159de8919e1000dd5",
+  "platforms": [
+    "linux-x86_64",
+    "linux-aarch64",
+    "darwin-arm64",
+    "darwin-x86_64",
+    "windows-x86_64"
+  ]
+}
