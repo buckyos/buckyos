@@ -31,7 +31,9 @@ use std::sync::Arc;
 pub(crate) const GEMINI_GENERATE_CONTENT_ADAPTER_ID: &str = "gemini-generate-content";
 pub(crate) const GEMINI_GENERATE_CONTENT_OPERATION_ID: &str = "models.generateContent";
 
-const SKIP_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
+/// Gemini's documented stand-in for a thought signature, for a function call
+/// whose real signature AICC does not hold (a caller's own history).
+pub(super) const SKIP_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
 
 pub(crate) fn gemini_generate_content_adapter() -> (AdapterDescriptor, CodecRegistration) {
     let generate = operation(

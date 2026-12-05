@@ -306,6 +306,17 @@ async fn edits_and_extensions_take_an_earlier_video_by_id() {
         ResourceRef::base64("video/mp4".into(), "Y2xpcA==".into())
     );
 
+    // The OpenAI SDK always sends a form, with the reference as `video[id]`.
+    running(&fake, ai_methods::VIDEO_EDIT, "task-e2");
+    let (headers, body) = multipart(&[("prompt", None, b"again"), ("video[id]", None, b"task-v1")]);
+    let reply = send(&fake, Method::POST, &format!("{VIDEOS}/edits"), &headers, &body).await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.json()["id"], "task-e2");
+    let (request, _) = fake
+        .requests::<VideoEditRequest>(ai_methods::VIDEO_EDIT)
+        .remove(1);
+    assert_eq!(request.video, ResourceRef::url(VIDEO_URL.into(), None));
+
     // An upload names its model; an unfinished or unknown source is refused.
     let (headers, body) = multipart(&[
         ("prompt", None, b"p"),

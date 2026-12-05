@@ -606,7 +606,7 @@ DV 中发现并修复的两个问题（都不在本单设计内，属于既有�
 
 DV 结束后删掉了 alice 上带真实 key 的 Gemini Provider，撤销了重复运行留下的 key（只保留 charlie 的 Provider 正在用的那把组 key）；组、策略、价目和 bob、charlie 的 `zone-alice` Provider 都留着，alice 再加一个真实 Provider 就能接着用（重跑 DV 脚本会再加一个）。charlie 磁盘满了，删了 11-07 到 11-10 已轮转的 scheduler / system-config 日志。
 
-## 11. #783 协议服务端第二批（2026-12-04，基线 `0bd3fa167`，未提交）
+## 11. #783 协议服务端第二批（2026-12-04，基线 `0bd3fa167`，已提交 `d73084df0`；DV 的修复未提交）
 
 owner 的要求：按 #783 补 OpenAI 和 Anthropic 的接口；不支持 `stream: true`（AICC 内部是任务状态更新，没有流）。音色按画像换算（owner 选的）：预置音色名按 AICC 的 OpenAI 音色画像换成 `gender` + `style`，`vref_…` 是个人音色。规则的正文在 `src/frame/aicc/protocol_clients.md`“协议服务端”一节，这里只记落点和取舍。
 
@@ -630,16 +630,32 @@ owner 的要求：按 #783 补 OpenAI 和 Anthropic 的接口；不支持 `strea
 8. 语音缺省 `mp3`；`verbose_json` 分段只有 `id`、`start`、`end`、`text`。
 9. 带蒙版的编辑只接受一张图、`quality: auto`。
 10. 画像相同的音色名（`ash`/`verse`、`coral`/`nova`）在 OpenAI 模型上得到后者。
+11. 视频的 `size` 按 OpenAI 的含义是精确尺寸，只有列出精确尺寸的模型（sora、cogvideox、wan）能满足；Gemini、豆包、MiniMax 只声明分辨率档位，带 `size` 一律 400（花费之前）。不能在协议服务端改成“短边 + 比例”：wan 的 `854x480` 约分是 427:240，不在它的比例表里，好几个模型也不声明比例。**建议（未实施，改的是规划器的含义）：** `video/mod.rs` 的 `unmet_output` 让精确尺寸也能由档位满足，条件是短边等于档位、约分后的比例在比例表里、短边按比例算出的长边恰好是整数且等于请求的长边（360p 16:9 → 640x360）。DV 里 Gemini 720p 缺省出的正是 1280x720。
+12. 调用者自己的工具调用历史交给 Gemini 时没有思考签名，Gemini 适配器（Interactions 和 GenerateContent 一样）在每个模型轮次第一个函数调用前补 Gemini 文档规定的占位签名 `skip_thought_signature_validator`；有真实签名的 thinking 时不补。
 
 ### 11.3 偏差与没做的
 
 - **个人音色现在用不了：** AICC 已有的规则不给外部调用者（API Token、跨 Zone 登录）用个人音色（`service/inference/voice.rs` `caller_voice`）。所以 `vref_…` 的映射写了，但请求总是 400 `voice_unavailable`。要放开得先定子账号 key 能不能用 owner 的音色，没改。
 - **不做：** Realtime WebSocket、`count_tokens`、SSE 流式、Responses（#781）。只会流式调用的软件（例如 Claude Code）不能用 Anthropic 入口推理。
 - websdk CLI `ai token create` 的输出还只有 OpenAI 的 `base_url`，没加 Anthropic 的（跨仓库，等 owner 定要不要）。
+- Gemini 转写没有分段时间（适配器不回 segments，Gemini 只接受词级时间戳），所以 Gemini 模型上 `srt`、`vtt`、`verbose_json` 返回 400 `unsupported_operation`；这几种格式只有单测覆盖。
+- OpenAI Python SDK 3.65 的 `videos.edit` / `extend` 传 `video={"id": …}` 在客户端就报错（SDK 的问题），写法见 `protocol_clients.md`。
 
 ### 11.4 测试
 
 - `cargo test -p aicc -- --test-threads=1`：1041 个全过。新增 `openai_media_tests.rs`、`openai_video_tests.rs`、`anthropic_tests.rs`，`tests.rs` 改成通用的 `FakeAicc`；service 层加了视频任务可见性、Anthropic HTTP 入口、字节/流响应三个测试。
 - 改表格后：`AICC_UPDATE_SERVER_CATALOG_DOC=1 cargo test -p aicc protocol_server_catalog_document_matches_the_registry`。
 - Desktop：`tsc -b` 过，`tests/datamodel/aicc-policy.test.ts` 过；e2e 加了 Anthropic URL 的断言，没跑。
-- **没做真实 Zone DV：** 官方 OpenAI / Anthropic SDK 调图片、语音、转写、视频（要真实 Provider）和 Messages 都没跑。
+- 12-04 DV 之后：`cargo test -p aicc` 1061 个全过（`protocol_server` 62 个）。
+
+### 11.5 真实 Zone DV（2026-12-04，PVE ssotest 的 alice，官方 SDK）
+
+- 做法：`test/aicc_test/protocol_server_783_dv.mjs` 在 alice 上加 Gemini Provider（`gemini-dv`）和 OpenAI 兼容 Provider（`codex-dv`，用本机 `codex-proxy` 的地址和 key，`gpt-image-*` 是 AICC 唯一认识的 inpaint 模型；fal 只认 4 个静态模型，加不进别的），alice 的策略 `price_coefficient: 0`，再给 alice 发一把子账号 key。`test/aicc_test/protocol_server_783_sdk_dv.py` 用 OpenAI SDK 3.65、Anthropic SDK 2.17 跑。alice 的 aicc 换成本树构建（旧文件 `aicc.bak-783`）。
+- 结果：**40 项全过。** `/models`、`/models/{model}`、Chat；图片生成（Gemini，b64）、img2img、带蒙版 inpaint（gpt-image-2）、`url` 和 inpaint 的 `quality` 被拒；语音 mp3（ID3 + MPEG）和 wav、`vref` 400 `voice_unavailable`；转写 json、text，分段格式被拒；视频：`size` 被拒、生成 4 秒 1280x720 H.264 + AAC、`GET`、`content`（MP4）、`variant=thumbnail` 400、编辑（multipart `video[id]`）4 秒、延长（JSON）得到 8 秒、未知 id 404；Anthropic：models 列表（只有聊天模型）、分页、单个、Messages、tool_use → tool_result 一轮、`stream: true` 400、未知模型 404、`count_tokens` 404、`cache_control` 400、错 key 401。
+- DV 找到并已修（都在本树，未提交，测试已补）：
+  1. `form.rs`：官方 SDK 把嵌套值摊平成 `video[id]`、`input_reference[image_url]`、`timestamp_granularities[]`，原来的解析器拒绝。
+  2. `protocol/gemini.rs`：Gemini 的 MP3 结果标成 `audio/mp3; rate=44100; channels=1`，写结果时和嗅探出的 `audio/mpeg` 不符，任何调用方经 Gemini 出 mp3 都是 502 `inline artifact write failed`（早就有的问题）。现在按 MIME 本体换成 `audio/mpeg`。
+  3. `protocol/gemini.rs`：Interactions 适配器在调用者自己的工具历史里没有思考签名时被 Gemini 拒（`Function call is missing a thought_signature`），OpenAI Chat Completions 和 Anthropic 的多轮工具调用都受影响。现在补占位签名（11.2 第 12 条）；先直连 Gemini 试过，函数调用上带 `signature` 和单独的 `thought` 步骤两种都接受，用的是后者。
+  4. `service/provider_execution.rs`：`inline artifact write failed` 原来吞掉原因，现在先记 warn 日志。
+- 没验：Desktop 的 Anthropic URL 一行（e2e 没跑）；个人音色（外部调用者一律不给）；Gemini 以外的 TTS/ASR/视频 Provider；视频上传（4 MiB 内联上限）。
+- 收尾：两个 Provider 已删、DV key 已吊销；alice 的 `user:alice` 策略留着 `provider_access: true`、`price_coefficient: 0`。四台 VM 已关机。

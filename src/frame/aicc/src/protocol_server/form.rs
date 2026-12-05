@@ -17,7 +17,8 @@ pub(crate) struct FormFile {
 
 /// A request body as the decoders read it: the text fields as a JSON object
 /// (a JSON body as it is; a multipart body's text fields as strings, a
-/// repeated field or one named `x[]` as an array under `x`) and the files
+/// repeated field or one named `x[]` as an array under `x`, `x[y]` as an
+/// object under `x`, the way the OpenAI SDKs send nested values) and the files
 /// of a multipart body under their field name (without `[]`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RequestBody {
@@ -142,24 +143,86 @@ fn disposition_parameter(header: &str, wanted: &str) -> Option<String> {
     }
 }
 
-fn insert_text(fields: &mut Map<String, Value>, name: &str, value: String) {
-    let (key, array) = match name.strip_suffix("[]") {
-        Some(key) => (key, true),
-        None => (name, false),
+/// Puts a text field into `fields` the way the OpenAI SDKs flatten a form
+/// (`qs` with brackets): `a[b][c]` is `{"a": {"b": {"c": …}}}`, `a[]` and a
+/// repeated `a` append to an array.
+fn insert_text(fields: &mut Map<String, Value>, name: &str, value: String) -> Result<(), ServerError> {
+    let (head, path) = split_name(name).ok_or_else(|| {
+        ServerError::invalid_body(format!("Invalid multipart body: the field name `{name}` is malformed."))
+    })?;
+    insert_at(fields, head, &path, Value::String(value), name)
+}
+
+/// `a[b][]` → `("a", ["b", ""])`; `None` for a malformed name or a `[]`
+/// that is not last.
+fn split_name(name: &str) -> Option<(&str, Vec<&str>)> {
+    let (head, mut rest) = match name.find('[') {
+        Some(index) => (&name[..index], &name[index..]),
+        None => (name, ""),
     };
-    match fields.get_mut(key) {
-        Some(Value::Array(items)) => items.push(Value::String(value)),
-        Some(existing) => {
-            let first = existing.take();
-            *existing = Value::Array(vec![first, Value::String(value)]);
-        }
-        None if array => {
-            fields.insert(key.to_string(), Value::Array(vec![Value::String(value)]));
-        }
-        None => {
-            fields.insert(key.to_string(), Value::String(value));
+    if head.is_empty() {
+        return None;
+    }
+    let mut path = Vec::new();
+    while !rest.is_empty() {
+        let inner = rest.strip_prefix('[')?;
+        let end = inner.find(']')?;
+        path.push(&inner[..end]);
+        rest = &inner[end + 1..];
+    }
+    if path.iter().rev().skip(1).any(|segment| segment.is_empty()) {
+        return None;
+    }
+    Some((head, path))
+}
+
+fn insert_at(
+    map: &mut Map<String, Value>,
+    key: &str,
+    path: &[&str],
+    value: Value,
+    name: &str,
+) -> Result<(), ServerError> {
+    let conflict = || {
+        ServerError::invalid_body(format!(
+            "Invalid multipart body: the field `{name}` conflicts with another field."
+        ))
+    };
+    match path.split_first() {
+        None => match map.get_mut(key) {
+            Some(Value::Array(items)) => items.push(value),
+            Some(Value::Object(_)) => return Err(conflict()),
+            Some(existing) => {
+                let first = existing.take();
+                *existing = Value::Array(vec![first, value]);
+            }
+            None => {
+                map.insert(key.to_string(), value);
+            }
+        },
+        // `key[]`: `split_name` keeps it last.
+        Some((&"", _)) => match map
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            Value::Array(items) => items.push(value),
+            Value::Object(_) => return Err(conflict()),
+            existing => {
+                let first = existing.take();
+                *existing = Value::Array(vec![first, value]);
+            }
+        },
+        Some((child, rest)) => {
+            let Value::Object(inner) = map
+                .entry(key.to_string())
+                .or_insert_with(|| Value::Object(Map::new()))
+            else {
+                return Err(conflict());
+            };
+            insert_at(inner, child, rest, value, name)?;
         }
     }
+    Ok(())
 }
 
 pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<RequestBody, ServerError> {
@@ -229,7 +292,7 @@ pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<Request
         } else {
             let text = String::from_utf8(data)
                 .map_err(|_| ServerError::invalid_type(&name, "UTF-8 text"))?;
-            insert_text(&mut parsed.fields, &name, text);
+            insert_text(&mut parsed.fields, &name, text)?;
         }
         position = data_end + 2;
     }
@@ -347,6 +410,40 @@ mod tests {
         assert_eq!(images[0].filename.as_deref(), Some("a.png"));
         assert_eq!(images[0].content_type.as_deref(), Some("image/png"));
         assert_eq!(images[1].data, b"second");
+    }
+
+    #[test]
+    fn bracketed_names_nest_the_way_the_openai_sdks_flatten_them() {
+        let (content_type, body) = multipart(&[
+            ("video[id]", None, b"task-1"),
+            ("input_reference[image_url]", None, b"https://x/a.png"),
+            ("chunking_strategy[type]", None, b"server_vad"),
+            ("chunking_strategy[threshold]", None, b"0.5"),
+            ("a[b][c]", None, b"deep"),
+            ("a[b][list][]", None, b"1"),
+            ("a[b][list][]", None, b"2"),
+        ]);
+        let parsed = read_body(Some(&content_type), &body, true, false).unwrap();
+        assert_eq!(parsed.fields["video"], json!({"id": "task-1"}));
+        assert_eq!(parsed.fields["input_reference"], json!({"image_url": "https://x/a.png"}));
+        assert_eq!(
+            parsed.fields["chunking_strategy"],
+            json!({"type": "server_vad", "threshold": "0.5"})
+        );
+        assert_eq!(parsed.fields["a"], json!({"b": {"c": "deep", "list": ["1", "2"]}}));
+
+        for parts in [
+            vec![("video[id", None, &b"x"[..])],
+            vec![("[id]", None, &b"x"[..])],
+            vec![("a[][b]", None, &b"x"[..])],
+            vec![("video", None, &b"x"[..]), ("video[id]", None, &b"y"[..])],
+            vec![("video[id]", None, &b"y"[..]), ("video", None, &b"x"[..])],
+            vec![("video[id]", None, &b"y"[..]), ("video[]", None, &b"x"[..])],
+        ] {
+            let (content_type, body) = multipart(&parts);
+            let error = read_body(Some(&content_type), &body, true, false).unwrap_err();
+            assert_eq!(error.status, http::StatusCode::BAD_REQUEST, "{parts:?}");
+        }
     }
 
     #[test]

@@ -896,7 +896,8 @@ impl RuntimeProviderExecutionPort {
                     },
                 )
                 .await
-                .map_err(|_| {
+                .map_err(|error| {
+                    log::warn!("inline artifact write failed: {error}");
                     ProtocolError::invalid_configuration("inline artifact write failed")
                 })?;
             let buckyos_api::ResourceRef::NamedObject { obj_id } = &artifact.resource else {
@@ -962,7 +963,8 @@ impl RuntimeProviderExecutionPort {
                     },
                 )
                 .await
-                .map_err(|_| {
+                .map_err(|error| {
+                    log::warn!("inline artifact write failed: {error}");
                     ProtocolError::invalid_configuration("inline artifact write failed")
                 })?;
             let buckyos_api::ResourceRef::NamedObject { obj_id } = &artifact.resource else {

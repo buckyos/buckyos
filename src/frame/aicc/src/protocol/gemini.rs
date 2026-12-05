@@ -756,6 +756,10 @@ fn encode_assistant_steps(
         return Ok(());
     }
     let mut model_content = Vec::new();
+    // Gemini refuses a turn whose first function call has no thought
+    // signature before it. History AICC did not record (a caller's own) has
+    // none, so that turn gets the documented stand-in, as GenerateContent does.
+    let mut signed = false;
     let flush_model_output = |model_content: &mut Vec<Value>, input: &mut Vec<Value>| {
         if !model_content.is_empty() {
             input.push(json!({
@@ -779,6 +783,13 @@ fn encode_assistant_steps(
                 args,
             } => {
                 flush_model_output(&mut model_content, input);
+                if !signed {
+                    input.push(json!({
+                        "type":"thought",
+                        "signature":super::gemini_generate_content::SKIP_THOUGHT_SIGNATURE
+                    }));
+                    signed = true;
+                }
                 input.push(json!({
                     "type":"function_call", "id":call_id, "name":name, "arguments":args
                 }));
@@ -807,6 +818,7 @@ fn encode_assistant_steps(
                         "signature".to_string(),
                         Value::String(signature.to_string()),
                     );
+                    signed = true;
                 }
                 input.push(Value::Object(thought));
             }
@@ -2503,8 +2515,17 @@ pub(super) fn decode_resource_with_default(
         .get("mime_type")
         .or_else(|| value.get("mimeType"))
         .and_then(Value::as_str)
-        .unwrap_or(default_mime)
-        .to_string();
+        .unwrap_or(default_mime);
+    // Gemini names MP3 `audio/mp3` (`audio_response_format` asks for it so),
+    // with parameters (`audio/mp3; rate=44100; channels=1`); everything after
+    // the adapter knows it as `audio/mpeg`. Rate and channels stay in the
+    // artifact's audio metadata.
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    let mime = if essence.eq_ignore_ascii_case("audio/mp3") {
+        "audio/mpeg".to_string()
+    } else {
+        mime.to_string()
+    };
     if let Some(data) = value
         .get("data")
         .or_else(|| value.get("videoBytes"))
@@ -3349,6 +3370,23 @@ mod tests {
     use futures_util::{stream, StreamExt};
     use reqwest::header::{HeaderMap, HeaderName};
 
+    #[test]
+    fn gemini_mp3_audio_is_audio_mpeg_after_the_adapter() {
+        let mp3 = decode_resource(&json!({
+            "mime_type": "audio/mp3; rate=44100; channels=1", "data": "SUQz"
+        }))
+        .unwrap();
+        assert_eq!(
+            mp3,
+            ResourceRef::base64("audio/mpeg".to_string(), "SUQz".to_string())
+        );
+        let wav = decode_resource(&json!({"mime_type": "audio/wav", "data": "UklGRg=="})).unwrap();
+        assert_eq!(
+            wav,
+            ResourceRef::base64("audio/wav".to_string(), "UklGRg==".to_string())
+        );
+    }
+
     fn context() -> CodecContext {
         CodecContext {
             state_namespace: None,
@@ -3591,10 +3629,15 @@ mod tests {
         assert_eq!(body["generation_config"]["max_output_tokens"], 64);
         assert_eq!(body["stream"], true);
         assert_eq!(body["input"][1]["type"], "model_output");
-        assert_eq!(body["input"][2]["type"], "function_call");
-        assert_eq!(body["input"][3]["call_id"], "call-1");
-        assert_eq!(body["input"][3]["name"], "weather");
-        assert!(body["input"][3].get("id").is_none());
+        // History AICC did not record has no signature: the stand-in goes first.
+        assert_eq!(
+            body["input"][2],
+            json!({"type":"thought","signature":"skip_thought_signature_validator"})
+        );
+        assert_eq!(body["input"][3]["type"], "function_call");
+        assert_eq!(body["input"][4]["call_id"], "call-1");
+        assert_eq!(body["input"][4]["name"], "weather");
+        assert!(body["input"][4].get("id").is_none());
         assert!(body.get("execution_mode").is_none());
         let golden = ProtocolContractHarness::default()
             .redact_header(HeaderName::from_static("x-goog-api-key"))
@@ -3602,6 +3645,80 @@ mod tests {
             .unwrap();
         assert_eq!(golden.headers["x-goog-api-key"], "[REDACTED]");
         assert!(!format!("{wire:?}").contains("top-secret"));
+    }
+
+    #[test]
+    fn interaction_keeps_a_real_signature_and_adds_no_stand_in() {
+        let tool_use = |id: &str| AiContent::ToolUse {
+            call_id: id.to_string(),
+            name: "weather".to_string(),
+            args: std::collections::HashMap::from([("city".to_string(), json!("Paris"))]),
+        };
+        let tool_result = |id: &str| {
+            AiMessage::new(
+                AiRole::Tool,
+                vec![AiContent::ToolResult {
+                    call_id: id.to_string(),
+                    content: vec![AiToolResultContent::text("sunny")],
+                    is_error: false,
+                }],
+            )
+        };
+        let request = LlmChatInvokeRequest::new(
+            "gemini-test@google",
+            vec![
+                AiMessage::text(AiRole::User, "hello"),
+                AiMessage::new(
+                    AiRole::Assistant,
+                    vec![
+                        AiContent::Thinking {
+                            source: buckyos_api::ProviderStateCoordinate::unbound(),
+                            summary: None,
+                            text: None,
+                            provider_metadata: Some(json!({"signature":"real-sig"})),
+                        },
+                        tool_use("call-1"),
+                        tool_use("call-2"),
+                    ],
+                ),
+                tool_result("call-1"),
+                tool_result("call-2"),
+            ],
+        );
+        let input = CodecInput {
+            canonical_request: AiccCall::ChatCompletionsCreate(request),
+            resolved_parameters: BTreeMap::from([(
+                "provider_model_id".to_string(),
+                json!("gemini-test"),
+            )]),
+        };
+        let value = encode_interaction(
+            &CodecCall {
+                api_type: ApiType::Llm,
+                input: &input,
+                context: &context(),
+            },
+            ApiType::Llm,
+        )
+        .unwrap();
+        let types = value["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["type"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            types,
+            [
+                "user_input",
+                "thought",
+                "function_call",
+                "function_call",
+                "function_result",
+                "function_result"
+            ]
+        );
+        assert_eq!(value["input"][1]["signature"], "real-sig");
     }
 
     #[test]

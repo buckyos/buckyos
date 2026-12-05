@@ -106,7 +106,7 @@ Chat Completions 的 `messages`：
 - `tools[].function`：`name` 必填；`description` 缺省为空；`parameters` 缺省为无参数的对象 schema；`strict: true` 拒绝。
 - `response_format`：`text`；`json_schema` 的 `name`、`schema` 必填，`strict` 照传，`description` 拒绝；`json_object` 拒绝（AICC 不支持 JSON 模式）。
 
-Chat Completions 的响应：`id` 是 AICC 的 `task_id`，`model` 是请求里的精确模型，只有一个 choice。文本块拼成 `content`（只有工具调用或拒答时为 `null`），工具调用的 `arguments` 是 JSON 字符串，拒答块写进 `refusal`。thinking 和其它 Provider 状态没有对应字段，不返回（OpenAI 自己也不返回推理内容），所以要求回放 thinking 的模型做多轮工具调用时要用 `aicc-krpc`。模型输出图片或文档时返回 502：第一批不返回媒体。`usage` 来自 AICC 的用量：`prompt_tokens`（含缓存命中）、`completion_tokens`、`total_tokens`，有值时加 `prompt_tokens_details.cached_tokens`、`completion_tokens_details.reasoning_tokens`。
+Chat Completions 的响应：`id` 是 AICC 的 `task_id`，`model` 是请求里的精确模型，只有一个 choice。文本块拼成 `content`（只有工具调用或拒答时为 `null`），工具调用的 `arguments` 是 JSON 字符串，拒答块写进 `refusal`。thinking 和其它 Provider 状态没有对应字段，不返回（OpenAI 自己也不返回推理内容）。Gemini 模型的多轮工具调用照样能用：调用者自己的历史里没有思考签名，Gemini 适配器在每个模型轮次的第一个函数调用前补上 Gemini 文档规定的占位签名（GenerateContent 和 Interactions 都这样做）。其它要求回放自己 thinking 的模型做多轮工具调用时要用 `aicc-krpc`。模型输出图片或文档时返回 502：第一批不返回媒体。`usage` 来自 AICC 的用量：`prompt_tokens`（含缓存命中）、`completion_tokens`、`total_tokens`，有值时加 `prompt_tokens_details.cached_tokens`、`completion_tokens_details.reasoning_tokens`。
 
 Embeddings 的响应：`data` 按 `index` 排序；`base64` 是小端 `f32` 字节；`usage` 只有 `prompt_tokens`、`total_tokens`。
 
@@ -125,7 +125,8 @@ Videos：
 
 - 视频是 AICC 任务，视频 id 就是 `task_id`。`POST /videos`、`/videos/edits`、`/videos/extensions` 接受 JSON 或 `multipart/form-data`，调用后立即返回视频对象：任务在跑是 `in_progress`，模型立即完成的是 `completed`；调用本身失败（额度、参数、模型）是 HTTP 错误，不是 `failed` 的视频。
 - `input_reference`（文件，或 JSON 里的 `{"image_url"}`）是起始关键帧 `Keyframe { position: start }`。
-- `/videos/edits`、`/videos/extensions` 的 `video` 是上传的文件，或 `{"id"}`：调用者自己已完成的视频，取它的第一个结果。用 `{"id"}` 时 `model` 缺省为原视频的模型；上传时 `model` 必填。`model` 是 AICC 的扩展参数：OpenAI 的这两个端点不带 `model`。
+- `size`（`WxH`）是精确尺寸 `output.size: {width, height}`，与 OpenAI 的含义相同：只有列出了精确尺寸的模型（`sora-2`、`cogvideox-3`、`wan…` 等）能满足。只声明分辨率档位的模型（Gemini、豆包、MiniMax）在任何花费之前就返回 400 `unsupported_operation`；这类模型不写 `size`，按自己的缺省尺寸出片。`seconds` 是 `output.duration_seconds`。
+- `/videos/edits`、`/videos/extensions` 的 `video` 是上传的文件，或 `{"id"}`：调用者自己已完成的视频，取它的第一个结果。用 `{"id"}` 时 `model` 缺省为原视频的模型；上传时 `model` 必填。`model` 是 AICC 的扩展参数：OpenAI 的这两个端点不带 `model`。OpenAI Python SDK（3.65 实测）的 `videos.edit` / `videos.extend` 传 `video={"id": …}` 会在客户端报错（它把 `video` 当文件取），要写成 `video=NOT_GIVEN, extra_body={"video": {"id": …}}`（SDK 把它摊平成表单字段 `video[id]`），或用 `client.post` 发 JSON。
 - `GET /videos/{video_id}` 只查调用者自己的视频任务（同一租户、同一用户、视频方法）；别人的、不存在的、不是视频的任务一样 404 `video_not_found`。`progress` 只有 0 和 100；任务记录不保存请求，所以 `prompt` 是 `null`，`seconds`、`size` 只在完成后从结果元数据取；`completed_at`、`expires_at`、`remixed_from_video_id` 是 `null`。失败的任务 `status` 是 `failed`，`error` 是 AICC 错误的 `code`、`message`。
 - `GET /videos/{video_id}/content` 按流返回第一个视频；`variant` 只接受 `video`（AICC 没有缩略图和 spritesheet）。没完成的视频取内容、拿去编辑或延长，返回 400 `video_not_ready`。
 - 列出、删除视频和 `remix` 不实现。
@@ -134,7 +135,7 @@ Anthropic Messages：
 
 - `system` 是字符串或 `text` 块数组。`messages` 只有 `user` 和 `assistant`，`content` 是字符串或块数组。
 - `user` 的块：`text`；`image`、`document`（`source` 是 `base64` 或 `url`；`document` 还接受 `text` 来源，`title` 是标题）；`tool_result`（`content` 是字符串或 `text`、`image`、`document` 块，`is_error` 照传）。`tool_result` 要放在消息开头，它们变成 AICC 的 `tool` 消息，放在这条消息其余内容之前。`file` 来源、`search_result` 拒绝。
-- `assistant` 的块：`text`、`tool_use`、`thinking`、`redacted_thinking`。调用者传回的 thinking 不知道来自哪个 Provider 实例，按 AICC 的 Provider 状态规则不交给模型，所以要回放 thinking 的多轮工具调用要用 `aicc-krpc`。
+- `assistant` 的块：`text`、`tool_use`、`thinking`、`redacted_thinking`。调用者传回的 thinking 不知道来自哪个 Provider 实例，按 AICC 的 Provider 状态规则不交给模型。Gemini 模型因此收到占位签名（见上文 Chat Completions），多轮工具调用照常；其它要求回放 thinking 的模型做多轮工具调用时要用 `aicc-krpc`。
 - 任何块上的 `cache_control` 和请求级的 `cache_control` 都拒绝（AICC 不暴露缓存控制）；启用的 `citations` 拒绝。`tools` 只接受自定义工具（`type` 缺省或 `custom`），服务器工具拒绝。`output_config.format` 的 `json_schema` 是 `response_format`；`effort` 拒绝。`thinking`、`top_k` 拒绝。
 - 响应：`id` 是 `task_id`，`content` 依次是 thinking（有签名时）、`redacted_thinking`、文本和 `tool_use` 块。`usage.input_tokens` 按 Anthropic 的口径不含缓存读写，缓存读写分别写进 `cache_read_input_tokens`、`cache_creation_input_tokens`。
 
