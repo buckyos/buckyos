@@ -125,7 +125,7 @@ Videos：
 
 - 视频是 AICC 任务，视频 id 就是 `task_id`。`POST /videos`、`/videos/edits`、`/videos/extensions` 接受 JSON 或 `multipart/form-data`，调用后立即返回视频对象：任务在跑是 `in_progress`，模型立即完成的是 `completed`；调用本身失败（额度、参数、模型）是 HTTP 错误，不是 `failed` 的视频。
 - `input_reference`（文件，或 JSON 里的 `{"image_url"}`）是起始关键帧 `Keyframe { position: start }`。
-- `size`（`WxH`）是精确尺寸 `output.size: {width, height}`，与 OpenAI 的含义相同：只有列出了精确尺寸的模型（`sora-2`、`cogvideox-3`、`wan…` 等）能满足。只声明分辨率档位的模型（Gemini、豆包、MiniMax）在任何花费之前就返回 400 `unsupported_operation`；这类模型不写 `size`，按自己的缺省尺寸出片。`seconds` 是 `output.duration_seconds`。
+- `size`（`WxH`）是 `output.size: {width, height}`。AICC 把尺寸当偏好（`design/aicc/video_generation.md` §2.3）：列出了这个尺寸的模型照它出；别的模型用最近的档位或尺寸，比例取最近的（Gemini 的 `640x360` 是 360p 16:9），不拒绝。视频按模型出的样子返回，不裁剪不缩放；完成后 `size` 是视频的实际尺寸，差异在 AICC 结果的 `deviations` 里。`seconds` 是 `output.duration_seconds`。
 - `/videos/edits`、`/videos/extensions` 的 `video` 是上传的文件，或 `{"id"}`：调用者自己已完成的视频，取它的第一个结果。用 `{"id"}` 时 `model` 缺省为原视频的模型；上传时 `model` 必填。`model` 是 AICC 的扩展参数：OpenAI 的这两个端点不带 `model`。OpenAI Python SDK（3.65 实测）的 `videos.edit` / `videos.extend` 传 `video={"id": …}` 会在客户端报错（它把 `video` 当文件取），要写成 `video=NOT_GIVEN, extra_body={"video": {"id": …}}`（SDK 把它摊平成表单字段 `video[id]`），或用 `client.post` 发 JSON。
 - `GET /videos/{video_id}` 只查调用者自己的视频任务（同一租户、同一用户、视频方法）；别人的、不存在的、不是视频的任务一样 404 `video_not_found`。`progress` 只有 0 和 100；任务记录不保存请求，所以 `prompt` 是 `null`，`seconds`、`size` 只在完成后从结果元数据取；`completed_at`、`expires_at`、`remixed_from_video_id` 是 `null`。失败的任务 `status` 是 `failed`，`error` 是 AICC 错误的 `code`、`message`。
 - `GET /videos/{video_id}/content` 按流返回第一个视频；`variant` 只接受 `video`（AICC 没有缩略图和 spritesheet）。没完成的视频取内容、拿去编辑或延长，返回 400 `video_not_ready`。
@@ -308,7 +308,7 @@ Anthropic Messages：
 | `model` | 映射 | `exact_model`：只接受精确模型名，其它值 404 |
 | `prompt` | 映射 | `prompt` |
 | `seconds` | 映射 | `output.duration_seconds`：正整数秒（如 `"8"`） |
-| `size` | 映射 | `output.size`：`WxH` |
+| `size` | 映射 | `output.size`：`WxH`；模型给不出时用它最近的尺寸，不拒绝 |
 | `input_reference` | 映射 | 第一帧：`keyframe`（`position: start`）。上传的图片，或 `{"image_url": "data:…" | "https://…"}`；`file_id` 拒绝 |
 
 ### OpenAI Videos edits 参数

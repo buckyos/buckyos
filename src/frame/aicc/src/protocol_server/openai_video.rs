@@ -37,7 +37,7 @@ pub(crate) const VIDEOS_PARAMS: &[ParamRule] = &[
     rule("model", Mapped, MODEL_DOC, ""),
     rule("prompt", Mapped, "`prompt`", ""),
     rule("seconds", Mapped, "`output.duration_seconds`：正整数秒（如 `\"8\"`）", ""),
-    rule("size", Mapped, "`output.size`：`WxH`", ""),
+    rule("size", Mapped, "`output.size`：`WxH`；模型给不出时用它最近的尺寸，不拒绝", ""),
     rule("input_reference", Mapped, "第一帧：`keyframe`（`position: start`）。上传的图片，或 `{\"image_url\": \"data:…\" | \"https://…\"}`；`file_id` 拒绝", ""),
 ];
 

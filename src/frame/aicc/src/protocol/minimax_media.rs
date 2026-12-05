@@ -1730,9 +1730,11 @@ mod tests {
             size: Some(VideoSize::short_edge(1080)),
             ..Default::default()
         });
-        assert!(
-            crate::video::plan_video(&contract, &long_1080, &VideoMaterialFacts::new()).is_err()
-        );
+        // 1080P only comes in 6 seconds: the size gives way to the duration.
+        let plan =
+            crate::video::plan_video(&contract, &long_1080, &VideoMaterialFacts::new()).unwrap();
+        assert_eq!(plan.resolution.as_deref(), Some("768P"));
+        assert_eq!(plan.duration_seconds, Some(10.0));
     }
 
     #[test]

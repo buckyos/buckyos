@@ -2,7 +2,7 @@
 # (non-streaming), with the key and models protocol_server_783_dv.mjs wrote:
 #   BUCKYOS_TEST_DNS=<sn ip> uv run --no-project --with openai --with anthropic --with dnspython \
 #     python test/aicc_test/protocol_server_783_sdk_dv.py <out.json> <evidence dir> [--skip-video | --video-from <id>]
-# Real calls: a few images, two short speeches and transcriptions, three 4-second videos at the model's default size.
+# Real calls: a few images, two short speeches and transcriptions, three 4-second 360p videos.
 # `--video-from <id>` reuses a completed video of the same key instead of creating one.
 # The Python SDK (3.65) cannot send `videos.edit`/`extend` with `video={"id": …}`: its file extraction
 # refuses a dict there. So the edit passes the reference in `extra_body`, which the SDK flattens into
@@ -164,18 +164,19 @@ def finish(video, label, limit=900):
     report(label, video.model_dump())
     return video
 if not skip_video:
-    # `size` is an exact WxH; Gemini declares resolution tiers, not exact sizes, so AICC refuses it
-    # before any spend and the video is made at the model's default size.
-    refused("an exact size a tier model does not list is refused", lambda: client.videos.create(model=VIDEO, prompt="x", seconds="4", size="640x360"), 400, "unsupported_operation")
+    # `size` is a preference: Gemini declares resolution tiers, not exact sizes, so 640x360 lands
+    # on its 360p tier at 16:9, and the video comes back as the model made it.
     if video_from:
         created = client.videos.retrieve(video_from)
     else:
-        created = step("videos.create", lambda: client.videos.create(model=VIDEO, prompt="A paper boat floating on a calm pond, gentle ripples", seconds="4"))
+        created = step("videos.create", lambda: client.videos.create(model=VIDEO, prompt="A paper boat floating on a calm pond, gentle ripples", seconds="4", size="640x360"))
     if created:
         report("videos.create", created.model_dump())
         check(created.status in ("in_progress", "queued", "completed") and created.model == VIDEO, "videos.create starts a video job")
         done = finish(created, "video done")
         check(done.status == "completed" and done.progress == 100, "GET /videos/{id} reports the job as completed", done.model_dump())
+        if not video_from:
+            check(done.size == "640x360", "size=640x360 on a tier model lands on 360p 16:9 instead of being refused", done.model_dump())
         if done.status == "completed":
             content = client.videos.download_content(done.id)
             data = content.read()

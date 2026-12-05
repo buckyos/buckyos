@@ -1362,12 +1362,13 @@ mod tests {
             size: Some(VideoSize::short_edge(2160)),
             ..Default::default()
         });
-        assert!(crate::video::plan_video(
+        let plan = crate::video::plan_video(
             &model_contract("doubao", "doubao-seedance-2.0-fast"),
             &four_k,
-            &VideoMaterialFacts::new()
+            &VideoMaterialFacts::new(),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(plan.resolution.as_deref(), Some("720p"));
     }
 
     #[test]

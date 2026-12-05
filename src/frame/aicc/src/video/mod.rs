@@ -374,46 +374,198 @@ impl VideoGenerationContract {
         Ok(())
     }
 
-    fn resolution_for_edge(&self, short_edge: u32) -> Option<&ResolutionTier> {
-        self.output
-            .resolutions
-            .iter()
-            .find(|tier| tier.short_edge == short_edge)
+    /// Tiers from the closest to `short_edge` outwards; on a tie the larger
+    /// one, which loses less.
+    fn tiers_near(&self, short_edge: u32) -> Vec<&ResolutionTier> {
+        let mut tiers = self.output.resolutions.iter().collect::<Vec<_>>();
+        tiers.sort_by(|a, b| {
+            edge_distance(a.short_edge, short_edge)
+                .total_cmp(&edge_distance(b.short_edge, short_edge))
+                .then(b.short_edge.cmp(&a.short_edge))
+        });
+        tiers
     }
 
-    /// A short edge maps to a resolution tier, or else to the one declared
-    /// exact size with that short edge and the requested (or default) ratio.
-    fn size_for(&self, short_edge: u32, aspect_ratio: Option<&str>) -> Option<SizeChoice> {
-        if let Some(tier) = self.resolution_for_edge(short_edge) {
-            return Some(SizeChoice::Tier(tier.name.clone()));
-        }
-        let ratio = aspect_ratio
-            .or(self.output.default_aspect_ratio.as_deref())
-            .and_then(parse_aspect_ratio)
-            .map(|(w, h)| reduce_ratio(w, h));
-        let matches = self
+    /// The declared ratio closest to `width:height` (itself when declared).
+    fn ratio_near(&self, width: u32, height: u32) -> Option<String> {
+        let wanted = width as f64 / height as f64;
+        self.output
+            .aspect_ratios
+            .iter()
+            .filter_map(|ratio| Some((ratio, ratio_value(ratio)?)))
+            .min_by(|(_, a), (_, b)| {
+                ratio_distance(*a, wanted).total_cmp(&ratio_distance(*b, wanted))
+            })
+            .map(|(ratio, _)| ratio.clone())
+    }
+
+    /// Declared exact sizes, closest first: by ratio when one is wanted, then
+    /// by short edge, the larger on a tie; otherwise in declared order.
+    fn sizes_near(&self, short_edge: u32, ratio: Option<f64>) -> Vec<VideoExactSize> {
+        let mut sizes = self
             .output
             .sizes
             .iter()
             .filter_map(|size| parse_size(size))
-            .filter(|(width, height)| {
-                (*width).min(*height) == short_edge
-                    && ratio.is_none_or(|ratio| reduce_ratio(*width, *height) == ratio)
-            })
+            .map(|(width, height)| VideoExactSize { width, height })
             .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [(width, height)] => Some(SizeChoice::Exact(VideoExactSize {
-                width: *width,
-                height: *height,
-            })),
-            _ => None,
-        }
+        let ratio_key = |size: &VideoExactSize| {
+            ratio.map_or(0.0, |ratio| {
+                ratio_distance(size.width as f64 / size.height as f64, ratio)
+            })
+        };
+        let edge = |size: &VideoExactSize| size.width.min(size.height);
+        sizes.sort_by(|a, b| {
+            ratio_key(a)
+                .total_cmp(&ratio_key(b))
+                .then(
+                    edge_distance(edge(a), short_edge)
+                        .total_cmp(&edge_distance(edge(b), short_edge)),
+                )
+                .then(edge(b).cmp(&edge(a)))
+        });
+        sizes
     }
 }
 
-enum SizeChoice {
-    Tier(String),
-    Exact(VideoExactSize),
+/// Ratios within 3% are the same ratio: encoders align to 16 or 32 pixels
+/// (16:9 at 480p is often 854x480 or 832x480).
+const SIZE_RATIO_TOLERANCE: f64 = 0.03;
+
+fn ratio_value(ratio: &str) -> Option<f64> {
+    parse_aspect_ratio(ratio).map(|(width, height)| width as f64 / height as f64)
+}
+
+fn ratio_distance(a: f64, b: f64) -> f64 {
+    let distance = (a.ln() - b.ln()).abs();
+    if distance <= (1.0 + SIZE_RATIO_TOLERANCE).ln() {
+        0.0
+    } else {
+        distance
+    }
+}
+
+fn edge_distance(a: u32, b: u32) -> f64 {
+    ((a as f64).ln() - (b as f64).ln()).abs()
+}
+
+/// Where a requested `output.size` lands on what the model offers.
+struct SizeLanding {
+    resolution: Option<String>,
+    size: Option<VideoExactSize>,
+    /// The ratio an exact size asks a tier model for.
+    aspect_ratio: Option<String>,
+}
+
+/// `output.size` is a preference, unlike the other output fields: a model
+/// that cannot produce it gets its closest option (a tier or a declared size;
+/// candidates the model's combination rules refuse are skipped, `fits`), and
+/// the video it makes is kept as it comes. Nothing is cropped or scaled
+/// afterwards; the result's `deviations` show any difference.
+fn land_size(
+    contract: &VideoGenerationContract,
+    output: &VideoOutputSpec,
+    ratio_from_input: bool,
+    fits: impl Fn(Option<&str>, Option<&str>) -> bool,
+) -> SizeLanding {
+    let spec = &contract.output;
+    let (short_edge, wanted_ratio, exact) = match output.size {
+        None => {
+            return SizeLanding {
+                resolution: spec.default_resolution.clone(),
+                size: None,
+                aspect_ratio: None,
+            }
+        }
+        Some(VideoSize::ShortEdge(edge)) => (
+            edge.short_edge,
+            output
+                .aspect_ratio
+                .as_deref()
+                .or(spec.default_aspect_ratio.as_deref())
+                .and_then(ratio_value),
+            None,
+        ),
+        Some(VideoSize::Exact(size)) => (
+            size.width.min(size.height),
+            Some(size.width as f64 / size.height as f64),
+            Some(size),
+        ),
+    };
+    let requested = match exact {
+        Some(size) => format!("{}x{}", size.width, size.height),
+        None => format!("short edge {short_edge}"),
+    };
+    if let Some(size) = exact.filter(|size| {
+        spec.sizes
+            .iter()
+            .any(|declared| parse_size(declared) == Some((size.width, size.height)))
+    }) {
+        return SizeLanding {
+            resolution: None,
+            size: Some(size),
+            aspect_ratio: None,
+        };
+    }
+    if !spec.resolutions.is_empty() {
+        let aspect_ratio = exact.and_then(|size| {
+            if ratio_from_input {
+                None
+            } else {
+                output
+                    .aspect_ratio
+                    .clone()
+                    .or_else(|| contract.ratio_near(size.width, size.height))
+            }
+        });
+        let tiers = contract.tiers_near(short_edge);
+        let tier = tiers
+            .iter()
+            .find(|tier| fits(Some(&tier.name), aspect_ratio.as_deref()))
+            .or(tiers.first())
+            .expect("resolutions is not empty");
+        let same = tier.short_edge == short_edge
+            && exact.is_none_or(|size| {
+                aspect_ratio.as_deref() == Some(ratio_of(size.width, size.height).as_str())
+            });
+        if !same {
+            log::warn!(
+                "video size {requested} is not offered; using {} at {}",
+                tier.name,
+                aspect_ratio.as_deref().unwrap_or("the model's ratio")
+            );
+        }
+        return SizeLanding {
+            resolution: Some(tier.name.clone()),
+            size: None,
+            aspect_ratio,
+        };
+    }
+    if let Some(size) = contract.sizes_near(short_edge, wanted_ratio).first() {
+        if exact != Some(*size) && (exact.is_some() || size.width.min(size.height) != short_edge) {
+            log::warn!(
+                "video size {requested} is not offered; using {}x{}",
+                size.width,
+                size.height
+            );
+        }
+        return SizeLanding {
+            resolution: None,
+            size: Some(*size),
+            aspect_ratio: None,
+        };
+    }
+    log::warn!("video size {requested} is not offered; the model decides the size");
+    SizeLanding {
+        resolution: None,
+        size: None,
+        aspect_ratio: None,
+    }
+}
+
+fn ratio_of(width: u32, height: u32) -> String {
+    let (width, height) = reduce_ratio(width, height);
+    format!("{width}:{height}")
 }
 
 /// Measured durations of the clips a request references, in seconds.
@@ -695,32 +847,7 @@ fn unmet_output(
             ));
         }
     }
-    match output.size {
-        Some(VideoSize::ShortEdge(edge)) => {
-            if contract
-                .size_for(edge.short_edge, output.aspect_ratio.as_deref())
-                .is_none()
-            {
-                reasons.push(unmet(
-                    "/output/size",
-                    format!("the model has no {}-pixel short edge output", edge.short_edge),
-                ));
-            }
-        }
-        Some(VideoSize::Exact(VideoExactSize { width, height })) => {
-            if !spec
-                .sizes
-                .iter()
-                .any(|size| parse_size(size) == Some((width, height)))
-            {
-                reasons.push(unmet(
-                    "/output/size",
-                    format!("the model cannot produce exactly {width}x{height}"),
-                ));
-            }
-        }
-        None => {}
-    }
+    // `size` is never unmet: `land_size` takes the model's closest option.
     if let Some(fps) = output.fps {
         if !spec.fps.iter().any(|value| (value - fps).abs() < 1e-6) {
             reasons.push(unmet("/output/fps", format!("the model cannot produce {fps} fps")));
@@ -993,17 +1120,35 @@ pub(crate) fn plan_video(
             spec.default_duration_seconds.map(|_| ValueSource::Default),
         ),
     };
-    let (resolution, size) = match output.size {
-        Some(VideoSize::ShortEdge(edge)) => {
-            match contract.size_for(edge.short_edge, output.aspect_ratio.as_deref()) {
-                Some(SizeChoice::Tier(name)) => (Some(name), None),
-                Some(SizeChoice::Exact(size)) => (None, Some(size)),
-                None => (None, None),
-            }
-        }
-        Some(VideoSize::Exact(size)) => (None, Some(size)),
-        None => (spec.default_resolution.clone(), None),
+    let aspect_ratio_from_input = scenario == VideoScenario::Keyframes
+        && spec.keyframe_aspect_ratio == KeyframeAspectRatio::Input;
+    let planned_ratio = |from_size: Option<&str>| {
+        from_size
+            .map(str::to_string)
+            .or_else(|| output.aspect_ratio.clone())
+            .or_else(|| {
+                (scenario == VideoScenario::Text)
+                    .then(|| spec.default_aspect_ratio.clone())
+                    .flatten()
+            })
     };
+    let landing = land_size(
+        contract,
+        &output,
+        aspect_ratio_from_input,
+        |resolution, ratio| {
+            rule_violations(
+                spec,
+                resolution,
+                &inputs,
+                scenario,
+                duration_seconds,
+                planned_ratio(ratio).as_deref(),
+            )
+            .is_empty()
+        },
+    );
+    let (resolution, size) = (landing.resolution, landing.size);
     // A protocol that only takes exact sizes gets the first declared size with
     // the requested ratio; a ratio with no declared size cannot be honored.
     let size = match (&output.aspect_ratio, size, &resolution) {
@@ -1027,8 +1172,6 @@ pub(crate) fn plan_video(
         }
         (_, size, _) => size,
     };
-    let aspect_ratio_from_input = scenario == VideoScenario::Keyframes
-        && spec.keyframe_aspect_ratio == KeyframeAspectRatio::Input;
     if aspect_ratio_from_input {
         if let Some(ratio) = &output.aspect_ratio {
             let start = inputs
@@ -1055,11 +1198,7 @@ pub(crate) fn plan_video(
             }
         }
     }
-    let aspect_ratio = match &output.aspect_ratio {
-        Some(ratio) => Some(ratio.clone()),
-        None if scenario == VideoScenario::Text => spec.default_aspect_ratio.clone(),
-        None => None,
-    };
+    let aspect_ratio = planned_ratio(landing.aspect_ratio.as_deref());
     let audio = match (output.audio_mode(), spec.audio) {
         (_, AudioOutput::Always) => VideoAudioMode::Generate,
         (_, AudioOutput::Never) => VideoAudioMode::None,
@@ -1076,52 +1215,16 @@ pub(crate) fn plan_video(
         .clone()
         .or_else(|| spec.media_types.first().cloned());
 
-    for rule in &spec.rules {
-        let when = &rule.when;
-        let applies = (when.resolutions.is_empty()
-            || resolution
-                .as_ref()
-                .is_some_and(|name| when.resolutions.contains(name)))
-            && (when.inputs.is_empty()
-                || when
-                    .inputs
-                    .iter()
-                    .all(|kind| inputs.iter().any(|input| input.kind == *kind)))
-            && (when.scenarios.is_empty() || when.scenarios.contains(&scenario));
-        if !applies {
-            continue;
-        }
-        let mut reasons = Vec::new();
-        if let (Some(contract), Some(seconds)) = (&rule.durations, duration_seconds) {
-            if !contract.allows(seconds) {
-                reasons.push(Unmet {
-                    field: "/output/duration_seconds".into(),
-                    reason: format!(
-                        "this combination requires durations {}",
-                        contract.describe()
-                    ),
-                });
-            }
-        }
-        if let (Some(allowed), Some(name)) = (&rule.resolutions, &resolution) {
-            if !allowed.contains(name) {
-                reasons.push(unmet(
-                    "/output/size",
-                    format!("this combination requires resolutions {allowed:?}"),
-                ));
-            }
-        }
-        if let (Some(allowed), Some(ratio)) = (&rule.aspect_ratios, &aspect_ratio) {
-            if !allowed.contains(ratio) {
-                reasons.push(unmet(
-                    "/output/aspect_ratio",
-                    format!("this combination requires aspect ratios {allowed:?}"),
-                ));
-            }
-        }
-        if !reasons.is_empty() {
-            return Err(unsupported(reasons));
-        }
+    let reasons = rule_violations(
+        spec,
+        resolution.as_deref(),
+        &inputs,
+        scenario,
+        duration_seconds,
+        aspect_ratio.as_deref(),
+    );
+    if !reasons.is_empty() {
+        return Err(unsupported(reasons));
     }
 
     let segments = request
@@ -1162,6 +1265,63 @@ pub(crate) fn plan_video(
         media_type,
         requested_output: request.output.clone().filter(|output| !output.is_empty()),
     })
+}
+
+/// What the first combination rule that applies and is broken refuses.
+fn rule_violations(
+    spec: &OutputContract,
+    resolution: Option<&str>,
+    inputs: &[PlannedInput],
+    scenario: VideoScenario,
+    duration_seconds: Option<f64>,
+    aspect_ratio: Option<&str>,
+) -> Vec<Unmet> {
+    for rule in &spec.rules {
+        let when = &rule.when;
+        let applies = (when.resolutions.is_empty()
+            || resolution.is_some_and(|name| when.resolutions.iter().any(|tier| tier == name)))
+            && (when.inputs.is_empty()
+                || when
+                    .inputs
+                    .iter()
+                    .all(|kind| inputs.iter().any(|input| input.kind == *kind)))
+            && (when.scenarios.is_empty() || when.scenarios.contains(&scenario));
+        if !applies {
+            continue;
+        }
+        let mut reasons = Vec::new();
+        if let (Some(contract), Some(seconds)) = (&rule.durations, duration_seconds) {
+            if !contract.allows(seconds) {
+                reasons.push(unmet(
+                    "/output/duration_seconds",
+                    format!(
+                        "this combination requires durations {}",
+                        contract.describe()
+                    ),
+                ));
+            }
+        }
+        if let (Some(allowed), Some(name)) = (&rule.resolutions, resolution) {
+            if !allowed.iter().any(|tier| tier == name) {
+                reasons.push(unmet(
+                    "/output/size",
+                    format!("this combination requires resolutions {allowed:?}"),
+                ));
+            }
+        }
+        if let (Some(allowed), Some(ratio)) = (&rule.aspect_ratios, aspect_ratio) {
+            if !allowed.iter().any(|allowed| allowed == ratio) {
+                reasons.push(unmet(
+                    "/output/aspect_ratio",
+                    format!("this combination requires aspect ratios {allowed:?}"),
+                ));
+            }
+        }
+        if !reasons.is_empty() {
+            return reasons;
+        }
+    }
+    Vec::new()
 }
 
 fn image_limit_violation(limits: &ImageLimits, media: &MediaFacts) -> Option<String> {

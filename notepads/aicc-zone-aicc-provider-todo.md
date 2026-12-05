@@ -630,7 +630,7 @@ owner 的要求：按 #783 补 OpenAI 和 Anthropic 的接口；不支持 `strea
 8. 语音缺省 `mp3`；`verbose_json` 分段只有 `id`、`start`、`end`、`text`。
 9. 带蒙版的编辑只接受一张图、`quality: auto`。
 10. 画像相同的音色名（`ash`/`verse`、`coral`/`nova`）在 OpenAI 模型上得到后者。
-11. 视频的 `size` 按 OpenAI 的含义是精确尺寸，只有列出精确尺寸的模型（sora、cogvideox、wan）能满足；Gemini、豆包、MiniMax 只声明分辨率档位，带 `size` 一律 400（花费之前）。不能在协议服务端改成“短边 + 比例”：wan 的 `854x480` 约分是 427:240，不在它的比例表里，好几个模型也不声明比例。**建议（未实施，改的是规划器的含义）：** `video/mod.rs` 的 `unmet_output` 让精确尺寸也能由档位满足，条件是短边等于档位、约分后的比例在比例表里、短边按比例算出的长边恰好是整数且等于请求的长边（360p 16:9 → 640x360）。DV 里 Gemini 720p 缺省出的正是 1280x720。
+11. 视频的 `size`：**owner 12-04 裁决“以不丢模型输出为目标，模型有限制就尽量不裁剪”，已实施（未提交，见 11.6）**。尺寸改成偏好：模型给不出就落到最近的档位或尺寸，不拒绝。
 12. 调用者自己的工具调用历史交给 Gemini 时没有思考签名，Gemini 适配器（Interactions 和 GenerateContent 一样）在每个模型轮次第一个函数调用前补 Gemini 文档规定的占位签名 `skip_thought_signature_validator`；有真实签名的 thinking 时不补。
 
 ### 11.3 偏差与没做的
@@ -659,3 +659,21 @@ owner 的要求：按 #783 补 OpenAI 和 Anthropic 的接口；不支持 `strea
   4. `service/provider_execution.rs`：`inline artifact write failed` 原来吞掉原因，现在先记 warn 日志。
 - 没验：Desktop 的 Anthropic URL 一行（e2e 没跑）；个人音色（外部调用者一律不给）；Gemini 以外的 TTS/ASR/视频 Provider；视频上传（4 MiB 内联上限）。
 - 收尾：两个 Provider 已删、DV key 已吊销；alice 的 `user:alice` 策略留着 `provider_access: true`、`price_coefficient: 0`。四台 VM 已关机。
+
+### 11.6 视频尺寸改成偏好（2026-12-04，owner 裁决，未提交）
+
+- 规则写在 `design/aicc/video_generation.md` §2.3、§3。`output.size` 是偏好，其它输出字段仍然严格：
+  - 模型声明了这个精确尺寸就用它。
+  - 有档位的模型：按短边取最近的档位（对数距离，一样近取大的）。`WxH` 同时带出比例，声明了 `W:H` 就用，否则用最近的（关键帧决定比例时不带）。`rules[]` 不允许的档位跳过。
+  - 只有精确尺寸的模型：比例 3% 内算相同，先比比例再比短边。
+  - 什么都没声明的模型：不带尺寸。
+  - 落到别的选项时打 warn。结果的 `deviations` 按原请求比较，AICC 不裁剪也不缩放。尺寸不再影响路由（`unmet_output` 不检查 size）。
+  - 组合规则不允许某个档位时，跳到下一个最近的档位，不报错：尺寸给时长让路。owner 12-04 已确认。
+- 落点：`video/mod.rs`：`land_size`、`tiers_near` / `ratio_near` / `sizes_near`，组合规则抽成 `rule_violations`，供候选档位复用。
+- 测试：
+  - 原来“1080p 配 6 秒被拒”的几处断言改成落到能配 6 秒的档位：Veo 渠道 4k 配 6 秒 → 720p，Hailuo 1080 配 10 秒 → 768P。
+  - 同样改成落到最近档位的还有：H3-Max 1080 → 768p，Seedance 2.0-fast 2160 → 720p，wan 的短边 600 → 624x624。
+  - 新增 `a_size_the_model_does_not_offer_lands_on_its_closest_option`。
+  - `cargo test -p aicc` 1062 个全过；`buckyos-agent` 的 `deno check lib/video.ts`、`lib/aicc_test.ts` 过。
+- 文档与手册：`protocol_clients.md`（视频 `size` 和生成的参数表）、`aigc_video/references/video-options.md`、`buckyos-agent` 的 `--size` / `--short-edge` 帮助。
+- 真实 Zone DV（同日，alice，官方 SDK）：40 项全过。`videos.create(size="640x360")` 落到 Gemini 的 360p 16:9，出片正好是 640x360；编辑、延长也是 640x360。`protocol_server_783_sdk_dv.py` 的视频改成用这个尺寸生成。收尾同 11.5，四台 VM 已关机。

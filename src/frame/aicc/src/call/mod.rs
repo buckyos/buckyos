@@ -2301,7 +2301,7 @@ mod tests {
         };
         assert!((pinned.completion_cost(&usage).unwrap().amount - 0.25).abs() < 1e-9);
 
-        // H3-Max cannot generate sound and has no 1080p tier.
+        // H3-Max cannot generate sound; it has no 1080p tier, so 1080 lands on 768p.
         request.output = Some(VideoOutputSpec {
             audio: Some(buckyos_api::VideoAudioMode::Generate),
             ..Default::default()
@@ -2317,9 +2317,12 @@ mod tests {
             size: Some(buckyos_api::VideoSize::short_edge(1080)),
             ..Default::default()
         });
-        assert!(resolver
+        let lowered = resolver
             .lower(&route, &AiccCall::VideoGenerate(request), target)
-            .is_err());
+            .unwrap();
+        let plan =
+            crate::video::VideoPlan::from_parameters(&lowered.input.resolved_parameters).unwrap();
+        assert_eq!(plan.resolution.as_deref(), Some("768p"));
 
         // H3 at 2K with one reference image: 0.13/s for 6s plus 0.04 per image.
         let (route, mut target) = openrouter_video_call("minimax/hailuo-3", "MiniMax-H3");

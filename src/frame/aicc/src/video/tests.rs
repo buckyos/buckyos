@@ -204,16 +204,33 @@ fn routing_requirements_and_output_rules_are_enforced() {
     requirement.reference_images = 3;
     assert!(unmet_requirements(&channel, &requirement, &ClipSummary::default()).is_empty());
 
+    // 1080p only comes in 8 seconds: size gives way, duration does not.
     let mut tall = request("a", Vec::new());
     tall.output = Some(buckyos_api::VideoOutputSpec {
         size: Some(buckyos_api::VideoSize::short_edge(1080)),
         duration_seconds: Some(6.0),
         ..Default::default()
     });
-    assert!(plan_video(&channel, &tall, &VideoMaterialFacts::new())
-        .unwrap_err()
-        .message
-        .contains("requires durations"));
+    let plan = plan_video(&channel, &tall, &VideoMaterialFacts::new()).unwrap();
+    assert_eq!(plan.resolution.as_deref(), Some("720p"));
+    assert_eq!(plan.duration_seconds, Some(6.0));
+    let mut referenced = request(
+        "a",
+        vec![VideoCondition::ReferenceImage {
+            id: "r".into(),
+            resource: url("r.png"),
+        }],
+    );
+    referenced.output = Some(buckyos_api::VideoOutputSpec {
+        duration_seconds: Some(6.0),
+        ..Default::default()
+    });
+    assert!(
+        plan_video(&channel, &referenced, &VideoMaterialFacts::new())
+            .unwrap_err()
+            .message
+            .contains("requires durations")
+    );
 
     let lite_only = VideoGenerationRequirement {
         prompt: true,
@@ -276,7 +293,90 @@ fn exact_sizes_follow_short_edge_and_ratio() {
         size: Some(buckyos_api::VideoSize::short_edge(600)),
         ..Default::default()
     });
-    assert!(plan_video(&wan, &unknown, &VideoMaterialFacts::new()).is_err());
+    assert_eq!(
+        plan_video(&wan, &unknown, &VideoMaterialFacts::new())
+            .unwrap()
+            .size,
+        Some(buckyos_api::VideoExactSize {
+            width: 624,
+            height: 624
+        })
+    );
+}
+
+#[test]
+fn a_size_the_model_does_not_offer_lands_on_its_closest_option() {
+    let sized = |width, height| {
+        let mut request = request("a", Vec::new());
+        request.output = Some(buckyos_api::VideoOutputSpec {
+            size: Some(buckyos_api::VideoSize::exact(width, height)),
+            ..Default::default()
+        });
+        request
+    };
+    let gemini = model_contract("gemini", "gemini-omni-1.1-flash");
+    let small = sized(640, 360);
+    assert!(unmet_requirements(&gemini, &small.requirement(), &ClipSummary::default()).is_empty());
+    let plan = plan_video(&gemini, &small, &VideoMaterialFacts::new()).unwrap();
+    assert_eq!(
+        (
+            plan.resolution.as_deref(),
+            plan.aspect_ratio.as_deref(),
+            plan.size
+        ),
+        (Some("360p"), Some("16:9"), None)
+    );
+    let square = plan_video(&gemini, &sized(1000, 1000), &VideoMaterialFacts::new()).unwrap();
+    assert_eq!(
+        (square.resolution.as_deref(), square.aspect_ratio.as_deref()),
+        (Some("1080p"), Some("16:9"))
+    );
+    let tall = plan_video(&gemini, &sized(720, 1280), &VideoMaterialFacts::new()).unwrap();
+    assert_eq!(
+        (tall.resolution.as_deref(), tall.aspect_ratio.as_deref()),
+        (Some("720p"), Some("9:16"))
+    );
+
+    // A model of declared sizes gets the one closest in ratio, then in edge
+    // (832x480 is 16:9 within the encoders' alignment).
+    let wan = model_contract("qwen", "wan2.6-t2v");
+    assert_eq!(
+        plan_video(&wan, &sized(640, 360), &VideoMaterialFacts::new())
+            .unwrap()
+            .size,
+        Some(buckyos_api::VideoExactSize {
+            width: 832,
+            height: 480
+        })
+    );
+    assert_eq!(
+        plan_video(&wan, &sized(1920, 1080), &VideoMaterialFacts::new())
+            .unwrap()
+            .size,
+        Some(buckyos_api::VideoExactSize {
+            width: 1920,
+            height: 1080
+        })
+    );
+
+    let channel = channel_contract(None);
+    let mut edge = request("a", Vec::new());
+    edge.output = Some(buckyos_api::VideoOutputSpec {
+        size: Some(buckyos_api::VideoSize::short_edge(600)),
+        ..Default::default()
+    });
+    assert_eq!(
+        plan_video(&channel, &edge, &VideoMaterialFacts::new())
+            .unwrap()
+            .resolution
+            .as_deref(),
+        Some("720p")
+    );
+
+    // A model that declares no sizes decides the size itself.
+    let vidu = model_contract("glm", "viduq1-text");
+    let plan = plan_video(&vidu, &sized(640, 360), &VideoMaterialFacts::new()).unwrap();
+    assert_eq!((plan.resolution, plan.size), (None, None));
 }
 
 #[test]

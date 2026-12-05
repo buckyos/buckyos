@@ -4711,7 +4711,10 @@ mod tests {
             duration_seconds: Some(6.0),
             ..Default::default()
         });
-        assert!(veo_body(&channel_contract(Some(3)), four_k).is_err());
+        // 1080p and 4k only come in 8 seconds: a 6-second 4k request gets 720p.
+        let body = veo_body(&channel_contract(Some(3)), four_k).unwrap();
+        assert_eq!(body["parameters"]["resolution"], "720p");
+        assert_eq!(body["parameters"]["durationSeconds"], 6);
 
         let mut end_only = VideoGenerateRequest::new("veo@google", Some("ocean".into()));
         end_only.conditions = vec![VideoCondition::Keyframe {

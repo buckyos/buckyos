@@ -97,7 +97,14 @@
 | `audio` | `auto`（默认）/ `generate` / `none` |
 | `media_type` | `video/*` |
 
-省略采用部署默认值；显式但不支持的值必须拒绝，不能改写或静默丢弃。`audio=none` 只有模型能不生成音轨时才可满足；对总是生成音轨的模型拒绝（本轮不做输出去音轨后处理）。`negative_prompt`、`seed` 不支持时拒绝；`seed` 不承诺跨模型复现。
+省略采用部署默认值；显式但不支持的值必须拒绝，不能改写或静默丢弃。**`size` 例外**（owner 2026-12-04：以不丢模型输出为目标，模型有限制就尽量不裁剪）：它是偏好，模型给不出就落到它最近的选项，不拒绝。规则：
+
+- 模型声明了这个精确尺寸就用它。
+- 有分辨率档位的模型：按短边取最近的档位（按对数距离，一样近取大的）；`{width,height}` 同时带出比例，模型声明了 `W:H` 就用它，否则用比例表里最近的（有关键帧且比例取自输入图时不带）。组合规则（`rules[]`）不允许的档位跳过，取下一个最近的；都不允许时按最近的报规则的错。所以尺寸给其它字段让路，其它字段不让。
+- 只声明精确尺寸的模型：先比比例（3% 内算同一比例，见 §2.4），再比短边，取最近的那个。
+- 什么都没声明的模型：不带尺寸，由模型决定。
+- 落到别的选项时打 warn 日志；`requested_output` 保留原请求，结果的 `deviations` 按原请求比较实测值。AICC 不裁剪也不缩放产物。
+`audio=none` 只有模型能不生成音轨时才可满足；对总是生成音轨的模型拒绝（本轮不做输出去音轨后处理）。`negative_prompt`、`seed` 不支持时拒绝；`seed` 不承诺跨模型复现。
 
 `short_edge` 与厂商分辨率档位一一对应：480P→480、720p→720、768P→768、1080p→1080、2K→1440、4K→2160。MiniMax/OpenRouter 的 `2K` 未给出像素，记为 1440（2026-10-22 OpenRouter H3 实测输出 2560×1440）。
 
@@ -172,7 +179,7 @@ Model Driver 的 `capabilities.video_generation` 声明厂商官方云 API 的�
 }
 ```
 
-- 缺省 = 不支持：`keyframes` 缺省不能用关键帧，`references.*` 缺省不能用对应参考，`durations/aspect_ratios/resolutions/sizes/fps` 为空时拒绝对应显式值。
+- 缺省 = 不支持：`keyframes` 缺省不能用关键帧，`references.*` 缺省不能用对应参考，`durations/aspect_ratios/fps` 为空时拒绝对应显式值。`resolutions/sizes` 不拒绝 `size`，只决定它落到哪里（§2.3），所以尺寸不影响路由。
 - `keyframe_aspect_ratio=input` 表示有关键帧时比例取自输入图；此时显式 `aspect_ratio` 只在与实测关键帧比例一致（2% 容差）时接受，否则拒绝。
 - `audio`: `always`（必定有音轨）/ `never` / `optional`（协议可开关）/ `unknown`（官方未说明：`auto` 可用，显式 `generate`/`none` 拒绝）。
 - discovery 只给出一个分辨率档位时，该档位即默认档位（渠道只能产出该档）。

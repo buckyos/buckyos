@@ -28,7 +28,8 @@ export const VIDEO_OUTPUT_HELP = `Output:
   --duration <seconds>
   --aspect <W:H>                  e.g. 16:9, 9:16, 21:9
   --short-edge <px>               e.g. 720, 1080; or
-  --size <WxH>                    an exact size such as 1280x720
+  --size <WxH>                    e.g. 1280x720; either is a preference: a model
+                                  without it uses its closest size
   --fps <n>
   --audio <auto|generate|none>    audio track; none is refused by models that always add one
   --format <mp4|webm|mov>`;
