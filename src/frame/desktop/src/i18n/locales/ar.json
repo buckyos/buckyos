@@ -7240,6 +7240,7 @@
   "aiCenter.tokens.subtitleUser": "اسمح لبرامج أخرى باستخدام الذكاء الاصطناعي الخاص بك في هذه الـ Zone. لا يتجاوز الرمز ما يُسمح لك به، وتُحتسب استدعاءاته من نقاطك.",
   "aiCenter.tokens.title": "رموز API",
   "aiCenter.tokens.urlAicc": "نقطة الوصول لـ BuckyOS AICC أخرى",
+  "aiCenter.tokens.urlAnthropic": "عنوان URL الأساسي للبرامج المتوافقة مع Anthropic",
   "aiCenter.tokens.urlHint": "أرسل المفتاح كرمز Bearer. تحدد الطلبات نموذجًا دقيقًا (model@provider) ويأتي الرد دفعة واحدة: البث المتدفق غير مدعوم.",
   "aiCenter.tokens.urlOpenai": "عنوان URL الأساسي للبرامج المتوافقة مع OpenAI",
   "aiCenter.tokens.writePolicy": "كتابة سياسة لهذا الرمز",

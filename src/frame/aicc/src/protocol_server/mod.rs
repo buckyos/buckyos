@@ -5,8 +5,15 @@
 //! A protocol server is a protocol client turned around: it decodes an
 //! external wire into AICC's typed exact-model request, runs it through the
 //! same inference entry as kRPC (admission, pinning the price, charging; no
-//! routing), and encodes the result back. First batch: OpenAI Chat
-//! Completions, Models and Embeddings under [`OPENAI_BASE_PATH`].
+//! routing), and encodes the result back. Two families:
+//!
+//! - OpenAI under [`OPENAI_BASE_PATH`]: Chat Completions, Models, Embeddings,
+//!   Images (generations, edits), Audio (speech, transcriptions) and Videos.
+//! - Anthropic under [`ANTHROPIC_BASE_PATH`]: Messages (JSON only) and Models.
+//!
+//! AICC has no streaming for these callers: `stream: true` is a 400. A video
+//! is an AICC task: its id is the task id, and `GET /videos/{id}` reads the
+//! caller's own task ([`ProtocolBackend::video_task`]).
 //!
 //! Wiring into `AiccHttpServer::serve_request`:
 //!
@@ -14,156 +21,481 @@
 //! if let Some(route) = protocol_server::route(request.method(), request.uri().path()) {
 //!     let reply = match route {
 //!         Err(error) => error.into_reply(),
-//!         Ok(route) => {
-//!             let (parts, body) = request.into_parts();
+//!         Ok(matched) => {
 //!             // read at most AICC_MAX_RPC_BODY_SIZE bytes, else
-//!             // ServerError::payload_too_large(AICC_MAX_RPC_BODY_SIZE).into_reply()
-//!             let mut ctx = RPCContext::default();
-//!             ctx.from_ip = ...; // what kRPC fills from StreamInfo
-//!             protocol_server::serve(&self.handler.0, route, &parts.headers, &body, ctx).await
+//!             // ServerError::payload_too_large(..).in_family(matched.family()).into_reply()
+//!             protocol_server::serve(&service, matched, query, &headers, &body, ctx).await
 //!         }
 //!     };
-//!     return reply_to_http(reply); // status, reply.headers, JSON body
+//!     return reply_to_http(reply); // status, headers, JSON / bytes / stream body
 //! }
 //! ```
 //!
-//! [`serve`] reads the API Token from `Authorization: Bearer bkai_…` (nothing
-//! else is accepted) into `ctx.token`, takes an optional `Idempotency-Key`
-//! header as the request's `idempotency_key`, and calls
-//! `AiccHandler::handle_chat_completions_create`, `handle_embedding_text`
-//! or `handle_list_models { view: provider }`. The caller is an external
-//! caller; enforcing the external-caller rules (§4.2) stays with the handler.
+//! [`serve`] reads the API Token (`Authorization: Bearer bkai_…`; the
+//! Anthropic family also `x-api-key`) into `ctx.token`, takes an optional
+//! `Idempotency-Key` header as the request's `idempotency_key`, and calls the
+//! AICC handler. The caller is an external caller; enforcing the
+//! external-caller rules (§4.2) stays with the handler.
 
+mod anthropic;
+mod form;
 mod openai;
+mod openai_media;
+mod openai_video;
 
 #[cfg(test)]
 mod catalog_tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use buckyos_api::{
     ai_methods, parse_api_token, AiccError, AiccErrorCode, AiccHandler, AiccListView,
-    AiccProviderView, ApiType, ListModelsRequest, AICC_API_TOKEN_PREFIX,
+    AiccProviderView, AiccProviderViewOperation, ApiType, GeneratedVideo, ListModelsRequest,
+    ProtocolExecutionMode, ResourceRef, AICC_API_TOKEN_PREFIX,
 };
-use http::header::{ALLOW, RETRY_AFTER};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http::header::{ALLOW, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use kRPC::{RPCContext, RPCErrors};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+pub(crate) use form::RequestBody;
 
 /// Base URL path of the OpenAI family (`https://<zone>/kapi/aicc/openai/v1`).
 pub(crate) const OPENAI_BASE_PATH: &str = "/kapi/aicc/openai/v1";
 /// Every path under this prefix belongs to the OpenAI protocol server; an
 /// unknown one is answered there (404), never handed to kRPC.
 const OPENAI_FAMILY_PREFIX: &str = "/kapi/aicc/openai";
+/// Base URL of the Anthropic family as the Anthropic SDKs take it
+/// (`https://<zone>/kapi/aicc/anthropic`; the SDK adds `/v1/...`).
+pub(crate) const ANTHROPIC_BASE_PATH: &str = "/kapi/aicc/anthropic";
 /// Header an external caller may send to make a retry safe.
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+/// The Anthropic SDKs send the key here.
+const ANTHROPIC_API_KEY_HEADER: &str = "x-api-key";
 /// Same bound as AICC's idempotency scope.
 const MAX_IDEMPOTENCY_KEY_LEN: usize = 256;
+/// Largest result (an image, a speech clip) read back into a reply body.
+const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+
+/// A protocol family; it decides the base path, the error body and how the
+/// API key is sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Family {
+    #[default]
+    OpenAi,
+    Anthropic,
+}
+
+impl Family {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+        }
+    }
+
+    pub(crate) fn base_path(self) -> &'static str {
+        match self {
+            Self::OpenAi => OPENAI_BASE_PATH,
+            Self::Anthropic => ANTHROPIC_BASE_PATH,
+        }
+    }
+
+    /// Paths under this prefix are the family's (404 when unknown).
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::OpenAi => OPENAI_FAMILY_PREFIX,
+            Self::Anthropic => ANTHROPIC_BASE_PATH,
+        }
+    }
+
+    fn of_path(path: &str) -> Option<Self> {
+        [Self::OpenAi, Self::Anthropic].into_iter().find(|family| {
+            path == family.prefix() || path.starts_with(&format!("{}/", family.prefix()))
+        })
+    }
+}
 
 /// An endpoint of a protocol server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ServerRoute {
     OpenAiChatCompletions,
     OpenAiModels,
+    OpenAiModel,
     OpenAiEmbeddings,
+    OpenAiImagesGenerations,
+    OpenAiImagesEdits,
+    OpenAiAudioSpeech,
+    OpenAiAudioTranscriptions,
+    OpenAiVideos,
+    OpenAiVideosEdits,
+    OpenAiVideosExtensions,
+    OpenAiVideo,
+    OpenAiVideoContent,
+    AnthropicMessages,
+    AnthropicModels,
+    AnthropicModel,
 }
 
 /// One registered endpoint; [`ENDPOINTS`] is the server catalog the
 /// document table is generated from.
 pub(crate) struct Endpoint {
     pub route: ServerRoute,
-    /// Protocol family, as in the client catalog.
-    pub family: &'static str,
-    pub base_path: &'static str,
+    pub family: Family,
     pub method: Method,
-    /// Path below `base_path`.
+    /// Path below the family's base path; `{name}` is one path segment.
     pub path: &'static str,
-    /// The AICC method the endpoint calls (read by the catalog test).
+    /// The AICC methods the endpoint calls (read by the catalog test); empty
+    /// for an endpoint that reads the caller's own task.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub aicc_method: &'static str,
-    /// The API type the endpoint serves (`None` for listings).
-    pub api_type: Option<ApiType>,
+    pub aicc_methods: &'static [&'static str],
+    /// The API types the endpoint serves (empty for listings).
+    pub api_types: &'static [ApiType],
+    /// The execution modes of those API types it can answer.
+    pub execution_modes: &'static [ProtocolExecutionMode],
+    /// Query parameters it takes; any other is a 400.
+    pub query: &'static [&'static str],
 }
 
 impl Endpoint {
-    fn full_path(&self) -> String {
-        format!("{}{}", self.base_path, self.path)
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn full_path(&self) -> String {
+        format!("{}{}", self.family.base_path(), self.path)
+    }
+
+    /// The path parameters when `path` is this endpoint's.
+    fn matches(&self, path: &str) -> Option<Vec<String>> {
+        let rest = path.strip_prefix(self.family.base_path())?;
+        let pattern = self.path.split('/').collect::<Vec<_>>();
+        let segments = rest.split('/').collect::<Vec<_>>();
+        if pattern.len() != segments.len() {
+            return None;
+        }
+        let mut params = Vec::new();
+        for (expected, segment) in pattern.iter().zip(&segments) {
+            if expected.starts_with('{') {
+                if segment.is_empty() {
+                    return None;
+                }
+                params.push(form::percent_decode(segment, false)?);
+            } else if expected != segment {
+                return None;
+            }
+        }
+        Some(params)
+    }
+}
+
+const IMMEDIATE: &[ProtocolExecutionMode] = &[ProtocolExecutionMode::Immediate];
+/// Video jobs: the call returns while the Provider works (`native_task`),
+/// or with the finished video.
+const VIDEO_MODES: &[ProtocolExecutionMode] = &[
+    ProtocolExecutionMode::NativeTask,
+    ProtocolExecutionMode::Immediate,
+];
+const VIDEO_API_TYPES: &[ApiType] = &[
+    ApiType::VideoGenerate,
+    ApiType::VideoEdit,
+    ApiType::VideoExtend,
+];
+/// The Anthropic SDKs' beta namespace (and Claude Code) add `?beta=true`.
+const ANTHROPIC_QUERY: &[&str] = &["beta"];
+
+const fn endpoint(
+    route: ServerRoute,
+    family: Family,
+    method: Method,
+    path: &'static str,
+    aicc_methods: &'static [&'static str],
+    api_types: &'static [ApiType],
+    execution_modes: &'static [ProtocolExecutionMode],
+    query: &'static [&'static str],
+) -> Endpoint {
+    Endpoint {
+        route,
+        family,
+        method,
+        path,
+        aicc_methods,
+        api_types,
+        execution_modes,
+        query,
     }
 }
 
 pub(crate) const ENDPOINTS: &[Endpoint] = &[
-    Endpoint {
-        route: ServerRoute::OpenAiChatCompletions,
-        family: "openai",
-        base_path: OPENAI_BASE_PATH,
-        method: Method::POST,
-        path: "/chat/completions",
-        aicc_method: ai_methods::CHAT_COMPLETIONS_CREATE,
-        api_type: Some(ApiType::Llm),
-    },
-    Endpoint {
-        route: ServerRoute::OpenAiModels,
-        family: "openai",
-        base_path: OPENAI_BASE_PATH,
-        method: Method::GET,
-        path: "/models",
-        aicc_method: ai_methods::MODELS_LIST,
-        api_type: None,
-    },
-    Endpoint {
-        route: ServerRoute::OpenAiEmbeddings,
-        family: "openai",
-        base_path: OPENAI_BASE_PATH,
-        method: Method::POST,
-        path: "/embeddings",
-        aicc_method: ai_methods::EMBEDDING_TEXT,
-        api_type: Some(ApiType::EmbeddingText),
-    },
+    endpoint(
+        ServerRoute::OpenAiChatCompletions,
+        Family::OpenAi,
+        Method::POST,
+        "/chat/completions",
+        &[ai_methods::CHAT_COMPLETIONS_CREATE],
+        &[ApiType::Llm],
+        IMMEDIATE,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiModels,
+        Family::OpenAi,
+        Method::GET,
+        "/models",
+        &[ai_methods::MODELS_LIST],
+        &[],
+        &[],
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiModel,
+        Family::OpenAi,
+        Method::GET,
+        "/models/{model}",
+        &[ai_methods::MODELS_LIST],
+        &[],
+        &[],
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiEmbeddings,
+        Family::OpenAi,
+        Method::POST,
+        "/embeddings",
+        &[ai_methods::EMBEDDING_TEXT],
+        &[ApiType::EmbeddingText],
+        IMMEDIATE,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiImagesGenerations,
+        Family::OpenAi,
+        Method::POST,
+        "/images/generations",
+        &[ai_methods::IMAGES_GENERATE],
+        &[ApiType::ImageTextToImage],
+        IMMEDIATE,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiImagesEdits,
+        Family::OpenAi,
+        Method::POST,
+        "/images/edits",
+        &[ai_methods::IMAGE_IMG2IMG, ai_methods::IMAGE_INPAINT],
+        &[ApiType::ImageImageToImage, ApiType::ImageInpaint],
+        IMMEDIATE,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiAudioSpeech,
+        Family::OpenAi,
+        Method::POST,
+        "/audio/speech",
+        &[ai_methods::AUDIO_TTS],
+        &[ApiType::AudioTextToSpeech],
+        IMMEDIATE,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiAudioTranscriptions,
+        Family::OpenAi,
+        Method::POST,
+        "/audio/transcriptions",
+        &[ai_methods::AUDIO_ASR],
+        &[ApiType::AudioSpeechRecognition],
+        IMMEDIATE,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiVideos,
+        Family::OpenAi,
+        Method::POST,
+        "/videos",
+        &[ai_methods::VIDEO_GENERATE],
+        &[ApiType::VideoGenerate],
+        VIDEO_MODES,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiVideosEdits,
+        Family::OpenAi,
+        Method::POST,
+        "/videos/edits",
+        &[ai_methods::VIDEO_EDIT],
+        &[ApiType::VideoEdit],
+        VIDEO_MODES,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiVideosExtensions,
+        Family::OpenAi,
+        Method::POST,
+        "/videos/extensions",
+        &[ai_methods::VIDEO_EXTEND],
+        &[ApiType::VideoExtend],
+        VIDEO_MODES,
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiVideo,
+        Family::OpenAi,
+        Method::GET,
+        "/videos/{video_id}",
+        &[],
+        VIDEO_API_TYPES,
+        &[],
+        &[],
+    ),
+    endpoint(
+        ServerRoute::OpenAiVideoContent,
+        Family::OpenAi,
+        Method::GET,
+        "/videos/{video_id}/content",
+        &[],
+        VIDEO_API_TYPES,
+        &[],
+        &["variant"],
+    ),
+    endpoint(
+        ServerRoute::AnthropicMessages,
+        Family::Anthropic,
+        Method::POST,
+        "/v1/messages",
+        &[ai_methods::CHAT_COMPLETIONS_CREATE],
+        &[ApiType::Llm],
+        IMMEDIATE,
+        ANTHROPIC_QUERY,
+    ),
+    endpoint(
+        ServerRoute::AnthropicModels,
+        Family::Anthropic,
+        Method::GET,
+        "/v1/models",
+        &[ai_methods::MODELS_LIST],
+        &[],
+        &[],
+        &["beta", "limit", "after_id", "before_id"],
+    ),
+    endpoint(
+        ServerRoute::AnthropicModel,
+        Family::Anthropic,
+        Method::GET,
+        "/v1/models/{model_id}",
+        &[ai_methods::MODELS_LIST],
+        &[],
+        &[],
+        ANTHROPIC_QUERY,
+    ),
 ];
 
-/// The API types the OpenAI server can run; `/models` lists only exact
-/// models with one of them.
-fn served_api_types(family: &str) -> Vec<ApiType> {
-    ENDPOINTS
-        .iter()
-        .filter(|endpoint| endpoint.family == family)
-        .filter_map(|endpoint| endpoint.api_type)
-        .collect()
+/// Whether `family` has an endpoint that runs `operation`: one of its API
+/// types in one of its execution modes. `/models` lists only exact models
+/// with such an operation.
+pub(crate) fn serves(family: Family, operation: &AiccProviderViewOperation) -> bool {
+    ENDPOINTS.iter().any(|endpoint| {
+        endpoint.family == family
+            && endpoint.api_types.contains(&operation.api_type)
+            && endpoint
+                .execution_modes
+                .iter()
+                .any(|mode| operation.execution_modes.contains(mode))
+    })
+}
+
+/// A request path matched to an endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RouteMatch {
+    pub route: ServerRoute,
+    /// Percent-decoded values of the path's `{…}` segments, in order.
+    pub params: Vec<String>,
+}
+
+impl RouteMatch {
+    fn endpoint(&self) -> &'static Endpoint {
+        ENDPOINTS
+            .iter()
+            .find(|endpoint| endpoint.route == self.route)
+            .expect("every route is registered")
+    }
+
+    pub(crate) fn family(&self) -> Family {
+        self.endpoint().family
+    }
 }
 
 /// `None` when `path` is not a protocol-server path (kRPC and the other
 /// HTTP entries keep it). A protocol-server path that is unknown is a 404,
 /// a known one with another method a 405 (with `Allow`).
-pub(crate) fn route(method: &Method, path: &str) -> Option<Result<ServerRoute, ServerError>> {
-    if path != OPENAI_FAMILY_PREFIX && !path.starts_with(&format!("{OPENAI_FAMILY_PREFIX}/")) {
-        return None;
-    }
+pub(crate) fn route(method: &Method, path: &str) -> Option<Result<RouteMatch, ServerError>> {
+    let family = Family::of_path(path)?;
     let normalized = path.trim_end_matches('/');
     let matching = ENDPOINTS
         .iter()
-        .filter(|endpoint| endpoint.full_path() == normalized)
+        .filter(|endpoint| endpoint.family == family)
+        .filter_map(|endpoint| {
+            endpoint
+                .matches(normalized)
+                .map(|params| (endpoint, params))
+        })
         .collect::<Vec<_>>();
     if matching.is_empty() {
-        return Some(Err(ServerError::unknown_url(method, path)));
+        return Some(Err(ServerError::unknown_url(method, path).in_family(family)));
     }
-    if let Some(endpoint) = matching.iter().find(|endpoint| endpoint.method == *method) {
-        return Some(Ok(endpoint.route));
+    if let Some((endpoint, params)) = matching
+        .iter()
+        .find(|(endpoint, _)| endpoint.method == *method)
+    {
+        return Some(Ok(RouteMatch {
+            route: endpoint.route,
+            params: params.clone(),
+        }));
     }
     let allow = matching
         .iter()
-        .map(|endpoint| endpoint.method.as_str())
+        .map(|(endpoint, _)| endpoint.method.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    Some(Err(ServerError::method_not_allowed(method, path, allow)))
+    Some(Err(
+        ServerError::method_not_allowed(method, path, allow).in_family(family)
+    ))
+}
+
+/// The body of a reply.
+pub(crate) enum ReplyBody {
+    Json(Value),
+    /// A whole result (speech audio, a transcript as text).
+    Bytes {
+        content_type: String,
+        bytes: Vec<u8>,
+    },
+    /// A result read as it arrives (video content).
+    Stream(crate::protocol::ArtifactUrlReader),
+}
+
+impl std::fmt::Debug for ReplyBody {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Json(value) => write!(formatter, "Json({value})"),
+            Self::Bytes {
+                content_type,
+                bytes,
+            } => write!(formatter, "Bytes({content_type}, {} bytes)", bytes.len()),
+            Self::Stream(reader) => write!(formatter, "Stream({:?})", reader.content_type),
+        }
+    }
 }
 
 /// What a protocol-server endpoint answers: an HTTP status, extra headers
-/// (`allow`, `retry-after`) and a JSON body.
-#[derive(Clone, Debug, PartialEq)]
+/// (`allow`, `retry-after`) and the body.
+#[derive(Debug)]
 pub(crate) struct ServerReply {
     pub status: StatusCode,
     pub headers: Vec<(HeaderName, HeaderValue)>,
-    pub body: Value,
+    pub body: ReplyBody,
 }
 
 impl ServerReply {
@@ -171,19 +503,140 @@ impl ServerReply {
         Self {
             status: StatusCode::OK,
             headers: Vec::new(),
-            body,
+            body: ReplyBody::Json(body),
         }
     }
 
-    pub(crate) fn body_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&self.body).unwrap_or_else(|_| b"{}".to_vec())
+    pub(crate) fn bytes(content_type: impl Into<String>, bytes: Vec<u8>) -> Self {
+        Self {
+            status: StatusCode::OK,
+            headers: Vec::new(),
+            body: ReplyBody::Bytes {
+                content_type: content_type.into(),
+                bytes,
+            },
+        }
+    }
+
+    /// The JSON body (`Value::Null` for another body).
+    #[cfg(test)]
+    pub(crate) fn json(&self) -> &Value {
+        static NULL: Value = Value::Null;
+        match &self.body {
+            ReplyBody::Json(value) => value,
+            _ => &NULL,
+        }
     }
 }
 
-/// An error in the protocol's own error format. For the OpenAI family:
-/// `{"error": {"message", "type", "param", "code"}}`.
+/// A video job of the caller, as `GET /videos/{id}` reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VideoTask {
+    pub task_id: String,
+    /// The exact model the caller named.
+    pub model: String,
+    pub state: VideoTaskState,
+    pub created_at_ms: u64,
+    pub videos: Vec<GeneratedVideo>,
+    pub error: Option<AiccError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoTaskState {
+    Queued,
+    InProgress,
+    Completed,
+    Failed,
+}
+
+/// What the protocol servers need beyond the kRPC handler: reading back a
+/// result of the caller's own call, and the caller's own video tasks.
+#[async_trait]
+pub(crate) trait ProtocolBackend: AiccHandler {
+    /// The bytes of a `NamedObject` or registered Provider URL one of the
+    /// caller's calls produced (what `artifact/open` serves).
+    async fn open_output(
+        &self,
+        resource: &ResourceRef,
+        ctx: RPCContext,
+    ) -> Result<crate::protocol::ArtifactUrlReader, RPCErrors>;
+
+    /// A video task (`video.generate`, `video.edit`, `video.extend`) of the
+    /// caller; `None` for anything else, another caller's included.
+    async fn video_task(
+        &self,
+        task_id: &str,
+        ctx: RPCContext,
+    ) -> Result<Option<VideoTask>, RPCErrors>;
+}
+
+/// A result's bytes and media type, read whole.
+pub(crate) async fn read_output<H: ProtocolBackend + ?Sized>(
+    handler: &H,
+    resource: &ResourceRef,
+    ctx: &RPCContext,
+) -> Result<(Option<String>, Vec<u8>), ServerError> {
+    let unavailable = |message: String| ServerError::bad_gateway("output_unavailable", message);
+    if let ResourceRef::Base64 { mime, data_base64 } = resource {
+        let bytes = STANDARD
+            .decode(data_base64)
+            .map_err(|error| unavailable(format!("AICC returned invalid base64: {error}")))?;
+        return Ok((Some(mime.clone()), bytes));
+    }
+    let reader = handler
+        .open_output(resource, ctx.clone())
+        .await
+        .map_err(|error| unavailable(format!("The result could not be read: {error}")))?;
+    let mut body = reader.body;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|error| {
+            unavailable(format!("The result could not be read: {}", error.message))
+        })?;
+        if bytes.len() + chunk.len() > MAX_OUTPUT_BYTES {
+            return Err(unavailable(format!(
+                "The result is larger than {MAX_OUTPUT_BYTES} bytes."
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((reader.content_type, bytes))
+}
+
+/// A result streamed to the caller.
+pub(crate) async fn stream_output<H: ProtocolBackend + ?Sized>(
+    handler: &H,
+    resource: &ResourceRef,
+    ctx: &RPCContext,
+) -> Result<crate::protocol::ArtifactUrlReader, ServerError> {
+    if let ResourceRef::Base64 { .. } = resource {
+        let (content_type, bytes) = read_output(handler, resource, ctx).await?;
+        return Ok(crate::protocol::ArtifactUrlReader {
+            content_type,
+            content_length: Some(bytes.len() as u64),
+            body: Box::pin(futures_util::stream::once(
+                async move { Ok(Bytes::from(bytes)) },
+            )),
+        });
+    }
+    handler
+        .open_output(resource, ctx.clone())
+        .await
+        .map_err(|error| {
+            ServerError::bad_gateway(
+                "output_unavailable",
+                format!("The result could not be read: {error}"),
+            )
+        })
+}
+
+/// An error in the protocol's own error format. OpenAI family:
+/// `{"error": {"message", "type", "param", "code"}}`; Anthropic family:
+/// `{"type": "error", "error": {"type", "message"}}` with the type taken
+/// from the HTTP status (the status is the same in both families).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ServerError {
+    pub family: Family,
     pub status: StatusCode,
     pub error_type: &'static str,
     pub message: String,
@@ -203,13 +656,14 @@ const INSUFFICIENT_QUOTA: &str = "insufficient_quota";
 const SERVER_ERROR: &str = "server_error";
 
 impl ServerError {
-    fn new(
+    pub(crate) fn new(
         status: StatusCode,
         error_type: &'static str,
         code: impl Into<String>,
         message: impl Into<String>,
     ) -> Self {
         Self {
+            family: Family::OpenAi,
             status,
             error_type,
             message: message.into(),
@@ -220,20 +674,34 @@ impl ServerError {
         }
     }
 
-    fn with_param(mut self, param: impl Into<String>) -> Self {
+    pub(crate) fn with_param(mut self, param: impl Into<String>) -> Self {
         self.param = Some(param.into());
         self
     }
 
+    pub(crate) fn in_family(mut self, family: Family) -> Self {
+        self.family = family;
+        self
+    }
+
     pub(crate) fn body(&self) -> Value {
-        json!({
-            "error": {
-                "message": self.message,
-                "type": self.error_type,
-                "param": self.param,
-                "code": self.code,
-            }
-        })
+        match self.family {
+            Family::OpenAi => json!({
+                "error": {
+                    "message": self.message,
+                    "type": self.error_type,
+                    "param": self.param,
+                    "code": self.code,
+                }
+            }),
+            Family::Anthropic => json!({
+                "type": "error",
+                "error": {
+                    "type": anthropic_error_type(self.status),
+                    "message": self.message,
+                }
+            }),
+        }
     }
 
     pub(crate) fn into_reply(self) -> ServerReply {
@@ -251,7 +719,7 @@ impl ServerError {
         ServerReply {
             status: self.status,
             headers,
-            body: self.body(),
+            body: ReplyBody::Json(self.body()),
         }
     }
 
@@ -405,6 +873,22 @@ impl ServerError {
     /// AICC answered in a way the protocol cannot express.
     pub(crate) fn bad_gateway(code: &str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, SERVER_ERROR, code, message)
+    }
+}
+
+/// Anthropic's error `type` for an HTTP status.
+pub(crate) fn anthropic_error_type(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "authentication_error",
+        402 => "billing_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        504 => "timeout_error",
+        529 => "overloaded_error",
+        status if status >= 500 => "api_error",
+        _ => "invalid_request_error",
     }
 }
 
@@ -635,6 +1119,16 @@ pub(crate) fn aicc_error(error: &AiccError, request: RequestFacts<'_>, now_ms: u
             .as_ref()
             .and_then(|details| details.get("reason"))
             .and_then(Value::as_str);
+        if reason == Some(crate::service::VOICE_REF_UNAVAILABLE_REASON) {
+            // A personal voice, not the model, is what the caller cannot use.
+            return ServerError::new(
+                StatusCode::BAD_REQUEST,
+                INVALID_REQUEST_ERROR,
+                "voice_unavailable",
+                error.message.clone(),
+            )
+            .with_param("voice");
+        }
         let disabled = reason == Some(buckyos_api::PROVIDER_ACCESS_DISABLED_REASON);
         if disabled || model.is_none() {
             return ServerError::new(
@@ -733,33 +1227,57 @@ pub(crate) fn rpc_error(error: &RPCErrors, request: RequestFacts<'_>, now_ms: u6
     }
 }
 
-/// The API Token of the request: `Authorization: Bearer bkai_…` only.
+/// The API Token of the request: `Authorization: Bearer bkai_…`; the
+/// Anthropic family also takes `x-api-key: bkai_…` (what its SDKs send).
 /// Session tokens and cookies are not accepted (§4.5); whether the token is
 /// valid, revoked or expired is the handler's check.
-pub(crate) fn api_token(headers: &HeaderMap) -> Result<String, ServerError> {
-    let Some(value) = headers.get(http::header::AUTHORIZATION) else {
-        return Err(ServerError::missing_api_key());
+pub(crate) fn api_token(headers: &HeaderMap, family: Family) -> Result<String, ServerError> {
+    let missing = || match family {
+        Family::OpenAi => ServerError::missing_api_key(),
+        Family::Anthropic => ServerError::new(
+            StatusCode::UNAUTHORIZED,
+            AUTHENTICATION_ERROR,
+            "missing_api_key",
+            format!(
+                "You didn't provide an API key. Send your AICC API key in the x-api-key header \
+                 (x-api-key: {AICC_API_TOKEN_PREFIX}...)."
+            ),
+        ),
     };
-    let value = value
-        .to_str()
-        .map_err(|_| ServerError::invalid_api_key("the Authorization header is not valid text"))?
-        .trim();
-    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return Err(ServerError::invalid_api_key(
-            "use Bearer auth: Authorization: Bearer <API key>",
-        ));
-    }
-    let token = token.trim();
+    let token = match (family, headers.get(ANTHROPIC_API_KEY_HEADER)) {
+        (Family::Anthropic, Some(value)) => value
+            .to_str()
+            .map_err(|_| ServerError::invalid_api_key("the x-api-key header is not valid text"))?
+            .trim()
+            .to_string(),
+        _ => {
+            let Some(value) = headers.get(http::header::AUTHORIZATION) else {
+                return Err(missing());
+            };
+            let value = value
+                .to_str()
+                .map_err(|_| {
+                    ServerError::invalid_api_key("the Authorization header is not valid text")
+                })?
+                .trim();
+            let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+            if !scheme.eq_ignore_ascii_case("bearer") {
+                return Err(ServerError::invalid_api_key(
+                    "use Bearer auth: Authorization: Bearer <API key>",
+                ));
+            }
+            token.trim().to_string()
+        }
+    };
     if token.is_empty() {
-        return Err(ServerError::missing_api_key());
+        return Err(missing());
     }
-    if parse_api_token(token).is_none() {
+    if parse_api_token(&token).is_none() {
         return Err(ServerError::invalid_api_key(format!(
             "only an AICC API key ({AICC_API_TOKEN_PREFIX}...) is accepted here"
         )));
     }
-    Ok(token.to_string())
+    Ok(token)
 }
 
 /// The optional `Idempotency-Key` header, used as the call's
@@ -800,85 +1318,206 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// What every endpoint handler gets besides the AICC handler.
+pub(crate) struct Call<'a> {
+    pub params: &'a [String],
+    pub query: Map<String, Value>,
+    pub headers: &'a HeaderMap,
+    pub body: &'a [u8],
+    pub idempotency_key: Option<String>,
+    pub ctx: RPCContext,
+    pub now_ms: u64,
+}
+
+impl Call<'_> {
+    fn content_type(&self) -> Option<&str> {
+        self.headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    /// The body as a JSON object, or also as `multipart/form-data`.
+    pub(crate) fn read_body(
+        &self,
+        multipart: bool,
+        json: bool,
+    ) -> Result<RequestBody, ServerError> {
+        form::read_body(self.content_type(), self.body, multipart, json)
+    }
+
+    pub(crate) fn param(&self) -> &str {
+        self.params.first().map(String::as_str).unwrap_or_default()
+    }
+}
+
 /// Serve one protocol-server request. `body` is the whole request body
 /// (already bounded by the caller); `ctx` is the context kRPC would build
 /// (its token is replaced by the request's API Token).
-pub(crate) async fn serve<H: AiccHandler + ?Sized>(
+pub(crate) async fn serve<H: ProtocolBackend + ?Sized>(
     handler: &H,
-    route: ServerRoute,
+    matched: RouteMatch,
+    query: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
     ctx: RPCContext,
 ) -> ServerReply {
-    serve_at(handler, route, headers, body, ctx, now_ms()).await
+    serve_at(handler, matched, query, headers, body, ctx, now_ms()).await
 }
 
-async fn serve_at<H: AiccHandler + ?Sized>(
+async fn serve_at<H: ProtocolBackend + ?Sized>(
     handler: &H,
-    route: ServerRoute,
+    matched: RouteMatch,
+    query: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
     mut ctx: RPCContext,
     now_ms: u64,
 ) -> ServerReply {
+    let endpoint = matched.endpoint();
+    let family = endpoint.family;
     let result = async {
-        ctx.token = Some(api_token(headers)?);
-        match route {
-            ServerRoute::OpenAiChatCompletions => {
-                let mut request = openai::decode_chat_completions(body)?;
-                request.idempotency_key = idempotency_key(headers)?;
-                let model = request.exact_model.clone();
-                let facts = RequestFacts {
-                    model: Some(&model),
-                    input_param: Some("messages"),
-                };
-                let response = handler
-                    .handle_chat_completions_create(request, ctx)
-                    .await
-                    .map_err(|error| rpc_error(&error, facts, now_ms))?;
-                openai::encode_chat_completions(&model, &response, now_ms)
-            }
-            ServerRoute::OpenAiEmbeddings => {
-                let (mut request, format) = openai::decode_embeddings(body)?;
-                request.idempotency_key = idempotency_key(headers)?;
-                let model = request.exact_model.clone();
-                let facts = RequestFacts {
-                    model: Some(&model),
-                    input_param: Some("input"),
-                };
-                let response = handler
-                    .handle_embedding_text(request, ctx)
-                    .await
-                    .map_err(|error| rpc_error(&error, facts, now_ms))?;
-                openai::encode_embeddings(&model, &response, format, now_ms)
-            }
-            ServerRoute::OpenAiModels => {
-                let value = handler
-                    .handle_list_models(
-                        ListModelsRequest {
-                            view: Some(AiccListView::Provider),
-                        },
-                        ctx,
-                    )
-                    .await
-                    .map_err(|error| rpc_error(&error, RequestFacts::default(), now_ms))?;
-                let view: AiccProviderView = serde_json::from_value(value).map_err(|error| {
-                    ServerError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        SERVER_ERROR,
-                        "internal_error",
-                        format!("the Provider view could not be read: {error}"),
-                    )
-                })?;
-                Ok(openai::encode_models(&view))
-            }
+        ctx.token = Some(api_token(headers, family)?);
+        let query = form::parse_query(query)?;
+        if let Some(name) = query
+            .keys()
+            .find(|name| !endpoint.query.contains(&name.as_str()))
+        {
+            return Err(ServerError::unknown_parameter(name));
         }
+        let idempotency_key = if endpoint.method == Method::POST {
+            idempotency_key(headers)?
+        } else {
+            None
+        };
+        let call = Call {
+            params: &matched.params,
+            query,
+            headers,
+            body,
+            idempotency_key,
+            ctx,
+            now_ms,
+        };
+        dispatch(handler, matched.route, call).await
     }
     .await;
     match result {
-        Ok(body) => ServerReply::ok(body),
-        Err(error) => error.into_reply(),
+        Ok(reply) => reply,
+        Err(error) => error.in_family(family).into_reply(),
     }
+}
+
+async fn dispatch<H: ProtocolBackend + ?Sized>(
+    handler: &H,
+    route: ServerRoute,
+    call: Call<'_>,
+) -> Result<ServerReply, ServerError> {
+    match route {
+        ServerRoute::OpenAiChatCompletions => {
+            let mut request = openai::decode_chat_completions(call.body)?;
+            request.idempotency_key = call.idempotency_key.clone();
+            let model = request.exact_model.clone();
+            let facts = RequestFacts {
+                model: Some(&model),
+                input_param: Some("messages"),
+            };
+            let response = handler
+                .handle_chat_completions_create(request, call.ctx)
+                .await
+                .map_err(|error| rpc_error(&error, facts, call.now_ms))?;
+            openai::encode_chat_completions(&model, &response, call.now_ms).map(ServerReply::ok)
+        }
+        ServerRoute::OpenAiEmbeddings => {
+            let (mut request, format) = openai::decode_embeddings(call.body)?;
+            request.idempotency_key = call.idempotency_key.clone();
+            let model = request.exact_model.clone();
+            let facts = RequestFacts {
+                model: Some(&model),
+                input_param: Some("input"),
+            };
+            let response = handler
+                .handle_embedding_text(request, call.ctx)
+                .await
+                .map_err(|error| rpc_error(&error, facts, call.now_ms))?;
+            openai::encode_embeddings(&model, &response, format, call.now_ms).map(ServerReply::ok)
+        }
+        ServerRoute::OpenAiModels => {
+            let view = provider_view(handler, call.ctx.clone(), call.now_ms).await?;
+            Ok(ServerReply::ok(openai::encode_models(&view)))
+        }
+        ServerRoute::OpenAiModel => {
+            let view = provider_view(handler, call.ctx.clone(), call.now_ms).await?;
+            openai::encode_model(&view, call.param()).map(ServerReply::ok)
+        }
+        ServerRoute::OpenAiImagesGenerations => {
+            openai_media::images_generations(handler, call).await
+        }
+        ServerRoute::OpenAiImagesEdits => openai_media::images_edits(handler, call).await,
+        ServerRoute::OpenAiAudioSpeech => openai_media::audio_speech(handler, call).await,
+        ServerRoute::OpenAiAudioTranscriptions => {
+            openai_media::audio_transcriptions(handler, call).await
+        }
+        ServerRoute::OpenAiVideos => openai_video::create(handler, call).await,
+        ServerRoute::OpenAiVideosEdits => openai_video::edit(handler, call).await,
+        ServerRoute::OpenAiVideosExtensions => openai_video::extend(handler, call).await,
+        ServerRoute::OpenAiVideo => openai_video::retrieve(handler, call).await,
+        ServerRoute::OpenAiVideoContent => openai_video::content(handler, call).await,
+        ServerRoute::AnthropicMessages => anthropic::messages(handler, call).await,
+        ServerRoute::AnthropicModels => {
+            let query = anthropic::decode_models_query(&call.query)?;
+            let view = provider_view(handler, call.ctx.clone(), call.now_ms).await?;
+            anthropic::encode_models(&view, &query).map(ServerReply::ok)
+        }
+        ServerRoute::AnthropicModel => {
+            let view = provider_view(handler, call.ctx.clone(), call.now_ms).await?;
+            anthropic::encode_model(&view, call.param()).map(ServerReply::ok)
+        }
+    }
+}
+
+/// The request as kRPC takes it: typed handler calls skip the parse step,
+/// so the built request goes through the same `from_json` (normalized
+/// spellings, the same checks).
+pub(crate) fn normalized<T: serde::Serialize>(
+    request: T,
+    from_json: fn(Value) -> Result<T, RPCErrors>,
+    facts: RequestFacts<'_>,
+    now_ms: u64,
+) -> Result<T, ServerError> {
+    let value = serde_json::to_value(&request).map_err(|error| {
+        ServerError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SERVER_ERROR,
+            "internal_error",
+            format!("the AICC request could not be built: {error}"),
+        )
+    })?;
+    from_json(value).map_err(|error| rpc_error(&error, facts, now_ms))
+}
+
+/// The caller's Provider view (`models.list` with `view: provider`).
+pub(crate) async fn provider_view<H: ProtocolBackend + ?Sized>(
+    handler: &H,
+    ctx: RPCContext,
+    now_ms: u64,
+) -> Result<AiccProviderView, ServerError> {
+    let value = handler
+        .handle_list_models(
+            ListModelsRequest {
+                view: Some(AiccListView::Provider),
+            },
+            ctx,
+        )
+        .await
+        .map_err(|error| rpc_error(&error, RequestFacts::default(), now_ms))?;
+    serde_json::from_value(value).map_err(|error| {
+        ServerError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SERVER_ERROR,
+            "internal_error",
+            format!("the Provider view could not be read: {error}"),
+        )
+    })
 }
 
 #[cfg(test)]

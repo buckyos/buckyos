@@ -7241,6 +7241,7 @@
   "aiCenter.tokens.subtitleUser": "他のソフトウェアに、この Zone でのあなたの AI を使わせます。トークンが使えるのはあなたが使える範囲までで、呼び出しの費用はあなたの AI クレジットから支払われます。",
   "aiCenter.tokens.title": "API トークン",
   "aiCenter.tokens.urlAicc": "他の BuckyOS AICC 用のエンドポイント",
+  "aiCenter.tokens.urlAnthropic": "Anthropic 互換ソフトウェア用の Base URL",
   "aiCenter.tokens.urlHint": "キーは Bearer トークンとして送ります。リクエストでは正確なモデル名（model@provider）を指定し、応答は一度にまとめて返ります。ストリーミングには対応していません。",
   "aiCenter.tokens.urlOpenai": "OpenAI 互換ソフトウェア用の Base URL",
   "aiCenter.tokens.writePolicy": "このトークンのポリシーを作成",

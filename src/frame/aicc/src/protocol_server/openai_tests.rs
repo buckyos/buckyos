@@ -2,7 +2,7 @@ use super::*;
 use buckyos_api::{
     AiToolCall, AiccErrorCode, AiccProviderViewAvailability, AiccProviderViewModel,
     AiccProviderViewOperation, ApiType, CreditPriceState, EmbeddingValue, LlmJsonSchema,
-    LlmResponseFormatType, ModelCreditPrice,
+    LlmResponseFormatType, ModelCreditPrice, ProtocolExecutionMode,
 };
 use http::StatusCode;
 
@@ -1220,6 +1220,7 @@ fn lists_the_exact_models_this_server_can_run() {
             "data": [
                 {"id": "gpt-5.1@openai-main", "object": "model", "created": 0, "owned_by": "openai-main"},
                 {"id": "text-embedding-3-small@openai-main", "object": "model", "created": 0, "owned_by": "openai-main"},
+                {"id": "gpt-image-1@openai-main", "object": "model", "created": 0, "owned_by": "openai-main"},
                 {"id": "claude-opus@claude", "object": "model", "created": 0, "owned_by": "claude"}
             ]
         })

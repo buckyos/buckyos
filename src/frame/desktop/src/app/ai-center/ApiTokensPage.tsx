@@ -52,6 +52,7 @@ function BaseUrls() {
   return (
     <section className="aic-card flex flex-col gap-4 p-4 md:p-5" data-testid="api-token-base-urls">
       <CopyValue testId="api-token-url-openai" label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI-compatible software')} value={urls.openai} />
+      <CopyValue testId="api-token-url-anthropic" label={t('aiCenter.tokens.urlAnthropic', 'Base URL for Anthropic-compatible software')} value={urls.anthropic} />
       <CopyValue testId="api-token-url-aicc" label={t('aiCenter.tokens.urlAicc', 'Endpoint for another BuckyOS AICC')} value={urls.aicc} />
       <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
         {t('aiCenter.tokens.urlHint', 'Send the key as a Bearer token. Requests name an exact model (model@provider) and are answered in one piece: streaming is not supported.')}
@@ -174,6 +175,7 @@ function KeyDialog({ created, onClose, onSetPolicy, onOpenCredit }: {
         </p>
         <CopyValue testId="api-token-key" label={t('aiCenter.tokens.key', 'API key')} value={created.api_key} />
         <CopyValue label={t('aiCenter.tokens.urlOpenai', 'Base URL for OpenAI-compatible software')} value={urls.openai} />
+        <CopyValue label={t('aiCenter.tokens.urlAnthropic', 'Base URL for Anthropic-compatible software')} value={urls.anthropic} />
         <CopyValue label={t('aiCenter.tokens.urlAicc', 'Endpoint for another BuckyOS AICC')} value={urls.aicc} />
         {group && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.quota.rechargeHint', 'Recharge this token on the AI Credit page to use priced models.')}</p>}
       </div>

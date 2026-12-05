@@ -659,10 +659,10 @@ export function isUnpricedRefusal(refusal: PolicyRefusal | undefined): boolean {
 
 // ---------- API Tokens ----------
 
-/** The base URLs another BuckyOS AICC (kRPC) and OpenAI compatible software use with an API Token of this Zone. */
-export function apiTokenBaseUrls(origin: string): { aicc: string; openai: string } {
+/** The base URLs another BuckyOS AICC (kRPC), OpenAI compatible and Anthropic compatible software use with an API Token of this Zone. */
+export function apiTokenBaseUrls(origin: string): { aicc: string; openai: string; anthropic: string } {
   const base = origin.replace(/\/+$/, '')
-  return { aicc: `${base}/kapi/aicc`, openai: `${base}/kapi/aicc/openai/v1` }
+  return { aicc: `${base}/kapi/aicc`, openai: `${base}/kapi/aicc/openai/v1`, anthropic: `${base}/kapi/aicc/anthropic` }
 }
 
 /** The group token behind a Credit account `token:<id>`, if it is one. */

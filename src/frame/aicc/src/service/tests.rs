@@ -3571,6 +3571,55 @@ async fn z2_openai_endpoints_are_served_next_to_krpc() {
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+#[tokio::test]
+async fn z2_anthropic_endpoints_take_x_api_key_and_answer_in_anthropic_form() {
+    let (service, inference) = external_fixture(Arc::new(ExternalAuthorizer)).await;
+    let server = AiccHttpServer::new(service);
+    let anthropic = |method: Method, path: &str, body: Value| {
+        let mut request = http_request(method, path, body);
+        let key = request.headers_mut().remove(AUTHORIZATION).unwrap();
+        let key = key.to_str().unwrap().trim_start_matches("Bearer ").to_string();
+        request.headers_mut().insert("x-api-key", key.parse().unwrap());
+        request.headers_mut().insert("anthropic-version", "2023-06-01".parse().unwrap());
+        request
+    };
+    let (status, body) = http_json(
+        &server,
+        anthropic(Method::POST, "/kapi/aicc/anthropic/v1/messages?beta=true", json!({
+            "model": "gpt-5.1@openai-main", "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["model"], "gpt-5.1@openai-main");
+    assert_eq!(inference.calls.lock().await[0].0, "chat.completions.create");
+
+    let (status, body) = http_json(
+        &server,
+        anthropic(Method::POST, "/kapi/aicc/anthropic/v1/messages", json!({
+            "model": "gpt-5.1@openai-main", "max_tokens": 64, "stream": true,
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+
+    let (status, body) = http_json(&server, anthropic(Method::GET, "/kapi/aicc/anthropic/v1/models", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["first_id"], "gpt-5.1@openai-main");
+    let (status, body) = http_json(
+        &server,
+        anthropic(Method::POST, "/kapi/aicc/anthropic/v1/messages/count_tokens", Value::Null),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["type"], "not_found_error");
+}
+
 #[test]
 fn z3_another_aicc_signed_in_across_zones_stays_deletable() {
     let auth = serde_json::from_value::<ProviderAuthSettings>(json!({
@@ -3941,4 +3990,108 @@ async fn a_usecase_profile_is_set_only_in_the_zone_layer() {
         .unwrap()
         .logical_tree
         .is_empty());
+}
+
+fn video_record(user_id: &str, method: &str, state: crate::execution::ExecutionState) -> crate::execution::ExecutionRecord {
+    crate::execution::ExecutionRecord {
+        scope: crate::execution::IdempotencyScope::new("tenant-a", method, "key-1").unwrap(),
+        usage_event_id: "usage-1".into(),
+        trace_id: None,
+        user_id: user_id.into(),
+        caller_app_id: None,
+        attribution: None,
+        principal: None,
+        request_model: "sora-2@openai-main".into(),
+        body_fingerprint: "fingerprint".into(),
+        task_id: "task-v1".into(),
+        event_ref: "event-1".into(),
+        state,
+        binding: None,
+        output: None,
+        error: None,
+        created_at_ms: 42_000,
+        expires_at_ms: 100_000_000,
+    }
+}
+
+#[test]
+fn video_tasks_are_visible_only_to_their_user_and_only_for_video_methods() {
+    use crate::execution::{ExecutionOutput, ExecutionState};
+    use crate::protocol_server::VideoTaskState;
+    use buckyos_api::ai_methods;
+
+    let mut done = video_record("user-a", ai_methods::VIDEO_EDIT, ExecutionState::Succeeded);
+    done.output = Some(ExecutionOutput {
+        value: json!({"videos": [{"resource": {"kind": "url", "url": "https://cdn.example/v.mp4"}, "media_type": "video/mp4"}]}),
+        usage: Default::default(),
+        cost: None,
+        artifacts: Vec::new(),
+    });
+    let task = video_task_from_record(done, "user-a").unwrap().unwrap();
+    assert_eq!(task.task_id, "task-v1");
+    assert_eq!(task.model, "sora-2@openai-main");
+    assert_eq!(task.state, VideoTaskState::Completed);
+    assert_eq!(task.created_at_ms, 42_000);
+    assert_eq!(task.videos.len(), 1);
+    assert_eq!(task.videos[0].media_type.as_deref(), Some("video/mp4"));
+    assert_eq!(task.error, None);
+
+    // Another user of the same tenant, or a task that is not a video.
+    assert!(video_task_from_record(
+        video_record("user-b", ai_methods::VIDEO_GENERATE, ExecutionState::Running),
+        "user-a"
+    )
+    .unwrap()
+    .is_none());
+    assert!(video_task_from_record(
+        video_record("user-a", ai_methods::CHAT_COMPLETIONS_CREATE, ExecutionState::Succeeded),
+        "user-a"
+    )
+    .unwrap()
+    .is_none());
+
+    for (state, expected) in [
+        (ExecutionState::Submitted, VideoTaskState::Queued),
+        (ExecutionState::Queued, VideoTaskState::Queued),
+        (ExecutionState::Running, VideoTaskState::InProgress),
+        (ExecutionState::Failed, VideoTaskState::Failed),
+    ] {
+        let task = video_task_from_record(video_record("user-a", ai_methods::VIDEO_GENERATE, state), "user-a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.state, expected);
+        assert!(task.videos.is_empty());
+    }
+    let cancelled = video_task_from_record(
+        video_record("user-a", ai_methods::VIDEO_EXTEND, ExecutionState::Cancelled),
+        "user-a",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(cancelled.state, VideoTaskState::Failed);
+    assert_eq!(cancelled.error.unwrap().code, AiccErrorCode::Cancelled);
+}
+
+#[tokio::test]
+async fn protocol_server_replies_carry_bytes_and_streams_as_they_are() {
+    use crate::protocol_server::{ReplyBody, ServerReply};
+    let response = protocol_server_response(ServerReply::bytes("audio/mpeg", b"ID3".to_vec())).unwrap();
+    assert_eq!(response.headers()[CONTENT_TYPE], "audio/mpeg");
+    assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), Bytes::from_static(b"ID3"));
+
+    let chunks: Vec<crate::protocol::ProtocolResultValue<Bytes>> = vec![Ok(Bytes::from_static(b"MP4")), Ok(Bytes::from_static(b"DATA"))];
+    let reply = ServerReply {
+        status: StatusCode::OK,
+        headers: Vec::new(),
+        body: ReplyBody::Stream(crate::protocol::ArtifactUrlReader {
+            content_type: Some("video/mp4".into()),
+            content_length: Some(7),
+            body: Box::pin(futures_util::stream::iter(chunks)),
+        }),
+    };
+    let response = protocol_server_response(reply).unwrap();
+    assert_eq!(response.headers()[CONTENT_TYPE], "video/mp4");
+    assert_eq!(response.headers()[CONTENT_LENGTH], "7");
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), Bytes::from_static(b"MP4DATA"));
 }

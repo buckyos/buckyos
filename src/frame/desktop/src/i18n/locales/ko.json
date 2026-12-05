@@ -7240,6 +7240,7 @@
   "aiCenter.tokens.subtitleUser": "다른 소프트웨어가 이 Zone에서 내 AI를 쓰게 합니다. 토큰은 내가 쓸 수 있는 것까지만 쓸 수 있고, 호출 비용은 내 AI 크레딧에서 나갑니다.",
   "aiCenter.tokens.title": "API 토큰",
   "aiCenter.tokens.urlAicc": "다른 BuckyOS AICC용 엔드포인트",
+  "aiCenter.tokens.urlAnthropic": "Anthropic 호환 소프트웨어용 Base URL",
   "aiCenter.tokens.urlHint": "키는 Bearer 토큰으로 보냅니다. 요청에는 정확한 모델(model@provider)을 지정하며 응답은 한 번에 옵니다. 스트리밍은 지원하지 않습니다.",
   "aiCenter.tokens.urlOpenai": "OpenAI 호환 소프트웨어용 Base URL",
   "aiCenter.tokens.writePolicy": "이 토큰의 정책 작성",

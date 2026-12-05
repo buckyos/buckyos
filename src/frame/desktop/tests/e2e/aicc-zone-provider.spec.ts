@@ -53,6 +53,7 @@ test('issue an independent token without user groups, see its policy reference, 
   await openPage(page, 'API Tokens')
   const tokensPage = page.getByTestId('api-tokens-page')
   await expect(tokensPage.getByTestId('api-token-url-openai-value')).toHaveText(/^https:\/\/.+\/kapi\/aicc\/openai\/v1$/)
+  await expect(tokensPage.getByTestId('api-token-url-anthropic-value')).toHaveText(/^https:\/\/.+\/kapi\/aicc\/anthropic$/)
   await expect(tokensPage.getByTestId('api-token-url-aicc-value')).toHaveText(/^https:\/\/.+\/kapi\/aicc$/)
 
   const create = page.getByTestId('api-token-create')

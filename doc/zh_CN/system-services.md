@@ -52,7 +52,7 @@ Zone（用户拥有的一组设备构成的逻辑云）第一次启动时，调�
 | `nfs-server` | `src/frame/nfs_server/` | 4110 | `/kapi/nfs-server`、`/nfs/v1/*`、`/ndm/*`、`/bucket/*`、`/s3/*`、`/ndn/*`、`share.` `s3.` 子域名 | 文件、预览、我的内容 | `nfs_server` |
 | `msg-center` | `src/frame/msg_center/` | 4050 | `/kapi/msg-center` | MessageHub、我的网络 | `msg_center` |
 | `homestation` | `src/frame/homestation/` | 4130 | `/kapi/homestation`、`/home/*` | HomeStation | `homestation` |
-| `aicc` | `src/frame/aicc/` | 4040 | `/kapi/aicc`、`/kapi/aicc/openai/v1` | AI 中心 | `aicc` |
+| `aicc` | `src/frame/aicc/` | 4040 | `/kapi/aicc`、`/kapi/aicc/openai/v1`、`/kapi/aicc/anthropic` | AI 中心 | `aicc` |
 | `local-models` | `src/frame/local_models/` | 4140 | `/kapi/local-models`、`/kapi/local-models/v1` | AI 中心的本地模型 | `local_models`、`model_runtime` |
 | `aiworkspace` | `src/frame/aiworkspace/` | 4120 | `/kapi/aiworkspace`、`aiws-<工作区>.` 子域名 | AI 工作区 | `aiworkspace` |
 | `kmsg` | `src/kernel/kmsg/` | 4030 | `/kapi/kmsg` | 无 | `kmsg` |
@@ -209,7 +209,7 @@ homestation 是 HomeStation 的后端：每个用户的发表流、投递收件�
 AICC（AI Compute Center）是 Zone 统一的 AI 调用入口。应用和 Agent 按“用途”（如 `llm.summarize`、`embedding.text`）调用 AICC，由它选择 Provider（提供模型调用的服务方，云服务或本地模型）和模型、执行请求、归一结果，并记录用量、按 AI 积分计费。几个要先知道的行为：
 
 - 用途到模型的对应由用途表决定，可以在 Zone、路由组和用户三层设置。调用失败时默认不换模型或 Provider，只有用途上设置了“不可用时”的策略才换一次。
-- 除了 kRPC，AICC 还提供 OpenAI 兼容的接口 `/kapi/aicc/openai/v1`（`/chat/completions`、`/models`、`/embeddings`），用 `bkai_` 开头的 API Token 鉴权，给不认识 BuckyOS 的软件或另一个 Zone 的 AICC 使用。
+- 除了 kRPC，AICC 还提供 OpenAI 兼容的接口 `/kapi/aicc/openai/v1`（`/chat/completions`、`/models`、`/embeddings`、`/images/generations`、`/images/edits`、`/audio/speech`、`/audio/transcriptions`、`/videos`）和 Anthropic 兼容的接口 `/kapi/aicc/anthropic`（`/v1/messages`、`/v1/models`），用 `bkai_` 开头的 API Token 鉴权，给不认识 BuckyOS 的软件或另一个 Zone 的 AICC 使用。只接受精确模型名，不支持流式；参数规则见 `src/frame/aicc/protocol_clients.md`。
 - 模型、Provider 等元数据来自签名的配置订阅：系统预装一份，叠加订阅源和本地设置，结果缓存在 `data/aicc/config_feed/`。
 
 入口：`/kapi/aicc`，端口 4040。

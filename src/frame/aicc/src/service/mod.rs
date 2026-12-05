@@ -17,6 +17,7 @@ pub(crate) use identity::{RuntimeAuthorizer, SystemConfigUserDirectory, UserDire
 use inference::{inference_error, next_inference_id, now_ms, AuthenticatedResourceAuthorizer};
 pub(crate) use inference::{
     DriverMetadataPort, ProviderValidator, RuntimeInferencePort, UsageQueryPort,
+    VOICE_REF_UNAVAILABLE_REASON,
 };
 use ports::{
     FeedMetadataPort, RuntimeServiceAdapter, StorageQueryPort, SystemConfigSettingsStore,
@@ -350,6 +351,147 @@ impl AiccHttpServer {
 }
 
 #[async_trait]
+impl crate::protocol_server::ProtocolBackend for AiccService {
+    async fn open_output(
+        &self,
+        resource: &ResourceRef,
+        ctx: RPCContext,
+    ) -> Result<crate::protocol::ArtifactUrlReader, RPCErrors> {
+        let reader = match resource {
+            ResourceRef::NamedObject { obj_id } => {
+                self.open_artifact_object(&obj_id.to_string(), ctx).await
+            }
+            ResourceRef::Url { url, .. } => self.open_artifact_url_reader(url, None, ctx).await,
+            ResourceRef::Base64 { .. } => Err(AiccError::new(
+                AiccErrorCode::InvalidRequest,
+                "an inline result is read without opening it",
+            )),
+        };
+        reader.map_err(|error| error.to_krpc_error())
+    }
+
+    async fn video_task(
+        &self,
+        task_id: &str,
+        ctx: RPCContext,
+    ) -> Result<Option<crate::protocol_server::VideoTask>, RPCErrors> {
+        self.video_task_record(task_id, ctx).await
+    }
+}
+
+/// The video an OpenAI Videos caller sees for a task record: only the
+/// caller's own video tasks (the tenant was checked when the record was read).
+fn video_task_from_record(
+    record: crate::execution::ExecutionRecord,
+    user_id: &str,
+) -> Result<Option<crate::protocol_server::VideoTask>, RPCErrors> {
+    use crate::execution::ExecutionState;
+    use crate::protocol_server::{VideoTask, VideoTaskState};
+    let video_methods = [
+        buckyos_api::ai_methods::VIDEO_GENERATE,
+        buckyos_api::ai_methods::VIDEO_EDIT,
+        buckyos_api::ai_methods::VIDEO_EXTEND,
+    ];
+    if record.user_id != user_id || !video_methods.contains(&record.scope.method.as_str()) {
+        return Ok(None);
+    }
+    let state = match record.state {
+        ExecutionState::Submitted | ExecutionState::Queued => VideoTaskState::Queued,
+        ExecutionState::Running => VideoTaskState::InProgress,
+        ExecutionState::Succeeded => VideoTaskState::Completed,
+        ExecutionState::Failed | ExecutionState::Cancelled => VideoTaskState::Failed,
+    };
+    let videos = record
+        .output
+        .as_ref()
+        .and_then(|output| output.value.get("videos"))
+        .map(|videos| serde_json::from_value(videos.clone()))
+        .transpose()
+        .map_err(|error| {
+            inference_error(
+                AiccErrorCode::InternalError,
+                format!("the recorded videos are unreadable: {error}"),
+            )
+        })?
+        .unwrap_or_default();
+    let error = match (record.state, record.error) {
+        (ExecutionState::Cancelled, None) => Some(AiccError::new(
+            AiccErrorCode::Cancelled,
+            "the video job was cancelled",
+        )),
+        (_, error) => error,
+    };
+    Ok(Some(VideoTask {
+        task_id: record.task_id,
+        model: record.request_model,
+        state,
+        created_at_ms: record.created_at_ms,
+        videos,
+        error,
+    }))
+}
+
+/// A protocol-server reply as an HTTP response.
+fn protocol_server_response(
+    reply: crate::protocol_server::ServerReply,
+) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
+    use crate::protocol_server::ReplyBody;
+    let mut response = http::Response::builder()
+        .status(reply.status)
+        .header(CACHE_CONTROL, "no-store");
+    for (name, value) in &reply.headers {
+        response = response.header(name, value);
+    }
+    let build_error = |error: http::Error| {
+        server_err!(
+            ServerErrorCode::InvalidData,
+            "build protocol server response failed: {}",
+            error
+        )
+    };
+    let full = |content_type: &str, bytes: Vec<u8>| {
+        (
+            content_type.to_string(),
+            BoxBody::new(
+                http_body_util::Full::new(Bytes::from(bytes)).map_err(|never| match never {}),
+            ),
+        )
+    };
+    let (content_type, body) = match reply.body {
+        ReplyBody::Json(value) => full(
+            "application/json",
+            serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec()),
+        ),
+        ReplyBody::Bytes {
+            content_type,
+            bytes,
+        } => full(&content_type, bytes),
+        ReplyBody::Stream(reader) => {
+            if let Some(length) = reader.content_length {
+                response = response.header(CONTENT_LENGTH, length);
+            }
+            let stream = reader.body.map_err(|error| {
+                std::io::Error::other(format!("result stream failed: {}", error.message))
+            });
+            let body = BodyExt::map_err(reqwest::Body::wrap_stream(stream), |error| {
+                server_err!(ServerErrorCode::InvalidData, "result stream failed: {}", error)
+            })
+            .boxed();
+            (
+                reader
+                    .content_type
+                    .unwrap_or_else(|| "application/octet-stream".to_string()),
+                body,
+            )
+        }
+    };
+    response
+        .header(CONTENT_TYPE, content_type)
+        .body(body)
+        .map_err(build_error)
+}
+
+#[async_trait]
 impl RPCHandler for AiccHttpServer {
     async fn handle_rpc_call(
         &self,
@@ -380,7 +522,7 @@ impl HttpServer for AiccHttpServer {
         if let Some(route) = crate::protocol_server::route(request.method(), request.uri().path()) {
             let reply = match route {
                 Err(error) => error.into_reply(),
-                Ok(route) => {
+                Ok(matched) => {
                     let (parts, body) = request.into_parts();
                     match http_body_util::Limited::new(body, AICC_MAX_RPC_BODY_SIZE)
                         .collect()
@@ -389,7 +531,8 @@ impl HttpServer for AiccHttpServer {
                         Ok(body) => {
                             crate::protocol_server::serve(
                                 &self.handler.0,
-                                route,
+                                matched,
+                                parts.uri.query(),
                                 &parts.headers,
                                 &body.to_bytes(),
                                 RPCContext::default(),
@@ -399,29 +542,12 @@ impl HttpServer for AiccHttpServer {
                         Err(_) => crate::protocol_server::ServerError::payload_too_large(
                             AICC_MAX_RPC_BODY_SIZE,
                         )
+                        .in_family(matched.family())
                         .into_reply(),
                     }
                 }
             };
-            let mut response = http::Response::builder()
-                .status(reply.status)
-                .header(CONTENT_TYPE, "application/json")
-                .header(CACHE_CONTROL, "no-store");
-            for (name, value) in &reply.headers {
-                response = response.header(name, value);
-            }
-            return response
-                .body(BoxBody::new(
-                    http_body_util::Full::new(Bytes::from(reply.body_bytes()))
-                        .map_err(|never| match never {}),
-                ))
-                .map_err(|error| {
-                    server_err!(
-                        ServerErrorCode::InvalidData,
-                        "build protocol server response failed: {}",
-                        error
-                    )
-                });
+            return protocol_server_response(reply);
         }
         if request.method() == Method::POST && request.uri().path() == ARTIFACT_OPEN_PATH {
             return self.open_artifact(request).await;
@@ -1163,6 +1289,25 @@ impl AiccService {
         reader
             .open_artifact_object(&caller.tenant_id, &caller.user_id, obj_id)
             .await
+    }
+
+    async fn video_task_record(
+        &self,
+        task_id: &str,
+        context: RPCContext,
+    ) -> Result<Option<crate::protocol_server::VideoTask>, RPCErrors> {
+        let caller = self.authorize_opened(&context, "read", RESOURCE_INFO).await?;
+        let execution = self.execution.as_ref().ok_or_else(|| {
+            inference_error(AiccErrorCode::InternalError, "the execution engine is unavailable")
+        })?;
+        let Some(record) = execution
+            .task_record(&caller.tenant_id, task_id)
+            .await
+            .map_err(|error| error.to_krpc_error())?
+        else {
+            return Ok(None);
+        };
+        video_task_from_record(record, &caller.user_id)
     }
 
     async fn authorize(

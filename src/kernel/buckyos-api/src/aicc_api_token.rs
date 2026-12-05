@@ -199,7 +199,8 @@ pub struct ApiTokenRevokeResponse {
 #[serde(deny_unknown_fields)]
 pub struct AiccProviderViewOperation {
     pub api_type: ApiType,
-    /// What the upstream can serve; an external caller may use `immediate` only.
+    /// What the upstream can serve; an external caller may use every mode
+    /// but `stream`.
     pub execution_modes: Vec<ProtocolExecutionMode>,
 }
 

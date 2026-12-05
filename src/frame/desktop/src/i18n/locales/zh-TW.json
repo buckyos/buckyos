@@ -7241,6 +7241,7 @@
   "aiCenter.tokens.subtitleUser": "讓其他軟體使用你在本 Zone 的 AI。token 最多只能用你能用的內容，呼叫費用從你的 AI 點數扣。",
   "aiCenter.tokens.title": "API Token",
   "aiCenter.tokens.urlAicc": "供其他 BuckyOS AICC 使用的 endpoint",
+  "aiCenter.tokens.urlAnthropic": "供 Anthropic 相容軟體使用的 Base URL",
   "aiCenter.tokens.urlHint": "把金鑰作為 Bearer token 傳送。請求要寫精確模型名（model@provider），結果一次性回傳：不支援串流。",
   "aiCenter.tokens.urlOpenai": "供 OpenAI 相容軟體使用的 Base URL",
   "aiCenter.tokens.writePolicy": "為這個 token 寫策略",

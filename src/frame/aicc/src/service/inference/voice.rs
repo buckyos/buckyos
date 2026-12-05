@@ -52,12 +52,15 @@ fn random_hex() -> String {
 
 /// One answer for "no such voice", "not yours" and "deleted": a reference
 /// tells nobody but its owner that it exists.
+/// `details.reason` of a refused `voice_ref`.
+pub(crate) const VOICE_REF_UNAVAILABLE_REASON: &str = "voice_ref_unavailable";
+
 fn voice_unavailable() -> RPCErrors {
     let mut error = AiccError::new(
         AiccErrorCode::ResourceNotPermitted,
         "voice_ref does not exist or you do not have access to it",
     );
-    error.details = Some(json!({"reason": "voice_ref_unavailable"}));
+    error.details = Some(json!({"reason": VOICE_REF_UNAVAILABLE_REASON}));
     error.to_krpc_error()
 }
 

@@ -326,6 +326,26 @@ const OPENAI_VOICES: &[OpenAiVoiceProfile] = &[
     },
 ];
 
+/// The gender and style of an OpenAI preset voice in the profile table:
+/// the style that selects the same voice back when one does, else its first.
+/// Voices that share a profile (`ash` and `verse`, `coral` and `nova`) select
+/// the later one.
+pub(crate) fn openai_voice_profile(voice: &str) -> Option<(VoiceGender, VoiceStyle)> {
+    let profile = OPENAI_VOICES.iter().find(|profile| profile.voice == voice)?;
+    let spec = |style: VoiceStyle| VoiceSpec {
+        gender: Some(profile.gender),
+        style: Some(style),
+        ..VoiceSpec::default()
+    };
+    let style = profile
+        .styles
+        .iter()
+        .copied()
+        .find(|style| select_openai_voice(&spec(*style), true) == Some(profile.voice))
+        .unwrap_or(profile.styles[0]);
+    Some((profile.gender, style))
+}
+
 fn select_openai_voice(requested: &VoiceSpec, supports_all_voices: bool) -> Option<&'static str> {
     OPENAI_VOICES
         .iter()

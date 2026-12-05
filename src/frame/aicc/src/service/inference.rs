@@ -4,6 +4,7 @@ use crate::error::RoutingError;
 mod usecases;
 mod voice;
 pub(crate) use usecases::{apply_zone_usecase_set, UsecaseTarget};
+pub(crate) use voice::VOICE_REF_UNAVAILABLE_REASON;
 use crate::routing::usecase::{LayerId, UsecaseLayers};
 use crate::routing::SelectedRoute;
 use buckyos_api::{OnUnavailable, AICC_FALLBACK_LLM};

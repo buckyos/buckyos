@@ -7240,6 +7240,7 @@
   "aiCenter.tokens.subtitleUser": "Permettez à d’autres logiciels d’utiliser votre IA dans cette Zone. Un jeton peut utiliser au plus ce que vous pouvez utiliser, et ses appels sont facturés sur vos crédits IA.",
   "aiCenter.tokens.title": "Jetons d’API",
   "aiCenter.tokens.urlAicc": "Point d’accès pour un autre BuckyOS AICC",
+  "aiCenter.tokens.urlAnthropic": "URL de base pour les logiciels compatibles Anthropic",
   "aiCenter.tokens.urlHint": "Envoyez la clé comme jeton Bearer. Les requêtes nomment un modèle exact (model@provider) et la réponse arrive d’un seul bloc : le streaming n’est pas pris en charge.",
   "aiCenter.tokens.urlOpenai": "URL de base pour les logiciels compatibles OpenAI",
   "aiCenter.tokens.writePolicy": "Écrire une politique pour ce jeton",

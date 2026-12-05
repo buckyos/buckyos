@@ -605,3 +605,41 @@ DV 中发现并修复的两个问题（都不在本单设计内，属于既有�
 - **scheduler 在时钟被调回后冻结 service info**：节流判断是 `now.saturating_sub(上次刷新) < 30s`，上次刷新时间在未来时一直成立，bob 上 aicc、aiworkspace、nfs-server 的 service info 因此冻结到 12 月 3 日，网关一直答 `service_not_ready`（11-25 记录里 bob 的 `service_not_ready:nfs-server` 也是它）。改为未来的刷新时间视为过期（`kernel/scheduler/src/scheduler.rs`），加了测试，三台都换了 scheduler。
 
 DV 结束后删掉了 alice 上带真实 key 的 Gemini Provider，撤销了重复运行留下的 key（只保留 charlie 的 Provider 正在用的那把组 key）；组、策略、价目和 bob、charlie 的 `zone-alice` Provider 都留着，alice 再加一个真实 Provider 就能接着用（重跑 DV 脚本会再加一个）。charlie 磁盘满了，删了 11-07 到 11-10 已轮转的 scheduler / system-config 日志。
+
+## 11. #783 协议服务端第二批（2026-12-04，基线 `0bd3fa167`，未提交）
+
+owner 的要求：按 #783 补 OpenAI 和 Anthropic 的接口；不支持 `stream: true`（AICC 内部是任务状态更新，没有流）。音色按画像换算（owner 选的）：预置音色名按 AICC 的 OpenAI 音色画像换成 `gender` + `style`，`vref_…` 是个人音色。规则的正文在 `src/frame/aicc/protocol_clients.md`“协议服务端”一节，这里只记落点和取舍。
+
+### 11.1 落点
+
+- `protocol_server/mod.rs`：两个协议族（`Family`，错误体按族）、带 `{param}` 的路径表、查询参数、`ProtocolBackend`（读回结果、查视频任务）、`ReplyBody`（JSON / 字节 / 流）。
+- `form.rs`：手写的 `multipart/form-data` 解析（没加依赖）。`openai_media.rs`：Images、Audio。`openai_video.rs`：Videos。`anthropic.rs`：Messages、Models。`openai.rs`：`/models/{model}`，`/models` 按端点表列模型。
+- `execution::task_record`、`service::video_task_from_record`：`GET /videos/{id}` 只看调用者自己的视频任务。`canonical::openai_voice_profile`：音色名到画像。
+- `aicc_error`：`voice_ref_unavailable` 回 400 `voice_unavailable`，不说成模型不存在。
+- Desktop API Tokens 页多一行 Anthropic base URL（9 种语言）；`doc/zh_CN/system-services.md`、`buckyos_admin` 的 `references/providers.md` 更新了入口清单。
+
+### 11.2 我替 owner 定的、需要过目的
+
+1. 图片只回 `b64_json`，`response_format: url` 拒绝：URL 要服务端替 AICC 托管图片。
+2. 上传按 Base64 内联，每个文件受 4 MiB 限制（`max_inline_bytes`）。视频编辑、延长上传原视频基本都会超，实际要用 `{"id"}` 引用之前的视频。
+3. 视频 id 就是 AICC `task_id`；`GET` 的 `prompt` 是 `null`，`seconds`、`size` 完成后才从结果元数据取，因为任务记录不存请求。
+4. `/videos/edits`、`/videos/extensions` 的 `model` 是 AICC 的扩展参数（OpenAI 不带）：引用旧视频时缺省为原模型，上传时必填。
+5. 未完成的视频取内容或拿去编辑返回 400 `video_not_ready`；`variant` 只支持 `video`。列出、删除、`remix` 不做。
+6. 子账号 key 的调用者就是 owner，所以它能看到 owner 在 Zone 里发起的视频任务；组 token 各自独立（`token:<id>`）。
+7. Anthropic：`cache_control` 一律拒绝；调用者传回的 thinking 按 Provider 状态规则不交给模型；`usage.input_tokens` 不含缓存读写。
+8. 语音缺省 `mp3`；`verbose_json` 分段只有 `id`、`start`、`end`、`text`。
+9. 带蒙版的编辑只接受一张图、`quality: auto`。
+10. 画像相同的音色名（`ash`/`verse`、`coral`/`nova`）在 OpenAI 模型上得到后者。
+
+### 11.3 偏差与没做的
+
+- **个人音色现在用不了：** AICC 已有的规则不给外部调用者（API Token、跨 Zone 登录）用个人音色（`service/inference/voice.rs` `caller_voice`）。所以 `vref_…` 的映射写了，但请求总是 400 `voice_unavailable`。要放开得先定子账号 key 能不能用 owner 的音色，没改。
+- **不做：** Realtime WebSocket、`count_tokens`、SSE 流式、Responses（#781）。只会流式调用的软件（例如 Claude Code）不能用 Anthropic 入口推理。
+- websdk CLI `ai token create` 的输出还只有 OpenAI 的 `base_url`，没加 Anthropic 的（跨仓库，等 owner 定要不要）。
+
+### 11.4 测试
+
+- `cargo test -p aicc -- --test-threads=1`：1041 个全过。新增 `openai_media_tests.rs`、`openai_video_tests.rs`、`anthropic_tests.rs`，`tests.rs` 改成通用的 `FakeAicc`；service 层加了视频任务可见性、Anthropic HTTP 入口、字节/流响应三个测试。
+- 改表格后：`AICC_UPDATE_SERVER_CATALOG_DOC=1 cargo test -p aicc protocol_server_catalog_document_matches_the_registry`。
+- Desktop：`tsc -b` 过，`tests/datamodel/aicc-policy.test.ts` 过；e2e 加了 Anthropic URL 的断言，没跑。
+- **没做真实 Zone DV：** 官方 OpenAI / Anthropic SDK 调图片、语音、转写、视频（要真实 Provider）和 Messages 都没跑。

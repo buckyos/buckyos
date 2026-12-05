@@ -13,13 +13,13 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use buckyos_api::{
     validate_exact_model_name, AiContent, AiMessage, AiMethodStatus, AiRole, AiToolResultContent,
-    AiToolSpec, AiUsage, AiccError, AiccProviderView, EmbeddingTextItem, EmbeddingTextRequest,
-    EmbeddingTextResponse, LlmChatInvokeRequest, LlmChatInvokeResponse, LlmResponseFormat,
-    ProtocolExecutionMode, ProviderStateCoordinate, ResourceRef,
+    AiToolSpec, AiUsage, AiccError, AiccProviderView, AiccProviderViewModel, EmbeddingTextItem,
+    EmbeddingTextRequest, EmbeddingTextResponse, LlmChatInvokeRequest, LlmChatInvokeResponse,
+    LlmResponseFormat, ProviderStateCoordinate, ResourceRef,
 };
 use serde_json::{json, Map, Value};
 
-use super::{aicc_error, served_api_types, RequestFacts, ServerError};
+use super::{aicc_error, serves, Family, RequestFacts, ServerError};
 
 /// Provider-state namespace of OpenAI-family refusals, the same block the
 /// Chat Completions client decodes a `refusal` into.
@@ -59,7 +59,7 @@ pub(crate) struct ParamRule {
     pub reason: &'static str,
 }
 
-const fn rule(
+pub(super) const fn rule(
     name: &'static str,
     kind: ParamKind,
     doc: &'static str,
@@ -75,7 +75,7 @@ const fn rule(
 
 use ParamKind::{DefaultOnly, Ignored, Mapped, Refused};
 
-const NOT_STREAMING: &str = "AICC does not stream";
+pub(super) const NOT_STREAMING: &str = "AICC does not stream";
 
 /// `POST /chat/completions`, checked against the OpenAI API reference
 /// (openai-python `completion_create_params.py`, 2026-11).
@@ -171,7 +171,7 @@ pub(crate) const FINISH_REASONS: &[(&str, &str)] = &[
 // ---------------------------------------------------------------------------
 // JSON helpers. `null` is the same as absent everywhere (OpenAI semantics).
 
-fn join(path: &str, key: &str) -> String {
+pub(super) fn join(path: &str, key: &str) -> String {
     if path.is_empty() {
         key.to_string()
     } else {
@@ -179,11 +179,11 @@ fn join(path: &str, key: &str) -> String {
     }
 }
 
-fn index(path: &str, position: usize) -> String {
+pub(super) fn index(path: &str, position: usize) -> String {
     format!("{path}[{position}]")
 }
 
-fn parse_object(body: &[u8]) -> Result<Map<String, Value>, ServerError> {
+pub(super) fn parse_object(body: &[u8]) -> Result<Map<String, Value>, ServerError> {
     let value: Value = serde_json::from_slice(body).map_err(|error| {
         ServerError::invalid_body(format!(
             "We could not parse the JSON body of your request: {error}"
@@ -197,11 +197,15 @@ fn parse_object(body: &[u8]) -> Result<Map<String, Value>, ServerError> {
     }
 }
 
-fn get<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(super) fn get<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     map.get(key).filter(|value| !value.is_null())
 }
 
-fn check_keys(map: &Map<String, Value>, allowed: &[&str], path: &str) -> Result<(), ServerError> {
+pub(super) fn check_keys(
+    map: &Map<String, Value>,
+    allowed: &[&str],
+    path: &str,
+) -> Result<(), ServerError> {
     for key in map.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(ServerError::unknown_parameter(&join(path, key)));
@@ -210,19 +214,22 @@ fn check_keys(map: &Map<String, Value>, allowed: &[&str], path: &str) -> Result<
     Ok(())
 }
 
-fn as_object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, ServerError> {
+pub(super) fn as_object<'a>(
+    value: &'a Value,
+    path: &str,
+) -> Result<&'a Map<String, Value>, ServerError> {
     value
         .as_object()
         .ok_or_else(|| ServerError::invalid_type(path, "an object"))
 }
 
-fn as_str<'a>(value: &'a Value, path: &str) -> Result<&'a str, ServerError> {
+pub(super) fn as_str<'a>(value: &'a Value, path: &str) -> Result<&'a str, ServerError> {
     value
         .as_str()
         .ok_or_else(|| ServerError::invalid_type(path, "a string"))
 }
 
-fn opt_str<'a>(
+pub(super) fn opt_str<'a>(
     map: &'a Map<String, Value>,
     key: &str,
     path: &str,
@@ -232,15 +239,23 @@ fn opt_str<'a>(
         .transpose()
 }
 
-fn req<'a>(map: &'a Map<String, Value>, key: &str, path: &str) -> Result<&'a Value, ServerError> {
+pub(super) fn req<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> Result<&'a Value, ServerError> {
     get(map, key).ok_or_else(|| ServerError::missing_parameter(&join(path, key)))
 }
 
-fn req_str<'a>(map: &'a Map<String, Value>, key: &str, path: &str) -> Result<&'a str, ServerError> {
+pub(super) fn req_str<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> Result<&'a str, ServerError> {
     as_str(req(map, key, path)?, &join(path, key))
 }
 
-fn opt_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, ServerError> {
+pub(super) fn opt_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, ServerError> {
     get(map, key)
         .map(|value| {
             value
@@ -250,7 +265,7 @@ fn opt_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, ServerE
         .transpose()
 }
 
-fn opt_number(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, ServerError> {
+pub(super) fn opt_number(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, ServerError> {
     get(map, key)
         .map(|value| {
             value
@@ -261,7 +276,7 @@ fn opt_number(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, Server
         .transpose()
 }
 
-fn opt_number_in(
+pub(super) fn opt_number_in(
     map: &Map<String, Value>,
     key: &str,
     min: f64,
@@ -279,7 +294,10 @@ fn opt_number_in(
     Ok(number)
 }
 
-fn opt_positive_integer(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, ServerError> {
+pub(super) fn opt_positive_integer(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<u64>, ServerError> {
     let Some(value) = get(map, key) else {
         return Ok(None);
     };
@@ -293,19 +311,22 @@ fn opt_positive_integer(map: &Map<String, Value>, key: &str) -> Result<Option<u6
     Ok(Some(number))
 }
 
-fn rule_for<'a>(rules: &'a [ParamRule], name: &str) -> &'a ParamRule {
+pub(super) fn rule_for<'a>(rules: &'a [ParamRule], name: &str) -> &'a ParamRule {
     rules
         .iter()
         .find(|rule| rule.name == name)
         .unwrap_or_else(|| panic!("{name} has no parameter rule"))
 }
 
-fn not_default(rules: &[ParamRule], name: &str) -> ServerError {
+pub(super) fn not_default(rules: &[ParamRule], name: &str) -> ServerError {
     ServerError::unsupported_value(name, rule_for(rules, name).reason)
 }
 
 /// Unknown parameters and refused parameters with a value.
-fn check_params(body: &Map<String, Value>, rules: &[ParamRule]) -> Result<(), ServerError> {
+pub(super) fn check_params(
+    body: &Map<String, Value>,
+    rules: &[ParamRule],
+) -> Result<(), ServerError> {
     for (key, value) in body {
         let Some(rule) = rules.iter().find(|rule| rule.name == key) else {
             return Err(ServerError::unknown_parameter(key));
@@ -322,7 +343,7 @@ fn check_params(body: &Map<String, Value>, rules: &[ParamRule]) -> Result<(), Se
 
 /// Exact model names only; a usecase or a malformed name gets the same
 /// answer as a model that is not permitted.
-fn decode_model(body: &Map<String, Value>) -> Result<String, ServerError> {
+pub(super) fn decode_model(body: &Map<String, Value>) -> Result<String, ServerError> {
     let model = req_str(body, "model", "")?;
     if validate_exact_model_name(model).is_err()
         || crate::model::ExactModelName::parse(model).is_err()
@@ -415,7 +436,7 @@ fn decode_messages(body: &Map<String, Value>) -> Result<Vec<AiMessage>, ServerEr
         .collect()
 }
 
-fn refuse_present(
+pub(super) fn refuse_present(
     map: &Map<String, Value>,
     key: &str,
     path: &str,
@@ -498,7 +519,7 @@ fn decode_message(value: &Value, path: &str) -> Result<AiMessage, ServerError> {
 }
 
 /// A string or an array of `text` parts (system, developer, tool).
-fn decode_text_parts(value: &Value, path: &str) -> Result<Vec<String>, ServerError> {
+pub(super) fn decode_text_parts(value: &Value, path: &str) -> Result<Vec<String>, ServerError> {
     match value {
         Value::String(text) => Ok(vec![text.clone()]),
         Value::Array(parts) => {
@@ -662,7 +683,10 @@ fn decode_file(value: &Value, path: &str) -> Result<AiContent, ServerError> {
 
 /// `data:<mime>[;params];base64,<data>` → `(mime, data)`; `None` when the
 /// value is not a data URL.
-fn parse_data_url(url: &str, path: &str) -> Result<Option<(String, String)>, ServerError> {
+pub(super) fn parse_data_url(
+    url: &str,
+    path: &str,
+) -> Result<Option<(String, String)>, ServerError> {
     if !url
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
@@ -837,7 +861,7 @@ fn decode_tool_call(value: &Value, path: &str) -> Result<AiContent, ServerError>
     })
 }
 
-fn decode_tools(body: &Map<String, Value>) -> Result<Vec<AiToolSpec>, ServerError> {
+pub(super) fn decode_tools(body: &Map<String, Value>) -> Result<Vec<AiToolSpec>, ServerError> {
     let Some(tools) = get(body, "tools") else {
         return Ok(Vec::new());
     };
@@ -939,7 +963,7 @@ fn decode_tool_choice(body: &Map<String, Value>, has_tools: bool) -> Result<(), 
     }
 }
 
-fn decode_response_format(
+pub(super) fn decode_response_format(
     body: &Map<String, Value>,
 ) -> Result<Option<LlmResponseFormat>, ServerError> {
     const PATH: &str = "response_format";
@@ -1093,7 +1117,7 @@ fn decode_web_search(body: &Map<String, Value>) -> Result<bool, ServerError> {
 // ---------------------------------------------------------------------------
 // Responses.
 
-fn check_status(
+pub(super) fn check_status(
     status: AiMethodStatus,
     error: Option<&AiccError>,
     task_id: &str,
@@ -1133,7 +1157,7 @@ pub(crate) fn finish_reason(aicc: Option<&str>, has_tool_calls: bool) -> &'stati
     }
 }
 
-fn encode_tool_call(call_id: &str, name: &str, args: &HashMap<String, Value>) -> Value {
+pub(super) fn encode_tool_call(call_id: &str, name: &str, args: &HashMap<String, Value>) -> Value {
     // Sorted, so the same call always encodes the same way.
     let args = args.iter().collect::<BTreeMap<_, _>>();
     json!({
@@ -1434,30 +1458,46 @@ pub(crate) fn encode_embeddings(
 /// API types with an immediate execution mode. Availability is not a
 /// filter: a model that is down right now answers 503, it does not vanish.
 pub(crate) fn encode_models(view: &AiccProviderView) -> Value {
-    let served = served_api_types("openai");
-    let mut seen = BTreeSet::new();
-    let data = view
-        .models
-        .iter()
-        .filter(|model| {
-            model.operations.iter().any(|operation| {
-                served.contains(&operation.api_type)
-                    && operation
-                        .execution_modes
-                        .contains(&ProtocolExecutionMode::Immediate)
-            })
-        })
-        .filter(|model| seen.insert(model.exact_model.clone()))
-        .map(|model| {
-            json!({
-                "id": model.exact_model,
-                "object": "model",
-                "created": 0,
-                "owned_by": model.provider_instance_name,
-            })
-        })
+    let data = served_models(view, Family::OpenAi)
+        .map(model_object)
         .collect::<Vec<_>>();
     json!({"object": "list", "data": data})
+}
+
+/// `GET /models/{model}`: one model of the listing; any other name is the
+/// usual "does not exist or you do not have access".
+pub(crate) fn encode_model(view: &AiccProviderView, model: &str) -> Result<Value, ServerError> {
+    served_models(view, Family::OpenAi)
+        .find(|served| served.exact_model == model)
+        .map(model_object)
+        .ok_or_else(|| ServerError::model_not_found(model))
+}
+
+fn model_object(model: &AiccProviderViewModel) -> Value {
+    json!({
+        "id": model.exact_model,
+        "object": "model",
+        "created": 0,
+        "owned_by": model.provider_instance_name,
+    })
+}
+
+/// The exact models of the Provider view with an operation one of the
+/// family's endpoints runs, each once, in view order.
+pub(super) fn served_models(
+    view: &AiccProviderView,
+    family: Family,
+) -> impl Iterator<Item = &AiccProviderViewModel> {
+    let mut seen = BTreeSet::new();
+    view.models
+        .iter()
+        .filter(move |model| {
+            model
+                .operations
+                .iter()
+                .any(|operation| serves(family, operation))
+        })
+        .filter(move |model| seen.insert(model.exact_model.clone()))
 }
 
 #[cfg(test)]

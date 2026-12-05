@@ -444,6 +444,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.tokens.subtitleUser': ['Let other software use your AI in this Zone. A token can use at most what you may use, and its calls are charged to your AI Credit.', '让其他软件使用你在本 Zone 的 AI。token 最多只能用你能用的内容，调用费用从你的 AI 点数扣。'],
   'aiCenter.tokens.title': ['API Tokens', 'API Token'],
   'aiCenter.tokens.urlAicc': ['Endpoint for another BuckyOS AICC', '供其他 BuckyOS AICC 使用的 endpoint'],
+  'aiCenter.tokens.urlAnthropic': ['Base URL for Anthropic-compatible software', '供 Anthropic 兼容软件使用的 Base URL'],
   'aiCenter.tokens.urlHint': ['Send the key as a Bearer token. Requests name an exact model (model@provider) and are answered in one piece: streaming is not supported.', '把密钥作为 Bearer token 发送。请求要写精确模型名（model@provider），结果一次性返回：不支持流式。'],
   'aiCenter.tokens.urlOpenai': ['Base URL for OpenAI-compatible software', '供 OpenAI 兼容软件使用的 Base URL'],
   'aiCenter.tokens.writePolicy': ['Write a policy for this token', '为这个 token 写策略'],

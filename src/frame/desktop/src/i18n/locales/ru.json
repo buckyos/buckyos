@@ -7240,6 +7240,7 @@
   "aiCenter.tokens.subtitleUser": "Позвольте другим программам пользоваться вашим ИИ в этой Zone. Токен может не больше, чем вы, а его вызовы оплачиваются из ваших ИИ-кредитов.",
   "aiCenter.tokens.title": "API-токены",
   "aiCenter.tokens.urlAicc": "Endpoint для другого BuckyOS AICC",
+  "aiCenter.tokens.urlAnthropic": "Базовый URL для ПО, совместимого с Anthropic",
   "aiCenter.tokens.urlHint": "Передавайте ключ как Bearer-токен. В запросе указывается точная модель (model@provider), ответ приходит целиком: потоковая передача не поддерживается.",
   "aiCenter.tokens.urlOpenai": "Базовый URL для ПО, совместимого с OpenAI",
   "aiCenter.tokens.writePolicy": "Задать политику для токена",

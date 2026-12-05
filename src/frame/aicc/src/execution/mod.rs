@@ -2512,6 +2512,19 @@ impl ExecutionEngine {
         Ok(receipts)
     }
 
+    /// The record of a task, if it is `tenant_id`'s.
+    pub(crate) async fn task_record(
+        &self,
+        tenant_id: &str,
+        task_id: &str,
+    ) -> Result<Option<ExecutionRecord>, AiccError> {
+        Ok(self
+            .store
+            .get_task(task_id)
+            .await?
+            .filter(|record| record.scope.tenant_id == tenant_id))
+    }
+
     pub(crate) async fn cancel(&self, tenant_id: &str, task_id: &str) -> Result<bool, AiccError> {
         let Some(record) = self.store.get_task(task_id).await? else {
             return Ok(false);

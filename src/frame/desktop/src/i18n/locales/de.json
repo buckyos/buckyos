@@ -7240,6 +7240,7 @@
   "aiCenter.tokens.subtitleUser": "Lassen Sie andere Software Ihre KI in dieser Zone nutzen. Ein Token darf höchstens das, was Sie dürfen, und seine Aufrufe werden Ihren KI-Credits berechnet.",
   "aiCenter.tokens.title": "API-Token",
   "aiCenter.tokens.urlAicc": "Endpunkt für eine andere BuckyOS AICC",
+  "aiCenter.tokens.urlAnthropic": "Basis-URL für Anthropic-kompatible Software",
   "aiCenter.tokens.urlHint": "Senden Sie den Schlüssel als Bearer-Token. Anfragen nennen ein genaues Modell (model@provider) und werden in einem Stück beantwortet: Streaming wird nicht unterstützt.",
   "aiCenter.tokens.urlOpenai": "Basis-URL für OpenAI-kompatible Software",
   "aiCenter.tokens.writePolicy": "Richtlinie für dieses Token schreiben",
