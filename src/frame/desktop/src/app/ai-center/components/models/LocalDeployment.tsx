@@ -7,26 +7,10 @@ import {
   type EngineChoiceView, type LmCatalogEntry, type LmDeployOption, type ModelCatalogRef,
 } from '../../datamodel/local-models'
 import { useDeployOptions, type LocalModelsView } from '../../hooks/use-local-models'
-import { FitLines } from './local-format'
+import { FitLines, unavailableText } from './local-format'
 
 const muted = { color: 'var(--cp-muted)' }
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** Why an engine can't be used here, in the reader's language. */
-function unavailableText(view: Pick<EngineChoiceView, 'unavailable' | 'requires' | 'detail'>, t: ReturnType<typeof useI18n>['t']): string {
-  switch (view.unavailable) {
-    case 'platform':
-      return (view.requires ?? '').split(',').every((platform) => platform.trim() === 'darwin-arm64')
-        ? t('aiCenter.local.engine.unavailable.appleSilicon')
-        : t('aiCenter.local.engine.unavailable.platform', undefined, { platforms: (view.requires ?? '').split(',').join(', ') })
-    case 'os_version': return t('aiCenter.local.engine.unavailable.os_version', undefined, { version: view.requires ?? '' })
-    case 'node_disabled': return t('aiCenter.local.engine.unavailable.node_disabled')
-    case 'engine_unusable': return view.detail
-      ? t('aiCenter.local.engine.unavailable.engine_unusable', undefined, { detail: view.detail })
-      : t('aiCenter.local.engine.unavailable.engine_unusable_plain')
-    default: return t('aiCenter.local.engine.unavailable.not_detected')
-  }
-}
 
 /**
  * "Local deployment" in a model's detail (§4.9 of the phase-2 TODO): the engines that can run this model here, the

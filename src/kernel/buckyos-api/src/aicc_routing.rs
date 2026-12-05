@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::LockedValue;
+use crate::{AiccSchedulerProfile, LockedValue};
 
 pub mod routing_methods {
     pub const ROUTING_USECASES: &str = "routing.usecases";
@@ -163,6 +163,14 @@ pub struct UsecaseRow {
     pub model_locked: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_unavailable_locked: bool,
+    /// The scheduler profile of the usecase's default route (used when no
+    /// layer chose a model): the logical tree's or the administrator's.
+    pub profile: AiccSchedulerProfile,
+    /// `default` (the logical tree) or `zone` (the administrator).
+    pub profile_source: String,
+    /// Requests cannot choose another profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub profile_locked: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<UsecaseLayerValue>,
     /// What the policy would use if the Provider of `model` were unavailable.
@@ -241,6 +249,8 @@ pub struct DefaultTreeSource {
 pub enum UsecaseField {
     Model,
     OnUnavailable,
+    /// The usecase's scheduler profile; only the `zone` target.
+    Profile,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -255,6 +265,11 @@ pub struct RoutingUsecaseSetRequest {
     pub on_unavailable: Option<LockedValue<OnUnavailable>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// The scheduler profile of the usecase's default route; only the
+    /// `zone` target. Kept in the administrator's logical tree node of the
+    /// usecase (`logical_tree.<path>.policy.profile`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<LockedValue<AiccSchedulerProfile>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<UsecaseField>,
     pub revision: u64,
@@ -384,4 +399,64 @@ pub struct UsecaseCoverageChange {
     /// An essential usecase (see `UsecaseRow::essential`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub essential: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AiccSchedulerProfile;
+    use serde_json::json;
+
+    #[test]
+    fn a_usecase_set_carries_a_profile_and_clears_it() {
+        let set: RoutingUsecaseSetRequest = serde_json::from_value(json!({
+            "target": "zone",
+            "usecase": "llm.code",
+            "profile": {"value": "strict_local", "locked": true},
+            "revision": 3
+        }))
+        .unwrap();
+        assert_eq!(
+            set.profile,
+            Some(LockedValue::locked(AiccSchedulerProfile::StrictLocal))
+        );
+        let clear: RoutingUsecaseSetRequest = serde_json::from_value(json!({
+            "target": "zone",
+            "usecase": "llm.code",
+            "clear": ["profile"],
+            "revision": 4
+        }))
+        .unwrap();
+        assert_eq!(clear.clear, vec![UsecaseField::Profile]);
+        assert!(clear.profile.is_none());
+        assert!(serde_json::from_value::<RoutingUsecaseSetRequest>(json!({
+            "target": "zone", "usecase": "llm.code", "profile": "cost_first", "revision": 4
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn a_usecase_row_says_which_profile_routes_it() {
+        let row: UsecaseRow = serde_json::from_value(json!({
+            "usecase": "llm.code",
+            "api_type": "llm",
+            "on_unavailable": "none",
+            "on_unavailable_source": "default",
+            "profile": "local_first",
+            "profile_source": "zone",
+            "profile_locked": true,
+            "coverage": "uncovered"
+        }))
+        .unwrap();
+        assert_eq!(row.profile, AiccSchedulerProfile::LocalFirst);
+        assert_eq!(row.profile_source, "zone");
+        assert!(row.profile_locked);
+        let unlocked = UsecaseRow {
+            profile_locked: false,
+            ..row
+        };
+        let wire = serde_json::to_value(&unlocked).unwrap();
+        assert_eq!(wire["profile"], "local_first");
+        assert!(wire.get("profile_locked").is_none());
+    }
 }

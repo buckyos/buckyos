@@ -28,7 +28,19 @@ interface UsageIntentState {
   setFallbackOnly: (value: boolean) => void
 }
 
-function PageRouter({ page, navigate, policy, usage }: { page: AICenterPage; navigate: (p: AICenterPage) => void; policy: PolicyIntentState; usage: UsageIntentState }) {
+/** A local model on its way from the Models page to Routing management, to choose its usecases. */
+interface RoutingIntentState {
+  model: string | null
+  setModel: (model: string | null) => void
+}
+
+function PageRouter({ page, navigate, policy, usage, routing }: {
+  page: AICenterPage
+  navigate: (p: AICenterPage) => void
+  policy: PolicyIntentState
+  usage: UsageIntentState
+  routing: RoutingIntentState
+}) {
   const setPolicy = (intent: PolicyIntent) => {
     policy.setIntent(intent)
     navigate('policies')
@@ -36,6 +48,10 @@ function PageRouter({ page, navigate, policy, usage }: { page: AICenterPage; nav
   const openSwitches = () => {
     usage.setFallbackOnly(true)
     navigate('usage')
+  }
+  const useModel = (model: string) => {
+    routing.setModel(model)
+    navigate('routing')
   }
   switch (page) {
     case 'home':
@@ -55,11 +71,11 @@ function PageRouter({ page, navigate, policy, usage }: { page: AICenterPage; nav
     case 'providers/add':
       return <AddProviderPage navigate={navigate} />
     case 'models':
-      return <ModelsPage navigate={navigate} />
+      return <ModelsPage navigate={navigate} onUseModel={useModel} />
     case 'playground':
       return null
     case 'routing':
-      return <RoutingManagementPage />
+      return <RoutingManagementPage pickModel={routing.model} onPickConsumed={() => routing.setModel(null)} />
     case 'routing-assignments':
       return <RoutingAssignmentsPage onManageRoutes={() => navigate('routing')} />
     default:
@@ -72,6 +88,7 @@ export function AICenterAppPanel({ launch }: AppContentLoaderProps) {
   const [store] = useState(() => createAICCMgr())
   const [policyIntent, setPolicyIntent] = useState<PolicyIntent | null>(null)
   const [fallbackOnly, setFallbackOnly] = useState(false)
+  const [routingModel, setRoutingModel] = useState<string | null>(null)
 
   useEffect(() => {
     void store.refresh()
@@ -81,7 +98,7 @@ export function AICenterAppPanel({ launch }: AppContentLoaderProps) {
     <AICCStoreContext.Provider value={store}>
       <AICenterShell key={launch?.requestId ?? 'default'} initialPage={parsed.success ? parsed.data.page : undefined}>
         {(page, navigate) => <>
-          <PageRouter page={page} navigate={navigate} policy={{ intent: policyIntent, setIntent: setPolicyIntent }} usage={{ fallbackOnly, setFallbackOnly }} />
+          <PageRouter page={page} navigate={navigate} policy={{ intent: policyIntent, setIntent: setPolicyIntent }} usage={{ fallbackOnly, setFallbackOnly }} routing={{ model: routingModel, setModel: setRoutingModel }} />
           <div hidden={page !== 'playground'}><PlaygroundPage active={page === 'playground'} /></div>
         </>}
       </AICenterShell>

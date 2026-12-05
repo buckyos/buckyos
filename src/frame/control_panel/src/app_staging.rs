@@ -437,7 +437,7 @@ impl PikgStagingStore {
     }
 
     /// Stores a local PIKG file in the named store as a FileObject.
-    async fn import_file(store: &NamedDataMgr, path: &Path) -> Result<ObjId, RPCErrors> {
+    pub(crate) async fn import_file(store: &NamedDataMgr, path: &Path) -> Result<ObjId, RPCErrors> {
         let (_, obj_id, _) = cacl_file_object(
             Some(store),
             path,

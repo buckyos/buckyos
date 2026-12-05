@@ -9,8 +9,12 @@ export const DID_PATTERN = /^did:[a-z0-9]+:\S+$/
 export const ANY_DOMAIN = '*'
 /** The domain of package signatures (design/pikg/types.md §7): above 0 makes a publisher's package signatures trusted. */
 export const PIKG_DOMAIN = 'pikg'
+/** The domain of model Apps: a trusted publisher supplies the weights the local inference engine runs. */
+export const LOCAL_MODELS_DOMAIN = 'local-models'
 /** Domains the system's own users read; the dialog offers them and says what each one governs. */
-export const KNOWN_DOMAINS = [ANY_DOMAIN, 'aicc', PIKG_DOMAIN] as const
+export const KNOWN_DOMAINS = [ANY_DOMAIN, 'aicc', LOCAL_MODELS_DOMAIN, PIKG_DOMAIN] as const
+/** Domains whose trust reaches beyond configuration; `*` covers them unless they have their own value. */
+export const SENSITIVE_DOMAINS = [LOCAL_MODELS_DOMAIN, PIKG_DOMAIN] as const
 
 /** config_feed `trust_for`: the domain's value, else `*`, else -1. */
 export function trustFor(trust: Record<string, number>, domain: string): number {

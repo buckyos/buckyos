@@ -166,6 +166,16 @@ export function cancelTask(taskId: string, force: boolean): Promise<WireCancelRe
   return cp<WireCancelResult>('apps.install.cancel', { task_id: taskId, force })
 }
 
+/** Failed model App installs, the newest task of each App, until retried or abandoned (admin: all; others: their own). */
+export function modelInstallFailures<T>(): Promise<{ failures: T[] }> {
+  return cp('apps.install.model_failures', {})
+}
+
+/** Gives up a failed install: releases the weights it downloaded unless an installed model App uses them. */
+export function abandonInstall(taskId: string): Promise<{ ok: boolean; task_id: string; released: boolean }> {
+  return cp('apps.install.abandon', { task_id: taskId })
+}
+
 export function retryTask(taskId: string, idempotencyKey: string, sudoToken: string | null): Promise<{ task_id: string; retry_of: string }> {
   return cp('apps.install.retry', { task_id: taskId, idempotency_key: idempotencyKey }, sudoToken)
 }

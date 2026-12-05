@@ -1,6 +1,7 @@
 use super::detect::*;
 use super::engine::*;
 use super::*;
+use buckyos_api::ext_tools_install::{ExtToolsInstall, ExtToolsOnlineRecord, ExtToolsOrigin, ExtToolsSmokeResult, ToolsRoot, EXT_TOOLS_INSTALL_SCHEMA, EXT_TOOLS_ONLINE_SCHEMA};
 use crate::app_loader::AppLoader;
 use crate::app_mgr::AppRunItem;
 use crate::run_item::{ensure_run_item_state, RunItemControl, RunItemTargetState};
@@ -238,13 +239,40 @@ fn compute_apps_memory_of_one_process() {
     assert_eq!(parse_compute_apps("No running processes found\n", 1234), None);
 }
 
+/// K5: a GPU build's reading keeps its GPU part apart, so `local-models` can book the resident part in system memory.
+#[test]
+fn a_gpu_reading_keeps_its_gpu_part() {
+    assert_eq!(gpu_reading(800, "1234, 11000\n999, 100\n1234, 100\n", 1234), Some(Measured { mb: 11_900, gpu_mb: Some(11_100) }));
+    assert_eq!(gpu_reading(800, "999, 100\n", 1234), None);
+}
+
+/// K5: the report carries the GPU part of the reading it keeps; a later reading replaces both only when the sum grew
+/// past the threshold, and one that changes nothing moves `measured_at` at most every `MEASURED_REFRESH_SECS`.
+#[test]
+fn the_report_carries_the_gpu_part_of_its_reading() {
+    let mut report = ModelNodeReport { state: ModelNodeState::Ready, ..Default::default() };
+    take_reading(&mut report, Measured { mb: 3_000, gpu_mb: Some(2_200) }, 100);
+    assert_eq!((report.measured_mb, report.measured_gpu_mb, report.measured_at), (Some(3_000), Some(2_200), 100));
+    take_reading(&mut report, Measured { mb: 3_100, gpu_mb: Some(2_400) }, 110);
+    assert_eq!((report.measured_mb, report.measured_gpu_mb, report.measured_at), (Some(3_000), Some(2_200), 100), "under the threshold");
+    take_reading(&mut report, Measured { mb: 3_100, gpu_mb: Some(2_400) }, 100 + MEASURED_REFRESH_SECS);
+    assert_eq!((report.measured_mb, report.measured_gpu_mb, report.measured_at), (Some(3_000), Some(2_200), 100 + MEASURED_REFRESH_SECS));
+    take_reading(&mut report, Measured { mb: 4_200, gpu_mb: Some(3_300) }, 200);
+    assert_eq!((report.measured_mb, report.measured_gpu_mb, report.measured_at), (Some(4_200), Some(3_300), 200));
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!((json["measured_mb"].as_u64(), json["measured_gpu_mb"].as_u64()), (Some(4_200), Some(3_300)));
+    take_reading(&mut report, Measured { mb: 5_000, gpu_mb: None }, 300);
+    assert_eq!((report.measured_mb, report.measured_gpu_mb), (Some(5_000), None));
+    assert!(serde_json::to_value(&report).unwrap().get("measured_gpu_mb").is_none());
+}
+
 /// A GPU run whose card memory cannot be read (nvidia-smi absent, or not listing it: here this test process) gives no
 /// reading rather than its resident memory alone, which would lower what the model reserves. Off macOS.
 #[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn a_gpu_run_nothing_reads_is_not_measured() {
     let pid = std::process::id() as i32;
-    assert!(detect::measure_process_mb(pid, BACKEND_CPU).await.is_some_and(|mb| mb > 0));
+    assert!(detect::measure_process_mb(pid, BACKEND_CPU).await.is_some_and(|r| r.mb > 0 && r.gpu_mb.is_none()));
     assert_eq!(detect::measure_process_mb(pid, BACKEND_VULKAN).await, None);
     assert_eq!(detect::measure_process_mb(pid, BACKEND_ROCM).await, None);
 }
@@ -254,6 +282,12 @@ fn the_status_of_a_host_without_a_gpu() {
     let dir = tempfile::tempdir().unwrap();
     let env = ModelEnv::new(dir.path().to_path_buf(), Arc::new(MemZone::default()), None, None);
     let hardware = host("linux-x86_64", vec![]);
+    let bare = build_status(&env, &hardware, &ModelRuntimeSettings::default(), 0);
+    let cpu = &bare.engines[ENGINE_LLAMA_CPP].backends[0];
+    assert_eq!((cpu.probe, cpu.unavailable, cpu.download_bytes), (ProbeState::Unusable, Some(LmUnavailable::NotInPackage), 0), "no ext-model-loader here");
+    assert_eq!(bare.engines[ENGINE_LLAMA_CPP].selected, None);
+
+    install_package(&env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", LINUX_ITEMS);
     let status = build_status(&env, &hardware, &ModelRuntimeSettings::default(), 0);
     assert_eq!(status.schema, MODEL_RUNTIME_STATUS_SCHEMA);
     assert_eq!(status.pools, vec![make_pool(POOL_MEM, PoolKind::Mem, 32768, None, None)]);
@@ -263,6 +297,7 @@ fn the_status_of_a_host_without_a_gpu() {
     assert_eq!((llama.requested.as_str(), llama.selected.as_deref()), (DEVICE_AUTO, Some(BACKEND_CPU)));
     assert_eq!(llama.backends.len(), 1);
     assert_eq!((llama.backends[0].build.as_str(), llama.backends[0].build_state, llama.backends[0].probe), ("linux-x86_64-cpu", BuildState::NotDownloaded, ProbeState::Candidate));
+    assert_eq!((llama.backends[0].download_bytes, llama.backends[0].unavailable), (ITEM_SIZE, None));
 
     let with_test = ModelEnv::new(dir.path().to_path_buf(), Arc::new(MemZone::default()), Some(PathBuf::from("/x/stub")), None);
     let settings = ModelRuntimeSettings { backends: BTreeMap::from([(ENGINE_LLAMA_CPP.to_string(), BACKEND_METAL.to_string())]), ..Default::default() };
@@ -471,13 +506,14 @@ fn model_config(name: &str, content: &str, port: u16, target: ServiceInstanceSta
         device: DEVICE_AUTO.to_string(),
         served_name: name.to_string(),
         need_mb: 64,
+        need_host_mb: 0,
         ctx_size: 4096,
         parallel: 2,
         api_key: format!("key-of-{name}"),
         requested_at: 0,
     };
     let reservations = vec![PoolReservation { pool: POOL_MEM.to_string(), mb: 64 }];
-    config.model = Some(ModelInstanceAlloc { tier: PlacementTier::Cpu, reservations, need_mb: 64, device: DEVICE_AUTO.to_string(), spec: Some(model) });
+    config.model = Some(ModelInstanceAlloc { tier: PlacementTier::Cpu, reservations, need_mb: 64, need_host_mb: 0, device: DEVICE_AUTO.to_string(), spec: Some(model) });
     config
 }
 
@@ -535,7 +571,8 @@ async fn a_model_is_deployed_while_stopped_and_is_not_ready_before_its_engine() 
     let began = Instant::now();
     ensure_run_item_state(&item, RunItemTargetState::Stopped).await.unwrap();
     assert!(began.elapsed() < Duration::from_secs(2), "deploy returns at once");
-    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    until("deployed", 20, || async { f.report(&stopped).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+    assert_eq!(state(&item).await, ServiceInstanceState::Stopped);
     let report = f.report(&stopped).unwrap();
     assert_eq!((report.state, report.engine.as_str(), report.backend.as_deref()), (ModelNodeState::Deployed, ENGINE_TEST, Some(BACKEND_CPU)));
     assert!(f.record(&stopped).is_none(), "deployed, not started");
@@ -583,7 +620,7 @@ async fn a_slow_deploy_does_not_hold_another_instance() {
     let slow = f.weights("slow", &[("model.gguf", b"weights of slow")], true).await;
     let b = model_config("ready", &ready, free_port(), ServiceInstanceState::Stopped);
     ensure_run_item_state(&f.item(&b), RunItemTargetState::Stopped).await.unwrap();
-    until("b deployed", 20, || async { state(&f.item(&b)).await == ServiceInstanceState::Stopped }).await;
+    until("b deployed", 20, || async { f.report(&b).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
 
     let build = f.env.engine_lock(ENGINE_TEST);
     let held = build.lock().await;
@@ -620,7 +657,9 @@ async fn weights_the_named_store_lacks_fail_the_deploy_with_a_reason() {
     let item = f.item(&config);
     ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
     until("the deploy to fail", 20, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
-    let reason = f.report(&config).unwrap().reason.unwrap();
+    let report = f.report(&config).unwrap();
+    assert_eq!(report.failure, Some(ModelFailure::Deploy));
+    let reason = report.reason.unwrap();
     assert!(reason.contains("not complete in this node's named store"), "{reason}");
     let observed = f.instance(&config).observe().await.unwrap();
     assert_eq!(observed.state, ServiceInstanceState::NotExist);
@@ -726,7 +765,7 @@ async fn a_crash_on_start_is_reported_and_not_restarted() {
     assert_eq!(failure.code, ERR_START);
     assert!(failure.message.contains("crashing on start"), "{}", failure.message);
     let report = f.report(&started).unwrap();
-    assert_eq!((report.state, report.failures), (ModelNodeState::Failed, 1));
+    assert_eq!((report.state, report.failures, report.failure), (ModelNodeState::Failed, 1, Some(ModelFailure::Start)));
     assert!(report.reason.unwrap().contains("before it was ready"));
     for _ in 0..3 {
         assert!(ensure_run_item_state(&item, RunItemTargetState::Running).await.is_err());
@@ -741,11 +780,13 @@ async fn a_crash_on_start_is_reported_and_not_restarted() {
     f.knobs(serde_json::json!({}));
     ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
     until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
-    assert_eq!(f.report(&started).unwrap().failures, 0);
+    let report = f.report(&started).unwrap();
+    assert_eq!((report.failures, report.failure), (0, None));
     f.instance(&started).stop().await.unwrap();
 }
 
-/// A crash after ready backs off and starts again, as a native app does.
+/// A crash after ready backs off and starts again, as a native app does: the report says the engine exited (not that
+/// it failed to start, which `local-models` would give up on), then shows the new run.
 #[tokio::test]
 async fn a_crash_while_running_restarts_after_the_backoff() {
     let f = fixture().await;
@@ -758,15 +799,22 @@ async fn a_crash_while_running_restarts_after_the_backoff() {
     until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
     ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
     until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    let first_start = f.report(&started).unwrap().last_start_at;
     let pid = f.record(&started).unwrap().pid;
     assert!(chat(port, "key-of-flaky").await.is_none(), "it died in the request");
     until("the crash", 20, || async { gone(pid) }).await;
     let observed = f.instance(&started).observe().await.unwrap();
     assert_eq!(observed.deployment_error.unwrap().code, ERR_EXITED);
+    let report = f.report(&started).unwrap();
+    assert_eq!((report.state, report.failure), (ModelNodeState::Failed, Some(ModelFailure::Exited)));
     let backoff = ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap_err().to_string();
     assert!(backoff.contains("starts again in"), "{backoff}");
+    assert_eq!(f.report(&started).unwrap().failure, Some(ModelFailure::Exited), "still an exit while it backs off");
     f.knobs(serde_json::json!({}));
     until("the restart", 15, || async { ensure_run_item_state(&item, RunItemTargetState::Running).await.is_ok() && f.record(&started).is_some() }).await;
+    let report = f.report(&started).unwrap();
+    assert!(matches!(report.state, ModelNodeState::Starting | ModelNodeState::Ready) && report.failure.is_none(), "{report:?}");
+    assert!(report.last_start_at > first_start, "a new run: {report:?}");
     until("ready again", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
     assert_eq!(f.report(&started).unwrap().state, ModelNodeState::Ready);
     f.instance(&started).stop().await.unwrap();
@@ -991,7 +1039,7 @@ async fn real_llama_server_runs_through_the_launcher() {
     println!("answer: {}", answer["choices"][0]["message"]["content"]);
     assert_eq!(answer["model"], "qwen3.5-0.8b");
     let rss = detect::measure_process_mb(identity.pid, backend).await.unwrap();
-    println!("resident: {rss} MiB");
+    println!("resident: {} MiB (GPU part: {:?})", rss.mb, rss.gpu_mb);
     crate::service_pkg::stop_process_tree_bounded(identity.pid, launcher.stop_grace()).await.unwrap();
     assert!(gone(identity.pid));
     let text = fs::read_to_string(&log).unwrap();
@@ -1071,7 +1119,7 @@ async fn real_llama_server_speaks_with_a_reference_voice() {
     assert_eq!(rate, 24_000);
     assert!(seconds > 1.5, "{seconds}");
     let footprint = detect::measure_process_mb(identity.pid, backend).await.unwrap();
-    println!("resident: {footprint} MiB");
+    println!("resident: {} MiB (GPU part: {:?})", footprint.mb, footprint.gpu_mb);
     crate::service_pkg::stop_process_tree_bounded(identity.pid, launcher.stop_grace()).await.unwrap();
     assert!(gone(identity.pid));
     let logged = fs::read_to_string(&log).unwrap();
@@ -1177,15 +1225,24 @@ async fn the_run_keeps_its_largest_memory_reading() {
     until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
     ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
     until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
-    let idle = f.report(&started).unwrap().measured_mb.unwrap();
+    let ready = f.report(&started).unwrap();
+    let idle = ready.measured_mb.unwrap();
     assert!(idle < 160, "idle: {idle}");
+    assert!(ready.measured_at >= ready.last_ready_at && ready.last_ready_at > 0, "a reading says when it was taken: {ready:?}");
 
+    let asked_at = buckyos_get_unix_timestamp();
     assert_eq!(chat(port, "key-of-m").await.unwrap().0, 200);
     until("the larger reading", 10, || async {
         f.instance(&started).observe().await.unwrap();
         f.report(&started).unwrap().measured_mb.unwrap() >= idle + 160
     })
     .await;
+    assert!(f.report(&started).unwrap().measured_at >= asked_at, "read after the request");
+    // A reading that changes nothing still moves `measured_at`, at most every MEASURED_REFRESH_SECS: `local-models`
+    // lowers a reservation only on a reading taken after the model was last used.
+    f.instance(&started).update(|m| m.report.measured_at = 1);
+    f.instance(&started).observe().await.unwrap();
+    assert!(f.report(&started).unwrap().measured_at >= asked_at);
     f.instance(&started).stop().await.unwrap();
 }
 
@@ -1221,5 +1278,519 @@ async fn zone_named_store_reads_a_weight_chunk_by_id() {
         file.read_exact(&mut on_disk).unwrap();
         assert!(on_disk == data, "the file range holds the same bytes");
         println!("  = {} [{}..{})", info.path, range.start, range.end);
+    }
+}
+
+/// A weights `cydir` this node's named store does not have.
+fn absent_cydir() -> String {
+    let mut other = DirObject::new(Some("model".to_string()));
+    other.add_file("model.gguf".to_string(), serde_json::to_value(FileObject::new("model.gguf".into(), 3, chunk_of(b"abc").to_string())).unwrap(), 3).unwrap();
+    other.gen_obj_id().unwrap().0.to_string()
+}
+
+/// Asked to start before its deploy is done, an instance says why it cannot: still deploying (no failure), or the
+/// deploy failed (a deploy failure, which `local-models` fails its requests on at once, whenever they were made).
+#[tokio::test]
+async fn a_start_before_the_deploy_is_done_says_why() {
+    let f = fixture().await;
+    let cydir = f.weights("early", &[("model.gguf", b"weights of early")], true).await;
+    let early = model_config("early", &cydir, free_port(), ServiceInstanceState::Started);
+    let lock = f.env.engine_lock(ENGINE_TEST);
+    let held = lock.lock().await;
+    ensure_run_item_state(&f.item(&early), RunItemTargetState::Running).await.unwrap();
+    let error = f.instance(&early).start().await.unwrap_err().to_string();
+    assert!(error.contains("not deployed"), "{error}");
+    let report = f.report(&early).unwrap();
+    assert_eq!((report.state, report.failure), (ModelNodeState::Deploying, None), "deploying is no failure");
+    drop(held);
+    until("deployed", 20, || async { f.report(&early).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+
+    let lost = model_config("lost", &absent_cydir(), free_port(), ServiceInstanceState::Started);
+    ensure_run_item_state(&f.item(&lost), RunItemTargetState::Running).await.unwrap();
+    until("the deploy to fail", 20, || async { f.report(&lost).is_some_and(|r| r.state == ModelNodeState::Failed) }).await;
+    let error = f.instance(&lost).start().await.unwrap_err().to_string();
+    assert!(error.contains("not complete"), "the deploy's reason: {error}");
+    let report = f.report(&lost).unwrap();
+    assert_eq!((report.state, report.failure), (ModelNodeState::Failed, Some(ModelFailure::Deploy)));
+    assert!(report.reason.unwrap().contains("not complete"));
+    assert!(f.record(&lost).is_none());
+}
+
+/// A start failure holds while the target stays started, unless the model was asked for again since: `local-models`
+/// may set the spec running again (a new `requested_at`) before this node saw its target stopped, and the node config
+/// carries no `requested_at` (K7).
+#[tokio::test]
+async fn a_new_request_starts_an_instance_whose_start_failed() {
+    let f = fixture().await;
+    let cydir = f.weights("again", &[("model.gguf", b"weights of again")], true).await;
+    let started = model_config("again", &cydir, free_port(), ServiceInstanceState::Started);
+    f.knobs(serde_json::json!({"again": {"startup_ms": 200, "crash_on_start": true}}));
+    let item = f.item(&started);
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    until("deployed", 20, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    let pid = f.record(&started).unwrap().pid;
+    until("the crash", 20, || async { gone(pid) }).await;
+    assert_eq!(f.instance(&started).observe().await.unwrap().state, ServiceInstanceState::Exited);
+    let failed_at = f.report(&started).unwrap().updated_at;
+    f.knobs(serde_json::json!({}));
+
+    let identity = &started.node_execution_spec.app_instance_id;
+    let spec_key = user_app_spec_key(identity.owner_user_id(), identity.app_id());
+    let asked = |at: u64| serde_json::json!({"model": {"requested_at": at}}).to_string();
+    f.zone.set(&spec_key, &asked(failed_at - 1)).await.unwrap();
+    assert!(ensure_run_item_state(&item, RunItemTargetState::Running).await.is_err());
+    assert!(f.record(&started).is_none(), "the request it failed for does not start it again");
+
+    f.zone.set(&spec_key, &asked(failed_at + 1)).await.unwrap();
+    ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+    assert!(f.record(&started).is_some(), "a request made since the failure starts it");
+    until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+    f.instance(&started).stop().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// engine builds: ext-model-loader's online items, and a reconciler that answers the node's download requests
+// ---------------------------------------------------------------------------
+
+const ITEM_SIZE: u64 = 9000;
+const LINUX_ITEMS: &[(&str, &str)] =
+    &[("llama-cuda13", "b1"), ("cudart-cuda13", "b1"), ("llama-cuda12", "b1"), ("cudart-cuda12", "b1"), ("llama-rocm", "b1"), ("llama-vulkan", "b1"), ("llama-cpu", "b1")];
+
+/// `package` at `version` active in the tools root, declaring the online items `(id, version)` for `platform`.
+fn install_package(tools: &Path, package: &str, version: &str, platform: &str, items: &[(&str, &str)]) {
+    let dir = format!("{version}-test");
+    let online = items
+        .iter()
+        .map(|(id, item_version)| ExtToolsOnlineItem {
+            id: id.to_string(),
+            version: item_version.to_string(),
+            desc: String::new(),
+            license: String::new(),
+            auto: false,
+            platforms: BTreeMap::from([(
+                platform.to_string(),
+                ExtToolsOnlineSource { url: format!("https://example.invalid/{id}.zip"), sha256: "ab".repeat(32), size_bytes: ITEM_SIZE, format: "zip".into(), into: None, rename: vec![], overlay: None },
+            )]),
+        })
+        .collect();
+    let manifest = ExtToolsManifest {
+        schema: EXT_TOOLS_MANIFEST_SCHEMA.to_string(),
+        id: package.to_string(),
+        version: version.to_string(),
+        requires: vec![],
+        conflicts: vec![],
+        object_extensions: None,
+        provides: vec![],
+        platforms: vec![platform.to_string()],
+        size_bytes: BTreeMap::new(),
+        license: String::new(),
+        desc: String::new(),
+        online,
+    };
+    write_json(&tools.join("versions").join(package).join(&dir).join(EXT_TOOLS_MANIFEST_FILE), &manifest).unwrap();
+    let install = ExtToolsInstall {
+        schema: EXT_TOOLS_INSTALL_SCHEMA.to_string(),
+        id: package.to_string(),
+        version: version.to_string(),
+        payload_digest: format!("sha256:{}", "cd".repeat(32)),
+        pikg_digest: None,
+        app_doc_object_id: None,
+        platform: platform.to_string(),
+        origin: ExtToolsOrigin::Seed,
+        dir,
+        commands: BTreeMap::new(),
+        waiting: BTreeMap::new(),
+        launchers: vec![],
+        smoke: ExtToolsSmokeResult::Skipped,
+        activated_at_ms: 0,
+        previous: None,
+    };
+    write_json(&tools.join("installs").join(format!("{package}.json")), &install).unwrap();
+}
+
+/// ext-model-loader older than the builds need, without the cuda13 items, or with an item another package declares:
+/// those builds cannot be had here, whatever the hardware; nothing to download for them, and not selected (O1, O9).
+#[test]
+fn builds_the_package_cannot_serve_are_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = ModelEnv::new(dir.path().to_path_buf(), Arc::new(MemZone::default()), None, None);
+    let tools = env.tools_root();
+    let rtx = host("linux-x86_64", vec![nvidia(0, "NVIDIA GeForce RTX 3060", 12288, "580.95.05")]);
+    let llama = || build_status(&env, &rtx, &ModelRuntimeSettings::default(), 0).engines[ENGINE_LLAMA_CPP].clone();
+    let backend = |status: &EngineNodeStatus, build: &str| status.backends.iter().find(|b| b.build == build).unwrap().clone();
+
+    install_package(&tools, EXT_MODEL_LOADER_PACKAGE_ID, "0.9.0", "linux-x86_64", LINUX_ITEMS);
+    let old = llama();
+    assert_eq!(old.selected, None);
+    for b in &old.backends {
+        assert_eq!((b.probe, b.unavailable, b.requires.as_deref(), b.download_bytes), (ProbeState::Unusable, Some(LmUnavailable::EngineOutdated), Some(EXT_MODEL_LOADER_MIN_VERSION), 0), "{b:?}");
+        assert!(b.reason.as_deref().unwrap().contains(EXT_MODEL_LOADER_MIN_VERSION), "{b:?}");
+    }
+
+    let without_cuda13: Vec<(&str, &str)> = LINUX_ITEMS.iter().copied().filter(|(id, _)| !id.ends_with("cuda13")).collect();
+    install_package(&tools, EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", &without_cuda13);
+    let partial = llama();
+    let cuda13 = backend(&partial, "linux-x86_64-cuda13");
+    assert_eq!((cuda13.probe, cuda13.unavailable, cuda13.download_bytes), (ProbeState::Unusable, Some(LmUnavailable::NotInPackage), 0));
+    let cuda12 = backend(&partial, "linux-x86_64-cuda12");
+    assert_eq!((cuda12.probe, cuda12.unavailable, cuda12.download_bytes), (ProbeState::Candidate, None, 2 * ITEM_SIZE));
+    assert_eq!(partial.selected.as_deref(), Some(BACKEND_CUDA));
+
+    install_package(&tools, "ext-aaa", "1.0.0", "linux-x86_64", &[("llama-cpu", "b9")]);
+    let cpu = backend(&llama(), "linux-x86_64-cpu");
+    assert_eq!((cpu.probe, cpu.unavailable), (ProbeState::Unusable, Some(LmUnavailable::NotInPackage)));
+    assert!(cpu.reason.as_deref().unwrap().contains("ext-aaa"), "{cpu:?}");
+}
+
+#[cfg(unix)]
+mod builds {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::os::unix::fs::PermissionsExt;
+
+    async fn fixture_on(hardware: Hardware) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let store = store_at(&root.join("store")).await;
+        let zone = Arc::new(MemZone { values: Mutex::default(), store: Some(store.clone()) });
+        let env = ModelEnv::new(root.clone(), zone.clone(), None, Some(hardware));
+        Fixture { _dir: dir, root, zone, env, store }
+    }
+
+    fn on_llama(mut config: AppServiceInstanceConfig) -> AppServiceInstanceConfig {
+        config.model.as_mut().unwrap().spec.as_mut().unwrap().engine = ENGINE_LLAMA_CPP.to_string();
+        config
+    }
+
+    fn rtx() -> Hardware {
+        host("linux-x86_64", vec![nvidia(0, "NVIDIA GeForce RTX 3060", 12288, "580.95.05")])
+    }
+
+    async fn set_settings(f: &Fixture, settings: ModelRuntimeSettings) {
+        f.zone.set(&model_runtime_settings_key("ood1"), &serde_json::to_string(&settings).unwrap()).await.unwrap();
+        *f.env.settings.lock().unwrap() = Some(settings);
+    }
+
+    /// An item's engine as the build would answer its probe on a machine with the build's device (`--list-devices`,
+    /// `--version` for mlx-serve); run otherwise, it is the test engine with the command line it was given.
+    fn lay_out_item(tools: &Path, root: &Path, item: &str) {
+        let (binary, listing) = match item {
+            "mlx-serve" => ("mlx-serve", "mlx-serve 26.11.4 (fast)"),
+            "llama-metal" => ("llama-server", "Available devices:\n  MTL0: Apple M4 (16384 MiB, 12000 MiB free)"),
+            "llama-vulkan" => ("llama-server", "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 3060 (12288 MiB, 11807 MiB free)"),
+            item if item.starts_with("llama-cuda") => ("llama-server", "Available devices:\n  CUDA0: NVIDIA GeForce RTX 3060 (12288 MiB, 11807 MiB free)"),
+            _ => ("llama-server", "Available devices:\n  (none)"),
+        };
+        let bin = tools.join("online").join(item).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  --list-devices|--version)\n    cat <<'EOF'\n{listing}\nEOF\n    ;;\n  *) BUCKYOS_ROOT='{}' exec '{}' \"$@\" ;;\nesac\n",
+            root.display(),
+            stub().display()
+        );
+        let path = bin.join(binary);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The record of an item as the ext-tools reconciler writes it, of the version the package declares.
+    fn item_record(tools: &Path, root: &Path, item: &str, state: ExtToolsOnlineState, downloaded: u64, request_ms: u64) {
+        let entry = ToolsRoot::new(tools).online().remove(item).expect("declared");
+        if state == ExtToolsOnlineState::Ready {
+            lay_out_item(tools, root, item);
+        }
+        let record = ExtToolsOnlineRecord {
+            schema: EXT_TOOLS_ONLINE_SCHEMA.to_string(),
+            id: item.to_string(),
+            version: entry.version,
+            package: entry.package,
+            platform: entry.platform,
+            sha256: entry.source.sha256,
+            state,
+            size_bytes: entry.source.size_bytes,
+            downloaded_bytes: downloaded,
+            error: (state == ExtToolsOnlineState::Failed).then(|| "the upstream answered 503".to_string()),
+            updated_at_ms: now_ms(),
+            request_ms,
+            next: None,
+        };
+        write_json(&tools.join("online").join(format!("{item}.json")), &record).unwrap();
+    }
+
+    fn ready(f: &Fixture, items: &[&str]) {
+        for item in items {
+            item_record(&f.env.tools_root(), &f.root, item, ExtToolsOnlineState::Ready, ITEM_SIZE, 0);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Answer {
+        Ready,
+        Fail,
+        /// Half of it after 3 s, ready 6 s later.
+        Slow,
+    }
+
+    /// The ext-tools reconciler as the model runtime sees it: each download request of `ood1` gets the next answer
+    /// scripted for its item, `Ready` once they run out.
+    struct Reconciler(tokio::task::JoinHandle<()>);
+
+    impl Drop for Reconciler {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    fn reconcile(f: &Fixture, script: &[(&str, &[Answer])]) -> Reconciler {
+        let (zone, tools, root) = (f.zone.clone(), f.env.tools_root(), f.root.clone());
+        let mut script: HashMap<String, VecDeque<Answer>> = script.iter().map(|(item, answers)| (item.to_string(), answers.iter().copied().collect())).collect();
+        Reconciler(tokio::spawn(async move {
+            let prefix = format!("{}/", ext_tools_online_request_prefix("ood1"));
+            let mut answered: HashMap<String, u64> = HashMap::new();
+            loop {
+                let requests: Vec<(String, ExtToolsOnlineRequest)> = zone
+                    .values
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?.to_string(), serde_json::from_str(value).ok()?)))
+                    .collect();
+                for (item, request) in requests {
+                    if answered.get(&item).is_some_and(|ms| *ms >= request.request_ms) {
+                        continue;
+                    }
+                    answered.insert(item.clone(), request.request_ms);
+                    let answer = script.get_mut(&item).and_then(VecDeque::pop_front).unwrap_or(Answer::Ready);
+                    let (tools, root, ms) = (tools.clone(), root.clone(), request.request_ms);
+                    tokio::spawn(async move {
+                        let record = |state, downloaded| item_record(&tools, &root, &item, state, downloaded, ms);
+                        record(ExtToolsOnlineState::Downloading, 0);
+                        match answer {
+                            Answer::Ready => {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                record(ExtToolsOnlineState::Ready, ITEM_SIZE);
+                            }
+                            Answer::Fail => {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                record(ExtToolsOnlineState::Failed, 0);
+                            }
+                            Answer::Slow => {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                                record(ExtToolsOnlineState::Downloading, ITEM_SIZE / 2);
+                                tokio::time::sleep(Duration::from_secs(6)).await;
+                                record(ExtToolsOnlineState::Ready, ITEM_SIZE);
+                            }
+                        }
+                    });
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }))
+    }
+
+    fn requested(f: &Fixture, item: &str) -> bool {
+        f.zone.value(&ext_tools_online_request_key("ood1", item)).is_some()
+    }
+
+    /// While a deploy downloads its engine build, the report says which build and how far it got, not every poll;
+    /// once deployed the progress is gone (U1).
+    #[tokio::test]
+    async fn a_deploy_reports_how_far_its_engine_download_got() {
+        let f = fixture_on(host("linux-x86_64", vec![])).await;
+        install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", LINUX_ITEMS);
+        let _reconciler = reconcile(&f, &[("llama-cpu", &[Answer::Slow])]);
+        let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+        let config = on_llama(model_config("m", &cydir, free_port(), ServiceInstanceState::Stopped));
+        ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+        let mut seen: Vec<ModelDeployProgress> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let report = f.report(&config).unwrap();
+            if let Some(progress) = report.deploying.clone() {
+                assert_eq!(report.state, ModelNodeState::Deploying);
+                if seen.last() != Some(&progress) {
+                    seen.push(progress);
+                }
+            }
+            if report.state != ModelNodeState::Deploying {
+                assert_eq!(report.state, ModelNodeState::Deployed, "{report:?}");
+                assert!(report.deploying.is_none());
+                break;
+            }
+            assert!(Instant::now() < deadline, "not deployed: {report:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(seen.len() >= 2 && seen.len() <= 4, "{seen:?}");
+        assert!(seen.iter().all(|p| p.build == "linux-x86_64-cpu" && p.size_bytes == ITEM_SIZE), "{seen:?}");
+        assert!(seen.windows(2).all(|w| w[0].downloaded_bytes < w[1].downloaded_bytes), "{seen:?}");
+    }
+
+    /// A CUDA build whose download fails does not give way to the CPU build: the deploy fails and says why, and the
+    /// administrator's retry (`detect_seq` bumped) downloads it again at once and deploys on CUDA (U2).
+    #[tokio::test]
+    async fn a_failed_engine_download_fails_the_deploy_instead_of_taking_a_lesser_build() {
+        let f = fixture_on(rtx()).await;
+        install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", LINUX_ITEMS);
+        let never: &[Answer] = &[Answer::Fail; 4];
+        let _reconciler = reconcile(&f, &[("llama-cuda13", &[Answer::Fail, Answer::Ready]), ("llama-cuda12", never), ("llama-vulkan", never)]);
+        let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+        let config = on_llama(model_config("m", &cydir, free_port(), ServiceInstanceState::Stopped));
+        ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+        until("the deploy to end", 30, || async { f.report(&config).is_some_and(|r| matches!(r.state, ModelNodeState::Failed | ModelNodeState::Deployed)) }).await;
+        let report = f.report(&config).unwrap();
+        assert_eq!((report.state, report.failure), (ModelNodeState::Failed, Some(ModelFailure::Deploy)), "{report:?}");
+        assert!(report.reason.as_deref().unwrap().contains("llama-cuda13"), "{report:?}");
+        assert!(f.instance(&config).load().deployed.is_none(), "not deployed on a lesser build");
+        assert!(!requested(&f, "llama-cpu") && !requested(&f, "llama-cuda12"), "no other build was fetched");
+
+        set_settings(&f, ModelRuntimeSettings { detect_seq: 1, detect_engine: Some(ENGINE_LLAMA_CPP.to_string()), ..Default::default() }).await;
+        ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+        until("deployed", 30, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+        let deployed = f.instance(&config).load().deployed.unwrap();
+        assert_eq!((deployed.build.as_str(), deployed.backend.as_str()), ("linux-x86_64-cuda13", BACKEND_CUDA));
+        assert_eq!(f.report(&config).unwrap().backend.as_deref(), Some(BACKEND_CUDA));
+    }
+
+    fn probe_of(engine: &str, build: &EngineBuild, usable: bool) -> (String, Probe) {
+        let versions = build_versions(build.online_items, |_| Some("b1".to_string()), Some("1.0.0"));
+        let devices = if usable { BTreeMap::from([("gpu0".to_string(), "CUDA0".to_string())]) } else { BTreeMap::new() };
+        let reason = (!usable).then(|| format!("{}: the engine sees no device", build.id));
+        (probe_key(engine, build.id), Probe { usable, reason, engine_devices: vec![], devices, detect_seq: 0, versions })
+    }
+
+    /// An instance deployed on a lesser build moves, once stopped, to a better one that has since been found to work
+    /// here; until then `selected` says what the model really runs with (U2).
+    #[tokio::test]
+    async fn a_stopped_instance_moves_to_a_better_build_once_that_one_works() {
+        let hardware = rtx();
+        let f = fixture_on(hardware.clone()).await;
+        install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", LINUX_ITEMS);
+        ready(&f, &LINUX_ITEMS.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        let llama = engine_desc(ENGINE_LLAMA_CPP).unwrap();
+        let build = |id: &str| llama.builds.iter().find(|b| b.id == id).unwrap();
+        let unusable = ["linux-x86_64-cuda13", "linux-x86_64-cuda12", "linux-x86_64-vulkan"].map(|id| probe_of(ENGINE_LLAMA_CPP, build(id), false));
+        write_json(&f.env.state_dir().join("probes.json"), &Probes { builds: unusable.iter().cloned().collect(), answered_seq: 0 }).unwrap();
+
+        let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+        let config = on_llama(model_config("m", &cydir, free_port(), ServiceInstanceState::Stopped));
+        ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+        until("deployed", 30, || async { f.report(&config).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+        assert_eq!(f.instance(&config).load().deployed.unwrap().backend, BACKEND_CPU);
+
+        let mut probes = f.env.probes();
+        let (key, works) = probe_of(ENGINE_LLAMA_CPP, build("linux-x86_64-cuda13"), true);
+        probes.builds.insert(key, works);
+        write_json(&f.env.state_dir().join("probes.json"), &probes).unwrap();
+        let settings = ModelRuntimeSettings::default();
+        let selected = |f: &Fixture| build_status(&f.env, &hardware, &settings, 0).engines[ENGINE_LLAMA_CPP].selected.clone();
+        assert_eq!(selected(&f).as_deref(), Some(BACKEND_CPU), "what the model is deployed with, not the first build that works");
+
+        ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+        until("deployed on cuda13", 30, || async { f.instance(&config).load().deployed.is_some_and(|d| d.build == "linux-x86_64-cuda13") }).await;
+        assert_eq!(selected(&f).as_deref(), Some(BACKEND_CUDA));
+    }
+
+    /// A stopped instance whose deploy runs in the background is stopped, not deploying: an uninstall waiting for its
+    /// instances to stop does not wait for the download; and the uninstall's removal cancels that deploy (U3).
+    #[tokio::test]
+    async fn a_deploy_in_the_background_is_not_a_running_instance_and_a_removal_cancels_it() {
+        let f = fixture_on(host("linux-x86_64", vec![])).await;
+        install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", LINUX_ITEMS);
+        ready(&f, &["llama-cpu"]);
+        let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+        let stopped = on_llama(model_config("m", &cydir, free_port(), ServiceInstanceState::Stopped));
+        let lock = f.env.engine_lock(ENGINE_LLAMA_CPP);
+        let held = lock.lock().await;
+        ensure_run_item_state(&f.item(&stopped), RunItemTargetState::Stopped).await.unwrap();
+        assert_eq!(state(&f.item(&stopped)).await, ServiceInstanceState::Stopped);
+        assert_eq!(f.report(&stopped).unwrap().state, ModelNodeState::Deploying, "the report still says what the node does");
+        assert_eq!(state(&f.item(&with_target(&stopped, ServiceInstanceState::Started))).await, ServiceInstanceState::Deploying);
+
+        let mut removed = stopped.clone();
+        removed.removal = Some(buckyos_api::AppRemovalRequest { task_id: "uninstall-1".to_string(), data_disposition: buckyos_api::AppDataDisposition::Delete, requested_at: 0 });
+        ensure_run_item_state(&f.item(&removed), RunItemTargetState::Stopped).await.unwrap();
+        assert!(f.env.deploys.lock().unwrap().is_empty(), "the deploy is cancelled");
+        drop(held);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(f.instance(&stopped).load().deployed.is_none(), "and does not finish");
+        assert_ne!(f.report(&stopped).map(|r| r.state), Some(ModelNodeState::Deployed));
+    }
+
+    /// `detect_engine`: the administrator's check of one engine downloads builds for that engine only; another engine
+    /// is checked again only with the builds already on the node (U6).
+    #[tokio::test]
+    async fn a_check_downloads_builds_only_for_the_engine_it_is_for() {
+        let apple = ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple Silicon GPU".into(), vram_mb: None, unified: true, driver_version: None };
+        let mac = Hardware { platform: "darwin-arm64".into(), os_version: Some("26.2".into()), mem_mb: 32768, devices: vec![apple] };
+        let f = fixture_on(mac.clone()).await;
+        install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "darwin-arm64", &[("llama-metal", "b1"), ("mlx-serve", "v1")]);
+        let _reconciler = reconcile(&f, &[]);
+        let check = |seq: u64| ModelRuntimeSettings { detect_seq: seq, detect_engine: Some(ENGINE_LLAMA_CPP.to_string()), ..Default::default() };
+        let probe = |settings: &ModelRuntimeSettings, engine: &str| build_status(&f.env, &mac, settings, settings.detect_seq).engines[engine].backends[0].probe;
+
+        set_settings(&f, check(1)).await;
+        detect_round(&f.env, "ood1").await;
+        until("the check", 30, || async { f.env.probes().answered_seq == 1 }).await;
+        assert!(requested(&f, "llama-metal"));
+        assert!(!requested(&f, "mlx-serve"), "a check of llama.cpp downloads no mlx-serve");
+        assert_eq!((probe(&check(1), ENGINE_LLAMA_CPP), probe(&check(1), ENGINE_MLX)), (ProbeState::Usable, ProbeState::Candidate));
+
+        ready(&f, &["mlx-serve"]);
+        set_settings(&f, check(2)).await;
+        detect_round(&f.env, "ood1").await;
+        until("the check", 30, || async { f.env.probes().answered_seq == 2 }).await;
+        assert!(!requested(&f, "mlx-serve"));
+        assert_eq!((probe(&check(2), ENGINE_LLAMA_CPP), probe(&check(2), ENGINE_MLX)), (ProbeState::Usable, ProbeState::Usable), "on the node: checked again");
+    }
+
+    /// ext-model-loader older than a build needs: the deploy fails and names the version it needs (O1).
+    #[tokio::test]
+    async fn an_outdated_package_fails_the_deploy_naming_the_version_it_needs() {
+        let f = fixture_on(host("linux-x86_64", vec![])).await;
+        install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "0.9.0", "linux-x86_64", LINUX_ITEMS);
+        ready(&f, &["llama-cpu"]);
+        let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+        let config = on_llama(model_config("m", &cydir, free_port(), ServiceInstanceState::Stopped));
+        ensure_run_item_state(&f.item(&config), RunItemTargetState::Stopped).await.unwrap();
+        until("the deploy to end", 30, || async { f.report(&config).is_some_and(|r| matches!(r.state, ModelNodeState::Failed | ModelNodeState::Deployed)) }).await;
+        let report = f.report(&config).unwrap();
+        assert_eq!((report.state, report.failure), (ModelNodeState::Failed, Some(ModelFailure::Deploy)), "{report:?}");
+        let reason = report.reason.unwrap();
+        assert!(reason.contains(EXT_MODEL_LOADER_MIN_VERSION) && reason.contains("0.9.0"), "{reason}");
+    }
+
+    /// A new version of the build's online items (or of ext-model-loader) is deployed again, but only once the
+    /// instance stops: a running engine keeps going on what it was started with (O1).
+    #[tokio::test]
+    async fn a_new_engine_build_version_is_deployed_once_the_instance_stops() {
+        let f = fixture_on(host("linux-x86_64", vec![])).await;
+        let tools = f.env.tools_root();
+        install_package(&tools, EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "linux-x86_64", LINUX_ITEMS);
+        ready(&f, &["llama-cpu"]);
+        let cydir = f.weights("m", &[("model.gguf", b"weights of m")], true).await;
+        let started = on_llama(model_config("m", &cydir, free_port(), ServiceInstanceState::Started));
+        let item = f.item(&started);
+        ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+        until("deployed", 30, || async { state(&item).await == ServiceInstanceState::Stopped }).await;
+        ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+        until("ready", 20, || async { f.instance(&started).observe().await.unwrap().health == DeploymentHealth::Healthy }).await;
+        let pid = f.record(&started).unwrap().pid;
+
+        let upgraded: Vec<(&str, &str)> = LINUX_ITEMS.iter().map(|(id, _)| (*id, "b2")).collect();
+        install_package(&tools, EXT_MODEL_LOADER_PACKAGE_ID, "1.0.1", "linux-x86_64", &upgraded);
+        ready(&f, &["llama-cpu"]);
+        ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap();
+        assert_eq!(state(&item).await, ServiceInstanceState::Started);
+        assert!(f.record(&started).is_some_and(|r| r.pid == pid && r.alive()), "the running engine keeps going");
+        assert!(f.env.deploys.lock().unwrap().is_empty(), "nothing deployed under it");
+
+        let stopped = with_target(&started, ServiceInstanceState::Stopped);
+        ensure_run_item_state(&f.item(&stopped), RunItemTargetState::Stopped).await.unwrap();
+        assert_eq!(state(&f.item(&stopped)).await, ServiceInstanceState::NotExist, "stopped: to be deployed again");
+        ensure_run_item_state(&f.item(&stopped), RunItemTargetState::Stopped).await.unwrap();
+        until("deployed again", 30, || async { f.report(&stopped).is_some_and(|r| r.state == ModelNodeState::Deployed) }).await;
+        let deployed = f.instance(&stopped).load().deployed.unwrap();
+        assert!(deployed.build_versions.contains(&"llama-cpu@b2".to_string()) && deployed.build_versions.contains(&"ext-model-loader@1.0.1".to_string()), "{deployed:?}");
     }
 }

@@ -3,6 +3,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useSyncExternalStore,
 } from 'react'
 import type {
@@ -16,6 +17,7 @@ import type {
   UsageSummary,
   UsageTrendPoint,
 } from '../../../api/aicc_mgr'
+import type { ModelMetadata } from '../mock/types'
 
 export const AICCStoreContext = createContext<AICCMgr>(null!)
 
@@ -61,6 +63,13 @@ export function useUsageEvents(): UsageEvent[] {
 
 export function useLocalModels(): LocalModel[] {
   return useStoreSnapshot().localModels
+}
+
+/** The models a usecase can be routed to: those of the enabled Providers and the local ones. */
+export function usePickableModels(): ModelMetadata[] {
+  const providers = useProviders()
+  const local = useLocalModels()
+  return useMemo(() => [...providers.filter((provider) => provider.config.enabled).flatMap((provider) => provider.inventory.models), ...local], [providers, local])
 }
 
 export function useGlobalRoutingView(): GlobalRoutingView {

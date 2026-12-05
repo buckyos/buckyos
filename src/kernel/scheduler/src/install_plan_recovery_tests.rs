@@ -94,6 +94,13 @@ impl Database {
                         "remove" => {
                             self.values.remove(key);
                         }
+                        "set_by_path" => {
+                            let mut value: Value = serde_json::from_str(&self.values[key].0).unwrap();
+                            for (path, field) in action["all_set"].as_object().unwrap() {
+                                buckyos_kit::set_json_by_path(&mut value, path, (!field.is_null()).then_some(field));
+                            }
+                            self.put(key.clone(), value.to_string());
+                        }
                         other => panic!("unexpected transaction action: {other}"),
                     }
                 }
@@ -364,11 +371,13 @@ async fn reinstall_between_completion_read_and_write_fails_cas() {
         (spec_key.clone(), serialize(&spec).unwrap()),
         (record_key.clone(), serialize(&installed).unwrap()),
     ];
-    assert!(test
+    let superseded = test
         .server
         .complete_install_execution(&execution.key)
         .await
-        .is_err());
+        .unwrap();
+    assert_eq!(superseded.state, InstallPlanExecutionState::Failed);
+    assert!(!superseded.error.unwrap().retryable);
     assert_eq!(test.read::<AppServiceSpec>(&spec_key), spec);
     assert_eq!(test.read::<InstallRecord>(&record_key), installed);
 }
@@ -513,6 +522,7 @@ fn admin_model_section() -> ModelSpecSection {
         device: "gpu".into(),
         served_name: "qwen-admin".into(),
         need_mb: 6000,
+        need_host_mb: 0,
         ctx_size: 16384,
         parallel: 2,
         api_key: "admin-key".into(),
@@ -594,4 +604,120 @@ async fn upgrade_and_reinstall_keep_the_admins_model_section() {
         assert_eq!(spec.deployment.spec_generation, 2);
         assert_eq!(spec.model, Some(admin_model_section()), "reinstall={reinstall}");
     }
+}
+
+/// A committed model App install, its spec as the executor wrote it.
+fn committed_model_install(test: &TestConfig) -> (InstallPlanExecutionRecord, AppServiceSpec) {
+    let plan = model_plan("install-1", "1.0.0", InstallPlanUse::FreshInstall);
+    let (mut spec, installed) = fixture::installation(&plan, 1);
+    spec.state = ServiceState::Stopped;
+    let mut execution = InstallPlanExecutionRecord::new(plan);
+    execution.state = InstallPlanExecutionState::Committed;
+    execution.commit_point = InstallPlanCommitPoint::DesiredStateCommitted;
+    test.put(&execution.key.storage_key(), &execution);
+    test.put(&user_app_spec_key("alice", spec.app_id()), &spec);
+    test.put(&install_record_key("alice", spec.app_id()), &installed);
+    test.put(APP_REGISTRY_KEY, &AppRegistry::default());
+    (execution, spec)
+}
+
+/// local-models fills the `model` section of a just-installed model App between the completion's
+/// read of the spec and its write: the deployment is still this one, so the install completes
+/// (it is not left `Committed` until the scheduler restarts) and the fill stays.
+#[tokio::test]
+async fn a_model_section_filled_during_completion_does_not_strand_the_install() {
+    let test = TestConfig::new().await;
+    let (execution, mut spec) = committed_model_install(&test);
+    let spec_key = user_app_spec_key("alice", spec.app_id());
+    spec.model = Some(admin_model_section());
+    test.db.lock().unwrap().before_tx = vec![(spec_key.clone(), serialize(&spec).unwrap())];
+    let completed = test
+        .server
+        .complete_install_execution(&execution.key)
+        .await
+        .unwrap();
+    assert_eq!(completed.state, InstallPlanExecutionState::Completed);
+    assert_eq!(
+        test.read::<InstallRecord>(&install_record_key("alice", spec.app_id())).state,
+        InstallRecordState::Installed
+    );
+    assert_eq!(test.read::<AppServiceSpec>(&spec_key), spec);
+}
+
+/// The same write during an activation failure: the failure is recorded, not lost.
+#[tokio::test]
+async fn a_model_section_filled_during_an_activation_failure_does_not_lose_the_failure() {
+    let test = TestConfig::new().await;
+    let (execution, mut spec) = committed_model_install(&test);
+    let spec_key = user_app_spec_key("alice", spec.app_id());
+    spec.model = Some(admin_model_section());
+    test.db.lock().unwrap().before_tx = vec![(spec_key.clone(), serialize(&spec).unwrap())];
+    let (record, revision) = test.server.load_execution(&execution.key).await.unwrap();
+    let error = install_error(InstallErrorCode::ActivationFailed, true, "schedule failed");
+    let failed = test
+        .server
+        .fail_execution(&execution.key.storage_key(), record, revision, error.clone())
+        .await
+        .unwrap();
+    assert_eq!(failed.state, InstallPlanExecutionState::Failed);
+    let installed: InstallRecord = test.read(&install_record_key("alice", spec.app_id()));
+    assert_eq!(installed.state, InstallRecordState::DeployedButActivationFailed);
+    assert_eq!(installed.last_error, Some(error));
+    assert_eq!(test.read::<AppServiceSpec>(&spec_key), spec);
+}
+
+/// An upgrade reads the spec, then commits with a CAS on the registry only: the `model` section
+/// local-models writes in between stays.
+#[tokio::test]
+async fn an_upgrade_keeps_a_model_section_written_while_it_runs() {
+    let test = TestConfig::new().await;
+    let (mut current, _) =
+        fixture::installation(&model_plan("install-1", "1.0.0", InstallPlanUse::FreshInstall), 1);
+    current.model = Some(admin_model_section());
+    current.state = ServiceState::Stopped;
+    let plan = model_plan("install-2", "1.1.0", InstallPlanUse::Upgrade);
+    let spec_key = user_app_spec_key("alice", plan.app_instance_id.app_id());
+    test.put(&spec_key, &current);
+    test.put(APP_REGISTRY_KEY, &AppRegistry::default());
+    test.put(ZONE_OWNER_USER_ID_KEY, &"alice");
+    let mut record = InstallPlanExecutionRecord::new(plan);
+    record.state = InstallPlanExecutionState::Claimed;
+    record.commit_point = InstallPlanCommitPoint::Claimed;
+    let path = record.key.storage_key();
+    test.put(&path, &record);
+    let mut written = current.clone();
+    written.model.as_mut().unwrap().need_mb = 7000;
+    test.db.lock().unwrap().after_get =
+        Some((spec_key.clone(), 1, vec![(spec_key.clone(), serialize(&written).unwrap())]));
+
+    let committed = async {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let committed = test
+                .db
+                .lock()
+                .unwrap()
+                .values
+                .get(&path)
+                .map(|(value, _)| {
+                    serde_json::from_str::<InstallPlanExecutionRecord>(value)
+                        .unwrap()
+                        .commit_point
+                        == InstallPlanCommitPoint::DesiredStateCommitted
+                })
+                .unwrap_or(false);
+            if committed {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        result = Box::pin(test.server.execute_install_plan(&record.key, true)) => {
+            panic!("executor stopped before the commit: {:?}", result.map(|r| r.error));
+        }
+        _ = committed => {}
+    }
+    let spec: AppServiceSpec = test.read(&spec_key);
+    assert_eq!(spec.deployment.task_id, "install-2");
+    assert_eq!(spec.model, written.model);
 }

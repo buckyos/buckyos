@@ -1,5 +1,5 @@
 import { useI18n } from '../../../../i18n/provider'
-import type { ModelMetadata } from '../../mock/types'
+import type { ModelMetadata, SchedulerProfile } from '../../mock/types'
 import type { OnUnavailable, UsecaseModelState, UsecaseRow } from '../../datamodel/usecases'
 import type { toneColor } from '../policy/policy-labels'
 
@@ -47,6 +47,32 @@ export function usePolicyHint() {
       case 'same_model': return t('aiCenter.usecases.policyHint.same_model', 'Retry with another provider that offers the same model.')
       case 'not_pricier': return t('aiCenter.usecases.policyHint.not_pricier', 'Only switch to a model with a known price no higher than the current model’s.')
       case 'next_model': return t('aiCenter.usecases.policyHint.next_model', 'Try the next available model, even if it costs more.')
+    }
+  }
+}
+
+export function useProfileLabel() {
+  const { t } = useI18n()
+  return (profile: SchedulerProfile) => {
+    switch (profile) {
+      case 'latency_first': return t('aiCenter.usecases.profile.latency_first', 'Latency first')
+      case 'quality_first': return t('aiCenter.usecases.profile.quality_first', 'Quality first')
+      case 'balanced': return t('aiCenter.usecases.profile.balanced', 'Balanced')
+      case 'local_first': return t('aiCenter.usecases.profile.local_first', 'Local first')
+      case 'strict_local': return t('aiCenter.usecases.profile.strict_local', 'Local only')
+    }
+  }
+}
+
+export function useProfileHint() {
+  const { t } = useI18n()
+  return (profile: SchedulerProfile) => {
+    switch (profile) {
+      case 'latency_first': return t('aiCenter.usecases.profileHint.latency_first', 'Ranks the candidates by your model and Provider priorities only.')
+      case 'quality_first': return t('aiCenter.usecases.profileHint.quality_first', 'Prefers the candidates that match the usecase’s model most exactly, then your priorities.')
+      case 'balanced': return t('aiCenter.usecases.profileHint.balanced', 'Weighs how exactly each candidate matches equally against your priorities.')
+      case 'local_first': return t('aiCenter.usecases.profileHint.local_first', 'Same candidates, but prefers ones running on your Zone; uses the cloud when no local model fits.')
+      case 'strict_local': return t('aiCenter.usecases.profileHint.strict_local', 'Uses only models running on your Zone; a cloud model a layer chose is skipped too.')
     }
   }
 }

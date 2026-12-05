@@ -6,10 +6,11 @@
 use crate::control::{Clock, ControlPlane, CpError, InstanceView, SpecView};
 use crate::feed::ModelAppEntry;
 use buckyos_api::{
-    alloc_still_valid, choose_node, earliest_available, engines_for, estimate_need_mb, model_engine_port, pool_caps,
-    served_name_for, Availability, LmBlocker, LmModelState, LoadPolicy, LocalModelsSettings,
-    ModelNodeReport, ModelNodeState, ModelPackageInfo, ModelRuntimeStatus, ModelSpecSection, NodePools, Occupant,
-    PoolCap, PoolReservation, DEVICE_AUTO, LOCAL_MODELS_SETTINGS_SCHEMA,
+    alloc_still_valid, choose_node, earliest_available, engines_for, estimate_need_mb, model_engine_port,
+    model_node_usable, pool_caps, served_name_for, Availability, LmBlocker, LmModelState, LoadPolicy,
+    LocalModelsSettings, ModelFailure, ModelNodeReport, ModelNodeState, ModelPackageInfo, ModelRuntimeStatus,
+    ModelSpecSection, NodePools, Occupant, PlacementTier, PoolCap, PoolReservation, DEVICE_AUTO,
+    LOCAL_MODELS_SETTINGS_SCHEMA,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -23,6 +24,8 @@ pub const BACKOFF_MAX_SECS: u64 = 600;
 
 #[derive(Clone, Debug)]
 pub struct ServiceConfig {
+    /// The node this service runs on: model Apps run only there (one `local-models` instance per Zone).
+    pub node_id: String,
     /// How often a waiting request looks at the instance config, and the tick period.
     pub poll: Duration,
     /// How often model App specs are scanned when nothing is happening.
@@ -35,6 +38,7 @@ pub struct ServiceConfig {
 impl Default for ServiceConfig {
     fn default() -> Self {
         Self {
+            node_id: String::new(),
             poll: Duration::from_secs(1),
             scan_every: Duration::from_secs(10),
             health_timeout: Duration::from_secs(2),
@@ -93,9 +97,11 @@ impl MetaInfo {
 pub struct Snapshot {
     pub specs: Vec<SpecView>,
     pub instances: Vec<InstanceView>,
-    /// OOD / Server nodes.
+    /// The node model Apps go on: the one `local-models` runs on.
     pub nodes: Vec<String>,
     pub statuses: BTreeMap<String, ModelRuntimeStatus>,
+    /// Nodes that take model Apps now (`model_node_usable`: not turned off, device Ready).
+    pub usable: BTreeSet<String>,
     /// Node reports of served models, by AppId.
     pub reports: BTreeMap<String, ModelNodeReport>,
 }
@@ -142,7 +148,11 @@ impl Snapshot {
     pub fn node_pools(&self) -> Vec<NodePools> {
         self.statuses
             .iter()
-            .map(|(node_id, status)| NodePools { node_id: node_id.clone(), enabled: status.enabled, pools: pool_caps(status) })
+            .map(|(node_id, status)| NodePools {
+                node_id: node_id.clone(),
+                enabled: self.usable.contains(node_id),
+                pools: pool_caps(status),
+            })
             .collect()
     }
 
@@ -153,7 +163,13 @@ impl Snapshot {
 
     /// The model nodes as `deploy_options` takes them.
     pub fn deploy_nodes(&self) -> Vec<(String, Option<ModelRuntimeStatus>)> {
-        self.nodes.iter().map(|node| (node.clone(), self.statuses.get(node).cloned())).collect()
+        self.nodes
+            .iter()
+            .map(|node| {
+                let status = self.statuses.get(node).map(|s| ModelRuntimeStatus { enabled: self.usable.contains(node), ..s.clone() });
+                (node.clone(), status)
+            })
+            .collect()
     }
 }
 
@@ -277,6 +293,8 @@ pub(crate) struct Estimate {
     pub node_id: Option<String>,
     pub wanted: Vec<PoolReservation>,
     pub blockers: Vec<LmBlocker>,
+    /// The node does not take model Apps now (turned off, or not Ready).
+    pub node_off: bool,
 }
 
 pub struct LocalModels {
@@ -337,10 +355,22 @@ pub(crate) fn derive_state(spec: &SpecView, inst: Option<&InstanceView>, rt: Opt
     }
 }
 
+/// A start that cannot succeed. A failed deploy counts whenever it was reported (the node tries it again only after
+/// its backoff); an engine that exited after it was ready does not (the node restarts it).
 fn node_failure(report: Option<&ModelNodeReport>, requested_at: u64) -> Option<String> {
-    let report = report?;
-    (report.state == ModelNodeState::Failed && report.updated_at >= requested_at)
-        .then(|| report.reason.clone().unwrap_or_else(|| "the engine failed to start".to_string()))
+    let report = report.filter(|r| r.state == ModelNodeState::Failed)?;
+    let counts = match report.failure {
+        Some(ModelFailure::Deploy) => true,
+        Some(ModelFailure::Exited) => false,
+        Some(ModelFailure::Start) | None => report.updated_at >= requested_at,
+    };
+    counts.then(|| report.reason.clone().unwrap_or_else(|| "the engine failed to start".to_string()))
+}
+
+/// The node reports this model's engine starting or running: only then is the engine port its engine (another App
+/// could answer there; the engine could not bind a port held by another, and the node would report it failed).
+fn reports_running(report: Option<&ModelNodeReport>) -> bool {
+    report.is_some_and(|r| matches!(r.state, ModelNodeState::Starting | ModelNodeState::Ready))
 }
 
 pub(crate) fn served_name_of(spec: &SpecView) -> String {
@@ -415,14 +445,18 @@ impl LocalModels {
     async fn read_snapshot(&self) -> Result<Snapshot, CpError> {
         let specs = self.cp.model_specs().await?;
         let instances = self.cp.instances().await?;
-        let nodes = self.cp.model_nodes().await?;
+        let node = self.config.node_id.clone();
         let mut statuses = BTreeMap::new();
-        for node in &nodes {
-            if let Some(status) = self.cp.runtime_status(node).await? {
-                statuses.insert(node.clone(), status);
-            }
+        if let Some(status) = self.cp.runtime_status(&node).await? {
+            statuses.insert(node.clone(), status);
         }
-        let mut snap = Snapshot { specs, instances, nodes, statuses, reports: BTreeMap::new() };
+        let settings = self.cp.runtime_settings(&node).await?;
+        let device_state = self.cp.device_state(&node).await?;
+        let usable = model_node_usable(settings.as_ref(), device_state.as_deref())
+            .then(|| node.clone())
+            .into_iter()
+            .collect();
+        let mut snap = Snapshot { specs, instances, nodes: vec![node], statuses, usable, reports: BTreeMap::new() };
         let placed: Vec<(String, String)> = snap
             .served()
             .into_iter()
@@ -588,61 +622,90 @@ impl LocalModels {
 
     pub(crate) fn estimate(&self, snap: &Snapshot, spec: &SpecView, now: u64) -> Estimate {
         let section = spec.model.as_ref().expect("served specs have run settings");
-        // The scheduler's rule: a started instance keeps its allocation; a stopped one only while it still matches the
-        // current need (a new measurement or new settings change it) and fits its node's pools; otherwise it is placed
-        // again. Reading a stale allocation here said "fits now" while the scheduler could not start it.
+        // The scheduler's rule: a started instance keeps its allocation; a stopped one only while its node takes models,
+        // it still matches the current need (a new measurement or new settings change it) and fits the node's pools;
+        // otherwise it is placed again. Reading a stale allocation here said "fits now" while the scheduler could not
+        // start it.
         let placed = snap.instance(spec).and_then(|i| {
             let alloc = i.alloc.as_ref()?;
-            let holds = i.started || alloc_still_valid(&snap.pools(&i.node_id), alloc, section.need_mb, &section.device);
+            let holds = i.started
+                || (snap.usable.contains(&i.node_id)
+                    && alloc_still_valid(&snap.pools(&i.node_id), alloc, section.need_mb, section.need_host_mb, &section.device));
             holds.then(|| (i.node_id.clone(), alloc.reservations.clone()))
         });
+        let unplaced = |availability, node_id: Option<&String>, node_off| Estimate {
+            availability,
+            node_id: node_id.cloned(),
+            wanted: Vec::new(),
+            blockers: Vec::new(),
+            node_off,
+        };
         let (node_id, wanted) = match placed {
             Some(p) => p,
-            None => match choose_node(&snap.node_pools(), section.need_mb, &section.device) {
+            None if snap.usable.is_empty() => return unplaced(Availability::Never, snap.nodes.first(), true),
+            None => match choose_node(&snap.node_pools(), section.need_mb, section.need_host_mb, &section.device) {
                 Some(choice) => (choice.node_id, choice.placement.reservations),
-                // No node has reported model hardware yet: the scheduler places it once one does.
-                None if snap.statuses.is_empty() => {
-                    return Estimate { availability: Availability::Now, node_id: None, wanted: Vec::new(), blockers: Vec::new() }
-                }
-                None => {
-                    return Estimate { availability: Availability::Never, node_id: None, wanted: Vec::new(), blockers: Vec::new() }
-                }
+                // The node has not reported model hardware yet: the scheduler places it once it does.
+                None if snap.statuses.is_empty() => return unplaced(Availability::Now, None, false),
+                None => return unplaced(Availability::Never, snap.nodes.first(), false),
             },
         };
         let pools = snap.pools(&node_id);
         if pools.is_empty() {
-            return Estimate { availability: Availability::Now, node_id: Some(node_id), wanted, blockers: Vec::new() };
+            return Estimate { availability: Availability::Now, node_id: Some(node_id), wanted, blockers: Vec::new(), node_off: false };
         }
+        // Requests are activated first come first served (`plan_activations`): one that came earlier takes its memory
+        // first, and a model not requested yet comes after every open request.
+        let turn = (if spec.running { section.requested_at } else { u64::MAX }, spec.app_id.as_str());
         let mut occupants = Vec::new();
         let mut blockers = Vec::new();
         for other in snap.served() {
             if other.app_id == spec.app_id {
                 continue;
             }
-            let Some(inst) = snap.instance(other).filter(|i| i.started && i.node_id == node_id) else {
+            let Some(inst) = snap.instance(other).filter(|i| i.node_id == node_id) else {
                 continue;
             };
+            let ahead = !inst.started
+                && other.running
+                && other.model.as_ref().is_some_and(|m| (m.requested_at, other.app_id.as_str()) < turn);
+            if !inst.started && !ahead {
+                continue;
+            }
             let Some(alloc) = inst.alloc.as_ref() else {
                 continue;
             };
+            // As the scheduler books it: a running instance holds its current need when that grew past its allocation.
+            let reservations = match other.model.as_ref() {
+                Some(m) if inst.started => alloc.held_reservations(m.need_mb, m.need_host_mb),
+                _ => alloc.reservations.clone(),
+            };
             let release_at = self.release_at(other, now);
-            if alloc.reservations.iter().any(|r| wanted.iter().any(|w| w.pool == r.pool)) {
+            if reservations.iter().any(|r| wanted.iter().any(|w| w.pool == r.pool)) {
                 blockers.push(LmBlocker { served_name: served_name_of(other), app_id: other.app_id.clone(), release_at });
             }
-            occupants.push(Occupant { app_id: other.app_id.clone(), reservations: alloc.reservations.clone(), release_at });
+            occupants.push(Occupant { app_id: other.app_id.clone(), reservations, release_at });
         }
         let availability = earliest_available(&pools, &wanted, &occupants, now);
-        Estimate { availability, node_id: Some(node_id), wanted, blockers }
+        Estimate { availability, node_id: Some(node_id), wanted, blockers, node_off: false }
     }
 
     /// Models holding memory that a requested model is waiting for: it cannot be placed now and shares their pools.
+    /// Waiting means requests wait for it, or `model.load` / `keep_loaded` asked for it.
     fn held_from_waiters(&self, snap: &Snapshot, now: u64) -> BTreeSet<String> {
         let mut held = BTreeSet::new();
         for spec in snap.served() {
             if !spec.running || snap.instance(spec).is_some_and(|i| i.started) {
                 continue;
             }
-            let wanted = self.state.lock().unwrap().models.get(&spec.app_id).is_some_and(|rt| rt.waiters > 0 || rt.requesting);
+            let wanted = self.load_policy(&spec.app_id) == LoadPolicy::KeepLoaded
+                || self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .models
+                    .get(&spec.app_id)
+                    .is_some_and(|rt| rt.waiters > 0 || rt.requesting || rt.manual);
             if !wanted {
                 continue;
             }
@@ -660,6 +723,9 @@ impl LocalModels {
         let node = est.node_id.as_deref().unwrap_or("any node");
         let pools: Vec<String> = est.wanted.iter().map(|w| format!("{} MiB in {}", w.mb, w.pool)).collect();
         let wants = if pools.is_empty() { format!("{need} MiB") } else { pools.join(" + ") };
+        if est.node_off {
+            return format!("{name} cannot be loaded: local models are turned off on {node}, or the node is not ready");
+        }
         if est.blockers.is_empty() {
             return match est.availability {
                 Availability::Never => format!("{name} needs {wants}, more than {node} can hold"),
@@ -722,17 +788,30 @@ impl LocalModels {
                     if !started && rt.reload_after_stop {
                         rt.reload_after_stop = false;
                         reload = true;
+                    } else if !started
+                        && policy == LoadPolicy::KeepLoaded
+                        && rt.last_error.is_some()
+                        && rt.backoff_until != 0
+                        && now >= rt.backoff_until
+                    {
+                        // A keep_loaded model is asked for again once the backoff after its failed start is over.
+                        reload = true;
                     }
                 } else if !started {
                     rt.activated_at = None;
                     rt.ready = false;
                 } else if !rt.ready {
-                    let activated = *rt.activated_at.get_or_insert(now);
+                    let since = rt.activated_at.get_or_insert(now);
+                    // The node starts an engine that exited again after its backoff: loading counts from that start.
+                    if let Some(started_at) = report.map(|r| r.last_start_at).filter(|t| *t > *since) {
+                        *since = started_at;
+                    }
+                    let activated = *since;
                     if let Some(reason) = node_failure(report, section.requested_at) {
                         fail = Some(reason);
                     } else if now.saturating_sub(activated) > load_timeout {
                         fail = Some(format!("loading did not finish within {load_timeout} s"));
-                    } else {
+                    } else if reports_running(report) {
                         probe = Some(Self::engine_port(spec, inst));
                     }
                 }
@@ -842,15 +921,15 @@ impl LocalModels {
             st.fill_errors.retain(|app_id, _| installed.contains(app_id.as_str()));
         }
 
-        for node in &snap.nodes {
-            if let Err(e) = self.ensure_node_settings(node).await {
-                log::warn!("{node}: model runtime settings: {e}");
-            }
+        let node = &self.config.node_id;
+        if let Err(e) = self.ensure_node_settings(node).await {
+            log::warn!("{node}: model runtime settings: {e}");
         }
         self.check_inventory(&snap);
     }
 
-    /// Creating a node's settings is what turns model hardware detection on there.
+    /// Creating a node's settings is what turns model hardware detection on there; only the node this service runs on
+    /// gets them.
     pub(crate) async fn ensure_node_settings(&self, node: &str) -> Result<buckyos_api::ModelRuntimeSettings, CpError> {
         if let Some(settings) = self.cp.runtime_settings(node).await? {
             return Ok(settings);
@@ -941,6 +1020,7 @@ impl LocalModels {
             device: DEVICE_AUTO.to_string(),
             served_name: served_name.clone(),
             need_mb: meta.need_mb(info.defaults.ctx_size),
+            need_host_mb: 0,
             ctx_size: info.defaults.ctx_size,
             parallel: info.defaults.parallel,
             api_key: random_key(),
@@ -974,6 +1054,7 @@ impl LocalModels {
                     model.catalog = meta.info.catalog.clone();
                     model.variant = meta.info.variant.clone();
                     model.need_mb = meta.need_mb(model.ctx_size);
+                    model.need_host_mb = 0;
                     if !buckyos_api::engine_desc(&model.engine).is_some_and(|e| e.serves(&model.format, model.mode)) {
                         if let Some(engine) = engines_for(&model.format, model.mode, false).first() {
                             model.engine = engine.id.to_string();
@@ -994,30 +1075,18 @@ impl LocalModels {
         changed
     }
 
-    /// The node measured what a model really takes: later requests ask for that.
+    /// The node measured what a model really takes: later requests ask for that. Of a run wholly on a GPU (`gpu`
+    /// tier) the part that stayed in system memory is written as `need_host_mb`.
     async fn apply_measured(&self, snap: &Snapshot) -> bool {
         let mut changed = false;
         for spec in snap.served() {
             let section = spec.model.as_ref().unwrap();
             let Some(report) = snap.reports.get(&spec.app_id) else { continue };
-            let Some(measured) = report.measured_mb else { continue };
-            if measured == 0 || measured == section.need_mb {
-                continue;
-            }
-            // An engine takes more memory on first use (the TTS codec, the vision encoder), so a reading may lower
-            // the reservation only once this run has served a request and is idle; a larger reading counts at once.
-            if measured < section.need_mb {
-                let served = self.state.lock().unwrap().models.get(&spec.app_id).is_some_and(|rt| {
-                    rt.in_flight == 0 && rt.last_used_at.is_some_and(|used| used >= report.last_start_at)
-                });
-                if !served {
-                    continue;
-                }
-            }
+            let Some(measured) = report.measured_mb.filter(|mb| *mb > 0) else { continue };
             // Only a measurement of a run with the current settings counts.
-            let Some(ran) = snap.instance(spec).and_then(|i| i.alloc.as_ref()).and_then(|a| a.spec.as_ref()) else {
-                continue;
-            };
+            let Some(inst) = snap.instance(spec) else { continue };
+            let Some(alloc) = inst.alloc.as_ref() else { continue };
+            let Some(ran) = alloc.spec.as_ref() else { continue };
             if ran.engine != section.engine
                 || ran.ctx_size != section.ctx_size
                 || ran.parallel != section.parallel
@@ -1025,18 +1094,43 @@ impl LocalModels {
             {
                 continue;
             }
+            // The host part only of a ready run under this allocation: a stopped instance may have been placed again
+            // since the reading.
+            let host = report
+                .measured_gpu_mb
+                .filter(|_| inst.started && report.state == ModelNodeState::Ready && alloc.tier == PlacementTier::Gpu)
+                .map(|gpu| measured.saturating_sub(gpu));
+            // An engine takes more memory on first use (the TTS codec, the vision encoder), so a reading may lower
+            // the reservation only once this run has served a request, is idle and was measured after that last use; a
+            // larger reading counts at once. The host part follows the same rule.
+            let lowers = measured < section.need_mb || host.is_some_and(|mb| mb < section.need_host_mb);
+            let served = lowers
+                && self.state.lock().unwrap().models.get(&spec.app_id).is_some_and(|rt| {
+                    rt.in_flight == 0
+                        && rt.last_used_at.is_some_and(|used| used >= report.last_start_at && report.measured_at > used)
+                });
+            let need_mb = if measured > section.need_mb || served { measured } else { section.need_mb };
+            let need_host_mb = match host {
+                Some(mb) if mb > section.need_host_mb || served => mb,
+                _ => section.need_host_mb,
+            };
+            if (need_mb, need_host_mb) == (section.need_mb, section.need_host_mb) {
+                continue;
+            }
             let result = self
                 .edit_spec(&spec.key, |_, _, model| {
-                    if model.need_mb == measured {
+                    if (model.need_mb, model.need_host_mb) == (need_mb, need_host_mb) {
                         return false;
                     }
-                    model.need_mb = measured;
+                    model.need_mb = need_mb;
+                    model.need_host_mb = need_host_mb;
                     true
                 })
                 .await;
             match result {
                 Ok(true) => {
-                    log::info!("{}: measured {measured} MiB, requests now reserve that", section.served_name);
+                    let host = if need_host_mb > 0 { format!(", {need_host_mb} MiB of it in system memory") } else { String::new() };
+                    log::info!("{}: measured {need_mb} MiB{host}, requests now reserve that", section.served_name);
                     changed = true;
                 }
                 Ok(false) => {}
@@ -1090,8 +1184,12 @@ impl LocalModels {
     // waiting for an engine (§4.9 steps 2–8)
     // ------------------------------------------------------------------
 
-    pub(crate) async fn acquire(self: &Arc<Self>, app_id: &str) -> Result<Lease, EntryError> {
-        let deadline = self.clock.now() + self.settings().defaults.start_deadline_secs;
+    /// The latest time a request that arrives now may wait for its engine.
+    pub(crate) fn request_deadline(&self) -> u64 {
+        self.clock.now() + self.settings().defaults.start_deadline_secs
+    }
+
+    pub(crate) async fn acquire(self: &Arc<Self>, app_id: &str, deadline: u64) -> Result<Lease, EntryError> {
         let guard = WaiterGuard::new(self.clone(), app_id);
         let result = self.wait_for_engine(app_id, deadline).await;
         guard.finish().await;

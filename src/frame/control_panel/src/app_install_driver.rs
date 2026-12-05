@@ -1497,6 +1497,10 @@ impl InstallStageDriver for ProductionInstallDriver {
         view: &InstallTaskView,
         data: &AppInstallTaskData,
     ) -> Result<(), InstallError> {
+        let canceled = data.state.last_error.as_ref().is_some_and(|error| error.code == InstallErrorCode::Canceled);
+        if let Some(plan) = data.state.plan.clone().filter(|_| canceled) {
+            tokio::spawn(async move { crate::model_apps::release_plan_weights(&plan).await });
+        }
         self.release_candidate_staging(view, data).await
     }
 

@@ -36,6 +36,21 @@ test.describe('settings: extension tools', () => {
     await expect(media).toContainText('ext-core')
   })
 
+  test('ext-model-loader comes from the local-models subscription: the source, its latest version there, why that failed, Check now', async ({ page }) => {
+    const section = await openPage(page)
+    const loader = section.getByTestId('ext-tools-package-ext-model-loader')
+    await expect(loader.getByTestId('ext-tools-record')).toContainText('Enabled by the subscription (local-models)')
+    const subscription = loader.getByTestId('ext-tools-subscription')
+    await expect(subscription.getByTestId('ext-tools-subscription-latest')).toHaveText('Latest in the subscription: 1.0.2, published by did:web:buckyos.org')
+    await expect(subscription.getByTestId('ext-tools-subscription-failure')).toHaveText('Installing 1.0.2 from the subscription failed: the package digest is sha256:9f2c, the subscription pins sha256:loader-2')
+    await expect(section.getByTestId('ext-tools-package-ext-core').getByTestId('ext-tools-subscription')).toHaveCount(0)
+
+    await subscription.getByRole('button', { name: 'Check now', exact: true }).click()
+    await expect(subscription.getByTestId('ext-tools-subscription-failure')).toHaveCount(0)
+    await expect(loader.getByTestId('ext-tools-node-ood1')).toContainText('1.0.2')
+    await expect(loader.getByTestId('ext-tools-rollback')).toHaveText('Back to 1.0.1')
+  })
+
   test('a package is imported through the installer and named by its publisher', async ({ page }) => {
     const section = await openPage(page)
     await expect(section.getByTestId('ext-tools-import')).toBeEnabled()

@@ -51,6 +51,7 @@
 - **来源与覆盖**：默认值（随二进制）→ Zone 级 system-config `system/publisher_trust` → 节点本地 `etc/config_feed/local.json`，后者按 `did` 整条替换前者。状态里标明每条来自 `default` / `system` / `local_test`。
 - **默认发布者** `did:web:buckyos.org`、`did:bns:buckyos` 各有一把独立的 Ed25519 公钥，信用都是 `{"*": 100}`。`default_publishers()` 将仓库内的信用表编入客户端。当前 AICC 快照由 `did:web:buckyos.org#feed-1` 签发。[官方信用表](../../src/kernel/config_feed/official-publishers.json)
 - **软件包签名也用这张表**（[PIKG 类型登记表 §7](../pikg/types.md#7-安全等级内容类别风险等级)）：领域 `pikg`，取 `trust["pikg"]`，没有就取 `trust["*"]`。签名人的 DID 在表里、`APPDOC.jwt` 的 `jwk.x` 是这条的公钥之一、信用大于 0，签名就是“可信签名”；等于 0 不可信；小于 0 是明确不信任（连 controller 的解析证据也不再算）。只用默认值和 `system/publisher_trust` 两层，不用节点本地的测试文件；`system/publisher_trust` 读不到或不合法时按空表算，不退回默认值。`buckyos_api::pikg_trust::load_publisher_table` 每次检查或安装时重新读，所以改动对下一次安装立即生效，不等拉取。为了让 Agent runtime（App 身份）在安装 skill 包时也能读到，RBAC 给 `app` 和 `users` 开了这个 key 的只读权限。
+- **信任 `local-models` 意味着什么**：这个命名空间放的是模型 App（AppDoc、PackageMeta，权重由钉住的 `cydir` 核对）和 ext-model-loader 的新版本（`.pikg` 由钉住的 `pikg_digest` 核对，Zone 拿到后自动安装、不等管理员确认，见[本地模型 §5.1](../aicc/local_models.md#51-发布一个权重模型官方)）。所以给一个发布者 `local-models`（或 `*`）的正信用，就是允许它给节点上以 root 运行的推理引擎提供权重和引擎本身；运行时不再检查下载地址或包的签名人。`*` 同时包括 `local-models` 和 `pikg`，只为某个命名空间加的发布者要写明那个领域（`config-feed keygen` 默认只给 `aicc`）。
 - **信用只在合成远端配置时起作用**：改了信用表，当前生效的配置不变；下一次拉取（定时或 `check_now`）结束时的那次合成才用新信用表。本地层改动和二进制升级触发的立即重新合成，用的是上一次拉取时记下的信用（存在 `merged/state.json` 的 `trust`），所以也不会提前带入信用改动。预装版本不受信用影响：把官方发布者设成负数后，它的远端快照不再参与，预装版本照常作为底。
 
 管理员通过 control_panel 读写这两个 key（§12），写入前用 `parse_trust_document`、`parse_sources_document` 做与服务相同的校验。
@@ -209,7 +210,7 @@ let mut rx = feed.subscribe();      // watch::Receiver<u64>，值是 generation
 | `build <dir> --channel stable --out <feed_root>` | 写 `<feed_root>/<namespace>/items/` 和未签名的 `<channel>/snapshot.unsigned.json`；锁文件过期时拒绝 |
 | `sign <feed_root> --namespace aicc --channel stable --key <pem> --kid <kid> --publisher <did> [--exp-days 30]` | 签名，`iat` 取当前时间（不小于各项 `iat`，并且大于同一发布者已有快照的 `iat`），rename 写出 `snapshot.jwt`，删除未签名文件 |
 | `verify <feed_root> --trust <信用表文件>` | 对文件夹里每个 `<namespace>/<channel>/snapshot.jwt` 按客户端规则校验（签名、信用、对象 ObjId 与头部），部署前跑一次；信用表文件是 `{"publishers":[...]}` |
-| `keygen --out <pem> --did <did> --kid <kid> [--trust 50]` | 生成 Ed25519 私钥（Unix 上权限 0600），打印可以直接放进 `local.json` 的发布者条目 |
+| `keygen --out <pem> --did <did> --kid <kid> [--trust 50] [--domain aicc]` | 生成 Ed25519 私钥（Unix 上权限 0600），打印可以直接放进 `local.json` 的发布者条目，信用只给 `--domain` 这一个领域（默认 `aicc`；测 `local-models` 时写 `--domain local-models`，`*` 的含义见 §2） |
 
 签名前使用者自己的检查（AICC：catalog 校验、`ModelRegistry` 试建、三组快照测试）不在这个工具里。私钥保管和谁能发布归 buckyos.org 的运维。
 
@@ -295,7 +296,7 @@ cmp "$stage/$snapshot" "$seen/$snapshot"
 
 不经过 system-config，只在一个节点上生效：
 
-1. `config-feed keygen --out test.pem --did did:web:test.example --kid did:web:test.example#feed-1`，把打印出的条目写进 `$BUCKYOS_ROOT/etc/config_feed/local.json`：
+1. `config-feed keygen --out test.pem --did did:web:test.example --kid did:web:test.example#feed-1 [--domain <命名空间>]`，把打印出的条目写进 `$BUCKYOS_ROOT/etc/config_feed/local.json`：
    ```json
    { "publishers": [ <keygen 打印的条目> ],
      "sources": [ { "url": "http://127.0.0.1:<端口>/config_feed", "interval_secs": 60 } ] }

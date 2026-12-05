@@ -2,7 +2,7 @@ use crate::call::ResolvedProviderCall;
 use crate::catalog::{
     Pricing, PricingTierStep, PricingTiers, PricingTimeWindow, PricingUnit, TierDimension, TierMode,
 };
-use crate::error::NativeTaskResumeError;
+use crate::error::{NativeTaskResumeError, MAX_SAME_MODEL_RETRY_DELAY};
 use crate::protocol::{
     cancellation_pair, CancelHandle, Cancellation, NativeTaskHandle, NativeTaskState,
     ProtocolError, ProtocolErrorKind, ProtocolEvent, ProtocolOutput, ProtocolStream,
@@ -24,7 +24,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const DEFAULT_IDEMPOTENCY_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_SAME_MODEL_ATTEMPTS: usize = 2;
 const DEFAULT_SAME_MODEL_RETRY_DELAY: Duration = Duration::from_millis(100);
-const MAX_SAME_MODEL_RETRY_DELAY: Duration = Duration::from_secs(2);
 const TASK_RESULT_PAYLOAD_MARGIN_BYTES: usize = 64 * 1024;
 /// Ceiling for a result reported through `runner_complete`. It is derived
 /// from the shared kRPC default because that is **TaskMgr's** body limit; the
@@ -5386,6 +5385,63 @@ pub(crate) mod tests {
             providers.starts.lock().unwrap().as_slice(),
             ["model@primary", "model@backup"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_long_retry_after_or_a_lasting_condition_skips_same_model_retry() {
+        let cases = [
+            ProtocolError::new(ProtocolErrorKind::Transport, "busy")
+                .with_provider_code(Some("resource_busy".to_owned()))
+                .with_http_status(503)
+                .with_retry_after(Some(Duration::from_secs(60))),
+            ProtocolError::new(ProtocolErrorKind::Transport, "does not fit")
+                .with_provider_code(Some("insufficient_memory".to_owned()))
+                .with_http_status(503),
+            ProtocolError::new(ProtocolErrorKind::Transport, "still loading")
+                .with_provider_code(Some("model_load_timeout".to_owned()))
+                .with_http_status(503),
+        ];
+        for (index, error) in cases.into_iter().enumerate() {
+            let providers = Arc::new(FakeProviders::default());
+            providers.plans.lock().unwrap().extend([
+                StartPlan::Failure(ProviderStartFailure::after_accept(error.clone())),
+                StartPlan::Failure(ProviderStartFailure::after_accept(error.clone())),
+                StartPlan::Success(ProviderExecution::Immediate(output("fallback"))),
+            ]);
+            let (engine, _, _, _) = make_engine(providers.clone());
+            let mut req = request(call("primary"));
+            req.idempotency_key = format!("idem-lasting-{index}");
+            let receipt = engine.execute(req).await.unwrap();
+            assert_eq!(receipt.state, ExecutionState::Failed, "{error:?}");
+            assert_eq!(
+                providers.starts.lock().unwrap().as_slice(),
+                ["model@primary"],
+                "{error:?}"
+            );
+
+            providers.starts.lock().unwrap().clear();
+            let fallback = Arc::new(FixedFallback {
+                call: Mutex::new(Some(call("backup"))),
+                reasons: Mutex::new(Vec::new()),
+            });
+            let mut req = request(call("primary"));
+            req.idempotency_key = format!("idem-lasting-fallback-{index}");
+            req.fallback = Some(fallback.clone());
+            assert_eq!(
+                engine.execute(req).await.unwrap().state,
+                ExecutionState::Succeeded,
+                "{error:?}"
+            );
+            assert_eq!(
+                providers.starts.lock().unwrap().as_slice(),
+                ["model@primary", "model@backup"],
+                "{error:?}"
+            );
+            assert_eq!(
+                fallback.reasons.lock().unwrap().as_slice(),
+                ["model@primary:provider_unavailable"]
+            );
+        }
     }
 
     #[tokio::test]

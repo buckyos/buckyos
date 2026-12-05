@@ -4,6 +4,7 @@ import { useI18n } from '../../../../i18n/provider'
 import { isRevisionConflict, type RoutingApi } from '../../../../api/aicc_routing'
 import {
   ON_UNAVAILABLE,
+  SCHEDULER_PROFILES,
   ownLayer,
   targetOfView,
   type OnUnavailable,
@@ -12,11 +13,12 @@ import {
   type UsecaseRow,
   type UsecaseSetRequest,
 } from '../../datamodel/usecases'
+import type { SchedulerProfile } from '../../mock/types'
 import { ExactModelLabel, StatusDot } from '../policy/PolicyWidgets'
 import { Modal } from '../shared/Modal'
 import { UsecaseModelPicker } from './UsecaseModelPicker'
 import { errorText } from '../policy/policy-labels'
-import { useCoverageStatus, useFallbackText, usePolicyHint, usePolicyLabel, useSourceLabel, useUsecaseName } from './usecase-labels'
+import { useCoverageStatus, useFallbackText, usePolicyHint, usePolicyLabel, useProfileHint, useProfileLabel, useSourceLabel, useUsecaseName } from './usecase-labels'
 
 type Choice<T> = 'follow' | T
 
@@ -31,13 +33,16 @@ function LockedNote() {
   )
 }
 
-/** Choose a usecase's model and its "when unavailable" policy in the view's own layer, or follow the layer below. */
-export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, onSaved, onClose }: {
+/** Choose a usecase's model and its "when unavailable" policy in the view's own layer, or follow the layer below; in
+ * the Zone default also its scheduler profile, which the other views show. */
+export function UsecaseEditPanel({ api, row, table, view, groupNames, preselect, notice, onSaved, onClose }: {
   api: RoutingApi
   row: UsecaseRow
   table: RoutingUsecasesResponse
   view: string
   groupNames: Record<string, string>
+  /** A model to start the choice on (a local model's "Choose usecases"); saving still needs the user. */
+  preselect?: string
   /** The outcome of the last save of this row; the panel is opened again on the reloaded table. */
   notice: 'saved' | 'conflict' | null
   onSaved: (notice: 'saved' | 'conflict') => void
@@ -48,6 +53,8 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
   const sourceLabel = useSourceLabel(groupNames)
   const policyLabel = usePolicyLabel()
   const policyHint = usePolicyHint()
+  const profileLabel = useProfileLabel()
+  const profileHint = useProfileHint()
   const fallbackText = useFallbackText()
   const coverage = useCoverageStatus()
   const formId = useId()
@@ -58,11 +65,14 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
   const own = ownLayer(row, view)
   const modelLocked = !isZone && row.model_locked === true
   const policyLocked = !isZone && row.on_unavailable_locked === true
-  const [model, setModel] = useState<Choice<string>>(own?.model ?? 'follow')
+  const [model, setModel] = useState<Choice<string>>(preselect && editable && !modelLocked && !removed ? preselect : own?.model ?? 'follow')
   const [modelPending, setModelPending] = useState(false)
   const [policy, setPolicy] = useState<Choice<OnUnavailable>>(own?.on_unavailable ?? 'follow')
   const [lockModel, setLockModel] = useState(own?.model_locked === true)
   const [lockPolicy, setLockPolicy] = useState(own?.on_unavailable_locked === true)
+  const ownProfile = isZone && row.profile_source === 'zone' ? row.profile : undefined
+  const [profile, setProfile] = useState<Choice<SchedulerProfile>>(ownProfile ?? 'follow')
+  const [lockProfile, setLockProfile] = useState(ownProfile !== undefined && row.profile_locked === true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const status = coverage(row)
@@ -92,6 +102,14 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
         if (own?.on_unavailable) clear.push('on_unavailable')
       } else if (policy !== own?.on_unavailable || (isZone && lockPolicy !== (own?.on_unavailable_locked === true))) {
         next.on_unavailable = isZone ? { value: policy, locked: lockPolicy } : policy
+        changed = true
+      }
+    }
+    if (isZone) {
+      if (profile === 'follow') {
+        if (ownProfile) clear.push('profile')
+      } else if (profile !== ownProfile || lockProfile !== (row.profile_locked === true)) {
+        next.profile = { value: profile, locked: lockProfile }
         changed = true
       }
     }
@@ -192,6 +210,38 @@ export function UsecaseEditPanel({ api, row, table, view, groupNames, notice, on
               {t('aiCenter.usecases.lockPolicy', 'Lock: users and groups cannot change this policy')}
             </label>}
           </fieldset>
+        </div>
+
+        <div className="min-w-0">
+          {isZone && editable
+            ? <fieldset disabled={busy} className="min-w-0">
+              <label className="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
+                {t('aiCenter.usecases.profileTitle', 'Scheduler profile')}
+                <select data-testid="usecase-profile-select" value={profile} onChange={(event) => setProfile(event.target.value as Choice<SchedulerProfile>)} className="aic-field min-h-10 w-full min-w-0 disabled:opacity-65">
+                  <option value="follow">{ownProfile
+                    ? t('aiCenter.usecases.profileFollowUnknown', 'Use the built-in setting')
+                    : t('aiCenter.usecases.profileFollow', 'Use the built-in setting ({{profile}})', { profile: profileLabel(row.profile) })}</option>
+                  {SCHEDULER_PROFILES.map((value) => <option key={value} value={value}>{profileLabel(value)}</option>)}
+                </select>
+              </label>
+              <p data-testid="usecase-profile-hint" className="mt-1.5 text-xs leading-5" style={muted}>
+                {profile !== 'follow' ? profileHint(profile) : ownProfile ? followHint : profileHint(row.profile)}
+              </p>
+              <label className="mt-1 flex min-h-10 items-center gap-2 text-xs" style={muted}>
+                <input type="checkbox" data-testid="usecase-lock-profile" checked={profile !== 'follow' && lockProfile} disabled={profile === 'follow'} onChange={(event) => setLockProfile(event.target.checked)} style={{ accentColor: 'var(--cp-accent)' }} />
+                {t('aiCenter.usecases.lockProfile', 'Lock: requests cannot pick another profile')}
+              </label>
+            </fieldset>
+            : <>
+              <p className="text-sm font-medium">{t('aiCenter.usecases.profileTitle', 'Scheduler profile')}</p>
+              <p data-testid="usecase-profile-readonly" className="mt-1.5 text-sm">
+                {profileLabel(row.profile)} · {sourceLabel(row.profile_source)}{row.profile_locked ? ` (${t('aiCenter.usecases.lockedShort', 'locked')})` : ''}
+              </p>
+              <p data-testid="usecase-profile-hint" className="mt-1 text-xs leading-5" style={muted}>{profileHint(row.profile)}</p>
+            </>}
+          <p data-testid="usecase-profile-about" className="mt-1 text-xs leading-5" style={muted}>
+            {t('aiCenter.usecases.profileAbout', 'Used only when no layer chose a model for this usecase: it ranks the candidates of the default route.')}
+          </p>
         </div>
         </>}
 

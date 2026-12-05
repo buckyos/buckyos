@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/kernel-scheduler.md blob: a932c7e2fcadedbc4a14c6589fb42bffde403bd6 -->
+<!-- source: doc/zh_CN/kernel-scheduler.md blob: f076e7568e15815ffc6a1276ddc98b0294c812ad -->
 # Kernel: scheduler
 
 The scheduler is the only component in the BuckyOS kernel that makes decisions: it reads the Zone's current state from system-config, derives what each node should run, where services can be reached and who has which permissions, and writes the results back to system-config. This article covers which objects the scheduler schedules, what its inputs are, which rules it computes by, and where its outputs are written; it is for developers who want to understand or change the scheduling logic. For what triggers a scheduling round, how the results are carried out on nodes, and how failures are retried, see [Kernel flow: what drives the scheduler](flow-scheduler-loop.md). The last section introduces the planned Thunk scheduling and how far it has been implemented.
@@ -43,7 +43,7 @@ Then it builds the scheduling data from these keys:
 | Users | Accounts with the state Active in `users/<user>/settings` |
 | Service specs | `services/<service>/spec` (system services) and `users/<user>/apps/<app>/spec` (apps). Static web apps have no process and take no part in placement |
 | App instances | The `apps` entries in `nodes/<node>/config` are authoritative; instance reports only update their liveness time, and cannot create a placement out of nothing |
-| System service instances | From the instance reports `services/<service>/instances/<node>` |
+| System service instances | The `kernel` entries in `nodes/<node>/config` are authoritative, whatever the node's state; the instance reports `services/<service>/instances/<node>` only bring liveness time, state and ports to the entry on the same node, and a report with no entry (the service has been removed from that node) does not count |
 | Previous snapshot | `system/scheduler/snapshot` |
 
 ## Scheduled objects
@@ -101,7 +101,7 @@ New nodes are changed to Prepare, and Removing nodes to Deleted. Small systems w
 
 ### Step 2: instantiating and de-instantiating specs
 
-This step runs only when the specs have changed: compared with the previous snapshot, the number of specs has changed; or a spec's state, instance count, CPU and memory needs, affinity, container requirement or model settings have changed; or a node's model runtime has changed. It also runs when an app is in the suspended state and has too few running instances. Neither specs nor the system service entries in node configs carry versions, so upgrades of system services do not go through this step.
+This step runs only when the specs have changed: compared with the previous snapshot, the number of specs has changed, or a spec's state, instance count, CPU and memory needs, affinity or container requirement have changed. It also runs when an app is in the suspended state and has too few running instances. A model app's start/stop and resource needs change with every load; they are handled separately in each round under "Model apps" below, and here only its deletion counts as a change. Neither specs nor the system service entries in node configs carry versions, so upgrades of system services do not go through this step.
 
 For each spec:
 
@@ -109,7 +109,7 @@ For each spec:
 - Disable: for apps, all instances not yet suspended are marked Suspended, and the target state in the node config is changed to stopped. Disable for system services is currently not handled.
 - Deleted: all instances of the spec are reclaimed. An app's node config entry is kept, with its target state changed to stopped, and on uninstall a cleanup request is attached; a system service's entry is deleted from the node config.
 
-Scheduling only scales up, never down: when the number of existing instances is not below the desired number, nothing is done. For how instances are handled when a node loses contact, see "Failures and retries" in [Kernel flow: what drives the scheduler](flow-scheduler-loop.md).
+Scheduling only scales up, never down: when the number of existing instances is not below the desired number, nothing is done. A system service already written into a node config but not yet reported also counts as an existing instance, so if the specs change before its first report, no second copy is placed on another node; nor is it moved when its node is no longer Ready (the service's data is on that node). To move it, an administrator deletes that entry; it is then placed again in the first round in which the specs change. For how instances are handled when a node loses contact, see "Failures and retries" in [Kernel flow: what drives the scheduler](flow-scheduler-loop.md).
 
 ### Placement algorithm
 
@@ -146,7 +146,7 @@ A newly placed instance is immediately given the current time as its liveness ti
 
 ### Model apps
 
-Model apps (large models run locally) do not go through the general placement above; they are handled separately in each round. Based on the memory pool capacity in the model runtime that each node reports (the state and settings under `nodes/<node>/model_runtime/`), models are bound to nodes in order of spec ID; suspended instances whose assignment no longer holds are moved to another node. On the same node, models waiting to start are started in the order of their requests; if the memory pool cannot fit a model, it waits, without preempting models already running. If a model app cannot be written in a round, only that app is skipped; the round's other actions are not affected.
+Model apps (large models run locally) do not go through the general placement above; they are handled separately in each round. Based on the memory pool capacity in the model runtime that each node reports (the state and settings under `nodes/<node>/model_runtime/`), models are bound to nodes in order of spec ID. The only candidate node is the one where the system service `local-models` runs (it forwards requests only to the local machine, and the weights are only on that node), provided the administrator has not turned off local models on that node and its device is Ready; a model that does not fit is not bound. A Zone has only one `local-models`; earlier schedulers may have placed two, in which case the one with the smallest node ID is used and a warning is logged every round. Model instances on other nodes are stopped if running, and bound again to the candidate node if suspended; suspended instances whose assignment no longer holds are assigned again. On the same node, models waiting to start are started in the order of their requests; if the memory pool cannot fit a model, it waits, without preempting models already running; a running model is accounted at the larger of its reservation at assignment and its current resource needs. If a model app cannot be written in a round, only that app is skipped; the round's other actions are not affected.
 
 ### Step 3: resource optimization
 
@@ -179,7 +179,7 @@ The 90-second liveness window is not a request-level availability guarantee. The
 Besides the actions above, the same round also produces the following, which go into the same transaction as the actions:
 
 - In-place refresh of app entries: when the deployment descriptor of an app spec (the object ID of the AppDoc and `spec_generation`) changes, the execution spec and deployment descriptor of the corresponding entry in the node config are rewritten; app upgrades go through this path (for how the node replaces the app, see [Kernel flow: what drives the scheduler](flow-scheduler-loop.md)). An Agent's run mode (container or native) also follows changes to the owner's settings here.
-- Permission policy: in the first round, or when users, nodes or specs have changed relative to the snapshot, `system/rbac/policy` is regenerated (see [Permissions and privacy](permission-and-privacy.md)). The node comparison includes the reported memory usage, so the policy is regenerated after every device information report (about every 30 seconds).
+- Permission policy: in the first round, or when users, nodes or specs (not counting model apps' start/stop and resource needs) have changed relative to the snapshot, `system/rbac/policy` is regenerated (see [Permissions and privacy](permission-and-privacy.md)). The node comparison includes the reported memory usage, so the policy is regenerated after every device information report (about every 30 seconds).
 - Gateway configuration: `nodes/<node>/gateway_info` and `nodes/<node>/gateway_config` are generated for the affected nodes. When node information changes (again including memory usage), all nodes are regenerated; nodes where instances were placed or reclaimed, nodes whose app entries were refreshed in place, nodes that a model app moved away from, and nodes whose domain hosting configuration has expired are also regenerated. Kernel services are routed by the path `/kapi/<service>`, and apps by subdomain (see [Kernel: cyfs-gateway](kernel-gateway.md)).
 - The content handler registry `system/content_registry`: regenerated from the content handlers declared by enabled apps.
 - Node executor authorization: an authorization snapshot written into the node config, generated from `nodes/<node>/settings` and the Agent specs.

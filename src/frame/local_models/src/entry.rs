@@ -127,6 +127,21 @@ const HOP_BY_HOP: &[&str] = &[
     "upgrade",
 ];
 
+/// Why a request did not reach its engine.
+enum Forward {
+    /// Nothing listens on the engine port (it exited): the request may wait for the restart.
+    Refused(EntryError),
+    Failed(EntryError),
+}
+
+impl Forward {
+    fn into_error(self) -> EntryError {
+        match self {
+            Forward::Refused(e) | Forward::Failed(e) => e,
+        }
+    }
+}
+
 fn skip_request_header(name: &str) -> bool {
     HOP_BY_HOP.contains(&name) || name == "authorization" || name == "host" || name == "content-length"
 }
@@ -179,8 +194,16 @@ impl LocalModels {
         };
         let app_id = spec.app_id.clone();
         drop(snap);
-        let lease = self.acquire(&app_id).await?;
-        self.forward(lease, &parts, &engine_path, body).await
+        let deadline = self.request_deadline();
+        let lease = self.acquire(&app_id, deadline).await?;
+        match self.forward(lease, &parts, &engine_path, body.clone()).await {
+            // The engine went away after it was ready: the node starts it again, so the request waits once more.
+            Err(Forward::Refused(_)) => {
+                let lease = self.acquire(&app_id, deadline).await?;
+                self.forward(lease, &parts, &engine_path, body).await.map_err(Forward::into_error)
+            }
+            other => other.map_err(Forward::into_error),
+        }
     }
 
     async fn forward(
@@ -189,7 +212,7 @@ impl LocalModels {
         parts: &http::request::Parts,
         path: &str,
         body: Bytes,
-    ) -> Result<Response<HttpBody>, EntryError> {
+    ) -> Result<Response<HttpBody>, Forward> {
         let query = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
         let url = format!("http://127.0.0.1:{}{path}{query}", lease.port);
         let mut headers = reqwest::header::HeaderMap::new();
@@ -206,11 +229,14 @@ impl LocalModels {
             Ok(resp) => resp,
             Err(e) => {
                 let name = lease.served_name.clone();
-                if e.is_connect() {
-                    self.engine_unreachable(&lease.app_id);
-                }
+                let refused = e.is_connect();
                 log::warn!("{name}: forwarding to port {} failed: {}", lease.port, e.without_url());
-                return Err(EntryError::new(502, LM_ERR_ENGINE_FAILED, format!("the engine of {name} did not answer")));
+                let error = EntryError::new(502, LM_ERR_ENGINE_FAILED, format!("the engine of {name} did not answer"));
+                if refused {
+                    self.engine_unreachable(&lease.app_id);
+                    return Err(Forward::Refused(error));
+                }
+                return Err(Forward::Failed(error));
             }
         };
         let upstream: http::Response<reqwest::Body> = upstream.into();
@@ -229,7 +255,8 @@ impl LocalModels {
             })
             .map_err(|e| ServerError::new(ServerErrorCode::StreamError, format!("engine response: {}", e.without_url())))
             .boxed();
-        resp.body(body).map_err(|e| EntryError::new(502, LM_ERR_ENGINE_FAILED, format!("bad engine response: {e}")))
+        resp.body(body)
+            .map_err(|e| Forward::Failed(EntryError::new(502, LM_ERR_ENGINE_FAILED, format!("bad engine response: {e}"))))
     }
 
     async fn list_models(&self) -> Result<Response<HttpBody>, EntryError> {

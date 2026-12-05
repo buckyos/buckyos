@@ -457,6 +457,30 @@ export interface ExtToolsPackage {
   upgrade?: { version: string; seed: boolean } | null
   /** Other publishers' packages of the same id. */
   others?: Array<{ app_id: string; latest: ExtToolsCatalogEntry; versions: string[] }>
+  /** The subscription that brings this package (only `ext-model-loader`, from `local-models`); null otherwise. */
+  subscription?: ExtToolsSubscription | null
+}
+
+/** A subscription's engine package: what the feed offers now and how the Zone dealt with it. */
+export interface ExtToolsSubscription {
+  namespace: string
+  /** Null while the feed has no item for the package. */
+  latest: {
+    version: string
+    pikg_digest: string
+    url: string
+    /** `publisher:<DID>` or `preinstalled`. */
+    origin: string
+    publisher: string | null
+    snapshot_iat: number | null
+  } | null
+  /** The last feed version dealt with: installed, or the Zone already had it or a newer one. */
+  handled: { version: string; pikg_digest: string; at_ms: number } | null
+  /** The last attempt failed; cleared by the next one that succeeds or finds the Zone up to date. */
+  failure: { version: string; message: string; at_ms: number } | null
+  running: boolean
+  /** The desired record in force was written by the subscription. */
+  applied: boolean
 }
 
 export interface ExtToolsStatusResponse {
@@ -512,6 +536,11 @@ export const fetchExtToolsPlan = async (request: ExtToolsDesiredRequest): RpcRes
 
 export const setExtToolsDesired = async (request: ExtToolsDesiredRequest): RpcResult<{ ok: boolean; plan: ExtToolsPlan }> =>
   callSettingsRpc<{ ok: boolean; plan: ExtToolsPlan }>('ext_tools.set_desired', desiredParams(request))
+
+/** Checks the subscription now and applies its engine package, retrying a failed one (admin). A failed attempt is in
+ * `subscription.failure`, not an error. */
+export const checkExtToolsFeed = async (): RpcResult<{ ok: boolean; subscription: ExtToolsSubscription }> =>
+  callSettingsRpc<{ ok: boolean; subscription: ExtToolsSubscription }>('ext_tools.check_feed')
 
 export const fetchExtToolsSkills = async (): RpcResult<ExtToolsSkillsResponse> =>
   callSettingsRpc<ExtToolsSkillsResponse>('ext_tools.skills')

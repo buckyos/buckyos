@@ -625,3 +625,109 @@ fn the_fallback_llm_only_covers_llm_usecases_and_follows_its_own_row() {
     assert!(registry.is_usecase(USECASE) && !registry.fallback_llm_serves(USECASE));
     assert!(!registry.is_usecase("image.txt2img.flux") && !registry.is_usecase(AICC_FALLBACK_LLM));
 }
+
+/// A Provider running on a node of the Zone.
+fn local_state() -> CandidateRuntimeState {
+    let mut state = state(true);
+    state.provider_privacy = ProviderPrivacy::Local;
+    if let Some(trust) = &mut state.trust {
+        trust.provider_type = ProviderType::LocalInference;
+    }
+    state
+}
+
+/// The administrator's Zone layer giving `image.txt2img` its own profile,
+/// where `routing.usecase.set` keeps it.
+fn zone_profile(profile: AiccSchedulerProfile, locked: bool) -> AiccRouteOverlay {
+    let usecase = AiccLogicalNodeOverlay {
+        policy: Some(AiccPolicyConfig {
+            profile: Some(LockedValue {
+                value: profile,
+                locked,
+            }),
+            ..AiccPolicyConfig::default()
+        }),
+        ..AiccLogicalNodeOverlay::default()
+    };
+    AiccRouteOverlay {
+        logical_tree: BTreeMap::from([(
+            "image".to_string(),
+            AiccLogicalNodeOverlay {
+                children: BTreeMap::from([("txt2img".to_string(), usecase)]),
+                ..AiccLogicalNodeOverlay::default()
+            },
+        )]),
+        ..AiccRouteOverlay::default()
+    }
+}
+
+#[test]
+fn a_usecase_profile_decides_only_the_default_route_and_strict_local_drops_a_cloud_choice() {
+    let registry = registry(
+        &[inventory("a", &["flux"]), inventory("local", &["sd"])],
+        &[("flux", "flux@a", 1.0), ("sd", "sd@local", 1.0)],
+    );
+    let mut states = runtime(&registry, &[]);
+    states.insert("sd@local".into(), local_state());
+    let engine = |zone: Option<&AiccRouteOverlay>, request: Option<&buckyos_api::RoutePolicy>| {
+        crate::routing::policy::policy_engine_for_route(
+            &registry, USECASE, zone, request, OpenQuota,
+        )
+        .unwrap()
+    };
+    let pick = |policy: &PolicyEngine<OpenQuota>, layers: &UsecaseLayers| {
+        resolve(
+            &Router::new(&registry, policy, &states),
+            layers,
+            &request(),
+            true,
+        )
+        .unwrap()
+    };
+    let cloud_choice = layers(vec![(
+        LayerId::Zone,
+        route(Some(LockedValue::new("flux@a".into())), None),
+    )]);
+
+    // The tree's profile (balanced): a tie, kept in default order.
+    let default = pick(&engine(None, None), &UsecaseLayers::default());
+    assert_eq!(default.decision.selected.exact_model, "flux@a");
+    assert_eq!(default.decision.trace.scheduler_profile, "balanced");
+
+    let local_first = zone_profile(AiccSchedulerProfile::LocalFirst, false);
+    let policy = engine(Some(&local_first), None);
+    let default = pick(&policy, &UsecaseLayers::default());
+    assert_eq!(default.decision.selected.exact_model, "sd@local");
+    assert_eq!(default.decision.trace.scheduler_profile, "local_first");
+    // A model a layer chose is not scored: the profile does not matter.
+    let chosen = pick(&policy, &cloud_choice);
+    assert_eq!(chosen.decision.selected.exact_model, "flux@a");
+
+    // strict_local rejects every Provider that is not local, a chosen one too:
+    // the cell follows the layers below, down to the default route.
+    let strict = zone_profile(AiccSchedulerProfile::StrictLocal, false);
+    let dropped = pick(&engine(Some(&strict), None), &cloud_choice);
+    assert_eq!(dropped.decision.selected.exact_model, "sd@local");
+    let trace = dropped.decision.trace.usecase.as_ref().unwrap();
+    assert_eq!(trace.usecase_source, "default");
+    assert_eq!(trace.skipped_models[0].from, "flux@a");
+    assert_eq!(trace.skipped_models[0].reason, "local_provider_required");
+
+    // A request may pick another profile unless the administrator locked it.
+    let quality = buckyos_api::RoutePolicy {
+        profile: buckyos_api::RoutePolicyProfile::Quality,
+        ..buckyos_api::RoutePolicy::default()
+    };
+    let asked = pick(
+        &engine(Some(&local_first), Some(&quality)),
+        &UsecaseLayers::default(),
+    );
+    assert_eq!(asked.decision.trace.scheduler_profile, "quality_first");
+    let locked = zone_profile(AiccSchedulerProfile::LocalFirst, true);
+    let kept = pick(
+        &engine(Some(&locked), Some(&quality)),
+        &UsecaseLayers::default(),
+    );
+    assert_eq!(kept.decision.trace.scheduler_profile, "local_first");
+    assert_eq!(kept.decision.selected.exact_model, "sd@local");
+}

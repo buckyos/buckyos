@@ -129,6 +129,7 @@ fn create_service_spec_by_app_config(
         model: is_model.then(|| ModelAppSpec {
             demand: app_config.model.as_ref().map(|model| ModelDemand {
                 need_mb: model.need_mb,
+                need_host_mb: model.need_host_mb,
                 device: model.device.clone(),
                 requested_at: model.requested_at,
             }),
@@ -162,11 +163,12 @@ fn create_service_spec_by_service_config(
     }
 }
 
-/// `nodes/<node>/model_runtime/{status,settings}` → the node's model runtime. A node with
-/// no status, or with a document that does not parse, takes no model App.
+/// `nodes/<node>/model_runtime/{status,settings}` and the device's state → the node's model
+/// runtime. A node with no status, or with a document that does not parse, takes no model App.
 fn node_model_runtime(
     status: Option<&String>,
     settings: Option<&String>,
+    device_state: Option<&str>,
     node_id: &str,
 ) -> Option<NodeModelRuntime> {
     let status: buckyos_api::ModelRuntimeStatus = match serde_json::from_str(status?) {
@@ -176,15 +178,18 @@ fn node_model_runtime(
             return None;
         }
     };
-    let enabled = match settings.map(|raw| serde_json::from_str::<buckyos_api::ModelRuntimeSettings>(raw)) {
-        None => true,
-        Some(Ok(settings)) => settings.enabled,
+    let settings = match settings.map(|raw| serde_json::from_str::<buckyos_api::ModelRuntimeSettings>(raw)) {
+        None => None,
+        Some(Ok(settings)) => Some(settings),
         Some(Err(error)) => {
             warn!("skip model runtime of {node_id}: bad settings: {error}");
             return None;
         }
     };
-    Some(NodeModelRuntime { enabled, pools: status.pools })
+    Some(NodeModelRuntime {
+        enabled: buckyos_api::model_node_usable(settings.as_ref(), device_state),
+        pools: status.pools,
+    })
 }
 
 /// Whether a model App instance's node config entry is what its spec asks for now.
@@ -211,6 +216,9 @@ fn model_entry_in_sync(
         .unwrap_or(true)
 }
 
+/// The scheduler's view of the system config. A kernel service's instances are the `kernel.<id>`
+/// entries of the node configs, whatever their node's state; a report
+/// (`services/<id>/instances/<node>`) gives its entry the liveness and is dropped without one.
 pub fn create_scheduler_by_system_config(
     input_config: &HashMap<String, String>,
 ) -> Result<(NodeScheduler, HashMap<String, DeviceInfo>)> {
@@ -354,6 +362,27 @@ pub fn create_scheduler_by_system_config(
                 }
                 scheduler_ctx.add_replica_instance(instance);
             }
+            for (service_id, kernel_config) in node_config.kernel.iter() {
+                scheduler_ctx.add_replica_instance(ReplicaInstance {
+                    spec_id: service_id.clone(),
+                    node_id: node_id.to_string(),
+                    res_limits: HashMap::new(),
+                    replica_key: ReplicaKey {
+                        service: ReplicaServiceIdentity::System {
+                            service_id: buckyos_api::SystemServiceId::parse(service_id)
+                                .map_err(anyhow::Error::msg)?,
+                        },
+                        node_id: node_id.to_string(),
+                    },
+                    last_update_time: 0,
+                    state: InstanceState::from(kernel_config.target_state.clone()),
+                    service_ports: kernel_config
+                        .service_sepc
+                        .spec_config
+                        .to_service_ports_config(),
+                    model: None,
+                });
+            }
         }
         //add instance
         // services/$server_name/instances/$node_id
@@ -396,6 +425,7 @@ pub fn create_scheduler_by_system_config(
         node.model_runtime = node_model_runtime(
             input_config.get(&buckyos_api::model_runtime_status_key(&node.id)),
             input_config.get(&buckyos_api::model_runtime_settings_key(&node.id)),
+            device_list.get(&node.id).and_then(|device| device.state.as_deref()),
             &node.id,
         );
     }
@@ -417,8 +447,10 @@ pub fn create_scheduler_by_system_config(
                     target.last_update_time = instance.last_update_time;
                 }
             }
-        } else {
+        } else if scheduler_ctx.replica_instances.contains_key(&instance.replica_key) {
             scheduler_ctx.add_replica_instance(instance);
+        } else {
+            info!("skip report of {}: not placed there", instance.replica_key);
         }
     }
 
@@ -3227,7 +3259,12 @@ fn update_managed_sn_ai_provider(
     Ok(actions)
 }
 
+/// One scheduler round at a time in this process: the main loop, the install executor's round
+/// and `refresh_rbac` each read the config, plan and write it back without a CAS.
+static SCHEDULE_ROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) async fn refresh_rbac() -> Result<SchedulerRefreshRbacResponse> {
+    let _round = SCHEDULE_ROUND.lock().await;
     let buckyos_api_runtime = get_buckyos_api_runtime()?;
     let system_config_client = buckyos_api_runtime.get_system_config_client().await?;
     let input_system_config = load_scheduler_input_config(&system_config_client).await?;
@@ -3332,6 +3369,10 @@ fn is_model_action(action: &SchedulerAction, scheduler_ctx: &NodeScheduler) -> b
         .is_some_and(|spec| spec.model.is_some())
 }
 
+fn generic_specs(specs: &HashMap<String, ServiceSpec>) -> HashMap<&String, ServiceSpec> {
+    specs.iter().map(|(id, spec)| (id, spec.generic_part())).collect()
+}
+
 pub(crate) async fn build_schedule_plan(
     input_system_config: &HashMap<String, String>,
     is_boot: bool,
@@ -3405,7 +3446,7 @@ pub(crate) async fn build_schedule_plan(
         if scheduler_ctx.nodes != last_schedule_snapshot.nodes {
             need_update_rbac = true;
             need_update_gateway_node_list = scheduler_ctx.nodes.keys().cloned().collect();
-        } else if scheduler_ctx.specs != last_schedule_snapshot.specs
+        } else if generic_specs(&scheduler_ctx.specs) != generic_specs(&last_schedule_snapshot.specs)
             || scheduler_ctx.users != last_schedule_snapshot.users
         {
             need_update_rbac = true;
@@ -3484,6 +3525,7 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
         }
 
         tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+        let _round = SCHEDULE_ROUND.lock().await;
         loop_step += 1;
         info!("schedule loop step:{}.", loop_step);
         let buckyos_api_runtime = get_buckyos_api_runtime().unwrap();

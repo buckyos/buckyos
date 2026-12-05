@@ -416,6 +416,13 @@ impl AiccHandler for AiccService {
                 })?;
             let target = super::inference::UsecaseTarget::parse(&request.target)?;
             let zone = matches!(target, super::inference::UsecaseTarget::Zone);
+            let profile = request.profile.is_some()
+                || request.clear.contains(&buckyos_api::UsecaseField::Profile);
+            if profile && !zone {
+                return Err(invalid_request(
+                    "only the zone target sets a usecase's scheduler profile",
+                ));
+            }
             let route = buckyos_api::AiccUsecaseRoute {
                 model: request.model.clone(),
                 on_unavailable: request.on_unavailable.clone(),
@@ -426,6 +433,9 @@ impl AiccHandler for AiccService {
                 .await?;
             if zone {
                 let caller = self.authorize(&ctx, "write", RESOURCE_SETTINGS).await?;
+                if profile {
+                    inference.validate_usecase_profile(&request).await?;
+                }
                 let usecase = request.usecase.clone();
                 let snapshot = self
                     .mutate_settings(&caller, Some(request.revision), move |settings| {

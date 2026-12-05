@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
-import { FitLines } from '../../app/ai-center/components/models/local-format'
+import { FitLines, unavailableText } from '../../app/ai-center/components/models/local-format'
 import { BACKEND_LABELS } from '../../app/ai-center/datamodel/local-models'
 import { submit, toInstallerError, type InstallerCallError } from './rpc'
 import { isSatisfied, modelDiskShort, modelNoFit, modelOwnIssue, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
@@ -16,7 +16,8 @@ const READY_INSTALLS = new Set(['OFFLINE_READY', 'CONTENT_DOWNLOAD_REQUIRED'])
  * A model App (§4.12): what still downloads, free disk, the inference engine (chosen in the model page, else the
  * recommended one), how it fits each node and its license. Nothing to configure: a model exposes nothing and mounts
  * nothing. A model that fits no node can still be installed after a second confirmation (P4: warn, don't block); too
- * little disk for what still downloads (the backend's `(disk_full)`) blocks.
+ * little disk for what still downloads (the backend's `(disk_full)`), no engine for it on any node (`(no_engine)`) and
+ * another quantization of it installed (`(model_variant_installed)`) block, each said in words.
  */
 export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
   pkg: InspectedPackage
@@ -43,8 +44,11 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
   const total = model?.size_bytes
   const engine = model?.engine
   const diskShort = modelDiskShort(inspection)
-  const issues = [...(inspection.status.target_issues ?? []), ...(inspection.status.config_issues ?? [])].filter(issue => !modelOwnIssue(inspection, issue))
-  const blocked = diskShort || issues.length > 0 || !READY_INSTALLS.has(inspection.status.readiness.install) || packageBlockers(inspection).length > 0
+  const noEngine = model?.no_engine?.length ? model.no_engine : null
+  const variantInstalled = model?.variant_installed ?? null
+  const issues = [...inspection.status.target_issues ?? [], ...(inspection.status.config_issues ?? [])].filter(issue => !modelOwnIssue(inspection, issue))
+  const blocked = diskShort || noEngine !== null || variantInstalled !== null || issues.length > 0
+    || !READY_INSTALLS.has(inspection.status.readiness.install) || packageBlockers(inspection).length > 0
   const noFit = modelNoFit(inspection)
 
   const install = async () => {
@@ -111,6 +115,20 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
         <Notice tone="danger" testId="app-installer-model-disk-short">
           {t('appInstaller.model.diskShort', undefined, { size: formatBytes(size ?? null, locale), free: formatBytes(model?.disk_free_bytes ?? inspection.size?.limit_bytes ?? null, locale) })}
         </Notice>
+      ) : null}
+      {noEngine ? (
+        <Notice tone="danger" testId="app-installer-model-no-engine" title={t('appInstaller.model.noEngine')}>
+          <ul className="list-disc space-y-1 ps-4">
+            {noEngine.map((option, index) => <li key={index}>{t('appInstaller.model.noEngineOn', undefined, {
+              engine: option.engine_name || option.engine,
+              node: option.node_id,
+              reason: unavailableText(option, t),
+            })}</li>)}
+          </ul>
+        </Notice>
+      ) : null}
+      {variantInstalled ? (
+        <Notice tone="danger" testId="app-installer-model-variant-installed">{t('appInstaller.model.variantInstalled', undefined, { model: variantInstalled.catalog_id, variant: variantInstalled.variant })}</Notice>
       ) : null}
       {issues.length ? (
         <div data-testid="app-installer-blocking-reason" className="space-y-2">

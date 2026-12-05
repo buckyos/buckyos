@@ -6,9 +6,10 @@ use buckyos_api::{
     deploy_options, engine_desc, engines_for, estimate_need_mb, DeployVariant, LmDeployOption, LmDeployOptionsRequest,
     LmDeployOptionsResult, LmDeployPrepareRequest, LmDeployPrepareResult, fit_class, Availability, AppId, LmCatalogEntry,
     LmCatalogResult, LmDeviceSetRequest, LmEngineListResult, LmEngineProtocolView, LmEngineSelectRequest,
-    LmEngineView, LmHardwareResult, LmModelEntry, LmModelListResult, LmModelRef, LmModelSetRequest,
-    LmModelSetResult, LmModelSettingsView, LmModelState, LmNodeEngines, LmNodeFit, LmNodeHardware, LmNodeQuery,
-    LmWaitInfo, LoadPolicy, ModelCatalogRef, ModelEntrySettings, ModelMode, PoolKind, BACKEND_CPU, BACKEND_CUDA,
+    LmDeployState, LmDeployView, LmEngineView, LmHardwareResult, LmModelEntry, LmModelListResult, LmModelRef,
+    LmModelSetRequest, LmModelSetResult, LmModelSettingsView, LmModelState, LmNodeEngines, LmNodeFit, LmNodeHardware,
+    LmNodeQuery, LmWaitInfo, LoadPolicy, ModelCatalogRef, ModelEntrySettings, ModelFailure, ModelMode,
+    ModelNodeReport, ModelNodeState, PoolKind, BACKEND_CPU, BACKEND_CUDA,
     BACKEND_METAL, BACKEND_ROCM, BACKEND_VULKAN, DEVICE_AUTO, ENGINES, LOCAL_MODELS_AICC_INSTANCE,
     MODEL_IDLE_EXIT_MIN_SECS, POOL_MEM,
 };
@@ -29,8 +30,21 @@ impl LocalModels {
         }
     }
 
+    /// Settings of a node are written only on the node this service runs on (model Apps go nowhere else).
+    fn own_node(&self, node_id: &str) -> Result<String, LmError> {
+        if node_id == self.config.node_id {
+            Ok(node_id.to_string())
+        } else {
+            Err(LmError::Invalid(format!("local models run only on {}, not on {node_id}", self.config.node_id)))
+        }
+    }
+
     async fn node_hardware(&self, node: &str) -> Result<LmNodeHardware, LmError> {
-        let settings = self.ensure_node_settings(node).await?;
+        let settings = if node == self.config.node_id {
+            self.ensure_node_settings(node).await?
+        } else {
+            self.cp.runtime_settings(node).await?.unwrap_or_default()
+        };
         let status = self.cp.runtime_status(node).await?;
         Ok(LmNodeHardware { node_id: node.to_string(), status, settings })
     }
@@ -40,7 +54,7 @@ impl LocalModels {
         for node in self.nodes_for(&query).await? {
             nodes.push(self.node_hardware(&node).await?);
         }
-        Ok(LmHardwareResult { nodes })
+        Ok(LmHardwareResult { nodes, model_node: self.config.node_id.clone() })
     }
 
     pub async fn engine_list(&self, query: LmNodeQuery) -> Result<LmEngineListResult, LmError> {
@@ -78,7 +92,7 @@ impl LocalModels {
     }
 
     pub async fn engine_select(&self, req: LmEngineSelectRequest) -> Result<LmNodeHardware, LmError> {
-        let node = self.nodes_for(&LmNodeQuery { node_id: Some(req.node_id.clone()) }).await?.remove(0);
+        let node = self.own_node(&req.node_id)?;
         if engine_desc(&req.engine).is_none() {
             return Err(LmError::Invalid(format!("unknown engine `{}`", req.engine)));
         }
@@ -100,13 +114,14 @@ impl LocalModels {
         }
         if req.detect {
             settings.detect_seq += 1;
+            settings.detect_engine = Some(req.engine.clone());
         }
         self.cp.put_runtime_settings(&node, &settings, false).await?;
         self.node_hardware(&node).await
     }
 
     pub async fn device_set(&self, req: LmDeviceSetRequest) -> Result<LmNodeHardware, LmError> {
-        let node = self.nodes_for(&LmNodeQuery { node_id: Some(req.node_id.clone()) }).await?.remove(0);
+        let node = self.own_node(&req.node_id)?;
         let mut settings = self.ensure_node_settings(&node).await?;
         if let Some(pool) = &req.pool {
             if let Some(status) = self.cp.runtime_status(&node).await? {
@@ -204,7 +219,7 @@ impl LocalModels {
             let fits = snap
                 .statuses
                 .iter()
-                .filter(|(_, s)| s.enabled)
+                .filter(|(node, _)| snap.usable.contains(*node))
                 .map(|(node, status)| LmNodeFit {
                     node_id: node.clone(),
                     fit: fit_class(&buckyos_api::pool_caps(status), need_mb, DEVICE_AUTO),
@@ -280,6 +295,7 @@ impl LocalModels {
                 },
             }
         });
+        let deploy = report.zip(inst).and_then(|(r, i)| deploy_view(r, &i.node_id));
         let served_name = section.map(|m| m.served_name.clone()).unwrap_or_default();
         let entry_settings = {
             let s = self.settings();
@@ -326,6 +342,7 @@ impl LocalModels {
             },
             waiting,
             shadowed,
+            deploy,
         }
     }
 
@@ -420,6 +437,7 @@ impl LocalModels {
                 if engine_changed || req.ctx_size.is_some_and(|c| c != section.ctx_size) {
                     if let Some(meta) = &meta {
                         model.need_mb = meta.need_mb(model.ctx_size);
+                        model.need_host_mb = 0;
                     }
                 }
                 // The engine runs with the settings it was started with: a loaded model is unloaded.
@@ -516,9 +534,21 @@ impl LocalModels {
             let rt = st.models.entry(spec.app_id.clone()).or_default();
             rt.manual = false;
             rt.reload_after_stop = false;
+            // A keep_loaded model that failed is not asked for again when its backoff ends.
+            rt.backoff_until = 0;
         }
         self.write_running(&spec.key, false).await?;
         log::info!("{}: unloaded by an administrator", served_name_of(spec));
         self.served_entry(&req.app_id).await
     }
+}
+
+/// The node's deploy of a model while it is under way, or after it failed.
+fn deploy_view(report: &ModelNodeReport, node_id: &str) -> Option<LmDeployView> {
+    let (state, progress, reason) = match (report.state, report.failure) {
+        (ModelNodeState::Deploying, _) => (LmDeployState::Deploying, report.deploying.clone(), None),
+        (ModelNodeState::Failed, Some(ModelFailure::Deploy)) => (LmDeployState::Failed, None, report.reason.clone()),
+        _ => return None,
+    };
+    Some(LmDeployView { node_id: node_id.to_string(), state, progress, reason })
 }

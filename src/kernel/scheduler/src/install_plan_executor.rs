@@ -55,6 +55,30 @@ fn carried_model_section(
     current_spec.and_then(|spec| spec.model.clone())
 }
 
+/// An installed model App's spec written field by field, all but `model`: local-models writes
+/// that section at any time, and the commit's only CAS is on the registry (the cancel fence).
+fn spec_fields_but_model(
+    current: &AppServiceSpec,
+    spec: &AppServiceSpec,
+) -> Result<HashMap<String, Option<serde_json::Value>>> {
+    let fields = |spec: &AppServiceSpec| {
+        serde_json::to_value(spec)
+            .and_then(serde_json::from_value::<serde_json::Map<String, serde_json::Value>>)
+            .map_err(rpc_error)
+    };
+    let mut paths: HashMap<_, _> = fields(current)?
+        .into_iter()
+        .map(|(field, _)| (field, None))
+        .collect();
+    paths.extend(
+        fields(spec)?
+            .into_iter()
+            .map(|(field, value)| (field, Some(value))),
+    );
+    paths.remove("model");
+    Ok(paths)
+}
+
 fn execution_owns_installation(
     execution: &InstallPlanExecutionRecord,
     spec: &AppServiceSpec,
@@ -366,9 +390,14 @@ impl SchedulerServer {
         record.error = Some(error);
         record.updated_at = buckyos_get_unix_timestamp();
         if record.commit_point.is_committed() {
-            if let Some((spec_path, spec_revision, mut installed)) =
-                self.load_current_deployment(&record).await?
-            {
+            let mut conflict = None;
+            for _ in 0..MAX_CAS_RETRIES {
+                let Some((spec_path, spec_revision, mut installed)) =
+                    self.load_current_deployment(&record).await?
+                else {
+                    conflict = None;
+                    break;
+                };
                 let (current, current_revision) = self.load_execution(&record.key).await?;
                 if current_revision != revision {
                     return Ok(current);
@@ -386,11 +415,17 @@ impl SchedulerServer {
                         KVAction::Update(serialize(&installed)?),
                     ),
                 ]);
-                self.system_config_client
+                match self
+                    .system_config_client
                     .exec_tx(actions, Some((spec_path, spec_revision)))
                     .await
-                    .map_err(rpc_error)?;
-                return Ok(record);
+                {
+                    Ok(_) => return Ok(record),
+                    Err(error) => conflict = Some(error),
+                }
+            }
+            if let Some(error) = conflict {
+                return Err(rpc_error(error));
             }
         }
         self.update_execution(path, &record, revision).await?;
@@ -426,45 +461,52 @@ impl SchedulerServer {
         key: &InstallPlanExecutionKey,
     ) -> Result<InstallPlanExecutionRecord> {
         let path = key.storage_key();
-        let (mut record, record_revision) = self.load_execution(key).await?;
-        let install_record_path = install_record_key(
-            &record.plan.owner_user_id,
-            record.plan.app_instance_id.app_id(),
-        );
-        let Some((spec_path, spec_revision, mut install_record)) =
-            self.load_current_deployment(&record).await?
-        else {
-            return self
-                .fail_superseded_execution(record, record_revision)
-                .await;
-        };
-        let (current, current_revision) = self.load_execution(key).await?;
-        if current_revision != record_revision
-            || matches!(
-                current.state,
-                InstallPlanExecutionState::Completed | InstallPlanExecutionState::Canceled
-            )
-        {
-            return Ok(current);
+        let mut conflict = None;
+        for _ in 0..MAX_CAS_RETRIES {
+            let (mut record, record_revision) = self.load_execution(key).await?;
+            let install_record_path = install_record_key(
+                &record.plan.owner_user_id,
+                record.plan.app_instance_id.app_id(),
+            );
+            let Some((spec_path, spec_revision, mut install_record)) =
+                self.load_current_deployment(&record).await?
+            else {
+                return self
+                    .fail_superseded_execution(record, record_revision)
+                    .await;
+            };
+            let (current, current_revision) = self.load_execution(key).await?;
+            if current_revision != record_revision
+                || matches!(
+                    current.state,
+                    InstallPlanExecutionState::Completed | InstallPlanExecutionState::Canceled
+                )
+            {
+                return Ok(current);
+            }
+            install_record.state = InstallRecordState::Installed;
+            install_record.updated_at = buckyos_get_unix_timestamp();
+            install_record.last_error = None;
+            record.state = InstallPlanExecutionState::Completed;
+            record.error = None;
+            record.commit_point = InstallPlanCommitPoint::NodeConfigPublished;
+            record.updated_at = install_record.updated_at;
+            let mut actions = HashMap::new();
+            actions.insert(path.clone(), KVAction::Update(serialize(&record)?));
+            actions.insert(
+                install_record_path,
+                KVAction::Update(serialize(&install_record)?),
+            );
+            match self
+                .system_config_client
+                .exec_tx(actions, Some((spec_path, spec_revision)))
+                .await
+            {
+                Ok(_) => return Ok(record),
+                Err(error) => conflict = Some(error),
+            }
         }
-        install_record.state = InstallRecordState::Installed;
-        install_record.updated_at = buckyos_get_unix_timestamp();
-        install_record.last_error = None;
-        record.state = InstallPlanExecutionState::Completed;
-        record.error = None;
-        record.commit_point = InstallPlanCommitPoint::NodeConfigPublished;
-        record.updated_at = install_record.updated_at;
-        let mut actions = HashMap::new();
-        actions.insert(path.clone(), KVAction::Update(serialize(&record)?));
-        actions.insert(
-            install_record_path,
-            KVAction::Update(serialize(&install_record)?),
-        );
-        self.system_config_client
-            .exec_tx(actions, Some((spec_path, spec_revision)))
-            .await
-            .map_err(rpc_error)?;
-        Ok(record)
+        Err(rpc_error(conflict.unwrap()))
     }
 
     async fn execute_install_plan(
@@ -725,10 +767,12 @@ impl SchedulerServer {
             );
             actions.insert(
                 spec_key,
-                if current_spec.is_some() {
-                    KVAction::Update(serialize(&spec)?)
-                } else {
-                    KVAction::Create(serialize(&spec)?)
+                match &current_spec {
+                    Some((current, _)) if spec.app_doc.get_app_type() == AppType::Model => {
+                        KVAction::SetByJsonPath(spec_fields_but_model(current, &spec)?)
+                    }
+                    Some(_) => KVAction::Update(serialize(&spec)?),
+                    None => KVAction::Create(serialize(&spec)?),
                 },
             );
             actions.insert(

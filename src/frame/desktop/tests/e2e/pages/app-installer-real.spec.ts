@@ -395,7 +395,7 @@ test.describe('phone', () => {
 const MODEL_DID = 'did:bns:qwen3-5-27b-q4-k-m.buckyos'
 const GiB = 1024 ** 3
 const LLAMA = { engine: 'llama.cpp', display_name: 'llama.cpp', backend: 'cuda', chosen: true }
-const modelInfo = (fit: string, extra: { need_mb?: number; disk_free_bytes?: number; download_bytes?: number; engine?: Record<string, unknown> } = {}) => ({
+const modelInfo = (fit: string, extra: { need_mb?: number; disk_free_bytes?: number; download_bytes?: number; engine?: Record<string, unknown>; no_engine?: Record<string, unknown>[]; variant_installed?: Record<string, unknown> } = {}) => ({
   size_bytes: 16.7 * GiB, download_bytes: 16.7 * GiB, disk_free_bytes: 120 * GiB, catalog: { driver: 'qwen', id: 'qwen3.5-27b' }, variant: 'q4_k_m', engine: LLAMA,
   license: { name: 'Apache-2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' }, need_mb: 18200, ...extra,
   fits: [{ node_id: 'ood1', fit, need_mb: extra.need_mb ?? 18200 }],
@@ -454,6 +454,59 @@ test('a model App: size, free disk, engine, fit and license, no options; install
   expect(submit.sessionToken).toBe('sudo-token')
   expect(submit.params.approved_plan_fingerprint).toBe('planfp:model')
   expect(submit.params.install_params).toBeUndefined()
+})
+
+// The backend's issue text ends with the code; what the page says comes from `model.no_engine` / `model.variant_installed`.
+const NO_ENGINE_ISSUE = 'no engine can run this model on any device of this Zone: mlx on ood1: platform darwin-arm64, mlx on node2: os_version 26.2, test-engine on ood1: engine_outdated 1.1.0, llama.cpp on ood1: engine_unusable: CUDA 12.4 needs driver 550, this one is 535 (no_engine)'
+const VARIANT_ISSUE = 'qwen3.5-27b is installed already as qwen3-5-27b-q8-0.buckyos.bns.did (variant q8_0): one variant of a model per Zone; uninstall it first (model_variant_installed)'
+const noEngineOption = (engine: string, engine_name: string, node_id: string, why: Record<string, unknown>) => ({
+  engine, engine_name, app_did: MODEL_DID, app_id: 'qwen3-5-27b-q4-k-m', variant: 'q4_k_m', format: engine === 'mlx' ? 'mlx' : 'gguf', node_id,
+  fit: 'fits', need_mb: 18200, size_bytes: 16.7 * GiB, engine_download_bytes: 0, available: false, recommended: false, ...why,
+})
+const NO_ENGINE = [
+  noEngineOption('mlx', 'MLX (mlx-serve)', 'ood1', { unavailable: 'platform', requires: 'darwin-arm64' }),
+  noEngineOption('mlx', 'MLX (mlx-serve)', 'node2', { unavailable: 'os_version', requires: '26.2' }),
+  noEngineOption('test-engine', 'test-engine', 'ood1', { unavailable: 'engine_outdated', requires: '1.1.0' }),
+  noEngineOption('llama.cpp', 'llama.cpp', 'ood1', { unavailable: 'engine_unusable', detail: 'CUDA 12.4 needs driver 550, this one is 535' }),
+]
+const VARIANT_INSTALLED = { catalog_id: 'qwen3.5-27b', app_id: 'qwen3-5-27b-q8-0', variant: 'q8_0' }
+
+test('a model App no engine can run, or another quantization of which is installed, says why in words and is not installed', async ({ page }, testInfo) => {
+  const blocked = (issue: string, model: Parameters<typeof modelInfo>[1]) => modelInspection(modelInfo('gpu', model), {
+    status: { target_issues: [issue], readiness: { ...ready, target: 'NOT_READY', install: 'UNSUPPORTED_TARGET' } },
+  })
+  let current = blocked(NO_ENGINE_ISSUE, { no_engine: NO_ENGINE })
+  await realInstaller(page, call => {
+    if (call.method === 'apps.inspect') return current
+    throw new Error(`unexpected ${call.method}`)
+  }, { identifier: MODEL_DID })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  const noEngine = page.getByTestId('app-installer-model-no-engine')
+  await expect(noEngine).toContainText('No engine can run this model on any device of this Zone.')
+  await expect(noEngine.getByRole('listitem')).toHaveText([
+    'MLX (mlx-serve) on ood1: Needs a Mac with Apple silicon.',
+    'MLX (mlx-serve) on node2: Needs macOS 26.2 or later.',
+    'test-engine on ood1: Needs a newer engine package: ext-model-loader 1.1.0 or later (Settings › Extension tools).',
+    'llama.cpp on ood1: Can’t run on this device: CUDA 12.4 needs driver 550, this one is 535',
+  ])
+  await expect(page.getByText('(no_engine)')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-model-install')).toBeDisabled()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+  await page.screenshot({ path: testInfo.outputPath('model-installer-phone-no-engine.png'), fullPage: true })
+
+  current = blocked(VARIANT_ISSUE, { variant_installed: VARIANT_INSTALLED })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-model-variant-installed')).toHaveText('The q8_0 quantization of qwen3.5-27b is installed already, and a Zone keeps one quantization of a model. Delete it in AI Center › Models first.')
+  await expect(page.getByText('(model_variant_installed)')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-model-install')).toBeDisabled()
+
+  // Without the data the code only picks the issue: its text stays, and it still blocks.
+  current = blocked(VARIANT_ISSUE, {})
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-blocking-reason')).toHaveText(VARIANT_ISSUE)
+  await expect(page.getByTestId('app-installer-model-variant-installed')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-model-install')).toBeDisabled()
 })
 
 test('a model App that fits no node warns and asks again; too little disk blocks', async ({ page }, testInfo) => {

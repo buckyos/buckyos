@@ -23,9 +23,11 @@ use buckyos_api::{
     ext_tools_platform_of_device, ext_tools_sort_versions, ext_tools_sub_pkg_errors, ext_tools_version_newer, get_buckyos_api_runtime,
     AgentInstallState, AppDoc, AppId, AppType, ExtToolsCatalogEntry, ExtToolsDesired, ExtToolsEnableRequest, ExtToolsManifest,
     ExtToolsNodeStatus, ExtToolsOnlineRequest, ExtToolsPlan, PikgActorKind, PikgApprover, PikgStagingPurpose, RepoListFilter, EXT_TOOLS_DESIRED_PREFIX,
-    EXT_TOOLS_MANIFEST_FILE,
+    EXT_MODEL_LOADER_PACKAGE_ID, EXT_TOOLS_MANIFEST_FILE,
 };
+use buckyos_api::SystemConfigClient;
 use name_lib::{DeviceInfo, DID};
+use named_store::NamedDataMgr;
 use ndn_lib::{load_named_obj_and_verify, FileObject, NamedObject, ObjId};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,7 +178,7 @@ fn catalog_json(entries: &[ExtToolsCatalogEntry]) -> Vec<Value> {
 
 /// The release's seed on this node: `$BUCKYOS_ROOT/bin/ext-tools`. Every node carries its own; this one stands for what
 /// the release ships.
-fn seed_entries() -> Vec<ExtToolsCatalogEntry> {
+pub(crate) fn seed_entries() -> Vec<ExtToolsCatalogEntry> {
     let dir = buckyos_kit::get_buckyos_root_dir().join(EXT_TOOLS_PIN_DIR);
     match ExtToolsPinFile::load(&dir) {
         Ok(Some(pin)) => pin.catalog_entries(),
@@ -243,7 +245,7 @@ fn online_request_nodes(reports: &BTreeMap<String, ExtToolsNodeStatus>, id: &str
 }
 
 /// The desired record `set_desired` writes for one package of a plan; `None`: what is there already says it.
-fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDesired>, decision: Option<PikgVersionDecision>, by: &PikgApprover, now: u64) -> Option<ExtToolsDesired> {
+pub(crate) fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDesired>, decision: Option<PikgVersionDecision>, by: &PikgApprover, now: u64) -> Option<ExtToolsDesired> {
     let unchanged = old.is_some_and(|d| d.enabled && d.app_id == entry.app_id && d.pikg_digest == entry.pikg_digest && d.content_id == entry.content_id);
     if unchanged && decision == Some(PikgVersionDecision::Satisfied) {
         return None;
@@ -271,18 +273,18 @@ fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDesired>, deci
 }
 
 /// What an import would do, before it does it: the dialog shows this and asks.
-struct ImportPreview {
-    entry: ExtToolsCatalogEntry,
+pub(crate) struct ImportPreview {
+    pub entry: ExtToolsCatalogEntry,
     trust: PikgTrust,
     /// The same version of the same AppId is in the Repo already.
-    in_repo: Option<ExtToolsCatalogEntry>,
-    rejection: Option<PikgVersionRejection>,
+    pub in_repo: Option<ExtToolsCatalogEntry>,
+    pub rejection: Option<PikgVersionRejection>,
     /// Other publishers whose package has the same id, in the Repo, in the seed or enabled.
     conflicts: Vec<Value>,
-    enable_plan: ExtToolsPlan,
+    pub enable_plan: ExtToolsPlan,
 }
 
-fn import_preview(entry: ExtToolsCatalogEntry, trust: PikgTrust, catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>) -> ImportPreview {
+pub(crate) fn import_preview(entry: ExtToolsCatalogEntry, trust: PikgTrust, catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>) -> ImportPreview {
     let id = entry.manifest.id.clone();
     let in_repo = catalog.iter().find(|e| !e.seed && e.app_id == entry.app_id && e.manifest.version == entry.manifest.version).cloned();
     let rejection = in_repo.as_ref().and_then(|existing| {
@@ -332,10 +334,59 @@ impl ImportPreview {
 }
 
 #[derive(Debug, Default)]
-struct DesiredState {
-    records: BTreeMap<String, ExtToolsDesired>,
+pub(crate) struct DesiredState {
+    pub records: BTreeMap<String, ExtToolsDesired>,
     /// Records that do not read, by id: left alone everywhere (nodes keep what they have) and shown as they are.
-    errors: BTreeMap<String, String>,
+    pub errors: BTreeMap<String, String>,
+}
+
+/// What can be enabled: the Repo's, then the seed's.
+pub(crate) async fn enableable_entries() -> Result<Vec<ExtToolsCatalogEntry>, RPCErrors> {
+    let repo = get_buckyos_api_runtime()?.get_repo_client().await.map_err(reason)?;
+    let records = repo.list(Some(RepoListFilter { status: Some("pinned".to_string()), ..Default::default() })).await?;
+    let mut entries: Vec<ExtToolsCatalogEntry> = records.iter().filter_map(|record| catalog_entry(&record.content_id, &record.meta)).collect();
+    entries.extend(seed_entries());
+    Ok(entries)
+}
+
+pub(crate) async fn desired_state_in(client: &SystemConfigClient) -> DesiredState {
+    let prefix = EXT_TOOLS_DESIRED_PREFIX.trim_end_matches('/');
+    let ids = client.list(prefix).await.map_err(reason).unwrap_or_default();
+    let mut state = DesiredState::default();
+    for id in ids {
+        let read = client.get(&ext_tools_desired_key(&id)).await.map_err(|e| e.to_string());
+        match read.and_then(|value| serde_json::from_str::<ExtToolsDesired>(&value.value).map_err(|e| e.to_string())) {
+            Ok(desired) => {
+                state.records.insert(id, desired);
+            }
+            Err(error) => {
+                log::warn!("ext_tools: {} does not read: {error}", ext_tools_desired_key(&id));
+                state.errors.insert(id, error);
+            }
+        }
+    }
+    state
+}
+
+/// Puts an extension package whose PIKG FileObject `staged_id` is in `store` into the Repo, byte for byte, with what the
+/// catalog reads (manifest, digest, AppId, rule 3 as imported). Returns the Repo's content id.
+pub(crate) async fn publish_ext_tools_pikg(
+    store: &NamedDataMgr,
+    staged_id: &ObjId,
+    reader: &PikgReader,
+    manifest: &ExtToolsManifest,
+    record: &PikgInstallRecord,
+) -> Result<ObjId, RPCErrors> {
+    let object = store.get_object(staged_id).await.map_err(reason)?;
+    let mut file: FileObject = load_named_obj_and_verify(staged_id, &object).map_err(reason)?;
+    file.name = format!("{}.pikg", record.app_id);
+    crate::app_installer::AppInstaller::published_pikg_meta(&mut file, &reader.inspection().app_doc, &reader.inspection().app_doc_object_id);
+    ext_tools_file_meta(&mut file, manifest, reader.pikg_digest());
+    ext_tools_record_meta(&mut file, record);
+    let (file_id, file_body) = file.gen_obj_id();
+    store.put_object(&file_id, &file_body).await.map_err(reason)?;
+    let repo = get_buckyos_api_runtime()?.get_repo_client().await.map_err(reason)?;
+    repo.store(&file_id.to_string()).await
 }
 
 impl ControlPanelServer {
@@ -369,38 +420,13 @@ impl ControlPanelServer {
         Ok(RPCResponse::new(RPCResult::Success(json!({"ok": true, "id": id, "item": item, "request_ms": request_ms, "nodes": nodes})), req.seq))
     }
 
-    /// What the Repo has published.
-    pub(crate) async fn ext_tools_catalog_entries(&self) -> Result<Vec<ExtToolsCatalogEntry>, RPCErrors> {
-        let repo = get_buckyos_api_runtime()?.get_repo_client().await.map_err(reason)?;
-        let records = repo.list(Some(RepoListFilter { status: Some("pinned".to_string()), ..Default::default() })).await?;
-        Ok(records.iter().filter_map(|record| catalog_entry(&record.content_id, &record.meta)).collect())
-    }
-
-    /// What can be enabled: the Repo's, then the seed's.
     async fn ext_tools_enableable(&self) -> Result<Vec<ExtToolsCatalogEntry>, RPCErrors> {
-        let mut entries = self.ext_tools_catalog_entries().await?;
-        entries.extend(seed_entries());
-        Ok(entries)
+        enableable_entries().await
     }
 
     async fn ext_tools_desired(&self) -> Result<DesiredState, RPCErrors> {
         let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
-        let prefix = EXT_TOOLS_DESIRED_PREFIX.trim_end_matches('/');
-        let ids = client.list(prefix).await.map_err(reason).unwrap_or_default();
-        let mut state = DesiredState::default();
-        for id in ids {
-            let read = client.get(&ext_tools_desired_key(&id)).await.map_err(|e| e.to_string());
-            match read.and_then(|value| serde_json::from_str::<ExtToolsDesired>(&value.value).map_err(|e| e.to_string())) {
-                Ok(desired) => {
-                    state.records.insert(id, desired);
-                }
-                Err(error) => {
-                    log::warn!("ext_tools: {} does not read: {error}", ext_tools_desired_key(&id));
-                    state.errors.insert(id, error);
-                }
-            }
-        }
-        Ok(state)
+        Ok(desired_state_in(&client).await)
     }
 
     /// `ext_tools.catalog`: what can be enabled — by publisher and id, the Repo's versions and the seed's — and what each
@@ -441,8 +467,26 @@ impl ControlPanelServer {
                 }
             }
         }
-        let packages = status_packages(&entries, &desired, &reports);
+        let mut packages = status_packages(&entries, &desired, &reports);
+        let subscription = crate::ext_tools_feed::subscription_status(&client, desired.records.get(EXT_MODEL_LOADER_PACKAGE_ID)).await;
+        for package in packages.iter_mut() {
+            package["subscription"] = if package["id"] == json!(EXT_MODEL_LOADER_PACKAGE_ID) { subscription.clone() } else { Value::Null };
+        }
         Ok(RPCResponse::new(RPCResult::Success(json!({"packages": packages, "nodes": nodes})), req.seq))
+    }
+
+    /// `ext_tools.check_feed`: checks the `local-models` subscription now and applies its ext-model-loader release (a
+    /// failed one is tried again). A failure is not an error here: it is in `subscription.failure`.
+    pub(crate) async fn handle_ext_tools_check_feed(&self, req: RPCRequest, principal: Option<&RpcAuthPrincipal>) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        require_package_actor(principal, PackageChange::PLAN)?;
+        if let Err(error) = crate::ext_tools_feed::check_feed_now().await {
+            log::warn!("ext_tools.check_feed: {error}");
+        }
+        let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+        let desired = desired_state_in(&client).await;
+        let subscription = crate::ext_tools_feed::subscription_status(&client, desired.records.get(EXT_MODEL_LOADER_PACKAGE_ID)).await;
+        Ok(RPCResponse::new(RPCResult::Success(json!({"ok": true, "subscription": subscription})), req.seq))
     }
 
     fn ext_tools_request(req: &RPCRequest) -> Result<(ExtToolsEnableRequest, bool), RPCErrors> {
@@ -635,16 +679,7 @@ impl ControlPanelServer {
             return Ok(RPCResponse::new(RPCResult::Success(result), req.seq));
         }
         let store = self.staging_store.named_store().await?;
-        let object = store.get_object(&staged_id).await.map_err(reason)?;
-        let mut file: FileObject = load_named_obj_and_verify(&staged_id, &object).map_err(reason)?;
-        file.name = format!("{app_id}.pikg");
-        crate::app_installer::AppInstaller::published_pikg_meta(&mut file, &app_doc, &reader.inspection().app_doc_object_id);
-        ext_tools_file_meta(&mut file, &manifest, reader.pikg_digest());
-        ext_tools_record_meta(&mut file, &record);
-        let (file_id, file_body) = file.gen_obj_id();
-        store.put_object(&file_id, &file_body).await.map_err(reason)?;
-        let repo = runtime.get_repo_client().await.map_err(reason)?;
-        let stored: ObjId = repo.store(&file_id.to_string()).await?;
+        let stored = publish_ext_tools_pikg(&store, &staged_id, &reader, &manifest, &record).await?;
         let mut entry = preview.entry.clone();
         entry.content_id = stored.to_string();
         result["ok"] = json!(true);

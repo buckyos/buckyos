@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
@@ -56,7 +56,11 @@ function NameDialog({ title, initial, onSubmit, onClose }: { title: string; init
   )
 }
 
-export function RoutingManagementPage() {
+export function RoutingManagementPage({ pickModel, onPickConsumed }: {
+  /** A local model whose usecases are to be chosen: the cards list the usecases it can serve, with it filled in. */
+  pickModel?: string | null
+  onPickConsumed?: () => void
+} = {}) {
   const { t } = useI18n()
   const api = useRoutingApi()
   const { data: account } = useSWR('aicc-routing-account', fetchCurrentAccount)
@@ -67,6 +71,8 @@ export function RoutingManagementPage() {
   const conflictText = useConflictText()
   const [profile, setProfile] = useState('self')
   const [mode, setMode] = useState<ManagementMode>('cards')
+  const [pick, setPick] = useState(pickModel ?? null)
+  useEffect(() => { if (pickModel) onPickConsumed?.() }, [pickModel, onPickConsumed])
   const [dialog, setDialog] = useState<'create' | 'rename' | 'delete' | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -174,7 +180,7 @@ export function RoutingManagementPage() {
         {deleteError && <p role="alert" className="break-words text-sm" style={{ color: 'var(--aic-ink-error)' }}>{deleteError}</p>}
       </section>
       {mode === 'cards'
-        ? <UsecaseTableView key={view} view={view} groupNames={groupNames} isAdmin={isAdmin} />
+        ? <UsecaseTableView key={view} view={view} groupNames={groupNames} isAdmin={isAdmin} pick={pick ? { model: pick, onDone: () => setPick(null) } : undefined} />
         : <RoutingPage key={view} view={view} groupNames={groupNames} />}
       {(dialog === 'create' || (dialog === 'rename' && group)) && (
         <NameDialog

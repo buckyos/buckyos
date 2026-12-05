@@ -1091,6 +1091,13 @@ impl InferencePort for RuntimeInferencePort {
         RuntimeInferencePort::validate_usecase_route(self, caller, zone, usecase, route).await
     }
 
+    async fn validate_usecase_profile(
+        &self,
+        request: &buckyos_api::RoutingUsecaseSetRequest,
+    ) -> Result<(), RPCErrors> {
+        RuntimeInferencePort::validate_usecase_profile(self, request).await
+    }
+
     async fn coverage_preview(
         &self,
         caller: &AuthorizedCaller,

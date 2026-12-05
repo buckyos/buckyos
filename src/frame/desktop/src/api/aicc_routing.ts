@@ -104,6 +104,9 @@ class RpcRoutingApi implements RoutingApi {
 
 const MOCK_APPS = ['aiworkspace', 'messagehub', 'studio', 'codeassistant']
 
+/** The `routing.usecase.set` requests, for the e2e tests (`window.__mockUsecases.sets()`). */
+const mockSets: UsecaseSetRequest[] = []
+
 class MockRoutingApi implements RoutingApi {
   private readonly store: AICCMgr
 
@@ -125,7 +128,10 @@ class MockRoutingApi implements RoutingApi {
   usecases(query: UsecasesQuery = {}) {
     return this.run((snapshot, viewer) => mockUsecaseWorld().table(snapshot, viewer, { view: query.view, without_provider: query.withoutProvider }))
   }
-  setUsecase(request: UsecaseSetRequest) { return this.run((snapshot, viewer) => mockUsecaseWorld().set(snapshot, viewer, request)) }
+  setUsecase(request: UsecaseSetRequest) {
+    mockSets.push(structuredClone(request))
+    return this.run((snapshot, viewer) => mockUsecaseWorld().set(snapshot, viewer, request))
+  }
   listGroups() { return this.run((_, viewer) => mockUsecaseWorld().listGroups(viewer)) }
   createGroup(name: string, usecases?: UsecaseRoutes) { return this.run((snapshot, viewer) => mockUsecaseWorld().createGroup(snapshot, viewer, { name, usecases })) }
   updateGroup(request: GroupUpdate) { return this.run((snapshot, viewer) => mockUsecaseWorld().updateGroup(snapshot, viewer, request)) }
@@ -150,5 +156,8 @@ class MockRoutingApi implements RoutingApi {
 }
 
 export function createRoutingApi(store: AICCMgr): RoutingApi {
-  return isMockRuntime() ? new MockRoutingApi(store) : new RpcRoutingApi()
+  if (!isMockRuntime()) return new RpcRoutingApi()
+  const hooks = globalThis as { __mockUsecases?: unknown }
+  hooks.__mockUsecases = { sets: () => structuredClone(mockSets) }
+  return new MockRoutingApi(store)
 }

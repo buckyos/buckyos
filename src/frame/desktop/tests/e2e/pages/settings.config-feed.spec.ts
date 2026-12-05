@@ -15,7 +15,6 @@ const KEYGEN_ENTRY = JSON.stringify({
 async function openPage(page: Page) {
   await page.goto('/?scenario=normal')
   await page.getByRole('button', { name: 'Settings', exact: true }).tap()
-  await page.getByPlaceholder('Search settings').fill('Configuration subscription')
   await page.getByRole('button', { name: 'Configuration subscription' }).first().tap()
   const view = page.getByTestId('settings-config-feed-page')
   await expect(view).toBeVisible()
@@ -66,6 +65,43 @@ test('publishers: defaults, add a publisher by pasting the keygen entry, stop tr
   await expect(added).toHaveCount(0)
 })
 
+test('a new publisher starts without a domain and cannot be saved until one is chosen; * warns what it also covers', async ({ page }, testInfo) => {
+  const view = await openPage(page)
+  await view.getByTestId('config-feed-publisher-add').tap()
+  const dialog = page.getByTestId('config-feed-publisher-dialog')
+  await dialog.getByTestId('config-feed-publisher-did').fill('did:web:models.example')
+  await expect(dialog.getByTestId('config-feed-trust-domain-0')).toHaveValue('')
+  await expect(dialog.getByTestId('config-feed-publisher-save')).toBeDisabled()
+  await expect(dialog.getByTestId('config-feed-known-domains').locator('[data-domain="local-models"]')).toContainText('model weights')
+
+  await dialog.getByTestId('config-feed-add-domain-aicc').tap()
+  await expect(dialog.getByTestId('config-feed-trust-domain-0')).toHaveValue('aicc')
+  await expect(dialog.getByTestId('config-feed-any-warning')).toHaveCount(0)
+  await expect(dialog.getByTestId('config-feed-publisher-save')).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Add domain', exact: true }).tap()
+  await expect(dialog.getByTestId('config-feed-trust-domain-1')).toHaveValue('')
+  await expect(dialog.getByTestId('config-feed-publisher-save')).toBeDisabled()
+
+  await dialog.getByTestId('config-feed-add-domain-any').tap()
+  await expect(dialog.getByTestId('config-feed-trust-domain-1')).toHaveValue('*')
+  const warning = dialog.getByTestId('config-feed-any-warning')
+  await expect(warning).toContainText('local-models')
+  await expect(warning).toContainText('pikg')
+  await noHorizontalScroll(warning)
+  await warning.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('config-feed-any-warning-phone.png') })
+  await dialog.getByTestId('config-feed-add-domain-local-models').tap()
+  await expect(dialog.getByTestId('config-feed-trust-domain-2')).toHaveValue('local-models')
+  await expect(warning).not.toContainText('local-models')
+  await expect(warning).toContainText('pikg')
+  await dialog.getByTestId('config-feed-trust-value-1').fill('-1')
+  await expect(warning).toHaveCount(0)
+
+  await dialog.getByTestId('config-feed-publisher-save').tap()
+  await expect(dialog).toHaveCount(0)
+  await expect(view.getByTestId('config-feed-publisher-did:web:models.example')).toContainText('Trust: all domains -1 · aicc 50 · local-models 50')
+})
+
 test('sources: add, refuse a bad address, turn a default off and back', async ({ page }) => {
   const view = await openPage(page)
   const builtin = view.getByTestId('config-feed-source-https://buckyos.org/config_feed')
@@ -95,7 +131,7 @@ test('sources: add, refuse a bad address, turn a default off and back', async ({
 test('AI Center status card fits the phone and names the shadowed official release', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
   await page.getByRole('button', { name: 'AI Center' }).first().tap()
-  await page.getByRole('button', { name: 'Providers', exact: true }).first().tap()
+  await page.getByRole('tab', { name: 'Providers', exact: true }).tap()
   const card = page.getByTestId('aicenter-config-feed')
   await card.scrollIntoViewIfNeeded()
   await expect(card.getByTestId('aicenter-config-feed-shadow')).toContainText('openai Model Driver')
@@ -107,7 +143,7 @@ test('AI Center status card fits the phone and names the shadowed official relea
 test('a default-layer usecase card says where the default tree came from', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
   await page.getByRole('button', { name: 'AI Center' }).first().tap()
-  await page.getByRole('button', { name: 'Routing management', exact: true }).first().tap()
+  await page.getByRole('tab', { name: 'Routing management', exact: true }).tap()
   const chat = page.locator('[data-testid="usecase-row"][data-usecase="llm.chat"]')
   await expect(chat.getByTestId('usecase-source')).toHaveText('Default')
   await expect(chat.getByTestId('usecase-default-tree')).toHaveText('built in, 2026-12-02')

@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Check, Loader2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { isRevisionConflict } from '../../../../api/aicc_routing'
 import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from '../../hooks/use-routing-api'
-import { FALLBACK_LLM, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
+import { usePickableModels, useUsecaseRequirements } from '../../hooks/use-aicc-store'
+import { FALLBACK_LLM, modelServesUsecase, needsAttention, type RoutingUsecasesResponse, type UsecaseRow } from '../../datamodel/usecases'
 import { ExactModelLabel, Segmented, StatusDot } from '../policy/PolicyWidgets'
 import { errorText } from '../policy/policy-labels'
 import { Switch } from '../shared/Switch'
@@ -72,20 +73,30 @@ function FallbackLlmCard({ row, table, isAdmin, groupNames, onOpen, onChanged }:
   )
 }
 
-/** The usecase table of one view with its filter, the fallback LLM and the edit panel. */
-export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
+/** Choosing the usecases of one model (from a local model's "Choose usecases"). */
+export interface UsecasePick {
+  model: string
+  onDone: () => void
+}
+
+/** The usecase table of one view with its filter, the fallback LLM and the edit panel. With `pick`, only the usecases
+ * that model can serve, each opening with it filled in. */
+export function UsecaseTableView({ view, groupNames, isAdmin, onChanged, pick }: {
   view: string
   groupNames: Record<string, string>
   isAdmin: boolean
   /** A layer of the view changed (a group's version moves on). */
   onChanged?: () => void
+  pick?: UsecasePick
 }) {
   const { t } = useI18n()
   const api = useRoutingApi()
   const { data, error, mutate } = useUsecaseTable(view)
   const invalidate = useInvalidateUsecases()
+  const models = usePickableModels()
+  const requirements = useUsecaseRequirements()
   const table = data?.view === view ? data : undefined
-  const [filter, setFilter] = useState<'essential' | 'all' | 'attention'>('essential')
+  const [filter, setFilter] = useState<'essential' | 'all' | 'attention'>(pick ? 'all' : 'essential')
   const [open, setOpen] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ usecase: string; kind: 'saved' | 'conflict' } | null>(null)
   const changed = () => {
@@ -106,9 +117,11 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
     )
   }
 
-  const rows = table.rows.filter((row) => row.usecase !== FALLBACK_LLM)
+  const serves = (row: UsecaseRow) => !pick || (!row.removed && modelServesUsecase(models, pick.model, row, requirements))
+  const rows = table.rows.filter((row) => row.usecase !== FALLBACK_LLM && serves(row))
     .sort((a, b) => Number(b.essential === true) - Number(a.essential === true))
-  const fallbackRow = table.rows.find((row) => row.usecase === FALLBACK_LLM)
+  const fallbackRow = table.rows.find((row) => row.usecase === FALLBACK_LLM && serves(row))
+  const known = !pick || models.some((model) => model.exact_model === pick.model)
   const essential = rows.filter((row) => row.essential === true)
   const attention = rows.filter(needsAttention)
   const visible = filter === 'essential' ? essential : filter === 'attention' ? attention : rows
@@ -118,8 +131,23 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
     setOpen(row.usecase)
   }
 
+  const done = () => {
+    setFilter('essential')
+    pick?.onDone()
+  }
+
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="usecase-view" data-view={view} data-can-edit={table.can_edit}>
+      {pick && <div role="status" className="aic-notice flex-wrap justify-between gap-3" data-testid="usecase-pick">
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{t('aiCenter.local.pick.title', undefined, { model: pick.model })}</p>
+          <p className="mt-0.5 text-xs leading-5" style={muted}>
+            {!known ? t('aiCenter.local.pick.unknown', undefined, { model: pick.model })
+              : rows.length || fallbackRow ? t('aiCenter.local.pick.hint') : t('aiCenter.local.pick.none', undefined, { model: pick.model })}
+          </p>
+        </div>
+        <button type="button" className="aic-btn min-h-10 shrink-0" onClick={done}><Check size={14} strokeWidth={1.5} />{t('aiCenter.local.pick.done')}</button>
+      </div>}
       <div className="sm:w-[30rem]">
         <Segmented
           label={t('aiCenter.usecases.filter', 'Show')}
@@ -145,6 +173,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged }: {
           table={table}
           view={view}
           groupNames={groupNames}
+          preselect={pick?.model}
           notice={notice?.usecase === openRow.usecase ? notice.kind : null}
           onSaved={(kind) => {
             setNotice({ usecase: openRow.usecase, kind })

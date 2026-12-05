@@ -4,8 +4,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use config_feed::publish::{build_folder, check_lock, sign_folder, update_lock, verify_folder};
 use config_feed::{
-    parse_local_test_document, system_clock, PublisherKey, PublisherTrust, TrustTable, ANY_DOMAIN,
-    DEFAULT_CHANNEL, MAX_PUBLISHER_TRUST,
+    parse_local_test_document, system_clock, PublisherKey, PublisherTrust, TrustTable, DEFAULT_CHANNEL,
+    MAX_PUBLISHER_TRUST,
 };
 
 #[derive(Parser)]
@@ -65,6 +65,10 @@ enum Command {
         kid: String,
         #[arg(long, default_value_t = 50)]
         trust: i32,
+        /// The namespace the trust is for. `*` also covers `local-models` (input of the inference engines) and
+        /// `pikg` (software package signatures).
+        #[arg(long, default_value = "aicc")]
+        domain: String,
     },
 }
 
@@ -164,21 +168,13 @@ fn run(cli: Cli) -> Result<(), String> {
             did,
             kid,
             trust,
+            domain,
         } => {
-            if trust > MAX_PUBLISHER_TRUST {
-                return Err(format!("trust must be at most {MAX_PUBLISHER_TRUST}"));
-            }
             if out.exists() {
                 return Err(format!("{} already exists", out.display()));
             }
             let (pem, jwk) = name_lib::generate_ed25519_key_pair();
-            let jwk = serde_json::from_value(jwk).map_err(|e| e.to_string())?;
-            let entry = PublisherTrust {
-                did,
-                keys: vec![PublisherKey { kid, jwk }],
-                trust: [(ANY_DOMAIN.to_string(), trust)].into_iter().collect(),
-            };
-            entry.validate().map_err(|e| e.to_string())?;
+            let entry = keygen_entry(did, kid, &domain, trust, jwk)?;
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
@@ -191,6 +187,24 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// The publisher entry `keygen` prints: the new key, trusted `trust` for `domain` only.
+fn keygen_entry(did: String, kid: String, domain: &str, trust: i32, jwk: serde_json::Value) -> Result<PublisherTrust, String> {
+    if trust > MAX_PUBLISHER_TRUST {
+        return Err(format!("trust must be at most {MAX_PUBLISHER_TRUST}"));
+    }
+    if domain.trim().is_empty() {
+        return Err("domain must not be empty".to_string());
+    }
+    let jwk = serde_json::from_value(jwk).map_err(|e| e.to_string())?;
+    let entry = PublisherTrust {
+        did,
+        keys: vec![PublisherKey { kid, jwk }],
+        trust: [(domain.to_string(), trust)].into_iter().collect(),
+    };
+    entry.validate().map_err(|e| e.to_string())?;
+    Ok(entry)
 }
 
 #[cfg(unix)]
@@ -218,5 +232,37 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keygen_args(extra: &[&str]) -> Command {
+        let mut args = vec![
+            "config-feed",
+            "keygen",
+            "--out",
+            "/tmp/unused.pem",
+            "--did",
+            "did:web:acme.example",
+            "--kid",
+            "did:web:acme.example#feed-1",
+        ];
+        args.extend_from_slice(extra);
+        Cli::try_parse_from(args).unwrap().command
+    }
+
+    #[test]
+    fn keygen_trusts_only_aicc_unless_told_otherwise() {
+        let jwk = serde_json::json!({"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"});
+        let Command::Keygen { did, kid, trust, domain, .. } = keygen_args(&[]) else { unreachable!() };
+        let entry = keygen_entry(did, kid, &domain, trust, jwk.clone()).unwrap();
+        assert_eq!(entry.trust.into_iter().collect::<Vec<_>>(), vec![("aicc".to_string(), 50)]);
+
+        let Command::Keygen { did, kid, trust, domain, .. } = keygen_args(&["--domain", "local-models", "--trust", "60"]) else { unreachable!() };
+        let entry = keygen_entry(did, kid, &domain, trust, jwk).unwrap();
+        assert_eq!(entry.trust.into_iter().collect::<Vec<_>>(), vec![("local-models".to_string(), 60)]);
     }
 }

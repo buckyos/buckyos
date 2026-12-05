@@ -42,6 +42,9 @@ async function chooseModel(page: Page, id: string) {
   await modelOption(page, id).click()
 }
 
+/** The `routing.usecase.set` requests the mock received (`window.__mockUsecases.sets()`). */
+const sentSets = (page: Page) => page.evaluate(() => (window as unknown as { __mockUsecases: { sets: () => Record<string, unknown>[] } }).__mockUsecases.sets())
+
 async function closePanel(page: Page) {
   await page.getByTestId('usecase-edit').getByRole('button', { name: 'Close', exact: true }).last().click()
   await expect(page.getByTestId('usecase-edit')).toHaveCount(0)
@@ -269,12 +272,79 @@ test('an ordinary user changes only their own layer', async ({ page }) => {
   await expect(page.getByTestId('fallback-llm-switch')).toHaveCount(0)
   await expect(page.getByTestId('fallback-llm')).toContainText('Only an administrator can turn it on or off.')
   await row(page, 'llm.summarize').click()
+  // The scheduler profile is only shown: an administrator sets it in the Zone default.
+  await expect(page.getByTestId('usecase-profile-select')).toHaveCount(0)
+  await expect(page.getByTestId('usecase-profile-readonly')).toContainText('Balanced · Default')
   await chooseModel(page, 'gpt-5.1@openai-main')
   await page.getByTestId('usecase-save').click()
   await expect(page.getByTestId('usecase-edit-saved')).toBeVisible()
+  expect((await sentSets(page)).at(-1)).toEqual({ target: 'user', usecase: 'llm.summarize', model: 'gpt-5.1@openai-main', revision: 0 })
   await closePanel(page)
   await expect(row(page, 'llm.summarize').getByTestId('usecase-source')).toHaveText('Me')
   await expect(row(page, 'llm.summarize').getByTestId('usecase-model')).toHaveText('gpt-5.1@openai-main')
+  expect(errors).toEqual([])
+})
+
+test('the Zone default sets a usecase\'s scheduler profile, local first or local only, and clears it', async ({ page }, testInfo) => {
+  const errors = trackErrors(page)
+  await openAiCenter(page)
+  await openPage(page, 'Routing management')
+  const panel = page.getByTestId('usecase-edit')
+  const profile = panel.getByTestId('usecase-profile-select')
+  const hint = panel.getByTestId('usecase-profile-hint')
+
+  await page.getByTestId('usecase-view-select').selectOption('zone')
+  await row(page, 'llm.chat').click()
+  await expect(profile).toHaveValue('follow')
+  await expect(profile.locator('option[value="follow"]')).toHaveText('Use the built-in setting (Balanced)')
+  await expect(panel.getByTestId('usecase-profile-about')).toContainText('only when no layer chose a model')
+  await expect(panel.getByTestId('usecase-lock-profile')).toBeDisabled()
+  for (const [value, text] of [
+    ['latency_first', 'priorities only'],
+    ['quality_first', 'most exactly'],
+    ['balanced', 'against your priorities'],
+    ['strict_local', 'is skipped too'],
+    ['local_first', 'prefers ones running on your Zone'],
+  ]) {
+    await profile.selectOption(value)
+    await expect(hint).toContainText(text)
+  }
+  await page.screenshot({ path: testInfo.outputPath('usecase-profile.png'), fullPage: true })
+  await panel.getByTestId('usecase-save').click()
+  await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
+  expect((await sentSets(page)).at(-1)).toEqual({ target: 'zone', usecase: 'llm.chat', profile: { value: 'local_first', locked: false }, revision: 1 })
+  await closePanel(page)
+  // No layer chose a model for llm.chat: the default route now takes the local model.
+  await expect(row(page, 'llm.chat').getByTestId('usecase-model')).toHaveText('qwen2.5-coder-32b@local')
+
+  // Local only, locked, where the Zone default chose a cloud model: that model is skipped.
+  await row(page, 'llm.plan').click()
+  await profile.selectOption('strict_local')
+  await panel.getByTestId('usecase-lock-profile').check()
+  await panel.getByTestId('usecase-save').click()
+  await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
+  expect((await sentSets(page)).at(-1)).toEqual({ target: 'zone', usecase: 'llm.plan', profile: { value: 'strict_local', locked: true }, revision: 2 })
+  await closePanel(page)
+  await expect(row(page, 'llm.plan').getByTestId('usecase-model')).toHaveText('qwen2.5-coder-32b@local')
+
+  // Back to the built-in profile.
+  await row(page, 'llm.chat').click()
+  await expect(profile).toHaveValue('local_first')
+  await expect(profile.locator('option[value="follow"]')).toHaveText('Use the built-in setting')
+  await profile.selectOption('follow')
+  await panel.getByTestId('usecase-save').click()
+  await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
+  expect((await sentSets(page)).at(-1)).toEqual({ target: 'zone', usecase: 'llm.chat', clear: ['profile'], revision: 3 })
+  await expect(profile).toHaveValue('follow')
+  await closePanel(page)
+
+  // In my own view the administrator's profile and its lock are shown, read-only.
+  await page.getByTestId('usecase-view-select').selectOption('self')
+  await row(page, 'llm.plan').click()
+  await expect(profile).toHaveCount(0)
+  await expect(panel.getByTestId('usecase-profile-readonly')).toHaveText('Local only · Zone default (locked)')
+  await expect(panel.getByTestId('usecase-profile-hint')).toContainText('is skipped too')
+  await closePanel(page)
   expect(errors).toEqual([])
 })
 

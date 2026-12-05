@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import {
+  checkExtToolsFeed,
   downloadExtToolsOnline,
   fetchExtToolsPlan,
   fetchExtToolsSkills,
@@ -16,6 +17,7 @@ import {
   type ExtToolsSkillsResponse,
   type ExtToolsStage,
   type ExtToolsStatusResponse,
+  type ExtToolsSubscription,
 } from '../../../api/settings'
 import { useOpenPikgInstaller } from '../../../sysdlg/app_installer/open'
 import { useViewerIsAdmin } from '../hooks/use-viewer-is-admin'
@@ -167,6 +169,32 @@ function OnlineItems({ pkg, actions, t }: { pkg: ExtToolsPackage; actions: Onlin
   )
 }
 
+/** The subscription that brings the package: what it offers now, why its last version did not go in, and Check now. */
+function SubscriptionInfo({ subscription, checking, onCheck, t }: { subscription: ExtToolsSubscription; checking: boolean; onCheck: () => void; t: Translate }) {
+  const latest = subscription.latest
+  return (
+    <div className="flex flex-col gap-1 text-sm" data-testid="ext-tools-subscription">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-[color:var(--cp-muted)]" data-testid="ext-tools-subscription-latest">
+          {!latest
+            ? t('settings.extTools.subscription.none', 'The subscription ({{namespace}}) has no version of it yet', { namespace: subscription.namespace })
+            : latest.publisher
+              ? t('settings.extTools.subscription.latest', 'Latest in the subscription: {{version}}, published by {{publisher}}', { version: latest.version, publisher: latest.publisher })
+              : t('settings.extTools.subscription.latestBuiltIn', 'Latest in the subscription: {{version}}, built into this BuckyOS', { version: latest.version })}
+        </span>
+        <Button size="small" variant="text" disabled={checking || subscription.running} onClick={onCheck} data-testid="ext-tools-subscription-check">
+          {checking || subscription.running ? t('settings.extTools.subscription.checking', 'Checking…') : t('settings.extTools.subscription.check', 'Check now')}
+        </Button>
+      </div>
+      {subscription.failure ? (
+        <span className="break-words text-[color:var(--cp-danger)]" data-testid="ext-tools-subscription-failure">
+          {t('settings.extTools.subscription.failed', 'Installing {{version}} from the subscription failed: {{message}}', { version: subscription.failure.version, message: subscription.failure.message })}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
 /** The skills of the caller's Agents that rely on what `pkg` provides, as `skill (agent)`. */
 function skillsOf(pkg: ExtToolsPackage, skills: ExtToolsSkillsResponse | null, t: Translate): string[] {
   const commands = (pkg.latest?.manifest.provides ?? []).map((p) => p.command)
@@ -174,7 +202,16 @@ function skillsOf(pkg: ExtToolsPackage, skills: ExtToolsSkillsResponse | null, t
   return [...new Set(found.map((used) => t('settings.extTools.skillOf', '{{skill}} ({{agent}})', { skill: used.skill, agent: used.agent_id })))].sort()
 }
 
-function PackageCard({ pkg, onChange, busy, online, skillsIndex, t }: { pkg: ExtToolsPackage; onChange: (request: ExtToolsDesiredRequest) => void; busy: boolean; online: OnlineActions; skillsIndex: ExtToolsSkillsResponse | null; t: Translate }) {
+function PackageCard({ pkg, onChange, busy, online, skillsIndex, checking, onCheckFeed, t }: {
+  pkg: ExtToolsPackage
+  onChange: (request: ExtToolsDesiredRequest) => void
+  busy: boolean
+  online: OnlineActions
+  skillsIndex: ExtToolsSkillsResponse | null
+  checking: boolean
+  onCheckFeed: () => void
+  t: Translate
+}) {
   const manifest = pkg.latest?.manifest
   const enabled = isEnabled(pkg)
   const current = pkg.desired?.enabled ? pkg.desired.version : Object.values(pkg.nodes ?? {})[0]?.version
@@ -250,12 +287,13 @@ function PackageCard({ pkg, onChange, busy, online, skillsIndex, t }: { pkg: Ext
       {record ? (
         <p className="text-xs text-[color:var(--cp-muted)]" data-testid="ext-tools-record">
           {t('settings.extTools.approved', 'Enabled by {{by}} · security: {{security}} · risk: {{risk}}', {
-            by: record.approved_by,
+            by: pkg.subscription?.applied ? t('settings.extTools.subscription.by', 'the subscription ({{namespace}})', { namespace: pkg.subscription.namespace }) : record.approved_by,
             security: t(`settings.extTools.security.${record.security_level}`, record.security_level),
             risk: t(`settings.extTools.risk.${record.risk_level}`, record.risk_level),
           })}
         </p>
       ) : null}
+      {pkg.subscription ? <SubscriptionInfo subscription={pkg.subscription} checking={checking} onCheck={onCheckFeed} t={t} /> : null}
       {manifest?.desc ? <p className="text-sm text-[color:var(--cp-muted)]">{manifest.desc}</p> : null}
       {manifest ? (
         manifest.provides.length === 0 ? null : <p className="break-words text-sm">
@@ -341,6 +379,7 @@ export function ExtToolsPage() {
   const [busy, setBusy] = useState(false)
   const [requests, setRequests] = useState<Record<string, OnlineRequest>>({})
   const [again, setAgain] = useState<{ target: OnlineTarget; before: ExtToolsOnlineStatus } | null>(null)
+  const [checking, setChecking] = useState(false)
 
   const load = useCallback(async () => {
     const { data, error: failed } = await fetchExtToolsStatus()
@@ -415,6 +454,14 @@ export function ExtToolsPage() {
     void load()
   }
 
+  const checkFeed = async () => {
+    setChecking(true)
+    const { error: failed } = await checkExtToolsFeed()
+    setChecking(false)
+    if (failed) setError(String(failed))
+    void load()
+  }
+
   const importPackage = async () => {
     setNotice(null)
     try {
@@ -473,7 +520,8 @@ export function ExtToolsPage() {
       ) : null}
       {packages.map((pkg) => (
         <ListCard key={pkg.id}>
-          <PackageCard pkg={pkg} onChange={(request) => void ask(request)} busy={busy} online={online} skillsIndex={skills} t={t} />
+          <PackageCard pkg={pkg} onChange={(request) => void ask(request)} busy={busy} online={online} skillsIndex={skills}
+            checking={checking} onCheckFeed={() => void checkFeed()} t={t} />
         </ListCard>
       ))}
       <Dialog open={pending != null} onClose={() => setPending(null)} data-testid="ext-tools-confirm">

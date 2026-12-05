@@ -416,8 +416,10 @@ fn an_upgrade_keeps_an_item_of_the_same_version_and_replaces_another_whole() {
     assert!(place.join("only-2").is_file(), "a failed download leaves what was there");
 }
 
+/// One item id is one package's on a node: a package that declares an item another active package declares is not
+/// installed (whoever uses the item runs what that package says it is). An item leaves with its package.
 #[test]
-fn an_item_leaves_with_the_last_package_that_declares_it() {
+fn an_item_is_one_package_s_and_leaves_with_it() {
     let scratch = Scratch::new("online-remove");
     let upstream = Upstream::start();
     let shared = runnable("1", "only-1");
@@ -426,11 +428,19 @@ fn an_item_leaves_with_the_last_package_that_declares_it() {
     upstream.serve("/y.tar.gz", Serve::Bytes(packed.clone()));
     let root = ToolsRoot::new(scratch.0.join("tools"));
     let x = || item("x", "1", upstream.url("/x.zip"), &shared, "zip");
+    let y = || item("y", "1", upstream.url("/y.tar.gz"), &packed, "tar.gz");
     let a = package(&scratch.0, "ext-a", "1.0.0", vec![x()], true, &[]);
-    let b = package(&scratch.0, "ext-b", "1.0.0", vec![x(), item("y", "1", upstream.url("/y.tar.gz"), &packed, "tar.gz")], false, &[]);
     root.install(&apply(&a, "ext-a"), &mut |_| {}).unwrap();
+    let thief = package(&scratch.0, "ext-b", "1.0.0", vec![x(), y()], false, &[]);
+    let error = root.install(&apply(&thief, "ext-b"), &mut |_| {}).unwrap_err();
+    assert!(error.contains("ext-a already declares the online item x"), "{error}");
+    assert!(root.install_record("ext-b").is_none());
+    assert_eq!(root.online().keys().collect::<Vec<_>>(), ["x"]);
+    let b = package(&scratch.0, "ext-b", "1.0.1", vec![y()], false, &[]);
     root.install(&apply(&b, "ext-b"), &mut |_| {}).unwrap();
-    assert_eq!(root.online()["x"].package, "ext-a", "one item id is one thing on a node");
+    let a2 = package(&scratch.0, "ext-a", "2.0.0", vec![x()], true, &[]);
+    root.install(&apply(&a2, "ext-a"), &mut |_| {}).unwrap();
+    assert_eq!(root.online()["x"].package, "ext-a", "a package's next version declares its own items");
     download(&root, "x", 0).0.unwrap();
     download(&root, "y", 0).0.unwrap();
     assert_eq!(mode(&root.path().join("online/y/run")), 0o755);
@@ -438,10 +448,12 @@ fn an_item_leaves_with_the_last_package_that_declares_it() {
     assert_eq!((mode(&root.path().join("online/y")), mode(&root.path().join("online/y/data"))), (0o755, 0o755), "directories the archive only implies too");
 
     root.remove("ext-a").unwrap();
-    assert_eq!((root.online()["x"].package.as_str(), state(&root, "x")), ("ext-b", ExtToolsOnlineState::Ready), "still declared");
+    assert_eq!(root.online().keys().collect::<Vec<_>>(), ["y"]);
+    assert!(!root.path().join("online/x").exists() && !root.path().join("online/x.json").exists(), "x went with ext-a");
+    assert_eq!(state(&root, "y"), ExtToolsOnlineState::Ready);
     root.remove("ext-b").unwrap();
     assert!(root.online().is_empty());
-    assert_eq!(fs::read_dir(root.path().join("online")).unwrap().count(), 0, "the items and their records go with the last package");
+    assert_eq!(fs::read_dir(root.path().join("online")).unwrap().count(), 0, "the items and their records go with their package");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # 本地模型 Review 修复 TODO
 
-日期：2026-12-04。代码基线 buckyos `53171995d`，websdk `80e7333`，cyfs-ndn `9b64939`。状态：未实施。
+日期：2026-12-04。代码基线 buckyos `53171995d`，websdk `80e7333`，cyfs-ndn `9b64939`。状态：12-04 两轮全部实施并提交；ext-model-loader 1.0.0 发布、`local-models` 签发、本机 Zone DV 见 §7 末尾；§7.1 有第二轮新的待裁决。
 
 来源：12-04 对本地模型八个提交（`82fb52479`、`4938aea9e`、`bd47a86d2`、`f62efe3fa`、`cc7f698ce`、`8950929e2`、`cdf2995c0`、`f120f2cc1`）的 review，按三条线看：用户（选、装、在 AICC 里可见、在任务里用）、运维（引擎和权重的构建、打包、上传、发布）、内核（调度器怎样启动一个模型实例）。
 
@@ -84,6 +84,11 @@
 - **验收**：
   - `kernel/scheduler/src/model_pass_test.rs` 加一例：两个节点，GPU 在不跑 `local-models` 的那台上，模型只能放到 `local-models` 所在的节点；那个节点放不下时不绑定。
   - local-models 的测试：不给别的节点写设置。
+- **现状（12-04，调度器侧停下了）**：`local-models` 在多 OOD 的 Zone 里**会**有两个实例。
+  - `add_local_models` 要一个实例，`SelectorType::Single` 不影响放置。调度器只从实例的上报（`services/<id>/instances/<node>`）数一个内核服务已有几个实例，从不回读自己写进节点配置的 `kernel.<id>` 条目，那些条目也只在 spec 删除时才去掉。
+  - 所以第一次放置之后、`local-models` 第一次上报之前，只要任何 spec 变了，调度器就按打分再放一次，可能放到别的节点（放置可以选 Server，现有 golden 里 control-panel 就在 Server 上）。复现：两个 OOD，第一轮放到 ood2；互换两台的内存占用、在上报之前装一个 App，第二轮后 ood1 和 ood2 上都有 `kernel/local-models`。另外，过时的上报一直算数，那个节点没了也不会补放。
+  - 这是所有单实例内核服务的通用问题，不只是本地模型。可选：(a) 把节点配置里的 `kernel.<id>` 条目算作已有实例（修所有单实例内核服务，之后过滤条件就是“有 `kernel.local-models` 条目的节点”）；(b) 用 `node_affinity` 把 `local-models` 钉到一个节点；(c) 取上报最新的那个节点。**待 owner 选**，建议 (a)。
+  - local-models 侧已做（只看、只管自己所在的节点）。调度器侧没做之前，模型仍可能被绑到别的节点；那时部署因为没有权重而失败，K3 让请求立即失败并带原因，不再等 600 秒。
 
 ### K3 中｜请求之前就已失败的部署看不到，每个请求都等满 600 秒（已核对）
 
@@ -121,6 +126,14 @@
   - 后果二：12 GB 的卡上，常驻内存加显存略超容量时，下一次绑定会变成 Partial，把整块 GPU 都预留掉。
   - **复现**：先在测试里构造这样的读数，确认会变成 Partial。
   - **改法**：报告里把常驻内存和显存分开（`measured_host_mb`、`measured_gpu_mb`），记账时分别记到两个池。这一条会改 spec 的 `need_mb` 语义，先在本文写方案再动手。
+  - **复现了（12-04）**：`#[ignore]` 的测试 `a_gpu_model_read_a_little_over_the_gpu_stays_on_the_gpu`：11776 MiB 的 GPU，读数主机 800 + 显存 11100（合计 11900），重新绑定成 `partial`，预留 gpu0 11776 + mem 124。
+  - **方案（待 owner 认可再做）**：
+    - 报告：加 `ModelNodeReport.measured_gpu_mb: Option<u64>`，是 `measured_mb` 里显存的部分；CPU 构建、Apple 统一内存、读不到时为 None。node_daemon 的 `measure_process_mb` 分开返回两部分；5% / 64 MiB 的换值门槛仍按合计。
+    - spec：`need_mb` 意义不变（合计）。加 `need_host_mb`（默认 0）：模型完全在 GPU 上跑时留在系统内存里的部分。local-models 只从 `gpu` 档的运行写它，等于 `measured_mb − measured_gpu_mb`，调高、调低的规则和 K4 一样。
+    - 记账：`need_mb − need_host_mb` 放得进 GPU、`need_host_mb` 放得进内存时是 `gpu` 档，GPU 记 `need_mb − need_host_mb`、内存记 `need_host_mb`（顺带修掉后果一：GPU 模型的主机内存计入 mem 池）。`partial`、`cpu` 不变。
+    - 分配：`ModelInstanceAlloc` 加 `need_host_mb`，它变了 `alloc_still_valid` 就重新绑定；`held_reservations` 两部分分别涨。
+    - 要改的调用方：`place_on_node`、`choose_node`、`alloc_still_valid`、`from_placement`、安装时的 `FitClass`（传 0）、调度器的 `ModelDemand`/`model_replica`、local-models 的 `estimate` 和 `apply_measured`、node_daemon 的 `detect.rs`。
+    - 例子的结果：gpu0 11100 + mem 800，旁边还放得下一个 500 MiB 的模型。
 
 ### K6 低｜引擎在就绪后崩溃，local-models 把模型停掉，而不是让 node_daemon 重启它（部分核对）
 
@@ -149,6 +162,7 @@
 - **场景**：local-models 的 `fill` 落在安装执行的中间：要么 `model` 段被覆盖，下一轮 scan 再填；要么后面那次 CAS 失败，安装一直停在 Committed，直到调度器重启。
 - **复现**：在 `install_plan_recovery_tests.rs` 里，在两次写之间插一次 spec 写。
 - **改法**：按复现结果再定。
+- **复现结果（12-04）**：两种都复现了。“卡在 Committed”已修（见 §7）。“升级整写 spec 覆盖中间的写”没修：注册表键上的 CAS 也是取消一次正在进行的提交的手段，不能换键。影响有限：升级保留原来的 `model` 段，下一次 scan 会重新填内容来的字段；丢的是窗口里 local-models 的一次写（例如 `need_mb` 的更新或一次 `running` 申请），后者让那个请求等到超时。可行的修法：对已存在的模型 App spec，除 `model` 段外按 JSON 路径逐字段写。**待 owner 定是否修。**
 
 ### K10 低｜`keep_loaded` 在一次 `engine_failed` 之后丢失（待核对）
 
@@ -448,3 +462,136 @@
 ## 7. 实施记录
 
 （每完成一项记一行：日期、项、提交号、改了什么、跑了什么、还没验证什么。）
+
+提交号未填的都还没提交（12-04 一次实施，A 组由协调者做，B–G 七组并行）。
+
+- 12-04 A（共享类型）：`kernel/buckyos-api/src/local_models.rs` 加 `ModelNodeReport.failure/deploying/measured_at`、`ModelFailure`、`ModelDeployProgress`、`ModelRuntimeSettings.detect_engine`、`EngineBuild.min_package`（`EXT_MODEL_LOADER_MIN_VERSION = "1.0.0"`）、`BackendStatus.unavailable/requires`、`LmUnavailable::{EngineOutdated, NotInPackage}`、`LmModelEntry.deploy`、`model_node_usable`、`EnginePackageFeedItem`；`engine_backend` 跳过 `unavailable` 的后端，`deploy_options` 把包的问题报成选项的 `unavailable`/`requires`。测试：`cargo test -p buckyos-api local_models`。
+- 12-04 U10：通用规则，不为 `local` 特判。`Retry-After` 大于 `MAX_SAME_MODEL_RETRY_DELAY`（2 秒）或 `provider_code` 是 `insufficient_memory`、`model_load_timeout` 时不在同一个模型上重试；仍算“Provider 不可用”，用途的“不可用时”策略照样能换一次模型，没有策略就直接返回错误。改了 `frame/aicc/src/error/mod.rs`（常量移到这里）、`execution/mod.rs`；三个先失败后通过的测试（错误分类、执行循环调用次数、真实 503 + `retry-after: 60` 经 `local` 用的编解码）。设计文档：`aicc_router.md` §9.2、本地模型 §10、验收用例 `l1_routing_fallback_retry_first`。`cargo test -p aicc`：1011 过，快照一个没变。云端 Provider 也受影响：429/503 带超过 2 秒的 `Retry-After` 以前 2 秒后重试一次，现在立即失败或换模型。`retriable` 标志没改（`insufficient_memory` 仍是 `retriable: true`）。未验证：真实 Zone。
+- 12-04 O2：`ext_tools.py resolve` 把已发布的 `ext-manifest.json` 整份和仓库里的比较（ext-core、ext-fonts、ext-model-loader 三个包），不同就失败，要求升版本（比 TODO 只比 url、sha256 更严）。测试 `TreeTest`（3 个）。
+- 12-04 O3：`test_ext_model_loader.py` 从 `ENGINES` 读 `test_only: false` 的构建，另核对清单版本不低于每个构建的 `min_package`；工作流的 PR 路径加了引擎表和 `node_daemon/src/model_runtime/**`。
+- 12-04 O4：**复现了**。同一个权重目录加一个 `.DS_Store`：websdk `pikg build` 钉的 cydir `7040ac98…`（4108 字节），`ndn-dir-serve` 发的是 `76b91774…`（4096 字节）；PackageMeta 回 200、钉住的 cydir 回 404，原来的 curl 核对发现不了。差别：websdk（`cli/modules/pikg_archive.ts` 的 `collectTarSources`）把点开头的文件、`*.cyobj`、`dirobj.meta`、`object.template` 都算进闭包，跟随根内的文件和目录链接，特殊文件报错；cyfs-ndn（`cyfs_ndn_dir_server.rs` 的 `closure_entries`）跳过这些名字，只跟随文件链接，特殊文件静默跳过。第 1 点已做：`build_model_apps.py` 拒绝含这些条目的权重目录（有测试）。第 2 点（websdk 是否对齐下载服务的规则）待 owner。
+- 12-04 O5：`models.json` 给六个已发布的模型标 `"published": true`（27B、35B-A3B 不标），测试核对 `apps/` 正好是它们；每个 `source_url` 必须是 `https://aimeta.buckyos.org/ndn/<pkg id>`；`--install` 只接受官方前缀，`--only` 名字不存在就报错。
+- 12-04 O6：`build_model_apps.py verify --prefix … [--items] [--only]`（纯 Python，没有现成的 `buckyos` 命令能核对 cydir 闭包）：取 PackageMeta 和条目逐字节比较，遍历 cydir 重算每个 DirObject、FileObject、chunk list 的 id（顺带核对名字和大小），HEAD 每个 chunk 核对存在和大小，不下载内容。对 aimeta 实跑 6/6 ok（约 38 秒）；对 O4 的两个服务，带 `.DS_Store` 的失败、干净的通过。设计文档 §5.1.1 第 4 步改用它。
+- 12-04 O7：第 1 点：发布前 `ext_tools.py unpublished` 核对 R2 上没有这个版本（只有 404 算没发布），测试 `UnpublishedTest`（3 个）。第 2 点原因：ext-llm v1.1.0（run 47281130239）和 v1.1.1（47304046274）都是推 tag 触发，tag 是附注 tag，指向一个改了 `.github/workflows/`、不在任何分支上的提交；`gh release create --target "$GITHUB_SHA"` 这时要 workflows 权限，GITHUB_TOKEN 没有，于是 403（GitHub 2023-11-02 的变更）；在 main 上手动触发的成功是因为 SHA 就是 main 的头。读得到的仓库设置都不是原因（没有 ruleset、不可变 release 关、默认 token 可写）。改法：推 tag 时用 `--verify-tag`，不再传 `--target`；未实跑。`ext-core.yml`、`ext-fonts.yml` 有同样的风险，没改。第 4 点：工作流钉 `BUCKYOS_CLI: buckyos@0.7.220`（当时的 npm latest，以后要手工升），并从提交时间设 `SOURCE_DATE_EPOCH`；本机同一个 epoch 打两次包 sha256 相同（`086f5a06…`），不设时不同。第 3 点（第三方 action 钉提交）待 owner，清单见 §7 末尾。
+- 12-04 O8：`ext-manifest.json` 的许可写明 libgomp、GCC Runtime Library Exception、`LICENSES/libgomp` 和对应源码（1.0.0 未发布，可以改）；`resolve` 要求 ext-model-loader 有包级 `sources`（每项有 `for`、`/source/` 下的路径，HEAD 核对大小）。测试 `SourcesTest`（2 个）加一个许可断言。
+- 12-04 O12 第 1、2 步：`feed.layout.json` 加 `engine_package`；`build.rs` 把每一种的文件都编进去（`PREINSTALLED_FEED_FILES`）；`feed.rs` 的使用者认这一种并按要求校验（schema、id、官方 `app_id`、`sha256:` digest、https、平台非空），`model_apps_from_merged` 仍只取 `model_app`；新增 `engine_package_from_merged`；`build.py feed-item --version <v>` 从 R2 上的发布清单生成条目，工作流发布后生成、经 `resolve --engine-package` 核对、作为产物 `ext-model-loader-feed-item` 上传，并在 step summary 写明提交和 `config-feed lock` 的步骤。第 2 步：Rust 测试 `the_preinstalled_engine_package_is_the_seeded_version` 核对条目和 `ext-manifest.json` 一致，`resolve` 核对仓库里的条目和 R2 上的发布一致（`EnginePackageTest`）。**仓库里还没有这一项**：ext-model-loader 1.0.0 还没发到 R2（404）。用真实的 ext-llm 1.1.1 发布（改名后）跑过生成器，在临时副本上跑过 lock 和 build。
+  - O2–O8、O12 的测试：`python3 -m unittest discover -s .github/scripts -p 'test_ext_tools.py'` 24 过（旧脚本 1 失败 24 错）；`ext_tools.py check-table` 通过；`publish/exttool/ext-model-loader` 13 过；`src/frame/local_models/model_apps` 7 过（旧脚本 17 错）；`src/tools/tests/test_prepare_ext_tools.py` 7 过；`config-feed lock` 无变化；`cargo test -p local_models feed` 9 过。未验证：`--verify-tag` 的真实 tag 推送、工作流新增的步骤在 GitHub 上的运行。
+  - 影响：build-all 的 `resolve` 现在还会因为发布清单和仓库不同、缺 `sources`、仓库条目和发布不符而失败（现在已经因为 1.0.0 不在 R2 而失败，不会新坏）；第一次发布后要先提交条目和 lock，build-all 才能过。
+- 12-04 K1：手工加载（`rt.manual`）、`keep_loaded`（含 local-models 重启后）、有请求在等的模型都算“在等”，空闲的按需模型给它们让出内存；只有按需模型会让，`keep_loaded` 之间不会互相挤。`estimate` 把同一节点上 `requested_at` 更早、还没激活的申请算成阻塞者，等待信息和错误消息写出它们。测试三个（`keep_loaded` 加重启、`model.load`、排在别人后面），后两个也在“落后一轮”的假调度器上跑。
+- 12-04 K2（local-models 侧）：服务的节点取运行时的 `device_config.name`（`ServiceConfig.node_id`，没有就不启动）。估算、`catalog.list` 的适配、`deploy.options` 只看这个节点，节点设置只给它建；`hardware.get` 仍列出所有 OOD/Server 节点，别的节点只读；`engine.select`、`device.set` 拒绝别的节点。调度器侧未做，见 K2 下的现状。
+- 12-04 K3：node_daemon：部署失败时报 `Failed` + `failure: Deploy` 和原因；`start()` 遇到没部署好就调部署，部署在跑时仍报 `Deploying`、不带 failure，否则以部署的原因失败；退避期间每次被拒也照样报。local-models：`failure == Deploy` 不比较时间，请求在一个 tick 内拿到 `engine_failed`，带节点的原因。报告发布会跳过没变化的写，所以部署失败的 `updated_at` 是第一次报的时间。
+- 12-04 K4：node_daemon 就绪时和读数调高 `measured_mb` 时写 `measured_at`，读数没变最多 60 秒（`MEASURED_REFRESH_SECS`）刷新一次，启动时置 0。local-models 只有 `measured_at` 晚于最后一次使用时才按更小的读数调低 `need_mb`。
+- 12-04 K5 第一条：调度器给运行中的实例记 `max(alloc, 当前 need_mb)`（`ModelInstanceAlloc::held_reservations`，buckyos-api 新增），涨出来的部分记在最后一个池（`gpu` 档是 GPU，`partial`、`cpu` 是内存）。测试 `a_running_instance_that_grew_is_booked_at_its_need`（4→7 GB，B 不激活；另一个 `partial` 例），修复前失败。第二条：复现了，方案见 K5 下，待 owner。
+- 12-04 K6：node_daemon：就绪后崩溃报 `Failed` + `Exited`，就绪前退出或 `fail_start` 报 `Start`；退避后重启报 `Starting`/`Ready`、不带 failure、`last_start_at` 更新（测试核对）。local-models：`Exited` 不算启动失败，spec 保持 running，加载超时从节点新的 `last_start_at` 算；转发时连接被拒的请求在原来的截止时间内重新等待，用原来的请求体再转发一次。
+- 12-04 K7：复现了。node_daemon 的 `LocalModel` 记下 `start_failed_at`；`start_failed` 期间 `start()` 读 `users/<owner>/apps/<AppId>/spec` 的 `model.requested_at`，比失败时间新就清掉 `start_failed` 再启动（节点配置里的副本 `requested_at` 是 0，所以读用户的 spec）。不需要改 local-models。测试 `a_new_request_starts_an_instance_whose_start_failed`。限制：只有 OOD（RBAC `ood` 组可读全部配置）读得到用户的 spec；`node` 组的 Server 节点读不到，`start()` 照旧等目标离开 Started。`local-models` 跑在 Server 上时（K2 下的现状）这一项不生效。
+- 12-04 K8：确认主循环和安装执行器在一个进程里（`service_main` 起 `schedule_loop(false,false)` 和 `SchedulerServer`，`publish_committed_install` 调 `schedule_loop(false,true)`）。两处和 `refresh_rbac`（同样是读、算、整写，没有 CAS）共用 `system_config_agent.rs` 的 `static SCHEDULE_ROUND: tokio::sync::Mutex<()>`：主循环在 5 秒的 sleep 之后、每轮开始时拿，`refresh_rbac` 整个过程拿。`--boot` 是单独的一次性进程。协调者核对过不会死锁：`refresh_rbac` 只从 RPC 处理里调，`publish_committed_install` 只从 RPC 和启动时的恢复里调，都不在一轮里面。没有测试：`schedule_loop` 要全局运行时和真实的 system-config。
+- 12-04 K9：复现了。修了“安装卡在 Committed”：完成安装时，在读和 CAS 写之间有一次 spec 写，以前报 revision mismatch，执行一直停在 Committed 直到调度器重启，激活失败的那条路也一样；现在只要 spec 还是这次部署就重读重试（`MAX_CAS_RETRIES`）。测试两个，修复前失败。`reinstall_between_completion_read_and_write_fails_cas` 的预期改了：这个窗口里来了一次重装，执行立即以 superseded 失败（不可重试），和调度器重启后的恢复一致。没修：升级读 spec 后整写（CAS 只在注册表的键上），中间 local-models 的写会丢；`#[ignore]` 的测试 `an_upgrade_keeps_a_model_section_written_while_it_runs` 留着。后果见 K9 下。
+- 12-04 K10：读代码确认了。退避结束时，对失败过、已停下的 `keep_loaded` 模型重新申请；`model.unload` 同时清掉退避，管理员卸下的不会在退避结束时被拉起来。测试两个。
+- 12-04 K11：`buckyos_api::model_node_usable(settings, device_state)` 两边共用。local-models 经新的 `ControlPlane::device_state` 读 `devices/<node>/info` 的 `state`；节点被关掉或不是 Ready 时请求立即得到 503 `insufficient_memory`，消息写明原因（AICC 按 U10 不会在同一个模型上重试）。调度器原来的判断就等价（设置 enabled 加 Ready），这里只是改成调用同一个函数，测试 `a_node_whose_device_is_not_ready_takes_no_model_app` 前后都过。
+- 12-04 K12：第 2 点不用做：`src/`、`test/`、`publish/`、`design/`、`sdk/`、`doc/` 和 websdk 里没有 App 声明 10000–65535 中 `≡ 8 (mod 16)` 的端口（只有 node_daemon 测试用引擎端口 10024 本身和设计文档的例子 `127.0.0.1:11080`）。第 1 点：节点报告这个 App 的引擎是 `Starting` 或 `Ready`（哪一次运行都行）时才探活；没有报告、`Stopped`、`Deploying`、`Failed` 都不探。别的 App 占着端口时引擎起不来，节点报 `Failed`，所以不会把别人的 `/health` 当成就绪。没按 TODO 写的比较 `last_start_at`：模型被释放后、调度器或节点还没执行停止就又被申请，引擎还是原来那次运行，`last_start_at` 早于新的 `requested_at`，比较时间会让它永远不探活、等满加载超时（协调者审查时发现，测试 `a_model_requested_again_before_its_stop_was_applied_is_ready_at_once` 在比较时间的版本上超时）。另一个测试 `an_engine_is_probed_only_while_the_node_reports_it_running`。
+- 12-04 U1：node_daemon 下载引擎构建时，报告带 `deploying: {build, size_bytes, downloaded_bytes}`（总量是第一次看时还没 Ready 的在线项），第一次看到下载就发，之后变了才发、最多 5 秒一次，部署结束清掉。local-models 的 `model.list` 从报告填 `deploy`（Deploying 带进度、Failed 带部署失败的原因），模型停着时也填。界面见 E2。
+- 12-04 U2：下载失败（或请求没有回应）让部署失败，自动模式也不再退到下一个构建；驱动、系统版本不够、包的问题、探测失败仍往下退。`is_current` 还核对 `build_versions`，自动模式下链上更前面的构建后来探测可用了，实例在停下时重新部署。`selected` 报已部署的模型实际用的后端（多个时取链上最靠后的）。`detect_seq` 加一会结束部署的退避并立即重新请求失败的在线项，所以 U1 的“重试”立即生效。测试：CUDA 下载失败一次、重试后部署在 cuda13，CPU 从没被请求；停着的实例在更好的构建可用后换过去。
+- 12-04 U3（节点侧）：目标是停止、后台部署在跑时，观察到的是 `Stopped`，报告仍是 `Deploying`；带 `removal` 的条目取消部署任务（`DeployTask::Running` 带 `AbortHandle`，`forget` 也取消），报告置为 Stopped。两个旧测试把“停止的目标观察到 Stopped”当成“已部署”，改成等报告说 Deployed。
+- 12-04 U6：复现了。local-models：`engine.select` 带 `detect: true` 时写 `detect_engine`。node_daemon：`ensure_engine_build` 带 `download` 参数，`detect_round` 只为 `detect_engine` 下载（`None` 时所有引擎都下），别的引擎只用节点上已 Ready 的构建重新探测。
+- 12-04 U7：设计文档 §3、§7 改为“local-models 只给自己所在的节点建设置”。
+- 12-04 U8：刷新失败后修一次实例：AICC 里没有就重新 `provider.add`，有就用 `provider.update` 推当前的 key，然后再刷新。测试两个（实例丢了、key 旧了）。
+- 12-04 U9(a)：先核对了权限：local-models 在 RBAC 的 `system` 组，AICC 的 `manages()` 对 `CallerPrincipal::System` 放行 `price.update` 和 admin 来源的 `user:` 策略。每次刷新成功后：AICC 对某个模型没有任何价格（`unpriced_models` 里有它或它的变体）时写 `exact:<served_name>@local = {"input_token":0,"output_token":0}`；在 spec 的 `owner_user_id` 的 admin `user:` 策略里让 `local` 可见（`AllModels`），策略已经对 `local` 或 `all_providers` 有设置时不动。写过的记在 `LocalModelsSettings.aicc_grants`（buckyos-api 新增 `LmAiccGrants { prices, visibility }`）；卸载时只删自己写的、仍是 0 的价格项；记过的不再写，管理员删了也不补。测试三个。未验证：真实 AICC 接受这两种写入。
+- 12-04 U11：`model.list` 本来就复用 1 秒内的快照，1 秒内第二次调用不碰控制面。10 个用户 × 5 个模型、一个节点时，一次新快照约 166 次 system-config 调用，现在约 116：安装记录按 spec 的 revision 缓存（读 spec 那部分 111 → 61），不再读设备列表。数字是在假控制面上数的、按代码推的，没在真实环境计时。页面隐藏时停止轮询见 E2。
+- 12-04 §5 第一条：local-models 的假调度器可以落后一轮（spec 晚一轮读到；引擎启停和节点报告晚一轮生效），只把模型放在 local-models 的节点上，遵守 `model_node_usable`。K1、K3、K6 的测试在落后和不落后时各跑一遍。
+- 12-04 §5 第二条：新增 `one_model_rounds.golden.json`（约 350 KB）和测试 `one_model_app_leaves_generic_rounds_alone_and_its_requests_write_little`。第一段：同样十轮、多一个模型 App，所有通用键和没有模型时一样。第二段：内核服务按真实 Zone 那样报告，请求、涨内存、释放、只改 `requested_at` 各两轮：请求、涨、释放各只写一次 ood1 的配置、`gateway_config`、`gateway_info`；稳定的轮次和只改 `requested_at` 的轮次在节点上什么都不写。这个测试先发现了一个通用路径的问题：每次模型请求、释放、`need_mb` 变化都会对所有 spec 重跑通用步骤，重做已删除 App 的移除写入，并重写只有行序不同的 RBAC。改法：`ServiceSpec::generic_part`（模型 App 只有删除算变化），`is_spec_changed` 和 RBAC 的比较都用它，`is_spec_changed` 不再看 model 段和节点的 model runtime（模型那一段每轮都跑）。协调者核对过 RBAC 只按 spec 的类型和 id 生成，不看状态。`no_model_rounds.golden.json` 不变，没重录。
+- 12-04 O1 (a)(b)(c)：node_daemon 新的 `package_problem` 检查四种情况：没装 ext-model-loader、版本低于 `min_package`、缺在线项、在线项是别的包声明的。`build_status` 里这个后端 `Unusable`，带 `unavailable`、`requires`，下载字节为 0；部署时自动模式跳过，显式选了这个后端就失败，原因写明需要的版本和装着的版本；驱动、系统版本的原因优先显示。(c) `Deployed` 记 `build_versions` 和 `engine`，版本变了只在实例停下时重新部署（这次改动以前的部署没有 `build_versions`，每个实例下次停下时会重新部署一次）。
+- 12-04 O9：复现了。`ensure_items` 只用 `package == ext-model-loader` 的在线项；`ToolsRoot::check_ownership`（`kernel/buckyos-api/src/ext_tools_install.rs`）拒绝声明了别的已装包已声明的在线项 id 的包（安装和 `activate_existing` 都查），所以 control_panel 不用改。测试 `an_item_is_one_package_s_and_leaves_with_it`（改写自 `an_item_leaves_with_the_last_package_that_declares_it`）。**迁移**：还装着旧 `ext-llm` 的节点，在删掉 ext-llm 之前用不了本地模型（同 id 的在线项是 ext-llm 的，节点不用），ext-llm 激活时 ext-model-loader 也装不上。不做兼容代码（AGENTS.md），升级这些 Zone 时手工删 ext-llm。
+- 12-04 U3（Control Panel 侧）：卸载等实例停下时，模型 App 正在部署（下载引擎）的实例不算运行中；正在跑的引擎、别的 App 类型正在部署的实例照旧等。节点侧取消部署见上面 U3（节点侧）。测试 `uninstalling_a_deploying_model_instance_does_not_time_out`（修复前失败）。
+- 12-04 U4：(1) inspect 一个模型 App 时，上报了硬件的节点上没有引擎能跑这个变体，就以 `no_engine` 阻塞，消息逐个列出“引擎 × 节点”的原因（如 `mlx on ood1: platform darwin-arm64`，也包括 `engine_outdated`）；还没有节点上报、或者原因只有 `not_detected` / `node_disabled` 时不拦。测试 `a_variant_no_device_can_run_blocks_the_installation`。(2) 核对属实，**选了“安装器拒绝”**：Zone 里已经装了同一个目录模型的一个变体时，再装另一个变体以 `model_variant_installed` 阻塞，同一个 App 的升级不受影响。理由：AICC 的 standard-models 只读 `id`、按完全相同或快照后缀匹配，第二个变体的名字 `<目录名>-<变体>` 什么也匹配不上；按目录 id 提供要改 AICC 或者让 id 冲突。以后要放开，删掉这个检查即可。测试 `a_second_variant_of_an_installed_model_is_refused`。
+- 12-04 U5（Control Panel 侧）：取消安装（下载中或之后的阶段）删除已下载的权重（文件、store 里的对象、pin），正在进行的下载或已装的模型 App 在用的除外；失败的安装保留权重，重试时复用已下好的块。新增 `apps.install.model_failures`（每个模型 App 最新一个失败、没放弃、没装上的安装任务，带原因和已下载的字节；只读 Agent 也能调）和 `apps.install.abandon {task_id}`（删权重，任务记 `model_install_abandoned`；已取消的任务也接受）。测试 `released_weights_leave_no_files_and_no_pin`、`only_the_newest_failed_task_of_a_model_not_installed_is_listed`。已知竞态：和现有的卸载释放一样，取消可能删掉同一份权重的另一次安装下载完、还没装上时在用的权重。界面见 E2。
+- 12-04 O11 第 3、4 点：`config-feed keygen` 加 `--domain`，默认 `aicc`，不再给 `*`（测试 `keygen_trusts_only_aicc_unless_told_otherwise`）。`design/arch/config_feed.md` §2 加一条信任 `local-models`、`*` 意味着什么（D4 的代价），§8.5 的 keygen 一行和 §9 第 1 步写了 `--domain`；设计文档 §5.1 加“信任谁”一段。第 1、2 点见 E2。
+- 12-04 O12 第 3 步和第 5 步的数据：新文件 `frame/control_panel/src/ext_tools_feed.rs`，复用手工导入的代码（移成共用的函数）。订阅给出比期望状态（没有记录时比种子）更新的版本、且不是上次处理过的那一版时：下载 `.pikg`，打开时核对 `pikg_digest`，核对是扩展包、清单的 id 和版本、AppId 都和订阅项一致，包未签名或由 `pikg` 领域受信的发布者签名（别的签名者拒绝），走 `import_preview` 的同一套检查，进 Repo，写期望状态。批准人写 `config_feed:local-models/<发布者 DID>`（预装的是 `/preinstalled`），批准时间是快照的 `iat`，来源 `link`、curator `config_feed:local-models`；只有种子时 `previous` 记种子的版本。处理过的版本（版本加 digest）和最后一次失败记在新键 `system/ext_tools/feed/ext-model-loader`，管理员退回以后同一项不再升级；管理员停用了 ext-model-loader 时什么都不做、也不记为已处理。失败不改期望状态，下次订阅更新或“立即检查”（新的 `ext_tools.check_feed`）时重试，没有定时重试。`ext_tools.status` 对 ext-model-loader 多一个 `subscription` 字段（订阅里的最新版本、处理过的版本、最后的失败、当前版本是不是订阅写的）。`preinstalled_entries()` 只取模型 App。测试三个（更新的版本写入、退回后不再升级；Zone 里已是同版本或更新的不动；digest 不符、签名不可信、`app_id` 不对、404 都不写并记下原因，之后重试能过）。没有单测、只在 Zone 里跑的部分：真实下载、签名核对、进 Repo、`check_feed` / `status` 端到端；新键的权限没在真实 Zone 核对；订阅里还没有这一项，`latest` 是 null。
+  - E1 的测试：`cargo test -p control_panel` 296 过、1 忽略（有一次整跑 `agent_signing::tests::an_agent_signs_with_its_own_key_and_the_reader_accepts_it` 失败，单跑和下一次整跑都过，不是这次改的文件）；`cargo test -p config_feed` 全过。
+- 12-04 K5（入口侧）：local-models 的 `estimate` 也按 `held_reservations(need_mb)` 记运行中的实例（占的内存和等待信息里写的占用者），和调度器一致；排在前面还没启动的申请仍按分配记。测试 `a_running_model_that_grew_holds_its_current_need`（A 从 4 GB 涨到 7 GB、池 10 GB，B 要 4 GB：立即得到 503 `resource_busy`，写明是 A，不发申请）。
+- 12-04 O10：设计文档 §5.1 第 4 步改为线上的 `local-models` 还没签发过（12-04 核对 `https://aimeta.buckyos.org/local-models/stable/snapshot.jwt` 是 404，`aicc` 的是 200），现在只靠预装；§5.1.1 改为源站上和预装订阅里是标了 `published` 的六个模型（F 的 `verify` 核对过）；§6 的“最多约 10 秒”改为快照、调度器一轮、node_daemon 一轮加轮询和探活约 15 秒再加引擎加载，并写明 node_daemon 一轮里模型和别的 App 是 `join!` 并行等待的（`node_daemon.rs:1482`）；§11 的“升级引擎”改为五步：改在线项（和 `min_package`）、Mac 上一致性检查、发 ext-model-loader、在 `local-models` 订阅里发布、Zone 自动装上，节点按 `build_versions` 在实例停下后换构建；另写了 `engine_outdated`、`not_in_package` 和“只用 ext-model-loader 的在线项”。
+- 12-04 文档：`doc/zh_CN/aios-overview.md` 的本地模型一句改为运行在 `local-models` 所在的节点上；D 改了 `doc/zh_CN/kernel-scheduler.md`、`flow-scheduler-loop.md`。三篇的英文、法文译文现在是 stale（`python3 src/tools/doc_translations.py check`），要按 `harness/SKILLS/doc-translate/SKILL.md` 重新翻译。`buckyos_admin/references/providers.md`：同模型重试的例外（U10）、发布者只给需要的领域（O11）、模型只在 `local-models` 的节点上跑、`no_engine` / `model_variant_installed`、取消删权重 / 重试 / 放弃、部署进度和失败、`insufficient_memory` 的新含义、0 价和可见性（U9）、引擎崩溃后请求等重启；`storage-tools.md`：ext-model-loader 经订阅自动升级、`subscription` 字段、`ext_tools.check_feed`、旧 `ext-llm` 要先停用。
+- 12-04 Desktop（E2）：
+  - 类型：`datamodel/local-models.ts` 和 mock 跟上 A 组的字段（`deploy`、`unavailable`/`requires`、`engine_outdated`/`not_in_package`、`model_node`）。
+  - U1 界面：模型行显示“准备中（下载引擎 x%）”和进度条，或“部署失败：原因”，管理员有“重试”（对那个节点和引擎调 `engine.select`，`detect: true`）；部署选项里把两种包的问题说成人话。新的 mock 场景 `deploy`（Mac 上的旧 ext-model-loader 1.0.0：MLX `not_in_package`、测试引擎要 1.1.0）。
+  - 硬件面板：只有 `model_node`（`hardware.get` 新字段，协调者补在 buckyos-api 和 local-models 里）能改，别的节点只读并写明原因。
+  - U9(b)：就绪（填好、没被遮蔽）的模型有“选择用途”（所有用户可见），打开路由管理、只列这个模型能服务的用途，打开一个时已选好这个模型，按“保存”才写。没开放 `local_first` / `strict_local` 的编辑（§7.1）。
+  - U11（界面）：浏览器标签页隐藏时本来就停了，这一半没复现；AI Center 窗口最小化时仍每 5 秒轮询，复现并修了：页面不在屏幕上时本地模型的所有轮询都停，回来时重新读一次。
+  - O11 第 1、2 点：新行不预选领域，没选就不能保存；选 `*` 时提示它也包括 `local-models`（给推理引擎提供权重）和 `pikg`（软件包签名可信），这两个单独列了或 `*` 的信用低于 0 时不提示；`KNOWN_DOMAINS` 加 `local-models`。
+  - U3（Desktop）：“删除”之后在设置区跟踪卸载任务（“正在删除…”），失败或取消时在那里显示原因，模型留在列表里。跟踪只在内存里，刷新页面就没了。
+  - U5（Desktop）：失败的模型安装留在列表里，带原因和已下载的量，“重试”（要密码，接着下载）和“放弃”（释放已下载的权重，没有确认步骤）；只对管理员读。
+  - O12 第 5 步：设置 › 扩展工具里 ext-model-loader 显示“由订阅（local-models）启用”、订阅里的最新版本和发布者、最后一次失败的原因，和“立即检查”按钮（`ext_tools.check_feed`）。
+  - 安装对话框：`no_engine` 列出每个引擎、节点和原因，`model_variant_installed` 说成一句话，安装按钮保持禁用。协调者审查时把这两项改成读 `ModelInspectInfo` 的新字段 `no_engine`（不可用的部署选项）、`variant_installed`，不再解析英文消息（control_panel 的 `no_engine` / `other_variant` 返回数据，消息由数据生成）。
+  - 新文字在中、英和 8 个语言文件里都有。`settings.config-feed.spec.ts` 的五个测试在改之前就因为手机上设置页没了搜索框、AI Center 导航改成了标签页而失败，只改了选择器。
+  - 测试（`src/frame/desktop`）：`pnpm check`、改过的文件的 eslint 干净；datamodel `local-models.test.ts` 17 过，`aicc-usecases`、`my-voice` 13 过；`playwright.aicc.config.ts` 54 过 1 失败（`aicc-usage.spec.ts` 的 “usage detail separates input and output…” 期望 `1.0` 实得 `1.0 (99 EUR)`，用量页这次没动，没在基线上确认）；默认配置下 `settings.config-feed`、`settings.ext-tools`、`app-installer-real`、`pikg-trusted-publishers`、`self-my-voice`、`app-service-runtime`、`agent-browser.online`、`desktop-window-minimize` 68 过。只在 mock 上跑过，没连真实 Zone。安装器 `no_engine` / `model_variant_installed` 的测试和代码一起写的，没先跑失败。
+  - 顺带看到、没改：`i18n/pikg-publishers.ts` 的 18 个键（发布者对话框里 `*`、`aicc`、`pikg` 的说明）所有语言文件里都没有，显示英文。
+- 12-04 另：node_daemon 的探测结果改按 `"{engine}/{build}"` 存。以前 llama.cpp 和 mlx 都有叫 `darwin-arm64-metal` 的构建，互相覆盖；已有的 `probes.json` 条目会重新探测一次。
+  - B、C、D 的测试：`cargo test -p local_models` 56/56（最后一版连跑 3 次）；`cargo test -p buckyos-api local_models` 23 过；`cargo test -p node_daemon model_runtime` 40 过、4 个要真实 llama-server 的忽略（基线 30 过）；`cargo test -p buckyos-api ext_tools` 36 过、2 忽略；`cargo test -p scheduler` 115 过、2 忽略，另 21 过；两份模型 golden 连跑 8 次都过。各组都先在旧代码上跑过新测试，确认失败。未验证：真实 Zone、真实硬件、真实引擎测试。
+- 12-04 O7（第二轮）：第三方 action 全部钉到提交（11 个、47 处，行尾注释保留原 ref；`@latest`/`@stable`/`setup-deno@v2` 注明是 12-04 指向的提交），`actions/*`、`github/*` 以外都算第三方（含 `docker/*`）。看过 `r2-upload-action` 33ebb7a（v1.5）：密钥只发往 `<account>.r2.cloudflarestorage.com`，没看到外传（打包的依赖没逐行读）；有两个毛病：分块失败时重试计数写错（会重试到作业超时，只影响 100 MB 以上的文件）、吞掉 HTTP 412（文件被跳过、步骤照样成功；ext-core、ext-model-loader 上传后有 `resolve` 能发现，ext-fonts 没有）。`ext-core.yml`、`ext-fonts.yml`、`agent-daemon.yml` 推 tag 时 `--verify-tag`；ext-core、ext-fonts 钉 `buckyos@0.7.220`、`SOURCE_DATE_EPOCH` 取提交时间、上传前 `ext_tools.py unpublished`。新测试 `.github/scripts/test_workflows.py`（第三方 action 必须钉 40 位 SHA 并带注释；推 tag 会跑的工作流不许无条件 `--target "$GITHUB_SHA"`），接进 `build-all`（Linux/macOS/Windows 构建之前）和 `dev-tests` 的快速单测；`test_ext_tools.py` 加 `PackTest` 和三个包都先查 R2 的检查。`python3 -m unittest discover -s .github/scripts -p 'test_*.py'` 66 过。ext-fonts 同一 epoch 打两次包 sha256 相同。AGENTS.md 加了一行：第三方 action 钉提交，不算“依赖用分支”那条规则。未在 GitHub 上实跑，没有 actionlint。没改的：`ext-core-latest`、`agent-daemon-latest` 这两个滚动 tag 仍用 `git push --force` 移动，推 tag 的提交不在分支上时可能遇到同样的权限限制。
+- 12-04 K2（调度器侧，第二轮）：owner 定一个 Zone 一个 `local-models`。`create_scheduler_by_system_config` 把节点配置里的 `kernel.<id>` 条目算作内核服务的实例（所有内核服务，不论节点状态）；上报只给同节点的条目带来存活时间、状态、端口，没有条目的上报不再算。第一次上报前 spec 变了也不再放第二份；节点不再 Ready 或没了，条目也不迁走（`local-models`、`repo-service` 的数据在那个节点上），要换由管理员删条目。模型的候选节点只有 `local-models` 所在的节点（`NodeScheduler::local_models_node`），放不下就不绑定；有两个（以前的调度器留下的）时取节点 id 最小的、每轮告警（不依赖上报和打分，模型不会来回换节点）；别的节点上的模型实例，运行中的停掉，挂起的重新绑到候选节点。测试 `a_kernel_service_is_placed_once_before_it_reports`（第一轮的探针场景）、`model_apps_go_only_on_the_local_models_node`、`with_local_models_on_two_nodes_model_apps_go_on_the_first` 修复前失败；`a_node_whose_device_is_not_ready_takes_no_model_app` 改成单节点（修复前它让整轮失败）；删了 `nodes_are_chosen_by_capacity_and_gpu_fit`（调度器不再在节点间选）。两份 golden 重录，差别逐条核对过：spec 变化的轮次不再重写 node2 的内核服务条目和网关配置（原来是重新放置，正是 K2 的问题），快照保留内核服务实例；`one_model_rounds` 另有新夹具（`local-models` 在 ood1）带来的条目、RBAC 行。设计文档 §6、`doc/zh_CN/kernel-scheduler.md` 已改。
+- 12-04 K9（第二轮）：升级覆盖已修。已有 spec 的模型 App 提交时按 JSON 路径逐字段写、不写 `model` 段（`install_plan_executor.rs` 的 `spec_fields_but_model`），CAS 仍在注册表的键上（取消照常）。`an_upgrade_keeps_a_model_section_written_while_it_runs` 去掉 ignore，修复前失败（`need_mb` 6000 而不是 7000）。仍会丢的：升级本身写 `state: stopped`，升级期间（或刚好之前）的一次 `running` 申请会丢。
+- 12-04 K5 第二条（第二轮）：报告加 `measured_gpu_mb`（node_daemon 的 `measure_process_mb` 返回合计和显存两部分；CPU 构建和 macOS 为 None；换值门槛仍按合计）；spec 的 `model.need_host_mb`（默认 0，为 0 不写出，所以 golden 不变）。local-models 只在实例运行中、报告 Ready、`gpu` 档时写 `measured_mb − measured_gpu_mb`，调高、调低同 K4；`need_mb` 回到估算（换权重、换引擎、改 `ctx_size`）时置 0。`place_on_node`、`choose_node`、`alloc_still_valid`、`from_placement`、`held_reservations` 加 `need_host_mb`：`gpu` 档 GPU 记 `need_mb − need_host_mb`、内存记 `need_host_mb`，运行中两部分各自涨，`need_host_mb` 变了停着的实例重新绑定；主机部分放不进内存时这个节点不放，不退到 `partial`；安装时的 `fit_class` 按 0。测试：调度器 `a_gpu_model_read_a_little_over_the_gpu_stays_on_the_gpu` 去掉 ignore（gpu0 11100 + mem 800，500 MiB 的模型同时激活，15500 MiB 的 CPU 模型等）；buckyos-api `a_gpu_model_books_its_host_part_in_memory`；local-models 两个、node_daemon 两个（只测纯函数，没有假的 GPU 读数可用来跑整条路径）。用户能看到的：GPU 模型的常驻内存现在占内存池，CPU 模型可能要等；读数略超显卡的 GPU 模型保持 `gpu`，不再占满整块 GPU。已知：在主机部分算出来之前绑定的运行中 `gpu` 实例，会同时按旧的 GPU 预留和新的主机部分记账，停下重绑以前多记一些。偶发失败：`local_models` 的 `load_timeout_fails_the_start_and_backs_off` 整跑时偶尔失败（协调者合跑也遇到一次）：退避期间断言状态是 `Failed`，但快照可复用 1 秒、假调度器还没停掉实例时状态是 `Stopping`（产品上正确的过渡状态）；测试改成允许 `Stopping` 再等到 `Failed`，之后整跑 5 次都过。
+- 12-04 O4 第 2 点（第二轮）：websdk `pikg build --content-dir`（`cli/modules/pikg_archive.ts`，只对 `dirClosureInPlace` 生效）和 cyfs-ndn `closure_entries`（新函数 `is_not_content`）用同一份忽略名单，任何深度、只看名字、大小写精确：点开头的、`*.cyobj`、`dirobj.meta`、`object.template`、`__MACOSX`、`Thumbs.db`、`ehthumbs.db`、`desktop.ini`、`$RECYCLE.BIN`、`System Volume Information`。两边会读得不一样的条目（指向目录的链接、悬空链接、指到目录外的链接、特殊文件）由 websdk 以 `INVALID_SOURCE` 拒绝；指向目录内文件的链接两边都当那个文件。别的 `dir` 子包（`createDirSnapshot`）和 tar.gz 不变（有测试钉住）。`build_model_apps.py` 不再拒绝垃圾，布局时只放 cydir 里有的（空目录照放、链接按目标硬链接），只拒绝 websdk 拒绝的。顺带修了 websdk CLI 的路径策略没放行 `--content-dir`（权重目录不在工作目录或 home 下时 build 失败）。悬空链接对所有包类型都改成清楚的 `INVALID_SOURCE`（以前是 `INTERNAL_ERROR`）。端到端：带 `.DS_Store`、`__MACOSX/`、`Thumbs.db`、`desktop.ini`、`.git/` 的目录，websdk 和新的 `ndn-dir-serve`（直接服务、按布局服务）都给出 `cydir:e0525be9…`，和干净目录相同，`verify` 通过；12-03 的旧静态版直接服务时不同，按 `build_model_apps.py` 的布局服务仍通过（布局里没有垃圾）。六个已发布模型用新代码离线重建，条目和 `apps/` 完全一致。测试：websdk `pikg_test.ts` 39、`test:cli` 226 过 3 忽略、`check:cli` 通过；`cargo test -p ndn-toolkit` 108（新增 `junk_left_by_file_managers_is_not_in_the_closure`）；`model_apps` 9。cyfs-ndn 的 `doc/ndn_dir_router 需求.md`、websdk `doc/modules/pikg.md` §10、设计文档 §5.1 已改。未验证：Windows、macOS；特殊文件的拒绝在 websdk 没有单测（Deno 测试权限建不了 FIFO），手工和 Python 测试覆盖。
+- 12-04 U9(b) 第二部分（第二轮）：管理员可以在 Zone 默认里按用途改调度 profile（五种，含 `local_first` / `strict_local`，可锁）。AICC：`routing.usecase.set` 在 `target: "zone"` 上接受 `profile`（值或 `{value, locked}`）和 `clear: ["profile"]`，存在 `logical_tree.<path>.policy.profile`，清掉时去掉空节点；`user`、`group:` 目标带 `profile` 报 `invalid_request`；未知用途拒绝；和上层锁冲突报 `policy_denied`；revision 过期报 `settings_revision_conflict`；权限走现有的设置写入，不变。`UsecaseRow` 加 `profile`、`profile_source`（`default` | `zone`）、`profile_locked`（buckyos-api、websdk、Desktop 三处类型）。AICC 测试确认：profile 只影响默认路由的排序；`local_first` 对某层选定的模型不起作用；`strict_local` 也会跳过选定的云端模型（跳过原因 `local_provider_required`，回到只含本地 Provider 的默认路由）；没锁时请求的 `profile` 能覆盖它。CLI：`buckyos ai usecase set … --zone-default --profile <p>` / `--clear profile`（不带 `--zone-default` 报 `INVALID_ARGUMENT`），`buckyos ai routing` 多一列 `profile`。Desktop：Zone 默认视图的用途编辑里有“调度方式”选择（“使用内置设置（X）”、五个值、锁定），别的视图只读，每个值一行说明，并写明只在没有任何层选定模型时起作用、`strict_local` 也跳过选定的云端模型；15 个新键、10 种语言。测试：AICC 新增 5 个（`cargo test -p aicc` 1016 过，路由快照没变）、buckyos-api 2 个（`aicc` 47 + 1 过）、websdk `test:cli` 226 过 3 忽略、jest `aicc_client` 23 过、Desktop `pnpm check`、datamodel 13 过、`playwright.aicc.config.ts` 55 过 1 失败（已知无关的用量页那个）。设计文档 `aicc_router.md` §10.5、§11.1、§12.1、§12.4 和 `providers.md` 已改。取舍：profile 来自 admin 的根或上级目录策略时 `profile_source` 也报 `zone`，这时“使用内置设置”发出的 clear 不改变什么；和上层锁冲突报 `policy_denied`（文档别处写的是 `AICC_ROUTE_POLICY_LOCKED`）。顺带看到没改：`aicc_router.md` §10.5 的表里还是旧的权重（`cost` 等），和 §10.3 矛盾。
+- 12-04 合跑（协调者，各组都改完以后）：`cargo test -p buckyos-api local_models` 23 过、`ext_tools` 36 过 2 忽略；`-p node_daemon model_runtime` 40 过 4 忽略；`-p scheduler` 115 过 2 忽略 + 21 过；`-p control_panel` 296 过 1 忽略；`-p config_feed` 全过；`-p aicc` 1011 过；`-p local_models` 56 过；`cargo check --workspace --tests` 通过（新出现的警告都在这次没改的文件里）。Desktop 的 `pnpm check` 和安装器、本地模型的 e2e 见上面 E2 一条。共 96 个文件（4 个新文件），未提交。
+- 12-04 第二轮合跑（协调者，五个执行者都完成后）：`cargo check --workspace --tests` 通过（警告都在没改的文件里，如 aicc `settings/mod.rs`）；`cargo test -p buckyos-api` 513 过 3 忽略（另 5 个测试目标全过）；`-p node_daemon model_runtime` 42 过 4 忽略；`-p scheduler` 119 + 21 过、0 忽略；`-p local_models` 58 过（连跑 5 次）；`-p control_panel` 296 过 1 忽略；`-p config_feed` 全过；`-p aicc` 1016 过。Python：`.github/scripts` 66、`model_apps` 9、`ext-model-loader` 13 全过。websdk：`pnpm build` 重建 `dist/`、`cli/dist/`；`check:cli`、`test:cli` 226 过 3 忽略、`test:cli-conformance` 过；`jest` 1708 过 1 失败（`file_meta.test.ts` 读仓库外 `../../media_samples` 的 `dk10000.pdf`，没改过的文件）。Desktop：`pnpm check` 过；`playwright.aicc.config.ts` 55 过 1 失败（已知无关的 `aicc-usage.spec.ts`）；`settings.config-feed`、`settings.ext-tools`、`app-installer-real` 25 过；datamodel 30 过。中文稿 `aios-overview.md`、`kernel-scheduler.md`、`flow-scheduler-loop.md` 改了，英文、法文译文按 `harness/SKILLS/doc-translate` 只改对应段落，`doc_translations.py check` 全部 current。
+
+### 7.1 待 owner（12-04）
+
+**owner 12-04 的答复**（按下面“要裁决的”编号，对应关系由协调者整理）：
+- 1 K2：目前用单实例规避，一个模型在一个 Zone 里只有一个 Provider（`local`）；多实例要按 session 稳定选择（引擎的提示缓存），是 0.8.0 的工作。→ 调度器不再重复放置单实例内核服务，模型只放在 `local-models` 所在的节点。
+- 2 K5 第二条：按方案做。
+- 3 K9：修。
+- 4 O4：改 websdk，并有一个忽略机制把常见的垃圾文件、文件夹排除在外。
+- 5、6 O7：现在已经改名 ext-model-loader，按建议：第三方 action 钉提交，ext-core、ext-fonts 同样修。
+- 7 发布：发布 ext-model-loader 1.0.0，签发线上的 `local-models`。
+- 8 ext-llm：把当前的 DV 环境（本机 Zone）清理好；别的测试环境 owner 手工清理。
+- 9 U9(b)：开放编辑。
+  - AICC 原来没有写 `local_first` / `strict_local` 的接口（它们是路由 profile，只在管理员的路由策略里）。owner 12-04 认可的做法：`routing.usecase.set` 在 `zone` 目标上按用途接受可锁定的 `profile`（和 `clear: ["profile"]`），只给管理员（现有 §12.4 规则不变），取值沿用现有的 profile，不加 `local_only` 开关；用途表的行带 `profile`、`profile_source`、`profile_locked`；websdk 类型和 `buckyos ai usecase set --profile` 一起补。
+
+第一轮的 1–9 条 owner 已答复（见上），问题原文不再保留。O7 钉的提交（12-04 各 ref 指向的提交，已写进工作流）：
+
+| Action | 用在 | 现在的提交 |
+| --- | --- | --- |
+| `ryand56/r2-upload-action@latest` | build-all:334、ext-core:337、ext-fonts:158、ext-model-loader:251 | 33ebb7a494b3a8a3c5ed2ea6bbdc72e707090317 |
+| `dtolnay/rust-toolchain@stable` | agent-daemon:82、build-aios:46、build-linux:55、build-macos:55、build-windows:54、dev-tests:59/225、ext-model-loader:116 | 39008827e6b4319a349e9a42dfc90579dd25f1ca |
+| `docker/login-action@v4` | build-aios:41/160/193/220、build-exttool:37/118 | 8aa5831fb8d48d8f76594c7ddde61ae58019f550 |
+| `docker/setup-buildx-action@v4` | build-aios:91/166/198、build-exttool:47 | f87e5991a6d7451dcb8d9637bfbc97413f497069 |
+| `docker/build-push-action@v7` | build-aios:123/169、build-exttool:59/79 | c3c9e263c25d99ce0380d002d59b67737d91b0dc |
+| `docker/setup-qemu-action@v4` | build-exttool:42 | 99012661954931238ded8c8b007157a8430204e1 |
+| `denoland/setup-deno@v2` | build-aios:96、build-linux:51、build-macos:51、build-windows:50、config-generator-tests:19、dev-tests:64/113/215 | 22d081ff2d3a40755e97629de92e3bcbfa7cf2ed |
+| `pnpm/action-setup@v4` | build-linux:43、build-macos:43、build-windows:42、dev-tests:103/205 | b906affcce14559ad1aafd4ab0e942779e9f58b1 |
+| `ilammy/msvc-dev-cmd@v1` | agent-daemon:87、build-windows:59、dev-tests:235 | 0b201ec74fa43914dc39ae48a89fd1d8cb592756 |
+| `astral-sh/setup-uv@v6` | ext-core:48/74 | d0cc045d04ccac9d8b7881df0226f9e82c39688e |
+| `mxschmitt/action-tmate@v3` | dev-tests:90/698 | 35b54afac29c97fb54faba5b513f8fbd1882f113 |
+
+第二轮新出现、要裁决的：
+
+1. **权重和模型要在同一个节点（多节点 Zone）**：Control Panel 把权重下载到它所在节点的 named store（`get_local_named_store`），node_daemon 也只查本节点的 named store，模型又只放在 `local-models` 所在的节点；`control-panel` 和 `local-models` 是两个单实例内核服务，各自按打分放置，在有 Server 节点或多个 OOD 的 Zone 里可能不在一起，那时部署失败（K3 让请求立即失败并给出原因）。单 OOD 的 Zone 不受影响。这是原来就有的多节点限制，不是这次引入的。可选：多节点 Zone 先不支持本地模型（和 0.8.0 一起做），或者加一条“和某服务同节点”的放置规则。建议前者（机制越少越好）。另：`local-models` 也可能落在 Server 节点上（普通放置允许），那里 K7 的修复不生效（Server 读不到用户的 spec）；可以把 `local-models` 限定在 OOD 上。
+2. **K2 的条目不迁移**：节点没了或不再 Ready，内核服务的条目也不迁走，要换由管理员手工删 system-config 里的条目；以前的调度器在一个 Zone 里留下的多余 `local-models` 条目也不自动删（模型取节点 ID 最小的那个、每轮告警）。可以接受吗？要不要调度器删掉单实例内核服务多余的条目？
+3. **升级期间的启动申请会丢**（K9 剩下的）：升级本身写 `state: stopped`，升级期间（或刚好之前）的一次 `running` 申请会丢，用户要再发一次请求。
+4. **`build-all` 成了硬门槛**（O7）：没钉的 action 合进 main 后 `resolve-ext-tools` 失败，挡住 Linux、macOS、Windows 构建。钉的提交和 `buckyos@0.7.220` 都要手工升，没有 Dependabot。
+5. **滚动 tag**（O7，未改未验）：`ext-core-latest`、`agent-daemon-latest` 仍用 `git push --force` 移动；推 tag 的提交不在任何分支上时，可能遇到 ext-model-loader 那次同样的 403。只在 main 的提交上推发布 tag 可以避开。
+6. **ext-fonts 上传后不查 R2**：`r2-upload-action` 遇到 HTTP 412 会跳过文件、步骤照样成功；ext-core、ext-model-loader 上传后有 `resolve` 能发现，ext-fonts 没有，要等 build-all 才暴露。可以给 ext-fonts 加一步 `resolve`。
+
+我替 owner 做了、请过目的取舍：
+
+- U4 第 2 点选了“安装器拒绝第二个变体”（`model_variant_installed`），理由见 §7。
+- U2：CUDA 构建一直下载失败时，模型停在部署失败，不再退到 CPU；重试靠“检测”或退避（失败后 10 分钟才再下载）。`selected` 在多个模型用不同后端时报链上最靠后的那个。
+- U9(a)：可见性只给模型 spec 的 `owner_user_id`；local-models 记过的价格和可见性，管理员删了也不再写。
+- K11：节点被关掉或不是 Ready 时回 503 `insufficient_memory`（AICC 不在同一个模型上重试）。
+- K10：`model.unload` 清掉退避。
+- K7：节点读用户的 spec 判断“新的一次申请”，不用冷却期；Server 节点读不到（见 §7）。
+- K12：探活不比较 `last_start_at`（见 §7）。
+- U10：`retriable` 标志没改；云端 Provider 的 `Retry-After` 超过 2 秒时也立即失败或换模型。
+- O12：批准人写 `config_feed:local-models/<发布者 DID>`；未签名的包由订阅项担保、可以装，别的签名者（朋友、自签、陌生人）拒绝；失败只在下次订阅更新或“立即检查”时重试，没有定时重试；管理员停用 ext-model-loader 后订阅什么都不做。
+- O2：`resolve` 整份比较发布的清单，任何字段变化都要升版本。
+- Desktop：部署的“重试”只给管理员；“选择用途”给所有用户；“放弃”失败的安装没有确认步骤；加了订阅的“立即检查”按钮；`*` 的提示只在 `*` 信用 ≥ 0 时出现。
+- O7 第 4 点：钉的 `buckyos@0.7.220` 要手工升。
+- K2：有两个 `local-models` 时取节点 ID 最小的（不依赖上报和打分，模型不会来回换节点）；别的节点上运行中的模型实例停掉。
+- K5 第二条：`need_host_mb` 只在实例运行中、报告 Ready、`gpu` 档时写；`need_mb` 回到估算时置 0；主机部分放不进内存时不退到 `partial`；主机部分算出来之前绑定的运行中实例会多记一些，停下重绑后正常。
+- O4：忽略名单大小写精确匹配，没加 `Icon\r`、`__pycache__`；悬空链接对所有包类型都报 `INVALID_SOURCE`。
+- O7：`docker/*` 也算第三方；`build-all` 和 `dev-tests` 都跑 `test_workflows.py`，但只改工作流的 PR 不触发整个 dev-tests。
+- U9(b)：profile 来自 admin 的根或上级目录策略时 `profile_source` 也报 `zone`，这时“使用内置设置”发出的 clear 不改变什么；和上层锁冲突报 `policy_denied`；没锁的 `strict_local` 仍可被请求的 `profile` 改掉（原有行为）；界面文案“调度方式”“仅本地”。
+- D 顺带看到、没改的通用行为：运行中的 Zone 里 RBAC 和每个节点的网关配置约每 30 秒重新生成一次（节点信息里有内存占用）；模型每次启动、停止、涨内存都会把节点的 `gateway_config`、`gateway_info` 用同样的内容重写一次。
+
+**没做的验证**：没有在真实 Zone 上跑任何一项。本机 Zone 装的是 ext-llm 1.1.0，部署这一版会让共用这个 Zone 的会话都用不了本地模型，除非同时本地打一个 ext-model-loader 包导入、停用 ext-llm。建议在 PVE 的测试 Zone 上做（或 ext-model-loader 1.0.0 发布后）：U9（AICC 接受 0 价和策略写入，新 Zone 里 owner 能直接用本地模型）、U1（部署进度和失败在模型页上）、K3/K6/K12（真实引擎的失败、崩溃重启、探活）、U3（部署中卸载）、O12（本机测试源发 1.0.1，“立即检查”后节点装上，模型停下再起用新引擎）。

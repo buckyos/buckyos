@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/aios-overview.md blob: 3d6772e7e7def82b9f73cb3cf93c5082e5151fcd -->
+<!-- source: doc/zh_CN/aios-overview.md blob: 0372ed82772e68428dc23aa9151d704406ff0b90 -->
 # AI OS overview
 
 The AI OS is the part of BuckyOS that makes Agents first-class citizens: how Agents run, how they call models, which tools they can use, where they work with people, and how they communicate with other Agents and other people. This article is its overview. Its five sections introduce the Agent Loop, AICC, Agent tools, AiWorkspace and the Agent Network. Each section covers only what the part is and why it exists, and links to the part's own article for details. The article is written for engineers and developers who are meeting the AI capabilities of BuckyOS for the first time. After reading it, you should know what problem each of the five parts solves, where it is implemented, and which article to read next.
@@ -76,7 +76,7 @@ A provider is a service that offers model calls. AICC describes a provider in se
 
 Besides the built-in providers, users can add custom providers. They can also use the AICC of another Zone as a provider (`zone-aicc`), accessed with an API token or a cross-Zone login. The two sides do not need to exchange keys.
 
-Local models are providers too. Model weights are published as standard apps (app type `model`), and the scheduler decides which node they are installed on. The `local-models` service starts an inference engine on demand (llama.cpp, plus MLX on Apple Silicon), exits when idle, and appears in AICC as a provider instance named `local`. To a caller, a local model is no different from a cloud model.
+Local models are providers too. Model weights are published as standard apps (app type `model`). They run on the node where the `local-models` service runs, and the scheduler decides when to start them based on the memory and GPU memory there. The `local-models` service starts an inference engine on demand (llama.cpp, plus MLX on Apple Silicon), exits when idle, and appears in AICC as a provider instance named `local`. To a caller, a local model is no different from a cloud model.
 
 ### Routing
 

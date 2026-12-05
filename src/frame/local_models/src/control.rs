@@ -82,6 +82,8 @@ pub trait ControlPlane: Send + Sync + 'static {
     async fn instances(&self) -> CpResult<Vec<InstanceView>>;
     /// OOD and Server nodes (the ones that can run model instances).
     async fn model_nodes(&self) -> CpResult<Vec<String>>;
+    /// The `state` the device reports in `devices/<node>/info`.
+    async fn device_state(&self, node_id: &str) -> CpResult<Option<String>>;
     async fn runtime_status(&self, node_id: &str) -> CpResult<Option<ModelRuntimeStatus>>;
     async fn runtime_settings(&self, node_id: &str) -> CpResult<Option<ModelRuntimeSettings>>;
     async fn put_runtime_settings(&self, node_id: &str, settings: &ModelRuntimeSettings, create_only: bool) -> CpResult<()>;
@@ -179,6 +181,8 @@ pub fn parse_instance_view(node_id: &str, app_instance_id: &str, value: &Value) 
 pub struct SystemConfigControl {
     /// Spec keys known to belong to other App types (an App never changes type).
     not_models: Mutex<HashSet<String>>,
+    /// Spec key → (revision, `installed_at`): the install record is read again only when the spec changed.
+    installed: Mutex<HashMap<String, (u64, u64)>>,
 }
 
 fn other<E: std::fmt::Display>(e: E) -> CpError {
@@ -225,13 +229,22 @@ impl SystemConfigControl {
             }
             return Ok(None);
         };
-        let record_key = format!("users/{}/apps/{}/install_record", view.owner_user_id, view.app_id);
-        if let Some((record, _)) = get_optional(client, &record_key).await? {
-            view.installed_at = serde_json::from_str::<Value>(&record)
-                .ok()
-                .and_then(|r| r.get("created_at").and_then(Value::as_u64))
-                .unwrap_or(0);
-        }
+        let cached = self.installed.lock().unwrap().get(key).filter(|(at, _)| *at == revision).map(|(_, installed)| *installed);
+        view.installed_at = match cached {
+            Some(installed) => installed,
+            None => {
+                let record_key = format!("users/{}/apps/{}/install_record", view.owner_user_id, view.app_id);
+                let installed = match get_optional(client, &record_key).await? {
+                    Some((record, _)) => serde_json::from_str::<Value>(&record)
+                        .ok()
+                        .and_then(|r| r.get("created_at").and_then(Value::as_u64))
+                        .unwrap_or(0),
+                    None => 0,
+                };
+                self.installed.lock().unwrap().insert(key.to_string(), (revision, installed));
+                installed
+            }
+        };
         Ok(Some(view))
     }
 }
@@ -316,6 +329,12 @@ impl ControlPlane for SystemConfigControl {
         }
         out.sort();
         Ok(out)
+    }
+
+    async fn device_state(&self, node_id: &str) -> CpResult<Option<String>> {
+        let client = client().await?;
+        let info = get_json::<Value>(&client, &format!("devices/{node_id}/info")).await?;
+        Ok(info.and_then(|i| i.get("state").and_then(Value::as_str).map(str::to_string)))
     }
 
     async fn runtime_status(&self, node_id: &str) -> CpResult<Option<ModelRuntimeStatus>> {

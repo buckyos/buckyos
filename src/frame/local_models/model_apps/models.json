@@ -5,6 +5,7 @@
     {
       "show_name": "Qwen3.5 4B (Q4_K_M)",
       "weights_dir": "qwen3.5-4b-q4_k_m",
+      "published": true,
       "model": {
         "schema": "buckyos.model/1",
         "catalog": { "driver": "qwen", "id": "qwen3.5-4b" },
@@ -104,6 +105,7 @@
     {
       "show_name": "Qwen3-TTS 0.6B Base (BF16)",
       "weights_dir": "qwen3-tts-12hz-0.6b-base-bf16",
+      "published": true,
       "convert": {
         "source": "Qwen/Qwen3-TTS-12Hz-0.6B-Base@5d83992436eae1d760afd27aff78a71d676296fc",
         "source_dir": "Qwen3-TTS-12Hz-0.6B-Base",
@@ -204,6 +206,7 @@
     {
       "show_name": "Qwen3-TTS 1.7B Base (BF16)",
       "weights_dir": "qwen3-tts-12hz-1.7b-base-bf16",
+      "published": true,
       "convert": {
         "source": "Qwen/Qwen3-TTS-12Hz-1.7B-Base@fd4b254389122332181a7c3db7f27e918eec64e3",
         "source_dir": "Qwen3-TTS-12Hz-1.7B-Base",
@@ -304,6 +307,7 @@
     {
       "show_name": "Qwen3 Embedding 0.6B (Q8_0)",
       "weights_dir": "qwen3-embedding-0.6b-q8_0",
+      "published": true,
       "model": {
         "schema": "buckyos.model/1",
         "catalog": { "driver": "qwen", "id": "qwen3-embedding-0.6b" },
@@ -330,6 +334,7 @@
     {
       "show_name": "Qwen3 Reranker 0.6B (Q8_0)",
       "weights_dir": "qwen3-reranker-0.6b-q8_0",
+      "published": true,
       "model": {
         "schema": "buckyos.model/1",
         "catalog": { "driver": "qwen", "id": "qwen3-reranker-0.6b" },
@@ -356,6 +361,7 @@
     {
       "show_name": "Qwen3.5 4B (MLX 4-bit)",
       "weights_dir": "qwen3.5-4b-mlx-4bit",
+      "published": true,
       "model": {
         "schema": "buckyos.model/1",
         "catalog": { "driver": "qwen", "id": "qwen3.5-4b" },

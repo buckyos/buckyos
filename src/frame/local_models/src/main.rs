@@ -24,6 +24,11 @@ async fn service_main() {
     runtime.renew_token_from_verify_hub().await.unwrap_or_else(|e| fail("token exchange failed", e));
     runtime.set_main_service_port(LOCAL_MODELS_SERVICE_PORT).await;
     let system_config_url = runtime.get_system_config_url();
+    let node_id = runtime
+        .device_config
+        .as_ref()
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| fail("start failed", "no device document (BUCKYOS_THIS_DEVICE)"));
     set_buckyos_api_runtime(runtime).unwrap_or_else(|e| fail("set runtime failed", e));
 
     let data_dir = buckyos_kit::get_buckyos_service_data_dir(LOCAL_MODELS_SERVICE_NAME);
@@ -39,7 +44,8 @@ async fn service_main() {
         }
     };
 
-    let svc = LocalModels::new(Arc::new(SystemConfigControl::default()), Arc::new(SystemClock), catalog, ServiceConfig::default())
+    let config = ServiceConfig { node_id, ..ServiceConfig::default() };
+    let svc = LocalModels::new(Arc::new(SystemConfigControl::default()), Arc::new(SystemClock), catalog, config)
         .await
         .unwrap_or_else(|e| fail("start failed", e));
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, LOCAL_MODELS_SERVICE_PORT));

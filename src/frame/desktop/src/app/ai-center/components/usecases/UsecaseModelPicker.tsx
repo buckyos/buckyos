@@ -3,7 +3,7 @@ import { Autocomplete, TextField, type PopperProps } from '@mui/material'
 import { useI18n } from '../../../../i18n/provider'
 import { FALLBACK_LLM, modelChoices, usecaseModelParts, type ReasoningLevel, type UsecaseModelChoice, type UsecaseRow } from '../../datamodel/usecases'
 import { vendorNames } from '../../datamodel/model-catalog'
-import { useLocalModels, useProviders, useUsecaseRequirements } from '../../hooks/use-aicc-store'
+import { usePickableModels, useUsecaseRequirements } from '../../hooks/use-aicc-store'
 import { useModelPriceText } from './usecase-labels'
 
 type Option = UsecaseModelChoice | 'follow' | 'missing'
@@ -31,13 +31,10 @@ export function UsecaseModelPicker({ row, value, onChange, ownModel, disabled, f
   const { t } = useI18n()
   const modelLabelId = useId()
   const priceText = useModelPriceText()
-  const providers = useProviders()
-  const local = useLocalModels()
+  const models = usePickableModels()
   const requirements = useUsecaseRequirements()
-  const choices = useMemo(() => modelChoices(
-    [...providers.filter((provider) => provider.config.enabled).flatMap((provider) => provider.inventory.models), ...local],
-    row.api_type, row.usecase === FALLBACK_LLM ? undefined : requirements[row.usecase],
-  ), [providers, local, row.api_type, row.usecase, requirements])
+  const choices = useMemo(() => modelChoices(models, row.api_type, row.usecase === FALLBACK_LLM ? undefined : requirements[row.usecase]),
+    [models, row.api_type, row.usecase, requirements])
   const group = choices.find((option) => option.variants.some(({ model }) => model.exact_model === value))
   const missing = usecaseModelParts(ownModel ?? value)
   const selected: Option = group ?? (value === 'follow' ? 'follow' : 'missing')

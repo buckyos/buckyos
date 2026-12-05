@@ -3,11 +3,14 @@
 //!
 //! - Deploy runs in the background (the engine build may be hundreds of MB of online items) and also when the target is
 //!   stopped; the weights come from the named store's Local Links, never fetched. Its result is kept in
-//!   `local/model_runtime/models/<key>.json`.
+//!   `local/model_runtime/models/<key>.json`. A stopped instance is `Stopped` while it deploys; a removal cancels the
+//!   deploy. A deployed instance is deployed again, once stopped, when its engine build's versions change or, with
+//!   `auto`, a better build has been found to work here.
 //! - Start does not wait for the load: the instance is `Started` with unknown health and the node report says
 //!   `starting` until the engine's own readiness says ready.
 //! - A start failure (the engine exits before it is ready, the port is taken) is reported and not retried until the
-//!   target leaves `Started`; a crash after ready backs off and restarts like a native app.
+//!   target leaves `Started` or the model is asked for again (`requested_at` of its spec); a crash after ready backs off
+//!   and restarts like a native app.
 //! - Every change of what this node says about a model goes to `nodes/<node>/model_runtime/models/<AppId>`.
 //!
 //! State lives under `local/model_runtime/`, apart from `local/app_native/`, so the native orphan sweep never sees it.
@@ -46,6 +49,8 @@ const DEPLOY_RETRY_MIN_SECS: u64 = 30;
 const DEPLOY_RETRY_MAX_SECS: u64 = 600;
 /// A GPU engine's memory is read through `nvidia-smi`, which starts a process: read it again at most this often.
 const GPU_RESAMPLE_SECS: u64 = 60;
+/// A reading that changes nothing moves `measured_at` at most this often.
+const MEASURED_REFRESH_SECS: u64 = 60;
 
 pub(crate) const ERR_DEPLOY: &str = "model_deploy_failed";
 pub(crate) const ERR_START: &str = "model_start_failed";
@@ -97,10 +102,12 @@ impl ModelZone for RuntimeZone {
 }
 
 enum DeployTask {
-    Running { key: String },
+    /// `abort` cancels it (a removal).
+    Running { key: String, abort: Option<tokio::task::AbortHandle> },
     /// `waiting_for_weights`: the weights were not complete in the named store. The backoff still holds the deploy
-    /// back, but every round looks at the store and deploys as soon as they are there.
-    Failed { key: String, reason: String, at: u64, attempts: u32, waiting_for_weights: bool },
+    /// back, but every round looks at the store and deploys as soon as they are there. A `detect_seq` past the one it
+    /// failed under (the administrator asked to detect again) ends the backoff.
+    Failed { key: String, reason: String, at: u64, attempts: u32, waiting_for_weights: bool, detect_seq: u64 },
 }
 
 /// The node's model runtime: where it keeps things, the Zone, and what it remembers between rounds.
@@ -112,7 +119,8 @@ pub(crate) struct ModelEnv {
     fixed_hardware: Option<detect::Hardware>,
     hardware: tokio::sync::Mutex<Option<(u64, detect::Hardware)>>,
     pub(crate) last_status: Mutex<Option<ModelRuntimeStatus>>,
-    pub(crate) item_requests: Mutex<HashMap<String, u64>>,
+    /// Item → (`request_ms`, `detect_seq`) of this node's last download request.
+    pub(crate) item_requests: Mutex<HashMap<String, (u64, u64)>>,
     pub(crate) detecting: AtomicBool,
     pub(crate) file_lock: Mutex<()>,
     engine_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -235,9 +243,14 @@ pub(crate) fn spawn_detector(node_id: String) {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Deployed {
     pub key: String,
+    #[serde(default)]
+    pub engine: String,
     pub requested: String,
     pub detect_seq: u64,
     pub build: String,
+    /// `build_versions` of the build when deployed: its online items and ext-model-loader.
+    #[serde(default)]
+    pub build_versions: Vec<String>,
     pub backend: String,
     pub binary: PathBuf,
     #[serde(default)]
@@ -259,9 +272,37 @@ pub(crate) struct LocalModel {
     pub deployed: Option<Deployed>,
     #[serde(default)]
     pub report: ModelNodeReport,
-    /// Why the last start failed; no new start while the target stays `Started`.
+    /// Why the last start failed; no new start while the target stays `Started`, unless asked for since.
     #[serde(default)]
     pub start_failed: Option<DeploymentError>,
+    /// When it failed (unix secs).
+    #[serde(default)]
+    pub start_failed_at: u64,
+}
+
+/// The `model` section of a model App spec, only as far as a start failure needs it.
+#[derive(Deserialize, Default)]
+struct SpecRequest {
+    #[serde(default)]
+    model: Option<SpecRequestModel>,
+}
+
+#[derive(Deserialize, Default)]
+struct SpecRequestModel {
+    #[serde(default)]
+    requested_at: u64,
+}
+
+/// Backends models of `engine` are deployed with here under the current choice: what they really run with.
+pub(crate) fn deployed_backends(env: &ModelEnv, engine: &str, requested: &str, detect_seq: u64) -> HashSet<String> {
+    fs::read_dir(env.models_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| serde_json::from_str::<LocalModel>(&fs::read_to_string(entry.path()).ok()?).ok()?.deployed)
+        .filter(|d| d.engine == engine && d.requested == requested && d.detect_seq == detect_seq)
+        .map(|d| d.backend)
+        .collect()
 }
 
 fn deploy_key(spec: &ModelSpecSection) -> String {
@@ -274,6 +315,18 @@ fn deploy_key(spec: &ModelSpecSection) -> String {
 /// drift of a running engine does not rewrite the model's `need_mb` again and again.
 fn grew(measured: Option<u64>, reading: u64) -> bool {
     measured.is_none_or(|mb| reading >= mb + (mb / 20).max(64))
+}
+
+/// A later reading of a ready run: it replaces the measurement, its GPU part with it, when the sum `grew`; one that
+/// changes nothing moves `measured_at` at most every `MEASURED_REFRESH_SECS`.
+fn take_reading(report: &mut ModelNodeReport, reading: detect::Measured, now: u64) {
+    if grew(report.measured_mb, reading.mb) {
+        report.measured_mb = Some(reading.mb);
+        report.measured_gpu_mb = reading.gpu_mb;
+        report.measured_at = now;
+    } else if now >= report.measured_at + MEASURED_REFRESH_SECS {
+        report.measured_at = now;
+    }
 }
 
 fn deploy_retry_secs(attempts: u32) -> u64 {
@@ -337,6 +390,12 @@ impl<'a> ModelInstance<'a> {
         let mut local = self.load();
         let before = local.clone();
         change(&mut local);
+        if local.report.state != ModelNodeState::Failed {
+            local.report.failure = None;
+        }
+        if local.report.state != ModelNodeState::Deploying {
+            local.report.deploying = None;
+        }
         if local != before {
             if let Err(error) = write_json(&self.local_path(), &local) {
                 warn!("model runtime {}: {error}", self.app_id);
@@ -372,9 +431,24 @@ impl<'a> ModelInstance<'a> {
         local
     }
 
-    fn is_current(&self, deployed: &Deployed, spec: &ModelSpecSection) -> bool {
+    async fn is_current(&self, deployed: &Deployed, spec: &ModelSpecSection) -> bool {
         let settings = self.env.cached_settings();
-        deployed.key == deploy_key(spec) && deployed.requested == settings.backend_for(&spec.engine) && deployed.detect_seq == settings.detect_seq
+        deployed.key == deploy_key(spec)
+            && deployed.requested == settings.backend_for(&spec.engine)
+            && deployed.detect_seq == settings.detect_seq
+            && detect::deployed_build_holds(self.env, &spec.engine, deployed, &settings).await
+    }
+
+    /// Cancels a deploy under way; whether there was one.
+    fn cancel_deploy(&self) -> bool {
+        let mut deploys = self.env.deploys.lock().unwrap();
+        if !matches!(deploys.get(&self.key), Some(DeployTask::Running { .. })) {
+            return false;
+        }
+        if let Some(DeployTask::Running { abort: Some(abort), .. }) = deploys.remove(&self.key) {
+            abort.abort();
+        }
+        true
     }
 
     /// Starts the background deploy unless it is done, under way, or failed a moment ago (then its reason).
@@ -383,35 +457,46 @@ impl<'a> ModelInstance<'a> {
         // deleted, so deploying it again would fail every round and publish a report for a model that is gone.
         // A reinstall writes a new entry without `removal`.
         if self.config.removal.is_some() {
+            self.cancelled_deploy().await;
             return Ok(());
         }
         let spec = self.need_spec("deploy")?.clone();
         let local = self.load();
-        if local.deployed.as_ref().is_some_and(|d| self.is_current(d, &spec)) {
+        let deployed = match local.deployed.as_ref() {
+            Some(deployed) => self.is_current(deployed, &spec).await,
+            None => false,
+        };
+        if deployed {
             return Ok(());
         }
         let want = deploy_key(&spec);
         let failed = match self.env.deploys.lock().unwrap().get(&self.key) {
             Some(DeployTask::Running { key, .. }) if *key == want => return Ok(()),
-            Some(DeployTask::Failed { key, reason, at, attempts, waiting_for_weights }) if *key == want => {
-                Some((reason.clone(), *at, *attempts, *waiting_for_weights))
+            Some(DeployTask::Failed { key, reason, at, attempts, waiting_for_weights, detect_seq }) if *key == want => {
+                Some((reason.clone(), *at, *attempts, *waiting_for_weights, *detect_seq))
             }
             _ => None,
         };
         let mut attempts = 0;
-        if let Some((reason, at, tried, waiting_for_weights)) = failed {
-            let backing_off = buckyos_get_unix_timestamp() < at + deploy_retry_secs(tried);
+        if let Some((reason, at, tried, waiting_for_weights, failed_seq)) = failed {
+            let backing_off = buckyos_get_unix_timestamp() < at + deploy_retry_secs(tried) && self.env.cached_settings().detect_seq <= failed_seq;
             if backing_off && !(waiting_for_weights && self.weights_complete(&spec).await) {
+                self.report(|m| {
+                    m.report.state = ModelNodeState::Failed;
+                    m.report.failure = Some(ModelFailure::Deploy);
+                    m.report.reason = Some(reason.clone());
+                })
+                .await;
                 return Err(exec_error("deploy", reason));
             }
             attempts = tried;
         }
         {
             let mut deploys = self.env.deploys.lock().unwrap();
-            if matches!(deploys.get(&self.key), Some(DeployTask::Running { key }) if *key == want) {
+            if matches!(deploys.get(&self.key), Some(DeployTask::Running { key, .. }) if *key == want) {
                 return Ok(());
             }
-            deploys.insert(self.key.clone(), DeployTask::Running { key: want.clone() });
+            deploys.insert(self.key.clone(), DeployTask::Running { key: want.clone(), abort: None });
         }
         info!("model runtime {}: deploying in the background ({} {})", self.app_id, spec.engine, spec.content);
         self.report(|m| {
@@ -420,13 +505,14 @@ impl<'a> ModelInstance<'a> {
             m.report.engine = spec.engine.clone();
         })
         .await;
-        let (env, config) = (self.env.clone(), self.config.clone());
-        tokio::spawn(async move {
+        let (env, config, task_want) = (self.env.clone(), self.config.clone(), want.clone());
+        let task = tokio::spawn(async move {
+            let want = task_want;
             let instance = ModelInstance::new(&env, &config);
             let outcome = instance.deploy_now(&spec).await;
             {
                 let mut deploys = env.deploys.lock().unwrap();
-                if !matches!(deploys.get(&instance.key), Some(DeployTask::Running { key }) if *key == want) {
+                if !matches!(deploys.get(&instance.key), Some(DeployTask::Running { key, .. }) if *key == want) {
                     // The instance left this node (or the spec changed) meanwhile.
                     return;
                 }
@@ -446,17 +532,47 @@ impl<'a> ModelInstance<'a> {
                     warn!("model runtime {}: deploy failed: {reason}", instance.app_id);
                     let at = buckyos_get_unix_timestamp();
                     let waiting_for_weights = !instance.weights_complete(&spec).await;
-                    let failed = DeployTask::Failed { key: want, reason: reason.clone(), at, attempts: attempts + 1, waiting_for_weights };
+                    let detect_seq = env.cached_settings().detect_seq;
+                    let failed = DeployTask::Failed { key: want, reason: reason.clone(), at, attempts: attempts + 1, waiting_for_weights, detect_seq };
                     env.deploys.lock().unwrap().insert(instance.key.clone(), failed);
                     instance.update(|m| {
                         m.report.state = ModelNodeState::Failed;
+                        m.report.failure = Some(ModelFailure::Deploy);
                         m.report.reason = Some(reason);
                     })
                 }
             };
             instance.publish(&local.report).await;
         });
+        if let Some(DeployTask::Running { key, abort }) = self.env.deploys.lock().unwrap().get_mut(&self.key) {
+            if *key == want {
+                *abort = Some(task.abort_handle());
+            }
+        }
         Ok(())
+    }
+
+    /// A removal: the deploy under way is cancelled, and the instance is stopped, not deploying.
+    async fn cancelled_deploy(&self) {
+        if self.cancel_deploy() {
+            info!("model runtime {}: removed, deploy cancelled", self.app_id);
+            self.report(|m| {
+                if m.report.state == ModelNodeState::Deploying {
+                    m.report.state = ModelNodeState::Stopped;
+                }
+            })
+            .await;
+        }
+    }
+
+    /// Whether the model was asked for (its spec set running) after `at`.
+    async fn asked_since(&self, at: u64) -> bool {
+        let identity = &self.config.node_execution_spec.app_instance_id;
+        let key = user_app_spec_key(identity.owner_user_id(), identity.app_id());
+        let Some(raw) = self.env.zone.get(&key).await else {
+            return false;
+        };
+        serde_json::from_str::<SpecRequest>(&raw).ok().and_then(|s| s.model).is_some_and(|m| m.requested_at > at)
     }
 
     async fn weights_complete(&self, spec: &ModelSpecSection) -> bool {
@@ -474,14 +590,33 @@ impl<'a> ModelInstance<'a> {
         if !engine.serves(&spec.format, spec.mode) {
             return Err(format!("{} does not serve {} weights as a {:?} model", engine.id, spec.format, spec.mode));
         }
-        let build = detect::ensure_engine_build(self.env, &self.config.node_id, engine.id).await?;
+        let want = deploy_key(spec);
+        let progress = |progress: ModelDeployProgress| -> futures::future::BoxFuture<'static, ()> {
+            let (env, config, want) = (self.env.clone(), self.config.clone(), want.clone());
+            Box::pin(async move {
+                let instance = ModelInstance::new(&env, &config);
+                let mine = matches!(env.deploys.lock().unwrap().get(&instance.key), Some(DeployTask::Running { key, .. }) if *key == want);
+                if mine {
+                    instance
+                        .report(|m| {
+                            if m.report.state == ModelNodeState::Deploying {
+                                m.report.deploying = Some(progress);
+                            }
+                        })
+                        .await;
+                }
+            })
+        };
+        let build = detect::ensure_engine_build(self.env, &self.config.node_id, engine.id, true, Some(&progress)).await?;
         let store = self.env.zone.named_store().await?;
         let files = weights::locate(&store, spec).await?;
         let hardware = self.env.hardware(build.detect_seq).await;
         Ok(Deployed {
-            key: deploy_key(spec),
+            key: want,
+            engine: engine.id.to_string(),
             requested: build.requested,
             detect_seq: build.detect_seq,
+            build_versions: build.versions,
             build: build.build,
             backend: build.backend,
             binary: build.binary,
@@ -513,9 +648,12 @@ impl<'a> ModelInstance<'a> {
     async fn fail_start(&self, code: &str, message: String) -> crate::run_item::ControlRuntItemErrors {
         warn!("model runtime {}: start failed: {message}", self.app_id);
         let failure = error(code, message.clone());
+        let now = buckyos_get_unix_timestamp();
         self.report(|m| {
             m.start_failed = Some(failure);
+            m.start_failed_at = now;
             m.report.state = ModelNodeState::Failed;
+            m.report.failure = Some(ModelFailure::Start);
             m.report.reason = Some(message.clone());
             m.report.failures += 1;
         })
@@ -553,9 +691,21 @@ impl<'a> ModelInstance<'a> {
             return Ok(());
         }
         let local = self.load();
-        let deployed = local.deployed.clone().filter(|d| self.is_current(d, &spec)).ok_or_else(|| exec_error("start", format!("{} is not deployed on this node", self.app_id)))?;
+        let current = match local.deployed.clone() {
+            Some(deployed) if self.is_current(&deployed, &spec).await => Some(deployed),
+            _ => None,
+        };
+        let Some(deployed) = current else {
+            // Deploying (the report says so) or failed to deploy (its reason): the start waits for the deploy.
+            self.deploy().await?;
+            return Err(exec_error("start", format!("{} is not deployed on this node yet", self.app_id)));
+        };
         if let Some(failure) = &local.start_failed {
-            return Err(exec_error("start", format!("{} failed to start and is not started again until it is stopped: {}", self.app_id, failure.message)));
+            if !self.asked_since(local.start_failed_at).await {
+                return Err(exec_error("start", format!("{} failed to start and is not started again until it is stopped: {}", self.app_id, failure.message)));
+            }
+            info!("model runtime {}: asked for again since its start failed; starting it", self.app_id);
+            self.update(|m| m.start_failed = None);
         }
         if let Some((wait, failure)) = self.failures().backoff(buckyos_get_unix_timestamp()) {
             return Err(exec_error("start", format!("{} starts again in {wait}s; last failure: {} ({})", self.app_id, failure.error.message, failure.error.code)));
@@ -635,6 +785,8 @@ impl<'a> ModelInstance<'a> {
             m.report.last_start_at = now;
             // Only this run's measurement counts: the last run may have had another context size.
             m.report.measured_mb = None;
+            m.report.measured_gpu_mb = None;
+            m.report.measured_at = 0;
         })
         .await;
         Ok(())
@@ -644,7 +796,7 @@ impl<'a> ModelInstance<'a> {
     /// on first use, so the reading at ready can be well under what the model needs. A ready engine is read again on
     /// every observation (a GPU build off macOS, which nvidia-smi reads, at most every `GPU_RESAMPLE_SECS`), and the run
     /// keeps its largest reading, which is what the next run reserves.
-    async fn sample_again(&self, record: &process::EngineRecord) -> Option<u64> {
+    async fn sample_again(&self, record: &process::EngineRecord) -> Option<detect::Measured> {
         if cfg!(not(target_os = "macos")) && record.backend != BACKEND_CPU {
             let now = buckyos_get_unix_timestamp();
             let mut sampled = self.env.sampled_at.lock().unwrap();
@@ -716,21 +868,24 @@ impl<'a> ModelInstance<'a> {
                     let _ = process::save_record(&dir, &self.key, &record);
                     let measured = detect::measure_process_mb(record.pid, &record.backend).await;
                     self.failures().clear_failure();
-                    info!("model runtime {}: ready after {}s, {} MiB", self.app_id, now.saturating_sub(record.started_at), measured.unwrap_or(0));
+                    info!("model runtime {}: ready after {}s, {} MiB", self.app_id, now.saturating_sub(record.started_at), measured.map(|r| r.mb).unwrap_or(0));
                     self.report(|m| {
                         m.report.state = ModelNodeState::Ready;
                         m.report.reason = None;
                         m.report.last_ready_at = now;
-                        m.report.measured_mb = measured;
+                        m.report.measured_mb = measured.map(|r| r.mb);
+                        m.report.measured_gpu_mb = measured.and_then(|r| r.gpu_mb);
+                        m.report.measured_at = if measured.is_some() { now } else { 0 };
                         m.report.failures = 0;
                     })
                     .await;
                 } else {
                     let sampled = self.sample_again(&record).await;
+                    let now = buckyos_get_unix_timestamp();
                     self.report(|m| {
                         m.report.state = ModelNodeState::Ready;
-                        if let Some(mb) = sampled.filter(|mb| grew(m.report.measured_mb, *mb)) {
-                            m.report.measured_mb = Some(mb);
+                        if let Some(reading) = sampled {
+                            take_reading(&mut m.report, reading, now);
                         }
                     })
                     .await;
@@ -744,7 +899,13 @@ impl<'a> ModelInstance<'a> {
             self.update(|m| m.start_failed = None);
             self.failures().clear_failure();
         }
+        if self.config.removal.is_some() {
+            self.cancelled_deploy().await;
+        }
         match self.env.deploys.lock().unwrap().get(&self.key) {
+            // A stopped instance whose deploy runs in the background does not run: whoever waits for it to stop
+            // (an uninstall) does not wait for the download.
+            Some(DeployTask::Running { .. }) if !started => return Ok(AppDeploymentObservation::without_container(ServiceInstanceState::Stopped)),
             Some(DeployTask::Running { .. }) => return Ok(AppDeploymentObservation::native(ServiceInstanceState::Deploying, DeploymentHealth::Unknown, None)),
             Some(DeployTask::Failed { reason, .. }) => {
                 return Ok(AppDeploymentObservation::native(ServiceInstanceState::NotExist, DeploymentHealth::Unhealthy, Some(error(ERR_DEPLOY, reason.clone()))))
@@ -755,7 +916,11 @@ impl<'a> ModelInstance<'a> {
             return Ok(AppDeploymentObservation::native(ServiceInstanceState::NotExist, DeploymentHealth::Unhealthy, Some(error(ERR_DEPLOY, "the instance has no model section"))));
         };
         let local = self.load();
-        if !local.deployed.as_ref().is_some_and(|d| self.is_current(d, spec)) {
+        let current = match local.deployed.as_ref() {
+            Some(deployed) => self.is_current(deployed, spec).await,
+            None => false,
+        };
+        if !current {
             return Ok(AppDeploymentObservation::without_container(ServiceInstanceState::NotExist));
         }
         if let Some(failure) = local.start_failed.clone() {
@@ -782,17 +947,21 @@ impl<'a> ModelInstance<'a> {
         let tail = log_tail(&record.log);
         let tail = if tail.is_empty() { "<empty>".to_string() } else { tail };
         let now = buckyos_get_unix_timestamp();
-        let failure = if record.ready_at == 0 {
+        let (failure, kind) = if record.ready_at == 0 {
             let failure = error(ERR_START, format!("the engine (pid {}) exited before it was ready; last log lines: {tail}", record.pid));
             let failure2 = failure.clone();
-            self.update(|m| m.start_failed = Some(failure2));
-            failure
+            self.update(|m| {
+                m.start_failed = Some(failure2);
+                m.start_failed_at = now;
+            });
+            (failure, ModelFailure::Start)
         } else {
-            self.failures().record_failure(ERR_EXITED, format!("the engine (pid {}) exited; last log lines: {tail}", record.pid)).error
+            (self.failures().record_failure(ERR_EXITED, format!("the engine (pid {}) exited; last log lines: {tail}", record.pid)).error, ModelFailure::Exited)
         };
         warn!("model runtime {}: {}", self.app_id, failure.message);
         self.report(|m| {
             m.report.state = ModelNodeState::Failed;
+            m.report.failure = Some(kind);
             m.report.reason = Some(failure.message.clone());
             m.report.last_exit_at = now;
             m.report.failures += 1;
@@ -814,7 +983,9 @@ impl<'a> ModelInstance<'a> {
 }
 
 async fn forget(env: &Arc<ModelEnv>, key: &str, node_id: &str, app_id: &str) {
-    env.deploys.lock().unwrap().remove(key);
+    if let Some(DeployTask::Running { abort: Some(abort), .. }) = env.deploys.lock().unwrap().remove(key) {
+        abort.abort();
+    }
     NativeProcess::new(env.engines_dir(), key).clear_failure();
     process::remove_record(&env.engines_dir(), key);
     let _ = fs::remove_file(env.models_dir().join(format!("{key}.json")));

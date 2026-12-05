@@ -3,7 +3,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { PublisherKey, PublisherTrust } from '../../../../api/config_feed'
 import { useI18n } from '../../../../i18n/provider'
-import { ANY_DOMAIN, DID_PATTERN, KNOWN_DOMAINS, parseJwk, parsePublisherEntry, parseTrust, trustEntries, validDomain } from './model'
+import { ANY_DOMAIN, DID_PATTERN, KNOWN_DOMAINS, SENSITIVE_DOMAINS, parseJwk, parsePublisherEntry, parseTrust, trustEntries, validDomain } from './model'
 
 interface TrustRow { domain: string; value: string }
 
@@ -11,8 +11,9 @@ const KNOWN_DOMAINS_LIST = 'config-feed-known-domains'
 
 /**
  * Adds a publisher or edits one: its trust per domain and its signing keys. The DID of an
- * existing entry is fixed. Pasting the entry `config-feed keygen` prints into the key field
- * fills the whole form.
+ * existing entry is fixed. A new row has no domain until one is chosen; `*` warns which
+ * sensitive domains it also covers. Pasting the entry `config-feed keygen` prints into the
+ * key field fills the whole form.
  */
 export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, onSave }: {
   open: boolean
@@ -27,7 +28,7 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
   const [did, setDid] = useState(editing?.did ?? '')
   const [rows, setRows] = useState<TrustRow[]>(() => {
     const entries = editing ? trustEntries(editing.trust) : []
-    return entries.length ? entries.map(([domain, value]) => ({ domain, value: String(value) })) : [{ domain: ANY_DOMAIN, value: '50' }]
+    return entries.length ? entries.map(([domain, value]) => ({ domain, value: String(value) })) : [{ domain: '', value: '50' }]
   })
   const [keys, setKeys] = useState<PublisherKey[]>(editing?.keys ?? [])
   const [kid, setKid] = useState('')
@@ -41,7 +42,8 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
       : takenDids.includes(didText) ? t('settings.configFeed.didTaken', 'This publisher is already in the list.') : null
   const domains = rows.map((row) => row.domain.trim())
   const rowErrors = rows.map((row, index) => ({
-    domain: !validDomain(domains[index]) ? t('settings.configFeed.domainInvalid', 'Use * or lowercase letters, digits, _ and -.')
+    domain: !domains[index] ? null
+      : !validDomain(domains[index]) ? t('settings.configFeed.domainInvalid', 'Use * or lowercase letters, digits, _ and -.')
       : domains.indexOf(domains[index]) !== index ? t('settings.configFeed.domainDuplicate', 'Each domain only once.') : null,
     value: parseTrust(row.value, maxTrust) === null ? t('settings.configFeed.trustInvalid', 'A whole number up to {{max}}.', { max: maxTrust }) : null,
   }))
@@ -51,7 +53,10 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
   const kidError = pendingKey && (!kidText || keys.some((key) => key.kid === kidText))
     ? t('settings.configFeed.kidInvalid', 'Enter a key ID that is not used yet.') : null
   const jwkError = pendingKey && !jwk ? t('settings.configFeed.jwkInvalid', 'Paste an Ed25519 public key in JWK form (kty OKP, crv Ed25519, x).') : null
-  const invalid = !didText || !!didError || rowErrors.some((row) => row.domain || row.value) || !!kidError || !!jwkError
+  const invalid = !didText || !!didError || domains.some((domain) => !domain) || rowErrors.some((row) => row.domain || row.value) || !!kidError || !!jwkError
+  const anyRow = rows.find((row) => row.domain.trim() === ANY_DOMAIN)
+  const anyTrust = anyRow ? parseTrust(anyRow.value, maxTrust) : null
+  const coveredByAny = anyRow && (anyTrust === null || anyTrust >= 0) ? SENSITIVE_DOMAINS.filter((domain) => !domains.includes(domain)) : []
 
   const pasteKey = (text: string) => {
     const entry = parsePublisherEntry(text)
@@ -130,7 +135,7 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
                   value={row.domain}
                   disabled={busy}
                   error={!!rowErrors[index].domain}
-                  helperText={rowErrors[index].domain ?? undefined}
+                  helperText={rowErrors[index].domain ?? (domains[index] ? undefined : t('settings.configFeed.domainRequired', 'Type a domain or add one from Known domains.'))}
                   onChange={(event) => setRows((current) => current.map((item, i) => (i === index ? { ...item, domain: event.target.value } : item)))}
                   slotProps={{ htmlInput: { dir: 'ltr', spellCheck: false, list: KNOWN_DOMAINS_LIST, 'data-testid': `config-feed-trust-domain-${index}` } }}
                 />
@@ -161,6 +166,17 @@ export function PublisherDialog({ open, editing, takenDids, maxTrust, onClose, o
               </div>
             ))}
           </div>
+          {coveredByAny.length > 0 && (
+            <Alert severity="warning" className="mt-2" data-testid="config-feed-any-warning">
+              {t('settings.configFeed.anyWarning', 'With *, this publisher is also trusted for:')}
+              <ul className="mt-1 list-disc space-y-0.5 ps-4">
+                {coveredByAny.map((domain) => (
+                  <li key={domain}><code dir="ltr">{domain}</code>{' · '}{t(`settings.configFeed.anyWarning.${domain}`, domain)}</li>
+                ))}
+              </ul>
+              {t('settings.configFeed.anyWarningHint', 'If it only needs some domains, list those instead, such as aicc.')}
+            </Alert>
+          )}
           <Button size="small" variant="text" className="mt-1" startIcon={<Plus size={14} />} disabled={busy} onClick={() => setRows((current) => [...current, { domain: '', value: '50' }])}>
             {t('settings.configFeed.addDomain', 'Add domain')}
           </Button>

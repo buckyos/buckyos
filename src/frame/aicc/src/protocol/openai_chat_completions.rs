@@ -2508,6 +2508,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_retry_after_or_a_lasting_condition_is_not_retried_on_the_same_model() {
+        for (headers, code) in [
+            (&[("retry-after", "60")][..], "resource_busy"),
+            (&[][..], "insufficient_memory"),
+            (&[][..], "model_load_timeout"),
+        ] {
+            let response = ProtocolContractHarness::default()
+                .response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    headers,
+                    format!(
+                        r#"{{"error":{{"message":"m","type":"server_error","code":"{code}"}}}}"#
+                    ),
+                    "request-unavailable",
+                    UNIX_EPOCH,
+                )
+                .unwrap();
+            let error = codec().decode(response).await.unwrap_err();
+            assert_eq!(error.provider_code.as_deref(), Some(code));
+            assert!(!error.retry_same_model(), "{code}");
+            assert!(error.allows_model_failover(), "{code}");
+        }
+    }
+
+    #[tokio::test]
     async fn context_length_code_maps_to_its_own_kind_in_responses_and_streams() {
         let response = ProtocolContractHarness::default()
             .response(

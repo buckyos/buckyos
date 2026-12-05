@@ -2,9 +2,12 @@
 //! (design/aicc/aicc_router.md §11–§12).
 
 use super::*;
+use crate::model::ModelRegistry;
+use crate::routing::policy::{resolve_effective_routing_policy, PolicyScope};
 use crate::routing::usecase::UsecaseCells;
 use buckyos_api::{
-    routing_methods as methods, AiccRouteOverlay, AiccUsecaseRoute, AiccUsecaseRoutes,
+    routing_methods as methods, AiccLogicalNodeOverlay, AiccPolicyConfig, AiccRouteOverlay,
+    AiccSchedulerProfile, AiccUsecaseRoute, AiccUsecaseRoutes, LockedValue,
     RoutingBindingRemoveRequest, RoutingBindingSetRequest, RoutingBindingTarget,
     RoutingBindingsListResponse, RoutingGroupCreateRequest, RoutingGroupDeleteRequest,
     RoutingGroupResponse, RoutingGroupUpdateRequest, RoutingGroupsListResponse, RoutingOkResponse,
@@ -102,6 +105,7 @@ pub(crate) fn apply_usecase_set(
         match field {
             UsecaseField::Model => route.model = None,
             UsecaseField::OnUnavailable => route.on_unavailable = None,
+            UsecaseField::Profile => {}
         }
     }
     if let Some(model) = &request.model {
@@ -211,6 +215,27 @@ impl RuntimeInferencePort {
             ));
         }
         Ok(())
+    }
+
+    /// Check a zone-layer change of a usecase's scheduler profile against
+    /// the settings the request was read from.
+    pub(crate) async fn validate_usecase_profile(
+        &self,
+        request: &RoutingUsecaseSetRequest,
+    ) -> Result<(), RPCErrors> {
+        let snapshot = self.runtime.capture().await;
+        if snapshot.settings_revision != request.revision {
+            return Err(AiccError::settings_revision_conflict(
+                request.revision,
+                snapshot.settings_revision,
+            )
+            .to_krpc_error());
+        }
+        check_zone_profile(
+            snapshot.models.as_ref(),
+            snapshot.settings.routing.as_ref(),
+            request,
+        )
     }
 
     /// Change the caller's own layer or one of their groups; the zone
@@ -726,6 +751,11 @@ fn usecase_row(
         .map(|usecase| usecase.skipped_models.clone())
         .unwrap_or_default();
     let layer_values = layer_values(snapshot, layers, access, &path.path, &skipped);
+    let (profile, profile_source, profile_locked) = usecase_profile(
+        snapshot.models.as_ref(),
+        snapshot.settings.routing.as_ref(),
+        &path.path,
+    );
     let (model, model_source, coverage, coverage_reason, detail) = match &path.route {
         Ok(route) => (
             Some(route.decision.selected.exact_model.clone()),
@@ -786,6 +816,9 @@ fn usecase_row(
         on_unavailable_source: cells.on_unavailable_source,
         model_locked: cells.model_locked,
         on_unavailable_locked: cells.on_unavailable_locked,
+        profile,
+        profile_source,
+        profile_locked,
         layers: layer_values,
         fallback_to,
         fallback_note,
@@ -856,6 +889,11 @@ fn removed_usecase_rows(
         .into_iter()
         .map(|usecase| {
             let cells = layers.cells(&usecase);
+            let (profile, profile_source, profile_locked) = usecase_profile(
+                snapshot.models.as_ref(),
+                snapshot.settings.routing.as_ref(),
+                &usecase,
+            );
             UsecaseRow {
                 layers: layer_values(snapshot, layers, access, &usecase, &[]),
                 api_type: String::new(),
@@ -866,6 +904,9 @@ fn removed_usecase_rows(
                 on_unavailable_source: cells.on_unavailable_source,
                 model_locked: cells.model_locked,
                 on_unavailable_locked: cells.on_unavailable_locked,
+                profile,
+                profile_source,
+                profile_locked,
                 fallback_to: None,
                 fallback_note: None,
                 coverage: UsecaseCoverage::Uncovered,
@@ -879,18 +920,104 @@ fn removed_usecase_rows(
         .collect()
 }
 
-/// Apply a zone-layer `routing.usecase.set` to the settings' routing.
+/// Apply a zone-layer `routing.usecase.set` to the settings' routing: the
+/// cells go to the administrator's usecase table, the profile to the policy
+/// of the usecase's node in the administrator's logical tree.
 pub(crate) fn apply_zone_usecase_set(
     routing: &mut AiccRouteOverlay,
     request: &RoutingUsecaseSetRequest,
 ) {
     apply_usecase_set(&mut routing.usecases, request);
+    if request.profile.is_some() || request.clear.contains(&UsecaseField::Profile) {
+        let path = request.usecase.split('.').collect::<Vec<_>>();
+        set_node_profile(&mut routing.logical_tree, &path, request.profile.clone());
+    }
+}
+
+/// Set the profile of the node at `path` (`None` removes it); nodes left
+/// empty are removed.
+fn set_node_profile(
+    tree: &mut BTreeMap<String, AiccLogicalNodeOverlay>,
+    path: &[&str],
+    profile: Option<LockedValue<AiccSchedulerProfile>>,
+) {
+    let Some((name, rest)) = path.split_first() else {
+        return;
+    };
+    if profile.is_none() && !tree.contains_key(*name) {
+        return;
+    }
+    let node = tree.entry((*name).to_owned()).or_default();
+    if rest.is_empty() {
+        let policy = node.policy.get_or_insert_with(AiccPolicyConfig::default);
+        policy.profile = profile;
+        if *policy == AiccPolicyConfig::default() {
+            node.policy = None;
+        }
+    } else {
+        set_node_profile(&mut node.children, rest, profile);
+    }
+    if *node == AiccLogicalNodeOverlay::default() {
+        tree.remove(*name);
+    }
+}
+
+/// The scheduler profile of `usecase`'s default route when the request does
+/// not change it, where it comes from (`default`: the logical tree, `zone`:
+/// the administrator) and whether it is locked.
+pub(crate) fn usecase_profile(
+    registry: &ModelRegistry,
+    zone: Option<&AiccRouteOverlay>,
+    usecase: &str,
+) -> (AiccSchedulerProfile, String, bool) {
+    match resolve_effective_routing_policy(registry, usecase, zone, None) {
+        Ok(policy) if policy.profile.source.is_some() => (
+            policy.profile.value,
+            if policy.profile.source == Some(PolicyScope::Zone) {
+                "zone"
+            } else {
+                "default"
+            }
+            .to_owned(),
+            policy.profile.locked,
+        ),
+        _ => (
+            registry.scheduler_profile(usecase),
+            "default".to_owned(),
+            false,
+        ),
+    }
+}
+
+/// Check a zone-layer profile change: the usecase exists, and no lock of
+/// the administrator's policy forbids the profile for the usecase or the
+/// directories under it.
+pub(crate) fn check_zone_profile(
+    registry: &ModelRegistry,
+    routing: Option<&AiccRouteOverlay>,
+    request: &RoutingUsecaseSetRequest,
+) -> Result<(), RPCErrors> {
+    if request.profile.is_none() {
+        return Ok(());
+    }
+    if !registry.is_usecase(&request.usecase) {
+        return Err(invalid(format!("unknown usecase `{}`", request.usecase)));
+    }
+    let mut next = routing.cloned().unwrap_or_default();
+    apply_zone_usecase_set(&mut next, request);
+    let below = format!("{}.", request.usecase);
+    for view in registry.logical_model_views() {
+        if view.path == request.usecase || view.path.starts_with(&below) {
+            resolve_effective_routing_policy(registry, &view.path, Some(&next), None)
+                .map_err(|error| inference_error(AiccErrorCode::PolicyDenied, error.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use buckyos_api::LockedValue;
 
     #[test]
     fn assignments_keep_app_scope_and_require_admin_for_user_targets() {
@@ -925,9 +1052,173 @@ mod tests {
             model: None,
             on_unavailable: None,
             enabled: None,
+            profile: None,
             clear: Vec::new(),
             revision: 0,
         }
+    }
+
+    fn zone_profile(
+        usecase: &str,
+        profile: AiccSchedulerProfile,
+        locked: bool,
+    ) -> RoutingUsecaseSetRequest {
+        RoutingUsecaseSetRequest {
+            target: "zone".into(),
+            profile: Some(LockedValue {
+                value: profile,
+                locked,
+            }),
+            ..set(usecase)
+        }
+    }
+
+    fn code(error: RPCErrors) -> AiccErrorCode {
+        AiccError::from_krpc_error(&error).expect("AICC error").code
+    }
+
+    #[test]
+    fn a_zone_profile_lives_in_the_usecase_node_and_clearing_it_leaves_no_trace() {
+        let mut routing: AiccRouteOverlay = serde_json::from_value(serde_json::json!({
+            "logical_tree": {"llm": {"children": {"plan": {"exact_model_weights": {"a@x": 2.0}}}}}
+        }))
+        .unwrap();
+        let before = routing.clone();
+        apply_zone_usecase_set(
+            &mut routing,
+            &RoutingUsecaseSetRequest {
+                model: Some(LockedValue::new("a@x".into())),
+                ..zone_profile("llm.code", AiccSchedulerProfile::LocalFirst, true)
+            },
+        );
+        let node = &routing.logical_tree["llm"].children["code"];
+        assert_eq!(
+            node.policy.as_ref().unwrap().profile,
+            Some(LockedValue::locked(AiccSchedulerProfile::LocalFirst))
+        );
+        assert_eq!(
+            routing.usecases["llm.code"].model.as_ref().unwrap().value,
+            "a@x"
+        );
+        assert_eq!(
+            routing.logical_tree["llm"].children["plan"],
+            before.logical_tree["llm"].children["plan"]
+        );
+        apply_zone_usecase_set(
+            &mut routing,
+            &zone_profile("llm.code", AiccSchedulerProfile::StrictLocal, false),
+        );
+        assert_eq!(
+            routing.logical_tree["llm"].children["code"]
+                .policy
+                .as_ref()
+                .unwrap()
+                .profile,
+            Some(LockedValue::new(AiccSchedulerProfile::StrictLocal))
+        );
+        apply_zone_usecase_set(
+            &mut routing,
+            &RoutingUsecaseSetRequest {
+                target: "zone".into(),
+                clear: vec![UsecaseField::Profile, UsecaseField::Model],
+                ..set("llm.code")
+            },
+        );
+        assert_eq!(routing, before);
+    }
+
+    #[test]
+    fn a_row_reports_the_profile_that_routes_its_usecase() {
+        let catalog = crate::model::llm_tests::builtin_catalog();
+        let mut routing = AiccRouteOverlay::default();
+        apply_zone_usecase_set(
+            &mut routing,
+            &zone_profile("llm.code", AiccSchedulerProfile::StrictLocal, true),
+        );
+        apply_zone_usecase_set(
+            &mut routing,
+            &zone_profile("image.txt2img", AiccSchedulerProfile::LocalFirst, false),
+        );
+        let registry =
+            crate::service::model_defaults::assemble_registry(&catalog, &[], Some(&routing))
+                .unwrap();
+        let paths = |registry: &ModelRegistry| {
+            registry
+                .logical_model_views()
+                .into_iter()
+                .map(|view| (view.path, view.kind))
+                .collect::<Vec<_>>()
+        };
+        // The profile adds no directory to the tree.
+        assert_eq!(
+            paths(&registry),
+            paths(&crate::service::model_defaults::assemble_registry(&catalog, &[], None).unwrap())
+        );
+        assert_eq!(
+            usecase_profile(&registry, Some(&routing), "image.txt2img"),
+            (AiccSchedulerProfile::LocalFirst, "zone".to_string(), false)
+        );
+        assert_eq!(
+            usecase_profile(&registry, Some(&routing), "llm.code"),
+            (AiccSchedulerProfile::StrictLocal, "zone".to_string(), true)
+        );
+        assert_eq!(
+            usecase_profile(&registry, Some(&routing), "llm.plan"),
+            (
+                AiccSchedulerProfile::QualityFirst,
+                "default".to_string(),
+                false
+            )
+        );
+        assert_eq!(
+            usecase_profile(&registry, None, "llm.find"),
+            (
+                AiccSchedulerProfile::LatencyFirst,
+                "default".to_string(),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_profile_on_an_unknown_usecase_or_against_a_lock_above_is_refused() {
+        let catalog = crate::model::llm_tests::builtin_catalog();
+        let registry =
+            crate::service::model_defaults::assemble_registry(&catalog, &[], None).unwrap();
+        let routing = AiccRouteOverlay {
+            policy: buckyos_api::AiccPolicyConfig {
+                profile: Some(LockedValue::locked(AiccSchedulerProfile::Balanced)),
+                ..Default::default()
+            },
+            ..AiccRouteOverlay::default()
+        };
+        let local = zone_profile("llm.code", AiccSchedulerProfile::LocalFirst, false);
+        assert_eq!(
+            code(check_zone_profile(&registry, Some(&routing), &local).unwrap_err()),
+            AiccErrorCode::PolicyDenied
+        );
+        check_zone_profile(&registry, None, &local).unwrap();
+        check_zone_profile(
+            &registry,
+            Some(&routing),
+            &zone_profile("llm.code", AiccSchedulerProfile::Balanced, true),
+        )
+        .unwrap();
+        let unknown = zone_profile("llm.poetry", AiccSchedulerProfile::LocalFirst, false);
+        assert_eq!(
+            code(check_zone_profile(&registry, None, &unknown).unwrap_err()),
+            AiccErrorCode::InvalidRequest
+        );
+        check_zone_profile(
+            &registry,
+            None,
+            &RoutingUsecaseSetRequest {
+                target: "zone".into(),
+                clear: vec![UsecaseField::Profile],
+                ..set("llm.poetry")
+            },
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1019,6 +1310,8 @@ mod tests {
         assert_eq!(row.layers[0].model_state, Some(UsecaseModelState::Missing));
         assert_eq!(row.on_unavailable, OnUnavailable::NextModel);
         assert_eq!(row.on_unavailable_source, "user");
+        assert_eq!(row.profile, AiccSchedulerProfile::Balanced);
+        assert_eq!(row.profile_source, "default");
         assert_eq!(
             serde_json::to_value(row).unwrap()["removed"],
             serde_json::json!(true)

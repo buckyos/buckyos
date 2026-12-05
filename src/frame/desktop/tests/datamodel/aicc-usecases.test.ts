@@ -1,4 +1,4 @@
-import { USECASES, modelChoices, modelFits, needsAttention, summarizeCoverage, targetOfView, usecaseHealth, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
+import { USECASES, modelChoices, modelFits, modelServesUsecase, needsAttention, summarizeCoverage, targetOfView, usecaseHealth, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
 import type { ModelMetadata } from '../../src/app/ai-center/mock/types.ts'
 import { MockDataStore } from '../../src/app/ai-center/mock/store.ts'
 import { MockUsecaseWorld } from '../../src/app/ai-center/mock/usecases.ts'
@@ -27,8 +27,53 @@ Deno.test('only the assigned user inherits a group, with personal choices and Zo
   assert(app.rows.find((row) => row.usecase === 'llm.chat')?.model_source === 'user', 'personal choices override the assigned group in an unbound App')
 })
 
+Deno.test('the Zone default sets a usecase\'s scheduler profile; only the default route follows it, strict local also drops a cloud choice', () => {
+  const world = new MockUsecaseWorld(true)
+  const snapshot = new MockDataStore('populated').getSnapshot()
+  const admin = { user_id: 'alice', admin: true }
+  const bob = { user_id: 'bob', admin: false }
+  const find = (view: string, usecase: string, viewer = admin) => world.table(snapshot, viewer, { view }).rows.find((entry) => entry.usecase === usecase)!
+  const revision = () => world.table(snapshot, admin, { view: 'zone' }).revision
+
+  const chat = find('zone', 'llm.chat')
+  assert(chat.profile === 'balanced' && chat.profile_source === 'default' && !chat.profile_locked, 'the logical tree\'s profile')
+  assert(find('zone', 'llm.plan').profile === 'quality_first' && find('zone', 'audio.tts').profile === 'latency_first', 'profiles of the default tree')
+  assert(chat.model !== 'qwen2.5-coder-32b@local', 'balanced does not prefer the local model')
+
+  world.set(snapshot, admin, { target: 'zone', usecase: 'llm.chat', profile: { value: 'local_first' }, revision: revision() })
+  const local = find('self', 'llm.chat', bob)
+  assert(local.profile === 'local_first' && local.profile_source === 'zone' && !local.profile_locked, 'every view shows the Zone profile')
+  assert(local.model === 'qwen2.5-coder-32b@local' && local.model_source === 'default', 'local first prefers the local model on the default route')
+  world.set(snapshot, bob, { target: 'user', usecase: 'llm.chat', model: 'gpt-5.1@openai-main', revision: 0 })
+  assert(find('self', 'llm.chat', bob).model === 'gpt-5.1@openai-main', 'local first leaves a chosen model alone')
+
+  world.set(snapshot, admin, { target: 'zone', usecase: 'llm.chat', profile: { value: 'strict_local', locked: true }, revision: revision() })
+  const strict = find('self', 'llm.chat', bob)
+  assert(strict.profile === 'strict_local' && strict.profile_locked === true, 'the lock is reported')
+  assert(strict.model === 'qwen2.5-coder-32b@local' && strict.model_source === 'default', 'strict local drops the chosen cloud model')
+  assert(strict.layers?.find((layer) => layer.layer === 'user')?.model_state === 'unsuitable', 'and marks it skipped')
+  assert(find('self', 'embedding.multimodal', bob).profile === 'latency_first', 'other usecases keep theirs')
+
+  const refused = (request: Parameters<MockUsecaseWorld['set']>[2], viewer = admin) => {
+    try {
+      world.set(snapshot, viewer, request)
+    } catch (error) {
+      return (error as Error).message
+    }
+    return ''
+  }
+  assert(refused({ target: 'user', usecase: 'llm.chat', profile: 'balanced', revision: 1 }, bob).includes('only the zone target'), 'not in a user layer')
+  const group = world.createGroup(snapshot, admin, { name: 'Light' })
+  assert(refused({ target: `group:${group.group_id}`, usecase: 'llm.chat', clear: ['profile'], revision: group.version }).includes('only the zone target'), 'not in a group')
+  assert(refused({ target: 'zone', usecase: 'llm.chat', profile: 'balanced', revision: revision() }, bob).includes('administrator'), 'only an administrator')
+
+  world.set(snapshot, admin, { target: 'zone', usecase: 'llm.chat', clear: ['profile'], revision: revision() })
+  const cleared = find('zone', 'llm.chat')
+  assert(cleared.profile === 'balanced' && cleared.profile_source === 'default' && !cleared.profile_locked, 'clearing restores the built-in profile')
+})
+
 function row(usecase: string, model: string | undefined, coverage: UsecaseRow['coverage'], extra: Partial<UsecaseRow> = {}): UsecaseRow {
-  return { usecase, api_type: 'llm', model, on_unavailable: 'none', on_unavailable_source: 'default', coverage, ...extra }
+  return { usecase, api_type: 'llm', model, on_unavailable: 'none', on_unavailable_source: 'default', profile: 'balanced', profile_source: 'default', coverage, ...extra }
 }
 
 function model(exact: string, driver: string, apiTypes: string[], capabilities: Partial<ModelMetadata['capabilities']> = {}): ModelMetadata {
@@ -85,6 +130,17 @@ Deno.test('model choices fit the API type and requirements, sorted by driver', (
   const choices = modelChoices(models, 'llm', { tool_call: true })
   assert(choices.map((choice) => choice.driver).join() === 'claude,openai', 'drivers sorted')
   assert(choices[1].variants[0].model.exact_model === 'gpt@openai', 'only fitting models')
+})
+
+Deno.test('the usecases one model can serve: its API type and the usecase\'s requirements; the fallback LLM has none', () => {
+  const models = [model('coder@local', 'qwen', ['llm'], { tool_call: true, max_context_tokens: 128000 }), model('embed@local', 'qwen', ['embedding.text'])]
+  const requirements = { 'llm.vision': { min_context_tokens: 300000 }, 'llm.fallback': { tool_call: true, min_context_tokens: 300000 } }
+  const serves = (usecase: string, api_type: string, exact = 'coder@local') => modelServesUsecase(models, exact, { usecase, api_type }, requirements)
+  assert(serves('llm.chat', 'llm'), 'an LLM usecase')
+  assert(!serves('llm.vision', 'llm'), 'context too short')
+  assert(!serves('embedding.text', 'embedding.text'), 'another API type')
+  assert(serves('llm.fallback', 'llm'), 'the fallback LLM ignores requirements, as the picker does')
+  assert(!serves('llm.chat', 'llm', 'gone@local'), 'a model AI Center does not list')
 })
 
 Deno.test('views write their own layer; attention covers essential rows without their own model and skipped layers', () => {

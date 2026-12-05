@@ -129,7 +129,7 @@ use buckyos_api::{
     alloc_still_valid, choose_node, model_engine_port, plan_activations, AppInstanceId,
     LedgerApp, ModelInstanceAlloc, ModelPool, NodeChoice, NodePools, PoolCap,
     ServiceInstanceState, ServiceState, SystemServiceId, BASE_APP_PORT,
-    MODEL_ENGINE_SERVICE_NAME,
+    LOCAL_MODELS_UNIQUE_ID, MODEL_ENGINE_SERVICE_NAME,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use log::*;
@@ -308,6 +308,21 @@ pub struct ServiceSpec {
     pub model: Option<ModelAppSpec>,
 }
 
+impl ServiceSpec {
+    /// The spec as the generic path sees it (other specs' instances, the policy): a model App's
+    /// state and demand change with every load, so of those only its deletion counts there.
+    pub fn generic_part(&self) -> ServiceSpec {
+        let mut spec = self.clone();
+        if spec.model.is_some() {
+            spec.model = Some(ModelAppSpec::default());
+            if spec.state != ServiceSpecState::Deleted {
+                spec.state = ServiceSpecState::Disable;
+            }
+        }
+        spec
+    }
+}
+
 /// A `model` App spec as the model pass sees it.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct ModelAppSpec {
@@ -319,14 +334,22 @@ pub struct ModelAppSpec {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct ModelDemand {
     pub need_mb: u64,
+    /// The part of `need_mb` a wholly-on-GPU run keeps in system memory.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub need_host_mb: u64,
     pub device: String,
     /// When local-models asked for running: first come first served.
     pub requested_at: u64,
 }
 
-/// A node's `model_runtime`: the pools of its `status`, `enabled` of its `settings`.
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// A node's `model_runtime`: the pools of its `status`.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct NodeModelRuntime {
+    /// `model_node_usable`: local models on there (`settings`) and the device Ready.
     pub enabled: bool,
     pub pools: Vec<ModelPool>,
 }
@@ -980,6 +1003,7 @@ impl NodeScheduler {
             match last.specs.get(spec_id) {
                 None => return true,
                 Some(last_spec) => {
+                    let (spec, last_spec) = (spec.generic_part(), last_spec.generic_part());
                     if spec.state != last_spec.state
                         || spec.best_instance_count != last_spec.best_instance_count
                         || spec.required_cpu_mhz != last_spec.required_cpu_mhz
@@ -987,20 +1011,13 @@ impl NodeScheduler {
                         || spec.node_affinity != last_spec.node_affinity
                         || spec.need_container != last_spec.need_container
                         || spec.network_affinity != last_spec.network_affinity
-                        || spec.model != last_spec.model
                     {
                         return true;
                     }
                 }
             }
         }
-
-        let model_runtime =
-            |scheduler: &NodeScheduler, id: &String| scheduler.nodes.get(id).and_then(|n| n.model_runtime.clone());
-        self.nodes
-            .keys()
-            .chain(last.nodes.keys())
-            .any(|id| model_runtime(self, id) != model_runtime(last, id))
+        false
     }
 
     fn has_app_instances_to_resume(&self) -> bool {
@@ -1109,19 +1126,36 @@ impl NodeScheduler {
         Ok(reconciled_instances)
     }
 
+    /// The node model Apps go on: where `local-models` is placed (one instance per Zone). Placed
+    /// twice (by schedulers before kernel service entries counted as instances), the first by node
+    /// id, so it does not change from round to round.
+    fn local_models_node(&self) -> Option<String> {
+        let mut nodes: Vec<&String> = self
+            .replica_instances
+            .values()
+            .filter(|i| i.spec_id == LOCAL_MODELS_UNIQUE_ID && i.state != InstanceState::Deleted)
+            .map(|i| &i.node_id)
+            .collect();
+        nodes.sort();
+        nodes.dedup();
+        if nodes.len() > 1 {
+            warn!("local-models is placed on {:?}: model apps go only on {}", nodes, nodes[0]);
+        }
+        nodes.first().map(|node| node.to_string())
+    }
+
     /// The model pass (`local-model-runtime-todo.md` §4.7), every round and apart from the
     /// generic path: binds each `model` App spec to a node by pool capacity, rebinds a
     /// suspended instance whose allocation no longer holds, keeps its node config entry in
     /// step with the spec, suspends stopped ones and starts requested ones, first come first
     /// served, when the node's ledger has room. Nothing here fails the round.
     fn schedule_models(&mut self) -> Vec<SchedulerAction> {
+        let models_node = self.local_models_node();
         let mut model_nodes: Vec<NodePools> = self
             .nodes
             .values()
-            .filter(|node| {
-                node.state == NodeState::Ready
-                    && matches!(node.node_type, NodeType::OOD | NodeType::Server)
-            })
+            .filter(|node| matches!(node.node_type, NodeType::OOD | NodeType::Server))
+            .filter(|node| models_node.as_ref() == Some(&node.id))
             .filter_map(|node| {
                 let runtime = node.model_runtime.as_ref()?;
                 Some(NodePools {
@@ -1178,7 +1212,7 @@ impl NodeScheduler {
                 continue;
             };
             let Some((_, key)) = keys.first().cloned() else {
-                match choose_node(&model_nodes, demand.need_mb, &demand.device) {
+                match choose_node(&model_nodes, demand.need_mb, demand.need_host_mb, &demand.device) {
                     Some(choice) => match model_replica(spec, demand, &choice) {
                         Ok(instance) => {
                             info!("model app {} bound to {} ({:?})", spec.id, choice.node_id, choice.placement.tier);
@@ -1195,7 +1229,9 @@ impl NodeScheduler {
                 continue;
             };
             let instance = self.replica_instances.get_mut(&key).unwrap();
-            if instance.state == InstanceState::Running && must_stop {
+            if instance.state == InstanceState::Running
+                && (must_stop || models_node.as_ref() != Some(&instance.node_id))
+            {
                 instance.state = InstanceState::Suspended;
                 written.push(key.clone());
             }
@@ -1205,10 +1241,10 @@ impl NodeScheduler {
                 .and_then(|m| m.alloc.as_ref())
                 .zip(pools_of(&instance.node_id))
                 .is_some_and(|(alloc, pools)| {
-                    alloc_still_valid(&pools, alloc, demand.need_mb, &demand.device)
+                    alloc_still_valid(&pools, alloc, demand.need_mb, demand.need_host_mb, &demand.device)
                 });
             if instance.state != InstanceState::Running && !alloc_holds {
-                let Some(choice) = choose_node(&model_nodes, demand.need_mb, &demand.device) else {
+                let Some(choice) = choose_node(&model_nodes, demand.need_mb, demand.need_host_mb, &demand.device) else {
                     info!("model app {} no longer fits its allocation nor any node", spec.id);
                     continue;
                 };
@@ -1254,12 +1290,16 @@ impl NodeScheduler {
                     continue;
                 };
                 let running = instance.state == InstanceState::Running;
-                if !running && !alloc_still_valid(&pools, alloc, demand.need_mb, &demand.device) {
+                if !running && !alloc_still_valid(&pools, alloc, demand.need_mb, demand.need_host_mb, &demand.device) {
                     continue;
                 }
                 ledger.push(LedgerApp {
                     app_id: spec.id.clone(),
-                    reservations: alloc.reservations.clone(),
+                    reservations: if running {
+                        alloc.held_reservations(demand.need_mb, demand.need_host_mb)
+                    } else {
+                        alloc.reservations.clone()
+                    },
                     running,
                     wants_running: running || spec.state == ServiceSpecState::Deployed,
                     requested_at: demand.requested_at,
@@ -1495,6 +1535,7 @@ fn model_replica(spec: &ServiceSpec, demand: &ModelDemand, choice: &NodeChoice) 
             alloc: Some(ModelInstanceAlloc::from_placement(
                 &choice.placement,
                 demand.need_mb,
+                demand.need_host_mb,
                 &demand.device,
             )),
             in_sync: true,

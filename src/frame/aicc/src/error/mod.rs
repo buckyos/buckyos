@@ -243,6 +243,9 @@ pub(crate) enum ProtocolErrorKind {
 /// when it does not fit the model's context window.
 pub(crate) const OPENAI_CONTEXT_LENGTH_EXCEEDED: &str = "context_length_exceeded";
 
+/// Longest wait before the one retry on the same model.
+pub(crate) const MAX_SAME_MODEL_RETRY_DELAY: Duration = Duration::from_secs(2);
+
 /// Kind of an OpenAI-compatible error: the structured context-window code
 /// decides before the HTTP status (the status of that refusal is a plain 400).
 pub(crate) fn openai_error_kind(
@@ -548,6 +551,14 @@ impl ProtocolError {
     }
 
     pub(crate) fn retry_same_model(&self) -> bool {
+        self.is_transient() && !self.outlasts_same_model_retry()
+    }
+
+    pub(crate) fn allows_model_failover(&self) -> bool {
+        self.requires_candidate_change() || self.is_transient()
+    }
+
+    fn is_transient(&self) -> bool {
         !self.requires_candidate_change()
             && (matches!(
                 self.kind,
@@ -557,8 +568,16 @@ impl ProtocolError {
             ) || self.retry_after.is_some())
     }
 
-    pub(crate) fn allows_model_failover(&self) -> bool {
-        self.requires_candidate_change() || self.retry_same_model()
+    /// A transient failure that one prompt retry does not get past: the
+    /// Provider asks for a longer wait than `MAX_SAME_MODEL_RETRY_DELAY`, or
+    /// the model does not fit in memory or did not load in time.
+    fn outlasts_same_model_retry(&self) -> bool {
+        self.retry_after
+            .is_some_and(|delay| delay > MAX_SAME_MODEL_RETRY_DELAY)
+            || matches!(
+                self.provider_code.as_deref(),
+                Some("insufficient_memory" | "model_load_timeout")
+            )
     }
 
     fn requires_candidate_change(&self) -> bool {
@@ -716,6 +735,27 @@ mod tests {
             ProtocolError::new(ProtocolErrorKind::Authentication, "invalid API key");
         assert!(!authentication.retry_same_model());
         assert!(!authentication.allows_model_failover());
+    }
+
+    #[test]
+    fn a_long_retry_after_or_a_lasting_condition_changes_candidate_without_retrying() {
+        let unavailable = || {
+            ProtocolError::new(ProtocolErrorKind::Transport, "service unavailable")
+                .with_http_status(503)
+        };
+        let soon = unavailable().with_retry_after(Some(MAX_SAME_MODEL_RETRY_DELAY));
+        assert!(soon.retry_same_model());
+
+        for error in [
+            unavailable().with_retry_after(Some(Duration::from_secs(60))),
+            ProtocolError::new(ProtocolErrorKind::ProviderRejected, "rate limited")
+                .with_retry_after(Some(Duration::from_secs(60))),
+            unavailable().with_provider_code(Some("insufficient_memory".to_owned())),
+            unavailable().with_provider_code(Some("model_load_timeout".to_owned())),
+        ] {
+            assert!(!error.retry_same_model(), "{error:?}");
+            assert!(error.allows_model_failover(), "{error:?}");
+        }
     }
 
     #[test]

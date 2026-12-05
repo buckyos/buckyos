@@ -36,6 +36,8 @@ pub const MODEL_IDLE_EXIT_DEFAULT_SECS: u64 = 300;
 pub const MODEL_START_DEADLINE_DEFAULT_SECS: u64 = 840;
 pub const MODEL_LOAD_TIMEOUT_DEFAULT_SECS: u64 = 600;
 pub const EXT_MODEL_LOADER_PACKAGE_ID: &str = "ext-model-loader";
+/// What every build of the engine table needs at least; a build that needs a newer package says so itself.
+pub const EXT_MODEL_LOADER_MIN_VERSION: &str = "1.0.0";
 /// Weight files: `$BUCKYOS_ROOT/<this>/<cydir hex>/<upstream file name>` (cache partition, re-downloadable).
 pub const MODEL_WEIGHTS_CACHE_DIR: &str = "data/cache/local-models/weights";
 pub const ENGINE_LLAMA_CPP: &str = "llama.cpp";
@@ -241,6 +243,26 @@ pub struct ModelAppFeedItem {
     pub package_meta: serde_json::Value,
 }
 
+pub const ENGINE_PACKAGE_FEED_KIND: &str = "engine_package";
+pub const ENGINE_PACKAGE_FEED_SCHEMA_VERSION: u32 = 1;
+
+/// A `local-models` config_feed item: an ext-model-loader release (D3). Its id is the package's manifest id
+/// (`ext-model-loader`); Control Panel installs it when it is newer than the Zone's desired version.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct EnginePackageFeedItem {
+    pub schema_version: u32,
+    /// The package's manifest id, the item id.
+    pub id: String,
+    /// The official package's AppId (`ext_tools_seed_app_id`).
+    pub app_id: String,
+    pub version: String,
+    /// Where the `.pikg` is downloaded from (R2).
+    pub url: String,
+    /// `sha256:<hex>` of the `.pikg`.
+    pub pikg_digest: String,
+    pub platforms: Vec<String>,
+}
+
 // ---------------------------------------------------------------------------
 // spec `model` section (mutable run settings, written by local-models)
 // ---------------------------------------------------------------------------
@@ -263,6 +285,9 @@ pub struct ModelSpecSection {
     /// Model name on the inference entry; fixed at install, never changes.
     pub served_name: String,
     pub need_mb: u64,
+    /// The part of `need_mb` that stays in system memory when the model runs wholly on a GPU (measured on such a run).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub need_host_mb: u64,
     pub ctx_size: u32,
     pub parallel: u32,
     pub api_key: String,
@@ -302,8 +327,10 @@ pub struct ModelPlacement {
 pub struct ModelInstanceAlloc {
     pub tier: PlacementTier,
     pub reservations: Vec<PoolReservation>,
-    /// `need_mb` and `device` of the spec when this was bound.
+    /// `need_mb`, `need_host_mb` and `device` of the spec when this was bound.
     pub need_mb: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub need_host_mb: u64,
     pub device: String,
     /// The spec's `model` section as the node should run it (scheduler copies it with
     /// `requested_at` = 0 so a new request does not rewrite the node config).
@@ -312,17 +339,40 @@ pub struct ModelInstanceAlloc {
 }
 
 impl ModelInstanceAlloc {
-    pub fn from_placement(placement: &ModelPlacement, need_mb: u64, device: &str) -> Self {
+    pub fn from_placement(placement: &ModelPlacement, need_mb: u64, need_host_mb: u64, device: &str) -> Self {
         Self {
             tier: placement.tier,
             reservations: placement.reservations.clone(),
             need_mb,
+            need_host_mb,
             device: device.to_string(),
             spec: None,
         }
     }
     pub fn gpu_pool(&self) -> Option<&str> {
         self.reservations.iter().find(|r| r.pool != POOL_MEM).map(|r| r.pool.as_str())
+    }
+    /// What a running instance holds: its reservations, or its current need when that grew past them. On `gpu` each
+    /// part grows on its own pool (`need_mb − need_host_mb` on the GPU, `need_host_mb` in memory); on `partial` and
+    /// `cpu` the growth of `need_mb` goes on the last pool (memory).
+    pub fn held_reservations(&self, need_mb: u64, need_host_mb: u64) -> Vec<PoolReservation> {
+        let mut held = self.reservations.clone();
+        if self.tier == PlacementTier::Gpu {
+            let on_gpu = on_gpu_mb(need_mb, need_host_mb);
+            let host_mb = need_mb - on_gpu;
+            for r in held.iter_mut() {
+                r.mb = r.mb.max(if r.pool == POOL_MEM { host_mb } else { on_gpu });
+            }
+            if host_mb > 0 && !held.iter().any(|r| r.pool == POOL_MEM) {
+                held.push(PoolReservation { pool: POOL_MEM.to_string(), mb: host_mb });
+            }
+            return held;
+        }
+        let reserved: u64 = held.iter().map(|r| r.mb).sum();
+        if let Some(last) = held.last_mut() {
+            last.mb += need_mb.saturating_sub(reserved);
+        }
+        held
     }
 }
 
@@ -344,16 +394,24 @@ pub struct ModelRuntimeSettings {
     /// Bump to ask the node to re-detect and verify the selected builds with the engine.
     #[serde(default)]
     pub detect_seq: u64,
+    /// The engine the last `detect_seq` bump was for: only its builds may be downloaded for the check; the other
+    /// engines are checked again only where their builds are already on the node. None: every engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_engine: Option<String>,
 }
 
 impl Default for ModelRuntimeSettings {
     fn default() -> Self {
-        Self { enabled: true, backends: BTreeMap::new(), pool_limits_mb: BTreeMap::new(), detect_seq: 0 }
+        Self { enabled: true, backends: BTreeMap::new(), pool_limits_mb: BTreeMap::new(), detect_seq: 0, detect_engine: None }
     }
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl ModelRuntimeSettings {
@@ -464,6 +522,13 @@ pub struct BackendStatus {
     /// Bytes the build's online items still need to download here; 0 once ready.
     #[serde(default)]
     pub download_bytes: u64,
+    /// Why the build cannot be had here whatever the hardware (`engine_outdated`, `not_in_package`); probe is
+    /// `unusable` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<LmUnavailable>,
+    /// With `engine_outdated`: the ext-model-loader version the build needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -543,6 +608,41 @@ pub struct ModelNodeReport {
     pub failures: u32,
     #[serde(default)]
     pub updated_at: u64,
+    /// With `Failed`: what failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ModelFailure>,
+    /// With `Deploying`: the engine build being downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploying: Option<ModelDeployProgress>,
+    /// When `measured_mb` was read (unix secs); 0 without a reading.
+    #[serde(default)]
+    pub measured_at: u64,
+    /// The part of `measured_mb` held on the GPU; None for a CPU build, on unified memory (Apple), or when it cannot
+    /// be told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_gpu_mb: Option<u64>,
+}
+
+/// What a `Failed` node report is about.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelFailure {
+    /// The deploy failed (engine build, weights): the node tries again after a backoff; a start cannot succeed
+    /// before that, whenever it was asked for.
+    Deploy,
+    /// The engine did not get ready (exited, port taken): not started again until the target leaves `Started`.
+    Start,
+    /// The engine exited after it was ready: the node restarts it after a backoff.
+    Exited,
+}
+
+/// A deploy under way: the engine build it downloads.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelDeployProgress {
+    /// Engine build id (`linux-x86_64-cuda13`).
+    pub build: String,
+    pub size_bytes: u64,
+    pub downloaded_bytes: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +672,8 @@ pub struct EngineBuild {
     pub min_driver: Option<&'static str>,
     /// Minimum OS version (`26.2` = macOS 26.2) the build's binaries load on.
     pub min_os: Option<&'static str>,
+    /// The oldest ext-model-loader whose online items this build's launch arguments work with.
+    pub min_package: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -634,21 +736,21 @@ const LLAMA_PROTOCOLS: &[EngineProtocol] = &[
 ];
 
 const LLAMA_BUILDS: &[EngineBuild] = &[
-    EngineBuild { id: "linux-x86_64-cuda13", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65"), min_os: None },
-    EngineBuild { id: "linux-x86_64-cuda12", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("570.26"), min_os: None },
-    EngineBuild { id: "linux-x86_64-rocm", platform: "linux-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None, min_os: None },
-    EngineBuild { id: "linux-x86_64-vulkan", platform: "linux-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None },
-    EngineBuild { id: "linux-x86_64-cpu", platform: "linux-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
-    EngineBuild { id: "linux-aarch64-cuda13", platform: "linux-aarch64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65"), min_os: None },
-    EngineBuild { id: "linux-aarch64-vulkan", platform: "linux-aarch64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None },
-    EngineBuild { id: "linux-aarch64-cpu", platform: "linux-aarch64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
-    EngineBuild { id: "windows-x86_64-cuda13", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.88"), min_os: None },
-    EngineBuild { id: "windows-x86_64-cuda12", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("551.61"), min_os: None },
-    EngineBuild { id: "windows-x86_64-rocm", platform: "windows-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None, min_os: None },
-    EngineBuild { id: "windows-x86_64-vulkan", platform: "windows-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None },
-    EngineBuild { id: "windows-x86_64-cpu", platform: "windows-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
-    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["llama-metal"], min_driver: None, min_os: None },
-    EngineBuild { id: "darwin-x86_64-cpu", platform: "darwin-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None },
+    EngineBuild { id: "linux-x86_64-cuda13", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65"), min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-x86_64-cuda12", platform: "linux-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("570.26"), min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-x86_64-rocm", platform: "linux-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-x86_64-vulkan", platform: "linux-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-x86_64-cpu", platform: "linux-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-aarch64-cuda13", platform: "linux-aarch64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.65"), min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-aarch64-vulkan", platform: "linux-aarch64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "linux-aarch64-cpu", platform: "linux-aarch64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "windows-x86_64-cuda13", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda13", "cudart-cuda13"], min_driver: Some("580.88"), min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "windows-x86_64-cuda12", platform: "windows-x86_64", backend: BACKEND_CUDA, online_items: &["llama-cuda12", "cudart-cuda12"], min_driver: Some("551.61"), min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "windows-x86_64-rocm", platform: "windows-x86_64", backend: BACKEND_ROCM, online_items: &["llama-rocm"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "windows-x86_64-vulkan", platform: "windows-x86_64", backend: BACKEND_VULKAN, online_items: &["llama-vulkan"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "windows-x86_64-cpu", platform: "windows-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["llama-metal"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
+    EngineBuild { id: "darwin-x86_64-cpu", platform: "darwin-x86_64", backend: BACKEND_CPU, online_items: &["llama-cpu"], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
 ];
 
 const MLX_PROTOCOLS: &[EngineProtocol] = &[
@@ -656,7 +758,7 @@ const MLX_PROTOCOLS: &[EngineProtocol] = &[
 ];
 
 const MLX_BUILDS: &[EngineBuild] = &[
-    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["mlx-serve"], min_driver: None, min_os: Some("26.2") },
+    EngineBuild { id: "darwin-arm64-metal", platform: "darwin-arm64", backend: BACKEND_METAL, online_items: &["mlx-serve"], min_driver: None, min_os: Some("26.2"), min_package: EXT_MODEL_LOADER_MIN_VERSION },
 ];
 
 const TEST_ENGINE_PROTOCOLS: &[EngineProtocol] = &[
@@ -665,7 +767,7 @@ const TEST_ENGINE_PROTOCOLS: &[EngineProtocol] = &[
 ];
 
 const TEST_ENGINE_BUILDS: &[EngineBuild] = &[
-    EngineBuild { id: "test-cpu", platform: "*", backend: BACKEND_CPU, online_items: &[], min_driver: None, min_os: None },
+    EngineBuild { id: "test-cpu", platform: "*", backend: BACKEND_CPU, online_items: &[], min_driver: None, min_os: None, min_package: EXT_MODEL_LOADER_MIN_VERSION },
 ];
 
 pub const ENGINES: &[EngineDesc] = &[
@@ -805,12 +907,21 @@ fn gpu_pools(pools: &[PoolCap]) -> impl Iterator<Item = &PoolCap> {
     pools.iter().filter(|p| p.kind == PoolKind::Gpu)
 }
 
-fn place_gpu_first(gpu: &PoolCap, mem: Option<&PoolCap>, need_mb: u64) -> Option<ModelPlacement> {
-    if need_mb <= gpu.capacity_mb {
-        return Some(ModelPlacement {
-            tier: PlacementTier::Gpu,
-            reservations: vec![PoolReservation { pool: gpu.name.clone(), mb: need_mb }],
-        });
+/// The part of `need_mb` a wholly-on-GPU run keeps on the card: all of it but `need_host_mb`.
+fn on_gpu_mb(need_mb: u64, need_host_mb: u64) -> u64 {
+    need_mb - need_host_mb.min(need_mb)
+}
+
+fn place_gpu_first(gpu: &PoolCap, mem: Option<&PoolCap>, need_mb: u64, need_host_mb: u64) -> Option<ModelPlacement> {
+    let on_gpu = on_gpu_mb(need_mb, need_host_mb);
+    if on_gpu <= gpu.capacity_mb {
+        let host_mb = need_mb - on_gpu;
+        let mut reservations = vec![PoolReservation { pool: gpu.name.clone(), mb: on_gpu }];
+        if host_mb > 0 {
+            let mem = mem.filter(|m| host_mb <= m.capacity_mb)?;
+            reservations.push(PoolReservation { pool: mem.name.clone(), mb: host_mb });
+        }
+        return Some(ModelPlacement { tier: PlacementTier::Gpu, reservations });
     }
     let mem = mem?;
     if gpu.capacity_mb > 0 && need_mb <= gpu.capacity_mb + mem.capacity_mb {
@@ -825,9 +936,10 @@ fn place_gpu_first(gpu: &PoolCap, mem: Option<&PoolCap>, need_mb: u64) -> Option
     None
 }
 
-/// How a model of `need_mb` goes onto one node, by capacity (not by what is free now).
+/// How a model of `need_mb` goes onto one node, by capacity (not by what is free now). On a GPU (`gpu` tier) its
+/// `need_host_mb` goes in system memory and the rest on the card; `partial` and `cpu` book `need_mb` as one number.
 /// `device` is `auto`, `mem` (CPU only) or a GPU pool name.
-pub fn place_on_node(pools: &[PoolCap], need_mb: u64, device: &str) -> Option<ModelPlacement> {
+pub fn place_on_node(pools: &[PoolCap], need_mb: u64, need_host_mb: u64, device: &str) -> Option<ModelPlacement> {
     let mem = mem_pool(pools);
     let cpu = || {
         let mem = mem?;
@@ -841,18 +953,21 @@ pub fn place_on_node(pools: &[PoolCap], need_mb: u64, device: &str) -> Option<Mo
     }
     if device != DEVICE_AUTO {
         let gpu = gpu_pools(pools).find(|p| p.name == device)?;
-        return place_gpu_first(gpu, mem, need_mb);
+        return place_gpu_first(gpu, mem, need_mb, need_host_mb);
     }
-    if let Some(gpu) = gpu_pools(pools).filter(|g| need_mb <= g.capacity_mb).min_by(|a, b| {
+    let on_gpu = on_gpu_mb(need_mb, need_host_mb);
+    if let Some(gpu) = gpu_pools(pools).filter(|g| on_gpu <= g.capacity_mb).min_by(|a, b| {
         a.capacity_mb.cmp(&b.capacity_mb).then_with(|| a.name.cmp(&b.name))
     }) {
-        return place_gpu_first(gpu, mem, need_mb);
+        if let Some(p) = place_gpu_first(gpu, mem, need_mb, need_host_mb) {
+            return Some(p);
+        }
     }
     if let Some(gpu) = gpu_pools(pools)
         .filter(|g| g.capacity_mb > 0)
         .max_by(|a, b| a.capacity_mb.cmp(&b.capacity_mb).then_with(|| b.name.cmp(&a.name)))
     {
-        if let Some(p) = place_gpu_first(gpu, mem, need_mb) {
+        if let Some(p) = place_gpu_first(gpu, mem, need_mb, need_host_mb) {
             return Some(p);
         }
     }
@@ -860,8 +975,8 @@ pub fn place_on_node(pools: &[PoolCap], need_mb: u64, device: &str) -> Option<Mo
 }
 
 /// Whether an existing allocation still holds under the current capacities and request.
-pub fn alloc_still_valid(pools: &[PoolCap], alloc: &ModelInstanceAlloc, need_mb: u64, device: &str) -> bool {
-    if alloc.need_mb != need_mb || alloc.device != device {
+pub fn alloc_still_valid(pools: &[PoolCap], alloc: &ModelInstanceAlloc, need_mb: u64, need_host_mb: u64, device: &str) -> bool {
+    if alloc.need_mb != need_mb || alloc.need_host_mb != need_host_mb || alloc.device != device {
         return false;
     }
     let total: u64 = alloc.reservations.iter().map(|r| r.mb).sum();
@@ -869,6 +984,13 @@ pub fn alloc_still_valid(pools: &[PoolCap], alloc: &ModelInstanceAlloc, need_mb:
         return false;
     }
     alloc.reservations.iter().all(|r| pools.iter().any(|p| p.name == r.pool && r.mb <= p.capacity_mb))
+}
+
+/// Whether model Apps may go on a node, for the scheduler and local-models alike: the administrator did not turn local
+/// models off there (its settings, not the status the node wrote last; no settings counts as on) and the device says
+/// it is Ready (`devices/<node>/info` `state`, Ready when absent).
+pub fn model_node_usable(settings: Option<&ModelRuntimeSettings>, device_state: Option<&str>) -> bool {
+    settings.is_none_or(|s| s.enabled) && device_state.is_none_or(|state| state == "Ready")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -886,12 +1008,12 @@ pub struct NodeChoice {
 }
 
 /// Picks a node that can hold the model by capacity: a full GPU fit first, then partial, then CPU.
-pub fn choose_node(nodes: &[NodePools], need_mb: u64, device: &str) -> Option<NodeChoice> {
+pub fn choose_node(nodes: &[NodePools], need_mb: u64, need_host_mb: u64, device: &str) -> Option<NodeChoice> {
     nodes
         .iter()
         .filter(|n| n.enabled)
         .filter_map(|n| {
-            place_on_node(&n.pools, need_mb, device).map(|placement| NodeChoice { node_id: n.node_id.clone(), placement })
+            place_on_node(&n.pools, need_mb, need_host_mb, device).map(|placement| NodeChoice { node_id: n.node_id.clone(), placement })
         })
         .min_by(|a, b| a.placement.tier.cmp(&b.placement.tier).then_with(|| a.node_id.cmp(&b.node_id)))
 }
@@ -1013,8 +1135,9 @@ pub enum FitClass {
     NoFit,
 }
 
+/// At install time the need is the estimate, one number with no host part known yet.
 pub fn fit_class(pools: &[PoolCap], need_mb: u64, device: &str) -> FitClass {
-    match place_on_node(pools, need_mb, device) {
+    match place_on_node(pools, need_mb, 0, device) {
         Some(p) => match p.tier {
             PlacementTier::Gpu => FitClass::Gpu,
             PlacementTier::Partial => FitClass::Partial,
@@ -1076,6 +1199,9 @@ pub struct LocalModelsSettings {
     /// AppId → per-model entry settings.
     #[serde(default)]
     pub models: BTreeMap<String, ModelEntrySettings>,
+    /// What local-models set up in AICC so that installed models can be used.
+    #[serde(default)]
+    pub aicc_grants: LmAiccGrants,
 }
 
 impl Default for LocalModelsSettings {
@@ -1085,8 +1211,20 @@ impl Default for LocalModelsSettings {
             api_key: String::new(),
             defaults: LocalModelsDefaults::default(),
             models: BTreeMap::new(),
+            aicc_grants: LmAiccGrants::default(),
         }
     }
+}
+
+/// Price entries and visibility local-models wrote into AICC for installed models (design/aicc/local_models.md §10).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LmAiccGrants {
+    /// `exact:<served_name>@local` entries it wrote at 0; deleted with the model while they are still 0.
+    #[serde(default)]
+    pub prices: std::collections::BTreeSet<String>,
+    /// Users whose `user:<id>` policy it made `local` visible in, or found already deciding about `local`.
+    #[serde(default)]
+    pub visibility: std::collections::BTreeSet<String>,
 }
 
 pub const LM_METHOD_HARDWARE_GET: &str = "hardware.get";
@@ -1121,6 +1259,8 @@ pub struct LmNodeHardware {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct LmHardwareResult {
     pub nodes: Vec<LmNodeHardware>,
+    /// The node model Apps run on (where `local-models` runs); the others are read only.
+    pub model_node: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1302,6 +1442,29 @@ pub struct LmModelEntry {
     /// A second install of the same App (P6 / §4.3): listed, not served.
     #[serde(default)]
     pub shadowed: bool,
+    /// The node's deploy of this model, while it is under way or after it failed (from the node report), whatever
+    /// the model's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy: Option<LmDeployView>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LmDeployState {
+    /// The node is deploying it: downloading an engine build (`progress`) or waiting for the weights.
+    Deploying,
+    /// The deploy failed (`reason`); the node tries again after a backoff, `engine.select` with `detect` asks now.
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmDeployView {
+    pub node_id: String,
+    pub state: LmDeployState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ModelDeployProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `model.list` result.
@@ -1364,6 +1527,20 @@ pub struct ModelInspectInfo {
     /// Per node, by capacity. Empty when no node has reported model hardware yet.
     #[serde(default)]
     pub fits: Vec<LmNodeFit>,
+    /// Set when no engine can run this variant on any node (the blocker `no_engine`): every engine and node, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_engine: Vec<LmDeployOption>,
+    /// Another variant of the same catalog model is installed (the blocker `model_variant_installed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_installed: Option<LmInstalledVariant>,
+}
+
+/// A model App installed in the Zone that another variant of its catalog model may not be installed beside.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LmInstalledVariant {
+    pub catalog_id: String,
+    pub app_id: String,
+    pub variant: String,
 }
 
 /// The engine shown in the install dialog.
@@ -1408,6 +1585,10 @@ pub enum LmUnavailable {
     NotDetected,
     /// Every build was probed and none works here (`detail`: the engine's reason).
     EngineUnusable,
+    /// The node's ext-model-loader is older than the build needs (`requires`: the version).
+    EngineOutdated,
+    /// The node's ext-model-loader does not carry the build's online items.
+    NotInPackage,
 }
 
 /// Why the recommended option won.
@@ -1495,7 +1676,8 @@ fn fit_rank(fit: FitClass) -> u8 {
 
 /// The backend an engine would use on a node: the selected one, else the first not known unusable.
 fn engine_backend(status: &EngineNodeStatus) -> Option<&BackendStatus> {
-    status.selected_backend().or_else(|| status.backends.iter().find(|b| b.probe != ProbeState::Unusable))
+    let usable = |b: &&BackendStatus| b.probe != ProbeState::Unusable && b.unavailable.is_none();
+    status.selected_backend().filter(usable).or_else(|| status.backends.iter().find(usable))
 }
 
 /// Every engine × variant × node, unusable ones with the reason, and exactly one recommended per
@@ -1556,8 +1738,15 @@ pub fn deploy_options(variants: &[DeployVariant], nodes: &[(String, Option<Model
                                     if backend.build_state == BuildState::Ready { 0 } else { backend.download_bytes };
                             }
                             None => {
-                                option.unavailable = Some(LmUnavailable::EngineUnusable);
-                                option.detail = engine_status.reason.clone().or_else(|| engine_status.backends.iter().find_map(|b| b.reason.clone()));
+                                // A package problem says what to do about it (upgrade ext-model-loader); otherwise the
+                                // engine's own reason.
+                                let package = engine_status.backends.iter().find(|b| b.unavailable.is_some());
+                                option.unavailable = Some(package.and_then(|b| b.unavailable).unwrap_or(LmUnavailable::EngineUnusable));
+                                option.requires = package.and_then(|b| b.requires.clone());
+                                option.detail = package
+                                    .and_then(|b| b.reason.clone())
+                                    .or_else(|| engine_status.reason.clone())
+                                    .or_else(|| engine_status.backends.iter().find_map(|b| b.reason.clone()));
                             }
                         },
                         None => option.unavailable = Some(LmUnavailable::NotDetected),
@@ -1743,8 +1932,8 @@ mod tests {
     #[test]
     fn auto_prefers_full_gpu_then_partial_then_cpu() {
         let p = pools(&[("gpu0", 10_000)], 20_000);
-        assert_eq!(place_on_node(&p, 9_000, DEVICE_AUTO).unwrap().tier, PlacementTier::Gpu);
-        let partial = place_on_node(&p, 15_000, DEVICE_AUTO).unwrap();
+        assert_eq!(place_on_node(&p, 9_000, 0, DEVICE_AUTO).unwrap().tier, PlacementTier::Gpu);
+        let partial = place_on_node(&p, 15_000, 0, DEVICE_AUTO).unwrap();
         assert_eq!(partial.tier, PlacementTier::Partial);
         assert_eq!(
             partial.reservations,
@@ -1753,8 +1942,8 @@ mod tests {
                 PoolReservation { pool: POOL_MEM.into(), mb: 5_000 }
             ]
         );
-        assert!(place_on_node(&p, 40_000, DEVICE_AUTO).is_none());
-        assert_eq!(place_on_node(&p, 9_000, POOL_MEM).unwrap().tier, PlacementTier::Cpu);
+        assert!(place_on_node(&p, 40_000, 0, DEVICE_AUTO).is_none());
+        assert_eq!(place_on_node(&p, 9_000, 0, POOL_MEM).unwrap().tier, PlacementTier::Cpu);
         assert_eq!(fit_class(&p, 15_000, DEVICE_AUTO), FitClass::Partial);
         assert_eq!(fit_class(&p, 40_000, DEVICE_AUTO), FitClass::NoFit);
     }
@@ -1762,7 +1951,7 @@ mod tests {
     #[test]
     fn unified_memory_nodes_only_book_system_memory() {
         let p = pools(&[], 24_000);
-        let placed = place_on_node(&p, 9_000, DEVICE_AUTO).unwrap();
+        let placed = place_on_node(&p, 9_000, 0, DEVICE_AUTO).unwrap();
         assert_eq!(placed.tier, PlacementTier::Cpu);
         assert_eq!(placed.reservations, vec![PoolReservation { pool: POOL_MEM.into(), mb: 9_000 }]);
         assert_eq!(fit_class(&p, 9_000, DEVICE_AUTO), FitClass::Cpu);
@@ -1771,12 +1960,54 @@ mod tests {
     #[test]
     fn an_allocation_is_redone_when_need_or_capacity_changes() {
         let p = pools(&[("gpu0", 10_000)], 20_000);
-        let placed = place_on_node(&p, 9_000, DEVICE_AUTO).unwrap();
-        let alloc = ModelInstanceAlloc::from_placement(&placed, 9_000, DEVICE_AUTO);
-        assert!(alloc_still_valid(&p, &alloc, 9_000, DEVICE_AUTO));
-        assert!(!alloc_still_valid(&p, &alloc, 11_000, DEVICE_AUTO));
-        assert!(!alloc_still_valid(&pools(&[("gpu0", 8_000)], 20_000), &alloc, 9_000, DEVICE_AUTO));
-        assert!(!alloc_still_valid(&p, &alloc, 9_000, POOL_MEM));
+        let placed = place_on_node(&p, 9_000, 0, DEVICE_AUTO).unwrap();
+        let alloc = ModelInstanceAlloc::from_placement(&placed, 9_000, 0, DEVICE_AUTO);
+        assert!(alloc_still_valid(&p, &alloc, 9_000, 0, DEVICE_AUTO));
+        assert!(!alloc_still_valid(&p, &alloc, 11_000, 0, DEVICE_AUTO));
+        assert!(!alloc_still_valid(&pools(&[("gpu0", 8_000)], 20_000), &alloc, 9_000, 0, DEVICE_AUTO));
+        assert!(!alloc_still_valid(&p, &alloc, 9_000, 0, POOL_MEM));
+    }
+
+    /// K5: a GPU model's reading is its resident memory plus what it holds on the card. The part that stays in system
+    /// memory is booked there, so a model read a little over the card (800 + 11100 on 11776) stays `gpu`.
+    #[test]
+    fn a_gpu_model_books_its_host_part_in_memory() {
+        let p = pools(&[("gpu0", 11_776)], 16_000);
+        let placed = place_on_node(&p, 11_900, 800, DEVICE_AUTO).unwrap();
+        assert_eq!(placed.tier, PlacementTier::Gpu);
+        assert_eq!(
+            placed.reservations,
+            vec![PoolReservation { pool: "gpu0".into(), mb: 11_100 }, PoolReservation { pool: POOL_MEM.into(), mb: 800 }]
+        );
+        assert_eq!(place_on_node(&p, 11_900, 0, DEVICE_AUTO).unwrap().tier, PlacementTier::Partial);
+        assert_eq!(place_on_node(&p, 11_900, 800, "gpu0").unwrap().reservations, placed.reservations);
+        assert_eq!(place_on_node(&p, 11_900, 800, POOL_MEM).unwrap().reservations, vec![PoolReservation { pool: POOL_MEM.into(), mb: 11_900 }]);
+        assert!(place_on_node(&pools(&[("gpu0", 11_776)], 500), 11_900, 800, DEVICE_AUTO).is_none(), "the host part fits no memory");
+        let partial = place_on_node(&p, 14_000, 800, DEVICE_AUTO).unwrap();
+        assert_eq!(
+            (partial.tier, partial.reservations),
+            (PlacementTier::Partial, vec![PoolReservation { pool: "gpu0".into(), mb: 11_776 }, PoolReservation { pool: POOL_MEM.into(), mb: 2_224 }])
+        );
+        let small_first = pools(&[("gpu0", 24_000), ("gpu1", 11_776)], 16_000);
+        assert_eq!(place_on_node(&small_first, 11_900, 800, DEVICE_AUTO).unwrap().reservations[0].pool, "gpu1");
+        let choice = choose_node(&[NodePools { node_id: "n".into(), enabled: true, pools: p.clone() }], 11_900, 800, DEVICE_AUTO).unwrap();
+        assert_eq!(choice.placement, placed);
+
+        let alloc = ModelInstanceAlloc::from_placement(&placed, 11_900, 800, DEVICE_AUTO);
+        assert!(alloc_still_valid(&p, &alloc, 11_900, 800, DEVICE_AUTO));
+        assert!(!alloc_still_valid(&p, &alloc, 11_900, 600, DEVICE_AUTO), "a new host part rebinds");
+        // Running: each part grows on its own pool.
+        assert_eq!(alloc.held_reservations(11_900, 800), placed.reservations);
+        assert_eq!(
+            alloc.held_reservations(12_500, 1_000),
+            vec![PoolReservation { pool: "gpu0".into(), mb: 11_500 }, PoolReservation { pool: POOL_MEM.into(), mb: 1_000 }]
+        );
+        let bound_whole = ModelInstanceAlloc::from_placement(&place_on_node(&p, 9_000, 0, DEVICE_AUTO).unwrap(), 9_000, 0, DEVICE_AUTO);
+        assert_eq!(
+            bound_whole.held_reservations(9_600, 700),
+            vec![PoolReservation { pool: "gpu0".into(), mb: 9_000 }, PoolReservation { pool: POOL_MEM.into(), mb: 700 }]
+        );
+        assert_eq!(bound_whole.held_reservations(9_600, 0), vec![PoolReservation { pool: "gpu0".into(), mb: 9_600 }]);
     }
 
     #[test]
@@ -1802,13 +2033,13 @@ mod tests {
     fn choose_node_prefers_a_full_gpu_fit_and_skips_disabled_nodes() {
         let gpu_node = NodePools { node_id: "b".into(), enabled: true, pools: pools(&[("gpu0", 12_000)], 8_000) };
         let cpu_node = NodePools { node_id: "a".into(), enabled: true, pools: pools(&[], 64_000) };
-        let choice = choose_node(&[cpu_node.clone(), gpu_node.clone()], 9_000, DEVICE_AUTO).unwrap();
+        let choice = choose_node(&[cpu_node.clone(), gpu_node.clone()], 9_000, 0, DEVICE_AUTO).unwrap();
         assert_eq!(choice.node_id, "b");
-        let only_cpu_fits = choose_node(&[cpu_node.clone(), gpu_node.clone()], 30_000, DEVICE_AUTO).unwrap();
+        let only_cpu_fits = choose_node(&[cpu_node.clone(), gpu_node.clone()], 30_000, 0, DEVICE_AUTO).unwrap();
         assert_eq!(only_cpu_fits.node_id, "a");
         let mut disabled = gpu_node;
         disabled.enabled = false;
-        assert_eq!(choose_node(&[cpu_node, disabled], 9_000, DEVICE_AUTO).unwrap().node_id, "a");
+        assert_eq!(choose_node(&[cpu_node, disabled], 9_000, 0, DEVICE_AUTO).unwrap().node_id, "a");
     }
 
     #[test]
@@ -1892,6 +2123,8 @@ mod tests {
             reason: None,
             engine_devices: Vec::new(),
             download_bytes: download,
+            unavailable: None,
+            requires: None,
         }
     }
 
@@ -2014,6 +2247,47 @@ mod tests {
         let undetected = deploy_options(&tts, &[("n".into(), None)], false);
         assert_eq!((undetected[0].available, undetected[0].unavailable), (false, Some(LmUnavailable::NotDetected)));
         assert!(undetected.iter().all(|o| !o.recommended));
+    }
+
+    #[test]
+    fn an_outdated_engine_package_is_not_recommended_and_says_what_it_needs() {
+        let outdated = BackendStatus {
+            probe: ProbeState::Unusable,
+            unavailable: Some(LmUnavailable::EngineOutdated),
+            requires: Some("1.2.0".into()),
+            reason: Some("ext-model-loader 1.0.0 is older than the 1.2.0 darwin-arm64-metal needs".into()),
+            ..backend(BACKEND_METAL, true, 0)
+        };
+        let status = node_status(
+            "darwin-arm64",
+            Some("27.2.1"),
+            vec![make_pool(POOL_MEM, PoolKind::Mem, 16384, None, None)],
+            &[(ENGINE_LLAMA_CPP, vec![backend(BACKEND_METAL, true, 0)]), (ENGINE_MLX, vec![outdated])],
+        );
+        let variants = [variant("q4", "gguf", ModelMode::Chat, 3, 4500), variant("mlx4", "mlx", ModelMode::Chat, 3, 4800)];
+        let options = deploy_options(&variants, &[("mac".into(), Some(status.clone()))], false);
+        let mlx = options.iter().find(|o| o.engine == ENGINE_MLX).unwrap();
+        assert_eq!((mlx.available, mlx.unavailable, mlx.requires.as_deref()), (false, Some(LmUnavailable::EngineOutdated), Some("1.2.0")));
+        assert_eq!(recommended(&options).engine, ENGINE_LLAMA_CPP, "MLX is faster here, but cannot run");
+
+        let mut missing = status;
+        let mlx_status = missing.engines.get_mut(ENGINE_MLX).unwrap();
+        mlx_status.backends[0].unavailable = Some(LmUnavailable::NotInPackage);
+        mlx_status.backends[0].requires = None;
+        mlx_status.selected = Some(BACKEND_METAL.into());
+        let options = deploy_options(&variants, &[("mac".into(), Some(missing))], false);
+        let mlx = options.iter().find(|o| o.engine == ENGINE_MLX).unwrap();
+        assert_eq!((mlx.available, mlx.unavailable), (false, Some(LmUnavailable::NotInPackage)), "a selected backend the package lacks is not used");
+    }
+
+    #[test]
+    fn a_node_takes_models_when_enabled_and_ready() {
+        let on = ModelRuntimeSettings::default();
+        let off = ModelRuntimeSettings { enabled: false, ..ModelRuntimeSettings::default() };
+        assert!(model_node_usable(None, None));
+        assert!(model_node_usable(Some(&on), Some("Ready")));
+        assert!(!model_node_usable(Some(&off), Some("Ready")));
+        assert!(!model_node_usable(Some(&on), Some("Unavailable")));
     }
 
     #[test]

@@ -164,6 +164,19 @@ test('no GPU: CPU tier, unusable backends say why and what to do; nothing instal
   await expect(cuda).toHaveAttribute('data-probe', 'unusable')
   await expect(cuda).toContainText('No NVIDIA driver found')
   await expect(cuda).toContainText('Install or update the NVIDIA driver, then detect again.')
+  // Model Apps run only on the node local-models runs on: another node that reports hardware is shown read-only.
+  const nodes = panel.getByTestId('local-hardware-node')
+  await expect(nodes).toHaveCount(2)
+  await expect(nodes.first()).toHaveAttribute('data-node', 'ood1')
+  await expect(nodes.first().getByRole('switch')).toHaveCount(1)
+  await expect(nodes.first().getByTestId('local-hardware-readonly')).toHaveCount(0)
+  const other = panel.locator('[data-testid="local-hardware-node"][data-node="node2"]')
+  await expect(other.getByTestId('local-hardware-readonly')).toHaveText('Local models run only on ood1, the device the local models service runs on. This one is shown for reference.')
+  await expect(other.getByTestId('local-hardware-device')).toContainText('Apple M2')
+  await expect(other.getByRole('switch')).toHaveCount(0)
+  await expect(other.getByRole('button')).toHaveCount(0)
+  await expect(other.getByRole('combobox')).toHaveCount(0)
+  await expect(other.getByRole('textbox')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await page.locator('[data-model="qwen3.5-27b"]').click()
   await expect(page.locator('[data-testid="local-variant"][data-variant="q4_k_m"]')).toContainText('Runs on the CPU, slower')
@@ -265,6 +278,162 @@ test('an older macOS: MLX is greyed with the version it needs, here and in the h
   const engine = page.getByRole('dialog', { name: 'Hardware & engines' }).locator('[data-testid="local-hardware-engine"][data-engine="mlx"]')
   await expect(engine.getByTestId('local-hardware-engine-os')).toHaveText('Needs macOS 26.2 or later; this Mac has 15.6.')
   await expect(engine).not.toContainText('Metal needs a Mac with Apple silicon.')
+})
+
+test('deploy states: the engine downloading, a failed deploy retried; engines the engine package lacks or is too old for', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await openModels(page, 'deploy')
+  await expect(row(page, KEPT).getByTestId('local-model-deploy')).toHaveText('Preparing (downloading the engine, 40%)')
+  await expect(row(page, KEPT).getByTestId('local-model-deploy').getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
+  const failed = row(page, FAILED)
+  await expect(failed.getByTestId('local-model-deploy')).toHaveText('Deploy failed: downloading the engine build darwin-arm64-metal failed: HTTP 503 from the download server')
+  await page.getByTestId('local-models').screenshot({ path: testInfo.outputPath('local-models-deploy-desktop.png') })
+  await failed.getByRole('button', { name: 'Retry deploying Qwen3 Embedding 4B · Q8_0', exact: true }).click()
+  await expect(failed.getByTestId('local-model-deploy')).toHaveText('Preparing (downloading the engine, 0%)')
+
+  await page.locator('[data-model="qwen3.5-27b"]').click()
+  const mlx = page.locator('[data-testid="local-engine"][data-engine="mlx"]')
+  await expect(mlx.getByRole('radio')).toBeDisabled()
+  await expect(mlx.getByTestId('local-engine-unavailable')).toHaveText('The engine package on this device doesn’t include it. Update ext-model-loader in Settings › Extension tools.')
+  await expect(page.locator('[data-testid="local-engine"][data-engine="llama.cpp"]').getByTestId('local-engine-reason')).toHaveText('The only engine that can run this model here.')
+  await page.keyboard.press('Escape')
+
+  await page.getByTestId('local-hardware-open').click()
+  const panel = page.getByRole('dialog', { name: 'Hardware & engines' })
+  const metal = panel.locator('[data-testid="local-hardware-engine"][data-engine="mlx"] [data-backend="metal"]')
+  await expect(metal.getByTestId('local-hardware-backend-package')).toHaveText('The engine package on this device doesn’t include it. Update ext-model-loader in Settings › Extension tools.')
+  await expect(metal).not.toContainText('Metal needs a Mac with Apple silicon.')
+  const test = panel.locator('[data-testid="local-hardware-engine"][data-engine="test-engine"] [data-backend="cpu"]')
+  await expect(test.getByTestId('local-hardware-backend-package')).toHaveText('Needs a newer engine package: ext-model-loader 1.1.0 or later (Settings › Extension tools).')
+  expect(errors).toEqual([])
+})
+
+test('a ready local model: Choose usecases opens routing management with the usecases it can serve and the model filled in', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await openModels(page)
+  await row(page, CODER).getByRole('button', { name: 'Choose the usecases qwen2.5-coder-32b@local is used for', exact: true }).click()
+  const pick = page.getByTestId('usecase-pick')
+  await expect(pick).toContainText('qwen2.5-coder-32b@local')
+  const cards = page.getByTestId('usecase-row')
+  await expect(cards.first()).toBeVisible()
+  const usecases = await cards.evaluateAll((items) => items.map((item) => item.getAttribute('data-usecase') ?? ''))
+  expect(usecases).toContain('llm.chat')
+  expect(usecases.every((usecase) => usecase.startsWith('llm.'))).toBe(true)
+  expect(usecases).not.toContain('llm.vision')
+  await page.screenshot({ path: testInfo.outputPath('local-model-use-for-desktop.png') })
+  const chat = page.locator('[data-testid="usecase-row"][data-usecase="llm.chat"]')
+  await chat.click()
+  const panel = page.getByTestId('usecase-edit')
+  await expect(panel.getByTestId('usecase-model-picker').getByRole('combobox')).toHaveValue('qwen2.5-coder-32b@local')
+  await panel.getByTestId('usecase-save').click()
+  await expect(panel.getByTestId('usecase-edit-saved')).toBeVisible()
+  await expect(panel.getByTestId('usecase-save')).toBeDisabled()
+  await panel.getByRole('button', { name: 'Close', exact: true }).last().click()
+  await expect(chat.getByTestId('usecase-model')).toContainText('qwen2.5-coder-32b@local')
+  await pick.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(pick).toHaveCount(0)
+  await expect(page.getByTestId('usecase-filter').getByRole('radio', { name: /^Essential/ })).toHaveAttribute('aria-checked', 'true')
+  expect(errors).toEqual([])
+})
+
+test('polling stops while the AI Center window is minimized or the page is hidden, and resumes when shown', async ({ page }) => {
+  const reads = () => page.evaluate(() => (window as unknown as { __mockLocalModels: { reads: () => Record<string, number> } }).__mockLocalModels.reads())
+  const polled = async () => { const now = await reads(); return [now['model.list'] ?? 0, now['hardware.get'] ?? 0] }
+  await openModels(page)
+  await expect(page.getByTestId('local-model-row')).toHaveCount(5)
+  await expect.poll(async () => (await polled())[1]).toBeGreaterThan(0)
+
+  const win = page.getByTestId('window-ai-center')
+  await win.getByRole('button', { name: 'Minimize', exact: true }).click()
+  await expect(win).toBeHidden()
+  const minimized = await polled()
+  await page.waitForTimeout(6500)
+  expect(await polled()).toEqual(minimized)
+  await page.getByTestId('desktop-app-ai-center').click()
+  await expect(win).toBeVisible()
+  await expect.poll(async () => (await polled())[0], { timeout: 2000 }).toBeGreaterThan(minimized[0])
+
+  await setHidden(page, true)
+  const hidden = await polled()
+  await page.waitForTimeout(6500)
+  expect(await polled()).toEqual(hidden)
+  await setHidden(page, false)
+  await expect.poll(async () => (await polled())[0], { timeout: 2000 }).toBeGreaterThan(hidden[0])
+})
+
+/** Hides or shows the page as a browser does (`visibilitychange`); showing it reads the local models again. */
+const setHidden = (page: Page, hidden: boolean) => page.evaluate((value) => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (value ? 'hidden' : 'visible') })
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => value })
+  document.dispatchEvent(new Event('visibilitychange'))
+}, hidden)
+
+/** Calls one of the mock service's test hooks (`window.__mockLocalModels`). */
+const callMock = (page: Page, method: 'startInstall' | 'failInstall' | 'failUninstall', ...args: string[]) =>
+  page.evaluate(([name, values]) => {
+    const hooks = (window as unknown as { __mockLocalModels: Record<string, (...items: string[]) => unknown> }).__mockLocalModels
+    hooks[name](...values)
+  }, [method, args] as const)
+
+test('delete: the uninstall task is followed; when it fails, its error shows in the settings and the model stays', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await openModels(page)
+  await callMock(page, 'failUninstall', FAILED, 'Timed out waiting for app qwen3-embedding-4b-q8-0 instances to stop')
+  const failed = row(page, FAILED)
+  const remove = async () => {
+    await failed.getByRole('button', { name: 'Delete model', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Delete Qwen3 Embedding 4B · Q8_0?' }).getByRole('button', { name: 'Delete', exact: true }).click()
+  }
+  await failed.getByRole('button', { name: /^Settings of Qwen3 Embedding/ }).click()
+  await remove()
+  await page.getByLabel('Password', { exact: true }).fill('prototype-admin')
+  await page.getByRole('button', { name: 'Delete', exact: true }).last().click()
+  const settings = failed.getByTestId('local-model-settings')
+  await expect(settings.getByTestId('local-model-delete-error')).toHaveText('Delete failed: Timed out waiting for app qwen3-embedding-4b-q8-0 instances to stop')
+  await expect(row(page, FAILED)).toHaveCount(1)
+
+  // Sudo is still held: the second delete goes through without the password.
+  await remove()
+  await expect(row(page, FAILED)).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('a failed model install stays with its reason: Abandon drops it, Retry resumes the download', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await openModels(page)
+  const did = 'did:bns:qwen3-5-27b-q4-k-m.buckyos'
+  const reason = 'download the model weights failed: HTTP 503 from the download server'
+  const list = page.getByTestId('local-models')
+  const failedRow = list.locator('[data-testid="local-model-row"][data-state="install-failed"]')
+  const fail = async () => {
+    await callMock(page, 'startInstall', did)
+    await setHidden(page, true)
+    await setHidden(page, false)
+    await expect(list.locator('[data-testid="local-model-row"][data-state="downloading"]')).toBeVisible()
+    await callMock(page, 'failInstall', did, reason)
+    await expect(failedRow).toBeVisible()
+  }
+
+  await fail()
+  await expect(failedRow).toContainText('Qwen3.5 27B · Q4_K_M')
+  await expect(failedRow.getByTestId('local-install-failure-reason')).toHaveText(reason)
+  await expect(failedRow.getByTestId('local-install-failure-kept')).toHaveText(/^[\d.]+ (MB|GB) of 16\.7 GB downloaded, kept for a retry$/)
+  await failedRow.screenshot({ path: testInfo.outputPath('local-install-failed-desktop.png') })
+  await failedRow.getByRole('button', { name: 'Abandon installing Qwen3.5 27B · Q4_K_M', exact: true }).click()
+  await expect(failedRow).toHaveCount(0)
+  await expect(list.getByTestId('local-model-row')).toHaveCount(5)
+
+  await fail()
+  await failedRow.getByRole('button', { name: 'Retry installing Qwen3.5 27B · Q4_K_M', exact: true }).click()
+  await page.getByLabel('Password', { exact: true }).fill('prototype-admin')
+  await page.getByRole('button', { name: 'Retry', exact: true }).last().click()
+  await expect(failedRow).toHaveCount(0)
+  await expect(row(page, 'qwen3-5-27b-q4-k-m.buckyos.bns.did')).toBeVisible({ timeout: 20_000 })
+  expect(errors).toEqual([])
 })
 
 test('a TTS model: the detail says it is for personal voices, recordings up to 30 seconds', async ({ page }) => {

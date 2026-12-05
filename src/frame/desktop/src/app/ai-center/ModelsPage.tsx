@@ -43,7 +43,7 @@ function modelMarks(exactModels: string[], models: Map<string, EffectiveModel>, 
   return { price: best?.price, limit, lowBalance: best?.price.state === 'priced' && !!effective && !isPositiveCredit(effective.balance) }
 }
 
-export function ModelsPage({ navigate }: { navigate?: (page: AICenterPage) => void }) {
+export function ModelsPage({ navigate, onUseModel }: { navigate?: (page: AICenterPage) => void; onUseModel?: (exactModel: string) => void }) {
   const { t } = useI18n()
   const store = useAICCStore()
   const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
@@ -105,7 +105,7 @@ export function ModelsPage({ navigate }: { navigate?: (page: AICenterPage) => vo
         ))}
       </div>
 
-      {showLocal && <LocalModelsSection lm={lm} onOpenHardware={() => setHardwareOpen(true)} onViewTask={viewTask} />}
+      {showLocal && <LocalModelsSection lm={lm} onOpenHardware={() => setHardwareOpen(true)} onViewTask={viewTask} onUseModel={onUseModel} />}
       {hardwareOpen && <HardwarePanel lm={lm} onClose={() => setHardwareOpen(false)} />}
 
       <form onSubmit={(event) => event.preventDefault()} className="flex flex-col gap-3" role="search">

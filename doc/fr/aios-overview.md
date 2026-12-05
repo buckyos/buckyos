@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/aios-overview.md blob: 3d6772e7e7def82b9f73cb3cf93c5082e5151fcd -->
+<!-- source: doc/zh_CN/aios-overview.md blob: 0372ed82772e68428dc23aa9151d704406ff0b90 -->
 # Présentation de l’AI OS
 
 L’AI OS est la partie de BuckyOS qui fait des Agents des citoyens de première classe : comment les Agents s’exécutent, comment ils appellent les modèles, quels outils ils peuvent utiliser, où ils travaillent avec les humains, et comment ils communiquent avec d’autres Agents et d’autres personnes. Cet article en donne une vue d’ensemble. Ses cinq sections présentent l’Agent Loop, AICC, les outils d’Agent, AiWorkspace et le réseau d’Agents. Chaque section dit seulement ce qu’est la partie et pourquoi elle existe, et renvoie à l’article qui lui est consacré pour les détails. L’article s’adresse aux ingénieurs et aux développeurs qui découvrent les capacités d’IA de BuckyOS. À la fin de la lecture, vous devriez savoir quel problème résout chacune des cinq parties, où elle est implémentée, et quel article lire ensuite.
@@ -76,7 +76,7 @@ Un fournisseur est un service qui propose des appels de modèles. AICC décrit u
 
 En plus des fournisseurs intégrés, les utilisateurs peuvent ajouter des fournisseurs personnalisés. Ils peuvent aussi utiliser l’AICC d’une autre Zone comme fournisseur (`zone-aicc`), avec un jeton d’API ou une connexion entre Zones ; les deux côtés n’ont pas besoin d’échanger de clés.
 
-Les modèles locaux sont aussi des fournisseurs. Les poids des modèles sont publiés comme des applications standard (type d’application `model`), et l’ordonnanceur décide sur quel nœud ils sont installés. Le service `local-models` démarre un moteur d’inférence à la demande (llama.cpp, et aussi MLX sur Apple Silicon), s’arrête quand il est inactif, et apparaît dans AICC comme une instance de fournisseur nommée `local`. Pour un appelant, un modèle local ne diffère en rien d’un modèle dans le cloud.
+Les modèles locaux sont aussi des fournisseurs. Les poids des modèles sont publiés comme des applications standard (type d’application `model`) et s’exécutent sur le nœud où tourne le service `local-models` ; l’ordonnanceur décide quand les démarrer d’après la mémoire et la mémoire GPU de ce nœud. Le service `local-models` démarre un moteur d’inférence à la demande (llama.cpp, et aussi MLX sur Apple Silicon), s’arrête quand il est inactif, et apparaît dans AICC comme une instance de fournisseur nommée `local`. Pour un appelant, un modèle local ne diffère en rien d’un modèle dans le cloud.
 
 ### Routage
 

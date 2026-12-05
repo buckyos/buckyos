@@ -1005,6 +1005,14 @@ pub(crate) trait InferencePort: Send + Sync {
         Ok(())
     }
 
+    /// Check a zone-layer change of a usecase's scheduler profile.
+    async fn validate_usecase_profile(
+        &self,
+        _request: &buckyos_api::RoutingUsecaseSetRequest,
+    ) -> Result<(), RPCErrors> {
+        Ok(())
+    }
+
     /// An administrator changed the Provider: forget its observed failures.
     fn provider_changed(&self, _provider_instance_name: &str) {}
 

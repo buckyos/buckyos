@@ -805,10 +805,12 @@ impl ToolsRoot {
         self.activate(id, dir, origin)
     }
 
-    /// Launchers another package owns are not ours to replace.
+    /// Launchers, object aliases and online items another package owns are not ours to replace: one online item id is
+    /// one package's on a node, whatever runs it runs what that package declares.
     fn check_ownership(&self, id: &str, dir: &str) -> ExtToolsResult<()> {
         let requested = self.extension_aliases(id, dir)?;
         let names = self.launchers_of(id, dir)?;
+        let items: std::collections::BTreeSet<String> = self.read_version_manifest(id, dir)?.online.into_iter().map(|item| item.id).collect();
         for (other, install) in self.installed() {
             if other == id {
                 continue;
@@ -817,6 +819,12 @@ impl ToolsRoot {
                 let existing = self.extension_aliases(&other, &install.dir)?;
                 if let Some(name) = requested.intersection(&existing).next() {
                     return Err(format!("{other} already binds object alias {name}"));
+                }
+            }
+            if !items.is_empty() {
+                let declared = self.read_version_manifest(&other, &install.dir).map(|m| m.online).unwrap_or_default();
+                if let Some(item) = declared.iter().find(|item| items.contains(&item.id)) {
+                    return Err(format!("{other} already declares the online item {}", item.id));
                 }
             }
             let shared: Vec<&String> = names.iter().filter(|name| install.launchers.contains(name)).collect();

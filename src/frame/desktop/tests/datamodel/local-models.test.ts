@@ -1,5 +1,5 @@
 import {
-  appsInFormats, bestFit, catalogKey, displayState, engineChoices, engineViews, idleMinutesToSecs, idleSecsToMinutes, initialEngine, installTaskFor,
+  appsInFormats, bestFit, catalogKey, deployPercent, displayState, engineChoices, engineViews, idleMinutesToSecs, idleSecsToMinutes, initialEngine, installTaskFor, isRoutable,
   limitGbToMb, localPresence, localTtsModels, osVersionAtLeast, reservedMb, runsSomewhere, secondsUntil, siblingOf, variantsFor, variantsOnEngine,
   type LmCatalogEntry, type LmDeployOption, type LmModelState, type LmNodeFit, type ModelPool,
 } from '../../src/app/ai-center/datamodel/local-models.ts'
@@ -216,4 +216,37 @@ Deno.test('mock: options per Zone (Linux GPU, Mac, old Mac), prepare, and the en
 
   const tts = localTtsModels(gpu.models().models)
   assertEquals(tts.map((model) => model.exact_model), ['qwen3-tts-12hz-1.7b-base@local'], 'the installed TTS model')
+})
+
+Deno.test('a deploy under way: percent of the engine build, unknown without a size; routable once filled and served', () => {
+  assertEquals(deployPercent({ build: 'linux-x86_64-cpu', size_bytes: 61_000_000, downloaded_bytes: 24_400_000 }), 40, 'rounded down')
+  assertEquals(deployPercent({ build: 'b', size_bytes: 100, downloaded_bytes: 150 }), 100, 'never above 100')
+  assertEquals(deployPercent({ build: 'b', size_bytes: 0, downloaded_bytes: 0 }), null, 'size not known')
+  assertEquals(deployPercent(undefined), null, 'no progress')
+  assertEquals([isRoutable({ exact_model: 'm@local', shadowed: false }), isRoutable({ exact_model: '', shadowed: false }), isRoutable({ exact_model: 'm@local', shadowed: true })], [true, false, false], 'routable')
+})
+
+Deno.test('the engine row keeps a package problem: engine_outdated with the version it needs', () => {
+  const views = engineViews([option('llama.cpp', 'q4'), option('test-engine', 't', { available: false, unavailable: 'engine_outdated', requires: '1.1.0', detail: 'needs 1.1.0' })])
+  assertEquals([views[1].unavailable, views[1].requires], ['engine_outdated', '1.1.0'], 'outdated')
+})
+
+Deno.test('mock deploy Zone: the engine downloading for one model, a failed deploy retried, builds the package lacks or is too old for', () => {
+  const world = new MockLocalModelsWorld('deploy')
+  const models = world.models().models
+  const deploying = models.find((model) => model.deploy?.state === 'deploying')!
+  assertEquals([deploying.deploy?.node_id, deploying.deploy?.progress?.build, deployPercent(deploying.deploy?.progress)], ['ood1', 'darwin-arm64-metal', 40], 'downloading the engine')
+  const failed = models.find((model) => model.deploy?.state === 'failed')!
+  assert(failed.deploy?.reason?.includes('HTTP 503'), 'failed with the node\'s reason')
+  const engines = world.hardware().nodes[0].status!.engines
+  assertEquals([engines.mlx.backends[0].probe, engines.mlx.backends[0].unavailable], ['unusable', 'not_in_package'], 'mlx-serve not in the package')
+  assertEquals([engines['test-engine'].backends[0].unavailable, engines['test-engine'].backends[0].requires], ['engine_outdated', '1.1.0'], 'a build that needs a newer package')
+  const options = world.deployOptions({ catalog: { driver: 'qwen', id: 'qwen3.5-27b' } }).options
+  const mlx = options.find((item) => item.engine === 'mlx')!
+  assertEquals([mlx.available, mlx.unavailable], [false, 'not_in_package'], 'MLX greyed for the package')
+  assertEquals([options.find((item) => item.recommended)?.engine, options.find((item) => item.recommended)?.reason], ['llama.cpp', 'only_choice'], 'llama.cpp recommended')
+  const test = world.deployOptions({ catalog: { driver: 'qwen', id: 'qwen3.5-4b' } }).options.find((item) => item.engine === 'test-engine')!
+  assertEquals([test.available, test.unavailable, test.requires], [false, 'engine_outdated', '1.1.0'], 'an engine whose only build is outdated')
+  world.selectEngine({ node_id: 'ood1', engine: failed.settings.engine, detect: true })
+  assertEquals(world.models().models.find((model) => model.app_id === failed.app_id)?.deploy?.state, 'deploying', 'retry deploys again')
 })

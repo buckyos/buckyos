@@ -10,7 +10,8 @@ export type PoolKind = 'mem' | 'gpu'
 export type BuildState = 'not_downloaded' | 'downloading' | 'ready' | 'failed'
 export type ProbeState = 'candidate' | 'usable' | 'unusable'
 export type LmModelState = 'stopped' | 'waiting' | 'starting' | 'ready' | 'busy' | 'stopping' | 'failed'
-export type LmUnavailable = 'platform' | 'os_version' | 'node_disabled' | 'not_detected' | 'engine_unusable'
+export type LmUnavailable = 'platform' | 'os_version' | 'node_disabled' | 'not_detected' | 'engine_unusable' | 'engine_outdated' | 'not_in_package'
+export type LmDeployState = 'deploying' | 'failed'
 export type LmRecommendReason = 'only_choice' | 'better_fit' | 'faster_here' | 'more_features' | 'default'
 
 export const LM_METHOD_HARDWARE_GET = 'hardware.get'
@@ -67,6 +68,10 @@ export interface BackendStatus {
   engine_devices?: string[]
   /** Bytes the build still needs to download here; 0 once ready. */
   download_bytes?: number
+  /** Why the build cannot be had here whatever the hardware (`engine_outdated`, `not_in_package`); probe is `unusable` then. */
+  unavailable?: LmUnavailable
+  /** With `engine_outdated`: the ext-model-loader version the build needs. */
+  requires?: string
 }
 
 export interface EngineNodeStatus {
@@ -93,6 +98,8 @@ export interface ModelRuntimeSettings {
   backends: Record<string, string>
   pool_limits_mb: Record<string, number>
   detect_seq: number
+  /** The engine the last `detect_seq` bump was for; absent: every engine. */
+  detect_engine?: string
 }
 
 export interface LmNodeQuery { node_id?: string }
@@ -103,7 +110,11 @@ export interface LmNodeHardware {
   settings: ModelRuntimeSettings
 }
 
-export interface LmHardwareResult { nodes: LmNodeHardware[] }
+export interface LmHardwareResult {
+  nodes: LmNodeHardware[]
+  /** The node local-models runs on: model Apps run only there, `engine.select` and `device.set` refuse other nodes. */
+  model_node: string
+}
 
 export interface LmEngineProtocolView { client: string; api_type: string; path: string; mode: ModelMode }
 
@@ -165,7 +176,7 @@ export interface LmDeployOption {
   unsupported_features?: string[]
   available: boolean
   unavailable?: LmUnavailable
-  /** Platforms (`platform`) or the OS version (`os_version`) the option needs. */
+  /** Platforms (`platform`), the OS version (`os_version`) or the ext-model-loader version (`engine_outdated`) the option needs. */
   requires?: string
   detail?: string
   recommended: boolean
@@ -187,6 +198,17 @@ export interface LmModelSettingsView {
   parallel: number
   idle_exit_secs: number
   load_policy: LoadPolicy
+}
+
+/** A deploy under way: the engine build it downloads. */
+export interface ModelDeployProgress { build: string; size_bytes: number; downloaded_bytes: number }
+
+/** The node's deploy of a model while it is under way (`progress`) or after it failed (`reason`). */
+export interface LmDeployView {
+  node_id: string
+  state: LmDeployState
+  progress?: ModelDeployProgress
+  reason?: string
 }
 
 export interface LmModelEntry {
@@ -213,6 +235,8 @@ export interface LmModelEntry {
   settings: LmModelSettingsView
   waiting?: LmWaitInfo
   shadowed: boolean
+  /** The node's deploy of this model, while it is under way or after it failed, whatever the model's state. */
+  deploy?: LmDeployView
 }
 
 export interface LmModelListResult { models: LmModelEntry[] }
@@ -244,6 +268,17 @@ export interface ModelInspectInfo {
   license: ModelLicense
   need_mb: number
   fits: LmNodeFit[]
+  /** Every engine and node and why none can run this variant; set exactly when the blocker `no_engine` is there. */
+  no_engine?: LmDeployOption[]
+  /** Another variant of the same catalog model is installed; set exactly when the blocker `model_variant_installed` is there. */
+  variant_installed?: LmInstalledVariant
+}
+
+/** A model App installed in the Zone that another variant of its catalog model may not be installed beside. */
+export interface LmInstalledVariant {
+  catalog_id: string
+  app_id: string
+  variant: string
 }
 
 export interface LmEngineChoice {
@@ -264,6 +299,33 @@ export interface LocalInstallTask {
   message?: string
   /** `cancel` is among the task's available actions (before the commit point). */
   cancellable: boolean
+}
+
+/**
+ * A model App install that failed (`apps.install.model_failures`, control panel): the App's newest install task,
+ * listed until it is retried or abandoned. The weights downloaded so far stay for a retry.
+ */
+export interface LocalInstallFailure {
+  task_id: string
+  app_did: string
+  app_id?: string | null
+  /** The AppDoc's `show_name`. */
+  app_name?: string | null
+  app_version?: string | null
+  owner_user_id: string
+  error: { stage?: string; code: string; retryable?: boolean; message: string } | null
+  /** Unix seconds. */
+  failed_at: number
+  /** The weights' size, 0 when unknown. */
+  size_bytes: number
+  downloaded_bytes: number
+  retryable: boolean
+}
+
+/** How a task the page started (an uninstall) stands; `error` when it failed. */
+export interface LocalTaskResult {
+  state: 'running' | 'succeeded' | 'failed' | 'canceled'
+  error?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +401,15 @@ export const STATE_TONE: Record<LocalModelDisplayState, 'ok' | 'accent' | 'warni
 
 /** The model is loaded or on its way (an unload makes sense). */
 export const isLoadedOrPending = (state: LmModelState) => state === 'waiting' || state === 'starting' || state === 'ready' || state === 'busy'
+
+/** Percent of the engine build downloaded (0–100, rounded down); null when the size is not known. */
+export function deployPercent(progress: ModelDeployProgress | undefined): number | null {
+  if (!progress || progress.size_bytes <= 0) return null
+  return Math.min(100, Math.max(0, Math.floor((progress.downloaded_bytes / progress.size_bytes) * 100)))
+}
+
+/** The model has its AICC name (installed and filled in) and is the copy that is served: it can be routed to. */
+export const isRoutable = (entry: Pick<LmModelEntry, 'exact_model' | 'shadowed'>) => entry.exact_model !== '' && !entry.shadowed
 
 /** Idle exit is set in whole minutes, at least one (`idle_exit_secs` ≥ 60); a smaller value is refused, not raised. */
 export function idleMinutesToSecs(input: string): number | null {

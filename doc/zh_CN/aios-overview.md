@@ -75,7 +75,7 @@ Provider 是提供模型调用的服务方。AICC 把一个 Provider 拆开描�
 
 除了内置的服务商，用户可以添加自定义 Provider；也可以把另一个 Zone 的 AICC 当成 Provider（`zone-aicc`），用 API Token 或跨 Zone 登录访问，两边不需要交换密钥。
 
-本地模型也是 Provider。模型权重以标准应用的形式发布（应用类型 `model`），由调度器决定装在哪个节点；`local-models` 服务按需启动推理引擎（llama.cpp，在 Apple Silicon 上还有 MLX），空闲时退出，并作为名为 `local` 的 Provider 实例出现在 AICC 里。对调用方来说，本地模型和云端模型没有区别。
+本地模型也是 Provider。模型权重以标准应用的形式发布（应用类型 `model`），运行在 `local-models` 服务所在的节点上，由调度器按那里的内存和显存决定什么时候启动；`local-models` 服务按需启动推理引擎（llama.cpp，在 Apple Silicon 上还有 MLX），空闲时退出，并作为名为 `local` 的 Provider 实例出现在 AICC 里。对调用方来说，本地模型和云端模型没有区别。
 
 ### 路由
 

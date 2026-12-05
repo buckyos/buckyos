@@ -49,8 +49,20 @@ export const modelDiskShort = (inspection: WireInspection) => isModelApp(inspect
 export const modelNoFit = (inspection: WireInspection) => isModelApp(inspection)
   && ((inspection.status.warnings ?? []).some(isModelNoFitWarning) || bestFit(inspection.status.model?.fits ?? []) === 'no_fit')
 
-/** Issues and warnings the model page says in its own words. */
-export const modelOwnIssue = (inspection: WireInspection, text: string) => isModelApp(inspection) && (isDiskFullIssue(text) || isModelNoFitWarning(text))
+const isNoEngineIssue = (issue: string) => issue.endsWith('(no_engine)')
+const isVariantInstalledIssue = (issue: string) => issue.endsWith('(model_variant_installed)')
+
+/**
+ * Issues and warnings the model page says in its own words. The code at the end only picks the issue; what the page
+ * says comes from `status.model` (`no_engine`, `variant_installed`), and without that data the raw text stays.
+ */
+export const modelOwnIssue = (inspection: WireInspection, text: string) => {
+  if (!isModelApp(inspection)) return false
+  const model = inspection.status.model
+  return isDiskFullIssue(text) || isModelNoFitWarning(text)
+    || (isNoEngineIssue(text) && Boolean(model?.no_engine?.length))
+    || (isVariantInstalledIssue(text) && model?.variant_installed !== undefined)
+}
 
 export function appIdOf(inspection: WireInspection): string {
   return inspection.plan.app_instance_id.split('@')[0] || inspection.plan.app.did

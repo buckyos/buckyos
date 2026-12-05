@@ -15,11 +15,12 @@ use name_lib::{DeviceDocument, DeviceInfo, ZoneDocument, DID};
 use ndn_lib::NamedObject;
 use serde_json::{json, Value};
 
-use crate::system_config_agent::build_schedule_plan;
+use crate::system_config_agent::{build_schedule_plan, create_scheduler_by_system_config};
 
 const DOMAIN: &str = "home.example.com";
 const SNAPSHOT_KEY: &str = "system/scheduler/snapshot";
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/no_model_rounds.golden.json");
+const ONE_MODEL_GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/one_model_rounds.golden.json");
 
 fn zone_config() -> String {
     let owner_key = serde_json::from_value(json!({
@@ -268,12 +269,8 @@ pub(crate) async fn round(input: &mut HashMap<String, String>) -> BTreeMap<Strin
     written
 }
 
-/// L5-4: a Zone without model Apps goes through install, stop, start, a script App on a
-/// node without containers, a static web App, kernel services and an uninstall; every
-/// round's writes equal the golden captured from the scheduler before the model pass.
-/// `UPDATE_SCHEDULER_GOLDEN=1` rewrites the golden.
-#[tokio::test]
-async fn without_model_apps_every_round_writes_what_it_wrote_before() {
+/// The L5-4 Zone: ood1 and node2 (no containers), two kernel services and four Apps.
+fn l5_4_zone() -> (HashMap<String, String>, [AppServiceSpec; 4]) {
     let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", false)]);
     // ood1 half used: services without a container land on node2 whatever the spec order.
     let mut ood1 = device_info("ood1", "ood", true);
@@ -281,46 +278,71 @@ async fn without_model_apps_every_round_writes_what_it_wrote_before() {
     input.insert("devices/ood1/info".to_string(), serde_json::to_string(&ood1).unwrap());
     input.insert("services/scheduler/spec".to_string(), serde_json::to_string(&kernel_service(buckyos_api::generate_scheduler_service_doc(), "scheduler", 4100)).unwrap());
     input.insert("services/control-panel/spec".to_string(), serde_json::to_string(&kernel_service(buckyos_api::generate_control_panel_service_doc(), "control-panel", 4020)).unwrap());
-    let notes = docker_app("notes", 11, ServiceState::New);
-    let pad = script_app("pad", 12, ServiceState::New);
-    let site = web_app("site", 13);
-    let idle = docker_app("idle", 14, ServiceState::Stopped);
-    for spec in [&notes, &pad, &site, &idle] {
+    let apps = [
+        docker_app("notes", 11, ServiceState::New),
+        script_app("pad", 12, ServiceState::New),
+        web_app("site", 13),
+        docker_app("idle", 14, ServiceState::Stopped),
+    ];
+    for spec in &apps {
         put_spec(&mut input, spec);
     }
+    (input, apps)
+}
 
+/// The L5-4 rounds: install, stop, start, a script App on a node without containers, a static
+/// web App, kernel services and an uninstall. `after` sees the config after each round.
+async fn l5_4_rounds(
+    input: &mut HashMap<String, String>,
+    [notes, pad, _, idle]: &[AppServiceSpec; 4],
+    mut after: impl FnMut(&HashMap<String, String>),
+) -> Vec<Value> {
     let mut rounds = Vec::new();
     let steps: [(&str, Option<(&AppServiceSpec, ServiceState)>); 10] = [
         ("install", None),
         ("settle", None),
         ("steady", None),
-        ("stop notes", Some((&notes, ServiceState::Stopped))),
+        ("stop notes", Some((notes, ServiceState::Stopped))),
         ("stop notes settle", None),
-        ("start notes", Some((&notes, ServiceState::Running))),
+        ("start notes", Some((notes, ServiceState::Running))),
         ("start notes settle", None),
-        ("start idle", Some((&idle, ServiceState::Running))),
-        ("uninstall pad", Some((&pad, ServiceState::Deleted))),
+        ("start idle", Some((idle, ServiceState::Running))),
+        ("uninstall pad", Some((pad, ServiceState::Deleted))),
         ("uninstall pad settle", None),
     ];
     for (label, change) in steps {
         if let Some((spec, state)) = change {
-            set_spec_state(&mut input, spec, state);
+            set_spec_state(input, spec, state);
         }
-        rounds.push(json!({"label": label, "written": round(&mut input).await}));
+        rounds.push(json!({"label": label, "written": round(input).await}));
+        after(input);
     }
-    let actual = Value::Array(rounds);
+    rounds
+}
 
+/// Every round's writes equal the golden; `UPDATE_SCHEDULER_GOLDEN=1` rewrites it.
+fn check_golden(path: &str, rounds: Vec<Value>) {
+    let actual = Value::Array(rounds);
     if std::env::var("UPDATE_SCHEDULER_GOLDEN").is_ok() {
-        std::fs::create_dir_all(std::path::Path::new(GOLDEN).parent().unwrap()).unwrap();
-        std::fs::write(GOLDEN, serde_json::to_string_pretty(&actual).unwrap()).unwrap();
+        std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string_pretty(&actual).unwrap()).unwrap();
         return;
     }
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(GOLDEN).expect("golden file")).unwrap();
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("golden file")).unwrap();
     let (Value::Array(expected), Value::Array(actual)) = (&golden, &actual) else { unreachable!() };
     assert_eq!(expected.len(), actual.len());
     for (expected, actual) in expected.iter().zip(actual) {
         assert_eq!(expected, actual, "round `{}` differs", expected["label"]);
     }
+}
+
+/// L5-4: a Zone without model Apps goes through the L5-4 rounds; every round's writes equal
+/// the golden captured from the scheduler before the model pass.
+#[tokio::test]
+async fn without_model_apps_every_round_writes_what_it_wrote_before() {
+    let (mut input, apps) = l5_4_zone();
+    let rounds = l5_4_rounds(&mut input, &apps, |_| {}).await;
+    check_golden(GOLDEN, rounds);
 }
 
 
@@ -346,6 +368,7 @@ fn model_app(name: &str, app_index: u16, need_mb: u64, device: &str) -> AppServi
         device: device.to_string(),
         served_name: name.to_string(),
         need_mb,
+        need_host_mb: 0,
         ctx_size: 4096,
         parallel: 1,
         api_key: format!("key-{name}"),
@@ -445,8 +468,42 @@ fn res(pools: &[(&str, u64)]) -> Vec<(String, u64)> {
 
 fn one_node_zone(pools: &[(&str, u64)]) -> HashMap<String, String> {
     let mut input = zone_input(&[("ood1", "ood", true)]);
+    place_local_models(&mut input, "ood1");
     put_model_runtime(&mut input, "ood1", pools, true);
     input
+}
+
+fn local_models_spec() -> KernelServiceSpec {
+    let doc = AppDoc::builder(AppType::Service, buckyos_api::LOCAL_MODELS_UNIQUE_ID, "0.7.0", "did:bns:buckyos", &DID::new("bns", "buckyos"))
+        .selector_type(buckyos_api::SelectorType::Single)
+        .build()
+        .unwrap();
+    kernel_service(doc, buckyos_api::LOCAL_MODELS_UNIQUE_ID, buckyos_api::LOCAL_MODELS_SERVICE_PORT)
+}
+
+/// `local-models` placed on `node_id` in an earlier round: its spec, deployed, and its node config
+/// entry.
+fn place_local_models(input: &mut HashMap<String, String>, node_id: &str) {
+    let mut spec = local_models_spec();
+    spec.state = ServiceState::Running;
+    input.insert("services/local-models/spec".to_string(), serde_json::to_string(&spec).unwrap());
+    let key = format!("nodes/{node_id}/config");
+    let mut config: Value = serde_json::from_str(&input[&key]).unwrap();
+    config["kernel"][buckyos_api::LOCAL_MODELS_UNIQUE_ID] =
+        serde_json::to_value(buckyos_api::KernelServiceInstanceConfig::new(spec, node_id.to_string())).unwrap();
+    input.insert(key, config.to_string());
+}
+
+/// The nodes whose config places the kernel service `id`.
+fn kernel_nodes(input: &HashMap<String, String>, id: &str) -> Vec<String> {
+    let mut nodes: Vec<String> = input
+        .iter()
+        .filter(|(key, _)| key.starts_with("nodes/") && key.ends_with("/config"))
+        .filter(|(_, raw)| serde_json::from_str::<NodeConfig>(raw).unwrap().kernel.contains_key(id))
+        .map(|(key, _)| key.split('/').nth(1).unwrap().to_string())
+        .collect();
+    nodes.sort();
+    nodes
 }
 
 /// A spec born `stopped` gets a stopped instance with its allocation, the engine port and the
@@ -623,38 +680,186 @@ async fn need_mb_change_rebinds_only_a_suspended_instance() {
     assert_eq!(placement(&input, &a).unwrap().2, res(&[("gpu0", 4000)]));
 }
 
-/// Two nodes: the one that fits; when both fit, the full GPU fit; a node whose admin turned
-/// local models off is never chosen.
+/// A running instance whose `need_mb` grew holds the larger of its allocation and its need, the
+/// growth on its last pool (the GPU for `gpu`, memory for `partial`): another model is not
+/// started on the strength of the old number.
 #[tokio::test]
-async fn nodes_are_chosen_by_capacity_and_gpu_fit() {
+async fn a_running_instance_that_grew_is_booked_at_its_need() {
+    let mut input = one_node_zone(&[("mem", 2000), ("gpu0", 10000)]);
+    let mut a = model_app("grows", 21, 4000, "auto");
+    let mut b = model_app("waits", 22, 4000, "auto");
+    put_spec(&mut input, &a);
+    put_spec(&mut input, &b);
+    round(&mut input).await;
+    request(&mut input, &mut a, 100);
+    round(&mut input).await;
+    edit_model(&mut input, &mut a, |m| m.need_mb = 7000);
+    round(&mut input).await;
+    assert_eq!(placement(&input, &a).unwrap().2, res(&[("gpu0", 4000)]), "a running instance keeps its allocation");
+    request(&mut input, &mut b, 200);
+    round(&mut input).await;
+    assert!(started(&input, &a));
+    assert!(!started(&input, &b), "A holds 7000 of 10000");
+    release(&mut input, &mut a);
+    round(&mut input).await;
+    assert!(started(&input, &b));
+
+    let mut input = one_node_zone(&[("mem", 6000), ("gpu0", 8000)]);
+    let mut a = model_app("partial-grows", 21, 10000, "auto");
+    let mut b = model_app("cpu-waits", 22, 3000, "mem");
+    put_spec(&mut input, &a);
+    put_spec(&mut input, &b);
+    round(&mut input).await;
+    assert_eq!(placement(&input, &a).unwrap().2, res(&[("gpu0", 8000), ("mem", 2000)]));
+    request(&mut input, &mut a, 100);
+    round(&mut input).await;
+    edit_model(&mut input, &mut a, |m| m.need_mb = 12000);
+    request(&mut input, &mut b, 200);
+    round(&mut input).await;
+    assert!(started(&input, &a));
+    assert!(!started(&input, &b), "A holds 4000 of 6000 in memory");
+}
+
+/// `need_mb` is the reading: resident memory plus GPU memory; of a `gpu` run local-models also
+/// writes the resident part as `need_host_mb`. A GPU model read at 800 MiB resident and 11100 MiB
+/// on a 11776 MiB GPU stays on the GPU, booked 11100 there and 800 in memory: a 500 MiB model fits
+/// beside it on the GPU, and its 800 MiB count against a CPU model. Booking the sum on the GPU
+/// rebound it `partial` with the whole GPU.
+#[tokio::test]
+async fn a_gpu_model_read_a_little_over_the_gpu_stays_on_the_gpu() {
+    let mut input = one_node_zone(&[("mem", 16000), ("gpu0", 11776)]);
+    let mut a = model_app("big", 21, 9000, "auto");
+    let mut b = model_app("small", 22, 500, "auto");
+    let mut c = model_app("cpu", 23, 15500, "mem");
+    put_spec(&mut input, &a);
+    put_spec(&mut input, &b);
+    put_spec(&mut input, &c);
+    round(&mut input).await;
+    assert_eq!(placement(&input, &a).unwrap().1, PlacementTier::Gpu);
+    edit_model(&mut input, &mut a, |m| {
+        m.need_mb = 800 + 11100;
+        m.need_host_mb = 800;
+    });
+    round(&mut input).await;
+    let (_, tier, reservations) = placement(&input, &a).unwrap();
+    assert_eq!((tier, reservations), (PlacementTier::Gpu, res(&[("gpu0", 11100), ("mem", 800)])));
+    request(&mut input, &mut a, 100);
+    request(&mut input, &mut b, 200);
+    request(&mut input, &mut c, 300);
+    round(&mut input).await;
+    assert!(started(&input, &a) && started(&input, &b));
+    assert!(!started(&input, &c), "A holds 800 of 16000 in memory");
+}
+
+/// K2: a kernel service's node config entry is its instance before it reports. Of two OODs it
+/// goes on the idler; then the other frees up and an App is installed before the first report: it
+/// is not placed again. Its node no longer Ready does not move it either. A report counts only
+/// where the service is placed.
+#[tokio::test]
+async fn a_kernel_service_is_placed_once_before_it_reports() {
+    let mut input = zone_input(&[("ood1", "ood", true), ("node2", "ood", true)]);
+    let load = |input: &mut HashMap<String, String>, node: &str, used_gib: u64, state: &str| {
+        let mut info = device_info(node, "ood", true);
+        info.mem_usage = Some(used_gib * 1024 * 1024 * 1024);
+        info.state = Some(state.to_string());
+        input.insert(format!("devices/{node}/info"), serde_json::to_string(&info).unwrap());
+    };
+    load(&mut input, "ood1", 32, "Ready");
+    input.insert("services/local-models/spec".to_string(), serde_json::to_string(&local_models_spec()).unwrap());
+    round(&mut input).await;
+    assert_eq!(kernel_nodes(&input, buckyos_api::LOCAL_MODELS_UNIQUE_ID), ["node2"]);
+
+    load(&mut input, "ood1", 0, "Ready");
+    load(&mut input, "node2", 40, "Ready");
+    put_spec(&mut input, &docker_app("notes", 11, ServiceState::New));
+    round(&mut input).await;
+    assert_eq!(kernel_nodes(&input, buckyos_api::LOCAL_MODELS_UNIQUE_ID), ["node2"]);
+
+    load(&mut input, "node2", 40, "Unavailable");
+    put_spec(&mut input, &docker_app("pad", 12, ServiceState::New));
+    round(&mut input).await;
+    assert_eq!(kernel_nodes(&input, buckyos_api::LOCAL_MODELS_UNIQUE_ID), ["node2"]);
+
+    report_kernel_instances(&mut input);
+    let report = input["services/local-models/instances/node2"].clone();
+    input.insert("services/local-models/instances/ood1".to_string(), report);
+    let (scheduler, _) = create_scheduler_by_system_config(&input).unwrap();
+    let instances: Vec<_> = scheduler
+        .replica_instances
+        .values()
+        .filter(|i| i.spec_id == buckyos_api::LOCAL_MODELS_UNIQUE_ID)
+        .map(|i| (i.node_id.as_str(), i.last_update_time > 0))
+        .collect();
+    assert_eq!(instances, [("node2", true)]);
+}
+
+/// K2: model Apps go only on the node `local-models` runs on. The GPU is on the other node: a
+/// model is placed on local-models' node, one that fits only beside the GPU is not bound; and a
+/// node whose admin turned local models off takes none.
+#[tokio::test]
+async fn model_apps_go_only_on_the_local_models_node() {
     let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", true)]);
+    place_local_models(&mut input, "ood1");
     put_model_runtime(&mut input, "ood1", &[("mem", 8000)], true);
     put_model_runtime(&mut input, "node2", &[("mem", 8000), ("gpu0", 8000)], true);
-    let both_fit = model_app("both-fit", 21, 6000, "auto");
-    let one_fits = model_app("one-fits", 22, 12000, "auto");
-    put_spec(&mut input, &both_fit);
-    put_spec(&mut input, &one_fits);
+    let fits = model_app("fits", 21, 6000, "auto");
+    let too_big = model_app("too-big", 22, 12000, "auto");
+    put_spec(&mut input, &fits);
+    put_spec(&mut input, &too_big);
     round(&mut input).await;
-    assert_eq!(placement(&input, &both_fit).unwrap().0, "node2");
-    assert_eq!(placement(&input, &both_fit).unwrap().1, PlacementTier::Gpu);
-    assert_eq!(placement(&input, &one_fits).unwrap().0, "node2");
+    round(&mut input).await;
+    assert_eq!(placement(&input, &fits).unwrap(), ("ood1".to_string(), PlacementTier::Cpu, res(&[("mem", 6000)])));
+    assert!(entry(&input, &too_big).is_none(), "node2 has room, but local-models is not there");
 
-    put_model_runtime(&mut input, "node2", &[("mem", 8000), ("gpu0", 8000)], false);
-    let cpu_fit = model_app("cpu-fit", 23, 6000, "auto");
-    let gpu_only = model_app("gpu-only", 24, 12000, "auto");
-    put_spec(&mut input, &cpu_fit);
-    put_spec(&mut input, &gpu_only);
+    put_model_runtime(&mut input, "ood1", &[("mem", 8000)], false);
+    let later = model_app("later", 23, 1000, "auto");
+    put_spec(&mut input, &later);
     round(&mut input).await;
-    assert_eq!(placement(&input, &cpu_fit).unwrap().0, "ood1");
-    assert!(entry(&input, &gpu_only).is_none(), "the disabled node is not chosen");
-    // Suspended instances on the disabled node: moved where they fit, else left unstartable.
-    assert_eq!(placement(&input, &both_fit).unwrap().0, "ood1");
-    assert_eq!(placement(&input, &both_fit).unwrap().2, res(&[("mem", 6000)]));
-    assert_eq!(placement(&input, &one_fits).unwrap().0, "node2");
-    let mut one_fits = one_fits;
-    request(&mut input, &mut one_fits, 100);
+    assert!(entry(&input, &later).is_none(), "local models are off on ood1");
+}
+
+/// A Zone that got `local-models` on two nodes (before entries counted as instances) binds model
+/// Apps on the first by id; an instance elsewhere, running or not, is stopped and moved there.
+#[tokio::test]
+async fn with_local_models_on_two_nodes_model_apps_go_on_the_first() {
+    let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", true)]);
+    place_local_models(&mut input, "ood1");
+    put_model_runtime(&mut input, "ood1", &[("mem", 8000)], true);
+    put_model_runtime(&mut input, "node2", &[("mem", 8000), ("gpu0", 8000)], true);
+    let mut a = model_app("moves", 21, 6000, "auto");
+    put_spec(&mut input, &a);
     round(&mut input).await;
-    assert!(!started(&input, &one_fits));
+    request(&mut input, &mut a, 100);
+    round(&mut input).await;
+    assert_eq!(placement(&input, &a).unwrap().0, "ood1");
+    assert!(started(&input, &a));
+
+    place_local_models(&mut input, "node2");
+    round(&mut input).await;
+    assert_eq!(kernel_nodes(&input, buckyos_api::LOCAL_MODELS_UNIQUE_ID), ["node2", "ood1"]);
+    assert_eq!(placement(&input, &a).unwrap(), ("node2".to_string(), PlacementTier::Gpu, res(&[("gpu0", 6000)])));
+    assert!(started(&input, &a));
+}
+
+/// The local-models node takes model Apps when `model_node_usable` says so: local models on
+/// there and the device Ready. While its device is not Ready nothing is bound or started there.
+#[tokio::test]
+async fn a_node_whose_device_is_not_ready_takes_no_model_app() {
+    let mut input = one_node_zone(&[("mem", 8000)]);
+    let mut a = model_app("waits", 21, 6000, "auto");
+    put_spec(&mut input, &a);
+    round(&mut input).await;
+    assert_eq!(placement(&input, &a).unwrap().0, "ood1");
+
+    let mut ood1 = device_info("ood1", "ood", true);
+    ood1.state = Some("Unavailable".to_string());
+    input.insert("devices/ood1/info".to_string(), serde_json::to_string(&ood1).unwrap());
+    let b = model_app("new", 22, 1000, "auto");
+    put_spec(&mut input, &b);
+    request(&mut input, &mut a, 100);
+    round(&mut input).await;
+    assert!(entry(&input, &b).is_none());
+    assert!(!started(&input, &a));
 }
 
 /// A model App that fits nowhere (or a Zone with no model runtime) gets no instance and
@@ -662,6 +867,7 @@ async fn nodes_are_chosen_by_capacity_and_gpu_fit() {
 #[tokio::test]
 async fn an_unplaceable_model_app_does_not_hold_up_other_apps() {
     let mut input = zone_input(&[("ood1", "ood", true)]);
+    place_local_models(&mut input, "ood1");
     let huge = model_app("huge", 21, 100_000, "auto");
     let notes = docker_app("notes", 11, ServiceState::New);
     put_spec(&mut input, &huge);
@@ -732,4 +938,100 @@ async fn an_uninstalled_model_app_is_stopped_and_left_alone() {
     round(&mut input).await;
     assert_eq!(target(&input, &a), Some(ServiceInstanceState::Stopped));
     assert!(!round(&mut input).await.contains_key("nodes/ood1/config"));
+}
+
+/// The config as the generic Apps and kernel services see it: without the model App's keys,
+/// its node config entry and policy lines, the model runtime keys and the scheduler snapshot.
+fn generic_view(input: &HashMap<String, String>, model: &AppServiceSpec) -> BTreeMap<String, Value> {
+    let app_id = model.app_id().to_string();
+    input
+        .iter()
+        .filter(|(key, _)| !key.contains(&app_id) && !key.contains("/model_runtime/") && key.as_str() != SNAPSHOT_KEY)
+        .map(|(key, raw)| {
+            let mut value = normalized(key, Some(raw));
+            if let Some(apps) = value.get_mut("apps").and_then(Value::as_object_mut) {
+                apps.remove(&model.app_instance_id.to_string());
+            }
+            if let Value::Array(lines) = &mut value {
+                lines.retain(|line| !line.as_str().is_some_and(|line| line.contains(&app_id)));
+            }
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// What node_daemon reports for the kernel services the scheduler placed.
+fn report_kernel_instances(input: &mut HashMap<String, String>) {
+    for node in ["ood1", "node2"] {
+        let config: NodeConfig = serde_json::from_str(&input[&format!("nodes/{node}/config")]).unwrap();
+        for (service, kernel) in &config.kernel {
+            let report = json!({
+                "node_id": node, "node_did": format!("did:web:{node}.{DOMAIN}"), "state": ServiceInstanceState::Started,
+                "service_ports": {"www": kernel.service_sepc.spec_config.service_config["www"].inner_port},
+                "last_update_time": buckyos_kit::buckyos_get_unix_timestamp(), "start_time": 1, "pid": 1,
+                "instance_epoch": "test", "node_session_id": "test", "observed_at": 1, "expires_at": u64::MAX,
+                "health": buckyos_api::DeploymentHealth::Healthy,
+            });
+            input.insert(format!("services/{service}/instances/{node}"), report.to_string());
+        }
+    }
+}
+
+/// §5 of notepads/local-model-review-fix-todo.md: the L5-4 rounds in a Zone with local-models on
+/// ood1 and one model App (bound there, stopped) leave every generic App, kernel service, gateway
+/// config and policy as they are without it. Then local-models asks, the reading grows, it releases and moves
+/// `requested_at` (rounds as in a running Zone, the kernel services reporting): no generic
+/// reconcile writes anything, the policy is not rewritten, and the model's node config and that
+/// node's gateway config are written at most once per round that changes the model's entry,
+/// on its node only. Every round's writes equal the golden.
+#[tokio::test]
+async fn one_model_app_leaves_generic_rounds_alone_and_its_requests_write_little() {
+    let (mut input, apps) = l5_4_zone();
+    place_local_models(&mut input, "ood1");
+    let qa = model_app("qa", 21, 4000, "auto");
+    let mut plain = input.clone();
+    let mut plain_views = Vec::new();
+    l5_4_rounds(&mut plain, &apps, |input| plain_views.push(generic_view(input, &qa))).await;
+
+    put_model_runtime(&mut input, "ood1", &[("mem", 16000), ("gpu0", 8000)], true);
+    put_spec(&mut input, &qa);
+    let mut views = Vec::new();
+    let mut rounds = l5_4_rounds(&mut input, &apps, |input| views.push(generic_view(input, &qa))).await;
+    for (plain, with_model) in plain_views.iter().zip(&views) {
+        assert_eq!(plain, with_model);
+    }
+    assert_eq!(placement(&input, &qa).unwrap().0, "ood1");
+
+    report_kernel_instances(&mut input);
+    rounds.push(json!({"label": "kernel services report", "written": round(&mut input).await}));
+    let generic = generic_view(&input, &qa);
+    let mut qa = qa;
+    let mut entry_changes = 0;
+    for cycle in 0..2u64 {
+        for step in ["request", "settle", "grow", "release", "settle", "requested_at"] {
+            match step {
+                "request" => request(&mut input, &mut qa, 1000 + cycle),
+                "grow" => edit_model(&mut input, &mut qa, |m| m.need_mb = 4500 + cycle),
+                "release" => release(&mut input, &mut qa),
+                "requested_at" => edit_model(&mut input, &mut qa, |m| m.requested_at = 2000 + cycle),
+                _ => {}
+            }
+            let entry_before = entry(&input, &qa);
+            let written = round(&mut input).await;
+            let entry_changed = entry(&input, &qa) != entry_before;
+            entry_changes += usize::from(entry_changed);
+            for key in written.keys() {
+                assert!(
+                    [SNAPSHOT_KEY, "nodes/ood1/config", "nodes/ood1/gateway_config", "nodes/ood1/gateway_info"].contains(&key.as_str()),
+                    "{step}: {key} written"
+                );
+            }
+            let node_writes = written.keys().filter(|key| key.starts_with("nodes/")).count();
+            assert_eq!(node_writes, if entry_changed { 3 } else { 0 }, "{step}");
+            assert_eq!(generic_view(&input, &qa), generic, "{step}");
+            rounds.push(json!({"label": format!("{step} {cycle}"), "written": written}));
+        }
+    }
+    assert_eq!(entry_changes, 6, "request, grow and release write the entry");
+    check_golden(ONE_MODEL_GOLDEN, rounds);
 }

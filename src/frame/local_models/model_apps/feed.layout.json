@@ -1,6 +1,7 @@
 {
   "namespace": "local-models",
   "kinds": [
-    { "kind": "model_app", "dir": "apps", "suffix": ".model_app.json", "id_field": "app_did" }
+    { "kind": "model_app", "dir": "apps", "suffix": ".model_app.json", "id_field": "app_did" },
+    { "kind": "engine_package", "dir": "engine_packages", "suffix": ".engine_package.json", "id_field": "id" }
   ]
 }

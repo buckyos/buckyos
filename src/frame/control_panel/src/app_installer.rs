@@ -489,14 +489,38 @@ impl AppInstaller {
     }
 
     async fn wait_for_instances_removed(&self, spec: &AppServiceSpec) -> Result<(), RPCErrors> {
-        let service_spec_id = Self::service_spec_id(spec);
         let client = self.system_config_client().await?;
+        Self::wait_for_instances_removed_in(&client, spec, self.wait_interval, self.wait_timeout).await
+    }
+
+    /// An instance report a stop waits for: this deployment, fresh, and running or about to run. A model App's
+    /// instance runs nothing until its engine starts: its background deploy (engine download) is not waited for, a
+    /// removal cancels it.
+    fn instance_keeps_running(spec: &AppServiceSpec, instance: &ServiceInstanceReportInfo, now: u64) -> bool {
+        let running = match instance.state {
+            ServiceInstanceState::Started => true,
+            ServiceInstanceState::Deploying => spec.app_doc.get_app_type() != AppType::Model,
+            _ => false,
+        };
+        running
+            && instance.deployment.as_ref() == Some(&spec.deployment)
+            && instance.observed_at <= now
+            && instance.expires_at > now
+    }
+
+    async fn wait_for_instances_removed_in(
+        client: &SystemConfigClient,
+        spec: &AppServiceSpec,
+        interval: Duration,
+        timeout: Duration,
+    ) -> Result<(), RPCErrors> {
+        let service_spec_id = Self::service_spec_id(spec);
         let instances_key = format!("services/{service_spec_id}/instances");
         let mut waited = Duration::ZERO;
 
-        while waited <= self.wait_timeout {
+        while waited <= timeout {
             let now = buckyos_get_unix_timestamp();
-            let node_ids = Self::list_children(&client, &instances_key).await?;
+            let node_ids = Self::list_children(client, &instances_key).await?;
             if node_ids.is_empty() {
                 info!(
                     "all instances removed for app `{}` user `{}`",
@@ -510,16 +534,9 @@ impl AppInstaller {
             for node_id in node_ids {
                 let key = format!("{instances_key}/{node_id}");
                 if let Some(instance) =
-                    Self::get_optional_json::<ServiceInstanceReportInfo>(&client, &key).await?
+                    Self::get_optional_json::<ServiceInstanceReportInfo>(client, &key).await?
                 {
-                    if instance.deployment.as_ref() == Some(&spec.deployment)
-                        && matches!(
-                            instance.state,
-                            ServiceInstanceState::Started | ServiceInstanceState::Deploying
-                        )
-                        && instance.observed_at <= now
-                        && instance.expires_at > now
-                    {
+                    if Self::instance_keeps_running(spec, &instance, now) {
                         has_active = true;
                         break;
                     }
@@ -535,8 +552,8 @@ impl AppInstaller {
                 return Ok(());
             }
 
-            sleep(self.wait_interval).await;
-            waited += self.wait_interval;
+            sleep(interval).await;
+            waited += interval;
         }
 
         let error = RPCErrors::ReasonError(format!(
@@ -3833,6 +3850,57 @@ impl ControlPanelServer {
         ))
     }
 
+    /// apps.install.model_failures {}: failed model App installations to retry or abandon (an administrator sees
+    /// every user's).
+    pub(crate) async fn handle_apps_install_model_failures(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let creator = (!Self::principal_is_admin(principal)).then_some(principal.username.as_str());
+        let failures = crate::model_apps::model_install_failures(creator)
+            .await
+            .map_err(RPCErrors::ReasonError)?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::json!({ "failures": failures })),
+            req.seq,
+        ))
+    }
+
+    /// apps.install.abandon { task_id }: gives up a failed model App installation and releases its weights.
+    pub(crate) async fn handle_apps_install_abandon(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let task_id = Self::parse_task_id(&req)?;
+        let view = self
+            .install_engine
+            .store()
+            .load(&task_id)
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        if view.user_id != principal.username && !Self::principal_is_admin(principal) {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Resolve,
+                buckyos_api::InstallErrorCode::InvalidRequest,
+                false,
+                format!("task {task_id} belongs to another user"),
+            )));
+        }
+        let data: buckyos_api::AppInstallTaskData = serde_json::from_value(view.data.clone())
+            .map_err(|error| RPCErrors::ReasonError(format!("task {task_id} is not an install task: {error}")))?;
+        let released = crate::model_apps::abandon_failed_install(&view, &data)
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::json!({ "ok": true, "task_id": task_id, "released": released })),
+            req.seq,
+        ))
+    }
+
     pub(crate) async fn handle_apps_uninstall(
         &self,
         req: RPCRequest,
@@ -4462,5 +4530,92 @@ mod submit_action_tests {
             assert_eq!(app_submit_route(AppType::Agent, origin), AppSubmitRoute::Reject);
             assert_eq!(app_submit_route(AppType::Aiws, origin), AppSubmitRoute::Reject);
         }
+    }
+}
+
+#[cfg(test)]
+mod instance_wait_tests {
+    use super::*;
+    use crate::test_system_config::TestSystemConfig;
+    use buckyos_api::{AppId, DeploymentHealth, DeploymentIdentity};
+    use ndn_lib::NamedObject;
+
+    fn model_spec() -> AppServiceSpec {
+        let owner = name_lib::DID::new("bns", "buckyos");
+        let mut desc = SubPkgDesc::new("all.model.tiny-q8-0.buckyos.bns.did#1.0.0");
+        desc.pkg_objid = Some(ObjId::new_by_raw("pkg".into(), vec![1; 32]));
+        let app_doc = AppDoc::builder(AppType::Model, "tiny-q8-0", "1.0.0", "buckyos", &owner)
+            .other_pkg(buckyos_api::MODEL_SUB_PKG_KEY, desc)
+            .build()
+            .unwrap();
+        let app_instance_id = AppInstanceId::new(AppId::from_app_did(app_doc.app_did()).unwrap(), "alice").unwrap();
+        AppServiceSpec {
+            app_instance_id: app_instance_id.clone(),
+            app_did: app_doc.app_did().clone(),
+            deployment: DeploymentIdentity {
+                app_instance_id,
+                task_id: "install-1".into(),
+                app_doc_object_id: app_doc.gen_obj_id().0,
+                spec_generation: 1,
+                pikg_digest: None,
+            },
+            app_doc,
+            app_name: "tiny-q8-0".into(),
+            app_host_name: "tiny-q8-0".into(),
+            app_index: 12,
+            owner_user_id: "alice".into(),
+            permission: Vec::new(),
+            selected_components: Vec::new(),
+            packages: Vec::new(),
+            enable: true,
+            expected_instance_count: 1,
+            state: ServiceState::Stopped,
+            spec_config: buckyos_api::ServiceSpecConfig::default(),
+            model: None,
+        }
+    }
+
+    fn report(spec: &AppServiceSpec, state: ServiceInstanceState) -> ServiceInstanceReportInfo {
+        let now = buckyos_get_unix_timestamp();
+        ServiceInstanceReportInfo {
+            node_id: "ood1".into(),
+            node_did: name_lib::DID::new("bns", "ood1"),
+            state,
+            service_ports: HashMap::new(),
+            last_update_time: now,
+            start_time: 0,
+            pid: 0,
+            deployment: Some(spec.deployment.clone()),
+            instance_epoch: "epoch".into(),
+            node_session_id: "session".into(),
+            observed_at: now,
+            expires_at: now + 600,
+            health: DeploymentHealth::Unknown,
+            deployment_error: None,
+        }
+    }
+
+    /// U3: right after the installation the node downloads the engine in the background; uninstalling then must not
+    /// wait for that download (the removal cancels it), but it still waits for a running engine.
+    #[tokio::test]
+    async fn uninstalling_a_deploying_model_instance_does_not_time_out() {
+        let config = TestSystemConfig::start().await;
+        let spec = model_spec();
+        let key = format!("services/{}/instances/ood1", spec.app_instance_id());
+        config.put(&key, &report(&spec, ServiceInstanceState::Deploying));
+        let client = config.client();
+        let (interval, timeout) = (Duration::from_millis(50), Duration::from_millis(500));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            AppInstaller::wait_for_instances_removed_in(&client, &spec, interval, timeout),
+        )
+        .await
+        .expect("the wait returns")
+        .expect("a deploying model instance runs nothing");
+
+        let config = TestSystemConfig::start().await;
+        config.put(&key, &report(&spec, ServiceInstanceState::Started));
+        let error = AppInstaller::wait_for_instances_removed_in(&config.client(), &spec, interval, timeout).await.unwrap_err();
+        assert!(error.to_string().contains("Timed out"), "{error}");
     }
 }

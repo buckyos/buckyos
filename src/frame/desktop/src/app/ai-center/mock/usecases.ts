@@ -3,7 +3,9 @@
 // layer that sets a cell decides unless the Zone default locked it, a layer model that is missing or unsuitable is
 // skipped, LLM usecases without a model fall back to the fallback LLM when it is on, and the "when unavailable"
 // prediction routes again with the model's Provider treated as disabled. Default models follow the preference of the
-// mock routing world for the usecases it simulates, otherwise the first fitting model in Provider order.
+// mock routing world for the usecases it simulates, otherwise the first fitting model in Provider order; the usecase's
+// scheduler profile (the Zone default's, else the logical tree's) prefers local models with `local_first` and keeps
+// only local ones with `strict_local`, which also skips a non-local model a layer chose.
 import {
   FALLBACK_LLM,
   LLM_USECASES,
@@ -25,7 +27,7 @@ import {
   type UsecaseRow,
   type UsecaseSetRequest,
 } from '../datamodel/usecases'
-import type { ModelMetadata, StoreSnapshot } from './types'
+import type { ModelMetadata, SchedulerProfile, StoreSnapshot } from './types'
 
 export class MockRoutingError extends Error {
   readonly code: string
@@ -58,6 +60,19 @@ export const MOCK_ESSENTIAL_USECASES: ReadonlySet<string> = new Set([
 
 const essential = (usecase: string) => (MOCK_ESSENTIAL_USECASES.has(usecase) ? { essential: true } : {})
 
+/** The scheduler profiles of the preinstalled default logical tree other than `balanced`. */
+const TREE_PROFILES: Record<string, SchedulerProfile> = {
+  'llm.plan': 'quality_first', 'llm.research': 'quality_first',
+  'llm.find': 'latency_first', 'llm.swift': 'latency_first',
+  'embedding.text': 'latency_first', 'embedding.multimodal': 'latency_first', rerank: 'latency_first',
+  'image.txt2img': 'quality_first', 'image.img2img': 'quality_first', 'image.inpaint': 'quality_first', 'image.upscale': 'quality_first',
+  'image.bg_remove': 'latency_first',
+  'vision.ocr': 'latency_first', 'vision.caption': 'latency_first', 'vision.detect': 'latency_first', 'vision.segment': 'latency_first',
+  'audio.tts': 'latency_first', 'audio.asr': 'latency_first', 'audio.caption': 'latency_first',
+  'audio.music': 'quality_first', 'audio.enhance': 'quality_first',
+  'video.generate': 'quality_first', 'video.edit': 'quality_first', 'video.extend': 'quality_first', 'video.upscale': 'quality_first',
+}
+
 /** The default preference of the usecases the mock routing world simulates (its TASKS: levels of provider model ids,
  * the cheaper cost class first within a level). Kept here so the usecase mock never calls the catalog mock, which
  * e2e tests stub with call counting. */
@@ -76,17 +91,22 @@ export function usecaseApiType(usecase: string): string {
 interface Layer { name: string; routes: UsecaseRoutes }
 interface Entry { model: ModelMetadata; provider: string }
 type AdjustedModels = Map<string, string | undefined>
+type Profiles = ReadonlyMap<string, LockedValue<SchedulerProfile>>
 
 interface Context {
   adjustedModels?: AdjustedModels
   snapshot: StoreSnapshot
   layers: Layer[]
+  /** The Zone default's scheduler profiles by usecase. */
+  profiles?: Profiles
   excludedProviders: Set<string>
   excludedModels: Set<string>
 }
 interface Resolved { model?: string; source?: string; coverage: UsecaseCoverage; reason?: string }
 
 const isUsecase = (usecase: string) => usecase === FALLBACK_LLM || (USECASES as readonly string[]).includes(usecase)
+const isLocal = (entry: Entry) => entry.model.attributes.local === true
+const profileOf = (context: Context, usecase: string): SchedulerProfile => context.profiles?.get(usecase)?.value ?? TREE_PROFILES[usecase] ?? 'balanced'
 
 function locked<T>(value: T | LockedValue<T> | undefined): LockedValue<T> | undefined {
   if (value === undefined) return undefined
@@ -96,7 +116,7 @@ function locked<T>(value: T | LockedValue<T> | undefined): LockedValue<T> | unde
 function applySet(routes: UsecaseRoutes, request: UsecaseSetRequest): UsecaseRoutes {
   const next = structuredClone(routes)
   const route: UsecaseRoute = next[request.usecase] ?? {}
-  for (const field of request.clear ?? []) delete route[field]
+  for (const field of request.clear ?? []) if (field !== 'profile') delete route[field]
   const model = locked(request.model)
   const policy = locked(request.on_unavailable)
   if (model) route.model = model
@@ -111,6 +131,8 @@ export class MockUsecaseWorld {
   private recorder?: Recorder
   private adjustedModels?: (snapshot: StoreSnapshot) => AdjustedModels | undefined
   private zone: UsecaseRoutes
+  /** Kept in the Zone's logical tree (`logical_tree.<path>.policy.profile`), not in its usecase table. */
+  private readonly profiles = new Map<string, LockedValue<SchedulerProfile>>()
   private zoneRevision = 1
   private readonly users = new Map<string, { routes: UsecaseRoutes; version: number }>()
   private readonly groups = new Map<string, { owner: string; group: RoutingGroup }>()
@@ -169,7 +191,7 @@ export class MockUsecaseWorld {
       if (!viewer.admin) throw new MockRoutingError('only an administrator may preview removing a Provider', 'no_permission')
       excludedProviders.add(request.without_provider)
     }
-    const context: Context = { snapshot, layers, excludedProviders, excludedModels: new Set(), adjustedModels: this.adjustedModels?.(snapshot) }
+    const context: Context = { snapshot, layers, profiles: this.profiles, excludedProviders, excludedModels: new Set(), adjustedModels: this.adjustedModels?.(snapshot) }
     return {
       view,
       revision,
@@ -183,11 +205,15 @@ export class MockUsecaseWorld {
 
   set(snapshot: StoreSnapshot, viewer: MockRoutingViewer, request: UsecaseSetRequest): { ok: boolean; revision: number } {
     const zone = request.target === 'zone'
+    const profile = locked(request.profile)
+    if ((profile || request.clear?.includes('profile')) && !zone) throw new MockRoutingError('only the zone target sets a usecase\'s scheduler profile')
     this.validate(snapshot, zone, request.usecase, { model: locked(request.model), on_unavailable: locked(request.on_unavailable), enabled: request.enabled })
     if (zone) {
       if (!viewer.admin) throw new MockRoutingError('only an administrator may change the Zone default', 'no_permission')
       if (request.revision !== this.zoneRevision) throw new MockRoutingError('settings revision conflict', 'settings_revision_conflict')
       this.zone = applySet(this.zone, request)
+      if (request.clear?.includes('profile')) this.profiles.delete(request.usecase)
+      if (profile) this.profiles.set(request.usecase, profile)
       this.zoneRevision += 1
       this.recorder?.('info', 'usecase_updated', `usecase ${request.usecase} changed in the Zone default`, { usecase: request.usecase, settings_revision: this.zoneRevision })
       return { ok: true, revision: this.zoneRevision }
@@ -279,7 +305,7 @@ export class MockUsecaseWorld {
   /** Every usecase of the Zone before and after a Provider is added (`provider.validate`). */
   coverage(before: StoreSnapshot, after: StoreSnapshot): UsecaseCoverageChange[] {
     const layers = [{ name: 'zone', routes: this.zone }]
-    const context = (snapshot: StoreSnapshot): Context => ({ snapshot, layers, excludedProviders: new Set(), excludedModels: new Set(), adjustedModels: this.adjustedModels?.(snapshot) })
+    const context = (snapshot: StoreSnapshot): Context => ({ snapshot, layers, profiles: this.profiles, excludedProviders: new Set(), excludedModels: new Set(), adjustedModels: this.adjustedModels?.(snapshot) })
     const wasContext = context(before)
     const nextContext = context(after)
     return USECASES.map((usecase) => {
@@ -332,6 +358,7 @@ export class MockUsecaseWorld {
   private modelState(context: Context, usecase: string, exact: string): UsecaseModelState {
     const entry = this.inventory(context).find((item) => item.model.exact_model === exact)
     if (!entry) return 'missing'
+    if (profileOf(context, usecase) === 'strict_local' && !isLocal(entry)) return 'unsuitable'
     return this.fits(context, usecase, entry.model) ? 'available' : 'unsuitable'
   }
 
@@ -340,9 +367,12 @@ export class MockUsecaseWorld {
   }
 
   private defaultModel(context: Context, usecase: string): string | undefined {
-    const entries = this.inventory(context).filter((entry) => !context.excludedModels.has(entry.model.exact_model) && this.fits(context, usecase, entry.model))
+    let entries = this.inventory(context).filter((entry) => !context.excludedModels.has(entry.model.exact_model) && this.fits(context, usecase, entry.model))
+    const profile = profileOf(context, usecase)
+    const local = profile === 'strict_local' || (profile === 'local_first' && entries.some(isLocal))
+    if (local) entries = entries.filter(isLocal)
     if (entries.length === 0) return undefined
-    if (!context.excludedProviders.size && !context.excludedModels.size && context.adjustedModels?.has(usecase)) {
+    if (!local && !context.excludedProviders.size && !context.excludedModels.size && context.adjustedModels?.has(usecase)) {
       return context.adjustedModels.get(usecase)
     }
     if (usecase === FALLBACK_LLM) return (entries.find((entry) => entry.model.logical_mounts.includes(FALLBACK_LLM)) ?? entries[0]).model.exact_model
@@ -436,6 +466,7 @@ export class MockUsecaseWorld {
       }]
     })
     const backup = this.backup(context, usecase, resolved, cells.policy)
+    const profile = context.profiles?.get(usecase)
     return {
       usecase,
       api_type: usecaseApiType(usecase),
@@ -445,6 +476,9 @@ export class MockUsecaseWorld {
       on_unavailable_source: cells.policySource,
       ...(cells.modelLocked ? { model_locked: true } : {}),
       ...(cells.policyLocked ? { on_unavailable_locked: true } : {}),
+      profile: profileOf(context, usecase),
+      profile_source: profile ? 'zone' : 'default',
+      ...(profile?.locked ? { profile_locked: true } : {}),
       layers,
       fallback_to: backup.to,
       fallback_note: backup.note,

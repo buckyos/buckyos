@@ -1729,7 +1729,8 @@ impl ModelRegistry {
             .unwrap_or_default()
     }
 
-    fn scheduler_profile(&self, path: &str) -> AiccSchedulerProfile {
+    /// The scheduler profile the logical tree gives `path`.
+    pub(crate) fn scheduler_profile(&self, path: &str) -> AiccSchedulerProfile {
         self.logical_nodes
             .get(path.split(':').next().unwrap_or(path))
             .and_then(|node| node.definition.as_ref())

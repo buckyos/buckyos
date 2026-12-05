@@ -1,6 +1,6 @@
 // The usecase table, its layers, routing groups and App bindings (`routing.usecases`, `routing.usecase.set`,
 // `routing.groups.*`, `routing.bindings.*`); the wire shapes are `buckyos-api/src/aicc_routing.rs`.
-import type { ModelMetadata } from '../mock/types'
+import type { ModelMetadata, SchedulerProfile } from '../mock/types'
 import { splitExactModel } from './policy'
 
 export type OnUnavailable = 'none' | 'same_model' | 'not_pricier' | 'next_model'
@@ -8,7 +8,10 @@ export const ON_UNAVAILABLE: OnUnavailable[] = ['none', 'same_model', 'not_prici
 
 export type UsecaseCoverage = 'covered' | 'fallback_llm' | 'uncovered'
 export type UsecaseModelState = 'available' | 'missing' | 'not_permitted' | 'unsuitable'
-export type UsecaseField = 'model' | 'on_unavailable'
+export type UsecaseField = 'model' | 'on_unavailable' | 'profile'
+
+/** The scheduler profiles a usecase's default route can use (`AiccSchedulerProfile`). */
+export const SCHEDULER_PROFILES: SchedulerProfile[] = ['latency_first', 'quality_first', 'balanced', 'local_first', 'strict_local']
 
 /** The fallback LLM: off by default; an administrator turns it on so LLM usecases without a model still work. */
 export const FALLBACK_LLM = 'llm.fallback'
@@ -65,6 +68,12 @@ export interface UsecaseRow {
   on_unavailable_source: string
   model_locked?: boolean
   on_unavailable_locked?: boolean
+  /** The scheduler profile of the usecase's default route, used only when no layer chose a model. */
+  profile: SchedulerProfile
+  /** `default` (the logical tree) or `zone` (the administrator). */
+  profile_source: string
+  /** Requests cannot pick another profile. */
+  profile_locked?: boolean
   layers?: UsecaseLayerValue[]
   /** What the policy would use if the Provider of `model` were unavailable. */
   fallback_to?: string
@@ -116,6 +125,8 @@ export interface UsecaseSetRequest {
   model?: string | LockedValue<string>
   on_unavailable?: OnUnavailable | LockedValue<OnUnavailable>
   enabled?: boolean
+  /** Only the `zone` target. */
+  profile?: SchedulerProfile | LockedValue<SchedulerProfile>
   clear?: UsecaseField[]
   revision: number
 }
@@ -266,6 +277,12 @@ export function modelFits(model: ModelMetadata, apiType: string, requirement: Us
   if (requirement.vision && !capabilities.vision) return false
   if (requirement.min_context_tokens && (capabilities.max_context_tokens ?? 0) < requirement.min_context_tokens) return false
   return true
+}
+
+/** Whether the model picker offers `exactModel` for a usecase (the fallback LLM has no requirements there). */
+export function modelServesUsecase(models: readonly ModelMetadata[], exactModel: string, row: Pick<UsecaseRow, 'usecase' | 'api_type'>, requirements: Record<string, UsecaseRequirement>): boolean {
+  const requirement = row.usecase === FALLBACK_LLM ? undefined : requirements[row.usecase]
+  return models.some((model) => model.exact_model === exactModel && modelFits(model, row.api_type, requirement))
 }
 
 const reasoningLevels = ['native', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'thinking'] as const

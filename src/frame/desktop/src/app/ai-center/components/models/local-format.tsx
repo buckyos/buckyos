@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useI18n } from '../../../../i18n/provider'
 import { formatBytes } from '../../../settings/components/shared/format'
-import { POOL_MEM, type FitClass, type LmHardwareResult, type LmNodeFit, type PoolReservation } from '../../datamodel/local-models'
+import { POOL_MEM, type FitClass, type LmHardwareResult, type LmNodeFit, type LmUnavailable, type PoolReservation } from '../../datamodel/local-models'
 
 export const mbBytes = (mb: number) => mb * 1024 * 1024
 
@@ -49,4 +49,24 @@ export function reservedText(reservations: readonly PoolReservation[], t: Return
   const mem = reservations.filter((item) => item.pool === POOL_MEM).reduce((sum, item) => sum + item.mb, 0)
   const gpu = reservations.filter((item) => item.pool !== POOL_MEM).reduce((sum, item) => sum + item.mb, 0)
   return t('aiCenter.local.reserved.split', undefined, { gpu: formatBytes(mbBytes(gpu), locale), mem: formatBytes(mbBytes(mem), locale) })
+}
+
+/** Why an engine (or one of its builds) can't be used here, in the reader's language. */
+export function unavailableText(view: { unavailable?: LmUnavailable; requires?: string; detail?: string }, t: ReturnType<typeof useI18n>['t']): string {
+  switch (view.unavailable) {
+    case 'platform':
+      return (view.requires ?? '').split(',').every((platform) => platform.trim() === 'darwin-arm64')
+        ? t('aiCenter.local.engine.unavailable.appleSilicon')
+        : t('aiCenter.local.engine.unavailable.platform', undefined, { platforms: (view.requires ?? '').split(',').join(', ') })
+    case 'os_version': return t('aiCenter.local.engine.unavailable.os_version', undefined, { version: view.requires ?? '' })
+    case 'node_disabled': return t('aiCenter.local.engine.unavailable.node_disabled')
+    case 'engine_unusable': return view.detail
+      ? t('aiCenter.local.engine.unavailable.engine_unusable', undefined, { detail: view.detail })
+      : t('aiCenter.local.engine.unavailable.engine_unusable_plain')
+    case 'engine_outdated': return view.requires
+      ? t('aiCenter.local.engine.unavailable.engine_outdated', undefined, { version: view.requires })
+      : t('aiCenter.local.engine.unavailable.engine_outdated_plain')
+    case 'not_in_package': return t('aiCenter.local.engine.unavailable.not_in_package')
+    default: return t('aiCenter.local.engine.unavailable.not_detected')
+  }
 }

@@ -3872,3 +3872,65 @@ async fn z3_a_downstream_aicc_lists_and_calls_an_upstream_aicc_over_http() {
     assert_eq!(error.kind, crate::protocol::ProtocolErrorKind::Authentication, "{error:?}");
     server.abort();
 }
+
+#[tokio::test]
+async fn a_usecase_profile_is_set_only_in_the_zone_layer() {
+    let fixture = fixture(false);
+    let set = |params: Value| {
+        fixture.service.handle_usecase_rpc(
+            buckyos_api::routing_methods::ROUTING_USECASE_SET,
+            params,
+            RPCContext::default(),
+        )
+    };
+    let profile_of = |settings: &SettingsDocument| {
+        settings
+            .settings
+            .routing
+            .as_ref()
+            .and_then(|routing| routing.logical_tree.get("llm"))
+            .and_then(|node| node.children.get("code"))
+            .and_then(|node| node.policy.as_ref())
+            .and_then(|policy| policy.profile.clone())
+    };
+    let response = set(json!({
+        "target": "zone",
+        "usecase": "llm.code",
+        "profile": {"value": "strict_local", "locked": true},
+        "revision": 4
+    }))
+    .await
+    .unwrap();
+    assert_eq!(response["revision"], 5);
+    assert_eq!(
+        profile_of(&*fixture.settings.value.lock().await),
+        Some(buckyos_api::LockedValue::locked(
+            buckyos_api::AiccSchedulerProfile::StrictLocal
+        ))
+    );
+
+    for (target, params) in [
+        ("user", json!({"profile": "local_first"})),
+        ("group:rg_1", json!({"clear": ["profile"]})),
+    ] {
+        let mut params = params;
+        params["target"] = json!(target);
+        params["usecase"] = json!("llm.code");
+        params["revision"] = json!(0);
+        let error = set(params).await.unwrap_err();
+        assert_eq!(aicc_code(error), AiccErrorCode::InvalidRequest, "{target}");
+    }
+
+    set(json!({"target": "zone", "usecase": "llm.code", "clear": ["profile"], "revision": 5}))
+        .await
+        .unwrap();
+    let settings = fixture.settings.value.lock().await.clone();
+    assert_eq!(profile_of(&settings), None);
+    assert!(settings
+        .settings
+        .routing
+        .as_ref()
+        .unwrap()
+        .logical_tree
+        .is_empty());
+}

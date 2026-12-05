@@ -212,7 +212,7 @@ L4 用例 ID 中的 `<model>` 必须使用稳定可读的 slug，由精确模型
 | case id | 层级 | 目标 |
 |---|---|---|
 | `l1_routing_fallback_trigger_classes` | L1 | 触发：同模型重试后仍 timeout / 5xx / 连接失败、模型不存在或下线、上游配额耗尽（402 等）、用户额度规则拒绝该模型、Provider 被标记为故障；不触发：400 / 401 / 403 / 409、取消、已产生用量的失败、异步任务拿到 remote task ID 之后的失败。每类一个断言 |
-| `l1_routing_fallback_retry_first` | L1/L3 | 切换前先对原模型重试一次（`Retry-After` 最多等 2 秒）并允许同一 Provider 重新登录；Provider 调用次数 = 原模型 + 一次重试 + 备选 |
+| `l1_routing_fallback_retry_first` | L1/L3 | 切换前先对原模型重试一次（`Retry-After` 最多等 2 秒）并允许同一 Provider 重新登录；Provider 调用次数 = 原模型 + 一次重试 + 备选。`Retry-After` 大于 2 秒或 `provider_code` 是 `insufficient_memory`、`model_load_timeout` 时不重试，调用次数 = 原模型 + 备选 |
 | `l1_routing_fallback_same_model` | L1/L3 | `same_model`：备选是另一个 Provider 实例上 `model_driver_id`、`origin_model_id`、variant 都相同的精确模型，按 Provider 权重降序、再按配置顺序；只接了一个 Provider 时没有备选，返回原错误 |
 | `l1_routing_fallback_not_pricier` | L1/L3 | `not_pricier`：备选的每个计费维度单价都已知且不高于原模型（按 catalog 折成 USD）才接受；更贵或价格未知的被排除后再算；原模型价格未知时没有备选；补上价格后切换 |
 | `l1_routing_fallback_next_model` | L1/L3 | `next_model`：把原 Provider 视作停用重新路由，取第一个结果 |

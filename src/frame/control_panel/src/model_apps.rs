@@ -5,16 +5,17 @@
 //! so a plan expands the weight `cydir` at Inspect. Acquire pulls the `cydir` into the weights cache with the
 //! resumable `CyfsNdnClient` pull; weights are released when no installed model App uses them any more.
 
-use crate::app_install_engine::{InstallTaskStatus, InstallTaskStore, TaskMgrInstallStore};
+use crate::app_install_engine::{InstallTaskStatus, InstallTaskStore, InstallTaskView, TaskMgrInstallStore};
 use buckyos_api::pikg_trust::{PikgTrustBasis, PikgTrustedBy};
 use buckyos_api::{
     default_engine_for, deploy_options, engine_desc, estimate_need_mb, fit_class, get_buckyos_api_runtime,
-    model_runtime_status_key, pool_caps, weights_dir_name, ActorRef, AppId, DeployVariant, LmEngineChoice,
+    model_runtime_status_key, pool_caps, weights_dir_name, ActorRef, AppId, AppInstallTaskData, DeployVariant, ListTasksReq,
+    LmDeployOption, LmEngineChoice, LmInstalledVariant, LmUnavailable, APP_INSTALL_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID,
     LocalModelsSettings, LOCAL_MODELS_SETTINGS_KEY, AppDoc, AppServiceSpec, AppType, CreateDelegatedTaskReq, DownloadTaskData, DownloadTaskRequest,
     DownloadTaskResult, InstallError, InstallErrorCode, InstallInspection, InstallPlan, InstallPlanStatus,
     InstallReadiness, InstallRecord, InstallStage, LmNodeFit, ModelInspectInfo, ModelPackageInfo,
     ModelRuntimeStatus, ReadinessState, StorageDomain, TaskDataProgress, CONTROL_PANEL_SERVICE_NAME, DEVICE_AUTO,
-    DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, MODEL_SUB_PKG_KEY, MODEL_WEIGHTS_CACHE_DIR,
+    DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, MODEL_APP_FEED_KIND, MODEL_SUB_PKG_KEY, MODEL_WEIGHTS_CACHE_DIR,
     OBJ_TYPE_APP_DOC,
 };
 use config_feed::ConfigFeed;
@@ -56,7 +57,7 @@ fn feed_slot() -> &'static OnceLock<Arc<ConfigFeed>> {
 
 /// An item counts when it is signed by a publisher the Zone trusts or is the copy built into BuckyOS; this
 /// namespace has no local layer.
-fn vouched(origin: &str) -> bool {
+pub(crate) fn vouched(origin: &str) -> bool {
     origin == "preinstalled" || origin.starts_with("publisher:")
 }
 
@@ -93,16 +94,23 @@ pub(crate) async fn start_model_app_feed() {
                         Err(_) => None,
                     };
                     apply_entries(name_client, store.as_ref(), model_apps_from_merged(&watched.current())).await;
+                    crate::ext_tools_feed::spawn_sync();
                 }
             });
             feed.start().await;
             let _ = feed_slot().set(feed);
+            crate::ext_tools_feed::spawn_sync();
         }
         Err(error) => {
             warn!("open the local-models feed failed: {error}; using the preinstalled model Apps");
             apply_entries(name_client, store.as_ref(), preinstalled_entries()).await;
         }
     }
+}
+
+/// The open `local-models` feed, once `start_model_app_feed` opened it.
+pub(crate) fn model_app_feed() -> Option<Arc<ConfigFeed>> {
+    feed_slot().get().cloned()
 }
 
 fn preinstalled_entries() -> Vec<ModelAppEntry> {
@@ -115,6 +123,7 @@ fn preinstalled_entries() -> Vec<ModelAppEntry> {
     };
     items
         .iter()
+        .filter(|item| item.header.kind == MODEL_APP_FEED_KIND)
         .filter_map(|item| match parse_model_app(&item.content) {
             Ok(mut entry) => {
                 entry.origin = "preinstalled".to_string();
@@ -316,19 +325,19 @@ pub(crate) fn inspect_info(
                 need_mb,
             })
             .collect(),
+        no_engine: Vec::new(),
+        variant_installed: None,
     }
 }
 
-/// The engine the install dialog shows: the one chosen in the model page (`deploy.prepare` wrote it into the
-/// `local-models` settings) if it can run these weights, else the one `local-models` will pick (§4.8).
-pub(crate) fn engine_choice(
+/// Every engine × node option of one model App (variant), on the nodes that reported model hardware.
+pub(crate) fn variant_options(
     app_did: &str,
     app_id: &str,
     weights: &PlanWeights,
     need_mb: u64,
-    chosen: Option<&str>,
     nodes: &[(String, ModelRuntimeStatus)],
-) -> Option<LmEngineChoice> {
+) -> Vec<LmDeployOption> {
     let model = &weights.model;
     let variant = DeployVariant {
         app_did: app_did.to_string(),
@@ -341,31 +350,109 @@ pub(crate) fn engine_choice(
     };
     let nodes: Vec<(String, Option<ModelRuntimeStatus>)> =
         nodes.iter().map(|(node, status)| (node.clone(), Some(status.clone()))).collect();
-    let options = deploy_options(std::slice::from_ref(&variant), &nodes, false);
+    deploy_options(std::slice::from_ref(&variant), &nodes, false)
+}
+
+/// The engine the install dialog shows: the one chosen in the model page (`deploy.prepare` wrote it into the
+/// `local-models` settings) if it can run these weights, else the one `local-models` will pick (§4.8).
+pub(crate) fn engine_choice(
+    app_did: &str,
+    weights: &PlanWeights,
+    chosen: Option<&str>,
+    options: &[LmDeployOption],
+) -> Option<LmEngineChoice> {
+    let model = &weights.model;
     let chosen = chosen.and_then(engine_desc).filter(|e| !e.test_only && e.serves(&model.format, model.mode));
     let (engine, was_chosen) = match chosen {
         Some(engine) => (engine.id.to_string(), true),
-        None => (default_engine_for(&options, app_did, &model.format, model.mode)?, false),
+        None => (default_engine_for(options, app_did, &model.format, model.mode)?, false),
     };
     let desc = engine_desc(&engine)?;
     let backend = options.iter().filter(|o| o.engine == engine).find(|o| o.available).and_then(|o| o.backend.clone());
     Some(LmEngineChoice { engine, display_name: desc.display_name.to_string(), backend, chosen: was_chosen })
 }
 
-/// Puts `info` into the plan status: not enough disk for the bytes still to download blocks the installation;
-/// no node with enough memory is a warning only (P4).
-pub(crate) fn apply_inspect_info(status: &mut InstallPlanStatus, info: ModelInspectInfo) {
+/// The options of a variant when no engine can run it on any node and that is certain: every option is unavailable for
+/// a reason the node will not outgrow by itself (not `not_detected`, not the administrator's `node_disabled`).
+pub(crate) fn no_engine(options: &[LmDeployOption]) -> Option<Vec<LmDeployOption>> {
+    let transient = |o: &LmDeployOption| matches!(o.unavailable, Some(LmUnavailable::NotDetected | LmUnavailable::NodeDisabled));
+    if options.is_empty() || options.iter().any(|o| o.available || transient(o)) {
+        return None;
+    }
+    Some(options.to_vec())
+}
+
+/// The `no_engine` blocker: each engine and node with its reason.
+pub(crate) fn no_engine_issue(unavailable: &[LmDeployOption]) -> String {
+    let reasons: Vec<String> = unavailable
+        .iter()
+        .map(|o| {
+            let reason = o
+                .unavailable
+                .and_then(|u| serde_json::to_value(u).ok())
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "unavailable".to_string());
+            let reason = match (&o.requires, &o.detail) {
+                (Some(requires), _) => format!("{reason} {requires}"),
+                (None, Some(detail)) => format!("{reason}: {detail}"),
+                (None, None) => reason,
+            };
+            format!("{} on {}: {reason}", o.engine, o.node_id)
+        })
+        .collect();
+    format!("no engine can run this model on any device of this Zone: {} (no_engine)", reasons.join(", "))
+}
+
+/// A model App installed in the Zone, as the one-variant-per-model check sees it.
+#[derive(Clone, Debug)]
+pub(crate) struct InstalledVariant {
+    pub app_did: String,
+    pub app_id: String,
+    pub catalog_id: String,
+    pub variant: String,
+}
+
+/// P6: one variant of a catalog model per Zone. AICC matches a local model by its served name, and only the first
+/// variant is served under the catalog id; another AppId of the same catalog model is refused (an upgrade of the
+/// installed one is not).
+pub(crate) fn other_variant(catalog_id: &str, app_did: &str, installed: &[InstalledVariant]) -> Option<LmInstalledVariant> {
+    let other = installed.iter().find(|v| v.catalog_id == catalog_id && v.app_did != app_did)?;
+    Some(LmInstalledVariant { catalog_id: other.catalog_id.clone(), app_id: other.app_id.clone(), variant: other.variant.clone() })
+}
+
+/// The `model_variant_installed` blocker.
+pub(crate) fn variant_installed_issue(other: &LmInstalledVariant) -> String {
+    format!(
+        "{} is installed already as {} (variant {}): one variant of a model per Zone; uninstall it first \
+         (model_variant_installed)",
+        other.catalog_id, other.app_id, other.variant
+    )
+}
+
+fn block(status: &mut InstallPlanStatus, issue: String) {
+    status.target_issues.push(issue);
+    status.readiness.target = ReadinessState::NotReady;
+    if status.readiness.install != InstallReadiness::IdentityRevoked {
+        status.readiness.install = InstallReadiness::UnsupportedTarget;
+    }
+}
+
+/// Puts `info` into the plan status: not enough disk for the bytes still to download, and each of `blockers`, block
+/// the installation; no node with enough memory is a warning only (P4).
+pub(crate) fn apply_inspect_info(status: &mut InstallPlanStatus, info: ModelInspectInfo, blockers: Vec<String>) {
     let missing_bytes = info.download_bytes;
     if let Some(free) = info.disk_free_bytes.filter(|free| missing_bytes > *free) {
-        status.target_issues.push(format!(
-            "not enough disk space for the model weights: {} to download, {} free (disk_full)",
-            crate::download_mgr::format_bytes(missing_bytes),
-            crate::download_mgr::format_bytes(free)
-        ));
-        status.readiness.target = ReadinessState::NotReady;
-        if status.readiness.install != InstallReadiness::IdentityRevoked {
-            status.readiness.install = InstallReadiness::UnsupportedTarget;
-        }
+        block(
+            status,
+            format!(
+                "not enough disk space for the model weights: {} to download, {} free (disk_full)",
+                crate::download_mgr::format_bytes(missing_bytes),
+                crate::download_mgr::format_bytes(free)
+            ),
+        );
+    }
+    for issue in blockers {
+        block(status, issue);
     }
     if !info.fits.is_empty() && info.fits.iter().all(|fit| fit.fit == buckyos_api::FitClass::NoFit) {
         status.warnings.push(format!(
@@ -419,13 +506,28 @@ pub(crate) async fn complete_inspection(inspection: &mut InstallInspection) {
     let missing_bytes = if missing { weights.size.saturating_sub(bytes_on_disk(&dir)) } else { 0 };
     let nodes = node_runtime_statuses().await;
     let mut info = inspect_info(&weights, disk_free_bytes(&weights_root()), &nodes, missing_bytes);
-    let app_did = inspection.plan.app_doc.app_did();
-    if let Ok(app_id) = AppId::from_app_did(app_did) {
+    let app_did = inspection.plan.app_doc.app_did().to_string();
+    let mut blockers = Vec::new();
+    if let Ok(app_id) = AppId::from_app_did(inspection.plan.app_doc.app_did()) {
+        let options = variant_options(&app_did, app_id.as_str(), &weights, info.need_mb, &nodes);
         let settings = local_models_settings().await;
         let chosen = settings.as_ref().and_then(|s| s.models.get(app_id.as_str())).and_then(|m| m.engine.as_deref());
-        info.engine = engine_choice(&app_did.to_string(), app_id.as_str(), &weights, info.need_mb, chosen, &nodes);
+        info.engine = engine_choice(&app_did, &weights, chosen, &options);
+        if let Some(unavailable) = no_engine(&options) {
+            blockers.push(no_engine_issue(&unavailable));
+            info.no_engine = unavailable;
+        }
     }
-    apply_inspect_info(&mut inspection.status, info);
+    match installed_variants(&store).await {
+        Ok(installed) => {
+            if let Some(other) = other_variant(&weights.model.catalog.id, &app_did, &installed) {
+                blockers.push(variant_installed_issue(&other));
+                info.variant_installed = Some(other);
+            }
+        }
+        Err(error) => warn!("inspect {app_did}: can not list the installed model Apps: {error}"),
+    }
+    apply_inspect_info(&mut inspection.status, info, blockers);
 }
 
 async fn local_models_settings() -> Option<LocalModelsSettings> {
@@ -558,7 +660,7 @@ pub(crate) async fn pull_weights(request: WeightsPull<'_>) -> Result<(), Install
         pulls.insert(request.install_task_id.to_string(), cancel.clone());
         pulling_contents().lock().unwrap().insert(request.content_id.to_string());
     }
-    let _guard = PullGuard {
+    let guard = PullGuard {
         install_task_id: request.install_task_id.to_string(),
         content: request.content_id.to_string(),
     };
@@ -589,12 +691,16 @@ pub(crate) async fn pull_weights(request: WeightsPull<'_>) -> Result<(), Install
             );
             Ok(())
         }
-        Err(_) if canceled => Err(InstallError::new(
-            InstallStage::Acquire,
-            InstallErrorCode::Canceled,
-            false,
-            "the weights download was canceled",
-        )),
+        Err(_) if canceled => {
+            drop(guard);
+            release_weights_unless_used(request.content_id).await;
+            Err(InstallError::new(
+                InstallStage::Acquire,
+                InstallErrorCode::Canceled,
+                false,
+                "the weights download was canceled",
+            ))
+        }
         Err(error) => Err(acquire_error(true, format!("download the model weights failed: {error}"))),
     }
 }
@@ -788,14 +894,14 @@ async fn app_doc_weights(store: &NamedDataMgr, app_doc: &AppDoc) -> Option<Strin
     meta.get("content")?.as_str().map(str::to_string)
 }
 
-/// Every `cydir` an installed model App (any user) uses.
-async fn installed_weights(store: &NamedDataMgr) -> Result<HashSet<String>, String> {
+/// Every installed model App spec (any user).
+async fn installed_model_specs() -> Result<Vec<AppServiceSpec>, String> {
     let client = get_buckyos_api_runtime()
         .map_err(|error| error.to_string())?
         .get_system_config_client()
         .await
         .map_err(|error| error.to_string())?;
-    let mut used = HashSet::new();
+    let mut specs = Vec::new();
     for user in client.list("users").await.map_err(|error| error.to_string())? {
         let apps = match client.list(&format!("users/{user}/apps")).await {
             Ok(apps) => apps,
@@ -808,42 +914,108 @@ async fn installed_weights(store: &NamedDataMgr) -> Result<HashSet<String>, Stri
             let Ok(spec) = serde_json::from_str::<AppServiceSpec>(&value.value) else {
                 continue;
             };
-            if spec.app_doc.get_app_type() != AppType::Model || !spec.is_installed() {
-                continue;
+            if spec.app_doc.get_app_type() == AppType::Model && spec.is_installed() {
+                specs.push(spec);
             }
-            if let Some(content) = spec_weights(store, &spec).await {
-                used.insert(content);
-            }
+        }
+    }
+    Ok(specs)
+}
+
+/// Every `cydir` an installed model App (any user) uses.
+async fn installed_weights(store: &NamedDataMgr) -> Result<HashSet<String>, String> {
+    let mut used = HashSet::new();
+    for spec in installed_model_specs().await? {
+        if let Some(content) = spec_weights(store, &spec).await {
+            used.insert(content);
         }
     }
     Ok(used)
 }
 
-/// Removes the weights `content` (files, Local Links, stored objects, pin) unless an installed model App or a
-/// running pull uses them.
-pub(crate) async fn release_weights_unless_used(content: &str) {
-    if pulling_contents().lock().unwrap().contains(content) {
-        return;
+/// The installed model Apps with their catalog model: what `local-models` wrote into the spec, else the AppDoc's
+/// PackageMeta.
+async fn installed_variants(store: &NamedDataMgr) -> Result<Vec<InstalledVariant>, String> {
+    let mut installed = Vec::new();
+    for spec in installed_model_specs().await? {
+        let known = match &spec.model {
+            Some(model) => Some((model.catalog.id.clone(), model.variant.clone())),
+            None => app_doc_model(store, &spec.app_doc).await.map(|model| (model.catalog.id, model.variant)),
+        };
+        if let Some((catalog_id, variant)) = known {
+            installed.push(InstalledVariant {
+                app_did: spec.app_did.to_string(),
+                app_id: spec.app_id().to_string(),
+                catalog_id,
+                variant,
+            });
+        }
     }
+    Ok(installed)
+}
+
+async fn app_doc_model(store: &NamedDataMgr, app_doc: &AppDoc) -> Option<ModelPackageInfo> {
+    let meta_id = app_doc.pkg_list.get(MODEL_SUB_PKG_KEY)?.pkg_objid.clone()?;
+    let meta = read_json(store, &meta_id).await?;
+    serde_json::from_value(meta.get("model")?.clone()).ok()
+}
+
+/// Removes the weights `content` (files, Local Links, stored objects, pin) unless an installed model App or a
+/// running pull uses them. True when they went.
+pub(crate) async fn release_weights_unless_used(content: &str) -> bool {
     let store = match runtime_store(InstallStage::Activate).await {
         Ok(store) => store,
         Err(error) => {
             warn!("release model weights {content}: {}", error.message);
-            return;
+            return false;
         }
     };
-    match installed_weights(&store).await {
-        Ok(used) if used.contains(content) => return,
-        Ok(_) => {}
+    let used = match installed_weights(&store).await {
+        Ok(used) => used,
         Err(error) => {
             warn!("release model weights {content}: can not list the installed model Apps: {error}");
-            return;
+            return false;
+        }
+    };
+    match release_weights_if_unused(store, &weights_root(), content, &used).await {
+        Ok(released) => {
+            if released {
+                info!("model weights {content} released");
+            }
+            released
+        }
+        Err(error) => {
+            warn!("release model weights {content} failed: {error}");
+            false
         }
     }
-    if let Err(error) = release_weights(store, content, &weights_root()).await {
-        warn!("release model weights {content} failed: {error}");
-    } else {
-        info!("model weights {content} released");
+}
+
+/// Removes the weights `content` from `root` unless a running pull or `used` holds them.
+async fn release_weights_if_unused(
+    store: NamedDataMgr,
+    root: &Path,
+    content: &str,
+    used: &HashSet<String>,
+) -> Result<bool, String> {
+    if pulling_contents().lock().unwrap().contains(content) || used.contains(content) {
+        return Ok(false);
+    }
+    release_weights(store, content, root).await?;
+    Ok(true)
+}
+
+/// The weights of a model App plan, released unless used: a canceled or abandoned installation.
+pub(crate) async fn release_plan_weights(plan: &InstallPlan) -> bool {
+    if plan.app_doc.get_app_type() != AppType::Model {
+        return false;
+    }
+    let Ok(store) = runtime_store(InstallStage::Activate).await else {
+        return false;
+    };
+    match plan_weights(&store, plan).await {
+        Some(weights) => release_weights_unless_used(&weights.content).await,
+        None => false,
     }
 }
 
@@ -856,6 +1028,133 @@ pub(crate) async fn release_weights(store: NamedDataMgr, content: &str, root: &P
             .map_err(|error| error.to_string())
     })
     .await?
+}
+
+// ---------------------------------------------------------------------------
+// Failed installations: the weights stay for a retry until abandoned
+// ---------------------------------------------------------------------------
+
+/// The task note `apps.install.abandon` adds to a failed model App installation.
+pub(crate) const ABANDONED_NOTE: &str = "model_install_abandoned";
+/// How many of the newest tasks of each install schema `apps.install.model_failures` looks at.
+const FAILURE_SCAN_LIMIT: u32 = 50;
+
+/// The tasks to list (indexes into `tasks`, newest first): the newest task of each model App, when it failed and that
+/// App is not installed. A retry or a later installation hides an older failure.
+fn latest_failures(tasks: &[(String, InstallTaskStatus)], installed: &HashSet<String>) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let mut picked = Vec::new();
+    for (index, (app_did, status)) in tasks.iter().enumerate() {
+        if seen.insert(app_did.as_str()) && *status == InstallTaskStatus::Failed && !installed.contains(app_did) {
+            picked.push(index);
+        }
+    }
+    picked
+}
+
+/// The plan of a model App install task, from its transaction.
+pub(crate) fn model_plan(data: &AppInstallTaskData) -> Option<&InstallPlan> {
+    data.state.plan.as_ref().filter(|plan| plan.app_doc.get_app_type() == AppType::Model)
+}
+
+/// `apps.install.model_failures`: the failed model App installations still to retry or abandon, of `creator` (every
+/// user's when None).
+pub(crate) async fn model_install_failures(creator: Option<&str>) -> Result<Vec<Value>, String> {
+    let runtime = get_buckyos_api_runtime().map_err(|error| error.to_string())?;
+    let client = runtime.get_task_mgr_client().await.map_err(|error| error.to_string())?;
+    let mut summaries = Vec::new();
+    for schema_id in [APP_INSTALL_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID] {
+        let page = client
+            .list_tasks(ListTasksReq {
+                schema_id: Some(schema_id.to_string()),
+                runner_app_id: Some(CONTROL_PANEL_SERVICE_NAME.to_string()),
+                creator_user_id: creator.map(str::to_string),
+                newest_first: true,
+                limit: Some(FAILURE_SCAN_LIMIT),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        summaries.extend(page.tasks);
+    }
+    summaries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    let mut tasks = Vec::new();
+    for summary in summaries {
+        let Ok(view) = TaskMgrInstallStore.load(&summary.task_id).await else {
+            continue;
+        };
+        let Ok(data) = serde_json::from_value::<AppInstallTaskData>(view.data.clone()) else {
+            continue;
+        };
+        if model_plan(&data).is_some() {
+            tasks.push((view, data));
+        }
+    }
+    let keys: Vec<(String, InstallTaskStatus)> = tasks
+        .iter()
+        .map(|(view, data)| (model_plan(data).unwrap().app_doc.app_did().to_string(), view.status))
+        .collect();
+    let installed: HashSet<String> =
+        installed_model_specs().await?.into_iter().map(|spec| spec.app_did.to_string()).collect();
+    let store = runtime_store(InstallStage::Acquire).await.map_err(|error| error.message)?;
+    let root = weights_root();
+    let mut failures = Vec::new();
+    for index in latest_failures(&keys, &installed) {
+        let (view, data) = &tasks[index];
+        let notes = client.list_task_notes(&view.id).await.map_err(|error| error.to_string())?;
+        if notes.iter().any(|note| note.note_type == ABANDONED_NOTE) {
+            continue;
+        }
+        let plan = model_plan(data).unwrap();
+        let weights = plan_weights(&store, plan).await;
+        let error = data.state.last_error.clone();
+        failures.push(serde_json::json!({
+            "task_id": view.id,
+            "app_did": plan.app_doc.app_did().to_string(),
+            "app_id": AppId::from_app_did(plan.app_doc.app_did()).ok().map(|id| id.to_string()),
+            "app_name": plan.app_doc.show_name,
+            "app_version": plan.app_doc.version,
+            "owner_user_id": data.request.owner_user_id,
+            "retryable": error.as_ref().is_some_and(|error| error.retryable),
+            "error": error,
+            "failed_at": view.updated_at / 1000,
+            "size_bytes": weights.as_ref().map(|w| w.size).unwrap_or(0),
+            "downloaded_bytes": weights.as_ref().map(|w| bytes_on_disk(&weights_dir_in(&root, &w.content))).unwrap_or(0),
+        }));
+    }
+    Ok(failures)
+}
+
+/// `apps.install.abandon`: gives up a failed (or canceled) model App installation; its weights go unless used, and the
+/// task is noted so `model_install_failures` no longer lists it. True when weights were released.
+pub(crate) async fn abandon_failed_install(view: &InstallTaskView, data: &AppInstallTaskData) -> Result<bool, InstallError> {
+    let plan = model_plan(data).ok_or_else(|| {
+        InstallError::new(InstallStage::Resolve, InstallErrorCode::InvalidRequest, false, "not a model App installation")
+    })?;
+    if !matches!(view.status, InstallTaskStatus::Failed | InstallTaskStatus::Canceled) {
+        return Err(InstallError::new(
+            InstallStage::Resolve,
+            InstallErrorCode::Conflict,
+            false,
+            format!("task {} has not failed: cancel a running installation instead", view.id),
+        ));
+    }
+    let released = release_plan_weights(plan).await;
+    let client = get_buckyos_api_runtime()
+        .map_err(|error| acquire_error(true, error.to_string()))?
+        .get_task_mgr_client()
+        .await
+        .map_err(|error| acquire_error(true, error.to_string()))?;
+    client
+        .add_task_note(
+            &view.id,
+            Some(ABANDONED_NOTE),
+            "the failed installation was abandoned",
+            Some(serde_json::json!({ "released": released })),
+        )
+        .await
+        .map_err(|error| acquire_error(true, format!("note the abandoned installation: {error}")))?;
+    Ok(released)
 }
 
 /// Uninstall: the weights of the spec being removed (read before its package bindings go).
@@ -980,24 +1279,24 @@ mod tests {
     fn a_full_disk_blocks_and_no_fit_only_warns() {
         let w = weights(5_000);
         let mut blocked = status();
-        apply_inspect_info(&mut blocked, inspect_info(&w, Some(4_000), &[], 5_000));
+        apply_inspect_info(&mut blocked, inspect_info(&w, Some(4_000), &[], 5_000), Vec::new());
         assert_eq!(blocked.readiness.install, InstallReadiness::UnsupportedTarget);
         assert!(blocked.target_issues[0].contains("disk_full"), "{:?}", blocked.target_issues);
         assert_eq!(blocked.model.as_ref().unwrap().disk_free_bytes, Some(4_000));
 
         // already downloaded: nothing to fit on the disk
         let mut present = status();
-        apply_inspect_info(&mut present, inspect_info(&w, Some(4_000), &[], 0));
+        apply_inspect_info(&mut present, inspect_info(&w, Some(4_000), &[], 0), Vec::new());
         assert!(present.target_issues.is_empty());
 
         // half downloaded: only the rest has to fit, and the dialog shows that number
         let mut half = status();
-        apply_inspect_info(&mut half, inspect_info(&w, Some(4_000), &[], 2_500));
+        apply_inspect_info(&mut half, inspect_info(&w, Some(4_000), &[], 2_500), Vec::new());
         assert!(half.target_issues.is_empty());
         assert_eq!(half.model.as_ref().unwrap().download_bytes, 2_500);
 
         let mut tight = status();
-        apply_inspect_info(&mut tight, inspect_info(&w, Some(1 << 40), &[("small".to_string(), node(512, true))], 5_000));
+        apply_inspect_info(&mut tight, inspect_info(&w, Some(1 << 40), &[("small".to_string(), node(512, true))], 5_000), Vec::new());
         assert_eq!(tight.readiness.install, InstallReadiness::ContentDownloadRequired);
         assert!(tight.target_issues.is_empty());
         assert!(tight.warnings.iter().any(|warning| warning.contains("model_no_fit")), "{:?}", tight.warnings);
@@ -1008,14 +1307,99 @@ mod tests {
     fn the_install_dialog_shows_the_chosen_engine_else_the_recommended_one() {
         let w = weights(2_500_000_000);
         let nodes = [("ood1".to_string(), node(64_000, true))];
-        let recommended = engine_choice("did:bns:qwen", "qwen", &w, 3000, None, &nodes).unwrap();
+        let options = variant_options("did:bns:qwen", "qwen", &w, 3000, &nodes);
+        let recommended = engine_choice("did:bns:qwen", &w, None, &options).unwrap();
         assert_eq!((recommended.engine.as_str(), recommended.chosen), ("llama.cpp", false));
         assert_eq!(recommended.display_name, "llama.cpp");
-        let chosen = engine_choice("did:bns:qwen", "qwen", &w, 3000, Some("llama.cpp"), &nodes).unwrap();
+        let chosen = engine_choice("did:bns:qwen", &w, Some("llama.cpp"), &options).unwrap();
         assert!(chosen.chosen);
-        let unusable = engine_choice("did:bns:qwen", "qwen", &w, 3000, Some("mlx"), &nodes).unwrap();
+        let unusable = engine_choice("did:bns:qwen", &w, Some("mlx"), &options).unwrap();
         assert_eq!((unusable.engine.as_str(), unusable.chosen), ("llama.cpp", false), "mlx cannot read gguf");
-        assert_eq!(engine_choice("did:bns:qwen", "qwen", &w, 3000, Some("test"), &nodes).unwrap().engine, "llama.cpp");
+        assert_eq!(engine_choice("did:bns:qwen", &w, Some("test"), &options).unwrap().engine, "llama.cpp");
+    }
+
+    fn engine_status(backends: Vec<buckyos_api::BackendStatus>) -> buckyos_api::EngineNodeStatus {
+        buckyos_api::EngineNodeStatus { requested: "auto".to_string(), selected: None, reason: None, backends }
+    }
+
+    fn backend(id: &str) -> buckyos_api::BackendStatus {
+        buckyos_api::BackendStatus {
+            backend: id.to_string(),
+            build: format!("linux-x86_64-{id}"),
+            build_state: buckyos_api::BuildState::Ready,
+            probe: buckyos_api::ProbeState::Usable,
+            reason: None,
+            engine_devices: Vec::new(),
+            download_bytes: 0,
+            unavailable: None,
+            requires: None,
+        }
+    }
+
+    #[test]
+    fn a_variant_no_device_can_run_blocks_the_installation() {
+        let mut mlx = weights(2_500_000_000);
+        mlx.model.format = buckyos_api::MODEL_FORMAT_MLX.to_string();
+        let mut linux = node(64_000, true);
+        linux.engines.insert(buckyos_api::ENGINE_LLAMA_CPP.to_string(), engine_status(vec![backend("cpu")]));
+        let nodes = [("ood1".to_string(), linux.clone())];
+
+        let options = variant_options("did:bns:qwen-mlx", "qwen-mlx", &mlx, 3000, &nodes);
+        let unavailable = no_engine(&options).unwrap();
+        assert_eq!(
+            unavailable.iter().map(|o| (o.engine.as_str(), o.node_id.as_str(), o.unavailable)).collect::<Vec<_>>(),
+            [(buckyos_api::ENGINE_MLX, "ood1", Some(LmUnavailable::Platform))]
+        );
+        let issue = no_engine_issue(&unavailable);
+        assert!(issue.contains("mlx on ood1: platform darwin-arm64") && issue.ends_with("(no_engine)"), "{issue}");
+        let mut blocked = status();
+        apply_inspect_info(&mut blocked, inspect_info(&mlx, Some(1 << 40), &nodes, 0), vec![issue]);
+        assert_eq!(blocked.readiness.install, InstallReadiness::UnsupportedTarget);
+        assert_eq!(blocked.readiness.target, ReadinessState::NotReady);
+        assert!(blocked.target_issues[0].ends_with("(no_engine)"), "{:?}", blocked.target_issues);
+
+        // the same node runs a gguf variant
+        let gguf = weights(2_500_000_000);
+        assert!(no_engine(&variant_options("did:bns:qwen", "qwen", &gguf, 3000, &nodes)).is_none());
+        // nothing reported yet, or the engine not detected yet: nothing certain to block on
+        assert!(no_engine(&variant_options("did:bns:qwen", "qwen", &gguf, 3000, &[])).is_none());
+        let fresh = [("ood1".to_string(), node(64_000, true))];
+        assert!(no_engine(&variant_options("did:bns:qwen", "qwen", &gguf, 3000, &fresh)).is_none());
+
+        // the node's ext-model-loader is too old for every build
+        let mut outdated = backend("cpu");
+        outdated.probe = buckyos_api::ProbeState::Unusable;
+        outdated.unavailable = Some(buckyos_api::LmUnavailable::EngineOutdated);
+        outdated.requires = Some("1.2.0".to_string());
+        linux.engines.insert(buckyos_api::ENGINE_LLAMA_CPP.to_string(), engine_status(vec![outdated]));
+        let options = variant_options("did:bns:qwen", "qwen", &gguf, 3000, &[("ood1".to_string(), linux)]);
+        let unavailable = no_engine(&options).unwrap();
+        assert_eq!(unavailable[0].requires.as_deref(), Some("1.2.0"));
+        let issue = no_engine_issue(&unavailable);
+        assert!(issue.contains("llama.cpp on ood1: engine_outdated 1.2.0"), "{issue}");
+    }
+
+    #[test]
+    fn a_second_variant_of_an_installed_model_is_refused() {
+        let installed = vec![InstalledVariant {
+            app_did: "did:bns:qwen3-5-4b-q4-k-m".to_string(),
+            app_id: "qwen3-5-4b-q4-k-m".to_string(),
+            catalog_id: "qwen3.5-4b".to_string(),
+            variant: "q4_k_m".to_string(),
+        }];
+        let other = other_variant("qwen3.5-4b", "did:bns:qwen3-5-4b-q8-0", &installed).unwrap();
+        assert_eq!(
+            other,
+            LmInstalledVariant {
+                catalog_id: "qwen3.5-4b".to_string(),
+                app_id: "qwen3-5-4b-q4-k-m".to_string(),
+                variant: "q4_k_m".to_string()
+            }
+        );
+        let issue = variant_installed_issue(&other);
+        assert!(issue.contains("qwen3-5-4b-q4-k-m") && issue.ends_with("(model_variant_installed)"), "{issue}");
+        assert!(other_variant("qwen3.5-4b", "did:bns:qwen3-5-4b-q4-k-m", &installed).is_none(), "an upgrade of the same App");
+        assert!(other_variant("qwen3.5-9b", "did:bns:qwen3-5-9b-q4-k-m", &installed).is_none());
     }
 
     #[test]
@@ -1230,6 +1614,64 @@ mod tests {
         assert!(!target.exists());
         assert!(!store.is_object_stored(&dir_id, None).await.unwrap_or(false));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// U5: a canceled installation (or an abandoned failed one) releases the weights it downloaded, the finished files
+    /// and the pin included, unless a pull or an installed model App still uses them.
+    #[tokio::test]
+    async fn released_weights_leave_no_files_and_no_pin() {
+        let root = std::env::temp_dir().join(format!("cp-model-weights-{}", uuid::Uuid::new_v4().simple()));
+        let store = crate::app_staging::tests::test_named_store(&root.join("store")).await;
+        let (dir_id, served, chunks) = weights_tree(&root);
+        let base = serve(served.clone()).await;
+        let weights = root.join("weights");
+        let content = dir_id.to_string();
+        let target = weights_dir_in(&weights, &content);
+        let pins = |store: NamedDataMgr| async move { store.list_pins_by_owner(WEIGHTS_PIN_OWNER, None, 10).await.unwrap() };
+
+        // stopped halfway: one file is there, nothing is registered yet
+        served.denied.lock().unwrap().insert(chunks[1].clone());
+        assert!(pull_weights_into(store.clone(), base.clone(), dir_id.clone(), target.clone(), options()).await.is_err());
+        assert!(target.join("a-model.gguf").is_file());
+        pulling_contents().lock().unwrap().insert(content.clone());
+        assert!(!release_weights_if_unused(store.clone(), &weights, &content, &HashSet::new()).await.unwrap());
+        pulling_contents().lock().unwrap().remove(&content);
+        assert!(target.exists(), "a running pull keeps them");
+        assert!(release_weights_if_unused(store.clone(), &weights, &content, &HashSet::new()).await.unwrap());
+        assert!(!target.exists());
+        assert!(pins(store.clone()).await.is_empty());
+
+        // canceled after the download: the weights are complete and pinned
+        served.denied.lock().unwrap().clear();
+        pull_weights_into(store.clone(), base, dir_id.clone(), target.clone(), options()).await.unwrap();
+        assert_eq!(pins(store.clone()).await.len(), 1);
+        let used = HashSet::from([content.clone()]);
+        assert!(!release_weights_if_unused(store.clone(), &weights, &content, &used).await.unwrap());
+        assert!(target.join("b-mmproj.gguf").is_file(), "an installed model App keeps them");
+        assert!(release_weights_if_unused(store.clone(), &weights, &content, &HashSet::new()).await.unwrap());
+        assert!(!target.exists());
+        assert!(!store.is_object_stored(&dir_id, None).await.unwrap_or(false));
+        assert!(pins(store.clone()).await.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_newest_failed_task_of_a_model_not_installed_is_listed() {
+        let tasks: Vec<(String, InstallTaskStatus)> = [
+            ("did:bns:a", InstallTaskStatus::Running),
+            ("did:bns:b", InstallTaskStatus::Failed),
+            ("did:bns:a", InstallTaskStatus::Failed),
+            ("did:bns:c", InstallTaskStatus::Canceled),
+            ("did:bns:d", InstallTaskStatus::Failed),
+            ("did:bns:b", InstallTaskStatus::Failed),
+            ("did:bns:e", InstallTaskStatus::Failed),
+        ]
+        .into_iter()
+        .map(|(app, status)| (app.to_string(), status))
+        .collect();
+        let installed = HashSet::from(["did:bns:d".to_string()]);
+        // a's retry is running, c was canceled, d got installed later, b's older failure is shadowed
+        assert_eq!(latest_failures(&tasks, &installed), vec![1, 6]);
     }
 
     #[tokio::test]

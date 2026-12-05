@@ -17,6 +17,7 @@ mod app_package_namespace;
 mod app_servcie_mgr;
 mod app_shelf;
 mod app_staging;
+mod ext_tools_feed;
 mod ext_tools_mgr;
 mod main_agent;
 mod model_apps;
@@ -46,6 +47,8 @@ mod sso_settings;
 mod sys_auth_backend;
 mod sys_log_mgr;
 mod task_ops;
+#[cfg(test)]
+mod test_system_config;
 mod ui_session_mgr;
 mod user_group_mgr;
 mod user_mgr;
@@ -207,6 +210,7 @@ impl RpcAuthPrincipal {
                     | "apps.availability.check"
                     | "apps.staging.status"
                     | "apps.install.status"
+                    | "apps.install.model_failures"
                     | "apps.upgrade.check"
                     | "ext_tools.catalog"
                     | "ext_tools.status"
@@ -1453,6 +1457,7 @@ impl ControlPanelServer {
             //AppMgr
             "ext_tools.catalog" => Box::pin(self.handle_ext_tools_catalog(req)),
             "ext_tools.status" => Box::pin(self.handle_ext_tools_status(req)),
+            "ext_tools.check_feed" => Box::pin(self.handle_ext_tools_check_feed(req, principal)),
             "ext_tools.plan" => Box::pin(self.handle_ext_tools_plan(req)),
             "ext_tools.set_desired" => Box::pin(self.handle_ext_tools_set_desired(req, principal)),
             "ext_tools.download" => Box::pin(self.handle_ext_tools_download(req, principal)),
@@ -1478,6 +1483,10 @@ impl ControlPanelServer {
             "apps.install.retry" => Box::pin(self.handle_apps_install_retry(req, principal)),
             "apps.install.cancel" => Box::pin(self.handle_apps_install_cancel(req, principal)),
             "apps.install.status" => Box::pin(self.handle_apps_install_status(req, principal)),
+            "apps.install.model_failures" => {
+                Box::pin(self.handle_apps_install_model_failures(req, principal))
+            }
+            "apps.install.abandon" => Box::pin(self.handle_apps_install_abandon(req, principal)),
             "apps.upgrade.check" => Box::pin(self.handle_apps_update_availability(req, principal)),
             "apps.upgrade" => Box::pin(self.handle_apps_upgrade_batch(req, principal)),
             "apps.uninstall" => Box::pin(self.handle_apps_uninstall(req, principal)),

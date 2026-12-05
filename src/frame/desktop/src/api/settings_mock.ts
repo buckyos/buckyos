@@ -8,7 +8,9 @@ import type {
   ExtToolsCatalogEntry,
   ExtToolsNodeStatus,
   ExtToolsOnlineStatus,
+  ExtToolsPackage,
   ExtToolsStatusResponse,
+  ExtToolsSubscription,
   GatewayFileResponse,
   GatewayOverviewResponse,
   ZoneCertificatesResponse,
@@ -331,6 +333,8 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       return { commands: { ffmpeg: [{ agent_id: 'jarvis', skill: 'aigc_video' }], chromium: [{ agent_id: 'jarvis', skill: 'browser' }] }, agents: [{ agent_id: 'jarvis', owner: 'devtest', ok: true }] }
     case 'ext_tools.download':
       return extToolsDownload(String(params.id), String(params.item), typeof params.node === 'string' ? params.node : undefined)
+    case 'ext_tools.check_feed':
+      return { ok: true, subscription: checkLoaderFeed() }
     case 'zone.devices.list':
       return devicesResponse()
     case 'zone.certificates.list':
@@ -488,6 +492,63 @@ function coreOnNode(node: string): ExtToolsNodeStatus {
   return { version: '1.3.0', stage: 'active', targets: { native: { stage: 'active', version: '1.3.0', online, waiting } }, online }
 }
 
+// ── ext-model-loader from the `local-models` subscription: 1.0.1 came from it, 1.0.2 failed its digest check ──
+
+const LOADER_ID = 'ext-model-loader'
+const LOADER_APP_ID = 'ext-model-loader.buckyos.bns.did'
+const LOADER_PUBLISHER = 'did:web:buckyos.org'
+const LOADER_BY = `config_feed:local-models/${LOADER_PUBLISHER}`
+const loaderManifest = (version: string) => ({
+  id: LOADER_ID,
+  version,
+  desc: 'The local inference engines of local models and their builds',
+  provides: [],
+  platforms: ['linux-x86_64', 'linux-aarch64', 'darwin-arm64'],
+})
+const loader = {
+  version: '1.0.1',
+  previous: null as string | null,
+  subscription: {
+    namespace: 'local-models',
+    latest: { version: '1.0.2', pikg_digest: 'sha256:loader-2', url: 'https://example.com/ext-model-loader-1.0.2.pikg', origin: `publisher:${LOADER_PUBLISHER}`, publisher: LOADER_PUBLISHER, snapshot_iat: 1764800000 },
+    handled: { version: '1.0.1', pikg_digest: 'sha256:loader-1', at_ms: Date.now() - 7 * 86_400_000 },
+    failure: { version: '1.0.2', message: 'the package digest is sha256:9f2c, the subscription pins sha256:loader-2', at_ms: Date.now() - 3_600_000 },
+    running: false,
+    applied: true,
+  } as ExtToolsSubscription,
+}
+
+/** `ext_tools.check_feed`: this time the download matches, so 1.0.2 is written as the desired version. */
+function checkLoaderFeed(): ExtToolsSubscription {
+  const latest = loader.subscription.latest
+  if (latest && latest.version !== loader.version) {
+    loader.previous = loader.version
+    loader.version = latest.version
+    loader.subscription = { ...loader.subscription, handled: { version: latest.version, pikg_digest: latest.pikg_digest, at_ms: Date.now() }, failure: null, applied: true }
+  }
+  return loader.subscription
+}
+
+function loaderPackage(): ExtToolsPackage {
+  const record = { app_id: LOADER_APP_ID, version: loader.version, security_level: 'system' as const, risk_level: 'medium' as const, approved_by: LOADER_BY, approved_at: 1764800000 }
+  return {
+    id: LOADER_ID,
+    app_id: LOADER_APP_ID,
+    latest: { manifest: loaderManifest(loader.version), pikg_digest: `sha256:${loader.version}`, content_id: `file:${loader.version}`, app_id: LOADER_APP_ID },
+    versions: loader.previous ? [loader.version, loader.previous] : [loader.version],
+    desired: {
+      app_id: LOADER_APP_ID,
+      version: loader.version,
+      enabled: true,
+      previous: loader.previous ? { version: loader.previous, pikg_digest: `sha256:${loader.previous}` } : null,
+      record,
+      by: LOADER_BY,
+    },
+    nodes: { ood1: { version: loader.version, stage: 'active' } },
+    subscription: loader.subscription,
+  }
+}
+
 function extToolsStatus(): ExtToolsStatusResponse {
   const active = (version: string) => ({ version, stage: 'active' as const })
   return {
@@ -509,6 +570,7 @@ function extToolsStatus(): ExtToolsStatusResponse {
         desired: extToolsDesired['ext-media'] ?? null,
         nodes: extToolsDesired['ext-media']?.enabled ? { ood1: active('1.2.0') } : null,
       },
+      loaderPackage(),
     ],
   }
 }

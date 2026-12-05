@@ -1,12 +1,13 @@
 // The `local-models` management kRPC (`POST /kapi/local-models`, BuckyOS session), the install tasks of model Apps
-// (TaskMgr + `apps.install.status`) and their uninstall (`apps.uninstall`). The prototype runtime answers from
-// MockLocalModelsWorld.
-import { buckyos, TaskPhase } from 'buckyos'
+// (TaskMgr + `apps.install.status`), their failed installs (`apps.install.model_failures` / `retry` / `abandon`) and
+// their uninstall (`apps.uninstall`, followed in TaskMgr). The prototype runtime answers from MockLocalModelsWorld.
+import { buckyos, TaskOutcome, TaskPhase } from 'buckyos'
 import { isMockRuntime } from '../../../runtime'
 import { prepareSessionToken } from '../../../api/aicc_mgr'
 import { toAiccRpcCallOptions } from '../../../api/aicc_rpc_options'
 import { getAppManagement } from '../../app-service/data'
-import { taskStatus } from '../../../sysdlg/app_installer/rpc'
+import { abandonInstall, modelInstallFailures, retryTask, taskStatus } from '../../../sysdlg/app_installer/rpc'
+import { newIdempotencyKey } from '../../../sysdlg/app_installer/session'
 import { MockLocalModelsError, mockLocalModelsWorld } from '../mock/local-models'
 import {
   LM_METHOD_CATALOG_LIST,
@@ -34,7 +35,9 @@ import {
   type LmModelSetRequest,
   type LmModelSetResult,
   type LmNodeQuery,
+  type LocalInstallFailure,
   type LocalInstallTask,
+  type LocalTaskResult,
 } from '../datamodel/local-models'
 
 export const LOCAL_MODELS_SERVICE = 'local-models'
@@ -80,8 +83,16 @@ export interface LocalModelsApi {
   deployPrepare(request: LmDeployPrepareRequest): Promise<LmDeployPrepareResult>
   /** Model App installs under way, with their progress. */
   installTasks(): Promise<LocalInstallTask[]>
+  /** Model App installs that failed, newest first, kept until retried or abandoned. */
+  installFailures(): Promise<LocalInstallFailure[]>
+  /** Starts the failed install again (sudo); the download resumes from the chunks already there. */
+  retryInstall(taskId: string, sudoToken: string | null): Promise<{ taskId: string }>
+  /** Gives up a failed install and releases its downloaded weights. */
+  abandonInstall(taskId: string): Promise<void>
   /** Uninstalls the model App (`apps.uninstall`, data deleted); the task, when the Zone started one. */
   uninstall(appInstanceId: string, sessionToken: string | null): Promise<{ taskId: string | null }>
+  /** How the uninstall task stands. */
+  taskResult(taskId: string): Promise<LocalTaskResult>
 }
 
 interface RpcClient { call(method: string, params: Record<string, unknown>, options?: { sessionToken: string }): Promise<unknown> }
@@ -131,13 +142,42 @@ class RpcLocalModelsApi implements LocalModelsApi {
     })
   }
 
+  async installFailures() {
+    return (await modelInstallFailures<LocalInstallFailure>()).failures
+  }
+
+  async retryInstall(taskId: string, sudoToken: string | null) {
+    const started = await retryTask(taskId, newIdempotencyKey('ai-center'), sudoToken)
+    return { taskId: started.task_id }
+  }
+
+  async abandonInstall(taskId: string) {
+    await abandonInstall(taskId)
+  }
+
   async uninstall(appInstanceId: string, sessionToken: string | null) {
     const started = await getAppManagement().uninstall(appInstanceId, 'delete', { sessionToken })
     return { taskId: started.taskId }
   }
+
+  async taskResult(taskId: string): Promise<LocalTaskResult> {
+    const task = await buckyos.getTaskManagerClient().getTask(taskId)
+    if (task.phase !== TaskPhase.Terminal) return { state: 'running' }
+    if (task.outcome === TaskOutcome.Succeeded) return { state: 'succeeded' }
+    const error = task.error?.message || task.message
+    return { state: task.outcome === TaskOutcome.Canceled ? 'canceled' : 'failed', ...(error ? { error } : {}) }
+  }
 }
 
+/** Reads by method, for the e2e tests (`window.__mockLocalModels.reads()`). */
+const mockReads: Record<string, number> = {}
+
 class MockLocalModelsApi implements LocalModelsApi {
+  private read<T>(method: string, work: () => T): Promise<T> {
+    mockReads[method] = (mockReads[method] ?? 0) + 1
+    return this.run(work)
+  }
+
   private async run<T>(work: () => T): Promise<T> {
     await new Promise((resolve) => setTimeout(resolve, 60))
     try {
@@ -150,19 +190,23 @@ class MockLocalModelsApi implements LocalModelsApi {
 
   private get world() { return mockLocalModelsWorld() }
 
-  hardware() { return this.run(() => this.world.hardware()) }
-  engines() { return this.run(() => this.world.engines()) }
+  hardware() { return this.read(LM_METHOD_HARDWARE_GET, () => this.world.hardware()) }
+  engines() { return this.read(LM_METHOD_ENGINE_LIST, () => this.world.engines()) }
   async selectEngine(request: LmEngineSelectRequest) { await this.run(() => this.world.selectEngine(request)) }
   async setDevice(request: LmDeviceSetRequest) { await this.run(() => this.world.setDevice(request)) }
   catalog() { return this.run(() => this.world.catalog()) }
-  models() { return this.run(() => this.world.models()) }
+  models() { return this.read(LM_METHOD_MODEL_LIST, () => this.world.models()) }
   setModel(request: LmModelSetRequest) { return this.run(() => this.world.setModel(request)) }
   async load(ref: LmModelRef) { await this.run(() => this.world.load(ref)) }
   async unload(ref: LmModelRef) { await this.run(() => this.world.unload(ref)) }
   deployOptions(request: LmDeployOptionsRequest) { return this.run(() => this.world.deployOptions(request)) }
   deployPrepare(request: LmDeployPrepareRequest) { return this.run(() => this.world.deployPrepare(request)) }
   installTasks() { return this.run(() => this.world.installTasks()) }
+  installFailures() { return this.run(() => this.world.installFailures()) }
+  retryInstall(taskId: string) { return this.run(() => this.world.retryInstall(taskId)) }
+  async abandonInstall(taskId: string) { await this.run(() => this.world.abandonInstall(taskId)) }
   uninstall(appInstanceId: string) { return this.run(() => this.world.uninstall(appInstanceId)) }
+  taskResult(taskId: string) { return this.run(() => this.world.taskResult(taskId)) }
 }
 
 let api: LocalModelsApi | null = null
@@ -170,10 +214,14 @@ let api: LocalModelsApi | null = null
 export function getLocalModelsApi(): LocalModelsApi {
   if (!api) {
     api = isMockRuntime() ? new MockLocalModelsApi() : new RpcLocalModelsApi()
-    // The e2e tests start a mock download as the installer would (`window.__mockLocalModels.startInstall(did)`).
+    // The e2e tests start a mock download as the installer would (`window.__mockLocalModels.startInstall(did)`), and
+    // make a download or an uninstall fail.
     if (isMockRuntime()) (globalThis as { __mockLocalModels?: unknown }).__mockLocalModels = {
       startInstall: (did: string) => mockLocalModelsWorld().startInstall(did),
+      failInstall: (did: string, message: string) => mockLocalModelsWorld().failInstall(did, message),
+      failUninstall: (appId: string, message: string) => mockLocalModelsWorld().failUninstall(appId, message),
       prepared: () => mockLocalModelsWorld().preparedEngines(),
+      reads: () => ({ ...mockReads }),
     }
   }
   return api

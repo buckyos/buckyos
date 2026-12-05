@@ -5,6 +5,9 @@
 //   mac            a Mac with an M4 Pro (48 GB unified memory) on macOS 26.3: MLX is recommended (faster here) and its
 //                  engine is not downloaded yet; llama.cpp runs on Metal.
 //   mac-old        the same Mac on macOS 15.6: MLX needs 26.2, so only llama.cpp can be used.
+//   deploy         the Mac of `mac` with an old ext-model-loader (1.0.0): it does not carry mlx-serve, and the test
+//                  engine's only build needs 1.1.0; llama.cpp's Metal build is still downloading for one model (40 %),
+//                  another model's deploy failed (retry asks the node to deploy again).
 //   unavailable    the service does not answer.
 // The gpu Zone also has Qwen3-TTS 1.7B installed (personal voices), and MLX shown as needing Apple silicon.
 // Model App installs and uninstalls are mocked here too, so the page, its list and its cards stay consistent.
@@ -30,17 +33,19 @@ import type {
   LmModelSetRequest,
   LmModelSetResult,
   LmNodeHardware,
+  LocalInstallFailure,
   LocalInstallTask,
+  LocalTaskResult,
   ModelMode,
   ModelPool,
   ModelRuntimeStatus,
   PoolKind,
   PoolReservation,
 } from '../datamodel/local-models'
-import { osVersionAtLeast } from '../datamodel/local-models'
+import { osVersionAtLeast, POOL_MEM } from '../datamodel/local-models'
 
-export type LocalModelsScenario = 'gpu' | 'cpu' | 'mac' | 'mac-old' | 'unavailable'
-const SCENARIOS: readonly LocalModelsScenario[] = ['gpu', 'cpu', 'mac', 'mac-old', 'unavailable']
+export type LocalModelsScenario = 'gpu' | 'cpu' | 'mac' | 'mac-old' | 'deploy' | 'unavailable'
+const SCENARIOS: readonly LocalModelsScenario[] = ['gpu', 'cpu', 'mac', 'mac-old', 'deploy', 'unavailable']
 
 export class MockLocalModelsError extends Error {
   readonly code: string
@@ -127,9 +132,15 @@ interface Installed {
   inFlight: number
   waitingFor?: string
   startedAt?: number
+  /** The node's deploy: downloading the engine build (`downloaded` of `ENGINE_BUILD_SIZE`) or failed with a reason. */
+  deploy?: { state: 'deploying'; downloaded: number } | { state: 'failed'; reason: string }
 }
 
 interface Download { variant: Variant; task: string; startedAt: number; canceled: boolean }
+/** A failed install: `fraction` of the weights downloaded before it failed. */
+interface Failure { variant: Variant; task: string; message: string; fraction: number; at: number }
+/** An uninstall task: it ends `UNINSTALL_MS` after it started, failed when `error` is set. */
+interface Uninstall { startedAt: number; error?: string }
 
 const backend = (name: string, state: BackendStatus['build_state'], probe: BackendStatus['probe'], reason?: string, devices?: string[], build = `linux-x86_64-${name}`, downloadBytes = 0): BackendStatus => ({
   backend: name,
@@ -158,14 +169,27 @@ const TEST_ENGINE: Omit<LmEngineView, 'node'> = {
   id: 'test-engine', display_name: 'Test engine', version: '1', formats: ['test'],
   protocols: [{ client: 'legacy-openai-chat-completions', api_type: 'llm', path: '/chat/completions', mode: 'chat' }],
 }
+/** A Server node of the `cpu` Zone that reports hardware but does not run model Apps (local-models is on NODE). */
+const OTHER_NODE = 'node2'
+const OTHER_ENGINE: EngineNodeStatus = {
+  backends: [backend('metal', 'ready', 'usable', undefined, ['MTL0'], 'darwin-arm64-metal')],
+  requested: 'auto',
+  selected: 'metal',
+}
 const MLX_DOWNLOAD = 98_362_127
 const MLX_MIN_OS = '26.2'
+const ENGINE_BUILD = 'darwin-arm64-metal'
+const ENGINE_BUILD_SIZE = 61_000_000
+/** The ext-model-loader version the deploy Zone's test build needs. */
+const PACKAGE_NEEDED = '1.1.0'
 const ENGINE_TABLE: MockEngine[] = [
   { view: LLAMA, modes: ['chat', 'embedding', 'rerank', 'tts'], platforms: ['linux-x86_64', 'linux-aarch64', 'windows-x86_64', 'darwin-arm64', 'darwin-x86_64'], preferredOn: [], downloadBytes: 61_000_000 },
   { view: MLX, modes: ['chat'], platforms: ['darwin-arm64'], minOs: MLX_MIN_OS, preferredOn: ['darwin-arm64'], downloadBytes: MLX_DOWNLOAD },
   { view: TEST_ENGINE, modes: ['chat'], platforms: ['*'], preferredOn: [], downloadBytes: 0 },
 ]
 const FIT_ORDER: Record<FitClass, number> = { gpu: 0, partial: 1, cpu: 2, no_fit: 3 }
+const DOWNLOAD_MS = 4000
+const UNINSTALL_MS = 800
 
 export class MockLocalModelsWorld {
   readonly scenario: LocalModelsScenario
@@ -176,6 +200,10 @@ export class MockLocalModelsWorld {
   private vulkanDownloadedAt: number | null = null
   private installed: Installed[] = []
   private downloads: Download[] = []
+  private failures: Failure[] = []
+  private uninstalls = new Map<string, Uninstall>()
+  /** Uninstalls armed to fail, by AppId. */
+  private uninstallFailures: Record<string, string> = {}
   private generation = 3
   private taskSeq = 0
   private mlxDownloadedAt: number | null = null
@@ -184,9 +212,16 @@ export class MockLocalModelsWorld {
 
   constructor(scenario: LocalModelsScenario) {
     this.scenario = scenario
-    if (scenario !== 'gpu') return
     const now = Date.now() / 1000
     const find = (catalog: string, variant: string) => VARIANTS.find((v) => v.catalog === catalog && v.variant === variant)!
+    if (scenario === 'deploy') {
+      this.installed = [
+        { variant: find('qwen3.5-4b', 'q4_k_m'), state: 'stopped', engine: 'llama.cpp', idle: 300, policy: 'on_demand', inFlight: 0, deploy: { state: 'deploying', downloaded: ENGINE_BUILD_SIZE * 0.4 } },
+        { variant: find('qwen3-embedding-4b', 'q8_0'), state: 'stopped', engine: 'llama.cpp', idle: 300, policy: 'on_demand', inFlight: 0, deploy: { state: 'failed', reason: `downloading the engine build ${ENGINE_BUILD} failed: HTTP 503 from the download server` } },
+      ]
+      return
+    }
+    if (scenario !== 'gpu') return
     this.installed = [
       { variant: find('qwen2.5-coder-32b', 'q4_k_m'), state: 'busy', engine: 'llama.cpp', backend: 'cuda', idle: 300, policy: 'on_demand', lastUsed: now - 120, inFlight: 1 },
       { variant: find('qwen3.6-35b-a3b', 'q4_k_m'), state: 'waiting', engine: 'llama.cpp', idle: 300, policy: 'on_demand', lastUsed: now - 86400, inFlight: 0, waitingFor: appId(find('qwen2.5-coder-32b', 'q4_k_m')) },
@@ -196,12 +231,14 @@ export class MockLocalModelsWorld {
     ]
   }
 
-  private get mac() { return this.scenario === 'mac' || this.scenario === 'mac-old' }
+  private get mac() { return this.scenario === 'mac' || this.scenario === 'mac-old' || this.scenario === 'deploy' }
   private get platform() { return this.mac ? 'darwin-arm64' : 'linux-x86_64' }
-  private get osVersion() { return this.scenario === 'mac' ? '26.3' : this.scenario === 'mac-old' ? '15.6' : undefined }
-  /** Engines this node reports: those with a build for its platform (`engine.list`), the test engine on the gpu Zone. */
+  private get osVersion() { return this.scenario === 'mac' || this.scenario === 'deploy' ? '26.3' : this.scenario === 'mac-old' ? '15.6' : undefined }
+  /** The test engine is reported on the gpu and deploy Zones. */
+  private get testEngine() { return this.scenario === 'gpu' || this.scenario === 'deploy' }
+  /** Engines this node reports: those with a build for its platform (`engine.list`), and the test engine. */
   private nodeEngines(): MockEngine[] {
-    return ENGINE_TABLE.filter((engine) => (engine.view.id === TEST_ENGINE.id ? this.scenario === 'gpu' : engine.platforms.includes(this.platform)))
+    return ENGINE_TABLE.filter((engine) => (engine.view.id === TEST_ENGINE.id ? this.testEngine : engine.platforms.includes(this.platform)))
   }
 
   private check() {
@@ -218,7 +255,16 @@ export class MockLocalModelsWorld {
 
   private engineStatus(engine: string): EngineNodeStatus {
     const requested = this.backendChoice[engine] ?? 'auto'
+    const outdated = (build: string) => `${build} needs ext-model-loader ${PACKAGE_NEEDED} or later; this node has 1.0.0`
+    if (engine === TEST_ENGINE.id && this.scenario === 'deploy') {
+      const cpu: BackendStatus = { ...backend('cpu', 'not_downloaded', 'unusable', outdated('test-cpu'), undefined, 'test-cpu'), unavailable: 'engine_outdated', requires: PACKAGE_NEEDED }
+      return { requested, reason: `no build of test-engine works on this node: ${cpu.reason}`, backends: [cpu] }
+    }
     if (engine === TEST_ENGINE.id) return { requested, selected: 'cpu', backends: [{ backend: 'cpu', build: 'test-cpu', build_state: 'ready', probe: 'usable', download_bytes: 0 }] }
+    if (engine === MLX.id && this.scenario === 'deploy') {
+      const metal: BackendStatus = { ...backend('metal', 'not_downloaded', 'unusable', 'ext-model-loader 1.0.0 does not carry mlx-serve', undefined, 'darwin-arm64-metal', MLX_DOWNLOAD), unavailable: 'not_in_package' }
+      return { requested, reason: `no build of mlx works on this node: ${metal.reason}`, backends: [metal] }
+    }
     if (engine === MLX.id) {
       const tooOld = osVersionAtLeast(this.osVersion, MLX_MIN_OS) === false
       const state: BackendStatus['build_state'] = this.mlxDownloadedAt === null ? 'not_downloaded' : Date.now() - this.mlxDownloadedAt > 1200 ? 'ready' : 'downloading'
@@ -226,6 +272,10 @@ export class MockLocalModelsWorld {
         ? backend('metal', 'not_downloaded', 'unusable', `darwin-arm64-metal: the OS is ${this.osVersion}, it needs ${MLX_MIN_OS} or later`, undefined, 'darwin-arm64-metal', MLX_DOWNLOAD)
         : backend('metal', state, state === 'ready' ? 'usable' : 'candidate', undefined, state === 'ready' ? ['Apple M4 Pro'] : undefined, 'darwin-arm64-metal', MLX_DOWNLOAD)
       return { requested, ...(tooOld ? { reason: `no build of mlx works on this node: ${metal.reason}` } : { selected: 'metal' }), backends: [metal] }
+    }
+    if (this.scenario === 'deploy') {
+      const downloading = this.installed.some((item) => item.deploy?.state === 'deploying')
+      return { requested, selected: 'metal', backends: [backend('metal', downloading ? 'downloading' : 'ready', downloading ? 'candidate' : 'usable', undefined, undefined, ENGINE_BUILD, ENGINE_BUILD_SIZE)] }
     }
     if (this.mac) return { requested, selected: 'metal', backends: [backend('metal', 'ready', 'usable', undefined, ['MTL0'], 'darwin-arm64-metal')] }
     const vulkanReady = this.vulkanDownloadedAt !== null && Date.now() - this.vulkanDownloadedAt > 1200
@@ -287,17 +337,22 @@ export class MockLocalModelsWorld {
       settings: { engine: item.engine, device: 'auto', ctx_size: 16384, parallel: 1, idle_exit_secs: item.idle, load_policy: item.policy },
       ...(state === 'waiting' && blocker ? { waiting: { blockers: [{ served_name: blocker.variant.catalog, app_id: appId(blocker.variant), ...(releaseAt ? { release_at: releaseAt } : {}) }], ...(releaseAt ? { eta_at: releaseAt } : {}) } } : {}),
       shadowed: false,
+      ...(item.deploy ? {
+        deploy: item.deploy.state === 'deploying'
+          ? { node_id: NODE, state: 'deploying', progress: { build: ENGINE_BUILD, size_bytes: ENGINE_BUILD_SIZE, downloaded_bytes: Math.round(item.deploy.downloaded) } }
+          : { node_id: NODE, state: 'failed', reason: item.deploy.reason },
+      } : {}),
     }
   }
 
   private finishDownloads() {
     const now = Date.now()
-    for (const download of this.downloads.filter((item) => !item.canceled && now - item.startedAt > 4000)) {
+    for (const download of this.downloads.filter((item) => !item.canceled && now - item.startedAt > DOWNLOAD_MS)) {
       if (!this.installed.some((item) => item.variant === download.variant)) {
         this.installed.push({ variant: download.variant, state: 'stopped', engine: this.engineFor(download.variant), idle: 300, policy: 'on_demand', inFlight: 0 })
       }
     }
-    this.downloads = this.downloads.filter((item) => !item.canceled && now - item.startedAt <= 4000)
+    this.downloads = this.downloads.filter((item) => !item.canceled && now - item.startedAt <= DOWNLOAD_MS)
   }
 
   hardware(): LmHardwareResult {
@@ -323,22 +378,47 @@ export class MockLocalModelsWorld {
         detect_seq: this.detectSeq,
       },
     }
-    return { nodes: [node] }
+    return { nodes: this.scenario === 'cpu' ? [node, this.otherNode()] : [node], model_node: NODE }
+  }
+
+  private otherNode(): LmNodeHardware {
+    return {
+      node_id: OTHER_NODE,
+      status: {
+        schema: 'buckyos.model_runtime.status/1',
+        platform: 'darwin-arm64',
+        os_version: '26.3',
+        devices: [{ id: 'gpu0', vendor: 'apple', name: 'Apple M2', unified: true }],
+        pools: [{ name: POOL_MEM, kind: 'mem', total_mb: 16384, reserved_mb: 4096, capacity_mb: 12288 }],
+        engines: { 'llama.cpp': OTHER_ENGINE },
+        detect_seq: 0,
+        enabled: true,
+      },
+      settings: { enabled: true, backends: {}, pool_limits_mb: {}, detect_seq: 0 },
+    }
   }
 
   engines(): LmEngineListResult {
     this.check()
-    return { nodes: [{ node_id: NODE, engines: this.nodeEngines().map(({ view }) => ({ ...view, node: this.engineStatus(view.id) })) }] }
+    const own = { node_id: NODE, engines: this.nodeEngines().map(({ view }) => ({ ...view, node: this.engineStatus(view.id) })) }
+    return { nodes: this.scenario === 'cpu' ? [own, { node_id: OTHER_NODE, engines: [{ ...LLAMA, node: OTHER_ENGINE }] }] : [own] }
+  }
+
+  /** local-models changes only the node it runs on. */
+  private ownNode(nodeId: string) {
+    if (nodeId !== NODE) throw new MockLocalModelsError(`local models run only on ${NODE}, not on ${nodeId}`, 'invalid')
   }
 
   selectEngine(request: LmEngineSelectRequest) {
     this.check()
+    this.ownNode(request.node_id)
     if (request.backend) {
       if (request.backend === 'auto') delete this.backendChoice[request.engine]
       else this.backendChoice[request.engine] = request.backend
     }
     if (request.detect) {
       this.detectSeq += 1
+      for (const item of this.installed) if (item.deploy?.state === 'failed' && item.engine === request.engine) item.deploy = { state: 'deploying', downloaded: 0 }
       if (this.scenario === 'gpu' && this.vulkanDownloadedAt === null) this.vulkanDownloadedAt = Date.now()
       if (this.scenario === 'mac' && this.mlxDownloadedAt === null) this.mlxDownloadedAt = Date.now()
     }
@@ -347,6 +427,7 @@ export class MockLocalModelsWorld {
 
   setDevice(request: LmDeviceSetRequest) {
     this.check()
+    this.ownNode(request.node_id)
     if (request.enabled !== undefined) this.enabled = request.enabled
     if (request.pool) {
       const target = this.pools().find((item) => item.name === request.pool)
@@ -400,7 +481,7 @@ export class MockLocalModelsWorld {
     const status = this.status()
     const options: LmDeployOption[] = []
     for (const v of VARIANTS.filter((item) => item.catalog === catalogId)) {
-      for (const engine of ENGINE_TABLE.filter((item) => serves(item, v) && (item.view.id !== TEST_ENGINE.id || this.scenario === 'gpu'))) {
+      for (const engine of ENGINE_TABLE.filter((item) => serves(item, v) && (item.view.id !== TEST_ENGINE.id || this.testEngine))) {
         const option: LmDeployOption = {
           engine: engine.view.id, engine_name: engine.view.display_name, app_did: appDid(v), app_id: appId(v), variant: v.variant, format: v.format ?? 'gguf',
           node_id: NODE, fit: fitOn(status.pools, v.need), need_mb: v.need, size_bytes: v.size, engine_download_bytes: 0, unsupported_features: ['web_search'],
@@ -412,7 +493,11 @@ export class MockLocalModelsWorld {
         else if (engine.minOs && osVersionAtLeast(status.os_version, engine.minOs) === false) Object.assign(option, { unavailable: 'os_version', requires: engine.minOs })
         else if (!status.enabled) option.unavailable = 'node_disabled'
         else if (!engineStatus) option.unavailable = 'not_detected'
-        else if (!selected) Object.assign(option, { unavailable: 'engine_unusable', detail: engineStatus.reason ?? engineStatus.backends.find((item) => item.reason)?.reason })
+        else if (!selected) {
+          const lacking = engineStatus.backends.find((item) => item.unavailable)
+          Object.assign(option, { unavailable: lacking?.unavailable ?? 'engine_unusable', ...(lacking?.requires ? { requires: lacking.requires } : {}),
+            detail: lacking?.reason ?? engineStatus.reason ?? engineStatus.backends.find((item) => item.reason)?.reason })
+        }
         else Object.assign(option, { available: true, backend: selected.backend, engine_download_bytes: selected.build_state === 'ready' ? 0 : selected.download_bytes ?? 0 })
         options.push(option)
       }
@@ -537,7 +622,7 @@ export class MockLocalModelsWorld {
     this.finishDownloads()
     const now = Date.now()
     return this.downloads.map((download) => {
-      const percent = Math.min(99, Math.round(((now - download.startedAt) / 4000) * 100))
+      const percent = Math.min(99, Math.round(((now - download.startedAt) / DOWNLOAD_MS) * 100))
       const total = download.variant.size / GB
       return {
         task_id: download.task,
@@ -551,16 +636,76 @@ export class MockLocalModelsWorld {
     })
   }
 
+  /** The download of `did` fails with `message`, keeping what it downloaded for a retry (`apps.install.model_failures`). */
+  failInstall(did: string, message: string) {
+    const download = this.downloads.find((item) => !item.canceled && item.variant === variantOf(did))
+    if (!download) return
+    this.downloads = this.downloads.filter((item) => item !== download)
+    const fraction = Math.min(0.99, (Date.now() - download.startedAt) / DOWNLOAD_MS)
+    this.failures = [{ variant: download.variant, task: download.task, message, fraction, at: Date.now() }, ...this.failures.filter((item) => item.variant !== download.variant)]
+  }
+
+  installFailures(): LocalInstallFailure[] {
+    this.check()
+    return this.failures.map((failure) => ({
+      task_id: failure.task,
+      app_did: appDid(failure.variant),
+      app_id: appName(failure.variant),
+      app_name: failure.variant.show,
+      app_version: '1.0.0',
+      owner_user_id: 'devtest',
+      error: { stage: 'acquire', code: 'ACQUISITION_FAILED', retryable: true, message: failure.message },
+      failed_at: Math.floor(failure.at / 1000),
+      size_bytes: failure.variant.size,
+      downloaded_bytes: Math.round(failure.variant.size * failure.fraction),
+      retryable: true,
+    }))
+  }
+
+  /** `apps.install.retry`: a new task that resumes the download. */
+  retryInstall(taskId: string) {
+    this.check()
+    const failure = this.failures.find((item) => item.task === taskId)
+    if (!failure) throw new MockLocalModelsError(`task ${taskId} is not a failed model install`, 'NOT_FOUND')
+    this.failures = this.failures.filter((item) => item !== failure)
+    const task = `t-model-${++this.taskSeq}`
+    this.downloads.push({ variant: failure.variant, task, startedAt: Date.now() - failure.fraction * DOWNLOAD_MS, canceled: false })
+    return { taskId: task }
+  }
+
+  /** `apps.install.abandon`: the failure goes, with the weights it downloaded. */
+  abandonInstall(taskId: string) {
+    this.check()
+    this.failures = this.failures.filter((item) => item.task !== taskId)
+  }
+
+  /** The next uninstall of `id` (an AppId) fails with `message` and leaves the model installed. */
+  failUninstall(id: string, message: string) {
+    this.uninstallFailures[id] = message
+  }
+
   uninstall(appInstanceId: string) {
     this.check()
     const id = appInstanceId.split('@')[0]
+    const taskId = `t-uninstall-${++this.taskSeq}`
+    const error = this.uninstallFailures[id]
+    delete this.uninstallFailures[id]
+    this.uninstalls.set(taskId, { startedAt: Date.now(), ...(error ? { error } : {}) })
+    if (error) return { taskId }
     this.installed = this.installed.filter((item) => appId(item.variant) !== id)
     for (const other of this.installed) if (other.waitingFor === id) {
       other.waitingFor = undefined
       other.state = 'starting'
       other.startedAt = Date.now()
     }
-    return { taskId: null }
+    return { taskId }
+  }
+
+  taskResult(taskId: string): LocalTaskResult {
+    const task = this.uninstalls.get(taskId)
+    if (!task) throw new MockLocalModelsError(`task ${taskId} not found`, 'NOT_FOUND')
+    if (Date.now() - task.startedAt < UNINSTALL_MS) return { state: 'running' }
+    return task.error ? { state: 'failed', error: task.error } : { state: 'succeeded' }
   }
 }
 

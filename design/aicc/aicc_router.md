@@ -605,7 +605,7 @@ function route(request: AICCRequest, caller: Caller): RouteDecision {
 
 ### 9.2 失败处理顺序与触发条件
 
-1. **同一精确模型重试。** 连接中断、timeout、5xx、无效或不完整响应等可能由偶发抖动造成的错误，对当前 exact model 重试 1 次；存在合法 `Retry-After` 时遵循它，但单次等待最多 2 秒。
+1. **同一精确模型重试。** 连接中断、timeout、5xx、无效或不完整响应等可能由偶发抖动造成的错误，对当前 exact model 重试 1 次；存在合法 `Retry-After` 时等它要求的时间。两种情况马上重试也过不去，不在同一个模型上重试，直接进入第 3 步：`Retry-After` 大于 2 秒（`MAX_SAME_MODEL_RETRY_DELAY`）；`provider_code` 是 `insufficient_memory` 或 `model_load_timeout`（模型放不进内存，或者加载超出了请求的时间预算，例如本地模型）。这是通用规则，不按 Provider 区分。
 2. **恢复同一 Provider。** Provider 拒绝了动态登录的凭证时，可以重新登录一次再试。Provider、模型和配置都没有变，不属于换模型。
 3. **按用途的“不可用时”策略换一次。** 仍然失败、属于下列触发类别、请求是按用途路由的（§9.3 规则 1），且该用途的 `on_unavailable` 不是 `none`、请求没有带 `policy.no_fallback`，才按策略算一个备选并执行。触发类别（实现：`execution/mod.rs` 的 `unavailable_trigger`，trace 与事件里的 `reason`）：
    - 重试后仍 timeout（`timeout`）、5xx 或连接失败（`provider_unavailable`）；
@@ -847,7 +847,7 @@ llm.chat
 | `local_first` | 本地优先，没有接入本地模型时用云端（默认 local 0.7、cost 0.3）。 | 隐私、离线、边缘计算。 |
 | `strict_local` | 只允许本地 Provider（策略硬过滤），池内按 balanced 权重。 | 高隐私任务。 |
 
-profile 权重字段为 `cost`、`quality`、`preference`、`cache`、`local`，可通过管理员路由策略 `scheduler_profiles` 覆盖；不再有 `latency`、`reliability` 分量。`cost_first` 已删除，请求侧 `RoutePolicy.profile` 只接受 `fast`（→ `latency_first`）、`balanced`、`quality`（→ `quality_first`），`cheap` 会被拒绝。
+每个用途的 profile 来自逻辑树（`scheduler_profile`），管理员可以在用途表里按用途改（§11.1）。profile 权重字段为 `cost`、`quality`、`preference`、`cache`、`local`，可通过管理员路由策略 `scheduler_profiles` 覆盖；不再有 `latency`、`reliability` 分量。`cost_first` 已删除，请求侧 `RoutePolicy.profile` 只接受 `fast`（→ `latency_first`）、`balanced`、`quality`（→ `quality_first`），`cheap` 会被拒绝。
 
 ### 10.6 成本模型需求
 
@@ -951,6 +951,8 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 写入时校验（`routing.usecase.set`、`routing.groups.create` / `.update`）：用途必须存在；模型必须在某个库存里、API 类型与用途一致、满足用途自身的硬要求（`min_line`、tool call、上下文等；`llm.fallback` 不检查）、对写入者可见；`locked` 和 `enabled` 只能写在管理员层。
 
+管理员层还可以给用途选**调度 profile**（§10.5，2026-12-04）：`routing.usecase.set {target: "zone", usecase, profile}`，`profile` 是五个 profile 之一，可写成 `"local_first"` 或 `{"value": "strict_local", "locked": true}`；`clear: ["profile"]` 回到逻辑树给的 profile。它不在 `usecases` 里，存为 `logical_tree` 里用途节点的 `policy.profile`（嵌套写法 `{"llm": {"children": {"code": {"policy": {"profile": …}}}}}`），也就是 §12.4 的目录节点策略，合并顺序和锁的规则不变：与更上层锁定的 profile 冲突时返回 `policy_denied`。其他 target 带 `profile` 或 `clear: ["profile"]` 时返回 `invalid_request`。profile 只决定默认展开（§10.4）的排序：某层给用途选了模型时这个模型不经过评分，`local_first` 对它不起作用；`strict_local` 是硬过滤（§10.3），各层选的非本地模型也被跳过（用途表标 `unsuitable`，`skipped_models` 的原因是 `local_provider_required`），回到只含本地 Provider 的默认展开。锁定的 profile 请求不能改（§12.3）；没锁时请求的 `profile` 照样生效，包括把 `strict_local` 换成别的。
+
 字段只是配置，不保证资源存在。所选模型后来不在库存里、对调用者不可见、或不再满足用途要求时，配置保留，这一格跟随下一层；用途表在该层标出原因（`model_state`：`missing` / `not_permitted` / `unsuitable`），trace 的 `usecase.skipped_models` 记录被跳过的模型。管理员层选的模型离开所有库存时记一次事件 `usecase_model_missing`，回来时记 `usecase_model_recovered`。系统不把配置迁移到别的模型。
 
 用途本身也可能被订阅更新删除或改名（整棵树一起更新）。各层里引用它的设置同样保留，不删除，请求不再使用；`routing.usecases` 在表尾为它给出一行（`removed: true`，`coverage_reason: usecase_removed`，`layers` 列出各层保留的值），用途卡片标“这个用途已不存在”。这一行只能清除（`routing.usecase.set` 只带 `clear`），其余写入报 `unknown usecase`。管理员层引用的用途不在树里时记一次事件 `usecase_removed`，回来时记 `usecase_restored`。
@@ -1030,7 +1032,7 @@ resolve(用途 U, 调用者 C, 请求 R):
 | 方法 | 谁能调 | 说明 |
 |---|---|---|
 | `routing.usecases` | 所有能使用 AI 的用户 | 一个视角下的用途表。`view`：`self`（默认，对调用者生效的表）/ `zone`（管理员层，需管理员）/ `group:<id>`（自己的某个组生效时）/ `app:<app_id>`（自己给这个 App 绑的组生效时）；管理员可加 `without_provider`（§11.4）。返回 `view`、`revision`（写这个视角的层时要带的版本：`zone` 是 settings revision，`self` 是用户层版本，没有时为 0，组视角是组的版本）、`settings_revision`、`fallback_llm_enabled`、`can_edit`、`rows`。 |
-| `routing.usecase.set` | 管理员写 `zone`；用户写 `user` 和自己的 `group:<id>` | `{target, usecase, model?, on_unavailable?, enabled?, clear?: ["model" \| "on_unavailable"], revision}` → `{ok, revision}`。版本不符返回 `settings_revision_conflict`；校验见 §11.1。改管理员层记事件 `usecase_updated`。 |
+| `routing.usecase.set` | 管理员写 `zone`；用户写 `user` 和自己的 `group:<id>` | `{target, usecase, model?, on_unavailable?, enabled?, profile?, clear?: ["model" \| "on_unavailable" \| "profile"], revision}` → `{ok, revision}`。`profile` 只用于 `zone`（§11.1）。版本不符返回 `settings_revision_conflict`；校验见 §11.1。改管理员层记事件 `usecase_updated`。 |
 | `routing.groups.list` / `.create` / `.update` / `.delete` | 用户本人 | 只能看、改自己的组；`update`、`delete` 带 `version`。 |
 | `routing.bindings.list` / `.set` / `.remove` | 用户和管理员 | 用户管理自己的 App 绑定、查看自己的用户绑定。管理员可查看和更改用户分配（§12.2）。 |
 | `provider.update` | 管理员 | `marked_faulty`（§9.6）。 |
@@ -1038,7 +1040,7 @@ resolve(用途 U, 调用者 C, 请求 R):
 | `routing.preview` | 可选 `view`，取值与 `routing.usecases` 相同 | 每个路径的选中模型与 trace。高级视图按所选策略组或应用的生效层求值，默认使用 `self`。 |
 | `routing.get` / `routing.update` | 管理员 | 管理员的 `provider_weights` 与 `routing_commands`（§12.4）。 |
 
-用途表的每一行（`UsecaseRow`）包括：`usecase`、`api_type`；当前模型 `model` 及来源 `model_source`（`default` / `zone` / `user` / `group:<id>` / `fallback_llm`）；`on_unavailable` 及来源；两格是否被锁；每层的值 `layers[]`（含 `model_state`：`available` / `missing` / `not_permitted` / `unsuitable`）；“不可用时会换到谁” `fallback_to`（假设当前模型的 Provider 不可用时算出来），或算不出时的 `fallback_note`（`no_known_cheaper_model` / `no_other_model` / 错误原文）；覆盖状态 `coverage` 与原因 `coverage_reason`；管理员还能看到路由错误原文 `detail`。另有一行 `llm.fallback`，`enabled` 表示兜底 LLM 是否打开。
+用途表的每一行（`UsecaseRow`）包括：`usecase`、`api_type`；当前模型 `model` 及来源 `model_source`（`default` / `zone` / `user` / `group:<id>` / `fallback_llm`）；`on_unavailable` 及来源；两格是否被锁；默认展开用的调度 profile `profile`、来源 `profile_source`（`default` 是逻辑树，`zone` 是管理员策略）和 `profile_locked`；每层的值 `layers[]`（含 `model_state`：`available` / `missing` / `not_permitted` / `unsuitable`）；“不可用时会换到谁” `fallback_to`（假设当前模型的 Provider 不可用时算出来），或算不出时的 `fallback_note`（`no_known_cheaper_model` / `no_other_model` / 错误原文）；覆盖状态 `coverage` 与原因 `coverage_reason`；管理员还能看到路由错误原文 `detail`。另有一行 `llm.fallback`，`enabled` 表示兜底 LLM 是否打开。
 
 共享类型在 `buckyos-api/src/aicc_routing.rs`。CLI 是 websdk `cli/modules/ai.ts` 的 `buckyos ai routing`、`buckyos ai usecase set`、`buckyos ai routing-group …`，参数以 `--help` 为准。
 
@@ -1078,6 +1080,8 @@ resolve(用途 U, 调用者 C, 请求 R):
 - `provider_weights`、`global_exact_model_weights`、`logical_tree` 里的 `items` / `item_overrides` / `exact_model_weights`：见 §6.5、§10.4；
 - `routing_commands`：路由调整命令（`routing.update`）；
 - `policy`：Zone 的路由策略（`profile`、`scheduler_profiles`、`local_only`、Provider 允许/屏蔽列表、`max_estimated_cost`、`explain`）。
+
+用途节点策略里的 `profile` 另有 `routing.usecase.set {target: "zone", profile}` 单独改（§11.1），AI Center 在 Zone 默认视角的用途编辑里提供。
 
 不可覆盖的值用字段级 lock 表达：
 
