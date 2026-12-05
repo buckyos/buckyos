@@ -184,10 +184,10 @@ test.describe('MSG 单聊', () => {
     await expect.poll(() => isFriend(them.page, mine.did), { timeout: 120_000, message: '对端看到双方是好友' }).toBe(true)
     await openChat(me.page, theirs.did)
     await openChat(them.page, mine.did)
-    const hello = rt.name('MSG-01.1 你好')
+    const hello = rt.name('MSG-01.1 Hello')
     const there = await sendAndSee(me.page, them.page, hello)
     rt.timing('好友之间第一条消息', there.ms)
-    const back = await sendAndSee(them.page, me.page, rt.name('MSG-01.1 回复'))
+    const back = await sendAndSee(them.page, me.page, rt.name('MSG-01.1 Reply'))
     rt.timing('好友之间的回复', back.ms)
     await rt.shot(me.page, '本端会话')
     await rt.shot(them.page, '对端会话')
@@ -203,7 +203,7 @@ test.describe('MSG 单聊', () => {
     expect(await isFriend(me.page, theirs.did), '加好友对话框里显示已是好友').toBe(true)
     await openChat(me.page, theirs.did)
     await openChat(other.page, (await identityOf(me)).did)
-    const out = await sendAndSee(me.page, other.page, rt.name('MSG-01.2 同 Zone'))
+    const out = await sendAndSee(me.page, other.page, rt.name('MSG-01.2 same Zone'))
     rt.timing('同 Zone 用户之间的消息', out.ms)
   })
 
@@ -261,7 +261,7 @@ test.describe('MSG 单聊', () => {
     // 对端退出：关掉它的浏览器上下文，等于用户不在线
     await pair.them.context.close()
     await openChat(pair.me.page, pair.theirs.did)
-    const texts = [rt.name('MSG-02.2 离线时的第一条'), rt.name('MSG-02.2 离线时的第二条')]
+    const texts = [rt.name('MSG-02.2 first while offline'), rt.name('MSG-02.2 离线时的第二条')]
     for (const text of texts) {
       const out = await sendMessage(pair.me.page, text)
       await rt.note('发出时的状态', `${text}：${await out.message.getByTestId('delivery-status').first().getAttribute('data-status')}`)
@@ -321,8 +321,8 @@ test.describe('MSG 单聊', () => {
     test.setTimeout(3_600_000)
     if (rt.isPhone) rt.notApplicable('这个用例在桌面浏览器上执行（手机上没有「下载」，取不回原件比对）')
     const files = [
-      'S-DOC/pdf/text.pdf', 'S-DOC/office/report-cn.docx', 'S-DOC/office/sales.xlsx', 'S-DOC/office/slides-cn.pptx',
-      'S-DOC/archive/中文文件名.zip', 'S-DOC/archive/bundle.7z', 'S-DOC/archive/bundle.tar.gz',
+      'S-DOC/pdf/text.pdf', 'S-DOC/office/report-en.docx', 'S-DOC/office/sales.xlsx', 'S-DOC/office/slides-en.pptx',
+      'S-DOC/archive/中文文件名.zip', 'S-DOC/archive/日本語ファイル名.zip', 'S-DOC/archive/bundle.7z', 'S-DOC/archive/bundle.tar.gz',
     ].map(path => rt.sample(path))
     const pair = await signInPair(rt)
     await needFriends(rt, pair)
@@ -353,7 +353,7 @@ test.describe('MSG 单聊', () => {
     await openChat(pair.me.page, pair.theirs.did)
     await openChat(pair.them.page, pair.mine.did)
     const requests = watchContentRequests(pair.them.page)
-    const text = rt.name('MSG-03.4 大文件')
+    const text = rt.name('MSG-03.4 big file')
 
     await attachFiles(pair.me.page, [file])
     await composer(pair.me.page).locator('textarea').fill(text)
@@ -407,13 +407,13 @@ test.describe('MSG 单聊', () => {
     await openChat(pair.them.page, pair.mine.did)
     const requests = watchContentRequests(pair.them.page)
 
-    const withImage = await sendAndSee(pair.me.page, pair.them.page, rt.name('MSG-04.1 图片'), [image])
+    const withImage = await sendAndSee(pair.me.page, pair.them.page, rt.name('MSG-04.1 photo'), [image])
     await expectImageShown(withImage.received.getByRole('img', { name: basename(image), exact: true }))
     expect(requests.count(), '图片不用点就取回了内容').toBeGreaterThan(0)
 
     const before = requests.count()
-    const withVideo = await sendAndSee(pair.me.page, pair.them.page, rt.name('MSG-04.1 视频'), [video])
-    const withFile = await sendAndSee(pair.me.page, pair.them.page, rt.name('MSG-04.1 文件'), [document])
+    const withVideo = await sendAndSee(pair.me.page, pair.them.page, rt.name('MSG-04.1 video'), [video])
+    const withFile = await sendAndSee(pair.me.page, pair.them.page, rt.name('MSG-04.1 file'), [document])
     const tile = withVideo.received.getByTestId('attachment-video')
     const card = withFile.received.getByTestId('attachment-file')
     await expect(tile).toBeVisible({ timeout: 120_000 })
@@ -442,7 +442,7 @@ test.describe('MSG 单聊', () => {
     if (await isFriend(me.page, theirs.did)) rt.notRun(`${theirs.name} 已经是 ${mine.name} 的好友，换一个没有关系的账号`)
     const requests = watchContentRequests(me.page)
     await openChat(stranger.page, mine.did)
-    const text = rt.name('MSG-04.3 陌生人的图片')
+    const text = rt.name('MSG-04.3 photo from a stranger')
     await sendMessage(stranger.page, text, [rt.sample('S-MEDIA/image/photo.jpg')])
     await openRequest(me.page, theirs.name)
     const received = (await waitForMessage(me.page, text, 300_000)).message
@@ -466,7 +466,7 @@ test.describe('MSG 群聊', () => {
     const ownerId = await identityOf(owner)
     const oneId = await identityOf(one)
     const twoId = await identityOf(two)
-    const name = rt.name('MSG-10.1 群')
+    const name = rt.name('MSG-10.1 group')
     await createGroup(owner.page, name, [{ query: oneId.did, name: oneId.name }, { query: twoId.did, name: twoId.name }])
     const panel = await openGroupPanel(owner.page, name)
     await expect(memberRow(panel, ownerId.name), '创建的人是群主').toHaveAttribute('data-role', 'owner')
@@ -474,7 +474,7 @@ test.describe('MSG 群聊', () => {
     await expect(memberRow(panel, twoId.name)).toHaveCount(1)
     await rt.shot(owner.page, '群成员')
     await owner.page.keyboard.press('Escape')
-    const text = rt.name('MSG-10.1 群主的第一条')
+    const text = rt.name('MSG-10.1 first message from the owner')
     await sendMessage(owner.page, text)
     for (const member of [one, two]) {
       await openGroupChat(member.page, name)
@@ -486,8 +486,8 @@ test.describe('MSG 群聊', () => {
   test('MSG-11.1 按 DID 和邀请链接找到另一个 Zone 上的群，看到介绍和加入方式', async ({ rt }) => {
     const pair = await signInPair(rt)
     needCrossZone(rt, pair.peer, '找另一个 Zone 上的群')
-    const name = rt.name('MSG-11.1 群')
-    const description = rt.name('MSG-11.1 群的介绍')
+    const name = rt.name('MSG-11.1 週末ハイキング')
+    const description = rt.name('MSG-11.1 週末に近くの山を歩くグループです')
     const member = await rt.signIn('user1')
     const memberId = await identityOf(member)
     await createGroup(pair.me.page, name, [{ query: memberId.did, name: memberId.name }])
@@ -515,7 +515,7 @@ test.describe('MSG 群聊', () => {
     const member = await rt.signIn('user1')
     const joiner = await rt.signIn('user2')
     const memberId = await identityOf(member)
-    const name = rt.name('MSG-12.1 群')
+    const name = rt.name('MSG-12.1 group')
     await createGroup(owner.page, name, [{ query: memberId.did, name: memberId.name }])
     await editGroupInfo(owner.page, name, { historyBeforeJoin: 5 })
     await owner.page.keyboard.press('Escape')
@@ -537,7 +537,7 @@ test.describe('MSG 群聊', () => {
     const seen = (await messageTexts(joiner.page)).filter(text => text.startsWith(tag))
     expect(seen, '看到群设置允许的最近 5 条').toEqual(history.slice(3))
     await rt.shot(joiner.page, '新成员看到的历史')
-    const after = rt.name('MSG-12.1 入群后')
+    const after = rt.name('MSG-12.1 after joining')
     await sendMessage(joiner.page, after)
     await waitForMessage(owner.page, after)
   })
@@ -547,7 +547,7 @@ test.describe('MSG 群聊', () => {
     needCrossZone(rt, pair.peer, '加入另一个 Zone 上的群')
     const member = await rt.signIn('user1')
     const memberId = await identityOf(member)
-    const name = rt.name('MSG-13.1 群')
+    const name = rt.name('MSG-13.1 group')
     await createGroup(pair.me.page, name, [{ query: memberId.did, name: memberId.name }])
     await editGroupInfo(pair.me.page, name, { historyBeforeJoin: 3 })
     await pair.me.page.keyboard.press('Escape')
@@ -579,9 +579,9 @@ test.describe('MSG 群聊', () => {
     const pair = await signInPair(rt)
     needCrossZone(rt, pair.peer, '邀请另一个 Zone 的好友')
     await needFriends(rt, pair)
-    const name = rt.name('MSG-13.2 群')
+    const name = rt.name('MSG-13.2 group')
     await createGroup(pair.me.page, name, [{ query: pair.theirs.did, name: pair.theirs.name }])
-    const text = rt.name('MSG-13.2 邀请后的消息')
+    const text = rt.name('MSG-13.2 message after the invite')
     await sendMessage(pair.me.page, text)
     await acceptGroupInvitation(pair.them.page, name, 300_000)
     const accepted = Date.now()
@@ -649,7 +649,7 @@ test.describe('MSG 群聊', () => {
     const g = await groupWithPeer(rt, 'MSG-15.1 群')
 
     // 对端（另一个 Zone 的成员）发，发完退出
-    const fromPeer = rt.name('MSG-15.1 对端发的附件')
+    const fromPeer = rt.name('MSG-15.1 attachment from the peer')
     await sendMessage(g.them.page, fromPeer, [image, pdf])
     await g.them.context.close()
     for (const [page, label] of [[g.me.page, '群主'], [g.third.page, '第三人']] as const) {
@@ -659,7 +659,7 @@ test.describe('MSG 群聊', () => {
     }
 
     // 群主发，对端重新登录后打开
-    const fromOwner = rt.name('MSG-15.1 群主发的附件')
+    const fromOwner = rt.name('MSG-15.1 attachment from the group owner')
     await sendMessage(g.me.page, fromOwner, [pdf])
     const back = await rt.signIn(g.peer.role, { zone: g.peer.zone })
     await openGroupChat(back.page, g.name)
@@ -675,7 +675,7 @@ test.describe('MSG 群聊', () => {
     const top = rt.sample('S-DOC/folder/readme.txt')
     const nested = rt.sample('S-DOC/folder/sub/notes.txt')
     const g = await groupWithPeer(rt, 'MSG-16.1 群')
-    const text = rt.name('MSG-16.1 文件夹')
+    const text = rt.name('MSG-16.1 folder')
     await attachFolder(g.me.page, folder)
     await sendMessage(g.me.page, text, [], { timeout: 900_000 })
     const failures: string[] = []
@@ -708,7 +708,7 @@ test.describe('MSG 群聊', () => {
     const oneId = await identityOf(one)
     const twoId = await identityOf(two)
     await openChat(owner.page, oneId.did)
-    const text = rt.name('MSG-17.1 大附件')
+    const text = rt.name('MSG-17.1 big attachment')
     const sent = await sendMessage(owner.page, text, [file], { timeout: 3 * 3_600_000 })
     await owner.page.waitForTimeout(30_000)
     const before = await diskUsedGb(owner.page)
@@ -734,7 +734,7 @@ test.describe('MSG 群聊', () => {
     const memberSession = await rt.signIn('user1')
     const zoneHost = new URL(owner.origin).host
     const appOrigin = `https://buckyos-systest.${zoneHost}`
-    const name = rt.name('MSG-20.1 客服群')
+    const name = rt.name('MSG-20.1 support group')
 
     // 应用自己的页面：等于从桌面打开「系统测试」应用
     const app = await owner.context.newPage()
@@ -796,10 +796,10 @@ test.describe('MSG 群聊', () => {
     await expect(broken.getByTestId('group-panel-unavailable').or(broken.locator('[data-testid="group-panel-frame"][data-state="error"]')).first(), '面板显示不可用').toBeVisible({ timeout: 90_000 })
     await rt.shot(owner.page, '面板出故障')
     await owner.page.keyboard.press('Escape')
-    const text = rt.name('MSG-20.1 面板坏了照常聊天')
+    const text = rt.name('MSG-20.1 chat still works with the panel broken')
     await sendMessage(owner.page, text)
     await waitForMessage(memberSession.page, text)
-    const reply = rt.name('MSG-20.1 成员回复')
+    const reply = rt.name('MSG-20.1 member reply')
     await sendMessage(memberSession.page, reply)
     await waitForMessage(owner.page, reply)
     await owner.page.unroute(`${appOrigin}/**`)

@@ -15,18 +15,20 @@ export const WS_SAMPLES = {
   photo: 'S-MEDIA/image/landscape.jpg',
   /** S-MEDIA：一张带透明的 png */
   png: 'S-MEDIA/image/screenshot.png',
-  /** S-DOC：文字版 PDF，10 页以内，带中文、图片和一张表格 */
-  pdf: 'S-DOC/pdf/text-cn.pdf',
-  /** S-DOC：Word，带标题、正文、列表、一张表格和一张图片，中文 */
-  docx: 'S-DOC/office/report-cn.docx',
+  /** S-DOC：文字版 PDF，10 页以内，英文，带图片和一张表格 */
+  pdf: 'S-DOC/pdf/text-en.pdf',
+  /** S-DOC：Word，带标题、正文、列表、一张表格和一张图片，英文 */
+  docx: 'S-DOC/office/report-en.docx',
   /** S-DOC：PPT，5 页以上，带标题页、图片页和表格页 */
-  pptx: 'S-DOC/office/slides-cn.pptx',
+  pptx: 'S-DOC/office/slides-en.pptx',
+  /** S-DOC：中文的同一份 PPT，打印时看中文（WS-04.2） */
+  pptxCn: 'S-DOC/office/slides-cn.pptx',
   /** S-DOC：Excel，一个工作表，表头一行、20 行以上，有文本、数字、日期列 */
   xlsx: 'S-DOC/office/sales.xlsx',
   /** S-DOC：csv，UTF-8，表头一行、20 行以上 */
   csv: 'S-DOC/text/sales.csv',
   /** S-DOC：Markdown，带标题、列表、代码块和一张表格 */
-  md: 'S-DOC/text/notes-cn.md',
+  md: 'S-DOC/text/notes-en.md',
   /** S-DOC：一个真实的 .docx 截掉后半截（开头仍是 zip，内容不完整），导入应当失败 */
   brokenDocx: 'S-DOC/office/broken.docx',
 } as const

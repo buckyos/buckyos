@@ -111,7 +111,7 @@ test('SYS-01.1 设头像和简介，公开主页上看到的一致', async ({ rt
   await expect(root.getByTestId('self-profile-save-status')).toHaveText(T('Profile saved.', '资料已保存。'), { timeout: 60_000 })
 
   // 简介：「简介」→ 在弹出的输入框里写一句
-  const bio = `RTP 简介 ${rt.tag}`
+  const bio = `RTP bio ${rt.tag}`
   const asked = nextNativeDialog(them.page, bio)
   await root.getByRole('button', { name: T('Bio', '简介') }).click()
   await asked
@@ -256,7 +256,7 @@ test('SYS-05.1 管理员删除用户：不能再登录，数据按说明保留',
   const them = await signInWith(rt, user)
   const mine = await openUsersAgents(them.page)
   await openSelf(mine, user.user)
-  const bio = `RTP 删除前的简介 ${rt.tag}`
+  const bio = `RTP bio before deletion ${rt.tag}`
   const asked = nextNativeDialog(them.page, bio)
   await mine.getByRole('button', { name: T('Bio', '简介') }).click()
   await asked
@@ -398,7 +398,7 @@ test('SYS-09.1 用户组的成员里能选联系人组', async ({ rt }) => {
   const me = await rt.signIn('owner')
   const friend = await identityOf(await rt.signIn('user1'))
   const net = await openMyNetwork(me.page)
-  const collection = `RTP 联系人组 ${rt.tag}`
+  const collection = `RTP contact group ${rt.tag}`
   await createCollection(net, collection, [friend.name])
   await rt.shot(me.page, '我的网络里的联系人组')
 
@@ -428,7 +428,7 @@ test('SYS-10.1 联系人：加好友、分组、解除好友、删除，MessageH
 
   // 分组：A 把 B 放进一个分组
   const net = await openMyNetwork(sa.page)
-  const collection = `RTP 分组 ${rt.tag}`
+  const collection = `RTP グループ ${rt.tag}`
   await createCollection(net, collection, [b.displayName])
   await rt.shot(sa.page, 'A 的分组')
 
@@ -538,7 +538,7 @@ test('SYS-20.1 停止应用：谁都打不开，数据保留；重新启动后�
   const me = await rt.signIn('owner')
   const { detail, url } = await installedApp(rt, me, SAMPLE.script, 'SYS-25.1')
   const page = await openLianliankan(me, url)
-  const name = `RTP 停止前 ${rt.tag}`
+  const name = `RTP before stopping ${rt.tag}`
   await page.getByTestId('llk-name-input').fill(name)
   await page.getByTestId('llk-name-save').click()
   await expect(page.getByTestId('llk-player')).toHaveText(name)
@@ -567,7 +567,7 @@ test('SYS-21.1 删除应用并保留数据，重装后数据还在', async ({ rt
   const file = rt.sample(SAMPLE.script.file)
   const { url } = await installedApp(rt, me, SAMPLE.script, 'SYS-25.1')
   const page = await openLianliankan(me, url)
-  const name = `RTP 删除前 ${rt.tag}`
+  const name = `RTP before deletion ${rt.tag}`
   await page.getByTestId('llk-name-input').fill(name)
   await page.getByTestId('llk-name-save').click()
   await expect(page.getByTestId('llk-player')).toHaveText(name)
@@ -592,7 +592,7 @@ test('SYS-21.2 删除应用并删除数据，重装后是空的', async ({ rt })
   const file = rt.sample(SAMPLE.script.file)
   const { url } = await installedApp(rt, me, SAMPLE.script, 'SYS-25.1')
   const page = await openLianliankan(me, url)
-  await page.getByTestId('llk-name-input').fill(`RTP 删除数据前 ${rt.tag}`)
+  await page.getByTestId('llk-name-input').fill(`RTP before data deletion ${rt.tag}`)
   await page.getByTestId('llk-name-save').click()
   await page.close()
 

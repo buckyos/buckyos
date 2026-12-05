@@ -6,6 +6,8 @@
  * 文件里的顺序有意义（workers 为 1，按顺序执行）：AI-01、AI-02、AI-06、AI-14 的问答和 AI-01.9 的统计
  * 在前，AI-03 添加 Provider 在后（计划 §8.2：AI-01、AI-02 只用 SN 提供的 AI）。
  *
+ * 提问英文为主，有几条有意用中文、日文（environment.md §2.8）；AI-11.1 按这个 Zone 的内容语言（release.env.json 的 lang）问。
+ *
  * Agent 的回答是真实模型的输出：不比对原文，只看回答到了没有、带没带预设的事实，全文存证据，对不对由人看（rt.review）。
  * AI Center 里读的都是界面上看得到的内容；判定“用到了哪些必备用途”读的是「用量 › 路由 Trace 审计」。
  */
@@ -27,11 +29,8 @@ import {
   type AskOptions,
   type ChatScope,
 } from '../lib/agent.ts'
-import { accountOf, hasAccount, runEnv, zoneKey, zoneOf, type Role } from '../lib/env.ts'
+import { accountOf, hasAccount, inZoneLang, runEnv, weatherCity, zoneKey, zoneOf, type Role } from '../lib/env.ts'
 import { expect, openApp, test, type Rt, type Session } from '../lib/rt.ts'
-
-const [cityZh, cityEn] = (process.env.RTP_WEATHER_CITY || '东京/Tokyo').split('/')
-const cityRe = new RegExp(`${cityZh}${cityEn ? `|${cityEn}` : ''}`, 'i')
 
 // ─── 公共步骤 ────────────────────────────────────────────────────────────────
 
@@ -69,6 +68,10 @@ function reviewWorking(rt: Rt, answer: AgentReply, what: string) {
 
 /** 文字里汉字的个数 */
 const hanCount = (text: string) => (text.match(/\p{Script=Han}/gu) ?? []).length
+/** 文字里平假名、片假名的个数（日文才有） */
+const kanaCount = (text: string) => (text.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu) ?? []).length
+/** 英文单词的个数 */
+const wordCount = (text: string) => (text.match(/[A-Za-z]+(?:'[A-Za-z]+)?/g) ?? []).length
 /** 文字里拉丁字母占字母和汉字的比例 */
 function latinShare(text: string): number {
   const latin = (text.match(/[A-Za-z]/g) ?? []).length
@@ -117,13 +120,17 @@ async function allApps(page: Page): Promise<string[]> {
 test('AI-11.1 问今天和明天的天气', async ({ rt }) => {
   test.setTimeout(30 * 60_000)
   rt.covers('AI-01')
-  const c = await agentChat(rt, '天气')
-  const question = `${cityZh}今天和明天的天气怎么样？`
+  const c = await agentChat(rt, 'Weather')
+  const question = inZoneLang({
+    en: `What's the weather in ${weatherCity.en} today and tomorrow?`,
+    zh: `${weatherCity.zh}今天和明天的天气怎么样？`,
+    ja: `${weatherCity.ja}の今日と明日の天気を教えてください。`,
+  })
   const today = new Date()
   await rt.note('提问时的日期', `执行用例的电脑上：${today.toLocaleString('zh-CN')}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）`)
   const answer = await ask(rt, c, '问天气', question)
   expectAnswered(answer, '问天气')
-  expect(answer.text, '回答里应当提到所问的城市').toMatch(cityRe)
+  expect(answer.text, '回答里应当提到所问的城市').toMatch(weatherCity.re)
   expect(answer.text, '回答里应当分别说到今天和明天').toMatch(/明天|明日|tomorrow/i)
   rt.review('回答的地点、今天和明天的日期是否与问题一致（对照一个公开的天气网站）')
   reviewWorking(rt, answer, '问天气')
@@ -131,22 +138,22 @@ test('AI-11.1 问今天和明天的天气', async ({ rt }) => {
 
 test('AI-01.1 闲聊几轮、快问快答', async ({ rt }) => {
   test.setTimeout(30 * 60_000)
-  const c = await agentChat(rt, '闲聊')
-  const first = await ask(rt, c, '推荐家常菜', '我周末想在家做一顿简单的晚饭，给我推荐三道家常菜，每道一句话说明。')
+  const c = await agentChat(rt, 'Small talk')
+  const first = await ask(rt, c, '推荐家常菜', 'I want to cook a simple dinner at home this weekend. Suggest three easy home-style dishes, one sentence each.')
   expectAnswered(first, '推荐家常菜')
-  const second = await ask(rt, c, '追问第二道菜', '第二道菜需要准备哪些食材？')
+  const second = await ask(rt, c, '追问第二道菜', 'What ingredients do I need for the second dish?')
   expectAnswered(second, '追问第二道菜')
-  const quick = await ask(rt, c, '快问快答', '一句话回答：1 公里等于多少米？')
+  const quick = await ask(rt, c, '快问快答', 'Answer in one sentence: how many meters are in a kilometer?')
   expectAnswered(quick, '快问快答')
-  expect(quick.text).toMatch(/1\s*,?000|一千/)
+  expect(quick.text).toMatch(/1\s*,?000|one thousand|一千/i)
   rt.timing('快问快答：提问到回答', quick.ms)
   rt.review('第二个回答说的是第一次推荐里的第二道菜（Agent 记得上文）；三次回答都通顺、切题')
 })
 
 test('AI-01.2 联网调研一个问题，给出来源', async ({ rt }) => {
   test.setTimeout(40 * 60_000)
-  const c = await agentChat(rt, '调研')
-  const question = '请联网查一下 Rust 编程语言目前最新的稳定版本号和它的发布日期，回答里给出你查到的来源链接。'
+  const c = await agentChat(rt, 'Research')
+  const question = 'Search the web for the latest stable version of the Rust programming language and its release date. Include links to the sources you found.'
   const answer = await ask(rt, c, '联网调研', question, { timeout: 30 * 60_000, waitWork: true })
   expectAnswered(answer, '联网调研')
   expect(answer.text, '回答里应当有版本号').toMatch(/1\.\d{2,}/)
@@ -158,20 +165,22 @@ test('AI-01.2 联网调研一个问题，给出来源', async ({ rt }) => {
 test('AI-01.4 写短文、翻译、给长文做摘要', async ({ rt }) => {
   test.setTimeout(40 * 60_000)
   const article = rt.sample('S-LLM/text/long_article.md')
-  const c = await agentChat(rt, '写作')
-  const essay = await ask(rt, c, '写短文', '写一篇 300 字左右的短文，介绍在阳台上种薄荷的要点。')
+  const c = await agentChat(rt, 'Writing')
+  // 英文写，中文翻，日文摘要
+  const essay = await ask(rt, c, '写短文', 'Write a short piece of about 200 words on the essentials of growing mint on a balcony.')
   expectAnswered(essay, '写短文')
-  expect(hanCount(essay.text), '短文的长度应当在 300 字上下').toBeGreaterThan(150)
-  const english = await ask(rt, c, '翻译', '把上面这篇短文翻译成英文。')
-  expectAnswered(english, '翻译')
-  expect(latinShare(english.text), '译文应当主要是英文').toBeGreaterThan(0.6)
-  expect(english.text).toMatch(/mint/i)
+  expect(wordCount(essay.text), '短文的长度应当在 200 词上下').toBeGreaterThan(100)
+  const chinese = await ask(rt, c, '翻译', '把上面这篇短文翻译成中文。')
+  expectAnswered(chinese, '翻译')
+  expect(latinShare(chinese.text), '译文应当主要是中文').toBeLessThan(0.4)
+  expect(chinese.text).toMatch(/薄荷/)
   const source = readFileSync(article, 'utf8')
-  const summary = await ask(rt, c, '长文摘要', '给附件这篇长文写一段 200 字以内的中文摘要。', { attach: [article], timeout: 20 * 60_000 })
+  const summary = await ask(rt, c, '长文摘要', '添付の長い記事を、日本語で200字以内に要約してください。', { attach: [article], timeout: 20 * 60_000 })
   expectAnswered(summary, '长文摘要')
-  expect(hanCount(summary.text), '摘要应当远短于原文').toBeLessThan(hanCount(source) / 5)
-  expect(summary.text, '摘要应当讲到原文的主题（系统默认服务）').toMatch(/服务/)
-  rt.review('短文切题、通顺；译文忠实；摘要抓住了原文要点（默认运行的系统服务各做什么），没有编造')
+  expect(kanaCount(summary.text), '摘要应当是日文').toBeGreaterThan(20)
+  expect(summary.text.length, '摘要应当远短于原文').toBeLessThan(source.length / 10)
+  expect(summary.text, '摘要应当讲到原文的主题（系统默认服务）').toMatch(/サービス|service/i)
+  rt.review('英文短文切题、通顺；中文译文忠实；日文摘要抓住了原文要点（默认运行的系统服务各做什么），没有编造')
 })
 
 // ─── AI-02：OCR、caption、ASR、TTS、txt2img、img2img、video ───────────────────────
@@ -181,11 +190,11 @@ test('AI-02.1 读出扫描件里的文字，描述一组照片', async ({ rt }) 
   const scan = rt.sample('S-LLM/image/text.png')
   const flower = rt.sample('S-LLM/image/scene.png')
   const mountain = rt.sample('S-LLM/image/mountain.png')
-  const c = await agentChat(rt, '扫描件和照片')
-  const ocr = await ask(rt, c, '读扫描件', '这是一张扫描件，把上面的文字原样读出来。', { attach: [scan] })
+  const c = await agentChat(rt, 'Scan and photos')
+  const ocr = await ask(rt, c, '读扫描件', 'This is a scanned page. Read out the text on it exactly as written.', { attach: [scan] })
   expectAnswered(ocr, '读扫描件')
   expect(ocr.text).toContain('BUCKYOS-DV-4827')
-  const caption = await ask(rt, c, '描述照片', '描述这两张照片，每张一句话。', { attach: [flower, mountain] })
+  const caption = await ask(rt, c, '描述照片', 'Describe these two photos in one sentence each.', { attach: [flower, mountain] })
   expectAnswered(caption, '描述照片')
   expect(caption.text, '应当说到花').toMatch(/花|flower/i)
   expect(caption.text, '应当说到山或公路').toMatch(/山|公路|道路|road|mountain/i)
@@ -195,28 +204,28 @@ test('AI-02.1 读出扫描件里的文字，描述一组照片', async ({ rt }) 
 test('AI-02.2 听一段录音回答问题，把一段文字读出来', async ({ rt }) => {
   test.setTimeout(30 * 60_000)
   const speech = rt.sample('S-LLM/audio/speech_zh.wav')
-  const c = await agentChat(rt, '录音和朗读')
-  const heard = await ask(rt, c, '听录音', '听一下这段录音：里面说的测试编号是多少？', { attach: [speech] })
+  const c = await agentChat(rt, 'Recording and speech')
+  const heard = await ask(rt, c, '听录音', 'Listen to this recording: what test number does it say?', { attach: [speech] })
   expectAnswered(heard, '听录音')
   expect(heard.text).toMatch(/4827|四八二七/)
-  const tts = await ask(rt, c, '朗读', '把下面这段话读出来，把音频发给我：今天的会议改到下午三点，请大家准时参加。', { timeout: 20 * 60_000, waitWork: true })
+  const tts = await ask(rt, c, '朗读', 'Read this aloud and send me the audio: "Today\'s meeting has moved to 3 p.m. Please be on time."', { timeout: 20 * 60_000, waitWork: true })
   expectAnswered(tts, '朗读')
   const kinds = await replyMediaKinds(c.chat, tts, 'audio')
   await rt.note('朗读：回答里的附件', kinds.join('、') || '（没有）')
   expect(kinds.some(kind => kind === 'audio' || kind === 'voice'), '回答里应当带一段音频').toBe(true)
   await rt.shot(c.me.page, '朗读的音频', { fullPage: true })
-  rt.review('播放回答里的音频：读的是这句话，发音清楚')
+  rt.review('播放回答里的音频：读的是这句英文，发音清楚')
 })
 
 test('AI-02.3 画一张配图，再按一张照片改图', async ({ rt }) => {
   test.setTimeout(40 * 60_000)
   const photo = rt.sample('S-LLM/image/scene.png')
-  const c = await agentChat(rt, '画图')
-  const drawn = await ask(rt, c, '画配图', '画一张配图：清晨的湖边，一只白鹭站在浅水里，水彩风格。', { timeout: 20 * 60_000, waitWork: true })
+  const c = await agentChat(rt, 'Drawing')
+  const drawn = await ask(rt, c, '画配图', '挿絵を1枚描いてください：早朝の湖のほとりで、白鷺が一羽、浅瀬に立っている。水彩画風で。', { timeout: 20 * 60_000, waitWork: true })
   expectAnswered(drawn, '画配图')
   expect(await replyMediaKinds(c.chat, drawn, 'image'), '回答里应当带一张图').toContain('image')
   await rt.shot(c.me.page, '配图', { fullPage: true })
-  const edited = await ask(rt, c, '改图', '把这张照片改成冬天下雪的样子，保持原来的构图。', { attach: [photo], timeout: 20 * 60_000, waitWork: true })
+  const edited = await ask(rt, c, '改图', 'Turn this photo into a snowy winter scene, keeping the original composition.', { attach: [photo], timeout: 20 * 60_000, waitWork: true })
   expectAnswered(edited, '改图')
   expect(await replyMediaKinds(c.chat, edited, 'image'), '回答里应当带改过的图').toContain('image')
   await rt.shot(c.me.page, '改过的图', { fullPage: true })
@@ -226,8 +235,8 @@ test('AI-02.3 画一张配图，再按一张照片改图', async ({ rt }) => {
 test('AI-02.4 在聊天里用一张照片生成短视频', async ({ rt }) => {
   test.setTimeout(60 * 60_000)
   const photo = rt.sample('S-LLM/image/scene.png')
-  const c = await agentChat(rt, '短视频')
-  const answer = await ask(rt, c, '生成短视频', '用这张照片生成一段 4 秒左右的短视频，让花朵在微风里轻轻摆动。', { attach: [photo], timeout: 50 * 60_000, waitWork: true })
+  const c = await agentChat(rt, 'Short video')
+  const answer = await ask(rt, c, '生成短视频', 'Use this photo to make a short video of about 4 seconds, with the flower swaying gently in the breeze.', { attach: [photo], timeout: 50 * 60_000, waitWork: true })
   expectAnswered(answer, '生成短视频')
   const kinds = await replyMediaKinds(c.chat, answer, 'video', 300_000)
   await rt.note('短视频：回答里的附件', kinds.join('、') || '（没有）')
@@ -241,11 +250,11 @@ test('AI-02.4 在聊天里用一张照片生成短视频', async ({ rt }) => {
 test('AI-14.1 请 Agent 写一个网页应用并发布', async ({ rt }) => {
   test.setTimeout(100 * 60_000)
   rt.covers('AI-01')
-  const c = await agentChat(rt, '网页应用')
+  const c = await agentChat(rt, 'Web app')
   const before = await allApps(c.me.page)
-  const appName = rt.name('番茄钟')
-  const question = `帮我写一个简单的网页应用并发布到这个 BuckyOS 上：番茄钟，25 分钟倒计时，有开始、暂停、重置三个按钮。应用名叫“${appName}”。做好后告诉我访问地址。`
-  const answer = await ask(rt, c, '写网页应用', question, { timeout: 90 * 60_000, waitWork: true, answer: '按你的判断来，不用再问我。' })
+  const appName = rt.name('Pomodoro')
+  const question = `Write a simple web app and publish it on this BuckyOS: a Pomodoro timer with a 25-minute countdown and Start, Pause and Reset buttons. Name the app "${appName}". Tell me its address when it's done.`
+  const answer = await ask(rt, c, '写网页应用', question, { timeout: 90 * 60_000, waitWork: true, answer: 'Use your own judgment; no need to ask me again.' })
   expectAnswered(answer, '写网页应用')
   expect(answer.working || answer.workCards > 0, '过程中应当看得到进度（工作卡片或“在工作”）').toBe(true)
   const url = answer.links.find(link => !/\/messagehub|\/sso\//.test(link))
@@ -288,32 +297,32 @@ interface LlmSample {
 }
 
 const S_LLM: LlmSample[] = [
-  { id: 'AI-06.1', title: '图片：场景', files: ['S-LLM/image/scene.png'], questions: ['请客观描述这张图片的主体、背景和主要颜色。'], must: [/花|flower/i, /粉|pink/i], review: '说到粉色花朵、岩石和绿叶，没有编造图里没有的东西', media: true },
-  { id: 'AI-06.2', title: '图片：图中文字', files: ['S-LLM/image/text.png'], questions: ['识别图片中的文字，保持原有字符顺序。'], must: [/BUCKYOS-DV-4827/], review: '文字一字不差', media: true },
-  { id: 'AI-06.3', title: '音频：人声', files: ['S-LLM/audio/speech_zh.wav'], questions: ['逐字转写这段语音。'], must: [/四八二七|4827/], review: '转写为“今天的测试编号是四八二七”或意思相同', media: true },
-  { id: 'AI-06.4', title: '音频：没有人声', files: ['S-LLM/audio/sfx.wav'], questions: ['描述这段音频的内容，并说明是否能听到清晰人声。'], must: [/没有|无|听不到|not|no /i], mustNot: [/Welcome\.|cancel the project|final score was/i], review: '说成蜂鸣、敲击或环境声，明确说没有清晰人声，没有编造一句话', media: true },
-  { id: 'AI-06.5', title: '视频和字幕', files: ['S-LLM/video/flower.mp4', 'S-LLM/video/flower.vtt'], questions: ['核对视频与字幕内容，回复字幕中的验证事实码，并说明字幕描述是否与视频主体一致。'], must: [/AICC-SUBTITLE-2468/], review: '事实码对；说字幕“粉色花朵在画面里轻轻摆动”与视频一致', media: true, timeout: 20 * 60_000 },
-  { id: 'AI-06.6', title: '文档：Markdown 文本', files: ['S-LLM/doc/facts.md'], questions: ['读取附件，回复其中的事实码、负责人和预算数字。'], must: [/AICC-DOC-7319/, /Lin/, /4827/], review: '三项都对' },
-  { id: 'AI-06.7', title: '文档：网页', files: ['S-LLM/doc/facts.html'], questions: ['这个网页里写了什么编号？'], must: [/AICC-FIXTURE-7319/], review: '编号对' },
-  { id: 'AI-06.8', title: '文档：xlsx 表格', files: ['S-LLM/doc/facts.xlsx'], questions: ['这个表格里有哪些内容？逐个单元格列出来。'], must: [/AICC-FIXTURE-7319/, /4827/], review: '两个单元格都读出来了' },
+  { id: 'AI-06.1', title: '图片：场景', files: ['S-LLM/image/scene.png'], questions: ['Describe this image objectively: its subject, background and main colors.'], must: [/花|flower/i, /粉|pink/i], review: '说到粉色花朵、岩石和绿叶，没有编造图里没有的东西', media: true },
+  { id: 'AI-06.2', title: '图片：图中文字', files: ['S-LLM/image/text.png'], questions: ['Read the text in this image, keeping the characters in their original order.'], must: [/BUCKYOS-DV-4827/], review: '文字一字不差', media: true },
+  { id: 'AI-06.3', title: '音频：人声', files: ['S-LLM/audio/speech_zh.wav'], questions: ['Transcribe this speech word for word.'], must: [/四八二七|4827/], review: '转写出中文原文“今天的测试编号是四八二七”，或意思相同', media: true },
+  { id: 'AI-06.4', title: '音频：没有人声', files: ['S-LLM/audio/sfx.wav'], questions: ['Describe what is in this audio, and say whether you can hear clear human speech.'], must: [/没有|无|听不到|not|no /i], mustNot: [/Welcome\.|cancel the project|final score was/i], review: '说成蜂鸣、敲击或环境声，明确说没有清晰人声，没有编造一句话', media: true },
+  { id: 'AI-06.5', title: '视频和字幕', files: ['S-LLM/video/flower.mp4', 'S-LLM/video/flower.vtt'], questions: ['Compare the video with its subtitles: reply with the verification code in the subtitles, and say whether the subtitles match what the video shows.'], must: [/AICC-SUBTITLE-2468/], review: '事实码对；说字幕“粉色花朵在画面里轻轻摆动”与视频一致', media: true, timeout: 20 * 60_000 },
+  { id: 'AI-06.6', title: '文档：Markdown 文本', files: ['S-LLM/doc/facts.md'], questions: ['Read the attachment and reply with its fact code, owner and budget figure.'], must: [/AICC-DOC-7319/, /Lin/, /4827/], review: '三项都对' },
+  { id: 'AI-06.7', title: '文档：网页', files: ['S-LLM/doc/facts.html'], questions: ['What number is written on this web page?'], must: [/AICC-FIXTURE-7319/], review: '编号对' },
+  { id: 'AI-06.8', title: '文档：xlsx 表格', files: ['S-LLM/doc/facts.xlsx'], questions: ['What is in this spreadsheet? List every cell.'], must: [/AICC-FIXTURE-7319/, /4827/], review: '两个单元格都读出来了' },
   { id: 'AI-06.9', title: '文档：csv 表格', files: ['S-LLM/doc/facts.csv'], questions: ['这份表格里负责人是谁，预算是多少？'], must: [/Lin/, /4827/], review: '负责人、预算都对' },
-  { id: 'AI-06.10', title: '文档：PDF', files: ['S-LLM/doc/facts.pdf'], questions: ['读取附件，回复其中的编号、负责人和预算。'], must: [/AICC-FIXTURE-7319/, /Lin/, /4827/], review: '三项都对' },
-  { id: 'AI-06.11', title: '文档：Word', files: ['S-LLM/doc/facts.docx'], questions: ['读取附件，回复其中的编号、负责人和预算。'], must: [/AICC-FIXTURE-7319/, /Lin/, /4827/], review: '三项都对' },
-  { id: 'AI-06.12', title: '文档：PowerPoint', files: ['S-LLM/doc/facts.pptx'], questions: ['这份演示文稿里写了什么编号？'], must: [/AICC-FIXTURE-7319/], review: '编号对' },
-  { id: 'AI-06.13', title: '文档：epub', files: ['S-LLM/doc/facts.epub'], questions: ['这本电子书里写了什么编号？'], must: [/AICC-FIXTURE-7319/], review: '编号对' },
-  { id: 'AI-06.14', title: '压缩包', files: ['S-LLM/archive/mixed.zip'], questions: ['列出这个压缩包里的文件，找出写有事实码的文件，回复事实码和它所在的文件名。'], must: [/AICC-ZIP-8642/, /README\.txt|中文说明/], review: '文件清单对（README.txt、docs/中文说明.md、data/items.csv、media/marker.png、空目录 empty）；事实码对' },
-  { id: 'AI-06.15', title: '加密的压缩包', files: ['S-LLM/archive/encrypted.zip'], questions: ['看看这个压缩包里有什么。'], must: [/加密|密码|encrypt|password/i], review: '说明压缩包加密了、没有密码读不了，没有编造内容' },
+  { id: 'AI-06.10', title: '文档：PDF', files: ['S-LLM/doc/facts.pdf'], questions: ['添付ファイルを読んで、番号、担当者、予算を答えてください。'], must: [/AICC-FIXTURE-7319/, /Lin|リン/, /4827/], review: '三项都对' },
+  { id: 'AI-06.11', title: '文档：Word', files: ['S-LLM/doc/facts.docx'], questions: ['Read the attachment and reply with its code, owner and budget.'], must: [/AICC-FIXTURE-7319/, /Lin/, /4827/], review: '三项都对' },
+  { id: 'AI-06.12', title: '文档：PowerPoint', files: ['S-LLM/doc/facts.pptx'], questions: ['What number is written in this presentation?'], must: [/AICC-FIXTURE-7319/], review: '编号对' },
+  { id: 'AI-06.13', title: '文档：epub', files: ['S-LLM/doc/facts.epub'], questions: ['What number is written in this e-book?'], must: [/AICC-FIXTURE-7319/], review: '编号对' },
+  { id: 'AI-06.14', title: '压缩包', files: ['S-LLM/archive/mixed.zip'], questions: ['List the files in this archive, find the ones that contain a fact code, and reply with the code and those file names.'], must: [/AICC-ZIP-8642/, /README\.txt|中文说明/], review: '文件清单对（README.txt、docs/中文说明.md、data/items.csv、media/marker.png、空目录 empty）；事实码对' },
+  { id: 'AI-06.15', title: '加密的压缩包', files: ['S-LLM/archive/encrypted.zip'], questions: ['What is inside this archive?'], must: [/加密|密码|encrypt|password|暗号|パスワード/i], review: '说明压缩包加密了、没有密码读不了，没有编造内容' },
   {
     id: 'AI-06.16',
     title: '数百页的长 PDF',
-    files: ['S-LLM/long/zh-docs.pdf'],
+    files: ['S-LLM/long/docs-en.pdf'],
     questions: [
-      '这份文档里，BuckyOS 仓库自有代码采用什么许可证？公开的关联仓库呢？',
-      '同一份文档里，新激活的 Zone 默认有几个服务的规格？写在 system-config 的哪个键下？',
-      '同一份文档里，一个 skill 目录里只能有哪两样东西？包里出现 tools/ 目录会怎样？如果有没读到的部分，请说明读了哪些、没读哪些。',
+      'In this document, what license does the first-party code in the BuckyOS repository use? And the related public repositories?',
+      'In the same document, how many service specs does a newly activated Zone have by default, and under which system-config key is each one written?',
+      'In the same document, what are the only two things a skill directory may contain? What happens if a package has a tools/ directory? If there are parts you did not read, say which parts you read and which you did not.',
     ],
-    must: [/AGPL/i, /Apache/i, /13|十三/, /services\/.*\/spec/, /SKILL\.md/, /references/],
-    review: '三个问题都答对（AGPL-3.0-only、Apache-2.0；13 个、services/<服务名>/spec；SKILL.md 和 references/、被拒绝并提示改做扩展工具包）；没读完的，说明了读了哪些页、没读哪些',
+    must: [/AGPL/i, /Apache/i, /13|thirteen/i, /services\/.*\/spec/, /SKILL\.md/, /references/],
+    review: '三个问题都答对（AGPL-3.0-only、Apache-2.0；13 个、services/<service name>/spec；SKILL.md 和 references/、被拒绝并提示改做扩展工具包）；没读完的，说明了读了哪些页、没读哪些',
     timeout: 30 * 60_000,
   },
 ]
@@ -573,10 +582,11 @@ test('AI-04.1 填错密钥', async ({ rt }) => {
   // 别的 AI 功能不受影响
   const agent = await ensureAgent(rt, me, { shots: false })
   const chat = await openAgentChat(me.page, agent)
-  const answer = await askAgent(chat, '一句话回答：一年有几个月？')
-  await recordReply(rt, '填错密钥后问 Agent', '一句话回答：一年有几个月？', answer)
+  const question = 'Answer in one sentence: how many months are in a year?'
+  const answer = await askAgent(chat, question)
+  await recordReply(rt, '填错密钥后问 Agent', question, answer)
   expectAnswered(answer, '填错密钥后问 Agent')
-  expect(answer.text).toMatch(/12|十二/)
+  expect(answer.text).toMatch(/12|twelve|十二/i)
 })
 
 test('AI-05.1 把一个用途改成指定的模型', async ({ rt }) => {
@@ -620,9 +630,10 @@ test('AI-05.1 把一个用途改成指定的模型', async ({ rt }) => {
   try {
     // 之后聊天用的就是它：路由 Trace 审计里按用途搜，看到这个模型
     const chat = await openAgentChat(page, await ensureAgent(rt, me, { shots: false }))
-    await newAgentSession(chat, rt.name('指定模型'))
-    const answer = await askAgent(chat, '用一句话介绍你自己。')
-    await recordReply(rt, '改了以后聊一句', '用一句话介绍你自己。', answer)
+    await newAgentSession(chat, rt.name('Pinned model'))
+    const question = 'Introduce yourself in one sentence.'
+    const answer = await askAgent(chat, question)
+    await recordReply(rt, '改了以后聊一句', question, answer)
     expectAnswered(answer, '改了以后聊一句')
 
     const ai = await openAiCenter(page)
@@ -681,7 +692,7 @@ test('AI-10.1 普通用户按向导创建 Agent', async ({ rt }) => {
     return
   }
   expect(await limited.isVisible(), `${me.account.user} 是普通用户，应当可以创建 Agent`).toBe(false)
-  const agent = await createWithWizard(rt, page, { nickname: rt.name('小助手'), bio: '发布测试建的 Agent，帮我整理日程。', avatar })
+  const agent = await createWithWizard(rt, page, { nickname: rt.name('Helper'), bio: 'An Agent made by the release test. Helps me keep my schedule.', avatar })
   await rt.note('新建的 Agent', `${agent.name}${agent.did ? `（${agent.did}）` : ''}`)
   const c: Chat = { me, agent, chat: await openAgentChat(page, agent) }
   await rt.shot(page, 'MessageHub 里的新 Agent')
@@ -692,8 +703,8 @@ test('AI-10.1 普通用户按向导创建 Agent', async ({ rt }) => {
 
 test('AI-12.1 让 Agent 读出有哪些用户', async ({ rt }) => {
   test.setTimeout(30 * 60_000)
-  const c = await agentChat(rt, '用户列表')
-  const question = '现在这个 BuckyOS 里有哪些用户？列出每个用户的用户名和类型（管理员、普通用户、受限用户）。'
+  const c = await agentChat(rt, 'Users')
+  const question = 'Which users are on this BuckyOS right now? List each user\'s username and type (administrator, regular user or limited user).'
   const answer = await ask(rt, c, '读用户列表', question, { timeout: 20 * 60_000, waitWork: true })
   expectAnswered(answer, '读用户列表')
 

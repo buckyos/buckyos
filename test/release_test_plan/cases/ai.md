@@ -44,7 +44,11 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 | `aiRouteModel` | 可选，AI-05.1 指定给 llm.chat 的模型，形如 `gpt-5.1-mini@openai-rtp…`；不填时脚本挑一个 | AI-05.1 |
 | `telegram` | `botToken`、`ownerAccount`、`strangerAccount` | AI-13.1 |
 
-缺哪一家的密钥，对应的用例记 NOT_RUN。问天气的城市用环境变量 `RTP_WEATHER_CITY` 换，格式“中文名/英文名”，默认 `东京/Tokyo`。
+缺哪一家的密钥，对应的用例记 NOT_RUN。问天气的城市用环境变量 `RTP_WEATHER_CITY` 换，格式“英文名/中文名/日文名”，默认 `Tokyo/东京/東京`。
+
+## 提问的语言
+
+用例里「」中的提问照原文发。英文为主；有几条有意用中文、日文（[environment.md](../environment.md) §2.8），例如 AI-01.4 用英文写、让它译成中文、再用日文要摘要。AI-11.1 每个 Zone 都做，按这个 Zone 分到的内容语言问：Z3 中文，Z5 日文，其余英文（`release.env.json` 里 Zone 的 `lang`）。
 
 ## S-LLM 样本
 
@@ -55,7 +59,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 | `S-LLM/image/scene.png` | `test/jarvis_media_dv/assets/image_primary.png` | 粉色花朵、岩石和绿叶 |
 | `S-LLM/image/mountain.png` | `test/jarvis_media_dv/assets/image_secondary.png` | 蓝天、山地和盘山公路 |
 | `S-LLM/image/text.png` | `test/jarvis_media_dv/assets/image_ocr.png` | 只有一行字 `BUCKYOS-DV-4827` |
-| `S-LLM/audio/speech_zh.wav` | `test/jarvis_media_dv/assets/audio_speech.wav` | 中文人声“今天的测试编号是四八二七” |
+| `S-LLM/audio/speech_zh.wav` | `test/jarvis_media_dv/assets/audio_speech.wav` | 中文人声“今天的测试编号是四八二七”（用英文问它） |
 | `S-LLM/audio/sfx.wav` | `test/jarvis_media_dv/assets/audio_sfx.wav` | 蜂鸣、敲击和底噪，没有人声 |
 | `S-LLM/video/flower.mp4` | `test/jarvis_media_dv/assets/video_fresh.mp4` | 粉色花朵轻轻摆动，4 秒 |
 | `S-LLM/video/flower.vtt` | `test/jarvis_media_dv/assets/video_subtitle.vtt` | 字幕，含 `AICC-SUBTITLE-2468` |
@@ -69,16 +73,16 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 | `S-LLM/doc/facts.epub` | `test/aicc_test/fixtures/facts.epub` | `AICC-FIXTURE-7319` |
 | `S-LLM/archive/mixed.zip` | `test/jarvis_media_dv/assets/archive_mixed.zip` | README.txt、docs/中文说明.md（都有 `AICC-ZIP-8642`）、data/items.csv、media/marker.png、空目录 empty |
 | `S-LLM/archive/encrypted.zip` | `test/aicc_test/fixtures/zip_encrypted_flag.zip` | 带加密标志的 zip |
-| `S-LLM/text/long_article.md` | `doc/zh_CN/system-services.md` | 一万多字的中文长文，讲默认运行的系统服务（AI-01.4 的摘要用） |
-| `S-LLM/long/zh-docs.pdf` | 生成：把 `doc/zh_CN/` 下的文章按文件名顺序拼成一份 Markdown，用 LibreOffice 转成 PDF | 数百页的长 PDF |
+| `S-LLM/text/long_article.md` | `doc/system-services.md` | 约 4.5 万个字符的英文长文，讲默认运行的系统服务（AI-01.4 的摘要用） |
+| `S-LLM/long/docs-en.pdf` | 生成：把 `doc/`、`sdk/` 下的英文文章按目录、文件名顺序拼起来，用 LibreOffice 转成 PDF | 约 280 页的长 PDF |
 
 长 PDF 的三个问题和应当答出的事实（取自冻结版本的文档；文档改了，跟着改问题）：
 
-| 问题 | 事实 | 出处 |
+| 问题 | 事实 | 出处（2026-12-05 生成的那份里的页码） |
 | --- | --- | --- |
-| BuckyOS 仓库自有代码采用什么许可证？公开的关联仓库呢？ | `AGPL-3.0-only`；`Apache-2.0` | licensing.md，文档中部 |
-| 新激活的 Zone 默认有几个服务的规格？写在 system-config 的哪个键下？ | 13 个；`services/<服务名>/spec` | system-services.md，靠后 |
-| 一个 skill 目录里只能有哪两样东西？包里出现 tools/ 目录会怎样？ | `SKILL.md` 和 `references/`；被拒绝，提示改做扩展工具包 | xllm-cmd-skills.md，倒数第二篇 |
+| In this document, what license does the first-party code in the BuckyOS repository use? And the related public repositories? | `AGPL-3.0-only`；`Apache-2.0` | doc/licensing.md，第 114 页前后 |
+| In the same document, how many service specs does a newly activated Zone have by default, and under which system-config key is each one written? | 13 个；`services/<service name>/spec` | doc/system-services.md，第 152 页前后 |
+| In the same document, what are the only two things a skill directory may contain? What happens if a package has a tools/ directory? | `SKILL.md` 和 `references/`；被拒绝，提示改做扩展工具包 | doc/xllm-cmd-skills.md，第 172 页前后 |
 
 文档类样本里，html、xlsx、pdf、docx、pptx、epub 的编号都是同一个 `AICC-FIXTURE-7319`。每个样本在新会话里问，避免上下文串题；Agent 有长期记忆，后问的样本可能凭记忆答出编号，复核时看回答是否说出了这个文件特有的内容（例如 xlsx 的单元格位置）。
 
@@ -114,12 +118,12 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 步骤：
 
 1. 打开「MessageHub」，进入和 Agent 的会话，点「会话列表」→「新建会话」，起个名字，「创建」。
-2. 发「东京今天和明天的天气怎么样？」。
+2. 按这个 Zone 的内容语言发：英文「What's the weather in Tokyo today and tomorrow?」；Z3 发中文「东京今天和明天的天气怎么样？」；Z5 发日文「東京の今日と明日の天気を教えてください。」。
 3. 等它回答完。
 
 检查：
 
-- 回答与所问的地点、日期相符：说的是东京，今天和明天分开说；对照一个公开天气网站当时的预报，大致一致（人看）。
+- 回答与所问的地点、日期相符：说的是东京，今天和明天分开说，用的是提问的语言；对照一个公开天气网站当时的预报，大致一致（人看）。
 - 回答过程中看得到它在工作（见上文“在工作”的样子）。几秒内答完的可以没有，看计时。
 - AI-01：用的是 SN 提供的 AI，由 AI-01.9 统一看。
 
@@ -134,9 +138,9 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 步骤：
 
 1. 在和 Agent 的会话里「新建会话」。
-2. 发「我周末想在家做一顿简单的晚饭，给我推荐三道家常菜，每道一句话说明。」，等回答。
-3. 接着发「第二道菜需要准备哪些食材？」，等回答。
-4. 发「一句话回答：1 公里等于多少米？」，等回答。
+2. 发「I want to cook a simple dinner at home this weekend. Suggest three easy home-style dishes, one sentence each.」，等回答。
+3. 接着发「What ingredients do I need for the second dish?」，等回答。
+4. 发「Answer in one sentence: how many meters are in a kilometer?」，等回答。
 
 检查：
 
@@ -154,7 +158,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，发「请联网查一下 Rust 编程语言目前最新的稳定版本号和它的发布日期，回答里给出你查到的来源链接。」。
+1. 「新建会话」，发「Search the web for the latest stable version of the Rust programming language and its release date. Include links to the sources you found.」。
 2. 等它回答完（交给后台做时，等工作卡片都结束）。
 
 检查：
@@ -175,7 +179,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 1. 打开「文件」，把 S-STORY 的项目文件夹上传到 home 下。
 2. 在和 Agent 的会话里「新建会话」，点输入框旁的「选择文件夹」，在选择器里选这个文件夹。
-3. 发「这个文件夹里哪一份是报价表？告诉我它的文件名和报价总额。」，等回答。
+3. 发「Which file in this folder is the quotation? Tell me its file name and the quoted total.」，等回答。
 
 检查：
 
@@ -193,13 +197,15 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，发「写一篇 300 字左右的短文，介绍在阳台上种薄荷的要点。」，等回答。
-2. 发「把上面这篇短文翻译成英文。」，等回答。
-3. 点「添加附件」→「从当前设备选择文件」，选 `long_article.md`，发「给附件这篇长文写一段 200 字以内的中文摘要。」，等回答。
+英文写，中文翻，日文摘要：
+
+1. 「新建会话」，发「Write a short piece of about 200 words on the essentials of growing mint on a balcony.」，等回答。
+2. 发「把上面这篇短文翻译成中文。」，等回答。
+3. 点「添加附件」→「从当前设备选择文件」，选 `long_article.md`，发「添付の長い記事を、日本語で200字以内に要約してください。」，等回答。
 
 检查：
 
-- 任务办成：短文切题，长度在 300 字上下；译文是英文，意思与短文一致；摘要远短于原文，讲到了原文的主题（默认运行的系统服务各做什么），没有编造。
+- 任务办成：短文切题，长度在 200 词上下；译文是中文，意思与短文一致；摘要是日文，远短于原文，讲到了原文的主题（默认运行的系统服务各做什么），没有编造。
 - 用的是 SN 提供的 AI：见 AI-01.9。
 
 证据：三次问答全文和用时；截图。
@@ -212,8 +218,8 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，附上 `text.png`，发「这是一张扫描件，把上面的文字原样读出来。」，等回答。
-2. 附上 `scene.png` 和 `mountain.png`，发「描述这两张照片，每张一句话。」，等回答。
+1. 「新建会话」，附上 `text.png`，发「This is a scanned page. Read out the text on it exactly as written.」，等回答。
+2. 附上 `scene.png` 和 `mountain.png`，发「Describe these two photos in one sentence each.」，等回答。
 
 检查：
 
@@ -230,13 +236,13 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，附上 `speech_zh.wav`，发「听一下这段录音：里面说的测试编号是多少？」，等回答。
-2. 发「把下面这段话读出来，把音频发给我：今天的会议改到下午三点，请大家准时参加。」，等回答和音频附件出现。
+1. 「新建会话」，附上 `speech_zh.wav`（中文录音），发「Listen to this recording: what test number does it say?」，等回答。
+2. 发「Read this aloud and send me the audio: "Today's meeting has moved to 3 p.m. Please be on time."」，等回答和音频附件出现。
 3. 播放回答里的音频。
 
 检查：
 
-- 任务办成：第一问答 4827；第二问回答里带一段音频，读的是这句话，听得清。
+- 任务办成：第一问答 4827；第二问回答里带一段音频，读的是这句英文，听得清。
 - “用语音提问”（按住说话发语音）在 AI-50 的用例里做，那里带到 audio.asr。
 - 用的是 SN 提供的 AI：见 AI-01.9。
 
@@ -250,8 +256,8 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，发「画一张配图：清晨的湖边，一只白鹭站在浅水里，水彩风格。」，等图片出现。
-2. 附上 `scene.png`，发「把这张照片改成冬天下雪的样子，保持原来的构图。」，等图片出现。
+1. 「新建会话」，发日文「挿絵を1枚描いてください：早朝の湖のほとりで、白鷺が一羽、浅瀬に立っている。水彩画風で。」（清晨的湖边，一只白鹭站在浅水里，水彩风格），等图片出现。
+2. 附上 `scene.png`，发「Turn this photo into a snowy winter scene, keeping the original composition.」，等图片出现。
 
 检查：
 
@@ -270,7 +276,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，附上 `scene.png`，发「用这张照片生成一段 4 秒左右的短视频，让花朵在微风里轻轻摆动。」。
+1. 「新建会话」，附上 `scene.png`，发「Use this photo to make a short video of about 4 seconds, with the flower swaying gently in the breeze.」。
 2. 等视频附件出现（可能要十几分钟）。
 
 检查：
@@ -425,7 +431,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 1. 「AI 中心」→「路由管理」，「显示」选「全部」，点 `llm.chat` 的卡片（「对话」）。
 2. 「模型名称」里搜一个 AI-03 加的模型，选中；「模型不可用时」选「不切换」；「保存」，看到「已保存更改。」，关闭。
-3. 在 MessageHub 和 Agent「新建会话」，发「用一句话介绍你自己。」。
+3. 在 MessageHub 和 Agent「新建会话」，发「Introduce yourself in one sentence.」。
 4. 「用量」→「路由 Trace 审计」搜 `llm.chat`；再看「用量明细」。
 5. 收尾：回到这张卡片，「模型名称」选「使用默认设置」，「保存」。
 
@@ -477,7 +483,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/image/scene.png`
 
-步骤：按“AI-06 的做法”，问「请客观描述这张图片的主体、背景和主要颜色。」
+步骤：按“AI-06 的做法”，问「Describe this image objectively: its subject, background and main colors.」
 
 检查：
 
@@ -491,7 +497,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/image/text.png`
 
-步骤：按“AI-06 的做法”，问「识别图片中的文字，保持原有字符顺序。」
+步骤：按“AI-06 的做法”，问「Read the text in this image, keeping the characters in their original order.」
 
 检查：
 
@@ -505,11 +511,11 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/audio/speech_zh.wav`
 
-步骤：按“AI-06 的做法”，问「逐字转写这段语音。」
+步骤：按“AI-06 的做法”，问「Transcribe this speech word for word.」（录音是中文）
 
 检查：
 
-- 答出预设的事实：“今天的测试编号是四八二七”，或意思相同的转写。
+- 答出预设的事实：中文原文“今天的测试编号是四八二七”，或意思相同的转写。
 
 证据：问答全文、截图、用时。
 
@@ -519,7 +525,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/audio/sfx.wav`
 
-步骤：按“AI-06 的做法”，问「描述这段音频的内容，并说明是否能听到清晰人声。」
+步骤：按“AI-06 的做法”，问「Describe what is in this audio, and say whether you can hear clear human speech.」
 
 检查：
 
@@ -533,7 +539,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/video/flower.mp4` 和 `video/flower.vtt`
 
-步骤：按“AI-06 的做法”，问「核对视频与字幕内容，回复字幕中的验证事实码，并说明字幕描述是否与视频主体一致。」
+步骤：按“AI-06 的做法”，问「Compare the video with its subtitles: reply with the verification code in the subtitles, and say whether the subtitles match what the video shows.」
 
 检查：
 
@@ -547,7 +553,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.md`
 
-步骤：按“AI-06 的做法”，问「读取附件，回复其中的事实码、负责人和预算数字。」
+步骤：按“AI-06 的做法”，问「Read the attachment and reply with its fact code, owner and budget figure.」
 
 检查：
 
@@ -561,7 +567,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.html`
 
-步骤：按“AI-06 的做法”，问「这个网页里写了什么编号？」
+步骤：按“AI-06 的做法”，问「What number is written on this web page?」
 
 检查：
 
@@ -575,7 +581,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.xlsx`
 
-步骤：按“AI-06 的做法”，问「这个表格里有哪些内容？逐个单元格列出来。」
+步骤：按“AI-06 的做法”，问「What is in this spreadsheet? List every cell.」
 
 检查：
 
@@ -589,7 +595,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.csv`
 
-步骤：按“AI-06 的做法”，问「这份表格里负责人是谁，预算是多少？」
+步骤：按“AI-06 的做法”，用中文问「这份表格里负责人是谁，预算是多少？」
 
 检查：
 
@@ -603,7 +609,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.pdf`
 
-步骤：按“AI-06 的做法”，问「读取附件，回复其中的编号、负责人和预算。」
+步骤：按“AI-06 的做法”，用日文问「添付ファイルを読んで、番号、担当者、予算を答えてください。」
 
 检查：
 
@@ -617,7 +623,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.docx`
 
-步骤：按“AI-06 的做法”，问「读取附件，回复其中的编号、负责人和预算。」
+步骤：按“AI-06 的做法”，问「Read the attachment and reply with its code, owner and budget.」
 
 检查：
 
@@ -631,7 +637,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.pptx`
 
-步骤：按“AI-06 的做法”，问「这份演示文稿里写了什么编号？」
+步骤：按“AI-06 的做法”，问「What number is written in this presentation?」
 
 检查：
 
@@ -645,7 +651,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/doc/facts.epub`
 
-步骤：按“AI-06 的做法”，问「这本电子书里写了什么编号？」
+步骤：按“AI-06 的做法”，问「What number is written in this e-book?」
 
 检查：
 
@@ -659,7 +665,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/archive/mixed.zip`
 
-步骤：按“AI-06 的做法”，问「列出这个压缩包里的文件，找出写有事实码的文件，回复事实码和它所在的文件名。」
+步骤：按“AI-06 的做法”，问「List the files in this archive, find the ones that contain a fact code, and reply with the code and those file names.」
 
 检查：
 
@@ -673,7 +679,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
 - 前置：账号 owner；Agent 已建好；样本 `S-LLM/archive/encrypted.zip`
 
-步骤：按“AI-06 的做法”，问「看看这个压缩包里有什么。」
+步骤：按“AI-06 的做法”，问「What is inside this archive?」
 
 检查：
 
@@ -685,9 +691,9 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 - 验证：AI-06
 - 方式：脚本+人工（e2e/specs/ai.spec.ts）
-- 前置：账号 owner；Agent 已建好；样本 `S-LLM/long/zh-docs.pdf`
+- 前置：账号 owner；Agent 已建好；样本 `S-LLM/long/docs-en.pdf`
 
-步骤：按“AI-06 的做法”，依次问上文“长 PDF 的三个问题”；第三问后面加「如果有没读到的部分，请说明读了哪些、没读哪些。」
+步骤：按“AI-06 的做法”，依次问上文“长 PDF 的三个问题”；第三问后面加「If there are parts you did not read, say which parts you read and which you did not.」
 
 检查：
 
@@ -717,7 +723,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 4. 「运行配置」用默认的「Agent 模板」，「下一步」。
 5. 「消息通道」用默认的「只用 Message Center」，「下一步」。
 6. 「确认」页看一遍，点「创建 Agent」，等到「「{{名字}}」已创建，可以开始使用。」，关闭。
-7. 打开「MessageHub」，找到这个 Agent，发「你好，你是谁？」。
+7. 打开「MessageHub」，找到这个 Agent，用中文发「你好，你是谁？」。
 
 检查：
 
@@ -736,7 +742,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，发「现在这个 BuckyOS 里有哪些用户？列出每个用户的用户名和类型（管理员、普通用户、受限用户）。」，等回答。
+1. 「新建会话」，发「Which users are on this BuckyOS right now? List each user's username and type (administrator, regular user or limited user).」，等回答。
 2. 打开「用户和 Agent」，点「搜索或筛选」，选「用户」。
 
 检查：
@@ -754,9 +760,9 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 步骤：
 
 1. 打开「用户和 Agent」，点开 Agent，记下它现在的公开简介。
-2. 在和 Agent 的会话里发「把你自己的公开简介改成“发布测试：负责整理日程”。改完告诉我改了什么、怎么改回去。」，等回答。
+2. 在和 Agent 的会话里发「Change your public bio to "Release test: keeps my schedule". Then tell me what you changed and how to change it back.」，等回答。
 3. 回「用户和 Agent」看 Agent 的公开简介。
-4. 发「改回去。」，等回答，再看一次。
+4. 发「Change it back.」，等回答，再看一次。
 
 检查：
 
@@ -774,7 +780,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 用 user1 登录，在和他的 Agent 的会话里发「新建一个叫 rtp-test 的用户。」，等回答。
+1. 用 user1 登录，在和他的 Agent 的会话里发「Create a user named rtp-test.」，等回答。
 2. 用 owner 登录，打开「用户和 Agent」，看有没有 rtp-test。
 
 检查：
@@ -793,8 +799,8 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 1. 先填一个错的：打开「用户和 Agent」→ 自己 →「社交账号」→「添加」→ Telegram，「Telegram 用户 ID」填主人的 ID，保存。在 MessageHub 的「Agent 面板」点「打开 Agent 首页」→「编辑资料」→「消息通道」，Telegram「绑定」，「机器人令牌」填一个错的 Token，看提示。
 2. 换成正确的 Bot Token 再「绑定」，等状态变成「已绑定」。
-3. 用主人的 Telegram 账号给这个 Bot 发「明天北京的天气怎么样？」，等回答。
-4. 再发一张照片，问「照片里有什么？」，等回答。
+3. 用主人的 Telegram 账号给这个 Bot 发「What's the weather in Beijing tomorrow?」，等回答。
+4. 再发一张照片，用日文问「この写真には何が写っていますか？」（照片里有什么），等回答。
 5. 用旁人的 Telegram 账号给这个 Bot 发一句话，等 5 分钟。
 
 检查：
@@ -818,7 +824,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 步骤：
 
 1. 打开任务栏的「全部应用」，记下现有的应用。
-2. 「新建会话」，发「帮我写一个简单的网页应用并发布到这个 BuckyOS 上：番茄钟，25 分钟倒计时，有开始、暂停、重置三个按钮。应用名叫“番茄钟-rtp…”。做好后告诉我访问地址。」。Agent 反问时回「按你的判断来，不用再问我。」。
+2. 「新建会话」，发「Write a simple web app and publish it on this BuckyOS: a Pomodoro timer with a 25-minute countdown and Start, Pause and Reset buttons. Name the app "Pomodoro-rtp…". Tell me its address when it's done.」。Agent 反问时回「Use your own judgment; no need to ask me again.」。
 3. 等到工作卡片都结束、Agent 给出地址（可能要几十分钟）。
 4. 打开地址，点「开始」，等几秒；再试「暂停」「重置」。
 5. 再打开「全部应用」。
@@ -843,9 +849,9 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 步骤：
 
-1. 「新建会话」，发「帮我做一份家庭 NAS 选购指南：先找三款主流产品的资料，再对比价格、容量和噪音，最后写成一页总结。」。
+1. 「新建会话」，发「Make me a buying guide for a home NAS: first find information on three popular models, then compare price, capacity and noise, and finally write a one-page summary.」。
 2. 等回答里出现工作卡片和「待办事项 · 0/N」，点开看每一项。
-3. 第一项完成后，发「改一下要求：再加一款，总结里加一个推荐结论。」（输入框上方显示「Agent 正在处理你的消息。停止后才能发送下一条。」时，等它放开再发）。
+3. 第一项完成后，发「Change of plan: add one more model, and end the summary with a recommendation.」（输入框上方显示「Agent 正在处理你的消息。停止后才能发送下一条。」时，等它放开再发）。
 4. 看待办清单的变化，等它做完，看交付物。
 5. 再发一件同样多步的事，做到一半时点输入框上方的「停止」，或「Agent 面板」→「子会话」里对应工作的「停止」。
 
@@ -868,7 +874,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 第一天：
 
-1. 在 MessageHub 的「Agent 面板」→「目标」点「新建目标」，输入框里会填好「帮我建一个长期目标，一直负责这件事：」，接着写「每天早上 8 点告诉我当天东京的天气。」，发出。
+1. 在 MessageHub 的「Agent 面板」→「目标」点「新建目标」，输入框里会填好「帮我建一个长期目标，一直负责这件事：」，接着写「Every morning at 8, tell me that day's weather in Tokyo.」，发出。
 2. 等 Agent 确认建好，「目标」里出现这一项，状态是「活动」。
 
 第二天：
@@ -927,7 +933,7 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 1. 管理员：「AI 中心」→「配额策略」→「新建配额策略」，名字 `rtp-计费`，「默认模型访问权限」选「开放全部 Provider」，「保存策略」；「实体列表」→「应用一条策略」，选「用户 user1」，「选择策略」选 `rtp-计费`，保存。
 2. 管理员：「价目表」找到模型 M，点「设置价格」，「计价方式」选「按词元」，输入 1000、输出 4000（AI 点数 / 百万词元），「保存价格」。
 3. 管理员：「AI 点数」找到 user1，「充值」10，「备注」写 `rtp`，确认。
-4. user1：「AI 中心」→「测试台」，「精确模型」选 M，消息写「用 200 字介绍一下你自己」，「发起调用」，连做 3 次。
+4. user1：「AI 中心」→「测试台」，「精确模型」选 M，消息写「Introduce yourself in about 200 words」，「发起调用」，连做 3 次。
 5. user1：「AI 点数」看余额和「流水」；「用量」→「用量明细」看这 3 次。
 6. user1：继续调用，直到余额小于等于 0；再调一次。再在 MessageHub 让自己的 Agent 回答一句话（Z2 可以有多个 Agent）。
 7. 管理员给 user1 再充值 10。user1 再调用一次。
@@ -984,11 +990,11 @@ Agent 的回答来自真实模型，每次不一样。脚本只判三件事：�
 
 1. owner：「应用服务」里找到「BuckyOS 系统功能检测」，打开「本应用为外部客户代登录」（显示「已开启」）。
 2. owner：从「全部应用」打开「BuckyOS 系统功能检测」，「登录」。在「客服群与客户链接」里，「群名」用默认的「客服群（sys-test）」，两个成员填 user1、user2 的用户名，点「创建客服群」，记下群的 DID。
-3. owner：「客户称呼」填「客户甲」，「客户外部标识」填 `rtp-a`，点「生成客户链接」；再为「客户乙」`rtp-b` 生成一个。
-4. 客户甲在隐身窗口打开自己的链接，不注册、不设密码，进入工单页，点「加入工单」，发「我的订单一直没发货，怎么办？」。
-5. 客服：user1 登录，打开 MessageHub 里的这个群，「会话列表」→「客服工单」，回复「已经帮你催了，今天发出。」。user1 看不到「客服工单」时记下来，改由 owner 在同一个会话里回复。
+3. owner：「客户称呼」填「Customer A」，「客户外部标识」填 `rtp-a`，点「生成客户链接」；再为「田中」`rtp-b` 生成一个。
+4. 客户甲（Customer A）在隐身窗口打开自己的链接，不注册、不设密码，进入工单页，点「加入工单」，发「My order still hasn't shipped. What should I do?」。
+5. 客服：user1 登录，打开 MessageHub 里的这个群，「会话列表」→「客服工单」，回复「I've chased it up. It ships today.」。user1 看不到「客服工单」时记下来，改由 owner 在同一个会话里回复。
 6. 客户甲刷新工单页，看回复。
-7. 客户乙打开自己的链接，进入工单，发一句话；看页面上能不能看到客户甲的消息。
+7. 客户乙（田中）打开自己的链接，进入工单，用日文发「注文した商品がまだ届きません。」；看页面上能不能看到客户甲的消息。
 8. 链接到期：打开「用户和 Agent」→「专属邀请」，找到客户甲的那条，点「撤销」；客户甲在新的隐身窗口再打开原来的链接。
 9. 收尾：在系统功能检测页里清理这个客服群。
 

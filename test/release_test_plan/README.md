@@ -99,6 +99,8 @@ P0 项的 INCONCLUSIVE 和 NOT_RUN 按 FAIL 处理。P1 项的 INCONCLUSIVE 和 
 
 ## 5. 测试环境
 
+逐项要准备的东西、提前量和两地分组见 [environment.md](environment.md)。
+
 ### 5.1 Zone
 
 五个 Zone 覆盖全部平台、激活流程和连接方式，每个取值至少出现一次，不做全组合。都用步骤 1 冻结的离线安装包安装。Z1 是主环境：用户最多的组合，承担没有标范围的全部计划项。
@@ -145,14 +147,14 @@ P0 项的 INCONCLUSIVE 和 NOT_RUN 按 FAIL 处理。P1 项的 INCONCLUSIVE 和 
 
 ### 5.4 样本集
 
-这里规定每个样本集里要有什么。具体文件随测试用例维护，换文件不算改计划。
+这里规定每个样本集里要有什么。具体文件随测试用例维护，换文件不算改计划。样本里的文字和文件名英文为主，中文为辅，部分日文（分配见 [environment.md](environment.md) §2.8）。
 
 | 样本集 | 内容 | 用于 |
 | --- | --- | --- |
-| S-DOC 文档验证集 | PDF（文字版、扫描版、带密码）、doc/docx、xls/xlsx、ppt/pptx、odt/ods/odp、rtf、csv、txt、Markdown、epub；压缩包 zip（含带密码的、含中文文件名的）、7z、tar.gz | FILE-10、MSG-03 |
+| S-DOC 文档验证集 | PDF（文字版、扫描版、带密码）、doc/docx、xls/xlsx、ppt/pptx、odt/ods/odp、rtf、csv、txt、Markdown、epub；压缩包 zip（含带密码的、含中文和日文文件名的）、7z、tar.gz | FILE-10、MSG-03 |
 | S-MEDIA 多媒体验证集 | 图片 jpg、png、gif、webp、svg、AVIF、TIFF、RAW；音频 mp3、wav、flac、m4a、ogg；视频 mp4、mkv、avi、webm；iPhone 实拍的 HEIC 照片（含 HDR、竖拍）和 HEVC 的 MOV 视频 | FILE-11、MSG-03 |
 | S-LLM 媒体理解样本集 | 每个样本配一个问题和应当答出的事实。图片（场景、图中文字）、音频（人声、非人声）、带字幕的视频、各类文档（文本、网页、表格、PDF、Office、epub）、压缩包、一份数百页的长 PDF | AI-06 |
-| S-BIG 传输样本 | 单个 2 GB 的文件；5,000 个小文件、共 1 GB 的文件夹；10 层深的目录；文件名带中文、空格、emoji 和超长名的文件 | FILE-01～FILE-03 |
+| S-BIG 传输样本 | 单个 2 GB 的文件；5,000 个小文件、共 1 GB 的文件夹；10 层深的目录；文件名带中文、日文、空格、emoji 和超长名的文件 | FILE-01～FILE-03 |
 | S-OLD 升级前数据 | 在旧版本上像真实用户一样用出来的一套数据：文件、聊天记录和附件、群、Agent 和它的会话、Workspace、已装应用、用户和用户组、AI Provider 和路由设置、分享链接、HomeStation 的帖子 | INS-10、INS-11、INS-22 |
 | S-VOICE 语音样本 | 三条语音提问，各配应当答出的内容：执行的人的母语一条、英文一条、背景嘈杂听不清的一条；两份约一分钟的口播文字稿，母语和英文各一份 | AI-50、AI-53 |
 | S-STORY 旅程素材 | 一个项目文件夹（需求 Word、报价表、会议纪要）；30 张以上、多个主题的照片；一份孩子的学习材料；两份结构相同的销售数据；一份 PPT；一段出游群聊；一份数百 MB、上千页的 PDF | §7 |

@@ -10,12 +10,12 @@
     gen:random                     随机内容，大小由 bytes 给出
     gen:smallfiles                 count 个小文件，合计约 bytes
     gen:deep                       levels 层深的目录，最底层一个文本文件
-    gen:names                      文件名带中文、空格、emoji 和超长名的一组文件
+    gen:names                      文件名带中文、日文、空格、emoji 和超长名的一组文件
     gen:text                       文本文件，内容是 content 字段
     gen:sales                      销售数据 CSV：rows 行，seed 不同内容不同、结构相同
-    gen:report-cn                  中文 Word（标题、列表、表格、图片），经 LibreOffice 生成
-    gen:slides-cn                  中文 PPT（5 页：标题、文字、图片、表格、结尾），经 LibreOffice 生成
-    gen:concat-pdf                 把仓库里 glob 匹配的文本按文件名顺序拼起来，转成 PDF（数百页的长 PDF）
+    gen:report-<en|cn|ja>          英文 / 中文 / 日文的 Word（标题、列表、表格、图片），经 LibreOffice 生成
+    gen:slides-<en|cn>             英文 / 中文的 PPT（5 页：标题、文字、图片、表格、结尾），经 LibreOffice 生成
+    gen:concat-pdf                 把仓库里 glob（逗号分隔几个）匹配的文本按顺序拼起来，转成 PDF（数百页的长 PDF）
     gen:sales-xlsx / gen:sales-ods 同 gen:sales 的数据写成 xlsx / ods（不要 LibreOffice Calc）
     pdfpass:<源样本>                LibreOffice 导出带打开密码的 PDF，密码是 password 字段
     scanpdf:<源 PDF>               把源 PDF 每页渲染成 JPEG 再装回 PDF：像扫描件，没有文字层（要 pdftoppm）
@@ -24,7 +24,7 @@
     7z:<源样本,...>                用 7z 打包：format 是 7z 或 zip，可带 password（7z 不在时试 bsdtar，都没有记为缺失）
     ffmpeg:<参数>                  用 ffmpeg 生成，参数里 {out} 是输出路径
     soffice:<manifest 里的源样本>    用 LibreOffice 转成 path 的扩展名对应的格式
-    zip:<源样本,...>               用 Python 打 zip（不能加密）
+    zip:<源样本,...>               用 Python 打 zip（不能加密）；有 encoding 字段时文件名按这个旧编码写、不带 UTF-8 标志
     targz:<源样本,...>             打 tar.gz
     manual                         只能人工准备，见 what 字段
 
@@ -62,6 +62,8 @@ ODD_NAMES = [
     f"{LONG}.txt",
     "带#号&和%百分号.txt",
     "Ünïcödé-ñame.txt",
+    "日本語のファイル名.txt",
+    "ﾊﾝｶｸｶﾅ.txt",
     ".hidden-start.txt",
     "trailing-dot..txt",
     "ends-with-dot.",
@@ -112,7 +114,34 @@ ODF_NS = ('xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns
           'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" '
           'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
           'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"')
-BUDGET = [["项目", "负责人", "预算（元）"], ["需求调研", "林", "4827"], ["原型设计", "王", "12000"], ["上线", "张", "8000"]]
+# 生成的 Word、PPT 里的文字。英文为主，中文、日文各一份（environment.md §2.8）
+REPORT = {
+    "en": {
+        "title": "Quarterly Project Report",
+        "intro": "This report sums up the project's progress in Q3. The meeting notes say the budget still needs sign-off from Finance.",
+        "progress": "Progress", "items": ["Requirements research done", "Prototype passed review", "Launch next month"],
+        "budget": "Budget", "photo": "Site photo",
+        "table": [["Item", "Owner", "Budget (USD)"], ["Requirements research", "Lin", "4827"], ["Prototype design", "Wang", "12000"], ["Launch", "Zhang", "8000"]],
+    },
+    "cn": {
+        "title": "季度项目报告",
+        "intro": "本报告汇总第三季度的项目进展。会议纪要里写着：预算还差财务确认。",
+        "progress": "进展", "items": ["完成需求调研", "原型通过评审", "下个月上线"],
+        "budget": "预算", "photo": "现场照片",
+        "table": [["项目", "负责人", "预算（元）"], ["需求调研", "林", "4827"], ["原型设计", "王", "12000"], ["上线", "张", "8000"]],
+    },
+    "ja": {
+        "title": "四半期プロジェクト報告",
+        "intro": "第3四半期のプロジェクトの進捗をまとめます。議事録によると、予算はまだ経理の承認待ちです。",
+        "progress": "進捗", "items": ["要件調査を完了", "プロトタイプがレビューを通過", "来月リリース"],
+        "budget": "予算", "photo": "現場の写真",
+        "table": [["項目", "担当", "予算（円）"], ["要件調査", "林", "4827"], ["プロトタイプ設計", "佐藤", "12000"], ["リリース", "鈴木", "8000"]],
+    },
+}
+SLIDES = {
+    "en": ["Quarterly Review", "Goal", "Turn scattered materials into a project space you can keep working in", "Site photo", "Budget", "Thank you"],
+    "cn": ["季度汇报", "目标", "把散落的材料整理成一个能继续做的项目空间", "现场照片", "预算", "谢谢"],
+}
 
 
 def odf_table(rows) -> str:
@@ -127,42 +156,42 @@ def odf_image(width_cm: float, height_cm: float, x: str = "", y: str = "") -> st
     return f'<draw:frame draw:name="img1"{pos} svg:width="{width_cm}cm" svg:height="{height_cm}cm"><draw:image><office:binary-data>{data}</office:binary-data></draw:image></draw:frame>'
 
 
-def report_cn_fodt() -> str:
+def report_fodt(lang: str) -> str:
+    t = REPORT[lang]
+    h = lambda level, text: f'<text:h text:style-name="Heading_20_{level}" text:outline-level="{level}">{escape(text)}</text:h>'
     body = (
-        '<text:h text:style-name="Heading_20_1" text:outline-level="1">季度项目报告</text:h>'
-        '<text:p>本报告汇总第三季度的项目进展。会议纪要里写着：预算还差财务确认。</text:p>'
-        '<text:h text:style-name="Heading_20_2" text:outline-level="2">进展</text:h>'
-        '<text:list><text:list-item><text:p>完成需求调研</text:p></text:list-item><text:list-item><text:p>原型通过评审</text:p></text:list-item>'
-        '<text:list-item><text:p>下个月上线</text:p></text:list-item></text:list>'
-        '<text:h text:style-name="Heading_20_2" text:outline-level="2">预算</text:h>'
-        + odf_table(BUDGET) +
-        '<text:h text:style-name="Heading_20_2" text:outline-level="2">现场照片</text:h>'
-        f'<text:p>{odf_image(12, 6.75)}</text:p>'
+        h(1, t["title"]) + f'<text:p>{escape(t["intro"])}</text:p>'
+        + h(2, t["progress"])
+        + "<text:list>" + "".join(f"<text:list-item><text:p>{escape(i)}</text:p></text:list-item>" for i in t["items"]) + "</text:list>"
+        + h(2, t["budget"]) + odf_table(t["table"])
+        + h(2, t["photo"]) + f'<text:p>{odf_image(12, 6.75)}</text:p>'
     )
     return f'<?xml version="1.0" encoding="UTF-8"?><office:document {ODF_NS} office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text>{body}</office:text></office:body></office:document>'
 
 
-def slides_cn_fodp() -> str:
+def slides_fodp(lang: str) -> str:
     def box(x, y, w, h, t):
         return f'<draw:frame svg:x="{x}cm" svg:y="{y}cm" svg:width="{w}cm" svg:height="{h}cm"><draw:text-box><text:p>{escape(t)}</text:p></draw:text-box></draw:frame>'
+    title, goal, goal_text, photo, budget, thanks = SLIDES[lang]
     pages = [
-        box(2, 6, 24, 3, "季度汇报"),
-        box(2, 1, 24, 2, "目标") + box(2, 4, 24, 6, "把散落的材料整理成一个能继续做的项目空间"),
-        box(2, 1, 24, 2, "现场照片") + odf_image(16, 9, "5cm", "4cm"),
-        box(2, 1, 24, 2, "预算") + f'<draw:frame svg:x="2cm" svg:y="4cm" svg:width="20cm" svg:height="6cm">{odf_table(BUDGET)}</draw:frame>',
-        box(2, 6, 24, 3, "谢谢"),
+        box(2, 6, 24, 3, title),
+        box(2, 1, 24, 2, goal) + box(2, 4, 24, 6, goal_text),
+        box(2, 1, 24, 2, photo) + odf_image(16, 9, "5cm", "4cm"),
+        box(2, 1, 24, 2, budget) + f'<draw:frame svg:x="2cm" svg:y="4cm" svg:width="20cm" svg:height="6cm">{odf_table(REPORT[lang]["table"])}</draw:frame>',
+        box(2, 6, 24, 3, thanks),
     ]
     return (f'<?xml version="1.0" encoding="UTF-8"?><office:document {ODF_NS} office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation">'
             "<office:body><office:presentation>" + "".join(f'<draw:page draw:name="p{i + 1}">{p}</draw:page>' for i, p in enumerate(pages))
             + "</office:presentation></office:body></office:document>")
 
 
-def concat_fodt(pattern: str) -> str:
+def concat_fodt(patterns: str) -> str:
+    """patterns 是逗号分隔的几个 glob，按给出的顺序拼，每个 glob 内按文件名排序。"""
     parts = []
-    for path in sorted(REPO.glob(pattern)):
+    for path in [f for pattern in patterns.split(",") for f in sorted(REPO.glob(pattern.strip()))]:
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
-            if not line:
+            if not line or line.startswith("<!--"):
                 continue
             if line.startswith("#"):
                 level = min(len(line) - len(line.lstrip("#")), 3)
@@ -174,12 +203,12 @@ def concat_fodt(pattern: str) -> str:
 
 def sales_csv(rows: int, seed: int) -> str:
     rnd = random.Random(seed)
-    regions, products = ["华东", "华南", "华北", "西南"], ["标准版", "专业版", "企业版"]
-    lines = ["日期,区域,产品,数量,单价,金额,是否退货"]
+    regions, products = ["East", "West", "North", "South"], ["Standard", "Pro", "Enterprise"]
+    lines = ["Date,Region,Product,Quantity,Unit price,Amount,Returned"]
     for i in range(rows):
         day = dt.date(2026, 1, 1) + dt.timedelta(days=rnd.randrange(0, 180))
         qty, price = rnd.randint(1, 20), rnd.choice([199, 499, 1999])
-        lines.append(f"{day.isoformat()},{rnd.choice(regions)},{rnd.choice(products)},{qty},{price},{qty * price},{'是' if rnd.random() < 0.15 else '否'}")
+        lines.append(f"{day.isoformat()},{rnd.choice(regions)},{rnd.choice(products)},{qty},{price},{qty * price},{'Yes' if rnd.random() < 0.15 else 'No'}")
     return "\n".join(lines) + "\n"
 
 
@@ -202,7 +231,7 @@ def col_name(i: int) -> str:
     return name
 
 
-def write_xlsx(target: Path, rows: list[list], sheet: str = "销售"):
+def write_xlsx(target: Path, rows: list[list], sheet: str = "Sales"):
     """最小的 xlsx：一个工作表，字符串内联，日期按 yyyy-mm-dd 显示。"""
     epoch = dt.date(1899, 12, 30)
     cells = []
@@ -298,6 +327,18 @@ def write_zipcrypto(target: Path, members: list[tuple[str, bytes]], password: st
     target.write_bytes(bytes(local + central + end))
 
 
+class LegacyNameInfo(zipfile.ZipInfo):
+    """文件名按旧编码（例如日文 Windows 的 CP932）写、不带 UTF-8 标志的 zip 成员：老的压缩软件做出来的就是这样。"""
+
+    def __init__(self, name: str, encoding: str):
+        super().__init__(name, date_time=(2026, 1, 1, 0, 0, 0))
+        self.compress_type = zipfile.ZIP_DEFLATED
+        self.legacy_encoding = encoding
+
+    def _encodeFilenameFlags(self):
+        return self.filename.encode(self.legacy_encoding), self.flag_bits & ~0x800
+
+
 def members_of(sources: list[Path]) -> list[tuple[str, bytes]]:
     out = []
     for s in sources:
@@ -385,7 +426,7 @@ def build_one(source: str, entry: dict, target: Path, out: Path, real: Path | No
                 return False, (r.stderr.strip()[:200] or "pdftoppm 失败")
             write_image_pdf(target, pages, dpi)
         return True, f"渲染成图片（{len(pages)} 页）"
-    if kind == "gen" and arg in ("text", "sales", "report-cn", "slides-cn", "concat-pdf"):
+    if kind == "gen" and (arg in ("text", "sales", "concat-pdf") or arg[:7] in ("report-", "slides-")):
         if arg == "text":
             target.write_text(entry["content"], encoding="utf-8")
             return True, "生成"
@@ -395,9 +436,13 @@ def build_one(source: str, entry: dict, target: Path, out: Path, real: Path | No
         if not shutil.which("ffmpeg") and arg != "concat-pdf":
             return False, "没有 ffmpeg（生成文档里的图片要用）"
         with tempfile.TemporaryDirectory() as tmp:
-            name = {"report-cn": "report-cn.fodt", "slides-cn": "slides-cn.fodp", "concat-pdf": f"{target.stem}.fodt"}[arg]
-            src = Path(tmp) / name
-            text = {"report-cn": report_cn_fodt, "slides-cn": slides_cn_fodp}.get(arg, lambda: concat_fodt(entry["glob"]))()
+            what, _, lang = arg.partition("-")
+            if what == "report":
+                src, text = Path(tmp) / f"{arg}.fodt", report_fodt(lang)
+            elif what == "slides":
+                src, text = Path(tmp) / f"{arg}.fodp", slides_fodp(lang)
+            else:
+                src, text = Path(tmp) / f"{target.stem}.fodt", concat_fodt(entry["glob"])
             src.write_text(text, encoding="utf-8")
             if target.suffix in (".fodt", ".fodp"):
                 shutil.copy2(src, target)
@@ -509,7 +554,11 @@ def build_basic(source: str, entry: dict, target: Path, out: Path, real: Path | 
         missing = [s for s in sources if not s.exists()]
         if missing:
             return False, f"源样本 {missing[0].relative_to(out)} 还没有"
-        if kind == "zip":
+        if kind == "zip" and entry.get("encoding"):
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in members_of(sources):
+                    z.writestr(LegacyNameInfo(name, entry["encoding"]), data)
+        elif kind == "zip":
             with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
                 for s in sources:
                     if s.is_dir():

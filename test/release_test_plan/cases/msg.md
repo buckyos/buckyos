@@ -24,8 +24,8 @@ RTP_ZONE=Z2 RTP_PEER=Z1 pnpm exec playwright test --project=chrome specs/msg.spe
 | --- | --- |
 | S-MEDIA/image/photo.jpg、screenshot.png、animated.gif、picture.webp、iphone-hdr.heic | MSG-03.1、MSG-04.1、MSG-04.3、MSG-15.1、SMOKE-5 |
 | S-MEDIA/video/clip.mp4、iphone-hevc.mov；S-MEDIA/audio/song.mp3 | MSG-03.1、MSG-04.1 |
-| S-DOC/pdf/text.pdf；S-DOC/office/report-cn.docx、sheet.xlsx、slides.pptx | MSG-03.2、MSG-04.1、MSG-15.1 |
-| S-DOC/archive/中文文件名.zip、bundle.7z、bundle.tar.gz | MSG-03.2 |
+| S-DOC/pdf/text.pdf；S-DOC/office/report-en.docx、sales.xlsx、slides-en.pptx | MSG-03.2、MSG-04.1、MSG-15.1 |
+| S-DOC/archive/中文文件名.zip、日本語ファイル名.zip、bundle.7z、bundle.tar.gz | MSG-03.2 |
 | S-DOC/folder/（readme.txt 和子文件夹 sub/notes.txt） | MSG-16.1 |
 | S-BIG/big-2g.bin | MSG-03.4、MSG-17.1 |
 
@@ -223,7 +223,7 @@ RTP_ZONE=Z2 RTP_PEER=Z1 pnpm exec playwright test --project=chrome specs/msg.spe
 - 验证：MSG-03
 - 方式：脚本+人工（e2e/specs/msg.spec.ts）
 - 环境：双 Zone（Z1→Z2、Z2→Z1）
-- 前置：MSG-01.1；样本 S-DOC 的 text.pdf、report-cn.docx、sales.xlsx、slides-cn.pptx、中文文件名.zip、bundle.7z、bundle.tar.gz
+- 前置：MSG-01.1；样本 S-DOC 的 text.pdf、report-en.docx、sales.xlsx、slides-en.pptx、中文文件名.zip、日本語ファイル名.zip、bundle.7z、bundle.tar.gz
 
 步骤：
 

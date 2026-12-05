@@ -71,9 +71,9 @@ test.describe('HS', () => {
     const pair = await signInPair(rt)
     await ensureFollowing(rt, pair.them.page, pair.mine)
     const posts = [
-      { label: '文字', text: rt.name('HS-01.1 文字') },
-      { label: '多图', text: rt.name('HS-01.1 多图'), media: images },
-      { label: '视频', text: rt.name('HS-01.1 视频'), media: [video] },
+      { label: '文字', text: rt.name('HS-01.1 text') },
+      { label: '多图', text: rt.name('HS-01.1 photos'), media: images },
+      { label: '视频', text: rt.name('HS-01.1 video'), media: [video] },
       { label: '长文', text: rt.name('HS-01.1 长文标题'), article: { body: `${rt.name('HS-01.1 长文正文')}。第二句话，让正文不止一行。` } },
     ]
     const postedAt = new Map<string, number>()
@@ -97,9 +97,9 @@ test.describe('HS', () => {
     await ensureFollowing(rt, pair.them.page, pair.mine)
     await ensureFollowing(rt, other.session.page, pair.mine)
     // 公开的对照：确认两位读者都收得到这位作者的内容
-    const open = rt.name('HS-01.2 公开的对照')
+    const open = rt.name('HS-01.2 public, for comparison')
     await postFeed(pair.me.page, { text: open })
-    const restricted = rt.name('HS-01.2 只给指定的人')
+    const restricted = rt.name('HS-01.2 only for chosen people')
     const postedAt = await postFeed(pair.me.page, { text: restricted, audience: { people: [{ query: pair.theirs.did, name: pair.theirs.name }] } })
     await onMyHomepage(pair.me.page, restricted)
 
@@ -123,10 +123,10 @@ test.describe('HS', () => {
     const other = await thirdReader(rt, pair)
     await ensureFollowing(rt, pair.me.page, pair.theirs)
     await ensureFollowing(rt, other.session.page, pair.theirs)
-    const post = rt.name('HS-02.1 对端的动态')
+    const post = rt.name('HS-02.1 post from the peer')
     await postFeed(pair.them.page, { text: post })
     const target = (await waitInTimeline(pair.me.page, post)).card
-    const comment = rt.name('HS-02.1 评论')
+    const comment = rt.name('HS-02.1 コメント')
     await commentOn(pair.me.page, target, comment)
     await rt.shot(pair.me.page, '评论的人')
 
@@ -150,10 +150,10 @@ test.describe('HS', () => {
     test.setTimeout(3_600_000)
     const pair = await signInPair(rt)
     await ensureFollowing(rt, pair.me.page, pair.theirs)
-    const post = rt.name('HS-03.1 原文')
+    const post = rt.name('HS-03.1 original')
     await postFeed(pair.them.page, { text: post })
     await repost(pair.me.page, (await waitInTimeline(pair.me.page, post)).card)
-    const words = rt.name('HS-03.1 我的话')
+    const words = rt.name('HS-03.1 my words')
     await quote(pair.me.page, (await waitInTimeline(pair.me.page, post)).card, words)
 
     await onMyHomepage(pair.me.page, words)
@@ -183,8 +183,8 @@ test.describe('HS', () => {
     await expect.poll(() => rows.count(), { message: '来源里有关注的人、RSS 和网页' }).toBeGreaterThanOrEqual(3)
     await rt.shot(pair.me.page, '来源', { fullPage: true })
 
-    const text = rt.name('HS-04.1 文字')
-    const picture = rt.name('HS-04.1 图片')
+    const text = rt.name('HS-04.1 text')
+    const picture = rt.name('HS-04.1 photo')
     await postFeed(pair.them.page, { text })
     await postFeed(pair.them.page, { text: picture, media: [rt.sample('S-MEDIA/image/photo.jpg')] })
     await waitInTimeline(pair.me.page, text)
@@ -237,12 +237,12 @@ test.describe('HS', () => {
     const author = await rt.signIn(peer.role, { zone: peer.zone })
     const authorId = await identityOf(author)
     await followPerson(me.page, authorId.did)
-    const first = rt.name('HS-04.3 关注时')
+    const first = rt.name('HS-04.3 while following')
     await postFeed(author.page, { text: first })
     await waitInTimeline(me.page, first)
     await unsubscribe(me.page, authorId.name)
     await rt.shot(me.page, '取消关注后的来源')
-    const second = rt.name('HS-04.3 取消关注后')
+    const second = rt.name('HS-04.3 after unfollowing')
     await postFeed(author.page, { text: second })
     await onMyHomepage(author.page, second)
     await expectNotInTimeline(me.page, second, PROPAGATION_MS)
@@ -253,8 +253,8 @@ test.describe('HS', () => {
     test.setTimeout(3_600_000)
     const pair = await signInPair(rt)
     await ensureFollowing(rt, pair.them.page, pair.mine)
-    const before = rt.name('HS-05.1 原来的')
-    const after = rt.name('HS-05.1 改过的')
+    const before = rt.name('HS-05.1 original')
+    const after = rt.name('HS-05.1 edited')
     await postFeed(pair.me.page, { text: before })
     const { view } = await waitInTimeline(pair.them.page, before)
     await editPost(pair.me.page, await onMyHomepage(pair.me.page, before), after)
@@ -286,11 +286,11 @@ test.describe('HS', () => {
     test.setTimeout(3_600_000)
     const pair = await signInPair(rt)
     await ensureFollowing(rt, pair.them.page, pair.mine)
-    const post = rt.name('HS-05.2 要撤回的')
+    const post = rt.name('HS-05.2 to be withdrawn')
     await postFeed(pair.me.page, { text: post })
     const { card: seen, view } = await waitInTimeline(pair.them.page, post)
     const objId = await seen.getAttribute('data-objid')
-    const comment = rt.name('HS-05.2 读者的评论')
+    const comment = rt.name('HS-05.2 comment from a reader')
     await commentOn(pair.them.page, seen, comment)
     await repost(pair.them.page, (await waitInTimeline(pair.them.page, post)).card)
 
@@ -323,9 +323,9 @@ test.describe('HS', () => {
     const other = await thirdReader(rt, pair)
     await ensureFollowing(rt, pair.them.page, pair.mine)
     await ensureFollowing(rt, other.session.page, pair.mine)
-    const post = rt.name('HS-06.1 动态')
+    const post = rt.name('HS-06.1 post')
     await postFeed(pair.me.page, { text: post })
-    const comment = rt.name('HS-06.1 要删的评论')
+    const comment = rt.name('HS-06.1 comment to delete')
     await commentOn(pair.them.page, (await waitInTimeline(pair.them.page, post)).card, comment)
 
     const author = () => onMyHomepage(pair.me.page, post)

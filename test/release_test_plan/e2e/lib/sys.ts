@@ -296,7 +296,7 @@ export function groupCard(groups: Locator, id: string): Locator {
 }
 
 /** 新建用户组：填「组 ID」「名称」，点「新建用户组」。 */
-export async function createUserGroup(rt: Rt, page: Page, name = `RTP 组 ${rt.tag}`): Promise<UserGroup> {
+export async function createUserGroup(rt: Rt, page: Page, name = `RTP group ${rt.tag}`): Promise<UserGroup> {
   const groups = await openUserGroups(page)
   const id = groupIdOf(rt)
   const form = groups.getByTestId('user-group-create')

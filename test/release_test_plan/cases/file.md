@@ -27,7 +27,7 @@ RTP_ZONE=Z1 pnpm exec playwright test --project=android specs/file.spec.ts -g 'F
 | S-BIG/big-2g.bin | 2 GB，随机内容 | FILE-01.1、FILE-01.5、FILE-03.1～03.4 |
 | S-BIG/small-5000/ | 5,000 个小文件，共约 1 GB，分在 d00～d09 十个子文件夹里 | FILE-01.2、FILE-03.1～03.4 |
 | S-BIG/deep/ | 10 层（level01/…/level10），最底层一个 bottom.txt | FILE-01.3 |
-| S-BIG/names/ | 一层文件，名字带中文、连续空格、emoji、超长名（约 108 个汉字）、`#&%`、带重音的字母、以点开头、以点结尾 | FILE-01.4 |
+| S-BIG/names/ | 一层文件，名字带中文、日文（含半角片假名）、连续空格、emoji、超长名（约 108 个汉字）、`#&%`、带重音的字母、以点开头、以点结尾 | FILE-01.4 |
 | S-BIG/convert-hevc.mov | 200 MB 以上、HEVC 编码的 MOV，测试浏览器不能直接播放 | FILE-12.1 |
 | S-DOC/（全部，可分子目录） | 计划 §5.4 列的格式；带密码的文件名里有 `password`，密码是 `buckyos`；产品不支持的格式叫 `unknown.*`；故意损坏的文件叫 `broken.*` | FILE-10.1～10.3 |
 | S-MEDIA/（全部，可分子目录） | 计划 §5.4 列的格式；iPhone 竖拍的 HEIC 文件名里有 `portrait` | FILE-11.1、FILE-11.2 |
@@ -115,7 +115,7 @@ RTP_ZONE=Z1 pnpm exec playwright test --project=android specs/file.spec.ts -g 'F
 
 证据：最深一层的截图。
 
-### FILE-01.4 文件名带中文、空格、emoji 和超长名
+### FILE-01.4 文件名带中文、日文、空格、emoji 和超长名
 
 - 验证：FILE-01
 - 方式：脚本（e2e/specs/file.spec.ts）
@@ -695,7 +695,7 @@ RTP_ZONE=Z1 pnpm exec playwright test --project=android specs/file.spec.ts -g 'F
 - 验证：FILE-10
 - 方式：脚本（e2e/specs/file.spec.ts）
 - 环境：手机
-- 前置：账号 owner；样本 S-DOC 里的 zip（含中文文件名的）、7z、tar.gz
+- 前置：账号 owner；样本 S-DOC 里的 zip（中文文件名的、日文文件名的）、7z、tar.gz
 
 步骤：
 
@@ -706,7 +706,7 @@ RTP_ZONE=Z1 pnpm exec playwright test --project=android specs/file.spec.ts -g 'F
 
 检查：
 
-- 不解压就能看到里面的文件和文件夹，中文文件名不乱码。
+- 不解压就能看到里面的文件和文件夹，中文、日文的文件名不乱码。`日本語ファイル名.zip` 里的名字按 CP932 编码、不带 UTF-8 标志（日文 Windows 上常见的老式 zip），也要显示成日文。
 - 里面的文件能预览。
 
 证据：每个压缩包的列表和里面文件的截图；看到的文件名（报告的备注）。

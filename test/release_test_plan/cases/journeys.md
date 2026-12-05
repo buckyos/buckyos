@@ -6,7 +6,7 @@
 
 大多数旅程交给执行 Agent（能操作浏览器、能看屏幕的 Agent，例如带 Computer Use 或浏览器工具的 Claude），按下面的做法：
 
-1. 给它的只有：本条的“用户目标”原话、素材所在位置、要用的账号和设备。不告诉它界面怎么点。
+1. 给它的只有：本条的“用户目标”原话、素材所在位置、要用的账号和设备。不告诉它界面怎么点。用户目标照原文说：英文为主，J-01.2、J-09.1 用中文，J-11.1、J-16.1 用日文（[environment.md](../environment.md) §2.8）。
 2. 它只能像用户一样操作界面：浏览器、手机视口、系统自带的文件管理器。不调用 Zone 的接口，不看日志，不改系统数据。
 3. 每一步截图并记下时间，存到 `runs/<run>/evidence/<用例编号>/`，按时间排序。
 4. 它卡住时可以按界面上的提示求助（点帮助、看说明），不能由旁人提示。卡住超过 10 分钟，记下卡在哪里，结束这次执行。
@@ -27,7 +27,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 下载 BuckyOS，装在这台电脑上，然后用手机打开它。
+> Download BuckyOS, install it on this computer, then open it on my phone.
 
 参考路径：从发布页下载安装包，安装，打开 BuckyOS Desktop，「创建账户」，设用户名和密码，备份助记词，填邀请码，选默认的 SN 二级域名，等激活完成，拿到访问链接和二维码，手机扫码或输入链接，登录。
 
@@ -62,7 +62,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> A：我想知道这台电脑断网以后，手机还能不能访问它。B：我在电脑上放的文件，手机上能不能看到；手机上传的，电脑上在哪里。
+> A: I want to know whether my phone can still reach this computer after the computer loses its internet connection. B: Can I see on my phone the files I put on the computer? And where do the files I upload from my phone end up on the computer?
 
 参考路径：
 
@@ -86,9 +86,9 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 我想要一个自己的 AI 助手。给它换上这张头像，起个名字，告诉它我是做什么的。建好以后问问它明天我这里的天气。
+> I want my own AI assistant. Give it this avatar and a name, and tell it what I do. Once it's set up, ask it about tomorrow's weather where I live.
 
-参考路径：桌面上的 Agent 入口打开向导，上传头像、填名字和自我介绍，创建；打开 MessageHub，在会话列表里找到它，发“明天<所在城市>的天气怎么样？”。
+参考路径：桌面上的 Agent 入口打开向导，上传头像、填名字和自我介绍，创建；打开 MessageHub，在会话列表里找到它，发“What's the weather in <所在城市> tomorrow?”。
 
 检查：
 
@@ -107,9 +107,9 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 建个群，把我朋友和我的 Agent 都拉进来，我在群里让 Agent 帮忙查点东西。另外我出门时想用 Telegram 找它。
+> Make a group with my friend and my Agent in it. I'll ask the Agent to look things up in the group. Also, when I'm out I want to reach it on Telegram.
 
-参考路径：MessageHub 新建群，邀请 Z2.owner 和自己的 Agent；Z1.owner 在群里 @Agent 问一个问题；Z2.owner 在群里不 @ 也不以主人身份，直接让 Agent 办一件事（例如“帮我查一下明天的天气”）；主人的 Telegram 账号给 Agent 的 Bot 发一句话；旁人的 Telegram 账号也发一句。
+参考路径：MessageHub 新建群，邀请 Z2.owner 和自己的 Agent；Z1.owner 在群里 @Agent 问一个问题；Z2.owner 在群里不 @ 也不以主人身份，直接让 Agent 办一件事（例如“Can you check tomorrow's weather for me?”）；主人的 Telegram 账号给 Agent 的 Bot 发一句话；旁人的 Telegram 账号也发一句。
 
 检查：
 
@@ -124,15 +124,15 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 - 验证：J-05、AI-15
 - 方式：Agent
 - 环境：Z1；手机
-- 前置：S-STORY 的项目文件夹（需求 Word、报价表、会议纪要，另加十几份不同主题的文件），其中一份是“去年的报价”，某一页写了保修期；一个不交给 Agent 的同级文件夹，里面放一份内容可辨认的文件
+- 前置：S-STORY 的项目文件夹（需求 Word、报价表、会议纪要，另加十几份不同主题的文件），其中一份是“去年的报价”（last year's quotation），某一页写了保修期；一个不交给 Agent 的同级文件夹，里面放一份内容可辨认的文件
 
 用户目标：
 
-> 看看这个文件夹，按主题整理里面的文档，告诉我每一组主要讲什么。
+> Go through this folder, group the documents by topic, and tell me what each group is mainly about.
 
 之后在手机上（移动网络）：
 
-> 帮我翻出去年那份报价，哪一页写了保修期？
+> Find last year's quotation for me. Which page mentions the warranty period?
 
 参考路径：把文件夹放进 home 下，用当前实现的方式交给 Agent（当前实现见 ai.md 里 Agent 读本机目录的用例）；在 MessageHub 里对 Agent 说第一句话；之后在手机上说第二句话。
 
@@ -149,19 +149,19 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 - 验证：J-06、AI-15、WS-05、WS-06
 - 方式：Agent
 - 环境：Z1；同伴是 Z1.user1
-- 前置：S-STORY 的项目文件夹（同 J-05），其中会议纪要里写着“预算还差某人确认”，报价表里有对应的金额
+- 前置：S-STORY 的项目文件夹（同 J-05），其中会议纪要里写着预算还等某人确认（例如“the budget still needs sign-off from …”），报价表里有对应的金额
 
 用户目标：
 
-> 看看这个文件夹，找出我最近在推进的一件事，把相关文档导入一个 AI Workspace，按这件事的脉络组织好，给我一个链接。
+> Go through this folder and find the thing I've been pushing forward lately. Import the related documents into an AI Workspace, organize them around how that work has unfolded, and give me a link.
 
-然后由同伴（Z1.user1）打开链接，补上“预算还差谁确认”那一项的确认结果。中途主人对 Agent 改一次要求，例如“再加一页时间线”。
+然后由同伴（Z1.user1）打开链接，补上“预算还等谁确认”那一项的确认结果。中途主人对 Agent 改一次要求，例如“Add a timeline page too.”。
 
 检查：
 
 - 链接能打开。
 - Word、表格、演示文稿都成了 Workspace 里能继续编辑的内容（各点开一处改一个字，能改）。
-- 待办能点回它依据的原始材料（点“预算还差谁确认”，看到出处是哪份纪要、报价表的哪个数字）。
+- 待办能点回它依据的原始材料（点“预算还等谁确认”那一项，看到出处是哪份纪要、报价表的哪个数字）。
 - 同伴的修改，主人刷新后看得到。
 - 改要求以后，待办清单跟着调整，最后的交付物有时间线。
 
@@ -176,11 +176,11 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 把这个文件夹里的照片按主题分一下类，然后挑一组做成一个网页相册，要那种简洁、黑底、大图的风格。做好给我链接，我要发给家里人看。
+> Sort the photos in this folder by theme, then pick one group and make it into a web photo album: clean, black background, big pictures. Send me the link when it's done; I want to share it with my family.
 
 之后：
 
-> 这个相册设成只有我邀请的人能看。
+> Make this album visible only to people I invite.
 
 检查：
 
@@ -199,7 +199,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 用这几张照片和这个故事，做一段短视频。
+> Make a short video from these photos and this story.
 
 参考路径：AI Workspace 新建工作区，选 AI 短片模板，按模板要求放照片、写故事，依次执行许愿格（角色、分镜、成片），得到视频。
 
@@ -244,7 +244,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 帮我在这个网站上把表单填好，信息在这里。填到要提交那一步停下来给我看。
+> Fill in the form on this website for me; the information is here. Stop at the submit step and show me.
 
 然后关掉 Agent 浏览器的窗口，过 10 分钟再打开。
 
@@ -265,7 +265,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 找出这份 PDF 里与<主题>有关的章节，给我页码，先整理最相关的几页。
+> このPDFの中から<テーマ>に関係する章を探して、ページ番号を教えてください。まず一番関係の深い数ページを整理してください。
 
 检查：
 
@@ -284,7 +284,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 用这个项目建一个 Workspace，邀请<同伴>一起改。
+> Make a Workspace from this project and invite <partner> to edit it with me.
 
 检查：
 
@@ -303,11 +303,11 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 导入这份销售数据，按区域统计每个月的销售额，退货不算。
+> Import this sales data and total the sales for each region by month. Leave out returns.
 
 然后：
 
-> 改一下：退货也算进去，单独列一列。
+> Change that: count returns too, in a separate column.
 
 最后换第二份数据重跑。
 
@@ -328,7 +328,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 用这份 PPT 建一个放映房间，我讲一小段，让听众发一条反馈，结束后我要回看。
+> Make a presentation room from this PPT. I'll present a short part, the audience sends one piece of feedback, and afterwards I want to watch it back.
 
 检查：
 
@@ -347,7 +347,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 打开一页笔记，手写两行，用笔尾擦掉一笔，再打几个字，插一个待办；然后在手机上看。
+> Open a notes page, write two lines by hand, erase one stroke with the eraser end of the pen, type a few words and add a to-do. Then look at it on my phone.
 
 检查：
 
@@ -361,11 +361,11 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 - 验证：J-16、WS-06
 - 方式：Agent
 - 环境：Z1；同行的人用 Z1.user1 的手机视口
-- 前置：S-STORY 的一段出游群聊（有两三个地点、集合时间，最好有一句会改变页面的话，例如“这次各付各的，照片按地点收”），放进 MessageHub 的一个群
+- 前置：S-STORY 的一段出游群聊（有两三个地点、集合时间，最好有一句会改变页面的话，例如「今回は各自払いで、写真は場所ごとにまとめよう」），日文，放进 MessageHub 的一个群
 
 用户目标：
 
-> 根据我们群里聊好的出游安排，做一个大家一起用的旅行页，每个地点要有导航和上传照片的地方，然后把同行的人都拉进来。
+> グループで決めた旅行の予定をもとに、みんなで使える旅行ページを作ってください。各スポットに地図アプリへのナビと写真をアップロードする場所を付けて、一緒に行く人を全員招待してください。
 
 同行的人：用自己的手机打开链接，在其中一站上传一张照片。
 
@@ -386,7 +386,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 周五改一下集合点；之后把整个 Zone 搬到另一台机器上，关掉旧机器。之前印出去的二维码要还能用。
+> Change the meeting point on Friday. After that, move the whole Zone to another machine and shut down the old one. The QR codes we already printed must keep working.
 
 参考路径：改活动页的集合点；手机扫码看；按 ins.md 的迁移用例导出备份、在迁移目标机上恢复；关旧机；手机用移动网络扫同一个码。
 
@@ -406,11 +406,11 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标（第一天）：
 
-> 我平时看这两三个网站。帮我加进来，再建一个话题：跟进这支球队，也帮我找客队记者的赛后观察。先给我看看已经有的。
+> These are the two or three websites I usually read. Add them, and make a topic: follow this team, and also find the away team's reporters' post-match takes. Show me what's already there first.
 
 第二天：
 
-> 回来看看这个话题有什么新的。
+> What's new in this topic?
 
 检查：
 
@@ -430,7 +430,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标（第一天）：
 
-> 这个话题我要持续跟进，每天早上 8 点出一期画报。
+> I want to keep following this topic. Make a pictorial issue every morning at 8.
 
 第一期出来后：打开它，圈出一句话，在旁边写一个想知道的问题；把这个话题的画报分享给朋友。
 
@@ -458,7 +458,7 @@ J-09、J-18、J-19 的第二天部分和静置回归（计划 §4 步骤 6）一
 
 用户目标：
 
-> 我常看这几个网站，其中这个要登录。把它们放到一个只有我能看的阅读站里，我在手机上读。之后邀请我家人一起看。
+> I often read these few websites, and this one needs a login. Put them into a reading site only I can see; I'll read it on my phone. Later I'll invite my family to read it too.
 
 检查：
 

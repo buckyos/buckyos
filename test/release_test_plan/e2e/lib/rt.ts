@@ -113,8 +113,27 @@ export class Rt {
     await page.getByLabel('Username', { exact: true }).fill(account.user)
     await page.getByLabel('Password', { exact: true }).fill(account.password)
     await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-    if (!options.noDesktop) await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 60_000 })
+    if (!options.noDesktop) {
+      await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 60_000 })
+      await this.expectEnglishUi(page, account.user)
+    }
     return { context, page, account, role, zone, origin }
+  }
+
+  /**
+   * 脚本按英文界面写。界面语言是账号的设置，跟着账号走：这个账号在中文、日文的浏览器上第一次登录过，或在「设置」里改过，
+   * 脚本看到的界面也跟着变。不是英文时记 NOT_RUN，免得后面一串找不到按钮的失败（environment.md §2.8）。
+   */
+  private async expectEnglishUi(page: Page, user: string) {
+    // 桌面读完账号的外观设置后记下这个键，界面语言也在这时换好；等不到（没有这个同步的版本）就不查
+    const synced = await page
+      .waitForFunction(() => localStorage.getItem('buckyos.desktop.appearance-owner.v1') !== null, null, { timeout: 15_000 })
+      .then(() => true, () => false)
+    if (!synced) return
+    const locale = await page.evaluate(() => localStorage.getItem('buckyos.prototype.locale.v1') || document.documentElement.lang)
+    if (locale && !/^en\b/i.test(locale)) {
+      this.notRun(`账号 ${user} 的界面语言是 ${locale}。脚本按英文界面写：先在「设置」里把这个账号的语言改成 English，跑完再改回（environment.md §2.8）`)
+    }
   }
 
   /** 账号不在配置里时，这个用例记为 NOT_RUN。 */

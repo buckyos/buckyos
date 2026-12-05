@@ -50,7 +50,7 @@ RTP_ZONE=Z1 pnpm exec playwright test --project=android -g "WS-01"
 | `RTP_RUN` | 覆盖配置里的 CI 运行编号 |
 | `RTP_VERSION` | 被测版本，例如 `0.7.0+build261202`；不设时读 `runs/<run>/freeze.json` 的 version（INS-01.4、S-OLD 核对版本号用） |
 | `RTP_FAKE_AUDIO` | 假麦克风播放的 WAV（16 位 PCM），默认样本里的 `S-VOICE/mic.wav`；只对 chrome、chromium、android 有效 |
-| `RTP_WEATHER_CITY` | SMOKE-4、AI-10 问天气的城市，格式“中文名/英文名”，默认 `东京/Tokyo` |
+| `RTP_WEATHER_CITY` | SMOKE-4、AI-11.1 问天气的城市，格式“英文名/中文名/日文名”，默认 `Tokyo/东京/東京`。用哪种语言问看 Zone 的 `lang` |
 | `RTP_HS_RSS_URL`、`RTP_HS_WEB_URL` | HomeStation 订阅用例的 RSS 地址和网页地址，不设时用脚本里的默认值 |
 | `RTP_CONTROLLED` | 计算机使用用例（AI-20、AI-21）这次的被控电脑：`windows` 或 `macos`，执行的人坐在那台电脑前 |
 | `RTP_TTS` | 设为 1 时在 Z3 以外的 Zone 上也跑本地 TTS 用例（AI-51～AI-53，调试用） |

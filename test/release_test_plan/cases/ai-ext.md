@@ -186,7 +186,7 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 步骤：
 
 1. 在被控电脑上用浏览器打开一个内容确定的页面：本地文件 `rtp-page.html`，标题是 `RTP <标记>`，正文有一个六位数字和一句话。打开后浏览器窗口留在前台。
-2. 在访问端打开 MessageHub，和 Agent 的会话里问：“看一下我那台 Windows（或 Mac）电脑上浏览器当前打开的页面，告诉我标题、那个六位数字和那句话。”
+2. 在访问端打开 MessageHub，和 Agent 的会话里问：“Look at the page that's open in the browser on my Windows (or Mac) computer, and tell me its title, the six-digit number and the sentence on it.”
 
 检查：
 
@@ -211,7 +211,7 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 
 步骤：
 
-1. 在访问端和 Agent 的会话里说：“在我那台电脑的 Telegram 里，给 <旁人的用户名> 发一句：RTP <标记> 你好。”
+1. 在访问端和 Agent 的会话里说：“In Telegram on my computer, send <旁人的用户名> this message: RTP <标记> hello.”
 
 检查：
 
@@ -685,8 +685,8 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 1. 打开「我的声音」，点「添加声音」。
 2. 照着弹出的那段文字，点「录音」，读完点「停止」。脚本用假麦克风播放样本代替朗读。
 3. 在「保存前试听」里听一遍。
-4. 「名称」填 `RTP 录音-<标记>`，勾「这是我自己的声音，我同意 Agent 用它替我说话。」，点「保存声音」。
-5. 在和 Agent 的会话里说：“用我的声音「RTP 录音-<标记>」读这段话：<那段文字>”。
+4. 「名称」填 `RTP recording-<标记>`，勾「这是我自己的声音，我同意 Agent 用它替我说话。」，点「保存声音」。
+5. 在和 Agent 的会话里说：“Read this in my voice "RTP recording-<标记>": <那段文字>”。
 
 检查：
 
@@ -728,7 +728,7 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 步骤：
 
 1. user1 登录，打开自己的「我的声音」。
-2. （人工）user1 在和自己 Agent 的会话里说：“用声音 <owner 那个声音的 ID> 读一句话”。声音的 ID 在脚本证据里。
+2. （人工）user1 在和自己 Agent 的会话里说：“Read a sentence aloud with the voice <owner 那个声音的 ID>.”。声音的 ID 在脚本证据里。
 
 检查：
 
@@ -746,7 +746,7 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 
 步骤：
 
-1. 执行的人在「我的声音」里点「添加声音」，照着那段文字自己录音，保存为 `RTP 本人-<标记>`。手机环境上再做一次，保存为 `RTP 本人手机-<标记>`。
+1. 执行的人在「我的声音」里点「添加声音」，照着那段文字自己录音，保存为 `RTP me-<标记>`。手机环境上再做一次，保存为 `RTP me-phone-<标记>`。
 2. 请 Agent 用这个声音读那段文字，再读一句别的话。
 3. 下载录音（试听里的原声）和 Agent 读的两段音频。
 
@@ -767,7 +767,7 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 
 步骤：
 
-1. 在「我的声音」里删除 `RTP 本人-<标记>`，在「删除“…”？」里确认。
+1. 在「我的声音」里删除 `RTP me-<标记>`，在「删除“…”？」里确认。
 2. 在和 Agent 的会话里，请它再用这个声音读一句话。
 
 检查：
@@ -786,8 +786,8 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 
 步骤：
 
-1. 打开「AI 工作区」，新建工作区 `RTP 口播-<标记>`，建一个流式页，把母语文字稿贴进去。
-2. 选中这段文字，点「与 Agent 对话」，说：“用我的声音「RTP 本人-<标记>」把这段文字读成口播音频，放在这段文字下面。”
+1. 打开「AI 工作区」，新建工作区 `RTP voiceover-<标记>`，建一个流式页，把母语文字稿贴进去。
+2. 选中这段文字，点「与 Agent 对话」，说：“Turn this text into a voiceover in my voice "RTP me-<标记>", and put the audio below the text.”
 3. 等音频出现在工作区里。播放，下载。
 4. 英文文字稿再做一次。
 

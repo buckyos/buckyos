@@ -4,58 +4,82 @@
   {
    "set": "S-DOC",
    "path": "S-DOC/pdf/text.pdf",
-   "what": "文字版 PDF，几页，能选中文字（冒烟、MSG）",
+   "what": "文字版 PDF，几页，英文，能选中文字（冒烟、MSG）",
    "source": "repo:src/frame/nfs_server/tests/fixtures/preview/pages.pdf"
   },
   {
    "set": "S-DOC",
+   "path": "S-DOC/pdf/text-en.pdf",
+   "what": "文字版 PDF，10 页以内，英文正文、一张图片、一张表格（WS）",
+   "source": "soffice:S-DOC/office/report-en.docx"
+  },
+  {
+   "set": "S-DOC",
    "path": "S-DOC/pdf/text-cn.pdf",
-   "what": "文字版 PDF，10 页以内，中文正文、一张图片、一张表格（WS）",
+   "what": "同上，中文",
    "source": "soffice:S-DOC/office/report-cn.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/pdf/text-ja.pdf",
+   "what": "同上，日文",
+   "source": "soffice:S-DOC/office/report-ja.docx"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/pdf/scanned.pdf",
    "what": "扫描版 PDF：每页是图片，没有文字层（最好是真实扫描件）",
    "source": "real:scanned.pdf",
-   "fallback": "scanpdf:S-DOC/pdf/text-cn.pdf"
+   "fallback": "scanpdf:S-DOC/pdf/text-en.pdf"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/pdf/password.pdf",
    "what": "带密码的 PDF，密码 buckyos",
-   "source": "pdfpass:S-DOC/office/report-cn.docx",
+   "source": "pdfpass:S-DOC/office/report-en.docx",
    "password": "buckyos"
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/report-cn.docx",
-   "what": "中文 Word：多级标题、正文、列表、一张表格、一张图片",
-   "source": "real:report-cn.docx",
-   "fallback": "gen:report-cn"
+   "path": "S-DOC/office/report-en.docx",
+   "what": "英文 Word：多级标题、正文、列表、一张表格、一张图片",
+   "source": "real:report-en.docx",
+   "fallback": "gen:report-en"
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/report-cn.doc",
+   "path": "S-DOC/office/report-en.doc",
    "what": "同上，doc 格式",
-   "source": "soffice:S-DOC/office/report-cn.docx"
+   "source": "soffice:S-DOC/office/report-en.docx"
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/report-cn.odt",
+   "path": "S-DOC/office/report-en.odt",
    "what": "同上，odt 格式",
-   "source": "soffice:S-DOC/office/report-cn.docx"
+   "source": "soffice:S-DOC/office/report-en.docx"
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/report-cn.rtf",
+   "path": "S-DOC/office/report-en.rtf",
    "what": "同上，rtf 格式",
-   "source": "soffice:S-DOC/office/report-cn.docx"
+   "source": "soffice:S-DOC/office/report-en.docx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/report-cn.docx",
+   "what": "中文 Word，结构同 report-en.docx",
+   "source": "gen:report-cn"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/report-ja.docx",
+   "what": "日文 Word，结构同 report-en.docx",
+   "source": "gen:report-ja"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/office/sales.xlsx",
-   "what": "一个工作表，表头一行、30 行，有文本、数字、日期列（数据和 sales.csv 相同）",
+   "what": "一个工作表，英文表头一行、30 行，有文本、数字、日期列（数据和 sales.csv 相同）",
    "source": "gen:sales-xlsx",
    "rows": 30,
    "seed": 1
@@ -77,50 +101,63 @@
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/slides-cn.pptx",
-   "what": "中文 PPT，5 页以上：标题页、图片页、表格页",
-   "source": "real:slides-cn.pptx",
-   "fallback": "gen:slides-cn"
+   "path": "S-DOC/office/slides-en.pptx",
+   "what": "英文 PPT，5 页以上：标题页、图片页、表格页",
+   "source": "real:slides-en.pptx",
+   "fallback": "gen:slides-en"
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/slides-cn.ppt",
+   "path": "S-DOC/office/slides-en.ppt",
    "what": "同上，ppt 格式",
-   "source": "soffice:S-DOC/office/slides-cn.pptx"
+   "source": "soffice:S-DOC/office/slides-en.pptx"
   },
   {
    "set": "S-DOC",
-   "path": "S-DOC/office/slides-cn.odp",
+   "path": "S-DOC/office/slides-en.odp",
    "what": "同上，odp 格式",
-   "source": "soffice:S-DOC/office/slides-cn.pptx"
+   "source": "soffice:S-DOC/office/slides-en.pptx"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/office/slides-cn.pptx",
+   "what": "中文 PPT，结构同 slides-en.pptx（WS-04.2 打印中文的演示）",
+   "source": "gen:slides-cn"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/office/broken.docx",
    "what": "真实的 docx 截掉后半截：开头还是 zip，内容不完整",
-   "source": "truncate:S-DOC/office/report-cn.docx"
+   "source": "truncate:S-DOC/office/report-en.docx"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/text/sales.csv",
-   "what": "UTF-8 CSV，表头一行、30 行，单元格里没有逗号和换行",
+   "what": "UTF-8 CSV，英文表头一行、30 行，单元格里没有逗号和换行",
    "source": "gen:sales",
    "rows": 30,
    "seed": 1
   },
   {
    "set": "S-DOC",
+   "path": "S-DOC/text/notes-en.md",
+   "what": "英文 Markdown：标题、列表、代码块、表格",
+   "source": "gen:text",
+   "content": "# Meeting notes\n\n## Decisions\n\n- Launch next month\n- The budget still needs sign-off from Finance\n\n## Code\n\n```python\nprint('hello')\n```\n\n## Budget\n\n| Item | Owner | Budget |\n| --- | --- | --- |\n| Requirements research | Lin | 4827 |\n| Prototype design | Wang | 12000 |\n"
+  },
+  {
+   "set": "S-DOC",
    "path": "S-DOC/text/notes-cn.md",
-   "what": "中文 Markdown：标题、列表、代码块、表格",
+   "what": "中文 Markdown，结构同 notes-en.md（放进中文文件名的 zip）",
    "source": "gen:text",
    "content": "# 会议笔记\n\n## 决定\n\n- 下个月上线\n- 预算还差财务确认\n\n## 代码\n\n```python\nprint('你好')\n```\n\n## 预算\n\n| 项目 | 负责人 | 预算 |\n| --- | --- | --- |\n| 需求调研 | 林 | 4827 |\n| 原型设计 | 王 | 12000 |\n"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/text/plain.txt",
-   "what": "中文纯文本",
+   "what": "英文纯文本",
    "source": "gen:text",
-   "content": "这是一份纯文本文件。\n第二行：BuckyOS 发布前测试。\n"
+   "content": "This is a plain text file.\nSecond line: BuckyOS release test.\n"
   },
   {
    "set": "S-DOC",
@@ -128,6 +165,20 @@
    "what": "文件名和内容都是中文，放进 zip 测中文文件名",
    "source": "gen:text",
    "content": "压缩包里的中文文件名要正常显示。\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/text/日本語のメモ.txt",
+   "what": "文件名和内容都是日文，放进日文文件名的 zip",
+   "source": "gen:text",
+   "content": "圧縮ファイルの中の日本語のファイル名が正しく表示されること。\n"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/資料/会議メモ.txt",
+   "what": "日文文件夹里的日文文件，放进日文文件名的 zip",
+   "source": "gen:text",
+   "content": "来週の会議は火曜日の午後3時からです。\n"
   },
   {
    "set": "S-DOC",
@@ -140,20 +191,27 @@
    "path": "S-DOC/folder/readme.txt",
    "what": "带文件夹的消息用（MSG-16）：顶层一个文件",
    "source": "gen:text",
-   "content": "文件夹里的说明文件。\n"
+   "content": "The readme file in this folder.\n"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/folder/sub/notes.txt",
    "what": "同上：子文件夹里一个文件",
    "source": "gen:text",
-   "content": "子文件夹里的笔记。\n"
+   "content": "Notes in the subfolder.\n"
   },
   {
    "set": "S-DOC",
    "path": "S-DOC/archive/中文文件名.zip",
    "what": "zip，里面有中文文件名",
    "source": "zip:S-DOC/text/中文说明.txt,S-DOC/text/notes-cn.md,S-DOC/folder"
+  },
+  {
+   "set": "S-DOC",
+   "path": "S-DOC/archive/日本語ファイル名.zip",
+   "what": "zip，里面的文件名、文件夹名是日文，按 CP932 编码、不带 UTF-8 标志：日文 Windows 上常见的老式 zip",
+   "source": "zip:S-DOC/text/日本語のメモ.txt,S-DOC/資料",
+   "encoding": "cp932"
   },
   {
    "set": "S-DOC",
@@ -173,7 +231,7 @@
    "set": "S-DOC",
    "path": "S-DOC/archive/password.zip",
    "what": "带密码的 zip，密码 buckyos",
-   "source": "zipcrypto:S-DOC/text/plain.txt,S-DOC/text/notes-cn.md",
+   "source": "zipcrypto:S-DOC/text/plain.txt,S-DOC/text/notes-en.md",
    "password": "buckyos"
   },
   {
@@ -350,7 +408,7 @@
   {
    "set": "S-BIG",
    "path": "S-BIG/names",
-   "what": "一层文件，名字带中文、连续空格、emoji、超长名、#&%、重音字母、以点开头、以点结尾",
+   "what": "一层文件，名字带中文、日文（含半角片假名）、连续空格、emoji、超长名、#&%、重音字母、以点开头、以点结尾",
    "source": "gen:names",
    "kind": "dir"
   },
@@ -466,15 +524,15 @@
   {
    "set": "S-LLM",
    "path": "S-LLM/text/long_article.md",
-   "what": "一万多字的中文长文",
-   "source": "repo:doc/zh_CN/system-services.md"
+   "what": "英文长文，约 4.5 万个字符，讲默认运行的系统服务（AI-01.4 的摘要用）",
+   "source": "repo:doc/system-services.md"
   },
   {
    "set": "S-LLM",
-   "path": "S-LLM/long/zh-docs.pdf",
-   "what": "数百页的长 PDF：doc/zh_CN 的文章按文件名顺序拼起来",
+   "path": "S-LLM/long/docs-en.pdf",
+   "what": "数百页的长 PDF：doc/、sdk/ 下的英文文章按目录、文件名顺序拼起来",
    "source": "gen:concat-pdf",
-   "glob": "doc/zh_CN/*.md"
+   "glob": "doc/*.md,sdk/*.md"
   },
   {
    "set": "S-VOICE",
@@ -563,7 +621,7 @@
   {
    "set": "S-STORY",
    "path": "S-STORY/project",
-   "what": "一个项目文件夹：需求 Word、报价表、会议纪要（纪要里有“预算还差某人确认”，报价表里有对应金额），另加十几份不同主题的文件；其中“去年的报价”某一页写了保修期",
+   "what": "一个项目文件夹：需求文档、报价表、会议纪要（纪要里写着预算还等某人确认，报价表里有对应金额），另加十几份不同主题。英文为主，夹一两份中文、日文的",
    "source": "real:project",
    "kind": "dir"
   },
@@ -577,7 +635,7 @@
   {
    "set": "S-STORY",
    "path": "S-STORY/study",
-   "what": "一份孩子的学习材料：试卷、错题、老师评语",
+   "what": "一份孩子的学习材料：试卷、错题、老师评语。中文（J-09 用中文做）",
    "source": "real:study",
    "kind": "dir"
   },
@@ -600,20 +658,20 @@
   {
    "set": "S-STORY",
    "path": "S-STORY/deck.pptx",
-   "what": "一份真实的 PPT",
+   "what": "一份真实的 PPT，英文",
    "source": "real:deck.pptx",
-   "fallback": "soffice:S-DOC/office/slides-cn.pptx"
+   "fallback": "soffice:S-DOC/office/slides-en.pptx"
   },
   {
    "set": "S-STORY",
    "path": "S-STORY/trip-chat.txt",
-   "what": "一段真实的出游群聊：两三个地点、集合时间，有一句会改变页面的话（例如“这次各付各的，照片按地点收”）",
+   "what": "一段真实的出游群聊，日文（J-16 用日文做）：两三个地点、集合时间，有一句会改变页面的话（例如「今回は各自払いで、写真は場所ごとにまとめよう」）",
    "source": "real:trip-chat.txt"
   },
   {
    "set": "S-STORY",
    "path": "S-STORY/big.pdf",
-   "what": "数百 MB、上千页的 PDF",
+   "what": "数百 MB、上千页的 PDF，英文",
    "source": "real:big.pdf",
    "minBytes": 104857600
   }

@@ -4,7 +4,7 @@
  *   const me = await rt.signIn('owner')
  *   const agent = await ensureAgent(rt, me)                 // 没有就按桌面 My Agent 入口的向导建一个
  *   const chat = await openAgentChat(me.page, agent)        // MessageHub 里和它的会话
- *   const reply = await askAgent(chat, '东京今天天气怎么样？', { timeout: 10 * 60_000 })
+ *   const reply = await askAgent(chat, 'What\'s the weather in Tokyo today?', { timeout: 10 * 60_000 })
  *   await rt.note('回答全文', reply.text)
  *
  * 全部走用户看得到的界面，判定也只看界面：气泡、任务区（message-task）、输入框上方的停止按钮（turn-controls）。

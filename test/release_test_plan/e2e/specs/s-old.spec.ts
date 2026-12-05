@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto'
 import { rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { askAgent, ensureAgent, openAgentChat } from '../lib/agent.ts'
-import { hasAccount, zone, zoneKey, type Role } from '../lib/env.ts'
+import { hasAccount, inZoneLang, zone, zoneKey, type Role } from '../lib/env.ts'
 import { card, myHomepage, postFeed } from '../lib/hs.ts'
 import {
   SOLD_CATEGORIES, appIdByName, closeSearch, downloadFile, emptySet, expectedVersion, fileCell, findMessage, loadSold, openConversation,
@@ -428,7 +428,7 @@ async function seed(rt: Rt) {
   // 文件：home 下新建文件夹，上传一个文本文件
   const fileName = `${mark}.txt`
   const firstLine = `S-OLD ${mark}`
-  const content = `${firstLine}\n迁移前刚写入的文件。\n${randomBytes(16).toString('hex')}\n`
+  const content = `${firstLine}\n${inZoneLang({ en: 'Written just before the migration.', zh: '迁移前刚写入的文件。', ja: '移行の直前に書いたファイルです。' })}\n${randomBytes(16).toString('hex')}\n`
   const local = rt.info.outputPath(fileName)
   mkdirSync(dirname(local), { recursive: true })
   writeFileSync(local, content)
@@ -465,8 +465,12 @@ async function seed(rt: Rt) {
   save()
 
   // 工作区：新建，自由画布上写两行
-  const wsName = `S-OLD 工作区 ${mark}`
-  const lines = [`迁移前写的 ${mark}`, '迁移以后这两行都应当还在']
+  const wsName = `S-OLD ${inZoneLang({ en: 'workspace', zh: '工作区', ja: 'ワークスペース' })} ${mark}`
+  const lines = inZoneLang({
+    en: `Written before the migration ${mark}\nBoth lines should still be here after the migration`,
+    zh: `迁移前写的 ${mark}\n迁移以后这两行都应当还在`,
+    ja: `移行前に書いた ${mark}\n移行のあとも2行とも残っているはず`,
+  }).split('\n')
   await createWorkspace(page, wsName)
   await createFirstCanvas(page, 'free')
   await addText(page, lines)
@@ -476,7 +480,7 @@ async function seed(rt: Rt) {
   save()
 
   // HomeStation：一条公开动态；没登录的人在公开主页上能看到
-  const postText = `S-OLD 迁移前的动态 ${mark}`
+  const postText = `S-OLD ${inZoneLang({ en: 'post before the migration', zh: '迁移前的动态', ja: '移行前の投稿' })} ${mark}`
   await postFeed(page, { text: postText })
   await rt.shot(page, 'HomeStation 动态')
   set.posts.push({ text: postText })
@@ -487,7 +491,11 @@ async function seed(rt: Rt) {
   // Agent：问一句话，等它回答完
   const agent = await ensureAgent(rt, me, { shots: false })
   const chat = await openAgentChat(page, agent)
-  const question = `请记住这个口令：${mark}。只回答“记住了”。`
+  const question = inZoneLang({
+    en: `Remember this passphrase: ${mark}. Just reply "Got it".`,
+    zh: `请记住这个口令：${mark}。只回答“记住了”。`,
+    ja: `この合言葉を覚えてください：${mark}。「覚えました」とだけ答えてください。`,
+  })
   const reply = await askAgent(chat, question, { timeout: 10 * 60_000 })
   await rt.note('Agent 的回答', reply.text)
   await rt.shot(page, 'Agent 会话')

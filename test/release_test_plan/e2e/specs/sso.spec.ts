@@ -73,7 +73,7 @@ test('SSO-02.1 打开另一个 Zone 分享的链接，用自己 Zone 的身份�
 
   // 分享的一方：对端的所有者建工作区，在「分享」→「入口链接」里给这个 DID 发一个 DID 登录的链接
   const owner = await rt.signIn(peer.role, { zone: peer.zone })
-  const workspaceId = await createWorkspace(owner.page, rt.name('RTP 联合登录'))
+  const workspaceId = await createWorkspace(owner.page, rt.name('RTP federated sign-in'))
   await owner.page.getByTestId('aiws-share').click()
   await owner.page.getByTestId('aiws-share-tab-entries').click()
   await owner.page.getByTestId('aiws-share-entry-did_login').check()
@@ -129,7 +129,7 @@ test('SSO-02.2 不是收件人的人拿到链接也进不去', async ({ rt }) =>
   // 对端的所有者只给本 Zone 的 user1 发链接；user2 拿到同一个链接
   const recipient = await didOf(await rt.signIn('user1'))
   const owner = await rt.signIn(peer.role, { zone: peer.zone })
-  await createWorkspace(owner.page, rt.name('RTP 只给 user1'))
+  await createWorkspace(owner.page, rt.name('RTP user1 only'))
   await owner.page.getByTestId('aiws-share').click()
   await owner.page.getByTestId('aiws-share-tab-entries').click()
   await owner.page.getByTestId('aiws-share-entry-did_login').check()

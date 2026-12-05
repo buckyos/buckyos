@@ -32,7 +32,12 @@ export interface ZoneEnv {
   agent?: string
   /** 结论记在计划的哪个环境上：升级机 U1～U5 记 Z1～Z5，迁移来源 L1 记“迁移目标机”。不填就是 zones 里的键 */
   slot?: string
+  /** 这个 Zone 分到的测试内容语言（environment.md §2.8）：Z3 是 zh，Z5 是 ja，不填是 en。问天气这类每个 Zone 都做的提问用它 */
+  lang?: ContentLang
 }
+
+/** 测试内容的语言：英文为主，中文为辅，部分日文 */
+export type ContentLang = 'en' | 'zh' | 'ja'
 
 export interface RunEnv {
   /** 被测版本的 CI 运行编号，决定结果写到 runs/<run>/ */
@@ -96,3 +101,21 @@ export function hasAccount(role: Role, key = zoneKey): boolean {
 export function hostOf(key = zoneKey): string {
   return new URL(zoneOf(key).url).host
 }
+
+/** 这个 Zone 分到的测试内容语言 */
+export const zoneLang: ContentLang = zone.lang ?? 'en'
+
+/** 按这个 Zone 的内容语言选一句话 */
+export function inZoneLang(texts: Record<ContentLang, string>): string {
+  return texts[zoneLang]
+}
+
+/**
+ * 问天气的城市：环境变量 RTP_WEATHER_CITY，格式“英文名/中文名/日文名”，默认 Tokyo/东京/東京。
+ * 提问用 Zone 的内容语言里的名字，回答里出现任何一个名字都算说到了这个城市。
+ */
+export const weatherCity = (() => {
+  const [en, zh = en, ja = zh] = (process.env.RTP_WEATHER_CITY || 'Tokyo/东京/東京').split('/').map(name => name.trim())
+  const names = [...new Set([en, zh, ja])].map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return { en, zh, ja, name: { en, zh, ja }[zoneLang], re: new RegExp(names.join('|'), 'i') }
+})()

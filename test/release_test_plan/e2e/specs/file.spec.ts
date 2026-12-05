@@ -177,7 +177,7 @@ test('FILE-01.3 上传 10 层深的目录', async ({ rt }) => {
   expect(problems, '每一层的结构和最底层的文件与本地一致').toEqual([])
 })
 
-test('FILE-01.4 文件名带中文、空格、emoji 和超长名', async ({ rt }) => {
+test('FILE-01.4 文件名带中文、日文、空格、emoji 和超长名', async ({ rt }) => {
   test.setTimeout(60 * MIN)
   const dir = rt.sample('S-BIG/names')
   const names = filesIn(dir)

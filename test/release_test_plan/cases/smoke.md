@@ -91,7 +91,7 @@ RTP_ZONE=Z1 RTP_PEER=Z2 pnpm exec playwright test --project=chrome specs/smoke/
 步骤：
 
 1. 还没有 Agent 时，点桌面上的 Agent 入口，按向导建一个。
-2. 在 MessageHub 里打开和 Agent 的会话，问一个城市今天的天气。
+2. 在 MessageHub 里打开和 Agent 的会话，用这个 Zone 的内容语言问一个城市今天的天气：英文「What's the weather like in Tokyo today?」；Z3 用中文「东京今天的天气怎么样？」；Z5 用日文「東京の今日の天気はどうですか？」。
 
 检查：
 

@@ -404,8 +404,10 @@ MANUAL_TEMPLATE_HEAD = """# 执行记录：{run}
 
 ## 环境
 
-| 代号 | 实际配置 | 与计划 §5 不同的地方 |
-| --- | --- | --- |
+“实际配置”写硬件、系统版本、系统语言、时区；“网络”写宽带类型（家用光纤、IPv6 IPoE、5G 家庭宽带、云主机……）、有没有公网 IPv4、到 SN 的延迟（测法见 environment.md §3）。
+
+| 代号 | 地区 | 实际配置 | 网络 | 与计划 §5 不同的地方 |
+| --- | --- | --- | --- | --- |
 {env_rows}
 
 ## 用例结果
@@ -462,7 +464,7 @@ def cmd_init_run(args):
         default = "-" if case.scripted else "NOT_RUN"
         for slot in case.slots(items):
             rows.append(f"| {case.id} | {slot} | {default} | | {method} | | |")
-    env_rows = "\n".join(f"| {z} | | |" for z in ZONES + ["外网电脑", "手机", "被控电脑-Windows", "被控电脑-macOS", "迁移目标机", "干净的 Linux 机器", "升级机"])
+    env_rows = "\n".join(f"| {z} | | | | |" for z in ZONES + ["外网电脑", "手机", "被控电脑-Windows", "被控电脑-macOS", "迁移目标机", "干净的 Linux 机器", "升级机"])
     text = MANUAL_TEMPLATE_HEAD.format(run=args.run, env_rows=env_rows) + "\n".join(rows) + "\n" + MANUAL_TEMPLATE_TAIL
     out.write_text(text, encoding="utf-8")
     (run_dir / "evidence").mkdir(exist_ok=True)
@@ -678,11 +680,12 @@ def cmd_report(args):
         out.append("没有 freeze.json：先运行 `rtp.py freeze`。\n")
 
     out.append("## 环境\n")
-    env_rows = [r for r in sections.get("环境", []) if r.get("实际配置") or r.get("与计划 §5 不同的地方")]
+    env_cols = ("地区", "实际配置", "网络", "与计划 §5 不同的地方")
+    env_rows = [r for r in sections.get("环境", []) if any(r.get(c) for c in env_cols)]
     if env_rows:
-        out.append("| 代号 | 实际配置 | 与计划 §5 不同的地方 |\n| --- | --- | --- |")
+        out.append("| 代号 | " + " | ".join(env_cols) + " |\n| --- |" + " --- |" * len(env_cols))
         for r in env_rows:
-            out.append(f"| {r.get('代号', '')} | {cell(r.get('实际配置', ''))} | {cell(r.get('与计划 §5 不同的地方', ''))} |")
+            out.append(f"| {r.get('代号', '')} | " + " | ".join(cell(r.get(c, '')) for c in env_cols) + " |")
     else:
         out.append("manual.md 里还没有填环境。")
     out.append("")

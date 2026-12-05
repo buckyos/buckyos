@@ -163,7 +163,7 @@ async function printToDevice(rt: Rt, page: Page, label: string) {
 
 test('WS-01.1 自由画布：加六种对象，移动、缩放、组合、锁定、删除，撤销重做，关掉再打开', async ({ rt }) => {
   test.setTimeout(1_200_000)
-  const { page, name, id } = await freshWorkspace(rt, '自由画布')
+  const { page, name, id } = await freshWorkspace(rt, 'Free canvas')
   if (isPhoneView(page)) {
     // 产品不在手机上新建、编辑自由画布：新建画布时自由画布不可选，并写明原因（计划 §5.1）
     const list = await openCanvasList(page)
@@ -180,7 +180,7 @@ test('WS-01.1 自由画布：加六种对象，移动、缩放、组合、锁定
   // 缩小到 50%，六个对象放得开、互不重叠
   await setZoom(page, 50)
   const at = (fx: number, fy: number) => canvasPoint(page, fx, fy)
-  const lines = [`自由画布 ${rt.tag}`, '第二行：中文和 English']
+  const lines = [`Free canvas ${rt.tag}`, 'Second line: English and 中文']
 
   const text = await timed(rt, '加文字', () => newBlock(page, async () => addText(page, lines, await at(0.2, 0.3))))
   const image = await timed(rt, '加图片', () => newBlock(page, async () => {
@@ -278,7 +278,7 @@ test('WS-01.1 自由画布：加六种对象，移动、缩放、组合、锁定
   await expect(file).toHaveAttribute('data-locked', 'true')
 
   // 删除：另放一段文字，选中按 Delete；撤销回来，重做再删
-  const doomed = await newBlock(page, async () => addText(page, [`要删除的文字 ${rt.tag}`], await at(0.35, 0.55)))
+  const doomed = await newBlock(page, async () => addText(page, [`Text to delete ${rt.tag}`], await at(0.35, 0.55)))
   const doomedId = await idOf(doomed)
   await timed(rt, '删除', async () => {
     await select(page, doomed)
@@ -311,9 +311,9 @@ test('WS-01.2 流式页：加六种对象，上移下移、锁定、删除，撤
   test.setTimeout(1_200_000)
   const photo = rt.sample(WS_SAMPLES.photo)
   const pdf = rt.sample(WS_SAMPLES.pdf)
-  const { page, name, id } = await freshWorkspace(rt, '流式页')
+  const { page, name, id } = await freshWorkspace(rt, 'Flow page')
   await createFirstCanvas(page, 'flow')
-  const lines = [`流式页 ${rt.tag}`, '第二行：中文和 English', '第三行 12345']
+  const lines = [`Flow page ${rt.tag}`, 'Second line: English and 日本語', 'Third line 12345']
   const text = await timed(rt, '加文字', async () => idOf(await addText(page, lines)))
   // 其余对象都插在文字上方，插完的顺序是：表格、待办、思维导图、图片、文件、文字
   const table = await timed(rt, '加表格', () => flowInsertAbove(page, text, 'table'))
@@ -377,12 +377,12 @@ test('WS-01.2 流式页：加六种对象，上移下移、锁定、删除，撤
 
 test('WS-01.3 画布：新建、重命名、移进文件夹、删除，撤销重做，关掉再打开', async ({ rt }) => {
   test.setTimeout(900_000)
-  const { page, name, id } = await freshWorkspace(rt, '画布管理')
+  const { page, name, id } = await freshWorkspace(rt, 'Canvas management')
   await createFirstCanvas(page, 'flow')
-  const second = `第二张 ${rt.tag}`
-  const renamed = `改名后 ${rt.tag}`
-  const folder = `文件夹 ${rt.tag}`
-  const third = `第三张 ${rt.tag}`
+  const second = `Second canvas ${rt.tag}`
+  const renamed = `Renamed ${rt.tag}`
+  const folder = `Folder ${rt.tag}`
+  const third = `Third canvas ${rt.tag}`
 
   // 新建：桌面上建自由画布，手机上只能建流式页
   await timed(rt, '新建画布', async () => {
@@ -490,10 +490,10 @@ test('WS-01.3 画布：新建、重命名、移进文件夹、删除，撤销重
 test('WS-02.1 同一画布内复制粘贴，剪切后粘到另一张画布，一次粘贴一步撤销', async ({ rt }) => {
   chromeOnly(rt, '要读写系统剪贴板')
   test.setTimeout(600_000)
-  const { page, context } = await freshWorkspace(rt, '复制粘贴')
+  const { page, context } = await freshWorkspace(rt, 'Copy and paste')
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await createFirstCanvas(page, 'free')
-  const lines = [`要复制的文字 ${rt.tag}`, '第二行']
+  const lines = [`Text to copy ${rt.tag}`, 'Second line']
   const source = await addText(page, lines, await canvasPoint(page, 0.3, 0.3))
   const sourceId = await idOf(source)
   const rect = await blockRect(source)
@@ -526,7 +526,7 @@ test('WS-02.1 同一画布内复制粘贴，剪切后粘到另一张画布，一
   // 另一张画布：新建一张自由画布，粘贴
   const list = await openCanvasList(page)
   await list.getByTestId('aiws-surface-new').click()
-  await page.getByLabel(L('New canvas title', '新画布标题')).fill(`另一张 ${rt.tag}`)
+  await page.getByLabel(L('New canvas title', '新画布标题')).fill(`Another canvas ${rt.tag}`)
   await page.getByTestId('aiws-new-free').check()
   await page.getByTestId('aiws-surface-create').click()
   await expect(page.getByTestId('aiws-canvas')).toBeVisible()
@@ -546,13 +546,13 @@ test('WS-02.1 同一画布内复制粘贴，剪切后粘到另一张画布，一
 test('WS-02.2 从表格软件、网页、文本编辑器、截图粘贴表格、文字、图片，再复制出去', async ({ rt }) => {
   chromeOnly(rt, '要读写系统剪贴板')
   test.setTimeout(600_000)
-  const { page, context } = await freshWorkspace(rt, '外部粘贴')
+  const { page, context } = await freshWorkspace(rt, 'Paste from outside')
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await createFirstCanvas(page, 'free')
   await setZoom(page, 50)
 
   // 表格软件：Excel、WPS、Numbers 复制几格时放的是 HTML 表格和制表符分隔的文字
-  const rows = [['地区', '产品', '销售额'], ['华东', '甲', '1200'], ['华北', '乙', '980'], ['华南', '丙', '1530']]
+  const rows = [['Region', 'Product', 'Sales'], ['East', 'A', '1200'], ['North', 'B', '980'], ['South', 'C', '1530']]
   const html = `<table>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>`
   await putOnClipboard(page, { 'text/html': html, 'text/plain': rows.map((r) => r.join('\t')).join('\n') })
   await focusCanvas(page, 0.25, 0.3)
@@ -570,9 +570,9 @@ test('WS-02.2 从表格软件、网页、文本编辑器、截图粘贴表格、
   expect(await undoDepth(page), '粘贴表格是一步撤销').toBe(depth + 1)
 
   // 网页：带格式的 HTML 和对应的纯文字
-  const web = ['网页上的标题', '一段正文，带加粗的词。', '列表第一项']
+  const web = ['Heading from a web page', 'A paragraph with a bold word.', 'First list item']
   await putOnClipboard(page, {
-    'text/html': `<h2>${web[0]}</h2><p>${web[1].replace('加粗', '<b>加粗</b>')}</p><ul><li>${web[2]}</li></ul>`,
+    'text/html': `<h2>${web[0]}</h2><p>${web[1].replace('bold', '<b>bold</b>')}</p><ul><li>${web[2]}</li></ul>`,
     'text/plain': web.join('\n'),
   })
   await focusCanvas(page, 0.7, 0.3)
@@ -583,7 +583,7 @@ test('WS-02.2 从表格软件、网页、文本编辑器、截图粘贴表格、
   await rt.shot(page, '粘贴网页内容')
 
   // 文本编辑器：只有纯文字
-  const plain = [`记事本里的文字 ${rt.tag}`, '第二行', '第三行']
+  const plain = [`Text from a text editor ${rt.tag}`, 'Second line', 'Third line']
   await putOnClipboard(page, { 'text/plain': plain.join('\n') })
   await focusCanvas(page, 0.4, 0.75)
   depth = await undoDepth(page)
@@ -622,7 +622,7 @@ test('WS-02.2 从表格软件、网页、文本编辑器、截图粘贴表格、
 
 test('WS-02.3 剪贴板里是不支持的内容：粘贴时有提示', async ({ rt }) => {
   desktopOnly(rt)
-  const { page } = await freshWorkspace(rt, '不支持的粘贴')
+  const { page } = await freshWorkspace(rt, 'Unsupported paste')
   await createFirstCanvas(page, 'free')
   await focusCanvas(page)
   const before = await blockIds(page)
@@ -645,9 +645,9 @@ test('WS-02.3 剪贴板里是不支持的内容：粘贴时有提示', async ({ 
 test('WS-03.1 表格：新建、增删行列、改名、行高列宽、录入、网格与卡片，撤销，数据视图一致', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(900_000)
-  const { page, name, id } = await freshWorkspace(rt, '表格')
+  const { page, name, id } = await freshWorkspace(rt, 'Table')
   await createFirstCanvas(page, 'flow')
-  await addText(page, [`表格用例 ${rt.tag}`])
+  await addText(page, [`Table case ${rt.tag}`])
   const before = await flowOrder(page)
   const blockId = await timed(rt, '新建表格', () => flowInsertAbove(page, before[0], 'table'))
   const table = page.getByTestId(`aiws-table-${blockId}`)
@@ -683,7 +683,7 @@ test('WS-03.1 表格：新建、增删行列、改名、行高列宽、录入、
   const cols = await fields()
 
   // 给表格起名：双击表格上方的标题
-  const tableName = `销售表${rt.tag.slice(-4)}`
+  const tableName = `Sales${rt.tag.slice(-4)}`
   await timed(rt, '表格改名', async () => {
     await page.getByTestId(`aiws-cell-title-${blockId}`).dblclick()
     const input = page.getByTestId(`aiws-cell-title-input-${blockId}`)
@@ -694,7 +694,7 @@ test('WS-03.1 表格：新建、增删行列、改名、行高列宽、录入、
   })
 
   // 改列名（列头右键「重命名列」）
-  const colName = `数量${rt.tag.slice(-3)}`
+  const colName = `Qty${rt.tag.slice(-3)}`
   await timed(rt, '改列名', async () => {
     await table.getByTestId(`aiws-th-${cols[1]}`).click({ button: 'right' })
     await page.getByTestId('aiws-ctl-menu-rename-column').click()
@@ -812,17 +812,17 @@ test('WS-04.1 流式页打印成 PDF：分页、文字、图片、表格，中�
   desktopOnly(rt)
   test.setTimeout(900_000)
   const photo = rt.sample(WS_SAMPLES.photo)
-  const { page } = await freshWorkspace(rt, '打印流式页')
+  const { page } = await freshWorkspace(rt, 'Print flow page')
   await createFirstCanvas(page, 'flow')
   const zh = `中文段落 ${rt.tag}：这是一段用来检查打印的中文，包含标点「」、数字 2026 和 English。`
   const ja = '日本語の段落：ひらがな、カタカナ、漢字（東京・大阪）を含む印刷テストです。'
-  const lines = [zh, ja, ...Array.from({ length: 60 }, (_, i) => `第 ${i + 1} 行：分页检查`)]
+  const lines = [zh, ja, ...Array.from({ length: 60 }, (_, i) => `Line ${i + 1}: page break check`)]
   const text = await idOf(await addText(page, lines))
   const tableId = await flowInsertAbove(page, text, 'table')
   const table = page.getByTestId(`aiws-table-${tableId}`)
   const recs = await table.getByTestId('aiws-row').evaluateAll((els) => els.map((el) => el.getAttribute('data-record-id') ?? '').filter(Boolean))
   const cols = await table.getByRole('columnheader').evaluateAll((els) => els.map((el) => el.getAttribute('data-field-id') ?? '').filter(Boolean))
-  for (const [r, rec] of recs.entries()) for (const [c, col] of cols.entries()) await editCell(table, rec, col, `表${r + 1}-${c + 1}`)
+  for (const [r, rec] of recs.entries()) for (const [c, col] of cols.entries()) await editCell(table, rec, col, `R${r + 1}C${c + 1}`)
   await flowInsertAbove(page, text, 'asset', { file: photo })
   await waitSaved(page)
   await rt.shot(page, '要打印的流式页')
@@ -835,8 +835,8 @@ test('WS-04.1 流式页打印成 PDF：分页、文字、图片、表格，中�
 test('WS-04.2 演示文稿打印成 PDF：一步一页', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(900_000)
-  const pptx = rt.sample(WS_SAMPLES.pptx)
-  const { page } = await freshWorkspace(rt, '打印演示')
+  const pptx = rt.sample(WS_SAMPLES.pptxCn)
+  const { page } = await freshWorkspace(rt, 'Print presentation')
   await createFirstCanvas(page, 'flow')
   // 导入 PPT 得到带演示路径的自由画布（内置模板都没有演示路径）
   await importFromMenu(page, 'office', pptx)
@@ -849,7 +849,7 @@ test('WS-04.2 演示文稿打印成 PDF：一步一页', async ({ rt }) => {
   await waitSaved(page, 120_000)
   const pdf = await printToDevice(rt, page, '演示')
   expect(pdf.pages).toBeGreaterThan(1)
-  rt.review('打开「演示.pdf」：页数和 PPT 一样，每页对应演示的一步；文字、图片、表格与 PPT 一致，不乱码')
+  rt.review('打开「演示.pdf」：页数和 PPT（中文的 slides-cn.pptx）一样，每页对应演示的一步；文字、图片、表格与 PPT 一致，中文不乱码')
 })
 
 // ---------------------------------------------------------------- WS-05 导入
@@ -872,7 +872,7 @@ test('WS-05.1 导入 Word：成为可编辑的流式页', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(900_000)
   const docx = rt.sample(WS_SAMPLES.docx)
-  const { page } = await freshWorkspace(rt, '导入Word')
+  const { page } = await freshWorkspace(rt, 'Import Word')
   await createFirstCanvas(page, 'flow')
   await importOffice(rt, page, docx, 'Word')
   await expect(page.getByTestId('aiws-flow')).toBeVisible()
@@ -880,14 +880,14 @@ test('WS-05.1 导入 Word：成为可编辑的流式页', async ({ rt }) => {
   await expect(page.getByTestId('aiws-flow').locator('[data-testid^="aiws-table-"][data-total]').first(), 'Word 里的表格成了表格').toBeVisible()
   await expect(page.getByTestId('aiws-flow').getByTestId('aiws-asset-image').first(), 'Word 里的图片在').toBeVisible({ timeout: 60_000 })
   await rt.shot(page, 'Word 导入后', { fullPage: true })
-  rt.review('对照 S-DOC/office/report-cn.docx 看「Word 导入后」截图：标题层级、正文、列表、表格、图片都在，顺序一致，中文不乱码')
+  rt.review('对照 S-DOC/office/report-en.docx 看「Word 导入后」截图：标题层级、正文、列表、表格、图片都在，顺序一致')
 })
 
 test('WS-05.2 导入 PPT：成为可以演示的页面', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(900_000)
   const pptx = rt.sample(WS_SAMPLES.pptx)
-  const { page } = await freshWorkspace(rt, '导入PPT')
+  const { page } = await freshWorkspace(rt, 'Import PPT')
   await createFirstCanvas(page, 'flow')
   await importOffice(rt, page, pptx, 'PPT')
   await expect(page.getByTestId('aiws-canvas')).toBeVisible()
@@ -905,7 +905,7 @@ test('WS-05.2 导入 PPT：成为可以演示的页面', async ({ rt }) => {
   await expect(page.getByTestId('aiws-show')).toBeVisible({ timeout: 60_000 })
   await rt.shot(page, 'PPT 演示第一页')
   await page.keyboard.press('Escape')
-  rt.review('对照 S-DOC/office/slides-cn.pptx：演示步数等于幻灯片页数；看「PPT 导入后」「PPT 演示第一页」截图，文字、图片、表格的位置和内容与原件基本一致')
+  rt.review('对照 S-DOC/office/slides-en.pptx：演示步数等于幻灯片页数；看「PPT 导入后」「PPT 演示第一页」截图，文字、图片、表格的位置和内容与原件基本一致')
 })
 
 test('WS-05.3 导入 PDF 和图片：PDF 可以选择变成可编辑页面，也可以作为文件放进来', async ({ rt }) => {
@@ -913,7 +913,7 @@ test('WS-05.3 导入 PDF 和图片：PDF 可以选择变成可编辑页面，也
   test.setTimeout(900_000)
   const pdf = rt.sample(WS_SAMPLES.pdf)
   const photo = rt.sample(WS_SAMPLES.photo)
-  const { page } = await freshWorkspace(rt, '导入PDF')
+  const { page } = await freshWorkspace(rt, 'Import PDF')
   await createFirstCanvas(page, 'free')
   // 图片：对象工具栏的「文件」选一张照片
   const image = await newBlock(page, async () => {
@@ -942,7 +942,7 @@ test('WS-05.3 导入 PDF 和图片：PDF 可以选择变成可编辑页面，也
   await waitSaved(page, 120_000)
   await fitAll(page)
   await rt.shot(page, 'PDF 导入后')
-  rt.review('对照 S-DOC/pdf/text-cn.pdf 看「PDF 导入后」截图：每页的文字可以编辑，图片、表格在原来的位置，中文不乱码；「作为文件」放进来的 PDF 能打开预览；照片方向、颜色正常')
+  rt.review('对照 S-DOC/pdf/text-en.pdf 看「PDF 导入后」截图：每页的文字可以编辑，图片、表格在原来的位置；「作为文件」放进来的 PDF 能打开预览；照片方向、颜色正常')
 })
 
 test('WS-05.4 导入 Excel 和 csv：成为结构化表格', async ({ rt }) => {
@@ -951,9 +951,9 @@ test('WS-05.4 导入 Excel 和 csv：成为结构化表格', async ({ rt }) => {
   const xlsx = rt.sample(WS_SAMPLES.xlsx)
   const csv = rt.sample(WS_SAMPLES.csv)
   const csvRows = readFileSync(csv, 'utf-8').replace(/^﻿/, '').trim().split(/\r?\n/)
-  const { page } = await freshWorkspace(rt, '导入表格')
+  const { page } = await freshWorkspace(rt, 'Import spreadsheet')
   await createFirstCanvas(page, 'flow')
-  await addText(page, [`导入表格 ${rt.tag}`])
+  await addText(page, [`Import spreadsheet ${rt.tag}`])
   for (const [label, file] of [['csv', csv], ['Excel', xlsx]] as const) {
     const before = await flowOrder(page)
     await importFromMenu(page, 'table', file)
@@ -982,9 +982,9 @@ test('WS-05.5 导入失败不影响已有内容', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(600_000)
   const broken = rt.sample(WS_SAMPLES.brokenDocx)
-  const { page } = await freshWorkspace(rt, '导入失败')
+  const { page } = await freshWorkspace(rt, 'Failed import')
   await createFirstCanvas(page, 'flow')
-  const lines = [`已有内容 ${rt.tag}`, '第二行']
+  const lines = [`Existing content ${rt.tag}`, 'Second line']
   await addText(page, lines)
   const before = await flowOrder(page)
   const list = await openCanvasList(page)
@@ -1022,7 +1022,7 @@ test('WS-05.5 导入失败不影响已有内容', async ({ rt }) => {
 async function sharedWorkspace(rt: Rt, label: string) {
   const owner = await freshWorkspace(rt, label)
   await createFirstCanvas(owner.page, 'free')
-  const lines = [`协作 ${rt.tag}`]
+  const lines = [`Collaboration ${rt.tag}`]
   const text = await addText(owner.page, lines, await canvasPoint(owner.page, 0.3, 0.3))
   const link = await shareLink(owner.page)
   return { owner, text, lines, link }
@@ -1040,7 +1040,7 @@ test('WS-06.1 同 Zone 的用户：只读、评论、编辑三种角色', async 
   test.setTimeout(900_000)
   rt.need('user1')
   rt.need('user2')
-  const { owner, text, lines, link } = await sharedWorkspace(rt, '三种角色')
+  const { owner, text, lines, link } = await sharedWorkspace(rt, 'Three roles')
   const reader = accountOf('user1').user
   const editor = accountOf('user2').user
   await grantRole(owner.page, reader, 'reader')
@@ -1065,7 +1065,7 @@ test('WS-06.1 同 Zone 的用户：只读、评论、编辑三种角色', async 
   // 在文字上右键「添加评论」，在侧栏写评论、保存
   await canvasBlocks(r.page).filter({ hasText: lines[0] }).click({ button: 'right' })
   await r.page.getByTestId('aiws-menu-annotate').click()
-  const note = `评论 ${rt.tag}`
+  const note = `Comment ${rt.tag}`
   await r.page.getByLabel(L('Comment text', '评论内容')).fill(note)
   await r.page.getByTestId('aiws-annotation-save').click()
   await expect(r.page.getByTestId('aiws-annotation').filter({ hasText: note })).toBeVisible({ timeout: 30_000 })
@@ -1079,7 +1079,7 @@ test('WS-06.1 同 Zone 的用户：只读、评论、编辑三种角色', async 
   await eText.dblclick()
   await e.page.keyboard.press('ControlOrMeta+End')
   await e.page.keyboard.press('Enter')
-  const added = `编辑者加的 ${rt.tag}`
+  const added = `Added by the editor ${rt.tag}`
   await e.page.keyboard.insertText(added)
   await e.page.keyboard.press('Escape')
   await waitSaved(e.page)
@@ -1099,8 +1099,8 @@ test('WS-06.2 同时编辑：不丢字，被覆盖的一方收到提示', async 
   expect(e.seen).toBe('workspace')
 
   // 两人同时在同一段文字里打字：两边最后都看到两人的字
-  const mine = `所有者打的字${rt.tag}`
-  const theirs = `编辑者打的字${rt.tag}`
+  const mine = `typed-by-owner-${rt.tag}`
+  const theirs = `編集者が入力${rt.tag}`
   const ownerText = canvasBlocks(owner.page).filter({ hasText: lines[0] })
   const peerText = canvasBlocks(e.page).filter({ hasText: lines[0] })
   await ownerText.dblclick()
@@ -1144,17 +1144,20 @@ test('WS-06.2 同时编辑：不丢字，被覆盖的一方收到提示', async 
   const peerTable = e.page.getByTestId(`aiws-table-${tableId}`)
   const ownerCell = ownerTable.getByTestId(`aiws-cell-${rec}-${field}`)
   const peerCell = peerTable.getByTestId(`aiws-cell-${rec}-${field}`)
+  // 两边各写一种语言：冲突面板里英文、日文都要原样显示
+  const ownerValue = 'Value from the owner'
+  const peerValue = '共同編集者の値'
   await ownerCell.getByRole('button').first().click()
   await peerCell.getByRole('button').first().click()
-  await ownerCell.locator('input, textarea').first().fill('甲的值')
-  await peerCell.locator('input, textarea').first().fill('乙的值')
+  await ownerCell.locator('input, textarea').first().fill(ownerValue)
+  await peerCell.locator('input, textarea').first().fill(peerValue)
   await ownerCell.locator('input, textarea').first().press('Enter')
   await waitSaved(owner.page)
   await peerCell.locator('input, textarea').first().press('Enter')
   const conflict = e.page.getByTestId('aiws-conflict')
   await expect(conflict).toBeVisible({ timeout: 30_000 })
-  await expect(conflict.getByTestId('aiws-conflict-theirs')).toContainText('甲的值')
-  await expect(conflict.getByTestId('aiws-conflict-mine')).toContainText('乙的值')
+  await expect(conflict.getByTestId('aiws-conflict-theirs')).toContainText(ownerValue)
+  await expect(conflict.getByTestId('aiws-conflict-mine')).toContainText(peerValue)
   await rt.shot(e.page, '格子冲突')
 })
 
@@ -1162,7 +1165,7 @@ test('WS-06.3 看得到谁在、在哪张画布', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(600_000)
   rt.need('user2')
-  const { owner, link } = await sharedWorkspace(rt, '在线成员')
+  const { owner, link } = await sharedWorkspace(rt, 'オンラインのメンバー')
   const peer = accountOf('user2').user
   await grantRole(owner.page, peer, 'editor')
   const e = await visitor(rt, 'user2', link)
@@ -1182,7 +1185,7 @@ test('WS-06.3 看得到谁在、在哪张画布', async ({ rt }) => {
 test('WS-06.4 分享链接：没有账号的人只能看；停止公开后打不开', async ({ rt }) => {
   desktopOnly(rt)
   test.setTimeout(600_000)
-  const { owner, lines, link } = await sharedWorkspace(rt, '公开分享')
+  const { owner, lines, link } = await sharedWorkspace(rt, 'Public share')
   await owner.page.getByTestId('aiws-share').click()
   await owner.page.getByTestId('aiws-share-publish').click()
   await expect(owner.page.getByTestId('aiws-share-public-state')).toHaveAttribute('data-public', 'true', { timeout: 30_000 })
@@ -1211,7 +1214,7 @@ test('WS-06.4 分享链接：没有账号的人只能看；停止公开后打不
 test('WS-06.5 没有权限的人打开链接：说明不能访问', async ({ rt }) => {
   desktopOnly(rt)
   rt.need('user1')
-  const { lines, link } = await sharedWorkspace(rt, '无权限')
+  const { lines, link } = await sharedWorkspace(rt, 'No access')
   const r = await visitor(rt, 'user1', link)
   expect(r.seen, '没有授权的人看到“无法打开”的说明').toBe('denied')
   await expect(r.page.getByTestId('aiws-open-error')).toContainText(/no access|没有访问权限/)
@@ -1226,7 +1229,7 @@ test('WS-06.6 邀请另一个 Zone 的用户编辑', async ({ rt }) => {
   rt.need('owner', peerKey)
   const peerUser = accountOf('owner', peerKey).user
   const did = `did:bns:${peerUser}`
-  const { owner, lines } = await sharedWorkspace(rt, '跨Zone邀请')
+  const { owner, lines } = await sharedWorkspace(rt, 'Cross-Zone invite')
 
   // 「分享 › 入口链接」：指定收件人（对方的 DID），加入编辑者，创建
   await owner.page.getByTestId('aiws-share').click()
@@ -1270,7 +1273,7 @@ test('WS-06.6 邀请另一个 Zone 的用户编辑', async ({ rt }) => {
   const t = canvasBlocks(other.page).filter({ hasText: lines[0] })
   await t.dblclick()
   await other.page.keyboard.press('ControlOrMeta+End')
-  const added = ` 另一个Zone加的${rt.tag}`
+  const added = ` added from another Zone ${rt.tag}`
   await other.page.keyboard.insertText(added)
   await other.page.keyboard.press('Escape')
   await waitSaved(other.page)
@@ -1296,9 +1299,9 @@ async function setNetwork(context: import('@playwright/test').BrowserContext, on
 test('WS-07.1 断网后继续编辑，恢复网络后同步', async ({ rt }) => {
   chromeOnly(rt, '要控制浏览器的网络')
   test.setTimeout(900_000)
-  const { page, context, name } = await freshWorkspace(rt, '离线')
+  const { page, context, name } = await freshWorkspace(rt, 'Offline')
   await createFirstCanvas(page, 'flow')
-  const lines = [`联网时写的 ${rt.tag}`]
+  const lines = [`Written while online ${rt.tag}`]
   await addText(page, lines)
 
   // 准备离线：右下角状态 › 连接与离线 › 准备离线
@@ -1317,7 +1320,7 @@ test('WS-07.1 断网后继续编辑，恢复网络后同步', async ({ rt }) => 
 
   await setNetwork(context, false)
   await expect(page.getByTestId('aiws-conn')).not.toHaveAttribute('data-status', 'live', { timeout: 60_000 })
-  const offline = [`断网时写的 ${rt.tag}`, '第二行']
+  const offline = [`Written while offline ${rt.tag}`, 'Second line']
   await press(page, page.getByTestId('aiws-flow-continue'))
   for (const [i, line] of offline.entries()) {
     if (i > 0) await page.keyboard.press('Enter')
@@ -1341,14 +1344,14 @@ test('WS-07.1 断网后继续编辑，恢复网络后同步', async ({ rt }) => 
 test('WS-07.2 离线时与别人改了同一处：两份都保留并提示', async ({ rt }) => {
   chromeOnly(rt, '要控制浏览器的网络')
   test.setTimeout(900_000)
-  const { page, context, name } = await freshWorkspace(rt, '离线冲突')
+  const { page, context, name } = await freshWorkspace(rt, 'Offline conflict')
   await createFirstCanvas(page, 'flow')
-  await addText(page, [`离线冲突 ${rt.tag}`])
+  await addText(page, [`Offline conflict ${rt.tag}`])
   const tableId = await flowInsertAbove(page, (await flowOrder(page))[0], 'table')
   const table = page.getByTestId(`aiws-table-${tableId}`)
   const rec = (await table.getByTestId('aiws-row').first().getAttribute('data-record-id'))!
   const field = (await table.getByRole('columnheader').first().getAttribute('data-field-id'))!
-  await editCell(table, rec, field, '原值')
+  await editCell(table, rec, field, 'Original value')
   await waitSaved(page)
 
   await page.getByTestId('aiws-status').click()
@@ -1362,12 +1365,12 @@ test('WS-07.2 离线时与别人改了同一处：两份都保留并提示', asy
 
   await setNetwork(context, false)
   await expect(page.getByTestId('aiws-conn')).not.toHaveAttribute('data-status', 'live', { timeout: 60_000 })
-  await editCell(table, rec, field, '离线时改的')
+  await editCell(table, rec, field, 'Changed while offline')
 
   // 同一个人在另一台联网的设备上改同一格
   const second = await rt.signIn('owner')
   await openWorkspace(second.page, name)
-  await editCell(second.page.getByTestId(`aiws-table-${tableId}`), rec, field, '联网设备改的')
+  await editCell(second.page.getByTestId(`aiws-table-${tableId}`), rec, field, 'Changed on the online device')
   await waitSaved(second.page)
 
   await setNetwork(context, true)
@@ -1375,8 +1378,8 @@ test('WS-07.2 离线时与别人改了同一处：两份都保留并提示', asy
   const conflict = page.getByTestId('aiws-conflict')
   await expect(page.getByTestId('aiws-save-summary')).not.toHaveAttribute('data-attention', '0', { timeout: 60_000 })
   await expect(conflict).toBeVisible({ timeout: 30_000 })
-  await expect(conflict.getByTestId('aiws-conflict-theirs')).toContainText('联网设备改的')
-  await expect(conflict.getByTestId('aiws-conflict-mine')).toContainText('离线时改的')
+  await expect(conflict.getByTestId('aiws-conflict-theirs')).toContainText('Changed on the online device')
+  await expect(conflict.getByTestId('aiws-conflict-mine')).toContainText('Changed while offline')
   await rt.shot(page, '恢复网络后的冲突')
 })
 
@@ -1414,7 +1417,7 @@ test('WS-08.1 「示例项目」模板：改数据、许愿、运行、重新运
   test.setTimeout(7_200_000)
   const { page } = await rt.signIn('owner')
   await openWorkspaceApp(page)
-  await createFromTemplate(page, 'sample', rt.name('示例项目'))
+  await createFromTemplate(page, 'sample', rt.name('Sample project'))
   const tasks = page.getByTestId('aiws-table-cell-all-tasks')
   await expect(tasks).toBeVisible({ timeout: 30_000 })
   await rt.shot(page, '示例项目')
@@ -1443,7 +1446,7 @@ test('WS-08.2 「季度经营分析」模板：改数据、许愿、运行、重
   test.setTimeout(7_200_000)
   const { page } = await rt.signIn('owner')
   await openWorkspaceApp(page)
-  await createFromTemplate(page, 'quarterly', rt.name('季度经营分析'))
+  await createFromTemplate(page, 'quarterly', rt.name('Quarterly review'))
   await expect(page.getByTestId('aiws-canvas')).toBeVisible()
   const card = await showWish(page, 'wish-analysis')
   await threeSteps(rt, page, card, '季度经营分析')
@@ -1485,7 +1488,7 @@ test('WS-09.1 公开课：听众用链接进来，跟着翻页；游客只能看
   chromeOnly(rt, '公开课要多个浏览器窗口和自动播放')
   test.setTimeout(1_800_000)
   const pptx = rt.sample(WS_SAMPLES.pptx)
-  const { page, context } = await freshWorkspace(rt, '公开课')
+  const { page, context } = await freshWorkspace(rt, 'Open class')
   await createFirstCanvas(page, 'flow')
   await importOffice(rt, page, pptx, 'PPT')
   await expect(page.getByTestId('aiws-canvas')).toBeVisible()
@@ -1518,7 +1521,7 @@ test('WS-09.1 公开课：听众用链接进来，跟着翻页；游客只能看
   const guest = await (await rt.newContext()).newPage()
   await guest.goto(link)
   await expect(guest.getByTestId('aiws-session-gate')).toBeVisible({ timeout: 60_000 })
-  await guest.getByTestId('aiws-session-name').fill(`游客${rt.tag.slice(-4)}`)
+  await guest.getByTestId('aiws-session-name').fill(`Guest${rt.tag.slice(-4)}`)
   await guest.getByTestId('aiws-session-join').click()
   const room = guest.getByTestId('aiws-session-audience')
   await expect(room).toBeVisible({ timeout: 60_000 })

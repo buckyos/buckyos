@@ -11,8 +11,8 @@ import { addText, blockRect, canvasBlocks, createFirstCanvas, createWorkspace, f
 test('SMOKE-6 新建 Workspace，写几行字，刷新后还在', async ({ rt }) => {
   rt.covers('WS-01')
   const { page } = await rt.signIn('owner')
-  const name = rt.name('冒烟工作区')
-  const lines = [`第一行 ${rt.tag}`, '第二行：中文和 English 混排', '第三行 12345']
+  const name = rt.name('Smoke workspace')
+  const lines = [`First line ${rt.tag}`, 'Second line: English, 中文 and 日本語 mixed', 'Third line 12345']
   const phone = isPhoneView(page)
 
   await openWorkspaceApp(page)

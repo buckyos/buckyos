@@ -20,12 +20,13 @@
 | --- | --- | --- |
 | `S-MEDIA/image/landscape.jpg` | 手机或相机拍的横幅 jpg，几 MB 以内（离线缓存只收 8 MiB 以内的资源） | WS-01.1、WS-01.2、WS-04.1、WS-05.3 |
 | `S-MEDIA/image/screenshot.png` | 一张带透明区域的 png 截图，宽高不相等 | WS-02.2 |
-| `S-DOC/pdf/text-cn.pdf` | 文字版 PDF，10 页以内，有中文正文、图片和一张表格 | WS-01.1、WS-01.2、WS-05.3 |
-| `S-DOC/office/report-cn.docx` | Word 文档：多级标题、正文、项目列表、一张表格、一张图片，中文 | WS-05.1 |
-| `S-DOC/office/slides-cn.pptx` | PPT，5 页以上：标题页、图片页、表格页，中文 | WS-04.2、WS-05.2、WS-09.1、WS-09.2 |
+| `S-DOC/pdf/text-en.pdf` | 文字版 PDF，10 页以内，有英文正文、图片和一张表格 | WS-01.1、WS-01.2、WS-05.3 |
+| `S-DOC/office/report-en.docx` | Word 文档：多级标题、正文、项目列表、一张表格、一张图片，英文 | WS-05.1 |
+| `S-DOC/office/slides-en.pptx` | PPT，5 页以上：标题页、图片页、表格页，英文 | WS-05.2、WS-09.1、WS-09.2 |
+| `S-DOC/office/slides-cn.pptx` | 同上，中文 | WS-04.2 |
 | `S-DOC/office/sales.xlsx` | 一个工作表，表头一行，20 行以上，有文本、数字、日期列 | WS-05.4 |
 | `S-DOC/text/sales.csv` | UTF-8，逗号分隔，表头一行，20 行以上；单元格里不含逗号和换行 | WS-05.4 |
-| `S-DOC/text/notes-cn.md` | Markdown：标题、列表、代码块、一张表格，中文 | WS-05.6 |
+| `S-DOC/text/notes-en.md` | Markdown：标题、列表、代码块、一张表格，英文 | WS-05.6 |
 | `S-DOC/office/broken.docx` | 一个真实的 .docx 截掉后半截：开头还是 zip，内容不完整 | WS-05.5 |
 
 ## WS-01 新建和编辑
@@ -35,7 +36,7 @@
 - 验证：WS-01
 - 方式：脚本
 - 环境：全平台、手机
-- 前置：账号 owner；样本 `S-MEDIA/image/landscape.jpg`、`S-DOC/pdf/text-cn.pdf`
+- 前置：账号 owner；样本 `S-MEDIA/image/landscape.jpg`、`S-DOC/pdf/text-en.pdf`
 
 步骤：
 
@@ -67,7 +68,7 @@
 - 验证：WS-01
 - 方式：脚本
 - 环境：全平台、手机
-- 前置：账号 owner；样本 `S-MEDIA/image/landscape.jpg`、`S-DOC/pdf/text-cn.pdf`
+- 前置：账号 owner；样本 `S-MEDIA/image/landscape.jpg`、`S-DOC/pdf/text-en.pdf`
 
 步骤：
 
@@ -314,7 +315,7 @@
 - 验证：WS-05
 - 方式：脚本+人工
 - 环境：Z1
-- 前置：账号 owner；样本 `S-DOC/office/report-cn.docx`；Zone 已装 ext-core
+- 前置：账号 owner；样本 `S-DOC/office/report-en.docx`；Zone 已装 ext-core
 
 步骤：
 
@@ -324,7 +325,7 @@
 检查：
 
 - 得到一张新的流式页，里面有多段内容、一张表格、一张图片。
-- 人看：标题层级、正文、列表、表格、图片都在，顺序一致，中文不乱码。
+- 人看：标题层级、正文、列表、表格、图片都在，顺序一致。
 
 证据：导入对话框和导入后的整页截图；导入用时。
 
@@ -335,7 +336,7 @@
 - 验证：WS-05
 - 方式：脚本+人工
 - 环境：Z1
-- 前置：账号 owner；样本 `S-DOC/office/slides-cn.pptx`
+- 前置：账号 owner；样本 `S-DOC/office/slides-en.pptx`
 
 步骤：
 
@@ -354,7 +355,7 @@
 - 验证：WS-05
 - 方式：脚本+人工
 - 环境：Z1
-- 前置：账号 owner；样本 `S-DOC/pdf/text-cn.pdf`、`S-MEDIA/image/landscape.jpg`
+- 前置：账号 owner；样本 `S-DOC/pdf/text-en.pdf`、`S-MEDIA/image/landscape.jpg`
 
 步骤：
 
@@ -365,7 +366,7 @@
 检查：
 
 - 照片显示正常；作为文件放进来的 PDF 能打开预览。
-- 导入为可编辑页面后，每页的文字可以编辑，图片、表格在原来的位置，中文不乱码。
+- 导入为可编辑页面后，每页的文字可以编辑，图片、表格在原来的位置。
 
 证据：PDF 导入对话框、导入后的截图；导入用时。
 
@@ -416,12 +417,12 @@
 - 验证：WS-05
 - 方式：人工
 - 环境：Z1
-- 前置：账号 owner；样本 `S-DOC/text/notes-cn.md`
+- 前置：账号 owner；样本 `S-DOC/text/notes-en.md`
 
 步骤：
 
 1. 新建工作区和流式页。
-2. 主菜单「插入 › 从文件导入」看有没有 Markdown；再把 `notes-cn.md` 从电脑拖到页面上。
+2. 主菜单「插入 › 从文件导入」看有没有 Markdown；再把 `notes-en.md` 从电脑拖到页面上。
 
 检查：
 
@@ -604,13 +605,13 @@
 步骤：
 
 1. 新建工作区和流式页，插入表格，第一格填“原值”。准备离线。
-2. 断网，把这一格改成“离线时改的”。
-3. 在另一台联网设备上打开这个工作区，把同一格改成“联网设备改的”。
+2. 断网，把这一格改成“Changed while offline”。
+3. 在另一台联网设备上打开这个工作区，把同一格改成“Changed on the online device”。
 4. 恢复网络。
 
 检查：
 
-- 恢复后右下角显示有需要处理的修改；那一格上看得到冲突：当前值“联网设备改的”，我的输入“离线时改的”，两份都在，可以选。
+- 恢复后右下角显示有需要处理的修改；那一格上看得到冲突：当前值“Changed on the online device”，我的输入“Changed while offline”，两份都在，可以选。
 
 证据：冲突的截图。
 
@@ -719,7 +720,7 @@
 - 验证：WS-09
 - 方式：脚本+人工
 - 环境：双链路
-- 前置：账号 owner；样本 `S-DOC/office/slides-cn.pptx`；观众的浏览器在外网
+- 前置：账号 owner；样本 `S-DOC/office/slides-en.pptx`；观众的浏览器在外网
 
 步骤：
 
@@ -743,7 +744,7 @@
 - 验证：WS-09
 - 方式：人工
 - 环境：双链路
-- 前置：账号 owner、user1；样本 `S-DOC/office/slides-cn.pptx`；三台带麦克风和扬声器（或耳机）的设备，其中一台访客在外网
+- 前置：账号 owner、user1；样本 `S-DOC/office/slides-en.pptx`；三台带麦克风和扬声器（或耳机）的设备，其中一台访客在外网
 
 步骤：
 

@@ -24,14 +24,14 @@ test('SMOKE-5 给另一个 Zone 的好友发带图片的消息，收到回复', 
   await openChat(me.page, theirs.did)
   await openChat(them.page, mine.did)
 
-  const text = rt.name('SMOKE-5 带图片的消息')
+  const text = rt.name('SMOKE-5 message with a photo')
   const out = await sendAndSee(me.page, them.page, text, [image])
   rt.timing('带图片的消息：发出到对方看到', out.ms, { from: me.zone, to: them.zone })
   const picture = out.received.getByRole('img', { name: 'photo.jpg', exact: true })
   await expectImageShown(picture)
   await rt.shot(them.page, '对端收到图片')
 
-  const reply = rt.name('SMOKE-5 回复')
+  const reply = rt.name('SMOKE-5 reply')
   const back = await sendAndSee(them.page, me.page, reply)
   rt.timing('回复：发出到本端看到', back.ms, { from: them.zone, to: me.zone })
   await expect(back.received).toContainText(reply)
