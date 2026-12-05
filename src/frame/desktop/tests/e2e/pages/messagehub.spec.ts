@@ -782,19 +782,15 @@ test('touch controls have names and 44px targets; message status is readable tex
   await expect(page.getByTestId('conversation-history').getByRole('img', { name: 'Sent', exact: true })).toBeVisible()
 })
 
-test('attachments over the sendable size are refused before upload', async ({ page }, testInfo) => {
+test('attachments over 64 MiB join the draft', async ({ page }, testInfo) => {
   await openHub(page)
   await createSession(page, 'Large attachment')
   // Playwright accepts files above 50 MiB by path.
-  const oversized = testInfo.outputPath('big.bin')
-  await writeFile(oversized, '')
-  await truncate(oversized, 64 * 1024 * 1024 + 1)
-  await attachLocalFiles(page, oversized)
-  await expect(page.getByTestId('attachment-too-large')).toContainText('big.bin')
-  await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove big.bin', exact: true })).toHaveCount(0)
-  await attachLocalFiles(page, 'package.json')
-  await expect(page.getByTestId('attachment-too-large')).toHaveCount(0)
-  await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove package.json', exact: true })).toBeVisible()
+  const large = testInfo.outputPath('big.bin')
+  await writeFile(large, '')
+  await truncate(large, 64 * 1024 * 1024 + 1)
+  await attachLocalFiles(page, large)
+  await expect(page.getByTestId('message-composer').getByRole('button', { name: 'Remove big.bin', exact: true })).toBeVisible()
 })
 
 test('media that loads late pushes later bubbles down instead of covering them', async ({ page }) => {

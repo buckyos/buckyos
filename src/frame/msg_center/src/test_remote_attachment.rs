@@ -435,30 +435,39 @@ async fn a_message_naming_what_its_sender_lacks_stays_unreadable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_attachment_a_read_could_not_hand_over_is_not_fetched() {
+async fn an_attachment_over_64_mib_is_fetched_and_read_in_full() {
     let s = scene().await;
-    // The decision is on the verified object's size, before any chunk.
-    let data = b"its object declares far more than this";
-    let chunk = ndn_lib::ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(data).unwrap();
-    s.a.buckets.store.put_chunk(&chunk, data).await.unwrap();
-    let (file, body) = ndn_lib::FileObject::new("big.bin".to_string(), crate::object_access::MAX_CONTENT_BYTES + 1, chunk.to_string()).gen_obj_id();
+    let part = 32 * 1024 * 1024;
+    let mut chunks = Vec::new();
+    for fill in 1..=3u8 {
+        let data = vec![fill; part];
+        let chunk = ndn_lib::ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(&data).unwrap();
+        s.a.buckets.store.put_chunk(&chunk, &data).await.unwrap();
+        chunks.push(chunk);
+    }
+    let (list, list_body) = ndn_lib::ChunkList::from_chunk_list(chunks).unwrap().gen_obj_id();
+    s.a.buckets.store.put_object(&list, &list_body).await.unwrap();
+    let (file, body) = ndn_lib::FileObject::new("big.bin".to_string(), 3 * part as u64, list.to_string()).gen_obj_id();
     s.a.buckets.store.put_object(&file, &body).await.unwrap();
-    let msg = message(&alice(), &bob(), &file, 1);
-    let msg_id = msg.gen_obj_id().0;
-    sent(&s.a, &msg).await;
     allow(&s.b, &bob(), &alice()).await;
-    assert!(s.b.center.dispatch_to_receiver(msg.clone(), None, bob(), "https://b.example/inbox".into()).await.unwrap().ok);
+    let (msg, msg_id) = arrived(&s, &file, 1).await;
 
     let bob_ctx = context(&bob(), ZONE_B.key);
-    // Not "try again": the answer will not change, and a second read says the same.
-    assert_eq!(read(&s.b.center, &bob_ctx, &file, &msg_id).await.0, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(read(&s.b.center, &bob_ctx, &file, &msg_id).await.0, StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(!s.b.buckets.store.is_object_stored(&file, None).await.unwrap());
-    let key = format!("{}0", MessageCenter::attachment_prefix(&msg_id, &msg));
-    assert!(s.b.buckets.client.get(&attachments(), &key, None).await.is_err(), "nothing was bound");
-    let hits = s.hits.lock().unwrap();
-    assert!(hits.iter().any(|path| path.starts_with("/ndn/cyfile")), "the object was asked for: {hits:?}");
-    assert!(!hits.iter().any(|path| path.contains("mix256")), "and no chunk: {hits:?}");
+    let mut answer = read(&s.b.center, &bob_ctx, &file, &msg_id).await;
+    for _ in 0..60 {
+        if answer.0 != StatusCode::SERVICE_UNAVAILABLE {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        answer = read(&s.b.center, &bob_ctx, &file, &msg_id).await;
+    }
+    let (status, bytes) = answer;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes.len(), 3 * part);
+    for (index, fill) in (1..=3u8).enumerate() {
+        assert!(bytes[index * part..(index + 1) * part].iter().all(|byte| *byte == fill));
+    }
+    assert!(is_bound(&s.b, &format!("{}0", MessageCenter::attachment_prefix(&msg_id, &msg))).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -570,7 +579,7 @@ async fn a_declared_size_is_not_believed() {
     allow(&s.b, &bob(), &alice()).await;
     let bob_ctx = context(&bob(), ZONE_B.key);
 
-    // Says 10 bytes, its chunks add up to more than a read can hand over.
+    // Says 10 bytes, its chunks add up to far more: refused before any chunk is fetched.
     let big = vec![7u8; 32 * 1024 * 1024];
     let big_chunk = chunk_of(&big);
     s.a.buckets.store.put_chunk(&big_chunk, &big).await.unwrap();
@@ -579,12 +588,12 @@ async fn a_declared_size_is_not_believed() {
     let (forged, body) = ndn_lib::FileObject::new("small.bin".into(), 10, list.to_string()).gen_obj_id();
     s.a.buckets.store.put_object(&forged, &body).await.unwrap();
     let (msg, msg_id) = arrived(&s, &forged, 1).await;
-    assert_eq!(read(&s.b.center, &bob_ctx, &forged, &msg_id).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(read(&s.b.center, &bob_ctx, &forged, &msg_id).await.0, StatusCode::BAD_GATEWAY);
     assert!(!is_bound(&s.b, &format!("{}0", MessageCenter::attachment_prefix(&msg_id, &msg))).await);
     assert!(!s.hits.lock().unwrap().iter().any(|path| path.contains("mix256")), "no chunk was fetched");
     assert!(!s.b.buckets.store.is_object_stored(&forged, None).await.unwrap());
 
-    // Within the limit but not what it says: a verification failure.
+    // One chunk, not what it says: a verification failure too.
     let small = b"not ten bytes at all";
     let small_chunk = chunk_of(small);
     s.a.buckets.store.put_chunk(&small_chunk, small).await.unwrap();

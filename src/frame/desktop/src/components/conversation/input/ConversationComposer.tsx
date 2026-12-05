@@ -41,7 +41,6 @@ import { useOpenDraftAttachment } from './useOpenDraftAttachment'
 import { isStopCommand, mergeMentions, type AnswerInputState } from './inputState'
 import { applyMention, collectMentions, matchMentionCandidates, mentionQueryAt, type MentionCandidate, type MentionQuery } from './mentions'
 import {
-  oversizedAttachmentNames,
   attachmentSize,
   createAttachmentItem,
   draftAttachmentSource,
@@ -49,7 +48,6 @@ import {
   filesFromInputList,
   formatAttachmentSize,
   getAttachmentKey,
-  MAX_ATTACHMENT_BYTES,
   type ComposerAttachmentInput,
   type ComposerAttachmentItem,
 } from './attachmentDraft'
@@ -181,7 +179,6 @@ const ConversationComposerInner = forwardRef<
   const [picked, setPicked] = useState<MentionCandidate[]>([])
   const [mentionAll, setMentionAll] = useState(false)
   const [pendingSends, setPendingSends] = useState(0)
-  const [oversizeNames, setOversizeNames] = useState<string[]>([])
   // Zone items being read into the draft, and the items that could not be.
   const [zonePending, setZonePending] = useState(0)
   const [zoneFailures, setZoneFailures] = useState<Array<{ name: string; reason: string }>>([])
@@ -326,9 +323,7 @@ const ConversationComposerInner = forwardRef<
   }, [mentionOpen, emojiOpen])
 
   const appendAttachmentInputs = useCallback((selected: ComposerAttachmentInput[]) => {
-    const items = selected.filter(item => oversizedAttachmentNames(item).length === 0)
-    setOversizeNames(selected.flatMap(oversizedAttachmentNames))
-    if (items.length === 0) {
+    if (selected.length === 0) {
       return
     }
 
@@ -336,7 +331,7 @@ const ConversationComposerInner = forwardRef<
       const existingKeys = new Set(previous.map(getAttachmentKey))
       const nextInputs: ComposerAttachmentInput[] = []
 
-      items.forEach((item) => {
+      selected.forEach((item) => {
         const itemKey = getAttachmentKey(item)
 
         if (existingKeys.has(itemKey)) {
@@ -451,7 +446,6 @@ const ConversationComposerInner = forwardRef<
 
     if (command) command()
     else enqueue(draftText, attachments)
-    setOversizeNames([])
     setZoneFailures([])
     setInputValue('')
     latestDraft.current = ''
@@ -596,7 +590,6 @@ const ConversationComposerInner = forwardRef<
     switch (failure) {
       case 'denied': return t('messagehub.zoneAttach.denied')
       case 'not_found': return t('messagehub.zoneAttach.notFound')
-      case 'too_large': return t('messagehub.zoneAttach.tooLarge', undefined, { limit: formatAttachmentSize(MAX_ATTACHMENT_BYTES) })
       case 'empty_folder': return t('messagehub.zoneAttach.emptyFolder')
       case 'folder_object': return t('messagehub.zoneAttach.folderObject')
       default: return message
@@ -620,13 +613,6 @@ const ConversationComposerInner = forwardRef<
         known.add(key)
         const input = await readZoneAttachment(item, controller.signal)
         if (!mounted.current || controller.signal.aborted) { results.push({ status: 'cancelled' }); continue }
-        const oversized = oversizedAttachmentNames(input)
-        if (oversized.length) {
-          const reason = zoneReason('too_large', '')
-          failures.push({ name: oversized.join(', '), reason })
-          results.push({ status: 'failed', failure: 'too_large', error: reason })
-          continue
-        }
         appendAttachmentInputs([input])
         results.push({ status: 'accepted' })
       } catch (error) {
@@ -818,7 +804,6 @@ const ConversationComposerInner = forwardRef<
     <>
       {pickerError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{pickerError}</p>}
       {pendingSends > 0 && <button type="button" className="px-3 text-xs underline" onClick={() => uploadAbort.current?.abort()}>{t('messagehub.cancel')} · {t('messagehub.sendingQueue', undefined, { count: pendingSends })}</button>}
-      {oversizeNames.length > 0 && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="attachment-too-large">{t('messagehub.attachmentTooLarge', undefined, { name: oversizeNames.join(', '), limit: formatAttachmentSize(MAX_ATTACHMENT_BYTES) })}</p>}
       {zonePending > 0 && <p role="status" className="flex items-center gap-1.5 px-3 pt-2 text-xs text-[color:var(--cp-muted)]" data-testid="zone-attach-pending"><Loader2 size={12} className="shrink-0 animate-spin" aria-hidden /><span className="min-w-0 flex-1">{t('messagehub.zoneAttach.reading', undefined, { count: zonePending })}</span><button type="button" className="underline" onClick={cancelZoneReads}>{t('messagehub.cancel')}</button></p>}
       {zoneFailures.length > 0 && <div role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="zone-attach-failed">{zoneFailures.map((failure, index) => <p key={index}>{t('messagehub.zoneAttach.failed', undefined, { name: failure.name, reason: failure.reason })}</p>)}</div>}
       {sendError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{t('messagehub.sendFailed')}{typeof sendError === 'string' && sendError !== 'true' ? ` ${describeSendError(sendError, t)}` : ''}</p>}
@@ -912,7 +897,7 @@ const ConversationComposerInner = forwardRef<
     </div>
   ) : null
   // Floating, what would sit in the bar around the input goes on one glass card above it.
-  const cardShown = Boolean(pickerError) || pendingSends > 0 || oversizeNames.length > 0 || zonePending > 0 || zoneFailures.length > 0 || Boolean(sendError) || Boolean(answer || choice || relation) || (hasAttachments && showInput)
+  const cardShown = Boolean(pickerError) || pendingSends > 0 || zonePending > 0 || zoneFailures.length > 0 || Boolean(sendError) || Boolean(answer || choice || relation) || (hasAttachments && showInput)
 
   return (
     <div
@@ -1012,7 +997,6 @@ function describeSendError(message: string, t: (key: string, fallback?: string, 
     case 'result_unknown': return t('messagehub.sendResultUnknown')
     case 'attachment_upload_unavailable': return t('messagehub.attachmentUploadUnavailable')
     case 'attachment_upload_failed': return t('messagehub.attachmentUploadFailed')
-    case 'attachment_too_large': return t('messagehub.attachmentTooLarge', undefined, { name: detail, limit: formatAttachmentSize(MAX_ATTACHMENT_BYTES) })
     case 'permission_denied': return t('messagehub.reason.permission_denied')
     default: return message === 'true' ? '' : message
   }

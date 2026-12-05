@@ -30,14 +30,10 @@ use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use kRPC::RPCContext;
 use named_store::NamedDataMgr;
 use ndn_lib::{load_named_obj, FileObject, ObjId};
-use tokio::io::AsyncReadExt;
 
 type Body = BoxBody<Bytes, ServerError>;
 
 pub(crate) const OBJECTS_PATH: &str = "/kapi/msg-center/objects/";
-/// Attachments are chat-sized; larger objects are refused instead of being
-/// buffered in memory.
-pub(crate) const MAX_CONTENT_BYTES: u64 = 64 * 1024 * 1024;
 /// How many of the newest messages of each of the caller's mailboxes a read
 /// without `context_path` looks through; older ones are read by naming them.
 const OWN_MESSAGES_SEARCHED: usize = 1000;
@@ -460,26 +456,10 @@ async fn fetch_object_path(named_store: &NamedDataMgr, root: &ObjId, want_conten
         Ok(value) => value,
         Err(_) => return text_response(StatusCode::BAD_GATEWAY, "invalid file object"),
     };
-    if file_obj.size > MAX_CONTENT_BYTES {
-        return text_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "file is too large for inline download",
-        );
-    }
-    let (mut reader, len) = match named_store.open_reader(&obj_id, None).await {
+    let (reader, len) = match named_store.open_reader(&obj_id, None).await {
         Ok(value) => value,
         Err(_) => return text_response(StatusCode::NOT_FOUND, "file content unavailable"),
     };
-    if len > MAX_CONTENT_BYTES {
-        return text_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "file is too large for inline download",
-        );
-    }
-    let mut data = Vec::with_capacity(len as usize);
-    if reader.read_to_end(&mut data).await.is_err() {
-        return text_response(StatusCode::BAD_GATEWAY, "read file content failed");
-    }
     let name = file_obj.content_obj.name.clone();
     let mime = file_obj
         .meta
@@ -492,7 +472,13 @@ async fn fetch_object_path(named_store: &NamedDataMgr, root: &ObjId, want_conten
     } else {
         name
     };
-    let mut response = bytes_response(StatusCode::OK, &mime, data);
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", &mime)
+        .header("content-length", len)
+        .header("cache-control", "private, max-age=3600")
+        .body(named_store::chunk_reader_to_body(reader, len))
+        .unwrap();
     // The attachment route shares the Desktop origin: an attachment never runs here (D24).
     ndn_lib::apply_content_policy(response.headers_mut(), &mime, Some(&disposition_name), false);
     response

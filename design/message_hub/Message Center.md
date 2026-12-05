@@ -636,7 +636,7 @@ RPC `msg.create_session` / `msg.archive_session` / `msg.restore_session` / `msg.
   通用对象读权限）。受限会话必须带上下文。
 - 调用者能读该消息（或该 Session），消息引用了 `obj_id`（或展示配置列出了它），且 `zone/msg-center/_/attachments`
   中对应的 key（`<session>/<msg_id>/<n>`，展示文件为 `<group MailboxAddress>/_display/<obj_id>`）绑定的正是该对象，
-  才从 named store 读出；找不到消息、消息没有引用它，都返回 404（受限会话的 404 带 `access_denied` /
+  才从 named store 读出（`/content` 流式输出，不限文件大小）；找不到消息、消息没有引用它，都返回 404（受限会话的 404 带 `access_denied` /
   `resource_grant_missing` 拒绝体）。不带上下文时优先选绑定已持有该对象的消息。
 - 其他 Zone 发来的消息收到时不绑定附件（消息签名和本地副本都不算授权，见 `Message Center Durable Data Schema.md`）。
   调用者能读这条消息、但绑定还没有时：
@@ -652,9 +652,8 @@ RPC `msg.create_session` / `msg.archive_session` / `msg.restore_session` / `msg.
   | --- | --- |
   | 403 `attachment-awaiting-acceptance` | 读者还没接受发送方，没有任何外连 |
   | 404 `not-found` | 来源拒绝或没有（私聊的发送方屏蔽了读者时也一样），和消息不存在相同 |
-  | 413 | 按 chunk 自带长度累加超过 64 MiB，或 FileObject 声明超过，没有下载 chunk |
   | 415 `attachment-directory-unsupported` | 目录附件，跨 Zone 暂不支持 |
-  | 502 `attachment-verification-failed` | 内容和 ObjId 不符，或 `size` 与实际长度不符 |
+  | 502 `attachment-verification-failed` | 内容和 ObjId 不符，或 `size` 与实际长度不符；`size` 与 chunk 自带长度之和不符时不下载 chunk |
   | 503 `attachment-fetching` + `Retry-After: 5` | 拉取中（后台继续），或 host 自己还在取 |
   | 503 `attachment-source-unreachable` + `Retry-After: 30` | 来源暂不可达、绑定失败（含超配额）；30 秒内不再重试 |
 - 托管群的消息对象本身也经此路由读：受限会话以 `<session MailboxAddress>/<msg_id>` 为上下文，其他调用者能读该消息即可，不带上下文。

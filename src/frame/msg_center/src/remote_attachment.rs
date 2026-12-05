@@ -51,8 +51,8 @@ type Result<T> = std::result::Result<T, RPCErrors>;
 
 /// One pull may take many requests; the token outlives it comfortably.
 const TICKET_TTL_MS: i64 = 3600 * 1000;
-/// What a read can hand over: anything bigger is not fetched only to end in 413.
-const MAX_REMOTE_ATTACHMENT_BYTES: u64 = crate::object_access::MAX_CONTENT_BYTES;
+/// No size cap: a limit is still set so the pull checks a file's declared size against its chunks before fetching any.
+const MAX_REMOTE_ATTACHMENT_BYTES: u64 = u64::MAX;
 const PULL_TIMEOUT: Duration = Duration::from_secs(1800);
 /// How long a read waits for the pull before answering "try again".
 const READ_WAIT: Duration = Duration::from_secs(20);

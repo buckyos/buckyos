@@ -95,7 +95,6 @@ const imports = new WeakMap<File, { sessionId: string; objId: string; bucketId: 
 async function importAttachment(transport: Transport, endpoint: string, token: string, body: File | readonly File[], meta: UploadMeta, options: UploadOptions = {}): Promise<{ objId: ObjId }> {
   const files = Array.isArray(body) ? body : [body as File]
   if (!files.length) throw new Error('This browser cannot select an empty folder; use a directory drag-and-drop capable browser.')
-  if (files.some(file => file.size > 64 * 1024 * 1024)) throw new Error('Each file must be at most 64 MiB.')
   const first = files[0]
   let imported = imports.get(first)
   if (!imported) {

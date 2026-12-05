@@ -1,5 +1,5 @@
 import { buckyos, ndm } from 'buckyos'
-import { attachmentSize, oversizedAttachmentNames, type ComposerAttachmentInput } from '../../../components/conversation/input/attachmentDraft'
+import { attachmentSize, type ComposerAttachmentInput } from '../../../components/conversation/input/attachmentDraft'
 import { currentSessionToken } from '../datamodel/sessionApi'
 import type { OutgoingUpload } from '../../../components/conversation/model/outgoing'
 
@@ -16,8 +16,6 @@ const sessions = new WeakMap<File, { sessionId: string; file?: File; object: { o
 export async function uploadAttachments(attachments: readonly ComposerAttachmentInput[], onProgress?: (progress: OutgoingUpload) => void, signal?: AbortSignal): Promise<UploadedAttachment[]> {
   const endpoint = new URL(buckyos.getZoneServiceURL('control-panel'), window.location.origin).origin
   const sessionToken = (await currentSessionToken()) ?? undefined
-  const oversize = attachments.flatMap(oversizedAttachmentNames)
-  if (oversize.length) throw new Error(`attachment_too_large: ${oversize.join(', ')}`)
   const total = attachments.reduce((sum, item) => sum + attachmentSize(item), 0)
   let completed = 0
   const uploaded: UploadedAttachment[] = []

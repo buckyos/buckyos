@@ -2,7 +2,7 @@
  * composer, or handed over by the Shell, is read with the user's own session into the same `File`-based draft as a
  * file of this device. The reference grants nothing: a read the user may not do fails for that item alone. */
 import { contentRefString, extensionOf, mediaTypeFromExtension, type ZoneContent } from 'buckyos/content'
-import { filesFromInputList, MAX_ATTACHMENT_BYTES, type ComposerAttachmentInput } from './attachmentDraft'
+import { filesFromInputList, type ComposerAttachmentInput } from './attachmentDraft'
 
 export type ZoneAttachFailure = 'denied' | 'not_found' | 'too_large' | 'empty_folder' | 'folder_object' | 'cancelled' | 'other'
 
@@ -52,7 +52,6 @@ export function zoneAttachFailure(error: unknown): { failure: ZoneAttachFailure;
 export async function readZoneAttachment(item: ZoneContent, signal?: AbortSignal): Promise<ComposerAttachmentInput> {
   const zoneKey = zoneAttachmentKey(item)
   const name = zoneItemName(item)
-  if (item.kind === 'file' && item.hints.size !== undefined && item.hints.size > MAX_ATTACHMENT_BYTES) throw new ZoneAttachError('too_large')
   if (item.source.kind === 'cyfs-path') {
     const [{ installFileBrowserData }, { readZoneFiles, readZoneFolder }] = await Promise.all([
       import('../../../app/filebrowser/data/install'),
@@ -74,7 +73,6 @@ export async function readZoneAttachment(item: ZoneContent, signal?: AbortSignal
   const source = { kind: 'object-id' as const, objectId: item.source.objectId, ...(item.source.innerPath ? { innerPath: item.source.innerPath } : {}) }
   const resolved = await provider.resolvePreviewSource(source, { signal })
   if (resolved.objectType === 'dir') throw new ZoneAttachError('folder_object')
-  if (resolved.size !== undefined && resolved.size > MAX_ATTACHMENT_BYTES) throw new ZoneAttachError('too_large')
-  const blob = await readAll(resolved.readRef, MAX_ATTACHMENT_BYTES, signal)
+  const blob = await readAll(resolved.readRef, Number.POSITIVE_INFINITY, signal)
   return { file: fileOf(blob, item.hints.name ?? resolved.displayName ?? name, item.hints.mime), zoneKey }
 }

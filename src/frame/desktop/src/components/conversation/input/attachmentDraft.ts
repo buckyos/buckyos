@@ -1,8 +1,6 @@
 import type { VoiceNote } from '../model/msgobj'
 import type { BlobRef } from '../../preview/types'
 
-export const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
-
 export interface AttachmentDirectory {
   kind: 'dir'
   name: string
@@ -195,11 +193,4 @@ async function collectEntry(entry: FileSystemEntryLike): Promise<ComposerAttachm
 
 function normalizeAttachmentPath(path: string): string {
   return path.trim().replaceAll('\\', '/')
-}
-
-export function oversizedAttachmentNames(input: ComposerAttachmentInput): string[] {
-  const visit = (entry: AttachmentDirectory | { kind: 'file'; file: File }, path: string): string[] => entry.kind === 'file'
-    ? entry.file.size > MAX_ATTACHMENT_BYTES ? [`${path}${entry.file.name}`] : []
-    : entry.children.flatMap(child => visit(child, `${path}${entry.name}/`))
-  return input.directory ? visit(input.directory, '') : input.file.size > MAX_ATTACHMENT_BYTES ? [input.relativePath || input.file.name] : []
 }

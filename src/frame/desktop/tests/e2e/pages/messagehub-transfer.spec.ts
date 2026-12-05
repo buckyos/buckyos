@@ -81,14 +81,6 @@ test('Zone files and a folder dropped on a conversation join the draft and nothi
     .toEqual([['stored', ['Kyoto Trip Plan.md', 'sketches']]])
 })
 
-test('a Zone file larger than the attachment limit is refused before it is read', async ({ page }) => {
-  await openSession(page, 'Too large')
-  const composer = page.getByTestId('message-composer')
-  await dropData(page, '[data-testid="conversation-history"]', contentRefsRepresentations([zoneFile('/home/Downloads/market-report-2026.pdf', 80 * 1024 * 1024)]))
-  await expect(composer.getByTestId('zone-attach-failed')).toContainText('Could not add market-report-2026.pdf: it is larger than 64 MB')
-  await expect(composer.getByRole('button', { name: /^Remove / })).toHaveCount(0)
-})
-
 test('Zone files pasted into the input become attachments, their names are not typed in', async ({ page }) => {
   await openSession(page, 'Paste from Files')
   const textarea = page.locator('textarea')
