@@ -18,16 +18,38 @@ PLATFORMS = ["linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "
 LOCAL_MODELS_RS = ROOT / "src" / "kernel" / "buckyos-api" / "src" / "local_models.rs"
 
 
-def engine_builds():
-    """(platform, [online items]) of every build in the engine table: llama.cpp's and mlx-serve's (the test engine's
-    builds are not shipped)."""
-    text = LOCAL_MODELS_RS.read_text(encoding="utf-8")
+def engine_builds(text=None):
+    """(platform, [online items], min_package) of every build of every engine in `ENGINES` that is shipped (a
+    `test_only` engine's builds are not)."""
+    text = text if text is not None else LOCAL_MODELS_RS.read_text(encoding="utf-8")
+    engines = text[text.index("pub const ENGINES: &[EngineDesc] = &["):]
+    engines = engines[: engines.index("\n];")]
+    descs = re.findall(r"EngineDesc \{(.*?)\n    \},", engines, re.S)
+    tables = []
+    for desc in descs:
+        table = re.search(r"builds: ([A-Z0-9_]+),", desc)
+        test_only = re.search(r"test_only: (true|false),", desc)
+        if table is None or test_only is None:
+            raise ValueError(f"an engine without a build table or test_only: {desc[:80]}")
+        if test_only.group(1) == "false":
+            tables.append(table.group(1))
+    consts = dict(re.findall(r'pub const ([A-Z0-9_]+): &str = "([^"]*)";', text))
     builds = []
-    for table in ("const LLAMA_BUILDS", "const MLX_BUILDS"):
-        block = text[text.index(table):]
+    for table in tables:
+        block = text[text.index(f"const {table}: &[EngineBuild] = &["):]
         block = block[: block.index("];")]
-        builds += [(platform, re.findall(r'"([a-z0-9-]+)"', items)) for platform, items in re.findall(r'platform: "([^"]+)",[^}]*online_items: &\[([^\]]*)\]', block)]
+        for platform, items, min_package in re.findall(r'platform: "([^"]+)",[^}]*online_items: &\[([^\]]*)\],[^}]*min_package: ("[^"]*"|[A-Z0-9_]+)', block):
+            builds.append((platform, re.findall(r'"([a-z0-9-]+)"', items), min_package.strip('"') if min_package.startswith('"') else consts[min_package]))
+    if not builds:
+        raise ValueError("no build in the engine table")
     return builds
+
+
+def version_at_least(version, minimum):
+    parts = lambda v: [int(p) for p in v.split(".")]
+    have, want = parts(version), parts(minimum)
+    width = max(len(have), len(want))
+    return have + [0] * (width - len(have)) >= want + [0] * (width - len(want))
 
 
 class ManifestTests(unittest.TestCase):
@@ -45,6 +67,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(app["version"], m["version"])
         self.assertEqual(app["name"], m["id"])
         self.assertEqual(pikg["pikg_file"], f"ext-model-loader-{m['version']}.pikg")
+        for words in ("libgomp", "GCC Runtime Library Exception", "LICENSES/libgomp", "corresponding source"):
+            self.assertIn(words, m["license"], "the license names what the Linux payloads carry besides the manifest")
 
     def test_every_build_comes_from_its_pinned_upstream_release_and_lands_in_bin(self):
         # The engine, its pinned release and where that release is: mlx-serve is the MLX engine (Apple Silicon only),
@@ -73,12 +97,95 @@ class ManifestTests(unittest.TestCase):
     def test_the_engine_table_and_the_package_name_the_same_items(self):
         items = {item["id"]: item for item in self.manifest["online"]}
         used = set()
-        for platform, needed in engine_builds():
+        for platform, needed, min_package in engine_builds():
+            self.assertTrue(version_at_least(self.manifest["version"], min_package),
+                            f"{platform}: a build needs ext-model-loader {min_package}, the package is {self.manifest['version']}")
             for item in needed:
                 used.add(item)
                 self.assertIn(item, items, f"{platform}: the engine table needs {item}")
                 self.assertIn(platform, items[item]["platforms"], f"{item} has nothing for {platform}")
         self.assertEqual(used, set(items), "every item is one some build needs")
+
+    def test_every_shipped_engine_of_the_table_is_read(self):
+        text = LOCAL_MODELS_RS.read_text(encoding="utf-8")
+        builds = engine_builds(text)
+        self.assertIn(("darwin-arm64", ["mlx-serve"], builds[0][2]), builds)
+        self.assertFalse([b for b in builds if b[0] == "*"], "the test engine's builds are not shipped")
+        # A third engine is read from ENGINES, whatever its table is called.
+        anchor = "pub const ENGINES: &[EngineDesc] = &[\n"
+        extra = text.replace(anchor, anchor + (
+            "    EngineDesc {\n        id: \"x\",\n        builds: X_ENGINE_BUILDS,\n        test_only: false,\n    },\n"))
+        extra = extra.replace("pub const ENGINES", (
+            "const X_ENGINE_BUILDS: &[EngineBuild] = &[\n"
+            "    EngineBuild { id: \"linux-x86_64-cpu\", platform: \"linux-x86_64\", backend: BACKEND_CPU, online_items: &[\"x-cpu\"], "
+            "min_driver: None, min_os: None, min_package: \"9.0.0\" },\n];\n\npub const ENGINES"))
+        self.assertIn(("linux-x86_64", ["x-cpu"], "9.0.0"), engine_builds(extra))
+        self.assertFalse(version_at_least("1.0.0", "9.0.0"))
+        self.assertTrue(version_at_least("1.10", "1.9.3"))
+
+
+class FeedItemTests(unittest.TestCase):
+    """The local-models feed item of a published version: how installed Zones get it (O12)."""
+
+    def release(self, version="1.0.1"):
+        digest = "sha256:" + "a" * 64
+        return {"schema": build.SCHEMA, "packages": {"ext-model-loader": {
+            "version": version, "manifest": build.manifest(), "pikg_digest": digest,
+            "pikg": {"file": f"ext-model-loader-{version}.pikg", "sha256": digest, "size": 10, "path": f"ext-tools/ext-model-loader/{version}/ext-model-loader-{version}.pikg"},
+            "platforms": {p: {} for p in PLATFORMS}, "sources": [],
+        }}}
+
+    def test_the_item_names_the_published_pikg(self):
+        item = build.feed_item(self.release(), "1.0.1", "https://r2.example/")
+        self.assertEqual(item, {
+            "schema_version": 1, "id": "ext-model-loader", "app_id": "ext-model-loader.buckyos.bns.did", "version": "1.0.1",
+            "url": "https://r2.example/ext-tools/ext-model-loader/1.0.1/ext-model-loader-1.0.1.pikg",
+            "pikg_digest": "sha256:" + "a" * 64, "platforms": PLATFORMS,
+        })
+        with self.assertRaisesRegex(SystemExit, "of 1.0.1, not 1.0.2"):
+            build.feed_item(self.release(), "1.0.2", "https://r2.example")
+        broken = self.release()
+        broken["packages"]["ext-model-loader"]["pikg_digest"] = "sha256:" + "b" * 64
+        with self.assertRaisesRegex(SystemExit, "no .pikg with its digest"):
+            build.feed_item(broken, "1.0.1", "https://r2.example")
+
+    def test_the_command_writes_the_item_from_r2(self):
+        seen = []
+
+        def fetch_release(version, base_url):
+            seen.append((version, base_url))
+            return self.release(version)
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(build, "fetch_release", fetch_release):
+            out = Path(temp) / "engine_packages" / "ext-model-loader.engine_package.json"
+            self.assertEqual(build.main(["feed-item", "--version", "1.0.1", "--out", str(out)]), 0)
+            text = out.read_text()
+        self.assertTrue(text.endswith("}\n"))
+        self.assertEqual(json.loads(text)["version"], "1.0.1")
+        self.assertEqual(seen, [("1.0.1", build.BASE_URL)])
+        self.assertEqual(build.FEED_ITEM, ROOT / "src/frame/local_models/model_apps/engine_packages/ext-model-loader.engine_package.json")
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_a_change_to_the_engine_code_runs_the_checks(self):
+        text = (ROOT / ".github" / "workflows" / "ext-model-loader.yml").read_text(encoding="utf-8")
+        trigger = text[text.index("  pull_request:"):text.index("\npermissions:")]
+        for path in ("publish/exttool/ext-model-loader/**", "src/kernel/buckyos-api/src/local_models.rs",
+                     "src/kernel/node_daemon/src/model_runtime/**"):
+            self.assertIn(f"'{path}'", trigger)
+
+    def test_a_version_is_packed_the_same_way_every_time(self):
+        text = (ROOT / ".github" / "workflows" / "ext-model-loader.yml").read_text(encoding="utf-8")
+        self.assertRegex(text, r"\n  BUCKYOS_CLI: buckyos@\d+\.\d+\.\d+\n")
+        self.assertNotIn("buckyos@latest", text)
+        pack = text[text.index("\n  pikg:\n"):text.index("\n  publish:\n")]
+        self.assertIn('export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"', pack)
+        self.assertEqual(pack.count('npx --yes "$BUCKYOS_CLI"'), 3)
+
+    def test_a_pushed_tag_is_released_as_it_is(self):
+        text = (ROOT / ".github" / "workflows" / "ext-model-loader.yml").read_text(encoding="utf-8")
+        self.assertIn('if [[ "$GITHUB_REF" == refs/tags/* ]]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi', text)
+        self.assertIn('gh release create "ext-model-loader-v$VERSION" "${where[@]}"', text)
 
 
 class EngineCheckTests(unittest.TestCase):

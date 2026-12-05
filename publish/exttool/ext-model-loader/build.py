@@ -12,6 +12,10 @@ two sub-packages with one digest), and a build gives the same bytes every time.
   build.py --archive             and dist/ext-model-loader-<version>-<platform>.tar.gz
   build.py release --pikg <file> dist/manifest.json of a release: per platform the file, sha256, size and R2 path; and
                                  libgomp's corresponding source in dist/
+  build.py feed-item --version <v>
+                                 the local-models feed item of a published version, from its release manifest on R2,
+                                 into src/frame/local_models/model_apps/engine_packages/ (--out elsewhere): how
+                                 installed Zones get the version (design/aicc/local_models.md section 11)
 
 Downloads (libgomp and its source, pinned by SHA256) are kept in .cache/ ($EXT_MODEL_LOADER_CACHE).
 """
@@ -33,7 +37,9 @@ MANIFEST = HERE / "ext-manifest.json"
 PACKAGE = "ext-model-loader"
 SCHEMA = "buckyos.ext-tools/v1"
 CACHE = Path(os.environ.get("EXT_MODEL_LOADER_CACHE") or HERE / ".cache")
-R2 = "https://buckyos-installer.tbudr.top/ext-tools/ext-model-loader"
+BASE_URL = "https://buckyos-installer.tbudr.top"
+R2 = f"{BASE_URL}/ext-tools/{PACKAGE}"
+FEED_ITEM = HERE.parents[2] / "src" / "frame" / "local_models" / "model_apps" / "engine_packages" / f"{PACKAGE}.engine_package.json"
 
 # libgomp.so.1, GCC's OpenMP runtime: every Linux build of llama.cpp loads it and a minimal system (a cloud image, a
 # container) lacks it, so a Linux payload carries one in store/ext-model-loader/lib/, which node_daemon puts on the engines'
@@ -207,23 +213,66 @@ def release(dist: Path, pikg: Path | None) -> dict:
     return {"schema": SCHEMA, "packages": {PACKAGE: package}}
 
 
+def app_id() -> str:
+    """The package's AppId (`did:bns:<name>` -> `<name>.bns.did`), what `ext_tools_seed_app_id` gives."""
+    did = json.loads((HERE / "dapp_meta" / "app.json").read_text())["did"]
+    method, _, name = did.removeprefix("did:").partition(":")
+    return f"{name}.{method}.did"
+
+
+def fetch_release(version: str, base_url: str) -> dict:
+    # R2 is behind Cloudflare, which refuses urllib's default User-Agent.
+    request = urllib.request.Request(f"{base_url}/ext-tools/{PACKAGE}/{version}/manifest.json",
+                                     headers={"Cache-Control": "no-cache", "User-Agent": "buckyos-ext-tools/1"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.loads(response.read())
+
+
+def feed_item(release_manifest: dict, version: str, base_url: str) -> dict:
+    """The `local-models` feed item (`EnginePackageFeedItem`) of a published release: where its .pikg is and its digest."""
+    package = release_manifest["packages"][PACKAGE]
+    if package.get("version") != version:
+        raise SystemExit(f"the release manifest is of {package.get('version')}, not {version}")
+    pikg = package.get("pikg") or {}
+    if not pikg.get("path") or package.get("pikg_digest") != pikg.get("sha256"):
+        raise SystemExit(f"{PACKAGE} {version}: the release has no .pikg with its digest")
+    return {
+        "schema_version": 1,
+        "id": PACKAGE,
+        "app_id": app_id(),
+        "version": version,
+        "url": f"{base_url.rstrip('/')}/{pikg['path']}",
+        "pikg_digest": package["pikg_digest"],
+        "platforms": list(package["platforms"]),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", choices=["payload", "release"], default="payload")
+    parser.add_argument("command", nargs="?", choices=["payload", "release", "feed-item"], default="payload")
     parser.add_argument("--archive", action="store_true")
-    parser.add_argument("--out", type=Path, default=HERE / "payload")
+    parser.add_argument("--out", type=Path, help="payload: the payloads (default payload/); feed-item: the item file")
     parser.add_argument("--dist", type=Path, default=HERE / "dist")
     parser.add_argument("--pikg", type=Path)
+    parser.add_argument("--version", help="feed-item: the published version (default: ext-manifest.json's)")
+    parser.add_argument("--base-url", default=BASE_URL)
     args = parser.parse_args(argv)
     m = manifest()
     if args.command == "release":
         (args.dist / "manifest.json").write_text(json.dumps(release(args.dist, args.pikg), indent=2) + "\n")
         return 0
+    if args.command == "feed-item":
+        version = args.version or m["version"]
+        out = args.out or FEED_ITEM
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(feed_item(fetch_release(version, args.base_url), version, args.base_url), indent=2) + "\n")
+        return 0
+    out = args.out or HERE / "payload"
     for platform in m["platforms"]:
-        write_payload(args.out / platform, platform)
+        write_payload(out / platform, platform)
         if args.archive:
             args.dist.mkdir(parents=True, exist_ok=True)
-            write_tar(args.out / platform, args.dist / tar_name(m["version"], platform))
+            write_tar(out / platform, args.dist / tar_name(m["version"], platform))
     return 0
 
 

@@ -17,7 +17,9 @@ name: ext-model-loader Release
 # real-engine test passing on that build with the smallest model. Any failure publishes
 # nothing. mlx-serve itself only runs on a Mac (macOS 26.2+): that half of the engine
 # consistency check (engine_check.py) is run there by hand.
-# Pull requests and plain dispatches only build and upload workflow artifacts.
+# Pull requests and plain dispatches only build and upload workflow artifacts. A publish also uploads the
+# `local-models` feed item of the version (artifact ext-model-loader-feed-item): commit it and sign the feed, which is
+# how installed Zones get the version (design/aicc/local_models.md section 11).
 
 on:
   workflow_dispatch:
@@ -32,6 +34,8 @@ on:
   pull_request:
     paths:
       - 'publish/exttool/ext-model-loader/**'
+      - 'src/kernel/buckyos-api/src/local_models.rs'
+      - 'src/kernel/node_daemon/src/model_runtime/**'
       - '.github/workflows/ext-model-loader.yml'
 
 permissions:
@@ -40,6 +44,10 @@ permissions:
 concurrency:
   group: ext-model-loader-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The buckyos CLI that packs the .pikg: a fixed release, so that a version is packed the same way every time.
+  BUCKYOS_CLI: buckyos@0.7.220
 
 jobs:
   check:
@@ -105,7 +113,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Free Linux runner disk space
         run: sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
         with:
           toolchain: stable
       - name: The CPU build, placed as a node places it
@@ -177,11 +185,12 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           python3 build.py --archive --dist "$RUNNER_TEMP/dist"
-          npx --yes buckyos@latest --non-interactive pikg doctor dapp_meta --catalog ..
-          npx --yes buckyos@latest --non-interactive pikg build dapp_meta
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg doctor dapp_meta --catalog ..
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg build dapp_meta
           rm -rf payload
-          npx --yes buckyos@latest --non-interactive pikg pack dapp_dist
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg pack dapp_dist
           mv "dapp_dist/ext-model-loader-$VERSION.pikg" "$RUNNER_TEMP/dist/"
           python3 build.py release --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-model-loader-$VERSION.pikg"
       - uses: actions/upload-artifact@v6
@@ -222,6 +231,7 @@ jobs:
             echo "::error::ext-model-loader-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
             exit 1
           fi
+          python3 .github/scripts/ext_tools.py unpublished --package ext-model-loader --version "$VERSION"
       - name: Lay the files out for R2
         run: |
           set -euo pipefail
@@ -238,7 +248,7 @@ jobs:
           shutil.copy2(dist / "manifest.json", r2 / "ext-tools" / "ext-model-loader" / os.environ["VERSION"] / "manifest.json")
           PY
       - name: Mirror to R2
-        uses: ryand56/r2-upload-action@latest
+        uses: ryand56/r2-upload-action@33ebb7a494b3a8a3c5ed2ea6bbdc72e707090317 # latest on 2026-12-04 (v1.5)
         with:
           r2-account-id: 87e0bdf811b13ee87fd0bcec7a4fd1e7
           r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -249,11 +259,41 @@ jobs:
           multipart-concurrent: false
           keep-file-fresh: false
           output-file-url: false
+      # The local-models feed item of this release, from what R2 now serves. The resolve below checks it with the rest,
+      # as build-all checks the committed one.
+      - name: The local-models feed item
+        run: python3 publish/exttool/ext-model-loader/build.py feed-item --version "$VERSION" --out "$RUNNER_TEMP/feed-item/ext-model-loader.engine_package.json"
       - name: The release is what build-all pins
-        run: python3 .github/scripts/ext_tools.py resolve --package ext-model-loader --version "$VERSION" --output "$RUNNER_TEMP/verified-ext-tools.json"
+        run: >-
+          python3 .github/scripts/ext_tools.py resolve --package ext-model-loader --version "$VERSION"
+          --engine-package "$RUNNER_TEMP/feed-item/ext-model-loader.engine_package.json"
+          --output "$RUNNER_TEMP/verified-ext-tools.json"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ext-model-loader-feed-item
+          path: ${{ runner.temp }}/feed-item/ext-model-loader.engine_package.json
+          if-no-files-found: error
+      - name: What to commit
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ext-model-loader $VERSION: the local-models feed item
+
+          Installed Zones get this version through the \`local-models\` feed. Download the artifact
+          \`ext-model-loader-feed-item\` into \`src/frame/local_models/model_apps/engine_packages/\`, then in \`src/\`:
+
+              cargo run -p config_feed --bin config-feed -- lock frame/local_models/model_apps
+              cargo test -p local_models feed -- --test-threads=1
+
+          Commit the item with \`feed.lock.json\` (build-all fails until the committed item is this release), then
+          build, sign and upload the \`local-models\` namespace as design/arch/config_feed.md section 8.6 does for \`aicc\`.
+          EOF
       - name: Publish ext-model-loader-v${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
           notes="ext-model-loader $VERSION: the model loader of local models, the inference engines that load model Apps. It carries no model and no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. The Linux payloads carry libgomp (GCC's OpenMP runtime, GPL-3.0 with the GCC Runtime Library Exception), Ubuntu's build; the gcc-10_* files are its corresponding source, Ubuntu's source package. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-model-loader/$VERSION/manifest.json)."
-          gh release create "ext-model-loader-v$VERSION" --target "$GITHUB_SHA" --title "ext-model-loader $VERSION" --notes "$notes" --latest=false ext-model-loader-*.tar.gz ext-model-loader-*.pikg gcc-10_* manifest.json
+          # A pushed tag already names the commit. Giving its SHA as the target makes GitHub ask the token for the
+          # workflows permission, which GITHUB_TOKEN never has, when the commit changes a workflow and no branch or
+          # lightweight tag points at it (an annotated tag points at the tag object): HTTP 403, as for ext-llm v1.1.0 and v1.1.1.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+          gh release create "ext-model-loader-v$VERSION" "${where[@]}" --title "ext-model-loader $VERSION" --notes "$notes" --latest=false ext-model-loader-*.tar.gz ext-model-loader-*.pikg gcc-10_* manifest.json

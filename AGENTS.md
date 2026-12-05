@@ -159,6 +159,7 @@ WebUI 在各自目录运行 `pnpm install`、`pnpm build`。Desktop 和 OpenDAN 
 - 组合优于发明，总是选择新增代码更少的实现方式：优先复用已有组件、类型、脚本、依赖和既有模式。
 - 引入新的依赖项或通用组件时，必须和用户确认。
 - BuckyOS 家族仓库统一遵循此规则：所有从 GitHub Git 仓库引入的源码或包依赖，必须显式使用分支名；当前统一使用 `main`。Cargo/uv 依赖写 `branch = "main"`，pip/uvx Git URL 写 `@main`，npm Git URL 写 `#main`，克隆依赖仓库时指定 `--branch main`。依赖声明禁止使用 `rev`、提交 SHA 或 `tag` 固定版本，也不要省略分支。
+- GitHub Actions 工作流里的第三方 action（`actions/*`、`github/*` 以外）不算上面说的依赖：一律钉到提交 SHA，行尾注释写原来的 ref，由 `.github/scripts/test_workflows.py` 检查。
 - 修改 GitHub Git 依赖时，同步检查直接依赖、家族仓库之间的传递依赖、构建脚本、CI、测试和文档中的安装命令，避免同一 crate 因来源不同而产生类型冲突。锁文件由包管理器生成的提交 SHA 可以保留，不要手工删除或改写。
 - 修改范围尽量小，不修改任务范围外的文件，不覆盖已有的无关改动。
 - 只通过分析当前仓库文件来确定“当前实现”；以源码、manifest、脚本和测试为依据，不把产品规划或历史笔记当作已实现能力。

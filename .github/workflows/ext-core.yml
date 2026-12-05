@@ -37,6 +37,10 @@ concurrency:
   group: ext-core-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The buckyos CLI that packs the .pikg: a fixed release, so that a version is packed the same way every time.
+  BUCKYOS_CLI: buckyos@0.7.220
+
 jobs:
   check:
     name: Table, manifest and pins agree
@@ -45,7 +49,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: python3 -m unittest discover -s .github/scripts -p 'test_ext_*.py'
       - run: uv run python -m unittest discover -s publish/exttool/ext-core -p 'test_*.py'
       - run: python3 .github/scripts/ext_tools.py check-table
@@ -71,7 +75,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: msiextract, for LibreOffice's msi
         if: matrix.platform == 'windows-x86_64'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends msitools
@@ -262,14 +266,15 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           for platform in linux-x86_64 linux-aarch64 darwin-arm64 darwin-x86_64 windows-x86_64; do
             mkdir -p "payload/$platform"
             tar -xzf "$RUNNER_TEMP/dist/ext-core-$VERSION-$platform.tar.gz" -C "payload/$platform"
           done
-          npx --yes buckyos@latest --non-interactive pikg doctor dapp_meta --catalog ..
-          npx --yes buckyos@latest --non-interactive pikg build dapp_meta
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg doctor dapp_meta --catalog ..
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg build dapp_meta
           rm -rf payload
-          npx --yes buckyos@latest --non-interactive pikg pack dapp_dist
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg pack dapp_dist
           mv "dapp_dist/ext-core-$VERSION.pikg" "$RUNNER_TEMP/dist/"
           python3 release_manifest.py --version "$VERSION" --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-core-$VERSION.pikg"
           python3 "$GITHUB_WORKSPACE/.github/scripts/ext_tools.py" latest --version "$VERSION" --manifest "$RUNNER_TEMP/dist/manifest.json" --output "$RUNNER_TEMP/dist/latest.json"
@@ -313,6 +318,7 @@ jobs:
             echo "::error::ext-core-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
             exit 1
           fi
+          python3 .github/scripts/ext_tools.py unpublished --package ext-core --version "$VERSION"
       - name: Lay the files out for R2
         run: |
           set -euo pipefail
@@ -334,7 +340,7 @@ jobs:
           shutil.copy2(dist / "latest.json", r2 / "ext-tools" / "ext-core" / "latest.json")
           PY
       - name: Mirror to R2
-        uses: ryand56/r2-upload-action@latest
+        uses: ryand56/r2-upload-action@33ebb7a494b3a8a3c5ed2ea6bbdc72e707090317 # latest on 2026-12-04 (v1.5)
         with:
           r2-account-id: 87e0bdf811b13ee87fd0bcec7a4fd1e7
           r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -373,7 +379,9 @@ jobs:
             gh release upload "ext-core-v$VERSION" "${assets[@]}"
             gh release edit "ext-core-v$VERSION" --notes-file release-notes.md
           else
-            gh release create "ext-core-v$VERSION" --target "$GITHUB_SHA" --title "ext-core $VERSION" --notes-file release-notes.md --latest=false "${assets[@]}"
+            # A pushed tag already names the commit; its SHA as the target would need the workflows permission (ext-model-loader.yml).
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+            gh release create "ext-core-v$VERSION" "${where[@]}" --title "ext-core $VERSION" --notes-file release-notes.md --latest=false "${assets[@]}"
           fi
       - name: Refresh ext-core-latest
         run: |

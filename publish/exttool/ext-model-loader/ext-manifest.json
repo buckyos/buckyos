@@ -110,6 +110,6 @@
   ],
   "provides": [],
   "platforms": ["linux-x86_64", "linux-aarch64", "darwin-arm64", "darwin-x86_64", "windows-x86_64"],
-  "license": "The package's own files (ext-manifest.json, store/ext-model-loader/NOTICE.md) are AGPL-3.0-only. It carries no model and no engine: each build of llama.cpp, the CUDA runtime it needs, and mlx-serve, is an online item the node downloads from its project's release on GitHub, under its own license (see each item)",
+  "license": "The package's own files (ext-manifest.json, store/ext-model-loader/NOTICE.md) are AGPL-3.0-only. It carries no model and no engine: each build of llama.cpp, the CUDA runtime it needs, and mlx-serve, is an online item the node downloads from its project's release on GitHub, under its own license (see each item). The Linux payloads also carry libgomp (store/ext-model-loader/lib/libgomp.so.1, Ubuntu's unchanged build of GCC 10.5's OpenMP runtime), under GPL-3.0 with the GCC Runtime Library Exception 3.1, whose texts are in store/ext-model-loader/LICENSES/libgomp/; its corresponding source, Ubuntu's gcc-10 source package, is published with each release",
   "desc": "Model loader for local models: the inference engines that load model Apps. It carries no model. Engine builds: llama.cpp b12774 for CPU, Vulkan, CUDA 12 / 13, ROCm and Metal, and mlx-serve v26.11.4 for MLX models on Apple Silicon. Each build is an online item: nothing is downloaded until a node deploys a model that needs it, or an administrator asks for it"
 }

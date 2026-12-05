@@ -79,12 +79,12 @@ jobs:
       - name: Use UTC for the Windows build date
         if: runner.os == 'Windows'
         run: tzutil /s UTC
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
         with:
           targets: ${{ matrix.target }}
       - name: Setup MSVC developer environment
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -184,7 +184,9 @@ jobs:
             gh release upload "$TAG" dist/release/versioned/assets/*
             gh release edit "$TAG" --title "BuckyOS Agent Daemon $VERSION" --notes-file dist/release/versioned/notes.md --latest=false
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "BuckyOS Agent Daemon $VERSION" \
+            # A pushed tag already names the commit; its SHA as the target would need the workflows permission (ext-model-loader.yml).
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+            gh release create "$TAG" "${where[@]}" --title "BuckyOS Agent Daemon $VERSION" \
               --notes-file dist/release/versioned/notes.md --latest=false dist/release/versioned/assets/*
           fi
       - name: Refresh rolling release ${{ steps.assemble.outputs.latest_tag }}

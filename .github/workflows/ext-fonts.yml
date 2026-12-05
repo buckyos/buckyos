@@ -33,6 +33,10 @@ concurrency:
   group: ext-fonts-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The buckyos CLI that packs the .pikg: a fixed release, so that a version is packed the same way every time.
+  BUCKYOS_CLI: buckyos@0.7.220
+
 jobs:
   check:
     name: Manifest, fonts.conf and the print module agree; every font downloads
@@ -95,11 +99,12 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           python3 build.py --archive --dist "$RUNNER_TEMP/dist"
-          npx --yes buckyos@latest --non-interactive pikg doctor dapp_meta --catalog ..
-          npx --yes buckyos@latest --non-interactive pikg build dapp_meta
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg doctor dapp_meta --catalog ..
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg build dapp_meta
           rm -rf payload
-          npx --yes buckyos@latest --non-interactive pikg pack dapp_dist
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg pack dapp_dist
           mv "dapp_dist/ext-fonts-$VERSION.pikg" "$RUNNER_TEMP/dist/"
           python3 build.py release --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-fonts-$VERSION.pikg"
       - uses: actions/upload-artifact@v6
@@ -139,6 +144,7 @@ jobs:
             echo "::error::ext-fonts-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
             exit 1
           fi
+          python3 .github/scripts/ext_tools.py unpublished --package ext-fonts --version "$VERSION"
       - name: Lay the files out for R2
         run: |
           set -euo pipefail
@@ -155,7 +161,7 @@ jobs:
           shutil.copy2(dist / "manifest.json", r2 / "ext-tools" / "ext-fonts" / os.environ["VERSION"] / "manifest.json")
           PY
       - name: Mirror to R2
-        uses: ryand56/r2-upload-action@latest
+        uses: ryand56/r2-upload-action@33ebb7a494b3a8a3c5ed2ea6bbdc72e707090317 # latest on 2026-12-04 (v1.5)
         with:
           r2-account-id: 87e0bdf811b13ee87fd0bcec7a4fd1e7
           r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -171,4 +177,6 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
           notes="ext-fonts $VERSION: the font package. It carries no font; each font is an online item a node downloads from its upstream's release on GitHub. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-fonts/$VERSION/manifest.json)."
-          gh release create "ext-fonts-v$VERSION" --target "$GITHUB_SHA" --title "ext-fonts $VERSION" --notes "$notes" --latest=false ext-fonts-*.tar.gz ext-fonts-*.pikg manifest.json
+          # A pushed tag already names the commit; its SHA as the target would need the workflows permission (ext-model-loader.yml).
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+          gh release create "ext-fonts-v$VERSION" "${where[@]}" --title "ext-fonts $VERSION" --notes "$notes" --latest=false ext-fonts-*.tar.gz ext-fonts-*.pikg manifest.json

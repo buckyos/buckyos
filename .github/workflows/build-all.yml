@@ -216,6 +216,7 @@ jobs:
     - name: Table, manifest and pins agree
       run: |
         python3 -m unittest discover -s .github/scripts -p 'test_ext_tools.py'
+        python3 -m unittest discover -s .github/scripts -p 'test_workflows.py'
         python3 .github/scripts/ext_tools.py check-table
     - name: Resolve ext_tools.json
       id: resolve
@@ -331,7 +332,7 @@ jobs:
             cp "$RUNNER_TEMP/ext-tools-manifest/ext_tools.json" "${payload%.tar.gz}.ext_tools.json"
           done
       - name: Upload component payloads to R2
-        uses: ryand56/r2-upload-action@latest
+        uses: ryand56/r2-upload-action@33ebb7a494b3a8a3c5ed2ea6bbdc72e707090317 # latest on 2026-12-04 (v1.5)
         with:
           r2-account-id: 87e0bdf811b13ee87fd0bcec7a4fd1e7
           r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}

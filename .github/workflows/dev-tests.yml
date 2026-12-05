@@ -17,6 +17,7 @@ on:
     paths:
       - ".github/workflows/dev-tests.yml"
       - ".github/scripts/audit-node-readers.py"
+      - ".github/scripts/test_workflows.py"
       - "make_local_pkg.py"
       - "notepads/GitActionv2.md"
       - "src/**"
@@ -49,6 +50,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python3 .github/scripts/audit-node-readers.py --base HEAD^1 >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Third-party actions pinned, pushed tags released as they are
+        run: python3 -m unittest discover -s .github/scripts -p 'test_workflows.py'
+
       - name: Free Linux runner disk space
         run: |
           df -h "$GITHUB_WORKSPACE"
@@ -56,12 +60,12 @@ jobs:
           df -h "$GITHUB_WORKSPACE"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
         with:
           toolchain: stable
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -69,6 +73,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ripgrep
+
+      - name: Model App build script tests
+        run: python3 -m unittest discover -s src/frame/local_models/model_apps -p 'test_*.py'
 
       - name: Run cargo test
         working-directory: ./src
@@ -84,7 +91,7 @@ jobs:
 
       - name: Setup tmate on failure
         if: ${{ failure() && github.event_name == 'workflow_dispatch' && inputs.debug_with_tmate }}
-        uses: mxschmitt/action-tmate@v3
+        uses: mxschmitt/action-tmate@35b54afac29c97fb54faba5b513f8fbd1882f113 # v3
         with:
           limit-access-to-actor: true
 
@@ -97,7 +104,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.13.1
 
@@ -107,7 +114,7 @@ jobs:
           node-version: 24.x
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -199,7 +206,7 @@ jobs:
           df -h "$GITHUB_WORKSPACE"
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.13.1
 
@@ -209,7 +216,7 @@ jobs:
           node-version: 22.x
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -219,7 +226,7 @@ jobs:
           python-version: "3.11"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
         with:
           toolchain: stable
           targets: ${{ matrix.rust_target }}
@@ -229,7 +236,7 @@ jobs:
 
       - name: Setup MSVC
         if: ${{ runner.os == 'Windows' }}
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Setup Linux system packages
         if: ${{ matrix.needs_musl }}
@@ -692,7 +699,7 @@ jobs:
 
       - name: Setup tmate on failure
         if: ${{ failure() && github.event_name == 'workflow_dispatch' && inputs.debug_with_tmate }}
-        uses: mxschmitt/action-tmate@v3
+        uses: mxschmitt/action-tmate@35b54afac29c97fb54faba5b513f8fbd1882f113 # v3
         with:
           limit-access-to-actor: true
 
