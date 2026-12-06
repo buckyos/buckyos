@@ -15,6 +15,7 @@ use buckyos_api::{
     SubPkgDesc, BUCKYOS_APP_DID_ENV, BUCKYOS_APP_ID_ENV, BUCKYOS_APP_INSTANCE_ID_ENV,
     BUCKYOS_APP_TOKEN_ENV, BUCKYOS_DATA_DIR_ENV, BUCKYOS_KEVENT_DAEMON_ADDR_ENV,
     BUCKYOS_OWNER_USER_ID_ENV, KEVENT_SERVICE_NATIVE_PORT, APP_PERMISSION_USER_HOME,
+    check_local_cache_mount_target, check_mount_container_path, zone_mount_data_path,
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, get_buckyos_root_dir, get_buckyos_system_etc_dir};
 use log::{debug, info, warn};
@@ -2684,50 +2685,59 @@ impl AppLoader {
             })
     }
 
+    fn declared_mounts(&self) -> Result<Vec<(String, PathBuf, &'static str, bool)>> {
+        let invalid = ControlRuntItemErrors::ParserConfigError;
+        let config = self.install_config();
+        let data_root = get_buckyos_root_dir().join("data");
+        let app_data = self.container_app_data_dir();
+        let cache_root = self.app_local_cache_dir();
+        let mut mounts = Vec::new();
+        for (container_path, mount) in &config.data_mount_point {
+            check_mount_container_path(container_path).map_err(invalid)?;
+            mounts.push((
+                container_path.clone(),
+                zone_mount_data_path(&mount.target_path, &data_root).map_err(invalid)?,
+                mount_access_to_docker(
+                    &mount.access,
+                    default_mount_permission(container_path, &app_data),
+                ),
+                true,
+            ));
+        }
+        for (container_path, mount) in &config.local_cache_mount_point {
+            check_mount_container_path(container_path).map_err(invalid)?;
+            check_local_cache_mount_target(&mount.target_path).map_err(invalid)?;
+            let relative = match mount.target_path.trim_matches('/') {
+                "" => container_path.trim_matches('/'),
+                relative => relative,
+            };
+            mounts.push((
+                container_path.clone(),
+                cache_root.join(relative),
+                mount_access_to_docker(&mount.access, "rw"),
+                false,
+            ));
+        }
+        for (container_path, mount) in &config.external_mount_point {
+            check_mount_container_path(container_path).map_err(invalid)?;
+            mounts.push((
+                container_path.clone(),
+                zone_mount_data_path(&mount.target_path, &data_root).map_err(invalid)?,
+                mount_access_to_docker(&mount.access, "ro"),
+                true,
+            ));
+        }
+        Ok(mounts)
+    }
+
     fn build_volume_mounts(&self) -> Result<Vec<(String, PathBuf, &'static str)>> {
         let mut mounts = self.default_volume_mounts();
-
-        for (container_path, config) in &self.install_config().data_mount_point {
-            let container_path = container_path.to_string_lossy().to_string();
-            let host_relative = config.target_path.to_string_lossy();
-            let host_path = resolve_external_mount_host_path(&container_path, &host_relative)?;
-            let permission = mount_access_to_docker(
-                &config.access,
-                default_mount_permission(&container_path, &self.container_app_data_dir()),
-            );
+        let mut zone_mounts = HashMap::new();
+        for (container_path, host_path, permission, in_zone) in self.declared_mounts()? {
+            if in_zone {
+                zone_mounts.insert(container_path.clone(), host_path.clone());
+            }
             mounts.insert(container_path, (host_path, permission));
-        }
-
-        let base_local_cache_dir = self.app_local_cache_dir();
-        for (container_path, config) in &self.install_config().local_cache_mount_point {
-            let container_path = container_path.to_string_lossy().to_string();
-            let relative_path = if config.target_path.as_os_str().is_empty() {
-                container_path.trim_start_matches('/').to_string()
-            } else {
-                config
-                    .target_path
-                    .to_str()
-                    .unwrap_or_default()
-                    .trim_start_matches('/')
-                    .to_string()
-            };
-            mounts.insert(
-                container_path,
-                (
-                    base_local_cache_dir.join(&relative_path),
-                    mount_access_to_docker(&config.access, "rw"),
-                ),
-            );
-        }
-
-        for (container_path, config) in &self.install_config().external_mount_point {
-            let container_path = container_path.to_string_lossy().to_string();
-            let host_relative = config.target_path.to_string_lossy();
-            let host_path = resolve_external_mount_host_path(&container_path, &host_relative)?;
-            mounts.insert(
-                container_path,
-                (host_path, mount_access_to_docker(&config.access, "ro")),
-            );
         }
 
         validate_system_config_mount()?;
@@ -2737,8 +2747,12 @@ impl AppLoader {
 
         let mut result = Vec::new();
         for (container_path, (host_path, permission)) in mounts {
-            ensure_directory(&host_path, permission == "rw")?;
-            let resolved_host_path = canonicalize_mount_path(host_path.as_path());
+            let resolved_host_path = if zone_mounts.get(&container_path) == Some(&host_path) {
+                prepare_zone_mount(&host_path, permission == "rw")?
+            } else {
+                ensure_directory(&host_path, permission == "rw")?;
+                canonicalize_mount_path(host_path.as_path())
+            };
             result.push((
                 trim_trailing_slash(container_path.as_str()).to_string(),
                 resolved_host_path,
@@ -2919,42 +2933,11 @@ impl AppLoader {
             (canonicalize_mount_path(data_root.as_path()), "rw"),
         );
 
-        // Developer-declared data mount points (e.g. zone shared data) map from
-        // container paths into BUCKYOS_ROOT on the host. Host paths are bounded
-        // to BUCKYOS_ROOT (R-27/R-28) and default to ro unless explicitly `:rw`.
-        for (container_path, config) in &self.install_config().data_mount_point {
-            let container_path = container_path.to_string_lossy().to_string();
-            let host_relative = config.target_path.to_string_lossy();
-            let host_path = resolve_external_mount_host_path(&container_path, &host_relative)?;
-            let permission = mount_access_to_docker(
-                &config.access,
-                default_mount_permission(&container_path, &self.container_app_data_dir()),
-            );
-            mounts.insert(container_path, (host_path, permission));
-        }
-
-        let base_local_cache_dir = self.app_local_cache_dir();
-        for (container_path, config) in &self.install_config().local_cache_mount_point {
-            let container_path = container_path.to_string_lossy().to_string();
-            let relative_path = if config.target_path.as_os_str().is_empty() {
-                container_path.trim_start_matches('/').to_string()
-            } else {
-                config
-                    .target_path
-                    .to_str()
-                    .unwrap_or_default()
-                    .trim_start_matches('/')
-                    .to_string()
-            };
-            let host_path = base_local_cache_dir.join(&relative_path);
-            let permission = mount_access_to_docker(&config.access, "rw");
-            mounts.insert(container_path, (host_path, permission));
-        }
-        for (container_path, config) in &self.install_config().external_mount_point {
-            let container_path = container_path.to_string_lossy().to_string();
-            let host_relative = config.target_path.to_string_lossy();
-            let host_path = resolve_external_mount_host_path(&container_path, &host_relative)?;
-            let permission = mount_access_to_docker(&config.access, "ro");
+        let mut zone_mounts = HashMap::new();
+        for (container_path, host_path, permission, in_zone) in self.declared_mounts()? {
+            if in_zone {
+                zone_mounts.insert(container_path.clone(), host_path.clone());
+            }
             mounts.insert(container_path, (host_path, permission));
         }
 
@@ -3014,6 +2997,12 @@ impl AppLoader {
                 result.push((
                     trim_trailing_slash(&container_path).to_string(),
                     resolved,
+                    permission,
+                ));
+            } else if zone_mounts.get(&container_path) == Some(&host_path) {
+                result.push((
+                    trim_trailing_slash(&container_path).to_string(),
+                    prepare_zone_mount(&host_path, permission == "rw")?,
                     permission,
                 ));
             } else {
@@ -4085,13 +4074,8 @@ impl AppLoader {
         } else {
             report.kept_paths.extend(owned);
         }
-        for (container_path, mount) in &self.install_config().data_mount_point {
-            let relative = mount.target_path.to_string_lossy().trim_start_matches('/').to_string();
-            if !relative.is_empty() {
-                report.kept_paths.push(relative);
-            } else {
-                report.kept_paths.push(container_path.to_string_lossy().to_string());
-            }
+        for mount in self.install_config().data_mount_point.values() {
+            report.kept_paths.push(mount.target_path.clone());
         }
 
         let bin = buckyos_kit::get_buckyos_system_bin_dir();
@@ -4464,54 +4448,30 @@ fn default_mount_permission(
     "ro"
 }
 
-/// Resolve a developer-declared host path (relative to BUCKYOS_ROOT) into an
-/// absolute path, rejecting anything that would escape BUCKYOS_ROOT via `..`
-/// or absolute segments. This is the boundary check that keeps a buggy or
-/// malicious install_config from binding the container to arbitrary host
-/// directories (R-27/R-28 minimum-privilege model).
-fn resolve_external_mount_host_path(container_path: &str, host_relative: &str) -> Result<PathBuf> {
-    use std::path::Component;
-
-    let root = get_buckyos_root_dir();
-    let stripped = host_relative.trim_start_matches('/');
-    let relative = Path::new(stripped);
-
-    for component in relative.components() {
-        match component {
-            Component::Normal(_) => {}
-            Component::CurDir => {}
-            Component::ParentDir => {
-                return Err(ControlRuntItemErrors::ParserConfigError(format!(
-                    "mount host path for container {container_path:?} contains parent-dir segment (`..`); \
-                     external mounts must stay within BUCKYOS_ROOT"
-                )));
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(ControlRuntItemErrors::ParserConfigError(format!(
-                    "mount host path for container {container_path:?} has an absolute segment; \
-                     external mounts must be relative to BUCKYOS_ROOT"
-                )));
-            }
+fn prepare_zone_mount(host_path: &Path, writable: bool) -> Result<PathBuf> {
+    let data_root = get_buckyos_root_dir().join("data");
+    let unavailable = |reason: String| {
+        ControlRuntItemErrors::ExecuteError(
+            "mount".to_string(),
+            format!(
+                "Zone folder cyfs://{} is not available on this node: {reason}",
+                buckyos_api::data_path_to_dfs(&data_root, host_path).unwrap_or_default()
+            ),
+        )
+    };
+    if !host_path.is_dir() {
+        if host_path
+            .ancestors()
+            .any(|path| path.is_symlink() && !path.exists())
+        {
+            return Err(unavailable("its mount is offline".to_string()));
         }
+        if host_path.exists() {
+            return Err(unavailable("it is not a folder".to_string()));
+        }
+        ensure_directory(host_path, writable)?;
     }
-
-    let host_path = root.join(relative);
-
-    // Defence in depth: even after the per-component check, verify the joined
-    // path still starts with BUCKYOS_ROOT once any `.` components are flattened.
-    let flattened: PathBuf = host_path
-        .components()
-        .filter(|c| !matches!(c, Component::CurDir))
-        .collect();
-    if !flattened.starts_with(&root) {
-        return Err(ControlRuntItemErrors::ParserConfigError(format!(
-            "mount host path {} escapes BUCKYOS_ROOT {}",
-            flattened.display(),
-            root.display()
-        )));
-    }
-
-    Ok(host_path)
+    fs::canonicalize(host_path).map_err(|error| unavailable(error.to_string()))
 }
 
 fn trim_trailing_slash(value: &str) -> &str {

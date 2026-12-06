@@ -7965,6 +7965,8 @@
   "appInstaller.app.offlineNode": "離線",
   "appInstaller.app.loadingNodes": "正在讀取 Zone 的裝置…",
   "appInstaller.app.upgradeImpact": "新版本啟動時服務會暫停。資料保留；不會自動退回舊版，之後可以手動回到上一個版本。",
+  "appInstaller.mount.pickTitle": "選擇應用程式裡 {{path}} 對應的資料夾",
+  "appInstaller.mount.change": "更換資料夾",
   "appInstaller.readiness.OFFLINE_READY": "可以安裝",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "可以安裝；安裝時會下載部分內容",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "無法核對發布者",

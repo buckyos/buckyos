@@ -7965,6 +7965,8 @@
   "appInstaller.app.offlineNode": "オフライン",
   "appInstaller.app.loadingNodes": "Zone のデバイスを読み込み中…",
   "appInstaller.app.upgradeImpact": "新しいバージョンが起動するまでサービスは停止します。データは保持されます。自動で元に戻ることはありませんが、後から前のバージョンに戻すことができます。",
+  "appInstaller.mount.pickTitle": "アプリ内の {{path}} に対応するフォルダを選択",
+  "appInstaller.mount.change": "フォルダを変更",
   "appInstaller.readiness.OFFLINE_READY": "インストールできます",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "インストールできます。一部の内容はインストール中にダウンロードされます",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "発行者を確認できませんでした",

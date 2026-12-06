@@ -8,7 +8,6 @@ use std::{
     collections::HashMap,
     fmt,
     ops::{Deref, DerefMut},
-    path::PathBuf,
 };
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -201,12 +200,12 @@ pub struct ServiceConfigTips {
     pub service_endpoints: HashMap<String, ServiceEndpointInfo>,
 
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub data_mount_points: HashMap<PathBuf, Option<MountPointInfo>>,
+    pub data_mount_points: HashMap<String, Option<MountPointInfo>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     //local_cache mount默认需要读写权限
-    pub local_cache_mount_points: HashMap<PathBuf, Option<MountPointInfo>>,
+    pub local_cache_mount_points: HashMap<String, Option<MountPointInfo>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub external_mount_points: HashMap<PathBuf, Option<MountPointInfo>>,
+    pub external_mount_points: HashMap<String, Option<MountPointInfo>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub rdb_instances: HashMap<String, RdbInstanceConfig>,
     /// Application object buckets (design/arch/应用对象桶 Bucket 设计.md §4.3).
@@ -1199,14 +1198,14 @@ impl AppDocBuilder {
     pub fn add_data_mount_point(mut self, mount_point: impl Into<String>) -> Self {
         self.service_config_tips
             .data_mount_points
-            .insert(PathBuf::from(mount_point.into()), None);
+            .insert(mount_point.into(), None);
         self
     }
 
     pub fn add_local_cache_mount_point(mut self, mount_point: impl Into<String>) -> Self {
         self.service_config_tips
             .local_cache_mount_points
-            .insert(PathBuf::from(mount_point.into()), None);
+            .insert(mount_point.into(), None);
         self
     }
 

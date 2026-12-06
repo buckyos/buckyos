@@ -2237,7 +2237,7 @@ pub(crate) mod app_lifecycle_tests {
         spec_config.data_mount_point.insert(
             "/data".into(),
             MountPointConfig {
-                target_path: "home/alice/.local/share/notes".into(),
+                target_path: "cyfs:///home/alice/.local/share/notes".into(),
                 access: "read_write".into(),
             },
         );

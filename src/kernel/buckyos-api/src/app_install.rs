@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 /// Task input/progress/result、InstallPlan 与 install_record 的当前持久格式版本。
 pub const APP_INSTALL_SCHEMA_VERSION: u32 = 4;
@@ -466,11 +466,11 @@ pub struct InstallParams {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<PermissionItem>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub data_mount_points: HashMap<PathBuf, MountPointConfig>,
+    pub data_mount_points: HashMap<String, MountPointConfig>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub local_cache_mount_points: HashMap<PathBuf, MountPointConfig>,
+    pub local_cache_mount_points: HashMap<String, MountPointConfig>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub external_mount_points: HashMap<PathBuf, MountPointConfig>,
+    pub external_mount_points: HashMap<String, MountPointConfig>,
     #[serde(default)]
     pub service_settings: ServiceSettings,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]

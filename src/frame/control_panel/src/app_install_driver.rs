@@ -39,7 +39,7 @@ use ndn_lib::{build_named_object_by_json, ChunkId, FileObject, NdnResult, ObjId,
 use ndn_toolkit::{cacl_file_object, CheckMode};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// 外部投放 pikg 的受控目录（D5，只用 `incoming/`）；staged pikg 本身在 named store。
@@ -1406,48 +1406,12 @@ impl InstallStageDriver for ProductionInstallDriver {
             }
         }
 
-        // 5. 最终运行配置中的 mount 路径安全（绝对路径、无穿越）。
-        for mounts in [
-            &plan.service_spec_config.data_mount_point,
-            &plan.service_spec_config.local_cache_mount_point,
-            &plan.service_spec_config.external_mount_point,
-        ] {
-            for (container_path, mount) in mounts {
-                let container_raw = container_path.display().to_string();
-                checks.push(if is_safe_absolute_path(container_path) {
-                    VerificationCheck::pass(&container_raw, "mount_container_path")
-                } else {
-                    VerificationCheck::fail(
-                        &container_raw,
-                        "mount_container_path",
-                        "container mount path must be absolute and contain no traversal",
-                    )
-                });
-                let target_raw = mount.target_path.display().to_string();
-                checks.push(if is_safe_mount_target_path(&mount.target_path) {
-                    VerificationCheck::pass(&target_raw, "mount_target_path")
-                } else {
-                    VerificationCheck::fail(
-                        &target_raw,
-                        "mount_target_path",
-                        "mount target path contains traversal or a platform prefix",
-                    )
-                });
-                checks.push(
-                    if matches!(
-                        mount.access.as_str(),
-                        "" | "read_only" | "ro" | "read_write" | "read_write_append" | "rw"
-                    ) {
-                        VerificationCheck::pass(&container_raw, "mount_access")
-                    } else {
-                        VerificationCheck::fail(
-                            &container_raw,
-                            "mount_access",
-                            format!("invalid mount access `{}`", mount.access),
-                        )
-                    },
-                );
-            }
+        // 5. 最终运行配置中的 mount：容器内是 Linux 路径，容器外是 cyfs:///。
+        for check in plan.service_spec_config.mount_checks() {
+            checks.push(match check.result {
+                Ok(()) => VerificationCheck::pass(&check.subject, check.check),
+                Err(detail) => VerificationCheck::fail(&check.subject, check.check, detail),
+            });
         }
 
         Ok(VerificationReport::from_checks(
@@ -1812,22 +1776,6 @@ fn valid_sha256_digest(raw: &str) -> bool {
         return false;
     };
     hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn is_safe_absolute_path(path: &Path) -> bool {
-    path.is_absolute()
-        && path
-            .components()
-            .all(|component| !matches!(component, Component::ParentDir | Component::CurDir))
-}
-
-fn is_safe_mount_target_path(path: &Path) -> bool {
-    path.components().all(|component| {
-        !matches!(
-            component,
-            Component::ParentDir | Component::CurDir | Component::Prefix(_)
-        )
-    })
 }
 
 // ---------------------------------------------------------------------------

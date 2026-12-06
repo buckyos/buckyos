@@ -7964,6 +7964,8 @@
   "appInstaller.app.offlineNode": "오프라인",
   "appInstaller.app.loadingNodes": "Zone의 기기를 읽는 중…",
   "appInstaller.app.upgradeImpact": "새 버전이 시작되는 동안 서비스가 중지됩니다. 데이터는 유지되고 자동으로 되돌려지지 않으며, 나중에 이전 버전으로 되돌릴 수 있습니다.",
+  "appInstaller.mount.pickTitle": "앱에서 {{path}}(으)로 보이는 폴더 선택",
+  "appInstaller.mount.change": "폴더 변경",
   "appInstaller.readiness.OFFLINE_READY": "설치할 수 있음",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "설치할 수 있음. 일부 내용은 설치 중에 다운로드됩니다",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "게시자를 확인할 수 없습니다",

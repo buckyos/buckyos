@@ -50,12 +50,14 @@ function accessLabel(access: string, t: Translate): string {
   }
 }
 
-/** The host folder of a mount, relative to the data root when it lives there. */
+/** The Zone folder of a mount (`cyfs:///<path>`) as its path; a cache mount has none and shows the path in the App. */
 function mountTarget(mount: AppMount): string {
-  const target = mount.target.replace(/\\/g, '/')
-  const index = target.indexOf('/data/')
-  if (target.startsWith('/') && index >= 0) return target.slice(index + '/data'.length)
-  return target ? (target.startsWith('/') ? target : `/${target}`) : mount.path
+  if (!mount.target.startsWith('cyfs://')) return mount.target || mount.path
+  try {
+    return decodeURI(mount.target.slice('cyfs://'.length))
+  } catch {
+    return mount.target
+  }
 }
 
 function audienceBadge(audience: AppAudience, sharedUsers: string[], sharedGroups: string[], t: Translate) {

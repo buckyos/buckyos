@@ -113,7 +113,7 @@ npx buckyos pikg info ./dapp_dist/hello-docker-0.1.0.pikg
 | --- | --- |
 | `service_endpoints` | 服务入口：协议、容器里的端口、对外暴露方式 |
 | `local_cache_mount_points` | 需要可写、但丢了也无所谓的缓存目录 |
-| `data_mount_points`、`external_mount_points` | 要挂进容器的 Zone 目录，安装时由用户确认 |
+| `data_mount_points`、`external_mount_points` | 要挂进容器的 Zone 文件夹，安装时由用户选择 |
 | `buckets`、`storage_quota_mib` | 应用对象桶（应用保存对象的命名空间）与空间上限 |
 | `container_param` | 追加给容器运行时的参数 |
 
@@ -151,7 +151,7 @@ mkdir -p "$BUCKYOS_DATA_DIR"
 exec /usr/local/bin/myserver --data-dir "$BUCKYOS_DATA_DIR" --listen 0.0.0.0:8080
 ```
 
-读写挂载的目录本身被设成所有人可写，镜像里用非 root 用户运行程序也能写入。
+上表里读写挂载的目录本身被设成所有人可写，镜像里用非 root 用户运行程序也能写入。
 
 缓存目录这样声明，值为 `null` 表示没有额外说明：
 
@@ -161,21 +161,21 @@ exec /usr/local/bin/myserver --data-dir "$BUCKYOS_DATA_DIR" --listen 0.0.0.0:808
 
 卸载时，`app uninstall --data retain` 保留应用数据，`--data delete` 删除 `$BUCKYOS_DATA_DIR` 对应的目录和临时目录。
 
-### 挂载 Zone 里已有的目录
+### 挂载 Zone 里已有的文件夹
 
-`data_mount_points` 和 `external_mount_points` 用来把 Zone 里已有的目录（例如用户的照片库）挂进容器。`app.json` 里只声明容器里的路径：
+`data_mount_points` 和 `external_mount_points` 用来把 Zone 里已有的文件夹（例如用户的照片库）挂进容器。两个字段的处理方式相同，区别只在桌面安装界面给的默认权限：声明里没有写 `access` 时，前者读写，后者只读。`app.json` 里只声明容器里的路径。它是 Linux 路径，以 `/` 开头，不能带 `.`、`..`、`\` 和 `:`；节点是 Windows 或 macOS 时也这样写：
 
 ```json
 "data_mount_points": { "/mnt/photos": null }
 ```
 
-声明了不等于会挂载。要不要挂、挂哪个目录，在安装时由安装参数决定；不指定就不挂。用 CLI 安装时，把选择写进一个 JSON 文件：
+声明了不等于会挂载。要不要挂、挂哪个文件夹，在安装时决定；不指定就不挂。在桌面上安装时，安装界面为每个声明的路径给一个开关，打开时让用户选一个 Zone 文件夹。用 CLI 安装时，把选择写进一个 JSON 文件：
 
 ```json
 {
   "install_params": {
     "data_mount_points": {
-      "/mnt/photos": { "target_path": "data/home/devtest/photos", "access": "read_only" }
+      "/mnt/photos": { "target_path": "cyfs:///home/devtest/photos", "access": "read_only" }
     }
   }
 }
@@ -189,9 +189,11 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 ```
 
 - 安装参数里的容器路径必须是 `app.json` 声明过的，否则计划的 `config` 为 `NOT_READY`，提示 `unknown mount point`。
-- `target_path` 是相对 `$BUCKYOS_ROOT` 的路径，开头的 `/` 会被去掉，所以 `/etc` 实际指向 `$BUCKYOS_ROOT/etc`。路径里有 `..` 时容器起不来。目录不存在时会被创建。
+- `target_path` 是 Zone 文件夹的地址，写成 `cyfs:///<路径>`，`<路径>` 是它在 Zone 文件系统里的路径：devtest 个人目录下的 `photos` 文件夹是 `/home/devtest/photos`。它不是节点上的磁盘路径，所以在哪种操作系统的节点上都一样；也因此只能指向本 Zone 的文件，不能指向 `$BUCKYOS_ROOT/etc` 这类系统目录或别的 Zone。写法不对时，计划的 `config` 为 `NOT_READY`。
+- 文件夹不存在时，容器启动时会创建它；读写挂载时，新建的文件夹被设成所有人可写。已有的文件夹不会被改动权限，镜像里用非 root 用户运行的程序要写入它，得它本来就允许。
+- 文件夹位于“文件”里挂载进来的磁盘或网络共享上时，容器挂到的就是那个磁盘或共享；它离线时容器起不来，错误信息会指出这个文件夹当前不可用。
 - `access` 必须写，取 `read_only` 或 `read_write`。
-- 升级沿用上一次的安装参数，挂载保持不变。卸载时，无论 `--data` 选哪种，这些目录都不会被删除。
+- 升级沿用上一次的安装参数，挂载保持不变。卸载时，无论 `--data` 选哪种，这些文件夹都不会被删除。
 
 ## 环境变量
 

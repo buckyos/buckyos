@@ -12,7 +12,7 @@ use package_lib::PackageId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub const SERVICE_INSTANCE_INFO_UPDATE_INTERVAL: u64 = 30;
@@ -256,8 +256,78 @@ impl ServiceExposeConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MountPointConfig {
-    pub target_path: PathBuf,
+    pub target_path: String,
     pub access: String, //read_only, read_write, read_write_append
+}
+
+pub struct MountCheck {
+    pub subject: String,
+    pub check: &'static str,
+    pub result: std::result::Result<(), String>,
+}
+
+fn plain_segments(path: &str) -> bool {
+    !path.contains(['\\', ':', '\0'])
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+pub fn check_mount_container_path(path: &str) -> std::result::Result<(), String> {
+    let body = path.strip_suffix('/').unwrap_or(path);
+    if body.strip_prefix('/').is_some_and(plain_segments) {
+        Ok(())
+    } else {
+        Err(format!(
+            "container mount path `{path}` must be an absolute Linux path without `.`, `..`, `\\` or `:`"
+        ))
+    }
+}
+
+pub fn zone_mount_data_path(
+    target: &str,
+    data_root: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let host_path = match crate::parse_object_url(target) {
+        Ok(crate::ObjectUrl::CyfsPath { zone: None, path }) => {
+            crate::dfs_to_data_path(data_root, &path)
+        }
+        _ => None,
+    };
+    host_path
+        .filter(|host_path| {
+            host_path.strip_prefix(data_root).is_ok_and(|relative| {
+                !relative.as_os_str().is_empty()
+                    && !relative.to_string_lossy().contains([':', '\0'])
+            })
+        })
+        .ok_or_else(|| {
+            format!(
+                "mount target `{target}` must be a folder of this Zone written as `cyfs:///<path>`, without `:` in its names"
+            )
+        })
+}
+
+pub fn check_local_cache_mount_target(target: &str) -> std::result::Result<(), String> {
+    let relative = target.trim_matches('/');
+    if relative.is_empty() || plain_segments(relative) {
+        Ok(())
+    } else {
+        Err(format!(
+            "local cache mount target `{target}` must be a relative path without `.`, `..`, `\\` or `:`"
+        ))
+    }
+}
+
+pub fn check_mount_access(access: &str) -> std::result::Result<(), String> {
+    if matches!(
+        access,
+        "" | "read_only" | "ro" | "read_write" | "read_write_append" | "rw"
+    ) {
+        Ok(())
+    } else {
+        Err(format!("invalid mount access `{access}`"))
+    }
 }
 
 //ServiceConfigTips + Installer UI = ServiceSpecConfig
@@ -269,16 +339,12 @@ pub struct ServiceSpecConfig {
     #[serde(default)]
     pub expose_config: HashMap<String, ServiceExposeConfig>,
 
-    //mount pint
-    // folder in docker -> real folder in host
     #[serde(default)]
-    pub data_mount_point: HashMap<PathBuf, MountPointConfig>,
-    // folder in docker -> local cache folder in host
+    pub data_mount_point: HashMap<String, MountPointConfig>,
     #[serde(default)]
-    pub local_cache_mount_point: HashMap<PathBuf, MountPointConfig>,
-    // folder in docker -> external mount point in host
+    pub local_cache_mount_point: HashMap<String, MountPointConfig>,
     #[serde(default)]
-    pub external_mount_point: HashMap<PathBuf, MountPointConfig>,
+    pub external_mount_point: HashMap<String, MountPointConfig>,
     #[serde(default)]
     pub instance_volume: InstanceVolumeConfig,
 
@@ -333,6 +399,40 @@ impl Default for ServiceSpecConfig {
 }
 
 impl ServiceSpecConfig {
+    pub fn mount_checks(&self) -> Vec<MountCheck> {
+        let mut checks = Vec::new();
+        for (in_zone, mounts) in [
+            (true, &self.data_mount_point),
+            (false, &self.local_cache_mount_point),
+            (true, &self.external_mount_point),
+        ] {
+            let mut mounts = mounts.iter().collect::<Vec<_>>();
+            mounts.sort_by_key(|(container_path, _)| container_path.as_str());
+            for (container_path, mount) in mounts {
+                checks.push(MountCheck {
+                    subject: container_path.clone(),
+                    check: "mount_container_path",
+                    result: check_mount_container_path(container_path),
+                });
+                checks.push(MountCheck {
+                    subject: mount.target_path.clone(),
+                    check: "mount_target_path",
+                    result: if in_zone {
+                        zone_mount_data_path(&mount.target_path, Path::new("")).map(|_| ())
+                    } else {
+                        check_local_cache_mount_target(&mount.target_path)
+                    },
+                });
+                checks.push(MountCheck {
+                    subject: container_path.clone(),
+                    check: "mount_access",
+                    result: check_mount_access(&mount.access),
+                });
+            }
+        }
+        checks
+    }
+
     pub fn to_service_ports_config(&self) -> HashMap<String, u16> {
         let mut service_ports_config = HashMap::new();
         for (service_name, service_config) in &self.service_config {
@@ -577,6 +677,78 @@ impl FrameServiceInstanceConfig {
 mod tests {
     use super::*;
     use crate::RdbBackend;
+
+    #[test]
+    fn mount_paths_are_linux_inside_and_zone_folders_outside() {
+        for path in ["/photos", "/srv/", "/mnt/media/照片", "/opt/app data/in"] {
+            assert!(check_mount_container_path(path).is_ok(), "{path}");
+        }
+        for path in [
+            "", "/", "//", "photos", "./photos", "/photos/../etc", "/photos/./x", "/a//b",
+            "C:\\photos", "C:/photos", "\\\\nas\\share", "/photos\\x", "/a:b",
+        ] {
+            assert!(check_mount_container_path(path).is_err(), "{path}");
+        }
+
+        let data_root = Path::new("/opt/buckyos/data");
+        for (target, host_path) in [
+            ("cyfs:///home/alice/photos", "/opt/buckyos/data/home/alice/photos"),
+            ("cyfs://_/home/alice/photos/", "/opt/buckyos/data/home/alice/photos"),
+            ("cyfs:///home/alice/%E7%85%A7%E7%89%87", "/opt/buckyos/data/home/alice/照片"),
+            ("cyfs:///home/alice/照片 2026", "/opt/buckyos/data/home/alice/照片 2026"),
+        ] {
+            assert_eq!(
+                zone_mount_data_path(target, data_root).as_deref(),
+                Ok(Path::new(host_path)),
+                "{target}"
+            );
+        }
+        for target in [
+            "", "cyfs:///", "data/home/alice/photos", "/home/alice/photos", "home/alice/photos",
+            "cyfs:///home/alice/../bob", "cyfs:///home/alice/%2E%2E/bob", "cyfs:///home/a%2Fb",
+            "cyfs:///home/a%5Cb", "cyfs:///home/a:b", "cyfs://bob.example.com/home/bob",
+            "file:///home/alice/photos", "smb://nas/photos", "C:\\photos",
+        ] {
+            assert!(zone_mount_data_path(target, data_root).is_err(), "{target}");
+        }
+
+        for target in ["", "thumbs", "/var/cache/app/", "a/b"] {
+            assert!(check_local_cache_mount_target(target).is_ok(), "{target}");
+        }
+        for target in ["../other", "a/../b", "a//b", "C:\\cache", "a:b"] {
+            assert!(check_local_cache_mount_target(target).is_err(), "{target}");
+        }
+
+        let mut spec = ServiceSpecConfig::default();
+        spec.external_mount_point.insert(
+            "/photos".to_string(),
+            MountPointConfig {
+                target_path: "local/photos".to_string(),
+                access: "read_only".to_string(),
+            },
+        );
+        spec.data_mount_point.insert(
+            "photos".to_string(),
+            MountPointConfig {
+                target_path: "cyfs:///home/alice/photos".to_string(),
+                access: "everything".to_string(),
+            },
+        );
+        let failed = spec
+            .mount_checks()
+            .into_iter()
+            .filter(|check| check.result.is_err())
+            .map(|check| (check.subject, check.check))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failed,
+            vec![
+                ("photos".to_string(), "mount_container_path"),
+                ("photos".to_string(), "mount_access"),
+                ("local/photos".to_string(), "mount_target_path"),
+            ]
+        );
+    }
 
     #[test]
     fn service_runtime_and_exposure_are_independent() {

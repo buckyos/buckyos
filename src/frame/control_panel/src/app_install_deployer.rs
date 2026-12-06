@@ -14,7 +14,6 @@ use buckyos_api::{
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use tokio::time::{sleep, Duration, Instant};
 
 const SCHEDULER_WAIT_TIMEOUT_SECS: u64 = 180;
@@ -450,7 +449,15 @@ pub(crate) fn build_install_config(
             .map(|(path, info)| {
                 (
                     path.clone(),
-                    mount_config_from_tip(path, info.as_ref(), "read_write"),
+                    MountPointConfig {
+                        target_path: String::new(),
+                        access: info
+                            .as_ref()
+                            .map(|info| info.access.as_str())
+                            .filter(|access| !access.is_empty())
+                            .unwrap_or("read_write")
+                            .to_string(),
+                    },
                 )
             })
             .collect(),
@@ -550,6 +557,12 @@ pub(crate) fn build_install_config(
         &mut config.external_mount_point,
         &mut issues,
     );
+    issues.extend(
+        config
+            .mount_checks()
+            .into_iter()
+            .filter_map(|check| check.result.err()),
+    );
     config.bash_envs = install_params.bash_envs.clone();
     if let Some(res_pool_id) = &install_params.res_pool_id {
         config.res_pool_id = res_pool_id.clone();
@@ -572,36 +585,17 @@ fn validate_app_rdb_instances(
 }
 
 fn apply_selected_mounts(
-    declared: &HashMap<PathBuf, Option<buckyos_api::MountPointInfo>>,
-    selected: &HashMap<PathBuf, MountPointConfig>,
-    output: &mut HashMap<PathBuf, MountPointConfig>,
+    declared: &HashMap<String, Option<buckyos_api::MountPointInfo>>,
+    selected: &HashMap<String, MountPointConfig>,
+    output: &mut HashMap<String, MountPointConfig>,
     issues: &mut Vec<String>,
 ) {
     for (path, selected) in selected {
         if declared.contains_key(path) {
             output.insert(path.clone(), selected.clone());
         } else {
-            issues.push(format!("unknown mount point `{}`", path.display()));
+            issues.push(format!("unknown mount point `{path}`"));
         }
-    }
-}
-
-fn mount_config_from_tip(
-    path: &std::path::Path,
-    info: Option<&buckyos_api::MountPointInfo>,
-    default_access: &str,
-) -> MountPointConfig {
-    MountPointConfig {
-        target_path: info
-            .map(|info| info.mount_point_name.as_str())
-            .filter(|name| !name.is_empty())
-            .map(Into::into)
-            .unwrap_or_else(|| path.to_path_buf()),
-        access: info
-            .map(|info| info.access.as_str())
-            .filter(|access| !access.is_empty())
-            .unwrap_or(default_access)
-            .to_string(),
     }
 }
 
@@ -609,6 +603,40 @@ fn mount_config_from_tip(
 mod tests {
     use super::*;
     use buckyos_api::{RdbBackend, RdbInstanceConfig, RdbPartition};
+
+    #[test]
+    fn mounts_take_a_linux_path_inside_and_a_zone_folder_outside() {
+        let mut plan = plan_fixture::plan();
+        let tips = &mut plan.app_doc.service_config_tips;
+        tips.external_mount_points.insert("/photos".into(), None);
+        tips.local_cache_mount_points.insert("/var/cache/notes".into(), None);
+        let select = |target_path: &str| {
+            let mut params = InstallParams::default();
+            params.external_mount_points.insert(
+                "/photos".into(),
+                MountPointConfig {
+                    target_path: target_path.into(),
+                    access: "read_only".into(),
+                },
+            );
+            build_install_config(&plan.app_doc, &params)
+        };
+
+        let (config, issues) = select("cyfs:///home/alice/photos");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            config.external_mount_point["/photos"].target_path,
+            "cyfs:///home/alice/photos"
+        );
+        assert_eq!(config.local_cache_mount_point["/var/cache/notes"].target_path, "");
+        assert_eq!(config.local_cache_mount_point["/var/cache/notes"].access, "read_write");
+
+        for target_path in ["local/photos", "data/home/alice/photos", "C:\\photos"] {
+            let (_, issues) = select(target_path);
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert!(issues[0].contains(target_path) && issues[0].contains("cyfs:///"), "{issues:?}");
+        }
+    }
 
     #[test]
     fn app_rdb_config_rejects_host_partitions() {

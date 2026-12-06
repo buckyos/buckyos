@@ -324,42 +324,42 @@ fn agent_permission_mount_boundaries() {
         config.data_mount_point.insert(
             "/opt/buckyos/data/home/alice".into(),
             MountPointConfig {
-                target_path: "data/home/alice".into(),
+                target_path: "cyfs:///home/alice".into(),
                 access: "read_write".into(),
             },
         );
         config.data_mount_point.insert(
             "/home-alias".into(),
             MountPointConfig {
-                target_path: "data/home/alice/Documents".into(),
+                target_path: "cyfs:///home/alice/Documents".into(),
                 access: "read_write".into(),
             },
         );
         config.external_mount_point.insert(
             "/external-home-alias".into(),
             MountPointConfig {
-                target_path: "data/home/alice/Documents".into(),
+                target_path: "cyfs:///home/alice/Documents".into(),
                 access: "read_write".into(),
             },
         );
         config.external_mount_point.insert(
             "/other-agent".into(),
             MountPointConfig {
-                target_path: "data/home/alice/agents/other-agent.example".into(),
+                target_path: "cyfs:///home/alice/agents/other-agent.example".into(),
                 access: "read_write".into(),
             },
         );
         config.external_mount_point.insert(
             "/opt/buckyos/data/home/alice/agents/jarvis-agent.example".into(),
             MountPointConfig {
-                target_path: "data/home/alice/Documents".into(),
+                target_path: "cyfs:///home/alice/Documents".into(),
                 access: "read_only".into(),
             },
         );
         config.external_mount_point.insert(
             "/opt/buckyos/data/home/alice/agents/jarvis-agent.example/subdir".into(),
             MountPointConfig {
-                target_path: "data/home/alice/Documents".into(),
+                target_path: "cyfs:///home/alice/Documents".into(),
                 access: "read_only".into(),
             },
         );
@@ -432,7 +432,7 @@ fn agent_permission_mount_boundaries() {
     }
     #[cfg(unix)]
     {
-        let alias = root.join("home-link");
+        let alias = root.join("data/home-link");
         std::os::unix::fs::symlink(&home, &alias).unwrap();
         let mut app_doc = build_agent_doc_without_category();
         app_doc.permissions.push(PermissionItem {
@@ -445,7 +445,7 @@ fn agent_permission_mount_boundaries() {
         config.external_mount_point.insert(
             "/symlink-alias".into(),
             MountPointConfig {
-                target_path: "home-link/new-directory".into(),
+                target_path: "cyfs:///home-link/new-directory".into(),
                 access: "read_write".into(),
             },
         );
@@ -459,6 +459,125 @@ fn agent_permission_mount_boundaries() {
         fs::remove_dir_all(&data).unwrap();
         std::os::unix::fs::symlink(home.join("Documents"), &data).unwrap();
         assert!(loader.test_agent_volume_mounts(&pkg).is_err());
+    }
+}
+
+#[test]
+fn app_mounts_resolve_zone_folders() {
+    if std::env::var_os("BUCKYOS_APP_MOUNTS_TEST_CHILD").is_none() {
+        let root = tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "test_app_loader::app_mounts_resolve_zone_folders", "--nocapture"])
+            .env("BUCKYOS_ROOT", root.path())
+            .env("BUCKYOS_APP_MOUNTS_TEST_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let root = buckyos_kit::get_buckyos_root_dir();
+    let home = root.join("data/home/alice");
+    fs::create_dir_all(home.join("照片")).unwrap();
+    fs::create_dir_all(root.join("etc")).unwrap();
+    let mounts_of = |kind: &str, container_path: &str, target_path: &str, access: &str| {
+        let doc = build_appservice_doc();
+        let mut config = build_spec_config(&doc);
+        let mounts = match kind {
+            "data" => &mut config.data_mount_point,
+            "cache" => &mut config.local_cache_mount_point,
+            _ => &mut config.external_mount_point,
+        };
+        mounts.insert(
+            container_path.into(),
+            MountPointConfig {
+                target_path: target_path.into(),
+                access: access.into(),
+            },
+        );
+        let spec = build_test_app_spec(doc, config);
+        let instance = AppServiceInstanceConfig::new("ood1", &spec).unwrap();
+        AppLoader::new_for_service(&spec.app_instance_id.to_string(), instance)
+            .test_docker_volume_mounts()
+    };
+    let host_of = |mounts: Vec<(String, std::path::PathBuf, &'static str)>, container_path: &str| {
+        mounts
+            .into_iter()
+            .find(|(path, _, _)| path == container_path)
+            .map(|(_, host, access)| (host, access))
+            .unwrap()
+    };
+
+    let (host, access) = host_of(
+        mounts_of("external", "/photos/", "cyfs:///home/alice/%E7%85%A7%E7%89%87", "").unwrap(),
+        "/photos",
+    );
+    assert_eq!(host, fs::canonicalize(home.join("照片")).unwrap());
+    assert_eq!(access, "ro");
+
+    let (host, access) = host_of(
+        mounts_of("data", "/library", "cyfs:///home/alice/library/books", "read_write").unwrap(),
+        "/library",
+    );
+    assert_eq!(host, fs::canonicalize(home.join("library/books")).unwrap());
+    assert_eq!(access, "rw");
+
+    let (host, _) = host_of(mounts_of("cache", "/var/cache/app", "", "").unwrap(), "/var/cache/app");
+    assert!(host.ends_with("var/cache/app"), "{}", host.display());
+
+    for (container_path, target_path) in [
+        ("/photos", "data/home/alice/照片"),
+        ("/photos", "/home/alice/照片"),
+        ("/photos", "cyfs:///"),
+        ("/photos", "cyfs:///home/alice/../bob"),
+        ("/photos", "cyfs://other.zone/home/alice"),
+        ("/photos", "file:///home/alice"),
+        ("photos", "cyfs:///home/alice/照片"),
+        ("C:\\photos", "cyfs:///home/alice/照片"),
+        ("/photos/../etc", "cyfs:///home/alice/照片"),
+    ] {
+        assert!(
+            mounts_of("external", container_path, target_path, "read_only").is_err(),
+            "{container_path} -> {target_path}"
+        );
+    }
+    assert!(mounts_of("cache", "/cache", "../other-app", "").is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home.join("library/books")), 0o777);
+
+        fs::set_permissions(home.join("照片"), fs::Permissions::from_mode(0o750)).unwrap();
+        mounts_of("data", "/photos", "cyfs:///home/alice/照片", "read_write").unwrap();
+        assert_eq!(mode(&home.join("照片")), 0o750);
+
+        let outside = root.join("outside-nas");
+        fs::create_dir_all(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("nas")).unwrap();
+        let (host, access) = host_of(
+            mounts_of("data", "/nas", "cyfs:///home/alice/nas", "read_write").unwrap(),
+            "/nas",
+        );
+        assert_eq!(host, fs::canonicalize(&outside).unwrap());
+        assert_eq!(access, "rw");
+        assert_eq!(mode(&outside), 0o755);
+
+        fs::remove_dir(&outside).unwrap();
+        for target_path in ["cyfs:///home/alice/nas", "cyfs:///home/alice/nas/2026"] {
+            let error = mounts_of("external", "/nas", target_path, "read_only")
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("offline") && error.contains(target_path), "{error}");
+            assert!(!outside.exists());
+        }
     }
 }
 

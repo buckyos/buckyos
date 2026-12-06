@@ -7964,6 +7964,8 @@
   "appInstaller.app.offlineNode": "غير متصل",
   "appInstaller.app.loadingNodes": "جارٍ قراءة أجهزة Zone…",
   "appInstaller.app.upgradeImpact": "تتوقف الخدمة ريثما يبدأ الإصدار الجديد. تبقى بياناتها، ولا يحدث رجوع تلقائي، ويمكنك الرجوع إلى الإصدار السابق لاحقًا.",
+  "appInstaller.mount.pickTitle": "اختر المجلد الذي يراه التطبيق باسم {{path}}",
+  "appInstaller.mount.change": "تغيير المجلد",
   "appInstaller.readiness.OFFLINE_READY": "جاهز للتثبيت",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "جاهز؛ يُنزَّل بعض المحتوى أثناء التثبيت",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "تعذّر التحقق من الناشر",

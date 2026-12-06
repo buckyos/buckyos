@@ -7964,6 +7964,8 @@
   "appInstaller.app.offlineNode": "hors ligne",
   "appInstaller.app.loadingNodes": "Lecture des appareils de la Zone…",
   "appInstaller.app.upgradeImpact": "Le service s’arrête pendant le démarrage de la nouvelle version. Ses données sont conservées ; rien n’est annulé automatiquement, et vous pourrez ensuite revenir à la version précédente.",
+  "appInstaller.mount.pickTitle": "Choisir le dossier que l’application voit comme {{path}}",
+  "appInstaller.mount.change": "Changer de dossier",
   "appInstaller.readiness.OFFLINE_READY": "Prêt à installer",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "Prêt ; une partie du contenu est téléchargée pendant l’installation",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "L’éditeur n’a pas pu être vérifié",

@@ -9,7 +9,8 @@
 ```
 
   Anonymous visitors receive 302 to login. Expose a dedicated port with `{"type":"port","preferred_port":3000}`. Container `BUCKYOS_SERVICE_PORT` is inner_port for www or sole service; native script Apps on Lite (preinstalled or the user's own) receive instance port instead. All service instance ports are in `app_instance_config.service_ports_config`. See `src/apps/sys_test/main.ts` (`listenAddress()`).
-- Remaining service tips include data/local_cache/external_mount_points (`mount_point_name,access,reason`), `instance_volume {mode,quota_mib,ephemeral_contents}`, rdb_instances, buckets, bash_envs, runtime_caps, container_param and start_param. See `validateServiceConfigTips` in mounted `cli/modules/pikg_protocol.ts`. Storage requirements and lifecycle are in this skill's storage reference.
+- Mount tips: data/local_cache/external_mount_points map a container path to null or `{mount_point_name,access,reason}`. The key is an absolute Linux path (`/photos`) on every host OS, never a Windows/macOS path. A declaration mounts nothing: the installer, or `install_params.<kind>_mount_points["/photos"] = {target_path, access}` passed with `--input`, picks a folder of this Zone as `target_path: "cyfs:///home/<user>/Pictures"`. Host paths, `file://` and other Zones are rejected (plan `config` NOT_READY, verify `mount_target_path`).
+- Remaining service tips include `instance_volume {mode,quota_mib,ephemeral_contents}`, rdb_instances, buckets, bash_envs, runtime_caps, container_param and start_param. See `validateServiceConfigTips` in mounted `cli/modules/pikg_protocol.ts`. Storage requirements and lifecycle are in this skill's storage reference.
 - `pikg.json` example (paths relative to `dapp_meta/`):
 
 ```json

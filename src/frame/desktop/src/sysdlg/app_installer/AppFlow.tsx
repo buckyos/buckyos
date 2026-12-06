@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
+import { useWindowDialog } from '../../desktop/windows/dialogs'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { NOTIFY_PERMISSION } from '../../shared/permissions.ts'
+import { pickZoneFolder, readableZoneFolder } from './pick'
 import { listNodes, recomputePlan, submit, toInstallerError, type InstallerCallError, type PlanInput } from './rpc'
 import { isSatisfied, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
 import { Busy, Button, CallError, Footer, formatBytes, localized, Notice, Row, Section } from './ui'
 import { useApproval } from './useApproval'
-import type { InstallNode, WireEndpointTip, WireInstallPlan, WireExposeRoute, WireInspection, WireInstallParams, WirePermission, WireServiceSetting, WireSubmitResult, WireTarget } from './wire'
+import type { InstallNode, WireEndpointTip, WireInstallPlan, WireExposeRoute, WireInspection, WireInstallParams, WireMountPoint, WirePermission, WireServiceSetting, WireSubmitResult, WireTarget } from './wire'
 
 const SHARE_DIRECTED = 'sso/share/directed'
 const SHARE_OPEN = 'sso/share/open'
@@ -53,6 +55,7 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
 }) {
   const { t, locale } = useI18n()
   const approve = useApproval()
+  const windowDialog = useWindowDialog()
   const { inspection } = pkg
   const plan = inspection.plan
   const doc = plan.app_doc
@@ -69,6 +72,7 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
   const [dirty, setDirty] = useState(false)
   const [rechecked, setRechecked] = useState(false)
   const [busy, setBusy] = useState<'recheck' | 'submit' | null>(null)
+  const [picking, setPicking] = useState(false)
   const [error, setError] = useState<InstallerCallError | null>(null)
   const session = useRef(newIdempotencyKey('desktop'))
   const alive = useRef(true)
@@ -126,14 +130,28 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
     const add = permissions.filter(item => (item.scope_path === SHARE_DIRECTED && level !== 'disabled') || (item.scope_path === SHARE_OPEN && level === 'open'))
     draft.params.permissions = [...rest, ...clone(add)]
   })
-  const toggleMount = (kind: 'data' | 'external', path: string, on: boolean) => change(draft => {
+  const setMount = (kind: 'data' | 'external', path: string, mount: WireMountPoint | null) => change(draft => {
     const key = `${kind}_mount_points` as const
     const map = { ...(draft.params[key] ?? {}) }
-    const tip = tips[key]?.[path]
-    if (on) map[path] = { target_path: tip?.mount_point_name || path, access: tip?.access || 'read_write' }
+    if (mount) map[path] = mount
     else delete map[path]
     draft.params[key] = map
   })
+  const chooseMount = async (kind: 'data' | 'external', path: string) => {
+    const tip = tips[`${kind}_mount_points`]?.[path]
+    const access = tip?.access || (kind === 'external' ? 'read_only' : 'read_write')
+    setPicking(true)
+    try {
+      const target = await pickZoneFolder(
+        windowDialog,
+        t('appInstaller.mount.pickTitle', 'Choose the folder the App sees as {{path}}', { path }),
+        { start: params[`${kind}_mount_points`]?.[path]?.target_path, writable: access !== 'read_only' },
+      )
+      if (target && alive.current) setMount(kind, path, { target_path: target, access })
+    } finally {
+      if (alive.current) setPicking(false)
+    }
+  }
   const input = (): PlanInput => ({
     install_params: edit.params,
     ...(edit.target ? { target: edit.target } : {}),
@@ -278,7 +296,7 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
 
   const nodeList = nodes ?? []
   return (
-    <div className="space-y-5" data-testid="app-installer-plan">
+    <div className="space-y-5" data-testid="app-installer-plan" style={picking ? { minHeight: 'min(70vh, 560px)' } : undefined}>
       <h2 className="text-lg font-semibold">{reconfigure ? t('appInstaller.reconfigure.title', 'Change installation options') : t(upgrade ? 'app22.upgradePlan' : 'app22.installPlan')}</h2>
       <fieldset disabled={busy !== null} className="space-y-5 disabled:opacity-60">
         {reconfigure ? null : <label className="block text-sm">
@@ -379,12 +397,26 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
         ) : null}
         {(['data', 'external'] as const).some(kind => Object.keys(tips[`${kind}_mount_points`] ?? {}).length) ? (
           <Section title={t('app22.storage')} testId="app-installer-mount-settings">
-            {(['data', 'external'] as const).flatMap(kind => Object.entries(tips[`${kind}_mount_points`] ?? {}).map(([path, tip]) => (
-              <label key={`${kind}:${path}`} className="flex min-h-11 items-center gap-3 text-sm">
-                <input type="checkbox" checked={Boolean(params[`${kind}_mount_points`]?.[path])} onChange={event => toggleMount(kind, path, event.target.checked)} />
-                <span className="min-w-0 break-all">{t(`app22.mount.${kind}`)} · {path}{tip?.access ? ` · ${t(`app22.access.${tip.access}`, tip.access)}` : ''}</span>
-              </label>
-            )))}
+            {(['data', 'external'] as const).flatMap(kind => Object.entries(tips[`${kind}_mount_points`] ?? {}).map(([path, tip]) => {
+              const mount = params[`${kind}_mount_points`]?.[path]
+              return (
+                <div key={`${kind}:${path}`} data-testid="app-installer-mount" data-mount={path}>
+                  <label className="flex min-h-11 items-center gap-3 text-sm">
+                    <input type="checkbox" checked={Boolean(mount)} onChange={event => event.target.checked ? void chooseMount(kind, path) : setMount(kind, path, null)} />
+                    <span className="min-w-0 break-all">
+                      {t(`app22.mount.${kind}`)} · {path}{tip?.access ? ` · ${t(`app22.access.${tip.access}`, tip.access)}` : ''}
+                      {localized(tip?.reason, locale) ? <span className="block text-xs text-[var(--cp-muted)]">{localized(tip?.reason, locale)}</span> : null}
+                    </span>
+                  </label>
+                  {mount ? (
+                    <div className="flex flex-wrap items-center gap-3 pl-7 text-sm">
+                      <span className="min-w-0 flex-1 break-all" data-testid="app-installer-mount-target">{readableZoneFolder(mount.target_path)}</span>
+                      <Button onClick={() => void chooseMount(kind, path)}>{t('appInstaller.mount.change', 'Change folder')}</Button>
+                    </div>
+                  ) : null}
+                </div>
+              )
+            }))}
           </Section>
         ) : null}
         {envs.length ? (
@@ -420,6 +452,7 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
             <Row label={t('app22.download')}>{formatBytes(inspection.status.estimated_download_bytes ?? null, locale)}</Row>
             <Row label={t('app22.components')}>{plan.selected_packages.map(item => item.sub_pkg_name).join(', ') || '—'}</Row>
             <Row label={t('app22.permissions')}>{(plan.install_params.permissions ?? []).map(item => item.scope_path === NOTIFY_PERMISSION ? t('permission.notify', 'Send you notifications') : item.scope_path).join('; ') || '—'}</Row>
+            <Row label={t('app22.storage')}>{(['data', 'external'] as const).flatMap(kind => Object.entries(plan.install_params[`${kind}_mount_points`] ?? {}).map(([path, mount]) => `${path} → ${readableZoneFolder(mount.target_path)} (${t(`app22.access.${mount.access}`, mount.access)})`)).join('; ') || '—'}</Row>
             <Row label={t('app22.environment')}>{Object.entries(plan.install_params.bash_envs ?? {}).map(([name, value]) => `${name}=${SECRET_ENV.test(name) ? '••••••' : value}`).join('; ') || '—'}</Row>
             <Row label={t('app22.autoStart')}>{t(plan.install_params.auto_start === false ? 'app22.no' : 'app22.yes')}</Row>
           </dl>

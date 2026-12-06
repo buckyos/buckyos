@@ -7964,6 +7964,8 @@
   "appInstaller.app.offlineNode": "sin conexión",
   "appInstaller.app.loadingNodes": "Leyendo los dispositivos de la Zone…",
   "appInstaller.app.upgradeImpact": "El servicio se detiene mientras se inicia la nueva versión. Sus datos se conservan; nada se revierte por sí solo, y después puedes volver a la versión anterior.",
+  "appInstaller.mount.pickTitle": "Elige la carpeta que la aplicación ve como {{path}}",
+  "appInstaller.mount.change": "Cambiar carpeta",
   "appInstaller.readiness.OFFLINE_READY": "Listo para instalar",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "Listo; parte del contenido se descarga durante la instalación",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "No se pudo verificar al editor",

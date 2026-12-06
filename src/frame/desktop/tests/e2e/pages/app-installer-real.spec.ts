@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { closeSelect, pickZoneFolder, selectDialog } from '../fixtures/selectDialog'
 
 /**
  * The installer dialog over the real backend (PIKG freeze U1–U4, U10): the runtime is switched to real, the
@@ -163,6 +164,68 @@ test('an App from a Zone file: staged where it is, levels and risk items shown, 
   expect(status).toBeGreaterThan(0)
   // the staging handle went to the task: it is not released
   expect(methods(calls)).not.toContain('apps.staging.release')
+})
+
+test('a mount is turned on by choosing a Zone folder: the plan carries its cyfs:/// path', async ({ page }) => {
+  const withMounts = (fingerprint: string, params?: Record<string, unknown>) => {
+    const result = params ? inspection(fingerprint, {}, 'dapp', params) : inspection(fingerprint)
+    Object.assign(result.plan.app_doc.service_config_tips, {
+      external_mount_points: { '/photos': { mount_point_name: 'Photos', access: 'read_only', reason: { en: 'Shows your photos where they are' } } },
+      data_mount_points: { '/library': null },
+    })
+    return result
+  }
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return withMounts('planfp:first')
+      case 'zone.devices.list': return { devices: [{ name: 'ood1', is_ood: true, online: true, os: 'linux', arch: 'amd64' }] }
+      case 'apps.plan.recompute': return withMounts('planfp:second', call.params.install_params as Record<string, unknown>)
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.route('**/src/app/filebrowser/data/install.ts*', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: (await response.text()).replace(/function dataModeOverride\(\)\s*\{/, '$& return "mock";') })
+  })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await page.getByTestId('app-installer-configure').click()
+  const photos = page.locator('[data-testid="app-installer-mount"][data-mount="/photos"]')
+  const library = page.locator('[data-testid="app-installer-mount"][data-mount="/library"]')
+  await expect(photos).toContainText('Shows your photos where they are')
+  await expect(photos.getByRole('checkbox')).not.toBeChecked()
+
+  await photos.getByRole('checkbox').click()
+  const dialog = selectDialog(page)
+  await expect(dialog).toHaveAttribute('data-mode', 'folder')
+  await closeSelect(page)
+  await expect(photos.getByRole('checkbox')).not.toBeChecked()
+  await expect(page.getByTestId('app-installer-recheck')).toHaveCount(0)
+
+  await photos.getByRole('checkbox').click()
+  await pickZoneFolder(dialog, '/home/Pictures')
+  await expect(photos.getByRole('checkbox')).toBeChecked()
+  await expect(photos.getByTestId('app-installer-mount-target')).toHaveText('cyfs:///home/Pictures')
+
+  await library.getByRole('checkbox').click()
+  await pickZoneFolder(dialog, '/home/Documents')
+  await photos.getByRole('button', { name: 'Change folder' }).click()
+  await expect(dialog.getByTestId('select-crumbs')).toContainText('Pictures')
+  await closeSelect(page)
+  await expect(photos.getByTestId('app-installer-mount-target')).toHaveText('cyfs:///home/Pictures')
+
+  await page.getByTestId('app-installer-recheck').click()
+  await expect(page.getByTestId('app-installer-approved-summary')).toContainText('/photos → cyfs:///home/Pictures (Read only)')
+  const recompute = calls.find(call => call.method === 'apps.plan.recompute')!
+  expect(recompute.params.install_params).toMatchObject({
+    external_mount_points: { '/photos': { target_path: 'cyfs:///home/Pictures', access: 'read_only' } },
+    data_mount_points: { '/library': { target_path: 'cyfs:///home/Documents', access: 'read_write' } },
+  })
+
+  await library.getByRole('checkbox').click()
+  await page.getByTestId('app-installer-recheck').click()
+  await expect(page.getByTestId('app-installer-approved-summary')).not.toContainText('/library')
 })
 
 test('a non-administrator sees the inspection and stops at "needs an administrator"; closing releases the staging', async ({ page }) => {

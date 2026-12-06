@@ -7964,6 +7964,8 @@
   "appInstaller.app.offlineNode": "не в сети",
   "appInstaller.app.loadingNodes": "Чтение устройств Zone…",
   "appInstaller.app.upgradeImpact": "Служба останавливается, пока запускается новая версия. Данные сохраняются; ничего не откатывается само, а позже можно вернуться к предыдущей версии.",
+  "appInstaller.mount.pickTitle": "Выберите папку, которую приложение видит как {{path}}",
+  "appInstaller.mount.change": "Изменить папку",
   "appInstaller.readiness.OFFLINE_READY": "Готово к установке",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "Готово; часть содержимого загрузится во время установки",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "Не удалось проверить издателя",

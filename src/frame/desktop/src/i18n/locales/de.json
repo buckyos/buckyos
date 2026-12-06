@@ -7964,6 +7964,8 @@
   "appInstaller.app.offlineNode": "offline",
   "appInstaller.app.loadingNodes": "Geräte der Zone werden gelesen…",
   "appInstaller.app.upgradeImpact": "Der Dienst wird angehalten, während die neue Version startet. Seine Daten bleiben erhalten; nichts wird automatisch zurückgesetzt, und Sie können danach zur vorherigen Version zurückkehren.",
+  "appInstaller.mount.pickTitle": "Ordner wählen, den die App als {{path}} sieht",
+  "appInstaller.mount.change": "Ordner ändern",
   "appInstaller.readiness.OFFLINE_READY": "Bereit zur Installation",
   "appInstaller.readiness.CONTENT_DOWNLOAD_REQUIRED": "Bereit; einige Inhalte werden während der Installation heruntergeladen",
   "appInstaller.readiness.TRUST_RESOLUTION_REQUIRED": "Der Herausgeber konnte nicht überprüft werden",

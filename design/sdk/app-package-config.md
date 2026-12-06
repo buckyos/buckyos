@@ -54,7 +54,7 @@ app.json 声明 → PIKG build 的 AppDoc → Inspect + InstallParams
 
 | 字段 | 当前解析形状 |
 | --- | --- |
-| `data_mount_points` / `local_cache_mount_points` / `external_mount_points` | map；每项为 null 或 `{mount_point_name, access, reason}`，reason 为语言字符串 map |
+| `data_mount_points` / `local_cache_mount_points` / `external_mount_points` | map；key 是容器里的 Linux 绝对路径（不随节点的操作系统变化，不带 `.`、`..`、`\`、`:`）；每项为 null 或 `{mount_point_name, access, reason}`，reason 为语言字符串 map |
 | `rdb_instances` | map；每项为 `{backend, version?, schema?, connection?}`，backend 为 sqlite/postgres，schema 为对应 backend 的字符串 map |
 | `instance_volume` | `{mode?, quota_mib?, ephemeral_contents?}`；mode 为 required/optional/disabled，contents 为相对内容说明数组 |
 | `bash_envs` | map；每项 `{required, description?}`，description 为语言字符串 map |
@@ -67,6 +67,18 @@ app.json 声明 → PIKG build 的 AppDoc → Inspect + InstallParams
 ## 5. 挂载与数据的实际使用
 
 `data_mount_points` 和 `external_mount_points` 的声明需要与 `InstallParams` 中的明确选择一起由 deployer 合成；不得把旧稿中“null 自动生成标准 AppData”“任意环境变量会自动展开”的目标语义当作现有合同。部署只消费最终计划配置，不在安装后随意修改生成的 ServiceSpecConfig。
+
+挂载的两边用不同的写法，都是字符串，不经过宿主的路径类型：
+
+| 位置 | 写法 | 例 |
+| --- | --- | --- |
+| 容器里（三张 map 的 key） | Linux 绝对路径 | `/photos` |
+| 容器外，`data` / `external` 的 `target_path` | 本 Zone 的文件夹，`cyfs:///<path>`（[key url](../key%20url.md) §5） | `cyfs:///home/alice/Pictures` |
+| 容器外，`local_cache` 的 `target_path` | App 缓存目录下的相对路径；为空时取容器路径 | `""` |
+
+`data` 和 `external` 的解析规则相同。`access` 为空时按只读挂载，只有 `data` 的容器路径落在 App 数据目录内时读写。`target_path` 不接受节点上的磁盘路径、相对 `$BUCKYOS_ROOT` 的路径、`file://` 或别的 Zone，因此 `etc/`、`local/` 这类系统目录不能挂给 App。规则只有一份，在 `buckyos-api` 的 `ServiceSpecConfig::mount_checks`：Inspect 生成计划时把不合格的挂载记进 `config` 的问题，`verify` 逐项给出 `mount_container_path` / `mount_target_path` / `mount_access` 检查，node-daemon 启动容器前再按同样的函数解析。
+
+node-daemon 把 `cyfs:///<path>` 解析到 `$BUCKYOS_ROOT/data/<path>`，并跟随 Files 的挂载（`data/` 里指向外部磁盘或网络共享的链接，见 [nfs_server](../../product/bucky_file/nfs_server.md) §15）到真实位置。文件夹不存在时创建，读写挂载时把新建的文件夹设成所有人可写；已有文件夹的权限不改（它是用户的文件夹，不是 App 的）。所在的挂载离线时容器启动失败并指出这个文件夹不可用，不在链接位置新建目录。安装界面用系统文件选择器选文件夹，写入的就是选择器返回的 `cyfs:///` 地址。
 
 应用自身持久数据应使用运行环境给出的 `BUCKYOS_DATA_DIR`，其宿主机位置按 owner/AppId 隔离，跨应用版本保持稳定；完整目录与容器映射见 [path_usage](../path_usage.md)。不要把缓存、instance volume 和用户持久数据混为一个生命周期。
 

@@ -116,6 +116,8 @@ Agent 创建向导的 `permission_mode` 默认 `read_write`，可选 `read_only`
 
 Agent 的 storage 不挂载宿主全局 `storage/`；其他 Worker 的既有 storage 映射不变。`BUCKYOS_ROOT` 本身可为符号链接，其下 Agent 使用的 home、App 数据、日志与私有 storage 挂载根不能经符号链接重定向。模板声明不能把只读 Owner home 重新开放为可写目录。API 访问还需经过用户与 runtime App 两侧的授权校验。`debug_jarvis.sh` / `opendan --dev` 直接运行在宿主进程环境中，文件访问受宿主进程权限约束，不提供 Docker 的只读挂载隔离。
 
+App 安装时选择的挂载（`ServiceSpecConfig` 的 `data_mount_point` / `external_mount_point`）不写宿主路径：key 是容器里的 Linux 绝对路径，`target_path` 是 `cyfs:///<path>`。node-daemon 启动容器时把它解析到 `$BUCKYOS_ROOT/data/<path>`，并跟随 Files 挂载的链接到外部磁盘或网络共享的真实位置；完整规则见 [App 包配置 §5](sdk/app-package-config.md)。Agent 容器声明的挂载同样写 `cyfs:///`，并继续受上表的 home 边界约束。
+
 当应用关闭兼容性开关后，应用使用buckyos-sdk访问cyfs://,所有的到cyfs://的自动mount都会消失，本地文件读写只有/tmp/会成功
 
 ## 单机版特例

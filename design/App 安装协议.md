@@ -230,6 +230,11 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
         "reason": { "$ref": "#/$defs/stringMap" }
       }
     },
+    "mountMap": {
+      "type": "object",
+      "propertyNames": { "pattern": "^(/[^/\\\\:\\u0000]+)+/?$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" } },
+      "additionalProperties": { "oneOf": [{ "$ref": "#/$defs/mount" }, { "type": "null" }] }
+    },
     "bashEnv": {
       "type": "object",
       "additionalProperties": false,
@@ -252,9 +257,9 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
       "type": "object",
       "properties": {
         "service_endpoints": { "type": "object", "additionalProperties": { "$ref": "#/$defs/endpoint" } },
-        "data_mount_points": { "type": "object", "additionalProperties": { "oneOf": [{ "$ref": "#/$defs/mount" }, { "type": "null" }] } },
-        "local_cache_mount_points": { "type": "object", "additionalProperties": { "oneOf": [{ "$ref": "#/$defs/mount" }, { "type": "null" }] } },
-        "external_mount_points": { "type": "object", "additionalProperties": { "oneOf": [{ "$ref": "#/$defs/mount" }, { "type": "null" }] } },
+        "data_mount_points": { "$ref": "#/$defs/mountMap" },
+        "local_cache_mount_points": { "$ref": "#/$defs/mountMap" },
+        "external_mount_points": { "$ref": "#/$defs/mountMap" },
         "rdb_instances": { "type": "object" },
         "instance_volume": { "$ref": "#/$defs/instanceVolume" },
         "bash_envs": { "type": "object", "additionalProperties": { "$ref": "#/$defs/bashEnv" } },
@@ -279,6 +284,7 @@ Serde/default 规则：
 - `SubPkgDesc.required` 缺省解释为 `true`；PIKG 的 canonical 输出必须显式写出该布尔值。
 - selector 的 `os/arch/min_kernel_version` 均可省略；`amd64/x86_64/x64` 归一为 `x86_64`，`arm64/aarch64` 归一为 `aarch64`，`darwin/apple/osx` 归一为 `macos`。
 - 已知 package key 的 selector：各平台 key 派生相应 OS/arch；`web/agent/agent_skills/script` 匹配所有平台；未知 key 必须显式提供 selector 才参与自动选择。
+- 三张 mount map 的 key 是容器里的 Linux 绝对路径，按字符串处理，和打包、安装所在的操作系统无关；容器外的位置不写在 AppDoc 里，安装时在 `InstallParams` 里用 `cyfs:///<path>` 给出，见 [App 包配置 §5](sdk/app-package-config.md)。
 - 根对象不允许 schema 之外的扩展键；`service_config_tips` 的自定义键以及所有显式 BaseContentObject 元数据仍进入 AppDoc ObjectId。
 
 `scope_path` 为 `msg-center/notify` 的权限是“给用户发系统通知”：Inspect 的建议参数默认选中它（即使 `required` 为 `false`），升级到第一个声明它的版本时也自动带上；没有声明的 App 调 `notify.send` 会被拒绝，用户按应用的开关见 [System Notify](<message_hub/System Notify.md>) §4.1。

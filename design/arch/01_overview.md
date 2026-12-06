@@ -269,9 +269,9 @@ pub struct ServiceNode {
 pub struct ServiceSpecConfig {
     pub service_config: HashMap<String, ServiceEndpointConfig>,
     pub expose_config: HashMap<String, ServiceExposeConfig>,
-    pub data_mount_point: HashMap<PathBuf, MountPointConfig>,
-    pub local_cache_mount_point: HashMap<PathBuf, MountPointConfig>,
-    pub external_mount_point: HashMap<PathBuf, MountPointConfig>,
+    pub data_mount_point: HashMap<String, MountPointConfig>,
+    pub local_cache_mount_point: HashMap<String, MountPointConfig>,
+    pub external_mount_point: HashMap<String, MountPointConfig>,
     pub rdb_instances: HashMap<String, RdbInstanceConfig>,
     pub instance_volume: InstanceVolumeConfig,
     pub bash_envs: HashMap<String, String>,
