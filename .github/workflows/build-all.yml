@@ -11,6 +11,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: build-all-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   detect-image-changes:
     runs-on: ubuntu-24.04
