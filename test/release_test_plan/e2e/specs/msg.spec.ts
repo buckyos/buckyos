@@ -167,8 +167,9 @@ test.describe('MSG 单聊', () => {
     const pair = await signInPair(rt)
     needCrossZone(rt, pair.peer, '跨 Zone 加好友')
     const { me, them, mine, theirs } = pair
-    const outcome = await sendFriendRequest(me.page, theirs.did, rt.name('MSG-01.1'))
-    await rt.shot(me.page, '加好友的结果')
+    // 对方的「请求」里显示的是发送方的用户名，不一定是它自己设的显示名；用这次唯一的附言认请求
+    const note = rt.name('MSG-01.1')
+    const outcome = await sendFriendRequest(me.page, theirs.did, note, () => rt.shot(me.page, '加好友的结果'))
     await rt.note('加好友的结果', outcome)
     if (outcome === 'already') {
       rt.review(`${mine.name} 和 ${theirs.name} 在执行前已是好友，请求和接受没有重新走一遍；首次执行的证据在上一次的记录里`)
@@ -176,7 +177,7 @@ test.describe('MSG 单聊', () => {
       expect(['request_pending', 'request_queued', 'friends'], '请求发出去了').toContain(outcome)
       if (outcome !== 'friends') {
         const started = Date.now()
-        await acceptFriendRequest(them.page, mine.name, 300_000)
+        await acceptFriendRequest(them.page, note, 300_000)
         rt.timing('好友请求：发出到对方接受', Date.now() - started)
       }
     }

@@ -422,9 +422,10 @@ test('SYS-10.1 联系人：加好友、分组、解除好友、删除，MessageH
   const didB = await didOf(sb)
 
   // 加好友：A 发请求，B 接受
-  const outcome = await sendFriendRequest(sa.page, didB, `RTP ${rt.tag}`)
+  const note = `RTP ${rt.tag}`
+  const outcome = await sendFriendRequest(sa.page, didB, note)
   await rt.note('加好友的结果', outcome)
-  if (outcome === 'request_pending' || outcome === 'request_queued') await acceptFriendRequest(sb.page, a.displayName)
+  if (outcome === 'request_pending' || outcome === 'request_queued') await acceptFriendRequest(sb.page, note)
 
   // 分组：A 把 B 放进一个分组
   const net = await openMyNetwork(sa.page)

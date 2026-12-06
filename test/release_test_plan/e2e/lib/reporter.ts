@@ -47,7 +47,14 @@ export default class ReleaseReporter implements Reporter {
     const title = test.title
     const match = CASE_ID.exec(title)
     const caseId = match ? match[1] : `UNNAMED:${title}`
-    const annotations = [...test.annotations, ...(result.annotations ?? [])]
+    // 运行时加的注解（rt.timing、rt.review…）在 test.annotations 和 result.annotations 里各有一份，去掉重复的
+    const seen = new Set<string>()
+    const annotations = [...test.annotations, ...(result.annotations ?? [])].filter(a => {
+      const key = `${a.type}\u0000${a.description ?? ''}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
     const items = new Set<string>()
     const own = ITEM_OF_CASE.exec(caseId)
     if (own && !caseId.startsWith('SMOKE-')) items.add(own[1])

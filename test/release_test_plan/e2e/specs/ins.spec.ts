@@ -43,9 +43,11 @@ async function checkCertificate(rt: Rt, expectSnDomain: boolean) {
   if (expectSnDomain) expect(host.endsWith(SN_PARENT), `${host} 不是 SN 二级域名`).toBe(true)
   else expect(host.endsWith(SN_PARENT), `${host} 是 SN 二级域名，不是自有域名`).toBe(false)
   const context = await rt.newContext()
-  const page: Page = await context.newPage()
+  let page: Page | undefined
   const seen: string[] = []
   for (const url of [`${zone.url}/`, `https://share.${host}/`]) {
+    // 每个地址一个新标签页：入口页加载后会自己跳到登录页，同一个标签页里接着打开下一个地址会被这次跳转打断（ERR_ABORTED）
+    page = await context.newPage()
     const response = await page.goto(url)
     expect(response, `${url} 没有响应`).toBeTruthy()
     const details = await response!.securityDetails()
@@ -57,7 +59,7 @@ async function checkCertificate(rt: Rt, expectSnDomain: boolean) {
     expect((details.validTo ?? 0) * 1000 - Date.now(), `${url} 的证书 7 天内到期`).toBeGreaterThan(7 * DAY_MS)
   }
   await rt.note('证书', seen.join('\n'))
-  await rt.shot(page, '外网打开的入口')
+  await rt.shot(page!, '外网打开的入口')
 }
 
 if (on('Z1', 'Z3', 'Z5')) {

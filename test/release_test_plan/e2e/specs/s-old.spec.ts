@@ -442,7 +442,7 @@ async function seed(rt: Rt) {
   await expect(fileCell(win, mark)).toBeVisible({ timeout: 60_000 })
   win = await openFolder(page, me.account.user, [mark])
   const chooser = page.waitForEvent('filechooser')
-  await win.getByRole('button', { name: 'Upload', exact: true }).click()
+  await win.getByTestId('files-toolbar').getByRole('button', { name: 'Upload', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Upload files', exact: true }).click()
   await (await chooser).setFiles(local)
   await expect(fileCell(win, fileName)).toBeVisible({ timeout: 120_000 })

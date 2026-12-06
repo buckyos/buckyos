@@ -18,6 +18,7 @@ import {
   renameItem, row, savePermissions, selectItems, shownImage, stagedBig, sudoDialog, textFile, transferProgressText, transferRow,
   samplesIn, uniqueCopy, uniqueVideoCopy, uploadFiles, uploadFolder, uprightPortrait, userIdOf, visitShare, visitorDownload, waitBatch, waitTransfer, writeState,
   type LocalTree, type MountTarget, type Settled,
+  uploadButton,
 } from '../lib/files.ts'
 
 const MIN = 60_000
@@ -53,7 +54,7 @@ async function renamedPairs(page: Page): Promise<Map<string, string>> {
 
 /** 当前用户能不能往这个文件夹写：工具栏的 Upload 有没有、能不能点 */
 async function canUpload(page: Page): Promise<boolean> {
-  const button = filesWindow(page).getByRole('button', { name: 'Upload', exact: true })
+  const button = uploadButton(page)
   return (await button.count()) > 0 && (await button.first().isEnabled())
 }
 

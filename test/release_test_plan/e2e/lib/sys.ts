@@ -233,7 +233,7 @@ export async function restoreUser(page: Page, root: Locator, userId: string, adm
 export async function didOf(session: { context: BrowserContext; origin: string }): Promise<string> {
   const page = await session.context.newPage()
   try {
-    await page.goto(`${session.origin}/users-agents/self`)
+    await page.goto(`${session.origin}/app/users-agents/self`)
     const copy = page.getByRole('button', { name: T('Copy DID', '复制 DID') }).first()
     await expect(copy).toBeVisible({ timeout: 60_000 })
     const did = (await copy.locator('xpath=preceding-sibling::code[1]').innerText()).trim()

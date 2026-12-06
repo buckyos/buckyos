@@ -262,7 +262,7 @@ export async function openMyVoice(page: Page, origin: string): Promise<Locator> 
     opened = await manage.waitFor({ timeout: 10_000 }).then(() => true, () => false)
     if (opened) await manage.click()
   }
-  if (!opened) await page.goto(`${origin}/users-agents/self`)
+  if (!opened) await page.goto(`${origin}/app/users-agents/self`)
   const section = page.getByTestId('self-my-voice')
   await expect(section).toBeVisible({ timeout: 60_000 })
   await section.scrollIntoViewIfNeeded()

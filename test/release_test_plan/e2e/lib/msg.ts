@@ -73,11 +73,12 @@ export interface Identity {
 export async function identityOf(session: Session): Promise<Identity> {
   const page = await session.context.newPage()
   try {
-    await page.goto(`${session.origin}/users-agents/self`)
+    await page.goto(`${session.origin}/app/users-agents/self`)
     const copy = page.getByRole('button', { name: 'Copy DID', exact: true }).first()
     await expect(copy).toBeVisible({ timeout: 60_000 })
     const did = (await copy.locator('xpath=preceding-sibling::code[1]').innerText()).trim()
-    const name = (await page.locator('h2').filter({ hasNotText: /^\s*$/ }).first().innerText()).trim()
+    // 名字是和 DID 同一块头部里的 h2；页面上别的 h2（侧栏的「Internal Entities」）不是
+    const name = (await copy.locator('xpath=ancestor::div[.//h2][1]//h2').first().innerText()).trim()
     expect(did).toMatch(/^did:/)
     return { did, name }
   } finally {
@@ -230,23 +231,35 @@ export type FriendOutcome = 'friends' | 'request_pending' | 'request_queued' | '
  * 「我的网络」→「加好友」：输入对方的 DID，「查看」对方的名片，点「加好友」。
  * 返回界面给出的结果；已经是好友时返回 'already'。
  */
-export async function sendFriendRequest(page: Page, did: string, note = ''): Promise<FriendOutcome> {
+export async function sendFriendRequest(page: Page, did: string, note = '', onOutcome?: () => Promise<unknown>): Promise<FriendOutcome> {
   const root = await openMyNetwork(page)
   await root.getByTestId('my-network-add-friend').click()
   const dialog = page.getByRole('dialog', { name: 'Add Friend / Contact' })
-  await dialog.getByLabel('Find people').fill(did)
-  const row = dialog.getByTestId('find-people-result').filter({ hasText: /./ }).first()
-  await expect(row.or(dialog.getByTestId('find-people-lookup-error')).first()).toBeVisible({ timeout: 60_000 })
-  if (!(await row.count())) throw new Error(`找不到 ${did}：${await dialog.getByTestId('find-people-lookup-error').innerText()}`)
-  await row.getByRole('button', { name: 'View', exact: true }).click()
-  const profile = dialog.getByTestId('add-friend-profile')
-  await expect(profile).toBeVisible({ timeout: 60_000 })
-  if (await profile.getByTestId('add-friend-already').count()) return 'already'
-  if (note) await profile.getByRole('textbox').first().fill(note)
-  await profile.getByTestId('add-friend-send').click()
-  const outcome = dialog.getByTestId('add-friend-outcome')
-  await expect(outcome).toBeVisible({ timeout: 60_000 })
-  return (await outcome.getAttribute('data-outcome')) as FriendOutcome
+  try {
+    await dialog.getByLabel('Find people').fill(did)
+    const row = dialog.getByTestId('find-people-result').filter({ hasText: /./ }).first()
+    await expect(row.or(dialog.getByTestId('find-people-lookup-error')).first()).toBeVisible({ timeout: 60_000 })
+    if (!(await row.count())) throw new Error(`找不到 ${did}：${await dialog.getByTestId('find-people-lookup-error').innerText()}`)
+    await row.getByRole('button', { name: 'View', exact: true }).click()
+    const profile = dialog.getByTestId('add-friend-profile')
+    await expect(profile).toBeVisible({ timeout: 60_000 })
+    if (await profile.getByTestId('add-friend-already').count()) return 'already'
+    // 上一次执行留下的请求还在等对方确认：先撤回，再按这次的附言重新发，对方按附言认这次的请求
+    const cancel = profile.getByRole('button', { name: 'Cancel request', exact: true })
+    if (await cancel.count()) {
+      await cancel.click()
+      await expect(profile.getByTestId('add-friend-send')).toBeVisible({ timeout: 60_000 })
+    }
+    if (note) await profile.getByRole('textbox').first().fill(note)
+    await profile.getByTestId('add-friend-send').click()
+    const outcome = dialog.getByTestId('add-friend-outcome')
+    await expect(outcome).toBeVisible({ timeout: 60_000 })
+    await onOutcome?.()
+    return (await outcome.getAttribute('data-outcome')) as FriendOutcome
+  } finally {
+    // 关掉对话框，免得挡住后面的点击；要截结果的，用 onOutcome 在关之前截
+    await dialog.getByRole('button', { name: /^(Close dialog|Cancel|Done|Close)$/ }).first().click({ timeout: 5_000 }).catch(() => {})
+  }
 }
 
 /** 「我的网络」→「请求」里来自某人的好友请求；名字或附言里带 `text`。 */

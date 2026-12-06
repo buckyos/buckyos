@@ -192,6 +192,11 @@ export async function newTestFolder(rt: Rt, page: Page, base: string): Promise<s
 
 /* ── 上传 ───────────────────────────────────────────────────────── */
 
+/** 工具栏的「Upload」。空文件夹中间还有一个同名按钮，所以限定在工具栏里找 */
+export function uploadButton(page: Page): Locator {
+  return filesWindow(page).getByTestId('files-toolbar').getByRole('button', { name: 'Upload', exact: true })
+}
+
 /** 上传本地文件到当前文件夹（桌面「Upload → Upload files」，手机「+ → Files」） */
 export async function uploadFiles(page: Page, paths: string[]) {
   const chooser = page.waitForEvent('filechooser')
@@ -199,7 +204,7 @@ export async function uploadFiles(page: Page, paths: string[]) {
     await page.getByTestId('files-fab').click()
     await page.getByTestId('files-add-files').click()
   } else {
-    await filesWindow(page).getByRole('button', { name: 'Upload', exact: true }).click()
+    await uploadButton(page).click()
     await page.getByRole('menuitem', { name: 'Upload files', exact: true }).click()
   }
   await (await chooser).setFiles(paths)
@@ -208,7 +213,7 @@ export async function uploadFiles(page: Page, paths: string[]) {
 /** 上传本地文件夹到当前文件夹（桌面「Upload → Upload folder」） */
 export async function uploadFolder(page: Page, dir: string) {
   const chooser = page.waitForEvent('filechooser')
-  await filesWindow(page).getByRole('button', { name: 'Upload', exact: true }).click()
+  await uploadButton(page).click()
   await page.getByRole('menuitem', { name: 'Upload folder', exact: true }).click()
   await (await chooser).setFiles(dir)
 }
