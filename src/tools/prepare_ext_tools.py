@@ -15,6 +15,8 @@ ext-fonts, the font package, carries no font (its fonts are online items an admi
 here from publish/exttool/ext-fonts every time, whichever way ext-core came or did not. So is ext-model-loader, the model loader
 of local models (inference engines, no model), from publish/exttool/ext-model-loader: its builds are online items a node downloads when it needs one.
 On Linux it carries libgomp, which its build downloads from Ubuntu's archive once.
+
+Packages this script does not produce leave the pin and the directory, their tars with them.
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import importlib.util
 import json
 import os
 import platform as host_platform
+import re
 import shutil
 import sys
 import tarfile
@@ -39,6 +42,7 @@ MODEL_LOADER_BUILD = SRC_DIR.parent / "publish" / "exttool" / "ext-model-loader"
 DEFAULT_OUT = SRC_DIR / "rootfs" / "bin" / "ext-tools"
 PIN_FILE = "ext_tools.json"
 PIN_SCHEMA = "buckyos.ext-tools/v1"
+PACKAGES = ("ext-core", "ext-fonts", "ext-model-loader")
 R2_BASE = os.environ.get("BUCKYOS_EXT_TOOLS_BASE_URL", "https://buckyos-installer.tbudr.top")
 LATEST_URL = os.environ.get("BUCKYOS_EXT_TOOLS_LATEST_URL", f"{R2_BASE}/ext-tools/ext-core/latest.json")
 
@@ -198,6 +202,22 @@ def add_model_loader(out: Path, platform: str, build_script: Path = MODEL_LOADER
     (out / PIN_FILE).write_text(json.dumps(pin, indent=2) + "\n")
 
 
+def drop_others(out: Path) -> None:
+    """Drop the pin entries and tars of packages this script does not produce: the directory is filled incrementally,
+    and node_daemon seeds whatever the pin names."""
+    pin_path = out / PIN_FILE
+    if pin_path.is_file():
+        pin = json.loads(pin_path.read_text())
+        others = [name for name in pin["packages"] if name not in PACKAGES]
+        for name in others:
+            del pin["packages"][name]
+        if others:
+            pin_path.write_text(json.dumps(pin, indent=2) + "\n")
+    for tar in out.glob("*.tar.gz"):
+        if not any(re.match(rf"{re.escape(name)}-\d", tar.name) for name in PACKAGES):
+            tar.unlink()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--latest", action="store_true")
@@ -208,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     platform = args.platform or current_platform()
     status = prepare_core(args, platform)
+    drop_others(args.out)
     add_fonts(args.out, platform)
     try:
         add_model_loader(args.out, platform)

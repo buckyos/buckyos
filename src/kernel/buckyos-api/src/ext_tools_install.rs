@@ -27,7 +27,7 @@
 use crate::ext_tools::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -997,15 +997,16 @@ impl ToolsRoot {
         Ok(())
     }
 
-    /// Unpack what a release shipped for packages this root has never had. Once a package has a record it belongs to the
+    /// Unpack what a release shipped for packages this root has never had and the desired state does not name (`named`):
+    /// one it names comes from there, or has been asked to stay away. Once a package has a record it belongs to the
     /// desired state, so a newer installer never overwrites a node's version.
-    pub fn seed(&self, pin_dir: &Path, platform: &ExtToolsPlatform, skip_smoke: bool) -> ExtToolsResult<Vec<ExtToolsInstall>> {
+    pub fn seed(&self, pin_dir: &Path, platform: &ExtToolsPlatform, skip_smoke: bool, named: &BTreeSet<String>) -> ExtToolsResult<Vec<ExtToolsInstall>> {
         let Some(pin) = ExtToolsPinFile::load(pin_dir)? else {
             return Ok(Vec::new());
         };
         let mut seeded = Vec::new();
         for (id, package) in &pin.packages {
-            if self.install_record(id).is_some() {
+            if named.contains(id) || self.install_record(id).is_some() {
                 continue;
             }
             let Some(payload) = package.platforms.get(platform.name) else { continue };
@@ -1094,7 +1095,8 @@ pub fn ext_tools_cli_main(args: &[String]) -> i32 {
             }
             "seed" => {
                 let dir = PathBuf::from(required(args, "--dir")?);
-                Ok(to_json(&root.seed(&dir, platform, skip_smoke)?))
+                let named: BTreeSet<String> = value(args, "--named").map(|ids| ids.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+                Ok(to_json(&root.seed(&dir, platform, skip_smoke, &named)?))
             }
             "adopt" => {
                 root.adopt(&required(args, "--id")?, value(args, "--pikg-digest").as_deref(), value(args, "--app-doc-object-id").as_deref())?;
@@ -1213,6 +1215,52 @@ mod tests {
     fn run_command(root: &Path, command: &str) -> String {
         let output = Command::new(root.join("bin").join(command)).output().unwrap();
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A package of online items only: it runs nothing, so it installs on any host.
+    fn items_payload(dir: &Path, id: &str, version: &str, items: &[&str]) -> (PathBuf, ExtToolsManifest) {
+        let mut m = manifest(id, version, &[], &[]);
+        m.online = items
+            .iter()
+            .map(|item| ExtToolsOnlineItem {
+                id: item.to_string(),
+                version: "1".to_string(),
+                desc: String::new(),
+                license: "MIT".to_string(),
+                auto: false,
+                platforms: BTreeMap::from([(
+                    "linux-x86_64".to_string(),
+                    ExtToolsOnlineSource { url: format!("https://example.com/{item}.zip"), sha256: "ab".repeat(32), size_bytes: 1, format: "zip".to_string(), into: None, rename: vec![], overlay: None },
+                )]),
+            })
+            .collect();
+        let tree = dir.join(format!("tree-{id}-{version}"));
+        let _ = fs::remove_dir_all(&tree);
+        fs::create_dir_all(tree.join("store").join(id)).unwrap();
+        fs::write(tree.join(EXT_TOOLS_MANIFEST_FILE), serde_json::to_string(&m).unwrap()).unwrap();
+        let tar_path = dir.join(format!("{id}-{version}.tar.gz"));
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(fs::File::create(&tar_path).unwrap(), flate2::Compression::fast()));
+        builder.append_dir_all(".", &tree).unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        (tar_path, m)
+    }
+
+    /// The pin of a release that ships these payloads, each with its manifest.
+    fn write_release_pin(dir: &Path, packages: &[(&Path, &ExtToolsManifest)]) {
+        let packages = packages.iter().map(|(tar, m)| {
+            let platform = ExtToolsPinPlatform { file: tar.file_name().unwrap().to_string_lossy().to_string(), sha256: ext_tools_sha256_file(tar).unwrap(), size: 1 };
+            let package = ExtToolsPinPackage {
+                version: m.version.clone(),
+                pikg_digest: None,
+                app_id: None,
+                app_doc_object_id: None,
+                manifest: Some(serde_json::to_value(m).unwrap()),
+                platforms: BTreeMap::from([("linux-x86_64".to_string(), platform)]),
+            };
+            (m.id.clone(), package)
+        });
+        let pin = ExtToolsPinFile { schema: EXT_TOOLS_PIN_SCHEMA.to_string(), packages: packages.collect() };
+        fs::write(dir.join(EXT_TOOLS_PIN_FILE), serde_json::to_string(&pin).unwrap()).unwrap();
     }
 
     #[cfg(unix)]
@@ -1518,23 +1566,62 @@ mod tests {
             };
             fs::write(pin_dir.join(EXT_TOOLS_PIN_FILE), serde_json::to_string(&pin).unwrap()).unwrap();
         };
-        assert!(root.seed(&pin_dir, linux(), false).unwrap().is_empty(), "no pin, nothing to do");
+        assert!(root.seed(&pin_dir, linux(), false, &BTreeSet::new()).unwrap().is_empty(), "no pin, nothing to do");
         write_pin("1.0.0", &tar);
-        let seeded = root.seed(&pin_dir, linux(), false).unwrap();
+        let seeded = root.seed(&pin_dir, linux(), false, &BTreeSet::new()).unwrap();
         assert_eq!(seeded[0].origin, ExtToolsOrigin::Seed);
         assert_eq!(seeded[0].pikg_digest.as_deref(), Some("sha256:pikg"));
         assert_eq!(root.find_version("ext-core", "sha256:pikg", None).unwrap(), seeded[0].dir);
 
         let newer = payload(&pin_dir, &manifest("ext-core", "2.0.0", &["cmd-a"], &[]), "#!/bin/sh\n");
         write_pin("2.0.0", &newer);
-        assert!(root.seed(&pin_dir, linux(), false).unwrap().is_empty(), "an installed node keeps its version");
+        assert!(root.seed(&pin_dir, linux(), false, &BTreeSet::new()).unwrap().is_empty(), "an installed node keeps its version");
         assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 1.0.0");
 
         // Removing the record re-seeds, which is how a developer retries a package of their own.
         root.remove("ext-core").unwrap();
-        let seeded = root.seed(&pin_dir, linux(), false).unwrap();
+        let seeded = root.seed(&pin_dir, linux(), false, &BTreeSet::new()).unwrap();
         assert_eq!(seeded[0].version, "2.0.0");
         assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 2.0.0");
+    }
+
+    #[test]
+    fn a_seed_leaves_what_the_desired_state_names_to_it() {
+        let scratch = Scratch::new("seed-named");
+        let root = ToolsRoot::new(scratch.0.join("tools"));
+        let pin_dir = scratch.0.join("pin");
+        fs::create_dir_all(&pin_dir).unwrap();
+        let (tar, m) = items_payload(&pin_dir, "ext-fonts", "1.0.0", &["noto-sans-thai"]);
+        write_release_pin(&pin_dir, &[(&tar, &m)]);
+        let named = BTreeSet::from(["ext-fonts".to_string()]);
+        assert!(root.seed(&pin_dir, linux(), false, &named).unwrap().is_empty(), "the Zone names it: it comes from there");
+        assert!(root.install_record("ext-fonts").is_none());
+
+        assert_eq!(root.seed(&pin_dir, linux(), false, &BTreeSet::new()).unwrap()[0].origin, ExtToolsOrigin::Seed);
+        // Disabled in the Zone: the reconciler takes it out, and no seed after that puts it back.
+        root.remove("ext-fonts").unwrap();
+        assert!(root.seed(&pin_dir, linux(), false, &named).unwrap().is_empty());
+        assert!(root.install_record("ext-fonts").is_none());
+    }
+
+    #[test]
+    fn the_engine_tells_the_seed_what_the_desired_state_names() {
+        let Some(platform) = ext_tools_current_platform() else { return };
+        let scratch = Scratch::new("seed-cli");
+        let pin_dir = scratch.0.join("pin");
+        fs::create_dir_all(&pin_dir).unwrap();
+        fs::write(pin_dir.join("ext-a.tar.gz"), "not a tar").unwrap();
+        let pin = serde_json::json!({"schema": EXT_TOOLS_PIN_SCHEMA, "packages": {"ext-a": {"version": "1.0.0", "platforms": {
+            (platform.name): {"file": "ext-a.tar.gz", "sha256": ext_tools_sha256_file(&pin_dir.join("ext-a.tar.gz")).unwrap(), "size": 9}}}}});
+        fs::write(pin_dir.join(EXT_TOOLS_PIN_FILE), pin.to_string()).unwrap();
+        let root = scratch.0.join("tools").to_string_lossy().to_string();
+        let seed = |extra: &[&str]| {
+            let mut args: Vec<String> = ["seed", "--dir", pin_dir.to_str().unwrap(), "--root", root.as_str()].map(str::to_string).to_vec();
+            args.extend(extra.iter().map(|a| a.to_string()));
+            ext_tools_cli_main(&args)
+        };
+        assert_eq!(seed(&["--named", "ext-b,ext-a"]), 0, "named: not unpacked");
+        assert_eq!(seed(&[]), 1, "not named: unpacked, and this tar is broken");
     }
 
     #[cfg(unix)]

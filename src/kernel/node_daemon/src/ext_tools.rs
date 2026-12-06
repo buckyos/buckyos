@@ -23,7 +23,7 @@ use log::{info, warn};
 use named_store::{NamedDataMgr, PinScope};
 use ndn_lib::{load_named_obj_and_verify, ChunkId, ChunkList, ChunkReader, FileObject, NdnResult, ObjId};
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -175,6 +175,11 @@ pub(crate) fn wanted_of(config: &serde_json::Value) -> (BTreeMap<String, NodeExt
     (wanted, unreadable)
 }
 
+/// The packages the desired state has an opinion on, an entry that does not read included: the seed leaves them alone.
+pub(crate) fn named_of(wanted: &BTreeMap<String, NodeExtTools>, unreadable: &BTreeMap<String, String>) -> BTreeSet<String> {
+    wanted.keys().chain(unreadable.keys()).cloned().collect()
+}
+
 /// Failed installs wait, longer each time; a change of what is asked for starts over.
 #[derive(Default)]
 struct RetryClock {
@@ -318,6 +323,18 @@ fn seed_dir() -> PathBuf {
     get_buckyos_root_dir().join(EXT_TOOLS_PIN_DIR)
 }
 
+/// The engine's `seed` of the pin in `dir`, as a worker container sees it, leaving alone what the desired state names.
+fn seed_args(dir: &str, named: &BTreeSet<String>) -> Vec<String> {
+    let mut args = vec!["seed".to_string(), "--dir".to_string(), dir.to_string()];
+    if !named.is_empty() {
+        args.extend(["--named".to_string(), named.iter().cloned().collect::<Vec<_>>().join(",")]);
+    }
+    if skip_smoke() {
+        args.push("--skip-smoke".to_string());
+    }
+    args
+}
+
 impl ToolsTarget {
     fn name(&self) -> &'static str {
         match self {
@@ -371,26 +388,22 @@ impl ToolsTarget {
 
     /// Unpack what the release shipped for packages this root never had. A package the desired state already names is
     /// not seeded: it comes from there, or has been asked to stay away.
-    async fn seed(&mut self, named: &BTreeMap<String, NodeExtTools>) -> Result<Vec<ExtToolsInstall>, String> {
+    async fn seed(&mut self, named: &BTreeSet<String>) -> Result<Vec<ExtToolsInstall>, String> {
         let dir = seed_dir();
         let installed = self.installed().await?;
         if let Self::Native(root) = self {
             let inside = root.path().join("seed");
             if inside.is_dir() {
-                let (root, platform, skip) = (ToolsRoot::new(root.path()), self.platform(), skip_smoke());
+                let (root, platform, skip, named) = (ToolsRoot::new(root.path()), self.platform(), skip_smoke(), named.clone());
                 if let Some(platform) = platform {
-                    return tokio::task::spawn_blocking(move || root.seed(&inside, platform, skip)).await.map_err(|e| e.to_string())?;
+                    return tokio::task::spawn_blocking(move || root.seed(&inside, platform, skip, &named)).await.map_err(|e| e.to_string())?;
                 }
             }
         }
         if let Self::Volume(volume) = self {
             if !volume.own_seed_tried && installed.is_empty() && named.is_empty() {
                 volume.own_seed_tried = true;
-                let mut args = vec!["seed".to_string(), "--dir".to_string(), VOLUME_SEED_DIR.to_string()];
-                if skip_smoke() {
-                    args.push("--skip-smoke".to_string());
-                }
-                let seeded: Vec<ExtToolsInstall> = volume.engine(None, args).await?;
+                let seeded: Vec<ExtToolsInstall> = volume.engine(None, seed_args(VOLUME_SEED_DIR, named)).await?;
                 if !seeded.is_empty() {
                     return Ok(seeded);
                 }
@@ -402,30 +415,25 @@ impl ToolsTarget {
         let Some(platform) = self.platform() else {
             return Ok(Vec::new());
         };
-        let needed = pin.packages.iter().any(|(id, package)| !installed.contains_key(id) && !named.contains_key(id) && package.platforms.get(platform.name).is_some_and(|p| dir.join(&p.file).is_file()));
+        let needed = pin.packages.iter().any(|(id, package)| !installed.contains_key(id) && !named.contains(id) && package.platforms.get(platform.name).is_some_and(|p| dir.join(&p.file).is_file()));
         if !needed {
             return Ok(Vec::new());
         }
-        self.seed_from(dir).await
+        self.seed_from(dir, named).await
     }
 
-    async fn seed_from(&mut self, dir: PathBuf) -> Result<Vec<ExtToolsInstall>, String> {
+    async fn seed_from(&mut self, dir: PathBuf, named: &BTreeSet<String>) -> Result<Vec<ExtToolsInstall>, String> {
         let Some(platform) = self.platform() else {
             return Ok(Vec::new());
         };
         match self {
             Self::Native(root) => {
-                let root = ToolsRoot::new(root.path());
-                let skip = skip_smoke();
-                tokio::task::spawn_blocking(move || root.seed(&dir, platform, skip)).await.map_err(|e| e.to_string())?
+                let (root, skip, named) = (ToolsRoot::new(root.path()), skip_smoke(), named.clone());
+                tokio::task::spawn_blocking(move || root.seed(&dir, platform, skip, &named)).await.map_err(|e| e.to_string())?
             }
             Self::Volume(volume) => {
                 let host = dir.to_string_lossy().to_string();
-                let mut args = vec!["seed".to_string(), "--dir".to_string(), "/in".to_string()];
-                if skip_smoke() {
-                    args.push("--skip-smoke".to_string());
-                }
-                volume.engine(Some((host.as_str(), "/in")), args).await
+                volume.engine(Some((host.as_str(), "/in")), seed_args("/in", named)).await
             }
         }
     }
@@ -853,7 +861,7 @@ impl Reconciler {
         let mut targets = std::mem::take(&mut self.targets);
         let Some((wanted, unreadable)) = config.as_ref().map(wanted_of) else {
             for target in targets.iter_mut() {
-                self.seed_target(target, &BTreeMap::new()).await;
+                self.seed_target(target, &BTreeSet::new()).await;
                 self.reconcile_online(target, &BTreeMap::new(), &mut BTreeMap::new()).await;
             }
             self.targets = targets;
@@ -898,12 +906,12 @@ impl Reconciler {
         let _ = std::fs::remove_dir_all(download_dir);
     }
 
-    async fn seed_target(&mut self, target: &mut ToolsTarget, wanted: &BTreeMap<String, NodeExtTools>) {
+    async fn seed_target(&mut self, target: &mut ToolsTarget, named: &BTreeSet<String>) {
         let key = (target.name().to_string(), "seed".to_string(), String::new());
         if self.retry.waiting(&key) {
             return;
         }
-        match target.seed(wanted).await {
+        match target.seed(named).await {
             Ok(seeded) => {
                 for install in seeded {
                     info!("ext_tools {}: seeded {} {}", target.name(), install.id, install.version);
@@ -931,7 +939,7 @@ impl Reconciler {
                 per_package.entry(id.clone()).or_default().insert(name.to_string(), target_status(ExtToolsStage::Failed, None, None, Some(error.clone())));
             }
         };
-        self.seed_target(target, wanted).await;
+        self.seed_target(target, &named_of(wanted, unreadable)).await;
         let root_key = (name.to_string(), "root".to_string(), String::new());
         if self.retry.waiting(&root_key) {
             failed_root("the tools root was unavailable; retrying later".to_string(), per_package);
@@ -1250,6 +1258,34 @@ mod tests {
         assert_eq!(plan(Some(wanted(true, None)), None), Step::Unsupported);
         assert_eq!(plan(None, Some(install(None, ExtToolsOrigin::Seed))), Step::Keep, "no opinion in the Zone: the seed stays");
         assert_eq!(plan(None, Some(install(None, ExtToolsOrigin::Desired))), Step::Remove, "dropped from the Zone");
+    }
+
+    #[test]
+    fn the_seed_leaves_alone_every_package_the_zone_names() {
+        let (wanted, unreadable) = wanted_of(&serde_json::json!({"ext_tools": {
+            "ext-fonts": {"version": "1.0.0", "pikg_digest": "sha256:a", "enabled": false},
+            "ext-odd": {"version": 1},
+        }}));
+        let named = named_of(&wanted, &unreadable);
+        assert_eq!(named, BTreeSet::from(["ext-fonts".to_string(), "ext-odd".to_string()]), "disabled, or not readable");
+        assert_eq!(seed_args("/in", &named)[..5], ["seed", "--dir", "/in", "--named", "ext-fonts,ext-odd"], "a worker's volume hears it too");
+        assert!(!seed_args("/in", &BTreeSet::new()).contains(&"--named".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_native_root_is_seeded_without_what_the_zone_names() {
+        let Some(platform) = ext_tools_current_platform() else { return };
+        let scratch = tempfile::tempdir().unwrap();
+        let pin_dir = scratch.path().join("pin");
+        std::fs::create_dir_all(&pin_dir).unwrap();
+        std::fs::write(pin_dir.join("ext-fonts.tar.gz"), "not a tar").unwrap();
+        let pin = serde_json::json!({"schema": EXT_TOOLS_PIN_SCHEMA, "packages": {"ext-fonts": {"version": "1.0.0", "platforms": {
+            (platform.name): {"file": "ext-fonts.tar.gz", "sha256": ext_tools_sha256_file(&pin_dir.join("ext-fonts.tar.gz")).unwrap(), "size": 9}}}}});
+        std::fs::write(pin_dir.join(EXT_TOOLS_PIN_FILE), pin.to_string()).unwrap();
+        let mut target = ToolsTarget::Native(ToolsRoot::new(scratch.path().join("tools")));
+        assert!(target.seed_from(pin_dir.clone(), &BTreeSet::from(["ext-fonts".to_string()])).await.unwrap().is_empty(), "disabled in the Zone: not unpacked again");
+        assert!(target.installed().await.unwrap().is_empty());
+        assert!(target.seed_from(pin_dir, &BTreeSet::new()).await.is_err(), "not named: unpacked, and this tar is broken");
     }
 
     #[test]

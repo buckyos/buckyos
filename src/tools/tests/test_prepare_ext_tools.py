@@ -21,11 +21,11 @@ class PrepareExtToolsTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.out = self.root / "out"
 
-    def payload(self, version="1.2.3"):
+    def payload(self, version="1.2.3", platform="linux-x86_64"):
         payload = self.root / "payload"
         (payload / "bin").mkdir(parents=True)
         (payload / "bin" / "tool").write_text("#!/bin/sh\n")
-        (payload / "ext-manifest.json").write_text(json.dumps({"version": version, "platforms": ["linux-x86_64"]}))
+        (payload / "ext-manifest.json").write_text(json.dumps({"version": version, "platforms": [platform]}))
         return payload
 
     def test_a_local_payload_becomes_what_node_daemon_seeds_from(self):
@@ -128,6 +128,26 @@ class PrepareExtToolsTest(unittest.TestCase):
                 tool.add_model_loader(self.out, "linux-x86_64")
         self.assertEqual((self.out / "ext_tools.json").read_text(), before)
         self.assertEqual(len(list(self.out.glob("ext-model-loader-*.tar.gz"))), 1)
+
+    def test_packages_this_script_does_not_produce_leave_the_seed(self):
+        # Windows: the engine package is built without a download.
+        tool.from_local(self.out, self.payload(platform="windows-x86_64"), "windows-x86_64")
+        pin_path = self.out / "ext_tools.json"
+        pin = json.loads(pin_path.read_text())
+        stale = "ext-other-1.0.0-windows-x86_64.tar.gz"
+        pin["packages"]["ext-other"] = {"version": "1.0.0", "platforms": {"windows-x86_64": {"file": stale, "sha256": "sha256:0", "size": 3}}}
+        pin_path.write_text(json.dumps(pin))
+        (self.out / stale).write_bytes(b"old")
+        (self.out / "ext-gone-2.0.0-windows-x86_64.tar.gz").write_bytes(b"old")
+        core = pin["packages"]["ext-core"]["platforms"]["windows-x86_64"]["file"]
+        with mock.patch.object(tool, "pinned_version", lambda: "1.2.3"), \
+                mock.patch.object(tool, "fetch_json", side_effect=AssertionError("ext-core is here")):
+            self.assertEqual(tool.main(["--out", str(self.out), "--platform", "windows-x86_64"]), 0)
+        pin = json.loads(pin_path.read_text())
+        self.assertEqual(sorted(pin["packages"]), ["ext-core", "ext-fonts", "ext-model-loader"], "ext-core's pin was kept, ext-other was not")
+        tars = sorted(path.name for path in self.out.glob("*.tar.gz"))
+        self.assertEqual(tars, sorted(entry["file"] for package in pin["packages"].values() for entry in package["platforms"].values()))
+        self.assertIn(core, tars)
 
     def test_no_request_carries_the_default_user_agent(self):
         seen = []
