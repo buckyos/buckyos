@@ -656,6 +656,24 @@ async fn post_send_to_shareable_did_uses_message_hub_plan() {
 }
 
 #[tokio::test]
+async fn post_send_wakes_the_delivery_pump() {
+    let (center, _tmp) = new_center("post_send_wake").await;
+    center.set_message_hub_did(DID::new("bns", "msg-hub"));
+    let wake = MessageCenter::delivery_queue_wake();
+    let wait = std::time::Duration::from_millis(50);
+    let _ = tokio::time::timeout(std::time::Duration::ZERO, wake.notified()).await;
+    assert!(tokio::time::timeout(wait, wake.notified()).await.is_err());
+
+    let msg = make_msg(
+        DID::new("bns", "author-wake"),
+        vec![DID::new("bns", "bob")],
+        MsgObjKind::Chat,
+    );
+    assert!(center.handle_post_send(msg, None, ctx()).await.unwrap().ok);
+    assert!(tokio::time::timeout(wait, wake.notified()).await.is_ok());
+}
+
+#[tokio::test]
 async fn post_send_to_shareable_did_fails_without_message_hub() {
     let (center, _tmp) = new_center("post_send_no_hub").await;
     let author = DID::new("bns", "author-c");

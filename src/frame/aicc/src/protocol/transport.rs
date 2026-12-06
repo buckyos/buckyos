@@ -5,11 +5,45 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, RETRY_AF
 use reqwest::{Method, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+type ClientKey = (Duration, bool, Option<String>);
+
+static SHARED_CLIENTS: LazyLock<Mutex<HashMap<ClientKey, reqwest::Client>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn shared_client(config: &HttpTransportConfig) -> ProtocolResultValue<reqwest::Client> {
+    let key = (
+        config.connect_timeout,
+        config.follow_redirects,
+        config.proxy.clone(),
+    );
+    let mut clients = SHARED_CLIENTS.lock().expect("shared HTTP clients lock");
+    if let Some(client) = clients.get(&key) {
+        return Ok(client.clone());
+    }
+    let mut builder = reqwest::Client::builder().connect_timeout(config.connect_timeout);
+    if !config.follow_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    if let Some(proxy) = &config.proxy {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy)
+                .map_err(|_| ProtocolError::invalid_configuration("HTTP proxy URL is invalid"))?,
+        );
+    }
+    let client = builder
+        .build()
+        .map_err(|_| ProtocolError::invalid_configuration("failed to construct HTTP client"))?;
+    clients.insert(key, client.clone());
+    Ok(client)
+}
 
 #[derive(Clone)]
 pub(crate) struct HttpTransportConfig {
@@ -416,21 +450,7 @@ impl HttpTransport {
                 "HTTP timeouts and body limits must be greater than zero",
             ));
         }
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.request_timeout);
-        if !config.follow_redirects {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
-        }
-        if let Some(proxy) = &config.proxy {
-            builder =
-                builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| {
-                    ProtocolError::invalid_configuration("HTTP proxy URL is invalid")
-                })?);
-        }
-        let client = builder
-            .build()
-            .map_err(|_| ProtocolError::invalid_configuration("failed to construct HTTP client"))?;
+        let client = shared_client(&config)?;
         Ok(Self { client, config })
     }
 
@@ -477,19 +497,18 @@ impl HttpTransport {
                 }
             };
 
+        if request.timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return Err(ProtocolError::invalid_request(
+                "request timeout must be greater than zero",
+            ));
+        }
+        let timeout = request.timeout.unwrap_or(self.config.request_timeout);
         let has_content_type = request.headers.contains_key(CONTENT_TYPE);
         let mut builder = self
             .client
             .request(request.method, &request.url)
-            .headers(request.headers);
-        if let Some(timeout) = request.timeout {
-            if timeout.is_zero() {
-                return Err(ProtocolError::invalid_request(
-                    "request timeout must be greater than zero",
-                ));
-            }
-            builder = builder.timeout(timeout);
-        }
+            .headers(request.headers)
+            .timeout(timeout);
         let request_limit = request
             .max_request_bytes
             .unwrap_or(self.config.max_request_bytes)
@@ -519,7 +538,6 @@ impl HttpTransport {
             }
         };
 
-        let timeout = request.timeout.unwrap_or(self.config.request_timeout);
         let response = builder.send().await.map_err(|error| {
             request_failure(&error, timeout).with_request_id(Some(request_id.clone()))
         })?;
@@ -1018,6 +1036,54 @@ mod tests {
                 .kind,
             ProtocolErrorKind::ResponseTooLarge
         );
+    }
+
+    #[tokio::test]
+    async fn transports_with_the_same_settings_reuse_one_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = std::sync::Arc::new(AtomicU64::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut pending = Vec::new();
+                    let mut buffer = [0_u8; 1024];
+                    loop {
+                        let Ok(read) = stream.read(&mut buffer).await else { return };
+                        if read == 0 {
+                            return;
+                        }
+                        pending.extend_from_slice(&buffer[..read]);
+                        while let Some(end) =
+                            pending.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            pending.drain(..end + 4);
+                            stream
+                                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                                .await
+                                .unwrap();
+                        }
+                    }
+                });
+            }
+        });
+
+        let config = HttpTransportConfig {
+            request_timeout: Duration::from_secs(7),
+            ..HttpTransportConfig::default()
+        };
+        for _ in 0..2 {
+            let transport = HttpTransport::new(config.clone()).unwrap();
+            let response = transport
+                .send(HttpRequest::new(Method::GET, format!("http://{address}/")))
+                .await
+                .unwrap();
+            assert_eq!(response.body, Bytes::from_static(b"ok"));
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

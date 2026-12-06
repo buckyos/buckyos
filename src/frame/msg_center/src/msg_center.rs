@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
+use tokio::sync::Notify;
 
 const DEFAULT_PEEK_LIMIT: usize = 20;
 const MAX_PEEK_LIMIT: usize = 200;
@@ -48,6 +49,8 @@ const IDEMPOTENCY_BUCKET_TARGET_ROWS: u64 = 2_000;
 const IDEMPOTENCY_GLOBAL_MAX_ROWS: u64 = 100_000;
 const IDEMPOTENCY_GLOBAL_TARGET_ROWS: u64 = 80_000;
 const IDEMPOTENCY_GLOBAL_SWEEP_BATCH_ROWS: u64 = 10_000;
+
+static DELIVERY_QUEUE_WAKE: Notify = Notify::const_new();
 
 /// The account records of this Zone as the last zone sync saw them
 /// (product/users_and_agents/UserType.md).
@@ -705,7 +708,14 @@ impl MessageCenter {
         }
     }
 
+    pub(crate) fn delivery_queue_wake() -> &'static Notify {
+        &DELIVERY_QUEUE_WAKE
+    }
+
     pub(crate) fn publish_delivery_changed_event(record: &DeliveryRecord, operation: &str) {
+        if operation == "enqueue" {
+            DELIVERY_QUEUE_WAKE.notify_one();
+        }
         let event_id = buckyos_api::delivery_changed_event_id(&record.envelope.transport_did);
         let payload = json!({
             "operation": operation,

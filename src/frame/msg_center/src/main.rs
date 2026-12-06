@@ -531,9 +531,10 @@ fn start_delivery_pump(center: MessageCenter, executor_mgr: Arc<DeliveryExecutor
             match pump_delivery_queue_once(&msg_center, executor_mgr.as_ref()).await {
                 Ok(true) => {}
                 Ok(false) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        DELIVERY_PUMP_IDLE_SLEEP_MS,
-                    ))
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(DELIVERY_PUMP_IDLE_SLEEP_MS),
+                        MessageCenter::delivery_queue_wake().notified(),
+                    )
                     .await;
                 }
                 Err(err) => {
