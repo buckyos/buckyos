@@ -3,28 +3,30 @@ import { useI18n } from '../../../../../i18n/provider'
 import { fetchUserGroups } from '../../../../../api/user_mgr'
 import { useViewerIsAdmin } from '../../../../settings/hooks/use-viewer-is-admin'
 import { usePolicyApi } from '../../../hooks/use-policy-api'
-import { USER_TYPE_SUBJECTS, policyOf, sortSubjects, type AiccPolicyView } from '../../../datamodel/policy'
+import { USER_TYPE_SUBJECTS, policyOf, sortSubjects, type AiccPolicyView, type PriceGetResponse } from '../../../datamodel/policy'
 import { useSubjectLabel } from '../../policy/policy-labels'
-import type { ProviderAccess } from './providerAccess'
+import { defaultProviderAccess, followsAllProviders, type ProviderAccess } from './providerAccess'
 
 /** Which user types and groups can use the Provider being added, and whether it costs them AI Credit;
- * only shown to administrators. */
-export function ProviderAccessSection({ access, onChange }: { access: ProviderAccess; onChange: (access: ProviderAccess) => void }) {
+ * only shown to administrators. `access` null shows the defaults (everyone but Limited); a change makes them explicit. */
+export function ProviderAccessSection({ access, onChange }: { access: ProviderAccess | null; onChange: (access: ProviderAccess) => void }) {
   const { t } = useI18n()
   const isAdmin = useViewerIsAdmin() === true
   const api = usePolicyApi()
   const [policies, setPolicies] = useState<AiccPolicyView[] | null>(null)
+  const [prices, setPrices] = useState<PriceGetResponse | null>(null)
   const [groups, setGroups] = useState<{ id: string; name: string }[]>([])
   useEffect(() => {
     if (!isAdmin) return
-    void Promise.all([api.listPolicies('manage'), fetchUserGroups()])
-      .then(([list, groupList]) => { setPolicies(list); setGroups((groupList.data?.groups ?? []).map((group) => ({ id: group.group_id, name: group.name }))) })
+    void Promise.all([api.listPolicies('manage'), fetchUserGroups(), api.getPrices().catch(() => null)])
+      .then(([list, groupList, priceList]) => { setPolicies(list); setPrices(priceList); setGroups((groupList.data?.groups ?? []).map((group) => ({ id: group.group_id, name: group.name }))) })
       .catch(() => undefined)
   }, [api, isAdmin])
   const name = useSubjectLabel(Object.fromEntries(groups.map((group) => [group.id, group.name])))
   if (!isAdmin || !policies) return null
+  const shown = access ?? defaultProviderAccess(policies, prices)
   const layers = sortSubjects([...USER_TYPE_SUBJECTS, ...groups.map((group) => `group:${group.id}`)])
-  const following = layers.filter((subject) => policyOf(policies, subject, 'admin')?.policy.body.all_providers === true)
+  const following = layers.filter((subject) => followsAllProviders(policies, subject))
   const charged = following.filter((subject) => (policyOf(policies, subject, 'admin')?.policy.body.price_coefficient ?? 1) !== 0)
   const others = layers.filter((subject) => !following.includes(subject))
   return (
@@ -45,8 +47,8 @@ export function ProviderAccessSection({ access, onChange }: { access: ProviderAc
                 type="checkbox"
                 data-testid="provider-access-subject"
                 data-subject={subject}
-                checked={access.openTo.includes(subject)}
-                onChange={(event) => onChange({ ...access, openTo: event.target.checked ? [...access.openTo, subject] : access.openTo.filter((item) => item !== subject) })}
+                checked={shown.openTo.includes(subject)}
+                onChange={(event) => onChange({ ...shown, openTo: event.target.checked ? [...shown.openTo, subject] : shown.openTo.filter((item) => item !== subject) })}
               />
               {t('aiCenter.policy.wizardOpenTo', 'Open to {{group}} (all models, following the list)', { group: name(subject) })}
             </label>
@@ -54,11 +56,11 @@ export function ProviderAccessSection({ access, onChange }: { access: ProviderAc
         </div>
       )}
       <label className="flex items-start gap-2 text-sm" style={{ color: 'var(--cp-text)' }}>
-        <input type="checkbox" data-testid="provider-access-free" checked={access.free} onChange={(event) => onChange({ ...access, free: event.target.checked })} className="mt-0.5" />
+        <input type="checkbox" data-testid="provider-access-free" checked={shown.free} onChange={(event) => onChange({ ...shown, free: event.target.checked })} className="mt-0.5" />
         <span>
           {t('aiCenter.policy.wizardFree', 'Free for everyone who can use it')}
           <span className="block text-xs" style={{ color: 'var(--cp-muted)' }}>
-            {access.free
+            {shown.free
               ? t('aiCenter.policy.wizardFreeHint', 'Its Provider coefficient is set to 0, so it costs no AI Credit whether its models are priced or not.')
               : charged.length > 0
                 ? t('aiCenter.policy.wizardCharged', 'Otherwise {{groups}} pay its models from the price list; models without a price cannot be used by them.', { groups: charged.map(name).join(', ') })

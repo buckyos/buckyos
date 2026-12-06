@@ -73,7 +73,9 @@
 
 `Access`（`policy::Access`）是一个调用者的结果：可见的 Provider → 模型，以及其中未定价（§3）的模型。`models.list`、`provider.list`、usage / trace 的隐藏处理、路由预览看“可见”；逻辑路由的候选、直接调用看“可用”（可见且不是未定价）。
 
-新 Zone 的策略列表和实体列表均为空。一个账户在用户、用户组和用户类型各层都没有获得可见模型时，没有可调用的模型。只创建策略定义不会授予配额。已有 Zone 的有效绑定在迁移时保留。
+新 Zone 首次建库时写入两条默认策略：`type:admin`、`type:user` 各一条 `{ "all_providers": true, "price_coefficient": 0 }`（`storage/policy/catalog.rs` 的 `seed_default_policies`），之后是普通策略，系统不自动恢复；`type:limited` 没有策略。效果是 Limited 以外的用户开箱就能免费使用所有 Provider，包括 scheduler 写入的 SN Provider（`sn-ai-provider-default`）和用 CLI 添加的 Provider；管理员要开始计费时改这两层的系数。从旧版本升级上来的库不补写。一个账户在用户、用户组和用户类型各层都没有获得可见模型时，没有可调用的模型。只创建策略定义不会授予配额。
+
+Desktop 的添加 Provider 向导（管理员）默认把新 Provider 的全部模型开放给 `type:admin`、`type:user`（已经 `all_providers` 的层不用再开），不开放给 `type:limited` 和用户组；Zone 还没有开始计费时（没有非 0 的 `credit_rates`、没有非 0 价格、用户侧策略没有非 0 系数）同时设为免费，只给对它还不是系数 0 的层写 0，否则这些层按价目表付费。管理员在审阅步可以改（`providers/wizard/providerAccess.ts` 的 `defaultProviderAccess`）。
 
 ## 3. 价目表与算价
 

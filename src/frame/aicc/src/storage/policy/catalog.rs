@@ -27,6 +27,31 @@ fn check_version(expected: Option<u64>, actual: Option<u64>) -> Result<(), Polic
 }
 
 impl AiccStorage {
+    /// The default policies of a new Zone: every user type but Limited sees every
+    /// Provider, present and future, for free. Written once with the schema;
+    /// afterwards they are ordinary policies.
+    pub(in crate::storage) async fn seed_default_policies(&self, tx: &mut Tx<'_>) -> StorageResult<()> {
+        let body = serde_json::to_string(&PolicyBody {
+            all_providers: Some(true),
+            price_coefficient: Some(0.0),
+            ..PolicyBody::default()
+        })?;
+        for subject in ["type:admin", "type:user"] {
+            let id = new_policy_id("pol_", subject);
+            sqlx::query(&self.sql("INSERT INTO aicc_policy_definition
+                (policy_id,name,source,body_json,enabled,version,implicit,created_by)
+                VALUES (?,?,'admin',?,1,1,1,'system')"))
+                .bind(&id).bind(subject).bind(&body)
+                .execute(&mut **tx).await?;
+            sqlx::query(&self.sql("INSERT INTO aicc_policy_assignment
+                (assignment_id,policy_id,source,subject,version,created_by,created_at_ms,updated_by,updated_at_ms)
+                VALUES (?,?,'admin',?,1,'system',0,'system',0)"))
+                .bind(&id).bind(&id).bind(subject)
+                .execute(&mut **tx).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn policies(&self) -> StorageResult<Vec<AiccPolicy>> {
         sqlx::query(&format!(
             "{APPLIED} ORDER BY a.created_at_ms,a.subject,a.source"

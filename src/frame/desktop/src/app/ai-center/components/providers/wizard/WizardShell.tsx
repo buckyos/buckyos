@@ -19,7 +19,7 @@ import { useRoutingApi } from '../../../hooks/use-routing-api'
 import { summarizeCoverage } from '../../../datamodel/usecases'
 import { errorText } from '../../policy/policy-labels'
 import { useViewerIsAdmin } from '../../../../settings/hooks/use-viewer-is-admin'
-import { applyProviderAccess, NO_PROVIDER_ACCESS, type ProviderAccess } from './providerAccess'
+import { applyProviderAccess, type ProviderAccess } from './providerAccess'
 import { ProviderCreatedPanel } from './ProviderCreatedPanel'
 import { isConnectionValid, wizardDraftSchema } from './connectionValidation'
 import { ZONE_AICC_PROFILE } from './zoneAicc'
@@ -71,7 +71,8 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
   const [keyboardInset, setKeyboardInset] = useState(0)
-  const [access, setAccess] = useState<ProviderAccess>(NO_PROVIDER_ACCESS)
+  // null until the administrator changes it: the defaults, worked out when the Provider is created.
+  const [access, setAccess] = useState<ProviderAccess | null>(null)
   const [created, setCreated] = useState<{ provider: string; models: string[]; free: boolean; kept: number; keepError?: string } | null>(null)
   const [keepOld, setKeepOld] = useState<Record<string, string>>({})
   const policyApi = usePolicyApi()
@@ -119,7 +120,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
         let kept = 0
         let keepError: string | undefined
         if (isAdmin) {
-          free = await applyProviderAccess(policyApi, name, access).then(() => access.free, (error: unknown) => {
+          free = await applyProviderAccess(policyApi, name, access).then((applied) => applied.free, (error: unknown) => {
             console.error('aicc.policy.provider_access failed', error)
             return false
           })

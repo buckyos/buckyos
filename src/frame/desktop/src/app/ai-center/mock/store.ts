@@ -26,7 +26,7 @@ function isManagedSnProvider(provider: ProviderView): boolean {
     && provider.config.auth_mode === 'dynamic_login'
 }
 
-function getScenarioFromURL(): 'empty' | 'populated' {
+export function getScenarioFromURL(): 'empty' | 'populated' {
   const params = new URLSearchParams(globalThis.location?.search ?? '')
   return (params.get('aiccScenario') ?? params.get('scenario')) === 'populated' ? 'populated' : 'empty'
 }

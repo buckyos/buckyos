@@ -41,6 +41,7 @@ import type {
   PriceGetResponse,
   PriceUpdateRequest,
 } from '../datamodel/policy'
+import { getScenarioFromURL } from './store'
 import { compatiblePolicyBody, creditMicro, formatCreditMicro, isZeroPricing, parseLimitAmount, parsePriceKey, parseSubject } from '../datamodel/policy'
 
 export interface MockInventoryModel {
@@ -327,12 +328,23 @@ export class MockPolicyWorld {
     this.counters.set('app:aiworkspace|all|7d', { ...window('7d', 50 * HOUR), credit: 120_000_000n, tokens: 2_900_000 })
     this.counters.set('user_app:alice/aiworkspace|all|5h', { ...window('5h', 3 * HOUR), credit: 5_200_000n, tokens: 140_000 })
 
-    const price = (key: string, pricing: Record<string, unknown>, note?: string) => this.prices.set(key, { entry_key: key, pricing: { currency: 'CREDIT', ...pricing }, note, updated_by: 'alice', updated_at_ms: now - 3 * 24 * HOUR })
-    price('model:openai:gpt-5.1', { input_token: 10, output_token: 40, cache_input_token: 2.5 })
-    price('model:claude:claude-opus-4.7', { input_token: 15, output_token: 75 })
-    price('model:claude:claude-sonnet-4.5', { input_token: 3, output_token: 15 })
-    const image = this.inventory().find((model) => !model.token_metered && model.provider_instance_name === sn)
-    if (image) price(`exact:${image.exact_model}`, { unit: 'image', amount: 0.5 }, 'SN images')
+    // A new Zone (the empty scenario) has the default policies (every user type but Limited sees every Provider for
+    // free) and no price list; the populated one is a Zone whose administrator has replaced them.
+    if (getScenarioFromURL() === 'empty') {
+      for (const subject of ['type:admin', 'type:user']) {
+        const definition: StoredDefinition = { policy_id: this.id('pol_'), source: 'admin', name: subject, enabled: true,
+          body: { all_providers: true, price_coefficient: 0 }, version: 1, created_by: 'system', implicit: true }
+        this.definitions.set(definition.policy_id, definition)
+        this.bind(subject, 'admin', definition)
+      }
+    } else {
+      const price = (key: string, pricing: Record<string, unknown>, note?: string) => this.prices.set(key, { entry_key: key, pricing: { currency: 'CREDIT', ...pricing }, note, updated_by: 'alice', updated_at_ms: now - 3 * 24 * HOUR })
+      price('model:openai:gpt-5.1', { input_token: 10, output_token: 40, cache_input_token: 2.5 })
+      price('model:claude:claude-opus-4.7', { input_token: 15, output_token: 75 })
+      price('model:claude:claude-sonnet-4.5', { input_token: 3, output_token: 15 })
+      const image = this.inventory().find((model) => !model.token_metered && model.provider_instance_name === sn)
+      if (image) price(`exact:${image.exact_model}`, { unit: 'image', amount: 0.5 }, 'SN images')
+    }
 
     const entry = (user: string, kind: CreditEntry['kind'], amount: bigint, at: number, note?: string) => {
       const balance = (this.balances.get(user)?.micro ?? 0n) + amount

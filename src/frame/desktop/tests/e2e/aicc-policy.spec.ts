@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 // A fresh mock catalog has no assignments. Credit balances and historical usage are seeded independently.
 
-async function openAiCenter(page: Page, options: { user?: string; chinese?: boolean; dark?: boolean } = {}) {
+async function openAiCenter(page: Page, options: { user?: string; chinese?: boolean; dark?: boolean; scenario?: 'empty' | 'populated' } = {}) {
   await page.addInitScript(({ user, locale, theme }) => {
     localStorage.setItem('buckyos.prototype.locale.v1', locale)
     if (theme) localStorage.setItem('buckyos.prototype.theme.v1', theme)
@@ -12,7 +12,7 @@ async function openAiCenter(page: Page, options: { user?: string; chinese?: bool
       }))
     }
   }, { user: options.user, locale: options.chinese ? 'zh-CN' : 'en', theme: options.dark ? 'dark' : '' })
-  await page.goto('/?aiccScenario=populated')
+  await page.goto(`/?aiccScenario=${options.scenario ?? 'populated'}`)
   await page.getByTestId('desktop-app-ai-center').click()
 }
 
@@ -268,8 +268,13 @@ test('Add Provider: open it, see how much is priced and make it free', async ({ 
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   const access = page.getByTestId('provider-access')
   await expect(access).toContainText('No user type or group follows all Providers')
-  await access.locator('[data-testid="provider-access-subject"][data-subject="type:user"]').check()
-  await expect(access.locator('[data-testid="provider-access-subject"][data-subject="type:limited"]')).toBeVisible()
+  // Everyone but Limited by default; this Zone prices models, so they pay for it like for any other Provider.
+  const layer = (subject: string) => access.locator(`[data-testid="provider-access-subject"][data-subject="${subject}"]`)
+  await expect(layer('type:admin')).toBeChecked()
+  await expect(layer('type:user')).toBeChecked()
+  await expect(layer('type:limited')).not.toBeChecked()
+  await expect(access.getByTestId('provider-access-free')).not.toBeChecked()
+  await layer('type:admin').uncheck()
   await page.screenshot({ path: testInfo.outputPath('wizard-access.png'), fullPage: true })
   await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
   const created = page.getByTestId('provider-created')
@@ -284,6 +289,40 @@ test('Add Provider: open it, see how much is priced and make it free', async ({ 
   const granted = page.getByTestId('policy-definition-row').filter({ hasText: 'google-gemini-main' })
   await expect(granted).toContainText('Free')
   await expect(granted.getByTestId('policy-references')).toContainText('Users')
+  expect(errors).toEqual([])
+})
+
+test('Add Provider on a new Zone: the default policies make it free for everyone but Limited without writing anything', async ({ page }, testInfo) => {
+  const errors = trackErrors(page)
+  await openAiCenter(page, { scenario: 'empty' })
+  await openPage(page, 'Providers')
+  await page.getByRole('button', { name: 'Add Provider' }).first().click()
+  await page.getByRole('button', { name: /Google Gemini/ }).click()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await page.getByPlaceholder(/^sk-|API/).first().fill('mock-key')
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByTestId('wizard-coverage')).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  const access = page.getByTestId('provider-access')
+  await expect(access).toContainText('Gets it automatically (All Providers): Administrators, Users')
+  const layer = (subject: string) => access.locator(`[data-testid="provider-access-subject"][data-subject="${subject}"]`)
+  await expect(layer('type:admin')).toHaveCount(0)
+  await expect(layer('type:user')).toHaveCount(0)
+  await expect(layer('type:limited')).not.toBeChecked()
+  await expect(access.getByTestId('provider-access-free')).toBeChecked()
+  await page.screenshot({ path: testInfo.outputPath('wizard-access-new-zone.png'), fullPage: true })
+  await page.getByRole('button', { name: 'Create Provider', exact: true }).click()
+  const created = page.getByTestId('provider-created')
+  await expect(created).toContainText('It is free for everyone who can use it.')
+  await expect(created.getByTestId('provider-make-free')).toHaveCount(0)
+  await created.getByTestId('provider-created-done').click()
+
+  // The default policies already cover it; nothing Provider specific is written into them.
+  await openPage(page, 'Quota policies')
+  await expect(page.getByTestId('policy-definition-row')).toHaveCount(2)
+  await expect(page.getByTestId('policy-definition-row').filter({ hasText: 'google-gemini-main' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 

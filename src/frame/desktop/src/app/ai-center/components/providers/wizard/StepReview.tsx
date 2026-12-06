@@ -3,19 +3,20 @@ import { useI18n } from '../../../../../i18n/provider'
 import { LongField } from '../../shared/LongField'
 import type { ValidationResult, WizardDraft } from '../../../../../api/aicc_mgr'
 import { ProviderAccessSection } from './ProviderAccessSection'
-import { NO_PROVIDER_ACCESS, type ProviderAccess } from './providerAccess'
+import type { ProviderAccess } from './providerAccess'
 
 interface StepReviewProps {
   draft: WizardDraft
   validation: ValidationResult | null
   onToggleAutoSync: (value: boolean) => void
-  access?: ProviderAccess
+  /** null: the defaults (everyone but Limited). */
+  access?: ProviderAccess | null
   onAccessChange?: (access: ProviderAccess) => void
   /** The usecase coverage step in numbers; `uncovered` counts essential usecases only. */
   coverage?: { newly: number; changed: number; kept: number; uncovered: number }
 }
 
-export function StepReview({ draft, validation, onToggleAutoSync, access = NO_PROVIDER_ACCESS, onAccessChange, coverage }: StepReviewProps) {
+export function StepReview({ draft, validation, onToggleAutoSync, access = null, onAccessChange, coverage }: StepReviewProps) {
   const { t } = useI18n()
   const providerName = draft.display_name || draft.provider_instance_name || '-'
 

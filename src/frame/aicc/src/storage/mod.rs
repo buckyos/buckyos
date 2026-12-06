@@ -413,6 +413,7 @@ impl AiccStorage {
                 .bind(STORAGE_SCHEMA_VERSION)
                 .execute(&mut *transaction)
                 .await?;
+            self.seed_default_policies(&mut transaction).await?;
         } else {
             let version: Option<i64> = if tables.iter().any(|name| name == "aicc_schema_meta") {
                 sqlx::query_scalar(

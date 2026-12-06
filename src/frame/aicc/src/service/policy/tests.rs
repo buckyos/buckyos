@@ -100,26 +100,7 @@ async fn fixture() -> Fixture {
             .await
             .unwrap(),
     );
-    // This fixture represents an existing Zone that granted these two groups access.
-    for subject in ["type:user", "type:admin"] {
-        storage
-            .upsert_policy(
-                PolicySource::Admin,
-                &PolicySubject::parse(subject).unwrap(),
-                true,
-                &buckyos_api::PolicyBody {
-                    all_providers: Some(true),
-                    price_coefficient: Some(0.0),
-                    ..Default::default()
-                },
-                None,
-                None,
-                "system",
-                0,
-            )
-            .await
-            .unwrap();
-    }
+    // A new Zone: type:admin and type:user see every Provider for free.
     let admin = account("alice", UserType::Admin, &[]);
     let bob = account("bob", UserType::User, &[]);
     let sam = account("sam", UserType::User, &["students"]);
