@@ -34,7 +34,6 @@ use federation::{
 
 // Token expiration time constants
 // Session token: short-lived, used for API requests
-const SESSION_TOKEN_EXPIRE_SECONDS: u64 = 15 * 60; // 15 minutes
 const SUDO_SESSION_TOKEN_EXPIRE_SECONDS: u64 = 3 * 60;
 const SUDO_SESSION_TOKEN_MAX_EXPIRE_SECONDS: u64 = 30 * 60;
 const MAX_LOGIN_NONCE_AGE_SECONDS: u64 = 3600 * 8; // 8 hours
@@ -979,7 +978,7 @@ impl VerifyHubServer {
                 .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
-            if let Err(error) = self.families().gc(now) {
+            if let Err(error) = self.families().gc(now).await {
                 warn!("session family gc failed: {}", error);
             }
         }
@@ -987,7 +986,7 @@ impl VerifyHubServer {
 
     async fn revoke_family(&self, session_key: &str) {
         TOKEN_CACHE.lock().await.remove(session_key);
-        if let Err(error) = self.families().remove(session_key) {
+        if let Err(error) = self.families().remove(session_key).await {
             error!("revoke session family {} failed: {}", session_key, error);
         }
     }
@@ -1001,15 +1000,17 @@ impl VerifyHubServer {
         let now = buckyos_get_unix_timestamp();
         let stamp = fresh_stamp(now, absolute_exp);
         let token_pair = sign_pair(&session, &stamp).await?;
-        self.families().insert(&FamilyRecord {
-            session,
-            stamp,
-            source,
-            parent_key: None,
-            absolute_exp,
-            created_at: now,
-            previous: None,
-        })?;
+        self.families()
+            .insert(&FamilyRecord {
+                session,
+                stamp,
+                source,
+                parent_key: None,
+                absolute_exp,
+                created_at: now,
+                previous: None,
+            })
+            .await?;
         Ok(token_pair)
     }
 
@@ -1152,7 +1153,7 @@ impl VerifyHubServer {
         let key = family.key();
         let now = buckyos_get_unix_timestamp();
         let parent_ended = match family.parent_key.as_deref() {
-            Some(parent) => !self.families().is_live(parent, now)?,
+            Some(parent) => !self.families().is_live(parent, now).await?,
             None => false,
         };
         if parent_ended || !family.is_live(now) {
@@ -1562,7 +1563,7 @@ impl VerifyHubApiHandler for VerifyHubServer {
                     other => other,
                 })?;
         let now = buckyos_get_unix_timestamp();
-        let family = self.families().get(presented.session_key.as_str())?;
+        let family = self.families().get(presented.session_key.as_str()).await?;
         let presentation = classify_refresh_presentation(family.as_ref(), &presented.jti, now);
         let family = match (family, presentation) {
             (Some(family), RefreshPresentation::Current | RefreshPresentation::Grace) => family,
@@ -1580,7 +1581,8 @@ impl VerifyHubApiHandler for VerifyHubServer {
         if presentation == RefreshPresentation::Grace {
             if claims != family.session.claims {
                 self.families()
-                    .update_claims(presented.session_key.as_str(), &claims)?;
+                    .update_claims(presented.session_key.as_str(), &claims)
+                    .await?;
             }
             info!(
                 "Refresh within grace period for session: {}, returning current token pair",
@@ -1611,7 +1613,9 @@ impl VerifyHubApiHandler for VerifyHubServer {
             &stamp,
             &claims,
             now,
-        )? {
+        )
+        .await?
+        {
             RefreshCommit::Committed => {
                 info!(
                     "Refresh successful for session: {}. New token pair generated.",
@@ -1648,7 +1652,7 @@ impl VerifyHubApiHandler for VerifyHubServer {
         self.gc().await;
         let presented = verify_presented_refresh(refresh_jwt).await?;
         let now = buckyos_get_unix_timestamp();
-        let family = self.families().get(presented.session_key.as_str())?;
+        let family = self.families().get(presented.session_key.as_str()).await?;
         match classify_refresh_presentation(family.as_ref(), &presented.jti, now) {
             RefreshPresentation::Current | RefreshPresentation::Grace => {}
             presentation => {
@@ -1700,7 +1704,8 @@ impl VerifyHubApiHandler for VerifyHubServer {
         // a restart still marks the login as already used.
         if self
             .families()
-            .get(session.family_key().as_str())?
+            .get(session.family_key().as_str())
+            .await?
             .is_some()
         {
             warn!(
@@ -1794,7 +1799,8 @@ impl VerifyHubApiHandler for VerifyHubServer {
         let now = buckyos_get_unix_timestamp();
         let Some(source_family) = self
             .families()
-            .get(source.session_key.as_str())?
+            .get(source.session_key.as_str())
+            .await?
             .filter(|family| family.is_live(now))
         else {
             info!(
@@ -1854,7 +1860,8 @@ impl VerifyHubApiHandler for VerifyHubServer {
         };
         if !self
             .families()
-            .insert_delegated(source.session_key.as_str(), &family, now)?
+            .insert_delegated(source.session_key.as_str(), &family, now)
+            .await?
         {
             info!(
                 "delegation source session ended before commit: {}",
@@ -1918,7 +1925,11 @@ impl VerifyHubApiHandler for VerifyHubServer {
                     &claims.target,
                     get_token_session_id(&rpc_session_token)?,
                 );
-                let family = self.families().get(&key)?.ok_or_else(family_invalidated)?;
+                let family = self
+                    .families()
+                    .get(&key)
+                    .await?
+                    .ok_or_else(family_invalidated)?;
                 if !matches!(&family.source,Some(SessionSource::ResourceShare { invite_id,.. }) if invite_id == invite)
                 {
                     return Err(family_invalidated());
@@ -2154,11 +2165,13 @@ impl VerifyHubApiHandler for VerifyHubServer {
             Some(token) => Some(session_family_key(token).await?),
             None => None,
         };
-        let revoked =
-            self.families()
-                .revoke_matching(&request.subject, keep.as_deref(), |family| {
-                    revoke_request_matches(&request, family)
-                })?;
+        let matching = request.clone();
+        let revoked = self
+            .families()
+            .revoke_matching(&request.subject, keep.as_deref(), move |family| {
+                revoke_request_matches(&matching, family)
+            })
+            .await?;
         info!(
             "revoked {} session families of {} (auth_method {:?}, invite {:?})",
             revoked, request.subject, request.auth_method, request.source_invite_id
@@ -2499,7 +2512,11 @@ impl VerifyHubApiHandler for VerifyHubServer {
             if parent.user_id != subject {
                 return Err(deny());
             }
-            let family = self.families().get(&parent.session_key)?.ok_or_else(deny)?;
+            let family = self
+                .families()
+                .get(&parent.session_key)
+                .await?
+                .ok_or_else(deny)?;
             match self.recheck_family(&family).await? {
                 FamilyRecheck::Allowed(parent_claims) => {
                     claims = claims.narrowed(&parent_claims.ceiling())
@@ -2523,18 +2540,20 @@ impl VerifyHubApiHandler for VerifyHubServer {
         };
         let stamp = fresh_stamp(now, Some(expires));
         let pair = sign_pair(&session, &stamp).await?;
-        self.families().insert(&FamilyRecord {
-            session,
-            stamp,
-            source: Some(SessionSource::ResourceShare {
-                invite_id: request.invite_id,
-                did: request.did,
-            }),
-            absolute_exp: Some(expires),
-            parent_key,
-            created_at: now,
-            previous: None,
-        })?;
+        self.families()
+            .insert(&FamilyRecord {
+                session,
+                stamp,
+                source: Some(SessionSource::ResourceShare {
+                    invite_id: request.invite_id,
+                    did: request.did,
+                }),
+                absolute_exp: Some(expires),
+                parent_key,
+                created_at: now,
+                previous: None,
+            })
+            .await?;
         Ok(pair)
     }
 

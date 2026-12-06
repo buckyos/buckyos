@@ -3,6 +3,7 @@ import { fetchUserDetail } from '../../../api/user_mgr'
 import type { ConversationMemoryMode } from '../../../components/conversation/backendTypes'
 import type { NotifyView } from '../notify/model'
 import { groupErrorCode } from '../../../components/conversation/model/groupNotice'
+import { isSignInLapse } from '../../../components/network/relation'
 import { AGENT_OWNER_NOT_MEMBER, isAgentOwnerNotMember } from '../groupModel'
 import { accountDidOf } from '../../../shared/controlPanel/account.ts'
 import type {
@@ -61,6 +62,7 @@ function classifyError(error: unknown): MessageHubApiError {
   const message = error instanceof Error ? error.message : String(error)
   if (accessDenialOf(error)) return new MessageHubApiError(message, 'permission_denied', error)
   const lower = message.toLowerCase()
+  if (isSignInLapse(lower)) return new MessageHubApiError(message, 'unavailable', error)
   if (lower.includes('no permission') || lower.includes('permission')) return new MessageHubApiError(message, 'permission_denied', error)
   if (lower.includes('not found')) return new MessageHubApiError(message, 'not_found', error)
   if (lower.includes('invalid') || lower.includes('parse')) return new MessageHubApiError(message, 'invalid', error)

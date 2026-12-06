@@ -1,6 +1,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -232,6 +233,44 @@ fn claim_rbac_forced_refresh() -> bool {
         && LAST_RBAC_FORCED_REFRESH_MS
             .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
+}
+
+/// What a caller of [`BuckyOSRuntime::renew_token_from_verify_hub`] needs left of the session.
+const RENEW_MARGIN_SECS: u64 = 30;
+/// A session token this close to expiry is no longer sent.
+const SESSION_USABLE_MARGIN_SECS: u64 = 10;
+const REFRESH_TIMEOUT_SECS: u64 = 10;
+
+tokio::task_local! {
+    /// Set while a task renews the session: the calls it makes on the way go out with the
+    /// token as it is instead of waiting for the renewal they are part of.
+    static RENEWING: ();
+}
+
+/// Expiry of a session token Verify Hub issued; `None` for a LoginAssertion still to exchange.
+fn verify_hub_session_expiry(session_token: &str) -> Option<u64> {
+    let token = RPCSessionToken::from_string(session_token).ok()?;
+    token
+        .exp
+        .filter(|_| token.iss.as_deref() == Some(VERIFY_HUB_TOKEN_ISSUER))
+}
+
+/// How long before expiry the background renewal starts: a third of a session, plus up to a
+/// sixth more drawn from the token's jti, so services that signed in together renew apart.
+/// A family capped short of that, whose refresh token ends with the session, gains nothing.
+fn early_renewal_margin(session_token: &str, refresh_token: &str) -> u64 {
+    let Ok(session) = RPCSessionToken::from_string(session_token) else {
+        return RENEW_MARGIN_SECS;
+    };
+    let refresh_exp = RPCSessionToken::from_string(refresh_token)
+        .ok()
+        .and_then(|token| token.exp);
+    if refresh_exp <= session.exp {
+        return RENEW_MARGIN_SECS;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    session.jti.hash(&mut hasher);
+    SESSION_TOKEN_EXPIRE_SECONDS / 3 + hasher.finish() % (SESSION_TOKEN_EXPIRE_SECONDS / 6)
 }
 
 pub struct BuckyOSRuntime {
@@ -1122,13 +1161,49 @@ impl BuckyOSRuntime {
     }
 
     pub async fn renew_token_from_verify_hub(&self) -> Result<()> {
-        self.renew_token_ahead(30).await
+        self.renew_token_ahead(RENEW_MARGIN_SECS).await
     }
 
     /// [`Self::renew_token_from_verify_hub`], also renewing a Verify Hub session
     /// token with less than `margin_secs` left: a token lent to a child process
     /// has to last for the child's work, which the lender cannot renew for it.
     pub async fn renew_token_ahead(&self, margin_secs: u64) -> Result<()> {
+        if self.session_lasts(margin_secs).await {
+            return Ok(());
+        }
+        Box::pin(self.renew_token(margin_secs, margin_secs)).await
+    }
+
+    /// The keep-alive renewal, [`early_renewal_margin`] ahead of expiry.
+    async fn renew_token_early(&self) -> Result<()> {
+        let session_token = self.session_token.read().await.clone();
+        let refresh_token = self.refresh_token.read().await.clone();
+        self.renew_token(
+            RENEW_MARGIN_SECS,
+            early_renewal_margin(&session_token, &refresh_token),
+        )
+        .await
+    }
+
+    /// Whether the current Verify Hub session serves `margin_secs` more as it is.
+    async fn session_lasts(&self, margin_secs: u64) -> bool {
+        if self.authentication.read().await.is_terminal() {
+            return false;
+        }
+        verify_hub_session_expiry(&self.session_token.read().await).is_some_and(|expires| {
+            buckyos_get_unix_timestamp() < expires.saturating_sub(margin_secs)
+        })
+    }
+
+    /// Renews when less than `ahead_secs` of the session is left. A retryable failure while
+    /// the session still serves `margin_secs` only defers the next background try.
+    async fn renew_token(&self, margin_secs: u64, ahead_secs: u64) -> Result<()> {
+        RENEWING
+            .scope((), self.renew_token_locked(margin_secs, ahead_secs))
+            .await
+    }
+
+    async fn renew_token_locked(&self, margin_secs: u64, ahead_secs: u64) -> Result<()> {
         let _renewal = self.token_renewal.lock().await;
         let status = self.get_authentication_status().await;
         let now = buckyos_get_unix_timestamp();
@@ -1144,7 +1219,7 @@ impl BuckyOSRuntime {
             .execute_retryable_operation(
                 "renew_token_from_verify_hub",
                 Self::renew_token_retry_policy(),
-                || self.renew_token_from_verify_hub_once(margin_secs),
+                || self.renew_token_from_verify_hub_once(ahead_secs),
             )
             .await;
         match result {
@@ -1153,6 +1228,16 @@ impl BuckyOSRuntime {
                 let now = buckyos_get_unix_timestamp();
                 let retryable = !matches!(error, RPCErrors::TokenExpired(_))
                     && Self::is_retryable_error(&error);
+                if retryable && self.session_lasts(margin_secs).await {
+                    self.record_background_task_failure(
+                        RuntimeBackgroundTaskKind::RenewToken,
+                        now,
+                        &error,
+                        Some(RuntimeErrorClass::Retryable),
+                    )
+                    .await;
+                    return Ok(());
+                }
                 let denial = AccessDenial::from_rpc_error(&error);
                 let denied = matches!(error, RPCErrors::NoPermission(_)) || denial.is_some();
                 let class = if retryable || self.logs_in_with_device_key() {
@@ -1256,22 +1341,22 @@ impl BuckyOSRuntime {
                 "refresh token is missing; a new authorized login is required".into(),
             ));
         }
-        let was_pending = {
+        let recovery = Duration::from_secs(REFRESH_RECOVERY_SECONDS);
+        let (was_pending, started) = {
             let mut pending = self.pending_refresh.lock().unwrap();
             if pending
-                .map(|started| {
-                    started.elapsed() >= Duration::from_secs(REFRESH_RECOVERY_SECONDS)
-                })
+                .map(|started| started.elapsed() >= recovery)
                 .unwrap_or(false)
             {
                 return Err(RPCErrors::InvalidToken("refresh outcome is unknown and the recovery window elapsed; host authorization is required".into()));
             }
             let was_pending = pending.is_some();
-            pending.get_or_insert_with(Instant::now);
-            was_pending
+            (was_pending, *pending.get_or_insert_with(Instant::now))
         };
+        // Past the recovery window Verify Hub may take the old refresh token as reused.
         let response = tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(REFRESH_TIMEOUT_SECS)
+                .min(recovery.saturating_sub(started.elapsed())),
             verify_hub_client.refresh_token(&refresh_token),
         )
         .await
@@ -1446,7 +1531,7 @@ impl BuckyOSRuntime {
             .should_run_background_task(RuntimeBackgroundTaskKind::RenewToken, now)
             .await
         {
-            let _ = buckyos_api_runtime.renew_token_from_verify_hub().await;
+            let _ = buckyos_api_runtime.renew_token_early().await;
         }
 
         if buckyos_api_runtime
@@ -2213,8 +2298,23 @@ impl BuckyOSRuntime {
         if self.authentication.read().await.is_terminal() {
             return String::new();
         }
-        let session_token = self.session_token.read().await;
-        self.usable_session_token(session_token.clone())
+        let session_token = self.session_token_for_call().await;
+        self.usable_session_token(session_token)
+    }
+
+    /// The token a call goes out with. A Verify Hub session that ran out (the machine slept,
+    /// or Verify Hub did not answer in time) is renewed once first, so the call is not refused
+    /// as if it lacked permission.
+    async fn session_token_for_call(&self) -> String {
+        let session_token = self.session_token.read().await.clone();
+        let ran_out = verify_hub_session_expiry(&session_token).is_some_and(|expires| {
+            buckyos_get_unix_timestamp() >= expires.saturating_sub(SESSION_USABLE_MARGIN_SECS)
+        });
+        if !ran_out || RENEWING.try_with(|_| ()).is_ok() {
+            return session_token;
+        }
+        let _ = self.renew_token_from_verify_hub().await;
+        self.session_token.read().await.clone()
     }
 
     fn usable_session_token(&self, session_token_str: String) -> String {
@@ -2231,7 +2331,7 @@ impl BuckyOSRuntime {
         if session_token.exp.is_some() {
             let exp = session_token.exp.unwrap();
             let now = buckyos_get_unix_timestamp();
-            if now < exp.saturating_sub(10) {
+            if now < exp.saturating_sub(SESSION_USABLE_MARGIN_SECS) {
                 return session_token_str;
             } else {
                 if session_token.iss.as_deref() != Some(VERIFY_HUB_TOKEN_ISSUER) {
@@ -2559,8 +2659,7 @@ impl BuckyOSRuntime {
             return Err(authentication.error());
         }
         drop(authentication);
-        let current_token = self.session_token.read().await;
-        let session_token = self.usable_session_token(current_token.clone());
+        let session_token = self.usable_session_token(self.session_token_for_call().await);
         let client = self
             .system_config_client
             .get_or_try_init(|| async {
@@ -2754,10 +2853,9 @@ impl BuckyOSRuntime {
             &format!("/kapi/{}", TASK_MANAGER_SERVICE_NAME),
             &format!("/kapi/{}", TASK_DISPATCHER_SERVICE_NAME),
         );
-        let session_token = self.session_token.read().await;
         let krpc_client = kRPC::new_with_timeout_secs(
             &url,
-            Some(session_token.clone()),
+            Some(self.session_token_for_call().await),
             DEFAULT_KRPC_TIMEOUT_SECS,
         );
         Ok(TaskDispatcherClient::new(krpc_client))
@@ -3065,10 +3163,10 @@ impl BuckyOSRuntime {
         let url = self
             .get_zone_service_url(service_name, self.force_https)
             .await?;
-        let session_token = self.session_token.read().await;
+        let session_token = self.session_token_for_call().await;
         let timeout_secs = default_timeout_secs.unwrap_or(DEFAULT_KRPC_TIMEOUT_SECS);
 
-        let client = kRPC::new_with_timeout_secs(&url, Some(session_token.clone()), timeout_secs);
+        let client = kRPC::new_with_timeout_secs(&url, Some(session_token), timeout_secs);
         Ok(client)
     }
 

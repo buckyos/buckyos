@@ -15,6 +15,8 @@ pub const VERIFY_HUB_UNIQUE_ID: &str = "verify-hub";
 pub const VERIFY_HUB_SERVICE_NAME: &str = "verify-hub";
 pub const VERIFY_HUB_TOKEN_EXPIRE_TIME: u64 = 60 * 10; //10 minutes
 pub const VERIFY_HUB_SERVICE_PORT: u16 = 3210;
+/// Session token of a pair; runtimes plan their renewal by it.
+pub const SESSION_TOKEN_EXPIRE_SECONDS: u64 = 15 * 60;
 /// Refresh token: long-lived, used to obtain new token pairs.
 pub const REFRESH_TOKEN_EXPIRE_SECONDS: u64 = 7 * 24 * 3600;
 /// How long a runtime asks again for the answer to a refresh it lost; Verify Hub keeps answering longer.

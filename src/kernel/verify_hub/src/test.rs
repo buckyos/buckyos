@@ -512,6 +512,7 @@ async fn service_of_this_node(
     let family = hub
         .families()
         .get(&session_key_of(&pair.session_token))
+        .await
         .unwrap()
         .unwrap();
     let pair = sign_pair(&family.session, &fresh_stamp(issued, None))
@@ -1210,6 +1211,7 @@ async fn stale_refresh_outside_grace_revokes_family() {
     handler
         .families()
         .backdate_rotation(&key, REFRESH_GRACE_SECONDS + 1)
+        .await
         .unwrap();
 
     let error = handler
@@ -1223,7 +1225,7 @@ async fn stale_refresh_outside_grace_revokes_family() {
             Some("refresh_token_reused".into())
         ))
     );
-    assert!(handler.families().get(&key).unwrap().is_none());
+    assert!(handler.families().get(&key).await.unwrap().is_none());
     let error = handler
         .handle_refresh_token(rotated.refresh_token.as_str())
         .await
@@ -1273,10 +1275,11 @@ async fn logout_cannot_be_undone_by_grace_or_inflight_refresh() {
                 &FamilyClaims::default(),
                 now
             )
+            .await
             .unwrap(),
         RefreshCommit::LoggedOut
     ));
-    assert!(handler.families().get(&key).unwrap().is_none());
+    assert!(handler.families().get(&key).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1365,6 +1368,7 @@ async fn refresh_narrows_the_ceiling_and_never_widens_it() {
     assert_eq!(
         hub.families()
             .get(&key)
+            .await
             .unwrap()
             .unwrap()
             .session
@@ -1411,7 +1415,7 @@ async fn refresh_and_grace_recheck_the_account() {
         denial_reason(&error),
         Some((DenyReason::AccountState, None))
     );
-    assert!(hub.families().get(&key).unwrap().is_none());
+    assert!(hub.families().get(&key).await.unwrap().is_none());
 
     // Reactivation does not bring the revoked family back.
     zone.update_user(&user, |user| user.state = UserState::Active);
@@ -1678,6 +1682,7 @@ async fn exclusive_invite_login_issues_restricted_sessions_for_control_panel_onl
     let family = hub
         .families()
         .get(&session_key_of(&token_pair.refresh_token))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1808,6 +1813,7 @@ async fn exclusive_invite_family_ends_when_its_invite_is_revoked() {
     assert!(hub
         .families()
         .get(&session_key_of(&pair.refresh_token))
+        .await
         .unwrap()
         .is_none());
 }
@@ -1897,6 +1903,7 @@ async fn app_issued_links_deliver_the_ticket_to_its_instance_and_follow_the_app_
     let family = hub
         .families()
         .get(&session_key_of(&pair.refresh_token))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2001,6 +2008,7 @@ async fn app_access_token_login_binds_the_issuing_app_and_consumes_the_code_once
     let family = hub
         .families()
         .get(&session_key_of(&token_pair.refresh_token))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2030,6 +2038,7 @@ async fn app_access_token_login_binds_the_issuing_app_and_consumes_the_code_once
     assert!(hub
         .families()
         .get(&session_key_of(&pair.refresh_token))
+        .await
         .unwrap()
         .is_none());
     // A fresh code while the switch is off is refused too.
@@ -2377,6 +2386,7 @@ async fn delegation_keeps_the_source_ceiling_and_restricted_children_die_with_it
     let child = hub
         .families()
         .get(&session_key_of(&app.refresh_token))
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(child.parent_key, None);
@@ -2410,7 +2420,7 @@ async fn delegation_keeps_the_source_ceiling_and_restricted_children_die_with_it
     let source_key = session_key_of(&desktop.refresh_token);
     let app = issued(delegate(desktop.session_token.clone(), notes.clone()).await);
     let app_key = session_key_of(&app.refresh_token);
-    let child = hub.families().get(&app_key).unwrap().unwrap();
+    let child = hub.families().get(&app_key).await.unwrap().unwrap();
     assert_eq!(child.parent_key.as_deref(), Some(source_key.as_str()));
     assert_eq!(
         child.source,
@@ -2429,7 +2439,7 @@ async fn delegation_keeps_the_source_ceiling_and_restricted_children_die_with_it
     );
     let app = hub.handle_refresh_token(&app.refresh_token).await.unwrap();
     assert!(hub.handle_logout(&desktop.refresh_token).await.unwrap());
-    assert!(hub.families().get(&app_key).unwrap().is_none());
+    assert!(hub.families().get(&app_key).await.unwrap().is_none());
     assert!(hub.handle_refresh_token(&app.refresh_token).await.is_err());
 
     // A downgraded source delegates a restricted, dependent child.
@@ -2442,6 +2452,7 @@ async fn delegation_keeps_the_source_ceiling_and_restricted_children_die_with_it
     let child = hub
         .families()
         .get(&session_key_of(&app.refresh_token))
+        .await
         .unwrap()
         .unwrap();
     assert!(child.session.claims.restricted);
@@ -2455,12 +2466,12 @@ async fn delegation_keeps_the_source_ceiling_and_restricted_children_die_with_it
     orphan.session.session_id = rand::thread_rng().gen();
     orphan.parent_key = Some("missing-parent".into());
     let orphan_pair = sign_pair(&orphan.session, &orphan.stamp).await.unwrap();
-    hub.families().insert(&orphan).unwrap();
+    hub.families().insert(&orphan).await.unwrap();
     assert!(hub
         .handle_refresh_token(&orphan_pair.refresh_token)
         .await
         .is_err());
-    assert!(hub.families().get(&orphan.key()).unwrap().is_none());
+    assert!(hub.families().get(&orphan.key()).await.unwrap().is_none());
 }
 
 // ─── DID federation ───────────────────────────────────────────────────
@@ -2820,15 +2831,17 @@ async fn delegate_external_workspace_session_preserves_identity_scope_and_lifeti
     let DelegateUserSessionResult::Issued(child) = delegate(&workspace).await.unwrap() else {
         panic!("expected a workspace session");
     };
-    let family = |pair: &TokenPair| {
-        fed.target
-            .families()
-            .get(&session_key_of(&pair.refresh_token))
-            .unwrap()
-            .unwrap()
-    };
-    let parent = family(&token_pair);
-    let delegated = family(&child);
+    let families = fed.target.families();
+    let parent = families
+        .get(&session_key_of(&token_pair.refresh_token))
+        .await
+        .unwrap()
+        .unwrap();
+    let delegated = families
+        .get(&session_key_of(&child.refresh_token))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(delegated.parent_key, Some(parent.key()));
     assert_eq!(delegated.absolute_exp, parent.absolute_exp);
     assert_eq!(delegated.source, parent.source);
@@ -3137,7 +3150,7 @@ async fn cross_zone_aicc_login_signs_in_the_bound_account_only() {
     assert_eq!(token.extra[TOKEN_SRC_APP_CLAIM], json!("app.example"));
     let claims = validate_verify_hub_token_claims(&token, TokenUse::Session).unwrap();
     assert_eq!(claims.target, system_target("aicc"));
-    let family = hub.families().get(&session_key_of(&pair.session_token)).unwrap().unwrap();
+    let family = hub.families().get(&session_key_of(&pair.session_token)).await.unwrap().unwrap();
     assert_eq!(family.source, Some(SessionSource::CrossZone { did: BOB.to_string() }));
     let absolute = family.absolute_exp.unwrap();
     assert!(absolute >= before + FEDERATION_SESSION_MAX_SECONDS && absolute <= buckyos_get_unix_timestamp() + FEDERATION_SESSION_MAX_SECONDS);
@@ -3197,7 +3210,7 @@ async fn cross_zone_aicc_login_signs_in_the_bound_account_only() {
         assert_eq!(token.sub.as_deref(), Some(BOB), "{service}");
         assert!(token_is_external(&token), "{service}");
         assert_eq!(ceiling_of(&pair.session_token), ceiling, "{service}");
-        assert_eq!(hub.families().get(&session_key_of(&pair.session_token)).unwrap().unwrap().source, None);
+        assert_eq!(hub.families().get(&session_key_of(&pair.session_token)).await.unwrap().unwrap().source, None);
     }
 }
 

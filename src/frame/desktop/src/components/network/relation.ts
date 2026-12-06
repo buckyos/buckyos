@@ -192,6 +192,11 @@ const KNOWN_ERRORS = new Set([
   'unavailable',
 ])
 
+/** A session token that lapsed on the way, such as a service's own while Verify Hub was slow: a retry passes, so it is not a missing permission. */
+export function isSignInLapse(lowerMessage: string): boolean {
+  return /\bjwt\b|token expired|session[- ]token/.test(lowerMessage)
+}
+
 /** The reason code msg-center put in an RPC error (`system-relation`, `invite-required`, …). */
 export function networkErrorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? '')
@@ -200,6 +205,7 @@ export function networkErrorCode(error: unknown): string {
   const known = codes.find(code => KNOWN_ERRORS.has(code)) ?? (/\bblocked\b/.test(lower) ? 'blocked' : undefined)
   if (known) return known
   if (lower.includes('failed to fetch') || lower.includes('network') || lower.includes('timeout')) return 'unavailable'
+  if (isSignInLapse(lower)) return 'unavailable'
   if (lower.includes('permission')) return 'forbidden'
   return codes[0] ?? 'unknown'
 }

@@ -175,7 +175,7 @@ async fn refresh_test_runtime() -> (
     );
     runtime.node_gateway_port = port;
     runtime
-        .replace_token_pair(refresh_test_pair("old", buckyos_get_unix_timestamp() + 10))
+        .replace_token_pair(refresh_test_pair("old", buckyos_get_unix_timestamp() + 20))
         .await
         .unwrap();
     (runtime, receiver, server)
@@ -184,7 +184,7 @@ async fn refresh_test_runtime() -> (
 async fn next_refresh(
     requests: &mut tokio::sync::mpsc::UnboundedReceiver<RefreshRequest>,
 ) -> RefreshRequest {
-    tokio::time::timeout(Duration::from_secs(8), requests.recv())
+    tokio::time::timeout(Duration::from_secs(REFRESH_TIMEOUT_SECS + 5), requests.recv())
         .await
         .unwrap()
         .unwrap()
@@ -775,6 +775,118 @@ async fn a_session_that_expired_in_sleep_is_refreshed_without_service_discovery(
         .unwrap();
     operation.await.unwrap().unwrap();
     assert_eq!(runtime.get_session_token().await, pair.session_token);
+    server.abort();
+}
+
+/// A pair as Verify Hub issues it: the refresh token outlives the session by days.
+fn full_session_pair(generation: &str, session_expires: u64) -> TokenPair {
+    let target = AuthTarget::app("notes.example.com@alice".parse().unwrap());
+    let session = token_pair_for(&target, "alice", generation, session_expires);
+    let refresh = token_pair_for(
+        &target,
+        "alice",
+        generation,
+        session_expires + REFRESH_TOKEN_EXPIRE_SECONDS,
+    );
+    TokenPair {
+        session_token: session.session_token,
+        refresh_token: refresh.refresh_token,
+    }
+}
+
+#[test]
+fn background_renewal_starts_a_third_ahead_and_spreads_by_jti() {
+    let now = buckyos_get_unix_timestamp();
+    let third = SESSION_TOKEN_EXPIRE_SECONDS / 3;
+    let margins = (0..32)
+        .map(|n| {
+            let pair = full_session_pair(&n.to_string(), now + SESSION_TOKEN_EXPIRE_SECONDS);
+            early_renewal_margin(&pair.session_token, &pair.refresh_token)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(margins
+        .iter()
+        .all(|margin| (third..third + SESSION_TOKEN_EXPIRE_SECONDS / 6).contains(margin)));
+    assert!(margins.len() > 16, "services that signed in together renew apart");
+    // A family capped at its session's end cannot be extended by renewing early.
+    let capped = refresh_test_pair("capped", now + SESSION_TOKEN_EXPIRE_SECONDS);
+    assert_eq!(
+        early_renewal_margin(&capped.session_token, &capped.refresh_token),
+        RENEW_MARGIN_SECS
+    );
+}
+
+#[tokio::test]
+async fn a_failed_early_renewal_keeps_the_session_and_only_defers_the_next_try() {
+    let _env = RefreshTestEnv::new();
+    let (mut runtime, mut requests, server) = refresh_test_runtime().await;
+    let now = buckyos_get_unix_timestamp();
+    runtime
+        .replace_token_pair(full_session_pair("fresh", now + SESSION_TOKEN_EXPIRE_SECONDS))
+        .await
+        .unwrap();
+    runtime.renew_token_early().await.unwrap();
+    assert!(requests.try_recv().is_err(), "not due a full session ahead");
+
+    let current = full_session_pair("current", now + SESSION_TOKEN_EXPIRE_SECONDS / 4);
+    runtime.replace_token_pair(current.clone()).await.unwrap();
+    let runtime = Arc::new(runtime);
+    let early_runtime = runtime.clone();
+    let early = tokio::spawn(async move { early_runtime.renew_token_early().await });
+    for _ in 0..3 {
+        let (request, response) = next_refresh(&mut requests).await;
+        assert_eq!(request["params"]["refresh_token"], current.refresh_token);
+        response.send(None).unwrap();
+    }
+    early.await.unwrap().unwrap();
+    assert_eq!(
+        runtime.get_authentication_status().await.state,
+        RuntimeAuthState::Ready
+    );
+    assert!(
+        !runtime
+            .should_run_background_task(RuntimeBackgroundTaskKind::RenewToken, now)
+            .await
+    );
+    runtime.renew_token_from_verify_hub().await.unwrap();
+    assert_eq!(runtime.get_session_token().await, current.session_token);
+    assert!(requests.try_recv().is_err());
+
+    let early_runtime = runtime.clone();
+    let early = tokio::spawn(async move { early_runtime.renew_token_early().await });
+    let (request, response) = next_refresh(&mut requests).await;
+    assert_eq!(request["params"]["refresh_token"], current.refresh_token);
+    let renewed = full_session_pair("renewed", now + SESSION_TOKEN_EXPIRE_SECONDS);
+    response
+        .send(Some(serde_json::json!({ "result": renewed })))
+        .unwrap();
+    early.await.unwrap().unwrap();
+    assert_eq!(runtime.get_session_token().await, renewed.session_token);
+    assert!(
+        runtime
+            .should_run_background_task(RuntimeBackgroundTaskKind::RenewToken, now)
+            .await
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_call_with_a_session_that_ran_out_renews_it_first() {
+    let _env = RefreshTestEnv::new();
+    let (mut runtime, mut requests, server) = refresh_test_runtime().await;
+    let ran_out = refresh_test_pair("ran-out", buckyos_get_unix_timestamp() + 5);
+    runtime.replace_token_pair(ran_out.clone()).await.unwrap();
+    let runtime = Arc::new(runtime);
+    let call_runtime = runtime.clone();
+    let call = tokio::spawn(async move { call_runtime.get_session_token().await });
+    let (request, response) = next_refresh(&mut requests).await;
+    assert_eq!(request["method"], "refresh_token");
+    assert_eq!(request["params"]["refresh_token"], ran_out.refresh_token);
+    let pair = refresh_test_pair("renewed", buckyos_get_unix_timestamp() + 600);
+    response
+        .send(Some(serde_json::json!({ "result": pair })))
+        .unwrap();
+    assert_eq!(call.await.unwrap(), pair.session_token);
     server.abort();
 }
 

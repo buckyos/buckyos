@@ -180,3 +180,11 @@ Deno.test('invitation errors distinguish remote failures, expired identity and l
   equal(groupErrorReason(new MessageHubApiError('failed to fetch', 'unavailable')), 'unavailable')
   equal(groupErrorText(t, Error('unavailable')), 'messagehub.groupError.unavailable')
 })
+
+Deno.test('a session token that lapsed on the way reads as a passing failure, not a missing permission', () => {
+  const t = (key: string) => key
+  for (const message of ['No permission:JWT decode header error', 'Token expired:session expired', 'Invalid token: JWT decode error: ExpiredSignature']) {
+    equal(networkErrorText(t, Error(message)), 'network.error.unavailable')
+  }
+  equal(networkErrorText(t, Error('No permission:only admin can do this')), 'network.error.forbidden')
+})
