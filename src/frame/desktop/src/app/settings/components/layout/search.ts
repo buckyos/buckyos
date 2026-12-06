@@ -22,6 +22,7 @@ export const settingsSearchTerms: Record<SettingsPage, ReadonlyArray<readonly [s
     ["settings.storage.title", "Storage by app"],
     ["settings.storage.uninstalled", "Uninstalled"],
     ["settings.storage.undeclared", "No longer used by the app"],
+    ["settings.storage.zone.title", "Shared by the Zone"],
   ],
   'appearance': [
     ["settings.appearance.themeLanguage", "Theme & Language"],

@@ -268,6 +268,22 @@ test.describe('settings', () => {
     await expect(storage.getByTestId('settings-storage-bucket-user/notes.alice.bns.did/alice/index')).toBeVisible()
   })
 
+  test('storage: an admin sees what the Zone’s services keep for everyone, apart from any user', async ({ page }) => {
+    const win = await openSettings(page, 'Storage')
+    const zone = win.getByTestId('settings-storage-zone')
+    // Empty buckets say nothing (workflow's scratch); an undeclared one is flagged.
+    await expect(zone.getByTestId('settings-storage-zone-total')).toContainText('kept by 4 services')
+    const messages = zone.getByTestId('settings-storage-zone-service-msg-center')
+    await expect(messages.getByTestId('settings-storage-bucket-zone/msg-center/_/messages')).toContainText('381 items')
+    await expect(messages.getByTestId('settings-storage-bucket-zone/msg-center/_/attachments')).toContainText('App data')
+    await expect(zone.getByTestId('settings-storage-zone-service-workflow')).toHaveCount(0)
+    await expect(zone.getByTestId('settings-storage-zone-service-homestation')).toContainText('No longer used by the app')
+    // Nothing here is the viewer's to delete.
+    await expect(zone.getByRole('button', { name: 'Delete' })).toHaveCount(0)
+    // The user's own section still counts only the user's buckets.
+    await expect(win.getByTestId('settings-storage').getByTestId('settings-storage-bucket-zone/msg-center/_/messages')).toHaveCount(0)
+  })
+
   test('storage: an admin runs the content store cleanup by hand', async ({ page }) => {
     const win = await openSettings(page, 'Storage')
     const gc = win.getByTestId('settings-storage-gc')

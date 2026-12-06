@@ -23,7 +23,7 @@ export function shapeOf(context: RenderContext): Shape {
 
 /** A Block's link (`config.link`, draw.io 导入 TODO §2.6): a web address, or `#<entity id>` for an object in this
  * Workspace. */
-export function openLink(context: RenderContext, link: string) {
+export function openLink(context: Pick<RenderContext, 'openEntity'>, link: string) {
   const local = /^#([a-z0-9][a-z0-9_-]{0,63})$/.exec(link)
   if (local) { context.openEntity(local[1]); return }
   if (/^(https?:|mailto:)/i.test(link)) window.open(link, '_blank', 'noopener,noreferrer')

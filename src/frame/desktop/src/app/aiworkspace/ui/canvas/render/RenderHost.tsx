@@ -897,6 +897,7 @@ export function RenderHost(props: RenderHostProps) {
     if (event.pointerType === 'touch') { touch.down(event.nativeEvent); return }
     if (props.gesturesPaused || dragRef.current) return
     if (insideEditor(event.target)) return
+    if (event.button === 0 && !spaceHeld.current && (!props.tool || props.tool === 'select') && !props.placing && target.closest('.aiws-frame-block a[href]')) return
     beginPointer(event)
   }
 

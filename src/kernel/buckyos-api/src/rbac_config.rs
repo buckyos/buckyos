@@ -722,6 +722,20 @@ p, app:session-ui,obj://msg-center/inbox/did:bns:alice/session-a,read|write,allo
         assert!(!rbac::enforce("node1", "app:notes", package, "read", None).await);
     }
 
+    /// Settings > Storage lists the services' zone buckets (msg-center's messages and attachments)
+    /// for an admin from Control Panel; a plain user sees only their own.
+    #[tokio::test]
+    async fn an_admin_lists_the_zone_buckets_from_control_panel() {
+        let _guard = TEST_LOCK.lock().await;
+        let config = build_current_rbac_config(Some("g, root_user, admin\ng, alice, users"));
+        rbac::create_enforcer(&config.model, &config.policy).await.unwrap();
+        for bucket in ["obj://bucket/zone/msg-center/_/messages/", "obj://bucket/zone/msg-center/_/attachments/"] {
+            assert!(rbac::enforce("root_user", "system:control-panel", bucket, "list", None).await, "{bucket}");
+            assert!(!rbac::enforce("root_user", "system:control-panel", bucket, "delete", None).await, "{bucket}");
+            assert!(!rbac::enforce("alice", "system:control-panel", bucket, "list", None).await, "{bucket}");
+        }
+    }
+
     #[tokio::test]
     async fn homestation_reads_owner_contacts_only() {
         let _guard = TEST_LOCK.lock().await;

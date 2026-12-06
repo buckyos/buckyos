@@ -222,6 +222,20 @@ export const fetchStorageOverview = async (): RpcResult<StorageOverview> => {
   }
 }
 
+/** What the Zone's services keep for everyone (zone-scope buckets: msg-center's messages and attachments, packages, previews): an admin's view. */
+export const fetchZoneStorage = async (): RpcResult<bucket.BucketInfo[]> => {
+  if (isMockRuntime()) {
+    const { mockZoneStorage } = await import('./settings_mock.ts')
+    return { data: mockZoneStorage(), error: null }
+  }
+  try {
+    const buckets = await buckyos.getBucketClient().list({ scope: 'zone' })
+    return { data: buckets.filter((item) => item.scope === 'zone'), error: null }
+  } catch (error) {
+    return { data: null, error }
+  }
+}
+
 /** Deletes one bucket; a documents or collected bucket needs the user's sudo session. */
 export const deleteStorageBucket = async (bucketId: string, sessionToken: string | null): RpcResult<{ deleted: boolean }> => {
   if (isMockRuntime()) {

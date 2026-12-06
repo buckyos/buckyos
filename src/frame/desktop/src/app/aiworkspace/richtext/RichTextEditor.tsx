@@ -21,6 +21,7 @@ import { aiwsT } from '../i18n'
 import type { CapturedAnchor } from '../anchors/registry'
 import { annotationsPlugin, captureAnchor, makeHost, richTextAnchors, selectionOf, setAnnotations, type Placement } from '../anchors/richtext'
 import { AnnotationGutter } from '../ui/annotations'
+import { openLink } from '../ui/blocks/affordances'
 import { consumeIntent, useEditorToolbar, useIntent, type Intent } from '../ui/blocks/editorToolbar'
 import { useFlowBlock } from '../ui/blocks/flowContext'
 import type { ToolbarItem } from '../ui/blocks/registry'
@@ -290,6 +291,12 @@ function buildView(
       // while editing, a plain click places the caret; Ctrl/Cmd+click opens the linked object (read-only: a plain click opens it)
       if (view.editable && !(event.ctrlKey || event.metaKey)) return false
       onOpenEntity(String((node.attrs.ref as Reference).entity_id))
+      return true
+    },
+    handleClick: (view, _pos, event) => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+      if (!link || !view.dom.contains(link) || !view.editable || !(event.ctrlKey || event.metaKey)) return false
+      openLink({ openEntity: onOpenEntity }, link.getAttribute('href') ?? '')
       return true
     },
     // Markdown pasted as plain text becomes formatted text (Shift+paste keeps it as typed)

@@ -282,6 +282,38 @@ export function mockStorageOverview(): StorageOverview {
   return { user: 'alice', buckets: mockBuckets().map((item) => ({ ...item })) }
 }
 
+function mockZoneBucket(
+  appid: string,
+  name: string,
+  kind: bucket.BucketKind,
+  data_policy: bucket.DataPolicy,
+  unique_bytes: number,
+  key_count: number,
+  orphaned = false,
+): bucket.BucketInfo {
+  return {
+    ...mockBucket(appid, name, data_policy, unique_bytes, key_count, orphaned),
+    bucket_id: `zone/${appid}/_/${name}`,
+    kind,
+    scope: 'zone',
+    owner: '_',
+    versioning: false,
+  }
+}
+
+/** Zone buckets the services keep for everyone; the empty one is not shown. */
+export function mockZoneStorage(): bucket.BucketInfo[] {
+  if (scenario() === 'empty') return []
+  return [
+    mockZoneBucket('msg-center', 'messages', 'object', 'app_data', 310 * 1024, 381),
+    mockZoneBucket('msg-center', 'attachments', 'data', 'app_data', 152 * MB, 79),
+    mockZoneBucket('control-panel', 'packages', 'data', 'app_data', 3.2 * GB, 71),
+    mockZoneBucket('nfs-server', 'preview-cache', 'data', 'app_data', 414 * MB, 2732),
+    mockZoneBucket('workflow', 'scratch', 'data', 'temp', 0, 0),
+    mockZoneBucket('homestation', 'legacy-index', 'data', 'app_data', 6 * MB, 12, true),
+  ]
+}
+
 export function deleteMockStorageBucket(bucketId: string): { deleted: boolean } {
   storageBuckets = mockBuckets().filter((item) => item.bucket_id !== bucketId)
   return { deleted: true }
