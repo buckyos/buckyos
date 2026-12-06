@@ -15,7 +15,7 @@ import { useTranslation } from "react-i18next";
 import { ensureSnSession, get_net_id_by_gateway_type, listPublicAddresses, loadCurrentRelay } from "../../../active_lib";
 import { isPublicIPv4, isPublicIPv6 } from "../../domain";
 import { GatewayType, WizardData } from "../../types";
-import RegionProbePanel, { CurrentRelayPanel } from "../RegionProbePanel";
+import RegionProbePanel from "../RegionProbePanel";
 import { regionMatters, type RegionProbe } from "../useRegionProbe";
 import { ChoiceCard, Lead, Note, StepActions, mono } from "../ui";
 
@@ -36,6 +36,7 @@ const GatewayStep = ({ wizardData, onUpdate, onNext, region }: Props) => {
   const [addressesLoaded, setAddressesLoaded] = useState(wizardData.public_ips.length > 0);
   const [relay, setRelay] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
+  const [resolving, setResolving] = useState(false);
 
   const netId = get_net_id_by_gateway_type(mode, portMappingMode);
   const accountExists = wizardData.owner_document !== null;
@@ -71,7 +72,7 @@ const GatewayStep = ({ wizardData, onUpdate, onNext, region }: Props) => {
     };
   }, [accountExists]);
 
-  const handleNext = () => {
+  const handleNext = async () => {
     const port = parseInt(rtcpPort, 10);
     if (mode === GatewayType.PortForward && portMappingMode === "rtcp_only" && !(port >= 1 && port <= 65535)) {
       return setFormError(t("error_invalid_port"));
@@ -82,11 +83,16 @@ const GatewayStep = ({ wizardData, onUpdate, onNext, region }: Props) => {
       if (ipv6.trim() && !isPublicIPv6(ipv6.trim())) return setFormError(t("error_public_ipv6"));
     }
     setFormError("");
+    // A new account is registered with this region; an existing one is moved to it at commit.
+    setResolving(true);
+    const selectedRegion = regionMatters(netId) ? await region.resolve(netId).catch(() => null) : null;
+    setResolving(false);
     onUpdate({
       gatewy_type: mode,
       port_mapping_mode: mode === GatewayType.PortForward ? portMappingMode : "full",
       rtcp_port: port >= 1 && port <= 65535 ? port : 2980,
       public_ips: mode === GatewayType.WAN ? publicIps : [],
+      selected_region: selectedRegion,
     });
     onNext();
   };
@@ -207,12 +213,11 @@ const GatewayStep = ({ wizardData, onUpdate, onNext, region }: Props) => {
         </Stack>
       )}
 
-      {regionMatters(netId) &&
-        (accountExists ? <CurrentRelayPanel relay={relay} /> : <RegionProbePanel probe={region} />)}
+      {regionMatters(netId) && <RegionProbePanel probe={region} existing={accountExists} relay={relay} />}
 
       {formError ? <Alert severity="error">{formError}</Alert> : null}
       <StepActions>
-        <Button variant="contained" size="large" onClick={handleNext} sx={{ minWidth: 120 }}>
+        <Button variant="contained" size="large" onClick={handleNext} disabled={resolving} sx={{ minWidth: 120 }}>
           {t("next_button")}
         </Button>
       </StepActions>

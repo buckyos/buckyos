@@ -33,22 +33,15 @@ const Panel = ({ children, control }: { children: ReactNode; control?: ReactNode
   );
 };
 
-/** An account that already exists: SN has assigned its relay and activation cannot change it. */
-export const CurrentRelayPanel = ({ relay }: { relay: string | null }) => {
-  const { t } = useTranslation();
-  return (
-    <Panel>
-      <StatusLine tone={relay ? "success" : "muted"}>
-        {relay ? t("region_current_relay", { relay }) : t("region_server_assigned")}
-      </StatusLine>
-      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
-        {t("region_existing_account")}
-      </Typography>
-    </Panel>
-  );
+type Props = {
+  probe: RegionProbe;
+  /** The account exists and has its relay: activation moves it to the region chosen here. */
+  existing?: boolean;
+  /** That relay, when this page could read it. */
+  relay?: string | null;
 };
 
-const RegionProbePanel = ({ probe }: { probe: RegionProbe }) => {
+const RegionProbePanel = ({ probe, existing = false, relay = null }: Props) => {
   const { t } = useTranslation();
   const { status, preference } = probe;
   const running = !status || status.phase === "idle" || status.phase === "running";
@@ -70,7 +63,9 @@ const RegionProbePanel = ({ probe }: { probe: RegionProbe }) => {
       ? t("region_manual_status", { region: described(preference) })
       : selected
         ? t("region_probe_selected", { region: described(selected) })
-        : t("region_server_assigned");
+        : existing
+          ? t("region_keep_relay")
+          : t("region_server_assigned");
 
   return (
     <Panel
@@ -110,6 +105,12 @@ const RegionProbePanel = ({ probe }: { probe: RegionProbe }) => {
       <StatusLine tone={tone} live={running}>
         {text}
       </StatusLine>
+      {existing ? (
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
+          {relay ? `${t("region_current_relay", { relay })} ` : ""}
+          {t("region_existing_account")}
+        </Typography>
+      ) : null}
     </Panel>
   );
 };

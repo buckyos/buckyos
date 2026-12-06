@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { SN_API_URL, waitForRegionProbe } from "../../active_lib";
+import { SN_API_URL, regionMatters, waitForRegionProbe } from "../../active_lib";
 import type { NetId, RegionProbeStatus } from "../types";
 
 const REGION_PREFERENCE_STORAGE_KEY = "buckyos.node_active.region_preference";
 
-/** The region decides which relay the account gets, so only these access routes show it. */
-export const regionMatters = (netId: NetId) => netId === "nat" || netId === "portmap";
+export { regionMatters };
 
 function unavailable(): RegionProbeStatus {
   return {

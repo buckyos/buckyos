@@ -25,6 +25,7 @@ mod region_probe;
 mod run_item;
 mod run_plist;
 mod service_pkg;
+mod sn_relay;
 mod sn_zone_info;
 #[cfg(test)]
 mod test_app_loader;

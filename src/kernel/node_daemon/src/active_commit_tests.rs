@@ -18,6 +18,9 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const DOMAIN: &str = "home.example.com";
 const TOKEN: &str = "account-session-token";
+/// A session of the SN's account API (`/api/user/*`), which is not the kapi's.
+const ACCOUNT_SESSION: &str = "account-api-session";
+const RELAYS: [(&str, &str); 2] = [("jp01.buckyos.io", "jp"), ("us01.buckyos.io", "us")];
 const PROVIDER_TOKEN: &str = "provider-secret-token-123";
 
 #[derive(Default)]
@@ -32,6 +35,10 @@ struct SnState {
     reported: Option<Value>,
     fail_publish: Option<String>,
     refuse_challenge: bool,
+    /// Whether the SN serves its account API; without it `/api/user/*` is not found.
+    account_api: bool,
+    /// The account's relay and the generation of that assignment.
+    relay: Option<(String, u64)>,
 }
 
 /// The SN and BNS of one test.
@@ -68,6 +75,89 @@ impl Backend {
 
     fn document_text(&self, doc_type: &str) -> String {
         String::from_utf8(self.document(doc_type).unwrap()).unwrap()
+    }
+
+    fn give_relay(&self, relay_sn: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.account_api = true;
+        state.relay = Some((relay_sn.to_string(), 4));
+    }
+
+    fn relay_sn(&self) -> String {
+        let state = self.state.lock().unwrap();
+        state
+            .relay
+            .as_ref()
+            .map_or("relay.buckyos.ai".to_string(), |(relay_sn, _)| {
+                relay_sn.clone()
+            })
+    }
+
+    /// The SN's account API, as `sn_user_api` answers it.
+    fn account_call(&self, request: &HttpRequest) -> (u16, Value) {
+        if !self.state.lock().unwrap().account_api {
+            return (404, json!({}));
+        }
+        let relay = |relay_sn: &str| {
+            let region = RELAYS.iter().find(|(id, _)| *id == relay_sn).unwrap().1;
+            json!({"relay_id": relay_sn, "relay_sn": relay_sn, "region": region})
+        };
+        if request.path == "/api/user/login" {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.body["username"], "alice");
+            if request.body["password"] != "admin-hash" {
+                return (
+                    200,
+                    json!({"code": 401, "msg": "Incorrect password", "data": null}),
+                );
+            }
+            self.saw("account.login");
+            return (
+                200,
+                json!({"code": 0, "msg": "", "data": {"session_token": ACCOUNT_SESSION,
+                    "refresh_token": "account-api-refresh"}}),
+            );
+        }
+        let bearer = format!("Bearer {ACCOUNT_SESSION}");
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some(bearer.as_str()),
+            "{}",
+            request.path
+        );
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/api/user/relay") => {
+                let (relay_sn, generation) = self.state.lock().unwrap().relay.clone().unwrap();
+                let mut current = relay(&relay_sn);
+                current["generation"] = json!(generation.to_string());
+                let candidates = RELAYS.iter().map(|(id, _)| relay(id)).collect::<Vec<_>>();
+                (200, json!({"current": current, "candidates": candidates}))
+            }
+            ("POST", "/api/user/relay/switch") => {
+                self.saw("account.switch");
+                let mut state = self.state.lock().unwrap();
+                let (_, generation) = state.relay.clone().unwrap();
+                if request.body["expected_generation"] != json!(generation.to_string()) {
+                    return (409, json!({"error": "assignment_conflict"}));
+                }
+                let target = request.body["target_relay_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                state.relay = Some((target.clone(), generation + 1));
+                let mut assignment = relay(&target);
+                assignment["generation"] = json!((generation + 1).to_string());
+                (200, assignment)
+            }
+            ("POST", "/api/user/logout") => {
+                self.saw("account.logout");
+                (
+                    200,
+                    json!({"code": 0, "msg": "", "data": {"message": "ok"}}),
+                )
+            }
+            other => panic!("unexpected account API call {other:?}"),
+        }
     }
 
     async fn sn_call(&self, method: &str, params: &Value) -> Result<Value, String> {
@@ -137,7 +227,7 @@ impl Backend {
             "zone.get_info" => {
                 self.saw("zone.get_info");
                 Ok(
-                    json!({"code": 0, "zone": "alice", "bns_name": "alice", "relay_sn": "relay.buckyos.ai",
+                    json!({"code": 0, "zone": "alice", "bns_name": "alice", "relay_sn": self.relay_sn(),
                     "self_cert": false, "cert_checked_at": null, "cert_expires_at": null,
                     "source_version": "v2", "updated_at": 1}),
                 )
@@ -202,9 +292,20 @@ impl Backend {
     }
 
     async fn answer(&self, mut stream: TcpStream) {
-        let Some((path, request)) = read_rpc(&mut stream).await else {
+        let Some(http) = read_request(&mut stream).await else {
             return;
         };
+        if http.path.starts_with("/api/user/") {
+            let (status, body) = self.account_call(&http);
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            return;
+        }
+        let (path, request) = (http.path, http.body);
         let method = request["method"].as_str().unwrap();
         let params = &request["params"];
         let result = if path == "/kapi/bns" {
@@ -228,7 +329,15 @@ impl Backend {
     }
 }
 
-async fn read_rpc(stream: &mut TcpStream) -> Option<(String, Value)> {
+struct HttpRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    /// `Null` without a body.
+    body: Value,
+}
+
+async fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
     let mut received = Vec::new();
     loop {
         let mut buffer = [0u8; 8192];
@@ -241,18 +350,31 @@ async fn read_rpc(stream: &mut TcpStream) -> Option<(String, Value)> {
             continue;
         };
         let head = String::from_utf8_lossy(&received[..end]).to_string();
-        let length = head
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))?
-            .1
-            .trim()
-            .parse::<usize>()
-            .ok()?;
+        let header = |wanted: &str| {
+            head.lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.trim().to_string())
+        };
+        let length = match header("content-length") {
+            Some(length) => length.parse::<usize>().ok()?,
+            None => 0,
+        };
         if received.len() >= end + 4 + length {
-            let path = head.split_whitespace().nth(1)?.to_string();
-            let body = serde_json::from_slice(&received[end + 4..end + 4 + length]).ok()?;
-            return Some((path, body));
+            let mut request_line = head.split_whitespace();
+            let method = request_line.next()?.to_string();
+            let path = request_line.next()?.to_string();
+            let body = if length == 0 {
+                Value::Null
+            } else {
+                serde_json::from_slice(&received[end + 4..end + 4 + length]).ok()?
+            };
+            return Some(HttpRequest {
+                method,
+                path,
+                authorization: header("authorization"),
+                body,
+            });
         }
     }
 }
@@ -509,6 +631,7 @@ impl Rig {
                 sn_url: "https://sn.buckyos.ai/kapi/sn".to_string(),
                 bns_url: "https://bns.buckyos.ai/kapi/bns".to_string(),
                 access_token: TOKEN.to_string(),
+                relay_region: None,
             },
             domain,
             owner_mnemonic_words: None,
@@ -737,6 +860,96 @@ async fn default_hostname() {
         events,
         [&PUBLISHED[..], &["device.register", "zone.get_info"]].concat()
     );
+}
+
+fn saved_relay(rig: &Rig) -> String {
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(rig.root.path().join("etc/sn_zone_info.json")).unwrap(),
+    )
+    .unwrap();
+    saved["relay_sn"].as_str().unwrap().to_string()
+}
+
+fn assert_no_account_session(rig: &Rig, case: &str) {
+    for (path, content) in walk(rig.root.path()) {
+        assert!(!content.contains(ACCOUNT_SESSION), "{case}: {path}");
+    }
+}
+
+async fn a_chosen_region_moves_the_relay_before_the_node_registers() {
+    let rig = Rig::new().await;
+    rig.backend.give_relay("jp01.buckyos.io");
+    let mut request = rig.request("nat", &[], None).await;
+    request.sn.relay_region = Some("us".to_string());
+    let response = rig.commit(&request).await.unwrap();
+    assert_eq!(
+        response.relay_region,
+        Some(crate::sn_relay::RelayRegionOutcome {
+            region: "us".to_string(),
+            status: crate::sn_relay::RelayRegionStatus::Switched,
+            relay_sn: Some("us01.buckyos.io".to_string()),
+        })
+    );
+    rig.assert_activated("relay moved", &request, None);
+    assert_no_account_session(&rig, "relay moved");
+    assert_eq!(saved_relay(&rig), "us01.buckyos.io");
+    assert_eq!(
+        rig.backend.events(),
+        [
+            &PUBLISHED[..],
+            &[
+                "account.login",
+                "account.switch",
+                "account.logout",
+                "device.register",
+                "zone.get_info"
+            ],
+        ]
+        .concat()
+    );
+}
+
+async fn a_relay_in_the_chosen_region_stays() {
+    let rig = Rig::new().await;
+    rig.backend.give_relay("us01.buckyos.io");
+    let mut request = rig.request("nat", &[], None).await;
+    request.sn.relay_region = Some("us".to_string());
+    let response = rig.commit(&request).await.unwrap();
+    assert_eq!(
+        response.relay_region.map(|outcome| outcome.status),
+        Some(crate::sn_relay::RelayRegionStatus::Unchanged)
+    );
+    assert_eq!(saved_relay(&rig), "us01.buckyos.io");
+    assert_eq!(rig.backend.count("account.switch"), 0);
+    assert_eq!(rig.backend.count("account.logout"), 1);
+}
+
+async fn an_sn_without_the_account_api_still_activates() {
+    let rig = Rig::new().await;
+    let mut request = rig.request("nat", &[], None).await;
+    request.sn.relay_region = Some("us".to_string());
+    let response = rig.commit(&request).await.unwrap();
+    assert_eq!(
+        response.relay_region.map(|outcome| outcome.status),
+        Some(crate::sn_relay::RelayRegionStatus::Unavailable)
+    );
+    rig.assert_activated("no account API", &request, None);
+    assert_eq!(saved_relay(&rig), "relay.buckyos.ai");
+}
+
+async fn a_refused_account_login_keeps_the_relay() {
+    let rig = Rig::new().await;
+    rig.backend.give_relay("jp01.buckyos.io");
+    let mut request = rig.request("nat", &[], None).await;
+    request.sn.relay_region = Some("us".to_string());
+    request.system_settings.admin_password_hash = "another-hash".to_string();
+    let response = rig.commit(&request).await.unwrap();
+    assert_eq!(
+        response.relay_region.map(|outcome| outcome.status),
+        Some(crate::sn_relay::RelayRegionStatus::Failed)
+    );
+    rig.assert_activated("login refused", &request, None);
+    assert_eq!(saved_relay(&rig), "jp01.buckyos.io");
 }
 
 async fn sn_hosting_with_acme() {
@@ -1009,6 +1222,10 @@ async fn a_lost_credential_is_named() {
 async fn commit_active_end_to_end() {
     let mut cases = tokio::task::JoinSet::new();
     cases.spawn(default_hostname());
+    cases.spawn(a_chosen_region_moves_the_relay_before_the_node_registers());
+    cases.spawn(a_relay_in_the_chosen_region_stays());
+    cases.spawn(an_sn_without_the_account_api_still_activates());
+    cases.spawn(a_refused_account_login_keeps_the_relay());
     cases.spawn(sn_hosting_with_acme());
     cases.spawn(sn_hosting_again());
     cases.spawn(manual_with_an_uploaded_certificate());

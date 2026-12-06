@@ -310,6 +310,10 @@ pub struct SnCommitConfig {
     pub sn_url: String,
     pub bns_url: String,
     pub access_token: String,
+    /// The region whose relay the account should use. The account's relay is moved there before
+    /// this node registers; when it cannot be, it stays and the response says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_region: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -355,7 +359,7 @@ impl_redacted_debug!(WebOwnerMaterial { owner_public_jwk, evm_address });
 impl_redacted_debug!(DeviceKeyPair { public_key });
 impl_redacted_debug!(SignWebActiveDocumentsReq { prepared });
 impl_redacted_debug!(LocalSystemSettings { guest_access, enabled_features, host_account });
-impl_redacted_debug!(SnCommitConfig { sn_url, bns_url });
+impl_redacted_debug!(SnCommitConfig { sn_url, bns_url, relay_region });
 impl_redacted_debug!(CommitActiveReq { prepared, system_settings, sn, domain });
 impl_redacted_debug!(ApplyDomainRecordsReq { setup, provider, credential_id, confirm });
 
@@ -444,6 +448,8 @@ impl_from_secret_json!(InspectCertificateReq);
 pub struct CommitActiveResp {
     pub status: String,
     pub access_hostname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_region: Option<crate::sn_relay::RelayRegionOutcome>,
 }
 
 #[derive(Clone)]
@@ -962,6 +968,20 @@ impl ActiveServer {
             wait_for_device_authority(self.target.name_client(), &req).await?;
         }
 
+        // Before the node registers: from then on it is admitted by the relay it was given.
+        let relay_region = match req.sn.relay_region.as_deref() {
+            Some(region) => Some(
+                crate::sn_relay::apply_relay_region(
+                    self.target.sn_url.as_str(),
+                    req.owner_document.name.as_str(),
+                    req.system_settings.admin_password_hash.as_str(),
+                    region,
+                )
+                .await,
+            ),
+            None => None,
+        };
+
         let device_key_did = device_key_did_from_doc(&req.prepared.device_document)?;
         sn_client
             .register_device_online(build_sn_device_online_report(
@@ -1041,6 +1061,7 @@ impl ActiveServer {
         Ok(CommitActiveResp {
             status: "completed".to_string(),
             access_hostname: req.prepared.names.access_hostname,
+            relay_region,
         })
     }
 
@@ -1881,6 +1902,11 @@ fn validate_commit_request(
         return Err(RPCErrors::ReasonError(
             "SN access token and endpoints are required".to_string(),
         ));
+    }
+    if let Some(region) = req.sn.relay_region.as_deref() {
+        if !crate::sn_relay::is_region_id(region) {
+            return Err(RPCErrors::ReasonError(format!("invalid relay region {region:?}")));
+        }
     }
     validate_host_account(
         req.system_settings.host_account.as_str(),

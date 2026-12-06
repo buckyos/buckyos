@@ -21,13 +21,19 @@ import {
 } from "../../../active_lib";
 import { activeErrorOf, certificateUntrusted, checkItemsOf } from "../../domain";
 import { errorText, type ErrorText } from "../../errors";
-import { CheckItem, GatewayType, WizardData } from "../../types";
+import { CheckItem, GatewayType, RelayRegionOutcome, WizardData } from "../../types";
 import type { UpdateWizard } from "../ActiveWizard";
 import { UntrustedImpact } from "../domain/CertificatePanel";
 import CheckList from "../domain/CheckList";
 import { ErrorAlert, Lead, StatusLine, StepActions, mono } from "../ui";
 
-export type Activated = { accessHostname: string; zoneDid: string; activatedAt: number };
+export type Activated = {
+  accessHostname: string;
+  zoneDid: string;
+  activatedAt: number;
+  /** The relay the region chosen asked for, when one was asked for. */
+  relayRegion: RelayRegionOutcome | null;
+};
 
 type Props = {
   wizardData: WizardData;

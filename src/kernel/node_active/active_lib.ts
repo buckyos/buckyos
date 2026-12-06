@@ -22,6 +22,7 @@ import {
   RecordApplyResult,
   RecordPlan,
   RegionProbeStatus,
+  RelayRegionOutcome,
   SignedActiveDocuments,
   WebOwnerMaterial,
 } from "./src/types";
@@ -270,6 +271,9 @@ export async function registerWebOwner(params: {
   }
   return result;
 }
+
+/** The region decides which relay the account uses, so only these access routes have one. */
+export const regionMatters = (netId: NetId) => netId === "nat" || netId === "portmap";
 
 export async function startRegionProbe(force = false): Promise<RegionProbeStatus> {
   return (await activeRpc().call("start_region_probe", { force })) as RegionProbeStatus;
@@ -631,7 +635,7 @@ async function signActivation(data: ActiveWizzardData, key: string): Promise<Sig
 export async function activateNode(
   data: ActiveWizzardData,
   memo: { current: SignedActivation | null },
-): Promise<{ accessHostname: string; zoneDid: string }> {
+): Promise<{ accessHostname: string; zoneDid: string; relayRegion: RelayRegionOutcome | null }> {
   if (!data.owner_document) throw new Error("OwnerDocument is missing");
   if (data.use_self_domain && !customDomainReady(data)) {
     throw new ActiveError("domain_not_ready");
@@ -649,6 +653,8 @@ export async function activateNode(
   const { prepared, signed, adminPasswordHash } = memo.current;
   const accessToken = await acquireSnAccessToken(data, adminPasswordHash);
   const setup = deriveDomainSetup(data);
+  // Sent for an account that already has its relay too: the node moves it when it is elsewhere.
+  const relayRegion = regionMatters(prepared.topology.net_id) ? data.selected_region : null;
   const { credential_id, certificate_id, accept_warnings } = data.domain;
   const result = (await activeRpc().call("commit_active", {
     owner_document: data.owner_document,
@@ -666,6 +672,7 @@ export async function activateNode(
       sn_url: SN_API_URL,
       bns_url: SN_BNS_API_URL,
       access_token: accessToken,
+      ...(relayRegion ? { relay_region: relayRegion } : {}),
     },
     domain: setup
       ? {
@@ -678,8 +685,12 @@ export async function activateNode(
     ...(data.save_owner_mnemonic && !data.is_wallet_runtime && data.web_owner_material
       ? { owner_mnemonic_words: data.web_owner_material.mnemonic_words }
       : {}),
-  })) as { status: string; access_hostname: string };
+  })) as { status: string; access_hostname: string; relay_region?: RelayRegionOutcome };
   if (result.status !== "completed") throw new Error("Activation did not complete");
   memo.current = null;
-  return { accessHostname: result.access_hostname, zoneDid: prepared.names.zone_did };
+  return {
+    accessHostname: result.access_hostname,
+    zoneDid: prepared.names.zone_did,
+    relayRegion: result.relay_region ?? null,
+  };
 }

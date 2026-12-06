@@ -80,6 +80,13 @@ export interface ActiveNameMapping {
 
 export type NetId = "nat" | "wan_dyn" | "portmap" | "wan";
 
+/** What became of the region asked for at commit: the account's relay is moved there when it can be. */
+export type RelayRegionOutcome = {
+  region: string;
+  status: "unchanged" | "switched" | "unavailable" | "failed";
+  relay_sn?: string | null;
+};
+
 export interface GatewayTopology {
   net_id: NetId;
   rtcp_port: number;

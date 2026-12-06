@@ -219,7 +219,6 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
             evm_address: restored.material.evm_address,
             web_owner_material: restored.material,
             enabled_features: { llm_router: true },
-            selected_region: null,
           });
           onNext();
         }}

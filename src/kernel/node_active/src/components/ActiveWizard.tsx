@@ -34,7 +34,7 @@ const ActiveWizard = ({ isWalletRuntime, walletUser }: Props) => {
   const [wizardData, setWizardData] = useState<ActiveWizzardData | null>(null);
   const [activeStep, setActiveStep] = useState(0);
   const [activated, setActivated] = useState<Activated | null>(null);
-  const region = useRegionProbe(!isWalletRuntime);
+  const region = useRegionProbe(true);
   const signed = useRef<SignedActivation | null>(null);
   const walletInfoReady =
     !isWalletRuntime ||

@@ -58,7 +58,8 @@ const ResultStep = ({ wizardData, activated }: Props) => {
     message: "",
   });
   const monitor = useRef<ReturnType<typeof createStartupMonitor> | null>(null);
-  const { accessHostname, zoneDid, activatedAt } = activated;
+  const { accessHostname, zoneDid, activatedAt, relayRegion } = activated;
+  const relayKept = relayRegion?.status === "failed" || relayRegion?.status === "unavailable";
   const url = `https://${accessHostname}`;
   const loginUsername = wizardData.owner_document?.name || wizardData.sn_user_name?.trim() || "";
   const netId = deriveGatewayTopology(wizardData).net_id;
@@ -262,6 +263,13 @@ const ResultStep = ({ wizardData, activated }: Props) => {
   return (
     <Stack spacing={3} alignItems="center" data-phase={state.phase} sx={{ textAlign: "center", py: { xs: 1, sm: 2 } }}>
       {content()}
+      {relayKept && relayRegion ? (
+        <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 520 }}>
+          {t("result_relay_kept", {
+            region: t(`region_name_${relayRegion.region}`, { defaultValue: relayRegion.region }),
+          })}
+        </Typography>
+      ) : null}
       <Snackbar
         open={feedback.open}
         autoHideDuration={2500}

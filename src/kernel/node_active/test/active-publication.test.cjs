@@ -27,7 +27,12 @@ async function setup() {
     assemble_zone_document: () => ({ id: "zone" }),
     commit_active: (request) => {
       if (state.failCommit) throw new Error(state.failCommit);
-      return { status: "completed", access_hostname: request.prepared.names.access_hostname };
+      const region = request.sn.relay_region;
+      return {
+        status: "completed",
+        access_hostname: request.prepared.names.access_hostname,
+        ...(region ? { relay_region: { region, status: "switched", relay_sn: `${region}01.buckyos.io` } } : {}),
+      };
     },
     derive_web_owner_material: () => ({ mnemonic_words: ["w"], owner_public_jwk: jwk, evm_address: "0x1" }),
     load_owner_document: () => ({ owner_document: ownerDocument }),
@@ -121,7 +126,25 @@ test("the default domain is prepared, signed and committed without a domain", as
   assert.deepEqual(Object.keys(commit.system_settings).sort(), [
     "admin_password_hash", "enabled_features", "friend_passcode", "guest_access", "host_account",
   ]);
-  assert.deepEqual(plain(result), { accessHostname: "alice.web3.buckyos.ai", zoneDid: "did:bns:alice" });
+  assert.deepEqual(plain(result), {
+    accessHostname: "alice.web3.buckyos.ai",
+    zoneDid: "did:bns:alice",
+    relayRegion: null,
+  });
+  assert.equal("relay_region" in commit.sn, false);
+});
+
+test("the region chosen goes with the commit when the Zone uses a relay", async () => {
+  const { api, data, calls } = await setup();
+  const result = await api.activateNode({ ...data, selected_region: "us" }, { current: null });
+  assert.equal(calls.at(-1).request.sn.relay_region, "us");
+  assert.deepEqual(plain(result.relayRegion), { region: "us", status: "switched", relay_sn: "us01.buckyos.io" });
+
+  await api.activateNode(
+    { ...data, selected_region: "us", gatewy_type: "WAN", public_ips: ["203.0.113.7"] },
+    { current: null },
+  );
+  assert.equal("relay_region" in calls.at(-1).request.sn, false);
 });
 
 test("the mnemonic is committed only when the web user asks for it", async () => {

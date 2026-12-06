@@ -371,6 +371,7 @@ impl Account {
                 sn_url: "https://sn.buckyos.ai/kapi/sn".to_string(),
                 bns_url: "https://bns.buckyos.ai/kapi/bns".to_string(),
                 access_token: self.access_token.clone(),
+                relay_region: None,
             },
             domain,
             owner_mnemonic_words: None,

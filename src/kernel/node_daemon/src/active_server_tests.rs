@@ -124,6 +124,7 @@ fn commit_request(
             sn_url: "https://sn.example.com/kapi/sn/".to_string(),
             bns_url: "https://bns.example.com/kapi/bns".to_string(),
             access_token: "secret-access-token".to_string(),
+            relay_region: None,
         },
         domain,
         owner_mnemonic_words: None,
@@ -843,6 +844,21 @@ async fn the_domain_setup_must_match_the_documents() {
     validate_commit_request(&request, &active_service_config()).unwrap();
     request.domain = config(good);
     assert!(validate_commit_request(&request, &active_service_config()).is_err());
+}
+
+#[tokio::test]
+async fn a_relay_region_is_a_region_id() {
+    let (prepared, signed, key) = signed_documents(None, topology()).await;
+    let mut request = commit_request(&prepared, signed, &key, None);
+    request.sn.relay_region = Some("us-west".to_string());
+    validate_commit_request(&request, &active_service_config()).unwrap();
+    for invalid in ["", "US", "us west", "../us"] {
+        request.sn.relay_region = Some(invalid.to_string());
+        assert!(
+            validate_commit_request(&request, &active_service_config()).is_err(),
+            "{invalid}"
+        );
+    }
 }
 
 use crate::domain::testing::{FakeCertificates, TEST_TOKEN};
