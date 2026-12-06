@@ -65,6 +65,10 @@ pub struct AttachmentView {
     /// note (`delivery.transcript`), not something the speaker typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transcribed: bool,
+    /// Why this voice note has no transcript the session could get
+    /// (`delivery.untranscribed`, e.g. `no_speech_model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untranscribed: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -313,6 +317,7 @@ pub fn message_view(key: &str, at_ms: u64, m: &SessionMsg, agent_did: &str) -> M
             role: ref_role_name(item.role),
             voice: None,
             transcribed: false,
+            untranscribed: None,
         });
     }
     let mut text = msg.content.content.trim().to_string();
@@ -332,6 +337,8 @@ pub fn message_view(key: &str, at_ms: u64, m: &SessionMsg, agent_did: &str) -> M
         if text.is_empty() && !heard.is_empty() {
             text = heard.to_string();
             a.transcribed = true;
+        } else if text.is_empty() {
+            a.untranscribed = m.delivery.untranscribed.map(|u| u.as_str().to_string());
         }
     }
     let format = format
@@ -456,6 +463,9 @@ pub fn render_attachment_xml(a: &AttachmentView) -> String {
     if a.transcribed {
         attr(&mut s, "transcribed", "true");
     }
+    if let Some(why) = &a.untranscribed {
+        attr(&mut s, "untranscribed", why);
+    }
     attr(&mut s, "obj_id", &a.obj_id);
     if let Some(p) = &a.path {
         attr(&mut s, "path", p);
@@ -476,12 +486,20 @@ pub fn render_attachments_xml(list: &[AttachmentView]) -> String {
 }
 
 /// `audio`, or `voice message 0:04` for a voice note (`…, transcribed`
-/// when the message's text is what was heard in it).
+/// when the message's text is what was heard in it, `…, not transcribed:
+/// <why>` when the session cannot get its words either).
 pub(crate) fn media_label(a: &AttachmentView) -> String {
-    match (&a.voice, a.transcribed) {
-        (Some(length), true) => format!("voice message {length}, transcribed"),
-        (Some(length), false) => format!("voice message {length}"),
-        (None, _) => a.media.clone(),
+    match (&a.voice, a.transcribed, a.untranscribed.as_deref()) {
+        (Some(length), true, _) => format!("voice message {length}, transcribed"),
+        (Some(length), false, Some(why)) => {
+            let why = match why {
+                "no_speech_model" => "the Zone has no speech recognition model",
+                other => other,
+            };
+            format!("voice message {length}, not transcribed: {why}")
+        }
+        (Some(length), false, None) => format!("voice message {length}"),
+        (None, ..) => a.media.clone(),
     }
 }
 
@@ -830,6 +848,7 @@ mod tests {
             role: "input".into(),
             voice: None,
             transcribed: false,
+            untranscribed: None,
         }
     }
 
@@ -882,6 +901,25 @@ mod tests {
             ]
         );
         assert_eq!(heard.said(), "what is on today");
+
+        // The Zone has no speech recognition model: the session is told so,
+        // and a transcript, when there is one, wins.
+        let mut deaf = voice.clone();
+        deaf.delivery.untranscribed = Some(Untranscribed::NoSpeechModel);
+        let view = message_view("k", 1, &deaf, "did:bns:jarvis");
+        let a = &view.attachments[0];
+        assert_eq!((view.text.as_str(), a.untranscribed.as_deref()), ("", Some("no_speech_model")));
+        assert_eq!(
+            render_attachment_xml(a),
+            format!(r#"<attachment index="0" media="audio" name="voice-20261204-101500.webm" mime="audio/webm" voice="0:04" untranscribed="no_speech_model" obj_id="{obj_id}"/>"#)
+        );
+        assert_eq!(
+            render_attachments_list(&view.attachments),
+            format!("[0] voice-20261204-101500.webm (voice message 0:04, not transcribed: the Zone has no speech recognition model, obj_id={obj_id})")
+        );
+        deaf.delivery.transcript = Some("what is on today".into());
+        let view = message_view("k", 1, &deaf, "did:bns:jarvis");
+        assert_eq!((view.attachments[0].transcribed, view.attachments[0].untranscribed.as_deref()), (true, None));
 
         // Typed words are the message; a transcript never replaces them, and
         // it means nothing on a message that is no voice note.

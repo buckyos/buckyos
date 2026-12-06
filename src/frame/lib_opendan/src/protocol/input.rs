@@ -128,6 +128,26 @@ pub struct MsgDelivery {
     /// it before delivery. The recording stays the message's attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
+    /// Why the host delivered a voice note without its transcript, when the
+    /// session cannot get one either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untranscribed: Option<Untranscribed>,
+}
+
+/// Why a voice note has no transcript and the session cannot get one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Untranscribed {
+    /// No model of the Zone serves speech recognition (AICC `audio.asr`).
+    NoSpeechModel,
+}
+
+impl Untranscribed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Untranscribed::NoSpeechModel => "no_speech_model",
+        }
+    }
 }
 
 /// Why a group message reached the session.
@@ -149,6 +169,7 @@ impl MsgDelivery {
             && !self.context
             && self.trigger.is_none()
             && self.transcript.is_none()
+            && self.untranscribed.is_none()
     }
 }
 

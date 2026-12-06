@@ -390,6 +390,7 @@
 .aiws-prose .aiws-empty-doc::before, .aiws-prose.ProseMirror-focused .aiws-caret-empty::before { content: attr(data-placeholder); color: var(--cp-muted); opacity: 0.7; float: left; height: 0; pointer-events: none; }
 .aiws-richtext[data-editable='false'] .aiws-prose .aiws-empty-doc::before { content: none; }
 .aiws-prose a { color: var(--cp-accent); text-decoration: underline; }
+.aiws-flow .aiws-prose a[href] { cursor: pointer; }
 .aiws-prose .aiws-object-link { color: var(--cp-accent); border-bottom: 1px dashed var(--cp-accent); cursor: pointer; white-space: nowrap; }
 .aiws-prose .aiws-object-link::before { content: '↗ '; }
 .aiws-prose .aiws-embed { border-radius: 6px; padding: 4px 6px; margin: 6px -6px; white-space: normal; box-shadow: inset 0 0 0 1px transparent; transition: box-shadow 0.12s; }

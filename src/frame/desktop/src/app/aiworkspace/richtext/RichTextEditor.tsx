@@ -170,6 +170,7 @@ interface ViewExtras {
   onEscape: () => boolean
   /** Ctrl+Alt+M: annotate the selection, or the block around the caret. */
   onAnnotate: () => boolean
+  page: boolean
 }
 
 function buildView(
@@ -180,6 +181,7 @@ function buildView(
 ): { view: EditorView; dispose: () => void } {
   const schema = store.pmSchema
   const working = collab.working
+  const opensLink = (view: EditorView, event: MouseEvent) => !view.editable || event.ctrlKey || event.metaKey || (extras.page && !event.shiftKey && !event.altKey)
   const mapping: LoroNodeMapping = new Map()
   const doc = createNodeFromLoroObj(schema, (working as LoroDocType).getMap('doc'), mapping)
 
@@ -288,15 +290,14 @@ function buildView(
       },
     },
     handleClickOn: (view, _pos, node, _nodePos, event) => {
-      if (node.type.name !== 'object_link') return false
-      // while editing, a plain click places the caret; Ctrl/Cmd+click opens the linked object (read-only: a plain click opens it)
-      if (view.editable && !(event.ctrlKey || event.metaKey)) return false
+      // editing on a canvas, a plain click places the caret and Ctrl/Cmd+click opens a link; on a page (always editing) and read-only, a plain click opens it
+      if (node.type.name !== 'object_link' || !opensLink(view, event)) return false
       onOpenEntity(String((node.attrs.ref as Reference).entity_id))
       return true
     },
     handleClick: (view, _pos, event) => {
       const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-      if (!link || !view.dom.contains(link) || !view.editable || !(event.ctrlKey || event.metaKey)) return false
+      if (!link || !view.dom.contains(link) || !view.editable || !opensLink(view, event)) return false
       openLink({ openEntity: onOpenEntity }, link.getAttribute('href') ?? '')
       return true
     },
@@ -393,6 +394,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
   const store = useStore()
   const { t } = useAiwsText()
   const flow = useFlowBlock()
+  const page = flow !== null
   const hostRef = useRef<HTMLDivElement>(null)
   const [root, bindRoot] = useState<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -492,6 +494,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       onFocusChange: () => window.setTimeout(follow, 0),
       onEscape: () => escapeHolder.get('f')?.() ?? false,
       onAnnotate: () => escapeHolder.get('a')?.() ?? false,
+      page,
     })
     viewRef.current = result.view
     return () => {
@@ -499,7 +502,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       setBuilt(null)
       result.dispose()
     }
-  }, [store, collab, slashKeys, docEvents, codec, escapeHolder])
+  }, [store, collab, slashKeys, docEvents, codec, escapeHolder, page])
 
   useEffect(() => {
     if (!built || built.view.isDestroyed || !intent || !intentKey) return

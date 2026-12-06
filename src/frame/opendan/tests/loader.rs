@@ -31,7 +31,7 @@ use opendan::loader::{Loader, LoaderEnv, SpecRef};
 use opendan::records::{self, AgentRecords, LocalRecords};
 use opendan::service::{Access, SERVICE_PATH, WEB_API_PATH};
 use opendan::tasks::{NewTask, TaskService, TaskView};
-use opendan::ui::{MailService, SpeechService};
+use opendan::ui::{MailService, SpeechError, SpeechService};
 use serde_json::{json, Value};
 
 #[cfg(unix)]
@@ -303,16 +303,21 @@ impl MailService for Mail {
 struct Speech {
     /// What is heard in a recording (by its id); any other recording fails.
     says: Mutex<std::collections::BTreeMap<String, String>>,
+    /// The Zone has no speech recognition model.
+    no_model: AtomicBool,
     calls: AtomicUsize,
 }
 
 #[async_trait]
 impl SpeechService for Speech {
-    async fn transcribe(&self, recording: &ObjId, _trace: &str) -> Result<Option<String>, String> {
+    async fn transcribe(&self, recording: &ObjId, _trace: &str) -> Result<Option<String>, SpeechError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.no_model.load(Ordering::SeqCst) {
+            return Err(SpeechError::NoModel("no connected model serves audio.asr".into()));
+        }
         match self.says.lock().unwrap().get(&recording.to_string()) {
             Some(heard) => Ok(Some(heard.clone())),
-            None => Err("speech recognition is not available".into()),
+            None => Err(SpeechError::Failed("speech recognition is not available".into())),
         }
     }
 }
@@ -1755,6 +1760,20 @@ async fn a_voice_note_reaches_its_session_as_what_was_said() {
     w.mail.deliver(&session, chat(BOB, "typed"));
     until("the typed message is answered", || w.mail.sent().len() == 3).await;
     assert_eq!(w.speech.calls.load(Ordering::SeqCst), 2);
+
+    // No speech recognition model in the Zone: the session is told why.
+    w.speech.no_model.store(true, Ordering::SeqCst);
+    let deaf = format!("cyfile:{}", "e5".repeat(32));
+    w.mail.deliver(&session, voice(BOB, &deaf));
+    until("the untranscribed note is answered", || w.mail.sent().len() == 4).await;
+    let reply = w.mail.sent()[3].1.content.content.clone();
+    assert!(
+        reply.contains(&format!(
+            "[voice message 0:04, not transcribed: the Zone has no speech recognition model -> {deaf}]"
+        )),
+        "{reply}"
+    );
+    assert_eq!(w.speech.calls.load(Ordering::SeqCst), 3);
     assert_eq!(w.mail.unread(), 0);
     loader.shutdown().await;
 }

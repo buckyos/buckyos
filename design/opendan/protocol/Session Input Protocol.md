@@ -70,6 +70,7 @@ CLI：`post <sid> --json <file | ->` 接受逻辑记录（`schema`、`from`、`a
 | 附件 | `content.refs` 的 `DataObj`（有 ObjId）；本机文件先登记进 NamedStore |
 | `delivery` | 各字段 ≤ 256 字节；未知字段忽略 |
 | `delivery.transcript` | 语音消息（meta 有 `voice.duration_ms` 大于 0、正文为空、只有一个 `DataObj`）里说的话，由宿主在投递前做语音识别得到；≤ 32 KiB。录音仍是这条消息的附件，`msg` 不变（key 仍是它的 ObjId）。没有它时 Session 只拿到录音 |
+| `delivery.untranscribed` | 语音消息没有转写、Session 自己也拿不到转写时的原因；目前只有 `no_speech_model`：Zone 没有能做语音识别（AICC `audio.asr`）的模型。有 `transcript` 时不写 |
 | `delivery.context` | 为 `true` 时这条消息只是会话里较早的消息，作为其后输入的资料（如群聊请求附带的群上下文）：它不单独组成批次、不构成请求，说话人照常保留；缺省 `false`，不输出 |
 
 构造 helper（只做构造，不引入新的线格式）：`text_msg(from, agent, text)`（`kind = chat`，带 `created_at_ms` 与 `nonce`）、`attach(msg, obj_id, name)`、`reply_to(msg, target)`、`PostedInput::msg(poster, msg, delivery)`（校验并以 ObjId 为 key）。
@@ -219,7 +220,7 @@ AiMessage{role: user}              恢复、接手、压缩都从快照与 workl
 | `title` | `content.title` | 非空时 |
 | `time` | `created_at_ms`，缺省取信封 `at_ms` | UTC RFC 3339，`Z` 后缀，秒精度 |
 | 正文 | `content.content`（trim） | 转义 `& < >`；非空时独占一行。正文只是 `[attachment]` 等占位词且有附件时置空。语音消息正文为空且有 `delivery.transcript` 时，正文取转写文字 |
-| `<attachment index media name mime voice transcribed obj_id path role/>` | `content.refs` 的 `DataObj` | 每个一行，按数组顺序编号；`media` / `mime` 由 label、uri_hint、消息 format 推断；`voice` 仅语音消息输出，值是时长 `m:ss`（消息 meta 的 `voice.duration_ms` 大于 0 且只有一个 `DataObj`，即 MessageHub 的语音条）：此时 `media` 固定为 `audio`，`mime` 的 `video/` 换成 `audio/`（录音的 `.webm` 没有画面）；正文取自 `delivery.transcript` 时再输出 `transcribed="true"`；`path` 仅在宿主已有可读映射时输出；`role` 仅非 `input` 时 |
+| `<attachment index media name mime voice transcribed untranscribed obj_id path role/>` | `content.refs` 的 `DataObj` | 每个一行，按数组顺序编号；`media` / `mime` 由 label、uri_hint、消息 format 推断；`voice` 仅语音消息输出，值是时长 `m:ss`（消息 meta 的 `voice.duration_ms` 大于 0 且只有一个 `DataObj`，即 MessageHub 的语音条）：此时 `media` 固定为 `audio`，`mime` 的 `video/` 换成 `audio/`（录音的 `.webm` 没有画面）；正文取自 `delivery.transcript` 时再输出 `transcribed="true"`，没有转写而有 `delivery.untranscribed` 时输出 `untranscribed="<原因>"`；`path` 仅在宿主已有可读映射时输出；`role` 仅非 `input` 时 |
 | `<event key subscription source event seq data_ref terminal>` | AgentEvent | `source` 为 `kind:id`；正文是转义后的 `summary`；可选属性缺省不输出 |
 | `<<task_result task call_id status>>` … `<</task_result>>` | Runner 合成的 task 结束（`source.kind = task` 且没有 `subscription_id`，§9） | 不用 `<event>`：独立块，块标签各占一行；`task` 为 task id，`call_id` 有值才输出，`status` 为事件名（`finished`，含失败，成败看正文；状态查不到时 `unknown`）；正文是 task 的结果，原样输出（不转义） |
 
@@ -293,7 +294,7 @@ AiMessage{role: user}              恢复、接手、压缩都从快照与 workl
 - **只显示变化的行**：`state.background_shown` 记录每个 key 上次显示时的内容摘要；摘要变了才显示。`time` 行另按 5 秒粒度：距上次显示不足 `BACKGROUND_TIME_STEP_MS = 5000` 且时区未变时不显示。本批候选里没有的 key 从记录中删除（再出现时重新显示）。所有行都没有变化时整个 `<<background_context>>` 块省略。
 - 新记录随批次 receipt 提交（`extra.background`，见 §7），恢复时与 receipt 一起应用；显示了哪些半订阅版本仍记在 receipt 的 `events` 里。只有输入消息里实际出现的行才记为已显示（§6.6）。
 - **Memory 线索**不走 `background_shown`（`memory:unavailable` 除外）：每个有新输入的批次（UI 与 Work，首批包括在内）先让 topic 的 tag 按时间衰减，再经 Memory 门面召回与观察——UI 以标题、本批消息正文与有效 tag 召回，Work 只在首批以标题和目标召回，此后只观察快照之后的变化（含已读认知的修订）；两路候选合并去重后按同批预算分配（UI 8 条、Work 4 条，有效性变化优先）。去重与“已显示”记在 Session 的观察状态里（`state.memory`），随 receipt 的 `extra.memory` 提交；只有出现在输入里的线索记为已显示，其余留待下一批。召回失败只出 `memory:unavailable` 一行，不推进观察进度。
-- **消息**：一对一时只写原文，不写 key / from / time；附件每个一行 `[attachment <media> "<name>" -> <path 或 ObjId>]`，语音消息是 `[voice message <m:ss> -> <path 或 ObjId>]`：宿主已转写时写成 `[voice message <m:ss>, transcribed -> …]`，它上面那行正文就是转写文字，Agent 直接当作发言人写的话处理，觉得文字对不上对话时再对录音跑 `llm_understand_media`；没有转写时 Agent 自己用 `speech_to_text` 取文字；回复 / 编辑等关系有才写一行（`(replying to <ObjId>)`）。一个批次有多条消息时每条前加一行 `[<发言人> <本地时间 HH:MM:SS>]`。**群聊**保留 §6.2 的 `<msg>` 元素（发言人与 `context="true"` 是群聊语义的根本），与事件一起放在 `<<inputs>>` 里。
+- **消息**：一对一时只写原文，不写 key / from / time；附件每个一行 `[attachment <media> "<name>" -> <path 或 ObjId>]`，语音消息是 `[voice message <m:ss> -> <path 或 ObjId>]`：宿主已转写时写成 `[voice message <m:ss>, transcribed -> …]`，它上面那行正文就是转写文字，Agent 直接当作发言人写的话处理，觉得文字对不上对话时再对录音跑 `llm_understand_media`；没有转写时 Agent 自己用 `speech_to_text` 取文字；宿主因 Zone 没有语音识别模型而没转写时写成 `[voice message <m:ss>, not transcribed: the Zone has no speech recognition model -> …]`，`speech_to_text` 取不到，Agent 只对录音跑一次 `llm_understand_media`（Zone 的媒体模型自己能听时才有结果），还不行就告诉用户到 AI Center 添加能做语音识别的 Provider，不猜内容；回复 / 编辑等关系有才写一行（`(replying to <ObjId>)`）。一个批次有多条消息时每条前加一行 `[<发言人> <本地时间 HH:MM:SS>]`。**群聊**保留 §6.2 的 `<msg>` 元素（发言人与 `context="true"` 是群聊语义的根本），与事件一起放在 `<<inputs>>` 里。
 - **事件**：保留 `<event>` 元素（属性是用 CLI 回查的依据），放在 `<<inputs>> … <</inputs>>` 中、消息原文之前；子 Session 事件的摘要对 UI 父 Session 只有一行，不附 `report:`，结束时末尾附 `— read: agent-session read-session <sid> --report`。
 - 交接块（`<context_switch>` 等）与 TodoList 视图有时照旧放在最前。自定义模板可用 `background`（行数组）与 `background_context`（整块文本）。
 
@@ -340,7 +341,7 @@ bridge 只转换来源并可靠投递（先 `post`，成功后再确认上游；
 
 **msg bridge**（`bridge/msg.rs::route_msg_record`，纯函数）：MsgObject 原样上总线，只做过滤、分流和补 `delivery`。按顺序：记录发送者与 `msg.from` 不一致 → 丢弃；群邀请通知、Agent 自己的群消息回显 → 丢弃；正文 / refs / machine 全空 → 丢弃；`relates_to.rel = reaction` → 丢弃；发送者身份（`record.ingress.extra.principal_did`，没有时 `record.from`）不是 Agent 的 Owner → 丢弃（推理之前过滤，正文里的名字或声明不算）；群消息在宿主不允许群聊时、或 `mentions.dids` 不含 Agent DID 时 → 丢弃；纯文本且匹配已登记斜杠命令 → 映射到 Session 控制的命令投递 `control`（`/stop` → `stop`，key `ctl:<ObjId>`），其它已登记命令由应用自行处理；其余（含 `edit` / `redact`）原样投递。Session 不解析正文：未被识别的斜杠文本就是普通消息。`context_msg_record` 把同一会话里较早的记录（任何人的，Agent 自己的除外）转成 `delivery.context = true` 的上下文消息，供宿主随请求一起投递。
 
-**语音消息的转写**（宿主，OpenDAN 的 `ui.rs`）：`route_msg_record` 给出 `Deliver` 后、投递之前，宿主对语音消息（`voice_note(msg)`）调一次 AICC `audio.asr`，把文字写进 `delivery.transcript`。桥仍是纯函数、`msg` 不改。只转写会开始一轮的消息，随群请求带上的上下文消息不转写。等待上限 60 秒；失败、超时、没听到字或文字超过 32 KiB 时不带转写投递，Session 按没有转写的语音消息处理。同一条消息只转写一次：因队列满而留在收件箱的记录，下次扫描用已有的结果。
+**语音消息的转写**（宿主，OpenDAN 的 `ui.rs`）：`route_msg_record` 给出 `Deliver` 后、投递之前，宿主对语音消息（`voice_note(msg)`）调一次 AICC `audio.asr`，把文字写进 `delivery.transcript`。桥仍是纯函数、`msg` 不改。只转写会开始一轮的消息，随群请求带上的上下文消息不转写。等待上限 60 秒；失败、超时、没听到字或文字超过 32 KiB 时不带转写投递，Session 按没有转写的语音消息处理。`route.resolve` 因 AICC 没有能做 `audio.asr` 的模型而失败（错误码 `no_candidate_model`）时，再写 `delivery.untranscribed: "no_speech_model"`，让 Session 知道原因、不再反复试。同一条消息只转写一次：因队列满而留在收件箱的记录，下次扫描用已有的结果。
 
 **task bridge**（`bridge/task.rs::task_event`）：把 task 状态映射成 `AgentEvent{source: task:<task_id>}`（`updated` / `finished` / `unknown`，终态 `terminal = true`）。通知只加速检查，task 状态 API 才是权威来源。
 

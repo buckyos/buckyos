@@ -150,6 +150,7 @@ fn delivery(record: &MsgRecord, ctx: &MsgBridgeCtx) -> MsgDelivery {
         context: false,
         trigger: None,
         transcript: None,
+        untranscribed: None,
     }
 }
 

@@ -1011,5 +1011,13 @@ mod tests {
             line(&msg, Some("what is on today")),
             format!("what is on today\n[voice message 1:15, transcribed -> {obj_id}]")
         );
+        // No speech recognition model in the Zone: the line says so.
+        let delivery = MsgDelivery { untranscribed: Some(Untranscribed::NoSpeechModel), ..Default::default() };
+        let m = SessionMsg { msg: msg.clone(), delivery };
+        let item = InputItem::Msg(message_view("k", 1, &m, "did:bns:jarvis"));
+        assert_eq!(
+            chat_inputs(&InputView::new("on_input", 1, vec![item]), false, None),
+            format!("[voice message 1:15, not transcribed: the Zone has no speech recognition model -> {obj_id}]")
+        );
     }
 }

@@ -79,7 +79,37 @@ pub trait MailService: Send + Sync {
 pub trait SpeechService: Send + Sync {
     /// What is said in `recording`; `None` when no words were heard.
     /// `trace`: the message the recording came with, for the usage record.
-    async fn transcribe(&self, recording: &ndn_lib::ObjId, trace: &str) -> Result<Option<String>, String>;
+    async fn transcribe(&self, recording: &ndn_lib::ObjId, trace: &str) -> Result<Option<String>, SpeechError>;
+}
+
+/// Why speech recognition gave no words.
+#[derive(Debug, Clone)]
+pub enum SpeechError {
+    /// No model of the Zone serves speech recognition: the session cannot
+    /// listen either.
+    NoModel(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for SpeechError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpeechError::NoModel(e) | SpeechError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<String> for SpeechError {
+    fn from(e: String) -> Self {
+        SpeechError::Failed(e)
+    }
+}
+
+/// What the host made of a voice note before delivery.
+#[derive(Debug, Clone, Default)]
+struct Hearing {
+    transcript: Option<String>,
+    untranscribed: Option<Untranscribed>,
 }
 
 /// The zone's AICC (`audio.asr`), as this process's app.
@@ -87,7 +117,7 @@ pub struct ZoneSpeechService;
 
 #[async_trait]
 impl SpeechService for ZoneSpeechService {
-    async fn transcribe(&self, recording: &ndn_lib::ObjId, trace: &str) -> Result<Option<String>, String> {
+    async fn transcribe(&self, recording: &ndn_lib::ObjId, trace: &str) -> Result<Option<String>, SpeechError> {
         let client = buckyos_api::get_buckyos_api_runtime()
             .map_err(|e| e.to_string())?
             .get_aicc_client()
@@ -99,7 +129,13 @@ impl SpeechService for ZoneSpeechService {
                 buckyos_api::ai_methods::AUDIO_ASR,
             ))
             .await
-            .map_err(|e| format!("route.resolve audio.asr: {e}"))?
+            .map_err(|e| {
+                let text = format!("route.resolve audio.asr: {e}");
+                match buckyos_api::AiccError::from_krpc_error(&e).map(|a| a.code) {
+                    Some(buckyos_api::AiccErrorCode::NoCandidateModel) => SpeechError::NoModel(text),
+                    _ => SpeechError::Failed(text),
+                }
+            })?
             .selected_exact_model;
         let mut request = buckyos_api::AudioSpeechRecognitionRequest::new(
             model,
@@ -131,10 +167,11 @@ impl SpeechService for ZoneSpeechService {
                     .as_ref()
                     .and_then(|e| serde_json::to_string(e).ok())
                     .unwrap_or_default()
-            )),
+            )
+            .into()),
             // A voice note is answered now or by the session itself.
             buckyos_api::AiMethodStatus::Running => {
-                Err(format!("audio.asr went on as task {}", response.task_id))
+                Err(format!("audio.asr went on as task {}", response.task_id).into())
             }
         }
     }
@@ -578,7 +615,7 @@ pub struct UiModule {
     speech: Option<Arc<dyn SpeechService>>,
     /// What was heard in the voice notes not posted yet (message key →
     /// transcript): a record held at a full queue is transcribed once.
-    heard: Mutex<BTreeMap<String, Option<String>>>,
+    heard: Mutex<BTreeMap<String, Hearing>>,
     pub channels: Arc<dyn InputChannelFactory>,
     pub supervisor: Arc<Supervisor>,
     /// Where session directories are created.
@@ -1134,28 +1171,39 @@ impl UiModule {
     }
 
     /// What speech recognition hears in the voice note `msg`, asked once per
-    /// message. `None`: no voice note, no words, or no transcript in time —
-    /// the session gets the recording alone and can listen itself.
-    async fn transcript(&self, msg: &MsgObject, key: &str) -> Option<String> {
-        let speech = self.speech.as_ref()?;
+    /// message. No transcript: no voice note, no words, or none in time — the
+    /// session gets the recording alone and can listen itself, unless the
+    /// Zone has no speech recognition model, which the session is told.
+    async fn hearing(&self, msg: &MsgObject, key: &str) -> Hearing {
+        let Some(speech) = self.speech.as_ref() else {
+            return Hearing::default();
+        };
         if !msg.content.content.trim().is_empty() {
-            return None;
+            return Hearing::default();
         }
-        let (recording, _) = voice_note(msg)?;
+        let Some((recording, _)) = voice_note(msg) else {
+            return Hearing::default();
+        };
         if let Some(known) = self.heard.lock().expect("heard").get(key) {
             return known.clone();
         }
         let heard = match tokio::time::timeout(TRANSCRIBE_WAIT, speech.transcribe(recording, key)).await {
-            Ok(Ok(text)) => text
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty() && t.len() <= MAX_TRANSCRIPT_BYTES),
+            Ok(Ok(text)) => Hearing {
+                transcript: text
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty() && t.len() <= MAX_TRANSCRIPT_BYTES),
+                untranscribed: None,
+            },
             Ok(Err(e)) => {
                 log::warn!("ui: voice note {key} was not transcribed: {e}");
-                None
+                Hearing {
+                    transcript: None,
+                    untranscribed: matches!(e, SpeechError::NoModel(_)).then_some(Untranscribed::NoSpeechModel),
+                }
             }
             Err(_) => {
                 log::warn!("ui: voice note {key} was not transcribed in {TRANSCRIBE_WAIT:?}");
-                None
+                Hearing::default()
             }
         };
         let mut known = self.heard.lock().expect("heard");
@@ -1265,7 +1313,9 @@ impl UiModule {
             let key = msg_key(&msg);
             let mut output = route_msg_record(&record, &msg, &ctx);
             if let MsgBridgeOutput::Deliver { delivery } = &mut output {
-                delivery.transcript = self.transcript(&msg, &key).await;
+                let hearing = self.hearing(&msg, &key).await;
+                delivery.transcript = hearing.transcript;
+                delivery.untranscribed = hearing.untranscribed;
             }
             let posted = match &output {
                 MsgBridgeOutput::Drop { reason } => {
