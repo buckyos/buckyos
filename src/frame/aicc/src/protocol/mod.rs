@@ -129,7 +129,9 @@ pub(crate) use self::{
     claude_messages::CLAUDE_MESSAGES_ADAPTER_ID,
     chat_completions_dialects::LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
     gemini::GEMINI_ADAPTER_ID,
-    gemini_generate_content::GEMINI_GENERATE_CONTENT_ADAPTER_ID,
+    gemini_generate_content::{
+        GEMINI_GENERATE_CONTENT_ADAPTER_ID, GEMINI_GENERATE_CONTENT_OPERATION_ID,
+    },
     minimax_media::MINIMAX_MEDIA_ADAPTER_ID, provider_state::bind_provider_state_source,
 };
 pub(crate) use result::{

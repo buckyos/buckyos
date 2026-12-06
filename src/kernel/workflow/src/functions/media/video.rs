@@ -1,4 +1,4 @@
-use super::{function, resource_limit, tool_output_error, tools, EXTRACT_AUDIO, EXTRACT_FRAMES, STDOUT_LIMIT};
+use super::{function_revised, resource_limit, tool_output_error, tools, EXTRACT_AUDIO, EXTRACT_FRAMES, STDOUT_LIMIT};
 use crate::native::{param_str, param_u64, ExecutionLane, NativeContext, NativeFunction, NativeOutcome, ToolInput, MEDIA_FORMAT_WHITELIST};
 use async_trait::async_trait;
 use buckyos_api::{error_codes, FunctionObject, ThunkExecutionError};
@@ -49,8 +49,10 @@ pub fn parse_ffprobe(text: &str) -> Result<VideoInfo, ThunkExecutionError> {
     for stream in value.get("streams").and_then(Value::as_array).into_iter().flatten() {
         let codec_type = stream.get("codec_type").and_then(Value::as_str).unwrap_or("");
         let codec = stream.get("codec_name").and_then(Value::as_str).map(str::to_string);
+        // Cover art of a recording is a one-picture "video" stream: not a video.
+        let attached_pic = stream.pointer("/disposition/attached_pic").and_then(Value::as_u64) == Some(1);
         match codec_type {
-            "video" if info.video_codec.is_none() => {
+            "video" if info.video_codec.is_none() && !attached_pic => {
                 info.video_codec = codec;
                 info.width = stream.get("width").and_then(Value::as_u64).and_then(|w| u32::try_from(w).ok());
                 info.height = stream.get("height").and_then(Value::as_u64).and_then(|h| u32::try_from(h).ok());
@@ -67,9 +69,13 @@ pub fn parse_ffprobe(text: &str) -> Result<VideoInfo, ThunkExecutionError> {
     Ok(info)
 }
 
+/// Revision of the functions whose results changed with the segmented
+/// strategy and with cover art no longer counting as a video stream.
+pub(crate) const VIDEO_REVISION: &str = "impl-4";
+
 /// How ffmpeg and ffprobe open an input: only the demuxers and protocols the media
 /// functions need, so what a file says cannot make the tool reach anything else.
-fn input_args(input: &ToolInput) -> Vec<String> {
+pub(crate) fn input_args(input: &ToolInput) -> Vec<String> {
     vec![
         "-format_whitelist".to_string(),
         MEDIA_FORMAT_WHITELIST.to_string(),
@@ -108,9 +114,32 @@ pub fn uniform_timestamps(duration_ms: u64, n: u32) -> Vec<u64> {
     (0..n).map(|i| (duration_ms * (2 * i + 1)) / (2 * n)).collect()
 }
 
+/// Segmented sample times: the video cut into `segment_ms` stretches, each
+/// sampled at the midpoints of `per_segment` equal slices. Returns
+/// `(segment number from 1, time_ms)`.
+pub fn segmented_timestamps(duration_ms: u64, segment_ms: u64, per_segment: u32) -> Vec<(u32, u64)> {
+    if duration_ms == 0 || segment_ms == 0 || per_segment == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut start = 0u64;
+    let mut segment = 1u32;
+    while start < duration_ms {
+        let end = (start + segment_ms).min(duration_ms);
+        for t in uniform_timestamps(end - start, per_segment) {
+            out.push((segment, start + t));
+        }
+        start = end;
+        segment += 1;
+    }
+    out.dedup_by_key(|(_, t)| *t);
+    out
+}
+
 pub fn extract_frames_function_object() -> FunctionObject {
-    function(
+    function_revised(
         EXTRACT_FRAMES,
+        VIDEO_REVISION,
         true,
         &["content_id"],
         json!({
@@ -119,10 +148,12 @@ pub fn extract_frames_function_object() -> FunctionObject {
             "additionalProperties": false,
             "properties": {
                 "content_id": {"type": "string"},
-                "strategy": {"type": "string", "enum": ["uniform"]},
+                "strategy": {"type": "string", "enum": ["uniform", "segmented"]},
                 "max_frames": {"type": "integer", "minimum": 1},
                 "frame_max_edge": {"type": "integer", "minimum": 1},
-                "max_duration_ms": {"type": "integer", "minimum": 1}
+                "max_duration_ms": {"type": "integer", "minimum": 1},
+                "segment_ms": {"type": "integer", "minimum": 1000},
+                "frames_per_segment": {"type": "integer", "minimum": 1}
             }
         }),
         "media.frames",
@@ -136,6 +167,7 @@ pub fn extract_frames_function_object() -> FunctionObject {
                     "properties": {
                         "index": {"type": "integer"},
                         "time_ms": {"type": "integer"},
+                        "segment": {"type": "integer"},
                         "image_obj_id": {"type": "string"},
                         "width": {"type": "integer"},
                         "height": {"type": "integer"},
@@ -172,7 +204,17 @@ impl NativeFunction for ExtractFrames {
     async fn invoke(&self, ctx: &NativeContext, params: &Value) -> Result<NativeOutcome, ThunkExecutionError> {
         ctx.require_tools(Self::TOOLS)?;
         let content_id = param_str(params, "content_id")?;
-        let max_frames = u32::try_from(param_u64(params, "max_frames")?).unwrap_or(u32::MAX).min(ctx.limits.max_frames);
+        let strategy = param_str(params, "strategy")?;
+        let requested_frames = u32::try_from(param_u64(params, "max_frames")?).unwrap_or(u32::MAX);
+        let max_frames = requested_frames.min(ctx.limits.max_frames);
+        let segmented = match strategy {
+            "uniform" => None,
+            "segmented" => Some((
+                param_u64(params, "segment_ms")?,
+                u32::try_from(param_u64(params, "frames_per_segment")?).unwrap_or(u32::MAX),
+            )),
+            other => return Err(crate::native::invalid_params(format!("unknown strategy `{other}`"))),
+        };
         let frame_max_edge = u32::try_from(param_u64(params, "frame_max_edge")?).unwrap_or(u32::MAX);
         let max_duration_ms = param_u64(params, "max_duration_ms")?;
         let input = ctx.open_tool_input(content_id, "input.video").await?;
@@ -188,9 +230,26 @@ impl NativeFunction for ExtractFrames {
         }
         let ffmpeg = ctx.tool_path(tools::FFMPEG)?;
         let filter = scale_filter(frame_max_edge);
+        let samples: Vec<(Option<u32>, u64)> = match segmented {
+            None => uniform_timestamps(info.duration_ms, max_frames).into_iter().map(|t| (None, t)).collect(),
+            Some((segment_ms, per_segment)) => {
+                let samples = segmented_timestamps(info.duration_ms, segment_ms, per_segment);
+                if samples.len() as u64 > u64::from(max_frames) {
+                    return Err(resource_limit(
+                        format!(
+                            "{} frames ({} ms in {segment_ms} ms segments, {per_segment} each) exceed the limit of {max_frames} frames",
+                            samples.len(),
+                            info.duration_ms
+                        ),
+                        json!({"frames": samples.len(), "max_frames": max_frames, "duration_ms": info.duration_ms}),
+                    ));
+                }
+                samples.into_iter().map(|(segment, t)| (Some(segment), t)).collect()
+            }
+        };
         let mut frames = Vec::new();
         let mut cacheable = true;
-        for (index, time_ms) in uniform_timestamps(info.duration_ms, max_frames).into_iter().enumerate() {
+        for (index, (segment, time_ms)) in samples.into_iter().enumerate() {
             ctx.check_cancelled()?;
             let output = ctx.temp_dir.join(format!("frame-{index}.jpg"));
             let mut args = vec![
@@ -229,16 +288,21 @@ impl NativeFunction for ExtractFrames {
                 Err(tool_output_error(&out, &format!("frame {index} at {time_ms} ms failed")).retryable())
             };
             let _ = tokio::fs::remove_file(&output).await;
-            match result {
-                Ok((id, w, h)) => frames.push(json!({"index": index, "time_ms": time_ms, "image_obj_id": id, "width": w, "height": h, "status": "ok"})),
+            let entry = match result {
+                Ok((id, w, h)) => json!({"index": index, "time_ms": time_ms, "image_obj_id": id, "width": w, "height": h, "status": "ok"}),
                 Err(err) if matches!(err.code.as_str(), error_codes::CANCELLED | error_codes::TIMEOUT | error_codes::INTERNAL) => return Err(err),
                 Err(err) => {
                     if err.retryable {
                         cacheable = false;
                     }
-                    frames.push(json!({"index": index, "time_ms": time_ms, "status": "failed", "error": {"code": err.code, "message": err.message, "retryable": err.retryable}}));
+                    json!({"index": index, "time_ms": time_ms, "status": "failed", "error": {"code": err.code, "message": err.message, "retryable": err.retryable}})
                 }
+            };
+            let mut entry = entry;
+            if let Some(segment) = segment {
+                entry["segment"] = json!(segment);
             }
+            frames.push(entry);
         }
         let refs = frames
             .iter()
@@ -250,8 +314,9 @@ impl NativeFunction for ExtractFrames {
 }
 
 pub fn extract_audio_function_object() -> FunctionObject {
-    function(
+    function_revised(
         EXTRACT_AUDIO,
+        VIDEO_REVISION,
         true,
         &["content_id"],
         json!({

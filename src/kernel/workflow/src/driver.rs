@@ -1,7 +1,14 @@
 //! Background run driver (TODO T1c): RPC handlers only enqueue work; this
 //! component ticks runs off the request path, consumes execution receipts
 //! from the runner and finalizes terminal runs (ensure slot).
+//!
+//! Direct calls (`service::` / `http::` / `appservice::` steps) are made
+//! here, outside the run's lock: a tick only records them, the driver makes
+//! them once it lets go of the run and applies each result like a receipt.
+//! Reading or cancelling a run never waits for a Provider.
 
+use crate::orchestrator::DirectCallResult;
+use crate::runtime::PendingCall;
 use crate::state::{DefinitionRecord, DefinitionStore, RunHandle, RunRecord, RunStore};
 use crate::{EventEnvelope, RunStatus, ServiceOrchestrator, WorkflowError, WorkflowResult};
 use buckyos_api::ThunkExecutionResult;
@@ -44,19 +51,68 @@ impl RunDriver {
         });
     }
 
-    /// Ticks the run under its lock and finalizes it when terminal.
-    pub async fn tick_now(&self, run_id: &str) -> WorkflowResult<Vec<EventEnvelope>> {
+    /// Ticks the run under its lock, finalizes it when terminal and makes the
+    /// direct calls the tick recorded.
+    pub async fn tick_now(self: &Arc<Self>, run_id: &str) -> WorkflowResult<Vec<EventEnvelope>> {
         let (handle, definition) = self.lookup(run_id).await?;
-        let events = {
+        let (events, calls) = {
             let mut record = handle.state.lock().await;
-            if record.run.is_terminal() {
+            let events = if record.run.is_terminal() {
                 Ok(Vec::new())
             } else {
                 self.tick_or_fail(&definition, &mut record).await
-            }
+            };
+            (events, self.orchestrator.take_direct_calls(&mut record.run))
         };
         self.finalize_if_terminal(&handle).await;
+        self.start_calls(run_id, calls);
         events
+    }
+
+    /// Makes each call off the run's lock and applies its result.
+    fn start_calls(self: &Arc<Self>, run_id: &str, calls: Vec<PendingCall>) {
+        for call in calls {
+            let me = self.clone();
+            let run_id = run_id.to_string();
+            tokio::spawn(async move {
+                let result = me.orchestrator.execute_direct_call(&call).await;
+                if let Err(err) = me.apply_direct_result(&run_id, result).await {
+                    warn!("workflow driver: direct call {} failed to apply: {}", call.call_id, err);
+                }
+            });
+        }
+    }
+
+    /// Applies the result of a direct call; a stale one (the run moved on) is
+    /// dropped.
+    async fn apply_direct_result(self: &Arc<Self>, run_id: &str, result: DirectCallResult) -> WorkflowResult<()> {
+        let (handle, definition) = self.lookup(run_id).await?;
+        let calls = {
+            let mut record = handle.state.lock().await;
+            match self
+                .orchestrator
+                .handle_direct_result(&definition.compiled, &mut record.run, result)
+                .await
+            {
+                Ok(events) => record.append_events(&events),
+                Err(WorkflowError::StaleThunkResult(id)) => {
+                    debug!("workflow driver: stale direct call result ignored call_id={}", id);
+                    return Ok(());
+                }
+                Err(err) => {
+                    warn!("workflow driver: direct call result failed run={} err={}", run_id, err);
+                    let events = self.orchestrator.fail_run(&definition.compiled, &mut record.run, &err).await;
+                    record.append_events(&events);
+                }
+            }
+            if !record.run.is_terminal() {
+                let _ = self.tick_or_fail(&definition, &mut record).await;
+            }
+            self.orchestrator.take_direct_calls(&mut record.run)
+        };
+        self.finalize_if_terminal(&handle).await;
+        self.start_calls(run_id, calls);
+        Ok(())
     }
 
     async fn tick_or_fail(
@@ -80,7 +136,7 @@ impl RunDriver {
 
     /// Applies one receipt: stale / duplicate / late receipts are logged and
     /// dropped; accepted ones are followed by a tick so successors start.
-    pub async fn apply_result(&self, result: ThunkExecutionResult) -> WorkflowResult<()> {
+    pub async fn apply_result(self: &Arc<Self>, result: ThunkExecutionResult) -> WorkflowResult<()> {
         let run_id = result
             .execution_id
             .split('/')
@@ -97,7 +153,7 @@ impl RunDriver {
                 return Ok(());
             }
         };
-        {
+        let calls = {
             let mut record = handle.state.lock().await;
             let execution_id = result.execution_id.clone();
             match self
@@ -121,8 +177,10 @@ impl RunDriver {
             if !record.run.is_terminal() {
                 let _ = self.tick_or_fail(&definition, &mut record).await;
             }
-        }
+            self.orchestrator.take_direct_calls(&mut record.run)
+        };
         self.finalize_if_terminal(&handle).await;
+        self.start_calls(&run_id, calls);
         Ok(())
     }
 

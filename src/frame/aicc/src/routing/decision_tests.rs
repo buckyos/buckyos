@@ -1,4 +1,9 @@
 fn decision_registry(inventory_enabled: bool) -> ModelRegistry {
+    decision_registry_with(inventory_enabled, &[])
+}
+
+/// The decision registry, with `extra` capabilities on the `full` channel.
+fn decision_registry_with(inventory_enabled: bool, extra: &[(&str, Value)]) -> ModelRegistry {
     let builtin = crate::model::llm_tests::builtin_catalog();
     let catalog = CatalogSnapshot::build(
         1,
@@ -20,6 +25,9 @@ fn decision_registry(inventory_enabled: bool) -> ModelRegistry {
         let mut caps = capabilities.clone();
         if provider == "partial" {
             caps.remove("decision.score");
+        }
+        if provider == "full" {
+            caps.extend(extra.iter().map(|(name, value)| (name.to_string(), value.clone())));
         }
         inventories.push(ProviderInventory {
             provider_instance_name: provider.into(),
@@ -291,4 +299,50 @@ fn openrouter_channel_capacity_filters_logical_and_exact_decision_routes() {
             .route(&request)
             .is_err());
     }
+}
+
+#[test]
+fn the_selected_route_carries_the_model_input_limits_and_mime_types() {
+    let registry = decision_registry_with(
+        true,
+        &[
+            ("request.max_input_bytes", serde_json::json!(1_000)),
+            ("image.max_input_bytes", serde_json::json!(400)),
+            ("image.max_long_edge", serde_json::json!(8_000)),
+            ("audio.max_input_duration_seconds", serde_json::json!(60)),
+            ("image.mime_types", serde_json::json!(["image/png", "image/jpeg"])),
+            ("audio.mime_types", serde_json::json!(["audio/wav"])),
+            ("max_output_tokens", serde_json::json!(10)),
+        ],
+    );
+    let policy = engine(&RoutingPolicyPatch::default());
+    let states = BTreeMap::from([
+        ("jev-1.13.0@partial".into(), state(false, 0.01, 10.0)),
+        ("jev-1.13.0@full".into(), state(false, 0.02, 10.0)),
+        ("jev-1.13.0@backup".into(), state(false, 0.001, 10.0)),
+    ]);
+    let route = Router::new(&registry, &policy, &states)
+        .route(&decision_request("jev-1.13.0@full"))
+        .unwrap();
+    let limits = &route.selected.input_limits;
+    assert_eq!(limits["request.max_input_bytes"], 1_000);
+    assert_eq!(limits["image.max_input_bytes"], 400);
+    assert_eq!(limits["image.max_long_edge"], 8_000);
+    assert_eq!(limits["audio.max_input_duration_seconds"], 60);
+    assert!(!limits.contains_key("max_output_tokens"), "not an input ceiling");
+    assert_eq!(
+        route.selected.input_mime_types,
+        BTreeMap::from([
+            ("audio".to_string(), vec!["audio/wav".to_string()]),
+            (
+                "image".to_string(),
+                vec!["image/png".to_string(), "image/jpeg".to_string()]
+            ),
+        ])
+    );
+    let backup = Router::new(&registry, &policy, &states)
+        .route(&decision_request("jev-1.13.0@backup"))
+        .unwrap();
+    assert!(backup.selected.input_mime_types.is_empty());
+    assert!(!backup.selected.input_limits.contains_key("image.max_input_bytes"));
 }

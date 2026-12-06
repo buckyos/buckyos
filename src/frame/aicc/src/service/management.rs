@@ -798,6 +798,7 @@ impl AiccHandler for AiccService {
                     .settings
                     .public_named_object_base_url
                     .clone(),
+                max_call_resource_bytes: current.document.settings.max_call_resource_bytes,
             },
         )
         .map_err(to_rpc_error)?;

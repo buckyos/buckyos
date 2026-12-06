@@ -1540,6 +1540,11 @@ pub mod features {
     pub const DOCUMENT: &str = "document";
     pub const IMAGE_GENERATION: &str = "image_generation";
     pub const ASR: &str = "asr";
+    /// The model listens to audio parts (an `AiContent::Document` whose MIME
+    /// is `audio/*`) sent directly.
+    pub const AUDIO_UNDERSTAND: &str = "audio_understand";
+    /// The model watches video parts (an `AiContent::Document` whose MIME is
+    /// `video/*`) sent directly.
     pub const VIDEO_UNDERSTAND: &str = "video_understand";
 }
 
@@ -3184,6 +3189,15 @@ pub struct RouteResolveResponse {
     pub enabled_capabilities: Vec<Feature>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_capabilities: Vec<Feature>,
+    /// What the selected model takes in one request, by the keys of
+    /// [`crate::media_fit::limit_keys`]: the numeric capabilities of its
+    /// metadata, after the Provider's own ceilings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_limits: BTreeMap<String, u64>,
+    /// MIME types the selected model takes for a kind of input (`image`,
+    /// `audio`, `video`, `document`); a kind not listed takes any of its kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_mime_types: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub route_trace: RouteTrace,
     pub inventory_revision: String,

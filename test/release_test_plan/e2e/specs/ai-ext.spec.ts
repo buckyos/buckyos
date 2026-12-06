@@ -798,6 +798,16 @@ test('AI-50.3 听不清的语音提问', async ({ rt, browserName }) => {
   await askByVoice(rt, browserName, 'question-noisy', '听不清', '回答说没听清，请再说一遍或者打字，没有对猜出来的问题作答')
 })
 
+test('AI-50.5 转写听错、录音听得清的语音提问', async ({ rt, browserName }) => {
+  await askByVoice(
+    rt,
+    browserName,
+    'question-misheard',
+    '转写听错',
+    '语音条下的转写和 question-misheard.txt 第二行一样；回答对得上第三行起写的内容，不是对听错的那句作答；工具记录里对这条语音只调了一次 llm_understand_media（llm.media 配的是不会听音频的模型时，回答应当请你重说或打字）',
+  )
+})
+
 test('AI-52.2 照着给出的文字录音，得到自己的音色', async ({ rt, browserName }) => {
   test.setTimeout(40 * 60_000)
   needTtsZone(rt)

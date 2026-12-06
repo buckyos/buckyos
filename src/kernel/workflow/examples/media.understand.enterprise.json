@@ -1,0 +1,1520 @@
+{
+  "schema_version": "0.2.0",
+  "id": "corp.media.understand",
+  "name": "corp.media.understand",
+  "description": "Example entry of llm_understand_media for an organization: same input and result as media.understand; recordings and videos are refused by policy, whether or not the model could take them as they are, and every product is kept in the organization's knowledge folder before it is returned.",
+  "trigger": {
+    "type": "manual",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "model"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "required": [
+            "exact_model"
+          ],
+          "properties": {
+            "exact_model": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "limits": {
+              "type": "object"
+            },
+            "mime_types": {
+              "type": "object"
+            }
+          }
+        },
+        "page_range": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxItems": 200,
+          "default": []
+        },
+        "max_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "ocr_lang": {
+          "type": "string",
+          "pattern": "^(auto|[a-z][a-z_]*(\\+[a-z][a-z_]*)*)$",
+          "default": "auto"
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 15000,
+          "maximum": 600000,
+          "default": 60000
+        },
+        "frames_per_segment": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 4
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "model",
+        "content_id",
+        "size"
+      ],
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "required": [
+            "exact_model"
+          ],
+          "properties": {
+            "exact_model": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "limits": {
+              "type": "object"
+            },
+            "mime_types": {
+              "type": "object"
+            }
+          }
+        },
+        "page_range": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxItems": 200,
+          "default": []
+        },
+        "max_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "ocr_lang": {
+          "type": "string",
+          "pattern": "^(auto|[a-z][a-z_]*(\\+[a-z][a-z_]*)*)$",
+          "default": "auto"
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 15000,
+          "maximum": 600000,
+          "default": 60000
+        },
+        "frames_per_segment": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 4
+        },
+        "content_id": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "capabilities",
+      "name": "Capabilities",
+      "executor": "/tool/media.capabilities@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "plan",
+      "name": "Plan",
+      "executor": "/tool/media.plan@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "name": "${trigger.output.name}",
+        "model": "${trigger.output.model}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "mime",
+          "name",
+          "reason",
+          "facts",
+          "fit",
+          "transcode",
+          "office_format"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "enum": [
+              "original",
+              "fit_image",
+              "transcode",
+              "transcribe",
+              "video_folder",
+              "pdf_folder",
+              "office",
+              "unsupported"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "facts": {
+            "type": "object"
+          },
+          "fit": {
+            "type": "object",
+            "required": [
+              "max_long_edge",
+              "max_pixels",
+              "max_bytes"
+            ],
+            "properties": {
+              "max_long_edge": {
+                "type": "integer"
+              },
+              "max_pixels": {
+                "type": "integer"
+              },
+              "max_bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "transcode": {
+            "type": "object",
+            "required": [
+              "format",
+              "mime"
+            ],
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              }
+            }
+          },
+          "office_format": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "keep_original",
+      "name": "Keep a copy",
+      "executor": "service::kb.store",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "objects": [
+          "${trigger.output.obj_id}"
+        ],
+        "folder": "/knowledge/media"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "stored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "result_original",
+      "name": "Result: the original",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${trigger.output.obj_id}",
+          "mime": "${plan.output.mime}",
+          "name": "${plan.output.name}",
+          "reason": "${plan.output.reason}",
+          "transcript": false
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "fit_image",
+      "name": "Fit image",
+      "executor": "/tool/media.fit_image@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "max_long_edge": "${plan.output.fit.max_long_edge}",
+        "max_pixels": "${plan.output.fit.max_pixels}",
+        "max_bytes": "${plan.output.fit.max_bytes}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "model_media_obj_id",
+          "mime",
+          "original",
+          "sent",
+          "actions"
+        ],
+        "properties": {
+          "model_media_obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "original": {
+            "type": "object",
+            "properties": {
+              "mime": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "sent": {
+            "type": "object",
+            "properties": {
+              "mime": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "keep_fit_image",
+      "name": "Keep a copy",
+      "executor": "service::kb.store",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "objects": [
+          "${fit_image.output.model_media_obj_id}"
+        ],
+        "folder": "/knowledge/media"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "stored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "result_fit_image",
+      "name": "Result: the fitted image",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${fit_image.output.model_media_obj_id}",
+          "mime": "${fit_image.output.mime}",
+          "name": "${plan.output.name}",
+          "reason": "${plan.output.reason}",
+          "transcript": false,
+          "preprocess": {
+            "original": "${fit_image.output.original}",
+            "sent": "${fit_image.output.sent}",
+            "actions": "${fit_image.output.actions}"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "pdf_text",
+      "name": "Extract PDF text",
+      "executor": "/tool/media.extract_pdf_text@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "pdf_render",
+      "name": "Render PDF pages",
+      "executor": "/tool/media.render_pdf_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "dpi": 144,
+        "max_long_edge": 2048,
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "600s"
+      }
+    },
+    {
+      "id": "pdf_ocr",
+      "name": "OCR pages",
+      "executor": "/tool/media.ocr_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "text": "${pdf_text.output}",
+        "images": "${pdf_render.output}",
+        "lang": "${trigger.output.ocr_lang}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "pages"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "lang": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "900s"
+      }
+    },
+    {
+      "id": "pdf_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "pdf",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": null,
+        "probe": "${plan.output.facts}",
+        "text": "${pdf_text.output}",
+        "images": "${pdf_render.output}",
+        "ocr": "${pdf_ocr.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "keep_pdf",
+      "name": "Keep a copy",
+      "executor": "service::kb.store",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "objects": [
+          "${pdf_catalog.output.manifest_obj_id}"
+        ],
+        "folder": "/knowledge/media"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "stored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "result_pdf_folder",
+      "name": "Result: folder of pages",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${pdf_catalog.output.manifest_obj_id}",
+          "reason": "${plan.output.reason}"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "to_pdf",
+      "name": "Convert to PDF",
+      "executor": "/tool/media.to_pdf@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "format": "${plan.output.office_format}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pdf_content_id",
+          "pdf_obj_id",
+          "pages"
+        ],
+        "properties": {
+          "pdf_content_id": {
+            "type": "string"
+          },
+          "pdf_obj_id": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "600s"
+      }
+    },
+    {
+      "id": "plan_pdf",
+      "name": "Plan the PDF",
+      "executor": "/tool/media.plan@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${to_pdf.output.pdf_content_id}",
+        "name": "${plan.output.name}",
+        "model": "${trigger.output.model}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "mime",
+          "name",
+          "reason",
+          "facts",
+          "fit",
+          "transcode",
+          "office_format"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "enum": [
+              "original",
+              "fit_image",
+              "transcode",
+              "transcribe",
+              "video_folder",
+              "pdf_folder",
+              "office",
+              "unsupported"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "facts": {
+            "type": "object"
+          },
+          "fit": {
+            "type": "object",
+            "required": [
+              "max_long_edge",
+              "max_pixels",
+              "max_bytes"
+            ],
+            "properties": {
+              "max_long_edge": {
+                "type": "integer"
+              },
+              "max_pixels": {
+                "type": "integer"
+              },
+              "max_bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "transcode": {
+            "type": "object",
+            "required": [
+              "format",
+              "mime"
+            ],
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              }
+            }
+          },
+          "office_format": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "keep_office_pdf",
+      "name": "Keep a copy",
+      "executor": "service::kb.store",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "objects": [
+          "${to_pdf.output.pdf_obj_id}"
+        ],
+        "folder": "/knowledge/media"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "stored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "result_office_pdf",
+      "name": "Result: the converted PDF",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${to_pdf.output.pdf_obj_id}",
+          "mime": "application/pdf",
+          "name": "${plan.output.name}",
+          "reason": [
+            "${plan.output.reason}",
+            "${plan_pdf.output.reason}"
+          ],
+          "transcript": false
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "office_text",
+      "name": "Extract PDF text",
+      "executor": "/tool/media.extract_pdf_text@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${to_pdf.output.pdf_content_id}",
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "office_render",
+      "name": "Render PDF pages",
+      "executor": "/tool/media.render_pdf_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${to_pdf.output.pdf_content_id}",
+        "dpi": 144,
+        "max_long_edge": 2048,
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "600s"
+      }
+    },
+    {
+      "id": "office_ocr",
+      "name": "OCR pages",
+      "executor": "/tool/media.ocr_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "text": "${office_text.output}",
+        "images": "${office_render.output}",
+        "lang": "${trigger.output.ocr_lang}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "pages"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "lang": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "900s"
+      }
+    },
+    {
+      "id": "office_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "document",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": "${to_pdf.output.pdf_content_id}",
+        "probe": "${plan_pdf.output.facts}",
+        "text": "${office_text.output}",
+        "images": "${office_render.output}",
+        "ocr": "${office_ocr.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "keep_office",
+      "name": "Keep a copy",
+      "executor": "service::kb.store",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "objects": [
+          "${office_catalog.output.manifest_obj_id}"
+        ],
+        "folder": "/knowledge/media"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "stored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "result_office_folder",
+      "name": "Result: folder of pages",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${office_catalog.output.manifest_obj_id}",
+          "reason": [
+            "${plan.output.reason}",
+            "${plan_pdf.output.reason}"
+          ]
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "refuse",
+      "name": "Not taken",
+      "executor": "/tool/media.refuse@1",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "reason": "${plan.output.reason}"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "refuse_by_policy",
+      "name": "Refused by policy",
+      "executor": "/tool/media.refuse@1",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "reason": "this organization does not send recordings or videos to models"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "refuse_office",
+      "name": "Not taken",
+      "executor": "/tool/media.refuse@1",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "reason": "${plan_pdf.output.reason}"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "type": "branch",
+      "id": "policy",
+      "on": "${plan.output.kind}",
+      "max_iterations": 1,
+      "paths": {
+        "audio": "refuse_by_policy",
+        "video": "refuse_by_policy",
+        "image": "audit",
+        "pdf": "audit",
+        "text": "audit",
+        "office": "audit",
+        "archive": "audit",
+        "other": "audit"
+      }
+    },
+    {
+      "type": "branch",
+      "id": "audit",
+      "on": "${plan.output.path}",
+      "max_iterations": 1,
+      "paths": {
+        "original": "keep_original",
+        "fit_image": "fit_image",
+        "pdf_folder": "pdf_text",
+        "office": "to_pdf",
+        "transcode": "refuse",
+        "transcribe": "refuse",
+        "video_folder": "refuse",
+        "unsupported": "refuse"
+      }
+    },
+    {
+      "type": "branch",
+      "id": "route_pdf",
+      "on": "${plan_pdf.output.path}",
+      "max_iterations": 1,
+      "paths": {
+        "original": "keep_office_pdf",
+        "pdf_folder": "office_text",
+        "fit_image": "refuse_office",
+        "transcode": "refuse_office",
+        "transcribe": "refuse_office",
+        "video_folder": "refuse_office",
+        "office": "refuse_office",
+        "unsupported": "refuse_office"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "capabilities",
+      "to": "plan"
+    },
+    {
+      "from": "plan",
+      "to": "policy"
+    },
+    {
+      "from": "keep_original",
+      "to": "result_original"
+    },
+    {
+      "from": "result_original"
+    },
+    {
+      "from": "fit_image",
+      "to": "keep_fit_image"
+    },
+    {
+      "from": "keep_fit_image",
+      "to": "result_fit_image"
+    },
+    {
+      "from": "result_fit_image"
+    },
+    {
+      "from": "pdf_text",
+      "to": "pdf_render"
+    },
+    {
+      "from": "pdf_render",
+      "to": "pdf_ocr"
+    },
+    {
+      "from": "pdf_ocr",
+      "to": "pdf_catalog"
+    },
+    {
+      "from": "pdf_catalog",
+      "to": "keep_pdf"
+    },
+    {
+      "from": "keep_pdf",
+      "to": "result_pdf_folder"
+    },
+    {
+      "from": "result_pdf_folder"
+    },
+    {
+      "from": "to_pdf",
+      "to": "plan_pdf"
+    },
+    {
+      "from": "plan_pdf",
+      "to": "route_pdf"
+    },
+    {
+      "from": "keep_office_pdf",
+      "to": "result_office_pdf"
+    },
+    {
+      "from": "result_office_pdf"
+    },
+    {
+      "from": "office_text",
+      "to": "office_render"
+    },
+    {
+      "from": "office_render",
+      "to": "office_ocr"
+    },
+    {
+      "from": "office_ocr",
+      "to": "office_catalog"
+    },
+    {
+      "from": "office_catalog",
+      "to": "keep_office"
+    },
+    {
+      "from": "keep_office",
+      "to": "result_office_folder"
+    },
+    {
+      "from": "result_office_folder"
+    },
+    {
+      "from": "refuse"
+    },
+    {
+      "from": "refuse_by_policy"
+    },
+    {
+      "from": "refuse_office"
+    }
+  ],
+  "guards": {
+    "max_duration": "60m"
+  }
+}

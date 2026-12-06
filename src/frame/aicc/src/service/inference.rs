@@ -398,8 +398,16 @@ impl RuntimeInferencePort {
                 inference_error(AiccErrorCode::NoProviderAvailable, error.to_string())
             })?;
         let provider_rules_id = provider.config.provider_rules_id.clone();
+        // A protocol client sends up to what its operation declares; the
+        // transport's default is no ceiling of its own, so the inputs a model
+        // states it takes inline (`*.max_input_bytes`) fit in the request.
+        let max_request_bytes = call
+            .api_type()
+            .and_then(|api_type| self.protocol_max_request_bytes(selected, api_type))
+            .unwrap_or(HttpTransportConfig::default().max_request_bytes);
         let transport = HttpTransportConfig {
             request_timeout: provider.config.request_timeout,
+            max_request_bytes,
             ..HttpTransportConfig::default()
         };
         let inventory_model = provider.inventory.models.iter().find(|model| {
@@ -441,7 +449,7 @@ impl RuntimeInferencePort {
                 match_dimensions.insert(name.to_string(), Value::String(value.clone()));
             }
         }
-        CallResolver::new(snapshot.catalog.as_ref(), self.codecs.as_ref())
+        let mut resolved = CallResolver::new(snapshot.catalog.as_ref(), self.codecs.as_ref())
             .lower(
                 decision,
                 call,
@@ -491,7 +499,24 @@ impl RuntimeInferencePort {
             .map_err(|error| match error {
                 crate::error::CallLoweringError::Video(error) => error.to_krpc_error(),
                 error => inference_error(error.code(), error.to_string()),
-            })
+            })?;
+        if resolved.api_type == buckyos_api::ApiType::Llm {
+            clamp_inputs_to_request(&mut resolved.input_limits, max_request_bytes);
+        }
+        Ok(resolved)
+    }
+
+    /// The request body the selected protocol client sends at most: its
+    /// operation's `max_request_bytes`.
+    fn protocol_max_request_bytes(
+        &self,
+        selected: &SelectedRoute,
+        api_type: buckyos_api::ApiType,
+    ) -> Option<usize> {
+        self.codecs
+            .operation_descriptor(&selected.protocol_adapter_id, &selected.operation, api_type)
+            .ok()
+            .map(|descriptor| descriptor.max_request_bytes)
     }
 
     async fn materialize_resources(
@@ -665,6 +690,10 @@ impl RuntimeInferencePort {
             storage: self.storage.clone(),
             token: Some(caller.token.clone()),
         });
+        let limits = call_resource_limits(
+            &call.input_limits,
+            call_resource_guard(settings, &runtime.catalog, &self.codecs),
+        );
         let mut materialized = Vec::new();
         if !ordinary_resources.is_empty() {
             let ordinary = match cached_materialization(cache, input_form, &ordinary_resources) {
@@ -674,7 +703,7 @@ impl RuntimeInferencePort {
                         authorizer.clone(),
                         self.resource_store.clone(),
                         self.url_fetcher.clone(),
-                        ResourceLimits::default(),
+                        limits.clone(),
                     )
                     .map_err(resource_rpc_error)?
                     .with_input_form(input_form)
@@ -707,7 +736,7 @@ impl RuntimeInferencePort {
                                 tenant_id: caller.tenant_id.clone(),
                                 user_id: caller.user_id.clone(),
                             }),
-                            ResourceLimits::default(),
+                            limits.clone(),
                         )
                         .map_err(resource_rpc_error)?
                         .with_input_form(protected_form);
@@ -853,6 +882,7 @@ impl RuntimeInferencePort {
                     .with_audio_format(parts.audio_sample_rate, parts.audio_channels),
             );
         }
+        reject_media_the_model_cannot_take(call)?;
         // `audio.caption` analyzes an explicit range of the source; checking
         // it needs the audio's length, which is known only from here on.
         crate::protocol::audio_caption::settle_time_range(&mut call.input, &call.context)
@@ -1013,7 +1043,15 @@ impl InferencePort for RuntimeInferencePort {
                 },
             )
             .await?;
-        Ok(route_response(&routed.decision))
+        let mut response = route_response(&routed.decision);
+        if request.api_type == buckyos_api::ApiType::Llm {
+            llm_route_input_limits(
+                &mut response.input_limits,
+                self.protocol_max_request_bytes(&routed.decision.selected, request.api_type),
+                call_resource_guard(&routed.snapshot.settings, &routed.snapshot.catalog, &self.codecs),
+            );
+        }
+        Ok(response)
     }
 
     async fn preview_routes(
@@ -2303,6 +2341,181 @@ fn inherited_api_type(api_types: &BTreeMap<String, String>, path: &str) -> Optio
     None
 }
 
+/// An LLM request carries its inputs inline as base64 (4/3 of their size),
+/// in a body the protocol client caps at `max_request_bytes`; a tenth of it
+/// is left for the rest of the request. That bound becomes `request.max_input_bytes`, and
+/// no per-kind ceiling exceeds it.
+fn clamp_inputs_to_request(limits: &mut BTreeMap<String, u64>, max_request_bytes: usize) {
+    cap_inputs(limits, (max_request_bytes as u64).saturating_mul(27) / 40);
+}
+
+/// What `route.resolve` reports a model takes in one LLM request: what its
+/// metadata states under the protocol client's request size, and the whole
+/// request as AICC itself holds a call to it (`call_resource_limits`), so a
+/// kind the model states no limit for is judged against that (media_fit)
+/// instead of being refused.
+fn llm_route_input_limits(
+    limits: &mut BTreeMap<String, u64>,
+    max_request_bytes: Option<usize>,
+    guard: u64,
+) {
+    if let Some(max_request_bytes) = max_request_bytes {
+        clamp_inputs_to_request(limits, max_request_bytes);
+    }
+    let total = call_resource_limits(limits, guard).max_total_bytes;
+    cap_inputs(limits, total);
+}
+
+/// Puts `request.max_input_bytes`, and every kind's limit with it, at most
+/// `inputs`.
+fn cap_inputs(limits: &mut BTreeMap<String, u64>, inputs: u64) {
+    use buckyos_api::media_fit::limit_keys;
+    let request = limits
+        .entry(limit_keys::REQUEST_MAX_INPUT_BYTES.to_string())
+        .or_insert(inputs);
+    *request = (*request).min(inputs);
+    let request = *request;
+    for key in limit_keys::ALL {
+        if key.ends_with(".max_input_bytes") {
+            if let Some(limit) = limits.get_mut(*key) {
+                *limit = (*limit).min(request);
+            }
+        }
+    }
+}
+
+/// AICC's own ceiling on the resources of one call: settings
+/// `max_call_resource_bytes`, by default ten times the largest input any model
+/// states, so above every limit a model states.
+fn call_resource_guard(
+    settings: &AiccSettings,
+    catalog: &crate::catalog::CatalogSnapshot,
+    codecs: &CodecRegistry,
+) -> u64 {
+    settings
+        .max_call_resource_bytes
+        .unwrap_or_else(|| catalog.default_resource_guard_bytes(llm_inputs_sendable(codecs)))
+}
+
+/// The most input bytes any protocol client carries in one LLM request
+/// (`clamp_inputs_to_request`).
+fn llm_inputs_sendable(codecs: &CodecRegistry) -> u64 {
+    codecs
+        .adapters()
+        .flat_map(|adapter| adapter.operations.values())
+        .filter(|operation| {
+            operation
+                .bindings
+                .iter()
+                .any(|binding| binding.api_type == buckyos_api::ApiType::Llm)
+        })
+        .map(|operation| (operation.max_request_bytes as u64).saturating_mul(27) / 40)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The resource limits of one call (design/aicc/AICC.md, input ceilings):
+/// the selected model's `<kind>.max_input_bytes` per kind and
+/// `request.max_input_bytes` for the whole call, all under AICC's own guard
+/// (`max_call_resource_bytes`), which alone applies to what the model states
+/// no ceiling for.
+fn call_resource_limits(input_limits: &BTreeMap<String, u64>, guard: u64) -> ResourceLimits {
+    use buckyos_api::media_fit::{limit_keys, MIME_TYPE_KINDS};
+    let defaults = ResourceLimits::default();
+    let guard = guard.max(defaults.max_inline_bytes);
+    let total = input_limits
+        .get(limit_keys::REQUEST_MAX_INPUT_BYTES)
+        .map_or(guard, |limit| (*limit).min(guard));
+    ResourceLimits {
+        max_resources: input_limits
+            .get(limit_keys::MAX_IMAGES)
+            .map_or(defaults.max_resources, |images| {
+                defaults
+                    .max_resources
+                    .max(usize::try_from(*images).unwrap_or(usize::MAX))
+            }),
+        max_single_bytes: total,
+        max_total_bytes: total,
+        max_kind_bytes: MIME_TYPE_KINDS
+            .iter()
+            .filter_map(|kind| {
+                input_limits
+                    .get(&format!("{kind}.max_input_bytes"))
+                    .map(|limit| (kind.to_string(), (*limit).min(total)))
+            })
+            .collect(),
+        ..defaults
+    }
+}
+
+/// Audio and video travel as `Document`s whose MIME says which (AICC.md).
+/// A route without `audio_understand` / `video_understand` (its protocol
+/// client cannot encode that input, or its model does not claim it) fails
+/// here, before the Provider is called, instead of shipping the bytes as a
+/// generic document.
+fn reject_media_the_model_cannot_take(call: &ResolvedProviderCall) -> Result<(), RPCErrors> {
+    let mime_of = |source: &ResourceRef| match call.context.materialized_resource(source) {
+        Ok(resource) => Some(resource.mime.clone()),
+        Err(_) => match source {
+            ResourceRef::Base64 { mime, .. } => Some(mime.clone()),
+            ResourceRef::Url { mime_hint, .. } => mime_hint.clone(),
+            ResourceRef::NamedObject { .. } => None,
+        },
+    };
+    match media_the_model_cannot_take(
+        &call.input.canonical_request,
+        &call.enabled_capabilities,
+        mime_of,
+    ) {
+        Some((mime, feature)) => Err(inference_error(
+            AiccErrorCode::InvalidRequest,
+            format!(
+                "{} does not take a {mime} document: the route has no `{feature}`",
+                call.exact_model
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The first audio or video document of an LLM request whose capability
+/// (`audio_understand` / `video_understand`) is not among `capabilities`,
+/// with that capability.
+fn media_the_model_cannot_take(
+    request: &AiccCall,
+    capabilities: &[String],
+    mime_of: impl Fn(&ResourceRef) -> Option<String>,
+) -> Option<(String, &'static str)> {
+    let AiccCall::ChatCompletionsCreate(request) = request else {
+        return None;
+    };
+    request
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .flat_map(|content| match content {
+            buckyos_api::AiContent::Document { source, .. } => vec![source],
+            buckyos_api::AiContent::ToolResult { content, .. } => content
+                .iter()
+                .filter_map(|result| match result {
+                    buckyos_api::AiToolResultContent::Document { source, .. } => Some(source),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .find_map(|source| {
+            let mime = mime_of(source)?;
+            let feature = match crate::resource::input_kind_of_mime(&mime) {
+                Some("audio") => buckyos_api::features::AUDIO_UNDERSTAND,
+                Some("video") => buckyos_api::features::VIDEO_UNDERSTAND,
+                _ => return None,
+            };
+            (!capabilities.iter().any(|capability| capability == feature))
+                .then_some((mime, feature))
+        })
+}
+
 fn route_response(decision: &RouteDecision) -> RouteResolveResponse {
     let selected = &decision.selected;
     RouteResolveResponse {
@@ -2318,6 +2531,8 @@ fn route_response(decision: &RouteDecision) -> RouteResolveResponse {
         operation: selected.operation.clone(),
         enabled_capabilities: selected.enabled_capabilities.clone(),
         disabled_capabilities: selected.disabled_capabilities.clone(),
+        input_limits: selected.input_limits.clone(),
+        input_mime_types: selected.input_mime_types.clone(),
         route_trace: public_route_trace(decision),
         inventory_revision: selected.inventory_revision.clone(),
     }
@@ -2440,6 +2655,222 @@ pub(crate) trait DriverMetadataPort: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn llm_request(documents: &[(&str, bool)]) -> AiccCall {
+        let content = documents
+            .iter()
+            .map(|(mime, in_tool_result)| {
+                let source = ResourceRef::base64(mime.to_string(), "AAAA".to_string());
+                if *in_tool_result {
+                    buckyos_api::AiContent::ToolResult {
+                        call_id: "call-1".to_string(),
+                        content: vec![buckyos_api::AiToolResultContent::Document {
+                            source,
+                            title: None,
+                        }],
+                        is_error: false,
+                    }
+                } else {
+                    buckyos_api::AiContent::Document {
+                        source,
+                        title: None,
+                    }
+                }
+            })
+            .collect();
+        AiccCall::ChatCompletionsCreate(buckyos_api::LlmChatInvokeRequest::new(
+            "m@p",
+            vec![buckyos_api::AiMessage::new(buckyos_api::AiRole::User, content)],
+        ))
+    }
+
+    fn mime_of(source: &ResourceRef) -> Option<String> {
+        match source {
+            ResourceRef::Base64 { mime, .. } => Some(mime.clone()),
+            _ => None,
+        }
+    }
+
+    /// The capabilities a model claiming every input kind keeps behind one
+    /// protocol client's LLM binding (`retain_supported_features`).
+    fn route_capabilities(adapter_id: &str, operation_id: &str) -> Vec<String> {
+        let codecs = crate::protocol::builtin_codecs_for_test();
+        let declared = &codecs
+            .operation_descriptor(adapter_id, operation_id, buckyos_api::ApiType::Llm)
+            .unwrap()
+            .binding(buckyos_api::ApiType::Llm)
+            .unwrap()
+            .supported_features;
+        [
+            buckyos_api::features::VISION,
+            buckyos_api::features::DOCUMENT,
+            buckyos_api::features::AUDIO_UNDERSTAND,
+            buckyos_api::features::VIDEO_UNDERSTAND,
+        ]
+        .into_iter()
+        .filter(|feature| declared.contains(*feature))
+        .map(str::to_string)
+        .collect()
+    }
+
+    #[test]
+    fn audio_and_video_documents_fail_locally_on_a_route_that_cannot_take_them() {
+        for (adapter, operation) in [
+            (
+                crate::protocol::CLAUDE_MESSAGES_ADAPTER_ID,
+                crate::protocol::CLAUDE_MESSAGES_OPERATION_ID,
+            ),
+            (
+                crate::protocol::OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                crate::protocol::OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+            ),
+        ] {
+            let capabilities = route_capabilities(adapter, operation);
+            assert_eq!(
+                media_the_model_cannot_take(&llm_request(&[("audio/webm", false)]), &capabilities, mime_of),
+                Some(("audio/webm".to_string(), buckyos_api::features::AUDIO_UNDERSTAND)),
+                "{adapter}"
+            );
+            assert_eq!(
+                media_the_model_cannot_take(&llm_request(&[("video/mp4", true)]), &capabilities, mime_of),
+                Some(("video/mp4".to_string(), buckyos_api::features::VIDEO_UNDERSTAND)),
+                "{adapter}: a tool result's document"
+            );
+            assert_eq!(
+                media_the_model_cannot_take(&llm_request(&[("application/pdf", false)]), &capabilities, mime_of),
+                None,
+                "{adapter}"
+            );
+        }
+        let gemini = route_capabilities(
+            crate::protocol::GEMINI_GENERATE_CONTENT_ADAPTER_ID,
+            crate::protocol::GEMINI_GENERATE_CONTENT_OPERATION_ID,
+        );
+        assert_eq!(
+            media_the_model_cannot_take(
+                &llm_request(&[("audio/ogg", false), ("video/webm", true)]),
+                &gemini,
+                mime_of
+            ),
+            None
+        );
+        // The model's own metadata decides too: a route without the
+        // capability fails whatever its protocol client could encode.
+        assert_eq!(
+            media_the_model_cannot_take(
+                &llm_request(&[("audio/ogg", false)]),
+                &[buckyos_api::features::VIDEO_UNDERSTAND.to_string()],
+                mime_of
+            ),
+            Some(("audio/ogg".to_string(), buckyos_api::features::AUDIO_UNDERSTAND))
+        );
+    }
+
+    #[test]
+    fn resource_checks_follow_the_model_under_the_guard() {
+        let limits = BTreeMap::from([
+            ("request.max_input_bytes".to_string(), 70_000_000),
+            ("audio.max_input_bytes".to_string(), 20_000_000),
+            ("document.max_input_bytes".to_string(), 90_000_000),
+            ("max_images".to_string(), 600),
+        ]);
+        let checked = call_resource_limits(&limits, 1 << 30);
+        assert_eq!(checked.max_total_bytes, 70_000_000);
+        assert_eq!(checked.max_single_bytes, 70_000_000);
+        assert_eq!(checked.max_resources, 600);
+        assert_eq!(
+            checked.max_kind_bytes,
+            BTreeMap::from([
+                ("audio".to_string(), 20_000_000),
+                ("document".to_string(), 70_000_000),
+            ])
+        );
+        assert_eq!(checked.max_inline_bytes, ResourceLimits::default().max_inline_bytes);
+
+        // AICC's own guard (settings `max_call_resource_bytes`) caps what the
+        // model states, and alone bounds a model that states nothing.
+        let guarded = call_resource_limits(&limits, 50_000_000);
+        assert_eq!(guarded.max_total_bytes, 50_000_000);
+        assert_eq!(guarded.max_kind_bytes["document"], 50_000_000);
+        let unstated = call_resource_limits(&BTreeMap::new(), 800 << 20);
+        assert_eq!(unstated.max_single_bytes, 800 << 20);
+        assert_eq!(unstated.max_total_bytes, 800 << 20);
+        assert!(unstated.max_kind_bytes.is_empty());
+        assert_eq!(unstated.max_resources, ResourceLimits::default().max_resources);
+    }
+
+    #[test]
+    fn llm_inputs_are_clamped_to_what_the_protocol_client_sends() {
+        let mut limits = BTreeMap::from([
+            ("request.max_input_bytes".to_string(), 90_000_000),
+            ("image.max_input_bytes".to_string(), 7_500_000),
+            ("audio.max_input_bytes".to_string(), 80_000_000),
+            ("max_images".to_string(), 600),
+        ]);
+        clamp_inputs_to_request(&mut limits, 100 * 1024 * 1024);
+        assert_eq!(limits["request.max_input_bytes"], 70_778_880);
+        assert_eq!(limits["audio.max_input_bytes"], 70_778_880);
+        assert_eq!(limits["image.max_input_bytes"], 7_500_000);
+        assert_eq!(limits["max_images"], 600);
+        let mut unstated = BTreeMap::new();
+        clamp_inputs_to_request(&mut unstated, 32 * 1024 * 1024);
+        assert_eq!(
+            unstated,
+            BTreeMap::from([("request.max_input_bytes".to_string(), 22_649_241)])
+        );
+    }
+
+    #[test]
+    fn route_resolve_reports_the_request_under_the_guard() {
+        // gemma: no image limit; the request is what AICC lets through.
+        let mut limits = BTreeMap::from([("max_context_tokens".to_string(), 131_072)]);
+        llm_route_input_limits(&mut limits, Some(100 * 1024 * 1024), 1 << 30);
+        assert_eq!(limits["request.max_input_bytes"], 70_778_880);
+        assert!(!limits.contains_key("image.max_input_bytes"));
+        // A guard set below the protocol's request size bounds it, and every kind.
+        let mut guarded = BTreeMap::from([("image.max_input_bytes".to_string(), 90_000_000)]);
+        llm_route_input_limits(&mut guarded, Some(200 * 1024 * 1024), 50_000_000);
+        assert_eq!(guarded["request.max_input_bytes"], 50_000_000);
+        assert_eq!(guarded["image.max_input_bytes"], 50_000_000);
+        // No protocol size: the guard alone.
+        let mut alone = BTreeMap::new();
+        llm_route_input_limits(&mut alone, None, 800 << 20);
+        assert_eq!(alone["request.max_input_bytes"], 800 << 20);
+    }
+
+    #[test]
+    fn the_settings_guard_defaults_to_ten_times_the_largest_stated_input() {
+        let catalog = crate::model::llm_tests::builtin_catalog();
+        let sendable = llm_inputs_sendable(&crate::protocol::builtin_codecs_for_test());
+        assert!(sendable >= 67_500_000, "the Gemini client carries what Gemini takes");
+        let largest = catalog
+            .model_drivers()
+            .flat_map(|driver| driver.models.iter())
+            .filter_map(|model| model.capabilities.as_ref())
+            .flat_map(|capabilities| {
+                capabilities
+                    .iter()
+                    .filter(|(key, _)| key.ends_with(".max_input_bytes"))
+                    .filter_map(|(_, value)| value.as_u64())
+            })
+            .map(|limit| limit.min(sendable))
+            .max()
+            .unwrap();
+        assert_eq!(
+            catalog.default_resource_guard_bytes(sendable),
+            (largest * 10).max(640 << 20)
+        );
+        assert!(catalog.default_resource_guard_bytes(sendable) >= 10 * 67_500_000);
+        assert!(catalog.default_resource_guard_bytes(sendable) <= 10 * sendable.max(64 << 20));
+        assert_eq!(catalog.default_resource_guard_bytes(1), 640 << 20);
+        let settings: AiccSettings =
+            serde_json::from_value(json!({"max_call_resource_bytes": 123_456_789})).unwrap();
+        assert_eq!(settings.max_call_resource_bytes, Some(123_456_789));
+        assert!(serde_json::from_value::<AiccSettings>(json!({"max_call_resource_bytes": 0}))
+            .unwrap()
+            .validate()
+            .is_err());
+    }
 
     #[test]
     fn a_recording_in_a_video_container_is_handed_over_as_audio() {

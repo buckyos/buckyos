@@ -6,7 +6,8 @@
 //!
 //! - [`ExecutorAdapter`]：实现某一类 executor 的真正调用逻辑（RPC、HTTP、AppService 等）。
 //! - [`ExecutorRegistry`]：编排器持有的 adapter 表。`schedule_apply` 在准备投递 Thunk 之前，
-//!   先在 registry 中查 adapter；命中即同步执行并把结果回填到 `node_outputs`。
+//!   先在 registry 中查 adapter；命中时只把这次调用记进 Run（`pending_calls`），由 driver
+//!   在放开 Run 的锁之后执行，结果像 Thunk 回执一样回到 Run。
 //!
 //! adapter 不感知 workflow 的状态机细节（缓存、重试、map shard），它只负责把
 //! `(executor, input)` 映射成 `Result<Value>`。
@@ -24,7 +25,7 @@ pub trait ExecutorAdapter: Send + Sync {
     /// 该 adapter 能否处理给定 executor。
     fn supports(&self, executor: &ExecutorRef) -> bool;
 
-    /// 同步（在编排器进程内）执行一次 Apply。返回值会原样回填为节点 output。
+    /// 在编排器进程内执行一次 Apply（不持有 Run 的锁）。返回值会原样回填为节点 output。
     async fn invoke(&self, executor: &ExecutorRef, input: &Value) -> WorkflowResult<Value>;
 }
 

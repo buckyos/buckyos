@@ -1,4 +1,5 @@
-use super::{function, BUILD_CATALOG};
+use super::video::VIDEO_REVISION;
+use super::{function_revised, BUILD_CATALOG};
 use crate::native::{param_str, ExecutionLane, NativeContext, NativeFunction, NativeOutcome};
 use async_trait::async_trait;
 use buckyos_api::{
@@ -9,8 +10,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub fn function_object() -> FunctionObject {
-    function(
+    function_revised(
         BUILD_CATALOG,
+        VIDEO_REVISION,
         true,
         &[],
         json!({
@@ -18,7 +20,7 @@ pub fn function_object() -> FunctionObject {
             "required": ["family", "source_content_id", "probe"],
             "additionalProperties": false,
             "properties": {
-                "family": {"type": "string", "enum": ["image", "pdf", "video", "document"]},
+                "family": {"type": "string", "enum": ["image", "pdf", "video", "document", "audio"]},
                 "source_content_id": {"type": "string"},
                 "derived_content_id": {"type": ["string", "null"]},
                 "probe": {"type": "object"},
@@ -26,7 +28,8 @@ pub fn function_object() -> FunctionObject {
                 "images": {"type": "object"},
                 "ocr": {"type": "object"},
                 "frames": {"type": "object"},
-                "audio": {"type": "object"}
+                "audio": {"type": "object"},
+                "transcript": {"type": "object"}
             }
         }),
         "media.catalog",
@@ -156,7 +159,7 @@ pub fn page_entries(
         };
         entries.push(MediaEntry {
             kind: MediaEntryKind::Page,
-            location: MediaWhere { source, page: Some(page as u32), time_ms: None, index: None },
+            location: MediaWhere { source, page: Some(page as u32), time_ms: None, end_ms: None, index: None },
             text_obj_id: slot.and_then(|p| p.text_obj_id.clone()),
             image_obj_id: slot.and_then(|p| p.image_obj_id.clone()),
             audio_obj_id: None,
@@ -182,7 +185,7 @@ pub fn video_entries(frames: Option<&Value>, audio: Option<&Value>) -> (Option<u
             let failed = frame.get("status").and_then(Value::as_str) == Some("failed");
             entries.push(MediaEntry {
                 kind: MediaEntryKind::Frame,
-                location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(time_ms), index },
+                location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(time_ms), end_ms: None, index },
                 text_obj_id: None,
                 image_obj_id: obj_id(frame, "image_obj_id"),
                 audio_obj_id: None,
@@ -200,13 +203,58 @@ pub fn video_entries(frames: Option<&Value>, audio: Option<&Value>) -> (Option<u
         let absent = audio.get("status").and_then(Value::as_str) == Some("absent");
         entries.push(MediaEntry {
             kind: MediaEntryKind::Audio,
-            location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(0), index: None },
+            location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(0), end_ms: None, index: None },
             text_obj_id: None,
             image_obj_id: None,
             audio_obj_id: obj_id(audio, "audio_obj_id"),
             ocr_text_obj_id: None,
             text_quality: None,
             status: if absent { MediaEntryStatus::Absent } else { MediaEntryStatus::Ok },
+            error: None,
+        });
+    }
+    (total, requested, entries)
+}
+
+/// `Segment` entries of a recording or a video from `media.transcript`: one a
+/// segment, its text what speech recognition heard; one `Absent` entry over
+/// the whole length when there is no sound track.
+pub fn segment_entries(transcript: Option<&Value>) -> (Option<u64>, Vec<u64>, Vec<MediaEntry>) {
+    let Some(transcript) = transcript else {
+        return (None, Vec::new(), Vec::new());
+    };
+    let total = transcript.get("duration_ms").and_then(Value::as_u64).filter(|d| *d > 0);
+    if transcript.get("status").and_then(Value::as_str) == Some("absent") {
+        let entry = MediaEntry {
+            kind: MediaEntryKind::Segment,
+            location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(0), end_ms: total, index: Some(1) },
+            text_obj_id: None,
+            image_obj_id: None,
+            audio_obj_id: None,
+            ocr_text_obj_id: None,
+            text_quality: None,
+            status: MediaEntryStatus::Absent,
+            error: None,
+        };
+        return (total, Vec::new(), vec![entry]);
+    }
+    let mut requested = Vec::new();
+    let mut entries = Vec::new();
+    for segment in transcript.get("segments").and_then(Value::as_array).into_iter().flatten() {
+        let start = segment.get("start_ms").and_then(Value::as_u64).unwrap_or(0);
+        let end = segment.get("end_ms").and_then(Value::as_u64);
+        let index = segment.get("index").and_then(Value::as_u64).map(|i| i as u32);
+        let text = obj_id(segment, "text_obj_id");
+        requested.push(start);
+        entries.push(MediaEntry {
+            kind: MediaEntryKind::Segment,
+            location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(start), end_ms: end, index },
+            status: if text.is_some() { MediaEntryStatus::Ok } else { MediaEntryStatus::NoText },
+            text_obj_id: text,
+            image_obj_id: None,
+            audio_obj_id: obj_id(segment, "audio_obj_id"),
+            ocr_text_obj_id: None,
+            text_quality: None,
             error: None,
         });
     }
@@ -221,7 +269,14 @@ pub fn build_manifest(params: &Value) -> Result<MediaManifest, ThunkExecutionErr
     manifest.derived_content_id = derived.map(str::to_string);
     manifest.probe = params.get("probe").cloned().unwrap_or(Value::Null);
     let (total, requested, entries) = match family {
-        "video" => video_entries(params.get("frames"), params.get("audio")),
+        "video" => {
+            let (total, mut requested, mut entries) = video_entries(params.get("frames"), params.get("audio"));
+            let (heard_total, _, segments) = segment_entries(params.get("transcript"));
+            entries.extend(segments);
+            requested.sort_unstable();
+            (total.or(heard_total), requested, entries)
+        }
+        "audio" => segment_entries(params.get("transcript")),
         "image" => (None, Vec::new(), Vec::new()),
         _ => {
             manifest.ocr = ocr_summary(params.get("ocr"));

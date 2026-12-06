@@ -47,6 +47,8 @@ pub(crate) fn gemini_generate_content_adapter() -> (AdapterDescriptor, CodecRegi
                     features::JSON_SCHEMA,
                     features::VISION,
                     features::DOCUMENT,
+                    features::AUDIO_UNDERSTAND,
+                    features::VIDEO_UNDERSTAND,
                     features::WEB_SEARCH,
                 ],
             ),
@@ -1681,6 +1683,46 @@ mod tests {
         assert_eq!(
             output.value,
             json!({"text":"page one","pages":[],"artifacts":{}})
+        );
+    }
+
+    #[test]
+    fn audio_and_video_documents_are_inline_media_parts_of_an_llm_binding_that_declares_them() {
+        let (adapter, _) = gemini_generate_content_adapter();
+        let declared = &adapter.operations[GEMINI_GENERATE_CONTENT_OPERATION_ID]
+            .binding(ApiType::Llm)
+            .unwrap()
+            .supported_features;
+        assert!(declared.contains(features::AUDIO_UNDERSTAND));
+        assert!(declared.contains(features::VIDEO_UNDERSTAND));
+
+        let request = LlmChatInvokeRequest::new(
+            "gemini-test@google",
+            vec![AiMessage::new(
+                AiRole::User,
+                vec![
+                    AiContent::Text {
+                        text: "what is said and shown".to_string(),
+                    },
+                    AiContent::Document {
+                        source: ResourceRef::base64("audio/ogg".to_string(), STANDARD.encode(b"ogg")),
+                        title: Some("voice.ogg".to_string()),
+                    },
+                    AiContent::Document {
+                        source: ResourceRef::base64("video/mp4".to_string(), STANDARD.encode(b"mp4")),
+                        title: Some("clip.mp4".to_string()),
+                    },
+                ],
+            )],
+        );
+        let wire = encode(&input(request, &[]), &context()).unwrap();
+        assert_eq!(
+            body(&wire)["contents"][0]["parts"],
+            json!([
+                {"text": "what is said and shown"},
+                {"inlineData": {"mimeType": "audio/ogg", "data": STANDARD.encode(b"ogg")}},
+                {"inlineData": {"mimeType": "video/mp4", "data": STANDARD.encode(b"mp4")}}
+            ])
         );
     }
 

@@ -62,6 +62,22 @@ pub struct PendingThunk {
     pub cache_key: Option<String>,
 }
 
+/// A direct executor call (`service::` / `http::` / `appservice::`) a run
+/// waits for. The service makes it outside the run's lock and applies its
+/// result like a thunk receipt; `started` once it has been handed out.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingCall {
+    pub call_id: String,
+    pub node_id: String,
+    pub executor: String,
+    pub input: Value,
+    pub attempt: u32,
+    #[serde(default)]
+    pub shard_index: Option<u32>,
+    #[serde(default)]
+    pub started: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapState {
     pub for_each_id: String,
@@ -105,6 +121,8 @@ pub struct WorkflowRun {
     pub branch_iterations: BTreeMap<String, u32>,
     #[serde(default)]
     pub pending_thunks: BTreeMap<String, PendingThunk>,
+    #[serde(default)]
+    pub pending_calls: BTreeMap<String, PendingCall>,
     #[serde(default)]
     pub activated_nodes: BTreeSet<String>,
     #[serde(default)]

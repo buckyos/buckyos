@@ -91,7 +91,8 @@ BuckyOS 的标准服务指系统内置、有稳定 RPC schema、整个 Zone 内�
 - 编排器：识别 `service::` 前缀，直接通过 buckyos-api RPC client 调用对应服务。
 - 输出：RPC response 作为该 Step 的输出回填。
 - Cache：若 Step 声明 `idempotent: true`，编排器可用 `executor + input hash` 做结果缓存。
-- `service::aicc.*`：输入是 buckyos-api 的 typed request。`vision.*`、`image.*` 等要 `exact_model`，只有 `helper.*` 接受 `logical_model`，需要逻辑模型时可以先走一步 `route.resolve`。provider 异步的方法返回 `running` 时，adapter 等 AICC 任务结束（最长 30 分钟），步骤输出是任务的最终结果，失败或超时都是步骤失败。等待在 tick 内进行，占着该 Run 的锁，这期间对这个 Run 的 `get_run_graph`、`cancel_run` 会等待，其他 Run 不受影响。
+- `service::aicc.*`：输入是 buckyos-api 的 typed request。`vision.*`、`image.*` 等要 `exact_model`，只有 `helper.*` 接受 `logical_model`，需要逻辑模型时可以先走一步 `route.resolve`。provider 异步的方法返回 `running` 时，adapter 等 AICC 任务结束（最长 30 分钟），步骤输出是任务的最终结果，失败或超时都是步骤失败。调用不在 tick 里做：tick 只把它记进 Run 的 `pending_calls`、步骤标为 running，driver 放开 Run 的锁之后才调 adapter，结果像 Thunk 回执一样拿锁回填（失败照常走重试 / Human fallback）。所以调用期间对这个 Run 的读和 `cancel_run` 不等它；取消后调用自己跑完，结果作废。
+- for_each 的 body 是这类直执行 executor 时，分片也在编排器里直接调用（同样是记进 `pending_calls`、锁外调用；最多 `concurrency` 个同时在途，每回来一个补发下一个，结果按下标排列）。item 是对象时合并进 body 的输入（同名字段以 item 为准），不加 `_item` / `_index`；不是对象时照旧带这两个字段。body 是 `idempotent: true` 时每个分片先查 adapter 步骤缓存（键是 executor 加完整输入），命中不调用，`step.progress` 事件的 `source` 是 `cache`。一个分片失败，for_each 节点以 `executor_error` 失败（adapter 报的是结构化错误时用它的 code），`details.shard` 是下标，其余在途分片的结果作废。`media.understand` 的逐段转写就是这样调 `service::aicc.audio.asr` 的（[media understand entry.md](media%20understand%20entry.md) §6）。
 
 标准服务原则上应具备幂等能力。若服务内部不是天然幂等，服务实现者应通过 `task_id`、request id 或业务唯一键保证重复请求得到一致结果。
 
@@ -105,8 +106,8 @@ BuckyOS 的标准服务指系统内置、有稳定 RPC schema、整个 Zone 内�
 ### 实现状态
 
 🟢 **直执行通道已就位**。`WorkflowOrchestrator::with_executor_registry` 接入
-`ExecutorRegistry`，命中的 `service::` executor 直接由编排器同步调用 adapter，
-跳过 Thunk 投递；缓存与重试 / Human fallback 路径与原有 Thunk 路径行为一致。
+`ExecutorRegistry`，命中的 `service::` executor 由编排器在 Run 的锁外调用 adapter
+（`pending_calls`，见上），跳过 Thunk 投递；缓存与重试 / Human fallback 路径与原有 Thunk 路径行为一致。
 具体 service adapter（buckyos-api RPC 桥接、`aicc.llm.chat` 等）仍待按服务接入。
 
 ## 3. AppService / HTTP Executor @ workflow
@@ -163,7 +164,7 @@ BuckyOS 的标准服务指系统内置、有稳定 RPC schema、整个 Zone 内�
 
 🟡 **直执行通道已就位，endpoint registry 待补**。编排器侧 `ExecutorRegistry`
 对 `http::` / `appservice::` 与 `service::` 共享同一条直执行路径（命中 adapter
-则同步调用、不走调度器）。仍欠：endpoint / AppService registry（URL、auth、
+则在 Run 的锁外调用、不走调度器）。仍欠：endpoint / AppService registry（URL、auth、
 schema 解析）以及具体的 HTTP/kRPC adapter 实现。
 
 ## 4. Agent / Skill / Tool Semantic Links @ workflow

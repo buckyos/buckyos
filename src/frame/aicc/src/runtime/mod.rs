@@ -912,6 +912,7 @@ mod tests {
                     .collect(),
                 routing: None,
                 public_named_object_base_url: None,
+                max_call_resource_bytes: None,
             },
         )
         .unwrap()

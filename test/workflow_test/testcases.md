@@ -67,7 +67,7 @@ tool_failed / function_not_found / queue_full / internal）。
 | --- | --- | --- |
 | `submit_definition` | `definition`，可选 `owner`（须等于已认证 principal）、`tags`、`source`（`user_imported` / `app_registered` / `agent_generated`；`system` 拒绝；id 以 `media.` / `sys.` 开头拒绝） | `workflow_id`、`version`、`revision`、`source`、`analysis`、`definition` |
 | `dry_run` | `definition` | `analysis`、`graph`、`revision`、`resolved_functions` |
-| `get_definition` | `workflow_id`（记录 id 或系统定义逻辑 id 如 `media.pdf`） | `definition`（含 `source`、`read_only`、`revision`、`resolved_functions`、`compiled`） |
+| `get_definition` | `workflow_id`（记录 id 或系统定义逻辑 id 如 `media.understand`） | `definition`（含 `source`、`read_only`、`revision`、`resolved_functions`、`compiled`） |
 | `list_definitions` | （可选 `owner`、`status`、`tag`、`source`） | `definitions[]`（含 `source`、`read_only`、`revision`） |
 | `archive_definition` | `workflow_id` | `status`；系统定义返回 `error: system_definition_read_only` |
 | `list_functions` | （可选 `prefix`） | `functions[]`：`{fun_id, registration, object}` |
@@ -477,10 +477,11 @@ ExecutorRegistry 找不到 adapter，对应 step 会落到通用错误路径。
 1. 提交 `fixtures/wf-dv-echo-cache.json`（两步 `/tool/test.echo@1`），连续 `create_run`
    两次（`auto_start`），第二次 `node_sources.a == node_sources.b == "cache"`，`output` 相同，
    history 中没有 `step.started`。
-2. 上传 `dv-image.png`，对 `media.image` 以 `{obj_id, max_long_edge: 512}` 连续创建两个 Run：
-   第二个 Run `probe` / `fit_image` 为 `cache`，`capabilities` 为 `executed`，
-   `output.fit_image.model_media_obj_id` 与第一个 Run 相同。
-3. `max_long_edge: 256` 的第三个 Run `fit_image` 重新执行。
+2. 上传 `dv-image.png`（16×16），对 `media.understand` 以 `{obj_id, model: {capabilities:["vision"],
+   limits:{"image.max_input_bytes": <本轮的值>, "image.max_long_edge": 8}}}` 连续创建两个 Run：
+   走 `fit_image`，结果节点是 `result_fit_image`；第二个 Run `plan` / `fit_image` 为 `cache`，`capabilities` 为
+   `executed`，`output.result_fit_image.obj_id` 与第一个 Run 相同。字节上限每轮不同：Step cache 跨重启保留。
+3. 字节上限加 1 的第三个 Run `fit_image` 重新执行。
 
 ### 关键断言
 
@@ -502,21 +503,22 @@ ExecutorRegistry 找不到 adapter，对应 step 会落到通用错误路径。
 - `input: {}`（由 `trigger.input_schema` 默认值补齐）仍命中同一 Run；`{ms:4500}` 得到另一个 Run。
 - 等待完成后再次 `ensure` 得到新 run_id、`reused:false`。
 
-## WF-DV-011: 缺工具诊断 / media.pdf 垂直
+## WF-DV-011: 缺工具诊断 / PDF 路径
 
 ### 目标
 
-验收 TODO §5 条目 3 / 11 / 19：宿主缺 poppler 时 `media.pdf` 以 `tools_missing` 失败且不进入
+验收 TODO §5 条目 3 / 11 / 19：宿主缺 poppler 时 `media.understand` 的 PDF 路径以 `tools_missing` 失败且不进入
 WaitingHuman；工具齐全时产出 manifest。
 
 ### 用例设计
 
 - `get_capabilities` 读取 `environment.missing`，决定分支并写入 `branch.json`。
-- 上传 `dv-doc.pdf`（2 页，答案在尾页），`create_run media.pdf {obj_id, dpi:72, limits:{max_pages:2}}`。
+- 上传 `dv-doc.pdf`（2 页，答案在尾页），`create_run media.understand {obj_id, model:<只读文字的模型>, max_pages:2}`；
+  `node_outputs.plan.path == pdf_folder`（`plan` 没有 `pdfinfo` 也能判断）。
 - `tools_missing` 分支：`status == failed`，某个 step 的 `node_errors.<step>.code == tools_missing`，
   `details.tools_missing` 含 poppler 命令，`step.failed` 事件携带结构化错误，`human_waiting_nodes` 为空。
-- `tools_present` 分支：`status == completed`，`output.build_catalog.manifest_obj_id` 为字符串，
-  `summary.family == pdf`、`summary.total == 2`、`summary.complete == true`、
+- `tools_present` 分支：`status == completed`，`output` 只有 `result_pdf_folder`，其 `manifest_obj_id` 等于
+  `node_outputs.pdf_catalog.manifest_obj_id`；`summary.family == pdf`、`summary.total == 2`、`summary.complete == true`、
   `text_entries >= 1`、`image_entries >= 1`；`get_run_output.delivery.artifacts` 含 manifest id。
 
 ## WF-DV-012: RPC 与 TaskMgr 可观察性
@@ -527,30 +529,38 @@ WaitingHuman；工具齐全时产出 manifest。
 
 ### 关键断言
 
-- `list_definitions {source:"system"}` 恰为 `media.image/pdf/video/document/page`，均 `read_only:true`、
+- `list_definitions {source:"system"}` 恰为 `media.understand`、`media.page`，均 `read_only:true`、
   带 `revision`。
-- `get_definition media.pdf` 的 `resolved_functions` 每项都是 `func:<hex>`。
-- `list_functions {prefix:"media."}` 返回 12 个；`get_function media.probe@1` 的 `published:true`。
-- 一个 `media.image` Run 的 `get_run_graph` 含 `revision`（等于 create_run 返回值）、
+- `get_definition media.understand` 的 `resolved_functions` 恰 34 项、每项都是 `func:<hex>`；两个 AICC 步骤
+  （`asr_route`、`asr`）不绑定函数。
+- `list_functions {prefix:"media."}` 返回 18 个；`get_function media.probe@1` 的 `published:true`。
+- 一个图片的 `media.understand` Run 的 `get_run_graph` 含 `revision`（等于 create_run 返回值）、
   `requested_by == "<user_id>/<app_id>"`、`executor == "workflow"`、`node_sources`。
 - `run_id` 就是 Run 的根任务 id（`t-…`）：task_manager `get_task {task_id: run_id}` 得到
   `workflow.run_tree/v1` 根任务；`get_task_tree` 中存在 `workflow.step/v1` 与 `workflow.thunk/v1`，thunk 任务全部
   `phase == terminal`。
 
-## WF-DV-014: media.video 经 `/ndn/` 读取输入
+## WF-DV-014: 视频路径经 `/ndn/` 读取输入、逐段转写
 
 ### 目标
 
-验收 Bucket 设计 §21 N17（T2d）：ffprobe / ffmpeg 不落临时文件，改读 `/ndn/<file_id>?hint={"token":...}`。
+验收 Bucket 设计 §21 N17（T2d）：ffprobe / ffmpeg 不落临时文件，改读 `/ndn/<file_id>?hint={"token":...}`；
+以及 llm_understand_media 升级 TODO U5：视频的语音按段走 AICC `audio.asr`，第二次不重复转写。
 
 ### 关键断言
 
-- `media.video` 完成，帧和音轨都有结果；`extract_frames` 确实执行（`frame_max_edge` 每轮不同，不走缓存）。
+- `create_run media.understand {obj_id, model:{capabilities:["video_understand"], limits:{"video.max_input_bytes":1000}},
+  segment_ms:<本轮的值>, frames_per_segment:2}`：`plan.path == video_folder`、`plan.facts.has_audio == true`，
+  `split_audio` 确实执行（`segment_ms` 每轮不同，不走缓存）。
 - `zone/workflow/_/scratch` 有 `inputs/<run_id>/...` 的令牌记录，证明走的是令牌路径；全部已撤销，key 已解绑。
 - run graph 和 history 里没有 `bkt_`、`hint=`。
-- 相同输入再跑一次，`extract_frames` 来自 Step cache，结果相同。
+- Zone 的 AICC 没有 `audio.asr` 路由时，`asr_route` / `transcribe` 失败，以上验完后记 Blocked。
+- 完成时：`frames` 2 帧都在第 1 段，`transcript.path == video`，结果节点是 `result_video_folder`，
+  `video_catalog.complete == true`。
+- 相同输入再跑一次：`plan`、`split_audio`、`frames`、`video_catalog` 来自 Step cache；`asr_route` 不是 `cache`；
+  `transcribe` 的每个 `step.progress` 事件 `payload.source == cache`；manifest id 相同。
 
-## WF-DV-015: media.document 的跨 Run 缓存
+## WF-DV-015: Office 文档的跨 Run 缓存
 
 ### 目标
 
@@ -559,9 +569,11 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 
 ### 关键断言
 
-- 上传 `dv-note.txt`，`create_run media.document {obj_id, format:"txt", dpi:72, limits:{max_pages:2}}` 跑两次，都完成。
-- 第二次 `capabilities` 为 `executed`；`probe`、`to_pdf`、`extract_pdf_text`、`render_pdf_pages`、`build_catalog` 都是 `cache`。
-- 两次 `build_catalog.manifest_obj_id` 相同。
+- 上传 `dv-note.docx`，`create_run media.understand {obj_id, model:<只读文字的模型>, max_pages:2}` 跑两次，都完成：
+  `plan.path == office`、`plan_pdf.path == pdf_folder`，结果节点是 `result_office_folder`，`reason` 含两次判断。
+- 第二次 `capabilities` 为 `executed`；`plan`、`to_pdf`、`plan_pdf`、`office_text`、`office_render`、`office_ocr`、
+  `office_catalog` 都是 `cache`。
+- 两次 `manifest_obj_id` 相同。
 
 ## WF-DV-013: 系统定义只读与身份校验
 
@@ -574,9 +586,9 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 
 - `submit_definition` id `media.x` → `error: system_definition_read_only`。
 - `submit_definition {source:"system"}` → kRPC `NoPermission`（reject）。
-- `archive_definition media.pdf` → `system_definition_read_only`。
+- `archive_definition media.understand` → `system_definition_read_only`。
 - `create_run` / `list_runs` 带与已认证 principal 不同的 `owner` → `NoPermission`。
-- `create_run media.image` 输入里的 `content_id` 被服务端覆盖（`node_outputs.trigger.content_id`
+- `create_run media.understand` 输入里的 `content_id` 被服务端覆盖（`node_outputs.trigger.content_id`
   不等于伪造值）。
 - **Blocked 部分**：读取他人 Run 被拒需要第二个登录身份；本 harness 只有一个 principal，用例
   在验证完上述断言后标记 Blocked 并写入 `results.json`。
@@ -592,11 +604,13 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 
 第二主体（默认种子用户 `bob`）：
 
-- 第一主体的 `media.pdf` 完成后，只知道 manifest id 时 `get_object` → 403；对他人 Run 调 `get_run_output` 被拒，之后仍 403。
+- 两个主体上传的都是 `dv-doc.pdf` 末尾加一行本轮的 PDF 注释（`%dv-<run tag>`）：字节每轮不同，manifest 没有人持有过。
+- 第一主体的 PDF 路径（`media.understand`，只读文字的模型）完成后，只知道 manifest id 时 `get_object` → 403；对他人 Run 调
+  `get_run_output` 被拒，之后仍 403。
 - 自己提交的用户定义用 `test.echo` 输出该 manifest id：`delivery.held == 0`，仍 403。
-- 向自己的 `media.pdf` Run 调 `submit_step_output` → `system_definition_read_only`。
-- `create_scheduled_task` 以 `media.pdf` 为目标（输入里写他人的 `content_id`）被拒：定时触发没有调用者可以校验输入授权。
-- 上传相同字节并跑自己的 `media.pdf`：`build_catalog` 来自 `cache`，manifest id 相同；调 `get_run_output` 之前仍 403，之后
+- 向自己的 `media.understand` Run 调 `submit_step_output`（`pdf_catalog`）→ `system_definition_read_only`。
+- `create_scheduled_task` 以 `media.understand` 为目标（输入里写他人的 `content_id`）被拒：定时触发没有调用者可以校验输入授权。
+- 上传相同字节并跑自己的 `media.understand`：`pdf_catalog` 来自 `cache`，manifest id 相同；调 `get_run_output` 之前仍 403，之后
   `delivery.held > 1`、无 `hold_error`，manifest 与其引用的每个产物 `get_object` 和 `object/open` 都是 200。
 
 ## WF-DV-017: media.page 把 HTML 输出成 PDF
@@ -622,6 +636,21 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 - 第二主体拿第一主体的 `obj_id` 调 `create_run media.page` 被输入授权拒绝；读第一主体那次 Run 的输出也被拒。
   没有第二主体时，前几项验证完后记 Blocked。
 
+## WF-DV-018: media.understand 的两端
+
+### 目标
+
+验收 llm_understand_media 升级 TODO U5 的结果约定：模型能直接收的输入原样返回；收不了的以 `unsupported_media`
+失败，消息就是告诉 Agent 的原因，不调用任何模型。
+
+### 关键断言
+
+- `dv-note.txt` 给只读文字的模型（`max_context_tokens: 100000`）：`completed`，`output` 只有 `result_original`，
+  `kind == file`、`obj_id` 就是输入、`mime == text/plain`、`transcript == false`；`get_run_output.output` 也只有这一个键
+  （没走的路径没有键，不是 null）。
+- `dv-image.png` 给同一个模型：`failed`，`node_errors.refuse.code == unsupported_media`，`message` 非空，`output` 没有 `result*`。
+- 输入没有 `model`、`max_pages: 9999`、带旧参数 `dpi`：都是 `invalid_input`。
+
 ## 建议执行顺序
 
 1. **WF-DV-001**：主路径，先打通 submit→start→人工 RPC→并行→完成的整条流。
@@ -632,13 +661,15 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 6. **WF-DV-008**：失败 / 重试 / 人工接管。
 7. **WF-DV-005**：语义链接编译保留 + 执行降级。
 8. **WF-DV-004**：标 Blocked，等 appservice adapter 注册后启用。
-9. **WF-DV-012**：系统定义 / 函数 / TaskMgr 树可观察性（先于媒体用例，确认 5 条系统定义已播种）。
-10. **WF-DV-009**：Step cache 复用（test.echo + media.image）。
+9. **WF-DV-012**：系统定义 / 函数 / TaskMgr 树可观察性（先于媒体用例，确认 2 条系统定义已播种）。
+10. **WF-DV-009**：Step cache 复用（test.echo + media.understand 图片路径）。
 11. **WF-DV-010**：并发 ensure。
-12. **WF-DV-011**：缺工具诊断 / media.pdf。
+12. **WF-DV-011**：缺工具诊断 / PDF 路径。
 13. **WF-DV-013**：只读与身份校验（含一个 Blocked 子项）。
 14. **WF-DV-016**：产物交付给已授权的请求者（需要第二主体）。
 15. **WF-DV-017**：`media.page` 把 HTML 输出成 PDF（节点上要有带浏览器的 `ext-core`；未授权调用者那一项需要第二主体）。
+16. **WF-DV-018**：`media.understand` 的两端（原样返回 / `unsupported_media`）。WF-DV-014、015 也改用
+    `media.understand`；014 的转写部分要 Zone 的 AICC 有 `audio.asr` 路由。
 
 ## DV 脚本落地建议
 
@@ -658,6 +689,7 @@ test/workflow_test/
 │   ├── wf-dv-ensure-sleep.json
 │   ├── dv-image.png
 │   ├── dv-note.txt
+│   ├── dv-note.docx       # WF-DV-015 的 Office 路径
 │   ├── dv-page.html
 │   └── dv-doc.pdf
 └── testcases.md

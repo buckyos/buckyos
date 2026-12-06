@@ -1692,6 +1692,21 @@ pub fn bin_plan_with(
 /// The command a Goal Session does not get.
 const GOAL_NO_ASK: &str = "ask_user";
 
+/// Variables the Loader gives every session's commands from the Agent's
+/// settings (`AgentSettings.media_understand`); replaced when they change,
+/// and taken by a session when it binds its runtime.
+static AGENT_ENV: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_agent_env(vars: Vec<(String, String)>) {
+    if let Ok(mut env) = AGENT_ENV.write() {
+        *env = vars;
+    }
+}
+
+fn agent_env() -> Vec<(String, String)> {
+    AGENT_ENV.read().map(|env| env.clone()).unwrap_or_default()
+}
+
 /// The §7.3 environment contract.
 pub async fn session_env_vars(ctx: &SessionEnvCtx, runtime_id: &str) -> Result<Vec<(String, String)>> {
     let mut v = vec![
@@ -1728,6 +1743,7 @@ pub async fn session_env_vars(ctx: &SessionEnvCtx, runtime_id: &str) -> Result<V
         v.push(("BUCKYOS_APPCLIENT_SESSION_TOKEN".to_string(), tok));
     }
     v.extend(crate::baseline::playwright_env());
+    v.extend(agent_env());
     v.extend(ctx.extra_env.iter().cloned());
     agent_tool::runtime_context::refresh_appclient_session_env(&mut v)
         .await

@@ -416,6 +416,40 @@ impl CatalogSnapshot {
         self.model_drivers.values().map(|catalog| &catalog.document)
     }
 
+    /// AICC's own guard on one call's input bytes when the settings name
+    /// none: ten times the largest input ceiling a loaded model states
+    /// (`*.max_input_bytes`), each taken as no more than `sendable` (what
+    /// AICC's protocol clients carry in one request), and never under ten
+    /// times the 64 MiB a call took before ceilings followed the model.
+    pub(crate) fn default_resource_guard_bytes(&self, sendable: u64) -> u64 {
+        const FLOOR: u64 = 10 * 64 * 1024 * 1024;
+        let largest = self
+            .model_drivers()
+            .flat_map(|catalog| {
+                catalog
+                    .models
+                    .iter()
+                    .filter_map(|rule| rule.capabilities.as_ref())
+                    .chain(
+                        catalog
+                            .patterns
+                            .iter()
+                            .filter_map(|rule| rule.capabilities.as_ref()),
+                    )
+                    .chain(catalog.defaults.capabilities.as_ref())
+            })
+            .flat_map(|capabilities| {
+                buckyos_api::media_fit::limit_keys::ALL
+                    .iter()
+                    .filter(|key| key.ends_with(".max_input_bytes"))
+                    .filter_map(|key| capabilities.get(*key).and_then(Value::as_u64))
+                    .map(move |limit| limit.min(sendable))
+            })
+            .max()
+            .unwrap_or(0);
+        largest.saturating_mul(10).max(FLOOR)
+    }
+
     pub(crate) fn llm_model(&self, driver: &str, model: &str) -> Option<&LlmModel> {
         self.model_drivers.get(driver)?.llm_models.get(model)
     }

@@ -213,6 +213,17 @@ impl NativeIo for MemoryNativeIo {
         Ok(bytes)
     }
 
+    async fn read_head(&self, content_id: &str, max_bytes: u64) -> Result<Vec<u8>, ThunkExecutionError> {
+        let bytes = self
+            .contents
+            .lock()
+            .unwrap()
+            .get(content_id)
+            .cloned()
+            .ok_or_else(|| input_unavailable(content_id, "not found"))?;
+        Ok(bytes[..bytes.len().min(max_bytes as usize)].to_vec())
+    }
+
     async fn materialize(&self, content_id: &str, path: &Path, max_bytes: u64) -> Result<u64, ThunkExecutionError> {
         let bytes = self.read_content(content_id, max_bytes).await?;
         tokio::fs::write(path, &bytes)
@@ -420,6 +431,17 @@ impl NativeIo for ZoneNativeIo {
         if bytes.len() as u64 > max_bytes {
             return Err(too_large(content_id, bytes.len() as u64, max_bytes));
         }
+        Ok(bytes)
+    }
+
+    async fn read_head(&self, content_id: &str, max_bytes: u64) -> Result<Vec<u8>, ThunkExecutionError> {
+        let (mut reader, size) = self.open(content_id).await?;
+        let mut bytes = Vec::with_capacity(size.min(max_bytes) as usize);
+        (&mut reader)
+            .take(max_bytes)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|e| input_unavailable(content_id, e))?;
         Ok(bytes)
     }
 

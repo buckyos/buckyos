@@ -168,7 +168,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 262144
+        "max_output_tokens": 262144,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "llm": {
         "spec": "qwen-max",
@@ -284,7 +289,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 262144,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
       },
       "llm": {
         "spec": "qwen-moe-35b",
@@ -312,7 +322,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.8-max",
       "llm": {
@@ -343,7 +358,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.8-max-0902",
       "llm": {
@@ -375,7 +395,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.8-flash",
       "llm": {
@@ -406,7 +431,16 @@
         "vision": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 7500000,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"],
+        "audio_understand": true,
+        "audio.max_input_bytes": 7500000,
+        "audio.max_input_duration_seconds": 10800,
+        "audio.mime_types": ["audio/amr", "audio/wav", "audio/x-wav", "audio/3gpp", "audio/aac", "audio/mpeg", "audio/mp3"]
       },
       "id": "qwen3.8-omni-flash",
       "llm": {
@@ -465,7 +499,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "llm": {
         "spec": "qwen-max",
@@ -494,7 +533,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.7-plus",
       "llm": {
@@ -523,7 +567,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 131072
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.7-flash",
       "llm": {
@@ -551,7 +600,12 @@
         "vision": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.6-plus",
       "llm": {
@@ -579,7 +633,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.6-flash",
       "llm": {
@@ -608,7 +667,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.5-plus",
       "llm": {
@@ -637,7 +701,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 1000000,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
       },
       "id": "qwen3.5-flash",
       "llm": {
@@ -666,7 +735,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 262144,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
       },
       "id": "qwen3.5-397b-a17b",
       "local_deployable": true,
@@ -696,7 +770,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 262144,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
       },
       "id": "qwen3.5-122b-a10b",
       "local_deployable": true,
@@ -726,7 +805,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 262144,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
       },
       "id": "qwen3.5-35b-a3b",
       "local_deployable": true,
@@ -756,7 +840,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 262144,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
       },
       "id": "qwen3.5-27b",
       "local_deployable": true,
@@ -785,7 +874,12 @@
         "json_schema": true,
         "reasoning": true,
         "max_context_tokens": 262144,
-        "max_output_tokens": 65536
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
       },
       "id": "qwen3.5-4b",
       "local_deployable": true,

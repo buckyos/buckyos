@@ -197,7 +197,12 @@ impl CancelToken {
 /// Service-level execution limits (TODO §3.2); functions tighten, never loosen.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutionLimits {
+    /// Inputs read into memory or copied to the temp dir.
     pub max_input_bytes: u64,
+    /// Inputs ffmpeg and ffprobe read in place (a URL with range reads): an
+    /// hour of video is gigabytes, and none of it is copied.
+    #[serde(default = "default_max_stream_bytes")]
+    pub max_stream_bytes: u64,
     pub max_pages: u32,
     pub max_frames: u32,
     pub max_page_pixels: u64,
@@ -209,12 +214,17 @@ pub struct ExecutionLimits {
     pub max_exec_secs: u64,
 }
 
+fn default_max_stream_bytes() -> u64 {
+    16 * 1024 * 1024 * 1024
+}
+
 impl Default for ExecutionLimits {
     fn default() -> Self {
         Self {
             max_input_bytes: 512 * 1024 * 1024,
+            max_stream_bytes: default_max_stream_bytes(),
             max_pages: 200,
-            max_frames: 64,
+            max_frames: 1024,
             max_page_pixels: 4096 * 4096,
             max_total_pixels: 200 * 2048 * 2048,
             max_output_bytes: 2 * 1024 * 1024 * 1024,
@@ -238,6 +248,15 @@ pub trait NativeIo: Send + Sync {
         content_id: &str,
         max_bytes: u64,
     ) -> Result<Vec<u8>, ThunkExecutionError>;
+
+    /// The first `max_bytes` of a content, however large the content is: what
+    /// sniffing a format needs.
+    async fn read_head(&self, content_id: &str, max_bytes: u64) -> Result<Vec<u8>, ThunkExecutionError> {
+        let size = self.content_size(content_id).await?.unwrap_or(0);
+        let mut bytes = self.read_content(content_id, size.max(max_bytes)).await?;
+        bytes.truncate(max_bytes as usize);
+        Ok(bytes)
+    }
 
     /// Streams content into `path`; returns the byte count.
     async fn materialize(
@@ -378,7 +397,7 @@ impl NativeContext {
             source_obj_id: self.execution.source_obj_id.as_deref(),
             execution_id: &self.execution.execution_id,
             expires_at_ms: expires_at.saturating_mul(1000),
-            max_bytes: self.limits.max_input_bytes,
+            max_bytes: self.limits.max_stream_bytes,
             temp_path: &self.temp_dir.join(temp_name),
         };
         let mut input = self.io.open_tool_input(&request).await?;

@@ -26,6 +26,7 @@ export type ArtifactExpectation =
   | "audio/"
   | "video/"
   | "text/"
+  | "document/"
   | "application/pdf"
   | "application/zip";
 
@@ -348,9 +349,9 @@ export const ASSET_DESCRIPTION: Record<AssetKey, string> = {
   image_ocr: "包含唯一文字 BUCKYOS-DV-4827 的图片",
   audio_sfx: "只有蜂鸣、敲击或环境音效且完全没有人声的短音频",
   audio_speech: "清晰朗读“今天的测试编号是四八二七”的短音频",
-  voice_webm: "同一句话的 WebM/Opus 录音，Chrome 和 Android 录语音条的格式",
-  voice_m4a: "同一句话的 M4A/AAC 录音，Safari 和 iPhone 录语音条的格式",
-  video_fresh: "用户上传的 CC0 花朵 MP4，并非当前 Provider 生成的视频",
+  voice_webm: "清晰朗读“今天的测试编号是四八二七”的 WebM/Opus 录音，Chrome 和 Android 录语音条的格式",
+  voice_m4a: "清晰朗读“今天的测试编号是四八二七”的 M4A/AAC 录音，Safari 和 iPhone 录语音条的格式",
+  video_fresh: "用户上传的 CC0 花朵 MP4（约 5 秒）：绿叶间一朵红色花苞从闭合逐渐绽放，露出黄色花蕊；并非当前 Provider 生成的视频",
   video_subtitle: "带时间码和事实码 AICC-SUBTITLE-2468 的确定性 WebVTT 字幕",
   document_facts: "包含唯一事实码 AICC-DOC-7319 和结构化项目数据的 Markdown 文档",
   archive_mixed: "包含中英文文档、CSV、图片和空目录的确定性 ZIP",
@@ -704,7 +705,7 @@ export const SCENARIOS: Scenario[] = [
       {
         id: "export",
         prompt: "把刚才提取的事实生成一份 Markdown 或 PDF 报告并作为附件发送。",
-        expect: { textRequired: true, artifact: "text/", attachmentCount: { min: 1, max: 1 } },
+        expect: { textRequired: true, artifact: "document/", attachmentCount: { min: 1, max: 1 } },
         review: ["结果附件可读并包含 AICC-DOC-7319"],
       },
     ],

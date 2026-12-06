@@ -127,7 +127,8 @@ task_manager task tree
 - 同名 Definition 的多次更新形成只增不减的 version 链；运行中的 Run 永远绑定到创建时的 version。
 - Definition 的修改不会影响已存在的 Run（与 Amendment 区分：Amendment 修改的是 Run 内嵌的计划，不修改 Definition）。
 - `source` 由服务端分配：客户端 `submit_definition` 不得自报 `system`；`id` / `name` 以 `media.` / `sys.` 开头的提交被拒。
-- **系统内置 Definition**（`source: system`）：随服务发布的 JSON（`src/kernel/workflow/defs/media.*.json`：`media.image`、`media.pdf`、`media.video`、`media.document`、`media.page`）在启动时播种，`id` 固定为 DSL id（如 `media.pdf`），owner 为内建标记 `system/workflow`（不是可登录用户），只读（`archive_definition` 拒绝），播种前检查本批约束（显式 `idempotent`、`max_attempts = 1`、`fallback = abort`、`/tool/media.*` executor、`trigger.input_schema` 不含 `content_id`），编译或分析失败则服务启动失败。
+- **系统内置 Definition**（`source: system`）：随服务发布的 JSON（`src/kernel/workflow/defs/media.*.json`：`media.understand`、`media.page`）在启动时播种，`id` 固定为 DSL id（如 `media.understand`），owner 为内建标记 `system/workflow`（不是可登录用户），只读（`archive_definition` 拒绝），播种前检查本批约束（显式 `idempotent`、`max_attempts = 1`、`fallback = abort`、executor 只能是 `/tool/media.*` 或 `service::aicc.*`、`trigger.input_schema` 不含 `content_id`），编译或分析失败则服务启动失败。
+- `media.understand` 是 `llm_understand_media` 的入口：按输入和目标模型的媒体画像分流，返回一个模型能收的文件或一个文件夹；输入输出约定、路径和节点见 [media understand entry.md](media%20understand%20entry.md)。它取代了原来的 `media.image`、`media.pdf`、`media.video`、`media.document`。
 - `media.page`（系统渲染）把一份 HTML 对象（或带 `index.html` 的 zip）输出成 PDF 或 PNG：`capabilities` 之后按输入的 `output`（`pdf` / `png`，默认 `pdf`）走 `page_to_pdf` 或 `page_snapshot` 其中一条分支，另一条保持 `pending`。输入只接受 `obj_id`，读权限按调用者自己的令牌检查；网址不是它的输入（不带 `obj_id` 的输入没有鉴权，令牌也不能进函数参数）。页面在没有网络、不带服务凭据的隔离进程里渲染，见 [media tool baseline.md §3.1](media%20tool%20baseline.md)。
 - `revision` 是不可变的定义身份：Run 固定绑定创建时的 `revision`（`WorkflowRun.definition_revision`）和 compiled 快照；`plan_version` 只是 Run 内 amendment 版本。
 - `trigger.input_schema` 声明 `create_run` 输入及默认值，`trigger.output_schema`（缺省同 input）是步骤可引用的 `${trigger.output.*}`。
@@ -149,6 +150,7 @@ task_manager task tree
 | `node_states` | 每个节点的 `NodeRunState` |
 | `node_outputs` | 节点输出，供下游 Reference 解析 |
 | `pending_thunks` | 按 `execution_id` 键控的待回执执行（`thunk_obj_id`、attempt、shard、cache_key） |
+| `pending_calls` | 待回执的直执行调用（`service::` / `http::` / `appservice::`），按 `<run>/<node>/<attempt>` 键控（executor、input、attempt、shard、是否已发出）。driver 在 Run 的锁外调用，结果拿锁回填；Run 只在内存里，不需要重启恢复 |
 | `human_waiting_nodes` | 当前需要人类介入的节点集合 |
 | `map_states` / `par_states` | for_each 与 parallel 的运行时分片状态 |
 | `metrics` | budget / token 用量等度量 |
@@ -182,11 +184,11 @@ API 命名沿用 buckyos-api 风格，并与 [wokflow engine.md §4.10] 对齐�
 
 | 方法 | 说明 |
 |------|------|
-| `workflow.create_run` | 用某个 Definition（记录 id 或系统逻辑名如 `media.pdf`）+ 触发输入创建 Run。服务端按 `trigger.input_schema` 补默认值并校验，用调用者身份检查输入 `obj_id` 的读取权，解析 FileObject.content 为 `content_id`（调用者不能直接指定）。`ensure: true` 时按 `hash(principal, revision, 规范化输入, environment_revision)` 合并活动 Run（返回 `reused: true`），终态不复用。`auto_start: true` 时后台驱动并最多等 `wait_ms`（默认 200，上限 5000）。返回 `run_id`、`status`、`revision`、`reused`、`output`、`events` |
+| `workflow.create_run` | 用某个 Definition（记录 id 或系统逻辑名如 `media.understand`）+ 触发输入创建 Run。服务端按 `trigger.input_schema` 补默认值并校验，用调用者身份检查输入 `obj_id` 的读取权，解析 FileObject.content 为 `content_id`（调用者不能直接指定）。`ensure: true` 时按 `hash(principal, revision, 规范化输入, environment_revision)` 合并活动 Run（返回 `reused: true`），终态不复用。`auto_start: true` 时后台驱动并最多等 `wait_ms`（默认 200，上限 5000）。返回 `run_id`、`status`、`revision`、`reused`、`output`、`events` |
 | `workflow.start_run` | 入表后后台 tick，立即返回 `accepted`；可选 `wait_ms` |
 | `workflow.tick_run` | 同 `start_run`，运维入口 |
 | `workflow.cancel_run` | 取消待回执执行并将 Run 置 `Aborted`（节点错误 `cancelled`）；终态返回 `run_terminal` |
-| `workflow.get_run_graph` | 当前展开后的 Graph、`node_states` / `node_outputs` / `node_errors` / `node_sources` / `node_attempts` / `pending_thunks` / `output` / `revision` / `requested_by`，给 UI 可视化。 |
+| `workflow.get_run_graph` | 当前展开后的 Graph、`node_states` / `node_outputs` / `node_errors` / `node_sources` / `node_attempts` / `pending_thunks` / `pending_calls` / `output` / `revision` / `requested_by`，给 UI 可视化。 |
 | `workflow.get_run_output` | 终端节点输出 + `node_errors` / `run_error` + `delivery`。`delivery.artifacts`：output 里出现的 obj_id。`delivery.held` / `hold_error`：系统定义的 Run 到终态后，为通过 Run 访问校验的调用者登记 NDM 持有记录（`bucket.grant_holdings`），范围是 output 里的对象和 manifest 引用的产物，请求者之后经 NDM 读取；用户定义不登记，output 里出现 obj_id 不等于有读权限。系统定义也不能作为定时任务的目标：定时触发没有调用者可以校验输入授权。 |
 | `workflow.list_runs` | 按 owner / definition / status 筛选，只返回调用者可见的；其它 Run 状态查询请走 `task_manager.get_task` |
 

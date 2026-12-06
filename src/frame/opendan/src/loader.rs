@@ -591,6 +591,7 @@ impl Loader {
                 ),
             ));
         }
+        libopendan::runtime::set_agent_env(media_env(&env.settings));
         tasks.push(tokio::spawn(watch_runtime_settings(
             env.records.clone(),
             agent.clone(),
@@ -878,6 +879,10 @@ async fn watch_runtime_settings(
                 Err(e) => log::warn!("loader: role supplement not written: {e:#}"),
             }
         }
+        if current.media_understand != last.media_understand {
+            log::info!("loader: media settings changed; sessions take them when they next bind their runtime");
+            libopendan::runtime::set_agent_env(media_env(&current));
+        }
         if current.runtimes != last.runtimes || current.default_runtime_id != last.default_runtime_id {
             log::info!("loader: runtime settings changed; re-projecting runtimes");
             project_runtimes(agent.as_ref(), &agent_root, &current, &who).await;
@@ -885,6 +890,22 @@ async fn watch_runtime_settings(
         }
         last = current;
     }
+}
+
+/// What `llm_understand_media` reads from the Agent's settings (U7 of
+/// notepads/llm-understand-media-upgrade-todo.md): the definition to run and
+/// whether every input goes through it.
+fn media_env(settings: &AgentSettings) -> Vec<(String, String)> {
+    use agent_tool::llm_understand_media::{ALWAYS_WORKFLOW_ENV, WORKFLOW_ENV};
+    let media = &settings.media_understand;
+    let mut env = Vec::new();
+    if let Some(workflow) = media.workflow.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        env.push((WORKFLOW_ENV.to_string(), workflow.to_string()));
+    }
+    if media.always_workflow {
+        env.push((ALWAYS_WORKFLOW_ENV.to_string(), "1".to_string()));
+    }
+    env
 }
 
 /// The runtime info tells the zone the agent is loaded (and from which
@@ -988,6 +1009,28 @@ mod tests {
         }
         assert!(private_layout_missing(root.path(), "alice", "xiaobai.test.buckyos.io").is_empty());
         assert!(!private_runtime(&agent_root).native_service);
+    }
+
+    #[test]
+    fn the_media_settings_become_the_commands_variables() {
+        let mut settings = AgentSettings::default();
+        assert!(media_env(&settings).is_empty(), "by default the system definition and the judgment");
+        settings.media_understand.workflow = Some(" corp.media.audit ".into());
+        settings.media_understand.always_workflow = true;
+        assert_eq!(
+            media_env(&settings),
+            vec![
+                ("LLM_UNDERSTAND_MEDIA_WORKFLOW".to_string(), "corp.media.audit".to_string()),
+                ("LLM_UNDERSTAND_MEDIA_ALWAYS_WORKFLOW".to_string(), "1".to_string()),
+            ]
+        );
+        let parsed: AgentSettings = serde_json::from_value(serde_json::json!({
+            "media_understand": {"workflow": "corp.media.audit", "always_workflow": true}
+        }))
+        .unwrap();
+        assert_eq!(parsed.media_understand.workflow.as_deref(), Some("corp.media.audit"));
+        assert!(parsed.media_understand.always_workflow);
+        assert!(!serde_json::to_string(&AgentSettings::default()).unwrap().contains("media_understand"));
     }
 
     #[test]

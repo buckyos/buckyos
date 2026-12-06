@@ -97,7 +97,8 @@
         "llm": "legacy-openai-chat-completions/chat.completions.create",
         "vision.ocr": "legacy-openai-chat-completions/chat.completions.create",
         "vision.caption": "legacy-openai-chat-completions/chat.completions.create"
-      }
+      },
+      "capability_limits": { "request.max_input_bytes": 11324620 }
     },
     {
       "match": "qwen-image-3*",
@@ -137,6 +138,7 @@
         "vision.ocr": "responses.create",
         "vision.caption": "responses.create"
       },
+      "capability_limits": { "request.max_input_bytes": 11324620 },
       "request_rules": [
         {
           "remove": [

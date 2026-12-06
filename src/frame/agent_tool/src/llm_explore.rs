@@ -52,7 +52,7 @@ use crate::{
 };
 
 const TOOL_NAME: &str = "llm_explore";
-const DEFAULT_MODEL_ALIAS: &str = crate::llm_compress::SUMMARIZE_MODEL_ALIAS;
+const DEFAULT_MODEL_ALIAS: &str = "llm.find";
 const DEFAULT_MAX_TOOL_ITERATIONS: u32 = 16;
 
 /// 钉在每个 llm_explore run 上的 system prompt。
@@ -417,7 +417,7 @@ Options:
                          tools (read_file/write_file/edit_file/exec) work here.
   --work-dir <path>      Runs directory for the xllm run record and snapshots.
                          Default: $TMPDIR/llm_explore-<ts>-<sanitized-description>.
-  --model <alias>        AICC model alias (default: llm.summarize).
+  --model <alias>        AICC model alias (default: llm.find).
   -h, --help             Show this help.
 "#;
 

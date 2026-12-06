@@ -584,6 +584,9 @@ pub struct WorkflowRunGraph {
     pub human_waiting_nodes: Vec<String>,
     #[serde(default)]
     pub pending_thunks: Value,
+    /// Direct calls (`service::` and the like) the run waits for.
+    #[serde(default)]
+    pub pending_calls: Value,
     #[serde(default)]
     pub metrics: BTreeMap<String, Value>,
     #[serde(default)]

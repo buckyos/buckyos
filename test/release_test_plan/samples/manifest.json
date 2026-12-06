@@ -572,6 +572,18 @@
   },
   {
    "set": "S-VOICE",
+   "path": "S-VOICE/question-misheard.wav",
+   "what": "人声清楚、但语音识别稳定听错的一条提问（例如夹英文术语的中文），16 位 PCM 单声道；先用 speech_to_text 转两次，两次都听错才可用",
+   "source": "real:question-misheard.wav"
+  },
+  {
+   "set": "S-VOICE",
+   "path": "S-VOICE/question-misheard.txt",
+   "what": "第一行是问题，第二行是语音识别听成了什么，第三行起是应当答出的内容",
+   "source": "real:question-misheard.txt"
+  },
+  {
+   "set": "S-VOICE",
    "path": "S-VOICE/passage-en.wav",
    "what": "执行的人朗读 ai-ext.md 里「我的声音」那段英文，30 秒以内，16 位 PCM 单声道",
    "source": "real:passage-en.wav"

@@ -97,6 +97,7 @@ struct FixtureOptions {
     authorizer: Arc<dyn InputAuthorizer>,
     store: Arc<InMemoryObjectStore>,
     cache: Arc<dyn crate::cache_index::CacheIndex>,
+    adapters: Option<Arc<crate::executor_adapter::ExecutorRegistry>>,
 }
 
 impl Default for FixtureOptions {
@@ -107,6 +108,7 @@ impl Default for FixtureOptions {
             authorizer: Arc::new(AllowAllInputAuthorizer),
             store: Arc::new(InMemoryObjectStore::new()),
             cache: Arc::new(MemoryCacheIndex::new()),
+            adapters: None,
         }
     }
 }
@@ -116,7 +118,7 @@ async fn fixture_with(epoch: u64, ledger: Arc<MemoryExecutionLedger>, authorizer
 }
 
 async fn fixture_from(options: FixtureOptions) -> Fixture {
-    let FixtureOptions { epoch, ledger, authorizer, store, cache } = options;
+    let FixtureOptions { epoch, ledger, authorizer, store, cache, adapters } = options;
     let io = Arc::new(MemoryNativeIo::new(store.clone()));
     let mut registry = FunctionRegistry::new();
     let echo = Arc::new(Echo::default());
@@ -156,13 +158,16 @@ async fn fixture_from(options: FixtureOptions) -> Fixture {
     ));
     let dispatcher: Arc<dyn ThunkDispatcher> = runner.clone();
     let object_store: Arc<dyn WorkflowObjectStore> = store.clone();
-    let orchestrator = Arc::new(
+    let mut orchestrator =
         WorkflowOrchestrator::new(dispatcher, object_store.clone(), ServiceTracker::from_dyn(tracker.clone()))
             .with_functions(registry.clone())
             .with_cache(cache)
             .with_environment(environment.clone())
-            .with_io(io.clone()),
-    );
+            .with_io(io.clone());
+    if let Some(adapters) = adapters {
+        orchestrator = orchestrator.with_executor_registry(adapters);
+    }
+    let orchestrator = Arc::new(orchestrator);
     let definitions = Arc::new(DefinitionStore::new());
     crate::system_defs::seed_system_definitions(&definitions, &registry)
         .await
@@ -227,6 +232,19 @@ async fn wait_status(f: &Fixture, run_id: &str, token: &str, secs: u64) -> Value
     ok(f, "get_run_graph", json!({"run_id": run_id}), token).await
 }
 
+/// Profiles of the model `media.understand` is asked to prepare for.
+fn sees(limits: Value) -> Value {
+    json!({"exact_model": "vision-1@p", "capabilities": ["vision"], "limits": limits})
+}
+
+fn reads_text() -> Value {
+    json!({"exact_model": "text-1@p", "capabilities": [], "limits": {"max_context_tokens": 100000}})
+}
+
+fn understand(obj_id: &str, model: Value) -> Value {
+    json!({"obj_id": obj_id, "model": model})
+}
+
 const ALICE: &str = "alice|agent-a";
 const ALICE_OTHER_APP: &str = "alice|agent-b";
 const BOB: &str = "bob|agent-a";
@@ -289,16 +307,17 @@ async fn system_definitions_are_seeded_bound_and_read_only() {
     let f = fixture().await;
     let listed = ok(&f, "list_definitions", json!({"source": "system"}), ALICE).await;
     let ids: Vec<&str> = listed["definitions"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 5);
-    for id in ["media.image", "media.pdf", "media.video", "media.document", "media.page"] {
+    assert_eq!(ids.len(), 2);
+    for id in ["media.understand", "media.page"] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }
     assert!(listed["definitions"].as_array().unwrap().iter().all(|d| d["read_only"] == true && d["source"] == "system"));
 
-    let pdf = ok(&f, "get_definition", json!({"workflow_id": "media.pdf"}), BOB).await;
+    let pdf = ok(&f, "get_definition", json!({"workflow_id": "media.understand"}), BOB).await;
     let bound = pdf["definition"]["resolved_functions"].as_object().unwrap();
-    assert_eq!(bound.len(), 6);
-    assert!(bound.contains_key("ocr_pages"));
+    // Every step but the two AICC calls binds a native function.
+    assert_eq!(bound.len(), 34);
+    assert!(bound.contains_key("pdf_ocr") && bound.contains_key("plan") && !bound.contains_key("asr"));
     for fun_id in bound.values() {
         let function = ok(&f, "get_function", json!({"fun_id": fun_id}), BOB).await;
         assert_eq!(function["function"]["published"], true);
@@ -307,7 +326,7 @@ async fn system_definitions_are_seeded_bound_and_read_only() {
     assert_eq!(pdf["definition"]["revision"].as_str().unwrap().len(), 64);
 
     let functions = ok(&f, "list_functions", json!({"prefix": "media."}), ALICE).await;
-    assert_eq!(functions["functions"].as_array().unwrap().len(), 12);
+    assert_eq!(functions["functions"].as_array().unwrap().len(), 18);
     let caps = ok(&f, "get_capabilities", json!({}), ALICE).await;
     assert_eq!(caps["execution_epoch"], 1);
 
@@ -315,7 +334,7 @@ async fn system_definitions_are_seeded_bound_and_read_only() {
     assert_eq!(rejected["error"], "system_definition_read_only");
     let forged = call(&f, "submit_definition", json!({"source": "system", "definition": user_definition("wf-forged", vec![step("a", "/tool/test.echo@1", json!({}), true)])}), ALICE).await;
     assert!(matches!(forged, Err(RPCErrors::NoPermission(_))));
-    let archived = call(&f, "archive_definition", json!({"workflow_id": "media.pdf"}), ADMIN).await.unwrap();
+    let archived = call(&f, "archive_definition", json!({"workflow_id": "media.understand"}), ADMIN).await.unwrap();
     assert_eq!(archived["error"], "system_definition_read_only");
     let unresolved = call(&f, "submit_definition", json!({"definition": user_definition("wf-u", vec![step("a", "/tool/media.nope@1", json!({}), true)])}), ALICE).await.unwrap();
     assert_eq!(unresolved["error"], "unresolved_function");
@@ -402,6 +421,74 @@ async fn cancel_stops_a_running_execution_and_late_receipts_do_not_revive_the_ru
 }
 
 #[tokio::test]
+async fn a_direct_call_in_flight_leaves_the_run_free_to_read_and_cancel() {
+    // A `service::` step that answers only when released, like a long AICC call.
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (inside, gate) = (entered.clone(), release.clone());
+    let adapter = crate::executor_adapter::NamespaceAdapter::new(["service"], move |_executor, _input| {
+        let (inside, gate) = (inside.clone(), gate.clone());
+        Box::pin(async move {
+            inside.notify_one();
+            gate.notified().await;
+            Ok(json!({"echo": "late"}))
+        })
+    });
+    let f = fixture_from(FixtureOptions {
+        adapters: Some(Arc::new(crate::executor_adapter::ExecutorRegistry::new().with(Arc::new(adapter)))),
+        ..Default::default()
+    })
+    .await;
+    let definition = user_definition("wf-direct", vec![step("a", "service::demo.slow", json!({}), false)]);
+    let workflow_id = ok(&f, "submit_definition", json!({"definition": definition}), ALICE).await["workflow_id"].as_str().unwrap().to_string();
+    let created = ok(&f, "create_run", json!({"workflow_id": workflow_id, "auto_start": true, "wait_ms": 0}), ALICE).await;
+    let run_id = created["run_id"].as_str().unwrap().to_string();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.expect("the call is made");
+
+    // The call is in flight: reading and cancelling the run do not wait for it.
+    let graph = tokio::time::timeout(Duration::from_secs(1), ok(&f, "get_run_graph", json!({"run_id": run_id}), ALICE))
+        .await
+        .expect("reading the run does not wait for the call");
+    assert_eq!(graph["status"], "running");
+    assert_eq!(graph["node_states"]["a"], "running");
+    let cancelled = tokio::time::timeout(Duration::from_secs(1), ok(&f, "cancel_run", json!({"run_id": run_id}), ALICE))
+        .await
+        .expect("cancelling the run does not wait for the call");
+    assert_eq!(cancelled["status"], "aborted");
+
+    // Its late result changes nothing.
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let graph = ok(&f, "get_run_graph", json!({"run_id": run_id}), ALICE).await;
+    assert_eq!(graph["status"], "aborted");
+    assert!(graph["node_outputs"].get("a").is_none(), "{graph}");
+}
+
+#[tokio::test]
+async fn a_direct_step_runs_to_completion_through_the_driver() {
+    let adapter = crate::executor_adapter::NamespaceAdapter::new(["service"], |_executor, input| {
+        let input = input.clone();
+        Box::pin(async move { Ok(json!({"echo": input["q"]})) })
+    });
+    let f = fixture_from(FixtureOptions {
+        adapters: Some(Arc::new(crate::executor_adapter::ExecutorRegistry::new().with(Arc::new(adapter)))),
+        ..Default::default()
+    })
+    .await;
+    let definition = user_definition(
+        "wf-direct-ok",
+        vec![step("a", "service::demo.echo", json!({"q": 7}), false), step("b", "/tool/test.echo@1", json!({"value": "${a.output.echo}"}), false)],
+    );
+    let workflow_id = ok(&f, "submit_definition", json!({"definition": definition}), ALICE).await["workflow_id"].as_str().unwrap().to_string();
+    let created = ok(&f, "create_run", json!({"workflow_id": workflow_id, "auto_start": true, "wait_ms": 0}), ALICE).await;
+    let run_id = created["run_id"].as_str().unwrap().to_string();
+    let graph = wait_status(&f, &run_id, ALICE, 5).await;
+    assert_eq!(graph["status"], "completed", "{graph}");
+    assert_eq!(graph["node_sources"]["a"], "direct");
+    assert_eq!(graph["node_outputs"]["b"]["echo"], 7);
+}
+
+#[tokio::test]
 async fn step_timeout_kills_the_execution_and_fails_the_run_with_timeout() {
     let f = fixture().await;
     let mut s = step("a", "/tool/test.sleep@1", json!({"ms": 30000}), true);
@@ -452,20 +539,34 @@ async fn structured_failures_reach_run_task_and_rpc_without_waiting_human() {
 async fn media_pipeline_without_tools_fails_with_tools_missing_and_validates_input() {
     let f = fixture().await;
     let (obj_id, _content_id) = f.io.add_file("doc.pdf", b"%PDF-1.4\n%fake\n").await;
-    let bad = call(&f, "create_run", json!({"workflow_id": "media.pdf", "input": {"obj_id": obj_id, "dpi": 9999}}), ALICE).await.unwrap();
-    assert_eq!(bad["error"], "invalid_input");
-    let unknown = call(&f, "create_run", json!({"workflow_id": "media.pdf", "input": {"obj_id": "cyfile:0000"}}), ALICE).await.unwrap();
-    assert_eq!(unknown["error"], "invalid_input");
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.pdf", "auto_start": true, "ensure": true, "wait_ms": 0, "input": {"obj_id": obj_id, "content_id": "sha256:forged"}}), ALICE).await;
+    for input in [
+        json!({"obj_id": obj_id, "model": reads_text(), "max_pages": 9999}),
+        json!({"obj_id": obj_id, "model": reads_text(), "dpi": 144}),
+        json!({"obj_id": obj_id}),
+        json!({"obj_id": obj_id, "model": {"capabilities": []}}),
+        json!({"obj_id": obj_id, "model": reads_text(), "segment_ms": 1000}),
+        understand("cyfile:0000", reads_text()),
+    ] {
+        let bad = call(&f, "create_run", json!({"workflow_id": "media.understand", "input": input}), ALICE).await.unwrap();
+        assert_eq!(bad["error"], "invalid_input", "{input}");
+    }
+    let mut forged = understand(&obj_id, reads_text());
+    forged["content_id"] = json!("sha256:forged");
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "ensure": true, "wait_ms": 0, "input": forged}), ALICE).await;
     let run_id = created["run_id"].as_str().unwrap().to_string();
     let graph = wait_status(&f, &run_id, ALICE, 10).await;
     assert_eq!(graph["status"], "failed", "{graph}");
     let trigger = &graph["node_outputs"]["trigger"];
     assert_ne!(trigger["content_id"], "sha256:forged");
-    assert_eq!(trigger["dpi"], 144);
-    assert_eq!(trigger["limits"]["max_pages"], 50);
+    assert_eq!(trigger["max_pages"], 200);
+    assert_eq!(trigger["page_range"], json!([]));
+    assert_eq!(trigger["segment_ms"], 60000);
+    assert_eq!(trigger["name"], "doc.pdf");
     assert_eq!(graph["node_states"]["capabilities"], "completed");
     assert_eq!(graph["node_sources"]["capabilities"], "executed");
+    // Planned without pdfinfo: a model that reads no documents gets a folder.
+    assert_eq!(graph["node_outputs"]["plan"]["path"], "pdf_folder", "{graph}");
+    assert_eq!(graph["node_states"]["pdf_text"], "failed");
     let failed: Vec<(&String, &Value)> = graph["node_errors"].as_object().unwrap().iter().collect();
     assert!(!failed.is_empty());
     assert!(failed.iter().any(|(_, e)| e["code"] == "tools_missing"), "{failed:?}");
@@ -474,10 +575,11 @@ async fn media_pipeline_without_tools_fails_with_tools_missing_and_validates_inp
     assert!(graph["human_waiting_nodes"].as_array().unwrap().is_empty());
 
     // Second run: capabilities executes again (never cached); the failed step reruns.
-    let created2 = ok(&f, "create_run", json!({"workflow_id": "media.pdf", "auto_start": true, "ensure": true, "wait_ms": 0, "input": {"obj_id": obj_id}}), ALICE).await;
+    let created2 = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "ensure": true, "wait_ms": 0, "input": understand(&obj_id, reads_text())}), ALICE).await;
     assert_eq!(created2["reused"], false);
     let graph2 = wait_status(&f, created2["run_id"].as_str().unwrap(), ALICE, 10).await;
     assert_eq!(graph2["node_sources"]["capabilities"], "executed");
+    assert_eq!(graph2["node_sources"]["plan"], "cache");
     assert_eq!(graph2["status"], "failed");
 }
 
@@ -496,40 +598,51 @@ async fn image_pipeline_fits_an_image_and_reuses_the_cache_across_file_names() {
     let (obj_b, content_b) = f.io.add_file("renamed.png", &png).await;
     assert_ne!(obj_a, obj_b);
     assert_eq!(content_a, content_b);
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.image", "auto_start": true, "wait_ms": 0, "input": {"obj_id": obj_a, "max_long_edge": 100}}), ALICE).await;
+    let small = sees(json!({"image.max_input_bytes": 5_000_000, "image.max_long_edge": 100}));
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "wait_ms": 0, "input": understand(&obj_a, small.clone())}), ALICE).await;
     let graph = wait_status(&f, created["run_id"].as_str().unwrap(), ALICE, 10).await;
     assert_eq!(graph["status"], "completed", "{graph}");
-    let fit = &graph["output"]["fit_image"];
-    assert_eq!(fit["sent"]["width"], 100);
-    assert!(fit["actions"].as_array().unwrap().iter().any(|a| a == "downscaled"));
-    let model_obj = fit["model_media_obj_id"].as_str().unwrap().to_string();
+    assert_eq!(graph["node_outputs"]["plan"]["path"], "fit_image");
+    // The kernel reads one node: the result.
+    let results: Vec<&String> = graph["output"].as_object().unwrap().keys().collect();
+    assert_eq!(results, vec!["result_fit_image"]);
+    let result = &graph["output"]["result_fit_image"];
+    assert_eq!(result["kind"], "file");
+    assert_eq!(result["transcript"], false);
+    assert_eq!(result["preprocess"]["sent"]["width"], 100);
+    assert!(result["preprocess"]["actions"].as_array().unwrap().iter().any(|a| a == "downscaled"));
+    assert!(result["reason"].as_str().unwrap().contains("long edge 300"), "{result}");
+    let model_obj = result["obj_id"].as_str().unwrap().to_string();
+    assert_eq!(graph["node_outputs"]["fit_image"]["model_media_obj_id"], model_obj);
     assert!(f.io.artifact_bytes(&model_obj).is_some());
     assert_eq!(graph["node_sources"]["fit_image"], "executed");
 
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.image", "auto_start": true, "wait_ms": 0, "input": {"obj_id": obj_b, "max_long_edge": 100}}), BOB).await;
+    // Another name, same bytes: the plan is made again (it reads the name), the fit is reused.
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "wait_ms": 0, "input": understand(&obj_b, small.clone())}), BOB).await;
     let graph = wait_status(&f, created["run_id"].as_str().unwrap(), BOB, 10).await;
     assert_eq!(graph["status"], "completed");
-    assert_eq!(graph["node_sources"]["probe"], "cache");
+    assert_eq!(graph["node_sources"]["plan"], "executed");
     assert_eq!(graph["node_sources"]["fit_image"], "cache");
     assert_eq!(graph["node_sources"]["capabilities"], "executed");
-    assert_eq!(graph["output"]["fit_image"]["model_media_obj_id"], model_obj);
+    assert_eq!(graph["output"]["result_fit_image"]["obj_id"], model_obj);
+    assert_eq!(graph["output"]["result_fit_image"]["name"].as_str().unwrap().split('.').next(), Some("renamed"));
     assert_eq!(f.io.artifacts().len(), 1);
 
     // Artifact gone: the step recomputes instead of returning a dangling id.
     f.io.delete_artifact(&model_obj);
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.image", "auto_start": true, "wait_ms": 0, "input": {"obj_id": obj_a, "max_long_edge": 100}}), ALICE).await;
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "wait_ms": 0, "input": understand(&obj_a, small)}), ALICE).await;
     let graph = wait_status(&f, created["run_id"].as_str().unwrap(), ALICE, 10).await;
     assert_eq!(graph["status"], "completed");
     assert_eq!(graph["node_sources"]["fit_image"], "executed");
     let output = ok(&f, "get_run_output", json!({"run_id": created["run_id"]}), ALICE).await;
-    assert!(output["delivery"]["artifacts"].as_array().unwrap().iter().any(|a| a == &graph["output"]["fit_image"]["model_media_obj_id"]));
+    assert!(output["delivery"]["artifacts"].as_array().unwrap().iter().any(|a| a == &graph["output"]["result_fit_image"]["obj_id"]));
 }
 
 #[tokio::test]
 async fn input_read_authorization_is_enforced_before_a_run_exists() {
     let f = fixture_with(1, Arc::new(MemoryExecutionLedger::default()), Arc::new(DenyingAuthorizer)).await;
     let (obj_id, _) = f.io.add_file("x.png", b"not really").await;
-    let denied = call(&f, "create_run", json!({"workflow_id": "media.image", "input": {"obj_id": obj_id}}), ALICE).await;
+    let denied = call(&f, "create_run", json!({"workflow_id": "media.understand", "input": understand(&obj_id, sees(json!({})))}), ALICE).await;
     assert!(matches!(denied, Err(RPCErrors::NoPermission(_))), "{denied:?}");
     assert!(ok(&f, "list_runs", json!({}), ADMIN).await["runs"].as_array().unwrap().is_empty());
 }
@@ -696,18 +809,90 @@ async fn delivery_grants_exactly_the_produced_objects_to_the_authorized_requeste
         bytes
     };
     let (obj_id, _) = f.io.add_file("a.png", &png).await;
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.image", "auto_start": true, "wait_ms": 0, "input": {"obj_id": obj_id}}), ALICE).await;
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "wait_ms": 0, "input": understand(&obj_id, sees(json!({})))}), ALICE).await;
     let run_id = created["run_id"].as_str().unwrap().to_string();
-    wait_status(&f, &run_id, ALICE, 10).await;
+    let graph = wait_status(&f, &run_id, ALICE, 10).await;
+    assert_eq!(graph["status"], "completed", "{graph}");
 
     assert!(call(&f, "get_run_output", json!({"run_id": run_id}), BOB).await.is_err());
     assert!(f.io.holdings_of("bob/agent-a").is_empty());
 
     let output = ok(&f, "get_run_output", json!({"run_id": run_id}), ALICE).await;
-    let model = output["output"]["fit_image"]["model_media_obj_id"].as_str().unwrap().to_string();
+    let model = output["output"]["result_fit_image"]["obj_id"].as_str().unwrap().to_string();
+    assert_eq!(output["delivery"]["artifacts"], json!([model]), "only object ids are handed over");
     assert_eq!(output["delivery"]["held"], 1);
     assert_eq!(f.io.holdings_of("alice/agent-a"), vec![model]);
     assert!(f.io.holdings_of("alice/agent-b").is_empty());
+}
+
+#[tokio::test]
+async fn understand_passes_what_fits_through_and_refuses_what_it_cannot_take() {
+    let f = fixture().await;
+    // Text the model reads as it is: the result is the input itself.
+    let (obj_id, _) = f.io.add_file("notes.md", "# 会议纪要\nship it on friday\n".as_bytes()).await;
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "wait_ms": 0, "input": understand(&obj_id, reads_text())}), ALICE).await;
+    let graph = wait_status(&f, created["run_id"].as_str().unwrap(), ALICE, 10).await;
+    assert_eq!(graph["status"], "completed", "{graph}");
+    let result = &graph["output"]["result_original"];
+    assert_eq!(result["kind"], "file");
+    assert_eq!(result["obj_id"], obj_id.as_str());
+    assert_eq!(result["mime"], "text/markdown");
+    assert_eq!(result["name"], "notes.md");
+    assert!(result["reason"].as_str().unwrap().starts_with("given as it is"), "{result}");
+    assert_eq!(graph["node_states"]["fit_image"], "pending");
+
+    // An image to a model that cannot see; a zip to anyone.
+    let (png_id, _) = {
+        let mut bytes = Vec::new();
+        image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        f.io.add_file("a.png", &bytes).await
+    };
+    let zip = {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer.start_file("a.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap().into_inner()
+    };
+    let (zip_id, _) = f.io.add_file("bundle.zip", &zip).await;
+    for (obj_id, words) in [(png_id, "vision"), (zip_id, "archive")] {
+        let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": true, "wait_ms": 0, "input": understand(&obj_id, reads_text())}), ALICE).await;
+        let graph = wait_status(&f, created["run_id"].as_str().unwrap(), ALICE, 10).await;
+        assert_eq!(graph["status"], "failed", "{graph}");
+        let error = &graph["node_errors"]["refuse"];
+        assert_eq!(error["code"], "unsupported_media", "{graph}");
+        assert!(error["message"].as_str().unwrap().contains(words), "{error}");
+        let output = ok(&f, "get_run_output", json!({"run_id": created["run_id"]}), ALICE).await;
+        assert_eq!(output["node_errors"]["refuse"]["code"], "unsupported_media");
+        assert_eq!(output["delivery"]["held"], 0);
+    }
+}
+
+#[tokio::test]
+async fn an_organization_submits_its_own_entry_definition() {
+    let f = fixture().await;
+    let raw: Value = serde_json::from_str(include_str!("../../examples/media.understand.enterprise.json")).unwrap();
+    let submitted = ok(&f, "submit_definition", json!({"definition": raw}), ADMIN).await;
+    assert_eq!(submitted["source"], "user_imported");
+    // Runs name the record id, not the DSL id: a changed definition is a new record.
+    let workflow_id = submitted["workflow_id"].as_str().unwrap().to_string();
+    assert!(workflow_id.starts_with("wf-"), "{workflow_id}");
+    assert_eq!(submitted["definition"]["definition"]["id"], "corp.media.understand");
+    let bound = submitted["definition"]["resolved_functions"].as_object().unwrap();
+    assert!(bound.contains_key("plan") && bound.contains_key("refuse_by_policy") && !bound.contains_key("keep_pdf"));
+    // The same input contract, with the organization's own defaults.
+    let (obj_id, _) = f.io.add_file("bundle.zip", b"PK\x03\x04 not much of a zip").await;
+    let created = ok(&f, "create_run", json!({"workflow_id": workflow_id, "auto_start": true, "wait_ms": 0, "input": understand(&obj_id, reads_text())}), ADMIN).await;
+    let graph = wait_status(&f, created["run_id"].as_str().unwrap(), ADMIN, 10).await;
+    assert_eq!(graph["node_outputs"]["trigger"]["max_pages"], 50);
+    assert_eq!(graph["status"], "failed", "{graph}");
+    assert_eq!(graph["node_errors"]["refuse"]["code"], "unsupported_media");
+
+    // Today a user definition is run only by its owner (or an admin), and its output
+    // hands nothing over: an agent cannot use an organization's entry yet (see
+    // design/workflow/media understand entry.md §7).
+    let denied = call(&f, "create_run", json!({"workflow_id": workflow_id, "input": understand(&obj_id, reads_text())}), ALICE).await;
+    assert!(matches!(denied, Err(RPCErrors::NoPermission(_))), "{denied:?}");
 }
 
 #[tokio::test]
@@ -721,6 +906,7 @@ async fn a_manifest_hands_over_every_object_it_names() {
                 source: buckyos_api::MediaSourceRef::Original,
                 page: Some(page),
                 time_ms: None,
+                end_ms: None,
                 index: None,
             },
             text_obj_id: Some(text.to_string()),
@@ -767,7 +953,7 @@ async fn naming_an_object_in_a_run_output_grants_nothing() {
 
     // Nobody writes the steps of a system pipeline from outside.
     let (obj_id, _) = f.io.add_file("a.png", b"not an image").await;
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.image", "auto_start": false, "input": {"obj_id": obj_id}}), BOB).await;
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": false, "input": understand(&obj_id, sees(json!({})))}), BOB).await;
     let refused = call(&f, "submit_step_output", json!({"run_id": created["run_id"], "node_id": "fit_image", "output": {"model_media_obj_id": secret}}), BOB).await.unwrap();
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["error"], "system_definition_read_only");
@@ -781,7 +967,7 @@ async fn system_pipelines_cannot_be_scheduled() {
     let target = crate::scheduled_task_manager::ScheduleSubtaskTemplate {
         task_type: "workflow.run".into(),
         name_template: "convert".into(),
-        data_template: json!({"request": {"workflow_id": "media.image", "input": {"obj_id": "cyfile:aa", "content_id": "mix256:someone-elses"}}}),
+        data_template: json!({"request": {"workflow_id": "media.understand", "input": {"obj_id": "cyfile:aa", "model": {"exact_model": "m@p"}, "content_id": "mix256:someone-elses"}}}),
     };
     let refused = f.handler.validate_target_exists(&target).await.unwrap_err();
     assert!(refused.to_string().contains("cannot be scheduled"), "{refused}");
@@ -1025,7 +1211,7 @@ async fn retry_runs_the_step_again_and_skip_moves_past_it() {
 async fn nobody_decides_a_step_of_a_system_pipeline() {
     let f = fixture().await;
     let (obj_id, _) = f.io.add_file("a.png", b"not an image").await;
-    let created = ok(&f, "create_run", json!({"workflow_id": "media.image", "auto_start": false, "input": {"obj_id": obj_id}}), ALICE).await;
+    let created = ok(&f, "create_run", json!({"workflow_id": "media.understand", "auto_start": false, "input": understand(&obj_id, sees(json!({})))}), ALICE).await;
     let refused = call(&f, "submit_human_action", json!({"run_id": created["run_id"], "node_id": "fit_image", "kind": "skip"}), ALICE).await.unwrap();
     assert_eq!(refused["error"], "system_definition_read_only");
 }

@@ -14,7 +14,7 @@ use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::{Cursor, Read};
 use std::net::IpAddr;
@@ -174,6 +174,11 @@ pub(crate) struct ResourceLimits {
     pub max_archive_expanded_bytes: u64,
     pub max_archive_expansion_ratio: u64,
     pub allowed_mime_types: Vec<String>,
+    /// Bytes of one resource by input kind (`image`, `audio`, `video`,
+    /// `document` for PDF), as the selected model states them
+    /// (`<kind>.max_input_bytes`); a kind not listed has only
+    /// `max_single_bytes`.
+    pub max_kind_bytes: BTreeMap<String, u64>,
 }
 
 impl Default for ResourceLimits {
@@ -188,7 +193,23 @@ impl Default for ResourceLimits {
             max_archive_expanded_bytes: 128 * 1024 * 1024,
             max_archive_expansion_ratio: 100,
             allowed_mime_types: Vec::new(),
+            max_kind_bytes: BTreeMap::new(),
         }
+    }
+}
+
+/// The input kind whose `<kind>.max_input_bytes` bounds a resource of this
+/// MIME: `image`, `audio`, `video`, or `document` for a PDF.
+pub(crate) fn input_kind_of_mime(mime: &str) -> Option<&'static str> {
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    if essence.eq_ignore_ascii_case("application/pdf") {
+        return Some("document");
+    }
+    match essence.split_once('/')?.0.to_ascii_lowercase().as_str() {
+        "image" => Some("image"),
+        "audio" => Some("audio"),
+        "video" => Some("video"),
+        _ => None,
     }
 }
 
@@ -212,6 +233,12 @@ impl ResourceLimits {
             return Err(ResourceError::new(
                 ResourceFailure::LimitExceeded,
                 "single resource limit exceeds batch limit",
+            ));
+        }
+        if self.max_kind_bytes.values().any(|limit| *limit == 0) {
+            return Err(ResourceError::new(
+                ResourceFailure::LimitExceeded,
+                "resource limits must be greater than zero",
             ));
         }
         for mime in &self.allowed_mime_types {
@@ -1187,6 +1214,7 @@ impl ResourceManager {
                             "inline resource exceeds byte limit",
                         ));
                     }
+                    self.ensure_within_kind_limit(Some(&mime), estimated)?;
                     (
                         ResourceTarget::Inline,
                         ResourceMetadata {
@@ -1215,6 +1243,7 @@ impl ResourceManager {
                             "named resource exceeds byte limit",
                         ));
                     }
+                    self.ensure_within_kind_limit(file.mime.as_deref(), file.size_bytes)?;
                     let metadata = ResourceMetadata {
                         kind: ResourceKind::NamedObject,
                         obj_id: Some(file.obj_id),
@@ -1572,11 +1601,27 @@ impl ResourceManager {
             metadata.mime = detected_mime.map(str::to_string);
         }
         self.ensure_mime_allowed(metadata.mime.as_deref())?;
+        self.ensure_within_kind_limit(metadata.mime.as_deref(), bytes.len() as u64)?;
         validate_resource_file_name(metadata.file_name.as_deref())?;
         metadata.size_bytes = Some(bytes.len() as u64);
         metadata.digest = Some(format!("sha256:{}", sha256_hex(bytes)));
         inspect_archive(bytes, metadata, &self.limits)?;
         Ok(())
+    }
+
+    /// The selected model's own ceiling for this kind of input
+    /// (`<kind>.max_input_bytes`), when it states one.
+    fn ensure_within_kind_limit(&self, mime: Option<&str>, size: u64) -> Result<(), ResourceError> {
+        let Some(kind) = mime.and_then(input_kind_of_mime) else {
+            return Ok(());
+        };
+        match self.limits.max_kind_bytes.get(kind) {
+            Some(limit) if size > *limit => Err(ResourceError::new(
+                ResourceFailure::LimitExceeded,
+                format!("{kind} resource of {size} bytes exceeds the model's {kind}.max_input_bytes of {limit}"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn ensure_mime_allowed(&self, mime: Option<&str>) -> Result<(), ResourceError> {
@@ -2979,6 +3024,52 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(phase.failure, ResourceFailure::PhaseViolation);
+    }
+
+    #[tokio::test]
+    async fn each_input_kind_is_held_to_the_model_ceiling_for_that_kind() {
+        let store = Arc::new(FakeStore::default());
+        let audio = b"twelve bytes".to_vec();
+        let stored = stored_named(&audio, "audio/wav");
+        let audio_id = stored.obj_id.clone();
+        store.insert(stored, audio);
+        let pdf = b"a document of more than eight".to_vec();
+        let stored = stored_named(&pdf, "application/pdf");
+        let pdf_id = stored.obj_id.clone();
+        store.insert(stored, pdf);
+        let manager = manager(
+            Arc::new(RecordingAuthorizer::default()),
+            store,
+            ResourceLimits {
+                max_kind_bytes: BTreeMap::from([
+                    ("audio".to_string(), 8),
+                    ("image".to_string(), 2),
+                ]),
+                ..ResourceLimits::default()
+            },
+        );
+        let named = manager
+            .inspect(&context(), &[ResourceRef::NamedObject { obj_id: audio_id }])
+            .await
+            .unwrap_err();
+        assert_eq!(named.failure, ResourceFailure::LimitExceeded);
+        assert!(named.message.contains("audio.max_input_bytes"));
+        let inline = manager
+            .inspect(
+                &context(),
+                &[ResourceRef::base64("image/png".to_string(), "YWJj".to_string())],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(inline.failure, ResourceFailure::LimitExceeded);
+        // A kind the model states no ceiling for has only the single limit.
+        manager
+            .inspect(&context(), &[ResourceRef::NamedObject { obj_id: pdf_id }])
+            .await
+            .unwrap();
+        assert_eq!(input_kind_of_mime("application/pdf"), Some("document"));
+        assert_eq!(input_kind_of_mime("video/webm; codecs=vp9"), Some("video"));
+        assert_eq!(input_kind_of_mime("text/plain"), None);
     }
 
     #[tokio::test]

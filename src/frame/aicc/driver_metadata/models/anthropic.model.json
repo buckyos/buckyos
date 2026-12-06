@@ -18,7 +18,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-fable",
@@ -41,7 +49,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-fable",
@@ -64,7 +80,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-fable",
@@ -87,7 +111,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-opus",
@@ -110,7 +142,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-opus",
@@ -133,7 +173,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-sonnet",
@@ -156,7 +204,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-sonnet",
@@ -179,7 +235,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-opus",
@@ -202,7 +266,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-opus",
@@ -225,7 +297,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-opus",
@@ -248,7 +328,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 100,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-opus",
@@ -271,7 +359,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-sonnet",
@@ -294,7 +390,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 100,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-sonnet",
@@ -317,7 +421,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 600,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 600,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-haiku",
@@ -340,7 +452,15 @@
         "web_search": true,
         "json_schema": true,
         "document": true, "vision": true,
-        "reasoning": true
+        "reasoning": true,
+        "max_images": 100,
+        "request.max_input_bytes": 86400000,
+        "image.max_input_bytes": 7500000,
+        "image.max_long_edge": 8000,
+        "image.mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        "document.max_input_bytes": 86400000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "claude-haiku",

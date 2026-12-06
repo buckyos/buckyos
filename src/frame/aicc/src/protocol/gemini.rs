@@ -70,6 +70,8 @@ pub(crate) fn gemini_interactions_adapter() -> (AdapterDescriptor, CodecRegistra
                     features::JSON_SCHEMA,
                     features::VISION,
                     features::DOCUMENT,
+                    features::AUDIO_UNDERSTAND,
+                    features::VIDEO_UNDERSTAND,
                     features::WEB_SEARCH,
                 ],
             ),
@@ -123,6 +125,8 @@ pub(crate) fn gemini_interactions_adapter() -> (AdapterDescriptor, CodecRegistra
                     features::JSON_SCHEMA,
                     features::VISION,
                     features::DOCUMENT,
+                    features::AUDIO_UNDERSTAND,
+                    features::VIDEO_UNDERSTAND,
                     features::WEB_SEARCH,
                 ],
             ),
@@ -1973,8 +1977,10 @@ fn normalize_interaction(value: &Value, api_type: ApiType) -> ProtocolResultValu
             ));
         }
     }
+    // A finished transcription of a recording with no speech in it has no
+    // outputs: that is an empty transcript, not a failure.
     let outputs = match interaction_outputs(value) {
-        Err(_) if truncated => Vec::new(),
+        Err(_) if truncated || api_type == ApiType::AudioSpeechRecognition => Vec::new(),
         outputs => outputs?,
     };
     let usage = decode_usage(value.get("usage"))?;
@@ -3913,6 +3919,14 @@ mod tests {
     }
 
     #[test]
+    fn a_transcription_that_heard_no_speech_is_an_empty_transcript() {
+        let silent = json!({"status": "completed", "steps": []});
+        let output = normalize_interaction(&silent, ApiType::AudioSpeechRecognition).unwrap();
+        assert_eq!(output.value["text"], "");
+        assert!(normalize_interaction(&silent, ApiType::VisionCaption).is_err());
+    }
+
+    #[test]
     fn interaction_ignores_sampling_fields_missing_from_v1beta_schema() {
         let mut request = LlmChatInvokeRequest::new(
             "ignored@google",
@@ -4952,6 +4966,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(body["generation_config"], json!({"thinking_level": "low"}));
+    }
+
+    #[test]
+    fn audio_and_video_documents_are_interaction_media_blocks_of_an_llm_binding_that_declares_them() {
+        let (adapter, _) = gemini_interactions_adapter();
+        for operation in [
+            GEMINI_INTERACTIONS_OPERATION_ID,
+            GEMINI_BACKGROUND_INTERACTIONS_OPERATION_ID,
+        ] {
+            let declared = &adapter.operations[operation]
+                .binding(ApiType::Llm)
+                .unwrap()
+                .supported_features;
+            assert!(declared.contains(features::AUDIO_UNDERSTAND), "{operation}");
+            assert!(declared.contains(features::VIDEO_UNDERSTAND), "{operation}");
+        }
+
+        let ctx = context();
+        let call_input = CodecInput {
+            canonical_request: AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new(
+                "m@google",
+                vec![AiMessage::text(AiRole::User, "inspect")],
+            )),
+            resolved_parameters: BTreeMap::new(),
+        };
+        let call = CodecCall {
+            api_type: ApiType::Llm,
+            input: &call_input,
+            context: &ctx,
+        };
+        let content = encode_interaction_content(
+            &[
+                AiContent::Document {
+                    source: ResourceRef::base64("audio/ogg".to_string(), STANDARD.encode(b"ogg")),
+                    title: Some("voice.ogg".to_string()),
+                },
+                AiContent::Document {
+                    source: ResourceRef::base64("video/mp4".to_string(), STANDARD.encode(b"mp4")),
+                    title: Some("clip.mp4".to_string()),
+                },
+            ],
+            &call,
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Array(content),
+            json!([
+                {"type": "audio", "data": STANDARD.encode(b"ogg"), "mime_type": "audio/ogg"},
+                {"type": "video", "data": STANDARD.encode(b"mp4"), "mime_type": "video/mp4"}
+            ])
+        );
     }
 
     #[test]

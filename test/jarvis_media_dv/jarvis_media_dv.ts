@@ -1,6 +1,7 @@
 // @ts-types="./node_modules/buckyos/dist/node.d.ts"
 import type { ndn } from "buckyos";
 import {
+  ASSET_DESCRIPTION,
   ASSET_ENV,
   ASSET_FILE,
   ASSET_LABEL,
@@ -966,6 +967,15 @@ async function providerBaselineRevision(): Promise<string> {
   }
 }
 
+/** An input of the scenario as the judge is told it: what the asset is, and
+ * a small text asset's own text. */
+async function groundTruth(asset: AssetKey): Promise<string> {
+  const file = ASSET_FILE[asset];
+  if (!/\.(md|txt|vtt|csv)$/.test(file)) return `${asset}: ${ASSET_DESCRIPTION[asset]}`;
+  const text = await Deno.readTextFile(new URL(file, import.meta.url));
+  return `${asset}: ${ASSET_DESCRIPTION[asset]}; its text:\n${text.slice(0, 4000)}`;
+}
+
 function stepAssetKeys(step: ScenarioStep): AssetKey[] {
   return step.attachments ?? (step.attachment ? [step.attachment] : []);
 }
@@ -1025,11 +1035,24 @@ async function listSession(
   return Array.isArray(raw.items) ? raw.items as SessionMessageItem[] : [];
 }
 
+/** What Jarvis posts while a Turn is worked on (`outbound.accepted` of its
+ * texts): not a reply. The reply replaces it, or follows it. */
+const PLACEHOLDER_TEXTS: Set<string> = await (async () => {
+  const dir = new URL("../../src/apps/jarvis_agent/agent/i18n/", import.meta.url);
+  const texts = new Set<string>();
+  for await (const entry of Deno.readDir(dir)) {
+    if (!entry.name.endsWith(".toml")) continue;
+    const accepted = parseToml(await Deno.readTextFile(new URL(entry.name, dir)))["outbound.accepted"];
+    if (typeof accepted === "string") texts.add(accepted.trim());
+  }
+  return texts;
+})();
+
 function replyTexts(items: SessionMessageItem[], jarvisDid: string): string[] {
   return items
     .filter((item) => item.direction === "in" && item.from === jarvisDid)
     .map((item) => item.msg?.content?.content?.trim() ?? "")
-    .filter(Boolean);
+    .filter((text) => text && !PLACEHOLDER_TEXTS.has(text));
 }
 
 function replyRefs(items: SessionMessageItem[], jarvisDid: string): ndn.RefItem[] {
@@ -1071,6 +1094,8 @@ function artifactMatches(label: string | undefined, prefix: string): boolean {
   if (prefix === "image/") return /\.(png|jpe?g|webp|gif)$/.test(value);
   if (prefix === "audio/") return /\.(wav|mp3|ogg|aac|flac)$/.test(value);
   if (prefix === "video/") return /\.(mp4|webm|mov|mkv)$/.test(value);
+  // A report the user may get as Markdown or PDF.
+  if (prefix === "document/") return /\.(md|markdown|txt|pdf)$/.test(value);
   return false;
 }
 
@@ -1250,7 +1275,7 @@ function responseText(value: unknown, depth = 0): string[] {
   }
   if (typeof object.content === "string") values.push(object.content);
   for (const [key, nested] of Object.entries(object)) {
-    if (["text", "output_text", "content"].includes(key)) continue;
+    if (["text", "output_text"].includes(key) || (key === "content" && typeof nested === "string")) continue;
     values.push(...responseText(nested, depth + 1));
   }
   return [...new Set(values.filter(Boolean))];
@@ -1300,6 +1325,8 @@ async function judgeStep(input: {
   texts: string[];
   refs: ndn.RefItem[];
   resourceBlocks?: Array<Record<string, unknown>>;
+  /** What the user sent in this conversation so far, as ground truth. */
+  inputs?: string[];
 }): Promise<{ taskId: string; passed: boolean; score: number; reason: string }> {
   const rubric = input.step.review.join("\n- ");
   const observed = JSON.stringify({
@@ -1308,7 +1335,7 @@ async function judgeStep(input: {
   });
   const judgeContent: Array<Record<string, unknown>> = [{
     type: "text",
-    text: `You are a strict test judge using rubric version ${T3_JUDGE_RUBRIC_VERSION}. Evaluate only the supplied observations and attached outputs against every rubric item. Return JSON only: {"pass":boolean,"score":number,"reason":string}. score must be between 0 and 1, and pass must be false below 0.7.\nRubric:\n- ${rubric}\nObservations:\n${observed}`,
+    text: `You are a strict test judge using rubric version ${T3_JUDGE_RUBRIC_VERSION}. Evaluate only the supplied observations and attached outputs against every rubric item. Return JSON only: {"pass":boolean,"score":number,"reason":string}. score must be between 0 and 1, and pass must be false below 0.7.\nRubric:\n- ${rubric}\n${input.inputs?.length ? `What the user sent in this conversation (ground truth, the judge does not get the files themselves):\n- ${input.inputs.join("\n- ")}\n` : ""}Observations:\n${observed}`,
   }];
   for (const ref of input.refs) {
     if (!ref.target.obj_id || ref.target.obj_id.startsWith("telegram:")) continue;
@@ -1329,17 +1356,19 @@ async function judgeStep(input: {
     max_output_tokens: 256,
     response_format: {
       type: "json_schema",
-      name: "aicc_t3_judge_verdict",
-      strict: true,
-      schema: {
-        type: "object",
-        properties: {
-          pass: { type: "boolean" },
-          score: { type: "number", minimum: 0, maximum: 1 },
-          reason: { type: "string" },
+      json_schema: {
+        name: "aicc_t3_judge_verdict",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: {
+            pass: { type: "boolean" },
+            score: { type: "number", minimum: 0, maximum: 1 },
+            reason: { type: "string" },
+          },
+          required: ["pass", "score", "reason"],
+          additionalProperties: false,
         },
-        required: ["pass", "score", "reason"],
-        additionalProperties: false,
       },
     },
     idempotency_key: `${input.traceId}:judge`,
@@ -1702,22 +1731,21 @@ async function runMsgCenter(
         await ndmProxy.putChunk(objId, bytes);
         uploadedFixtureIds.push(objId);
         options.assets[asset] = objId;
-        const voiceName = voiceNotes.get(asset);
-        if (voiceName) {
-          // MessageHub sends a recording as a file object whose meta carries
-          // the type the SDK found in it, not as bare bytes.
-          const mime = ASSET_LABEL[asset];
-          const meta = await ndn.probeFileMeta(new Blob([bytes], { type: mime }), {
-            name: voiceName,
-            declaredMime: mime,
-          });
-          const [fileId, fileData] = ndn.buildFileObject(voiceName, bytes.byteLength, objId, meta)
-            .genObjId();
-          await ndmProxy.putObject({ obj_id: fileId.toString(), obj_data: fileData });
-          uploadedFixtureIds.push(fileId.toString());
-          options.assets[asset] = fileId.toString();
-          console.log(`[asset] voice note ${asset}: ${voiceName} (${meta.mime}) -> ${fileId}`);
-        }
+        // MessageHub sends an attachment as a file object whose meta carries
+        // the type the SDK found in it, not as bare bytes; msg-center reads
+        // only those. A voice note keeps its recorder's file name.
+        const fileName = voiceNotes.get(asset) ?? path.split("/").pop()!;
+        const mime = ASSET_LABEL[asset];
+        const meta = await ndn.probeFileMeta(new Blob([bytes], { type: mime }), {
+          name: fileName,
+          declaredMime: mime,
+        });
+        const [fileId, fileData] = ndn.buildFileObject(fileName, bytes.byteLength, objId, meta)
+          .genObjId();
+        await ndmProxy.putObject({ obj_id: fileId.toString(), obj_data: fileData });
+        uploadedFixtureIds.push(fileId.toString());
+        options.assets[asset] = fileId.toString();
+        console.log(`[asset] file ${asset}: ${fileName} (${meta.mime}) -> ${fileId}`);
         options.parameterSources[`msg:${asset}`] = `project asset:${path}`;
         console.log(`[asset] uploaded ${asset}: ${path} -> ${objId}`);
       } catch (error) {
@@ -1802,6 +1830,7 @@ async function runMsgCenter(
     const topic = scenario.requiresGroup ? options.groupDid! : await createScenarioSession(scenario);
     console.log(`[session] ${scenario.id}: ${topic}`);
 
+    const sentAssets: AssetKey[] = [];
     for (const step of scenario.steps) {
       const started = Date.now();
       const traceId = `${report.run_id}:msg-center:${scenario.id}:${step.id}`;
@@ -1809,6 +1838,7 @@ async function runMsgCenter(
       const afterSortKey = maxSortKey(before);
       console.log(`[send] ${scenario.id}/${step.id}: ${step.prompt}`);
       const stepAssets = stepAssetKeys(step);
+      sentAssets.push(...stepAssets.filter((asset) => !sentAssets.includes(asset)));
       const attachments = stepAssets.map((asset) => ({
         asset,
         objectId: options.assets[asset],
@@ -1935,6 +1965,7 @@ async function runMsgCenter(
             step,
             texts,
             refs,
+            inputs: await Promise.all(sentAssets.map(groundTruth)),
           });
           report.judge.task_ids.push(verdict.taskId);
           judge = {

@@ -48,6 +48,13 @@ pub(crate) struct AiccSettings {
     pub routing: Option<AiccRouteOverlay>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_named_object_base_url: Option<String>,
+    /// AICC's own guard on the input bytes of one call, which it holds in
+    /// memory to inline them: no single resource and no call's total exceeds
+    /// it, whatever the model takes. Omitted: ten times the largest input
+    /// ceiling (`*.max_input_bytes`) any loaded model states
+    /// ([`crate::catalog::CatalogSnapshot::default_resource_guard_bytes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_call_resource_bytes: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -181,6 +188,12 @@ impl AiccSettings {
                         .to_string(),
                 });
             }
+        }
+        if self.max_call_resource_bytes == Some(0) {
+            return Err(SettingsError::InvalidField {
+                field: "max_call_resource_bytes",
+                reason: "must be a positive byte count".to_string(),
+            });
         }
         let mut names = BTreeSet::new();
         for provider in &self.providers {

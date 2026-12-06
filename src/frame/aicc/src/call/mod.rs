@@ -141,6 +141,10 @@ pub(crate) struct ResolvedProviderCall {
     pub resource_requirements: Vec<ResourceRequirement>,
     pub resource_access_context: Option<ResourceAccessContext>,
     pub resource_leases: Vec<crate::resource::ResourceLease>,
+    /// The selected model's capabilities and input ceilings, from the route:
+    /// what its inputs are checked against before the Provider is called.
+    pub enabled_capabilities: Vec<String>,
+    pub input_limits: BTreeMap<String, u64>,
     pub pricing: ResolvedPricing,
     pub reported_cost_currency: Option<String>,
     /// Request dimensions Credit price rules match against.
@@ -722,6 +726,8 @@ impl<'a> CallResolver<'a> {
             resource_requirements: resources,
             resource_access_context: None,
             resource_leases: Vec::new(),
+            enabled_capabilities: decision.selected.enabled_capabilities.clone(),
+            input_limits: decision.selected.input_limits.clone(),
             pricing,
             pricing_context,
             reported_cost_currency,
@@ -1747,6 +1753,8 @@ mod tests {
             inventory_revision: "inventory-3".into(),
             enabled_capabilities: vec!["reasoning".into()],
             disabled_capabilities: Vec::new(),
+            input_limits: BTreeMap::new(),
+            input_mime_types: BTreeMap::new(),
             estimated_cost: Some(Money::new(0.01, "USD")),
             final_score: 1.0,
         };

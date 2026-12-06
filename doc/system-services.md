@@ -135,7 +135,7 @@ The same process also hosts the Task Dispatch Center: executors register in adva
 
 workflow is an orchestrator: give it a workflow definition (a template written in a DSL) and an input, and it creates a Run and advances it step by step according to the dependencies. Concrete capabilities are called through adapters to other services (such as `service::aicc.*`). Each Run and its steps are synchronized into a task tree in task-manager, and the tasks are authoritative for state and errors.
 
-The service has built-in read-only system definitions `media.image`, `media.pdf`, `media.video`, `media.document` and `media.page`, which convert images, PDFs, videos, documents and web pages into page images, text, keyframes and audio tracks that models can read. These are what Agents use to understand media files. Results are cached per step, so the same conversion is done only once.
+The service has built-in read-only system definitions `media.understand` and `media.page`. `media.understand` is what Agents use to understand a media file: it checks the file against the model it is meant for and returns either one file the model can take (the original, a resized image, a converted recording, a transcript, a PDF converted from an Office document) or a folder (PDF pages as text and images, a long recording in transcribed segments, a video as transcribed speech and frames). `media.page` turns web pages into PDFs or images. Results are cached per step, so the same conversion is done only once.
 
 workflow also manages scheduled tasks (`cron`, `once`, `run_every`): on each trigger, it creates a child task under the schedule's root task and hands it to the service that owns that task type. Schedules and trigger records are both kept in task-manager.
 

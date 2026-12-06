@@ -10,7 +10,7 @@ use crate::native::{EnvironmentProvider, NativeIo, StaticEnvironment, ToolEnviro
 use crate::object_store::{deterministic_object_id, WorkflowObjectStore};
 use crate::runtime::{
     EventEnvelope, HumanAction, HumanActionKind, HumanWait, MapState, NodeRunState, ParJoin,
-    ParState, PendingThunk, RunStatus, WorkflowRun,
+    ParState, PendingCall, PendingThunk, RunStatus, WorkflowRun,
 };
 use crate::task_tracker::{MapShardTaskView, StepTaskView, ThunkTaskView, WorkflowTaskTracker};
 use crate::types::{AwaitKind, ExecutorRef, Expr, JoinStrategy, RetryPolicy, ValueTemplate};
@@ -28,6 +28,13 @@ use uuid::Uuid;
 /// Default reuse window of a cached step result (TODO D7: artifacts default
 /// to 30 days).
 pub const DEFAULT_CACHE_TTL_SECS: i64 = 30 * 86_400;
+
+/// The result of a direct call (`WorkflowOrchestrator::execute_direct_call`).
+#[derive(Debug, Clone)]
+pub struct DirectCallResult {
+    pub call_id: String,
+    pub outcome: Result<Value, ThunkExecutionError>,
+}
 
 /// Per-run creation facts that are not part of the compiled definition.
 #[derive(Debug, Clone, Default)]
@@ -169,6 +176,7 @@ where
             node_attempts: BTreeMap::new(),
             branch_iterations: BTreeMap::new(),
             pending_thunks: BTreeMap::new(),
+            pending_calls: BTreeMap::new(),
             activated_nodes: workflow.graph.start_nodes.iter().cloned().collect(),
             metrics,
             human_waiting_nodes: BTreeSet::new(),
@@ -440,6 +448,110 @@ where
         Ok(events)
     }
 
+    /// Hands out the direct calls the run waits for and has not handed out
+    /// yet. The caller makes them with [`Self::execute_direct_call`] after it
+    /// lets go of the run, and brings each result back through
+    /// [`Self::handle_direct_result`].
+    pub fn take_direct_calls(&self, run: &mut WorkflowRun) -> Vec<PendingCall> {
+        run.pending_calls
+            .values_mut()
+            .filter(|call| !call.started)
+            .map(|call| {
+                call.started = true;
+                call.clone()
+            })
+            .collect()
+    }
+
+    /// Makes one direct call. Touches no run state: it runs while others read
+    /// and change the run.
+    pub async fn execute_direct_call(&self, call: &PendingCall) -> DirectCallResult {
+        let outcome = match ExecutorRef::parse(&call.executor)
+            .and_then(|executor| self.executor_registry.find(&executor).map(|adapter| (executor, adapter)))
+        {
+            Some((executor, adapter)) => adapter.invoke(&executor, &call.input).await.map_err(|err| match err {
+                WorkflowError::Execution(error) => error,
+                other => ThunkExecutionError::new("executor_error", other.to_string()),
+            }),
+            None => Err(ThunkExecutionError::new(
+                "executor_error",
+                format!("no adapter for executor `{}`", call.executor),
+            )),
+        };
+        DirectCallResult { call_id: call.call_id.clone(), outcome }
+    }
+
+    /// Applies the result of a direct call. A result the run no longer waits
+    /// for (cancelled, terminal, the step answered another way) is rejected
+    /// with [`WorkflowError::StaleThunkResult`] and changes nothing.
+    pub async fn handle_direct_result(
+        &self,
+        workflow: &CompiledWorkflow,
+        run: &mut WorkflowRun,
+        result: DirectCallResult,
+    ) -> WorkflowResult<Vec<EventEnvelope>> {
+        let mut events = Vec::new();
+        let stale = || WorkflowError::StaleThunkResult(result.call_id.clone());
+        if run.is_terminal() {
+            return Err(stale());
+        }
+        let Some(call) = run.pending_calls.get(&result.call_id).cloned() else {
+            return Err(stale());
+        };
+        if run.node_states.get(&call.node_id) != Some(&NodeRunState::Running) {
+            run.pending_calls.remove(&result.call_id);
+            return Err(stale());
+        }
+        run.pending_calls.remove(&result.call_id);
+        let compiled = workflow
+            .nodes
+            .get(&call.node_id)
+            .ok_or_else(|| WorkflowError::NodeNotFound(call.node_id.clone()))?;
+        match call.shard_index {
+            Some(index) => {
+                let body_node = run
+                    .map_states
+                    .get(&call.node_id)
+                    .and_then(|state| workflow.nodes.get(&state.body_step_id))
+                    .ok_or_else(|| WorkflowError::MissingMapState(call.node_id.clone()))?;
+                match result.outcome {
+                    Ok(output) => {
+                        if body_node.idempotent {
+                            let output_id = self.object_store.put_json("wfresult", &output).await?;
+                            self.put_adapter_cache(body_node, &call.input, &output_id).await?;
+                        }
+                        self.handle_shard_completed(workflow, run, &call.node_id, index, output, Value::Null, &mut events)
+                            .await?;
+                    }
+                    Err(error) => {
+                        // The for_each fails on its first failed shard: the
+                        // others' results no longer count.
+                        run.pending_calls.retain(|_, other| other.node_id != call.node_id);
+                        run.node_errors.insert(
+                            call.node_id.clone(),
+                            error.clone().with_details(json!({"shard": index})).to_value(),
+                        );
+                        self.handle_shard_failed(workflow, run, &call.node_id, index, Some(error.to_string()), &mut events)
+                            .await?;
+                    }
+                }
+            }
+            None => match result.outcome {
+                Ok(output) => {
+                    self.complete_apply_node_direct(workflow, run, compiled, &call.input, output, Value::Null, &mut events)
+                        .await?;
+                }
+                Err(error) => {
+                    self.fail_apply_node(run, compiled, call.attempt, error, true, &mut events)
+                        .await?;
+                }
+            },
+        }
+        self.refresh_run_status(workflow, run, &mut events);
+        self.tracker.sync_run(run).await?;
+        Ok(events)
+    }
+
     /// Aborts every non-terminal node, cancels pending executions and marks
     /// the run `Failed` with `error` (deadline / caller cancel paths).
     async fn abort_run(
@@ -555,6 +667,9 @@ where
             let _ = self.dispatcher.cancel_thunk(&execution_id).await;
             run.pending_thunks.remove(&execution_id);
         }
+        // A direct call already made finishes on its own; its result is stale.
+        run.pending_calls
+            .retain(|_, call| node_id.is_some_and(|n| call.node_id != n));
     }
 
     /// Shared failure path of a non-shard Apply node: retry, human fallback or
@@ -848,7 +963,7 @@ where
         let resolved_input = self.resolve_apply_input(run, compiled)?;
 
         // Orchestrator-side direct channel (service:: / http:: / appservice::).
-        if let Some(adapter) = self.adapter_for(compiled) {
+        if self.adapter_for(compiled).is_some() {
             if compiled.idempotent {
                 if let Some(cached) = self.lookup_adapter_cache(compiled, &resolved_input).await? {
                     self.complete_from_cache(workflow, run, compiled, cached, events)
@@ -858,15 +973,7 @@ where
             }
             let next_attempt = bump_attempt(run, &compiled.id);
             return self
-                .schedule_apply_direct(
-                    workflow,
-                    run,
-                    compiled,
-                    resolved_input,
-                    next_attempt,
-                    adapter,
-                    events,
-                )
+                .schedule_apply_direct(run, compiled, resolved_input, next_attempt, events)
                 .await;
         }
 
@@ -1092,20 +1199,33 @@ where
         self.executor_registry.find(executor)
     }
 
+    /// Marks the step running on a direct call the service makes outside the
+    /// run's lock (`take_direct_calls`); its result comes back as a receipt.
     async fn schedule_apply_direct(
         &self,
-        workflow: &CompiledWorkflow,
         run: &mut WorkflowRun,
         compiled: &CompiledNode,
         resolved_input: Value,
         attempt: u32,
-        adapter: Arc<dyn ExecutorAdapter>,
         events: &mut Vec<EventEnvelope>,
     ) -> WorkflowResult<()> {
         let executor = match &compiled.expr {
             Expr::Apply { executor, .. } => executor.clone(),
             _ => return Err(WorkflowError::UnsupportedNode(compiled.id.clone())),
         };
+        let call_id = execution_id(&run.run_id, &compiled.id, attempt);
+        run.pending_calls.insert(
+            call_id.clone(),
+            PendingCall {
+                call_id: call_id.clone(),
+                node_id: compiled.id.clone(),
+                executor: executor.as_str().to_string(),
+                input: resolved_input,
+                attempt,
+                shard_index: None,
+                started: false,
+            },
+        );
         run.node_states
             .insert(compiled.id.clone(), NodeRunState::Running);
         events.push(self.emit_event(
@@ -1113,29 +1233,9 @@ where
             "step.started",
             Some(compiled.id.clone()),
             "engine",
-            Some(json!({ "executor": executor.as_str(), "mode": "direct" })),
+            Some(json!({ "executor": executor.as_str(), "mode": "direct", "call_id": call_id })),
         ));
-        self.sync_step_basic(run, compiled).await?;
-
-        match adapter.invoke(&executor, &resolved_input).await {
-            Ok(output) => {
-                self.complete_apply_node_direct(
-                    workflow,
-                    run,
-                    compiled,
-                    &resolved_input,
-                    output,
-                    Value::Null,
-                    events,
-                )
-                .await
-            }
-            Err(err) => {
-                self.fail_apply_node_direct(run, compiled, attempt, err, events)
-                    .await?;
-                Ok(())
-            }
-        }
+        self.sync_step_basic(run, compiled).await
     }
 
     async fn complete_apply_node_direct(
@@ -1157,20 +1257,7 @@ where
             .insert(compiled.id.clone(), "direct".to_string());
         run.metrics.insert(compiled.id.clone(), metrics.clone());
         if compiled.idempotent {
-            let key = adapter_cache_key(compiled, resolved_input);
-            let now = Utc::now().timestamp();
-            self.cache
-                .put(
-                    &key,
-                    &CacheEntry {
-                        result_obj_id: output_id.clone(),
-                        artifact_refs: Vec::new(),
-                        expires_at: Some(now + self.cache_ttl_secs),
-                        created_at: now,
-                        fingerprint: BTreeMap::new(),
-                    },
-                )
-                .await?;
+            self.put_adapter_cache(compiled, resolved_input, &output_id).await?;
         }
         self.activate_successors(workflow, run, &compiled.id);
         self.notify_par_branch_completed(workflow, run, &compiled.id, events)
@@ -1184,22 +1271,6 @@ where
         ));
         self.sync_step_basic(run, compiled).await?;
         Ok(())
-    }
-
-    async fn fail_apply_node_direct(
-        &self,
-        run: &mut WorkflowRun,
-        compiled: &CompiledNode,
-        attempt: u32,
-        err: WorkflowError,
-        events: &mut Vec<EventEnvelope>,
-    ) -> WorkflowResult<()> {
-        let error = match err {
-            WorkflowError::Execution(error) => error,
-            other => ThunkExecutionError::new("executor_error", other.to_string()),
-        };
-        self.fail_apply_node(run, compiled, attempt, error, true, events)
-            .await
     }
 
     async fn advance_match(
@@ -1451,6 +1522,30 @@ where
     ) -> WorkflowResult<Option<Value>> {
         let key = adapter_cache_key(compiled, resolved_input);
         self.lookup_step_cache(&key).await
+    }
+
+    /// Records an idempotent adapter call: the same executor with the same
+    /// input returns this output, in this run or another, until the TTL.
+    async fn put_adapter_cache(
+        &self,
+        compiled: &CompiledNode,
+        resolved_input: &Value,
+        output_id: &str,
+    ) -> WorkflowResult<()> {
+        let key = adapter_cache_key(compiled, resolved_input);
+        let now = Utc::now().timestamp();
+        self.cache
+            .put(
+                &key,
+                &CacheEntry {
+                    result_obj_id: output_id.to_string(),
+                    artifact_refs: Vec::new(),
+                    expires_at: Some(now + self.cache_ttl_secs),
+                    created_at: now,
+                    fingerprint: BTreeMap::new(),
+                },
+            )
+            .await
     }
 
     fn subject_for_node(
@@ -1803,12 +1898,14 @@ where
             .unwrap_or(0);
 
         // body 节点固定，所以 adapter 决策在所有 shard 间一致。
-        let adapter = self.adapter_for(body_node);
+        if self.adapter_for(body_node).is_some() {
+            return self
+                .dispatch_adapter_shards(workflow, run, for_each_id, body_node, events)
+                .await;
+        }
 
         for index in 0..total {
-            // 直执行通道下 shard 同步完成、不会占用 running_count；只有 Thunk 路径
-            // 才需要受 max_concurrency 限制。
-            if adapter.is_none() && running_count >= max_concurrency {
+            if running_count >= max_concurrency {
                 break;
             }
             let shard_status = run
@@ -1830,74 +1927,6 @@ where
             };
             let resolved_input =
                 self.resolve_shard_input(run, body_node, item.clone(), index as u32)?;
-
-            if let Some(adapter) = adapter.as_ref() {
-                let executor = match &body_node.expr {
-                    Expr::Apply { executor, .. } => executor.clone(),
-                    _ => return Err(WorkflowError::UnsupportedNode(body_node.id.clone())),
-                };
-                let _ = attempt;
-                match adapter.invoke(&executor, &resolved_input).await {
-                    Ok(output) => {
-                        if let Some(state) = run.map_states.get_mut(for_each_id) {
-                            state.shard_states[index] = NodeRunState::Completed;
-                            state.shard_outputs[index] = output;
-                        }
-                        events.push(self.emit_event(
-                            run,
-                            "step.progress",
-                            Some(for_each_id.to_string()),
-                            "engine",
-                            Some(json!({
-                                "shard": index,
-                                "status": "completed",
-                                "mode": "direct",
-                            })),
-                        ));
-                        self.sync_shard(run, for_each_id, index as u32, None)
-                            .await?;
-                    }
-                    Err(err) => {
-                        let error_message = err.to_string();
-                        if let Some(state) = run.map_states.get_mut(for_each_id) {
-                            state.shard_states[index] = NodeRunState::Failed;
-                        }
-                        run.node_states
-                            .insert(for_each_id.to_string(), NodeRunState::Failed);
-                        events.push(self.emit_event(
-                            run,
-                            "step.failed",
-                            Some(for_each_id.to_string()),
-                            "engine",
-                            Some(json!({
-                                "shard": index,
-                                "error": error_message.clone(),
-                                "mode": "direct",
-                            })),
-                        ));
-                        self.sync_shard(
-                            run,
-                            for_each_id,
-                            index as u32,
-                            Some(error_message.clone()),
-                        )
-                        .await?;
-                        if let Some(parent) = workflow.nodes.get(for_each_id) {
-                            self.sync_step(
-                                run,
-                                parent,
-                                SyncStepOpts {
-                                    error: Some(error_message),
-                                    ..Default::default()
-                                },
-                            )
-                            .await?;
-                        }
-                        return Ok(());
-                    }
-                }
-                continue;
-            }
 
             let (thunk, thunk_obj_id, canonical) = self.build_thunk(body_node, resolved_input)?;
             let function = self
@@ -1988,22 +2017,99 @@ where
             }
             running_count += 1;
         }
+        Ok(())
+    }
 
-        if adapter.is_some() {
-            let all_done = run
+    /// Shards of a direct-adapter body (`service::` and the like) become
+    /// direct calls, up to `concurrency` in flight; each result dispatches the
+    /// next (`handle_direct_result`). An idempotent body reuses the adapter
+    /// step cache per shard: the same input to the same executor is not sent
+    /// twice (one segment, one model: one transcription).
+    async fn dispatch_adapter_shards(
+        &self,
+        workflow: &CompiledWorkflow,
+        run: &mut WorkflowRun,
+        for_each_id: &str,
+        body_node: &CompiledNode,
+        events: &mut Vec<EventEnvelope>,
+    ) -> WorkflowResult<()> {
+        let executor = match &body_node.expr {
+            Expr::Apply { executor, .. } => executor.as_str().to_string(),
+            _ => return Err(WorkflowError::UnsupportedNode(body_node.id.clone())),
+        };
+        let (total, max_concurrency) = {
+            let state = run
                 .map_states
                 .get(for_each_id)
-                .map(|state| {
-                    state
-                        .shard_states
-                        .iter()
-                        .all(|s| matches!(*s, NodeRunState::Completed))
-                })
-                .unwrap_or(false);
-            if all_done {
-                self.complete_map(workflow, run, for_each_id, events)
-                    .await?;
+                .ok_or_else(|| WorkflowError::MissingMapState(for_each_id.to_string()))?;
+            (state.items.len(), state.max_concurrency.max(1) as usize)
+        };
+        for index in 0..total {
+            let (status, running, item) = {
+                let state = run
+                    .map_states
+                    .get(for_each_id)
+                    .ok_or_else(|| WorkflowError::MissingMapState(for_each_id.to_string()))?;
+                (
+                    state.shard_states[index],
+                    state.shard_states.iter().filter(|s| **s == NodeRunState::Running).count(),
+                    state.items.get(index).cloned().unwrap_or(Value::Null),
+                )
+            };
+            if running >= max_concurrency {
+                break;
             }
+            if status != NodeRunState::Pending {
+                continue;
+            }
+            let attempt = {
+                let state = run.map_states.get_mut(for_each_id).unwrap();
+                state.shard_attempts[index] += 1;
+                state.shard_attempts[index]
+            };
+            let input = self.resolve_adapter_shard_input(run, body_node, item, index as u32)?;
+            if body_node.idempotent {
+                if let Some(cached) = self.lookup_adapter_cache(body_node, &input).await? {
+                    if let Some(state) = run.map_states.get_mut(for_each_id) {
+                        state.shard_states[index] = NodeRunState::Completed;
+                        state.shard_outputs[index] = cached;
+                    }
+                    events.push(self.emit_event(
+                        run,
+                        "step.progress",
+                        Some(for_each_id.to_string()),
+                        "engine",
+                        Some(json!({"shard": index, "status": "completed", "mode": "direct", "source": "cache"})),
+                    ));
+                    self.sync_shard(run, for_each_id, index as u32, None).await?;
+                    continue;
+                }
+            }
+            let call_id = execution_id(&run.run_id, &format!("{for_each_id}[{index}]"), attempt);
+            run.pending_calls.insert(
+                call_id.clone(),
+                PendingCall {
+                    call_id,
+                    node_id: for_each_id.to_string(),
+                    executor: executor.clone(),
+                    input,
+                    attempt,
+                    shard_index: Some(index as u32),
+                    started: false,
+                },
+            );
+            if let Some(state) = run.map_states.get_mut(for_each_id) {
+                state.shard_states[index] = NodeRunState::Running;
+            }
+            self.sync_shard(run, for_each_id, index as u32, None).await?;
+        }
+        let all_done = run
+            .map_states
+            .get(for_each_id)
+            .map(|state| state.shard_states.iter().all(|s| matches!(*s, NodeRunState::Completed)))
+            .unwrap_or(false);
+        if all_done {
+            self.complete_map(workflow, run, for_each_id, events).await?;
         }
         Ok(())
     }
@@ -2024,6 +2130,30 @@ where
         }
         resolved.insert("_item".to_string(), item);
         resolved.insert("_index".to_string(), Value::from(index));
+        Ok(Value::Object(resolved))
+    }
+
+    /// Input of a direct-adapter shard. A service takes a typed request, so an
+    /// object item is merged into the body's input (its fields win) instead of
+    /// riding along as `_item`; any other item is passed as `_item` / `_index`.
+    fn resolve_adapter_shard_input(
+        &self,
+        run: &WorkflowRun,
+        body_node: &CompiledNode,
+        item: Value,
+        index: u32,
+    ) -> WorkflowResult<Value> {
+        let Value::Object(fields) = item else {
+            return self.resolve_shard_input(run, body_node, item, index);
+        };
+        let Expr::Apply { params, .. } = &body_node.expr else {
+            return Err(WorkflowError::UnsupportedNode(body_node.id.clone()));
+        };
+        let mut resolved = serde_json::Map::new();
+        for (key, value) in params {
+            resolved.insert(key.clone(), resolve_template_value(run, value)?);
+        }
+        resolved.extend(fields);
         Ok(Value::Object(resolved))
     }
 

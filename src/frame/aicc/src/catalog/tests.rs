@@ -936,3 +936,63 @@ fn image_count_capacity_is_positive_and_channel_limits_only_narrow() {
         4
     );
 }
+
+#[test]
+fn input_ceilings_are_positive_and_mime_lists_name_their_kind() {
+    for capabilities in [
+        json!({"audio.max_input_bytes": 0}),
+        json!({"video.max_input_duration_seconds": "60"}),
+        json!({"document.max_input_pages": 1.5}),
+        json!({"audio.mime_types": []}),
+        json!({"audio.mime_types": ["video/mp4"]}),
+        json!({"image.mime_types": ["image/PNG"]}),
+        json!({"image.mime_types": "image/png"}),
+    ] {
+        let model = model_driver(
+            "openai",
+            json!([{"id":"media","capabilities":capabilities.clone()}]),
+            json!([]),
+        );
+        assert!(
+            build(vec![file(CatalogKind::ModelDriver, model)]).is_err(),
+            "{capabilities}"
+        );
+    }
+    let model = model_driver(
+        "openai",
+        json!([{"id":"media","capabilities":{
+            "audio_understand": true,
+            "audio.max_input_bytes": 1000,
+            "audio.mime_types": ["audio/wav"],
+            "document.mime_types": ["application/pdf", "text/plain"]
+        }}]),
+        json!([]),
+    );
+    build(vec![file(CatalogKind::ModelDriver, model)]).unwrap();
+
+    // A channel narrows the media ceilings like any capacity.
+    let provider = json!({
+        "format": PROVIDER_RULES_FORMAT, "schema_version": 1, "schema_revision": 0,
+        "provider_profile_id": "openai",
+        "models": [{"id":"media","capability_limits":{"request.max_input_bytes": 500, "audio.max_input_bytes": 200}}]
+    });
+    build(vec![file(CatalogKind::ProviderRules, provider)]).unwrap();
+    let unknown = json!({
+        "format": PROVIDER_RULES_FORMAT, "schema_version": 1, "schema_revision": 0,
+        "provider_profile_id": "openai",
+        "models": [{"id":"media","capability_limits":{"audio.max_bitrate": 500}}]
+    });
+    assert!(build(vec![file(CatalogKind::ProviderRules, unknown)]).is_err());
+    let rule: ProviderExactRule = serde_json::from_value(
+        json!({"id":"media","capability_limits":{"request.max_input_bytes": 500, "audio.max_input_bytes": 200}}),
+    )
+    .unwrap();
+    let narrowed = provider_rule_action!(rule)
+        .narrow(
+            &BTreeSet::new(),
+            &BTreeMap::from([("audio.max_input_bytes".into(), json!(1000))]),
+        )
+        .capabilities;
+    assert_eq!(narrowed["audio.max_input_bytes"], 200);
+    assert_eq!(narrowed["request.max_input_bytes"], 500);
+}

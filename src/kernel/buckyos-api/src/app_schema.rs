@@ -613,6 +613,28 @@ pub struct AgentSettings {
     /// program; the Agent can read them too (a known risk).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sync_secrets: BTreeMap<String, BTreeMap<String, String>>,
+    /// How the Agent's `llm_understand_media` treats media; an enterprise
+    /// setting, without a UI yet.
+    #[serde(default, skip_serializing_if = "MediaUnderstandSettings::is_default")]
+    pub media_understand: MediaUnderstandSettings,
+}
+
+/// `AgentSettings.media_understand`: the workflow definition that converts
+/// what the model cannot take as it is, in place of the system
+/// `media.understand`, and whether every input goes through it, even one the
+/// model takes as it is (notepads/llm-understand-media-upgrade-todo.md U7).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaUnderstandSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_workflow: bool,
+}
+
+impl MediaUnderstandSettings {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 impl Default for AgentSettings {
@@ -632,6 +654,7 @@ impl Default for AgentSettings {
             auto_share_results: true,
             group_chat: GroupChatSettings::default(),
             sync_secrets: BTreeMap::new(),
+            media_understand: MediaUnderstandSettings::default(),
         }
     }
 }

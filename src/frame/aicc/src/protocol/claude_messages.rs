@@ -29,7 +29,9 @@ pub(crate) const CLAUDE_MESSAGES_OPERATION_ID: &str = "messages.create";
 pub(crate) const CLAUDE_MESSAGES_VERSION: &str = "2023-06-01";
 pub(crate) const LEGACY_CLAUDE_MESSAGES_ADAPTER_ID: &str = "legacy-claude-messages";
 
-const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+/// The first-party Messages API takes requests up to 128 MB
+/// (https://platform.claude.com/docs/en/build-with-claude/pdf-support).
+const MAX_REQUEST_BYTES: usize = 128 * 1000 * 1000;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 // `max_tokens` is mandatory on the wire; this ceiling (clamped to the model's
 // own limit during call lowering) leaves room for thinking plus a long answer.

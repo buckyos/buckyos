@@ -18,6 +18,10 @@ pub enum MediaEntryKind {
     Frame,
     Audio,
     Image,
+    /// A stretch of time of a recording or a video: `where.time_ms` to
+    /// `where.end_ms`, `where.index` its number from 1; `text_obj_id` is what
+    /// speech recognition heard in it, one `[mm:ss] text` line a phrase.
+    Segment,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -50,6 +54,9 @@ pub struct MediaWhere {
     pub page: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<u64>,
+    /// End of a segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u32>,
 }
@@ -335,7 +342,7 @@ mod tests {
     fn page(page: u32, status: MediaEntryStatus, retryable: bool) -> MediaEntry {
         MediaEntry {
             kind: MediaEntryKind::Page,
-            location: MediaWhere { source: MediaSourceRef::Original, page: Some(page), time_ms: None, index: None },
+            location: MediaWhere { source: MediaSourceRef::Original, page: Some(page), time_ms: None, end_ms: None, index: None },
             text_obj_id: (status == MediaEntryStatus::Ok).then(|| format!("cyfile:{page}")),
             image_obj_id: None,
             audio_obj_id: None,

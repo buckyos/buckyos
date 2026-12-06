@@ -610,7 +610,7 @@ async fn direct_adapters_run_inline_and_cache_by_executor() {
         "edges": [{"from": "a", "to": "b"}, {"from": "b"}]
     }));
     let (mut run, _) = orchestrator.create_run(&compiled).await.unwrap();
-    orchestrator.tick(&compiled, &mut run).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
     assert_eq!(run.node_sources["a"], "direct");
     assert_eq!(run.node_outputs["a"]["input"]["q"], 1);
     assert_eq!(run.node_states["b"], NodeRunState::Failed);
@@ -619,8 +619,52 @@ async fn direct_adapters_run_inline_and_cache_by_executor() {
     assert!(h.dispatcher.scheduled().await.is_empty());
 
     let (mut run2, _) = orchestrator.create_run(&compiled).await.unwrap();
-    orchestrator.tick(&compiled, &mut run2).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run2).await.unwrap();
     assert_eq!(run2.node_sources["a"], "cache");
+}
+
+#[tokio::test]
+async fn a_direct_step_is_a_receipt_and_a_failed_one_is_retried() {
+    let h = harness();
+    let tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = tries.clone();
+    let adapter = crate::executor_adapter::NamespaceAdapter::new(["service"], move |_executor, _input| {
+        let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if n == 0 {
+                return Err(WorkflowError::Dispatcher("provider busy".into()));
+            }
+            Ok(json!({"ok": true}))
+        })
+    });
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(h.registry.clone())
+        .with_executor_registry(Arc::new(crate::executor_adapter::ExecutorRegistry::new().with(Arc::new(adapter))));
+    let compiled = compile(&h.registry, json!({
+        "schema_version": "0.2.0", "id": "wf-retry", "name": "retry", "trigger": {"type": "manual"},
+        "steps": [{"id": "a", "name": "a", "executor": "service::demo.call", "type": "autonomous", "idempotent": false, "skippable": false,
+                   "input": {}, "output_schema": {"type": "object"}, "guards": {"retry": {"max_attempts": 2, "fallback": "abort"}}}],
+        "edges": [{"from": "a"}]
+    }));
+    let (mut run, _) = orchestrator.create_run(&compiled).await.unwrap();
+    // A tick only records the call; nothing is called under the run.
+    orchestrator.tick(&compiled, &mut run).await.unwrap();
+    assert_eq!(run.node_states["a"], NodeRunState::Running);
+    assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let first = orchestrator.take_direct_calls(&mut run);
+    assert_eq!(first.len(), 1);
+    assert!(orchestrator.take_direct_calls(&mut run).is_empty(), "a call is handed out once");
+
+    let failed = orchestrator.execute_direct_call(&first[0]).await;
+    orchestrator.handle_direct_result(&compiled, &mut run, failed.clone()).await.unwrap();
+    assert!(matches!(
+        orchestrator.handle_direct_result(&compiled, &mut run, failed).await,
+        Err(WorkflowError::StaleThunkResult(_))
+    ));
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.node_errors);
+    assert_eq!(run.node_attempts["a"], 2);
+    assert!(run.pending_calls.is_empty());
 }
 
 #[tokio::test]
@@ -701,4 +745,424 @@ async fn tracker_sees_execution_keyed_thunks_and_structured_step_errors() {
     assert_eq!(step.error_detail.as_ref().unwrap()["code"], "timeout");
     assert_eq!(step.error.as_deref(), Some("timeout: too slow"));
     let _ = h.echo.calls();
+}
+
+/// A service adapter that answers like AICC and counts what it is asked.
+fn counting_aicc() -> (Arc<crate::executor_adapter::ExecutorRegistry>, Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    let calls: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    let seen = calls.clone();
+    let adapter = crate::executor_adapter::NamespaceAdapter::new(["service"], move |executor, input| {
+        let executor = executor.as_str().to_string();
+        let input = input.clone();
+        seen.lock().unwrap().push((executor.clone(), input.clone()));
+        Box::pin(async move {
+            if executor.ends_with("route.resolve") {
+                return Ok(json!({"selected_exact_model": "asr-1@p", "selected_model_uid": "u", "provider_instance_name": "p", "route_trace": {}}));
+            }
+            let obj = input.pointer("/audio/obj_id").and_then(Value::as_str).unwrap_or("?").to_string();
+            Ok(json!({"task_id": format!("t-{obj}"), "status": "succeeded", "text": format!("heard {obj}"),
+                      "segments": [{"id": "0", "start_seconds": 1.0, "end_seconds": 2.5, "text": format!("heard {obj}")}]}))
+        })
+    });
+    (Arc::new(crate::executor_adapter::ExecutorRegistry::new().with(Arc::new(adapter))), calls)
+}
+
+#[tokio::test]
+async fn for_each_service_shards_merge_object_items_and_reuse_the_adapter_cache() {
+    let h = harness();
+    let (adapters, calls) = counting_aicc();
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(h.registry.clone())
+        .with_executor_registry(adapters);
+    let compiled = compile(&h.registry, json!({
+        "schema_version": "0.2.0", "id": "wf-asr", "name": "asr", "trigger": {"type": "manual"},
+        "steps": [
+            {"id": "seed", "name": "seed", "executor": "/tool/test.echo@1", "type": "autonomous", "idempotent": true, "skippable": false,
+             "input": {"value": "x"}, "output_mode": "finite_seekable",
+             "output_schema": {"type": "object", "properties": {"echo": {"type": "array"}, "element_schema": {"type": "object"}}},
+             "guards": {"retry": {"max_attempts": 1, "fallback": "abort"}}},
+            {"id": "route", "name": "route", "executor": "service::aicc.route.resolve", "type": "autonomous", "idempotent": false, "skippable": false,
+             "input": {"api_type": "audio.asr", "logical_model": "audio.asr"}, "output_schema": {"type": "object", "properties": {"selected_exact_model": {"type": "string"}}}},
+            {"id": "asr", "name": "asr", "executor": "service::aicc.audio.asr", "type": "autonomous", "idempotent": true, "skippable": false,
+             "input": {"exact_model": "${route.output.selected_exact_model}"}, "output_schema": {"type": "object"}}
+        ],
+        "nodes": [{"type": "for_each", "id": "loop", "items": "${seed.output.echo}", "steps": ["asr"], "max_items": 10, "concurrency": 2}],
+        "edges": [{"from": "seed", "to": "route"}, {"from": "route", "to": "loop"}, {"from": "loop"}]
+    }));
+    let items = json!([
+        {"audio": {"kind": "named_object", "obj_id": "cyfile:a"}},
+        {"audio": {"kind": "named_object", "obj_id": "cyfile:b"}},
+        {"audio": {"kind": "named_object", "obj_id": "cyfile:c"}}
+    ]);
+    for round in 0..2 {
+        let (mut run, _) = orchestrator.create_run(&compiled).await.unwrap();
+        settle(&orchestrator, &compiled, &mut run).await.unwrap();
+        if round == 0 {
+            let seed = h.dispatcher.scheduled().await.last().unwrap().execution.clone();
+            orchestrator.handle_thunk_result(&compiled, &mut run, success(&seed, json!({"echo": items}))).await.unwrap();
+            settle(&orchestrator, &compiled, &mut run).await.unwrap();
+        } else {
+            assert_eq!(run.node_sources["seed"], "cache");
+        }
+        assert_eq!(run.status, RunStatus::Completed, "round {round}: {:?}", run.node_errors);
+        let out = run.output["loop"].as_array().unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1]["text"], "heard cyfile:b", "outputs keep the item order");
+    }
+    let calls = calls.lock().unwrap().clone();
+    let asr: Vec<&Value> = calls.iter().filter(|(e, _)| e.ends_with("audio.asr")).map(|(_, i)| i).collect();
+    let routes = calls.iter().filter(|(e, _)| e.ends_with("route.resolve")).count();
+    assert_eq!(routes, 2, "the route is resolved on every run");
+    assert_eq!(asr.len(), 3, "the second run transcribes nothing again");
+    for input in asr {
+        assert_eq!(input["exact_model"], "asr-1@p");
+        assert!(input.get("_item").is_none() && input.get("_index").is_none(), "{input}");
+        assert_eq!(input["audio"]["kind"], "named_object");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_service_shard_fails_the_for_each_with_its_error() {
+    let h = harness();
+    let adapter = crate::executor_adapter::NamespaceAdapter::new(["service"], |_executor, input| {
+        let input = input.clone();
+        Box::pin(async move {
+            if input["n"] == 2 {
+                return Err(WorkflowError::Dispatcher("aicc audio.asr failed: no provider".into()));
+            }
+            Ok(json!({"ok": input["n"]}))
+        })
+    });
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(h.registry.clone())
+        .with_executor_registry(Arc::new(crate::executor_adapter::ExecutorRegistry::new().with(Arc::new(adapter))));
+    let compiled = compile(&h.registry, json!({
+        "schema_version": "0.2.0", "id": "wf-fail", "name": "fail", "trigger": {"type": "manual"},
+        "steps": [
+            {"id": "seed", "name": "seed", "executor": "/tool/test.echo@1", "type": "autonomous", "idempotent": true, "skippable": false,
+             "input": {"value": "x"}, "output_mode": "finite_seekable",
+             "output_schema": {"type": "object", "properties": {"echo": {"type": "array"}, "element_schema": {"type": "object"}}},
+             "guards": {"retry": {"max_attempts": 1, "fallback": "abort"}}},
+            {"id": "body", "name": "body", "executor": "service::demo.call", "type": "autonomous", "idempotent": true, "skippable": false,
+             "input": {}, "output_schema": {"type": "object"}}
+        ],
+        "nodes": [{"type": "for_each", "id": "loop", "items": "${seed.output.echo}", "steps": ["body"], "max_items": 10, "concurrency": 4}],
+        "edges": [{"from": "seed", "to": "loop"}, {"from": "loop"}]
+    }));
+    let (mut run, _) = orchestrator.create_run(&compiled).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    let seed = h.dispatcher.scheduled().await[0].execution.clone();
+    orchestrator.handle_thunk_result(&compiled, &mut run, success(&seed, json!({"echo": [{"n": 1}, {"n": 2}, {"n": 3}]}))).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.node_errors["loop"]["code"], "executor_error");
+    assert!(run.node_errors["loop"]["message"].as_str().unwrap().contains("no provider"));
+    assert_eq!(run.node_errors["loop"]["details"]["shard"], 1);
+}
+
+fn media_registry() -> Arc<FunctionRegistry> {
+    let mut registry = FunctionRegistry::new();
+    crate::functions::register_builtin_functions(&mut registry).unwrap();
+    Arc::new(registry)
+}
+
+fn understand() -> CompiledWorkflow {
+    let definition: WorkflowDefinition = serde_json::from_str(crate::system_defs::MEDIA_UNDERSTAND_JSON).unwrap();
+    compile_workflow_with(definition, &media_registry()).unwrap().workflow
+}
+
+fn understand_trigger() -> Value {
+    json!({
+        "obj_id": "cyfile:in", "content_id": "mix:in", "size": 4000, "name": "talk.webm",
+        "model": {"exact_model": "m@p", "capabilities": ["vision"], "limits": {"max_context_tokens": 100000}},
+        "page_range": [], "max_pages": 200, "ocr_lang": "auto", "segment_ms": 60000, "frames_per_segment": 4
+    })
+}
+
+fn plan_output(path: &str, kind: &str, mime: &str) -> Value {
+    json!({"path": path, "kind": kind, "mime": mime, "name": "talk.webm", "reason": format!("{kind}: planned {path}"),
+           "facts": {"kind": kind, "mime": mime, "bytes": 4000},
+           "fit": {"max_long_edge": 2048, "max_pixels": 4194304, "max_bytes": 3670016},
+           "transcode": {"format": "mp3", "mime": "audio/mpeg"}, "office_format": ""})
+}
+
+/// Ticks, then makes each direct call the run waits for and applies its
+/// result, as the driver does off the run's lock, until none is left.
+async fn settle<T: WorkflowTaskTracker + 'static>(
+    orchestrator: &TestOrchestrator<T>,
+    compiled: &CompiledWorkflow,
+    run: &mut WorkflowRun,
+) -> WorkflowResult<Vec<EventEnvelope>> {
+    let mut events = orchestrator.tick(compiled, run).await?;
+    loop {
+        let calls = orchestrator.take_direct_calls(run);
+        if calls.is_empty() {
+            return Ok(events);
+        }
+        for call in calls {
+            let result = orchestrator.execute_direct_call(&call).await;
+            match orchestrator.handle_direct_result(compiled, run, result).await {
+                Ok(more) => events.extend(more),
+                Err(WorkflowError::StaleThunkResult(_)) => {}
+                Err(err) => return Err(err),
+            }
+            if !run.is_terminal() {
+                events.extend(orchestrator.tick(compiled, run).await?);
+            }
+        }
+    }
+}
+
+/// Feeds the result of the thunk scheduled for `node_id` and ticks; returns
+/// that thunk's params.
+async fn answer<T: WorkflowTaskTracker + 'static>(
+    orchestrator: &TestOrchestrator<T>,
+    dispatcher: &InMemoryThunkDispatcher,
+    compiled: &CompiledWorkflow,
+    run: &mut WorkflowRun,
+    node_id: &str,
+    result: Result<Value, ThunkExecutionError>,
+) -> BTreeMap<String, Value> {
+    let scheduled = dispatcher.scheduled().await;
+    let thunk = scheduled
+        .iter()
+        .rev()
+        .find(|s| s.execution.run_id == run.run_id && s.execution.node_id == node_id)
+        .unwrap_or_else(|| panic!("{node_id} was not scheduled; states {:?}", run.node_states))
+        .clone();
+    let receipt = match result {
+        Ok(value) => success(&thunk.execution, value),
+        Err(error) => ThunkExecutionResult::failed(&thunk.execution, error),
+    };
+    orchestrator.handle_thunk_result(compiled, run, receipt).await.unwrap();
+    settle(orchestrator, compiled, run).await.unwrap();
+    thunk.thunk.params.clone()
+}
+
+#[tokio::test]
+async fn understand_transcribes_a_recording_the_model_does_not_hear_into_one_file() {
+    let h = harness();
+    let (adapters, calls) = counting_aicc();
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(media_registry())
+        .with_executor_registry(adapters);
+    let compiled = understand();
+    let options = RunOptions { trigger_output: Some(understand_trigger()), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    let d = &h.dispatcher;
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    let params = answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("transcribe", "audio", "audio/webm"))).await;
+    assert_eq!(params["content_id"], "mix:in");
+    assert_eq!(params["name"], "talk.webm");
+    assert_eq!(params["model"]["exact_model"], "m@p");
+    let split = json!({"status": "ok", "duration_ms": 90000, "codec": "opus",
+        "segments": [
+            {"index": 1, "start_ms": 0, "end_ms": 60000, "audio_obj_id": "cyfile:s1"},
+            {"index": 2, "start_ms": 60000, "end_ms": 90000, "audio_obj_id": "cyfile:s2"}
+        ],
+        "asr_items": [
+            {"audio": {"kind": "named_object", "obj_id": "cyfile:s1"}},
+            {"audio": {"kind": "named_object", "obj_id": "cyfile:s2"}}
+        ]});
+    let params = answer(&orchestrator, d, &compiled, &mut run, "split_audio", Ok(split)).await;
+    assert_eq!(params["segment_ms"], 60000);
+    // Route and both transcriptions ran in the orchestrator; the transcript step is next.
+    assert_eq!(run.node_states["transcribe"], NodeRunState::Completed);
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    let transcript = json!({"status": "ok", "path": "file", "reason": "audio: planned transcribe; fits",
+        "transcript_obj_id": "cyfile:tx", "bytes": 60, "duration_ms": 90000, "segments": []});
+    let params = answer(&orchestrator, d, &compiled, &mut run, "transcript", Ok(transcript)).await;
+    assert_eq!(params["family"], "audio");
+    assert_eq!(params["asr"].as_array().unwrap().len(), 2);
+    assert_eq!(params["asr"][1]["text"], "heard cyfile:s2");
+    let params = answer(&orchestrator, d, &compiled, &mut run, "result_transcript",
+        Ok(json!({"kind": "file", "obj_id": "cyfile:tx", "mime": "text/plain", "name": "talk.txt", "reason": "r", "transcript": true}))).await;
+    assert_eq!(params["output"]["obj_id"], "cyfile:tx");
+    assert_eq!(params["output"]["transcript"], true);
+    assert_eq!(params["output"]["reason"], "audio: planned transcribe; fits");
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.node_states);
+    let results: Vec<&String> = run.output.keys().filter(|k| k.starts_with("result")).collect();
+    assert_eq!(results, vec!["result_transcript"]);
+    assert_eq!(run.node_states["result_original"], NodeRunState::Pending);
+}
+
+#[tokio::test]
+async fn understand_builds_a_video_folder_from_speech_and_segmented_frames() {
+    let h = harness();
+    let (adapters, calls) = counting_aicc();
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(media_registry())
+        .with_executor_registry(adapters);
+    let compiled = understand();
+    let d = &h.dispatcher;
+
+    // A video with speech: one segment transcribed, then frames by segment.
+    let options = RunOptions { trigger_output: Some(understand_trigger()), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("video_folder", "video", "video/mp4"))).await;
+    let split = json!({"status": "ok", "duration_ms": 30000,
+        "segments": [{"index": 1, "start_ms": 0, "end_ms": 30000, "audio_obj_id": "cyfile:v1"}],
+        "asr_items": [{"audio": {"kind": "named_object", "obj_id": "cyfile:v1"}}]});
+    answer(&orchestrator, d, &compiled, &mut run, "split_audio", Ok(split)).await;
+    assert_eq!(calls.lock().unwrap().len(), 2, "route and one segment");
+    let params = answer(&orchestrator, d, &compiled, &mut run, "transcript",
+        Ok(json!({"status": "ok", "path": "video", "reason": "r", "transcript_obj_id": "cyfile:tx", "bytes": 10, "duration_ms": 30000, "segments": []}))).await;
+    assert_eq!(params["family"], "video");
+    assert_eq!(params["asr"][0]["text"], "heard cyfile:v1");
+    let params = answer(&orchestrator, d, &compiled, &mut run, "frames", Ok(json!({"frames": [], "duration_ms": 30000}))).await;
+    assert_eq!(params["strategy"], "segmented");
+    assert_eq!(params["frames_per_segment"], 4);
+    assert_eq!(params["segment_ms"], 60000);
+    let params = answer(&orchestrator, d, &compiled, &mut run, "video_catalog",
+        Ok(json!({"manifest_obj_id": "mmanifest:v", "summary": {}, "complete": true}))).await;
+    assert_eq!(params["family"], "video");
+    assert_eq!(params["transcript"]["transcript_obj_id"], "cyfile:tx");
+    answer(&orchestrator, d, &compiled, &mut run, "result_video_folder",
+        Ok(json!({"kind": "folder", "manifest_obj_id": "mmanifest:v", "reason": "r"}))).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.output.keys().collect::<Vec<_>>(), vec!["result_video_folder"]);
+
+    // A video without sound never asks AICC for a speech model.
+    let mut silent = understand_trigger();
+    silent["content_id"] = json!("mix:silent");
+    let options = RunOptions { trigger_output: Some(silent), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("video_folder", "video", "video/mp4"))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "split_audio",
+        Ok(json!({"status": "absent", "duration_ms": 30000, "segments": [], "asr_items": []}))).await;
+    assert_eq!(calls.lock().unwrap().len(), 2, "no route, no transcription");
+    assert_eq!(run.node_states["asr_route"], NodeRunState::Pending);
+    let params = answer(&orchestrator, d, &compiled, &mut run, "silent_transcript",
+        Ok(json!({"status": "absent", "path": "video", "reason": "r", "transcript_obj_id": "cyfile:none", "bytes": 10, "duration_ms": 30000, "segments": []}))).await;
+    assert_eq!(params["asr"], json!([]));
+    assert_eq!(params["split"]["status"], "absent");
+    answer(&orchestrator, d, &compiled, &mut run, "silent_frames", Ok(json!({"frames": [], "duration_ms": 30000}))).await;
+    let params = answer(&orchestrator, d, &compiled, &mut run, "silent_catalog",
+        Ok(json!({"manifest_obj_id": "mmanifest:s", "summary": {}, "complete": true}))).await;
+    assert_eq!(params["transcript"]["status"], "absent");
+    answer(&orchestrator, d, &compiled, &mut run, "result_silent_video_folder",
+        Ok(json!({"kind": "folder", "manifest_obj_id": "mmanifest:s", "reason": "r"}))).await;
+    assert_eq!(run.status, RunStatus::Completed, "{:?}", run.node_states);
+    assert_eq!(run.output.keys().collect::<Vec<_>>(), vec!["result_silent_video_folder"]);
+}
+
+#[tokio::test]
+async fn understand_converts_office_and_refuses_what_it_cannot_take() {
+    let h = harness();
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(media_registry());
+    let compiled = understand();
+    let d = &h.dispatcher;
+
+    // Office -> PDF the model reads as it is.
+    let options = RunOptions { trigger_output: Some(understand_trigger()), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    let mut office = plan_output("office", "office", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    office["office_format"] = json!("docx");
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(office)).await;
+    let params = answer(&orchestrator, d, &compiled, &mut run, "to_pdf",
+        Ok(json!({"pdf_content_id": "mix:pdf", "pdf_obj_id": "cyfile:pdf", "pages": 3}))).await;
+    assert_eq!(params["format"], "docx");
+    let params = answer(&orchestrator, d, &compiled, &mut run, "plan_pdf", Ok(plan_output("original", "pdf", "application/pdf"))).await;
+    assert_eq!(params["content_id"], "mix:pdf");
+    let params = answer(&orchestrator, d, &compiled, &mut run, "result_office_pdf",
+        Ok(json!({"kind": "file", "obj_id": "cyfile:pdf", "mime": "application/pdf", "name": "talk.pdf", "reason": "r"}))).await;
+    assert_eq!(params["output"]["obj_id"], "cyfile:pdf");
+    assert_eq!(params["output"]["reason"], json!(["office: planned office", "pdf: planned original"]));
+    assert_eq!(run.status, RunStatus::Completed);
+
+    // An archive: the refusal fails the run with the plan's reason.
+    let mut zip = understand_trigger();
+    zip["content_id"] = json!("mix:zip");
+    let options = RunOptions { trigger_output: Some(zip), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("unsupported", "archive", "application/zip"))).await;
+    let params = answer(&orchestrator, d, &compiled, &mut run, "refuse",
+        Err(ThunkExecutionError::new("unsupported_media", "archive: planned unsupported"))).await;
+    assert_eq!(params["reason"], "archive: planned unsupported");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.node_errors["refuse"]["code"], "unsupported_media");
+}
+
+/// U7: the example entry of an organization (examples/media.understand.enterprise.json)
+/// compiles against the built-in functions, keeps every product through its own
+/// storage adapter before the result, and refuses by policy before converting.
+#[tokio::test]
+async fn the_enterprise_example_audits_keeps_and_refuses_by_policy() {
+    let raw = include_str!("../../examples/media.understand.enterprise.json");
+    let definition: WorkflowDefinition = serde_json::from_str(raw).unwrap();
+    let compiled = compile_workflow_with(definition, &media_registry()).unwrap().workflow;
+    let tools = compiled.definition.steps.iter().filter(|s| s.executor.as_deref().is_some_and(|e| e.starts_with("/tool/"))).count();
+    assert_eq!(compiled.resolved_functions.len(), tools, "every /tool/ step binds a built-in function");
+    for path in crate::functions::media::plan::PATHS {
+        assert!(compiled.graph.branch_targets["audit"].contains_key(path), "audit misses {path}");
+    }
+    // Same contract as the system entry: the trigger, and results named result*.
+    let system: Value = serde_json::from_str(crate::system_defs::MEDIA_UNDERSTAND_JSON).unwrap();
+    let ours: Value = serde_json::from_str(raw).unwrap();
+    let keys = |v: &Value| v["trigger"]["input_schema"]["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&ours), keys(&system));
+    assert!(compiled.graph.terminal_from.iter().all(|t| t.starts_with("result") || t.starts_with("refuse")));
+
+    let kept: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let seen = kept.clone();
+    let adapter = crate::executor_adapter::NamespaceAdapter::new(["service"], move |executor, input| {
+        assert_eq!(executor.as_str(), "service::kb.store");
+        seen.lock().unwrap().push(input.clone());
+        let stored = input["objects"].clone();
+        Box::pin(async move { Ok(json!({"stored": stored})) })
+    });
+    let h = harness();
+    let orchestrator = WorkflowOrchestrator::new(h.dispatcher.clone(), h.store.clone(), Arc::new(NoopTaskTracker))
+        .with_functions(media_registry())
+        .with_executor_registry(Arc::new(crate::executor_adapter::ExecutorRegistry::new().with(Arc::new(adapter))));
+    let d = &h.dispatcher;
+
+    // What the model takes as it is: kept, then returned.
+    let options = RunOptions { trigger_output: Some(understand_trigger()), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("original", "text", "text/plain"))).await;
+    assert_eq!(kept.lock().unwrap().clone(), vec![json!({"objects": ["cyfile:in"], "folder": "/knowledge/media"})]);
+    let params = answer(&orchestrator, d, &compiled, &mut run, "result_original",
+        Ok(json!({"kind": "file", "obj_id": "cyfile:in", "mime": "text/plain", "name": "talk.webm", "reason": "r"}))).await;
+    assert_eq!(params["output"]["obj_id"], "cyfile:in");
+    assert_eq!(run.status, RunStatus::Completed);
+
+    // A recording: refused by policy before anything is converted or kept.
+    let mut recording = understand_trigger();
+    recording["content_id"] = json!("mix:recording");
+    let options = RunOptions { trigger_output: Some(recording), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("transcribe", "audio", "audio/mpeg"))).await;
+    let params = answer(&orchestrator, d, &compiled, &mut run, "refuse_by_policy",
+        Err(ThunkExecutionError::new("unsupported_media", "this organization does not send recordings or videos to models"))).await;
+    assert!(params["reason"].as_str().unwrap().contains("recordings"));
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(kept.lock().unwrap().len(), 1);
+
+    // One the model would hear as it is: refused all the same.
+    let mut voice = understand_trigger();
+    voice["content_id"] = json!("mix:voice");
+    let options = RunOptions { trigger_output: Some(voice), ..Default::default() };
+    let (mut run, _) = orchestrator.create_run_with_options(&compiled, BTreeMap::new(), options).await.unwrap();
+    settle(&orchestrator, &compiled, &mut run).await.unwrap();
+    answer(&orchestrator, d, &compiled, &mut run, "capabilities", Ok(json!({"revision": "r"}))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "plan", Ok(plan_output("original", "audio", "audio/webm"))).await;
+    answer(&orchestrator, d, &compiled, &mut run, "refuse_by_policy",
+        Err(ThunkExecutionError::new("unsupported_media", "this organization does not send recordings or videos to models"))).await;
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(kept.lock().unwrap().len(), 1);
 }

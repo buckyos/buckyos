@@ -1,14 +1,15 @@
 use super::image::{gif_dimensions, image_header};
-use super::video::{ffprobe, VideoInfo};
-use super::{function, mime_of_format, pdf_info, tools, PROBE};
+use super::video::{ffprobe, VideoInfo, VIDEO_REVISION};
+use super::{function_revised, mime_of_format, pdf_info, tools, PROBE};
 use crate::native::{param_str, ExecutionLane, NativeContext, NativeFunction, NativeOutcome};
 use async_trait::async_trait;
 use buckyos_api::{FunctionObject, ThunkExecutionError};
 use serde_json::{json, Value};
 
 pub fn function_object() -> FunctionObject {
-    function(
+    function_revised(
         PROBE,
+        VIDEO_REVISION,
         true,
         &["content_id"],
         json!({

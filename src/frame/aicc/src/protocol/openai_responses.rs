@@ -40,7 +40,11 @@ pub(crate) const OPENAI_AUDIO_TRANSCRIPTIONS_OPERATION_ID: &str = "audio.transcr
 pub(crate) const OPENAI_VIDEOS_OPERATION_ID: &str = "videos.create";
 
 const OPENAI_PROVIDER_NAMESPACE: &str = "openai";
-const DEFAULT_MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+/// OpenAI takes 50 MB of files and up to 512 MB of images in one request
+/// (https://developers.openai.com/api/docs/guides/file-inputs,
+/// https://developers.openai.com/api/docs/guides/images-vision); AICC sends
+/// up to 100 MiB, which holds a 50 MB file inlined as base64.
+const DEFAULT_MAX_REQUEST_BYTES: usize = 100 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) const OPENAI_EMBEDDINGS_ADAPTER_ID: &str = "openai-embeddings";

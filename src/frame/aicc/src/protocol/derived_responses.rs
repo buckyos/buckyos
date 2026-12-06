@@ -51,6 +51,18 @@ impl ResponsesDialectKind {
         }
     }
 
+    /// Media inputs the dialect encodes beyond the base Responses client:
+    /// Qwen Responses has `input_video` and `input_audio` items.
+    fn media_features(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenRouter => &[],
+            Self::Bailian => &[
+                buckyos_api::features::AUDIO_UNDERSTAND,
+                buckyos_api::features::VIDEO_UNDERSTAND,
+            ],
+        }
+    }
+
     #[cfg(test)]
     fn provider_namespace(self) -> &'static str {
         match self {
@@ -75,11 +87,21 @@ pub(crate) fn responses_dialect_adapter(
         None,
         &[OPENAI_RESPONSES_OPERATION_ID],
     );
-    let operation = base_descriptor
+    let mut operation = base_descriptor
         .operations
         .get(OPENAI_RESPONSES_OPERATION_ID)
         .cloned()
         .ok_or_else(|| ProtocolError::invalid_configuration("Responses operation is missing"))?;
+    for binding in &mut operation.bindings {
+        if binding.api_type == ApiType::Llm {
+            binding.supported_features.extend(
+                dialect
+                    .media_features()
+                    .iter()
+                    .map(|feature| feature.to_string()),
+            );
+        }
+    }
     let base_codecs = base_registration
         .operation_codecs
         .into_iter()
@@ -220,7 +242,7 @@ impl ResponsesDialectStrategy for BailianDialect {
                 "Bailian request body must be JSON",
             ));
         };
-        rewrite_bailian_video_inputs(body, call)?;
+        rewrite_bailian_media_inputs(body, call)?;
         if let Some(enabled) = prepared.session_cache {
             let enabled = enabled.as_bool().ok_or_else(|| {
                 ProtocolError::invalid_request("Bailian session_cache must be a boolean")
@@ -234,46 +256,80 @@ impl ResponsesDialectStrategy for BailianDialect {
     }
 }
 
-fn bailian_document_is_video(
-    source: &buckyos_api::ResourceRef,
-    context: &super::CodecContext,
-) -> ProtocolResultValue<bool> {
-    let mime = match source {
-        buckyos_api::ResourceRef::Url { url, mime_hint } => {
-            if let Some(mime) = mime_hint.as_deref() {
-                return Ok(mime.to_ascii_lowercase().starts_with("video/"));
-            }
-            return Ok(reqwest::Url::parse(url)
-                .ok()
-                .is_some_and(|url| url.path().to_ascii_lowercase().ends_with(".mp4")));
-        }
-        buckyos_api::ResourceRef::Base64 { mime, .. } => Some(mime.as_str()),
-        buckyos_api::ResourceRef::NamedObject { .. } => {
-            Some(context.materialized_resource(source)?.mime.as_str())
-        }
-    };
-    Ok(mime.is_some_and(|mime| mime.to_ascii_lowercase().starts_with("video/")))
+/// What a canonical document is to Qwen Responses: a video and a recording
+/// have their own input items; anything else stays an `input_file`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BailianMedia {
+    Video,
+    /// A recording, with the `format` Qwen asks for alongside it.
+    Audio(String),
+    File,
 }
 
-fn rewrite_bailian_video_inputs(
+fn bailian_document_media(
+    source: &buckyos_api::ResourceRef,
+    context: &super::CodecContext,
+) -> ProtocolResultValue<BailianMedia> {
+    let mime = match source {
+        buckyos_api::ResourceRef::Url { url, mime_hint } => match mime_hint.as_deref() {
+            Some(mime) => mime.to_owned(),
+            None => {
+                let is_mp4 = reqwest::Url::parse(url)
+                    .ok()
+                    .is_some_and(|url| url.path().to_ascii_lowercase().ends_with(".mp4"));
+                return Ok(if is_mp4 {
+                    BailianMedia::Video
+                } else {
+                    BailianMedia::File
+                });
+            }
+        },
+        buckyos_api::ResourceRef::Base64 { mime, .. } => mime.clone(),
+        buckyos_api::ResourceRef::NamedObject { .. } => {
+            context.materialized_resource(source)?.mime.clone()
+        }
+    };
+    let mime = mime.to_ascii_lowercase();
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    Ok(match essence.split_once('/') {
+        Some(("video", _)) => BailianMedia::Video,
+        Some(("audio", subtype)) => BailianMedia::Audio(qwen_audio_format(subtype)),
+        _ => BailianMedia::File,
+    })
+}
+
+/// The `format` of a Qwen `input_audio` item (`wav`, `mp3`, ...), from the
+/// MIME subtype.
+fn qwen_audio_format(subtype: &str) -> String {
+    match subtype {
+        "wav" | "x-wav" | "wave" | "vnd.wave" => "wav".to_owned(),
+        "mpeg" | "mp3" | "x-mp3" | "mpeg3" => "mp3".to_owned(),
+        "3gpp" => "3gp".to_owned(),
+        subtype => subtype.trim_start_matches("x-").to_owned(),
+    }
+}
+
+/// Qwen Responses takes video and audio as `input_video` / `input_audio`
+/// items instead of `input_file`; the canonical form is a `Document` whose
+/// MIME says which.
+fn rewrite_bailian_media_inputs(
     value: &mut Value,
     call: &CodecCall<'_>,
 ) -> ProtocolResultValue<()> {
-    let mut video_documents = Vec::new();
+    let mut documents = Vec::new();
     if let AiccCall::ChatCompletionsCreate(request) = &call.input.canonical_request {
         for message in &request.messages {
             for content in &message.content {
                 match content {
                     AiContent::Document { source, .. } => {
-                        video_documents.push(bailian_document_is_video(source, call.context)?);
+                        documents.push(bailian_document_media(source, call.context)?);
                     }
                     AiContent::ToolResult { content, .. } => {
                         for result in content {
                             if let buckyos_api::AiToolResultContent::Document { source, .. } =
                                 result
                             {
-                                video_documents
-                                    .push(bailian_document_is_video(source, call.context)?);
+                                documents.push(bailian_document_media(source, call.context)?);
                             }
                         }
                     }
@@ -283,44 +339,65 @@ fn rewrite_bailian_video_inputs(
         }
     }
     let mut document_index = 0;
-    rewrite_qwen_video_values(value, &video_documents, &mut document_index);
+    rewrite_qwen_media_values(value, &documents, &mut document_index);
     Ok(())
 }
 
-fn rewrite_qwen_video_values(value: &mut Value, video_documents: &[bool], index: &mut usize) {
+fn rewrite_qwen_media_values(value: &mut Value, documents: &[BailianMedia], index: &mut usize) {
     match value {
         Value::Array(values) => values
             .iter_mut()
-            .for_each(|value| rewrite_qwen_video_values(value, video_documents, index)),
+            .for_each(|value| rewrite_qwen_media_values(value, documents, index)),
         Value::Object(object) => {
             let is_input_file = object.get("type").and_then(Value::as_str) == Some("input_file");
-            let is_video = is_input_file
-                && video_documents.get(*index).copied().unwrap_or_else(|| {
-                    object
+            let media = if is_input_file {
+                let media = documents.get(*index).cloned().unwrap_or_else(|| {
+                    let is_mp4 = object
                         .get("file_url")
                         .and_then(Value::as_str)
                         .is_some_and(|url| {
                             reqwest::Url::parse(url).ok().is_some_and(|url| {
                                 url.path().to_ascii_lowercase().ends_with(".mp4")
                             })
-                        })
+                        });
+                    if is_mp4 {
+                        BailianMedia::Video
+                    } else {
+                        BailianMedia::File
+                    }
                 });
-            if is_input_file {
                 *index += 1;
-            }
-            if is_video {
-                object.insert("type".to_owned(), Value::String("input_video".to_owned()));
-                if let Some(url) = object.remove("file_url") {
-                    object.insert("video_url".to_owned(), url);
+                media
+            } else {
+                BailianMedia::File
+            };
+            match media {
+                BailianMedia::Video => {
+                    object.insert("type".to_owned(), Value::String("input_video".to_owned()));
+                    if let Some(url) = object.remove("file_url") {
+                        object.insert("video_url".to_owned(), url);
+                    }
+                    if let Some(data) = object.remove("file_data") {
+                        object.insert("data".to_owned(), data);
+                    }
+                    object.remove("filename");
                 }
-                if let Some(data) = object.remove("file_data") {
-                    object.insert("data".to_owned(), data);
+                BailianMedia::Audio(format) => {
+                    object.insert("type".to_owned(), Value::String("input_audio".to_owned()));
+                    object.insert("format".to_owned(), Value::String(format));
+                    if let Some(url) = object.remove("file_url") {
+                        object.insert("audio_url".to_owned(), url);
+                    }
+                    if let Some(data) = object.remove("file_data") {
+                        object.insert("data".to_owned(), data);
+                    }
+                    object.remove("filename");
                 }
-                object.remove("filename");
+                BailianMedia::File => {}
             }
             object
                 .values_mut()
-                .for_each(|value| rewrite_qwen_video_values(value, video_documents, index));
+                .for_each(|value| rewrite_qwen_media_values(value, documents, index));
         }
         _ => {}
     }
@@ -778,6 +855,82 @@ mod tests {
         assert_eq!(
             body["input"][0]["content"][2]["file_url"],
             "https://example.test/document?id=4827"
+        );
+    }
+
+    #[test]
+    fn qwen_maps_audio_mime_to_responses_audio_input_and_declares_media_features() {
+        let (descriptor, registration) =
+            responses_dialect_adapter(ResponsesDialectKind::Bailian).unwrap();
+        let declared = &descriptor.operations[OPENAI_RESPONSES_OPERATION_ID]
+            .binding(ApiType::Llm)
+            .unwrap()
+            .supported_features;
+        assert!(declared.contains(buckyos_api::features::AUDIO_UNDERSTAND));
+        assert!(declared.contains(buckyos_api::features::VIDEO_UNDERSTAND));
+        let (openrouter, _) = responses_dialect_adapter(ResponsesDialectKind::OpenRouter).unwrap();
+        let declared = &openrouter.operations[OPENAI_RESPONSES_OPERATION_ID]
+            .binding(ApiType::Llm)
+            .unwrap()
+            .supported_features;
+        assert!(!declared.contains(buckyos_api::features::AUDIO_UNDERSTAND));
+        assert!(!declared.contains(buckyos_api::features::VIDEO_UNDERSTAND));
+
+        let input = CodecInput {
+            canonical_request: AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new(
+                "logical.model",
+                vec![AiMessage::new(
+                    AiRole::User,
+                    vec![
+                        AiContent::Text {
+                            text: "what is said".into(),
+                        },
+                        AiContent::Document {
+                            source: ResourceRef::base64("audio/x-wav".into(), "UklGRg==".into()),
+                            title: Some("voice.wav".into()),
+                        },
+                        AiContent::Document {
+                            source: ResourceRef::url(
+                                "https://example.test/media?id=77".into(),
+                                Some("audio/mpeg".into()),
+                            ),
+                            title: None,
+                        },
+                    ],
+                )],
+            )),
+            resolved_parameters: BTreeMap::from([(
+                "provider_model_id".to_string(),
+                Value::String("qwen3.8-omni-flash".to_string()),
+            )]),
+        };
+        let request = registration.operation_codecs[0]
+            .encode(&CodecCall {
+                api_type: ApiType::Llm,
+                input: &input,
+                context: &context(
+                    "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                ),
+            })
+            .unwrap();
+        let HttpBody::Json(body) = request.body else {
+            panic!("expected JSON request")
+        };
+        assert_eq!(
+            body["input"][0]["content"][1],
+            json!({
+                "type": "input_audio",
+                "format": "wav",
+                "data": "data:audio/x-wav;base64,UklGRg=="
+            })
+        );
+        assert_eq!(
+            body["input"][0]["content"][2],
+            json!({
+                "type": "input_audio",
+                "format": "mp3",
+                "audio_url": "https://example.test/media?id=77"
+            })
         );
     }
 

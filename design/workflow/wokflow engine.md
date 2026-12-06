@@ -423,6 +423,8 @@ for_each 对上游步骤产出的集合中的每个元素执行一组步骤。�
 - **`max_items`**：硬上限。如果 items 数量超过此值，引擎报错暂停。防止 Agent 生成的计划意外产生海量迭代。
 - **`concurrency`**：期望的最大并行度。默认为 1。实际并行度受上游 output_mode 约束。
 
+**当前实现**：`steps` 只能有一个步骤（body 是一个 Apply）。body 绑定 Native 函数时每个分片是一个 Thunk，参数是 body 的输入加 `_item`、`_index`；body 是 `service::` 等直执行 executor 时分片在编排器里、Run 的锁外直接调用（`pending_calls`），对象 item 合并进输入、不加 `_item` / `_index`，幂等的 body 先查 adapter 步骤缓存（见 [executor list.md](executor%20list.md) §`service::`）。
+
 **实例化 ID 规则**：for_each 内部步骤在运行时实例化为 `{step_id}[{index}]`，例如 `ingest_batch[0]`、`ingest_batch[1]`。index 从 0 开始，对应 items 集合的下标。
 
 **输出形状**：for_each 节点的整体输出是一个数组，按 items 顺序排列，每个元素是该轮迭代中最后一个步骤的输出：

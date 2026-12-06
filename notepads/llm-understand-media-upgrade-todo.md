@@ -366,3 +366,85 @@ DV（`test/jarvis_media_dv`，真实模型）：
 - 企业配置的工作流可以被 Agent 绕开：它可以改环境变量，也可以用别的工具把文件直接交给 AICC。要做到“所有送给模型的输入都过企业的流程”，得在 AICC 那一层拦。按“先能力再安全”，本单只提供替换入口。
 - 企业自己的定义属于用户定义，以 workflow 服务的身份执行，可以读调用者本来读不到的对象。这是设计 §10.4 记下的已知风险，owner 当时决定暂不处理；入口可替换以后，它的影响面变大。
 - 内核重写改的是每一次调用都走的路径，V1 要把现有场景全跑一遍。
+
+## 8. 实施记录（2026-12-05）
+
+状态：U1–U16 已实施，未提交。本机 Zone 已部署（AICC、workflow、agent_tool、aios 镜像，含 §8.4 的全部修复）。
+
+### 8.1 落点
+
+- 机械判断：`buckyos-api/src/media_fit.rs`（`direct_verdict`、`folder_verdict`、`ModelMediaProfile`），工具和 `media.plan` 共用。`features::AUDIO_UNDERSTAND`、`RouteResolveResponse.{input_limits, input_mime_types}`、`MediaEntryKind::Segment`、`MediaWhere.end_ms`。
+- 内核：`agent_tool/src/llm_understand_media/flow.rs`（路由、判断、工作流、文件 / 文件夹）、`agent_loop.rs`（U10）、`catalog.rs`（U11，视频和录音的布局）、`pipeline.rs`（只剩跑 Run 和读对象）；`terms.rs` 删除，选页逻辑和 `details.coverage` 删除。
+- 工作流：系统定义只剩 `media.understand`（`defs/media.understand.json`），旧的四条删除；企业示例 `src/kernel/workflow/examples/media.understand.enterprise.json`；说明在 `design/workflow/media understand entry.md`。
+- U7：`AgentSettings.media_understand {workflow, always_workflow}`；opendan loader 启动时和设置变化时写进 libopendan 的进程级变量表，session 绑定 runtime 时带上（`session_env_vars`）。
+- U15：`chat_route.toml`、`groupchat_route.toml`、`ui_core/SKILL.md`。U16：设计文档 v0.8。发布测试计划加 AI-50.5（`question-misheard` 样本，e2e 用例）。
+- V3 的回放：`src/frame/lib_opendan/tests/voice_replay.rs`（真实模型，`--ignored`），录音在 `tests/fixtures/voice_replay/`。
+
+### 8.2 和正文不同的地方
+
+1. 长 PDF 的 200 页窗口留在内核，不在定义里：DSL 的 for_each 体只能是一个步骤，一个窗口是四步。内核用下一个 `page_range` 再跑同一个入口定义，再 `merge_range`。视频、录音在一个 Run 里分段。
+2. AgentLoop 不用 `json_schema`：开着工具时同时用它没在各 provider 上验证过。提示词要求最后给 JSON 报告，按宽松 JSON 解析；最后一条是散文时整段作为结论，置信度 `Uncertain`。
+3. 嵌套调用的上限是 24 次（`LLM_UNDERSTAND_MEDIA_CALLS` 计数文件），工具轮数 16。都是先定的数；V5、V6、V7 的 AgentLoop 都在 2–4 次模型调用内答完，没碰到上限。
+4. 推理钉住 `route.resolve` 选中的 exact model，判断和推理用同一个模型。`--model` 给的是 exact model（带 `@`）时，`route.resolve` 不收，改从 `models.list` 那一条的能力和上限描述它。路由查不到时用逻辑名推理，但什么都不直接给。
+5. 工具进程读不到时长、页数（不下载整个文件）：音频、视频按最低码率推时长上界，PDF 模型写了页数上限时一律交给工作流，`media.plan` 精确 probe 后放得下就交回原件（多一个 capabilities + plan 的 Run，约 2 秒）。
+6. 设置变化后，已绑定 runtime 的 session 不会立即拿到新变量，下次绑定时才生效。
+7. 图片：模型只写了字节上限、没写长边或像素上限时（Gemini、grok），字节在内就直接给。整包判断里图片张数不超过模型写的 `max_images`，没写时不超过 AICC 一次调用收的 16 个文件。这两条是我定的，见 §8.6。
+
+### 8.3 DV 结果
+
+本机 Zone（test.buckyos.io）。`llm.vision` = `gpt-6.1-terra:reasoning-low@codex-proxy`（不会听、不会看视频，文档 100 页 / 49 MB 内）；`llm.media` = `gemini-4-hydrogen:reasoning-low@gemini-default`（会听、会看、会读文档）；`audio.asr` = `gemini-3.5-transcribe`。工具直接跑时以本机设备身份（`system:buckycli`）；Agent 的场景用新建的 Agent `mediadv`。
+
+| # | 结果 | 记录 |
+| --- | --- | --- |
+| V1 | 通过，`image_ocr` 除外 | 部署后的最终版本、`mediadv`、judge 用 `llm.chat`：`image_describe`、`audio_sfx`（两步）、`voice_note_webm`、`voice_note_m4a`（各两步）、`matrix_audio_to_text`、`matrix_video_to_text`、`document_read_and_export`（两步）全过（后两个在修完 harness 后重跑）。`image_ocr` 失败：`llm.vision`（gpt-6.1-terra）把 `BUCKYOS-DV-4827` 读成 `6UCKYOS-0U-4827` / `BUCKYOS-0V-4827`；同一张原图直接给 `llm.media`（Gemini）读对。改前的内核图片也是原样给 `llm.vision`，不是本单引入的。`_finance` 的用量审计失败与本单无关（本地配置写的调用方是 `mediadv`，实际是 `mediadv.test.buckyos.io`；Jarvis 没把 DV 的 trace id 带进 AICC 用量） |
+| V2 | 不会听：通过。会听：部分通过 | 不会听（`llm.vision`）：录音走工作流转写，转写是 `(no speech recognized)`，结论是“提供的只是语音识别结果，没有录音本身，无法判断”，不编造。会听（`llm.media`）：直接给，答“连续的电子提示音”，问逐一列出时答“四声蜂鸣”。样本里有三声 50 毫秒的低频敲击（1.00、2.35、3.55 秒）和底噪，三次都没提到：是模型没听出来，管线把原件给到了 |
+| V3 | 通过（回放） | 先实测挑素材：TTS 的“航班号 CA1519”、夹英文术语的中文、加噪声的各版本，ASR 每次都转对，挑不到稳定听错的。改用回放 `voice_replay.rs`：真实录音 + 宿主给的错误转写（“韩版号 C 一五一酒”）。Agent 调了一次 `llm_understand_media`（goal 写明转写的原话和要核对的点），答“CA1519”。另一条是噪声录音 + 残缺转写（“把那个……发给……嗯……三号那个”）：Agent 听了一次，得到“只有噪声、听不出人声”，回复请用户再说一遍或打字，没有照残句去做（AI-50.3 / 50.4 的第三条） |
+| V4 | 通过 | 会看（`llm.media`）：直接给，1 次调用，输入 1,565 / 输出 732 token，6 秒。不会看（`llm.vision`）：转成文件夹（转写 + 4 帧），整包一次推理，输入 3,654 / 输出 293 token，10 秒（含转换）。两者都按时间顺序说出花苞到绽放；直接看的描述更细（颜色、镜头），抽帧的只有关键状态 |
+| V5 | 通过（缺旧逻辑对比） | 403 页、272 MB，超过模型 49 MB 的文档上限 → 文件夹 → AgentLoop。答“SPECIES OF BIRDS 在书第 328 页（PDF 第 330 页）”，列了五种鸟，对。4 次模型调用，输入 11,296 / 输出 726 token。总耗时 410 秒，其中第一次转换约 6 分半（1–200 页 2 分 56 秒，201–400 页 3 分 23 秒，401–403 页 14 秒）。和旧选页逻辑的对比没做：旧逻辑和它的四条定义本单已删，本机 workflow 服务只剩 `media.understand`，要对比得在另一个 Zone 上装旧版本 |
+| V6 | 通过 | 自制 22 分 38 秒的讲座视频（44 段 TTS 旁白，每段一张幻灯片），问只在第 34 段（17:00）出现的事实。`llm.vision`：文件夹 → AgentLoop（92 帧超过 16 张），答“1911 年 10 月 11 日换成煤油灯罩，商人 Oscar Lindquist（原文 Oskar Lindqvist，ASR 的拼法），32 克朗，约 17:00”，对。冷启动：转换 27 秒（23 段转写并发 4，17 秒；抽帧 7 秒），总 37 秒，2 次模型调用，输入 6,574 token。`transcript.txt` 每段带 `[mm:ss]`，帧从 0:07 到 22:23 每 15 秒一张。第二个问题（第 7 段讲什么、幻灯片上写了什么）：转换 1 秒全部命中缓存，`audio.asr` 0 次；AgentLoop 嵌套看了 2 帧，读出幻灯片文字 |
+| V7 | 通过 | 直接给（`llm.vision`，kind 是 file：工具读不到页数，交工作流精确判断后交回原件）：8 页答对，输入 9,616 token；30 页答对（第 23 页），32,841；60 页答对（第 47 页），64,612。换成不会读文档的 gemma：8 页本该整包一次推理，实际进了 AgentLoop，因为 gemma 的元数据没写图片字节上限，整包判断要求写了才算（§8.6）；3 次调用，输入 11,214 token，29 秒，答对。60 页进 AgentLoop，3 次调用，输入 10,924 token，33 秒，答对（第 47 页）。按 §8.6 第 6 条改完后（本机 Zone 已部署），把本机设备身份自己那层的 `llm.vision` 临时指向 gemma 重跑 8 页：整包一次推理（kind 是 folder），1 次调用，输入 11,644 / 输出 188 token，12 秒，答对（第 6 页）；同一份文件进 AgentLoop 时是 3 次、11,305 / 694、26 秒。跑完已恢复默认路由。用精确名（`--model gemma…@gemini-default`）时仍进 AgentLoop，见 §8.6 第 6 条 |
+| V8 | 已记 | 见 §8.5 |
+| V9 | 部分通过 | 见下 |
+
+V9：用 devtest 的身份（control-panel）提交示例定义并以同一身份跑工具（Agent 的身份跑不了别人提交的用户定义，见 §8.6 第 4 条）：
+
+- 打开“一律进工作流”、用系统定义：本来能直接给的图片经过 `media.understand`（Run `t-b239dabd…`），交回原件后一次推理，答对。
+- 示例定义拒绝录音：打开开关用 `llm.media`（本来能直接听），以及不打开开关用 `llm.vision`（本来就要转写），两次都返回 “this organization does not send recordings or videos to models (the model was not called)”，这段时间 AICC 没有模型调用。
+- 每次调用都留下一个 Run（`list_runs` 按定义可列）。
+- 产物另存：失败。`keep_*` 步骤用的 `service::kb.store` 没有 adapter，Run 在这一步报 `executor_namespace_not_implemented`；示例本来就是留给企业换成自己的存储，要 owner 定（§8.6 第 4 条）。
+- 跑 V9 时发现示例本身有错：它按 `plan.output.path` 分流，模型能原样收下的录音走 `original`，被另存后放行，没被拒。已改成先按 `plan.output.kind` 过一个 `policy` 分支（录音、视频一律拒），其余再按 path；单测补了这一条。写定义时要注意：一个节点被两个分支都指到时，会等两个前驱都完成，所以 `audit` 里录音、视频那三条路径改指 `refuse`（经过 `policy` 后到不了）。
+
+### 8.4 DV 中发现并修了的问题
+
+1. `--model` 给 exact model 时路由查不到，什么都不直接给：见 §8.2 第 4 条。
+2. 直接听了录音，模型却说“只拿到了转写”：报告规则第 7 条改成“转换过的材料前面一定有一行说明；没有说明的就是原件，原样给的录音是听过的，不是转写”。
+3. Gemini 转写没有人声的录音时返回没有 outputs 的结果，AICC 报 “response has no outputs”，整个转换失败。AICC `protocol/gemini.rs`：转写正常结束但没有输出时，当作空转写。
+4. 工作流在 tick 里直执行 AICC 调用，转写期间占着 Run 的锁，读 Run 的请求 15 秒超时。22 分钟的视频转写要 17 秒，工具的 `get_run_output` 因此报错退出（Run 本身是成功的）。当时工具这边先改成传输层超时当作 Run 忙、等到总期限；按 §8.6 第 3 条在服务端根治后，这个绕法已删掉。
+5. 在 OOD 本机以设备身份跑工具时，AgentLoop 里嵌套的 `llm_understand_media` 全部登录失败（“Zone id is not valid”）。原因：shell 工具把父进程的会话当作 AppClient token 借给子进程，而父进程是内核服务身份。AgentLoop 给嵌套命令的 shim 在父进程没有 token 时去掉借来的 token，让它也用设备身份登录。Session 里（容器内）父进程本来就是 AppClient，不受影响。部署后用装好的版本重问 V6 第二问，嵌套看帧读出了幻灯片。
+6. 本机 Zone 的 AICC 设置里三个 Provider（codex-proxy、fal-default、gemini-default）还留着已删的 `protocol_adapter_id` 字段，AICC 启动即崩溃循环。按 8cde71b83 的新格式手工删掉了该字段（改的是本机设置，没有代码改动；别的 Zone 升级也会碰到）。
+7. `test/jarvis_media_dv` 的修复：附件要包成 FileObject 才能发；judge 的 `response_format` 要嵌在 `json_schema` 下；judge 回复的 `content` 现在是数组，原来只读字符串，读出来是空的；回复等待把 Jarvis 的占位消息（i18n 的 `outbound.accepted`）当成了回复，judge 看到的是“收到，开始处理…”；judge 只拿到回复，没拿到用户发的东西，凡是“答案来自附件”的检查项都判不了——现在把本会话已发素材的说明（`ASSET_DESCRIPTION`，小文本素材连同原文）交给 judge，语音条和视频素材的说明写明了内容；导出步骤要的是 Markdown 或 PDF，期望却是 `text/`，而附件只按文件名匹配、`text/` 没有对应的扩展名，永远匹配不上，改成 `document/`（md、txt、pdf）。
+
+### 8.5 V8 记账
+
+| 场景 | 每条语音的模型调用和 token |
+| --- | --- |
+| 只转写（V1 的 `voice_note_webm` / `m4a`，3.5 秒） | 宿主 `audio.asr` 一次，输入约 90 / 输出约 10 token；转写进 Agent 的提示词约 15 token |
+| 转写 + 直接听（V3，7.5 秒） | 宿主 `audio.asr` 一次（7.5 秒约 190 token）；`llm_understand_media` 直接给 `llm.media` 一次，输入 1,353 token（其中音频约 230，其余是提示词），输出 564；Agent 多了约 3 轮主模型调用，每轮输入约 1 万 token |
+| 重复转写 | `llm.media` 会听时，Agent 回去听不会再转写。`llm.media` 不会听时（V2），工作流再转写一次（4 秒约 130 token），同一段录音再问命中步骤缓存，不再转写 |
+
+结论：多听一次的花费主要在 Agent 多出来的几轮，不在听那一次；重复转写的量很小（每秒约 25 token）。P6 不做的建议成立。费用：AICC 对这几个模型返回的 `cost` 都是空，只能按 token 记。
+
+### 8.6 待 owner 定（12-05 owner 已答，结论跟在各条后面）
+
+1. AICC fork 自己做的改动：出站请求上限从 32 MiB 改成各协议客户端自己的上限（Claude 128 MB、OpenAI 100 MiB），影响所有走这两个客户端的 Provider，包括 SN 和 OpenRouter，它们的实际上限没人核过。**定：接受。**
+2. Gemini 内联请求的上限：文档里 100 MB 和 20 MB 两种说法都有，元数据用了 100 MB，没用超过 20 MB 的真实请求验证。**定：用 100 MB。**
+3. 工作流 tick 里直执行 AICC 时占着 Run 的锁：转写期间对这个 Run 的读和 `cancel_run` 都要等。工具这边已经绕过（§8.4 第 4 条），根上要不要改 orchestrator 让 adapter 调用不占锁，要你定。**owner 问锁是不是按资源、现在什么粒度。** 粒度是每个 Run 一把锁（`RunHandle.state: Mutex<RunRecord>`），不同 Run 互不影响；问题在锁的范围：`direct` 的 adapter 步骤（`service::aicc.*`）在 tick 里 await，for_each 也要等全部分片做完（V6 的 23 次转写约 17 秒），整段都占着锁。原生函数（ffmpeg、抽帧）交给 LocalThunkRunner、回执再进锁，不占。建议让 adapter 调用像 thunk 一样在锁外跑、结果走回执。**定：一起改（workflow 服务用的人还少，靠真实场景推进改进）。** 已改：tick 只把直执行调用记进 Run 的 `pending_calls`、步骤标 running；driver 放开锁之后调 adapter，结果拿锁回填（`handle_direct_result`），失败照常重试；for_each 的直执行分片同样，最多 `concurrency` 个在途，回来一个补发一个；取消后在途调用自己跑完、结果作废。Run 只在内存里，不涉及重启恢复。`get_run_graph` 多了 `pending_calls`。工具里的绕法删掉。workflow 新增 3 个测试（服务端：调用在途时读和取消 Run 都不等它、晚到的结果不改状态；driver 跑完直执行步骤；orchestrator：只记不调、只发一次、失败重试），既有测试改用 `settle` 辅助函数在 tick 后把调用跑完。executor list.md、workflow service.md、wokflow engine.md、media understand entry.md 同步。本机 Zone 已部署后实测：没缓存的 22 分钟视频交 `llm.vision`，转换 25 秒、答对；转换期间每秒读一次 Run 的图，14 次读在转写调用在途时（最多 4 个同时），最慢 72 毫秒，`list_runs` 最慢 44 毫秒。
+4. 企业换入口（U7）在真实环境里用不起来的四条，详见 `design/workflow/media understand entry.md` §7：没有另存的 adapter；用户定义只有提交者能跑（管理员提交的，Agent 跑不了）；用户定义的产物不登记给请求者；变量里写的是记录 id。第 2、3 条可以一起解决，但会放大设计 §10.4 的风险。**定：企业级是设计上留的口子，这个版本是 desktop 版，不处理，记录在此。**
+5. `media_fit` 的两条（§8.2 第 7 条）：只写字节上限的模型直接收任意尺寸的图片；没写 `max_images` 时按 16 张算。另外 `max_images` 在 AICC 里已经是“生成图片张数上限”，`media_fit` 拿它当“一次调用输入图片张数”，OpenAI 的模型因此都没写；改名（如 `image.max_input_count`）要改 buckyos-api。**定：两条规则照现在的。** 改名没说，没动。
+6. gemma 等没写图片字节上限的模型：整包判断要求写了才算，所以小文件夹也进 AgentLoop（V7 的 8 页）。要么补元数据，要么放宽这条规则。**定：用 AICC 的保护上限。** 已改：模型没写某类字节上限时按整个请求的 `request.max_input_bytes` 判断；LLM 路由的 `route.resolve` 总带出它，并且也压在 AICC 保护上限（`max_call_resource_bytes`，默认是已知最大上限的 10 倍、不低于 640 MiB）之下，和执行时 AICC 对这一类的约束一致。改在 `media_fit.rs`（`within_bytes`）和 AICC `inference.rs`（`llm_route_input_limits`、`call_resource_guard`），AICC.md、LLM Understand Media.md §4.6/§4.7、media understand entry.md 同步。V7 的 8 页已按别名重跑通过。精确模型名不走 `route.resolve`（它按设计只收逻辑路径，buckyos-api 有测试锁定），工具从 `models.list` 读元数据，里面没有整个请求的上限，所以用精确名时仍是原来的严格判断；工具的帮助只写别名，生产不传精确名，就没为它扩 AICC 的接口。
+
+### 8.7 测试
+
+- `cargo test`：workflow 124 过；aicc 1076 过；buckyos-api 517 过；agent_tool 382 过、3 个 `grep_tool` 失败（本机 PATH 上没有 `rg`，与本单无关）；opendan 单线程下只剩 `browser::screen_tests::what_pages_show_outside_themselves_is_asked_of_the_screen` 稳定失败（浏览器代码本单没动，没在干净的 HEAD 上确认）；libopendan 大部分过，失败的 10 个在本单没动的地方：`state::registry` 的并发预留（单独跑也失败，锁 `Busy`）、`plan_simple_async` 6 个、`session_runtime` 2 个和 `runtimes` 1 个（node runtime 的 “executor describe target changed”）；本单在 libopendan 只加了一张变量表，测试里是空的。这些没在干净的 HEAD 上确认，跑的时候本机 Zone 和 DV 在同时跑。
+- 真实模型：`cargo test -p libopendan --test voice_replay -- --ignored --nocapture --test-threads=1`，2 过。
+- 没验的：U7 经 OpenDAN 设置注入变量只有单测，没在 Agent 上跑过；V5、V7 和旧逻辑的对比。

@@ -2,13 +2,43 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | v0.7（2026-11-05：按 §10.3 的答复完成 agent 侧改造并回写，§10 记录结论、验证结果和剩余项；v0.6 按 TODO 第八轮 DV 结果与 agent 侧代码核对回写；v0.5 把 §4.5 / §4.8 改为 Workflow Service 系统内置 pipeline + FunctionObject，按 [notepads/llm-media-pipeline-workflow-todo.md](notepads/llm-media-pipeline-workflow-todo.md) 回写；v0.4 并入发送前决策与目录表示） |
+| 文档版本 | v0.8（2026-12-05：按 [notepads/llm-understand-media-upgrade-todo.md](notepads/llm-understand-media-upgrade-todo.md) 改成“能直接给模型就直接给，不能的进工作流”：机械判断、一条入口定义 `media.understand`、文件夹由 AgentLoop 读，选页逻辑退役；v0.7 2026-11-05：按 §10.3 的答复完成 agent 侧改造并回写，§10 记录结论、验证结果和剩余项；v0.6 按 TODO 第八轮 DV 结果与 agent 侧代码核对回写；v0.5 把 §4.5 / §4.8 改为 Workflow Service 系统内置 pipeline + FunctionObject，按 [notepads/llm-media-pipeline-workflow-todo.md](notepads/llm-media-pipeline-workflow-todo.md) 回写；v0.4 并入发送前决策与目录表示） |
 | 所属系统 | OpenDAN / BuckyOS — `agent_tool` 受控 `llm_*` 工具族 |
 | 组件类别 | `llm_*` 受控旁路工具（封装层提供，非开放 fork 原语） |
-| 实现位置 | agent 旁路：[src/frame/agent_tool/src/llm_understand_media.rs](src/frame/agent_tool/src/llm_understand_media.rs)、[llm_understand_media/pipeline.rs](src/frame/agent_tool/src/llm_understand_media/pipeline.rs)；系统内置管线：[src/kernel/workflow/src/functions/media/](src/kernel/workflow/src/functions/media/) 与 [src/kernel/workflow/defs/](src/kernel/workflow/defs/) |
+| 实现位置 | agent 旁路：[src/frame/agent_tool/src/llm_understand_media.rs](src/frame/agent_tool/src/llm_understand_media.rs)、[flow.rs](src/frame/agent_tool/src/llm_understand_media/flow.rs)（内核流程）、[agent_loop.rs](src/frame/agent_tool/src/llm_understand_media/agent_loop.rs)、[catalog.rs](src/frame/agent_tool/src/llm_understand_media/catalog.rs)、[pipeline.rs](src/frame/agent_tool/src/llm_understand_media/pipeline.rs)；机械判断：[src/kernel/buckyos-api/src/media_fit.rs](src/kernel/buckyos-api/src/media_fit.rs)；系统内置管线：[src/kernel/workflow/src/functions/media/](src/kernel/workflow/src/functions/media/) 与 [src/kernel/workflow/defs/](src/kernel/workflow/defs/) |
 | 依赖前置 | `LLMContext` waist、xllm run（`XllmTask` / `XllmRun`）、`AiContent`、`ResourceRef::NamedObject`、`ndn_lib::ObjId`；workflow service（内核服务，与 scheduler 同级，不可达视为系统故障）及其 `media.*` 系统定义；`buckyos_api::MediaManifest` |
 | 需求来源 | 本文档 v0.3 的设计，加上开发者对 Agent runtime baseline 应携带哪些工具的思考（2026-11-05 Review）；[paios 容器需求 §6.4](design/app_service/paios容器需求.md) 是当前 baseline 清单，作为可用性约束引用 |
-| 状态 | 代码已完成，未提交。Workflow 侧（§4.5）：真实 Zone 上 DV WF-DV-009~015 通过。Agent 侧（§4.6–§4.8）：以真实 Agent 身份在宿主机运行新版 helper，图片、PDF、DOCX、视频通路通过；容器内的完整 Session 未跑（镜像未重建）。 |
+| 状态 | v0.8 代码已完成、单测通过，未提交；真实模型 DV（TODO §6 的 V1–V9）见该 TODO 的记录。v0.7 及以前：Workflow 侧 DV WF-DV-009~015 通过，Agent 侧以真实 Agent 身份跑过图片、PDF、DOCX、视频。 |
+
+---
+
+## 流程（owner，2026-12-05）
+
+```text
+输入文件
+   │
+是否可以直接给模型？ ──不能──▶ 进工作流处理
+   │能                              │
+   ▼                                ▼
+LLM 推理                 得到可缓存的文件 / 文件夹（企业流程进永久知识库）
+   │                         │文件              │文件夹
+   │                         ▼                  ▼
+   │                      LLM 推理           AgentLoop
+   │                         │                  │（里面可能多次调 llm_understand_media）
+   ▼                         ▼                  ▼
+  结果 ◀─────────────────────┴──────────────────┘
+```
+
+“是否可以直接给模型”是机械判断，依据是 `route.resolve` 给出的当前模型的能力和上限（§4.6）。内核（[flow.rs](src/frame/agent_tool/src/llm_understand_media/flow.rs) `understand`）：
+
+```text
+模型 = 路由(输入是图片 ? llm.vision : llm.media)
+if 能直接给(输入, 模型) and not 一律进工作流:     一次推理
+产物 = 工作流 media.understand(输入, 模型的能力和上限)
+文件:                                           一次推理
+文件夹，整包放得下模型:                          一次推理
+文件夹:                                         AgentLoop（§4.7）
+```
 
 ---
 
@@ -33,12 +63,12 @@
 | Workflow DSL | `buckyos_api::workflow_dsl::WorkflowDefinition` / `StepDefinition` / `ControlNodeDefinition` | [workflow_dsl.rs](src/kernel/buckyos-api/src/workflow_dsl.rs)、[src/kernel/workflow/src/dsl.rs](src/kernel/workflow/src/dsl.rs) |
 | Workflow executor 表达 | `ExecutorRef` 支持 `service::` / `http::` / `appservice::` / `operator::` / `func::` 与 `/agent/` / `/skill/` / `/tool/` 语义路径 | [workflow_types.rs](src/kernel/buckyos-api/src/workflow_types.rs)、[design/workflow/executor list.md](design/workflow/executor%20list.md) |
 | 共享表示缓存（转换产物） | workflow service 的 Step cache：`step_cache_key = hash(thunk_obj_id, 工具指纹)`，索引在 service-local SQLite（`data/srv/workflow/workflow.db`），结果 / manifest 为 Named Object，产物在 workflow zone 桶 `artifacts`（temp，30 天）；活动 Run 按 principal 合并（ensure） | [src/kernel/workflow/src/cache_index.rs](src/kernel/workflow/src/cache_index.rs)、[persistence.rs](src/kernel/workflow/src/persistence.rs)、[orchestrator.rs](src/kernel/workflow/src/orchestrator.rs) |
-| 转换函数 | 十二个 `media.*` Native FunctionObject（capabilities、probe、fit_image、extract_pdf_text、render_pdf_pages、ocr_pages、extract_frames、extract_audio、to_pdf、build_catalog，以及系统渲染用的 page_to_pdf、page_snapshot，后两个本工具不用），由 `/tool/media.<fn>@1` 引用 | [src/kernel/workflow/src/functions/media/mod.rs](src/kernel/workflow/src/functions/media/mod.rs) |
+| 转换函数 | `media.*` Native FunctionObject（§4.5.3），由 `/tool/media.<fn>@1` 引用；入口定义 `media.understand` 用其中除 probe、extract_audio、page_to_pdf、page_snapshot 以外的全部 | [src/kernel/workflow/src/functions/media/mod.rs](src/kernel/workflow/src/functions/media/mod.rs) |
 | 转换工具探测 | workflow 宿主启动时探测 poppler / ffmpeg / soffice（三平台查找，版本进指纹）；缺工具时对应步骤 Failed(`tools_missing`)，是部署缺陷而非正常降级（基线见 [design/workflow/media tool baseline.md](design/workflow/media%20tool%20baseline.md)） | [functions/media/tools.rs](src/kernel/workflow/src/functions/media/tools.rs) |
 | Office / 表格的 Agent 命令 | `import_office`（docx / pptx → Blocks）、`import_table`（csv / xlsx / sqlite → TableSources）。它们是 Agent 手册命令，媒体管线不使用（TODO D9） | [import_office.ts](src/tools/buckyos-agent/commands/import_office.ts)、[import_table.ts](src/tools/buckyos-agent/commands/import_table.ts) |
 | 媒体工具基线（可用性约束） | workflow 宿主和 paios 镜像都要满足同一份清单（poppler、ffmpeg、LibreOffice、字体、locale）；官方命令清单仍以 paios 文档为入口 | [design/workflow/media tool baseline.md](design/workflow/media%20tool%20baseline.md)、[paios 容器需求 §6.4](design/app_service/paios容器需求.md) |
 
-> 当前实现（2026-11-05 核对）：Agent 经 `shell` 运行 helper 命令；工具进程解析 locator，按 §4.6 选路，确需转换时创建 `media.<family>` Run 并等到它结束，再以 xllm run 做模型分析。音频走 AICC `audio.asr` 转写后进模型；视频与 Office 文档一律经 workflow 转换；PDF 在协议接受 Document、不超过 20 MiB 且不超过 20 页时直传。模型选路由 `LLM_UNDERSTAND_MEDIA_{IMAGE,VIDEO,AUDIO}_MODEL` / `LLM_UNDERSTAND_MEDIA_MODEL` 环境变量与内置默认别名决定（默认 `llm.vision`，音频 `llm.chat`），§4.4 的 TOML 路由表尚未实现。内置提示词要求 `Do not call tools`。
+> 当前实现（2026-12-05）：Agent 经 `shell` 运行 helper 命令；工具进程解析 locator，按 §4.6 的机械判断决定直接给还是进工作流 `media.understand`，再以 xllm run 做模型分析；工作流交回的文件夹整包放不下模型时，由同一个 xllm Run 开着工具读（AgentLoop，§4.7）。用途只有两个：图片 `llm.vision`，其余 `llm.media`。内置提示词在一次推理时要求 `Do not call tools`。
 
 > beta2.2 是 breaking-change 版本：`AgentToolResult` / 各 `AiContent` 变体允许直接扩展，不必为旧调用方留兼容层。
 
@@ -61,7 +91,7 @@
 
 - 是一个**嵌套的模型上下文**——内部以 xllm run 执行，`goal` 进入它的 user message；
 - 不继承父 history，`goal` 必须自带所需上下文（见 §4.2）；
-- 在进入模型分析前，确需转换的媒体由 **Workflow Service 的系统内置 pipeline**（`media.<family>` 定义，FunctionObject + LocalThunkRunner）完成机械识别与机械转换；工具只消费其 manifest / 产物再做模型分析（见 §4.5）；
+- 当前模型不能直接收的媒体由 **Workflow Service 的系统内置 pipeline**（入口定义 `media.understand`，FunctionObject + LocalThunkRunner）转换成一个文件或一个文件夹；工具只消费其产物再做模型分析（见 §4.5）；
 - 采用 **fork-and-discard** 语义：旁路在返回瞬间整体蒸发，主干只看到一次 `shell` 工具调用及其文本结果；
 - 不向 agent 暴露底层 fork 机制，agent 只表达"理解某个媒体"这一意图（intent over function call）。
 
@@ -75,7 +105,7 @@
 
 `llm_understand_media` 是 Agent 的基础工具：所有 Session、所有形态（容器、Desktop Lite、node-daemon host）都有它。转换能力由 workflow service 在宿主执行；workflow 是与 scheduler 同级的内核服务，不可达即系统故障，不设"workflow 不可达仍需完成媒体理解"的要求（裁决 R2）。"有则用"只保留给模型能力与预算选路：
 
-- **最小内核极小**：识别 MIME → 选模型 → 把文件（或转写文本）直接发给模型 → 产出报告。这条路只依赖 AICC 和模型本身。
+- **最小内核极小**：识别 MIME → 选模型 → 按模型的能力和上限做机械判断 → 能直接给的直接发给模型 → 产出报告。这条路只依赖 AICC 和模型本身。
 - **确需转换只有一条路**：经 workflow。agent 没有本地缩图、抽帧、转 PDF 的备用通道，也不因 workflow 或工具的故障退回它们。
 - **缺基线工具是部署缺陷**：对应步骤以 `tools_missing` 失败并列出缺项，不是正常降级（裁决 R3，清单见 [media tool baseline](design/workflow/media%20tool%20baseline.md)）。错误要具体：失败的步骤、错误码、缺的工具。
 - **尽力不等于静默**：每次调用在 `details` 里记录走了哪条路、为什么（§4.6.4）；局部抽样不能声称完整阅读（§4.7）。
@@ -98,16 +128,19 @@ agent_tool llm_understand_media --media <json | locator> [--goal <text>] [option
 
 | 参数 | 说明 |
 |---|---|
-| `<locator>` | 本地文件（相对当前目录或绝对路径）、Zone 文件（`cyfs:///<path>`，或 Files 显示的 `/home/<owner>/…`）、对象 id（`cyfile:…`、chunk id、`cyfs://<objid>/`，例如消息附件）或 http(s) URL |
+| `<locator>` | 本地文件（相对当前目录或绝对路径）、Zone 文件（`cyfs:///<path>`，或 Files 显示的 `/home/<owner>/…`）、对象 id（`cyfile:…`、chunk id、`cyfs://<objid>/`，例如消息附件）、http(s) URL，或之前一次调用交回的文件夹（§4.7） |
 | `--media <json>` | 同上的 JSON 形式：`{"kind":"named_object","obj_id":"cyfile:…","mime_hint":"image/png"}`、`{"kind":"local_file","path":"/abs/frame.png"}`、`{"url":"https://…"}` |
 | `--goal <text>` | 要了解什么；缺省时要求详细描述内容，让看不到原文件的人也能使用 |
+| `--pages <list>` | 文件夹里要一起给模型的页（`14,50,70`、`2-33`）：页文本和页图一次推理 |
+| `--time <from-to>` | 视频、录音文件夹里的一段（`04:00-06:30`）：这段的语音和帧一次推理 |
 | `--max-completion-tokens <n>` | 输出预算（含思考），默认且最低 16384：`llm.vision` 可能选中最高思考档的预设，思考也从这里扣 |
-| `--model <alias>` | AICC 逻辑模型名，覆盖 §4.4 的路由 |
+| `--model <alias>` | AICC 逻辑模型名，覆盖 §4.4 的两个用途 |
 | `--work-dir <path>` | xllm run 目录 |
 | `--history-file <path>` | 父 history 快照（JSON `Vec<AiMessage>`），见 §4.2 |
 
 - agent 只表达目标媒体和 goal。底层的 fork、预算、内置提示词、转换管线，**全部对 agent 不可见**。
-- `LlmUnderstandMediaTool`（`AgentTool` 实现）的 `spec()` 要求 `media`、`goal`、`max_completion_tokens`；它目前没有被任何 runtime 注册，只从 crate 导出。
+- `LlmUnderstandMediaTool`（`AgentTool` 实现）的 `spec()` 要求 `media`、`goal`、`max_completion_tokens`，可选 `pages`、`time`；它目前没有被任何 runtime 注册，只从 crate 导出。
+- 环境变量只剩四类：`LLM_UNDERSTAND_MEDIA_WORKFLOW`（入口定义 id，缺省 `media.understand`）与 `LLM_UNDERSTAND_MEDIA_ALWAYS_WORKFLOW=1`（一律进工作流），由 OpenDAN 从 Agent 设置 `media_understand {workflow, always_workflow}` 注入（企业设置，暂无界面）；`LLM_UNDERSTAND_MEDIA_CATALOG_DIR` / `CATALOG_MAX_BYTES`（§4.7）；AgentLoop 给嵌套调用设的 `LLM_UNDERSTAND_MEDIA_DEPTH` / `FOLDER` / `CALLS`（§6.3）。直传阈值和转换参数不再是环境变量：阈值是模型的上限，参数是入口定义的默认值。
 - 工具名以 `llm_` 前缀标识其"本质是一个 LLM 旁路"的语义，与同目录下 `llm_compress` / `llm_explore` / `llm_bash` 一致。
 
 ### 2.2 `media` 实参的来源约束
@@ -231,17 +264,18 @@ struct ObservationItem {
 ┌──────────────────────────────────────────────────────────────────┐
 │  旁路进程（helper 命令）                                           │
 │    resolve_media：解析 locator，取 MIME / size / 内容头部           │
-│    prepare_media_content：选路（§4.6）                             │
-│      direct  → 直接构造 AiContent                                 │
-│      convert → workflow media.<family> Run（确需转换时）           │
-│                capabilities -> probe -> convert -> build_catalog  │
-│                读取 manifest / 产物，选页，构造 AiContent           │
+│    flow::understand：路由 + 机械判断（§4.6）                       │
+│      能直接给 → 直接构造 AiContent                                │
+│      不能     → workflow media.understand Run → 文件 / 文件夹      │
+│                文件：构造 AiContent                               │
+│                文件夹：展开到本地；整包放得下就构造 AiContent，     │
+│                        放不下进 AgentLoop（§4.7，工具打开）        │
 │    xllm run（XllmTask::prepare + XllmRun::start / execute）        │
 │      input = [ System: 内置提示词,                                 │
 │                ...父 history 的提纯快照（§4.2，如有）...,           │
 │                User: [媒体内容..., "Goal: <goal>"] ]               │
-│      model = --model 或 route_model(mime)                         │
-│      tools 关闭、web_search 关闭、输出 JSON 报告                    │
+│      model = route.resolve 选中的模型（--model 或两个用途）        │
+│      tools 关闭（AgentLoop 除外）、web_search 关闭、输出 JSON 报告  │
 │    → 产出 UnderstandingReport，写成 AgentToolResult                │
 └──────────────────────────────────────────────────────────────────┘
    │
@@ -280,47 +314,19 @@ struct ObservationItem {
 
 4. **（可选优化，非本期必须）目的导向裁剪**：长 session 下可能希望根据 `goal` 进一步裁剪父 history 切片。本期实现先做"全量降级快照 → llm_compress"，若旁路成本仍显著再引入语义裁剪。**实现者应将此预留为可插拔策略点。**
 
-### 4.3 native vision vs 辅助降级
+### 4.3 模型能力与直接给
 
-旁路子 context 先根据 target `media` 的 MIME / media kind 选择内容形态与 AICC 逻辑模型名（§4.6）。图片以 `AiContent::Image` 放入最后一条 user message，文档直传时用 `AiContent::Document`，转换结果是若干文本块加页图 / 帧，音频是转写文本；由 AICC provider 适配层负责 lowering。
+模型会什么、每类输入能收多大，写在 AICC 的模型元数据里，`route.resolve` 随选中的模型一起返回（`enabled_capabilities` 里的 `vision`、`audio_understand`、`video_understand`、`document`；`input_limits`；`input_mime_types`），工具把它读成 `media_fit::ModelMediaProfile`。机械判断只用这些和便宜就能读到的事实（§4.6）。
 
-- `LLMContextRequest.model_policy` 对应的 `ModelPolicy` 不包含能力要求字段；`AiccLlmClient` 只根据工具调用与 JSON 输出设置 `ModelRequirement.tool_call` / `json_schema`，`llm_understand_media` 尚不能声明 `ModelRequirement.vision`。当前阶段通过 MIME → AICC 逻辑模型名选路，工具本身不硬编码 provider 模型名。后续若需要强制 vision-capable provider，应在 `LLMContext` → `AiccLlmClient` 边界增加能力 requirement 透传。
-- 模型输入用 `ResourceRef::NamedObject`（§10.3 Q3）：有 NDN 身份的输入和所有管线产物都传对象引用，AICC 用调用者 session 向 NDM 校验读权限（[inference.rs:823](src/frame/aicc/src/service/inference.rs#L823)）后自己读取，快照和工具进程都不碰媒体字节。默认由 AICC 内联给 provider；配置了 `public_named_object_base_url` 且协议接受 URL 时，只有匿名可读的对象才把 URL 交给 provider，其余仍内联（[resource/mod.rs](src/frame/aicc/src/resource/mod.rs) `is_public`）。
+- 判断按选中的那个 exact model 做，推理也钉住它（`model = <exact_model>`），判断和推理用的是同一个模型。路由查不到时按“什么都不能直接给”处理，推理用逻辑名。
+- AICC 不替调用方换模型：当前模型不会的，进工作流转成它会的形态（不会听的录音转写成文字，不会读的 PDF 拆成页文本和页图）；想让它会，就把 `llm.media` 配成会的模型。
+- 模型输入用 `ResourceRef::NamedObject`（§10.3 Q3）：有 NDN 身份的输入和所有工作流产物都传对象引用，AICC 用调用者 session 向 NDM 校验读权限（[inference.rs:823](src/frame/aicc/src/service/inference.rs#L823)）后自己读取，快照和工具进程都不碰媒体字节。默认由 AICC 内联给 provider；配置了 `public_named_object_base_url` 且协议接受 URL 时，只有匿名可读的对象才把 URL 交给 provider，其余仍内联（[resource/mod.rs](src/frame/aicc/src/resource/mod.rs) `is_public`）。
 - 没有 NDN 身份的本地内容：不超过 4 MiB（AICC 的 `max_inline_bytes`）时内联 Base64，更大的先冻结为对象。
-- **不得**在主模型已原生支持 vision 时，仍强制把图片经辅助视觉模型转文字再喂入——这会引入不必要的延迟、成本与信息损失。
-- 仅当 buckyos 当前可路由的模型都不支持 `features::VISION`，或对象大小/格式不被该 provider 接受时，才回退到"辅助视觉模型预转文字"路径。该回退路径本期不做，以 `AgentToolStatus::Error` + 明确 message 报错。
-- 路由决策由 AICC route policy 驱动（[aicc_client.rs:2247](src/kernel/buckyos-api/src/aicc_client.rs#L2247)），不在 `llm_understand_media` 内部硬编码模型名。
+- 不再有“辅助视觉模型降级”：模型不会看图时，图片同样“不能直接给”，系统定义对图片只会缩小，拿回的仍是图片，推理由 AICC 报错。
 
-### 4.4 MIME → AICC 逻辑模型配置
+### 4.4 两个用途
 
-`llm_understand_media` 不直接硬编码 provider / exact model，而是把 MIME 映射到 AICC 逻辑模型名。下面的 TOML 是目标形态，匹配顺序从上到下，首个命中项生效；未命中则返回明确 Error。
-
-```toml
-[llm_understand_media]
-default_model = "llm.media"
-
-[[llm_understand_media.routes]]
-mime = "image/*"
-model = "llm.vision"
-
-[[llm_understand_media.routes]]
-mime = "application/pdf"
-model = "llm.document"
-
-[[llm_understand_media.routes]]
-mime = "audio/*"
-model = "llm.audio"
-
-[[llm_understand_media.routes]]
-mime = "video/*"
-model = "llm.video"
-```
-
-- 路由表按 MIME 选逻辑模型；选中模型后能否直传、要不要缩小或转换由 §4.6 决定，不在路由表里表达。
-- `model` 是 AICC 逻辑模型名，最终 exact provider / model 由 AICC route policy 解析。
-- `default_model` 仅在 MIME 已识别但没有更具体 route 时使用；MIME 无法识别时不盲目 fallback。
-
-> 当前实现（[llm_understand_media.rs:1658](src/frame/agent_tool/src/llm_understand_media.rs#L1658)）：`--model` 优先；其次 `LLM_UNDERSTAND_MEDIA_{VIDEO,IMAGE,AUDIO}_MODEL`；再次 `LLM_UNDERSTAND_MEDIA_MODEL`；最后内置默认（音频 `llm.chat`，其余 `llm.vision`）。归档没有路由。TOML 路由表待实现。
+图片用 `llm.vision`，其余（音频、视频、PDF、Office、文本、文件夹的 AgentLoop）用 `llm.media`；`--model` 覆盖。原来的 MIME → 逻辑模型路由表、`LLM_UNDERSTAND_MEDIA_{IMAGE,VIDEO,AUDIO}_MODEL` 都已删除。AgentLoop 带工具，路由时带 `ModelRequirement.tool_call`。
 
 ### 4.5 媒体表示管线：Workflow Service 的系统内置 pipeline
 
@@ -332,7 +338,7 @@ model = "llm.video"
 
 2026-11-05 第二次裁决（[notepads/llm-media-pipeline-workflow-todo.md](notepads/llm-media-pipeline-workflow-todo.md) P2 / P5）：机械识别与机械转换**由 Workflow Service 的系统内置 pipeline 承载**，不再在 `agent_tool` 进程内实现一个本地 runner，也不复用 nfs_server preview 组件（只借鉴其 ensure / work key / descriptor / 状态机的处理模型）。模型分析仍在 `llm_understand_media` 旁路内进行，不进管线。
 
-- **管线 = `WorkflowDefinition`**：四条系统定义 `media.image` / `media.pdf` / `media.video` / `media.document` 随 workflow service 发布（`src/kernel/workflow/defs/media.*.json`，启动时播种，`source: system`，只读）。同一目录里还有第五条 `media.page`（把 HTML 页面输出成 PDF / PNG 的系统渲染，见 §4.5.3 表后的说明），`llm_understand_media` 不调用它。
+- **管线 = `WorkflowDefinition`**：一条入口定义 `media.understand`（2026-12-05 起，取代原来的 `media.image` / `media.pdf` / `media.video` / `media.document` 四条）随 workflow service 发布（`src/kernel/workflow/defs/`，启动时播种，`source: system`，只读）。同一目录里还有 `media.page`（把 HTML 页面输出成 PDF / PNG 的系统渲染，见 §4.5.3 表后的说明），`llm_understand_media` 不调用它。企业可以换成自己的定义（`AgentSettings.media_understand.workflow`），只要交回同样的结果（§4.5.2）。
 - **一次转换 = 一个 Run**：`llm_understand_media` 调 `workflow.create_run` 创建 Run；输入是内容寻址对象，产物是 NDN 对象。
 - **stage = `autonomous` Step**，executor 是 `/tool/media.<fn>@1` 语义链接，编译期经 FunctionRegistry 绑定到真实 FunctionObject（`func:<hex>`）。这是 FunctionObject / Thunk 通道的第一次真实落地：`media.*` Native 函数在 workflow 进程内的 `LocalThunkRunner` 执行。
 - **跨 Run 复用 = Orchestrator 的 Step cache**：`step_cache_key = hash(thunk_obj_id, 执行指纹)`，持久化在 workflow 的 SQLite 索引里，命中前校验结果对象与全部产物仍可读。
@@ -344,28 +350,52 @@ model = "llm.video"
 
 | 维度 | Workflow Service（系统内置 pipeline） | `llm_understand_media`（agent_tool 旁路） |
 |---|---|---|
-| 做什么 | probe、缩图、PDF 文本 / 页图、视频抽帧 / 音轨、Office → PDF、目录 manifest | 选路（直传 / 转换）、读取 manifest 与产物、检索与视觉覆盖、ASR、模型分析、写回 `AgentToolResult` |
+| 做什么 | 按精确 probe 再判断一次并分流（`media.plan`）、缩图、音频转码、切段转写（经 AICC `audio.asr`）、PDF 文本 / 页图 / OCR、Office → PDF、视频分段抽帧、文件夹 manifest | 机械判断（直接给 / 进工作流）、一次推理、把文件夹展开到本地、整包判断、AgentLoop、写回 `AgentToolResult` |
 | 身份 | 已验证的调用 principal（`user_id/app_id`）是 Run 的 `requested_by`；workflow 是实际执行主体，Task creator 如实记 workflow | 以 Agent 自己的 session token 调 RPC，不能自报 owner |
 | 输入 | `{obj_id, 参数}`；服务端把 `obj_id` 解析为 FileObject.content（chunk / chunklist id），调用者不能直接指定 `content_id` | 保留 `ResourceRef::NamedObject` 引用；`local_file` / URL 先冻结成对象再调用 |
 | 产物 | workflow zone 桶 `artifacts`（temp，30 天）；manifest / 结构化结果为不可变 Named Object。写入和读取都续 30 天 lease，产物递归 pin（第八轮 DV 发现未 pin 的对象会被 nfs-server 维护 GC 回收） | 只持有 obj_id；不内联媒体字节进主干 history |
 | 失败 | 结构化错误 `{code, message, details, retryable}` 贯穿 Native → 回执 → Run / Step / Thunk Task → RPC；本批定义 `max_attempts=1`、`fallback=abort`，不会进入 `WaitingHuman` | workflow 不可达按内核服务故障报错，不建本地备用转换路径（裁决 R2） |
 
-#### 4.5.2 四条系统定义
+#### 4.5.2 入口定义 `media.understand`
 
-每条定义的 step 全部 `autonomous`，显式 `idempotent`，`guards.retry = {max_attempts: 1, fallback: abort}`；`trigger.input_schema` 声明调用输入及默认值（`additionalProperties: false`，不含 `content_id`），`trigger.output_schema` 是服务端补齐后的 `${trigger.output.*}` 形态（多出 `content_id`、`size`、`name`）。
+触发输入（`trigger.input_schema`，服务端补齐 `content_id`、`size`、`name`）：
 
-| 定义 | 有效输入（默认值） | steps | Run output（终端节点） | Run 期限 |
-|---|---|---|---|---|
-| `media.image` | `obj_id`、`max_long_edge` 2048、`max_pixels` 4194304、`max_bytes` 3670016 | capabilities → probe → fit_image | `fit_image`: `{model_media_obj_id, mime, original, sent, actions}` | 10 分钟 |
-| `media.pdf` | `obj_id`、`dpi` 144、`max_long_edge` 2048、`page_range` `[]`（全部）、`limits.max_pages` 50（上限 200）、`ocr_lang` `auto` | capabilities → probe → extract_pdf_text → render_pdf_pages → ocr_pages → build_catalog | `build_catalog`: `{manifest_obj_id, summary, complete}` | 30 分钟 |
-| `media.video` | `obj_id`、`strategy` uniform、`max_frames` 16（上限 64）、`frame_max_edge` 1280、`limits.max_duration_ms` 3600000（上限 4 小时） | capabilities → probe → extract_frames → extract_audio → build_catalog | 同上；无音轨为正常 `absent`，ASR 留在 agent_tool | 30 分钟 |
-| `media.document` | `media.pdf` 的输入 + `format`（docx / pptx / odt / odp / doc / ppt / rtf / txt，必填） | capabilities → probe → to_pdf → PDF 四步（以 `${to_pdf.output.pdf_content_id}` 为源） | 同上；manifest 同时保留原源与派生 PDF 内容 ID | 45 分钟 |
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `obj_id` | 必填 | 输入的 FileObject |
+| `model` | 必填 | `ModelMediaProfile`：`{exact_model, capabilities, limits, mime_types}`，原样来自 `route.resolve` |
+| `page_range` | `[]` | PDF / Office 的页窗口，`[]` 是从第 1 页起 |
+| `max_pages` | 200 | 一个窗口的页数 |
+| `ocr_lang` | `auto` | 后续窗口沿用第一个窗口选定的语言 |
+| `segment_ms` / `frames_per_segment` | 60000 / 4 | 视频、录音文件夹的分段长度和每段帧数 |
+
+分流：`capabilities → plan`，`plan` 用精确 probe 按同一套规则（`media_fit`）再判断一次，给出路径：
+
+| 路径 | 步骤 | 结果节点 |
+|---|---|---|
+| `original` | —（精确 probe 后其实放得下） | `result_original`：原件 |
+| `fit_image` | 缩小 | `result_fit_image`：缩小后的图，`preprocess` 带 `original` / `sent` / `actions` |
+| `transcode` | 模型会听、但不收这种格式 | `result_transcode`：转码后的录音 |
+| `transcribe` | `split_audio` → `aicc.route.resolve(audio.asr)` → 逐段 `aicc.audio.asr`（for_each，并发 4）→ `transcript` | 全文放得下模型：`result_transcript`（`[mm:ss-mm:ss] text` 一行一句，`transcript: true`）；放不下：`audio_catalog` → `result_audio_folder` |
+| `video_folder` | 同上的转写 → `extract_frames(segmented)` → `video_catalog` | `result_video_folder` |
+| `pdf_folder` | `extract_pdf_text` → `render_pdf_pages` → `ocr_pages` → `build_catalog` | `result_pdf_folder` |
+| `office` | `to_pdf` → `plan_pdf`（对派生 PDF 再判断） | 放得下：`result_office_pdf`；否则 PDF 四步 → `result_office_folder` |
+| `unsupported` | `refuse` | 无：步骤以 `unsupported_media` 失败，内核把原因告诉 Agent，不调模型 |
+
+结果契约（内核读 Run output 里唯一一个有输出、id 以 `result` 开头的节点，经 `media.result` 校验）：
+
+```jsonc
+{"kind": "file",   "obj_id": "cyfile:…", "mime": "…", "name": "…", "reason": "…", "transcript": false, "preprocess": {…}}
+{"kind": "folder", "manifest_obj_id": "mmanifest:…", "reason": "…"}
+```
+
+长文档的窗口留在内核：DSL 的 for_each 体只能是一个步骤，PDF 的一个窗口是四步，所以第一个窗口的 manifest `range.total` 超过 200 页时，内核用下一个 `page_range` 再跑一次入口定义，用 `MediaManifest::merge_range` 合并，最多 2000 页（§4.7）。视频、录音在一个 Run 里分段，最长 4 小时。Run 期限 120 分钟。
 
 `capabilities` 是 `idempotent: true` 但 `is_pure: false` 的函数：每次 Run 都真实执行，输出本机工具环境事实，永不进缓存。其余函数只在 `step.idempotent && function.is_pure` 时读写缓存。
 
 `to_pdf` 的 `is_pure: true` 语义是“结果可复用”，不要求字节相同（§10.3 Q5）。实测 LibreOffice 25.2 对同一输入转两次，文件大小相同，但有 91 字节不同，差异在 `CreationDate`、`/ID`、`DocChecksum`。第一次的结果写入缓存，之后 `pdf_content_id` 稳定，后续文本、页图、manifest 全部命中（WF-DV-015）。它的指纹是 soffice、pdfinfo 版本加字体集摘要（`env/fonts`），字体变化使旧结果失效。
 
-#### 4.5.3 `media.*` FunctionObject（12 个）
+#### 4.5.3 `media.*` FunctionObject（18 个）
 
 注册在 `src/kernel/workflow/src/functions/media/mod.rs`，`content = "<name>/impl-3"`（`ocr_pages`、`page_to_pdf`、`page_snapshot` 在后面再接自己的修订号，如 `impl-3+page-1`），`func_type = native`，参数以 `params_schema` 为权威、`params_type` 只标出 `content_id` 这类 `CheckByRunner("file_content")` 引用。Native 行为变化必须升级 `impl-<n>`，老 Run 不会悄悄绑定新函数。
 
@@ -377,10 +407,16 @@ model = "llm.video"
 | `media.extract_pdf_text` | `content_id`、`page_range`、`max_pages` | `{pages: [{page, status, text_obj_id?, chars?, error?}], total_pages}` | pdfinfo、pdftotext |
 | `media.render_pdf_pages` | `content_id`、`dpi`、`max_long_edge`、`page_range`、`max_pages` | `{pages: [{page, status, image_obj_id?, width, height, error?}], total_pages}` | pdfinfo、pdftoppm |
 | `media.ocr_pages` | `text`（extract_pdf_text 的输出）、`images`（render_pdf_pages 的输出）、`lang`（`auto` 或 tesseract 语言名，如 `chi_sim+eng`） | `{status: ok \| not_needed \| lang_unavailable \| tools_missing, lang, script, vertical, garbled_layer, basis, pages: [{page, status, ocr_text_obj_id?, chars?, confidence?, layer_clean?, ocr_clean?, agreement?, error?}]}` | tesseract（软依赖，见 §4.6.5）；Pdf lane，进程内多个 tesseract 并行，`OMP_THREAD_LIMIT=1`；指纹加语言表 `env/ocr_langs` |
-| `media.extract_frames` | `content_id`、`strategy`、`max_frames`、`frame_max_edge`、`max_duration_ms` | `{frames: [{index, time_ms, image_obj_id, width, height, status}], duration_ms}` | ffprobe、ffmpeg |
+| `media.extract_frames` | `content_id`、`strategy`（`uniform` / `segmented`：每 `segment_ms` 一段、每段 `frames_per_segment` 帧）、`max_frames`、`frame_max_edge`、`max_duration_ms` | `{frames: [{index, time_ms, image_obj_id, width, height, status}], duration_ms}` | ffprobe、ffmpeg |
 | `media.extract_audio` | `content_id`、`max_duration_ms` | `{status: ok | absent, audio_obj_id?, codec?, duration_ms?}`；输出固定为 mp3，`codec` 是源音轨编码 | ffprobe、ffmpeg |
 | `media.to_pdf` | `content_id`、`format` | `{pdf_content_id, pdf_obj_id, pages}` | soffice（headless，独立 profile，并发 1）；pdfinfo 数页 |
 | `media.build_catalog` | `family`、`source_content_id`、`derived_content_id?`、`probe`、`text?`、`images?`、`ocr?`、`frames?`、`audio?` | `{manifest_obj_id, summary, complete}` | 无 |
+| `media.plan` | `content_id`、`name`、`model`（`ModelMediaProfile`） | `{path, reason, kind, mime, name, facts, fit?, transcode?, office_format?}`：精确 probe 后按 `media_fit` 判断走哪条路径 | 按类型用 pdfinfo / ffprobe |
+| `media.transcode_audio` | `content_id`、`format`、`max_duration_ms` | `{audio_obj_id, mime, …}`：模型会听但不收的格式转成它收的 | ffmpeg |
+| `media.split_audio` | `content_id`、`segment_ms`、`max_duration_ms` | `{status, duration_ms, segments, asr_items}`：音轨切段，`asr_items` 是逐段转写的输入；没有音轨时 `absent` | ffprobe、ffmpeg |
+| `media.transcript` | `family`、`split`、`asr`（逐段转写的结果）、`model`、`reason` | `{status, path: file \| folder \| video, reason, transcript_obj_id, segments, …}`：合成带时间戳的全文，按模型的窗口决定交文件还是建文件夹 | 无 |
+| `media.result` | `output` | 结果契约（§4.5.2），校验后原样交回 | 无 |
+| `media.refuse` | `reason` | 总是以 `unsupported_media` 失败 | 无 |
 | `media.page_to_pdf` | `content_id`（一份 HTML，或根目录带 `index.html` 的 zip，按文件头区分）、`paper`（`A3` / `A4` / `A5` / `Letter` / `<宽>x<高>mm`）、`landscape`、`margin_mm`、`background`、`header_html?`、`footer_html?`、`wait_ready?`、`wait_ms?` | `{pdf_content_id, pdf_obj_id, pages}`（和 `to_pdf` 同一个结果类型 `media.derived_pdf`） | page-render（无头 Chromium；Browser lane 并发 1，隔离运行、没有网络）；指纹加 `env/fonts` |
 | `media.page_snapshot` | `content_id`（同上）、`viewport_width`、`viewport_height`、`scale`、`wait_ready?`、`wait_ms?` | `{image_content_id, image_obj_id, width, height}`：整页的 PNG，宽是视口宽乘 `scale` | 同上 |
 
@@ -417,66 +453,45 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
 
 本期只开放系统内置定义；用户不能提交 `media.` / `sys.` 前缀的 id，也不能自报 `source: system`。后续扩展遵循同一路径：注册新的 FunctionObject（Native 或其它 FunctionType）到 registry，再在定义里以 `/tool/<name>@<version>` 引用；不允许在定义里写命令行模板。
 
-### 4.6 发送前决策：直传 / 缩小 / 转换
+### 4.6 机械判断：能不能直接给
 
-给定一个文件，模型分析之前先回答三个问题。这是 `llm_understand_media` 在工具进程内完成的规划步骤，agent 不可见；调用方仍只表达"理解这个文件"的目标。
+给定一个输入，先回答一个问题：当前模型能不能直接收它。依据只有输入的类型、字节数，以及便宜就能读到的尺寸，和 §4.3 的模型能力与上限；不调模型。实现是 [media_fit.rs](src/kernel/buckyos-api/src/media_fit.rs) 的 `direct_verdict`，工具进程（便宜的事实）和 `media.plan`（精确 probe）用的是同一份规则。
 
-| 问题 | 判断依据（目标） | 当前实现 |
-|---|---|---|
-| 1. 能直接发给目标模型吗？ | 实际选中的模型与 provider 的输入格式、模态和大小限制 | 只有两条判断：协议是否接受 Document（按 `protocol_adapter_id`：`claude-messages`、`gemini-interactions`、`openai-responses`）；图片 MIME 是否属于 png / jpeg / webp / gif。`route_resolve` 返回的 `enabled_capabilities` 未使用。路由查询失败时视为不接受，文档走转换 |
-| 2. 需要先缩小以节约 token 吗？ | goal、分辨率、页数、时长、剩余上下文预算 | 图片看尺寸与字节数；PDF 看字节数和页数（§4.7）；不接父预算（§6.3） |
-| 3. 需要先转换格式吗？ | 原格式不支持、成本过高或不便检索 | 转成页图 / 分页文本 / 帧 / 音轨，由 manifest 组织（§4.6.2） |
+| 输入 | 能直接给的条件 |
+|---|---|
+| 图片 | 模型有 `vision`，格式在模型接受的 MIME 里，字节在上限内；模型写了长边或像素上限时也要在内（只写了字节上限的模型，如 Gemini、grok，任何尺寸都直接给） |
+| 音频 | 模型有 `audio_understand`，格式模型接受，字节和时长在上限内 |
+| 视频 | 模型有 `video_understand`，格式模型接受，字节和时长在上限内 |
+| PDF | 模型有 `document`，字节和页数在上限内 |
+| 纯文本、JSON | 放得进模型窗口的一定比例（`max_context_tokens` 的 60%，按 3 字节一个 token 估） |
+| 其余（Office、归档等） | 不能 |
 
-统一流程：轻量 probe → 判断模型能力与预算 → 需要转换时 `create_run(media.<family>, ensure=true)` → 读取 manifest 按 goal 选取内容 → 理解并返回带来源的结果。
+- 模型没写某一类的字节上限时，按整个请求的 `request.max_input_bytes` 判断：LLM 路由的 `route.resolve` 总会带出它（协议客户端一次请求送得出的量，且在 AICC 的保护上限内，保护上限比任何模型写的上限都大），也正是 AICC 执行时对这一类的约束；两个都没有时这一类不能直接给。其余没写的限制（尺寸、时长、页数）不挡。路由查不到时按“都不能”处理。时长、页数在工具进程里读不到时用字节估计（音频按最低码率推算时长上界），拿不准的交给工作流的精确 probe 再判断一次，放得下时工作流原样交回原件。
+- “多少页算长”不再是工具里的 20 页：一份 60 页的 PDF 只要模型收得下就直接给。
+- 一律进工作流（`LLM_UNDERSTAND_MEDIA_ALWAYS_WORKFLOW=1`，企业设置，默认关）打开后判断恒为“不能”，由企业的定义自己决定原样放行还是转换。
+- 不能直接给 → 冻结成对象，跑 `media.understand`（§4.5.2），拿回文件或文件夹：文件一次推理；文件夹见 §4.7。
 
-#### 4.6.1 决策表
+#### 4.6.1 工作流交回之后
 
-由 [`prepare_media_content`](src/frame/agent_tool/src/llm_understand_media.rs#L1766) 实现，自上而下首个命中生效：
+| 结果 | 内核 |
+|---|---|
+| 文件：图片 | 图片块，一次推理；缩小过的在模型输入和 `output` 里各加一句说明，提示 Agent 裁剪后再看 |
+| 文件：文本（含转写） | 读出文字内联，一次推理。转写的开头告诉模型这是语音识别、不是录音本身 |
+| 文件：其他（原件、转码后的录音、派生 PDF） | `Document` 块，一次推理 |
+| 输入是音频、拿到的是转写（文件或文件夹） | `output` 末尾加一行：模型没有听到录音、这是语音识别的文字，仍对不上时请用户重说或打字，再跑一次也听不到更多 |
+| 文件夹 | 展开到本地（§4.7），整包判断，一次推理或 AgentLoop |
+| 失败 | `AgentToolStatus::Error`，message 带 workflow 的结构化错误（code、message、details），`details.media_decision.kind = failed`。`unsupported_media` 只给原因，标明没有调模型；`tools_missing`、`environment_changed`、`function_not_found`、`interrupted` 标注为部署 / 内核诊断 |
 
-| 输入 | 条件 | 去向 |
-|---|---|---|
-| 归档（zip / 7z / rar / gzip / tar / zstd / bzip2 / xz） | — | Error，要求先解包 |
-| 音频 | — | AICC `audio.asr` 转写，文本进模型；不经 workflow |
-| 图片 | MIME 属于直传列表、头部能读出尺寸、在图片限制内 | 直传 |
-| 图片 | 其余 | `media.image`，读 `model_media_obj_id` |
-| 视频 | — | `media.video`；帧进模型，音轨转写后进模型 |
-| Office（docx / pptx / odt / odp / doc / ppt / rtf，按 MIME 或文件名） | — | `media.document` |
-| PDF | 协议接受 Document、≤ 20 MiB、不超过 20 页 | 直传；模型调用失败时退到 `media.pdf` 一次 |
-| PDF | 其余 | `media.pdf`，建完整目录（§4.7） |
-| `text/*`、`application/json` | ≤ 2 MiB | 文本内联；更大时 Error，提示用 `read` |
-| 其他（含 XLSX） | 协议接受 Document 且 ≤ 20 MiB | 直传 |
-| 其他 | 其余 | Error，说明 MIME 与协议 |
-
-环境变量（`LLM_UNDERSTAND_MEDIA_` 前缀）：
-
-| 变量 | 默认 | 用途 |
-|---|---|---|
-| `IMAGE_MAX_EDGE` / `IMAGE_MAX_PIXELS` / `IMAGE_MAX_BYTES` | 2048 / 4194304 / 3670016 | 图片直传判断，同时是 `media.image` 输入 |
-| `PDF_DPI` / `PAGE_MAX_EDGE` | 144 / 2048 | `media.pdf` / `media.document` 输入 |
-| `LONG_DOC_PAGES` | 20 | 页数超过它的 PDF 不直传，走目录 |
-| `MAX_PAGES` | 2000 | 一份文档进目录的页数上限，超出的标 `unprocessed` |
-| `DOCUMENT_MAX_BYTES` | 20 MiB | 文档直传上限 |
-| `VIDEO_FRAMES` / `VIDEO_FRAME_MAX_EDGE` | 16 / 1280 | `media.video` 输入 |
-| `TEXT_CHARS` / `MAX_IMAGES` | 60000 / 16 | 一次送给模型的文本字符数与图片数 |
-| `CATALOG_DIR` | 由 runtime 注入（§4.7），缺省为系统临时目录下的 `llm_understand_media-catalog` | 长文档展开成本地目录的位置 |
-| `CATALOG_MAX_BYTES` | 5 GiB | 这些目录的总量上限，超出时按最近使用时间删旧的 |
-| `TERMS_MODEL` | `llm.chat` | 把 goal 翻成资料语言的检索词时用的模型（§4.7） |
-
-失败处理：
-
-- 转换 Run 失败 → `AgentToolStatus::Error`，message 带 workflow 的结构化错误（code、message、details），`details.media_decision.kind = failed`。`tools_missing`、`environment_changed`、`function_not_found`、`interrupted` 标注为部署 / 内核诊断。
-- workflow 不可达属于内核服务故障，直接报告；不触发本地转换或专门的直传容灾路径。已知模型不支持的格式不重复尝试直传。
-- v0.5 的"转换失败后再试直传"已删除：走到转换时，要么协议不接受，要么超预算，这条分支没有可走的情况。
-- PDF 直传后模型调用失败（含 LimitReached）时退到 `media.pdf` 一次，`media_decision.reason` 记录原因。其他直传格式没有对应管线，直接 Error。
+workflow 不可达属于内核服务故障，直接报告，不触发本地转换。v0.7 的“PDF 直传失败后退到转换一次”已删除：能不能直接给由模型的上限决定，直接给了还失败就是错误。
 
 #### 4.6.2 manifest（目录表示）
 
-`media.build_catalog` 产出的 manifest 是 buckyos-api 的 `MediaManifest`（[src/kernel/buckyos-api/src/media_manifest.rs](src/kernel/buckyos-api/src/media_manifest.rs)，对象类型 `mmanifest`），是纯、可缓存的 Named Object。`media.image` 没有 catalog 步骤，结果就是 `fit_image` 的输出。
+`media.build_catalog` 产出的 manifest 是 buckyos-api 的 `MediaManifest`（[src/kernel/buckyos-api/src/media_manifest.rs](src/kernel/buckyos-api/src/media_manifest.rs)，对象类型 `mmanifest`），是纯、可缓存的 Named Object。只有交回文件夹的路径有 manifest；交回文件的路径（原件、缩图、转码、转写、派生 PDF）没有。
 
 ```jsonc
 {
   "schema_version": 1,
-  "family": "pdf | video | document",
+  "family": "pdf | document | video | audio",
   "source_content_id": "<原件 chunk / chunklist id>",
   "derived_content_id": "<document → PDF 时的派生内容 id>",
   "probe": { … },
@@ -487,71 +502,70 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
       "ocr_text_obj_id": "…", "text_quality": { "layer_clean": 48, "ocr_clean": 80, "agreement": 42, "ocr_confidence": 69 } },
     { "kind": "page", "where": { "source": "original", "page": 2 }, "status": "no_text", "image_obj_id": "…", "text_quality": { "ocr": "empty" } },
     { "kind": "page", "where": { "source": "original", "page": 4 }, "status": "unprocessed" },
-    { "kind": "frame", "where": { "source": "original", "time_ms": 12000, "index": 3 }, "image_obj_id": "…", "status": "ok" },
-    { "kind": "audio", "where": { "source": "original", "time_ms": 0 }, "status": "absent" }
+    { "kind": "segment", "where": { "source": "original", "index": 1, "time_ms": 0, "end_ms": 60000 }, "text_obj_id": "…", "status": "ok" },
+    { "kind": "frame", "where": { "source": "original", "time_ms": 12000, "index": 3 }, "image_obj_id": "…", "status": "ok" }
   ],
   "complete": false
 }
 ```
 
-- 条目状态：`ok` / `no_text`（扫描页、空白页；有 OCR 文本的扫描页是 `ok`）/ `absent`（无音轨）/ `unprocessed`（在源中但不在请求范围）/ `failed`（带 `error {code, message, retryable}`）。
+- 条目状态：`ok` / `no_text`（扫描页、空白页、没有人声的段；有 OCR 文本的扫描页是 `ok`）/ `absent`（无音轨）/ `unprocessed`（在源中但不在请求范围）/ `failed`（带 `error {code, message, retryable}`）。
 - `ocr_text_obj_id` 与 `text_quality`（百分比）来自 `media.ocr_pages`：两份文本都保留，用哪份由读的一方按 §4.6.5 的规则选；`text_quality.ocr` 说明没有 OCR 文本的原因（`skipped`：文字层可信；`empty`、`failed`、`lang_unavailable`、`tools_missing`）。缺失以状态表达，不让条目消失：文档族从第 1 页到最后一页每页一条。
 - `failed` 条目可能仍带另一种表示（文本成功、页图失败时保留 `text_obj_id`）。
-- 坐标：文档的 `range` 和 `where.page` 是页码（`total` 是总页数）；视频的 `range` 是帧时间戳（`total` 是时长毫秒）。
+- 坐标：文档的 `range` 和 `where.page` 是页码（`total` 是总页数）；视频、录音的 `range` 是时间（`total` 是时长毫秒）。`segment` 条目是一段语音：`where.index` 从 1 起，`time_ms..end_ms` 是这段的时间，`text_obj_id` 是这段的转写（`[mm:ss] text` 一行一句）；听不到话是 `no_text`，没有音轨是 `absent`。录音的文件夹只有 `segment` 条目。
 - `complete` 只有整份源都处理成功才为 true：存在 `failed` 或 `unprocessed` 条目都是 false，所以按范围读取时它总是 false。「本次请求是否处理完」看 `range.requested` 与 `range.processed`。同一源的多个窗口用 `MediaManifest::merge_range` 合并（§4.7）。
 - 正常缺失（无文本、无音轨）函数成功，不 abort Run；部分失败仍能建 manifest；含可重试条目错误的 partial 不写可复用缓存，后续请求重新执行失败步骤。
 - manifest 不含 FileObject ID、workflow_id、revision、凭据、耗时；这些在 Run output / run meta / 交付层。
 
 #### 4.6.3 输入预算与质量策略
 
-- 预算不继承父上下文（§6.3）：`--max-completion-tokens` 限制输出，`TEXT_CHARS` / `MAX_IMAGES` 限制输入。AICC 单次最多 16 个资源、合计 64 MiB，`MAX_IMAGES` 不要超过 16。
-- 缩小后无法辨认的区域可按需以更高 `dpi` / `max_long_edge` 再建 Run 读取；不能为省 token 静默丢失关键信息。当前工具不会自动发起，图片缩小时在 `output` 追加说明，提示 Agent 裁剪后再看。
-- 全篇总结未做分批汇总：没有词法命中时在全文范围内均匀取页，未读的页写进说明（§4.7）。
-- 各模型的默认预算值先按 provider 文档配置，再按真实数据调。
+- 预算不继承父上下文（§6.3）：`--max-completion-tokens` 限制输出；输入的上限就是模型的上限（§4.6），文件夹整包判断用同一份上限（§4.7）。
+- 缩小后无法辨认的区域可按需以更高分辨率再看；不能为省 token 静默丢失关键信息。当前工具不会自动发起，图片缩小时在 `output` 追加说明，提示 Agent 裁剪后再看。
+- 全篇总结不再靠预算内抽页：文件夹放不下时 AgentLoop 按 goal 去翻，没看过的部分在报告里说明。
 
 #### 4.6.4 决策记录
 
-每次调用把决策写进 `details.media_decision`、管线事实写进 `details.pipeline_trace`、转换摘要写进 `details.media_preprocess`，都不进 `output`：
+每次调用把决策写进 `details.media_decision`、管线事实写进 `details.pipeline_trace`、转换摘要写进 `details.media_preprocess`，文件夹的位置写进 `details.folder`，都不进 `output`：
 
 ```jsonc
 {
   "media_decision": {
-    "kind": "direct | converted | failed",
-    "reason": "PDF pages are rendered and their text extracted",
-    "family": "media.pdf",          // 直传时为 null
+    "kind": "direct | file | folder | pages | folder_loop | failed",
+    "not_direct": "audio: the model has no `audio_understand`",   // 直接给时不存在
+    "reason": "…",                   // 工作流 plan 给出的原因；文件夹再加上整包判断的原因
+    "model": "gemini-…@provider via llm.media",
+    "workflow": "media.understand",  // 直接给时不存在
     "obj_id": "cyfile:…",
-    "mime": "application/pdf"
+    "mime": "audio/webm"
   },
   "pipeline_trace": {               // 没建 Run 时不存在
-    "workflow_id": "media.pdf",
+    "workflow_id": "media.understand",
     "run_id": "t-…",                // 也是 Run 在 TaskMgr 的根任务 id
     "revision": "<definition_revision>",
     "status": "completed",
-    "reused": false,                // 加入了已有活动 Run，或接回账本里的 Run
-    "recoveries": 0,                // 重建 Run 的次数
-    "steps": {
-      "capabilities":     { "state": "completed", "source": "executed", "attempts": 1 },
-      "render_pdf_pages": { "state": "completed", "source": "cache", … }
-    },
+    "reused": false,
+    "recoveries": 0,
+    "steps": { "plan": { "state": "completed", "source": "executed", "attempts": 1 }, … },
     "run_error": null,
-    "more_runs": [ … ]              // 长文档后续窗口的 Run，结构相同；只有一个窗口时不出现
+    "more_runs": [ … ]              // 长文档后续窗口的 Run
   },
-  "media_preprocess": { "manifest_obj_ids": ["…"], "summary": { … } }
-  // 视频：{ manifest_obj_id }；图片：{ original, sent, actions, model_media_obj_id? }
+  "media_preprocess": { "original": {…}, "sent": {…}, "actions": ["downscaled"] },   // 缩小过的图片
+  "folder": { "dir": "<本地文件夹>" },
+  "folder_reading": { "model": "…", "nested_calls": 3, "max_tool_rounds": 16 }      // 只在 AgentLoop
 }
 ```
 
-`source` 取自 Run 的 `node_sources`（`cache` / `executed` / `direct` / `submitted`）；不要求所有步骤都 `cache`。步骤失败时 `steps.<node>.error` 与 `run_error` 原样携带 workflow 的结构化错误。
+`pages` 是对文件夹的一部分（`--pages` / `--time`）一次推理，`folder_loop` 是 AgentLoop。`details.coverage` 已删除：AgentLoop 在报告里自己说明读了哪些部分，工具不再能机械地算出来。
 
 #### 4.6.5 格式支持目标
 
 | 输入 | 转换策略 | 验收重点 |
 |---|---|---|
-| PDF | 模型支持、预算合适且不长时直传；否则 `media.pdf` 产出分页文本 + 页图 + manifest；没有文字层或文字层乱码的页由 `media.ocr_pages` 用 tesseract 重新识别（见下） | 文本 PDF、扫描 PDF、图文混排及长 PDF 均可理解；能找到后部页面并引用页码 |
-| DOCX / PPTX / ODT / ODP / DOC / PPT / RTF | `media.document`：soffice → PDF，再复用 PDF 四步；页码明确属于派生 PDF | 正文与版式信息可检索；页码只引用派生 PDF |
+| PDF | 模型写明的上限内直接给；否则 `pdf_folder` 产出分页文本 + 页图 + manifest；没有文字层或文字层乱码的页由 `media.ocr_pages` 用 tesseract 重新识别（见下） | 文本 PDF、扫描 PDF、图文混排及长 PDF 均可理解；能找到后部页面并引用页码 |
+| DOCX / PPTX / ODT / ODP / DOC / PPT / RTF | `office`：soffice → PDF；派生 PDF 能直接给就交回它，否则 PDF 四步；页码明确属于派生 PDF | 正文与版式信息可检索；页码只引用派生 PDF |
 | Excel | 延后：不把 PDF 当成公式 / sheet / 单元格语义，本期不引入 Office 解析 crate。协议接受 Document 时走直传，否则 Error，Agent 可用 `import_table` | — |
-| 视频 | `media.video`：均匀抽帧 + 音轨；音轨转写在 agent_tool 走 AICC ASR；ASR 失败时只分析帧并在 coverage 记录 | 无音轨为正常 absent；按时间段检索未实现（`extract_frames` 只有 `uniform` 策略，没有时间范围参数） |
-| 音频 | AICC `audio.asr` 转写；要求同步返回，异步任务报错 | 转写文本带来源说明，不声称识别出音乐、环境音 |
+| 视频 | 模型有 `video_understand` 且在上限内时直接给；否则 `video_folder`：切段转写 + 每段若干帧（`segmented`），建文件夹 | 无音轨为正常 absent；长视频能按时间找到后半段的内容；`--time` 读一段 |
+| 音频 | 模型有 `audio_understand` 且在上限内时直接给，提示词要求先逐字写出听到的话、听不清的标 `[unclear]`、写明语言；格式不收时转码；不会听时切段经 AICC `audio.asr` 转写，全文放得下是文件，放不下是文件夹 | 转写文本带来源说明，不声称识别出音乐、环境音；`output` 告诉 Agent 模型没有听到录音 |
 
 **OCR（2026-11-07 起进本期，推翻原定的"不做 OCR、workflow 不依赖 tesseract"）。** 起因是 dk10000.pdf：自带文字层像是用中文模型 OCR 的英文书，按词检索命不中，送给模型的文本也没用（[复盘](../../notepads/llm-understand-media-long-pdf-todo.md)）。`media.ocr_pages` 只产出事实，用哪份文本由 agent_tool 定，调整规则不会让缓存失效：
 
@@ -561,59 +575,37 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
 4. agent_tool 的选用规则：两份都有时，一致率低于 70%，且 OCR 的干净词比例不低于文字层或 OCR 置信度不低于 60（满页数字的页 OCR 干净词反而少），用 OCR；只有一份就用那一份。实测 30 份语料（dk10000 46 页、原生中英文与混排、中文 / 中英混排扫描件、12 种语言的扫描页、竖排中日文）语言全部选对，原生页 100% 保留文字层，dk10000 的有字页全部改用 OCR。
 5. 成本：英文约 0.4 秒一页，`chi_sim+eng` 约 1.5–2.5 秒一页；workflow 宿主上最多 4 个 tesseract 并行（CPU 数的一半）。之后走缓存。
 
-### 4.7 目录理解与检索
+### 4.7 文件夹：整包一次推理或 AgentLoop
 
-长文档转成目录（§10.3 Q4）。目录是 index + 页图 + 文本的完整条目清单，是为 PDF / PPTX 这类图文混排文档设计的正式理解输入，不能把 index 或首页当作全文。
+工作流交回文件夹时（长 PDF、Office 的派生 PDF、视频、放不下的录音），文件夹是 index + 文本 + 图片的完整清单，是正式的理解输入，不能把 index 或首页当作全文。
 
-**什么算长。** 页数超过 `LONG_DOC_PAGES`（默认 20）。这是拍定的值：默认一次最多看 16 张页图，20 页左右开始一次看不完，原生 PDF 的 token 成本也开始明显；需要时用环境变量调。协议接受 Document 的情况下，工具先跑一次 `page_range: [1]` 的 `media.pdf` 取总页数，协议不接受时直接建目录。
+**很长的文档。** 一个 Run 一个 200 页的窗口；第一个窗口的 `range.total` 更大时，内核按 200 页一个窗口接着跑入口定义（窗口先不并行），用 `MediaManifest::merge_range` 合并。一份文档最多 2000 页（`MAX_DOCUMENT_PAGES`），其余标 `unprocessed`。后续窗口失败时已建的部分仍交付，并在 `output` 说明止于哪一页。换一个 goal 再问时所有转换步骤都命中 Step cache。
 
-**建一次，之后复用。** 一次 Run 覆盖全部页的文本和页图，换一个 goal 再问时所有转换步骤都命中 Step cache（实测 DOCX 第二次调用全程 4 秒）。不按需渲染：thunk 参数包含页范围，选页不同就是另一个计算，按需渲染会让每个新 goal 都重新渲染。
+**等待时的输出。** 作为命令运行时，进度写到 stderr（stdout 最后是 JSON 结果）：为什么不能直接给、转换哪个定义；第一个窗口的 probe 报出页数且有步骤在执行时，`converting 403 pages in 3 runs (…)`；之后每分钟一行当前步骤；每个窗口结束 `pages 1-200 ready (2m23s)` 或 `from cache`；然后是 `unpacked in <目录>`、`reading <什么> with <模型>`。runtime 的 task_watch 把后台命令新增的 stderr 放进 `<<background_context>>`。
 
-**很长的文档。** 单个 Run 上限 200 页，更长的文档按 200 页一个窗口连续跑 Run（窗口先不并行），再用 `MediaManifest::merge_range` 合并。一份文档最多进目录 `MAX_PAGES` 页（默认 2000），其余标 `unprocessed`。后续窗口失败时已建的部分仍交付，并在 `output` 说明止于哪一页。实测 240 页 PDF 首次 78 秒。
-
-**等待时的输出。** 作为命令运行时，进度写到 stderr（stdout 最后是 JSON 结果，不混进去）：第一个窗口的 probe 报出页数、且有转换步骤在执行时，输出 `converting 403 pages in 3 runs (first time for this file; later calls reuse the result)`；之后每分钟一行当前步骤；每个窗口结束输出 `pages 1-200 ready (2m23s)` 或 `pages 1-200 from cache`；然后是 `reading 16 page images and 56 pages of text with <model>` 与 `catalog written to <目录>`。runtime 的 task_watch 把后台命令新增的 stderr 放进 `<<background_context>>`，Agent 等待时能看到这些行。
-
-**读目录（[`plan_pages`](src/frame/agent_tool/src/llm_understand_media/pipeline.rs)）。** 工具进程在全部文本里检索，旁路模型不开工具：
-
-0. 页文本：按 §4.6.5 的规则在文字层和 OCR 之间选一份，再规范空白（去掉行首行尾空白，连续空行合成一行，行内两个以上的空白合成两个空格）后计数、发送、写进本地目录。`pdftotext -layout` 用空格补齐版面，dk10000 全书 186 万字里只有 32 万个非空白字符，规范后 43 万字。规范放在 agent 侧，不动 workflow 函数的输出，已建好的目录立即生效。
-1. 文本：点名了页（goal 里的 `page 12`、`pages 3-5`、`page 14, 50, 70`、`p14`、`pp. 3-5`、`第12页`、`第14、50、70页`、`物理页14`，加上 `--pages`）时只送这些页，每页最多分到预算的平均份额，其余页只在索引里出现。没点名时，全部页文本不超过 `TEXT_CHARS` 就全送；否则先送词法命中的页，最多占剩余预算的一半、每页最多八分之一；剩下的预算在其余页里均匀取，每页截到 `max(剩余预算 / 份数, 1500)`，份数按截断后的长度算，保证均匀选中的页都装得下。截断处标 `[page N text truncated: X of Y chars]`，页码记入 `coverage.text_truncated`。词法打分把 CJK 切成二元组，其余语言按词，按 IDF 加权，出现在一半以上页面的词不计分。
-2. 检索词：文本需要检索、goal 没有点名页、goal 自己的词命中不到 3 页，而且 goal 与资料不是同一种文字时，用 `TERMS_MODEL` 发一次带 `json_schema` 的小调用，输入 goal 和均匀取 20 页开头的样本（合计不超过 2000 字），得到资料的语言和该语言的检索词，与 goal 的词一起打分。资料语言优先用 `manifest.ocr.lang`。调用失败时只用原词并记录。结果写 `details.retrieval = {doc_language, terms, source: translated | goal, error?}`。这一步只服务旁路模型的选页。
-3. 页图：点名时只在点名的页里均匀取。否则：有词法命中的页，占一半额度（图表只能靠看）；只有页图的页，均匀取；剩余额度先在已选文本的页里均匀取，再在所有有页图的页里均匀取；总数不超过 `MAX_IMAGES`。
-4. 模型没有看全时，先给一份所有页的索引：放得下时每页一行带开头；放不下时均匀取一部分页列开头（每行 40 字），其余页按类别（`text+image`、`ocr+image`、`image` 等）列页码范围。内置提示词要求先读索引，再读文本和页图，不声称读过没给的页。
-5. 没送给模型的页记入 `coverage.uncovered`，`output` 末尾追加一行，按原因列页码范围，并给出本地目录和 `--pages`、单页图的用法。
-6. 视频：帧在时间轴上均匀取到 `MAX_IMAGES` 张，其余记入 `uncovered`；转写失败时 `output` 说明只覆盖了帧。
-
-**Agent 侧目录（2026-11-07 裁决 Q1 / Q5 / Q7）。** index + 文本 + 页图这个结构的本意是利用 LLM 成熟的目录检索能力，所以长文档还原成一个 Agent 能用自己的工具浏览的本地目录，而不是给 `read` 加 manifest 模式。长期缓存在 named store（workflow 步骤缓存 30 天，加上交付时登记的持有记录，§4.8.2）；本地目录只是它的展开，随时可删。
+**展开到本地（[catalog.rs](src/frame/agent_tool/src/llm_understand_media/catalog.rs)）。** 每个文件夹产物都展开成 Agent 能用自己的工具浏览的本地目录；长期缓存在 named store（workflow 步骤缓存 30 天，§4.8.2），本地目录只是它的展开，随时可删。
 
 - 位置：`LLM_UNDERSTAND_MEDIA_CATALOG_DIR`，由 runtime 与 `DENO_DIR` 一样注入（`tool_cache_env`；容器 `/opt/buckyos/instance/media-catalog/`，Desktop Lite `<AgentRoot>/.cache/media-catalog/`，节点 runtime `<账户 home>/.opendan/<agent_id>/cache/media-catalog/`，见 [path_usage.md](../path_usage.md)）；没有时退到系统临时目录。
-- 每份文档一个目录，名字是源文件对象 id（`cyfile-…`，`:` 换成 `-`）：`README.md`（来源、页数、文本来源统计、用法）、`index.tsv`（`page status text_source chars image_wh first_line`）、`manifest.json`（合并后的 MediaManifest 和各窗口的 manifest id）、`pages/0001.txt`（选定、规范后的文本）、`pages/0001.png`（页图）、`.complete`。
-- 长于 `LONG_DOC_PAGES` 或模型没看全的文档才展开；直传和一次全送得下的不展开。展开与模型分析并行。先写到同级临时目录，写完改名到位；`.complete` 记录 manifest id 与文本规则版本：一致就只更新 mtime，规则变了只重写文本和 `index.tsv`。总量超过 `CATALOG_MAX_BYTES` 时按 `.complete` 的 mtime 删最久没用的目录。写入只用工具已能读到的对象。
-- 在目录里做分析（Q7）：`llm_understand_media <目录>/pages/0101.png --goal …` 直接用 manifest 里的 `image_obj_id`，不再冻结、上传；告诉模型这是《原文件名》第 101 页并附上这一页的文本；`details.media_source = {catalog, page, dir}`。`llm_understand_media <目录> --pages 14,50,70 --goal …` 读 `manifest.json` 和页文本，不调 workflow。Agent 改过的页图（mtime 晚于 `.complete`）按普通图片处理，所以可以原地裁剪后再看。页图长边 2048 像素，裁剪不增加细节；更高分辨率的单页重渲染以后再做。
-- 目录被删掉后，用旧路径（目录或页图）调用：工具从路径取出对象 id，重跑管线（全部命中缓存）、重建目录，再继续。
+- 每份输入一个目录，名字是源文件对象 id（`cyfile-…`，`:` 换成 `-`）。共有：`README.md`（来源、规模、用法）、`index.tsv`、`manifest.json`（合并后的 MediaManifest、各窗口的 manifest id、来源）、`.complete`。
+  - 文档：`index.tsv` 每页一行（`page status text_source chars image_wh first_line`），`pages/0001.txt`（按 §4.6.5 选定、规范空白后的文本）、`pages/0001.png`（页图）。
+  - 视频、录音：`index.tsv` 每段一行（`segment start end status frames speech`），`transcript.txt`（全部语音，`[mm:ss-mm:ss] text` 一行一句），`segments/0001.txt`（一段的语音），`frames/0001-00m12s.jpg`（帧的编号和时间，只有视频有）。
+- 先写到同级临时目录，写完改名到位；`.complete` 记录 manifest id 与文本规则版本：一致就只更新 mtime，规则变了只重写文本和索引。总量超过 `CATALOG_MAX_BYTES`（默认 5 GiB）时按 `.complete` 的 mtime 删最久没用的目录。
+- 目录被删掉后用旧路径（目录或其中的文件）调用：工具从路径取出对象 id，重跑入口定义（全部命中缓存）、重建目录，再继续。
 
-要求与现状：
+**整包判断（[flow.rs](src/frame/agent_tool/src/llm_understand_media/flow.rs) `read_folder`）。** 先把整个文件夹当成一次输入（全部页文本和页图，或全部转写和帧）对当前模型做同一个机械判断（`media_fit::folder_verdict`：文字按 token 估、图片按张数和单张上限（模型没写单张字节上限时按整个请求的），合计在窗口的 60% 内；图片张数不超过模型写的 `max_images`，没写时不超过 AICC 一次调用收的 16 个文件）。放得下就一次推理，不开工具：模型不会读 PDF 时的一份 8 页文档、不会看视频时的一段 30 秒视频都属于这种。放不下才进 AgentLoop。`--pages` / `--time` 把文件夹的一部分直接给模型，这一部分放不下时报错，请 Agent 少要一些。
 
-- 扫描 PDF / 纯视觉视频不能只做词法检索：`no_text` 条目用页图 / 帧做视觉覆盖，或在 coverage 中明确报告未覆盖（已实现）。
-- 每条重要 observation 带定位：页码（并说明属于原件还是派生 PDF）或时间戳，作为 `ObservationItem.where`（已实现，由模型填写）。
-- 全篇总结的分批汇总未做，见 §9。
-- `details.coverage` 由工具填写；局部抽样不能声称完整阅读：
+**AgentLoop（[agent_loop.rs](src/frame/agent_tool/src/llm_understand_media/agent_loop.rs)）。** 不新增组件：做推理用的本来就是一个 xllm Run，读文件夹时把它的工具打开（`tools: Some(true)`、`LoopModel::FunctionCall`、最多 16 轮工具调用，同 `llm_explore`），工作目录就是这个文件夹。
 
-```jsonc
-"coverage": {
-  "family": "pdf",
-  "total": 42,                 // 总页数；视频为时长毫秒
-  "requested": [1, 2, 3],      // 页码；视频为帧时间戳
-  "processed": [1, 2],
-  "failed": [3],
-  "text_delivered": [1, 2],    // 文本送给了模型的坐标
-  "text_truncated": [2],       // 其中被截断的页
-  "text_ocr": [1],             // 其中用的是 OCR 文本的页
-  "image_delivered": [2],      // 图片送给了模型的坐标
-  "uncovered": [{ "where": 3, "reason": "tool_failed: render" }],  // 含产物读取失败
-  "audio": null,               // 视频：absent / transcribed / failed: … / not_requested
-  "complete": false            // manifest 的 complete，不代表模型都看到了
-}
-```
+- 模型用 `llm.media`，路由时带 `tool_call`。工具是只读的 `exec`（ls、grep、head、sed -n、wc）和 `read_file`；要看某一页、某一帧时通过 `exec` 再调 `llm_understand_media <文件夹里的文件> --goal …`，这一层的调用走 `llm.vision`，都能直接给。
+- 钉住的提示词：文件夹怎么组织、先搜再读、按页码或时间给出处、没看过的部分不能说看过；最后按 §3 的 JSON 报告作答。开着工具时不同时用 `json_schema`（各 provider 未验证），报告按宽松 JSON 解析；最后一条是散文时整段作为结论，置信度 `Uncertain`。
+- 工具轮数用完后，xllm 让最后一次请求不带工具，模型带着已有的发现作答，提示词要求说明哪些部分没看。
+- 结果里给出文件夹的路径（`output` 末尾一行，`details.folder.dir`）。调用方 Agent 之后再问同一份资料时，把这个路径交给 `llm_understand_media`，不再进工作流；它也可以自己翻这个目录。
+
+要求：
+
+- 扫描 PDF / 纯视觉视频不能只做词法检索：`no_text` 页有页图，AgentLoop 可以看图。
+- 每条重要 observation 带定位：页码（并说明属于原件还是派生 PDF）或时间戳，作为 `ObservationItem.where`（由模型填写）。
+- v0.7 的工具内选页（`plan_pages`、词法打分、检索词翻译 `TERMS_MODEL`、预算内抽页、`details.coverage`）已退役。
 
 ### 4.8 共享表示缓存与授权
 
@@ -717,11 +709,10 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
 ### 6.3 旁路深度控制
 
 - `llm_understand_media` 是封装层提供的、语义明确的受控 `llm_*` 工具，**不是开放给 agent 的通用 fork 原语**。
-- 因此"旁路内部是否再触发嵌套 `llm_*`"是**设计时静态可推**的，而非运行时不可控。
-- 本期模型分析 stage 的 xllm run 必须：
-  - 关闭工具（`TaskOverrides.tools = Some(false)`，已实现）——旁路内部**不得**再触发嵌套 `llm_*` 旁路（深度上限 = 1）；
-  - 成本有明确上限：`--max-completion-tokens` 限制输出，`TEXT_CHARS` / `MAX_IMAGES` 限制输入。helper 入口拿不到父预算，不做继承（§10.3 Q2）。
-- 若未来确需嵌套，必须设定明确的深度上限与预算上限，并接入 L4 scheduler 对 `llm_*` 调用的统一预算账户。
+- 深度上限 2（2026-12-05）：一次推理关闭工具（`TaskOverrides.tools = Some(false)`）；只有 AgentLoop 开工具，它里面经 `exec` 调的 `llm_understand_media` 是第二层。
+- 第二层由 AgentLoop 设的环境变量标出：`LLM_UNDERSTAND_MEDIA_DEPTH=1`、`LLM_UNDERSTAND_MEDIA_FOLDER=<文件夹>`、`LLM_UNDERSTAND_MEDIA_CALLS=<计数文件>`。第二层只接受这个文件夹里的文件，不能再起 AgentLoop（文件夹放不下时报错，请它看更小的部分），一次 AgentLoop 最多 24 次这样的调用。Session 外运行时，AgentLoop 在自己的工作目录放一个转回本程序的 `llm_understand_media`，加到 PATH 前面。
+- 成本上限：`--max-completion-tokens` 限制每次推理的输出；AgentLoop 另有工具轮数（16）和第二层调用次数（24）。helper 入口拿不到父预算，不做继承（§10.3 Q2）。具体数值按 TODO 的 V5、V7 实测再定。
+- 这些上限只约束本工具自己；Agent 可以改环境变量绕开（“先能力再安全”，见 TODO §7 的风险）。
 
 ### 6.4 主干 history 的体积特征
 
@@ -741,8 +732,9 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
   → shell: llm_understand_media O1 --goal "解释这个报错"
   → 旁路进程：
       resolve_media: 读 FileObject 和内容头部 4 KiB，得 mime=image/png、size、1920x1080；
-      选路: 在图片限制内 → 直传，不建 Run（6000x4000 的照片则走 media.image，
-            fit_image 返回 model_media_obj_id，模型看缩图，output 追加缩放说明）；
+      路由 llm.vision，route.resolve 给出模型的能力和上限；
+      机械判断: 在图片上限内 → 直接给，不建 Run（6000x4000 的照片超过长边上限，
+            进 media.understand，plan 走 fit_image，交回缩小后的图，output 追加缩放说明）；
       model: xllm run，input = 内置提示词 + 父 history 快照（如有）+
              User[图片, "Goal: 解释这个报错"]；工具关闭。
   → AICC 处理含 image 的 LLM 请求 → 产出 UnderstandingReport:
@@ -765,16 +757,17 @@ name / version / description / timeout / requirements 在 `FunctionRegistration`
   → 仅当需要 observations 之外的新视觉细节时，才再次 fork(O1 仍可寻址，
       因 §6.2 引用计数挂钩，O1 未被 GC)
 
-用户上传 42 页扫描 + 文字混排的 PDF，模型协议不接受 Document：
+用户上传 403 页的扫描书，llm.media 的模型不读文档：
   → shell: llm_understand_media O2 --goal "第三季度的营收是多少"
   → 旁路进程：
-      create_run(media.pdf, ensure=true, {obj_id: O2, ...})
-      workflow: capabilities → probe → extract_pdf_text → render_pdf_pages → ocr_pages → build_catalog
-      读 manifest：31 页 ok、10 页 no_text、1 页 failed
-      选内容：按 goal 选文本页；命中页和 no_text 页送页图，至多 16 张
-      model: xllm run，User[目录说明, 全部页的索引, 各页文本, 页图..., Goal]
-  → output 末尾："Note: 15 of 42 pages were not shown to the model (omitted by the budget: 5-9, 12-21). Name a page in the goal ("page 12") to read it."
-  → details: media_decision / pipeline_trace（第二次问同一文件时转换步骤 source=cache）/ coverage
+      机械判断: 模型没有 document → 不能直接给
+      media.understand(O2, 模型的能力和上限): plan → pdf_folder → 文本 → 页图 → OCR → build_catalog，
+          第一个窗口 1-200 页；内核再跑 201-400、401-403 两个窗口并合并
+      展开到本地 <catalog>/cyfile-…/：README.md、index.tsv、pages/0001.txt|png …
+      整包判断: 403 页的文字和页图放不下 → AgentLoop
+      AgentLoop: grep 营收 → 读 pages/0212.txt → 对 pages/0212.png 调 llm_understand_media 看表格 → 报告
+  → output: 报告（observations 带 "page 212"）+ "The material is unpacked in <目录> …"
+  → details: media_decision(kind=folder_loop) / pipeline_trace（第二次问同一文件时转换步骤 source=cache）/ folder / folder_reading
 ```
 
 ---
@@ -791,18 +784,18 @@ workflow 侧的验收以 TODO §5 为准，这里只列整个工具的验收。�
 | 4 | 报告结构 | `details` 反序列化为 `UnderstandingReport`，含 `observations`（带 id）/ `reasoning` / `conclusion` / `confidence`；`reasoning` 中每个事实可追溯到某 `observation.id` | 实测 |
 | 5 | 写回最小化 | `output` 是 report 的紧凑文本渲染，只进一个 `Text` 块 | 单测；带 shell 运算符的命令例外，手册已说明（§2.3） |
 | 6 | 提纯继承 | 提供父 history 时，除 target `media` 外其他媒体块全部替换为 `Text` 占位 | 单测；真实入口不传（Q2） |
-| 7 | 系统内置管线 | 确需转换的媒体经 `media.<family>` Run 完成 probe 与转换；`fit_image` 在图片过大时生成派生图 | 实测 |
+| 7 | 系统内置管线 | 不能直接给的媒体经 `media.understand` Run 转换；`fit_image` 在图片过大时生成派生图 | v0.7 的 `media.<family>` 实测过；v0.8 见 TODO V1–V9 |
 | 8 | Workflow Service 承载 | 四条管线是系统定义（`source: system`，只读，`/tool/media.*@1` 绑定真实 FunctionObject）；agent 无本地转换路径 | DV（WF-DV-012 / 013）；代码核对 |
 | 9 | Step cache | `idempotent && is_pure` 的步骤按 `hash(thunk_obj_id, 指纹)` 复用；命中前校验结果与产物；`pipeline_trace` 标记每步来源 | 实测、DV（WF-DV-009 / 015） |
 | 10 | 传统分析 provenance | OCR / barcode 等若启用，必须标明来源，不得伪装成模型直接观察 | 本期只有 ASR，转写文本带来源说明；OCR 未做 |
-| 11 | MIME route | 解析 MIME，按配置得到 AICC 逻辑模型名；target 媒体不经辅助转文字；AICC 无法处理时返回明确 Error | 实测（环境变量路由）；TOML 路由表未做 |
+| 11 | 用途与机械判断 | 图片 `llm.vision`、其余 `llm.media`；能不能直接给只看 `route.resolve` 给的能力和上限；不能的进 `media.understand` | 单测（v0.8）；真实模型见 TODO V1–V4 |
 | 12 | 崩溃恢复 | 模型分析 stage 的推理边界快照生效；结果随下一个 checkpoint 提交，工具结果提交不等于 Turn 完成（§5.2）；重新调用接回进行中的 Run | 接回已实测；快照沿用 xllm |
-| 13 | 深度 & 预算 | 旁路工具关闭；成本有明确上限 | 工具关闭单测；上限实测；不继承父预算（Q2） |
+| 13 | 深度 & 预算 | 一次推理关工具；AgentLoop 深度 2、轮数和第二层调用次数有上限（§6.3） | 单测（v0.8）；不继承父预算（Q2） |
 | 14 | 体积度量 | 长 session 下主干 history 仅随 `tool_result` 文本线性增长，与媒体数量 / 大小解耦 | 未做 |
 | 15 | 发送前决策 | 每次调用 `details.media_decision` 记录选择与原因；转换失败时 Error 带 workflow 结构化错误，缺工具时列出缺项 | 实测（选择与原因）；错误单测 |
 | 16 | 正常选路 | 适合直传的按能力与预算直传，确需转换的经 workflow；workflow 不可达按内核故障返回；缺基线工具报告 `tools_missing` | 实测（选路）；故障路径单测 |
 | 17 | 目录表示 | PDF / DOCX / 视频可生成 manifest；空白页、无文本页、转换失败页在 manifest 中有记录 | 实测 |
-| 18 | 目录检索与覆盖 | 答案能命中 PDF 后部页面；observations 带页码 / 时间戳；`details.coverage` 准确报告已检查范围、未覆盖部分和转换缺失项 | 实测（56 页中文 goal 命中第 43 页；240 页命中第 230 页）；扫描件和部分失败只有单测 |
+| 18 | 文件夹 | 答案能命中 PDF 后部页面、长视频后半段；observations 带页码 / 时间戳；没读的部分在报告里说明 | v0.7 选页实测过（240 页命中第 230 页）；v0.8 AgentLoop 见 TODO V5–V7 |
 | 19 | 共享缓存 | 同一 principal 并发合并到一个活动 Run；不同 principal 各有 Run 但复用有效 Step cache；变化会失效；无权限调用者不能读取输入或产物；docx 的中间产物在缓存有效期内只生成一次 | 实测、DV（WF-DV-009 / 010 / 015 / 016）。普通用户实测见 §10.1 |
 | 20 | 集成验证 | 四类格式覆盖不能直传、超预算、扫描件、长文件、部分转换失败和工具缺失六种情形，标明实际测试的 provider / 模型 / 平台 | 部分：见 §10.1；扫描件、部分失败、工具缺失未在真实模型上跑 |
 
@@ -813,21 +806,21 @@ workflow 侧的验收以 TODO §5 为准，这里只列整个工具的验收。�
 | 项 | 说明 | 处理 |
 |---|---|---|
 | 父 history 目的导向裁剪 | §4.2.4，长 session 下控制旁路重喂 token 量 | 真实入口不传父 history（Q2），有需要再做 |
-| 全篇总结分批汇总 | §4.7，目前只读预算内的页并如实说明 | 多次模型调用的成本明显，有真实需求再做 |
+| 全篇总结 | §4.7 | v0.8 由 AgentLoop 按 goal 去翻；成本和效果看 TODO V5 |
 | 收紧 Agent 的对象读权限 | §4.8.2，owner 为管理员时 Agent 可读任意对象 | 另作安全任务（Q6） |
 | 报告粒度调优 | §3.5，`observations` 完整度 vs 重 fork 频率的平衡点 | 依据真实重复 fork 频率数据调内置 prompt |
 | 管线执行位置 | §4.5，P0 在 workflow 进程内 `LocalThunkRunner` 执行 Native | Scheduler / Node Runner 的分布式执行（节点指纹、数据访问、任务交接）后置，保留 `ThunkDispatcher` 接缝 |
 | 跨主体 single-flight | §4.8.1 | 本期不做（裁决 R1） |
-| 后续媒体函数 | §4.5.3 | OCR / ASR / 关键帧去重等按同一规则新增 FunctionObject；`media.audio` family 未交付 |
+| 后续媒体函数 | §4.5.3 | 关键帧去重等按同一规则新增 FunctionObject；录音（`audio` 文件夹、切段转写）2026-12-05 已交付 |
 | 用户扩展 stage | §4.5.6 | 本期只有系统内置定义；用户 / Agent 发布 FunctionObject 与 Zone 级 registry 后置 |
 | OCR | §4.6.5 | 已做（2026-11-07）：`media.ocr_pages`，ext-core 带 28 种语言；版面还原（表格、多栏）、单页高分辨率重渲染以后再做 |
-| 嵌套 `llm_*` | §6.3，本期深度 = 1 | 如需开放，先定深度/预算上限并接入 L4 预算账户 |
-| 辅助视觉模型降级 | §4.3 末段，纯文本主模型回退 | 本期返回明确 Error；后续实现时复用 `agent_tool` 已有 `llm_*` 工具调用模式 |
+| 嵌套 `llm_*` | §6.3 | 2026-12-05 深度 2：只有 AgentLoop 对文件夹里的文件再调本工具；接入 L4 预算账户仍后置 |
+| 辅助视觉模型降级 | §4.3 | 不做：模型不会的进工作流转成它会的形态；想让它会，就把用途配成会的模型 |
 | 目录产物与 `read` 的边界 | `read` 目前把非文本对象一律推给本工具 | 已定：不给 `read` 加 manifest 模式，长文档展开成本地目录（§4.7） |
 | Excel | §4.6.5 | 延后；不引入 Office 解析 crate |
-| 视频按时间段检索 | §4.6.5，需要 `extract_frames` 增加时间范围或关键帧策略 | 有真实需求后再加 |
-| 能力信息选路 | §4.6，`enabled_capabilities` 未使用 | 协议白名单先用着，出现误判再接 |
-| 各模型预算默认值 | §4.6.3 | 先按 provider 文档配置，再按真实数据调 |
+| 视频按时间段检索 | §4.6.5 | 2026-12-05 已做：`segmented` 分段抽帧，`--time` 读一段 |
+| 能力信息选路 | §4.6 | 2026-12-05 已做：机械判断只看 `route.resolve` 给的能力和上限 |
+| 各模型上限 | §4.3 | AICC 模型元数据按 provider 文档和协议客户端能内联的大小填写；接 Provider 文件上传后再调高 |
 | 新增第三方依赖 | 任何 OCR / PDF / Office 库 | TODO §7 R3 的授权不覆盖这些，按仓库约定单独确认 |
 
 ---

@@ -3587,6 +3587,8 @@ pub(crate) mod tests {
             credential_header_name: None,
             resource_requirements: Vec::new(),
             resource_leases: Vec::new(),
+            enabled_capabilities: Vec::new(),
+            input_limits: BTreeMap::new(),
             resource_access_context: Some(
                 ResourceAccessContext::new("tenant-1", "user-1", "request-1").unwrap(),
             ),

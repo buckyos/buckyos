@@ -2,6 +2,12 @@
 //! pipelines ship with the service, are seeded at startup, carry
 //! `source: system`, are read-only, and bind every `/tool/` link to a real
 //! FunctionObject before the service accepts requests.
+//!
+//! `media.understand` is the entry `llm_understand_media` runs (notepads/
+//! llm-understand-media-upgrade-todo.md U5; contract in
+//! design/workflow/media understand entry.md). It replaced `media.image`,
+//! `media.pdf`, `media.video` and `media.document`, whose steps it holds.
+//! `media.page` stays for `llm_read_page`.
 
 use crate::analysis::{analyze_workflow, trigger_input_schema};
 use crate::compiler::compile_workflow_with;
@@ -12,24 +18,20 @@ use buckyos_api::WorkflowDefinition;
 use serde_json::Value;
 use std::sync::Arc;
 
-pub const MEDIA_IMAGE_JSON: &str = include_str!("../defs/media.image.json");
-pub const MEDIA_PDF_JSON: &str = include_str!("../defs/media.pdf.json");
-pub const MEDIA_VIDEO_JSON: &str = include_str!("../defs/media.video.json");
-pub const MEDIA_DOCUMENT_JSON: &str = include_str!("../defs/media.document.json");
+pub const MEDIA_UNDERSTAND_JSON: &str = include_str!("../defs/media.understand.json");
 pub const MEDIA_PAGE_JSON: &str = include_str!("../defs/media.page.json");
 
-pub const SYSTEM_DEFINITIONS: [&str; 5] = [
-    MEDIA_IMAGE_JSON,
-    MEDIA_PDF_JSON,
-    MEDIA_VIDEO_JSON,
-    MEDIA_DOCUMENT_JSON,
-    MEDIA_PAGE_JSON,
-];
+pub const SYSTEM_DEFINITIONS: [&str; 2] = [MEDIA_UNDERSTAND_JSON, MEDIA_PAGE_JSON];
+
+/// Services a media definition may call directly: AICC, for speech
+/// recognition and the route that names its model.
+const SERVICE_EXECUTOR_PREFIX: &str = "service::aicc.";
 
 /// Media definitions must satisfy the static constraints of TODO T1e before
 /// they are seeded: explicit `idempotent`, `max_attempts = 1`,
-/// `fallback = abort`, every executor a `/tool/media.*` link, and a trigger
-/// input schema that never lets callers set `content_id`.
+/// `fallback = abort`, every executor a `/tool/media.*` link or a
+/// `service::aicc.*` call, and a trigger input schema that never lets callers
+/// set `content_id`.
 pub fn validate_media_definition(raw: &Value) -> Result<(), String> {
     let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
     if !id.starts_with("media.") {
@@ -60,8 +62,10 @@ pub fn validate_media_definition(raw: &Value) -> Result<(), String> {
             return Err(format!("step `{step_id}` must declare idempotent explicitly"));
         }
         let executor = step.get("executor").and_then(Value::as_str).unwrap_or("");
-        if !executor.starts_with("/tool/media.") {
-            return Err(format!("step `{step_id}` executor `{executor}` must be a /tool/media.* link"));
+        if !executor.starts_with("/tool/media.") && !executor.starts_with(SERVICE_EXECUTOR_PREFIX) {
+            return Err(format!(
+                "step `{step_id}` executor `{executor}` must be a /tool/media.* link or a {SERVICE_EXECUTOR_PREFIX}* call"
+            ));
         }
         let retry = step
             .pointer("/guards/retry")
@@ -134,7 +138,11 @@ pub async fn seed_one(
     }
     let compiled = compile_workflow_with(definition.clone(), registry)?.workflow;
     for step in &definition.steps {
-        if !compiled.resolved_functions.contains_key(&step.id) {
+        let service = step
+            .executor
+            .as_deref()
+            .is_some_and(|executor| executor.starts_with(SERVICE_EXECUTOR_PREFIX));
+        if !service && !compiled.resolved_functions.contains_key(&step.id) {
             return Err(WorkflowError::InvalidSystemDefinition {
                 id,
                 reason: format!("step `{}` did not bind to a FunctionObject", step.id),
@@ -152,4 +160,69 @@ pub async fn seed_one(
             vec!["system".to_string(), "media".to_string()],
         )
         .await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::media::plan::PATHS;
+    use crate::state::DefinitionStore;
+
+    fn registry() -> FunctionRegistry {
+        let mut registry = FunctionRegistry::new();
+        crate::functions::register_builtin_functions(&mut registry).unwrap();
+        registry
+    }
+
+    #[tokio::test]
+    async fn every_system_definition_seeds_and_binds() {
+        let registry = registry();
+        let store = DefinitionStore::new();
+        let seeded = seed_system_definitions(&store, &registry).await.unwrap();
+        let ids: Vec<&str> = seeded.iter().map(|r| r.definition.id.as_str()).collect();
+        assert_eq!(ids, vec!["media.understand", "media.page"]);
+    }
+
+    #[test]
+    fn understand_branches_cover_every_path_and_end_in_results() {
+        let value: Value = serde_json::from_str(MEDIA_UNDERSTAND_JSON).unwrap();
+        validate_media_definition(&value).unwrap();
+        let definition: WorkflowDefinition = serde_json::from_value(value).unwrap();
+        let compiled = compile_workflow_with(definition, &registry()).unwrap().workflow;
+        let route = &compiled.graph.branch_targets["route"];
+        for path in PATHS {
+            assert!(route.contains_key(path), "route misses {path}");
+        }
+        assert_eq!(route["transcribe"], "split_audio");
+        assert_eq!(route["video_folder"], "split_audio");
+        assert_eq!(route["unsupported"], "refuse");
+        assert_eq!(compiled.graph.branch_targets["route_pdf"].len(), PATHS.len());
+        assert_eq!(compiled.graph.for_each_steps["transcribe"], vec!["asr".to_string()]);
+        // Every path ends in its own `result*` node; refusals end the run failed.
+        let terminals: Vec<&str> = compiled.graph.terminal_from.iter().map(String::as_str).collect();
+        for terminal in &terminals {
+            assert!(terminal.starts_with("result") || terminal.starts_with("refuse"), "{terminal}");
+        }
+        assert_eq!(terminals.iter().filter(|t| t.starts_with("result")).count(), 10);
+        let speech = &compiled.graph.branch_targets["speech"];
+        assert_eq!(speech["ok"], "asr_route");
+        assert_eq!(speech["absent"], "silent_transcript", "a video without sound asks no route");
+        // Service steps are direct AICC calls; the route is never cached.
+        assert!(!compiled.resolved_functions.contains_key("asr"));
+        assert!(!compiled.nodes["asr_route"].idempotent);
+        assert!(compiled.nodes["asr"].idempotent);
+        for (id, node) in &compiled.nodes {
+            if id.starts_with("result") {
+                assert!(compiled.resolved_functions.contains_key(id), "{id} binds media.result");
+                assert!(node.idempotent);
+            }
+        }
+    }
+
+    #[test]
+    fn a_definition_calling_other_services_is_refused() {
+        let mut value: Value = serde_json::from_str(MEDIA_UNDERSTAND_JSON).unwrap();
+        value["steps"][1]["executor"] = Value::String("service::msg_center.send".to_string());
+        assert!(validate_media_definition(&value).unwrap_err().contains("service::aicc."));
+    }
 }

@@ -254,9 +254,60 @@ fn validate_model_semantics(
         if let Some(contract) = capabilities.get(crate::video::VIDEO_CONTRACT_CAPABILITY) {
             validate_video_contract(owner, contract)?;
         }
+        validate_input_limits(owner, capabilities)?;
     }
     if let Some(mappings) = &semantics.canonical_fields {
         validate_canonical_fields(owner, mappings)?;
+    }
+    Ok(())
+}
+
+/// The input ceilings `route.resolve` hands callers (`media_fit::limit_keys`)
+/// are positive integers, and `<kind>.mime_types` is a list of MIME types of
+/// that kind.
+fn validate_input_limits(
+    owner: &str,
+    capabilities: &BTreeMap<String, Value>,
+) -> Result<(), CatalogBuildError> {
+    for key in buckyos_api::media_fit::limit_keys::ALL {
+        if capabilities
+            .get(*key)
+            .is_some_and(|value| value.as_u64().is_none_or(|limit| limit == 0))
+        {
+            return Err(CatalogBuildError::InvalidValue {
+                owner: owner.to_owned(),
+                field: "capabilities",
+                reason: format!("{key} must be a positive integer"),
+            });
+        }
+    }
+    for kind in buckyos_api::media_fit::MIME_TYPE_KINDS {
+        let key = buckyos_api::media_fit::mime_types_key(kind);
+        let Some(value) = capabilities.get(&key) else {
+            continue;
+        };
+        let valid = value.as_array().is_some_and(|mimes| {
+            !mimes.is_empty()
+                && mimes.iter().all(|mime| {
+                    mime.as_str().is_some_and(|mime| {
+                        mime.split_once('/').is_some_and(|(top, sub)| {
+                            !sub.is_empty()
+                                && mime == mime.to_ascii_lowercase()
+                                && match *kind {
+                                    "document" => true,
+                                    kind => top == kind,
+                                }
+                        })
+                    })
+                })
+        });
+        if !valid {
+            return Err(CatalogBuildError::InvalidValue {
+                owner: owner.to_owned(),
+                field: "capabilities",
+                reason: format!("{key} must be a non-empty list of lowercase {kind} MIME types"),
+            });
+        }
     }
     Ok(())
 }
@@ -491,18 +542,18 @@ fn validate_provider_rule_data(
         validate_video_contract(owner, contract)?;
     }
     for (key, value) in rule.capability_limits() {
+        let media_limit = buckyos_api::media_fit::limit_keys::ALL.contains(&key.as_str());
         if *value == 0
-            || !matches!(
-                key.as_str(),
-                "max_context_tokens"
-                    | "max_output_tokens"
-                    | "max_images"
-                    | "decision.max_questions"
-                    | "decision.max_options"
-                    | "decision.max_levels"
-                    | "decision.max_input_bytes"
-                    | "decision.max_state_question_bytes"
-            )
+            || !(media_limit
+                || matches!(
+                    key.as_str(),
+                    "max_output_tokens"
+                        | "decision.max_questions"
+                        | "decision.max_options"
+                        | "decision.max_levels"
+                        | "decision.max_input_bytes"
+                        | "decision.max_state_question_bytes"
+                ))
         {
             return Err(CatalogBuildError::InvalidValue {
                 owner: owner.to_owned(),

@@ -30,7 +30,9 @@
             "default": 0.95,
             "effective_max": 0.95
           }
-        }
+        },
+        "image.max_input_bytes": 26214400,
+        "image.mime_types": ["image/jpeg", "image/png", "image/webp"]
       },
       "llm": {
         "spec": "grok-standard",

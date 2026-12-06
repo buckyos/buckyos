@@ -53,6 +53,7 @@ S-VOICE 样本（`samples/data/S-VOICE/`）：
 | `question-native.txt` | 这条语音里问的话，下一行起写应当答出的内容 | AI-50.1 |
 | `question-en.wav`、`question-en.txt` | 同上，英文 | AI-50.2 |
 | `question-noisy.wav`、`question-noisy.txt` | 背景很吵、人声听不清的一条提问；txt 写原本想问的话 | AI-50.3 |
+| `question-misheard.wav`、`question-misheard.txt` | 人声清楚、但语音识别稳定听错的一条提问（例如夹英文术语的中文）；txt 第一行写问的话，第二行写语音识别听成了什么，下一行起写应当答出的内容。录好后先用 `speech_to_text` 转两次，两次都听错才可用 | AI-50.5 |
 | `passage-en.wav` | 执行的人照英文界面「我的声音」给出的那段文字朗读，不超过 30 秒 | AI-52.2、AI-52.3 |
 | `script-native.txt`、`script-en.txt` | 约一分钟的口播文字稿，母语和英文各一份 | AI-53.1 |
 
@@ -608,6 +609,27 @@ WAV 都用 16 位 PCM、单声道、16 kHz 或 48 kHz（Chromium 的假麦克风
 - 浏览器第一次要麦克风权限时有提示；拒绝后界面说明怎么打开。
 
 证据：会话的截图；三条提问说的话。
+
+### AI-50.5 转写听错、录音听得清的语音提问
+
+- 验证：AI-50
+- 方式：脚本+人工（e2e/specs/ai-ext.spec.ts；只在 Chromium 上执行）
+- 环境：Z1、手机
+- 前置：同 AI-50.1，样本 `S-VOICE/question-misheard.wav`、`question-misheard.txt`；Z1 的 `llm.media` 配的是会听音频的模型（AI Center 里这个模型的能力有「音频理解」）
+
+步骤同 AI-50.1。
+
+检查：
+
+- 语音条下显示的转写和 txt 第二行一样（确实听错了）。
+- Agent 的回答对得上 txt 里写的应当答出的内容，不是对听错的那句作答。
+- 会话的工具记录里，Agent 对这条语音调了一次 `llm_understand_media`，没有调第二次。
+
+证据：会话的截图；回答的全文；工具记录里那次调用的 goal 和结果。
+
+挑不到稳定听错的样本时，这条用本机 Zone 上的回放代替（转写由用例给出，录音是清楚的）：`cargo test -p libopendan --test voice_replay -- --ignored --nocapture --test-threads=1`，记录在 `src/target/voice-replay/`。
+
+说明：`llm.media` 配的是不会听音频的模型时，这条预期失败：`llm_understand_media` 的结果会写明模型没有听到录音，Agent 应当请你重说或打字（和 AI-50.3 一样）。
 
 ### AI-52.1 没部署本地 TTS 时，提示先部署
 

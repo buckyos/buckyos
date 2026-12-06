@@ -73,12 +73,12 @@ async fn invoke(f: &dyn NativeFunction, e: &Env, params: Value) -> Result<Native
 }
 
 #[test]
-fn registry_publishes_twelve_functions_and_baseline_lists_their_tools() {
+fn registry_publishes_eighteen_functions_and_baseline_lists_their_tools() {
     let mut registry = FunctionRegistry::new();
     register(&mut registry).unwrap();
     let names: Vec<String> = registry.list().iter().map(|f| f.registration.name.clone()).collect();
-    assert_eq!(names.len(), 12);
-    for name in [CAPABILITIES, PROBE, FIT_IMAGE, EXTRACT_PDF_TEXT, RENDER_PDF_PAGES, OCR_PAGES, EXTRACT_FRAMES, EXTRACT_AUDIO, TO_PDF, BUILD_CATALOG, PAGE_TO_PDF, PAGE_SNAPSHOT] {
+    assert_eq!(names.len(), 18);
+    for name in [CAPABILITIES, PROBE, FIT_IMAGE, EXTRACT_PDF_TEXT, RENDER_PDF_PAGES, OCR_PAGES, EXTRACT_FRAMES, EXTRACT_AUDIO, TO_PDF, BUILD_CATALOG, PAGE_TO_PDF, PAGE_SNAPSHOT, PLAN, SPLIT_AUDIO, TRANSCODE_AUDIO, TRANSCRIPT, RESULT, REFUSE] {
         let f = registry.resolve(name, "1").expect(name);
         f.object.validate().unwrap();
         assert!(f.native.is_some());
@@ -112,7 +112,12 @@ fn registry_publishes_twelve_functions_and_baseline_lists_their_tools() {
     assert_eq!(baseline.iter().find(|t| t.tool == "page-render").unwrap().used_by, vec![PAGE_SNAPSHOT, PAGE_TO_PDF]);
     assert_eq!(baseline.iter().find(|t| t.tool == "tesseract").unwrap().used_by, vec![OCR_PAGES]);
     let ffmpeg = baseline.iter().find(|t| t.tool == "ffmpeg").unwrap();
-    assert_eq!(ffmpeg.used_by, vec![EXTRACT_AUDIO, EXTRACT_FRAMES, FIT_IMAGE]);
+    assert_eq!(ffmpeg.used_by, vec![EXTRACT_AUDIO, EXTRACT_FRAMES, FIT_IMAGE, SPLIT_AUDIO, TRANSCODE_AUDIO]);
+    let ffprobe = baseline.iter().find(|t| t.tool == "ffprobe").unwrap();
+    assert!(ffprobe.used_by.contains(&PLAN));
+    let plan = registry.resolve(PLAN, "1").unwrap();
+    assert!(plan.object.is_pure);
+    assert!(plan.registration.requirements.keys().all(|k| !k.starts_with("cmd/")), "an image is planned without ffprobe");
     let soffice = baseline.iter().find(|t| t.tool == "soffice").unwrap();
     assert_eq!(soffice.used_by, vec![TO_PDF]);
 }
@@ -1161,5 +1166,494 @@ async fn ocr_pages_on_a_corpus() {
         result["seconds"] = json!(started.elapsed().as_secs_f64());
         std::fs::write(corpus.join(format!("{}.ocr.json", doc.file_name().unwrap().to_string_lossy())), serde_json::to_vec_pretty(&result).unwrap()).unwrap();
         eprintln!("{}: {} lang={} garbled={} {:.1}s", doc.display(), result["status"], result["lang"], result["garbled_layer"], started.elapsed().as_secs_f64());
+    }
+}
+
+// ---------- media.understand functions ----------
+
+mod understand {
+    use super::*;
+    use crate::functions::media::audio::{self, Phrase};
+    use crate::functions::media::plan::{self, Decision, Identity};
+    use crate::functions::media::result;
+    use buckyos_api::media_fit::{limit_keys, MediaFacts, MediaKind, ModelMediaProfile};
+    use buckyos_api::{features, MediaEntryKind, MediaEntryStatus, MediaManifest};
+
+    fn model(caps: &[&str], limits: &[(&str, u64)]) -> ModelMediaProfile {
+        ModelMediaProfile {
+            exact_model: "m@p".to_string(),
+            capabilities: caps.iter().map(|c| c.to_string()).collect(),
+            limits: limits.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+            mime_types: BTreeMap::new(),
+        }
+    }
+
+    fn facts(mime: &str, bytes: u64) -> MediaFacts {
+        MediaFacts::new(mime, bytes)
+    }
+
+    fn decide(f: &MediaFacts, m: &ModelMediaProfile) -> Decision {
+        let identity = match f.kind {
+            MediaKind::Office => Identity::Office { format: "docx" },
+            _ => Identity::Unknown,
+        };
+        plan::decide(f, &identity, m)
+    }
+
+    #[test]
+    fn plan_passes_through_what_fits_and_routes_the_rest() {
+        let vision = model(&[features::VISION], &[(limit_keys::IMAGE_MAX_INPUT_BYTES, 5_000_000), (limit_keys::IMAGE_MAX_LONG_EDGE, 2048)]);
+        let mut image = facts("image/png", 100_000);
+        image.width = Some(1600);
+        image.height = Some(900);
+        assert_eq!(decide(&image, &vision).path, plan::PATH_ORIGINAL);
+        image.width = Some(4000);
+        let d = decide(&image, &vision);
+        assert_eq!(d.path, plan::PATH_FIT_IMAGE);
+        assert!(d.reason.contains("long edge 4000"), "{}", d.reason);
+        assert_eq!(decide(&image, &model(&[], &[])).path, plan::PATH_UNSUPPORTED);
+        // No stated image limit: never given directly, fitted with the defaults.
+        image.width = Some(100);
+        assert_eq!(decide(&image, &model(&[features::VISION], &[])).path, plan::PATH_FIT_IMAGE);
+        // Bytes stated, no dimension limit (Gemini, grok): any size within the bytes is direct,
+        // even with unknown dimensions; over the bytes it is fitted.
+        let bytes_only = model(&[features::VISION], &[(limit_keys::IMAGE_MAX_INPUT_BYTES, 200_000)]);
+        image.width = Some(9000);
+        image.height = Some(9000);
+        assert_eq!(decide(&image, &bytes_only).path, plan::PATH_ORIGINAL);
+        image.width = None;
+        image.height = None;
+        assert_eq!(decide(&image, &bytes_only).path, plan::PATH_ORIGINAL);
+        image.bytes = 300_000;
+        assert_eq!(decide(&image, &bytes_only).path, plan::PATH_FIT_IMAGE);
+        assert_eq!(plan::fit_targets(&bytes_only), (2048, 4_194_304, 200_000));
+        image.bytes = 100_000;
+        image.width = Some(100);
+        image.height = Some(900);
+        assert_eq!(plan::fit_targets(&model(&[], &[])), (2048, 4_194_304, 3_670_016));
+        assert_eq!(plan::fit_targets(&vision).0, 2048);
+        assert_eq!(
+            plan::fit_targets(&model(&[], &[(limit_keys::IMAGE_MAX_INPUT_BYTES, 5_000_000), (limit_keys::REQUEST_MAX_INPUT_BYTES, 4_000_000)])).2,
+            4_000_000
+        );
+
+        // Audio: listens and fits / does not listen / too long.
+        let listens = model(&[features::AUDIO_UNDERSTAND], &[(limit_keys::AUDIO_MAX_INPUT_BYTES, 20_000_000), (limit_keys::AUDIO_MAX_INPUT_DURATION_SECONDS, 600)]);
+        let mut voice = facts("audio/ogg", 50_000);
+        voice.duration_ms = Some(12_000);
+        assert_eq!(decide(&voice, &listens).path, plan::PATH_ORIGINAL);
+        let d = decide(&voice, &model(&[], &[]));
+        assert_eq!(d.path, plan::PATH_TRANSCRIBE);
+        assert!(d.reason.contains("audio_understand"), "{}", d.reason);
+        voice.duration_ms = Some(3_600_000);
+        assert_eq!(decide(&voice, &listens).path, plan::PATH_TRANSCRIBE, "transcoding does not shorten a recording");
+        // Listens, but not to WebM: rewritten as MP3.
+        let mut picky = listens.clone();
+        picky.mime_types.insert("audio".to_string(), vec!["audio/mpeg".to_string(), "audio/wav".to_string()]);
+        let mut webm = facts("audio/webm", 80_000);
+        webm.duration_ms = Some(20_000);
+        let d = decide(&webm, &picky);
+        assert_eq!(d.path, plan::PATH_TRANSCODE, "{}", d.reason);
+        assert_eq!(d.transcode, Some(("mp3", "audio/mpeg")));
+        // Only WAV, which would be too large: transcribe.
+        picky.mime_types.insert("audio".to_string(), vec!["audio/wav".to_string()]);
+        picky.limits.insert(limit_keys::AUDIO_MAX_INPUT_BYTES.to_string(), 100_000);
+        assert_eq!(decide(&webm, &picky).path, plan::PATH_TRANSCRIBE);
+        // No length in the header: bounded by bytes at the lowest bitrate.
+        let mut note = facts("audio/webm", 10_000);
+        note.duration_ms = None;
+        let mut listens_webm = listens.clone();
+        listens_webm.mime_types.insert("audio".to_string(), vec!["audio/webm".to_string()]);
+        assert_eq!(decide(&note, &listens_webm).path, plan::PATH_ORIGINAL);
+
+        // Video.
+        let watches = model(&[features::VIDEO_UNDERSTAND], &[(limit_keys::VIDEO_MAX_INPUT_BYTES, 20_000_000)]);
+        let mut clip = facts("video/mp4", 5_000_000);
+        clip.duration_ms = Some(30_000);
+        assert_eq!(decide(&clip, &watches).path, plan::PATH_ORIGINAL);
+        clip.bytes = 50_000_000;
+        assert_eq!(decide(&clip, &watches).path, plan::PATH_VIDEO_FOLDER);
+        assert_eq!(decide(&clip, &model(&[], &[])).path, plan::PATH_VIDEO_FOLDER);
+
+        // PDF.
+        let reads = model(&[features::DOCUMENT], &[(limit_keys::DOCUMENT_MAX_INPUT_BYTES, 30_000_000), (limit_keys::DOCUMENT_MAX_INPUT_PAGES, 100)]);
+        let mut pdf = facts("application/pdf", 2_000_000);
+        pdf.pages = Some(60);
+        assert_eq!(decide(&pdf, &reads).path, plan::PATH_ORIGINAL);
+        pdf.pages = Some(403);
+        assert_eq!(decide(&pdf, &reads).path, plan::PATH_PDF_FOLDER);
+        pdf.pages = None;
+        assert_eq!(decide(&pdf, &reads).path, plan::PATH_PDF_FOLDER, "page count unknown against a stated page limit");
+        assert_eq!(decide(&facts("application/pdf", 1000), &model(&[], &[])).path, plan::PATH_PDF_FOLDER);
+
+        // Office, text, archives, the rest.
+        let docx = facts("application/vnd.openxmlformats-officedocument.wordprocessingml.document", 30_000);
+        assert_eq!(decide(&docx, &reads).path, plan::PATH_OFFICE);
+        let context = model(&[], &[(limit_keys::MAX_CONTEXT_TOKENS, 1000)]);
+        assert_eq!(decide(&facts("text/plain", 1500), &context).path, plan::PATH_ORIGINAL);
+        assert_eq!(decide(&facts("text/plain", 5000), &context).path, plan::PATH_UNSUPPORTED);
+        let zip = decide(&facts("application/zip", 5000), &context);
+        assert_eq!(zip.path, plan::PATH_UNSUPPORTED);
+        assert!(zip.reason.contains("archive"));
+        let xlsx = facts("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 5000);
+        let d = plan::decide(&xlsx, &Identity::Spreadsheet { mime: "x" }, &context);
+        assert_eq!(d.path, plan::PATH_UNSUPPORTED);
+        assert!(d.reason.contains("spreadsheet"));
+        let mut unknown = facts("application/octet-stream", 5000);
+        unknown.kind = MediaKind::Other;
+        assert!(decide(&unknown, &context).reason.contains("not recognized"));
+    }
+
+    #[test]
+    fn plan_tells_files_by_their_bytes() {
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        wav.resize(64, 0);
+        assert_eq!(plan::sniff(&wav), "wav");
+        assert_eq!(plan::sniff(b"ID3\x04\0\0\0\0\0\0"), "mp3");
+        assert_eq!(plan::sniff(&[0xFF, 0xFB, 0x90, 0x64]), "mp3");
+        assert_eq!(plan::sniff(&[0xFF, 0xF1, 0x50, 0x80]), "aac");
+        assert_eq!(plan::sniff(b"OggS\0\x02"), "ogg");
+        assert_eq!(plan::sniff(b"fLaC\0\0"), "flac");
+        let mut webm = vec![0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84];
+        webm.extend_from_slice(b"webm\x42\x87");
+        assert_eq!(plan::sniff(&webm), "webm");
+        assert_eq!(plan::sniff(&[0x1A, 0x45, 0xDF, 0xA3, 0x42, 0x82, 0x88, b'm', b'a', b't', b'r', b'o', b's', b'k', b'a']), "matroska");
+        assert_eq!(plan::sniff(b"\0\0\0\x18ftypheic\0\0\0\0"), "heic");
+        assert_eq!(plan::sniff(b"\0\0\0\x18ftypisom\0\0\0\0"), "mp4");
+        assert_eq!(plan::sniff(&[0x1F, 0x8B, 0x08, 0]), "gzip");
+        assert_eq!(plan::sniff(&png(4, 4, false)), "png");
+
+        assert!(plan::looks_like_text("中文 text\n".as_bytes()));
+        let cut = "中文".as_bytes();
+        assert!(plan::looks_like_text(&cut[..4]), "a character cut by the end of the head");
+        assert!(!plan::looks_like_text(b"bin\0ary"));
+        assert!(!plan::looks_like_text(&[0xC3, 0x28, b'a']));
+        assert_eq!(plan::extension("Report.DOCX").as_deref(), Some("docx"));
+        assert_eq!(plan::extension(".bashrc"), None);
+
+        let docx = zip_of(&[("[Content_Types].xml", b"<Types/>"), ("word/document.xml", b"<w:document/>")]);
+        assert_eq!(plan::zip_office_kind(&docx), Some(Identity::Office { format: "docx" }));
+        let odp = zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.presentation")]);
+        assert_eq!(plan::zip_office_kind(&odp), Some(Identity::Office { format: "odp" }));
+        let plain = zip_of(&[("notes.txt", b"hi")]);
+        assert_eq!(plan::zip_office_kind(&plain), None);
+        assert_eq!(plan::identify("zip", Some("zip"), b"PK", None), Identity::Archive { mime: "application/zip" });
+        assert_eq!(plan::identify("zip", Some("docx"), b"PK", None), Identity::Office { format: "docx" });
+        assert_eq!(plan::identify("ole", Some("ppt"), b"", None), Identity::Office { format: "ppt" });
+        assert!(matches!(plan::identify("ole", Some("xls"), b"", None), Identity::Spreadsheet { .. }));
+        assert_eq!(plan::identify("unknown", Some("md"), b"# title\n", None), Identity::Text { mime: "text/markdown" });
+        assert_eq!(plan::identify("unknown", None, b"\0\x01\x02", None), Identity::Unknown);
+
+        let cover_art = video::VideoInfo { format_name: "mp3".into(), duration_ms: 1000, audio_codec: Some("mp3".into()), ..Default::default() };
+        assert_eq!(plan::media_kind("mp3", &cover_art), Some((MediaKind::Audio, "audio/mpeg")));
+        let voice = video::VideoInfo { format_name: "matroska,webm".into(), audio_codec: Some("opus".into()), ..Default::default() };
+        assert_eq!(plan::media_kind("webm", &voice), Some((MediaKind::Audio, "audio/webm")));
+        let clip = video::VideoInfo { format_name: "mov,mp4,m4a,3gp,3g2,mj2".into(), width: Some(64), height: Some(64), video_codec: Some("h264".into()), ..Default::default() };
+        assert_eq!(plan::media_kind("mp4", &clip), Some((MediaKind::Video, "video/mp4")));
+        assert_eq!(plan::media_kind("mp4", &video::VideoInfo::default()), None);
+        let probed = r#"{"format": {"format_name": "mp3", "duration": "3.0"}, "streams": [
+            {"codec_type": "audio", "codec_name": "mp3"},
+            {"codec_type": "video", "codec_name": "mjpeg", "width": 300, "height": 300, "disposition": {"attached_pic": 1}}]}"#;
+        let info = video::parse_ffprobe(probed).unwrap();
+        assert_eq!(info.width, None, "cover art is not a video stream");
+        assert_eq!(info.duration_ms, 3000);
+    }
+
+    fn profile_json(caps: &[&str], limits: Value) -> Value {
+        json!({"exact_model": "m@p", "capabilities": caps, "limits": limits})
+    }
+
+    #[tokio::test]
+    async fn plan_function_measures_and_decides_without_tools() {
+        let e = env();
+        let (_, id) = e.io.add_file("photo.png", &png(300, 200, false)).await;
+        let fits = profile_json(&["vision"], json!({"image.max_input_bytes": 5_000_000, "image.max_long_edge": 2048}));
+        let out = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "photo.png", "model": fits})).await.unwrap();
+        plan::function_object().validate_result(&out.result).unwrap();
+        assert_eq!(out.result["path"], "original");
+        assert_eq!(out.result["mime"], "image/png");
+        assert_eq!(out.result["facts"]["width"], 300);
+        assert_eq!(out.result["facts"]["format"], "png");
+        let small = profile_json(&["vision"], json!({"image.max_input_bytes": 5_000_000, "image.max_long_edge": 100}));
+        let out = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "", "model": small})).await.unwrap();
+        assert_eq!(out.result["path"], "fit_image");
+        assert_eq!(out.result["fit"]["max_long_edge"], 100);
+        assert_eq!(out.result["name"], "input");
+
+        let docx = zip_of(&[("word/document.xml", b"<w:document/>")]);
+        let (_, id) = e.io.add_file("no-extension", &docx).await;
+        let out = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "no-extension", "model": fits})).await.unwrap();
+        assert_eq!(out.result["path"], "office");
+        assert_eq!(out.result["office_format"], "docx");
+        assert_eq!(out.result["kind"], "office");
+
+        let (_, id) = e.io.add_file("a.zip", &zip_of(&[("a.txt", b"x")])).await;
+        let out = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "a.zip", "model": fits})).await.unwrap();
+        assert_eq!(out.result["path"], "unsupported");
+        assert_eq!(out.result["kind"], "archive");
+
+        let context = profile_json(&[], json!({"max_context_tokens": 100_000}));
+        let (_, id) = e.io.add_file("notes.md", "# 标题\nsome notes\n".as_bytes()).await;
+        let out = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "notes.md", "model": context})).await.unwrap();
+        assert_eq!(out.result["path"], "original");
+        assert_eq!(out.result["mime"], "text/markdown");
+
+        // A media container needs ffprobe.
+        let (_, id) = e.io.add_file("a.wav", b"RIFF\0\0\0\0WAVEfmt \0\0\0\0").await;
+        let err = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "a.wav", "model": context})).await.unwrap_err();
+        assert_eq!(err.code, error_codes::TOOLS_MISSING);
+        let err = invoke(&plan::Plan, &e, json!({"content_id": id, "name": "a.wav", "model": "nope"})).await.unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn transcript_lines_are_timed_on_the_recording() {
+        assert_eq!(audio::timestamp(0), "00:00");
+        assert_eq!(audio::timestamp(61_999), "01:01");
+        assert_eq!(audio::timestamp(3_599_000), "59:59");
+        assert_eq!(audio::timestamp(3_723_000), "1:02:03");
+        let timed = json!({"text": "ignored", "segments": [
+            {"id": "0", "start_seconds": 0.5, "end_seconds": 2.0, "text": " hello\n world "},
+            {"id": "1", "start_seconds": 2.0, "end_seconds": 99.0, "text": "past the end"},
+            {"id": "2", "start_seconds": 3.0, "end_seconds": 4.0, "text": "  "}
+        ]});
+        let phrases = audio::segment_phrases(&timed, 60_000, 90_000);
+        assert_eq!(phrases, vec![
+            Phrase { start_ms: 60_500, end_ms: 62_000, text: "hello world".into() },
+            Phrase { start_ms: 62_000, end_ms: 90_000, text: "past the end".into() },
+        ]);
+        assert_eq!(audio::segment_line(&phrases[0]), "[01:00] hello world");
+        let plain = audio::segment_phrases(&json!({"text": "whole segment"}), 3_600_000, 3_660_000);
+        assert_eq!(audio::transcript_line(plain[0].start_ms, plain[0].end_ms, &plain[0].text), "[1:00:00-1:01:00] whole segment");
+        assert!(audio::segment_phrases(&json!({"text": ""}), 0, 1000).is_empty());
+
+        let split = json!({"segments": [
+            {"index": 1, "start_ms": 0, "end_ms": 60000, "audio_obj_id": "cyfile:s1"},
+            {"index": 2, "start_ms": 60000, "end_ms": 75000, "audio_obj_id": "cyfile:s2"}
+        ]});
+        let texts = audio::segment_texts(&split, &[json!({"text": "first"}), json!({"status": "succeeded"})]).unwrap();
+        assert_eq!(audio::transcript_text(&texts), "[00:00-01:00] first\n[01:00-01:15] (no speech recognized)\n");
+        assert!(audio::segment_texts(&split, &[json!({})]).is_err(), "one result a segment");
+        assert_eq!(audio::parse_segment_list("seg-0000.mp3,0.000000,60.000000\nseg-0001.mp3,60.000000,75.512000\n"), vec![
+            ("seg-0000.mp3".to_string(), 0, 60_000),
+            ("seg-0001.mp3".to_string(), 60_000, 75_512),
+        ]);
+    }
+
+    fn split_of(n: u64) -> Value {
+        let segments: Vec<Value> = (0..n)
+            .map(|i| json!({"index": i + 1, "start_ms": i * 60_000, "end_ms": (i + 1) * 60_000, "audio_obj_id": format!("cyfile:s{i}")}))
+            .collect();
+        json!({"status": "ok", "duration_ms": n * 60_000, "segments": segments, "asr_items": []})
+    }
+
+    #[tokio::test]
+    async fn transcript_is_a_file_when_it_fits_and_a_folder_when_not() {
+        let e = env();
+        let asr: Vec<Value> = (0..3).map(|i| json!({"status": "succeeded", "text": format!("sentence number {i} of the talk")})).collect();
+        let big = profile_json(&[], json!({"max_context_tokens": 100_000}));
+        let out = invoke(&audio::Transcript, &e, json!({"family": "audio", "split": split_of(3), "asr": asr, "model": big, "reason": "audio: no ears"})).await.unwrap();
+        audio::transcript_function_object().validate_result(&out.result).unwrap();
+        assert_eq!(out.result["path"], "file");
+        assert_eq!(out.result["status"], "ok");
+        assert!(out.result["reason"].as_str().unwrap().starts_with("audio: no ears; the transcript"));
+        let text = String::from_utf8(e.io.artifact_bytes(out.result["transcript_obj_id"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(text.lines().next(), Some("[00:00-01:00] sentence number 0 of the talk"));
+        assert_eq!(text.lines().count(), 3);
+        let segment = &out.result["segments"][2];
+        assert_eq!(segment["status"], "ok");
+        let seg_text = String::from_utf8(e.io.artifact_bytes(segment["text_obj_id"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(seg_text, "[02:00] sentence number 2 of the talk\n");
+        assert!(out.artifact_refs.contains(&"cyfile:s2".to_string()));
+
+        let tiny = profile_json(&[], json!({"max_context_tokens": 20}));
+        let out = invoke(&audio::Transcript, &e, json!({"family": "audio", "split": split_of(3), "asr": asr, "model": tiny, "reason": "r"})).await.unwrap();
+        assert_eq!(out.result["path"], "folder");
+        assert!(out.result["reason"].as_str().unwrap().contains("context"));
+        let out = invoke(&audio::Transcript, &e, json!({"family": "video", "split": split_of(3), "asr": asr, "model": tiny, "reason": "r"})).await.unwrap();
+        assert_eq!(out.result["path"], "video");
+
+        // Nothing heard anywhere is still a transcript: it says so.
+        let silent: Vec<Value> = (0..2).map(|_| json!({"status": "succeeded"})).collect();
+        let out = invoke(&audio::Transcript, &e, json!({"family": "audio", "split": split_of(2), "asr": silent, "model": big, "reason": "r"})).await.unwrap();
+        assert_eq!(out.result["status"], "no_text");
+        assert_eq!(out.result["segments"][0]["status"], "no_text");
+        assert!(out.result["segments"][0].get("text_obj_id").is_none());
+
+        let absent = json!({"status": "absent", "duration_ms": 30000, "segments": [], "asr_items": []});
+        let err = invoke(&audio::Transcript, &e, json!({"family": "audio", "split": absent, "asr": [], "model": big, "reason": "r"})).await.unwrap_err();
+        assert_eq!(err.code, UNSUPPORTED_MEDIA);
+        let out = invoke(&audio::Transcript, &e, json!({"family": "video", "split": absent, "asr": [], "model": big, "reason": "r"})).await.unwrap();
+        assert_eq!(out.result["status"], "absent");
+        let text = String::from_utf8(e.io.artifact_bytes(out.result["transcript_obj_id"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(text, "[00:00-00:30] (no audio track)\n");
+    }
+
+    async fn manifest_of(e: &Env, out: &NativeOutcome) -> MediaManifest {
+        let id = out.result["manifest_obj_id"].as_str().unwrap();
+        serde_json::from_value(e.io.get_object(id).await.unwrap().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn catalog_lays_out_recordings_and_videos_by_segment() {
+        let e = env();
+        let transcript = json!({"status": "ok", "duration_ms": 75000, "segments": [
+            {"index": 1, "start_ms": 0, "end_ms": 60000, "status": "ok", "text_obj_id": "cyfile:t1", "audio_obj_id": "cyfile:s1"},
+            {"index": 2, "start_ms": 60000, "end_ms": 75000, "status": "no_text", "audio_obj_id": "cyfile:s2"}
+        ]});
+        let out = invoke(&catalog::BuildCatalog, &e, json!({
+            "family": "audio", "source_content_id": "mix:a", "derived_content_id": null, "probe": {"duration_ms": 75000}, "transcript": transcript
+        })).await.unwrap();
+        assert_eq!(out.result["complete"], true);
+        let manifest = manifest_of(&e, &out).await;
+        assert_eq!(manifest.family, "audio");
+        assert_eq!(manifest.range.total, Some(75000));
+        assert_eq!(manifest.entries.len(), 2);
+        assert!(manifest.entries.iter().all(|e| e.kind == MediaEntryKind::Segment));
+        assert_eq!(manifest.entries[0].location.index, Some(1));
+        assert_eq!(manifest.entries[0].location.end_ms, Some(60000));
+        assert_eq!(manifest.entries[1].status, MediaEntryStatus::NoText);
+        assert_eq!(manifest.entries[1].audio_obj_id.as_deref(), Some("cyfile:s2"));
+        assert!(out.artifact_refs.contains(&"cyfile:t1".to_string()));
+
+        let frames = json!({"duration_ms": 75000, "frames": [
+            {"index": 0, "time_ms": 7500, "segment": 1, "image_obj_id": "cyfile:f0", "status": "ok"},
+            {"index": 1, "time_ms": 67500, "segment": 2, "image_obj_id": "cyfile:f1", "status": "ok"}
+        ]});
+        let out = invoke(&catalog::BuildCatalog, &e, json!({
+            "family": "video", "source_content_id": "mix:v", "derived_content_id": null, "probe": {}, "frames": frames, "transcript": transcript
+        })).await.unwrap();
+        let manifest = manifest_of(&e, &out).await;
+        assert_eq!(manifest.entries.iter().filter(|e| e.kind == MediaEntryKind::Frame).count(), 2);
+        assert_eq!(manifest.entries.iter().filter(|e| e.kind == MediaEntryKind::Segment).count(), 2);
+        assert_eq!(manifest.range.requested, vec![7500, 67500]);
+        assert!(manifest.complete);
+
+        let silent = json!({"status": "absent", "duration_ms": 30000, "segments": []});
+        let out = invoke(&catalog::BuildCatalog, &e, json!({
+            "family": "video", "source_content_id": "mix:v", "derived_content_id": null, "probe": {}, "frames": {"duration_ms": 30000, "frames": []}, "transcript": silent
+        })).await.unwrap();
+        let manifest = manifest_of(&e, &out).await;
+        assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.entries[0].status, MediaEntryStatus::Absent);
+        assert_eq!(manifest.entries[0].location.end_ms, Some(30000));
+    }
+
+    #[test]
+    fn segmented_frames_sample_every_segment() {
+        assert_eq!(video::segmented_timestamps(120_000, 60_000, 2), vec![(1, 15_000), (1, 45_000), (2, 75_000), (2, 105_000)]);
+        // A short last segment is sampled within its own length.
+        assert_eq!(video::segmented_timestamps(70_000, 60_000, 1), vec![(1, 30_000), (2, 65_000)]);
+        // An hour at the defaults is one step of 240 frames.
+        assert_eq!(video::segmented_timestamps(3_600_000, 60_000, 4).len(), 240);
+        assert!(video::segmented_timestamps(0, 60_000, 4).is_empty());
+        assert!(ExecutionLimits::default().max_frames >= 960, "four hours at the defaults");
+    }
+
+    #[tokio::test]
+    async fn result_shapes_files_and_folders_and_refuse_fails_with_the_reason() {
+        let e = env();
+        let out = invoke(&result::UnderstandResult, &e, json!({"output": {
+            "kind": "file", "obj_id": "cyfile:x", "mime": "image/jpeg", "name": "photo.heic", "reason": ["a", "", "b"],
+            "preprocess": {"actions": ["converted"]}
+        }})).await.unwrap();
+        result::result_function_object().validate_result(&out.result).unwrap();
+        assert_eq!(out.result, json!({"kind": "file", "obj_id": "cyfile:x", "mime": "image/jpeg", "name": "photo.jpg",
+            "reason": "a; b", "transcript": false, "preprocess": {"actions": ["converted"]}}));
+        let out = invoke(&result::UnderstandResult, &e, json!({"output": {"kind": "folder", "manifest_obj_id": "mmanifest:m", "reason": "r", "obj_id": "x"}})).await.unwrap();
+        assert_eq!(out.result, json!({"kind": "folder", "manifest_obj_id": "mmanifest:m", "reason": "r"}));
+        for bad in [json!({"kind": "file", "reason": "r"}), json!({"kind": "folder", "reason": "r"}), json!({"kind": "file", "obj_id": "x", "mime": "m"})] {
+            assert!(invoke(&result::UnderstandResult, &e, json!({"output": bad})).await.is_err());
+        }
+        assert_eq!(result::name_for_mime("talk.m4a", "text/plain"), "talk.txt");
+        assert_eq!(result::name_for_mime("a.JPEG", "image/jpeg"), "a.JPEG");
+        assert_eq!(result::name_for_mime("report.docx", "application/pdf"), "report.pdf");
+        assert_eq!(result::name_for_mime("clip", "video/x-matroska"), "clip");
+        let err = invoke(&result::Refuse, &e, json!({"reason": "archives are not read"})).await.unwrap_err();
+        assert_eq!(err.code, UNSUPPORTED_MEDIA);
+        assert_eq!(err.message, "archives are not read");
+        assert!(!result::refuse_function_object().is_pure);
+    }
+
+    async fn make_audio(e: &Env, seconds: u32, file: &str, codec: &[&str]) -> Option<String> {
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG)?.path.clone();
+        let path = e.ctx.temp_dir.join(file);
+        let mut args = vec!["-v".to_string(), "error".to_string(), "-y".to_string(), "-f".to_string(), "lavfi".to_string(), "-i".to_string(),
+            format!("sine=frequency=440:duration={seconds}")];
+        args.extend(codec.iter().map(|s| s.to_string()));
+        args.push(path.to_string_lossy().into_owned());
+        let out = e.ctx.run_tool(&ffmpeg, &args, 64 * 1024).await.unwrap();
+        if !out.success {
+            eprintln!("skipped: ffmpeg cannot generate the fixture: {}", out.stderr_tail);
+            return None;
+        }
+        let bytes = tokio::fs::read(&path).await.unwrap();
+        Some(e.io.add_file(file, &bytes).await.1)
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_splits_transcodes_plans_and_samples_by_segment() {
+        let Some(e) = real_env() else { return };
+        if !has(&e, &[tools::FFPROBE, tools::FFMPEG]) {
+            return;
+        }
+        let Some(webm) = make_audio(&e, 12, "voice.webm", &["-c:a", "libopus", "-f", "webm"]).await
+            .or(make_audio(&e, 12, "voice.ogg", &["-c:a", "libvorbis", "-f", "ogg"]).await) else { return };
+        let no_ears = json!({"exact_model": "m@p", "limits": {"max_context_tokens": 10000}});
+        let planned = invoke(&plan::Plan, &e, json!({"content_id": webm, "name": "voice.webm", "model": no_ears})).await.unwrap();
+        assert_eq!(planned.result["kind"], "audio", "{}", planned.result);
+        assert_eq!(planned.result["path"], "transcribe");
+        assert!(planned.result["facts"]["duration_ms"].as_u64().unwrap() >= 11_000);
+        let picky = json!({"exact_model": "m@p", "capabilities": ["audio_understand"], "limits": {"audio.max_input_bytes": 5_000_000},
+                           "mime_types": {"audio": ["audio/wav"]}});
+        let planned = invoke(&plan::Plan, &e, json!({"content_id": webm, "name": "voice.webm", "model": picky})).await.unwrap();
+        assert_eq!(planned.result["path"], "transcode", "{}", planned.result);
+        assert_eq!(planned.result["transcode"]["format"], "wav");
+
+        let split = invoke(&audio::SplitAudio, &e, json!({"content_id": webm, "segment_ms": 5000, "max_duration_ms": 60000})).await.unwrap();
+        audio::split_audio_function_object().validate_result(&split.result).unwrap();
+        let segments = split.result["segments"].as_array().unwrap();
+        assert_eq!(segments.len(), 3, "{}", split.result);
+        assert_eq!(segments[0]["start_ms"], 0);
+        assert!((segments[1]["start_ms"].as_u64().unwrap() as i64 - 5000).abs() < 100);
+        assert!(segments[2]["end_ms"].as_u64().unwrap() >= 11_900);
+        let first = e.io.artifact_bytes(segments[0]["audio_obj_id"].as_str().unwrap()).unwrap();
+        assert!(first.len() > 1000);
+        assert_eq!(split.result["asr_items"][1]["audio"]["obj_id"], segments[1]["audio_obj_id"]);
+        // Deterministic: a second split gives the same objects.
+        let again = invoke(&audio::SplitAudio, &e, json!({"content_id": webm, "segment_ms": 5000, "max_duration_ms": 60000})).await.unwrap();
+        assert_eq!(again.result["segments"], split.result["segments"]);
+        let err = invoke(&audio::SplitAudio, &e, json!({"content_id": webm, "segment_ms": 5000, "max_duration_ms": 5000})).await.unwrap_err();
+        assert_eq!(err.code, error_codes::RESOURCE_LIMIT);
+
+        let wav = invoke(&audio::TranscodeAudio, &e, json!({"content_id": webm, "format": "wav", "max_duration_ms": 60000})).await.unwrap();
+        audio::transcode_audio_function_object().validate_result(&wav.result).unwrap();
+        assert_eq!(wav.result["mime"], "audio/wav");
+        let bytes = e.io.artifact_bytes(wav.result["audio_obj_id"].as_str().unwrap()).unwrap();
+        assert!(bytes.starts_with(b"RIFF"));
+        for format in ["mp3", "m4a", "flac"] {
+            let out = invoke(&audio::TranscodeAudio, &e, json!({"content_id": webm, "format": format, "max_duration_ms": 60000})).await.unwrap();
+            assert!(out.result["bytes"].as_u64().unwrap() > 1000, "{format}");
+        }
+
+        let Some(clip) = make_video(&e, true).await else { return };
+        let watches = json!({"exact_model": "m@p", "capabilities": ["video_understand"], "limits": {"video.max_input_bytes": 1000}});
+        let planned = invoke(&plan::Plan, &e, json!({"content_id": clip, "name": "clip.mp4", "model": watches})).await.unwrap();
+        assert_eq!(planned.result["kind"], "video");
+        assert_eq!(planned.result["path"], "video_folder");
+        assert_eq!(planned.result["facts"]["has_audio"], true);
+        let frames = invoke(&video::ExtractFrames, &e, json!({"content_id": clip, "strategy": "segmented", "max_frames": 1024,
+            "frame_max_edge": 32, "max_duration_ms": 60000, "segment_ms": 1000, "frames_per_segment": 2})).await.unwrap();
+        video::extract_frames_function_object().validate_result(&frames.result).unwrap();
+        let list = frames.result["frames"].as_array().unwrap();
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[2]["segment"], 2);
+        assert!(list.iter().all(|f| f["status"] == "ok"));
+        let err = invoke(&video::ExtractFrames, &e, json!({"content_id": clip, "strategy": "segmented", "max_frames": 3,
+            "frame_max_edge": 32, "max_duration_ms": 60000, "segment_ms": 1000, "frames_per_segment": 2})).await.unwrap_err();
+        assert_eq!(err.code, error_codes::RESOURCE_LIMIT);
+        let split = invoke(&audio::SplitAudio, &e, json!({"content_id": clip, "segment_ms": 60000, "max_duration_ms": 60000})).await.unwrap();
+        assert_eq!(split.result["segments"].as_array().unwrap().len(), 1);
     }
 }

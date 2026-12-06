@@ -125,6 +125,11 @@ pub(crate) struct SelectedRoute {
     pub inventory_revision: String,
     pub enabled_capabilities: Vec<Feature>,
     pub disabled_capabilities: Vec<Feature>,
+    /// The selected model's input ceilings (`media_fit::limit_keys`), after
+    /// the Provider's `capability_limits`.
+    pub input_limits: BTreeMap<String, u64>,
+    /// `<kind>.mime_types` of the selected model, by kind.
+    pub input_mime_types: BTreeMap<String, Vec<String>>,
     pub estimated_cost: Option<Money>,
     pub final_score: f64,
 }
@@ -1208,9 +1213,47 @@ fn selected_route(
         inventory_revision: model.inventory_revision.clone(),
         enabled_capabilities: enabled_features(model, directory_disable, &request.disable),
         disabled_capabilities: disabled_features(directory_disable, &request.disable),
+        input_limits: input_limits(&model.capabilities),
+        input_mime_types: input_mime_types(&model.capabilities),
         estimated_cost: candidate.pending.state.estimated_cost.clone(),
         final_score: candidate.score.final_score,
     }
+}
+
+/// The numeric input ceilings a caller weighs a file against
+/// (`buckyos_api::media_fit`), read from the registered model, whose
+/// capabilities already carry the Provider's `capability_limits`.
+pub(crate) fn input_limits(capabilities: &BTreeMap<String, Value>) -> BTreeMap<String, u64> {
+    buckyos_api::media_fit::limit_keys::ALL
+        .iter()
+        .filter_map(|key| {
+            capabilities
+                .get(*key)
+                .and_then(Value::as_u64)
+                .filter(|limit| *limit > 0)
+                .map(|limit| (key.to_string(), limit))
+        })
+        .collect()
+}
+
+/// The MIME types a model takes per input kind, from `<kind>.mime_types`.
+/// A kind without the list takes any MIME of that kind.
+pub(crate) fn input_mime_types(
+    capabilities: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Vec<String>> {
+    buckyos_api::media_fit::MIME_TYPE_KINDS
+        .iter()
+        .filter_map(|kind| {
+            let mimes = capabilities
+                .get(&buckyos_api::media_fit::mime_types_key(kind))?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            Some((kind.to_string(), mimes))
+        })
+        .collect()
 }
 
 fn enabled_features(

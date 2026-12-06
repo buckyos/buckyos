@@ -166,8 +166,8 @@
     {
       "kind": "model_driver",
       "id": "claude",
-      "content_obj_id": "cfgcontent:3f1eb2e89f8fbf11d73fdd7dab72ad1462f927dda4c904c3a6e0da8c732159ae",
-      "iat": 1796431571
+      "content_obj_id": "cfgcontent:49652d0d7774d71e1d2eb7fa318ee89ee3c54c1cb4485a472bc8366115a7a422",
+      "iat": 1796504484
     },
     {
       "kind": "model_driver",
@@ -196,8 +196,8 @@
     {
       "kind": "model_driver",
       "id": "gemini",
-      "content_obj_id": "cfgcontent:0fb05752eacf155db68aec4cf22db4f494d1ebcad9d77da14ead52fe534fb15c",
-      "iat": 1796431571
+      "content_obj_id": "cfgcontent:0149ec7066fe8239812adc7edc9c8681d9f7b6d1e9d40a8f7856fb592c43765b",
+      "iat": 1796504484
     },
     {
       "kind": "model_driver",
@@ -226,14 +226,14 @@
     {
       "kind": "model_driver",
       "id": "openai",
-      "content_obj_id": "cfgcontent:1e018bcbfddc87a4bdb12765471c9353e50a86345422f78d89dc94ceff8e1e77",
-      "iat": 1796431571
+      "content_obj_id": "cfgcontent:a5e9901065fec3c2fe19778c03197af80061a4e725a92d1c3ad93787bd20f6f3",
+      "iat": 1796504818
     },
     {
       "kind": "model_driver",
       "id": "qwen",
-      "content_obj_id": "cfgcontent:29d8c46bafc1fa6b600a3d24185e9bd4d21d69b85131e67330cb0a491b396c71",
-      "iat": 1796358559
+      "content_obj_id": "cfgcontent:ed2cefd28cd0f021a4500a16836ae6e1d65071e3fb59c4359e9a0435e227c0c6",
+      "iat": 1796504484
     },
     {
       "kind": "model_driver",
@@ -244,8 +244,8 @@
     {
       "kind": "model_driver",
       "id": "xai",
-      "content_obj_id": "cfgcontent:06d6bdedbadefda5889038571b20fd021e1696546ebf4ba680bcee2bc865ef6e",
-      "iat": 1796113151
+      "content_obj_id": "cfgcontent:2a31aaf5e2a65b52db1c87c40cdab9db57c36a608a2ed28192a229536922e123",
+      "iat": 1796504484
     },
     {
       "kind": "provider_pricing",
@@ -322,8 +322,8 @@
     {
       "kind": "provider_rules",
       "id": "bailian",
-      "content_obj_id": "cfgcontent:971659f2e2ec39fec831170767b9fcfc8859014a68b72d170a514886ea4b5c19",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:dbdf415285dff4bba4d2bb982e3ba8a23382da225681e34adcc5de2092f3ceba",
+      "iat": 1796504484
     },
     {
       "kind": "provider_rules",

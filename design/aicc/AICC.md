@@ -125,9 +125,50 @@ pub mod features {
     pub const WEB_SEARCH: &str = "web_search";
     pub const VISION: &str = "vision";
     pub const ASR: &str = "asr";
+    pub const AUDIO_UNDERSTAND: &str = "audio_understand";
     pub const VIDEO_UNDERSTAND: &str = "video_understand";
 }
 ```
+
+LLM 输入类能力项（模型元数据的布尔能力，协议客户端在 LLM 绑定的 `supported_features` 里声明自己能编码哪几种，两者取交集）：
+
+| 能力项 | 含义 | 声明它的协议客户端 |
+| --- | --- | --- |
+| `vision` | 收图片（`AiContent::Image`） | 各 LLM 客户端 |
+| `document` | 收文档（`AiContent::Document`，PDF 等） | Gemini 两个、OpenAI Responses、Claude Messages |
+| `audio_understand` | 直接听录音（MIME 为 `audio/*` 的 `Document`） | Gemini Interactions、Gemini generateContent、Qwen Responses（`input_audio`） |
+| `video_understand` | 直接看视频，连同音轨（MIME 为 `video/*` 的 `Document`） | Gemini Interactions、Gemini generateContent、Qwen Responses（`input_video`） |
+
+Chat Completions 的 LLM 绑定不收 `Document`；没有模型要靠它的 `input_audio` 听录音，所以它不声明 `audio_understand`。AICC-as-provider（`aicc-krpc`）把两项原样透传给上游 AICC 的 Provider 视图。
+
+#### 音视频输入的约定
+
+- 音视频没有单独的 `AiContent` 变体，一律用 `AiContent::Document` 承载（工具结果里的 `AiToolResultContent::Document` 同样），MIME 决定它是音频、视频还是文档。物化后的 MIME（`NamedObject` 由对象嗅探、`Base64` 用声明的 `mime`、`Url` 用 `mime_hint`）是判断依据，不看文件名。
+- 协议客户端按 MIME 编码：Gemini 编成 `inlineData` / `fileData`（Interactions 为 `audio` / `video` 内容块）；Qwen Responses 把 `input_file` 改写成 `input_video`（`video_url`）或 `input_audio`（`format` 取 MIME 子类型，`data` 为 data URI 或 `audio_url`）。
+- 本地拒绝：调用经路由选中的模型若没有 `audio_understand` / `video_understand`（协议客户端不会编码，或模型元数据没声明），收到对应 MIME 的 `Document` 时在物化之后、请求 Provider 之前以 `InvalidRequest` 失败，不会当作普通文档发出去（Claude Messages 以前会原样发成 `document` 块）。
+
+#### 模型的输入上限
+
+模型元数据在 `capabilities` 里写每类输入的上限（数值），`route.resolve` 在 `input_limits` / `input_mime_types` 里带出当前模型的这组值，调用方据此做机械判断（`buckyos_api::media_fit`）。键名是 `media_fit::limit_keys::ALL`：
+
+| 键 | 含义 |
+| --- | --- |
+| `max_context_tokens`、`max_images` | 上下文窗口；一次请求的图片张数 |
+| `request.max_input_bytes` | 一次请求所有输入文件的字节合计 |
+| `image.max_input_bytes`、`image.max_long_edge`、`image.max_pixels` | 单张图片的字节、长边像素、总像素 |
+| `audio.max_input_bytes`、`audio.max_input_duration_seconds` | 单个录音的字节、时长 |
+| `video.max_input_bytes`、`video.max_input_duration_seconds` | 单个视频的字节、时长 |
+| `document.max_input_bytes`、`document.max_input_pages` | 单个 PDF 的字节、页数 |
+| `<kind>.mime_types`（`image` / `audio` / `video` / `document`） | 这一类接受的 MIME 列表；没写表示该类的任何 MIME |
+
+填数规则：
+- 字节数是文件本身的字节（base64 之前），填的是“经 AICC 的协议客户端实际送得进去”的大小。AICC 现在只内联，所以是各家内联请求的上限，不是 Provider 文件上传接口的上限。
+- 文档写的是编码后大小的（如“base64 后 10 MB”），按 3/4 折算；写的是整个请求的，按 3/4 再留一成给其余内容（×0.675）；MB 按 10^6 字节。
+- 只填文档写明的数，并在提交说明里给出处；没写的就不填。调用方对没写字节上限的那一类按整个请求的 `request.max_input_bytes` 判断（见下面的保护上限）。
+- Provider 自己的上限（例如某个域名的请求体上限）写在 Provider Rules 的 `capability_limits`，取两者较小值。
+- 协议客户端的上限：LLM 调用的 `request.max_input_bytes` 不超过所选 operation 的 `max_request_bytes` ×0.675，各类 `*.max_input_bytes` 不超过 `request.max_input_bytes`；`route.resolve` 带出的和执行时检查的是同一组值。LLM 路由的 `route.resolve` 总带 `request.max_input_bytes`，并且也不超过下面 AICC 自己的保护上限，即执行时一次调用实际收的合计。
+
+执行时 AICC 按这组值检查资源（`ResourceLimits`）：单个资源按它那一类的 `*.max_input_bytes`，一次调用的合计按 `request.max_input_bytes`，图片张数按 `max_images`（不低于 16）。AICC 自己只留一个保护内存的上限：settings 的 `max_call_resource_bytes`（单个资源和一次调用的合计都不超过它）；没设时取已加载元数据里最大的 `*.max_input_bytes`（每个先按协议客户端一次 LLM 请求能送出的量封顶）的 10 倍，且不低于 640 MiB。没有写上限的那一类只受这个保护上限约束。调用方 inline 的 base64 资源仍限 4 MiB，kRPC 请求体仍限 32 MiB。
 
 Router 使用结构化能力门限（逻辑模型定义的 `min_line`，见 `aicc_router.md` §6.7）做硬过滤。能力真相源是 Model Driver 静态能力、Protocol Adapter operation 能力和 Provider discovery 动态能力的交集。请求只使用结构化 `ModelRequirement` / `ModelDisable`；不保留 `Feature`、`must_features` 或 `ProviderInstance.features` 兼容判断。
 

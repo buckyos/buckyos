@@ -38,6 +38,7 @@ mod taskdata;
 mod thunk_object;
 mod json_schema;
 pub mod media_manifest;
+pub mod media_fit;
 mod user_groups;
 mod verify_hub_client;
 pub mod workflow_dsl;

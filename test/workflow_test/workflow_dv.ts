@@ -142,6 +142,7 @@ const DEFAULT_CASES = [
   "WF-DV-015",
   "WF-DV-016",
   "WF-DV-017",
+  "WF-DV-018",
 ];
 const WORKFLOW_DV_CASES = getEnv("WORKFLOW_DV_CASES");
 const WORKFLOW_REPORT_DIR = getEnv("WORKFLOW_REPORT_DIR") ??
@@ -151,13 +152,32 @@ const WORKFLOW_TEST_IMAGE_URL = getEnv("WORKFLOW_TEST_IMAGE_URL") ??
 const WORKFLOW_WAIT_TIMEOUT_MS = Number(
   getEnv("WORKFLOW_WAIT_TIMEOUT_MS") ?? "180000",
 );
-const SYSTEM_DEFINITION_IDS = [
-  "media.image",
-  "media.pdf",
-  "media.video",
-  "media.document",
-  "media.page",
-];
+const UNDERSTAND = "media.understand";
+const SYSTEM_DEFINITION_IDS = [UNDERSTAND, "media.page"];
+/** Profiles of the model `media.understand` prepares an input for. No model is called. */
+const READS_TEXT: JsonObject = {
+  exact_model: "dv-text@dv",
+  capabilities: [],
+  limits: { max_context_tokens: 100000 },
+};
+function sees(limits: JsonObject): JsonObject {
+  return { exact_model: "dv-vision@dv", capabilities: ["vision"], limits };
+}
+function understand(objId: string, model: JsonObject, more: JsonObject = {}): JsonObject {
+  return { obj_id: objId, model, ...more };
+}
+/** The one `result*` node a finished `media.understand` run outputs. */
+function understandResult(output: JsonValue | undefined): [string, JsonObject] {
+  const results = Object.entries((output ?? {}) as Record<string, JsonObject>).filter(([id]) =>
+    id.startsWith("result")
+  );
+  assert.equal(results.length, 1, `one result node in ${JSON.stringify(output)}`);
+  return results[0];
+}
+/** A number from the run tag, so a round computes what no earlier round cached. */
+function tagNumber(runTag: string, modulo: number): number {
+  return parseInt(runTag.slice(-6), 36) % modulo;
+}
 const POPPLER_TOOLS = ["pdfinfo", "pdftotext", "pdftoppm"];
 const TERMINAL_STATUSES = ["completed", "failed", "aborted", "budget_exhausted"];
 
@@ -1090,8 +1110,14 @@ async function uploadInput(
   sessionToken: string,
   runTag: string,
   fixture: string,
+  suffix = "",
 ): Promise<UploadedInput> {
-  const bytes = await Deno.readFile(new URL(`./fixtures/${fixture}`, import.meta.url));
+  // A suffix (a PDF comment after %%EOF) makes bytes no earlier round has seen.
+  const fixed = await Deno.readFile(new URL(`./fixtures/${fixture}`, import.meta.url));
+  const tail = new TextEncoder().encode(suffix);
+  const bytes = new Uint8Array(fixed.byteLength + tail.byteLength);
+  bytes.set(fixed);
+  bytes.set(tail, fixed.byteLength);
   const chunkId = ndn.ChunkId.fromMix256Result(bytes.byteLength, ndn.sha256Bytes(bytes)).toString();
   const proxy = ndm_proxy.createNdmProxyClient({
     endpoint: `https://${zoneHost}`,
@@ -1116,29 +1142,37 @@ async function uploadInput(
 /**
  * LibreOffice stamps every PDF differently, so a document is only reusable if
  * the first conversion is what later runs get: every step of the second run,
- * to_pdf included, comes from the step cache.
+ * to_pdf included, comes from the step cache. A DOCX to a model that reads no
+ * documents goes office -> PDF -> plan again -> folder of pages.
  */
 async function runDocumentCacheCase(args: {
   workflowRpc: RpcClient;
   reportDir: string;
-  note: UploadedInput;
+  docx: UploadedInput;
 }): Promise<void> {
-  const { workflowRpc, reportDir, note } = args;
-  const input: JsonObject = { obj_id: note.obj_id, format: "txt", dpi: 72, limits: { max_pages: 2 } };
-  const first = await createSystemRun(workflowRpc, "media.document", input);
-  const doneA = await waitTerminal(workflowRpc, first.run_id, "media.document run A");
+  const { workflowRpc, reportDir, docx } = args;
+  const input = understand(docx.obj_id, READS_TEXT, { max_pages: 2 });
+  const first = await createSystemRun(workflowRpc, UNDERSTAND, input);
+  const doneA = await waitTerminal(workflowRpc, first.run_id, "office run A");
   await writeJsonFile(joinPath(reportDir, "run-a.json"), doneA.graph);
   assert.equal(doneA.graph.status, "completed", JSON.stringify(doneA.graph.node_errors));
-  const second = await createSystemRun(workflowRpc, "media.document", input);
-  const doneB = await waitTerminal(workflowRpc, second.run_id, "media.document run B");
+  const outputsA = doneA.graph.node_outputs as Record<string, JsonObject>;
+  assert.equal(outputsA.plan.path, "office", JSON.stringify(outputsA.plan));
+  assert.equal(outputsA.plan_pdf.path, "pdf_folder", JSON.stringify(outputsA.plan_pdf));
+  const [resultA, folderA] = understandResult(doneA.graph.output);
+  assert.equal(resultA, "result_office_folder");
+  assert.equal(folderA.kind, "folder");
+  assert.ok(String(folderA.reason).includes("; "), `both judgments in the reason: ${folderA.reason}`);
+  const second = await createSystemRun(workflowRpc, UNDERSTAND, input);
+  const doneB = await waitTerminal(workflowRpc, second.run_id, "office run B");
   await writeJsonFile(joinPath(reportDir, "run-b.json"), doneB.graph);
   assert.equal(doneB.graph.status, "completed", JSON.stringify(doneB.graph.node_errors));
   assert.equal(doneB.graph.node_sources?.capabilities, "executed");
-  for (const step of ["probe", "to_pdf", "extract_pdf_text", "render_pdf_pages", "ocr_pages", "build_catalog"]) {
+  for (const step of ["plan", "to_pdf", "plan_pdf", "office_text", "office_render", "office_ocr", "office_catalog"]) {
     assert.equal(doneB.graph.node_sources?.[step], "cache", `${step} of the second run comes from the cache`);
   }
-  const catalog = (graph: typeof doneA.graph) => (graph.output?.build_catalog as JsonObject)?.manifest_obj_id;
-  assert.equal(catalog(doneB.graph), catalog(doneA.graph), "both runs read the same catalog");
+  const [, folderB] = understandResult(doneB.graph.output);
+  assert.equal(folderB.manifest_obj_id, folderA.manifest_obj_id, "both runs read the same catalog");
 }
 
 /**
@@ -1239,9 +1273,10 @@ async function runPageRenderCase(args: {
 }
 
 /**
- * media.video reads its input through `/ndn/` with a read token bound to one key,
+ * The video path reads its input through `/ndn/` with a read token bound to one key,
  * not a temp copy (bucket design §21 N17): the token and key records prove which path
- * ran, and both are gone when the step ends.
+ * ran, and both are gone when the step ends. Its speech goes through AICC `audio.asr`
+ * one segment per call; a second run transcribes nothing again (adapter step cache).
  */
 async function runMediaVideoNdnCase(args: {
   workflowRpc: RpcClient;
@@ -1252,21 +1287,23 @@ async function runMediaVideoNdnCase(args: {
   video: UploadedInput;
 }): Promise<void> {
   const { workflowRpc, bucketRpc, runTag, reportDir, video } = args;
-  // The step cache outlives a Zone restart: a new edge makes extract_frames really run.
-  const edge = 128 + (parseInt(runTag.slice(-6), 36) % 1000);
-  const input: JsonObject = { obj_id: video.obj_id, max_frames: 2, frame_max_edge: edge };
-  const first = await createSystemRun(workflowRpc, "media.video", input);
-  const doneA = await waitTerminal(workflowRpc, first.run_id, "media.video run A");
+  // The step cache outlives a Zone restart: a new segment length makes the steps really run.
+  // The 4 s clip is one segment whatever the length.
+  const segmentMs = 15000 + tagNumber(runTag, 585000);
+  const watches: JsonObject = {
+    exact_model: "dv-video@dv",
+    capabilities: ["video_understand"],
+    limits: { "video.max_input_bytes": 1000 },
+  };
+  const input = understand(video.obj_id, watches, { segment_ms: segmentMs, frames_per_segment: 2 });
+  const first = await createSystemRun(workflowRpc, UNDERSTAND, input);
+  const doneA = await waitTerminal(workflowRpc, first.run_id, "video run A");
   await writeJsonFile(joinPath(reportDir, "run-a.json"), doneA.graph);
-  assert.equal(doneA.graph.status, "completed", JSON.stringify(doneA.graph.node_errors));
-  assert.equal(doneA.graph.node_sources?.extract_frames, "executed");
+  await writeJsonFile(joinPath(reportDir, "history-a.json"), doneA.history);
   const output = doneA.graph.node_outputs as Record<string, JsonObject>;
-  const frames = output.extract_frames.frames as JsonObject[];
-  assert.equal(frames.length, 2);
-  assert.ok(frames.every((frame) => frame.status === "ok"), JSON.stringify(frames));
-  assert.equal(output.extract_audio.status, "ok", JSON.stringify(output.extract_audio));
-  assert.equal(output.probe.has_audio, true);
-  assert.equal((doneA.graph.output as Record<string, JsonObject>).build_catalog.complete, true);
+  assert.equal(output.plan?.path, "video_folder", JSON.stringify(output.plan));
+  assert.equal((output.plan.facts as JsonObject).has_audio, true);
+  assert.equal(doneA.graph.node_sources?.split_audio, "executed");
 
   const scratch = "zone/workflow/_/scratch";
   const prefix = `inputs/${first.run_id}/`;
@@ -1281,12 +1318,91 @@ async function runMediaVideoNdnCase(args: {
   const shown = JSON.stringify([doneA.graph, doneA.history]);
   assert.ok(!shown.includes("bkt_") && !shown.includes("hint="), "no token in run data");
 
-  // Same thunk, same cache key as ever: the URL input changed nothing about it.
-  const second = await createSystemRun(workflowRpc, "media.video", input);
-  const doneB = await waitTerminal(workflowRpc, second.run_id, "media.video run B");
+  // Speech recognition needs an `audio.asr` model in this Zone's AICC.
+  const asrError = ["asr_route", "transcribe"].map((node) => doneA.graph.node_errors?.[node]).find(Boolean);
+  if (doneA.graph.status === "failed" && asrError && isAiccUnavailableText(JSON.stringify(asrError))) {
+    throw new BlockedError(`the input was read through tokens; AICC has no audio.asr route: ${JSON.stringify(asrError)}`);
+  }
+  assert.equal(doneA.graph.status, "completed", JSON.stringify(doneA.graph.node_errors));
+  const frames = output.frames.frames as JsonObject[];
+  assert.equal(frames.length, 2);
+  assert.ok(frames.every((frame) => frame.status === "ok" && frame.segment === 1), JSON.stringify(frames));
+  assert.equal(output.split_audio.status, "ok", JSON.stringify(output.split_audio));
+  assert.equal(output.transcript.path, "video");
+  const [resultA, folderA] = understandResult(doneA.graph.output);
+  assert.equal(resultA, "result_video_folder");
+  assert.equal(folderA.kind, "folder");
+  assert.equal(output.video_catalog.complete, true);
+
+  // Same thunks, same cache keys as ever: the URL input changed nothing about them;
+  // the segment is not transcribed again, the route is asked again.
+  const second = await createSystemRun(workflowRpc, UNDERSTAND, input);
+  const doneB = await waitTerminal(workflowRpc, second.run_id, "video run B");
+  await writeJsonFile(joinPath(reportDir, "history-b.json"), doneB.history);
   assert.equal(doneB.graph.status, "completed", JSON.stringify(doneB.graph.node_errors));
-  assert.equal(doneB.graph.node_sources?.extract_frames, "cache");
-  assert.deepEqual(doneB.graph.node_outputs.extract_frames, output.extract_frames);
+  for (const step of ["plan", "split_audio", "frames", "video_catalog"]) {
+    assert.equal(doneB.graph.node_sources?.[step], "cache", `${step} of the second run comes from the cache`);
+  }
+  assert.notEqual(doneB.graph.node_sources?.asr_route, "cache", "the route is never cached");
+  const shards = eventsFor(doneB.history, "transcribe", "step.progress");
+  assert.ok(shards.length >= 1, "the segment was looked up");
+  assert.ok(
+    shards.every((event) => (event.payload as JsonObject)?.source === "cache"),
+    `every segment comes from the cache: ${JSON.stringify(shards)}`,
+  );
+  assert.deepEqual(doneB.graph.node_outputs.frames, output.frames);
+  assert.equal(understandResult(doneB.graph.output)[1].manifest_obj_id, folderA.manifest_obj_id);
+}
+
+/**
+ * The ends of `media.understand` the kernel reads: what the model takes as it is
+ * comes back as the input itself; what it cannot take fails with `unsupported_media`
+ * and the reason the agent is told, before any model is called.
+ */
+async function runUnderstandPathsCase(args: {
+  workflowRpc: RpcClient;
+  reportDir: string;
+  note: UploadedInput;
+  image: UploadedInput;
+}): Promise<void> {
+  const { workflowRpc, reportDir, note, image } = args;
+  const text = await createSystemRun(workflowRpc, UNDERSTAND, understand(note.obj_id, READS_TEXT));
+  const doneText = await waitTerminal(workflowRpc, text.run_id, "text run");
+  await writeJsonFile(joinPath(reportDir, "text.json"), doneText.graph);
+  assert.equal(doneText.graph.status, "completed", JSON.stringify(doneText.graph.node_errors));
+  const [resultId, file] = understandResult(doneText.graph.output);
+  assert.equal(resultId, "result_original");
+  assert.equal(file.kind, "file");
+  assert.equal(file.obj_id, note.obj_id, "the original is passed through");
+  assert.equal(file.mime, "text/plain");
+  assert.equal(file.transcript, false);
+  assert.ok(String(file.reason).length > 0);
+  const delivered = await rpcOk<{ output: Record<string, JsonValue> }>(workflowRpc, "get_run_output", {
+    run_id: text.run_id,
+  });
+  assert.deepEqual(Object.keys(delivered.output), ["result_original"], "paths not taken leave no key");
+
+  const blind = await createSystemRun(workflowRpc, UNDERSTAND, understand(image.obj_id, READS_TEXT));
+  const doneBlind = await waitTerminal(workflowRpc, blind.run_id, "image to a model that cannot see");
+  await writeJsonFile(joinPath(reportDir, "refused.json"), doneBlind.graph);
+  assert.equal(doneBlind.graph.status, "failed");
+  const refusal = doneBlind.graph.node_errors?.refuse;
+  assert.equal(refusal?.code, "unsupported_media", JSON.stringify(doneBlind.graph.node_errors));
+  assert.ok(String(refusal?.message).length > 0, "the reason is the message");
+  assert.equal(understandResultCount(doneBlind.graph.output), 0);
+
+  for (const [input, label] of [
+    [{ obj_id: note.obj_id }, "no model"],
+    [understand(note.obj_id, READS_TEXT, { max_pages: 9999 }), "max_pages over 200"],
+    [understand(note.obj_id, READS_TEXT, { dpi: 144 }), "an old parameter"],
+  ] as [JsonObject, string][]) {
+    const refused = await rpcCall<JsonObject>(workflowRpc, "create_run", { workflow_id: UNDERSTAND, input });
+    assert.equal(refused.error, "invalid_input", `${label}: ${JSON.stringify(refused)}`);
+  }
+}
+
+function understandResultCount(output: JsonValue | undefined): number {
+  return Object.keys((output ?? {}) as JsonObject).filter((id) => id.startsWith("result")).length;
 }
 
 async function createSystemRun(
@@ -1333,31 +1449,35 @@ async function runStepCacheCase(args: {
   assert.deepEqual(doneB.graph.output, doneA.graph.output);
   assert.equal(eventsFor(doneB.history, "a", "step.started").length, 0);
 
-  // (b) system media.image on an uploaded image.
-  const uniqueEdge = 300 + (parseInt(runTag.slice(-6), 36) % 900);
-  const imageInput: JsonObject = { obj_id: image.obj_id, max_long_edge: uniqueEdge };
-  const runA = await createSystemRun(workflowRpc, "media.image", imageInput);
-  assert.equal(runA.workflow_id, "media.image");
-  const imgA = await waitTerminal(workflowRpc, runA.run_id, "media.image run A");
+  // (b) media.understand fits the 16x16 PNG to a model that takes 8 px: the byte limit,
+  // unique to this round, makes fit_image a computation no earlier round cached.
+  const uniqueBytes = 4_000_000 + tagNumber(runTag, 1_000_000);
+  const imageInput = understand(image.obj_id, sees({ "image.max_input_bytes": uniqueBytes, "image.max_long_edge": 8 }));
+  const runA = await createSystemRun(workflowRpc, UNDERSTAND, imageInput);
+  assert.equal(runA.workflow_id, UNDERSTAND);
+  const imgA = await waitTerminal(workflowRpc, runA.run_id, "image run A");
   assert.equal(imgA.graph.status, "completed", JSON.stringify(imgA.graph.node_errors));
   assert.equal(imgA.graph.node_sources?.capabilities, "executed");
   assert.equal(imgA.graph.node_sources?.fit_image, "executed");
-  const fitA = imgA.graph.output?.fit_image as JsonObject;
-  assert.equal(typeof fitA?.model_media_obj_id, "string", "fit_image output carries model_media_obj_id");
-  const runB = await createSystemRun(workflowRpc, "media.image", imageInput);
-  const imgB = await waitTerminal(workflowRpc, runB.run_id, "media.image run B");
+  const [resultA, fitA] = understandResult(imgA.graph.output);
+  assert.equal(resultA, "result_fit_image");
+  assert.equal(typeof fitA.obj_id, "string", "the result is the fitted image");
+  assert.equal(((fitA.preprocess as JsonObject).sent as JsonObject).width, 8);
+  const runB = await createSystemRun(workflowRpc, UNDERSTAND, imageInput);
+  const imgB = await waitTerminal(workflowRpc, runB.run_id, "image run B");
   assert.equal(imgB.graph.status, "completed", JSON.stringify(imgB.graph.node_errors));
   assert.equal(imgB.graph.node_sources?.capabilities, "executed", "capabilities is impure and re-executes");
-  assert.equal(imgB.graph.node_sources?.probe, "cache");
+  assert.equal(imgB.graph.node_sources?.plan, "cache");
   assert.equal(imgB.graph.node_sources?.fit_image, "cache", "fit_image must hit the step cache");
-  const fitB = imgB.graph.output?.fit_image as JsonObject;
-  assert.equal(fitB?.model_media_obj_id, fitA?.model_media_obj_id, "cached fit_image returns the same artifact");
+  const [, fitB] = understandResult(imgB.graph.output);
+  assert.equal(fitB.obj_id, fitA.obj_id, "cached fit_image returns the same artifact");
 
   // A different effective spec misses the cache.
-  const runC = await createSystemRun(workflowRpc, "media.image", { obj_id: image.obj_id, max_long_edge: uniqueEdge + 1 });
-  const imgC = await waitTerminal(workflowRpc, runC.run_id, "media.image run C");
+  const otherInput = understand(image.obj_id, sees({ "image.max_input_bytes": uniqueBytes + 1, "image.max_long_edge": 8 }));
+  const runC = await createSystemRun(workflowRpc, UNDERSTAND, otherInput);
+  const imgC = await waitTerminal(workflowRpc, runC.run_id, "image run C");
   assert.equal(imgC.graph.status, "completed", JSON.stringify(imgC.graph.node_errors));
-  assert.equal(imgC.graph.node_sources?.fit_image, "executed", "changed max_long_edge must recompute");
+  assert.equal(imgC.graph.node_sources?.fit_image, "executed", "a changed byte limit must recompute");
 
   await writeJsonFile(joinPath(reportDir, "echo_a.json"), doneA.graph);
   await writeJsonFile(joinPath(reportDir, "echo_b.json"), doneB.graph);
@@ -1420,12 +1540,10 @@ async function runMissingToolsCase(args: {
     {},
   );
   const missingPoppler = POPPLER_TOOLS.filter((t) => caps.environment.missing.includes(t));
-  const created = await createSystemRun(workflowRpc, "media.pdf", {
-    obj_id: pdf.obj_id,
-    dpi: 72,
-    limits: { max_pages: 2 },
-  });
-  const done = await waitTerminal(workflowRpc, created.run_id, "media.pdf run");
+  // A model that reads no documents: the PDF becomes a folder of pages.
+  const created = await createSystemRun(workflowRpc, UNDERSTAND, understand(pdf.obj_id, READS_TEXT, { max_pages: 2 }));
+  const done = await waitTerminal(workflowRpc, created.run_id, "pdf run");
+  assert.equal((done.graph.node_outputs.plan as JsonObject)?.path, "pdf_folder", JSON.stringify(done.graph.node_outputs.plan));
   const branch = missingPoppler.length > 0 ? "tools_missing" : "tools_present";
   if (branch === "tools_missing") {
     assert.equal(done.graph.status, "failed", "missing poppler must fail the run");
@@ -1444,8 +1562,11 @@ async function runMissingToolsCase(args: {
     );
   } else {
     assert.equal(done.graph.status, "completed", JSON.stringify(done.graph.node_errors));
-    const catalog = done.graph.output?.build_catalog as JsonObject;
-    assert.equal(typeof catalog?.manifest_obj_id, "string", "build_catalog output has manifest_obj_id");
+    const catalog = done.graph.node_outputs.pdf_catalog as JsonObject;
+    assert.equal(typeof catalog?.manifest_obj_id, "string", "pdf_catalog output has manifest_obj_id");
+    const [resultId, folder] = understandResult(done.graph.output);
+    assert.equal(resultId, "result_pdf_folder");
+    assert.equal(folder.manifest_obj_id, catalog.manifest_obj_id);
     const summary = catalog.summary as JsonObject;
     assert.equal(summary.family, "pdf");
     assert.equal(summary.total, 2);
@@ -1487,12 +1608,13 @@ async function runObservabilityCase(args: {
     assert.equal(def.source, "system");
     assert.equal(typeof def.revision, "string");
   }
-  const pdfDef = await rpcOk<{ ok: true; definition: JsonObject }>(workflowRpc, "get_definition", {
-    workflow_id: "media.pdf",
+  const entry = await rpcOk<{ ok: true; definition: JsonObject }>(workflowRpc, "get_definition", {
+    workflow_id: UNDERSTAND,
   });
-  const resolved = pdfDef.definition.resolved_functions as Record<string, string>;
-  assert.ok(Object.keys(resolved).length >= 6, "every media.pdf step binds a function");
-  assert.ok(resolved.ocr_pages, "media.pdf reads garbled or missing text layers with OCR");
+  const resolved = entry.definition.resolved_functions as Record<string, string>;
+  assert.equal(Object.keys(resolved).length, 34, "every step but the two AICC calls binds a function");
+  assert.ok(resolved.pdf_ocr, "the PDF path reads garbled or missing text layers with OCR");
+  assert.ok(!resolved.asr && !resolved.asr_route, "speech recognition is a direct AICC call");
   for (const [node, funId] of Object.entries(resolved)) {
     assert.ok(funId.startsWith("func:"), `${node} bound to a real fun_id, got ${funId}`);
   }
@@ -1500,7 +1622,7 @@ async function runObservabilityCase(args: {
     prefix: "media.",
   });
   const names = functions.functions.map((f) => (f.registration as JsonObject).name).sort();
-  assert.equal(names.length, 12, `12 media functions, got ${names.join(",")}`);
+  assert.equal(names.length, 18, `18 media functions, got ${names.join(",")}`);
   const probe = await rpcOk<{ ok: true; function: JsonObject }>(workflowRpc, "get_function", {
     name: "media.probe",
     version: "1",
@@ -1508,13 +1630,13 @@ async function runObservabilityCase(args: {
   assert.equal(probe.function.published, true, "FunctionObject is readable from the object store");
   assert.ok(String(probe.function.fun_id).startsWith("func:"));
 
-  const created = await createSystemRun(workflowRpc, "media.image", { obj_id: image.obj_id });
+  const created = await createSystemRun(workflowRpc, UNDERSTAND, understand(image.obj_id, sees({})));
   const done = await waitTerminal(workflowRpc, created.run_id, "observability run");
   assert.equal(done.graph.revision, created.revision);
   assert.ok(String(done.graph.requested_by).startsWith(`${owner.user_id}/`), `requested_by ${done.graph.requested_by} belongs to ${owner.user_id}`);
   assert.equal(done.graph.executor, "workflow");
   assert.ok(done.graph.node_sources && Object.keys(done.graph.node_sources).length >= 3);
-  await assertRunListed(workflowRpc, "media.image", created.run_id, done.graph.status);
+  await assertRunListed(workflowRpc, UNDERSTAND, created.run_id, done.graph.status);
 
   // A run has one id: it is its root task's id.
   const { task: root } = await rpcCall<{ task: TaskSummary }>(taskMgrRpc, "get_task", { task_id: created.run_id });
@@ -1605,12 +1727,12 @@ async function runReadOnlyCase(args: {
     source: "system",
   }, ["rpc_error"]);
   results.archive_system = await expectRejected(workflowRpc, "archive_definition", {
-    workflow_id: "media.pdf",
+    workflow_id: UNDERSTAND,
   }, ["system_definition_read_only"]);
   results.forged_owner_create = await expectRejected(workflowRpc, "create_run", {
-    workflow_id: "media.image",
+    workflow_id: UNDERSTAND,
     owner: { user_id: `${owner.user_id}-other`, app_id: owner.app_id },
-    input: { obj_id: image.obj_id },
+    input: understand(image.obj_id, sees({})),
   }, ["rpc_error"]);
   // An admin session may filter by any owner; a plain session is rejected.
   // Either way no run of another owner may leak.
@@ -1628,10 +1750,9 @@ async function runReadOnlyCase(args: {
     }
   })();
   results.content_id_stripped = "n/a";
-  const created = await createSystemRun(workflowRpc, "media.image", {
-    obj_id: image.obj_id,
+  const created = await createSystemRun(workflowRpc, UNDERSTAND, understand(image.obj_id, sees({}), {
     content_id: "sha256:0000",
-  } as JsonObject);
+  }));
   const graph = await getGraph(workflowRpc, created.run_id);
   const trigger = graph.node_outputs.trigger as JsonObject;
   assert.notEqual(trigger.content_id, "sha256:0000", "callers cannot set content_id");
@@ -1661,8 +1782,8 @@ async function runReadOnlyCase(args: {
   // Knowing an obj_id is not a read right: the second principal cannot start a
   // conversion on the first principal's object.
   results.foreign_input_obj_id = await expectRejected(foreign, "create_run", {
-    workflow_id: "media.image",
-    input: { obj_id: image.obj_id },
+    workflow_id: UNDERSTAND,
+    input: understand(image.obj_id, sees({})),
   }, ["rpc_error"]);
   const stillOwn = await getGraph(workflowRpc, created.run_id);
   assert.notEqual(stillOwn.status, "aborted", "foreign cancel_run must not touch the run");
@@ -1679,10 +1800,10 @@ async function runDeliveredHoldingsCase(args: {
   owner: Owner;
   runTag: string;
   reportDir: string;
-  pdf: UploadedInput;
   zoneHost: string;
+  sessionToken: string;
 }): Promise<void> {
-  const { workflowRpc, owner, runTag, reportDir, pdf, zoneHost } = args;
+  const { workflowRpc, owner, runTag, reportDir, zoneHost, sessionToken } = args;
   const second = await secondPrincipal(zoneHost);
   if (!second) {
     throw new BlockedError("needs a non-admin principal: WORKFLOW_DV_SECOND_USER=user:password");
@@ -1700,13 +1821,13 @@ async function runDeliveredHoldingsCase(args: {
   const getObject = (objId: string) => post("/ndm/v1/store/get_object", { obj_id: objId }, second.token);
   const openObject = (objId: string) => post("/ndm/proxy/v1/read/object/open", { obj_id: objId }, second.token);
 
-  // Holdings outlive the run: a new dpi gives this round a catalog nobody holds yet.
-  const dpi = 72 + (parseInt(runTag.slice(-6), 36) % 72);
-  const input: JsonObject = { obj_id: pdf.obj_id, dpi };
-  const first = await createSystemRun(workflowRpc, "media.pdf", input);
-  const doneA = await waitTerminal(workflowRpc, first.run_id, "media.pdf of the first principal");
+  // Holdings outlive the run: bytes of this round only give it a catalog nobody holds yet.
+  const suffix = `\n%dv-${runTag}\n`;
+  const pdf = await uploadInput(zoneHost, sessionToken, `${runTag}-held`, "dv-doc.pdf", suffix);
+  const first = await createSystemRun(workflowRpc, UNDERSTAND, understand(pdf.obj_id, READS_TEXT));
+  const doneA = await waitTerminal(workflowRpc, first.run_id, "pdf of the first principal");
   assert.equal(doneA.graph.status, "completed", JSON.stringify(doneA.graph.node_errors));
-  const manifestId = String((doneA.graph.output?.build_catalog as JsonObject).manifest_obj_id);
+  const manifestId = String(understandResult(doneA.graph.output)[1].manifest_obj_id);
   const results: Record<string, unknown> = {};
 
   // Knowing the ids reads nothing; another principal's run hands nothing over.
@@ -1735,15 +1856,15 @@ async function runDeliveredHoldingsCase(args: {
   assert.equal(await getObject(manifestId), 403, "naming the manifest is no read right");
 
   // Nor can a run of a system pipeline be made to say something else.
-  const bobPdf = await uploadInput(zoneHost, second.token, `${runTag}-second`, "dv-doc.pdf");
+  const bobPdf = await uploadInput(zoneHost, second.token, `${runTag}-second`, "dv-doc.pdf", suffix);
   const idle = await rpcOk<CreateRunResponse>(second.rpc, "create_run", {
-    workflow_id: "media.pdf",
-    input: { obj_id: bobPdf.obj_id, dpi },
+    workflow_id: UNDERSTAND,
+    input: understand(bobPdf.obj_id, READS_TEXT),
     auto_start: false,
   });
   results.forged_step_output = await expectRejected(second.rpc, "submit_step_output", {
     run_id: idle.run_id,
-    node_id: "build_catalog",
+    node_id: "pdf_catalog",
     output: { manifest_obj_id: manifestId },
   }, ["system_definition_read_only"]);
   await rpcOk(second.rpc, "cancel_run", { run_id: idle.run_id });
@@ -1756,18 +1877,20 @@ async function runDeliveredHoldingsCase(args: {
     target: {
       task_type: "workflow.run",
       name_template: "convert",
-      data_template: { request: { workflow_id: "media.pdf", input: { obj_id: bobPdf.obj_id, content_id: pdf.node_id } } },
+      data_template: {
+        request: { workflow_id: UNDERSTAND, input: { ...understand(bobPdf.obj_id, READS_TEXT), content_id: pdf.node_id } },
+      },
     },
   }).then((value) => JSON.stringify(value), (err) => String(err));
   assert.ok(/cannot be scheduled/.test(scheduled), `a system pipeline cannot be scheduled: ${scheduled}`);
   results.scheduled_system_pipeline = "rejected";
 
   // Their own request for the same content is served from the shared cache and delivered.
-  const own = await createSystemRun(second.rpc, "media.pdf", { obj_id: bobPdf.obj_id, dpi });
-  const doneB = await waitTerminal(second.rpc, own.run_id, "media.pdf of the second principal");
+  const own = await createSystemRun(second.rpc, UNDERSTAND, understand(bobPdf.obj_id, READS_TEXT));
+  const doneB = await waitTerminal(second.rpc, own.run_id, "pdf of the second principal");
   assert.equal(doneB.graph.status, "completed", JSON.stringify(doneB.graph.node_errors));
-  assert.equal(doneB.graph.node_sources?.build_catalog, "cache", "the same catalog comes from the shared cache");
-  assert.equal((doneB.graph.output?.build_catalog as JsonObject).manifest_obj_id, manifestId);
+  assert.equal(doneB.graph.node_sources?.pdf_catalog, "cache", "the same catalog comes from the shared cache");
+  assert.equal(understandResult(doneB.graph.output)[1].manifest_obj_id, manifestId);
   assert.equal(await getObject(manifestId), 403, "a run alone grants nothing before its output is delivered");
   const delivered = await rpcOk<{ delivery: { held: number; hold_error?: string | null } }>(
     second.rpc,
@@ -1871,12 +1994,14 @@ type DvInputs = {
   pdf: () => Promise<UploadedInput>;
   video: () => Promise<UploadedInput>;
   note: () => Promise<UploadedInput>;
+  docx: () => Promise<UploadedInput>;
   page: () => Promise<UploadedInput>;
 };
 
 function lazyInputs(zoneHost: string, sessionToken: string, runTag: string): DvInputs {
-  const cache: Partial<Record<"image" | "pdf" | "video" | "note" | "page", Promise<UploadedInput>>> = {};
-  const get = (key: "image" | "pdf" | "video" | "note" | "page", fixture: string) => () => {
+  type Key = "image" | "pdf" | "video" | "note" | "docx" | "page";
+  const cache: Partial<Record<Key, Promise<UploadedInput>>> = {};
+  const get = (key: Key, fixture: string) => () => {
     cache[key] ??= uploadInput(zoneHost, sessionToken, runTag, fixture);
     return cache[key]!;
   };
@@ -1885,6 +2010,7 @@ function lazyInputs(zoneHost: string, sessionToken: string, runTag: string): DvI
     pdf: get("pdf", "dv-doc.pdf"),
     video: get("video", "dv-video.mp4"),
     note: get("note", "dv-note.txt"),
+    docx: get("docx", "dv-note.docx"),
     page: get("page", "dv-page.html"),
   };
 }
@@ -1976,11 +2102,11 @@ async function runOneCase(args: {
         owner,
         runTag,
         reportDir,
-        pdf: await inputs.pdf(),
         zoneHost,
+        sessionToken,
       });
     } else if (caseId === "WF-DV-015") {
-      await runDocumentCacheCase({ workflowRpc, reportDir, note: await inputs.note() });
+      await runDocumentCacheCase({ workflowRpc, reportDir, docx: await inputs.docx() });
     } else if (caseId === "WF-DV-014") {
       await runMediaVideoNdnCase({
         workflowRpc,
@@ -1998,6 +2124,13 @@ async function runOneCase(args: {
         reportDir,
         image: await inputs.image(),
         zoneHost,
+      });
+    } else if (caseId === "WF-DV-018") {
+      await runUnderstandPathsCase({
+        workflowRpc,
+        reportDir,
+        note: await inputs.note(),
+        image: await inputs.image(),
       });
     } else if (caseId === "WF-DV-017") {
       await runPageRenderCase({

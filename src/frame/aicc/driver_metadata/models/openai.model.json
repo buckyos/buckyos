@@ -19,7 +19,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -40,7 +46,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-max",
@@ -57,7 +69,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -78,7 +96,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-mini",
@@ -95,7 +119,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-nano",
@@ -115,7 +145,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-nano",
@@ -133,7 +169,13 @@
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
         "max_context_tokens": 400000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-nano",
@@ -150,7 +192,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-mini",
@@ -168,7 +216,13 @@
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
         "max_context_tokens": 400000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-mini",
@@ -186,7 +240,13 @@
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
         "max_context_tokens": 1050000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-standard",
@@ -204,7 +264,13 @@
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
         "max_context_tokens": 1050000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-standard",
@@ -221,7 +287,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -242,7 +314,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -259,7 +337,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -278,7 +362,13 @@
         "document": true, "vision": true, "image_generation": true,
         "max_context_tokens": 1050000,
         "max_output_tokens": 128000,
-        "json_schema": true
+        "json_schema": true,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -296,7 +386,13 @@
         "streaming": true, "tool_call": true, "web_search": true, "reasoning": true,
         "document": true, "vision": true, "image_generation": true,
         "max_context_tokens": 1050000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-pro",
@@ -313,7 +409,13 @@
       "capabilities": {
         "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
         "reasoning": true, "document": true, "vision": true, "image_generation": true,
-        "max_context_tokens": 1050000, "max_output_tokens": 128000
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-max",
@@ -331,7 +433,13 @@
         "streaming": true, "tool_call": true, "json_schema": true, "reasoning": true,
         "document": true, "vision": true,
         "max_context_tokens": 400000,
-        "max_output_tokens": 128000
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
       },
       "llm": {
         "spec": "gpt-codex",

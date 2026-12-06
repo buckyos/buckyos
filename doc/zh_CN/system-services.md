@@ -134,7 +134,7 @@ repo-service 是 Zone 在 Content Network（内容的发布、收录与传播网
 
 workflow 是编排器：给它一个工作流定义（DSL 写成的模板）和输入，它创建一次 Run，按依赖逐步推进。具体能力通过适配器调用其他服务（如 `service::aicc.*`）；每个 Run 和它的步骤同步成 task-manager 里的一棵任务树，状态和错误以任务为准。
 
-服务内置只读的系统定义 `media.image`、`media.pdf`、`media.video`、`media.document`、`media.page`，把图片、PDF、视频、文档和网页转换成模型能读的页图、文字、关键帧和音轨，Agent 理解媒体文件时用的就是它们。结果按步骤缓存，同样的转换只做一次。
+服务内置只读的系统定义 `media.understand` 和 `media.page`。Agent 理解媒体文件时用的是 `media.understand`：它按要交给的模型判断这个文件，返回一个模型能收的文件（原文件、缩小的图片、转换格式的录音、转写文本、Office 文档转出的 PDF），或者一个文件夹（PDF 的分页文字和页图、分段转写的长录音、视频的语音文字和分段截图）。`media.page` 把网页转换成 PDF 或图片。结果按步骤缓存，同样的转换只做一次。
 
 workflow 还管理计划任务（`cron`、`once`、`run_every`）：每次触发，在计划的根任务下创建一个子任务，交给拥有该任务类型的服务执行；计划和触发记录都保存在 task-manager 里。
 

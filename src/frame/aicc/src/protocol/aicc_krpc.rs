@@ -82,6 +82,7 @@ const PASSED_FEATURES: &[&str] = &[
     buckyos_api::features::DOCUMENT,
     buckyos_api::features::IMAGE_GENERATION,
     buckyos_api::features::ASR,
+    buckyos_api::features::AUDIO_UNDERSTAND,
     buckyos_api::features::VIDEO_UNDERSTAND,
     "reasoning",
     "thinking_required",

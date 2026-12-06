@@ -679,9 +679,11 @@ impl WorkflowRpcHandler {
             "size".to_string(),
             file.get("size").cloned().unwrap_or(Value::from(0u64)),
         );
-        if let Some(name) = file.get("name").cloned() {
-            map.insert("name".to_string(), name);
-        }
+        // Always there, so a step can pass it on: empty when the object has none.
+        map.insert(
+            "name".to_string(),
+            file.get("name").cloned().filter(Value::is_string).unwrap_or_else(|| Value::String(String::new())),
+        );
         if let Some(output_schema) = trigger_output_schema(&definition.definition) {
             if let Err(err) = validate_json_schema(&output_schema, &input) {
                 return Ok(Err(WorkflowError::InvalidInput(err)));
@@ -934,6 +936,7 @@ impl WorkflowRpcHandler {
             "node_attempts": record.run.node_attempts,
             "human_waiting_nodes": record.run.human_waiting_nodes,
             "pending_thunks": record.run.pending_thunks,
+            "pending_calls": record.run.pending_calls,
             "metrics": record.run.metrics,
             "output": record.run.output,
             "deadline_at": record.run.deadline_at,

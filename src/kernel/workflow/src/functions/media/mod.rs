@@ -1,9 +1,12 @@
 //! `media.*` native functions (TODO T2a / T2b): capabilities, probe,
 //! fit_image, extract_pdf_text, render_pdf_pages, ocr_pages, extract_frames,
-//! extract_audio, to_pdf, build_catalog, page_to_pdf, page_snapshot. Tool
-//! requirements derived from the registrations are the host / paios baseline
-//! (TODO T2c, §2.5).
+//! extract_audio, to_pdf, build_catalog, page_to_pdf, page_snapshot, and for
+//! the `media.understand` entry definition (notepads/
+//! llm-understand-media-upgrade-todo.md U5/U6) plan, split_audio,
+//! transcode_audio, transcript, result and refuse. Tool requirements derived
+//! from the registrations are the host / paios baseline (TODO T2c, §2.5).
 
+pub mod audio;
 pub mod capabilities;
 pub mod catalog;
 pub mod document;
@@ -11,7 +14,9 @@ pub mod image;
 pub mod ocr;
 pub mod page;
 pub mod pdf;
+pub mod plan;
 pub mod probe;
+pub mod result;
 pub mod tools;
 pub mod video;
 
@@ -42,6 +47,17 @@ pub const TO_PDF: &str = "media.to_pdf";
 pub const BUILD_CATALOG: &str = "media.build_catalog";
 pub const PAGE_TO_PDF: &str = "media.page_to_pdf";
 pub const PAGE_SNAPSHOT: &str = "media.page_snapshot";
+pub const PLAN: &str = "media.plan";
+pub const SPLIT_AUDIO: &str = "media.split_audio";
+pub const TRANSCODE_AUDIO: &str = "media.transcode_audio";
+pub const TRANSCRIPT: &str = "media.transcript";
+pub const RESULT: &str = "media.result";
+pub const REFUSE: &str = "media.refuse";
+
+/// Error code of a step that will not take its input (an archive, a format
+/// nobody reads, a recording without sound, a definition's own refusal). The
+/// message is the reason; `llm_understand_media` passes it on and calls no model.
+pub const UNSUPPORTED_MEDIA: &str = "unsupported_media";
 
 pub const STDOUT_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -151,8 +167,8 @@ fn registrations() -> Vec<Registration> {
         },
         Registration {
             name: EXTRACT_FRAMES,
-            description: "Samples uniformly spaced frames of a video",
-            timeout: 600,
+            description: "Samples frames of a video, uniformly or a few in each time segment",
+            timeout: 1800,
             tools: video::ExtractFrames::TOOLS,
             object: video::extract_frames_function_object(),
             native: Arc::new(video::ExtractFrames),
@@ -180,6 +196,54 @@ fn registrations() -> Vec<Registration> {
             tools: &[],
             object: catalog::function_object(),
             native: Arc::new(catalog::BuildCatalog),
+        },
+        Registration {
+            name: PLAN,
+            description: "Probes an input exactly and decides how the media.understand definition handles it for the given model",
+            timeout: 120,
+            tools: &[],
+            object: plan::function_object(),
+            native: Arc::new(plan::Plan),
+        },
+        Registration {
+            name: SPLIT_AUDIO,
+            description: "Cuts the sound track of a recording or video into segments for speech recognition",
+            timeout: 1800,
+            tools: audio::SplitAudio::TOOLS,
+            object: audio::split_audio_function_object(),
+            native: Arc::new(audio::SplitAudio),
+        },
+        Registration {
+            name: TRANSCODE_AUDIO,
+            description: "Rewrites a recording in an audio format the model takes",
+            timeout: 1200,
+            tools: audio::TranscodeAudio::TOOLS,
+            object: audio::transcode_audio_function_object(),
+            native: Arc::new(audio::TranscodeAudio),
+        },
+        Registration {
+            name: TRANSCRIPT,
+            description: "Joins per-segment speech recognition into a timed transcript and judges whether it fits the model",
+            timeout: 120,
+            tools: &[],
+            object: audio::transcript_function_object(),
+            native: Arc::new(audio::Transcript),
+        },
+        Registration {
+            name: RESULT,
+            description: "Checks and returns the result of a media.understand path: a file or a folder",
+            timeout: 30,
+            tools: &[],
+            object: result::result_function_object(),
+            native: Arc::new(result::UnderstandResult),
+        },
+        Registration {
+            name: REFUSE,
+            description: "Ends a media.understand path: fails with unsupported_media and the reason",
+            timeout: 30,
+            tools: &[],
+            object: result::refuse_function_object(),
+            native: Arc::new(result::Refuse),
         },
         Registration {
             name: PAGE_TO_PDF,
@@ -227,8 +291,9 @@ pub struct ToolRequirement {
 /// Derives the baseline from the registrations: a tool appears once with
 /// every function that hard-requires it. `ffmpeg` is additionally an optional
 /// dependency of `media.fit_image` (non-decodable formats), `pdfinfo` of
-/// `media.to_pdf` (page count) and `tesseract` of `media.ocr_pages` (without
-/// it pages keep their text layer); those are listed under `used_by` too.
+/// `media.to_pdf` (page count), `tesseract` of `media.ocr_pages` (without
+/// it pages keep their text layer) and `ffprobe` / `pdfinfo` of `media.plan`
+/// (stream length, page count); those are listed under `used_by` too.
 pub fn media_tool_baseline() -> Vec<ToolRequirement> {
     let mut by_tool: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
     for reg in registrations() {
@@ -239,6 +304,9 @@ pub fn media_tool_baseline() -> Vec<ToolRequirement> {
     by_tool.entry(tools::FFMPEG).or_default().push(FIT_IMAGE);
     by_tool.entry(tools::PDFINFO).or_default().push(TO_PDF);
     by_tool.entry(tools::TESSERACT).or_default().push(OCR_PAGES);
+    for tool in plan::Plan::OPTIONAL_TOOLS {
+        by_tool.entry(tool).or_default().push(PLAN);
+    }
     by_tool
         .into_iter()
         .map(|(tool, mut used_by)| {
@@ -249,7 +317,7 @@ pub fn media_tool_baseline() -> Vec<ToolRequirement> {
                 tools::PDFTOTEXT => (Some("22.0"), "per-page PDF text extraction (poppler)"),
                 tools::PDFTOPPM => (Some("22.0"), "PDF page rendering to PNG (poppler)"),
                 tools::FFPROBE => (Some("6.0"), "video / audio stream probing"),
-                tools::FFMPEG => (Some("6.0"), "frame sampling, audio extraction, exotic image decoding (needs libmp3lame)"),
+                tools::FFMPEG => (Some("6.0"), "frame sampling, audio extraction and splitting, audio transcoding, exotic image decoding (needs libmp3lame)"),
                 tools::SOFFICE => (Some("7.0"), "office document to PDF conversion (headless LibreOffice with fonts and locale)"),
                 tools::TESSERACT => (Some("5.0"), "OCR of page images whose text layer is missing or garbled (with the common language data)"),
                 tools::PAGE_RENDER => (None, "HTML page to PDF / PNG rendering (ext-core: headless Chromium driven by playwright-core)"),
