@@ -3,6 +3,7 @@
  *   `# ` `## ` `### `  heading            `- ` `* ` `+ `  bullet list       `1. ` `1) `  ordered list
  *   `> `                quote              ``` `` + space / Enter → code block  `---`  divider
  *   `**a**` `__a__` strong   `*a*` `_a_` em   `~~a~~` strike   `` `a` `` code
+ *   `https://…` + space / Enter → link
  *
  * A rule fires on the character that completes it; Backspace right after undoes it and leaves the typed text
  * (the same contract as prosemirror-inputrules, written here to keep the dependency list as it is). Rules never
@@ -81,6 +82,35 @@ function divider(schema: Schema) {
   }
 }
 
+export function webAddresses(text: string): { start: number; end: number }[] {
+  const found: { start: number; end: number }[] = []
+  const count = (s: string, c: string) => s.split(c).length - 1
+  for (const match of text.matchAll(/https?:\/\/[^\s\p{Cc}<>"`\u2000-\u206f\u3000-\u303f\uff00-\uffff]*/gu)) {
+    const start = match.index ?? 0
+    if (/[A-Za-z0-9]$/.test(text.slice(0, start))) continue
+    let url = match[0]
+    for (;;) {
+      const last = url[url.length - 1]
+      if (".,;:!?'*_~".includes(last) || (last === ')' && count(url, '(') < count(url, ')')) || (last === ']' && count(url, '[') < count(url, ']'))) url = url.slice(0, -1)
+      else break
+    }
+    if (url.length > (url.startsWith('https') ? 8 : 7)) found.push({ start, end: start + url.length })
+  }
+  return found
+}
+
+function linkBefore(state: EditorState, pos: number): Transaction | null {
+  const link = state.schema.marks.link
+  if (!link || inCode(state, pos)) return null
+  const before = textBefore(state, pos)
+  const all = webAddresses(before)
+  const found = all[all.length - 1]
+  if (!found || /\s/.test(before.slice(found.end))) return null
+  const blockStart = pos - state.doc.resolve(pos).parentOffset
+  if (state.doc.rangeHasMark(blockStart + found.start, blockStart + found.end, link)) return null
+  return state.tr.addMark(blockStart + found.start, blockStart + found.end, link.create({ href: before.slice(found.start, found.end) }))
+}
+
 /** `(prefix)(open)(inner)(close)` at the end of the text before the caret, `close` just typed → `mark` on inner. */
 function markRule(view: EditorView, from: number, to: number, typed: string, before: string, pattern: RegExp, mark: MarkType): boolean {
   const match = pattern.exec(before + typed)
@@ -142,6 +172,14 @@ export function inputRulesPlugin(schema: Schema): Plugin {
           if (fence) return rule(setTextblock(code, { language: fence[1] }))
           if (/^(---|\*\*\*|___)$/.test(line) && $from.parentOffset === $from.parent.content.size) return rule(divider(schema))
         }
+        if (text === ' ' && to === from) {
+          const tr = linkBefore(state, from)
+          if (tr) {
+            tr.insertText(text, from)
+            view.dispatch(tr.setMeta(key, { transform: tr, from, to, text }))
+            return true
+          }
+        }
         if (text.length !== 1) return false
         if (text === '*' && markRule(view, from, to, text, before, /(^|[^*])(\*\*)([^*]+)\*\*$/, marks.strong)) return true
         if (text === '_' && markRule(view, from, to, text, before, /(^|[^_\w])(__)([^_]+)__$/, marks.strong)) return true
@@ -149,6 +187,12 @@ export function inputRulesPlugin(schema: Schema): Plugin {
         if (text === '_' && markRule(view, from, to, text, before, /(^|[^_\w])(_)([^_]+)_$/, marks.em)) return true
         if (text === '~' && markRule(view, from, to, text, before, /(^|[^~])(~~)([^~]+)~~$/, marks.strike)) return true
         if (text === '`' && markRule(view, from, to, text, before, /(^|[^`])(`)([^`]+)`$/, marks.code)) return true
+        return false
+      },
+      handleKeyDown(view, event) {
+        if (event.key !== 'Enter' || event.isComposing || view.composing || !view.state.selection.empty) return false
+        const tr = linkBefore(view.state, view.state.selection.from)
+        if (tr) view.dispatch(tr)
         return false
       },
     },

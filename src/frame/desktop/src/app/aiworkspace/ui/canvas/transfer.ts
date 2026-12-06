@@ -18,6 +18,7 @@ import type { WorkspaceStore } from '../../state/store'
 import { blockRegistry } from '../blocks/registry'
 import { controlRegistry } from '../controls/registry'
 import { randomId } from '../../api/ids'
+import { webAddresses } from '../../richtext/inputRules'
 
 /** The AI Workspace's object clip (registered in 剪贴板规范 §2.1). */
 export const CLIP_FORMAT = 'application/vnd.buckyos-aiws.clip+json'
@@ -97,7 +98,6 @@ export function selectionRepresentations(items: SelectionItem[]): TransferRepres
 /** The richtext schema's limits (`richtext.basic.v1.json`): a longer text is not made into one text Block. */
 const MAX_PARAGRAPHS = 5000
 const MAX_TEXT = 500_000
-const URL_IN_TEXT = /https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'’”]/g
 
 /** Pasted text as a rich text document: a paragraph per line, web addresses as links; null when it is too long. */
 export function textDocument(text: string): Record<string, unknown> | null {
@@ -106,11 +106,10 @@ export function textDocument(text: string): Record<string, unknown> | null {
   const inline = (line: string) => {
     const out: Record<string, unknown>[] = []
     let at = 0
-    for (const match of line.matchAll(URL_IN_TEXT)) {
-      const start = match.index ?? 0
+    for (const { start, end } of webAddresses(line)) {
       if (start > at) out.push({ type: 'text', text: line.slice(at, start) })
-      out.push({ type: 'text', text: match[0], marks: [{ type: 'link', attrs: { href: match[0] } }] })
-      at = start + match[0].length
+      out.push({ type: 'text', text: line.slice(start, end), marks: [{ type: 'link', attrs: { href: line.slice(start, end) } }] })
+      at = end
     }
     if (at < line.length) out.push({ type: 'text', text: line.slice(at) })
     return out

@@ -1410,7 +1410,7 @@ function __wbg_get_imports() {
             const ret = arg0.node;
             return ret;
         },
-        __wbg_now_706f66c85044efcf: function() {
+        __wbg_now_89b2b990dab18da0: function() {
             const ret = Date.now();
             return ret;
         },

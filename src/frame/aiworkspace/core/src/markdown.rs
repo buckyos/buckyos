@@ -4,7 +4,8 @@
 //!
 //! Links to other Workspace objects are written `[label](result:<name>)` / `[label](input:<name>)`
 //! (or any `scheme:target` the caller resolves) and become `object_link` nodes; unresolved
-//! links and disallowed URL schemes keep their text only. Block ids are `<prefix>-<n>`.
+//! links and disallowed URL schemes keep their text only; bare `http(s)://` addresses become
+//! links. Block ids are `<prefix>-<n>`.
 
 use crate::error::{WsError, WsResult};
 use crate::richtext;
@@ -363,9 +364,84 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
         doc.content.push(json!({ "type": "paragraph", "attrs": { "block_id": format!("{prefix}-1") } }));
     }
     let ast = json!({ "type": "doc", "content": doc.content });
-    let canon = richtext::canonicalize(&ast).map_err(|e| WsError::invalid_schema(format!("markdown conversion: {}", e.detail)))?;
+    let canonical = |ast: &Value| richtext::canonicalize(ast).map_err(|e| WsError::invalid_schema(format!("markdown conversion: {}", e.detail)));
+    let mut canon = canonical(&ast)?;
+    autolink(&mut canon, false);
+    let canon = canonical(&canon)?;
     richtext::validate_ast(&canon, &richtext::Limits::default())?;
     Ok(canon)
+}
+
+fn url_char(c: char) -> bool {
+    !(c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '`' | '\u{2000}'..='\u{206f}' | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffff}'))
+}
+
+fn web_addresses(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(i) = text[from..].find("http").map(|n| n + from) {
+        let rest = &text[i..];
+        let scheme = if rest.starts_with("https://") { 8 } else if rest.starts_with("http://") { 7 } else { 0 };
+        if scheme == 0 {
+            from = i + 4;
+            continue;
+        }
+        let body = text[i + scheme..].find(|c: char| !url_char(c)).map_or(text.len(), |n| i + scheme + n);
+        from = body.max(i + scheme);
+        if text[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let mut end = body;
+        loop {
+            let s = &text[i..end];
+            match s.chars().next_back() {
+                Some('.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~') => end -= 1,
+                Some(')') if s.matches('(').count() < s.matches(')').count() => end -= 1,
+                Some(']') if s.matches('[').count() < s.matches(']').count() => end -= 1,
+                _ => break,
+            }
+        }
+        if end > i + scheme {
+            found.push((i, end));
+        }
+    }
+    found
+}
+
+fn autolink(node: &mut Value, in_code: bool) {
+    let in_code = in_code || node["type"] == json!("code_block");
+    let Some(content) = node.get_mut("content").and_then(Value::as_array_mut) else { return };
+    let mut out = Vec::with_capacity(content.len());
+    for mut child in content.drain(..) {
+        let marks = child.get("marks").and_then(Value::as_array).cloned().unwrap_or_default();
+        let linkable = !in_code && child["type"] == json!("text") && !marks.iter().any(|m| m["type"] == json!("link") || m["type"] == json!("code"));
+        let text = if linkable { child["text"].as_str().unwrap_or("").to_string() } else { String::new() };
+        let ranges = web_addresses(&text);
+        if ranges.is_empty() {
+            autolink(&mut child, in_code);
+            out.push(child);
+            continue;
+        }
+        let piece = |s: &str, link: Option<&str>| {
+            let mut m = marks.clone();
+            if let Some(href) = link {
+                m.push(json!({ "type": "link", "attrs": { "href": href } }));
+            }
+            if m.is_empty() { json!({ "type": "text", "text": s }) } else { json!({ "type": "text", "text": s, "marks": m }) }
+        };
+        let mut at = 0;
+        for (start, end) in ranges {
+            if start > at {
+                out.push(piece(&text[at..start], None));
+            }
+            out.push(piece(&text[start..end], Some(&text[start..end])));
+            at = end;
+        }
+        if at < text.len() {
+            out.push(piece(&text[at..], None));
+        }
+    }
+    *content = out;
 }
 
 /// Plain Markdown of a document (headings, lists, quotes, code, tables) — what programs and
@@ -500,6 +576,33 @@ mod tests {
         let back = from_richtext(&ast);
         // i18n-exempt: see above
         assert!(back.contains("# 季度解读") && back.contains("| 月份 | 销售额 |") && back.contains("> 注意") && back.contains("```js"));
+    }
+
+    #[test]
+    fn bare_addresses_become_links() {
+        let md = "见 https://example.com/a_b?utm_source=x&y=1，详情。\n\n(https://en.wikipedia.org/wiki/Rust_(language)). **https://b.org/x** `https://c.org` [https://d.org](https://e.org) xhttps://f.org http:// <https://g.org>\n\n```\nhttps://h.org\n```\n";
+        let ast = to_richtext(md, "u", &none).unwrap();
+        let mut links: Vec<(String, String)> = Vec::new();
+        fn walk(n: &Value, out: &mut Vec<(String, String)>) {
+            if let Some(h) = n.get("marks").and_then(Value::as_array).and_then(|m| m.iter().find(|m| m["type"] == json!("link"))) {
+                out.push((n["text"].as_str().unwrap().to_string(), h["attrs"]["href"].as_str().unwrap().to_string()));
+            }
+            for c in n.get("content").and_then(Value::as_array).into_iter().flatten() {
+                walk(c, out);
+            }
+        }
+        walk(&ast, &mut links);
+        let pair = |t: &str, h: &str| (t.to_string(), h.to_string());
+        assert_eq!(links, [
+            pair("https://example.com/a_b?utm_source=x&y=1", "https://example.com/a_b?utm_source=x&y=1"),
+            pair("https://en.wikipedia.org/wiki/Rust_(language)", "https://en.wikipedia.org/wiki/Rust_(language)"),
+            pair("https://b.org/x", "https://b.org/x"),
+            pair("https://d.org", "https://e.org"),
+            pair("https://g.org", "https://g.org"),
+        ]);
+        let strong = &ast["content"][1]["content"].as_array().unwrap().iter().find(|n| n["text"] == json!("https://b.org/x")).unwrap()["marks"];
+        assert_eq!(strong.as_array().unwrap().len(), 2);
+        assert_eq!(to_richtext(&from_richtext(&ast), "u", &none).unwrap(), ast);
     }
 
     #[test]

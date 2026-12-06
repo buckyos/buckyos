@@ -26,12 +26,13 @@ import { consumeIntent, useEditorToolbar, useIntent, type Intent } from '../ui/b
 import { useFlowBlock } from '../ui/blocks/flowContext'
 import type { ToolbarItem } from '../ui/blocks/registry'
 import { registryEntries } from '../ui/canvas/catalog'
+import { textDocument } from '../ui/canvas/transfer'
 import { useAiwsText } from '../useAiwsText'
 import { blockIdAt, blockIdPlugin } from './blockId'
 import { RichTextCollab } from './collab'
 import { astPlainText, deleteDraft, listDrafts, type RichTextDraft } from './drafts'
 import { FormatBubble, MarkdownSourceEditor, SlashMenu, type SlashItem } from './EditorMenus'
-import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule } from './inputRules'
+import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule, webAddresses } from './inputRules'
 import { markdownCodec, type MdCodec } from './markdownSource'
 import { placeholderPlugin } from './placeholder'
 import { closeSlash, slashKey, slashPlugin, type SlashKey, type SlashState } from './slash'
@@ -299,11 +300,13 @@ function buildView(
       openLink({ openEntity: onOpenEntity }, link.getAttribute('href') ?? '')
       return true
     },
-    // Markdown pasted as plain text becomes formatted text (Shift+paste keeps it as typed)
+    // Markdown pasted as plain text becomes formatted text, web addresses links (Shift+paste keeps it as typed)
     clipboardTextParser: (text, $context, plain) => {
-      if (plain || $context.parent.type.spec.code || !looksLikeMarkdown(text)) return undefined as unknown as Slice
+      const markdown = looksLikeMarkdown(text)
+      if (plain || $context.parent.type.spec.code || (!markdown && webAddresses(text).length === 0)) return undefined as unknown as Slice
       try {
-        const nodes = extras.codec().parse(text.replace(/\r\n?/g, '\n')).map((json) => PMNode.fromJSON(schema, json))
+        const parsed = markdown ? extras.codec().parse(text.replace(/\r\n?/g, '\n')) : ((textDocument(text)?.content ?? []) as object[])
+        const nodes = parsed.map((json) => PMNode.fromJSON(schema, json))
         if (nodes.length === 0) return undefined as unknown as Slice
         return Slice.maxOpen(Fragment.fromArray(nodes))
       } catch {
