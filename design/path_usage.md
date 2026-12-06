@@ -61,9 +61,11 @@ Agent 容器另有两组只读 bind mount(普通 script 容器没有):
 /opt/buckyos/instance 用来保存容器运行期需要写入、但不应进入用户数据目录的内容,例如:
 
 - `/opt/buckyos/instance/pkg/`: package 工作副本
-- `/opt/buckyos/instance/cache/`: deno/uv/npm/pip 等依赖缓存 upper
-- `/opt/buckyos/instance/tools/bin`: App 私有 runtime bin 视图
-- `/opt/buckyos/instance/tools/<agent_id>/<session_id>`: OpenDAN Agent Session Exec Bin
+- `/opt/buckyos/instance/.sync/`: package 同步元数据
+- `/opt/buckyos/instance/{deno-cache,uv-cache,uv-python,npm-cache,npm-prefix,pip-cache}`: 依赖缓存(见下文)
+- `/opt/buckyos/instance/{media-catalog,browser}`: Agent 的长文档展开目录与常驻浏览器目录(见下文)
+
+OpenDAN 的 Bin 层不在实例卷里:Session Bin 是会话目录的 `.runtime/bin`,Agent Bin 是 AgentRootFS 的 `tools/`,见 [Agent RootFS](opendan/Agent%20RootFS.md) §6。
 
 /opt/buckyos/tools 是节点共享工具卷的只读视图,结构与宿主机 `$BUCKYOS_ROOT/tools` 相同。只有 node_daemon 的 reconciler 写它(`buckyos_api::ext_tools_install`),见 [PIKG 格式 §5.1](pikg/format.md):
 
@@ -73,7 +75,7 @@ Agent 容器另有两组只读 bind mount(普通 script 容器没有):
 - `tools/installs/<pkg_id>.json`: 安装事实(版本、摘要、来源 seed/desired、命令版本),Agent 从这里读
 - `tools/current.json`: 已激活版本总表
 - `tools/staging/`、`tools/journal.json`、`tools/.lock`: 安装过程用,校验与 smoke 通过才会进入 `versions/`
-- `tools/deno-cache`、`tools/uv-cache`: 种子镜像预热的缓存 lower(只有带种子镜像的节点有)
+- `tools/deno-cache`、`tools/uv-cache`: 种子镜像预热的缓存,容器首次启动时由 `entrypoint.sh` 复制进实例卷的依赖缓存(`cp -rn`,只有带种子镜像的节点有)
 - `tools/seed/`: 种子镜像带的 ext-core payload,解包后删除
 
 Agent 自己的工具缓存(`DENO_DIR`、`UV_CACHE_DIR`、`UV_PYTHON_INSTALL_DIR`、`NPM_CONFIG_CACHE`、`NPM_CONFIG_PREFIX`、`PIP_CACHE_DIR`,以及 `llm_understand_media` 展开长文档目录的 `LLM_UNDERSTAND_MEDIA_CATALOG_DIR`)不进 `tools/`,`HOME` 不改:
@@ -97,7 +99,7 @@ Agent 的常驻浏览器(Agent Service 的浏览器模块,见 [Agent Browser Pro
 
 应用不能把运行时生成物写入 `/opt/buckyos/tools`;需要写入且可执行的内容放到 `/opt/buckyos/instance`。
 `/home/$username/.local/share/$appid` 仍是 app 的永久 user/app data,host 上对应
-`$buckyos_root/data/home/$username/.local/share/$appid`,不用于承载 session-bin 或依赖缓存 upper。
+`$buckyos_root/data/home/$username/.local/share/$appid`,不用于承载依赖缓存。
 OpenDAN 的 AgentRootFS 独立放在 owner home 的 `agents/` 下，按 AgentId 隔离：
 `/home/$username/agents/$agent_id`。
 目录名是完整 AgentId（例如 `xiaobai.test.buckyos.io`），不使用含冒号的 `did:web:...` 或短名。

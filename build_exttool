@@ -36,8 +36,9 @@ usage() {
   cat <<'EOF'
 Usage: ./build_exttool [--push] [--prepare-context <dir>] [--image <name>] [--tag <tag>] [--arch <arch>]
 
-Builds the paios/exttool Docker image that seeds the `buckyos-exttool`
-named volume with:
+Builds the paios/exttool Docker image that seeds a node's `buckyos-tools`
+volume (on Linux a bind of $BUCKYOS_ROOT/tools) once, when node_daemon
+creates it, with:
   * pre-warmed uv and Deno caches
   * the ext-core payload of the architecture (src/tools/prepare_ext_tools.py)
   * optional baked tool packages (FreeCAD CLI, see FREECAD_APPIMAGE_URL_*)

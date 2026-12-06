@@ -1114,7 +1114,7 @@ pub trait AgentStateClient: Send + Sync {
 {
   "runtime_id": "rt-jarvis-default", "kind": "native | remote_node", "host": "did:dev:…", "provider": "opendan | app:<app_id>",
   "fs_view": { "agent_root": "/…/agents/jarvis", "workspace_root": "…/workspace", "extra": ["/…/app2"] },
-  "path_layers": ["<sid>/.runtime/bin", "<agent_root>/tools", "<instance>/tools/bin", "/opt/buckyos/tools/store"],
+  "path_layers": ["<sid>/.runtime/bin", "<agent_root>/tools", "$BUCKYOS_ROOT/tools/bin", "$BUCKYOS_ROOT/bin/agent-tools"],
   "capabilities": { "tools": { "git": "2.43", "node": "22" }, "network": true, "os": "linux" }
 }
 // .opendan_agent_session/binding.json（首次推进时写入，只写一次）

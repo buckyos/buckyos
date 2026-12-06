@@ -397,18 +397,41 @@ def update_files(install_all=False,config_group_name=None,edition=None):
 
     
 
-def _missing_paios_images(buckyos_root: Path) -> list[str]:
-    """paios images node_daemon needs but cannot find, in local image mode.
+TOOLS_VOLUME = "buckyos-tools"
+TOOLS_VOLUME_MARKER = ".buckyos-seeded"
+
+
+def _tools_volume_seeded(docker: str, buckyos_root: Path) -> bool:
+    """Whether node_daemon's tools volume already has its first content. The exttool image only seeds that volume when
+    node_daemon creates it, so from then on it is never used again (node_daemon paios_images::prepare_exttool).
+
+    On Linux the volume is a bind of $BUCKYOS_ROOT/tools (unless BUCKYOS_TOOLS_VOLUME=plain) and the marker is a file
+    here; elsewhere Docker runs in a VM and the volume existing is as close as we get without starting a container.
+    """
+    if platform.system() == "Linux" and os.environ.get("BUCKYOS_TOOLS_VOLUME") != "plain":
+        return (buckyos_root / "tools" / TOOLS_VOLUME_MARKER).is_file()
+    inspected = subprocess.run(
+        [docker, "volume", "inspect", TOOLS_VOLUME],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **_windows_subprocess_kwargs(),
+    )
+    return inspected.returncode == 0
+
+
+def _missing_paios_images(buckyos_root: Path) -> dict[str, str]:
+    """paios images node_daemon would use but cannot find, in local image mode: kind ("aios", "exttool") -> reference.
 
     Release installs pin the images in bin/paios-images/ and load them from the
     bundled tarballs; dev installs use <repo>:latest-<arch> from the local store
     (repo overridable in etc/devenv.json). node_daemon never pulls either.
+    The exttool image is not looked for once the tools volume is seeded.
     """
     if (buckyos_root / "bin" / "paios-images" / "paios_images.json").is_file():
-        return []
+        return {}
     docker = _find_command("docker")
     if docker is None:
-        return []
+        return {}
     arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
     repos = {"aios": "paios/aios", "exttool": "paios/exttool"}
     try:
@@ -420,8 +443,10 @@ def _missing_paios_images(buckyos_root: Path) -> list[str]:
             value = overrides.get(name)
             if isinstance(value, str) and value.strip():
                 repos[name] = value.strip()
-    missing = []
-    for repo in repos.values():
+    missing = {}
+    for kind, repo in repos.items():
+        if kind == "exttool" and _tools_volume_seeded(docker, buckyos_root):
+            continue
         reference = f"{repo}:latest-{arch}"
         inspected = subprocess.run(
             [docker, "image", "inspect", reference],
@@ -430,23 +455,33 @@ def _missing_paios_images(buckyos_root: Path) -> list[str]:
             **_windows_subprocess_kwargs(),
         )
         if inspected.returncode != 0:
-            missing.append(reference)
+            missing[kind] = reference
     return missing
 
 
 def _warn_missing_paios_images(buckyos_root: Path) -> None:
     missing = _missing_paios_images(buckyos_root)
-    if not missing:
-        return
-    print("")
-    print("!" * 72)
-    print("WARNING: paios images missing; Agents and script apps will fail to deploy.")
-    print("node_daemon does not pull them. Get them with one of:")
-    for reference in missing:
-        print(f"  docker pull {reference}")
-    print("  uv run build.py            (from the repository root; pre-pulls them)")
-    print("  ./build_aios --local-test  (build the worker image from local source)")
-    print("!" * 72)
+    worker = missing.get("aios")
+    if worker is not None:
+        print("")
+        print("!" * 72)
+        print(f"WARNING: worker image {worker} missing; Agents and script apps will fail to deploy.")
+        print("node_daemon does not pull it. Get it with one of:")
+        if worker.startswith("paios/"):
+            print(f"  docker pull {worker}")
+            print("  uv run build.py            (from the repository root; pre-pulls it)")
+        print("  ./build_aios --local-test  (build the worker image from local source)")
+        print("!" * 72)
+    seed = missing.get("exttool")
+    if seed is not None:
+        print("")
+        print(f"Note: seed image {seed} missing. The {TOOLS_VOLUME} volume is new and starts")
+        print("without the pre-warmed uv/Deno caches; ext-core and the other extension packages")
+        print("still install from bin/ext-tools. node_daemon seeds the volume only when it creates")
+        print("it, so to have the caches get the image before that happens:")
+        if seed.startswith("paios/"):
+            print(f"  docker pull {seed}")
+        print("  ./build_exttool --image local/exttool-test --arch <arch>  (then set \"exttool\" in etc/devenv.json)")
 
 
 MACOS_RUNTIME_EXECUTABLE = Path("bin", "node-daemon", "BuckyOS Runtime.app", "Contents", "MacOS", "node_daemon")

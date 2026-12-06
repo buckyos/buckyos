@@ -430,7 +430,7 @@ else
   append_cmd "$CONTAINERS_FILE" docker image inspect "${AIOS_IMAGE_REPO}:latest-aarch64"
   append_cmd "$CONTAINERS_FILE" docker image inspect "${AIOS_IMAGE_REPO}:latest-amd64"
 fi
-append_cmd "$CONTAINERS_FILE" docker volume ls --filter name=buckyos-exttool
+append_cmd "$CONTAINERS_FILE" docker volume ls --filter name=buckyos-tools --filter name=buckyos-exttool
 
 collect_recent_logs "$LOG_ROOT" "$NODE_LOG_FILE" '*node_daemon*' '*node-daemon*' 5
 collect_recent_logs "$AGENT_LOG_ROOT" "$AGENT_LOG_FILE" '*jarvis*' '*.log' 8

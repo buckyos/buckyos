@@ -466,19 +466,73 @@ class BuckyosStartEntrypointTests(unittest.TestCase):
             with (
                 patch.object(module, "_find_command", return_value="docker"),
                 patch.object(module.platform, "machine", return_value="x86_64"),
+                patch.object(module.platform, "system", return_value="Linux"),
+                patch.dict(module.os.environ, {}, clear=False),
                 patch.object(module.subprocess, "run", side_effect=fake_run),
             ):
-                self.assertEqual(module._missing_paios_images(root), ["paios/exttool:latest-amd64"])
+                module.os.environ.pop("BUCKYOS_TOOLS_VOLUME", None)
+                self.assertEqual(module._missing_paios_images(root), {"exttool": "paios/exttool:latest-amd64"})
                 self.assertEqual(inspected, ["local/aios-test:latest-amd64", "paios/exttool:latest-amd64"])
+
+                # The seed image only matters while the tools volume is new.
+                (root / "tools").mkdir()
+                (root / "tools" / ".buckyos-seeded").touch()
+                inspected.clear()
+                self.assertEqual(module._missing_paios_images(root), {})
+                self.assertEqual(inspected, ["local/aios-test:latest-amd64"])
 
                 (root / "bin" / "paios-images").mkdir(parents=True)
                 (root / "bin" / "paios-images" / "paios_images.json").write_text("{}", encoding="utf-8")
                 inspected.clear()
-                self.assertEqual(module._missing_paios_images(root), [])
+                self.assertEqual(module._missing_paios_images(root), {})
                 self.assertEqual(inspected, [])
 
             with patch.object(module, "_find_command", return_value=None):
-                self.assertEqual(module._missing_paios_images(Path(temporary) / "missing"), [])
+                self.assertEqual(module._missing_paios_images(Path(temporary) / "missing"), {})
+
+    def test_tools_volume_seeded_asks_docker_where_the_volume_is_not_this_root(self) -> None:
+        module = _load_start_script()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tools").mkdir()
+            (root / "tools" / ".buckyos-seeded").touch()
+            calls = []
+
+            def fake_run(args, **kwargs):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 1)
+
+            with patch.object(module.subprocess, "run", side_effect=fake_run):
+                with patch.object(module.platform, "system", return_value="Darwin"):
+                    self.assertFalse(module._tools_volume_seeded("docker", root))
+                with (
+                    patch.object(module.platform, "system", return_value="Linux"),
+                    patch.dict(module.os.environ, {"BUCKYOS_TOOLS_VOLUME": "plain"}),
+                ):
+                    self.assertFalse(module._tools_volume_seeded("docker", root))
+            self.assertEqual(calls, [["docker", "volume", "inspect", "buckyos-tools"]] * 2)
+
+    def test_missing_seed_image_is_a_note_not_a_deploy_warning(self) -> None:
+        module = _load_start_script()
+        cases = {
+            "seed only": {"exttool": "paios/exttool:latest-amd64"},
+            "worker": {"aios": "local/aios-test:latest-amd64"},
+        }
+        for name, missing in cases.items():
+            with self.subTest(name), patch.object(module, "_missing_paios_images", return_value=missing):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    module._warn_missing_paios_images(Path("/nonexistent"))
+                text = output.getvalue()
+                if "aios" in missing:
+                    self.assertIn("fail to deploy", text)
+                    # A local override is built, not pulled.
+                    self.assertNotIn("docker pull", text)
+                    self.assertIn("./build_aios --local-test", text)
+                else:
+                    self.assertNotIn("fail to deploy", text)
+                    self.assertIn("Note: seed image paios/exttool:latest-amd64 missing", text)
+                    self.assertIn("docker pull paios/exttool:latest-amd64", text)
 
 
 class BuckyosStartExtToolsSeedTests(unittest.TestCase):

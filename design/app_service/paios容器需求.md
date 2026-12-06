@@ -509,11 +509,11 @@ OpenDAN 必须被纳入统一 App 模型，而不是继续维持独立特例：
   source: /mnt/buckyos/bin/$APP_ID/ (只读挂载)
   init: 首次启动 copy-on-init
 
-### 工具层
-- /opt/buckyos/tools/store/      # 全局只读,所有 App 共享
-- /opt/buckyos/tools/bin/        # 按本 App 授权渲染的 symlink，创建App私有卷是构造
-- /opt/buckyos/tools/deno-cache/ # OverlayFS lower
-- /opt/buckyos/tools/uv-cache/   # OverlayFS lower
+### 工具层(节点工具卷 buckyos-tools,只读+可执行,Linux 上就是宿主的 $BUCKYOS_ROOT/tools)
+- /opt/buckyos/tools/bin/        # 已启用扩展包的 launcher,入口脚本前置到 PATH;所有 App 看到同一组
+- /opt/buckyos/tools/store/      # 扩展包当前版本的指针
+- /opt/buckyos/tools/deno-cache/ # 预热缓存,容器首次启动时复制进实例卷
+- /opt/buckyos/tools/uv-cache/   # 同上
 
 ### 数据层
 - /opt/buckyos/data/home/$userid/.local/share/$appid/             # 本 App 结构化数据,noexec
@@ -522,24 +522,24 @@ OpenDAN 必须被纳入统一 App 模型，而不是继续维持独立特例：
 - /mnt/$node_id/                 # 特定设备的host fs数据(按授权)
 
 ### Agent 工具层(继承 App 视图,增加 session 层)
-- /opt/buckyos/tools/$agentid/$sessionid/    # session-bin, 读写可执行
+- <agent_root>/sessions/$sessionid/.runtime/bin/    # Session Bin,宿主生成的 tombstone 和会话 helper,可执行
+- <agent_root>/tools/                               # Agent Bin
 
+PATH 顺序:Session Bin、Agent Bin、`/opt/buckyos/tools/bin`、`/opt/buckyos/bin/agent-tools`,见 [Agent RootFS](../opendan/Agent%20RootFS.md) §6。
 
 ### Agent Root (数据层，和App语义不同)
-- /opt/buckyos/data/home/$userid/.local/share/$agentid/            
-  ├── sessions/$SESSION_ID/      # ssession 交付物
+- /opt/buckyos/data/home/$userid/agents/$agentid/
+  ├── sessions/$SESSION_ID/      # session 数据与交付物(含 .runtime/bin)
+  ├── tools/                     # Agent Bin
   ├── memory/                    # 跨 session 记忆
-  └── skills/                    # 通用技能
-
-和现有实现对比，主要是修改了sessions/<id>/.tool 的位置
+  └── cmd_skills/ plan_skills/ goal_skills/  # 手册
 
 ### 权限矩阵
 | 卷                      | 读 | 写 | 执行 |
 |-------------------------|----|----|------|
 | PKG_DIR                 | ✓  | ✓  | ✓    |
-| tools/store             | ✓  | ✗  | ✓    |
-| tools/bin (App)         | ✓  | ✗  | ✓    |
-| tools/$sessionid(Agent) | ✓  | ✓  | ✓    |
+| tools/ (节点工具卷)      | ✓  | ✗  | ✓    |
+| Agent RootFS(含 Session Bin、Agent Bin) | ✓ | ✓ | ✓ |
 | data/                   | ✓  | ✓  | ✗    |
 | /mnt/<zone>             | ✓  | ✓* | ✗    |
 

@@ -2,6 +2,8 @@
 
 > 2026-10-10 H4 已替代本文历史 END / 隐式 report-only 完成描述：Behavior 用 `<report end="true">`，工具用 `report(..., is_end=true)`；同次结束决策不带动作或非空调度。当前完成策略、持久提交与恢复以 [Session Directory Protocol](<protocol/Session Directory Protocol.md>) 和 [Agent Actions](<../llm_context/Agent Actions.md>) 为准。
 
+> 2026-12-05 本文 §1.5、§2 的 4 层 bin、渲染出的执行视图（`.render_plan.json`、`/opt/buckyos/tools/$aid/$sid`）和 Session `./tools/` 声明都已不是现状。当前只有三层，PATH 依次是 Session Bin `<sid>/.runtime/bin`（宿主生成的墓碑和会话 helper）、Agent Bin `<agent_root>/tools`、System Bin `$BUCKYOS_ROOT/tools/bin`（扩展包的 launcher，在节点工具卷 `buckyos-tools` 里）和 `bin/agent-tools`；`tools/store` 是扩展包版本的指针，不进 PATH；没有 Runtime Bin。以 [Agent RootFS](<Agent RootFS.md>) §6 和 [Session Directory Protocol](<protocol/Session Directory Protocol.md>) §9 为准。
+
 > 重构目标：把 opendan 从「自己写 Agent Loop / Behavior 解析 / step 记录」改造成
 > 「**只负责构造正确的 LLMContextRequest + 正确的 LLMContextDeps，调度 LLMContext.run() / resume()，并消化 Outcome**」。
 >
@@ -319,6 +321,8 @@ render plan 由两类输入合成：
 
 ### 1.5.4 容器挂载与路径
 
+> 历史设计，已不是现状，见文首 2026-12-05 的说明。
+
 | 卷 | 宿主机源 | 容器内路径 | 权限 |
 |----|---------|----------|------|
 | Instance Volume | `/opt/buckyos/data/home/$uid/.local/share/$aid/` | 同源路径（透传） | rwx（容器用户） |
@@ -393,6 +397,8 @@ render plan 由两类输入合成：
 对 waist 暴露统一的 `ToolManager` 接口。`tool_policy.whitelist` 在 behavior 切换时控制可见子集（不重新合成，只 gate）。
 
 **4 层 bin 的物理路径契约**（来自 [paios 容器需求.md §9](paios容器需求.md)）：
+
+> 历史设计，已不是现状，见文首 2026-12-05 的说明。
 
 | 层 | 路径 | 权限 | 承载 | 持久化 |
 |----|------|------|------|--------|

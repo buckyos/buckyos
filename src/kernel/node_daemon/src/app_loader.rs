@@ -1477,7 +1477,7 @@ impl AppLoader {
 
     async fn start_host_script(&self) -> Result<()> {
         // Mirror start_agent: re-run deploy so the worker image, pkg install
-        // and the shared buckyos-exttool volume are all guaranteed before
+        // and the shared buckyos-tools volume are all guaranteed before
         // we hand off to run_worker_container. Without this, a host-script
         // app whose very first start happened before the exttool volume was
         // seeded (e.g. the image pull lost the race with another app's
@@ -2091,13 +2091,13 @@ impl AppLoader {
             instance_volume, WORKER_CONTAINER_INSTANCE_VOLUME_ROOT
         ));
 
-        // Shared ExtTool Volume — one per ExtTool image id, seeded during
-        // deploy from paios/exttool (pre-warmed uv/deno caches, optional tool
-        // packages) and mounted read-only per the §9 permission matrix; new
-        // tool packages are installed by the control plane, not by apps.
+        // The node's tools volume (buckyos-tools; on Linux a bind of
+        // $BUCKYOS_ROOT/tools), seeded once from paios/exttool when it is
+        // created and mounted read-only per the §9 permission matrix;
+        // extension packages are installed by node_daemon's reconciler, not
+        // by apps.
         //
-        // When ExtTool is unavailable the volume is absent and we skip the
-        // mount. The Worker image bakes a minimal /opt/buckyos/tools layout of
+        // When the volume does not exist we skip the mount. The Worker image bakes a minimal /opt/buckyos/tools layout of
         // its own and entrypoint.sh no-ops without a tool cache, so apps that
         // don't exercise baked tools still start.
         if let Some(volume) = exttool_volume.as_ref() {

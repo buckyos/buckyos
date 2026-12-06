@@ -225,19 +225,14 @@ library,publish,home,cache,var,storage,local,tmp,logs
 - BUCKYOS_ROOT基本固定到/opt/buckyos ，所以app总是可以在  /opt/buckyos/bin/$APP_ID 目录下看到自己的PKG_DIR(有读写权限)
     - 原始目录不可写，在 /mnt/buckyos/pkg, 初始化私有卷时复制过去（这是一个固定的启动脚本）
 - 每个 App/Agent 都有一个自己的 Instance Volume,容器内挂载到 /opt/buckyos/instance,读写+可执行,不属于 user_data
-  - 典型用途: PKG_DIR 工作副本、运行时依赖缓存、App 私有可执行视图、Agent session-bin
+  - 典型用途: PKG_DIR 工作副本、运行时依赖缓存、Agent 的浏览器目录和长文档展开目录
   - 该卷随 app instance 生命周期管理,不映射到 cyfs://home,也不作为用户个人数据备份入口
-- BuckyOS ExtTools 作为节点共享卷只读+可执行挂载到 /opt/buckyos/tools
-  - App/Agent 不允许写 /opt/buckyos/tools
-  - 系统工具入口约定为 /opt/buckyos/tools/store
-- /opt/buckyos/instance/tools/bin 每 App 一份,由 AppService 启动时根据
-  该 App 的 tool 授权清单渲染 symlink 到 /opt/buckyos/tools/store,挂载为可读+可执行
-  (App 内部可重建,修改通过控制平面的授权变更触发重新渲染)
-- ExtTools 卷里可能会包含固化好的deno-cache和uv-cache,减少磁盘占用
-  - lowerdir: /opt/buckyos/tools/deno-cache (ExtTools 卷,全局只读)
-  - upperdir: /opt/buckyos/instance/cache/deno (App 私有,记录本 App 新增的依赖)
-  - merged:   $DENO_DIR (容器内 deno 实际使用的路径)
-  - UV也使用同样的模式  /opt/buckyos/tools/uv-cache
+- 节点工具卷 buckyos-tools 只读+可执行挂载到 /opt/buckyos/tools(Linux 上就是宿主的 $BUCKYOS_ROOT/tools),内容是节点装好的扩展包
+  - App/Agent 不允许写 /opt/buckyos/tools,只有 node_daemon 的 reconciler 写它
+  - 工具入口是 /opt/buckyos/tools/bin(扩展包的 launcher),入口脚本把它前置到 PATH;tools/store/<pkg> 是指向当前版本的指针
+  - 不按 App 渲染私有工具视图,所有容器看到同一组已启用的扩展包
+- 工具卷里可能带种子镜像预热的 deno-cache 和 uv-cache
+  - 容器首次启动时由 entrypoint.sh 复制(cp -rn)进实例卷的 /opt/buckyos/instance/{deno-cache,uv-cache},之后本 App 新增的依赖只写实例卷
 - 根据用户的授权，选择性挂载 （buckyos filebrowser相同视图)
   - 在 /home/$userid/ 目录下看到授权后的 buckyos 用户数据
   - 在 /opt/buckyos/storage/ 目录下看到named store的原始数据（
@@ -247,9 +242,8 @@ library,publish,home,cache,var,storage,local,tmp,logs
     
 
 ## Agent容器内文件系统视图 （分离数据和可执行文件)
-- Agent RootFS 在 app_data 目录下,容器内为 /home/$userid/.local/share/$agentid,host 上对应 $BUCKYOS_ROOT/data/home/$userid/.local/share/$agentid.通常是session data和交付记录.读写权限,不作为可执行层使用
-- Agent 的 session-bin 属于 Agent 所在 App 的 Instance Volume
-  渲染到 /opt/buckyos/instance/tools/$agent_id/$session_id/, 里面都是符号链接或 tombstone。有读写权限,可执行
+- Agent RootFS 容器内为 /opt/buckyos/data/home/$userid/agents/$agentid,host 上对应 $BUCKYOS_ROOT/data/home/$userid/agents/$agentid。session data、交付记录、手册都在这里,读写权限
+- Agent 的 Bin 层也在 Agent RootFS 里:Session Bin 是 sessions/$session_id/.runtime/bin(宿主生成的 tombstone 和会话 helper),Agent Bin 是 tools/,见 opendan/Agent RootFS.md §6
 - Agent通过工具 exec_on("nodeid",cmdline) 在任意zone内设备上运行命令（或则是标准的ssh命令，还可以解决文件传输的问题)
 
 
@@ -269,14 +263,13 @@ library,publish,home,cache,var,storage,local,tmp,logs
 
 ### Instance 层
 - /opt/buckyos/instance/         # 每 App 私有 Docker volume,读写+可执行,非 user_data
-- /opt/buckyos/instance/cache/   # 本 App 运行时依赖缓存 upper
-- /opt/buckyos/instance/tools/   # 本 App 可写可执行工具视图
+- /opt/buckyos/instance/{deno-cache,uv-cache,uv-python,npm-cache,npm-prefix,pip-cache}/  # 本 App 运行时依赖缓存
 
-### 工具层
-- /opt/buckyos/tools/store/      # ExtTool 全局只读,所有 App 共享
-- /opt/buckyos/instance/tools/bin/ # 按本 App 授权渲染的 symlink,由 App 私有卷承载
-- /opt/buckyos/tools/deno-cache/ # OverlayFS lower
-- /opt/buckyos/tools/uv-cache/   # OverlayFS lower
+### 工具层(节点工具卷 buckyos-tools,只读)
+- /opt/buckyos/tools/bin/        # 扩展包的 launcher,在 PATH 上
+- /opt/buckyos/tools/store/      # 扩展包当前版本的指针
+- /opt/buckyos/tools/deno-cache/ # 预热缓存,首次启动复制进实例卷
+- /opt/buckyos/tools/uv-cache/   # 同上
 
 ### 数据层
 - /home/$userid/.local/share/$appid/                              # 本 App 结构化数据,noexec
@@ -289,24 +282,25 @@ library,publish,home,cache,var,storage,local,tmp,logs
 (继承 App 视图,增加 session 层)
 
 ### Agent 工具层(扩展)
-- /opt/buckyos/instance/tools/$agentid/$sessionid/    # session-bin, 读写可执行
+- <agent_root>/sessions/$sessionid/.runtime/bin/    # Session Bin,宿主生成,可执行
+- <agent_root>/tools/                               # Agent Bin
 
 
 ### Agent Root (数据层，和App语义不同)
-- /home/$userid/.local/share/$agentid/
-  source: $BUCKYOS_ROOT/data/home/$userid/.local/share/$agentid/
-  ├── sessions/$SESSION_ID/      # ssession 交付物
+- /opt/buckyos/data/home/$userid/agents/$agentid/
+  source: $BUCKYOS_ROOT/data/home/$userid/agents/$agentid/
+  ├── sessions/$SESSION_ID/      # session 数据与交付物(含 .runtime/bin)
+  ├── tools/                     # Agent Bin
   ├── memory/                    # 跨 session 记忆
-  └── skills/                    # 通用技能
+  └── cmd_skills/ plan_skills/ goal_skills/  # 手册
 
 
 ## 权限矩阵
 | 卷                      | 读 | 写 | 执行 |
 |-------------------------|----|----|------|
 | PKG_DIR                 | ✓  | ✓  | ✓    |
-| ExtTool tools/store     | ✓  | ✗  | ✓    |
+| tools/ (节点工具卷)      | ✓  | ✗  | ✓    |
 | instance/               | ✓  | ✓  | ✓    |
-| instance/tools/bin (App)| ✓  | ✓  | ✓    |
-| instance/tools/$agentid/$sessionid(Agent) | ✓ | ✓ | ✓ |
+| Agent RootFS(含 Session Bin、Agent Bin) | ✓ | ✓ | ✓ |
 | app data/               | ✓  | ✓  | ✗    |
 | /mnt/<zone>             | ✓  | ✓* | ✗    |

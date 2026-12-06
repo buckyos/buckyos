@@ -50,7 +50,7 @@
 | Session 类 | 🟨 偶尔 | `[session.<class>]` | `<agent_root>/agent.toml` |
 | Behavior（业务） | 🟥 经常 | 每 behavior 一份 | `<agent_root>/behaviors/<name>.toml` 或 `<name>/behavior.toml` |
 | Tool plan | 🟥 经常 | 策略文件 | `<agent_root>/tool_plans/<plan>.toml` |
-| Skills / Tools 声明 | 🟥 经常 | 见 §6 4 层 Bin | `<agent_root>/tools/` / `<agent_root>/skills/` |
+| Skills / Tools 声明 | 🟥 经常 | 见 §6 Bin 分层 | `<agent_root>/tools/` / `<agent_root>/skills/` |
 
 **改谁查这一张表，不要靠记忆。**
 
@@ -93,11 +93,9 @@
 
 **仍然有效的硬约束**（与当前实现一致，不变）：
 
-- AgentRootFS 内禁止任何二进制可执行文件（ELF / Mach-O / PE / `.so` / `.dylib` / `.dll`），通过 4 层
-  Bin 的执行视图来承载二进制。
-- `sessions/<id>/` 内不放 `./bin/`，执行视图渲染到 App Instance Volume 下的
-  `<instance_volume>/tools/<agent_id>/<session_id>/`。Docker 正式环境中通常是
-  `/opt/buckyos/instance/tools/<agent_id>/<session_id>/`。
+- AgentRootFS 内禁止 Agent 自己放二进制可执行文件（ELF / Mach-O / PE / `.so` / `.dylib` / `.dll`），二进制由
+  System Bin（扩展包、标准命令入口）提供。宿主生成的 `.runtime/bin` 不在此列（Windows 上会话 helper 是程序的硬链接或副本）。
+- 会话的执行视图是 `sessions/<id>/.runtime/bin`，由宿主装配（§6.2），不再渲染到实例卷。
 - 路径解析单一来源 [`paths.rs`](../../src/frame/opendan/src/paths.rs)，禁止"候选 key 列表 + 祖先扫描"。
 
 **新增约束**：
@@ -426,33 +424,33 @@ behavior 永远是"已经决定推理，正在准备这一轮"的状态。
 
 ---
 
-## 6. 4 层 Bin / Tool Plan（保留现有契约，简述）
+## 6. 3 层 Bin / Tool Plan（保留现有契约，简述）
 
-完整描述见原 §3。本节只复述硬约束，方便单文件阅读。
+完整描述见 [Session Directory Protocol](protocol/Session%20Directory%20Protocol.md) §9 和 [OpenDAN Agent-Session-Runtime](OpenDAN%20Agent-Session-Runtime.md) §2.4、§3，路径装配在 `src/frame/lib_opendan/src/runtime/mod.rs`（`open_session_env`）。本节只复述硬约束，方便单文件阅读。
 
-| 层 | 物理路径 | 持久化 |
-|---|---|---|
-| System Bin | `<buckyos_root>/tools/store/` | ExtTool 共享只读卷 |
-| Runtime Bin | `<instance_volume>/tools/bin/` | App Instance Volume |
-| Agent Bin | `<agent_root>/tools/` | AgentRootFS 持久化 |
-| Session Bin 声明 | `<agent_root>/sessions/<sid>/tools/` | AgentRootFS 持久化 |
-| Session Bin 执行视图 | `<instance_volume>/tools/<agent_id>/<sid>/` | App Instance Volume |
+| 层 | 物理路径 | 内容 | 持久化 |
+|---|---|---|---|
+| Session Bin | `<session_dir>/.runtime/bin/`（会话目录默认是 `<agent_root>/sessions/<sid>/`） | tool plan 墓碑、会话 helper（`agent-session` 等）、`.manifest.json` | 随会话目录；每次推进按期望集合幂等重写 |
+| Agent Bin | `<agent_root>/tools/` | Agent 自己的命令 | AgentRootFS 持久化 |
+| System Bin | `<buckyos_root>/tools/bin/`、`<buckyos_root>/bin/agent-tools/` | 扩展包的 launcher；标准 Agent 命令的入口 | `tools/bin` 在节点工具卷 `buckyos-tools`（只读）；`agent-tools` 随 Worker 镜像 / 安装包 |
 
 Docker 正式环境中:
 
 - `<buckyos_root>` 固定为 `/opt/buckyos`。
-- `<instance_volume>` 来自 `BUCKYOS_INSTANCE_VOLUME`,当前 worker 容器内为 `/opt/buckyos/instance`。
-- `/opt/buckyos/tools` 是 `buckyos-exttool` 共享只读卷。OpenDAN 只能读取其中的 `store/`、预热 cache 等内容,不能在该目录下创建 session-bin。
-- Runtime Bin 和 Session Bin 都必须落在 `/opt/buckyos/instance/tools/...`,避免写入只读 ExtTool 卷。
+- `<agent_root>` 是 `/opt/buckyos/data/home/<owner>/agents/<agent_id>`,和宿主的 `$BUCKYOS_ROOT/data/home/<owner>/agents/<agent_id>` 是同一份。Session Bin、Agent Bin 都在它下面。
+- `/opt/buckyos/tools` 是节点工具卷 `buckyos-tools` 的只读挂载,Linux 上它就是宿主的 `$BUCKYOS_ROOT/tools`(见 `design/path_usage.md`)。OpenDAN 只读取其中的 `bin/`,不往里写。
+- 实例卷 `/opt/buckyos/instance` 只放包工作副本、依赖缓存、浏览器目录这类运行期内容,不承载任何 Bin 层。
+- 节点 runtime(`node_executor`)的 Session 不带这三层,命令只来自节点自己的 PATH。
 
 ### 6.1 PATH overlay
 ```
-PATH = SessionExecBin : AgentBin : RuntimeBin : SystemBin : <inherited>
+PATH = SessionBin : AgentBin : SystemBin(tools/bin : bin/agent-tools) : <inherited>
 ```
+容器里 `<inherited>` 的最前面还有入口脚本前置的 `/opt/buckyos/tools/bin`。
 
-### 6.2 Session `./tools/` 硬约束
-- 只放文本（脚本源码、`tool.toml`、prompts、schema），禁止二进制。
-- 单文件建议 ≤ 64 KB，整目录文件数建议 ≤ 几百（hot path，每次 `shell` 起手要做 mtime 同步）。
+### 6.2 Session Bin 只由宿主装配
+- `.runtime/bin` 的内容由 libopendan 按期望集合生成，`.manifest.json` 最后写；核验不过不推理，下次推进修复。Agent 不往里放东西。
+- 原先的 Session `./tools/` 声明目录已经取消：Agent 自己的命令放 Agent Bin；skill 是纯文本，要带命令就做成扩展包（`app_type = ext_tools`）。
 
 ### 6.3 Tool Plan
 位置：`<agent_root>/tool_plans/<plan>.toml`；schema 与渲染时机不变。
@@ -537,13 +535,13 @@ process-chain DSL 时就尾大不掉。要么不要，要么一次性全要。
   临时挂载）允许纯 Linux 形态。
 - **`agent_root` 来源**：`opendan` 启动 BuckyOS AppService runtime 后，用 runtime 解析出的
   `app_id` / `owner_id` 调 `get_buckyos_app_data_dir(app_id, owner_id)` 取得当前 app 数据目录。
-- **Docker 中的 `agent_root`**：容器内为 `/home/<owner>/.local/share/<agent_id>`,host 侧对应
-  `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<agent_id>`。它是 AgentRootFS/user app data,不承载
-  session-bin。
-- **Docker 中的可写执行层**：`BUCKYOS_INSTANCE_VOLUME=/opt/buckyos/instance`,OpenDAN 的 Runtime Bin 和
-  Session Exec Bin 都渲染到 `/opt/buckyos/instance/tools/...`。
-- **Docker 中的 ExtTool 层**：`BUCKYOS_EXTTOOL_DIR=/opt/buckyos/tools`,由 `buckyos-exttool` 共享只读卷提供,
-  OpenDAN 只把 `/opt/buckyos/tools/store` 作为 System Bin 读取。
+- **Docker 中的 `agent_root`**：容器内为 `/opt/buckyos/data/home/<owner>/agents/<agent_id>`,host 侧对应
+  `$BUCKYOS_ROOT/data/home/<owner>/agents/<agent_id>`。Session Bin(`sessions/<sid>/.runtime/bin`)和
+  Agent Bin(`tools/`)都在它下面。
+- **Docker 中的实例卷**：`BUCKYOS_INSTANCE_VOLUME=/opt/buckyos/instance`,放包工作副本、依赖缓存、浏览器目录,
+  不承载 Bin 层。
+- **Docker 中的 ExtTool 层**：`BUCKYOS_EXTTOOL_DIR=/opt/buckyos/tools`,由节点工具卷 `buckyos-tools` 只读提供
+  (Linux 上就是 `$BUCKYOS_ROOT/tools`),OpenDAN 把 `/opt/buckyos/tools/bin` 作为 System Bin 读取。
 - **COW 由容器内 OverlayFS 实现**：`OverlayFS(Package[RO], Data[RW])`，host 不做 overlay 生命周期。
 - **`opendan` 进程不理解 Docker**，只消费 BuckyOS runtime 解析出的 app 数据目录。
 

@@ -61,7 +61,7 @@ behavior 上提到 session class。这些不是字段重命名,是责任层重�
 | Dispatcher(事件 → Session) | 🟦 极少 | `[dispatch]` `[[dispatch.rule]]` | `<agent_root>/agent.toml` |
 | Session 类 | 🟨 偶尔 | `[session.<class>]` | `<agent_root>/agent.toml` |
 | Behavior(业务) | 🟥 经常 | 每 behavior 一份单文件 | `<agent_root>/behaviors/<name>.toml` |
-| Skills / Tools 声明 | 🟥 经常 | 见 §6 4 层 Bin | `<agent_root>/tools/` / `<agent_root>/skills/` |
+| Skills / Tools 声明 | 🟥 经常 | 见 §6 Bin 分层 | `<agent_root>/tools/` / `<agent_root>/skills/` |
 
 **改谁查这一张表,不要靠记忆。**
 
@@ -105,9 +105,9 @@ behavior 上提到 session class。这些不是字段重命名,是责任层重�
 
 **仍然有效的硬约束**(与当前实现一致,不变):
 
-- AgentRootFS 内禁止任何二进制可执行文件(ELF / Mach-O / PE / `.so` / `.dylib` / `.dll`),通过 4 层
-  Bin 的执行视图来承载二进制。
-- `sessions/<id>/` 内不放 `./bin/`,执行视图渲染到容器临时目录 `<buckyos_root>/tools/<agent_id>/<session_id>/`。
+- AgentRootFS 内禁止 Agent 自己放二进制可执行文件(ELF / Mach-O / PE / `.so` / `.dylib` / `.dll`),二进制由
+  System Bin(扩展包、标准命令入口)提供。
+- 会话的执行视图是 `sessions/<id>/.runtime/bin`,由宿主装配,见 [Agent RootFS](Agent%20RootFS.md) §6。
 - 路径解析单一来源 [`paths.rs`](../../src/frame/opendan/src/paths.rs),禁止"候选 key 列表 + 祖先扫描"。
 
 ---
@@ -553,26 +553,15 @@ behavior 永远是"已经决定推理,正在准备这一轮"的状态。
 
 ---
 
-## 6. 4 层 Bin / Tool Plan(保留现有契约,简述)
+## 6. Bin 分层 / Tool Plan(保留现有契约,简述)
 
-完整描述见原 §3。本节只复述硬约束,方便单文件阅读。
+Bin 分层的当前事实见 [Agent RootFS](Agent%20RootFS.md) §6:
 
-| 层 | 物理路径 | 持久化 |
-|---|---|---|
-| System Bin | `<buckyos_root>/tools/store/` | 随 Worker Image |
-| Runtime Bin | `<buckyos_root>/tools/bin/` | 容器临时 |
-| Agent Bin | `<agent_root>/tools/` | AgentRootFS 持久化 |
-| Session Bin 声明 | `<agent_root>/sessions/<sid>/tools/` | AgentRootFS 持久化 |
-| Session Bin 执行视图 | `<buckyos_root>/tools/<agent_id>/<sid>/` | 容器临时 |
-
-### 6.1 PATH overlay
 ```
-PATH = SessionExecBin : AgentBin : RuntimeBin : SystemBin : <inherited>
+PATH = SessionBin(<sid>/.runtime/bin) : AgentBin(<agent_root>/tools) : SystemBin($BUCKYOS_ROOT/tools/bin : bin/agent-tools) : <inherited>
 ```
 
-### 6.2 Session `./tools/` 硬约束
-- 只放文本(脚本源码、`tool.toml`、prompts、schema),禁止二进制。
-- 单文件建议 ≤ 64 KB,整目录文件数建议 ≤ 几百(hot path,每次 `shell` 起手要做 mtime 同步)。
+原先的 Runtime Bin、实例卷里的 Session 执行视图和 Session `./tools/` 声明目录都已取消。
 
 ### 6.3 Tool Plan
 位置:`<agent_root>/tool_plans/<plan>.toml`;schema 与渲染时机不变。

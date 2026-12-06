@@ -260,7 +260,7 @@ Rust App Loader 必须显式区分 App Type 和 Runtime Type。
 1. Scheduler 在一个事务里覆盖 AppSpec（`spec_generation + 1`、新的 `DeploymentIdentity`）、安装记录（`state = deploying`，`previous` 记下被替换的版本）和 Registry；主机名、序号、数据目录不变。
 2. 同一轮 `schedule_loop` 把节点 NodeConfig 里这个实例的 `node_execution_spec` 和 `deployment` 原地刷新，`target_state` 仍是 `Started`。这时安装任务就算完成（`commit_point = node_config_published`，`InstallTaskResult.config_published = true`）。“完成”不表示节点已经部署或者实例健康，那要看 `apps.status` 的 `deployment`。
 3. node_daemon 下一轮 `observe_deployment`：旧容器的运行身份（标签里的 deployment、包）与新的不符，返回 `Stopped`（新镜像或包已在本机）或 `NotExist`（还没有）。**这时旧容器还在跑。**
-4. `NotExist` 时先 `deploy`：载入或拉取新镜像、安装新包、准备 Worker 镜像和 ExtTool 卷。旧容器仍在跑。
+4. `NotExist` 时先 `deploy`：载入或拉取新镜像、安装新包、准备 Worker 镜像和工具卷 `buckyos-tools`。旧容器仍在跑。
 5. `start`：Docker 应用先再确认一次镜像，然后 `docker rm -f` 旧容器、立即 `docker run` 新容器；脚本应用（Worker 容器）和 Agent 同样先 `deploy` 再删旧容器再起新容器；原生运行的先停旧进程再起新进程。**服务中断从删旧容器开始，到新实例健康为止**（`apps.status` 的 `upgrade_interrupts_service` 对运行中的 app service 和 Agent runtime 为 `true`；静态 web 由网关切目录，不算中断）。
 6. 新版本起不来时停在哪里：
    - `deploy` 失败（镜像或包取不到）：上报 `Exited` + `deploy_failed`，旧容器**没有被删**，仍在跑，但它的上报已被新部署的失败上报覆盖，网关按服务信息可能不再路由到它；`apps.status` 的 `deployment.state = deploy_failed`。
@@ -331,14 +331,14 @@ AppService runtime 读取 `machine.json` 中的 bridge 与 HTTPS 策略，缺文
 
 ## 9.1.1 Worker 镜像（paios/aios、paios/exttool）
 
-Agent 和 Host Script 共用 Worker 镜像 `paios/aios`，ExtTool 内容由 `paios/exttool` 播种到命名卷。规则与第三方 Docker App 不同（实现在 `node_daemon/src/paios_images.rs`）：
+Agent 和 Host Script 共用 Worker 镜像 `paios/aios`，节点工具卷 `buckyos-tools` 的初始内容由 `paios/exttool` 播种。规则与第三方 Docker App 不同（实现在 `node_daemon/src/paios_images.rs`）：
 
 1. `$BUCKYOS_ROOT/bin/paios-images/paios_images.json` 存在时是锁定模式：使用清单里当前架构的不可变 tag，按镜像 id / registry digest / 层列表加 revision 校验身份，缺失或不符时校验同目录 tar 的 sha256 后 `docker load`。
 2. 清单不存在时是本机模式：使用 `<repo>:latest-<arch>`，repo 取 `etc/devenv.json` 的 `aios` / `exttool` 覆盖或默认值；`devenv.json` 的覆盖在锁定模式下同样优先。
-3. 两种模式都不 `docker pull`；本机模式缺镜像直接报错并提示 `docker pull` / `uv run build.py` / `./build_aios --local-test`。
-4. ExtTool 卷名是 `buckyos-exttool-<镜像 id 前 12 位>`，播种时写入 `.buckyos-seeded-<id12>` 标记；卷存在但没有标记时重建。锁定模式播种后删除 exttool 镜像（可从 tar 重建）。拿不到 ExtTool 时记 error，Worker 不挂载它照样启动。
-5. Worker 容器带 `buckyos.image_digest`（实际 Worker 镜像 id）和 `buckyos.exttool_volume` 标签；状态检查发现与当前镜像或卷不一致时判定为 `Stopped`，reconcile 会删掉旧容器按新镜像重建。
-6. 锁定模式下 node_daemon 启动时在后台预加载两个镜像并播种卷，与 deploy 共用锁。
+3. 两种模式都不 `docker pull`；本机模式缺 Worker 镜像时 deploy 报错并提示 `docker pull` / `uv run build.py` / `./build_aios --local-test`。缺 exttool 镜像不报错，只影响新卷的预热缓存（第 4 条）。`start.py` 启动后做同样的检查，exttool 只在工具卷还没播种时才查。
+4. 每个节点一个工具卷 `buckyos-tools`，Worker 只读挂到 `/opt/buckyos/tools`。Linux 上它是 `$BUCKYOS_ROOT/tools` 的 bind 卷（`type=none,o=bind`），宿主和容器共用一份文件；Docker 跑在虚拟机里的平台（以及 Linux 上设了 `BUCKYOS_TOOLS_VOLUME=plain`）是独立的普通卷。卷只在创建时播种一次：把 exttool 镜像的 `/opt/buckyos/tools`（预热的 uv/Deno 缓存和 ext-core 种子）拷进去，写 `.buckyos-seeded` 标记；之后换了 exttool 镜像也不再动它，里面的扩展包由 node_daemon 的 reconciler（`node_daemon/src/ext_tools.rs`）按 Zone 的期望状态安装。卷存在但没有标记时删掉重建。拿不到 exttool 镜像时记 warn，改用 Worker 镜像的 `/opt/buckyos/tools` 播种，只是没有预热缓存，扩展包照样从 `bin/ext-tools/` 的种子装。锁定模式播种后删除 exttool 镜像（可从 tar 重建）。卷不存在时 Worker 不挂载它照样启动。
+5. Worker 容器带 `buckyos.image_digest`（实际 Worker 镜像 id）和 `buckyos.exttool_volume`（挂载的工具卷名）标签；状态检查发现与当前镜像或卷不一致时判定为 `Stopped`，reconcile 会删掉旧容器按新镜像重建。
+6. 锁定模式下 node_daemon 启动时在后台预加载两个镜像并播种卷，与 deploy 共用锁；完成后回收不再被清单引用的旧镜像，以及按镜像命名时期留下的 `buckyos-exttool*` 卷。
 
 ## 9.2 Host Script App
 
