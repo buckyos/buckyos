@@ -9,6 +9,8 @@ const messages: Record<string, [string, string]> = {
   'usersAgents.voice.noModel': ['Ask an administrator to deploy Qwen3-TTS in AI Center’s model page. Voices can be added after that.', '请管理员在 AI Center 的模型页部署 Qwen3-TTS，之后就可以添加声音。'],
   'usersAgents.voice.openModels': ['Open the model page', '打开模型页'],
   'usersAgents.voice.modelsFailed': ['Could not check the voice models: {{reason}}', '无法检查语音模型：{{reason}}'],
+  'usersAgents.voice.serviceDown': ['The local models service is not running, so voices can’t be added right now. Ask an administrator to check it.', '本地模型服务没有运行，现在不能添加声音。请联系管理员检查。'],
+  'usersAgents.voice.serviceDownAdmin': ['The local models service is not running, so voices can’t be added right now. You can check it on AI Center’s model page.', '本地模型服务没有运行，现在不能添加声音。可以在 AI Center 的模型页查看它的状态。'],
   'usersAgents.voice.loading': ['Reading your voices…', '正在读取你的声音…'],
   'usersAgents.voice.listFailed': ['Could not read your voices: {{reason}}', '读取你的声音失败：{{reason}}'],
   'usersAgents.voice.empty': ['No voices yet.', '还没有声音。'],

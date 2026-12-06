@@ -1981,6 +1981,15 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       user.state = nextState
       return { ok: true, user_id: userId, state: nextState, rbac_refreshed: true }
     }
+    case 'user.change_password': {
+      stringParam(params, 'new_password_hash')
+      const userId = typeof params.user_id === 'string' ? params.user_id.toLowerCase() : state.account.user_id
+      if (userId !== state.account.user_id) requireAdmin(state)
+      else if (!effectiveOptions({ ...state.zone_users[userId], user_type: state.account.user_type }).allow_password_change) {
+        throw new MockRpcError('This account is not allowed to change its password')
+      }
+      return { ok: true, user_id: userId }
+    }
     case 'user.change_type': {
       requireAdmin(state)
       const userId = stringParam(params, 'user_id')

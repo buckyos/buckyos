@@ -28,18 +28,6 @@ export interface SocialAccount {
   lastVerifiedAt?: string
 }
 
-export const socialAccountPlatformOptions = [
-  { id: 'github', label: 'GitHub' },
-  { id: 'x', label: 'X' },
-  { id: 'telegram', label: 'Telegram' },
-  { id: 'discord', label: 'Discord' },
-  { id: 'linkedin', label: 'LinkedIn' },
-  { id: 'mastodon', label: 'Mastodon' },
-  { id: 'wechat', label: 'WeChat' },
-  { id: 'email', label: 'Email' },
-  { id: 'phone', label: 'Phone' },
-] as const
-
 export interface EntityBase {
   id: string
   kind: EntityKind
@@ -61,8 +49,7 @@ export interface SelfEntity extends EntityBase {
   info: Record<string, string>          // lightweight public profile
   settings: Record<string, string>
   didDocument?: Record<string, unknown> // serious identity data
-  twoFactorEnabled: boolean
-  lastLogin: string
+  canChangePassword: boolean
 }
 
 // ── Agent ──

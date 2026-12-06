@@ -129,14 +129,7 @@ export function SelfDetailPage() {
         previewUrl={`/profile/${encodeURIComponent(self.did ?? self.id)}`}
         onAvatarEdit={() => setAvatarOpen(true)}
         onSubtitleEdit={handleBioEdit}
-        badges={
-          <>
-            <Chip label={t(`usersAgents.role.${self.role}`)} size="small" color="primary" variant="outlined" />
-            {self.twoFactorEnabled && (
-              <Chip label="2FA" size="small" color="success" variant="outlined" />
-            )}
-          </>
-        }
+        badges={<Chip label={t(`usersAgents.role.${self.role}`)} size="small" color="primary" variant="outlined" />}
       />
 
       {saveState.kind !== 'idle' ? (
@@ -163,14 +156,11 @@ export function SelfDetailPage() {
         onFieldChange={(key, value) => void runSave(() => store.updateSelfInfo(key, value))}
       />
 
-      <SocialAccountsSection entityId={self.id} accounts={self.socialAccounts} ownProfile />
+      <SocialAccountsSection accounts={self.socialAccounts} ownProfile />
 
       <InfoFieldsSection title={t('usersAgents.section.settings')} fields={self.settings} />
 
-      <SecuritySection
-        twoFactorEnabled={self.twoFactorEnabled}
-        lastLogin={self.lastLogin}
-      />
+      <SecuritySection userId={self.id} role={self.role} canChangePassword={self.canChangePassword} />
 
       <DIDDocumentSection document={self.didDocument} />
 

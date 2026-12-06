@@ -7,7 +7,7 @@ import { AudioLines, Library, Plus, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
-import { getLocalModelsApi } from '../../../ai-center/api/local-models'
+import { getLocalModelsApi, LocalModelsError } from '../../../ai-center/api/local-models'
 import { LM_KEYS } from '../../../ai-center/hooks/use-local-models'
 import { localTtsModels, type LmModelEntry } from '../../../ai-center/datamodel/local-models'
 import { getVoiceApi } from '../../voice/api'
@@ -51,6 +51,7 @@ function MyVoice() {
   const [creating, setCreating] = useState(false)
   const [removing, setRemoving] = useState<VoiceInfo | null>(null)
   const tts: LmModelEntry[] = localTtsModels(models.data?.models ?? [])
+  const serviceDown = models.error instanceof LocalModelsError && models.error.unavailable
   const list = voices.data ?? []
   const modelName = (exact: string) => tts.find((model) => model.exact_model === exact)?.show_name
 
@@ -81,7 +82,15 @@ function MyVoice() {
           {t('usersAgents.voice.noModel')}
         </Alert>
       ) : null}
-      {models.error ? (
+      {serviceDown ? (
+        <Alert severity="info" className="mt-3" data-testid="self-voice-service-down">
+          {t(isAdmin ? 'usersAgents.voice.serviceDownAdmin' : 'usersAgents.voice.serviceDown')}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button size="small" variant="outlined" color="inherit" onClick={() => void models.mutate()}>{t('common.retry')}</Button>
+            {isAdmin ? <Button size="small" variant="outlined" color="inherit" onClick={openModels}>{t('usersAgents.voice.openModels')}</Button> : null}
+          </div>
+        </Alert>
+      ) : models.error ? (
         <Alert severity="warning" className="mt-3" data-testid="self-voice-models-error"
           action={<Button size="small" color="inherit" onClick={() => void models.mutate()}>{t('common.retry')}</Button>}>
           {t('usersAgents.voice.modelsFailed', undefined, { reason: message(models.error) })}

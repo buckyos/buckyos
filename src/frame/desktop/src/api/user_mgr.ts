@@ -775,16 +775,16 @@ export const deleteUser = async (
 ): Promise<{ data: UserStateChangeResponse | null; error: unknown }> =>
   callControlPanel<UserStateChangeResponse>('user.delete', { user_id: userId }, options)
 
-/** Change a user's password hash. Allowed for self or admin. */
+/** Change a user's password hash. Allowed for self or admin; User and Admin accounts need a sudo session. */
 export const changeUserPassword = async (input: {
   userId?: string
   newPasswordHash: string
-}): Promise<{ data: SimpleOkResponse | null; error: unknown }> => {
+}, options: RpcCallOptions = {}): Promise<{ data: SimpleOkResponse | null; error: unknown }> => {
   const params: Record<string, unknown> = {
     new_password_hash: input.newPasswordHash,
   }
   if (input.userId) params.user_id = input.userId
-  return callRpc<SimpleOkResponse>('user.change_password', params)
+  return callControlPanel<SimpleOkResponse>('user.change_password', params, options)
 }
 
 /** Change a user's state. Admin-only. `state` uses the raw encoding (e.g. `"suspended:abuse"`). */

@@ -135,6 +135,19 @@ test.describe('My voice', () => {
     await section.getByTestId('self-voice-open-models').click()
     await expect(page.getByTestId('window-ai-center').getByTestId('local-models')).toBeVisible()
   })
+
+  test('the local models service does not answer: it says so instead of a status code', async ({ page }, testInfo) => {
+    const section = await openSelf(page, 'unavailable')
+    const notice = section.getByTestId('self-voice-service-down')
+    await expect(notice).toContainText('The local models service is not running, so voices can’t be added right now. You can check it on AI Center’s model page.')
+    await expect(section.getByTestId('self-voice-models-error')).toHaveCount(0)
+    await expect(section.getByTestId('self-voice-no-model')).toHaveCount(0)
+    await expect(section.getByTestId('self-voice-add')).toHaveCount(0)
+    await expect(notice.getByRole('button', { name: 'Retry' })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('my-voice-service-down-desktop.png') })
+    await notice.getByRole('button', { name: 'Open the model page' }).click()
+    await expect(page.getByTestId('window-ai-center').getByTestId('local-models-unavailable')).toBeVisible()
+  })
 })
 
 test.describe('My voice on a phone', () => {

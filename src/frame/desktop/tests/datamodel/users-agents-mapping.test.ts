@@ -30,8 +30,7 @@ Deno.test('the signed-in profile displays its account type instead of assuming O
     createdAt: '1970-01-01T00:00:00Z',
     info: {},
     settings: {},
-    twoFactorEnabled: false,
-    lastLogin: 'Unknown',
+    canChangePassword: false,
   }
   const roles = [
     ['user', 'user'],

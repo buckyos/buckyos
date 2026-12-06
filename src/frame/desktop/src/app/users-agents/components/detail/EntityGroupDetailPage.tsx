@@ -79,7 +79,7 @@ export function EntityGroupDetailPage({ group }: EntityGroupDetailPageProps) {
         )}
       </div>
 
-      <SocialAccountsSection entityId={group.id} accounts={group.socialAccounts} editable={false} />
+      <SocialAccountsSection accounts={group.socialAccounts} />
 
       {/* Members preview */}
       <div

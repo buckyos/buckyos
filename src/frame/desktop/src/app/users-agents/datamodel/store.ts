@@ -5,7 +5,6 @@ import type {
   LocalUserEntity,
   MainAgentChoice,
   SelfEntity,
-  SocialAccount,
   UserGroupsInfo,
   UsersAgentsSnapshot,
 } from './types'
@@ -329,48 +328,5 @@ export class UsersAgentsStore {
     this.notify()
     notifyOwnProfileChanged()
     return null
-  }
-
-  addSocialAccount(entityId: string, account: SocialAccount) {
-    this.updateSocialAccounts(entityId, (accounts) => [...accounts, account])
-  }
-
-  removeSocialAccount(entityId: string, accountId: string) {
-    this.updateSocialAccounts(entityId, (accounts) =>
-      accounts.filter((account) => account.id !== accountId),
-    )
-  }
-
-  toggleSocialAccountVisibility(entityId: string, accountId: string) {
-    this.updateSocialAccounts(entityId, (accounts) =>
-      accounts.map((account) =>
-        account.id === accountId
-          ? { ...account, isPublic: !account.isPublic }
-          : account,
-      ),
-    )
-  }
-
-  private updateSocialAccounts(
-    entityId: string,
-    updater: (accounts: SocialAccount[]) => SocialAccount[],
-  ) {
-    if (this.self.id === entityId) {
-      this.self = { ...this.self, socialAccounts: updater(this.self.socialAccounts) }
-      this.notify()
-      return
-    }
-
-    this.localUsers = this.localUsers.map((user) =>
-      user.id === entityId
-        ? { ...user, socialAccounts: updater(user.socialAccounts) }
-        : user,
-    )
-    this.entityGroups = this.entityGroups.map((group) =>
-      group.id === entityId
-        ? { ...group, socialAccounts: updater(group.socialAccounts) }
-        : group,
-    )
-    this.notify()
   }
 }

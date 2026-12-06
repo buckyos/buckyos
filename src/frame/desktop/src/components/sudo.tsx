@@ -178,6 +178,10 @@ function sudoErrorI18nCode(error: unknown) {
   return error instanceof Error ? error.message : 'request_failed'
 }
 
+export function sudoErrorText(t: (key: string, fallback?: string) => string, error: unknown) {
+  return t(`app22.error.${sudoErrorI18nCode(error)}`, normalizeSudoError(error))
+}
+
 export async function sudoByPassword({
   username,
   password,
@@ -306,7 +310,7 @@ function SudoPasswordForm({
       controls.close(grant)
     } catch (submitError) {
       setPassword('')
-      setError(t(`app22.error.${sudoErrorI18nCode(submitError)}`, normalizeSudoError(submitError)))
+      setError(sudoErrorText(t, submitError))
       setSubmitting(false)
     }
   }

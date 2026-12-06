@@ -2,18 +2,15 @@
 
 import { useState } from 'react'
 import { AlertCircle, Check, Clock, Eye, EyeOff, Plus, Trash2 } from 'lucide-react'
-import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Switch, TextField } from '@mui/material'
+import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TextField } from '@mui/material'
 import type { SocialAccount } from '../../datamodel/types'
-import { socialAccountPlatformOptions } from '../../datamodel/types'
 import { useUsersAgentsStore } from '../../hooks/use-users-agents-store'
 import { useI18n } from '../../../../i18n/provider'
 import { errorMessage, isTelegramAccountId } from '../../../agent-setup/model'
 
 interface SocialAccountsSectionProps {
-  entityId?: string
   accounts: SocialAccount[]
-  editable?: boolean
-  /** The signed-in user's own page: Telegram is stored by the control panel as the Owner identity. */
+  /** The signed-in user's own page: Telegram, stored by the control panel as the Owner identity, can be added and removed. */
   ownProfile?: boolean
 }
 
@@ -29,49 +26,22 @@ const statusColor = {
   error: 'var(--cp-danger)',
 }
 
-function createSocialAccountId(platform: string) {
-  const suffix = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  return `social-${platform}-${suffix}`
-}
-
-export function SocialAccountsSection({ entityId, accounts, editable = true, ownProfile = false }: SocialAccountsSectionProps) {
+export function SocialAccountsSection({ accounts, ownProfile = false }: SocialAccountsSectionProps) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
-  const [telegramForm, setTelegramForm] = useState(false)
   const [telegramId, setTelegramId] = useState('')
   const [saving, setSaving] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
   const store = useUsersAgentsStore()
+  const canAddTelegram = ownProfile && !accounts.some((account) => account.platform === 'telegram')
 
   const closeDialog = () => {
     if (saving) return
     setOpen(false)
-    setTelegramForm(false)
     setTelegramId('')
     setDialogError(null)
-  }
-
-  const handleAdd = (platform: string) => {
-    if (!entityId) return
-    if (ownProfile && platform === 'telegram') {
-      setTelegramForm(true)
-      return
-    }
-    const accountId = platform === 'phone' ? '+1-555-0123' : 'new@example.com'
-    store.addSocialAccount(entityId, {
-      id: createSocialAccountId(platform),
-      platform,
-      accountId,
-      displayId: accountId,
-      status: 'pending',
-      isPublic: false,
-      canIdentify: true,
-    })
-    closeDialog()
   }
 
   const saveTelegram = async () => {
@@ -85,16 +55,10 @@ export function SocialAccountsSection({ entityId, accounts, editable = true, own
       return
     }
     setOpen(false)
-    setTelegramForm(false)
     setTelegramId('')
   }
 
   const handleRemove = async (account: SocialAccount) => {
-    if (!entityId) return
-    if (!(ownProfile && account.platform === 'telegram')) {
-      store.removeSocialAccount(entityId, account.id)
-      return
-    }
     setRemoving(account.id)
     setRemoveError(null)
     const error = await store.removeOwnTelegram()
@@ -123,14 +87,15 @@ export function SocialAccountsSection({ entityId, accounts, editable = true, own
             {t('usersAgents.social.title')}
           </h3>
         </div>
-        {editable && (
+        {canAddTelegram && (
           <Button
             size="small"
             startIcon={<Plus size={14} />}
             variant="text"
             onClick={() => setOpen(true)}
+            data-testid="social-add-telegram"
           >
-            {t('usersAgents.social.add')}
+            {t('usersAgents.social.addTelegram')}
           </Button>
         )}
       </div>
@@ -197,23 +162,15 @@ export function SocialAccountsSection({ entityId, accounts, editable = true, own
                     </span>
                   )}
 
-                  {editable && entityId && (
-                    <>
-                      <Switch
-                        checked={account.isPublic}
-                        size="small"
-                        slotProps={{ input: { 'aria-label': t('usersAgents.social.toggleVisibility', undefined, { platform: account.platform }) } }}
-                        onChange={() => store.toggleSocialAccountVisibility(entityId, account.id)}
-                      />
-                      <IconButton
-                        size="small"
-                        aria-label={t('usersAgents.social.remove', undefined, { platform: account.platform })}
-                        disabled={removing === account.id}
-                        onClick={() => void handleRemove(account)}
-                      >
-                        {removing === account.id ? <CircularProgress size={12} color="inherit" /> : <Trash2 size={12} />}
-                      </IconButton>
-                    </>
+                  {ownProfile && account.platform === 'telegram' && (
+                    <IconButton
+                      size="small"
+                      aria-label={t('usersAgents.social.remove', undefined, { platform: account.platform })}
+                      disabled={removing === account.id}
+                      onClick={() => void handleRemove(account)}
+                    >
+                      {removing === account.id ? <CircularProgress size={12} color="inherit" /> : <Trash2 size={12} />}
+                    </IconButton>
                   )}
                 </div>
               </div>
@@ -223,66 +180,35 @@ export function SocialAccountsSection({ entityId, accounts, editable = true, own
       )}
 
       <Dialog open={open} onClose={closeDialog} fullWidth maxWidth="xs">
-        <DialogTitle>{telegramForm ? t('usersAgents.social.telegramTitle') : t('usersAgents.social.addTitle')}</DialogTitle>
+        <DialogTitle>{t('usersAgents.social.telegramTitle')}</DialogTitle>
         <DialogContent>
-          {telegramForm ? (
-            <div className="space-y-3 pt-1">
-              <p className="text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>{t('usersAgents.social.telegramBody')}</p>
-              <TextField
-                label={t('usersAgents.social.telegramId')}
-                value={telegramId}
-                autoFocus
-                autoComplete="off"
-                inputProps={{ inputMode: 'numeric', 'data-testid': 'social-telegram-id' }}
-                error={telegramIdInvalid}
-                helperText={telegramIdInvalid ? t('usersAgents.social.telegramIdInvalid') : t('usersAgents.social.telegramIdHint')}
-                onChange={(event) => setTelegramId(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') void saveTelegram()
-                }}
-              />
-              {dialogError ? <Alert severity="error">{dialogError}</Alert> : null}
-            </div>
-          ) : (
-            <>
-              <div className="pb-3 text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>
-                {t('usersAgents.social.addBody')}
-              </div>
-              <div className="space-y-2 pt-1">
-                {socialAccountPlatformOptions.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    className="w-full rounded-[14px] px-3 py-2 text-left"
-                    style={{
-                      background: 'color-mix(in srgb, var(--cp-surface) 80%, transparent)',
-                      border: '1px solid color-mix(in srgb, var(--cp-border) 40%, transparent)',
-                    }}
-                    onClick={() => handleAdd(option.id)}
-                  >
-                    <div className="text-sm font-medium capitalize" style={{ color: 'var(--cp-text)' }}>
-                      {option.label}
-                    </div>
-                    <div className="mt-0.5 text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }}>
-                      {t(`usersAgents.social.hint.${option.id}`)}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
+          <div className="space-y-3 pt-1">
+            <p className="text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>{t('usersAgents.social.telegramBody')}</p>
+            <TextField
+              label={t('usersAgents.social.telegramId')}
+              value={telegramId}
+              autoFocus
+              autoComplete="off"
+              inputProps={{ inputMode: 'numeric', 'data-testid': 'social-telegram-id' }}
+              error={telegramIdInvalid}
+              helperText={telegramIdInvalid ? t('usersAgents.social.telegramIdInvalid') : t('usersAgents.social.telegramIdHint')}
+              onChange={(event) => setTelegramId(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void saveTelegram()
+              }}
+            />
+            {dialogError ? <Alert severity="error">{dialogError}</Alert> : null}
+          </div>
         </DialogContent>
         <DialogActions>
           <Button variant="text" disabled={saving} onClick={closeDialog}>{t('common.cancel')}</Button>
-          {telegramForm ? (
-            <Button
-              disabled={saving || !isTelegramAccountId(telegramId)}
-              startIcon={saving ? <CircularProgress size={13} color="inherit" /> : undefined}
-              onClick={() => void saveTelegram()}
-            >
-              {t('common.save')}
-            </Button>
-          ) : null}
+          <Button
+            disabled={saving || !isTelegramAccountId(telegramId)}
+            startIcon={saving ? <CircularProgress size={13} color="inherit" /> : undefined}
+            onClick={() => void saveTelegram()}
+          >
+            {t('common.save')}
+          </Button>
         </DialogActions>
       </Dialog>
     </div>

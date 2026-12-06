@@ -213,6 +213,7 @@ export async function fetchMockUsersAgentsSnapshot(): Promise<UsersAgentsSnapsho
       id: account?.user_id ?? base.self.id,
       role: parseUserType(selfResult.data?.user_type ?? account?.user_type) ?? 'unknown',
       socialAccounts: toSocialAccounts(contact.bindings),
+      canChangePassword: selfResult.data?.allow_password_change === true,
       ...(avatarUrl ? { avatarUrl } : {}),
       ...(typeof profile.bio === 'string' ? { bio: profile.bio } : {}),
     },
@@ -240,8 +241,7 @@ export function createEmptyUsersAgentsSnapshot(): UsersAgentsSnapshot {
     createdAt,
     info: {},
     settings: {},
-    twoFactorEnabled: false,
-    lastLogin: 'Unknown',
+    canChangePassword: false,
   }
   return {
     self,

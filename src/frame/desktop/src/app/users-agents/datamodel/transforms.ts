@@ -227,6 +227,7 @@ export function toSelfEntity(
       apps: appNames.length > 0 ? appNames.join(', ') : (fallback.settings.apps ?? 'No apps'),
     },
     didDocument: detail.did_document ?? fallback.didDocument,
+    canChangePassword: detail.allow_password_change === true,
   }
 }
 

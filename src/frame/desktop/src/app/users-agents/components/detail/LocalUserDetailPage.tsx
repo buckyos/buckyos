@@ -216,7 +216,7 @@ export function LocalUserDetailPage({ user, onRemoved, onNotice }: LocalUserDeta
 
       <InfoFieldsSection title={t('usersAgents.section.profile')} fields={user.profile} editable={false} />
 
-      <SocialAccountsSection entityId={user.id} accounts={user.socialAccounts} editable={false} />
+      <SocialAccountsSection accounts={user.socialAccounts} />
 
       <InfoFieldsSection title={t('usersAgents.section.settings')} fields={user.settings} editable={false} />
 
