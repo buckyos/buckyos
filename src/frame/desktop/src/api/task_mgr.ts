@@ -411,7 +411,7 @@ function downloadInfoOf(summary: TaskSummary, detail: TaskMgrTask | null): TaskD
 /** A live task whose runner declared it can be canceled, with no cancel already requested. */
 function isCancellable(summary: TaskSummary, detail: TaskMgrTask | null): boolean {
   if (!detail || summary.phase === TaskPhase.Terminal) return false
-  if (detail.pending_control?.action === TaskControlActionKind.Cancel) return false
+  if (summary.pending_control_action === TaskControlActionKind.Cancel) return false
   const cancel = detail.control_profile?.cancel?.kind
   return cancel === 'Safe' || cancel === 'Interrupt'
 }
@@ -513,7 +513,7 @@ export function toTaskCenterTask({ summary, detail }: TaskSnapshot, agentAppIds:
   const type = toTaskType(summary.schema_id)
   const createdAt = toIsoTime(summary.created_at)
   const updatedAt = toIsoTime(summary.updated_at)
-  const waitReason = detail?.wait_reason ?? summary.wait_reason ?? null
+  const waitReason = summary.wait_reason ?? null
   const errorMessage = detail?.error?.message ?? null
   const data = taskPayload(detail)
   const notifyId = notifyIdOf(detail)
@@ -551,7 +551,7 @@ export function toTaskCenterTask({ summary, detail }: TaskSnapshot, agentAppIds:
     phase: summary.phase,
     outcome: summary.outcome ?? null,
     executorKind: summary.executor_kind,
-    pendingControlAction: detail?.pending_control?.action ?? summary.pending_control_action ?? null,
+    pendingControlAction: summary.pending_control_action ?? null,
     waitReason,
     error: errorMessage,
     ...(notifyId ? { notifyId } : {}),
@@ -1300,7 +1300,10 @@ class BuckyOSTaskMgrProvider implements TaskCenterRpcProvider {
   private snapshots(summaries: TaskSummary[]): TaskSnapshot[] {
     return summaries.map((summary) => {
       const cached = this.details.get(summary.task_id)
-      return { summary, detail: cached?.revision === summary.revision ? cached.task : null }
+      return {
+        summary,
+        detail: cached && (cached.revision === summary.revision || summary.phase !== TaskPhase.Terminal) ? cached.task : null,
+      }
     })
   }
 

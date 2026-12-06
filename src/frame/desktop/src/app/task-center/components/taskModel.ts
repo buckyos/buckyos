@@ -24,7 +24,11 @@ export function taskTone(task: Pick<Task, 'status'>): Tone {
 
 /** Progress worth showing in a row: a live task that reports it. */
 export function liveProgress(task: Task): number | null {
-  return task.progress != null && (task.status === 'running' || task.status === 'paused') ? task.progress : null
+  return task.progress != null && (task.status === 'running' || task.status === 'paused' || isActiveDownload(task)) ? task.progress : null
+}
+
+export function isActiveDownload(task: Task): boolean {
+  return task.type === 'download' && (task.status === 'pending' || task.status === 'running' || task.status === 'paused')
 }
 
 function sameDay(a: Date, b: Date) {
