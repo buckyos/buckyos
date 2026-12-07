@@ -12,7 +12,7 @@ language = "zh"
 # (`context_yield_ratio`) and brings the request back to 30%.
 [llm_context]
 model = "llm.chat"
-max_tokens = 8192
+max_tokens = 32768
 
 [llm_context.provider]
 type = "buckyos"

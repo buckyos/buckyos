@@ -1341,6 +1341,8 @@ fn decode_response_object(response: &Value) -> ProtocolResultValue<ProtocolOutpu
         .get("output")
         .and_then(Value::as_array)
         .ok_or_else(|| ProtocolError::invalid_response("OpenAI response output is missing"))?;
+    let recovered = recover_dsml_tool_calls(output, response.get("id").and_then(Value::as_str));
+    let output = recovered.as_ref().unwrap_or(output);
     let mut blocks = Vec::new();
     let mut artifacts = Vec::new();
     let mut images = Vec::new();
@@ -1385,6 +1387,59 @@ fn decode_response_object(response: &Value) -> ProtocolResultValue<ProtocolOutpu
         usage,
         artifacts,
     })
+}
+
+fn recover_dsml_tool_calls(output: &[Value], response_id: Option<&str>) -> Option<Vec<Value>> {
+    if output.iter().any(|item| item["type"] == "function_call") {
+        return None;
+    }
+    let (message_index, message) = output
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, item)| item["type"] == "message")?;
+    let parts = message.get("content").and_then(Value::as_array)?;
+    let (part_index, part) = parts
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, part)| part["type"] == "output_text")?;
+    let (prefix, calls) =
+        super::dsml::split_trailing_calls(part.get("text").and_then(Value::as_str)?)?;
+    let mut parts = parts.clone();
+    if prefix.trim().is_empty() {
+        parts.remove(part_index);
+    } else {
+        parts[part_index]["text"] = Value::String(prefix.trim_end().to_string());
+    }
+    let names = calls
+        .iter()
+        .map(|call| call.name.clone())
+        .collect::<Vec<_>>();
+    let function_calls = calls
+        .into_iter()
+        .enumerate()
+        .map(|(index, call)| {
+            json!({
+                "type": "function_call",
+                "call_id": format!("call_dsml_{index}_{}", response_id.unwrap_or_default()),
+                "name": call.name,
+                "arguments": Value::Object(call.arguments).to_string()
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut items = output.to_vec();
+    if parts.is_empty() {
+        items.splice(message_index..=message_index, function_calls);
+    } else {
+        items[message_index]["content"] = Value::Array(parts);
+        items.splice(message_index + 1..message_index + 1, function_calls);
+    }
+    log::warn!(
+        "OpenAI Responses reply {} wrote tool calls {names:?} as DSML text; decoded them as function calls",
+        response_id.unwrap_or("-"),
+    );
+    Some(items)
 }
 
 fn decode_response_item(

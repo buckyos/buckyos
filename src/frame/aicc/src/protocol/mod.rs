@@ -12,6 +12,7 @@ mod claude_messages;
 #[cfg(test)]
 mod contract;
 mod derived_responses;
+mod dsml;
 mod doubao_media;
 mod doubao_speech;
 mod fal_queue;

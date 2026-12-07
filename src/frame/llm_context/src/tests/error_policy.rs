@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use buckyos_api::{AiContent, AiMessage, AiResponse, AiRole, AiToolCall, AiUsage};
+use buckyos_api::{
+    AiContent, AiMessage, AiResponse, AiRole, AiToolCall, AiUsage, ProviderStateCoordinate,
+};
 use serde_json::json;
 
 use crate::deps::{
@@ -138,6 +140,59 @@ async fn persistent_strict_json_errors_terminate_on_fourth_failure() {
     assert!(matches!(error, LLMComputeError::OutputParse(_)));
     assert_eq!(llm.seen().len(), 4, "3 feedbacks, the 4th failure terminates");
     assert_eq!(ctx.snapshot().state.consecutive_errors, 4);
+}
+
+#[tokio::test]
+async fn a_reply_cut_off_while_reasoning_is_asked_again() {
+    let cut_off = || AiResponse {
+        message: AiMessage::new(
+            AiRole::Assistant,
+            vec![AiContent::Thinking {
+                source: ProviderStateCoordinate::unbound(),
+                summary: None,
+                text: Some("still thinking".into()),
+                provider_metadata: None,
+            }],
+        ),
+        usage: Some(AiUsage {
+            output_tokens: Some(8192),
+            reasoning_tokens: Some(8192),
+            ..Default::default()
+        }),
+        finish_reason: Some("max_output_tokens".into()),
+        ..Default::default()
+    };
+    let llm = Arc::new(ScriptedRecordingLlm::new(vec![
+        cut_off(),
+        text_response("done"),
+    ]));
+    let deps = LLMContextDeps::new(llm.clone(), Arc::new(EchoTools));
+    let mut ctx = LLMContext::new(base_request(), deps);
+
+    let LLMContextOutcome::Done { output, .. } = ctx.run().await else {
+        panic!("expected Done");
+    };
+    assert_eq!(
+        output,
+        ContextOutput::Text {
+            content: "done".into()
+        }
+    );
+    let seen = llm.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].len(), seen[0].len() + 1);
+    let nudge = seen[1].last().unwrap();
+    assert_eq!(nudge.role, AiRole::User);
+    assert!(nudge.text_content().contains("output token limit"));
+
+    let llm = Arc::new(ScriptedRecordingLlm::new((0..6).map(|_| cut_off()).collect()));
+    let deps = LLMContextDeps::new(llm.clone(), Arc::new(EchoTools));
+    let mut ctx = LLMContext::new(base_request(), deps);
+    let LLMContextOutcome::Error { error, .. } = ctx.run().await else {
+        panic!("expected Error");
+    };
+    assert!(matches!(error, LLMComputeError::OutputParse(_)));
+    assert_eq!(llm.seen().len(), 4);
 }
 
 #[tokio::test]

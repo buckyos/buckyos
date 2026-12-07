@@ -574,6 +574,100 @@ async fn decodes_ordered_response_tools_reasoning_images_usage_and_provider_stat
 }
 
 #[tokio::test]
+async fn decodes_tool_calls_deepseek_wrote_as_dsml_text() {
+    let text = "Done.\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"report\">\n<｜｜DSML｜｜ parameter name=\"is_end\" string=\"false\">true</｜｜DSML｜｜ parameter>\n<｜｜DSML｜｜ parameter name=\"result\" string=\"false\">{\"decision\": \"acted\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+    let decode = |output: Value| async move {
+        let ProtocolExecution::Immediate(mut decoded) = registry()
+            .decode(
+                OPENAI_RESPONSES_ADAPTER_ID,
+                OPENAI_RESPONSES_OPERATION_ID,
+                ApiType::Llm,
+                response_fixture(json!({"id": "resp_9", "status": "completed", "output": output})),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected immediate result")
+        };
+        crate::protocol::bind_provider_state_source(
+            &mut decoded.value,
+            &context().state_coordinate,
+        );
+        decoded
+    };
+    let reasoning = json!({"type":"reasoning","id":"rs_9","summary":[],"content":[{"type":"reasoning_text","text":"report now"}]});
+    let message = json!({"type":"message","id":"msg_9","role":"assistant","content":[{"type":"output_text","text":text,"annotations":[]}]});
+
+    let output = decode(json!([reasoning.clone(), message.clone()])).await;
+    assert_eq!(
+        output.value["tool_calls"],
+        json!([{"name":"report","args":{"is_end":true,"result":{"decision":"acted"}},"call_id":"call_dsml_0_resp_9"}])
+    );
+    let assistant: AiMessage = serde_json::from_value(output.value["message"].clone()).unwrap();
+    assert_eq!(assistant.text_content(), "Done.");
+    let request = LlmChatInvokeRequest::new(
+        "ignored@instance",
+        vec![
+            AiMessage::text(AiRole::User, "continue"),
+            assistant,
+            AiMessage::new(
+                AiRole::Tool,
+                vec![AiContent::tool_result_text(
+                    "call_dsml_0_resp_9",
+                    "ok",
+                    false,
+                )],
+            ),
+        ],
+    );
+    let wire = registry()
+        .encode(
+            OPENAI_RESPONSES_ADAPTER_ID,
+            OPENAI_RESPONSES_OPERATION_ID,
+            ApiType::Llm,
+            &input(AiccCall::ChatCompletionsCreate(request)),
+            &context(),
+        )
+        .unwrap();
+    let HttpBody::Json(body) = wire.body else {
+        panic!("expected JSON")
+    };
+    assert_eq!(
+        &body["input"].as_array().unwrap()[1..],
+        json!([
+            reasoning,
+            {"type":"message","id":"msg_9","role":"assistant","content":[{"type":"output_text","text":"Done.","annotations":[]}]},
+            {"type":"function_call","call_id":"call_dsml_0_resp_9","name":"report","arguments":"{\"is_end\":true,\"result\":{\"decision\":\"acted\"}}"},
+            {"type":"function_call_output","call_id":"call_dsml_0_resp_9","output":[{"type":"input_text","text":"ok"}]}
+        ])
+        .as_array()
+        .unwrap()
+    );
+
+    let only_calls = decode(json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":text.trim_start_matches("Done.")}]}])).await;
+    assert_eq!(only_calls.value["tool_calls"][0]["name"], "report");
+    assert_eq!(
+        only_calls.value["provider_states"][0]["value"]["type"],
+        "function_call"
+    );
+    assert_eq!(
+        only_calls.value["provider_states"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let with_call = decode(json!([
+        message,
+        {"type":"function_call","call_id":"call_1","name":"weather","arguments":"{}"}
+    ]))
+    .await;
+    assert_eq!(with_call.value["tool_calls"].as_array().unwrap().len(), 1);
+    assert_eq!(with_call.value["message"]["content"][0]["text"], text);
+}
+
+#[tokio::test]
 async fn rejects_failed_missing_and_invalid_responses_image_results() {
     for output_item in [
         json!({"type":"image_generation_call","status":"failed"}),

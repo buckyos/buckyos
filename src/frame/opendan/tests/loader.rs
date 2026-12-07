@@ -2047,7 +2047,7 @@ async fn the_jarvis_package_loads_and_answers() {
         &["cancel_task", "edit_file", "read", "shell", "submit_reply", "try_analyze_user_intent", "write_file"]
     };
     assert_eq!(tools, expected);
-    assert_eq!(cfg_max_tokens(&loader.config.llm_context), Some(8192));
+    assert_eq!(cfg_max_tokens(&loader.config.llm_context), Some(32768));
     let route = MailboxAddress::new(parse_did(AGENT).unwrap(), Some(session))
         .unwrap()
         .to_string();

@@ -523,6 +523,36 @@ impl LLMContext {
             let tool_calls = response.message.tool_calls();
             let assistant_text = response.message.text_content();
 
+            if tool_calls.is_empty() && assistant_text.trim().is_empty() {
+                if let Some(reason) = response.finish_reason.as_deref().filter(|reason| {
+                    matches!(*reason, "max_output_tokens" | "length" | "max_tokens")
+                }) {
+                    let usage = response.usage.clone().unwrap_or_default();
+                    let error = format!(
+                        "the reply ended at the output limit ({reason}) before any answer or tool call (output_tokens={}, reasoning_tokens={})",
+                        usage.output_tokens.map_or("-".into(), |n| n.to_string()),
+                        usage.reasoning_tokens.map_or("-".into(), |n| n.to_string()),
+                    );
+                    self.deps
+                        .worklog
+                        .emit(WorkEvent::OutputParseFailed {
+                            trace_id: self.request.trace.clone(),
+                            error: error.clone(),
+                        })
+                        .await;
+                    self.state.accumulated.push(AiMessage::text(
+                        AiRole::User,
+                        "Your last reply used up the output token limit while still reasoning, so it has no answer and no tool call. Think briefly, then answer or make the next tool call.",
+                    ));
+                    if let Some(outcome) =
+                        self.bump_consecutive_errors(LLMComputeError::OutputParse(error))
+                    {
+                        return outcome;
+                    }
+                    continue;
+                }
+            }
+
             if !tool_calls.is_empty() {
                 if let Some(parser) = self.native_result_parser.as_ref() {
                     let parsed = parser.parse(&response).and_then(|result| {
