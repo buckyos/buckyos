@@ -184,6 +184,9 @@ function FolderTreeNode({
         className={clsx('fb-nav-row group flex w-full items-center rounded-[8px] text-[14px] text-[color:var(--cp-text)]', active && 'is-active font-medium')}
         style={{ paddingLeft: indent }}
         data-tree-url={url}
+        // A folder in the tree takes files dropped on it (Files resolves the drop, see FileBrowserView dropProps).
+        data-drop-url={folder.locked ? undefined : url}
+        data-drop-name={folder.name}
         {...rowMenu.handlers}
       >
         {expandable ? (

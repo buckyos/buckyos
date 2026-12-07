@@ -187,6 +187,9 @@ function NavRow({
       title={title}
       aria-current={active ? 'page' : undefined}
       data-nav-url={menu?.url}
+      // Places and collections take files dropped on them; Files decides what each location accepts.
+      data-drop-url={menu && (menu.kind === 'place' || menu.kind === 'collection') ? menu.url : undefined}
+      data-drop-name={label}
       className={clsx('fb-nav-row flex h-8 w-full items-center gap-2 rounded-[8px] px-2 text-left text-[14px]', active ? 'font-medium' : 'text-[color:var(--cp-text)]')}
       {...rowMenu.handlers}
     >

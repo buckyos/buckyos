@@ -158,6 +158,16 @@ const paneReconcilers = new Set<() => Array<(ids: Set<string>) => void>>()
 type CutLink = { offerId: string; keys: Map<string, string> }
 /** What a drop asked for with its modifier keys. */
 type DropIntent = { copy: boolean; move: boolean }
+/** Where a paste or drop lands: references in a collection, content in a writable folder; neither when nothing can land
+ * there. A drop lands in the folder or place under the pointer, else in the pane's own location. */
+type DropDestination = { url: string; name: string; collection: boolean; folder: string | null; element?: HTMLElement }
+/** Whether a folder is this entry or inside it: a folder cannot go into itself. */
+const isSameOrInside = (folder: string, entryPath: string) => {
+  const target = normalizeUrl(folder), entry = normalizeUrl(entryPath)
+  return target === entry || target.startsWith(`${entry}/`)
+}
+/** A folder the user's effective permission says takes nothing (`undefined`: the backend did not say). */
+const readOnlyAccess = new Set(['none', 'traverse', 'read'])
 
 type FileBrowserProps = { windowId?: string; openRequest?: FilesOpenRequest }
 
@@ -273,7 +283,10 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   const openPikgInstaller = useOpenPikgInstaller()
   const installPikg = (item: FileItem) => { void openPikgInstaller({ zonePath: item.entry.path, source: { kind: 'zone_file' } }).catch(error => showToast(String(error))) }
   const busyRef = useRef(false)
-  const [dragTarget, setDragTarget] = useState<string | null>(null)
+  /** What a drag over this window would land in: its label, and whether the whole window is the target (framed). */
+  const [dragTarget, setDragTarget] = useState<{ label: string; framed: boolean } | null>(null)
+  /** The folder row, tree folder or place highlighted as the drop target. */
+  const dropElement = useRef<HTMLElement | null>(null)
   const [pathEditSignal, setPathEditSignal] = useState(0)
 
   // Sidebar sources — separate async states so one failing source never
@@ -1126,6 +1139,28 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       folder: !searching && pane.list.capabilities.acceptsContent ? writablePathOf(pane.currentUrl) : null,
     }
   }
+  const paneDestination = (pane: BrowserPane): DropDestination => ({ url: pane.currentUrl, name: displayPath(pane.currentUrl), ...destinationOf(pane) })
+  /** A location that is not open: a collection takes references, a Zone or computer folder takes content (the backend
+   * still checks the user may write there). */
+  const placeDestination = (url: string, name: string, element?: HTMLElement): DropDestination => {
+    const collection = url.startsWith(COLLECTION_SCHEME)
+    return { url, name, collection, folder: collection ? null : writablePathOf(url), element }
+  }
+  /** Where a drag over this element lands: a folder row of the list, a folder of the tree or a place of the navigation
+   * area takes it; anywhere else in a pane, the pane's own location; anywhere else, nothing. */
+  const dropDestinationAt = (pane: BrowserPane | null, target: EventTarget | null): DropDestination | null => {
+    const element = target instanceof Element ? target : null
+    const row = pane && !pane.searchQuery ? element?.closest<HTMLElement>('[data-item-key]') : null
+    const item = pane && row?.dataset.itemKey ? pane.list.loadedItemByKey(row.dataset.itemKey) : undefined
+    if (row && item?.entry.kind === 'folder') {
+      const destination = placeDestination(normalizeUrl(item.entry.path), item.entry.name, row)
+      const closed = !!item.ref?.broken || !!item.entry.link?.broken || readOnlyAccess.has(item.entry.accessLevel ?? '')
+      return closed ? { ...destination, collection: false, folder: null } : destination
+    }
+    const place = element?.closest<HTMLElement>('[data-drop-url]')
+    if (place?.dataset.dropUrl) return placeDestination(place.dataset.dropUrl, place.dataset.dropName || displayPath(place.dataset.dropUrl), place)
+    return pane ? paneDestination(pane) : null
+  }
   /** How a Files selection lands in a folder: move within one realm by default, copy across realms or when the
    * source refuses a move; Ctrl/Alt copies, Shift moves (§6). */
   const filesOperation = (payload: FilesTransferPayload, offer: { operations: readonly TransferOperation[]; purpose: string }, folder: string, intent?: DropIntent): 'copy' | 'move' | 'ask' => {
@@ -1148,10 +1183,10 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     if (!entries.length) return reportFailed(`${t('filebrowser.actions.copyTo', 'Copy to')} · ${folder}`, failed)
     return runBatch(pane, entries.map(itemOf), 'copy', folder, undefined, failed)
   }
-  const linkReferences = async (pane: BrowserPane, items: ZoneContent[]) => {
+  const linkReferences = async (pane: BrowserPane, items: ZoneContent[], url = pane.currentUrl) => {
     const { entries, failed } = referenceEntries(items)
-    if (!entries.length) return reportFailed(`${t('filebrowser.operation.addReferences', 'Add references')} · ${displayPath(pane.currentUrl)}`, failed)
-    return runBatch(pane, entries.map(itemOf), 'add-ref', pane.currentUrl, undefined, failed)
+    if (!entries.length) return reportFailed(`${t('filebrowser.operation.addReferences', 'Add references')} · ${displayPath(url)}`, failed)
+    return runBatch(pane, entries.map(itemOf), 'add-ref', url, undefined, failed)
   }
   const askTransfer = (message: string, confirmLabel: string, onConfirm: () => void) => setTransferChoice({ message, confirmLabel, onConfirm })
   const closeTransferChoice = () => { setTransferChoice(null); rootRef.current?.focus() }
@@ -1160,10 +1195,12 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
    * One paste or drop into a pane, in the registered order (§2.3): a live Files record (cut → move, copy → copy, drag →
    * move or copy), Zone references from any App (copy into a folder, references in a collection), local files (upload),
    * BuckyOS addresses (only after the user chooses), text (explained). A handle whose record is gone never brings back an
-   * earlier selection; a stale cut asks before copying (§6).
+   * earlier selection; a stale cut asks before copying (§6). It lands in the pane's location unless a drop names another
+   * (a folder row, a folder of the tree, a place).
    */
-  const receive = (pane: BrowserPane, incoming: Incoming, options: { intent?: DropIntent; local?: () => Promise<LocalUpload[]> } = {}) => {
-    const { collection, folder } = destinationOf(pane)
+  const receive = (pane: BrowserPane, incoming: Incoming, options: { intent?: DropIntent; local?: () => Promise<LocalUpload[]>; destination?: DropDestination } = {}) => {
+    const destination = options.destination ?? paneDestination(pane)
+    const { collection, folder } = destination
     const count = (n: number) => ({ count: n })
     if (incoming.kind === 'text') { showToast(t('filebrowser.transfer.textOnly', 'This is text. Files can only paste files and folders here.')); return }
     if (incoming.kind === 'empty') { showToast(t('filebrowser.transfer.empty', 'There is nothing here Files can paste.')); return }
@@ -1171,17 +1208,17 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     if (!collection && !folder) { showToast(reasonText(pane.searchQuery ? 'Choose a writable destination folder' : 'Choose a writable folder')); return }
     if (incoming.kind === 'local') {
       if (!folder) { showToast(t('filebrowser.operation.localUploadUnsupported', 'Local files can only be uploaded to a writable folder')); return }
-      void options.local?.().then((inputs) => enqueueInputs(pane.currentUrl, inputs)).catch((error: unknown) => showToast(String(error)))
+      void options.local?.().then((inputs) => enqueueInputs(destination.url, inputs)).catch((error: unknown) => showToast(String(error)))
       return
     }
     if (incoming.kind === 'addresses') {
       const items = incoming.refs.map(contentOfAddress)
-      if (collection) askTransfer(t('filebrowser.transfer.addressesLink', 'Add references to the {{count}} item(s) these BuckyOS addresses name?', count(items.length)), t('filebrowser.operation.addReferences', 'Add references'), () => void linkReferences(pane, items))
+      if (collection) askTransfer(t('filebrowser.transfer.addressesLink', 'Add references to the {{count}} item(s) these BuckyOS addresses name?', count(items.length)), t('filebrowser.operation.addReferences', 'Add references'), () => void linkReferences(pane, items, destination.url))
       else askTransfer(t('filebrowser.transfer.addressesCopy', 'Copy the {{count}} item(s) these BuckyOS addresses name here?', count(items.length)), t('filebrowser.operation.copyHere', 'Copy here'), () => void copyReferences(pane, items, folder!))
       return
     }
     if (incoming.kind === 'refs') {
-      if (collection) { void linkReferences(pane, incoming.items); return }
+      if (collection) { void linkReferences(pane, incoming.items, destination.url); return }
       const copy = () => void copyReferences(pane, incoming.items, folder!)
       if (incoming.staleCut) askTransfer(t('filebrowser.transfer.cutStale', 'The cut is no longer available. Copy {{count}} item(s) here instead?', count(incoming.items.length)), t('filebrowser.transfer.copyInstead', 'Copy instead'), copy)
       else if (options.intent?.move) askTransfer(t('filebrowser.transfer.moveUnavailable', '{{count}} item(s) cannot be moved here. Copy them instead?', count(incoming.items.length)), t('filebrowser.transfer.copyInstead', 'Copy instead'), copy)
@@ -1195,9 +1232,10 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       // A cut added to a collection stays a pending cut: the originals stay in place (§6).
       const zone = entries.filter(isZoneEntry)
       if (!zone.length) { showToast(t('filebrowser.transfer.notHere', 'These items cannot be added here.')); return }
-      void runBatch(pane, zone.map(itemOf), 'add-ref', pane.currentUrl)
+      void runBatch(pane, zone.map(itemOf), 'add-ref', destination.url)
       return
     }
+    if (entries.some((entry) => entry.kind === 'folder' && isSameOrInside(folder!, entry.path))) { showToast(t('filebrowser.operation.invalidDestination', 'Choose a writable folder outside the selected folders.')); return }
     const operation = filesOperation(payload, offer, folder!, options.intent)
     const copy = () => {
       if (!folderOps().supportsCopy) { showToast(reasonText(folderOps().copyUnavailableReason ?? 'File content copying is not supported')); return }
@@ -1780,16 +1818,17 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     })
   }, [windowId])
 
-  /** The drop effect a drag would get in a pane, from its types and this desktop's live Files drag (hover only). */
-  const dropEffectFor = (pane: BrowserPane, event: React.DragEvent): DataTransfer['dropEffect'] => {
+  /** The drop effect a drag would get at a destination, from its types and this desktop's live Files drag (hover only). */
+  const dropEffectFor = (destination: DropDestination, event: React.DragEvent): DataTransfer['dropEffect'] => {
     const types = transferTypes(event.dataTransfer)
-    const { collection, folder } = destinationOf(pane)
+    const { collection, folder } = destination
     const allowed = event.dataTransfer.effectAllowed
     const drag = types.includes(TRANSFER_HANDLE_FORMAT) ? desktopTransfers.dragOf('files') : undefined
     const payload = payloadOf(drag)
     if (drag && payload) {
       if (collection) return payload.realm === 'zone' ? allowedEffect('link', allowed) : 'none'
       if (!folder) return 'none'
+      if (payload.entries.some((entry) => entry.kind === 'folder' && isSameOrInside(folder, entry.path))) return 'none'
       const operation = filesOperation(payload, drag, folder, { copy: event.ctrlKey || event.altKey, move: event.shiftKey })
       if (operation === 'move' && payload.entries.every((entry) => parentUrl(normalizeUrl(entry.path)) === normalizeUrl(folder))) return 'none'
       return allowedEffect(operation === 'move' ? 'move' : 'copy', allowed)
@@ -1797,6 +1836,42 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     if (collection) return types.includes('files') && !mayCarryFiles(types.filter((type) => type !== 'files')) ? 'none' : allowedEffect('link', allowed)
     return folder ? allowedEffect('copy', allowed) : 'none'
   }
+  /** Highlights where a drag would land: the folder row, tree folder or place under the pointer, else the whole window. */
+  const showDropTarget = (destination: DropDestination | null) => {
+    const element = destination?.element ?? null
+    if (dropElement.current !== element) {
+      dropElement.current?.removeAttribute('data-drop-over')
+      element?.setAttribute('data-drop-over', '')
+      dropElement.current = element
+    }
+    const label = destination ? destination.name : null
+    setDragTarget((current) => label === null ? null : current?.label === label && current.framed === !element ? current : { label, framed: !element })
+  }
+  /** Drag over and drop, for a pane (`fallback`: anywhere that is not a folder lands in its location) or the navigation
+   * area (only its folders and places take a drop; `pane` is the one the operation reports to). */
+  const dropTargetProps = (pane: BrowserPane, fallback: boolean) => ({
+    onDragOver: (event: React.DragEvent) => {
+      // Hover looks at the types only: nothing is read, uploaded or copied before the drop.
+      if (!mayCarryFiles(transferTypes(event.dataTransfer))) return
+      event.preventDefault()
+      const destination = dropDestinationAt(fallback ? pane : null, event.target)
+      const effect = destination ? dropEffectFor(destination, event) : 'none'
+      event.dataTransfer.dropEffect = effect
+      showDropTarget(effect === 'none' ? null : destination)
+    },
+    onDragLeave: (event: React.DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) showDropTarget(null) },
+    onDrop: (event: React.DragEvent) => {
+      event.preventDefault()
+      showDropTarget(null)
+      const destination = dropDestinationAt(fallback ? pane : null, event.target)
+      if (!destination) return
+      const incoming = classifyIncoming(readTransferEvent(event.dataTransfer))
+      // Folders dropped from this device are walked from the event's items, which only exist during the event.
+      const local = incoming.kind === 'local' ? droppedUploads(event.dataTransfer) : null
+      local?.catch(() => undefined)
+      receive(pane, incoming, { destination, intent: { copy: event.ctrlKey || event.altKey, move: event.shiftKey }, local: () => local ?? Promise.resolve([]) })
+    },
+  })
   const dropProps = (pane: BrowserPane) => ({
     onDragStart: (event: React.DragEvent) => {
       const key = (event.target as HTMLElement).closest<HTMLElement>('[data-item-key]')?.dataset.itemKey
@@ -1810,25 +1885,8 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       event.dataTransfer.effectAllowed = effectAllowedOf([...offer.operations])
       dragOffer.current = offer.offerId
     },
-    onDragEnd: () => { if (dragOffer.current) desktopTransfers.withdraw(dragOffer.current); dragOffer.current = null; setDragTarget(null) },
-    onDragOver: (event: React.DragEvent) => {
-      // Hover looks at the types only: nothing is read, uploaded or copied before the drop.
-      if (!mayCarryFiles(transferTypes(event.dataTransfer))) return
-      event.preventDefault()
-      const effect = dropEffectFor(pane, event)
-      event.dataTransfer.dropEffect = effect
-      setDragTarget(effect === 'none' ? null : pane.currentUrl)
-    },
-    onDragLeave: (event: React.DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragTarget(null) },
-    onDrop: (event: React.DragEvent) => {
-      event.preventDefault()
-      setDragTarget(null)
-      const incoming = classifyIncoming(readTransferEvent(event.dataTransfer))
-      // Folders dropped from this device are walked from the event's items, which only exist during the event.
-      const local = incoming.kind === 'local' ? droppedUploads(event.dataTransfer) : null
-      local?.catch(() => undefined)
-      receive(pane, incoming, { intent: { copy: event.ctrlKey || event.altKey, move: event.shiftKey }, local: () => local ?? Promise.resolve([]) })
-    },
+    onDragEnd: () => { if (dragOffer.current) desktopTransfers.withdraw(dragOffer.current); dragOffer.current = null; showDropTarget(null) },
+    ...dropTargetProps(pane, true),
   })
   const dialogs = <>
     {defaultApp && <div className="files-scrim absolute inset-0 z-50 flex items-center justify-center p-4"><section role="dialog" aria-modal="true" aria-label={t('filebrowser.menu.chooseDefault', 'Choose default app…')} className="flex w-[min(384px,100%)] flex-col gap-4 rounded-[12px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] p-5 shadow-[var(--cp-panel-shadow)]">
@@ -1848,7 +1906,9 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     <ConflictDialog request={conflictRequest?.ownerId === windowId ? conflictRequest : null} />
     {permissionsRequest && <PermissionsDialog key={permissionsRequest.path} request={permissionsRequest} onClose={() => setPermissionsRequest(null)} />}
     <BatchResults task={batchTask?.ownerId === windowId ? batchTask : null} onClose={() => setBatchTask(null)} />
-    {dragTarget && <div className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-[12px] border-2 border-dashed border-[color:var(--cp-accent)] bg-[color:color-mix(in_srgb,var(--cp-surface-opaque)_90%,transparent)] p-6 text-[14px] font-medium">{t('filebrowser.operation.dropDestination', 'Drop into {{path}}', { path: displayPath(dragTarget) })}</div>}
+    {/* The list stays visible under a drag, so a folder in it can be aimed at; a folder target is highlighted in place. */}
+    {dragTarget?.framed && <div className="pointer-events-none absolute inset-2 z-40 rounded-[12px] border-2 border-dashed border-[color:var(--cp-accent)]" />}
+    {dragTarget && <div data-testid="files-drop-label" className="pointer-events-none absolute bottom-12 left-1/2 z-40 max-w-[calc(100%-32px)] -translate-x-1/2 truncate rounded-[8px] bg-[color:var(--cp-surface-opaque)] px-3 py-1.5 text-[13px] font-medium shadow-[var(--files-float-shadow)]">{t('filebrowser.operation.dropDestination', 'Drop into {{path}}', { path: dragTarget.label })}</div>}
   </>
 
   const mountDialogs = <>
@@ -2124,6 +2184,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       {((!navCollapsed && (!splitActive || width >= 1300)) || navOverlayOpen) && <aside
         style={{ width: navWidth, resize: 'horizontal', minWidth: 180, maxWidth: 300, ...(navOverlayOpen && splitActive && width < 1300 ? { position: 'absolute' as const, top: 129, bottom: 0, left: 0, zIndex: 25, background: 'var(--cp-bg)', boxShadow: 'var(--files-float-shadow)' } : {}) }}
         onPointerUp={(event) => { const value = event.currentTarget.getBoundingClientRect().width; setNavWidth(value); localStorage.setItem('files.navWidth', String(value)) }}
+        {...dropTargetProps(focusedPane, false)}
         className="flex shrink-0 flex-col overflow-hidden border-r border-[color:var(--files-hairline)] px-2 pt-2"
       >
         <Sidebar

@@ -35,3 +35,5 @@
 .fb-nav-row { transition: background-color 120ms var(--cp-ease-smooth), color 120ms var(--cp-ease-smooth); }
 .fb-nav-row:hover { background: var(--files-hover); }
 .fb-nav-row[aria-current="page"], .fb-nav-row.is-active { background: var(--files-selected); color: var(--cp-text); }
+/* The folder, tree folder or place a drag would land in (set while dragging, see FileBrowserView dropProps). */
+.filebrowser [data-drop-over], .filebrowser [data-drop-over]:hover, .filebrowser .fb-row[data-drop-over][aria-selected], .filebrowser .fb-row[data-drop-over][data-selected] { background: color-mix(in srgb, var(--cp-accent) 14%, transparent); box-shadow: inset 0 0 0 2px var(--cp-accent); }
