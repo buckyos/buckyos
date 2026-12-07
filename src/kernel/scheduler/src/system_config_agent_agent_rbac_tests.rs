@@ -104,6 +104,7 @@ async fn agent_permissions_preserve_owner_limits_and_read_only_runtime_state() {
     assert!(!policy.contains("g, app:reader.example.com, app"));
     assert!(!policy.contains("g, app:reader.example.com, agent_runtime"));
     assert!(!policy.contains("g, did:web:reader.example.com, agent"));
+    let _rbac = super::RBAC_ENFORCER_TEST_LOCK.lock().await;
     let config = buckyos_api::build_current_rbac_config(Some(policy));
     rbac::create_enforcer(&config.model, &config.policy)
         .await

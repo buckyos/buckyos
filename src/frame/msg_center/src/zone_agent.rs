@@ -150,6 +150,16 @@ pub async fn load_zone_agent(
     }))
 }
 
+/// The DID of account `user_id`: the id of its `users/<id>/doc`. `None`
+/// when the document is missing or names no valid DID.
+pub async fn account_did(source: &dyn ConfigSource, user_id: &str) -> Result<Option<DID>> {
+    let key = format!("users/{user_id}/doc");
+    let Some(doc) = source.get(&key).await? else {
+        return Ok(None);
+    };
+    Ok(user_did_from_doc_value(&key, &doc).ok())
+}
+
 /// An Agent belongs to the account it is stored under: the owner its spec
 /// names must be that account's DID (`users/<id>/doc`), never another one.
 pub async fn account_owns_agent(
@@ -157,11 +167,7 @@ pub async fn account_owns_agent(
     owner_user_id: &str,
     owner: &DID,
 ) -> Result<bool> {
-    let key = format!("users/{owner_user_id}/doc");
-    let Some(doc) = source.get(&key).await? else {
-        return Ok(false);
-    };
-    Ok(user_did_from_doc_value(&key, &doc).ok().as_ref() == Some(owner))
+    Ok(account_did(source, owner_user_id).await?.as_ref() == Some(owner))
 }
 
 pub async fn load_zone_agents(source: &dyn ConfigSource) -> Result<Vec<ZoneAgent>> {
@@ -312,6 +318,33 @@ pub mod test_support {
         })
     }
 
+    /// A config source that records every read.
+    #[derive(Default)]
+    pub struct CountingSource {
+        pub config: std::sync::Mutex<BTreeMap<String, String>>,
+        reads: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CountingSource {
+        pub fn take_reads(&self) -> Vec<String> {
+            std::mem::take(&mut *self.reads.lock().unwrap())
+        }
+    }
+
+    #[async_trait]
+    impl ConfigSource for CountingSource {
+        async fn list(&self, key: &str) -> Result<Vec<String>> {
+            self.reads.lock().unwrap().push(format!("list {key}"));
+            let config = self.config.lock().unwrap().clone();
+            ConfigSource::list(&config, key).await
+        }
+
+        async fn get(&self, key: &str) -> Result<Option<String>> {
+            self.reads.lock().unwrap().push(format!("get {key}"));
+            Ok(self.config.lock().unwrap().get(key).cloned())
+        }
+    }
+
     /// Writes the records of an Agent: `spec` only when `with_spec`.
     pub fn put_agent(
         config: &mut BTreeMap<String, String>,
@@ -412,32 +445,6 @@ mod tests {
             .await
             .unwrap()
             .is_none());
-    }
-
-    #[derive(Default)]
-    struct CountingSource {
-        config: std::sync::Mutex<BTreeMap<String, String>>,
-        reads: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl CountingSource {
-        fn take_reads(&self) -> Vec<String> {
-            std::mem::take(&mut *self.reads.lock().unwrap())
-        }
-    }
-
-    #[async_trait]
-    impl ConfigSource for CountingSource {
-        async fn list(&self, key: &str) -> Result<Vec<String>> {
-            self.reads.lock().unwrap().push(format!("list {key}"));
-            let config = self.config.lock().unwrap().clone();
-            ConfigSource::list(&config, key).await
-        }
-
-        async fn get(&self, key: &str) -> Result<Option<String>> {
-            self.reads.lock().unwrap().push(format!("get {key}"));
-            Ok(self.config.lock().unwrap().get(key).cloned())
-        }
     }
 
     #[tokio::test]

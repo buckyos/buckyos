@@ -2021,6 +2021,11 @@ pub(crate) async fn update_rbac_for_test(
         .unwrap()
 }
 
+/// Held by tests that install the process-wide RBAC enforcer and then check
+/// against it, so parallel tests do not swap the policy under each other.
+#[cfg(test)]
+pub(crate) static RBAC_ENFORCER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 #[path = "system_config_agent_node_gateway_tests.rs"]
 mod node_gateway_tests;
@@ -2085,6 +2090,7 @@ mod user_type_rbac_tests {
         assert!(!policy.lines().any(|l| l.starts_with("p, su_")));
 
         // PRE-01: a User's sudo session cannot rewrite its own settings or doc.
+        let _rbac = RBAC_ENFORCER_TEST_LOCK.lock().await;
         let config = buckyos_api::build_current_rbac_config(Some(policy));
         rbac::create_enforcer(&config.model, &config.policy)
             .await

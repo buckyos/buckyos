@@ -11,7 +11,7 @@ use crate::msg_center::MessageCenter;
 use crate::notify_apps::InstalledApp;
 use crate::owner_session_db::{DeleteWatermark, VisibleSessionIndexEntry, MEMORY_MODE_KEY};
 use crate::zone_agent::{
-    account_owns_agent, find_zone_agent_spec, load_agent_settings, AgentLocationHints,
+    account_did, find_zone_agent_spec, load_agent_settings, AgentLocationHints, ConfigSource,
 };
 use async_trait::async_trait;
 use buckyos_api::{
@@ -253,8 +253,6 @@ pub struct RuntimeSessionTokenVerifier {
 }
 
 impl RuntimeSessionTokenVerifier {
-    /// The Agent spec of `did` and its owner account. An Agent counts only
-    /// when the spec's owner is the DID of the account it is stored under.
     async fn zone_agent_spec(
         &self,
         did: &DID,
@@ -262,26 +260,54 @@ impl RuntimeSessionTokenVerifier {
         let client = get_buckyos_api_runtime()?
             .get_system_config_client()
             .await?;
-        let Some((owner_user_id, spec)) =
-            find_zone_agent_spec(client.as_ref(), did, Some(&self.agent_locations))
-                .await
-                .map_err(|error| permission_denied(error.to_string()))?
-        else {
-            return Ok(None);
-        };
-        if !account_owns_agent(client.as_ref(), &owner_user_id, &spec.agent_doc.owner)
-            .await
-            .map_err(|error| permission_denied(error.to_string()))?
-        {
-            warn!(
-                "agent {} names an owner other than account {}; ignored",
-                did.to_string(),
-                owner_user_id
-            );
-            return Ok(None);
-        }
-        Ok(Some((owner_user_id, spec)))
+        zone_agent_spec(client.as_ref(), did, Some(&self.agent_locations)).await
     }
+}
+
+/// The Agent spec of `did` and its owner account. An Agent counts only when
+/// the spec's owner is the DID of the account it is stored under.
+///
+/// That DID is read from `users/<owner>/doc` once per request: an earlier
+/// `resolve_user_did` of the same account in this request answers it, and a
+/// DID read here answers a later one. Only a DID read successfully is shared;
+/// a missing or invalid document makes this Agent not count, while
+/// `resolve_user_did` still reports it as an error.
+pub(crate) async fn zone_agent_spec(
+    source: &dyn ConfigSource,
+    did: &DID,
+    hints: Option<&AgentLocationHints>,
+) -> std::result::Result<Option<(String, AgentSpec)>, RPCErrors> {
+    let Some((owner_user_id, spec)) = find_zone_agent_spec(source, did, hints)
+        .await
+        .map_err(|error| permission_denied(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let account = match recall(|facts| facts.user_dids.get(&owner_user_id).cloned()) {
+        Some(account) => Some(account),
+        None => {
+            let account = account_did(source, &owner_user_id)
+                .await
+                .map_err(|error| permission_denied(error.to_string()))?;
+            if let Some(account) = &account {
+                remember(|facts| {
+                    facts
+                        .user_dids
+                        .insert(owner_user_id.clone(), account.clone());
+                });
+            }
+            account
+        }
+    };
+    if account.as_ref() != Some(&spec.agent_doc.owner) {
+        warn!(
+            "agent {} names an owner other than account {}; ignored",
+            did.to_string(),
+            owner_user_id
+        );
+        return Ok(None);
+    }
+    Ok(Some((owner_user_id, spec)))
 }
 
 #[async_trait]

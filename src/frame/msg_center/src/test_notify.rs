@@ -1645,3 +1645,233 @@ async fn owner_notify_without_a_key_delivers_one_card_per_two_hour_window() {
     eprintln!("owner notify time-window receipts: {ids:?}");
     task.abort();
 }
+
+/// Identity from Zone config, read the way `RuntimeSessionTokenVerifier`
+/// reads it, from a source that records every read.
+struct ConfigVerifier {
+    key: DecodingKey,
+    source: Arc<crate::zone_agent::test_support::CountingSource>,
+}
+
+#[async_trait]
+impl SessionTokenVerifier for ConfigVerifier {
+    async fn authorize(&self, _token: &str, _resource: &str, _action: &str) -> Result<(), RPCErrors> {
+        Ok(())
+    }
+
+    async fn verify(&self, token: &str) -> Result<RPCSessionToken, RPCErrors> {
+        let mut parsed = RPCSessionToken::from_string(token)?;
+        parsed.verify_by_key(&self.key)?;
+        Ok(parsed)
+    }
+
+    /// As control-panel's `get_user_did`: a missing document is an error.
+    async fn resolve_user_did(&self, user_id: &str) -> Result<DID, RPCErrors> {
+        use crate::zone_agent::ConfigSource;
+        let key = format!("users/{user_id}/doc");
+        let doc = self
+            .source
+            .get(&key)
+            .await
+            .map_err(|error| RPCErrors::ReasonError(error.to_string()))?
+            .ok_or_else(|| RPCErrors::KeyNotExist(key.clone()))?;
+        user_did_from_doc_value(&key, &doc)
+    }
+
+    async fn zone_agent(&self, did: &DID) -> Result<Option<ZoneAgentInfo>, RPCErrors> {
+        Ok(crate::owner_session::zone_agent_spec(self.source.as_ref(), did, None)
+            .await?
+            .map(|(_, spec)| ZoneAgentInfo {
+                owner: spec.agent_doc.owner,
+                allow_group: false,
+            }))
+    }
+}
+
+struct ConfigEnv {
+    env: Env,
+    source: Arc<crate::zone_agent::test_support::CountingSource>,
+}
+
+impl ConfigEnv {
+    async fn new() -> Self {
+        use crate::zone_agent::test_support::{agent_document, put_agent, CountingSource};
+        let env = env().await;
+        let source = Arc::new(CountingSource::default());
+        {
+            let mut config = source.config.lock().unwrap();
+            put_agent(
+                &mut config,
+                "alice",
+                &agent_document(&jarvis(), &alice()),
+                true,
+                json!({}),
+                json!({}),
+            );
+            config.insert("users/bob/doc".into(), json!({"id": bob()}).to_string());
+        }
+        env.center.set_token_verifier(Arc::new(ConfigVerifier {
+            key: DecodingKey::from_ed_components(TEST_PUBLIC_X).unwrap(),
+            source: source.clone(),
+        }));
+        source.take_reads();
+        Self { env, source }
+    }
+
+    fn set(&self, key: &str, value: Option<Value>) {
+        let mut config = self.source.config.lock().unwrap();
+        match value {
+            Some(value) => config.insert(key.to_string(), value.to_string()),
+            None => config.remove(key),
+        };
+    }
+
+    /// Reads of `users/alice/doc` since the last call.
+    fn owner_doc_reads(&self) -> usize {
+        self.source
+            .take_reads()
+            .iter()
+            .filter(|read| *read == "get users/alice/doc")
+            .count()
+    }
+
+    /// One `notify.list` and one `msg.list_mailboxes` of the Agent's own
+    /// inbox, each as its own RPC like `main.rs` serves them; the reads of
+    /// the owner document per RPC.
+    async fn poll_as_agent(&self) -> (Result<NotifyListResult, RPCErrors>, Result<Vec<MailboxAddress>, RPCErrors>, [usize; 2]) {
+        let c = &self.env.center;
+        let notifies = serve_with_request_identity(call::<NotifyListResult>(
+            c,
+            METHOD_NOTIFY_LIST,
+            json!({}),
+            agent_ctx(),
+        ))
+        .await;
+        let notify_reads = self.owner_doc_reads();
+        let mailboxes = serve_with_request_identity(c.handle_list_mailboxes(
+            jarvis(),
+            MailboxKind::Inbox,
+            agent_ctx(),
+        ))
+        .await;
+        (notifies, mailboxes, [notify_reads, self.owner_doc_reads()])
+    }
+}
+
+#[tokio::test]
+async fn agent_poll_reads_the_owner_document_once_per_rpc() {
+    let e = ConfigEnv::new().await;
+    let c = &e.env.center;
+    let agent_spec_key = buckyos_api::agent_spec_key(
+        "alice",
+        &AgentId::from_agent_did(&jarvis()).unwrap(),
+    );
+
+    // The owner matches: one read per RPC (was two: the caller's account,
+    // then the Agent's owner account).
+    let (notifies, mailboxes, reads) = e.poll_as_agent().await;
+    notifies.unwrap();
+    mailboxes.unwrap();
+    assert_eq!(reads, [1, 1]);
+
+    // Without the request scope nothing is shared.
+    call::<NotifyListResult>(c, METHOD_NOTIFY_LIST, json!({}), agent_ctx())
+        .await
+        .unwrap();
+    assert_eq!(e.owner_doc_reads(), 2);
+
+    // Ownership changes between two RPCs: the spec now names bob, who is not
+    // the account it is stored under. The Agent no longer counts, so it may
+    // not read its inbox as the Agent.
+    let to_bob = crate::zone_agent::test_support::agent_spec(
+        &crate::zone_agent::test_support::agent_document(&jarvis(), &bob()),
+        "alice",
+    );
+    e.set(&agent_spec_key, Some(to_bob));
+    let (notifies, mailboxes, reads) = e.poll_as_agent().await;
+    notifies.unwrap();
+    assert!(mailboxes.is_err());
+    assert_eq!(reads, [1, 1]);
+
+    // And back.
+    e.set(
+        &agent_spec_key,
+        Some(crate::zone_agent::test_support::agent_spec(
+            &crate::zone_agent::test_support::agent_document(&jarvis(), &alice()),
+            "alice",
+        )),
+    );
+    let (notifies, mailboxes, reads) = e.poll_as_agent().await;
+    notifies.unwrap();
+    mailboxes.unwrap();
+    assert_eq!(reads, [1, 1]);
+
+    // The account document is missing: resolving the caller fails as before,
+    // and nothing else is tried.
+    let alice_doc = e.source.config.lock().unwrap().remove("users/alice/doc");
+    let (notifies, mailboxes, reads) = e.poll_as_agent().await;
+    assert!(notifies.is_err());
+    assert!(mailboxes.is_err());
+    assert_eq!(reads, [1, 1]);
+    e.source
+        .config
+        .lock()
+        .unwrap()
+        .insert("users/alice/doc".into(), alice_doc.unwrap());
+}
+
+#[tokio::test]
+async fn agent_owner_check_and_account_lookup_share_one_read() {
+    let e = ConfigEnv::new().await;
+    let verifier = e.env.center.token_verifier.get();
+
+    // Agent first: the DID it read answers the account lookup that follows.
+    serve_with_request_identity(async {
+        assert_eq!(verifier.agent_owner(&jarvis()).await.unwrap(), Some(alice()));
+        assert_eq!(verifier.resolve_user_did("alice").await.unwrap(), alice());
+    })
+    .await;
+    assert_eq!(e.owner_doc_reads(), 1);
+
+    // The spec names another owner: the Agent does not count, and the
+    // account itself still resolves, from the same read.
+    e.set(
+        &buckyos_api::agent_spec_key("alice", &AgentId::from_agent_did(&jarvis()).unwrap()),
+        Some(crate::zone_agent::test_support::agent_spec(
+            &crate::zone_agent::test_support::agent_document(&jarvis(), &bob()),
+            "alice",
+        )),
+    );
+    serve_with_request_identity(async {
+        assert_eq!(verifier.resolve_user_did("alice").await.unwrap(), alice());
+        assert_eq!(verifier.agent_owner(&jarvis()).await.unwrap(), None);
+    })
+    .await;
+    assert_eq!(e.owner_doc_reads(), 1);
+
+    // A missing document: the Agent does not count and the account lookup
+    // is still an error; a failed read is never shared, so each reads.
+    e.set(
+        &buckyos_api::agent_spec_key("alice", &AgentId::from_agent_did(&jarvis()).unwrap()),
+        Some(crate::zone_agent::test_support::agent_spec(
+            &crate::zone_agent::test_support::agent_document(&jarvis(), &alice()),
+            "alice",
+        )),
+    );
+    e.set("users/alice/doc", None);
+    serve_with_request_identity(async {
+        assert_eq!(verifier.agent_owner(&jarvis()).await.unwrap(), None);
+        assert!(verifier.resolve_user_did("alice").await.is_err());
+    })
+    .await;
+    assert_eq!(e.owner_doc_reads(), 2);
+
+    // An invalid document behaves the same.
+    e.set("users/alice/doc", Some(json!({"name": "alice"})));
+    serve_with_request_identity(async {
+        assert!(verifier.resolve_user_did("alice").await.is_err());
+        assert_eq!(verifier.agent_owner(&jarvis()).await.unwrap(), None);
+    })
+    .await;
+    assert_eq!(e.owner_doc_reads(), 2);
+}

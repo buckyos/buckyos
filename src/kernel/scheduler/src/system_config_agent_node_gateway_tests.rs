@@ -187,6 +187,7 @@ async fn the_sn_api_comes_from_the_zone_or_the_device() {
 
 #[tokio::test]
 async fn the_node_writes_domain_hosting_and_users_do_not() {
+    let _rbac = super::RBAC_ENFORCER_TEST_LOCK.lock().await;
     let config = buckyos_api::build_current_rbac_config(Some(
         "g, ood1, ood\ng, alice, admin\ng, su_alice, su_admin\ng, bob, users\n\
              g, carol, limited\ng, app:notes.example.com, app\n\

@@ -673,6 +673,7 @@ mod tests {
 
     #[tokio::test]
     async fn rbac_lines_grant_both_sides_and_respect_read_only() {
+        let _rbac = crate::system_config_agent::RBAC_ENFORCER_TEST_LOCK.lock().await;
         let mut jarvis = agent_spec("devtest", "jarvis", "jarvis");
         let (mut input, _) = base_input(&jarvis);
         put_app(&mut input, &jarvis.binding.target_app_instance_id);
