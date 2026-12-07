@@ -145,6 +145,45 @@ async fn followed_candidates_view() {
     assert_eq!(followed["entries"].as_array().unwrap().len(), 4);
 }
 
+/// #797: a friend's backfill is listed by publication time, not by when each item was admitted;
+/// what is older than everything a full Feed keeps stays a candidate instead of being trimmed.
+#[tokio::test(flavor = "multi_thread")]
+async fn backfill_keeps_publication_order() {
+    let net = Net::new_zones(&["alice", "bob"], &[], &[], &[], &[("bob", json!({ "reading_window": 4 }))]).await;
+    let mut posts: Vec<String> = Vec::new();
+    for i in 0..7 {
+        if i == 6 {
+            let (alice, bob) = (net.n("alice"), net.n("bob"));
+            alice.add_contact(bob, true, &[]);
+            bob.add_contact(alice, true, &[]);
+            net.deliver_all().await;
+            net.rpc("bob", "admin.run", json!({ "task": "friends" })).await;
+            net.rpc("bob", "admin.run", json!({ "task": "pull" })).await;
+            net.rpc("bob", "admin.run", json!({ "task": "selection" })).await;
+            let page = reading(&net, "bob", all()).await;
+            assert_eq!(page["objIds"], json!([posts[5], posts[4], posts[3], posts[2]]), "{page}");
+            let followed = net.rpc("bob", "candidates.list", json!({ "limit": 50 })).await;
+            let mut older: Vec<&str> = followed["entries"].as_array().unwrap().iter().map(|e| e["objId"].as_str().unwrap()).collect();
+            older.sort();
+            let mut expected = vec![posts[0].as_str(), posts[1].as_str()];
+            expected.sort();
+            assert_eq!(older, expected, "{followed}");
+        }
+        if i > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+        }
+        let post = publish(&net, "alice", &format!("p{i}"), text_input(&format!("note {i}"), public())).await;
+        posts.push(post["objId"].as_str().unwrap().to_string());
+    }
+    net.deliver_all().await;
+    net.rpc("bob", "admin.run", json!({ "task": "pull" })).await;
+    net.rpc("bob", "admin.run", json!({ "task": "selection" })).await;
+    let page = reading(&net, "bob", all()).await;
+    assert_eq!(page["objIds"], json!([posts[6], posts[5], posts[4], posts[3]]), "{page}");
+    let followed = net.rpc("bob", "candidates.list", json!({ "limit": 50 })).await;
+    assert_eq!(followed["entries"].as_array().unwrap().len(), 2, "{followed}");
+}
+
 /// §14.3, A18: a new user with no friends or follows gets content from a preset collector.
 #[tokio::test(flavor = "multi_thread")]
 async fn cold_start_from_collector() {

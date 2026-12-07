@@ -90,7 +90,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | `followers` | `(owner, did)` | 收到的关注 |
 | `candidates` | `(owner, obj_id)` | 候选，即 Inbox（保留期 14 天，入列的和在任一列表里的保留）；`matched_at`：规则看过的时刻（为空的随下一轮 `run_selection` 过规则）；`related_at`：扫描做过关联分析的时刻 |
 | `admission_history` | `(owner, obj_id)` | 首次入列与补看阅读 |
-| `reading` | `(owner, list, obj_id)`，索引 `(owner, list, order_key)`、`(owner, obj_id)` | 待读列表：`list` 是 `feed`（默认 Feed，窗口默认 300）或 `th-<id>`（每个 Thread 至多 500）；`rule_id`、`why`：收它的规则与理由；`corrected_from`：被这一版更正的前一版 ObjId |
+| `reading` | `(owner, list, obj_id)`，索引 `(owner, list, order_key)`、`(owner, obj_id)` | 待读列表：`list` 是 `feed`（默认 Feed，窗口默认 300）或 `th-<id>`（每个 Thread 至多 500）；`order_key`：排序时间（毫秒），条目的 `iat`，不晚于到达时间；`admitted_at`：加入这个列表的时间；`rule_id`、`why`：收它的规则与理由；`corrected_from`：被这一版更正的前一版 ObjId |
 | `scan_verdicts` | `(owner, rule_id, obj_id)` | 扫描结论：`rev`（只有规则当前 `rev` 的算数，改 `rev` 时旧的删除）、`hit`、`why`、`at` |
 | `relations` | `(owner, a, b, kind)`，索引 `(owner, b, kind)` | 对象间关系：`kind` 是 `same_event`、`follow_up`、`rebuts`、`same_story_revised`，或 `in_event`（`a` 是对象、`b` 是事件 id、`why` 是这篇增加了什么）；`by_did`：写入的调用方；对象被更正时转到新版本 |
 | `events` | `(owner, id)`，索引 `(owner, updated_at)` | 事件 `e-…`：`title`、`summary`、`updated_at`；每人至多 500 个，成员是 `in_event` 关系 |

@@ -8,6 +8,7 @@
 > **2026-11-29**（Spider 与秘密花园分离，`notepads/spider-garden-split-todo.md`）：Agent 可带 `home` 代主人调用一组方法（§4）；Spider 的抓取经 `capture.put` 进 Inbox（§5.6）；待读列表按 `list` 分开，筛选规则与 AI Thread（`rules.*`、`threads.*`，§5.13）；Inbox 扫描、关联与事件（`scan.*`、`relations.put`、`events.put`，§5.14）；Spider 库的桶 `spider`；花园读取接口 `/home/<user>/garden/<AppInstanceId>/…`（§3.6）；私人抓取的分享改为引用转发（`publish.share_capture {capture_id, text, full?, audience?}`、`publish.share_target`，§5.6），Feed Object 的 `source` 增加 `name`；删除来源页的自然语言订阅（Describe）、`channel` 来源与 `intents` 表。schema 4。
 > **2026-11-30**（AI Topic 画报，`notepads/ai-topic-goal-pictorial-todo.md` HS2）：Thread 的 `follow` 改成有类型的结构，`threads.set_follow` 整个替换或由 Goal 合并写回（§5.13）；`inbox.search` 在 Inbox 里按文字找（§5.13）；`reading.list` 的 `meta` 带 `admitted_at`、`opened_at`，可按 `since` 只列之后加入的；`reading.opened` 记主人打开过的条目；Agent 白名单加 `threads.draft`、`threads.create`、`threads.set_follow`、`inbox.search`（§4）；`ui.versions` 加 `threads`。
 > **2026-12-02**（Agent 浏览器产品调整，`notepads/agent-browser-product-upgrade-todo.md` BK3、S0-5）：`sources.items` 按一个来源列出 HomeStation 里它的全部对象（Inbox 加各待读列表，新的在前，§5.13），供 Desktop 从「Agent 浏览器」的源站列表跳过来看；只给主人，不进 Agent 白名单。不改 schema。
+> **2026-12-06**（#797）：待读列表按发表时间排序：`order_key` 是条目的 `iat`，不晚于到达本 Station 的时间；被过滤的候选同样。列表已满且条目比窗口里留下的都旧时不入列，留作候选（关注补看里能看到）；默认 Feed 与 Thread 相同。`admitted_at` 不变（`since`、`meta.admitted_at` 照旧）。不改 schema，已有条目不重算。
 > **2026-10-17**：关系改读 Message Center 的 `friend_state` 与用户 tag（`Contact.groups` 已删除）；主动关注写回 `homestation.following` tag；好友同步由联系人变更事件驱动，不再每小时轮询；`sources.resolve {kind: follow}` 只接受 DID（§5.5）。
 > **文档定位**：《BuckyOS HomeStation 架构设计》v0.7 的首版实现说明，面向实现与联调团队。记录线格式、跨节点接口、Owner kRPC、持久数据、运行方式与验证方法，以及对架构 §21 待定项采取的实现选择。
 > **代码**：`src/frame/homestation`（crate `homestation`）；Desktop 前端在 `src/frame/desktop/src/app/homestation`。
@@ -295,9 +296,9 @@ Push 对象（§13.1）：
 2. **筛查**：规则档案评价 `topic`、`generation_method`、`quality`、`ad`；有效标签 = 作者标签 + 评价判断 + 用户修正；已撤回的丢弃；过滤规则命中的记为 `filtered`（保留推荐理由，查询时可显式查看）。
 3. **打分**（可替换）：好友 3、关注 2.5、订阅 1.5、收录者 1；每个订阅 Topic 命中 +1.5；每小时 −0.05（最多 −2）；本地行为偏好 −2…+1。≥1 才入选，每轮最多 `admission_batch`（12）条。
 4. **准备**：私人抓取的链接卡片先做快照；按 ObjId 从发表者、推送者或收录者获取被包裹对象、媒体与封面，chunk 按 ChunkId 校验后存入本地；目录及 ChunkList 依赖递归准备，累计缺失内容超过预取预算（32 MiB）时记为 `reachable`。封面缺失不阻止入列。
-5. **复查与入列**：带正文重新评价、复查过滤，通过后写入待读列表并记录首次入列时间。待读窗口默认 300 条，超出部分移出窗口，入列历史保留（A39）。
+5. **复查与入列**：带正文重新评价、复查过滤，通过后写入待读列表并记录首次入列时间。列表按发表时间排序（新的在上）：`order_key` 取 `iat`，但不晚于到达时间，发表者写一个将来的时间也顶不到最上面；同一批补拉进来的条目因此保持原有先后，和入选的轮次、先后无关（#797）。待读窗口默认 300 条，超出部分移出窗口，入列历史保留（A39）；窗口已满时，比窗口里留下的都旧的候选不入列（`not_selected`，理由 `older_than_window`），留在关注补看里。
 
-**分列表**（2026-11-29）：`reading` 按 `list` 分开，`feed` 是默认 Feed，上面的打分是它的内置规则；每个 AI Thread 一个 `th-…`。窗口 300 条只管 `feed`，每个 Thread 至多 500 条，超出按收进时间删旧的。其他规则（§5.13）在每轮打分之后过一遍新候选。
+**分列表**（2026-11-29）：`reading` 按 `list` 分开，`feed` 是默认 Feed，上面的打分是它的内置规则；每个 AI Thread 一个 `th-…`。窗口 300 条只管 `feed`，每个 Thread 至多 500 条，同样按发表时间排序、超出删旧的，比留下的都旧的不收进。其他规则（§5.13）在每轮打分之后过一遍新候选。
 
 “不看”与过滤规则在读取时计算，改规则立即生效；修改过滤规则或标签修正后，被过滤的候选重新参与筛选（A56）。待读查询：`filter`（`all`/`following`/`images`/`videos`/`longform`/`news`）、`topicId`、`search`（在整个视图上搜索标题、正文、作者、原作者与被包裹内容）、`showFiltered`。
 

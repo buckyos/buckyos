@@ -485,6 +485,8 @@ pub(crate) fn rule_reason(rule_id: &str, why: &str) -> Value {
 
 /// A Thread list takes the object as it is: resources are prepared when it is opened.
 fn admit_to_thread(conn: &Conn, list: &str, name: &str, obj_id: &str, rule_id: &str, why: &str, now: i64) -> HsResult<bool> {
+    let iat = get_feed(conn, obj_id)?.map(|f| f.iat).unwrap_or(0);
+    let Some(key) = crate::selection::list_key(conn, list, THREAD_LIST_CAP as i64, obj_id, iat, now)? else { return Ok(false) };
     let resources: Option<String> = conn.query_row("SELECT resources FROM candidates WHERE obj_id=?1 AND owner=?2", params![obj_id, conn.owner], |r| r.get(0)).optional()?;
     let resources = match resources.as_deref() {
         None | Some("unknown") => "reachable".to_string(),
@@ -493,8 +495,8 @@ fn admit_to_thread(conn: &Conn, list: &str, name: &str, obj_id: &str, rule_id: &
     let mut reason = rule_reason(rule_id, why);
     reason["refs"].as_array_mut().unwrap().push(json!({ "kind": "thread", "id": list, "label": name }));
     let n = conn.execute(
-        "INSERT OR IGNORE INTO reading(owner, list, obj_id, admitted_at, order_key, reason, resources, topics, rule_id, why) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, '[]', ?7, ?8)",
-        params![conn.owner, list, obj_id, now, reason.to_string(), resources, rule_id, why],
+        "INSERT OR IGNORE INTO reading(owner, list, obj_id, admitted_at, order_key, reason, resources, topics, rule_id, why) VALUES (?1, ?2, ?3, ?4, ?9, ?5, ?6, '[]', ?7, ?8)",
+        params![conn.owner, list, obj_id, now, reason.to_string(), resources, rule_id, why, key],
     )?;
     Ok(n > 0)
 }
