@@ -1752,7 +1752,7 @@ async fn update_rbac(
         policy.push_str(line.as_str());
     }
     let mut agent_specs = Vec::new();
-    let mut read_only_apps = HashSet::new();
+    let mut read_only_apps = BTreeSet::new();
     let mut paths = input_config.keys().collect::<Vec<_>>();
     paths.sort();
     for path in paths {
@@ -1821,8 +1821,10 @@ async fn update_rbac(
         }
     }
 
-    for (node_id, node_item) in scheduler_ctx.nodes.iter() {
-        match node_item.node_type {
+    let mut node_ids = scheduler_ctx.nodes.keys().collect::<Vec<_>>();
+    node_ids.sort();
+    for node_id in node_ids {
+        match scheduler_ctx.nodes[node_id].node_type {
             NodeType::OOD => {
                 push_policy_line(&mut rbac_policy, format!("g, {}, ood", node_id));
             }
@@ -1835,7 +1837,10 @@ async fn update_rbac(
         }
     }
 
-    for service_spec in scheduler_ctx.specs.values() {
+    let mut spec_ids = scheduler_ctx.specs.keys().collect::<Vec<_>>();
+    spec_ids.sort();
+    for spec_id in spec_ids {
+        let service_spec = &scheduler_ctx.specs[spec_id];
         match service_spec.spec_type {
             ServiceSpecType::App => {
                 if !read_only_apps

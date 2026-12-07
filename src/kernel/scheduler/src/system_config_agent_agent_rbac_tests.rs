@@ -246,3 +246,78 @@ async fn read_only_binding_restricts_a_shared_runtime() {
     assert!(policy.contains("g, app:reader.example.com, agent_read_only"));
     assert!(!policy.contains("agent_read_write"));
 }
+
+#[tokio::test]
+async fn policy_text_does_not_depend_on_map_order() {
+    let mut input: HashMap<String, String> = ["reader-a", "reader-b", "reader-c"]
+        .into_iter()
+        .map(|name| {
+            let mut spec = agent_spec("bob", name);
+            spec.permission_mode = AgentPermissionMode::ReadOnly;
+            (
+                agent_spec_key("bob", &spec.agent_id),
+                serde_json::to_string(&spec).unwrap(),
+            )
+        })
+        .collect();
+    let app = create_service_spec_by_app_config(
+        "notes@bob",
+        "bob",
+        &super::app_lifecycle_tests::app_spec(),
+        &input,
+    );
+    let mut specs = Vec::new();
+    for spec_type in [ServiceSpecType::Kernel, ServiceSpecType::Service, ServiceSpecType::App] {
+        for n in 0..4 {
+            let mut spec = app.clone();
+            spec.app_id = format!("{spec_type:?}-{n}").to_lowercase();
+            spec.id = format!("{}@bob", spec.app_id);
+            spec.spec_type = spec_type.clone();
+            specs.push(spec);
+        }
+    }
+    let nodes = [("ood1", NodeType::OOD), ("ood2", NodeType::OOD), ("node3", NodeType::Server)]
+        .map(|(id, node_type)| NodeItem {
+            id: id.to_string(),
+            node_type,
+            labels: Vec::new(),
+            network_zone: String::new(),
+            support_container: false,
+            state: NodeState::Ready,
+            available_cpu_mhz: 0,
+            total_cpu_mhz: 0,
+            available_memory: 0,
+            total_memory: 0,
+            available_gpu_memory: 0,
+            total_gpu_memory: 0,
+            gpu_tflops: 0.0,
+            resources: HashMap::new(),
+            op_tasks: Vec::new(),
+            model_runtime: None,
+        });
+    let scheduler = |round: usize| {
+        let mut scheduler = NodeScheduler::new_empty(1);
+        for i in 0..nodes.len() {
+            scheduler.add_node(nodes[(i + round) % nodes.len()].clone());
+        }
+        for i in 0..specs.len() {
+            scheduler.add_service_spec(specs[(i + round) % specs.len()].clone());
+        }
+        scheduler
+    };
+
+    let mut policies = Vec::new();
+    for round in 0..8 {
+        let actions = update_rbac(&input, &scheduler(round)).await.unwrap();
+        let Some(KVAction::Update(policy)) = actions.get("system/rbac/policy") else {
+            panic!("RBAC policy should be generated");
+        };
+        policies.push(policy.clone());
+    }
+    assert!(policies.iter().all(|policy| *policy == policies[0]));
+
+    input.insert("system/rbac/policy".to_string(), policies[0].clone());
+    for round in 0..8 {
+        assert!(update_rbac(&input, &scheduler(round)).await.unwrap().is_empty());
+    }
+}

@@ -2067,18 +2067,6 @@
         "node_id": "ood1",
         "state": "running"
       },
-      "system/rbac/policy": [
-        "g, app:idle.alice.bns.did, app",
-        "g, app:notes.alice.bns.did, app",
-        "g, app:pad.alice.bns.did, app",
-        "g, app:qa.alice.bns.did, app",
-        "g, app:site.alice.bns.did, app",
-        "g, node2, node",
-        "g, ood1, ood",
-        "g, system:control-panel, kernel",
-        "g, system:local-models, kernel",
-        "g, system:scheduler, kernel"
-      ],
       "system/scheduler/snapshot": {
         "default_user_id": "",
         "nodes": {
@@ -2784,18 +2772,6 @@
           "root": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       },
-      "system/rbac/policy": [
-        "g, app:idle.alice.bns.did, app",
-        "g, app:notes.alice.bns.did, app",
-        "g, app:pad.alice.bns.did, app",
-        "g, app:qa.alice.bns.did, app",
-        "g, app:site.alice.bns.did, app",
-        "g, node2, node",
-        "g, ood1, ood",
-        "g, system:control-panel, kernel",
-        "g, system:local-models, kernel",
-        "g, system:scheduler, kernel"
-      ],
       "system/scheduler/snapshot": {
         "default_user_id": "",
         "nodes": {
@@ -3554,18 +3530,6 @@
           "root": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       },
-      "system/rbac/policy": [
-        "g, app:idle.alice.bns.did, app",
-        "g, app:notes.alice.bns.did, app",
-        "g, app:pad.alice.bns.did, app",
-        "g, app:qa.alice.bns.did, app",
-        "g, app:site.alice.bns.did, app",
-        "g, node2, node",
-        "g, ood1, ood",
-        "g, system:control-panel, kernel",
-        "g, system:local-models, kernel",
-        "g, system:scheduler, kernel"
-      ],
       "system/scheduler/snapshot": {
         "default_user_id": "",
         "nodes": {
@@ -4262,18 +4226,6 @@
           "root": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         }
       },
-      "system/rbac/policy": [
-        "g, app:idle.alice.bns.did, app",
-        "g, app:notes.alice.bns.did, app",
-        "g, app:pad.alice.bns.did, app",
-        "g, app:qa.alice.bns.did, app",
-        "g, app:site.alice.bns.did, app",
-        "g, node2, node",
-        "g, ood1, ood",
-        "g, system:control-panel, kernel",
-        "g, system:local-models, kernel",
-        "g, system:scheduler, kernel"
-      ],
       "system/scheduler/snapshot": {
         "default_user_id": "",
         "nodes": {
