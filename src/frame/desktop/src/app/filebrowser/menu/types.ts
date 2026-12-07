@@ -57,6 +57,8 @@ export type FileMenuIcon =
   | 'pin'
   | 'unpin'
   | 'install'
+  | 'image'
+  | 'send'
 
 export interface FileMenuAction {
   type: 'action'
@@ -119,6 +121,13 @@ export interface FileMenuContext {
   pane: {
     canOpenInNewTab: boolean
     canOpenInRightPane: boolean
+  }
+  /** Handing one file outside BuckyOS (TODO #798 §3): the browser can put this picture on the clipboard (C), its share
+   * sheet takes this file (D: the copy is read when the menu opens), and a phone uses D in place of downloading (B). */
+  delivery?: {
+    copyImage: boolean
+    sendCopy: 'unavailable' | 'idle' | 'preparing' | 'ready' | 'failed'
+    touch: boolean
   }
 }
 

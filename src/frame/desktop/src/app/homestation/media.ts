@@ -4,11 +4,12 @@ import { ensureRuntimeProfile } from '../../components/preview/mediaTypes'
 import { ensurePreviewProvider } from '../../components/preview/provider'
 import { pipelineSourceOf } from '../../components/preview/thumbnail'
 import { PreviewError, type ContentRef, type ResolvedPreviewSource } from '../../components/preview/types'
-import { homeStationTransport, personalContentHome } from './api/transport'
-import { mockAttachmentFile } from './mock/attachments'
+import { homeStationTransport, personalContentHome, readerCanSave } from './api/transport'
+import { mockAttachmentFile, readMockAttachment } from './mock/attachments'
 import { placeholderSvg } from './mock/media'
 import type { ndn } from 'buckyos'
 import type { ObjId } from './protocol/feed'
+import type { ZoneSaveSource } from '../../components/saveToZone'
 
 export const HOMESTATION_FILE_SOURCE = 'homestation-file'
 
@@ -109,10 +110,49 @@ async function resolveFile(source: ContentRef, { signal }: { signal?: AbortSigna
   }
 }
 
+/**
+ * "Save to My Files…" of a post's file (TODO #798 T6): HomeStation hands it to the reader's own session
+ * (`…/objects/<id>/save`), which commits it into their files. Only a signed-in account of this Zone has files here.
+ */
+export function homeStationSaveSource(objId: ObjId, name: string): ZoneSaveSource | null {
+  const transport = homeStationTransport()
+  if (transport && !readerCanSave()) return null
+  const kind = objId.startsWith('cydir:') ? 'dir' : 'file'
+  return {
+    name,
+    kind,
+    grant: async () => (transport ? (await transport.prepareSave(objId)).objId : objId),
+    mockFiles: () => mockObjectFiles(objId, name),
+  }
+}
+
+/** The mock runtime's bytes of a post's file, or of each file of a posted folder by its path below it. */
+async function mockObjectFiles(objId: ObjId, name: string): Promise<Array<{ path: string; blob: Blob }>> {
+  if (!objId.startsWith('cydir:')) {
+    return [{ path: '', blob: mockAttachmentFile(objId) ?? new Blob([placeholderSvg(objId, undefined, name)], { type: 'image/svg+xml' }) }]
+  }
+  const files: Array<{ path: string; blob: Blob }> = []
+  const walk = async (id: string, below: string) => {
+    const { body } = await (await readMockAttachment(id)).json() as { body: Record<string, string> }
+    for (const [child, childId] of Object.entries(body)) {
+      const path = below ? `${below}/${child}` : child
+      if (childId.startsWith('cydir:')) await walk(childId, path)
+      else files.push({ path, blob: mockAttachmentFile(childId) ?? new Blob([]) })
+    }
+  }
+  await walk(objId, '')
+  return files
+}
+
+function saveFile(source: ContentRef, { name }: { name: string }): ZoneSaveSource | null {
+  const value = (source as { value?: HomeStationFileSourceValue }).value
+  return value?.objId ? homeStationSaveSource(value.objId, name) : null
+}
+
 let installed = false
 
 export function installHomeStationPreviewSource() {
   if (installed) return
   installed = true
-  registerPreviewSourceResolver(HOMESTATION_FILE_SOURCE, { resolvePreviewSource: resolveFile })
+  registerPreviewSourceResolver(HOMESTATION_FILE_SOURCE, { resolvePreviewSource: resolveFile, saveSource: saveFile })
 }

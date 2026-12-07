@@ -65,6 +65,8 @@ import { SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, useSystemDialog } from '../../sy
 import { isPikgFile, useOpenPikgInstaller } from '../../sysdlg/app_installer/open'
 import type { SelectedContent } from 'buckyos/content'
 import { classifyFileKind } from './data/fileKinds'
+import { extensionOf, mediaTypeFromExtension } from 'buckyos/content'
+import { canCopyImage, canSendCopy, copyImage, deliveryFailureText, isTouchDevice, prepareSendCopy, sendCopyState, sendPreparedCopy, subscribeSendCopy } from '../../components/delivery'
 import '../../components/preview/files.css'
 import './filebrowser.css'
 import type { FileItem } from './data/FolderReader'
@@ -175,6 +177,39 @@ type FileBrowserProps = { windowId?: string; openRequest?: FilesOpenRequest }
 type HeaderAction = { item: HeaderMenuItem; run: () => void }
 
 /** A display choice the folder already shows (list or icons, the icon size): checked in the menu. */
+// ─── Handing one file outside BuckyOS (TODO #798 §3 C, D) ───
+
+/** A file this size or smaller is read for the share sheet as its menu opens; a larger one is downloaded instead. */
+const SEND_COPY_PREPARE_BYTES = 50 * 1024 * 1024
+
+const mimeOfEntry = (entry: FileEntry) => mediaTypeFromExtension(extensionOf(entry.name)) || undefined
+const sendKeyOf = (entry: FileEntry) => `files:${entry.path}:${entry.modifiedAt}:${entry.sizeBytes ?? ''}`
+const sendableEntry = (entry: FileEntry) => entry.kind !== 'folder' && entry.sizeBytes !== undefined && entry.sizeBytes <= SEND_COPY_PREPARE_BYTES
+  && canSendCopy(entry.name, mimeOfEntry(entry), entry.sizeBytes)
+
+function deliveryOf(items: FileItem[]): FileMenuContext['delivery'] {
+  const entry = items.length === 1 ? items[0].entry : null
+  if (!entry || entry.kind === 'folder') return undefined
+  return {
+    copyImage: entry.kind === 'image' && canCopyImage(),
+    sendCopy: sendableEntry(entry) ? sendCopyState(sendKeyOf(entry)) : 'unavailable',
+    touch: isTouchDevice(),
+  }
+}
+
+/** Starts reading the one file of `items` for the share sheet; `onSettled` once it is ready or failed. */
+function prepareCopyFor(items: FileItem[], onSettled: () => void) {
+  const entry = items.length === 1 ? items[0].entry : null
+  if (!entry || !sendableEntry(entry)) return
+  const key = sendKeyOf(entry)
+  if (sendCopyState(key) === 'ready') return
+  void prepareSendCopy(key, { name: entry.name, mime: mimeOfEntry(entry) }, () => folderOps().readContent(entry.path)).then(onSettled)
+}
+
+let sendCopyRevision = 0
+subscribeSendCopy(() => { sendCopyRevision += 1 })
+const sendCopyVersion = () => sendCopyRevision
+
 function shownDisplay(action: FileMenuAction, context: FileMenuContext): boolean {
   if (action.command === 'view-list') return context.viewMode === 'list'
   if (action.command === 'view-icon') return context.viewMode === 'icon'
@@ -264,6 +299,8 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   const [previewCollapsed, setPreviewCollapsed] = useState(true)
   // A pending cut is the desktop's record: its marking follows the record (moved items, Esc, a newer copy).
   useSyncExternalStore(desktopTransfers.subscribe, desktopTransfers.getVersion)
+  // A copy for the share sheet that becomes ready (or fails) changes the menus that offer it.
+  useSyncExternalStore(subscribeSendCopy, sendCopyVersion)
   const pendingCut = desktopTransfers.cutOf('files', windowId)
   /** A paste or drop that needs the user's choice first (a stale cut, BuckyOS addresses, a move that can only copy). */
   const [transferChoice, setTransferChoice] = useState<{ message: string; confirmLabel: string; onConfirm: () => void } | null>(null)
@@ -456,12 +493,12 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   const asFormError = (err: unknown): Error =>
     err instanceof Error ? err : new Error(uiErrorText(err))
 
+  // A copied path is on the clipboard: no message for that (TODO #798 §3), only when the browser refused.
   const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text)
-      showToast(t('filebrowser.toast.copied', 'Copied to clipboard'))
     } catch {
-      showToast(t('filebrowser.toast.copyFailed', 'Copy failed'))
+      showToast(t('delivery.failure.copyText', 'Could not copy: the browser did not allow writing to the clipboard.'))
     }
   }
 
@@ -1288,6 +1325,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
 
   /** Everything the TopBar toolbar row needs, resolved per pane. */
   const contextFor = (pane: BrowserPane, items: FileItem[]): FileMenuContext => ({
+    delivery: deliveryOf(items),
     target: items.length > 1 ? 'selection' : items.length ? 'item' : 'view',
     items, entries: items.map((item) => item.entry), currentUrl: pane.currentUrl,
     viewMode: pane.viewMode, iconSize, capabilities: pane.list.capabilities, sortKey: pane.sortKey,
@@ -1344,6 +1382,10 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       position,
       context,
       sections: fileBrowserMenuRegistry.build(context),
+    })
+    prepareCopyFor(items, () => {
+      context.delivery = deliveryOf(items)
+      setContextMenu(current => current?.context === context ? { ...current, sections: fileBrowserMenuRegistry.build(context) } : current)
     })
     if (items.length === 1 && items[0].entry.kind !== 'folder') {
       void contentHandlers({ source: previewSourceOf(items[0]), session: previewSessionOf(pane, items[0]) }, { name: items[0].entry.name, size: items[0].entry.sizeBytes }).then(plans => {
@@ -1491,6 +1533,13 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       case 'download':
         void downloadEntries(entries)
         break
+      case 'copy-image':
+        // Inside the click: the clipboard item is made now, the picture is read and encoded after.
+        if (first) copyImage(() => folderOps().readContent(first.entry.path)).catch((reason: unknown) => showToast(deliveryFailureText(reason, t)))
+        break
+      case 'send-copy':
+        if (first) sendPreparedCopy(sendKeyOf(first.entry)).catch((reason: unknown) => showToast(t('delivery.failure.sendCopy', 'Could not send a copy: {{reason}}', { reason: reason instanceof Error ? reason.message : String(reason) })))
+        break
       case 'rename':
         if (first) requestRename(pane, first)
         break
@@ -1585,6 +1634,10 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       context,
       sections: sectionsOf(),
     })
+    prepareCopyFor(items, () => {
+      context.delivery = deliveryOf(items)
+      setMobileMenu(current => current?.context === context ? { ...current, sections: sectionsOf() } : current)
+    })
     if (items.length === 1 && items[0].entry.kind !== 'folder') void contentHandlers({ source: previewSourceOf(items[0]), session: previewSessionOf(left, items[0]) }, { name: items[0].entry.name, size: items[0].entry.sizeBytes }).then(plans => {
       context.contentHandlers = plans.map(plan => ({ key: plan.handlerKey, label: handlerLabel(plan) }))
       setMobileMenu(current => current?.context === context ? { ...current, sections: sectionsOf() } : current)
@@ -1643,6 +1696,11 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       return [{ item: { id: entry.id, label, danger: entry.danger, active }, run: () => runMenuAction(left, context, entry) }]
     })
   }
+  // The selection's menu in the title row: a single file's copy for the share sheet is read as it is chosen.
+  const selectedSingleFile = mobileSelectMode && leftSelectedItems.length === 1 ? leftSelectedItems[0] : null
+  useEffect(() => {
+    if (selectedSingleFile) prepareCopyFor([selectedSingleFile], () => {})
+  }, [selectedSingleFile])
   const headerActions = (): HeaderAction[] => {
     if (!mobileSelectMode) return headerActionsOf([])
     const pasteHere = commandState('paste', contextFor(left, leftSelectedItems)).state === 'available'

@@ -8,7 +8,8 @@
  * dragged onto a folder or a breadcrumb step. Writes go through ./ops (existing directory operations). */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { ArrowLeft, ChevronRight, Copy, Download, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, LayoutGrid, Link2, List, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Copy, Download, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, LayoutGrid, Link2, List, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Upload, X } from 'lucide-react'
+import { canSendCopy, offersDownload, prepareSendCopy, sendPreparedCopy, useSendCopyState } from '../../../../components/delivery'
 import type { ReadOk } from '../../api/session'
 import { describeError } from '../../api/session'
 import { useEntity, useLoad, useOutlineVersion, useReadOnlyReason, useStore, useUserState, useVersion, useWriteAccess } from '../../state/hooks'
@@ -52,6 +53,8 @@ export interface DirectoryEditorProps {
 }
 
 type MenuState = { kind: 'add' | 'more'; anchor: AnchorRect } | { kind: 'row'; anchor: AnchorRect; entry: Entry }
+/** A file this size or smaller is read for the share sheet as its menu opens; a larger one is downloaded instead. */
+const SEND_COPY_PREPARE_BYTES = 50 * 1024 * 1024
 type DialogState =
   | { kind: 'rename'; entry: Entry }
   | { kind: 'mkdir' }
@@ -225,6 +228,23 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     if (selecting) { setSelecting(false); setSelected(new Set()) }
   })
 
+  // "Send a copy…" of the file whose menu is open (TODO #798 §3 D): to an app of this device through its share sheet,
+  // which opens within the tap, so the copy is read as the menu opens. A phone that can sends instead of downloading (B).
+  const menuFile = menu?.kind === 'row' && menu.entry.kind === 'file' ? menu.entry : null
+  const sendKey = menuFile?.kind === 'file' ? `aiws:${store.session.workspaceId}:${menuFile.member.object_id}` : null
+  const menuFileSendable = menuFile?.kind === 'file' && canExport && (menuFile.member.size ?? Infinity) <= SEND_COPY_PREPARE_BYTES
+    && canSendCopy(menuFile.name, menuFile.member.media_type, menuFile.member.size)
+  const sendState = useSendCopyState(menuFileSendable ? sendKey : null)
+  useEffect(() => {
+    if (!menuFileSendable || !sendKey || menuFile?.kind !== 'file') return
+    void prepareSendCopy(sendKey, { name: menuFile.name, mime: menuFile.member.media_type }, () => store.session.fetchAsset(menuFile.member.object_id))
+  }, [menuFile, menuFileSendable, sendKey, store])
+  const sendOffered = (entry: Entry) => menuFileSendable && menuFile === entry && sendState !== 'failed'
+  const sendCopy = () => {
+    if (!sendKey) return
+    sendPreparedCopy(sendKey).catch((error: unknown) => store.notify('error', t('aiworkspace.directory.sendCopyFailed', { reason: error instanceof Error ? error.message : String(error) })))
+  }
+
   const linkCell = cellId ?? store.outline.all().find((e) => e.type_id === 'buckyos.cell' && e.source_id === rootId && !e.deleted)?.entity_id
   const copyLink = (entry: Entry) => {
     if (!linkCell) { setDialog({ kind: 'linkless' }); return }
@@ -268,7 +288,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     ...(mayEdit ? [{ id: 'move', label: t('aiworkspace.directory.moveTo'), icon: FolderInput, testId: 'aiws-directory-move', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'move', entries: [entry] }) }] : []),
     ...(entry.kind === 'file' ? [
       { id: 'save-zone', label: t('aiworkspace.directory.saveToZone'), icon: FolderDown, testId: 'aiws-directory-save-zone', disabled: canExport ? false as const : t('aiworkspace.directory.needsExport'), run: () => { void saveToZone([entry]) } },
-      { id: 'download', label: t('aiworkspace.directory.download'), icon: Download, testId: 'aiws-directory-download', disabled: canExport ? false as const : t('aiworkspace.directory.needsExport'), run: () => { void download([entry]) } },
+      ...(offersDownload(sendOffered(entry)) ? [{ id: 'download', label: t('aiworkspace.directory.download'), icon: Download, testId: 'aiws-directory-download', disabled: canExport ? false as const : t('aiworkspace.directory.needsExport'), run: () => { void download([entry]) } }] : []),
+      ...(sendOffered(entry) ? [{ id: 'send-copy', label: sendState === 'ready' ? t('aiworkspace.directory.sendCopy') : t('aiworkspace.directory.preparingCopy'), icon: Send, testId: 'aiws-directory-send-copy', disabled: sendState === 'ready' ? false as const : t('aiworkspace.directory.preparingCopy'), run: sendCopy }] : []),
     ] : []),
     { id: 'link', label: t('aiworkspace.directory.copyLink'), icon: Link2, testId: 'aiws-directory-copy-link', run: () => copyLink(entry) },
     ...(variant !== 'static' ? [{ id: 'select', label: t('aiworkspace.directory.select'), icon: ListChecks, testId: 'aiws-directory-select', run: () => startSelecting(entry) }] : []),

@@ -25,11 +25,13 @@ import {
   Download,
   ExternalLink,
   FileQuestion,
-  Files,
   FileX,
+  FolderCheck,
+  FolderDown,
   Fullscreen,
-  GripVertical,
+  Image as ImageIcon,
   Info,
+  Link,
   Loader2,
   Lock,
   Maximize2,
@@ -41,6 +43,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Send,
   Share2,
   X,
   ZoomIn,
@@ -63,9 +66,25 @@ import {
 } from 'react'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { useI18n } from '../i18n/provider'
-import { copyWithCommand, writeTransferEvent } from '../transfer'
+import { writeTransferEvent } from '../transfer'
 import { readAll, readProbe, readText } from './preview/io'
 import { zoneContentOfPreviewSource } from './preview/transferSource'
+import { useSaveToZone, type ZoneSaveResult } from './saveToZone'
+import {
+  canCopyImage,
+  canSendCopy,
+  copyImage,
+  copyText,
+  deliveryFailureText,
+  downloadBlobToDevice,
+  downloadToDevice,
+  offersDownload,
+  prepareSendCopy,
+  SEND_COPY_MAX_BYTES,
+  sendPreparedCopy,
+  useSendCopyState,
+} from './delivery'
+import { copyAddressLabel, sourceAddressOf } from './preview/address'
 import {
   classifyMedia,
   contentLabelOf,
@@ -79,7 +98,7 @@ import {
 import { PdfJsRenderer } from './preview/PdfJsRenderer'
 import type { ZoomHandle } from './preview/pinchZoom'
 import { ensurePreviewProvider } from './preview/provider'
-import { previewSourceResolverFor } from './preview/hostSources'
+import { previewSaveSourceOf, previewSourceResolverFor } from './preview/hostSources'
 import { archiveTargetOf, type ArchiveTarget } from './preview/archive'
 import { ArchivePreview } from './preview/ArchiveBrowser'
 import { archiveSplit, isArchiveName } from '../app/filebrowser/data/urls'
@@ -181,6 +200,11 @@ export interface ContentPreviewProps {
   onRequestOpenWith?: (request: PreviewOpenWithRequest) => void
   /** Share the original (the system share dialog): a Share action is offered when the host gives this. */
   onRequestShare?: (request: PreviewShareRequest) => void
+  /**
+   * "Save to My Files…" done by the host (an archive member). Without it, the host of the source's kind says how
+   * (`PreviewSourceResolver.saveSource`); content in the viewer's own files offers none.
+   */
+  onRequestSave?: (request: PreviewOpenWithRequest) => Promise<ZoneSaveResult>
   onActionInvoked?: (action: { id: string; item: PreviewItemInfo | null }) => void
   onError?: (error: PreviewErrorState, item: PreviewItemInfo | null) => void
 }
@@ -218,6 +242,8 @@ const PIPELINE_TOTAL_TIMEOUT_MS = 90_000
 const PDF_LOAD_TIMEOUT_MS = 15_000
 const PROBE_BYTES = 512
 const ZOOM_STEP = 1.25
+/** "Send a copy…" reads a file up to this size as soon as the menu opens; a larger one once it is chosen. */
+const AUTO_PREPARE_COPY_BYTES = 50 * 1024 * 1024
 const MIN_SCALE = 0.05
 const MAX_SCALE = 32
 /** A touch moves this far before it is a pan or a swipe (the mouse: 3 px). */
@@ -256,11 +282,7 @@ function formatDuration(seconds: number | undefined): string {
 }
 
 function sourceLabel(ref: ContentRef): string {
-  if (isCyfsPathRef(ref)) return ref.path.startsWith('cyfs://') ? ref.path : `cyfs://${ref.path.startsWith('/') ? '' : '/'}${ref.path}`
-  if (isObjectIdRef(ref)) return ref.objectId
-  if (isBucketObjectRef(ref)) return ref.url
-  if (isBlobRef(ref)) return ref.value.name ?? 'blob'
-  return extensionRefField(ref, 'reference') ?? ref.kind
+  return sourceAddressOf(ref)?.text ?? (isBlobRef(ref) ? ref.value.name ?? 'blob' : ref.kind)
 }
 
 function errorStateFrom(err: unknown, contentLabel?: string): PreviewErrorState {
@@ -524,6 +546,7 @@ function ContentViewer(props: ContentPreviewProps) {
     onRequestExit,
     onRequestOpenWith,
     onRequestShare,
+    onRequestSave,
     titleInHost = false,
     allowFullscreen = true,
     allowExport = true,
@@ -1065,47 +1088,124 @@ function ContentViewer(props: ContentPreviewProps) {
     latest.current.onRequestShare?.(request)
   }, [invokeAction, latest, originalRequest])
 
+  // ── handing the content somewhere (TODO #798 §3): A save, B download, C copy image, D send a copy, F copy address ──
+  // A failure says why where it happened: inside the viewer, until dismissed or another item is shown.
+  const [failureState, setFailureState] = useState<{ key: string | null; text: string } | null>(null)
+  const failure = failureState && failureState.key === loadKey ? failureState.text : null
+  const fail = useCallback((text: string) => setFailureState({ key: loadKey, text }), [loadKey])
+  const itemKey = itemInfo ? refIdentity(itemInfo.source) : null
+  const mediaType = current?.classification?.mediaType
+  const exportable = allowExport && !!itemInfo && !(error && (error.kind === 'permission-denied' || error.kind === 'not-found'))
+
+  // A "Save to My Files…": the host's way (an archive member), else the way of the source's kind; content in the viewer's
+  // own files has none. Offered even where the viewer cannot show the content.
+  const saveToZone = useSaveToZone(t('delivery.nameTaken', 'That name is taken here. Choose another name.'))
+  const zoneSave = useMemo(
+    () => (itemInfo && !onRequestSave && exportable ? previewSaveSourceOf(itemInfo.source, displayName) : null),
+    [displayName, exportable, itemInfo, onRequestSave],
+  )
+  const canSave = exportable && (!!onRequestSave || !!zoneSave)
+  const [saveState, setSaveState] = useState<{ key: string; phase: 'saving' } | { key: string; phase: 'saved'; path: string } | null>(null)
+  const save = saveState && saveState.key === itemKey ? saveState : null
+  const saveCurrent = useCallback(() => {
+    const request = originalRequest()
+    if (!request || !itemKey || save?.phase === 'saving') return
+    const running = onRequestSave ? onRequestSave(request) : zoneSave ? saveToZone(zoneSave) : null
+    if (!running) return
+    invokeAction('save')
+    setSaveState({ key: itemKey, phase: 'saving' })
+    running.then(
+      (result) => setSaveState(result.status === 'saved' ? { key: itemKey, phase: 'saved', path: result.path } : null),
+      (reason: unknown) => {
+        setSaveState(null)
+        fail(t('delivery.saveFailed', 'Could not save to My Files: {{reason}}', { reason: reason instanceof Error ? reason.message : String(reason) }))
+      },
+    )
+  }, [fail, invokeAction, itemKey, onRequestSave, originalRequest, save?.phase, saveToZone, t, zoneSave])
+
+  // D "Send a copy…": the share sheet must open within the click, so the file is read when the menu opens (a large one
+  // when the item is first chosen).
+  const sendKey = itemKey ? `preview:${itemKey}` : null
+  const sendSize = current?.resolved?.size ?? (originalReadRef?.kind === 'blob' ? originalReadRef.blob.size : undefined)
+  const canSend = canExport && !!originalReadRef && canSendCopy(displayName, mediaType, sendSize)
+  const sendState = useSendCopyState(canSend ? sendKey : null)
+  const sendOffered = canSend && sendState !== 'failed'
+  const prepareSend = useCallback(() => {
+    if (!canSend || !sendKey || !originalReadRef) return
+    void prepareSendCopy(sendKey, { name: displayName, mime: mediaType }, () => readAll(originalReadRef, SEND_COPY_MAX_BYTES))
+  }, [canSend, displayName, mediaType, originalReadRef, sendKey])
+  const sendCurrent = useCallback(() => {
+    if (!sendKey) return
+    invokeAction('send-copy')
+    sendPreparedCopy(sendKey).catch((reason: unknown) => fail(t('delivery.failure.sendCopy', 'Could not send a copy: {{reason}}', { reason: reason instanceof Error ? reason.message : String(reason) })))
+  }, [fail, invokeAction, sendKey, t])
+
+  // B "Download to this device": the source's bytes, never a Pipeline result. On a phone the share sheet does it (D).
+  const offersDownloadHere = canExport && offersDownload(sendOffered)
   const downloadCurrent = useCallback(() => {
-    // "Download original": the source's bytes, never a Pipeline result.
     if (!originalReadRef || !canExport) return
     invokeAction('download')
-    const anchor = document.createElement('a')
-    anchor.download = displayName
-    anchor.rel = 'noopener'
-    if (originalReadRef.kind === 'url') {
-      anchor.href = originalReadRef.downloadUrl ?? originalReadRef.url
-      anchor.click()
-      return
-    }
-    const url = URL.createObjectURL(originalReadRef.blob)
-    anchor.href = url
-    anchor.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    if (originalReadRef.kind === 'url') downloadToDevice(originalReadRef.downloadUrl ?? originalReadRef.url, displayName)
+    else downloadBlobToDevice(originalReadRef.blob, displayName)
   }, [canExport, originalReadRef, displayName, invokeAction])
 
+  // C "Copy image" (and Ctrl/⌘C on a picture): its pixels as a PNG. The original when the browser shows it as it is,
+  // else the picture shown (a HEIC photo converted for this browser).
+  const isPicture = status === 'ready' && (rendererType === 'image' || rendererType === 'svg')
+  const canCopyPicture = canExport && isPicture && canCopyImage()
+  const [copyingKey, setCopyingKey] = useState<string | null>(null)
+  const copyingPicture = copyingKey !== null && copyingKey === loadKey
+  const copyPicture = useCallback((after?: () => void) => {
+    const shown = current?.result?.readRef
+    if (!canCopyPicture || !shown || !originalReadRef) return
+    invokeAction('copy-image')
+    const from = current?.via === 'direct' ? originalReadRef : shown
+    const key = loadKey
+    setCopyingKey(key)
+    copyImage(() => readAll(from, 256 * 1024 * 1024))
+      .catch((reason: unknown) => fail(deliveryFailureText(reason, t)))
+      .finally(() => {
+        setCopyingKey((value) => (value === key ? null : value))
+        after?.()
+      })
+  }, [canCopyPicture, current?.result?.readRef, current?.via, fail, invokeAction, loadKey, originalReadRef, t])
+
+  // F: the one address of the source — its path, its object ID or its link.
+  const address = itemInfo ? sourceAddressOf(itemInfo.source) : null
   const copySource = useCallback(() => {
     if (!itemInfo) return
     invokeAction('copy-source')
-    void navigator.clipboard?.writeText(sourceLabel(itemInfo.source)).catch(() => {})
-  }, [invokeAction, itemInfo])
+    copyText(sourceLabel(itemInfo.source)).catch(() => fail(t('delivery.failure.copyText', 'Could not copy: the browser did not allow writing to the clipboard.')))
+  }, [fail, invokeAction, itemInfo, t])
 
-  // The item as a Zone reference (剪贴板规范 §2.2): dragged from the toolbar's handle to Files, a conversation or
-  // another App, or copied from More. Content outside the Zone (a file of this device) has neither.
+  // Dragging the picture itself out (fit to view, a mouse): to another BuckyOS App as a Zone reference (剪贴板规范 §2.2),
+  // in Chrome / Edge to the Explorer or the Finder as the original file (`DownloadURL`). Zoomed in, a drag pans.
   const zoneItem = useMemo(
-    () => (itemInfo ? zoneContentOfPreviewSource(itemInfo.source, { name: displayName, mime: current?.classification?.mediaType, size: current?.resolved?.size }) : null),
-    [current?.classification?.mediaType, current?.resolved?.size, displayName, itemInfo],
+    () => (itemInfo ? zoneContentOfPreviewSource(itemInfo.source, { name: displayName, mime: mediaType, size: current?.resolved?.size }) : null),
+    [current?.resolved?.size, displayName, itemInfo, mediaType],
   )
   const [finePointer] = useState(() => !window.matchMedia?.('(pointer: coarse)').matches)
-  const dragItem = useCallback((event: React.DragEvent) => {
-    if (!zoneItem) return
-    writeTransferEvent(event.dataTransfer, contentRefsRepresentations([zoneItem]))
-    event.dataTransfer.effectAllowed = 'copy'
-  }, [zoneItem])
-  const copyItem = useCallback(() => {
-    if (!zoneItem) return
-    invokeAction('copy-file')
-    void copyWithCommand(contentRefsRepresentations([zoneItem]))
-  }, [invokeAction, zoneItem])
+  const dragOutUrl = useRef<string | null>(null)
+  useEffect(() => () => {
+    if (dragOutUrl.current) URL.revokeObjectURL(dragOutUrl.current)
+  }, [])
+  const dragPicture = useCallback((dataTransfer: DataTransfer) => {
+    // Not what the browser puts there by itself (the picture's address, which may carry an access token).
+    dataTransfer.clearData()
+    if (zoneItem) writeTransferEvent(dataTransfer, contentRefsRepresentations([zoneItem]))
+    if (originalReadRef) {
+      let href: string
+      if (originalReadRef.kind === 'url') href = new URL(originalReadRef.downloadUrl ?? originalReadRef.url, window.location.href).href
+      else {
+        if (dragOutUrl.current) URL.revokeObjectURL(dragOutUrl.current)
+        href = dragOutUrl.current = URL.createObjectURL(originalReadRef.blob)
+      }
+      dataTransfer.setData('DownloadURL', `${mediaType || 'application/octet-stream'}:${displayName.replace(/[:\\/]/g, '_')}:${href}`)
+    }
+    dataTransfer.effectAllowed = 'copy'
+    invokeAction('drag-out')
+  }, [displayName, invokeAction, mediaType, originalReadRef, zoneItem])
+  const pictureDrag = finePointer && canExport && isPicture && (!!zoneItem || !!originalReadRef) ? dragPicture : undefined
 
   const zoomIn = useCallback(() => {
     if (rendererType === 'text') setFontScale((s) => clamp(s * 1.15, 0.5, 4))
@@ -1175,6 +1275,13 @@ function ContentViewer(props: ContentPreviewProps) {
       return
     }
     const isMedia = rendererType === 'audio' || rendererType === 'video'
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c' && canCopyPicture) {
+      // A picture has no text to select: Ctrl/⌘C copies the picture, as "Copy image" does.
+      event.preventDefault()
+      event.stopPropagation()
+      copyPicture()
+      return
+    }
     switch (event.key) {
       case 'ArrowLeft':
         if (isMedia && status === 'ready') mediaRef.current?.seekBy(-5)
@@ -1329,6 +1436,7 @@ function ContentViewer(props: ContentPreviewProps) {
               onFailure={handleRenderFailure}
               onDownload={downloadCurrent}
               onOpenWith={capabilities.openWith ? requestOpenWith : undefined}
+              onDragOut={pictureDrag}
               onActivity={showUi}
               swipe={sessionCount > 1 && effectiveUiMode !== 'silent' && !inline
                 ? { prev: canPrev, next: canNext, go: swipeTo, enterAt: swipeEntry?.index === index ? swipeEntry.at : 0 }
@@ -1390,19 +1498,6 @@ function ContentViewer(props: ContentPreviewProps) {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) holdUi('focus', false)
             }}
           >
-            {zoneItem && finePointer ? (
-              <span
-                draggable
-                onDragStart={dragItem}
-                role="img"
-                aria-label={t('preview.action.dragOut', 'Drag to another app')}
-                title={t('preview.action.dragOut', 'Drag to another app')}
-                data-testid="content-preview-drag"
-                className="inline-flex h-8 w-6 shrink-0 cursor-grab items-center justify-center rounded-[8px] text-[color:var(--cp-muted)] transition-colors hover:bg-[color:var(--files-hover)] active:cursor-grabbing"
-              >
-                <GripVertical size={16} />
-              </span>
-            ) : null}
             {onRequestExit && !titleInHost ? (
               <ToolButton label={t('preview.action.exit', 'Exit preview')} shortcut="Esc" onClick={requestExit} testId="content-preview-exit">
                 <X size={16} />
@@ -1503,7 +1598,15 @@ function ContentViewer(props: ContentPreviewProps) {
                 </ToolButton>
               </>
             ) : null}
-            <ToolButton label={t('preview.action.more', 'More')} onClick={(event) => setMenuAnchor(event.currentTarget)} testId="content-preview-more">
+            <ToolButton
+              label={t('preview.action.more', 'More')}
+              onClick={(event) => {
+                setMenuAnchor(event.currentTarget)
+                // The copy for the share sheet is read now (a large one when it is chosen): the sheet opens within the click.
+                if (sendSize !== undefined && sendSize <= AUTO_PREPARE_COPY_BYTES) prepareSend()
+              }}
+              testId="content-preview-more"
+            >
               <MoreHorizontal size={16} />
             </ToolButton>
             <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
@@ -1544,19 +1647,47 @@ function ContentViewer(props: ContentPreviewProps) {
                     </MenuItem>,
                   ]
                 : null}
-              {capabilities.export ? (
-                <MenuItem onClick={() => closeMenuThen(downloadCurrent)}>
-                  <Download size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.download', 'Download original')}
+              {/* Save → copy → send (TODO #798 §3): where the content goes and what the receiver gets. */}
+              {canSave ? (
+                <MenuItem disabled={save?.phase === 'saving'} onClick={() => closeMenuThen(saveCurrent)} data-testid="content-preview-menu-save" data-state={save?.phase ?? 'idle'}>
+                  {save?.phase === 'saving' ? <Loader2 size={16} className="mr-3 animate-spin text-[color:var(--cp-muted)]" />
+                    : save?.phase === 'saved' ? <FolderCheck size={16} className="mr-3 text-[color:var(--cp-muted)]" />
+                      : <FolderDown size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
+                  {save?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…')
+                    : save?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: save.path })
+                      : t('delivery.saveToMyFiles', 'Save to My Files…')}
                 </MenuItem>
               ) : null}
-              {zoneItem ? (
-                <MenuItem onClick={() => closeMenuThen(copyItem)} data-testid="content-preview-menu-copy-file">
-                  <Files size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.copyFile', 'Copy file')}
+              {offersDownloadHere ? (
+                <MenuItem onClick={() => closeMenuThen(downloadCurrent)} data-testid="content-preview-menu-download">
+                  <Download size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('delivery.download', 'Download to this device')}
                 </MenuItem>
               ) : null}
-              <MenuItem onClick={() => closeMenuThen(copySource)}>
-                <Copy size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.copySource', 'Copy path / object id')}
-              </MenuItem>
+              {canCopyPicture ? (
+                // Open until the picture is on the clipboard: a large one takes a moment to encode.
+                <MenuItem disabled={copyingPicture} onClick={() => copyPicture(() => setMenuAnchor(null))} data-testid="content-preview-menu-copy-image">
+                  {copyingPicture ? <Loader2 size={16} className="mr-3 animate-spin text-[color:var(--cp-muted)]" /> : <ImageIcon size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
+                  {copyingPicture ? t('delivery.copyingImage', 'Copying image…') : t('delivery.copyImage', 'Copy image')}
+                  <kbd className="ml-auto min-w-5 rounded-[4px] border border-[color:var(--cp-border)] px-1 pl-1 text-center font-sans text-[11px] leading-4 text-[color:var(--cp-muted)]">{MOD_KEY}+C</kbd>
+                </MenuItem>
+              ) : null}
+              {address ? (
+                <MenuItem onClick={() => closeMenuThen(copySource)} data-testid="content-preview-menu-copy-source" data-kind={address.kind}>
+                  {address.kind === 'link' ? <Link size={16} className="mr-3 text-[color:var(--cp-muted)]" /> : <Copy size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
+                  {copyAddressLabel(address.kind, t)}
+                </MenuItem>
+              ) : null}
+              {sendOffered ? (
+                <MenuItem
+                  disabled={sendState === 'preparing'}
+                  onClick={() => (sendState === 'ready' ? closeMenuThen(sendCurrent) : prepareSend())}
+                  data-testid="content-preview-menu-send-copy"
+                  data-state={sendState}
+                >
+                  {sendState === 'preparing' ? <Loader2 size={16} className="mr-3 animate-spin text-[color:var(--cp-muted)]" /> : <Send size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
+                  {sendState === 'preparing' ? t('delivery.preparingCopy', 'Preparing a copy…') : t('delivery.sendCopy', 'Send a copy…')}
+                </MenuItem>
+              ) : null}
               {capabilities.fullscreen ? (
                 <MenuItem onClick={() => closeMenuThen(toggleFullscreen)}>
                   <Fullscreen size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {isFullscreen ? t('preview.action.exitFullscreen', 'Exit fullscreen') : t('preview.action.fullscreen', 'Fullscreen')}
@@ -1597,6 +1728,26 @@ function ContentViewer(props: ContentPreviewProps) {
             data-testid="content-preview-fidelity"
           >
             {current.result.fidelityNote}
+          </div>
+        ) : null}
+
+        {/* What could not be done (a copy the browser refused, a save that failed), where it was asked for */}
+        {failure ? (
+          <div
+            role="alert"
+            data-testid="content-preview-failure"
+            className="absolute bottom-4 left-1/2 z-30 flex w-max max-w-[min(480px,calc(100%-32px))] -translate-x-1/2 items-start gap-2 rounded-[10px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] px-3 py-2 text-[13px] leading-5 shadow-[var(--files-float-shadow)]"
+          >
+            <AlertTriangle size={16} className="mt-0.5 shrink-0 text-[color:var(--cp-danger)]" />
+            <span className="min-w-0 flex-1">{failure}</span>
+            <button
+              type="button"
+              aria-label={t('common.close', 'Close')}
+              onClick={() => setFailureState(null)}
+              className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[color:var(--cp-muted)] hover:bg-[color:var(--files-hover)]"
+            >
+              <X size={14} />
+            </button>
           </div>
         ) : null}
       </div>
@@ -1861,7 +2012,7 @@ function ErrorState({
           ) : null}
           {onDownload ? (
             <ActionChip onClick={onDownload}>
-              <Download size={16} /> {t('preview.action.download', 'Download original')}
+              <Download size={16} /> {t('delivery.download', 'Download to this device')}
             </ActionChip>
           ) : null}
           {onInfo ? (
@@ -2026,6 +2177,7 @@ function RendererSwitch({
   onFailure,
   onDownload,
   onOpenWith,
+  onDragOut,
   onActivity,
   swipe,
   t,
@@ -2047,6 +2199,8 @@ function RendererSwitch({
   onFailure: (failure: RenderFailure) => void
   onDownload: () => void
   onOpenWith?: () => void
+  /** The picture can be dragged out (fit to view, a mouse): what the drag carries. */
+  onDragOut?: (dataTransfer: DataTransfer) => void
   onActivity: () => void
   swipe?: SwipeNav
   t: TranslateFn
@@ -2062,6 +2216,7 @@ function RendererSwitch({
           fitMode={fitMode}
           reducedMotion={reducedMotion}
           swipe={swipe}
+          onDragOut={onDragOut}
           onViewChange={onViewChange}
           onRendered={onRendered}
           onFailure={onFailure}
@@ -2175,6 +2330,7 @@ function ImageRenderer({
   fitMode,
   reducedMotion,
   swipe,
+  onDragOut,
   onViewChange,
   onRendered,
   onFailure,
@@ -2185,6 +2341,7 @@ function ImageRenderer({
   fitMode: PreviewFitMode
   reducedMotion: boolean
   swipe?: SwipeNav
+  onDragOut?: (dataTransfer: DataTransfer) => void
   onViewChange: (view: ImageViewInfo | null) => void
   onRendered: (media?: LoadState['media']) => void
   onFailure: (failure: RenderFailure) => void
@@ -2308,8 +2465,13 @@ function ImageRenderer({
     return () => element.removeEventListener('wheel', onWheel)
   }, [])
 
+  // Fit to view, the whole picture is there to take: a mouse drags it out (the browser's own drag) instead of panning.
+  const atFit = !!natural && (effective.mode === 'fit' || (effective.mode === 'custom' && Math.abs(effective.scale - fitScaleFor(container, natural, effective.rotation, 'fit')) < 0.001))
+  const dragOut = onDragOut && atFit ? onDragOut : undefined
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0 && event.button !== 2) return
+    if (dragOut && event.pointerType === 'mouse' && event.button === 0 && (event.target as HTMLElement).tagName === 'IMG') return
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     event.currentTarget.setPointerCapture(event.pointerId)
     if (pointers.current.size === 2) {
@@ -2442,9 +2604,11 @@ function ImageRenderer({
         <img
           src={url}
           alt={alt}
-          draggable={false}
+          draggable={!!dragOut}
+          onDragStart={dragOut ? (event) => dragOut(event.dataTransfer) : undefined}
           decoding="async"
           data-testid="content-preview-image"
+          data-draggable={dragOut ? 'true' : undefined}
           className="absolute left-1/2 top-1/2 max-w-none select-none"
           style={{
             width: natural?.width || undefined,

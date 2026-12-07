@@ -34,7 +34,7 @@ export function RendererNotice({
         <div className="text-[13px] leading-5 text-[color:var(--cp-muted)]">{body}</div>
         <div className="mt-1 flex gap-2">
           <button type="button" className={CHIP} onClick={onDownload}>
-            <Download size={16} /> {t('preview.action.download', 'Download original')}
+            <Download size={16} /> {t('delivery.download', 'Download to this device')}
           </button>
           {onOpenWith ? (
             <button type="button" className={CHIP} onClick={onOpenWith}>

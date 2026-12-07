@@ -111,7 +111,7 @@ test('selection mode: the title counts the selection, its actions are in the men
   await page.getByTestId('mobile-header-more').click()
   const menu = page.getByRole('menu', { name: 'App menu' })
   await expect(menu.getByRole('menuitem').first()).toHaveText('Select all')
-  for (const name of ['Download', 'Copy files', 'Move to', 'Delete']) await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible()
+  for (const name of ['Download to this device', 'Copy', 'Move to', 'Delete']) await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Select all', exact: true }).click()
   await expect(page.getByTestId('mobile-header-title')).toHaveText('4 selected')
 

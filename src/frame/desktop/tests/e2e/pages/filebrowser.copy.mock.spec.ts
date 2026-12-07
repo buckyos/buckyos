@@ -15,7 +15,7 @@ test('copy clipboard survives success and same-directory conflicts in mock mode'
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const win = await setup(page)
   await win.getByRole('cell', { name: 'Kyoto Trip Plan.md', exact: true }).click()
-  await win.getByRole('button', { name: 'Copy files', exact: true }).click()
+  await win.getByRole('button', { name: 'Copy', exact: true }).click()
   await win.getByRole('button', { name: 'Paste', exact: true }).click()
   await page.getByTestId('conflict-dialog').getByRole('button', { name: 'Keep both', exact: true }).click()
   await expect(win.getByTestId('batch-results')).toContainText('1 succeeded')

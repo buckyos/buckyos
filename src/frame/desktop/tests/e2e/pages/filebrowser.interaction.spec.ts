@@ -178,7 +178,7 @@ for (const layout of LAYOUTS) {
         await win.getByRole('cell', { name: 'Report Q3.pdf', exact: true }).click({ button: 'right' })
         await expect(page.getByRole('menuitem', { name: 'Share…' })).toHaveCount(0)
         await expect(page.getByRole('menuitem', { name: /Add to collection/i })).toHaveCount(0)
-        await page.getByRole('menuitem', { name: 'Copy files' }).click()
+        await page.getByRole('menuitem', { name: 'Copy', exact: true }).click()
         await win.locator('aside').getByRole('button', { name: 'My files', exact: true }).click()
         await expect(win.getByRole('cell', { name: 'Documents', exact: true })).toBeVisible()
         await win.locator('[data-testid="filebrowser"]').focus()

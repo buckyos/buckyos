@@ -10,7 +10,7 @@ import './styles/feed.css'
 import './styles/compose.css'
 import './styles/pages.css'
 import { createPortalStore, type PortalSource } from './api/portalStore'
-import { homeStationTransport } from './api/transport'
+import { homeStationTransport, setSignedInReader } from './api/transport'
 import { FeedCard } from './card/FeedCard'
 import type { PortalHome, PublishedPage, ReaderIdentity, TermsAcceptance } from './datamodel/types'
 import { ItemDetail } from './detail/ItemDetail'
@@ -163,6 +163,8 @@ function PortalView({ home, feed, entryKey }: { home: PortalHome; feed: string; 
   const [termsOpen, setTermsOpen] = useState(false)
   const viewer = home.viewer
   const viewerDid = viewer?.did
+  // A signed-in account of this Zone can save a post's files into its own (`object.save` refuses everyone else).
+  setSignedInReader(!!viewer?.user)
   const reader = useMemo<ReaderIdentity>(() => (viewerDid ? { kind: 'did', did: viewerDid } : { kind: 'anonymous' }), [viewerDid])
 
   const nav = useMemo<HsNav>(() => ({

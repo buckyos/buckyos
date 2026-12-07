@@ -17,6 +17,8 @@ export interface ZoneSaveSource {
   grant(): Promise<string>
   /** Mock runtime: the bytes to place, by path below the saved item (`''` is the item itself, a file). */
   mockFiles(): Promise<Array<{ path: string; blob: Blob }>>
+  /** After the save, done or not: what `grant` held for it (an upload session) is let go. */
+  release?(): void
 }
 
 export type ZoneSaveResult = { status: 'saved'; path: string } | { status: 'cancelled' }
@@ -31,7 +33,7 @@ const join = (parent: string, name: string) => `${parent === '/' ? '' : parent}/
  */
 export function useSaveToZone(nameTaken: string): (source: ZoneSaveSource) => Promise<ZoneSaveResult> {
   const select = useSelectContent()
-  return useCallback(async (source) => {
+  const saveInto = useCallback(async (source: ZoneSaveSource): Promise<ZoneSaveResult> => {
     let suggestedName = source.name
     let title: string | undefined
     let objId: string | undefined
@@ -62,4 +64,11 @@ export function useSaveToZone(nameTaken: string): (source: ZoneSaveSource) => Pr
       return { status: 'saved', path }
     }
   }, [select, nameTaken])
+  return useCallback(async (source) => {
+    try {
+      return await saveInto(source)
+    } finally {
+      source.release?.()
+    }
+  }, [saveInto])
 }

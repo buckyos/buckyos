@@ -34,7 +34,7 @@ const appFrame = (page: Page, name: 'notes' | 'reader'): Frame => page.frames().
 const frameLog = async (page: Page, name: 'notes' | 'reader') => JSON.parse(await appFrame(page, name).locator('#log').textContent() ?? '[]') as Array<{ at: unknown; items: Array<{ format: string; value: unknown }> }>
 const offerText = (page: Page, name: 'notes' | 'reader') => appFrame(page, name).evaluate(() => (window as unknown as { offer: () => Promise<void> }).offer())
 
-test('phone: Send to another app… reads the selection, switches to the chosen App and delivers after confirming', async ({ page }) => {
+test('phone: Send to another BuckyOS app… reads the selection, switches to the chosen App and delivers after confirming', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await routeAppHost(page, /http:\/\/(notes|reader)-fixture\.localhost:4173\//, FIXTURE)
   await routeAppSdk(page)
@@ -52,7 +52,7 @@ test('phone: Send to another app… reads the selection, switches to the chosen 
   await expect.poll(() => appFrame(page, 'notes')?.locator('#status').textContent()).toBe('available')
   await offerText(page, 'notes')
   await page.getByRole('button', { name: 'App menu' }).click()
-  await page.getByRole('menuitem', { name: 'Send to another app…' }).click()
+  await page.getByRole('menuitem', { name: 'Send to another BuckyOS app…' }).click()
   const chooser = page.getByTestId('transfer-choose')
   await expect(chooser).toContainText('Choose the app to send it to')
   await chooser.getByRole('button', { name: /Reader Fixture/ }).click()

@@ -126,7 +126,7 @@ test.describe('Files on real nfs_server: My files and the computer', () => {
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('file:///Users/alice/Documents/My%20Report.txt')
     await report.click({ button: 'right' })
     await expect(page.getByRole('menuitem', { name: 'Share…' })).toHaveCount(0)
-    await page.getByRole('menuitem', { name: 'Copy files' }).click()
+    await page.getByRole('menuitem', { name: 'Copy', exact: true }).click()
     await aside.getByRole('button', { name: 'My files', exact: true }).click()
     await win.getByRole('cell', { name: 'Documents', exact: true }).dblclick()
     await win.getByTestId('filebrowser').focus()

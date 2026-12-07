@@ -1,11 +1,19 @@
 /* eslint-disable react-refresh/only-export-components */
-import { Copy, Download, Import, Loader2, X } from 'lucide-react'
+import { Copy, Download, FolderCheck, FolderDown, Import, Link, Loader2, Send, X } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { handlerOfApp, type HandlerPlan, type TransferableContentRef, type TransferableSessionContext } from 'buckyos/content'
 import { useI18n } from '../../i18n/provider'
 import { ensurePreviewProvider } from '../../components/preview/provider'
 import { normalizeCyfsPath } from '../../components/preview/session'
-import { extensionRefField, isCyfsPathRef, isObjectIdRef, type ContentRef, type PreviewReadRef, type PreviewSessionContext } from '../../components/preview/types'
+import { isCyfsPathRef, isObjectIdRef, type ContentRef, type PreviewReadRef, type PreviewSessionContext } from '../../components/preview/types'
+import { copyAddressLabel, sourceAddressOf } from '../../components/preview/address'
+import { previewSaveSourceOf } from '../../components/preview/hostSources'
+import { readAll } from '../../components/preview/io'
+import { useSaveToZone } from '../../components/saveToZone'
+import {
+  canSendCopy, copyText, downloadBlobToDevice, downloadToDevice, offersDownload, prepareSendCopy, SEND_COPY_MAX_BYTES, sendPreparedCopy, useSendCopyState,
+} from '../../components/delivery'
+import { refIdentity } from '../../components/preview/session'
 import { desktopUIStore } from '../../models/DesktopUIDataModel'
 import type { PreviewLaunchOrigin } from '../preview/types'
 import { contentHandlers, handlerLabel, openContent } from './open'
@@ -83,22 +91,47 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
     }
   }
   const apps = handlers.filter(p => p.appInstanceId)
-  const reference = isCyfsPathRef(source) ? normalizeCyfsPath(source.path) : isObjectIdRef(source) ? source.objectId : extensionRefField(source, 'reference') ?? name
+  // Handing it elsewhere (TODO #798 §3, T2): save into my files, download, send a copy to an app of this device, or copy
+  // its one address. A failure stays in the sheet.
+  const [failure, setFailure] = useState<string | null>(null)
+  const address = sourceAddressOf(source)
+  const zoneSave = previewSaveSourceOf(source, fileName)
+  const saveToZone = useSaveToZone(t('delivery.nameTaken', 'That name is taken here. Choose another name.'))
+  const [saving, setSaving] = useState<{ phase: 'saving' } | { phase: 'saved'; path: string } | null>(null)
+  const save = () => {
+    if (!zoneSave || saving?.phase === 'saving') return
+    setSaving({ phase: 'saving' })
+    setFailure(null)
+    saveToZone(zoneSave).then(
+      result => setSaving(result.status === 'saved' ? { phase: 'saved', path: result.path } : null),
+      (reason: unknown) => {
+        setSaving(null)
+        setFailure(t('delivery.saveFailed', 'Could not save to My Files: {{reason}}', { reason: reason instanceof Error ? reason.message : String(reason) }))
+      },
+    )
+  }
+  const sendKey = `open-with:${refIdentity(source)}`
+  const canSend = !!readRef && canSendCopy(fileName, mediaType, size ?? (readRef.kind === 'blob' ? readRef.blob.size : undefined))
+  const sendState = useSendCopyState(canSend ? sendKey : null)
+  const sendOffered = canSend && sendState !== 'failed'
+  useEffect(() => {
+    // The share sheet opens within the click: the copy is read when this sheet opens.
+    if (canSend && readRef) void prepareSendCopy(sendKey, { name: fileName, mime: mediaType }, () => readAll(readRef, SEND_COPY_MAX_BYTES))
+  }, [canSend, fileName, mediaType, readRef, sendKey])
+  const send = () => {
+    sendPreparedCopy(sendKey).then(result => { if (result === 'sent') onClose() }, (reason: unknown) => setFailure(t('delivery.failure.sendCopy', 'Could not send a copy: {{reason}}', { reason: reason instanceof Error ? reason.message : String(reason) })))
+  }
   const download = () => {
     if (!readRef) return
-    const anchor = document.createElement('a')
-    anchor.download = target.displayName ?? name
-    if (readRef.kind === 'url') {
-      anchor.href = readRef.downloadUrl ?? readRef.url
-      anchor.click()
-    } else {
-      const url = URL.createObjectURL(readRef.blob)
-      anchor.href = url
-      anchor.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
-    }
+    if (readRef.kind === 'url') downloadToDevice(readRef.downloadUrl ?? readRef.url, fileName)
+    else downloadBlobToDevice(readRef.blob, fileName)
     onClose()
   }
+  const copyAddress = () => {
+    if (!address) return
+    copyText(address.text).then(onClose, () => setFailure(t('delivery.failure.copyText', 'Could not copy: the browser did not allow writing to the clipboard.')))
+  }
+  const copyLabel = address ? copyAddressLabel(address.kind, t) : ''
   return (
     <div className={`${overlay} inset-0 z-[1900] flex items-end justify-center bg-[color:color-mix(in_srgb,var(--cp-shadow)_30%,transparent)] p-4 sm:items-center`} onClick={onClose} data-testid="preview-open-with">
       <div
@@ -115,8 +148,12 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
         </div>
         <p className="mt-2 text-[12px] leading-5 text-[color:var(--cp-muted)]">
           {!apps.length && preferFullApp
-            ? t('previewApp.openWith.noFullApp', 'No dedicated app is installed for {{type}}. You can download the original or copy its reference.', { type: mediaType ?? name })
-            : t('previewApp.openWith.fallback', 'Download the original or copy its reference to open it elsewhere.')}
+            ? t('previewApp.openWith.noApp', 'No app is installed for {{type}}.', { type: mediaType ?? name })
+            : null}
+          {!apps.length && preferFullApp ? ' ' : null}
+          {address
+            ? t('previewApp.openWith.elsewhere', 'To open it elsewhere, download it to this device, or use “{{copy}}”.', { copy: copyLabel })
+            : t('previewApp.openWith.elsewhereDownload', 'To open it elsewhere, download it to this device.')}
         </p>
         <div className="mt-3 flex flex-col gap-2">
           {handlers.map(plan => <button type="button" key={plan.handlerKey} className="rounded-xl border px-3 py-2 text-left" onClick={() => { void openContent({ source, session, origin: target.origin }, { handlerKey: plan.handlerKey, name, mime: mediaType, size, exclude }); onClose() }}>{handlerLabel(plan)}</button>)}
@@ -140,21 +177,32 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
               {t('previewApp.openWith.importFailed', 'Could not read {{name}}: {{reason}}', { name: fileName, reason: importing.reason })}
             </p>
           ) : null}
-          {readRef ? (
-            <button type="button" onClick={download} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-[13px] hover:border-[color:var(--cp-accent)]">
-              <Download size={15} /> {t('preview.action.download', 'Download original')}
+          {zoneSave ? (
+            <button type="button" onClick={save} disabled={saving?.phase === 'saving'} data-testid="preview-open-with-save" data-state={saving?.phase ?? 'idle'} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-left text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60">
+              {saving?.phase === 'saving' ? <Loader2 size={15} className="shrink-0 animate-spin" /> : saving?.phase === 'saved' ? <FolderCheck size={15} className="shrink-0" /> : <FolderDown size={15} className="shrink-0" />}
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {saving?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…') : saving?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: saving.path }) : t('delivery.saveToMyFiles', 'Save to My Files…')}
+              </span>
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(reference).catch(() => {})
-              onClose()
-            }}
-            className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-[13px] hover:border-[color:var(--cp-accent)]"
-          >
-            <Copy size={15} /> {t('preview.action.copySource', 'Copy path / object id')}
-          </button>
+          {readRef && offersDownload(sendOffered) ? (
+            <button type="button" onClick={download} data-testid="preview-open-with-download" className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-[13px] hover:border-[color:var(--cp-accent)]">
+              <Download size={15} /> {t('delivery.download', 'Download to this device')}
+            </button>
+          ) : null}
+          {address ? (
+            <button type="button" onClick={copyAddress} data-testid="preview-open-with-copy-source" data-kind={address.kind} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-[13px] hover:border-[color:var(--cp-accent)]">
+              {address.kind === 'link' ? <Link size={15} /> : <Copy size={15} />} {copyLabel}
+            </button>
+          ) : null}
+          {sendOffered ? (
+            <button type="button" onClick={send} disabled={sendState !== 'ready'} data-testid="preview-open-with-send-copy" data-state={sendState} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60">
+              {sendState === 'ready' ? <Send size={15} /> : <Loader2 size={15} className="animate-spin" />} {sendState === 'ready' ? t('delivery.sendCopy', 'Send a copy…') : t('delivery.preparingCopy', 'Preparing a copy…')}
+            </button>
+          ) : null}
+          {failure ? (
+            <p role="alert" className="text-[12px] text-[color:var(--cp-danger,#c62828)]" data-testid="preview-open-with-failure">{failure}</p>
+          ) : null}
         </div>
       </div>
     </div>

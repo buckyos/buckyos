@@ -15,6 +15,7 @@ import { effectiveContent, messageRelations } from '../history/relations'
 import type { ConversationMaterializedWindow, ConversationMessageReader } from '../history/types'
 import { preloadImageDimensions } from './imageDimensions'
 import { getObjectAccess, isLocalObjectId, objectFailure, type ObjectInfo } from '../history/objectAccess'
+import type { ZoneSaveSource } from '../../saveToZone'
 
 export const MESSAGEHUB_OBJECT_SOURCE = 'messagehub-object'
 export const MESSAGEHUB_FOLDER_SOURCE = 'messagehub-folder'
@@ -221,6 +222,49 @@ async function resolveMessageObject(source: ContentRef): Promise<ResolvedPreview
   }
 }
 
+/** The bytes of an attachment, or of every file of a folder attachment by its path below it (the mock runtime's save). */
+export async function attachmentFiles(objId: string, context: string | undefined, innerPath: string | undefined, kind: 'file' | 'dir'): Promise<Array<{ path: string; blob: Blob }>> {
+  const access = getObjectAccess()
+  if (!access) throw new Error('unavailable')
+  const read = async (path: string | undefined) => (await fetch(await access.contentUrl(objId, context, path))).blob()
+  if (kind === 'file') return [{ path: '', blob: await read(innerPath) }]
+  const files: Array<{ path: string; blob: Blob }> = []
+  const walk = async (path: string | undefined, below: string) => {
+    for (const { name, isDirectory } of (await access.describe(objId, context, path)).entries ?? []) {
+      const child = path ? `${path}/${name}` : name
+      const relative = below ? `${below}/${name}` : name
+      if (isDirectory) await walk(child, relative)
+      else files.push({ path: relative, blob: await read(child) })
+    }
+  }
+  await walk(innerPath, '')
+  return files
+}
+
+/**
+ * Saving an attachment (or what `innerPath` names in a folder attachment) into the viewer's own files: msg-center
+ * hands it to the viewer's session (`msg.prepare_save_attachment`) through the message that carries it. None for a web
+ * picture or a message not sent yet.
+ */
+export function attachmentSaveSource(address: { objId?: string; context?: string; innerPath?: string }, name: string, kind: 'file' | 'dir'): ZoneSaveSource | null {
+  const access = getObjectAccess()
+  const { objId, context, innerPath } = address
+  if (!access?.prepareSave || !objId || !context || isLocalObjectId(objId)) return null
+  const prepare = access.prepareSave
+  return {
+    name: name.split('/').pop() || name,
+    kind,
+    grant: () => prepare(objId, context, innerPath).then(prepared => prepared.objId),
+    mockFiles: () => attachmentFiles(objId, context, innerPath, kind),
+  }
+}
+
+function saveMessageObject(source: ContentRef, { name }: { name: string }): ZoneSaveSource | null {
+  const value = (source as { value?: MessageObjectSourceValue }).value
+  if (!value || value.uri) return null
+  return attachmentSaveSource({ objId: value.folderId ?? value.objId, context: value.context, innerPath: value.innerPath }, name, 'file')
+}
+
 let installed = false
 
 export function installMessageHubPreviewSources() {
@@ -231,7 +275,7 @@ export function installMessageHubPreviewSources() {
     describePreviewSource: describeMessageObject,
     FolderView: lazy(() => import('./MessageFolderPreview').then(module => ({ default: module.MessageFolderPreview }))),
   })
-  registerPreviewSourceResolver(MESSAGEHUB_OBJECT_SOURCE, { resolvePreviewSource: resolveMessageObject, describePreviewSource: describeMessageObject })
+  registerPreviewSourceResolver(MESSAGEHUB_OBJECT_SOURCE, { resolvePreviewSource: resolveMessageObject, describePreviewSource: describeMessageObject, saveSource: saveMessageObject })
 }
 
 const LIST_WINDOW = 100

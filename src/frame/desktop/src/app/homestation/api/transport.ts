@@ -62,10 +62,24 @@ async function fetchContentRef(url: string, signal?: AbortSignal): Promise<Conte
 // on a portal page. One HomeStation view is mounted at a time, so a module value is enough.
 let contentHome = ''
 export let personalContentHome: string | undefined
+// Who reads: a signed-in account of this Zone can save what it reads into its files (`prepareSave`); an anonymous
+// visitor of the portal cannot. The HomeStation app is always signed in; the portal says after `portal.home`.
+let signedInReader = false
 
 export function setContentHome(home: string, perspective: ViewPerspective = 'visitor') {
   contentHome = home
   personalContentHome = perspective === 'owner' ? home : undefined
+  if (perspective === 'owner') signedInReader = true
+}
+
+/** The portal's viewer, once `portal.home` named one (or none). */
+export function setSignedInReader(signedIn: boolean) {
+  signedInReader = signedIn
+}
+
+/** Whether "Save to My Files…" can work for the reader of this page. */
+export function readerCanSave(): boolean {
+  return signedInReader
 }
 
 interface DevOverride { token: string; baseUrl?: string }

@@ -8,7 +8,7 @@
  */
 
 import clsx from 'clsx'
-import { Copy, FileArchive, FolderDown, KeyRound, Lock, MoreHorizontal, SquareArrowOutUpRight } from 'lucide-react'
+import { FileArchive, KeyRound, Lock, MoreHorizontal, SquareArrowOutUpRight } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type DragEvent } from 'react'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { useI18n } from '../../i18n/provider'
@@ -19,7 +19,7 @@ import type { FileItem } from '../../app/filebrowser/data/FolderReader'
 import { folderOps } from '../../app/filebrowser/data/folderOps'
 import { installFileBrowserData } from '../../app/filebrowser/data/install'
 import { ensureSession, nfspClient } from '../../app/filebrowser/data/nfsp/client'
-import { copyPathText, crumbsForUrl, normalizeUrl } from '../../app/filebrowser/data/urls'
+import { crumbsForUrl, normalizeUrl } from '../../app/filebrowser/data/urls'
 import { useFolderList } from '../../app/filebrowser/data/useFolderList'
 import type { FileEntry } from '../../app/filebrowser/types'
 import { useSelectContent } from '../../sysdlg'
@@ -28,7 +28,6 @@ import { ArchivePasswordDialog as PasswordDialog } from './ArchivePasswordDialog
 import type { ContentPreviewProps } from '../ContentPreview'
 import {
   archiveParentUrl,
-  archiveReferenceText,
   archiveRootOfUrl,
   archiveSourceOf,
   forgetArchivePassword,
@@ -36,7 +35,8 @@ import {
   locatorOfArchiveUrl,
   type ArchiveTarget,
 } from './archive'
-import type { ContentRef, PreviewErrorState, PreviewHostAction } from './types'
+import type { ContentRef, PreviewErrorState, PreviewHostAction, PreviewOpenWithRequest } from './types'
+import type { ZoneSaveResult } from '../saveToZone'
 import { zoneContentOfPreviewSource } from './transferSource'
 import { writeTransferEvent } from '../../transfer'
 
@@ -118,49 +118,30 @@ export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: Arch
     void nfspClient().invalidateContainer(locatorOfArchiveUrl(target.dirUrl)).catch(() => undefined)
   }, [target.dirUrl])
 
-  const saveToZone = useCallback(async (source: ContentRef, name: string) => {
-    const result = await select({ mode: 'folder', writable: true, title: t('archive.saveToZone', 'Save to Files…') }, { id: 'archive-save' })
-    if (result.action !== 'selected') return
+  // "Save to My Files…" of a member (TODO #798 T3, Preview's own entry): the folder is picked in the system picker and
+  // the member is copied out of the archive by the file service, under its own name.
+  const saveMember = useCallback(async ({ item }: PreviewOpenWithRequest): Promise<ZoneSaveResult> => {
+    const { source, title: name } = item
+    const result = await select({ mode: 'folder', writable: true, title: t('delivery.saveToMyFiles', 'Save to My Files…') }, { id: 'archive-save' })
+    if (result.action !== 'selected') return { status: 'cancelled' }
     const folder = result.items[0]
-    if (!folder || folder.origin !== 'zone' || folder.source.kind !== 'cyfs-path') return
+    if (!folder || folder.origin !== 'zone' || folder.source.kind !== 'cyfs-path') return { status: 'cancelled' }
     const parent = folder.source.path.slice('cyfs://'.length) || '/'
-    try {
-      await ensureSession()
-      const at = source.kind === 'object-id'
-        ? { type: 'object' as const, obj_id: (source as { objectId: string }).objectId, inner_path: (source as { innerPath?: string }).innerPath }
-        : (source as { path: string }).path.replace(/^cyfs:\/\//, '')
-      const info = await nfspClient().resolve(at, ['base', 'ident'], { cache: 'no-cache' })
-      if (!info?.copy_ref) throw new Error(t('archive.error', 'This archive cannot be opened.'))
-      const entry: FileEntry = { id: info.node_id ?? name, copyRef: JSON.stringify(info.copy_ref), name, kind: 'other', path: memberPathOf(source) ?? name, modifiedAt: '' }
-      setNotice(t('archive.saveStarted', 'Saving to {{name}}', { name: parent }))
-      const results = await folderOps().copyEntries([entry], parent)
-      const failed = results.find((r) => r.status === 'failed')
-      if (failed) setNotice(t('archive.saveFailed', 'Could not save: {{message}}', { message: failed.error?.fallback ?? '' }))
-    } catch (error) {
-      setNotice(t('archive.saveFailed', 'Could not save: {{message}}', { message: error instanceof Error ? error.message : String(error) }))
-    }
+    await ensureSession()
+    const at = source.kind === 'object-id'
+      ? { type: 'object' as const, obj_id: (source as { objectId: string }).objectId, inner_path: (source as { innerPath?: string }).innerPath }
+      : (source as { path: string }).path.replace(/^cyfs:\/\//, '')
+    const info = await nfspClient().resolve(at, ['base', 'ident'], { cache: 'no-cache' })
+    if (!info?.copy_ref) throw new Error(t('archive.error', 'This archive cannot be opened.'))
+    const entry: FileEntry = { id: info.node_id ?? name, copyRef: JSON.stringify(info.copy_ref), name, kind: 'other', path: memberPathOf(source) ?? name, modifiedAt: '' }
+    const results = await folderOps().copyEntries([entry], parent)
+    const failed = results.find((r) => r.status === 'failed')
+    if (failed) throw new Error(failed.error ? t(failed.error.messageKey, failed.error.fallback) : t('archive.error', 'This archive cannot be opened.'))
+    const done = results.find((r) => r.status === 'success')
+    return { status: 'saved', path: done?.targetPath ?? `${parent === '/' ? '' : parent}/${name}` }
   }, [select, t])
 
   const memberActions = useMemo<PreviewHostAction[]>(() => [
-    {
-      id: 'archive-save',
-      label: t('archive.saveToZone', 'Save to Files…'),
-      icon: <FolderDown size={15} />,
-      placement: 'overflow',
-      onInvoke: ({ item }) => { void saveToZone(item.source, item.title) },
-    },
-    {
-      id: 'archive-copy-reference',
-      label: t('archive.copyReference', 'Copy reference'),
-      icon: <Copy size={15} />,
-      placement: 'overflow',
-      onInvoke: ({ item }) => {
-        const path = memberPathOf(item.source)
-        if (!path) return
-        const text = path.startsWith('/') ? copyPathText(path) : archiveReferenceText(path)
-        void navigator.clipboard?.writeText(text).then(() => setNotice(t('archive.copied', 'Copied')))
-      },
-    },
     {
       id: 'archive-open-window',
       label: t('archive.openInWindow', 'Preview in a new window'),
@@ -170,7 +151,7 @@ export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: Arch
         void import('../../app/preview/launch').then((m) => m.openPreviewInNewWindow({ source: item.source, origin: { app: 'preview' } }))
       },
     },
-  ], [saveToZone, t])
+  ], [t])
 
   const onViewerError = useCallback((error: PreviewErrorState, item: Parameters<NonNullable<ContentPreviewProps['onError']>>[1]) => {
     if (PASSWORD_CODES.has(error.code) && item) setPassword({ name: item.title, url: memberPathOf(item.source) ?? page.url })
@@ -195,6 +176,7 @@ export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: Arch
           source={file}
           session={{ kind: 'container', container: archiveSourceOf(page.url), current: file }}
           hostActions={[...(viewerProps.hostActions ?? []), ...memberActions]}
+          onRequestSave={saveMember}
           onRequestExit={back}
           onError={onViewerError}
           onItemChanged={(item) => {

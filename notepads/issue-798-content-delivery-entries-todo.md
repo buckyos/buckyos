@@ -1,6 +1,6 @@
 # 内容交付入口统一 TODO（#798 及同类入口）
 
-状态：2026-12-06 立项。同日 owner 对 Q1–Q8 全部按建议裁决（§6），§3 的规则和 §4 的任务已按裁决改写。尚未实施，没有改代码。
+状态：2026-12-06 立项。同日 owner 对 Q1–Q8 全部按建议裁决（§6），§3 的规则和 §4 的任务已按裁决改写。2026-12-07 T1–T10 已实施，未提交、未部署；实施记录、验收结果和待 owner 看的取舍见 §8。
 
 源码基线：buckyos `bae75e43b`，buckyos-websdk `34428a0`。
 
@@ -61,7 +61,7 @@
 
 ## 4. 各处要改的
 
-- [ ] **T1 Preview 菜单**
+- [x] **T1 Preview 菜单**
   - 加 A：Preview 自己不知道该怎么存，由宿主提供保存实现（`hostActions` 或新增 `onRequestSave`）。聊天用 `msg.prepare_save_attachment`，HomeStation 用 `transport.prepareSave`，压缩包用现有的 `saveToZone`，AIWS 资源用目录现有的实现。都复用 [saveToZone.ts](../src/frame/desktop/src/components/saveToZone.ts)。自己 Zone 里的文件不显示 A。
   - “下载原始文件”改成“下载到本机”，手机上按 B 的规则显示。
   - 加 D：菜单打开时预取文件，点击时调用 `navigator.share`。
@@ -70,15 +70,15 @@
   - “复制路径 / Object ID”按来源拆成“复制路径”或“复制对象 ID”。
   - 去掉工具栏的拖动把手，改为直接拖图片本身。只在“适应窗口”状态下可拖出，放大后拖动仍是平移。拖出时同时带上引用和 `DownloadURL`：拖到 BuckyOS App 得到引用，在 Chrome / Edge 里拖到资源管理器或 Finder 得到原文件。其他类型不提供拖出，用 A 代替。
   - 两个复制项不再静默失败。
-- [ ] **T2 打开方式面板**：措辞同 T1。提示语改成“下载到本机，或复制路径后在别处打开”；能存进 Zone 时加 A。
-- [ ] **T3 压缩包**：“保存到文件…”并入 T1 的通用 A；删掉 `memberActions` 里的“复制引用”，它和“复制路径”重复。
-- [ ] **T4 Files**：菜单和工具栏的“复制文件”改成“复制”，不加额外说明。只选中一张图片时加 C，选中一个文件时加 D。“下载”“下载 N 项”改成“下载到本机”，手机上按 B 的规则显示。
-- [ ] **T5 聊天**：大图 Preview 接上 T1 的 A。手机上文件附件加 D（现在手机上只有 A）。Agent 面板的交付物加 A。英文“Save to my collection”改成“Add to favorites”，避开 Files 的 Collection。
-- [ ] **T6 HomeStation**：用 `prepareSave` 接 A，图片 Preview 和文件附件卡片都要有。
-- [ ] **T7 AIWS / Agent 浏览器**：“保存到 Zone”“存入 Zone…”“保存到 Zone…”“存到 Zone”统一成“存到我的文件…”，“下载”统一成“下载到本机”，手机上按 B 的规则显示。
-- [ ] **T8 手机 Shell**：`transfer.send` 改名为“发送到其他 BuckyOS 应用…”。
-- [ ] **T9 i18n**：9 种语言同步，修正 ja 的句号，删掉没人用的 `filebrowser.menu.copyReferences`。
-- [ ] **T10 规范**：在[剪贴板规范](../design/desktop/BuckyOS%20剪贴板管理与拖拽支持规范.md) §2 表格“Zone 文件”那一行补上“复制图片”和菜单措辞规则，§5 记下 Preview 去掉把手、改拖内容本身；§7 加入 #798 这个场景作为案例。
+- [x] **T2 打开方式面板**：措辞同 T1。提示语改成“下载到本机，或复制路径后在别处打开”；能存进 Zone 时加 A。
+- [x] **T3 压缩包**：“保存到文件…”并入 T1 的通用 A；删掉 `memberActions` 里的“复制引用”，它和“复制路径”重复。
+- [x] **T4 Files**：菜单和工具栏的“复制文件”改成“复制”，不加额外说明。只选中一张图片时加 C，选中一个文件时加 D。“下载”“下载 N 项”改成“下载到本机”，手机上按 B 的规则显示。
+- [x] **T5 聊天**：大图 Preview 接上 T1 的 A。手机上文件附件加 D（现在手机上只有 A）。Agent 面板的交付物加 A。英文“Save to my collection”改成“Add to favorites”，避开 Files 的 Collection。
+- [x] **T6 HomeStation**：用 `prepareSave` 接 A，图片 Preview 和文件附件卡片都要有。
+- [x] **T7 AIWS / Agent 浏览器**：“保存到 Zone”“存入 Zone…”“保存到 Zone…”“存到 Zone”统一成“存到我的文件…”，“下载”统一成“下载到本机”，手机上按 B 的规则显示。
+- [x] **T8 手机 Shell**：`transfer.send` 改名为“发送到其他 BuckyOS 应用…”。
+- [x] **T9 i18n**：9 种语言同步，修正 ja 的句号，删掉没人用的 `filebrowser.menu.copyReferences`。
+- [x] **T10 规范**：在[剪贴板规范](../design/desktop/BuckyOS%20剪贴板管理与拖拽支持规范.md) §2 表格“Zone 文件”那一行补上“复制图片”和菜单措辞规则，§5 记下 Preview 去掉把手、改拖内容本身；§7 加入 #798 这个场景作为案例。
 
 不在本 TODO：BuckyOS App 的原生能力，即“复制”把真实文件放进系统剪贴板（Windows `CF_HDROP`、macOS 的文件 URL）、手机上走原生分享。列入 BuckyOS App 下一期的本地能力（Q8）。
 
@@ -106,7 +106,73 @@
 - 手机宽度，iOS Safari 和 Android Chrome 实机：A 存进去后能在 Files 里打开；D 能存到相册、能发到 Lark 和微信；支持 D 时看不到 B。手机 Shell 里看到的是“发送到其他 BuckyOS 应用…”。
 - 桌面 Chrome、Edge、Safari、Firefox：C 粘到 Lark、微信 PC 版、Word、系统画图都能得到图片；粘回 BuckyOS 的聊天、AIWS、Files 得到一张图片；Ctrl/⌘C 与菜单项的结果一致。超过约 1600 万像素的图复制后长边是 4096。Linux 上的 Chrome 和桌面 Firefox 不显示 D，显示 B。
 - 拖出：适应窗口时拖图片，到 BuckyOS App 得到引用，在 Chrome / Edge 里拖到资源管理器或 Finder 得到原文件；放大后拖动只平移。
-- 真实 Zone（不是 mock）：HomeStation 里别人的图片、聊天附件、压缩包成员分别 A，sha256 和原文件一致。去掉“复制文件”之前，顺带确认 #798 里那个 `obj://` 引用粘到 Files 时能否读取，结果记在这里，拖出引用的落点也受它影响。
+- 真实 Zone（不是 mock）：HomeStation 里别人的图片、聊天附件、压缩包成员分别 A，sha256 和原文件一致。去掉“复制文件”之前，顺带确认 #798 里那个 `obj://` 引用粘到 Files 时能否读取，结果记在这里，拖出引用的落点也受它影响。（结果：读不到，见 §8.3。）
 - 写剪贴板被拒（浏览器权限、跨源图片）时，有就地的失败说明。
 - §2 列出的这些交付入口里不再出现“引用”“Zone”这两个词；同一动作在各 App 用词一致。
 - 9 种语言的 i18n 检查通过；更新 e2e 的 `preview-transfer.spec`、Files transfer、聊天和 `transfer-shell` 相关用例。
+
+## 8. 实施记录（2026-12-07）
+
+代码都在 `src/frame/desktop`，未提交、未部署。
+
+### 8.1 落点
+
+- 共用部分：[delivery.ts](../src/frame/desktop/src/components/delivery.ts) 放 B、C、D 的实现和失败说明（下载、复制图片、Web Share 预取，同一时间只预取一份副本）；[address.ts](../src/frame/desktop/src/components/preview/address.ts) 按来源给出唯一的地址（F）。
+- A 由来源的宿主提供：Preview 源解析器新增 `saveSource`，聊天附件、HomeStation 文件、AIWS 资源各自实现；压缩包成员走 `onRequestSave`。Preview 只在拿到保存实现时显示 A，所以自己 Files 里的文件没有 A。
+- T1 [ContentPreview.tsx](../src/frame/desktop/src/components/ContentPreview.tsx)：菜单按“存到我的文件… / 下载到本机 / 复制图片（⌘/Ctrl+C）/ 复制路径或对象 ID 或链接 / 发送副本…”排列；去掉了“复制文件”和工具栏把手；适应窗口时可以直接拖出图片，带引用和 `DownloadURL`；复制失败的说明显示在预览底部，可以关掉。
+- T2 [OpenWithSheet.tsx](../src/frame/desktop/src/app/content/OpenWithSheet.tsx)；T3 [ArchiveBrowser.tsx](../src/frame/desktop/src/components/preview/ArchiveBrowser.tsx)；T4 `app/filebrowser/menu/*`、`FileBrowserView.tsx`、`TopBar.tsx`；T5 `components/conversation/media/*`、`AgentSessionPanel.tsx`；T6 `app/homestation/{media.ts,api/transport.ts,card/ObjectAttachment.tsx,HomeStationPortalRoute.tsx}`；T7 AIWS `ui/directory/DirectoryEditor.tsx`、`ui/media/source.ts` 和措辞，Agent 浏览器 `RequestLayer.tsx`；T8 `i18n/transfer.ts`；T9 新文件 `i18n/delivery.ts`（en/zh），另外 8 种语言写在各自的 locale 文件里；T10 剪贴板规范 §2、§5、§7。
+- 删掉的键：`preview.action.{download,copyFile,copySource,dragOut}`、`previewApp.openWith.{noFullApp,fallback}`、`filebrowser.menu.{copyFiles,copyReferences,download,downloadN}`、`filebrowser.toast.{copied,copyFailed}`、`archive.{saveToZone,copyReference,copied,saveStarted,saveFailed}`、`messagehub.agentPanel.delivery.download`。ja 句末带句号的那条随 `preview.action.download` 一起删掉，新词条不带句号。
+
+### 8.2 我替 owner 做的取舍（请过目）
+
+1. 在 Files 里，zip 按文件夹浏览，里面的成员算自己的文件，没有 A，要用“复制到…”。在 Preview 里打开的 zip（聊天、HomeStation 收到的）成员才有 A。成员的 A 沿用原来“保存到文件…”的做法：选一个文件夹，按原名复制，不能改名。
+2. D 的预取时机：
+   - Preview：菜单打开时预取 50 MB 以内的文件；更大的文件第一次点击才开始准备，准备好后要再点一次。
+   - Files：只预取大小已知、50 MB 以内的单个文件。
+   - 手机聊天：点一下开始准备，900 ms 内准备好就直接弹出分享面板，否则要再点一次。
+   - 副本上限 200 MB。
+3. 打开方式面板也加了 D（T2 只要求 A、B、F）。AIWS 目录的行菜单也加了 D，手机上按 B 的规则隐藏“下载到本机”。
+4. 无法预览时的“下载到本机”按钮（错误页和 RendererNotice）在手机上也显示，因为那时没有别的出口。
+5. 失败说明：Preview 显示在预览底部（role=alert）；打开方式面板显示在面板内；Files 的 C、D 失败沿用 Files 自己的提示条（App 内的，不是角落 toast）。
+6. HomeStation 文件卡片上的“存到我的文件…”按钮：用鼠标时悬停或聚焦才显示，触屏上一直显示。卡片多了一个按钮，Tab 键会先经过它。
+7. Files 菜单顺序改为：下载到本机 / 剪贴板一组（剪切、复制、复制图片、复制路径…）/ 发送副本…、分享…、权限…。
+8. 收藏的英文改成 "Add to favorites"，聊天气泡里的三条和 Agent 面板都改了；ja/ko/fr/de/es/ru/ar 跟着改成“收藏夹”的说法。zh、zh-TW 本来就是“收藏”，没有改。
+9. AIWS 选择器里“只能保存到 Zone 里的文件夹”这条提示没改，它是说明，不是入口。
+
+### 8.3 #798 的 `obj://` 引用粘到 Files
+
+真实 Zone 上的结果：把 HomeStation 帖子里图片的引用粘进 Files（就是原来“复制文件”写的那项，现在拖出图片也带它），会建一个复制任务，任务失败。“复制任务”面板显示 `obj://cyfile:… · This service does not support this operation`，失败有提示，不是静默的。拖到 Files 也会得到同样的结果。HomeStation 卡片原本就能拖出这种引用，不是这次才有的。
+
+要读别人的对象，得先让来源服务把它交给读者自己的会话（`prepareSave`），引用本身没带这个上下文。可选的做法：
+
+- 维持现状，把 A 当作正路，只改进这条报错的措辞；
+- 在引用的 hints 里带上来源上下文，Files 收到读不了的对象引用时，替用户走一遍 A；
+- 这类来源拖出时不写引用，只给 `DownloadURL`，代价是拖进其他 BuckyOS App 时什么也得不到。
+
+我的建议：这一期维持现状，第二种做法放到下一期。
+
+### 8.4 验证
+
+- `npx tsc -p tsconfig.app.json --noEmit`、改动文件的 eslint 都通过。
+- 改过的 e2e（mock，端口 4173）：
+  - `preview-transfer` 5/5（改写）；新加的 `delivery-send-copy` 5/5（用桩代替 `navigator.share`，覆盖手机 Preview、Files、聊天，以及桌面上 B 和 D 并存）。
+  - `preview`、`filebrowser.{copy.mock,interaction,mobile}`、`filebrowser-review`、`messagehub-upload`、`messagehub-agent-panel`、`messagehub-media`、`homestation` 全部通过。
+  - 例外是 `transfer-shell` 手机那条：它卡在 App 握手（`#status` 等不到 `available`），还没走到改名的菜单项。看着和这次改动无关，但用干净工作树核对基线时浏览器版本对不上，没有核对成。
+- `filebrowser.copy.nfsp`、`filebrowser.host.nfsp` 只改了按钮名，没有跑。
+- i18n：
+  - `desktop-i18n` 每种语言都缺约 86 个键，是别的未提交工作留下的基线，新加和改过的键都不在其中。
+  - AIWS 的 deno 检查 58 过、3 败，基线也是这 3 条。
+- AIWS e2e（`AIWS_BIN` 用的是已部署的二进制）：
+  - `preview-import` 通过。
+  - `directory-save` 从行菜单顺序、单个保存到多选保存都通过；失败在 `closeSelect`：这个共用 fixture 找英文的 "Close dialog"，而 AIWS 的 e2e 界面是中文，和这次改动无关。
+- 真实 Zone DV：[tests/dv/content-delivery.spec.ts](../src/frame/desktop/tests/dv/content-delivery.spec.ts)，在 test.buckyos.io 上运行，Desktop 换成本地构建，后端照常；`BUCKYOS_DV_HOME` 用来直接读存下的文件。
+  - HomeStation：卡片上的 A、Preview 里的 A，sha256 都和原文件一致。“复制图片”和 Ctrl+C 得到原尺寸的 PNG（1200×800）；4500×4000 的图复制后长边是 4096。拖出时 `DownloadURL` 取到的字节和原文件一致。“更多”里依次是：Save to My Files… / Download to this device / Copy image / Copy object ID / Fullscreen。
+  - 聊天：气泡上的 A、大图 Preview 里的 A，sha256 都一致，菜单同上。
+  - 压缩包：聊天里收到的 zip，在 Preview 里打开，成员的 A 一致；地址那一项是 Copy path（`obj://…/pics/photo.png`）。
+  - 这些菜单里都没有出现 Zone 或 reference。
+- 没有验证的：
+  - iOS Safari、Android Chrome 实机，以及桌面 Safari、Edge、Firefox；
+  - 真的粘进 Lark、微信、Word、画图；
+  - 真的拖到资源管理器或 Finder（只验证了 `DownloadURL` 指向的内容）；
+  - HomeStation 里“别人的”图片（本机 Zone 只有一个用户，用的是自己的帖子）；
+  - 7 种语言的译文只有我自己看过。

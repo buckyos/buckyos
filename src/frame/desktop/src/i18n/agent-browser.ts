@@ -131,7 +131,7 @@ export const agentBrowserEn: Record<string, string> = {
   'agentBrowser.upload.uploading': 'Uploading…',
   'agentBrowser.download.done': 'Downloaded {{name}} ({{size}})',
   'agentBrowser.download.failed': 'Download failed: {{name}}',
-  'agentBrowser.download.save': 'Save to Zone',
+  'agentBrowser.download.save': 'Save to My Files…',
   'agentBrowser.download.saved': 'Saved to {{path}}',
   'agentBrowser.download.nameTaken': 'That name is taken. Choose another name',
 
@@ -321,7 +321,7 @@ export const agentBrowserZh: Record<string, string> = {
   'agentBrowser.upload.uploading': '正在上传…',
   'agentBrowser.download.done': '已下载 {{name}}（{{size}}）',
   'agentBrowser.download.failed': '下载失败：{{name}}',
-  'agentBrowser.download.save': '存到 Zone',
+  'agentBrowser.download.save': '存到我的文件…',
   'agentBrowser.download.saved': '已保存到 {{path}}',
   'agentBrowser.download.nameTaken': '这个名字已经有了，换一个名字',
 

@@ -1,4 +1,4 @@
-/* What the Shell's transfer UI is doing (剪贴板规范 §5, §7): on a phone, "Send to another app…" (choose the App from
+/* What the Shell's transfer UI is doing (剪贴板规范 §5, §7): on a phone, "Send to another BuckyOS app…" (choose the App from
  * a list, switch to it, confirm there) and "Paste desktop object…", and the result notice. The desktop title bar no
  * longer has a drag handle or window menu for this (owner 12-02: nobody knew how to use them). */
 import { desktopUIStore } from '../models/DesktopUIDataModel'
@@ -98,7 +98,7 @@ function start(offer: TransferOffer | undefined): Base | undefined {
   return op ? { op, count: countOf(op), sourceApp: op.sourceApp } : undefined
 }
 
-// ─── Send to another app… (phone) ───
+// ─── Send to another BuckyOS app… (phone) ───
 
 /** Starts choosing the App to send the window's live selection to, from the list of the other windows. */
 export function startChoosing(windowId: string, returnFocus: HTMLElement | null): void {

@@ -1,4 +1,4 @@
-/* "保存到 Zone" of a directory's files (UI 框架 PRD §7.4, needs `export`; the Zone is the user's main file system): a
+/* "存到我的文件" of a directory's files (UI 框架 PRD §7.4, needs `export`; the Zone is the user's main file system): a
  * row's ⋯ saves one file through the system file picker's save mode, the selection bar saves several into the folder
  * chosen in its folder mode — a taken name is never written over —, and downloading to this device stays the other
  * entry; a file inside a subdirectory (a folder of the directory, Q25) saves the same way, a selected folder does not.
@@ -28,7 +28,7 @@ async function workspace(api: Api, title: string) {
   return ws
 }
 
-test('§7.4 目录“保存到 Zone”：行菜单保存一个文件（保存模式），多选保存到所选文件夹、同名不覆盖；下载是次要入口；没有 export 时禁用并说明', async ({ page, api }) => {
+test('§7.4 目录“存到我的文件”：行菜单保存一个文件（保存模式），多选保存到所选文件夹、同名不覆盖；下载是次要入口；没有 export 时禁用并说明', async ({ page, api }) => {
   test.setTimeout(150_000)
   const ws = await workspace(api, `dir-save ${Date.now()}`)
   await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
@@ -36,7 +36,7 @@ test('§7.4 目录“保存到 Zone”：行菜单保存一个文件（保存模
   const editor = page.getByTestId('aiws-cell-frame-cell-files').getByTestId('aiws-directory')
   await expect(member(editor, 'a.txt')).toBeVisible()
 
-  // one file: its ⋯ has 保存到 Zone first, 下载 after it
+  // one file: its ⋯ has 存到我的文件 first, 下载 after it
   await member(editor, 'a.txt').getByTestId('aiws-directory-row-menu').click()
   const actions = page.getByTestId('aiws-directory-row-actions')
   const ids = await actions.locator('[data-testid^="aiws-directory-"]').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
@@ -88,7 +88,7 @@ test('§7.4 目录“保存到 Zone”：行菜单保存一个文件（保存模
   await expect(page.getByTestId('aiws-notice').filter({ hasText: '已保存到 /home/Documents/c.txt' })).toBeVisible({ timeout: 30_000 })
 })
 
-test('§7.4 没有 export：目录的“保存到 Zone”和“下载”都禁用并说明', async ({ page, api }) => {
+test('§7.4 没有 export：目录的“存到我的文件”和“下载”都禁用并说明', async ({ page, api }) => {
   const ws = await workspace(api, `dir-save-ro ${Date.now()}`)
   await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
   await openWorkspace(page, BOB, ws.workspace_id)

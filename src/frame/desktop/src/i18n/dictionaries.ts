@@ -29,6 +29,7 @@ import { loadingTipsEn, loadingTipsZh } from './loading-tips'
 import { sharesEn, sharesZh } from './shares'
 import { sysdlgSelectEn, sysdlgSelectZh } from './sysdlg-select'
 import { transferEn, transferZh } from './transfer'
+import { deliveryEn, deliveryZh } from './delivery'
 import { fileBrowserFilesEn, fileBrowserFilesZh } from './filebrowser-files'
 import { fileBrowserMountsEn, fileBrowserMountsZh } from './filebrowser-mounts'
 import { appLaunchEn, appLaunchZh } from './app-launch'
@@ -525,8 +526,6 @@ const en: Dictionary = {
   'filebrowser.menu.openNewTab': 'Open in new tab',
   'filebrowser.menu.openRight': 'Open in right pane',
   'filebrowser.menu.preview': 'Preview',
-  'filebrowser.menu.download': 'Download',
-  'filebrowser.menu.downloadN': 'Download {{count}} items',
   'filebrowser.menu.share': 'Share…',
   'filebrowser.menu.copyPath': 'Copy path',
   'filebrowser.menu.copyPaths': 'Copy {{count}} paths',
@@ -562,8 +561,6 @@ const en: Dictionary = {
   'filebrowser.search.reason.aiTopic': 'AI topic',
   'filebrowser.trigger.enabled': 'Enabled',
   'filebrowser.trigger.disabled': 'Blocked',
-  'filebrowser.toast.copied': 'Copied to clipboard',
-  'filebrowser.toast.copyFailed': 'Copy failed',
   'filebrowser.toast.triggerInspected': 'Inspected {{name}}',
   'filebrowser.mobile.places': 'Places',
   'filebrowser.mobile.navigation': 'Navigation',
@@ -756,10 +753,6 @@ const en: Dictionary = {
   'preview.action.info': 'Info',
   'preview.action.openWith': 'Open with…',
   'preview.action.more': 'More',
-  'preview.action.download': 'Download original',
-  'preview.action.copySource': 'Copy path / object id',
-  'preview.action.copyFile': 'Copy file',
-  'preview.action.dragOut': 'Drag to another app',
   'preview.action.exitFullscreen': 'Exit fullscreen',
   'preview.action.fullscreen': 'Fullscreen',
   'preview.action.share': 'Share',
@@ -813,8 +806,6 @@ const en: Dictionary = {
   'previewApp.action.unpin': 'Stop keeping this window',
   'previewApp.action.pin': 'Keep this window (for comparison)',
   'previewApp.action.settings': 'Preview settings…',
-  'previewApp.openWith.noFullApp': 'No dedicated app is installed for {{type}}. You can download the original or copy its reference.',
-  'previewApp.openWith.fallback': 'Download the original or copy its reference to open it elsewhere.',
   'previewApp.openWith.importAiws': 'Import to AI Workspace',
   'previewApp.openWith.importAiwsHint': 'Opens AI Workspace; the import starts on the page you open there',
   'previewApp.openWith.importReading': 'Reading {{name}}…',
@@ -1324,8 +1315,6 @@ const zhCN: Dictionary = {
   'filebrowser.menu.openNewTab': '在新标签页中打开',
   'filebrowser.menu.openRight': '在右侧窗格中打开',
   'filebrowser.menu.preview': '预览',
-  'filebrowser.menu.download': '下载',
-  'filebrowser.menu.downloadN': '下载 {{count}} 项',
   'filebrowser.menu.share': '分享…',
   'filebrowser.menu.copyPath': '复制路径',
   'filebrowser.menu.copyPaths': '复制 {{count}} 条路径',
@@ -1360,8 +1349,6 @@ const zhCN: Dictionary = {
   'filebrowser.search.reason.aiTopic': 'AI 主题',
   'filebrowser.trigger.enabled': '已启用',
   'filebrowser.trigger.disabled': '已禁用',
-  'filebrowser.toast.copied': '已复制到剪贴板',
-  'filebrowser.toast.copyFailed': '复制失败',
   'filebrowser.toast.triggerInspected': '已查看 {{name}}',
   'filebrowser.mobile.places': '位置',
   'filebrowser.mobile.navigation': '导航',
@@ -1554,10 +1541,6 @@ const zhCN: Dictionary = {
   'preview.action.info': '信息',
   'preview.action.openWith': '使用其他应用打开…',
   'preview.action.more': '更多',
-  'preview.action.download': '下载原始文件',
-  'preview.action.copySource': '复制路径 / Object ID',
-  'preview.action.copyFile': '复制文件',
-  'preview.action.dragOut': '拖到其他 App',
   'preview.action.exitFullscreen': '退出全屏',
   'preview.action.fullscreen': '全屏',
   'preview.action.share': '分享',
@@ -1611,8 +1594,6 @@ const zhCN: Dictionary = {
   'previewApp.action.unpin': '不再保留此窗口',
   'previewApp.action.pin': '保留此窗口（用于对比）',
   'previewApp.action.settings': '预览设置…',
-  'previewApp.openWith.noFullApp': '尚未安装可处理 {{type}} 的专用应用。你可以下载原始文件或复制其引用。',
-  'previewApp.openWith.fallback': '下载原始文件或复制其引用，以便在其他地方打开。',
   'previewApp.openWith.importAiws': '导入到 AI Workspace',
   'previewApp.openWith.importAiwsHint': '打开 AI Workspace，在那里打开的页面上开始导入',
   'previewApp.openWith.importReading': '正在读取 {{name}}…',
@@ -1650,8 +1631,8 @@ const zhCN: Dictionary = {
 }
 
 export const dictionaries: Record<SupportedLocale, Dictionary> = {
-  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...appInstallerEn, ...appServiceManageEn, ...fileBrowserReviewEn, ...agentSetupEn, ...agentTemplatesEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserSiteEn, ...agentBrowserHomeEn, ...extToolsInstallEn, ...archiveEn, ...desktopEditEn, ...pikgPublishersEn, ...localModelsEn, ...myVoiceEn },
-  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...appInstallerZh, ...appServiceManageZh, ...fileBrowserReviewZh, ...agentSetupZh, ...agentTemplatesZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserSiteZh, ...agentBrowserHomeZh, ...extToolsInstallZh, ...archiveZh, ...desktopEditZh, ...pikgPublishersZh, ...localModelsZh, ...myVoiceZh },
+  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...appInstallerEn, ...appServiceManageEn, ...fileBrowserReviewEn, ...agentSetupEn, ...agentTemplatesEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...deliveryEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserSiteEn, ...agentBrowserHomeEn, ...extToolsInstallEn, ...archiveEn, ...desktopEditEn, ...pikgPublishersEn, ...localModelsEn, ...myVoiceEn },
+  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...appInstallerZh, ...appServiceManageZh, ...fileBrowserReviewZh, ...agentSetupZh, ...agentTemplatesZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...deliveryZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserSiteZh, ...agentBrowserHomeZh, ...extToolsInstallZh, ...archiveZh, ...desktopEditZh, ...pikgPublishersZh, ...localModelsZh, ...myVoiceZh },
   'zh-TW': {},
   ja: {},
   ko: {},

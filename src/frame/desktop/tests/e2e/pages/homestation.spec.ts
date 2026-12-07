@@ -500,7 +500,9 @@ test.describe('HomeStation on a phone', () => {
     await page.getByTestId('mobile-header-back').tap()
     await expect(page.getByTestId('content-preview-text')).toHaveCount(0)
     await expect(file.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible()
-    await expect(file.getByRole('button')).toHaveCount(1)
+    // Open it, and save it to my files (TODO #798 A).
+    await expect(file.getByRole('button')).toHaveCount(2)
+    await expect(file.getByRole('button', { name: 'Save notes.txt to My Files…', exact: true })).toBeVisible()
   })
 
   test('a picture opens over the whole window: the title row names it and its Back closes it', async ({ page }) => {
@@ -785,7 +787,9 @@ test('a published file opens its contents from the card and from post details', 
   await expect(post.getByTestId('hs-attachment-more')).toHaveCount(0)
   const tile = post.getByTestId('hs-object-attachment')
   await tile.hover()
-  await expect(tile.getByRole('button')).toHaveCount(1)
+  // Open it, and save it to my files (TODO #798 A).
+  await expect(tile.getByRole('button')).toHaveCount(2)
+  await expect(tile.getByTestId('hs-attachment-save')).toHaveAccessibleName('Save notes.txt to My Files…')
   await tile.getByRole('button', { name: 'notes.txt', exact: true }).click()
   await expect(page.getByTestId('content-preview-text')).toHaveText('original attachment bytes')
   await page.keyboard.press('Escape')
@@ -847,6 +851,10 @@ test('the file gallery fits one row, counts overflow on resize, and opens the fo
   await page.setViewportSize({ width: 480, height: 800 })
   await expect(tiles.nth(1)).toBeVisible()
   await tiles.nth(0).getByRole('button', { name: names[0], exact: true }).focus()
+  // Each tile's own "save to my files" comes right after it, shown while focused.
+  await page.keyboard.press('Tab')
+  await expect(tiles.nth(0).getByTestId('hs-attachment-save')).toBeFocused()
+  await expect(tiles.nth(0).getByTestId('hs-attachment-save')).toHaveCSS('opacity', '1')
   await page.keyboard.press('Tab')
   await expect(tiles.nth(1).getByRole('button', { name: names[1], exact: true })).toBeFocused()
   await page.keyboard.press('Enter')

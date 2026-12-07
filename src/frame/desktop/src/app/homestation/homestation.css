@@ -68,6 +68,31 @@
   background: var(--hs-chip-bg);
 }
 
+/* "Save to My Files…" at the cover's corner; with a mouse it shows on the tile it is about. */
+.hs-file-save {
+  position: absolute;
+  top: -6px;
+  inset-inline-end: calc(50% - min(32px, 50%) - 8px);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--hs-line-strong);
+  border-radius: 999px;
+  background: var(--cp-surface-opaque);
+  color: var(--hs-text-2);
+}
+
+.hs-file-save[data-state='failed'] {
+  color: var(--hs-danger-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hs-file-tile:not(:hover):not(:focus-within) .hs-file-save[data-state='idle'] {
+    opacity: 0;
+  }
+}
+
 .hs-file-select[aria-expanded='true'] .hs-file-cover {
   outline: 2px solid var(--hs-text-2);
   outline-offset: 1px;

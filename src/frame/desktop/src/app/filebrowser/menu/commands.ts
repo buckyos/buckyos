@@ -50,13 +50,17 @@ export function commandState(command: string, ctx: FileMenuContext): CommandStat
   }
   if (command === 'add-existing' && !ctx.capabilities.acceptsReferences) return unsupported('This location does not accept references')
   if (['remove-from-collection', 'remove-broken'].includes(command) && (ctx.capabilities.removal !== 'remove-ref' || ctx.searching)) return unsupported('Select references in a writable collection')
-  const op = command === 'copy-to' || command === 'copy-other' ? 'copy' : command === 'cut' || command === 'move-to' || command === 'move-other' ? 'move' : command
+  if (command === 'copy-image' || command === 'send-copy') {
+    if (ctx.entries.length !== 1 || ctx.entries[0].kind === 'folder') return unsupported('Select one file')
+    if (command === 'send-copy' && ctx.delivery?.sendCopy !== 'ready') return { state: 'loading', reason: 'Preparing a copy' }
+  }
+  const op = command === 'copy-image' || command === 'send-copy' ? 'download' : command === 'copy-to' || command === 'copy-other' ? 'copy' : command === 'cut' || command === 'move-to' || command === 'move-other' ? 'move' : command
   if (['rename', 'move', 'delete', 'download', 'share', 'copy'].includes(op)) {
     for (const entry of ctx.entries) {
       const value = entry.operations?.[op as keyof NonNullable<typeof entry.operations>]
       if (value && value !== 'available') return { state: value, reason: value === 'loading' ? 'Permissions are loading' : value === 'denied' ? 'You do not have permission for this action' : 'This item does not support this action' }
     }
   }
-  if (ctx.items.some((item) => item.ref?.broken || item.entry.link?.broken) && ['copy', 'copy-to', 'copy-other', 'open', 'preview-new-window', 'download', 'cut', 'rename', 'move-to'].includes(command)) return unsupported('The original file is unavailable')
+  if (ctx.items.some((item) => item.ref?.broken || item.entry.link?.broken) && ['copy', 'copy-to', 'copy-other', 'open', 'preview-new-window', 'download', 'copy-image', 'send-copy', 'cut', 'rename', 'move-to'].includes(command)) return unsupported('The original file is unavailable')
   return available
 }

@@ -77,7 +77,7 @@ export const en: Record<string, string> = {
   'aiworkspace.home.filter.kept': 'These settings stay for next time on this browser.',
   'aiworkspace.home.session.presenter': 'Presenter {{name}}',
   'aiworkspace.home.session.expired': 'Expired: it can no longer be joined or replayed',
-  'aiworkspace.home.export.toZone': 'Save to the Zone…',
+  'aiworkspace.home.export.toZone': 'Save to My Files…',
   'aiworkspace.home.export.savedToZone': 'Saved “{{name}}” to {{path}}.',
   'aiworkspace.home.export.nameTaken': 'That name is taken here: choose another',
 }
@@ -158,7 +158,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.home.filter.kept': '这些设置保存在这个浏览器里，下次打开仍然生效。',
   'aiworkspace.home.session.presenter': '主讲 {{name}}',
   'aiworkspace.home.session.expired': '已过期，不能再进入或回放',
-  'aiworkspace.home.export.toZone': '保存到 Zone…',
+  'aiworkspace.home.export.toZone': '存到我的文件…',
   'aiworkspace.home.export.savedToZone': '已把「{{name}}」保存到 {{path}}。',
   'aiworkspace.home.export.nameTaken': '这里已有同名文件，请换一个名字',
 }

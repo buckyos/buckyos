@@ -140,22 +140,31 @@ const openProvider: FileMenuProvider = {
   },
 }
 
-/** Download / share — files and multi-selections. */
+/** One file the share sheet of this device can take now (its copy read): "Send a copy…" is offered. */
+const sendsCopy = (ctx: FileMenuContext) => isItem(ctx) && ctx.entries[0]?.kind !== 'folder' && !!ctx.delivery && ctx.delivery.sendCopy !== 'unavailable' && ctx.delivery.sendCopy !== 'failed'
+
+/** Download to this device — files and multi-selections (TODO #798 §3 B; a phone sends a copy instead, when it can). */
 const transferProvider: FileMenuProvider = {
   id: 'default.transfer',
   order: 200,
   when: hasItems,
   build: (ctx) => {
+    if (ctx.delivery?.touch && sendsCopy(ctx)) return []
+    if (!isSelection(ctx) && ctx.entries[0]?.kind === 'folder') return []
+    return [[action('download', { key: 'delivery.download', fallback: 'Download to this device' }, { icon: 'download' })]]
+  },
+}
+
+/** Send a copy to an app of this device, share a link, set who can see it (TODO #798 §3 D, G). */
+const sendProvider: FileMenuProvider = {
+  id: 'default.send',
+  order: 350,
+  when: hasItems,
+  build: (ctx) => {
     const section: FileMenuSection = []
-    const count = ctx.entries.length
-    if (isSelection(ctx)) {
-      section.push(
-        action('download', label('downloadN', 'Download {{count}} items', { count }), {
-          icon: 'download',
-        }),
-      )
-    } else if (ctx.entries[0]?.kind !== 'folder') {
-      section.push(action('download', label('download', 'Download'), { icon: 'download' }))
+    if (sendsCopy(ctx)) {
+      const preparing = ctx.delivery?.sendCopy !== 'ready'
+      section.push(action('send-copy', preparing ? { key: 'delivery.preparingCopy', fallback: 'Preparing a copy…' } : { key: 'delivery.sendCopy', fallback: 'Send a copy…' }, { icon: 'send' }))
     }
     if (isItem(ctx) && !onComputer(ctx)) {
       // A mount shows files that live elsewhere; a share link is made of what is inside it.
@@ -176,7 +185,10 @@ const clipboardProvider: FileMenuProvider = {
     const item = ctx.items[0]
     const section: FileMenuSection = [
       action('cut', label('cut', 'Cut'), { icon: 'move', shortcut: 'Ctrl/⌘X' }),
-      action('copy', label('copyFiles', 'Copy files'), { icon: 'copy', shortcut: 'Ctrl/⌘C' }),
+      // In Files and other BuckyOS Apps a paste gets the files (Zone references); outside BuckyOS, download, copy the
+      // picture or send a copy (TODO #798 §3 E).
+      action('copy', label('copy', 'Copy'), { icon: 'copy', shortcut: 'Ctrl/⌘C' }),
+      ...(isItem(ctx) && ctx.delivery?.copyImage ? [action('copy-image', { key: 'delivery.copyImage', fallback: 'Copy image' }, { icon: 'image' })] : []),
       isSelection(ctx)
         ? action('copy-path', label('copyPaths', 'Copy {{count}} paths', { count }), {
             icon: 'copy',
@@ -437,6 +449,7 @@ export function createDefaultFileMenuRegistry(): FileMenuRegistry {
   const registry = new FileMenuRegistry()
   registry.register(openProvider)
   registry.register(transferProvider)
+  registry.register(sendProvider)
   registry.register(clipboardProvider)
   registry.register(organizeProvider)
   registry.register(addToCollectionProvider)

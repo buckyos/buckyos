@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Bell, BellOff, ChevronRight, Download, ExternalLink, File, FileText, Film, Forward, Image, LocateFixed, MoreHorizontal, Music, Pin, PinOff, Play, RefreshCw, Star, X } from 'lucide-react'
+import { Bell, BellOff, ChevronRight, Download, ExternalLink, File, FileText, Film, FolderCheck, FolderDown, Forward, Image, LocateFixed, MoreHorizontal, Music, Pin, PinOff, Play, RefreshCw, Star, X } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { fetchAgentList } from '../../../api/user_mgr'
@@ -11,7 +11,9 @@ import { openPreview } from '../../preview/launch'
 import { confirmGroupAction } from '../../../components/conversation/confirmDialog'
 import { getObjectAccess } from '../../../components/conversation/history/objectAccess'
 import { effectiveContent, messageRelations } from '../../../components/conversation/history/relations'
-import { attachmentKindOf, objectContextOf } from '../../../components/conversation/media/source'
+import { attachmentKindOf, attachmentSaveSource, objectContextOf } from '../../../components/conversation/media/source'
+import { useSaveToZone } from '../../../components/saveToZone'
+import { downloadToDevice } from '../../../components/delivery'
 import { latestTurnAnchor } from '../../../components/conversation/input/foregroundState'
 import { CopyValue } from '../../../components/conversation/tasks/MessageTask'
 import { cardRunning, flattenWork, interruptedRoots, isWorkFinished, localizeLine, type WorkCard, type WorkTree } from '../../../components/conversation/worksessions/model'
@@ -445,13 +447,16 @@ function DeliveryRow({ delivery, agentDid, context, now, carrier, onLocateMessag
   const collect = getObjectAccess()?.collect
   const url = delivery.url
   const open = () => { if (url) openPreview({ source: bucketObjectRef(url), origin: { app: 'messagehub' } }) }
-  const download = () => {
-    const anchor = document.createElement('a')
-    if (!url) return
-    anchor.href = bucketObjectUrl(url)
-    anchor.download = delivery.name
-    anchor.rel = 'noopener'
-    anchor.click()
+  const download = () => { if (url) downloadToDevice(bucketObjectUrl(url), delivery.name) }
+  // "Save to My Files…" (TODO #798 T5): handed to the owner's session through the message that carries it, as an
+  // attachment of that message is.
+  const saveSource = owner && carrierContext ? attachmentSaveSource({ objId: delivery.obj_id, context: carrierContext }, delivery.name, 'file') : null
+  const saveToZone = useSaveToZone(t('messagehub.media.saveNameTaken'))
+  const [saved, setSaved] = useState<{ phase: 'saving' } | { phase: 'saved'; path: string } | { phase: 'failed' } | null>(null)
+  const save = () => {
+    if (!saveSource || saved?.phase === 'saving') return
+    setSaved({ phase: 'saving' })
+    saveToZone(saveSource).then(result => setSaved(result.status === 'saved' ? { phase: 'saved', path: result.path } : null), () => setSaved({ phase: 'failed' }))
   }
   const forward = () => onForward({
     from: agentDid, to: [context.ownerDid], kind: 'chat', created_at_ms: delivery.at_ms,
@@ -459,7 +464,15 @@ function DeliveryRow({ delivery, agentDid, context, now, carrier, onLocateMessag
     ui_message_id: `delivery:${delivery.obj_id}`,
   })
   const items: HeaderMenuItem[] = [
-    { key: 'download', label: t('messagehub.agentPanel.delivery.download'), icon: <Download size={16} />, onSelect: download, disabled: !url, testId: 'delivery-download' },
+    {
+      key: 'save',
+      label: saved?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…') : saved?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: saved.path }) : t('delivery.saveToMyFiles', 'Save to My Files…'),
+      icon: saved?.phase === 'saved' ? <FolderCheck size={16} /> : <FolderDown size={16} />,
+      onSelect: save,
+      disabled: !saveSource || saved?.phase === 'saving',
+      testId: 'delivery-save',
+    },
+    { key: 'download', label: t('delivery.download', 'Download to this device'), icon: <Download size={16} />, onSelect: download, disabled: !url, testId: 'delivery-download' },
     { key: 'collect', label: t(note === 'collected' ? 'messagehub.media.collected' : 'messagehub.agentPanel.delivery.collect'), icon: <Star size={16} />, onSelect: () => { collect!(delivery.obj_id, carrierContext!).then(() => setNote('collected'), () => setNote('failed')) }, disabled: !owner || !collect || !carrierContext, testId: 'delivery-collect' },
     { key: 'forward', label: t('messagehub.message.forward'), icon: <Forward size={16} />, onSelect: forward, disabled: !owner, testId: 'delivery-forward' },
     { key: 'locate', label: t('messagehub.agentPanel.delivery.locate'), icon: <LocateFixed size={16} />, onSelect: () => onLocateMessage(messageObjId(carrier!)!), disabled: !carrier || !messageObjId(carrier), testId: 'delivery-locate' },
@@ -470,7 +483,7 @@ function DeliveryRow({ delivery, agentDid, context, now, carrier, onLocateMessag
         <DeliveryIcon delivery={delivery} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13px]">{delivery.name}</span>
-          <span className="block truncate text-[11px] text-[color:var(--cp-muted)]">{[relativeActivity(delivery.at_ms, now, t('messagehub.now'), locale), delivery.size !== undefined ? formatSize(delivery.size) : '', t(`messagehub.agentPanel.delivery.source.${delivery.source}`), delivery.session_id].filter(Boolean).join(' · ')}{note === 'failed' ? ` · ${t('messagehub.media.collectFailed')}` : ''}</span>
+          <span className="block truncate text-[11px] text-[color:var(--cp-muted)]">{[relativeActivity(delivery.at_ms, now, t('messagehub.now'), locale), delivery.size !== undefined ? formatSize(delivery.size) : '', t(`messagehub.agentPanel.delivery.source.${delivery.source}`), delivery.session_id].filter(Boolean).join(' · ')}{note === 'failed' ? ` · ${t('messagehub.media.collectFailed')}` : ''}{saved?.phase === 'failed' ? ` · ${t('messagehub.media.saveFailed')}` : ''}</span>
         </span>
       </button>
       <HeaderMenu label={`${t('messagehub.agentPanel.delivery.more')}: ${delivery.name}`} icon={<MoreHorizontal size={16} />} items={items} testId="delivery-menu" buttonClassName="flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-lg text-[color:var(--cp-muted)]" />

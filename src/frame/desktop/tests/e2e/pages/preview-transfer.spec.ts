@@ -3,9 +3,10 @@ import { expect, test, type Page } from '@playwright/test'
 import { pickLocal } from '../fixtures/selectDialog'
 
 /**
- * Preview as a source and a receiver of Zone content (剪贴板规范 §2.1, §2.2) on the mock runtime: the item being
- * previewed drags out from the toolbar's handle and is copied from More as a Zone reference; the landing page opens
- * a Zone file dropped on it like opening it from Files; archive members name their own address.
+ * Preview as a source and a receiver of Zone content (剪贴板规范 §2.1, §2.2, TODO #798) on the mock runtime: the More
+ * menu hands the item on by where it goes — download to this device, copy the picture, copy its one address — and no
+ * entry writes a Zone reference; a picture drags out itself at fit (a reference and `DownloadURL`), there is no handle;
+ * the landing page opens a Zone file dropped on it like opening it from Files; archive members name their own address.
  */
 
 async function openKyotoFromFiles(page: Page) {
@@ -19,37 +20,75 @@ async function openKyotoFromFiles(page: Page) {
   return previewWindow
 }
 
-test('the previewed Zone file drags out from the toolbar handle and is copied from More as a reference', async ({ page, context }) => {
+test('a file of my own: More downloads it to this device and copies its path; nothing writes a reference', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const previewWindow = await openKyotoFromFiles(page)
   const toolbar = previewWindow.getByTestId('content-preview-toolbar')
   await previewWindow.getByTestId('content-preview').hover()
-  const handle = toolbar.getByTestId('content-preview-drag')
-  await expect(handle).toBeVisible()
-  await expect(handle).toHaveAttribute('draggable', 'true')
-  await expect(handle).toHaveAccessibleName('Drag to another app')
-  const written = await handle.evaluate((element) => {
-    const transfer = new DataTransfer()
-    element.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: transfer }))
-    return { refs: transfer.getData('application/vnd.buckyos.content-refs+json'), text: transfer.getData('text/plain'), uris: transfer.getData('text/uri-list') }
-  })
-  expect(JSON.parse(written.refs).items).toEqual([{ origin: 'zone', kind: 'file', source: { kind: 'cyfs-path', path: 'cyfs:///home/Documents/Kyoto Trip Plan.md' }, hints: expect.objectContaining({ name: 'Kyoto Trip Plan.md' }) }])
-  expect(written.text).toBe('Kyoto Trip Plan.md')
-  expect(written.uris).toBe('cyfs:///home/Documents/Kyoto%20Trip%20Plan.md')
-
-  // "Copy file" puts the same reference on the system clipboard: a readable name and the marked link.
+  await expect(toolbar.getByTestId('content-preview-drag')).toHaveCount(0)
   await toolbar.getByTestId('content-preview-more').click()
-  await page.getByTestId('content-preview-menu-copy-file').click()
-  const clipboard = await page.evaluate(async () => {
-    const [item] = await navigator.clipboard.read()
-    return { text: await (await item.getType('text/plain')).text(), html: await (await item.getType('text/html')).text() }
-  })
-  expect(clipboard.text).toBe('Kyoto Trip Plan.md')
-  expect(clipboard.html).toContain('href="cyfs:///home/Documents/Kyoto%20Trip%20Plan.md"')
-  expect(clipboard.html).toContain('data-buckyos-ref')
+  await expect(page.getByTestId('content-preview-menu-download')).toHaveText(/Download to this device/)
+  // Already in my files: nothing to save; a text file has no picture to copy.
+  await expect(page.getByTestId('content-preview-menu-save')).toHaveCount(0)
+  await expect(page.getByTestId('content-preview-menu-copy-image')).toHaveCount(0)
+  await expect(page.getByTestId('content-preview-menu-copy-file')).toHaveCount(0)
+  const copy = page.getByTestId('content-preview-menu-copy-source')
+  await expect(copy).toHaveAttribute('data-kind', 'path')
+  await expect(copy).toHaveText('Copy path')
+  await copy.click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('cyfs:///home/Documents/Kyoto Trip Plan.md')
+  await expect(previewWindow.getByTestId('content-preview-failure')).toHaveCount(0)
 })
 
-test('a file of this device has no Zone reference to drag or copy', async ({ page }) => {
+test('a picture drags out itself at fit with a reference and DownloadURL, and copies as PNG from More and Ctrl+C', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const previewWindow = await openKyotoFromFiles(page)
+  const preview = previewWindow.getByTestId('content-preview')
+  await preview.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(preview).toHaveAttribute('data-renderer', 'image', { timeout: 15_000 })
+  await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
+  const image = previewWindow.getByTestId('content-preview-image')
+  await expect(image).toHaveAttribute('data-draggable', 'true')
+  await expect(image).toHaveAttribute('draggable', 'true')
+  const written = await image.evaluate((element) => {
+    const transfer = new DataTransfer()
+    element.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+    return { refs: transfer.getData('application/vnd.buckyos.content-refs+json'), download: transfer.getData('DownloadURL'), types: [...transfer.types] }
+  })
+  const [item] = JSON.parse(written.refs).items
+  // The alias is what was opened (its path); the hints are what it leads to.
+  expect(item).toEqual(expect.objectContaining({ origin: 'zone', kind: 'file', source: { kind: 'cyfs-path', path: 'cyfs:///home/Documents/kyoto-temple-0412 (alias).jpg' } }))
+  expect(written.download).toMatch(/^image\/\w+:kyoto-temple-0412[^:]*\.jpg:(blob:)?https?:\/\//)
+
+  // Zoomed in, a drag pans: the picture no longer drags out.
+  await page.keyboard.press('+')
+  await expect(image).not.toHaveAttribute('data-draggable', 'true')
+  await page.keyboard.press('0')
+
+  const readPng = () => page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read()
+    if (!item.types.includes('image/png')) return { types: item.types, size: 0 }
+    const png = await item.getType('image/png')
+    return { types: item.types, size: png.size }
+  })
+  await page.evaluate(() => navigator.clipboard.writeText('before'))
+  await preview.hover()
+  await previewWindow.getByTestId('content-preview-more').click()
+  await page.getByTestId('content-preview-menu-copy-image').click()
+  await expect(page.getByTestId('content-preview-menu-copy-image')).toHaveCount(0)
+  const copied = await readPng()
+  expect(copied.types).toEqual(['image/png'])
+  expect(copied.size).toBeGreaterThan(0)
+
+  await page.evaluate(() => navigator.clipboard.writeText('before'))
+  await preview.focus()
+  await page.keyboard.press('ControlOrMeta+c')
+  await expect.poll(async () => (await readPng()).types).toEqual(['image/png'])
+  await expect(previewWindow.getByTestId('content-preview-failure')).toHaveCount(0)
+})
+
+test('a file of this device has no address to copy and nothing to drag out', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
   await page.getByTestId('desktop-app-preview').click()
@@ -60,6 +99,7 @@ test('a file of this device has no Zone reference to drag or copy', async ({ pag
   await previewWindow.getByTestId('content-preview').hover()
   await expect(previewWindow.getByTestId('content-preview-drag')).toHaveCount(0)
   await previewWindow.getByTestId('content-preview-more').click()
+  await expect(page.getByTestId('content-preview-menu-copy-source')).toHaveCount(0)
   await expect(page.getByTestId('content-preview-menu-copy-file')).toHaveCount(0)
 })
 

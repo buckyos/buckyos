@@ -202,7 +202,7 @@ test('FB-10/11: zero and unknown metadata, copy capability and sorting', async (
   await documents(page)
   await expect(win.getByRole('row').filter({ has: page.getByRole('cell', { name: 'zero.txt', exact: true }) })).toContainText('0 B')
   await win.getByRole('cell', { name: 'unknown.txt', exact: true }).click({ button: 'right' })
-  await expect(page.getByRole('menuitem', { name: 'Copy files', exact: true })).toBeEnabled()
+  await expect(page.getByRole('menuitem', { name: 'Copy', exact: true })).toBeEnabled()
   await page.getByRole('menuitem', { name: 'Details', exact: true }).click()
   await win.getByRole('tab', { name: 'AI', exact: true }).click()
   await expect(win.getByText('AI processing status is unknown.', { exact: false })).toBeVisible()

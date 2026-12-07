@@ -630,7 +630,7 @@ export function TopBar({
           </>
         ) : null}
 
-        {onCopy && <ToolbarIconButton title={t('filebrowser.menu.copyFiles', 'Copy files')} onClick={onCopy}><Copy size={16} /></ToolbarIconButton>}
+        {onCopy && <ToolbarIconButton title={t('filebrowser.menu.copy', 'Copy')} onClick={onCopy}><Copy size={16} /></ToolbarIconButton>}
         {onPaste && <ToolbarIconButton title={t('filebrowser.menu.paste', 'Paste')} onClick={onPaste}><ClipboardPaste size={16} /></ToolbarIconButton>}
         {onCopyTo && <ToolbarIconButton title={t('filebrowser.actions.copyTo', 'Copy to')} onClick={onCopyTo}><FolderInput size={16} /></ToolbarIconButton>}
         {onAddExisting && <button type="button" className="files-icon-btn !px-2 text-[13px]" onClick={onAddExisting}>{t('filebrowser.operation.addExisting', 'Add existing files')}</button>}

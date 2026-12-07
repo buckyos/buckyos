@@ -1,30 +1,13 @@
-import { Download, FolderCheck, FolderDown, Loader2 } from 'lucide-react'
+import { Download, FolderCheck, FolderDown, Loader2, Send } from 'lucide-react'
 import { useState } from 'react'
+import { extensionOf, mediaTypeFromExtension } from 'buckyos/content'
+import { canSendCopy, offersDownload, prepareSendCopy, SEND_COPY_MAX_BYTES, sendCopyState, sendPreparedCopy, useSendCopyState } from '../../delivery'
 import { useI18n } from '../../../i18n/provider'
 import { useSaveToZone } from '../../saveToZone'
-import { getObjectAccess, isLocalObjectId } from '../history/objectAccess'
-import type { MessageAttachment } from './source'
+import { getObjectAccess } from '../history/objectAccess'
+import { attachmentSaveSource, type MessageAttachment } from './source'
 
 type AttachmentAddress = Pick<MessageAttachment, 'objId' | 'context'>
-
-/** The bytes of an attachment, or of every file of a folder attachment by its path below it (the mock runtime's save). */
-async function attachmentFiles(objId: string, context: string | undefined, innerPath: string | undefined, kind: 'file' | 'dir'): Promise<Array<{ path: string; blob: Blob }>> {
-  const access = getObjectAccess()
-  if (!access) throw new Error('unavailable')
-  const read = async (path: string | undefined) => (await fetch(await access.contentUrl(objId, context, path))).blob()
-  if (kind === 'file') return [{ path: '', blob: await read(innerPath) }]
-  const files: Array<{ path: string; blob: Blob }> = []
-  const walk = async (path: string | undefined, below: string) => {
-    for (const { name, isDirectory } of (await access.describe(objId, context, path)).entries ?? []) {
-      const child = path ? `${path}/${name}` : name
-      const relative = below ? `${below}/${name}` : name
-      if (isDirectory) await walk(child, relative)
-      else files.push({ path: relative, blob: await read(child) })
-    }
-  }
-  await walk(innerPath, '')
-  return files
-}
 
 /**
  * Saves the attachment (or what `innerPath` names in a folder attachment) into the viewer's own files, at a place
@@ -34,20 +17,12 @@ export function SaveButton({ attachment, name, kind, innerPath, compact = false,
   const { t } = useI18n()
   const save = useSaveToZone(t('messagehub.media.saveNameTaken'))
   const [state, setState] = useState<{ phase: 'idle' | 'saving' | 'failed' } | { phase: 'saved'; path: string }>({ phase: 'idle' })
-  const access = getObjectAccess()
-  const objId = attachment.objId
-  const context = attachment.context
-  if (!access?.prepareSave || !objId || !context || isLocalObjectId(objId)) return null
-  const prepare = access.prepareSave
+  const source = attachmentSaveSource({ objId: attachment.objId, context: attachment.context, innerPath }, name, kind)
+  if (!source) return null
   const run = () => {
     if (state.phase === 'saving') return
     setState({ phase: 'saving' })
-    save({
-      name: name.split('/').pop() || name,
-      kind,
-      grant: () => prepare(objId, context, innerPath).then(prepared => prepared.objId),
-      mockFiles: () => attachmentFiles(objId, context, innerPath, kind),
-    }).then(result => setState(result.status === 'saved' ? { phase: 'saved', path: result.path } : { phase: 'idle' }), () => setState({ phase: 'failed' }))
+    save(source).then(result => setState(result.status === 'saved' ? { phase: 'saved', path: result.path } : { phase: 'idle' }), () => setState({ phase: 'failed' }))
   }
   const label = state.phase === 'saved' ? t('messagehub.media.saved', undefined, { path: state.path })
     : state.phase === 'failed' ? `${t('messagehub.media.saveFailed')} · ${t('messagehub.retry')}`
@@ -73,14 +48,17 @@ export function SaveButton({ attachment, name, kind, innerPath, compact = false,
   )
 }
 
-/** Downloading to this device: a desktop's extra next to saving into the Zone, not offered on phones. */
-const canDownload = () => !window.matchMedia?.('(pointer: coarse)').matches
-
+/**
+ * Downloading to this device (TODO #798 §3 B), next to saving into the Zone. A phone whose share sheet takes the file
+ * sends a copy instead (D): to its photos, Lark or WeChat.
+ */
 export function DownloadButton({ attachment, name, innerPath, compact = false }: { attachment: AttachmentAddress; name: string; innerPath?: string; compact?: boolean }) {
   const { t } = useI18n()
   const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
-  const [shown] = useState(canDownload)
-  if (!shown) return null
+  const fileName = name.split('/').pop() || name
+  const [sendable] = useState(() => !!attachment.objId && canSendCopy(fileName, mediaTypeFromExtension(extensionOf(fileName)) || undefined))
+  const [shown] = useState(() => offersDownload(sendable))
+  if (!shown) return <SendCopyButton attachment={attachment} name={fileName} innerPath={innerPath} compact={compact} />
   const download = () => {
     const access = getObjectAccess()
     if (!access || !attachment.objId || state === 'loading') return
@@ -108,6 +86,60 @@ export function DownloadButton({ attachment, name, innerPath, compact = false }:
       data-state={state}
     >
       {state === 'loading' ? <Loader2 size={compact ? 14 : 18} className="animate-spin" /> : <Download size={compact ? 14 : 18} />}
+    </button>
+  )
+}
+
+/** How long after a tap the share sheet may still open by itself: the copy read in that time goes at once. */
+const SHARE_WITHIN_TAP_MS = 900
+
+/**
+ * "Send a copy…" of an attachment (TODO #798 §3 D, T5): the share sheet of this device with the file. The sheet must
+ * open within the tap, so a file not read in time waits, ready, for the next tap.
+ */
+function SendCopyButton({ attachment, name, innerPath, compact }: { attachment: AttachmentAddress; name: string; innerPath?: string; compact: boolean }) {
+  const { t } = useI18n()
+  const key = `attachment:${attachment.objId}:${attachment.context ?? ''}:${innerPath ?? ''}`
+  const state = useSendCopyState(key)
+  const [failed, setFailed] = useState(false)
+  const send = () => sendPreparedCopy(key).then(() => setFailed(false), (error: unknown) => {
+    // The tap's moment had passed: the copy stays ready for the next one.
+    if (!(error instanceof DOMException && error.name === 'NotAllowedError')) setFailed(true)
+  })
+  const tap = () => {
+    if (state === 'ready') { void send(); return }
+    if (state === 'preparing') return
+    const access = getObjectAccess()
+    const objId = attachment.objId
+    if (!access || !objId) return
+    const at = performance.now()
+    setFailed(false)
+    void prepareSendCopy(key, { name, mime: mediaTypeFromExtension(extensionOf(name)) || undefined }, async () => {
+      const response = await fetch(await access.contentUrl(objId, attachment.context, innerPath))
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      if (Number(response.headers.get('Content-Length') ?? 0) > SEND_COPY_MAX_BYTES) throw new Error('too large')
+      return response.blob()
+    }).then(() => {
+      if (sendCopyState(key) === 'ready' && performance.now() - at < SHARE_WITHIN_TAP_MS) void send()
+      else if (sendCopyState(key) === 'failed') setFailed(true)
+    })
+  }
+  const label = failed || state === 'failed' ? `${t('messagehub.media.sendCopyFailed', 'Could not send a copy')} · ${t('messagehub.retry')}`
+    : state === 'preparing' ? t('delivery.preparingCopy', 'Preparing a copy…')
+      : t('messagehub.media.sendCopy', 'Send a copy of {{name}}…', { name })
+  return (
+    <button
+      type="button"
+      onClick={tap}
+      className={`flex shrink-0 items-center justify-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[color:var(--cp-accent)] ${compact ? 'h-8 w-8' : 'h-11 w-11'}`}
+      style={{ color: failed || state === 'failed' ? 'var(--cp-danger)' : 'inherit', opacity: state === 'ready' || failed ? 1 : 0.8 }}
+      aria-label={label}
+      title={label}
+      aria-busy={state === 'preparing'}
+      data-testid="attachment-send-copy"
+      data-state={failed ? 'failed' : state}
+    >
+      {state === 'preparing' ? <Loader2 size={compact ? 14 : 18} className="animate-spin" /> : <Send size={compact ? 14 : 18} />}
     </button>
   )
 }

@@ -15,6 +15,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderSymlink,
+  Image,
   LayoutGrid,
   Library,
   Link2,
@@ -27,6 +28,7 @@ import {
   PinOff,
   PlugZap,
   RefreshCw,
+  Send,
   Share2,
   SquareDashedMousePointer,
   Trash2,
@@ -67,4 +69,6 @@ export const MENU_ICONS: Record<FileMenuIcon, React.ComponentType<{ size?: numbe
   reconnect: PlugZap,
   pin: Pin,
   unpin: PinOff,
+  image: Image,
+  send: Send,
 }

@@ -13,6 +13,8 @@ import { TransportError } from '../../api/transport'
 import type { WorkspaceStore } from '../../state/store'
 import { assetMediaType } from './kinds'
 import { previewGranted, sessionAssetReader, type AssetReader } from './previewGrant'
+import { isMockRuntime } from '../../../../runtime'
+import type { ZoneSaveSource } from '../../../../components/saveToZone'
 
 export const AIWORKSPACE_ASSET_SOURCE = 'aiworkspace-asset'
 
@@ -42,7 +44,7 @@ export function assetSource(store: WorkspaceStore, payload: AssetFacts, name: st
 export function assetSourceOf(reader: AssetReader, asset: AssetFacts, name: string): ContentRef {
   if (!installed) {
     installed = true
-    registerPreviewSourceResolver(AIWORKSPACE_ASSET_SOURCE, { resolvePreviewSource: resolveAsset, describePreviewSource: describeAsset })
+    registerPreviewSourceResolver(AIWORKSPACE_ASSET_SOURCE, { resolvePreviewSource: resolveAsset, describePreviewSource: describeAsset, saveSource: saveAsset })
   }
   const value: AssetSourceValue = {
     workspace_id: reader.workspaceId, object_id: asset.object_id, media_type: assetMediaType(asset.media_type, asset.file_name ?? name),
@@ -96,6 +98,27 @@ async function resolveAsset(source: ContentRef): Promise<ResolvedPreviewSource> 
       if (typeof value.grant === 'function' && await value.grant()) return value.object_id
       throw new PreviewError('UNSUPPORTED', 'Converted previews need a Zone account')
     },
+  }
+}
+
+/** "Save to My Files…" of an asset shown in Preview (TODO #798 T1): the directory's way (ui/directory/saveToZone.ts) — read
+ * with the Workspace's reader, put into the Zone's store with the user's own session, then committed where they pick. */
+function saveAsset(source: ContentRef, { name }: { name: string }): ZoneSaveSource | null {
+  const value = (source as { value?: AssetSourceValue }).value
+  if (!value || typeof value.read !== 'function') return null
+  const releases: (() => void)[] = []
+  return {
+    name, kind: 'file',
+    grant: async () => {
+      const blob = await value.read()
+      if (isMockRuntime()) return value.object_id
+      const { uploadToZoneStore } = await import('../home/exportPackage')
+      const stored = await uploadToZoneStore(blob, name, value.media_type || blob.type || 'application/octet-stream')
+      releases.push(stored.release)
+      return stored.objectId
+    },
+    mockFiles: async () => [{ path: '', blob: await value.read() }],
+    release: () => { for (const release of releases.splice(0)) release() },
   }
 }
 

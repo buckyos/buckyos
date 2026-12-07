@@ -176,7 +176,7 @@ function DownloadNote({ request }: { request: RequestOf<'download'> }) {
           : failed ? t('agentBrowser.download.failed', 'Download failed: {{name}}', { name: request.name })
           : t('agentBrowser.download.done', 'Downloaded {{name}} ({{size}})', { name: request.name, size: formatBytes(request.size) })}
       </p>
-      {failed || savedPath ? null : <button type="button" className="ab-button ab-button-primary" disabled={saving} data-testid="ab-download-save" onClick={() => void save()}>{t('agentBrowser.download.save', 'Save to Zone')}</button>}
+      {failed || savedPath ? null : <button type="button" className="ab-button ab-button-primary" disabled={saving} data-testid="ab-download-save" onClick={() => void save()}>{t('agentBrowser.download.save', 'Save to My Files…')}</button>}
       <button type="button" className="ab-button" disabled={saving} data-testid="ab-download-dismiss" onClick={() => store.dismissRequest(request.request_id)}>{failed || savedPath ? t('agentBrowser.ok', 'OK') : t('agentBrowser.dismiss', 'Dismiss')}</button>
     </div>
   )
