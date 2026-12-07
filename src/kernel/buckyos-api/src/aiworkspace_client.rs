@@ -107,11 +107,14 @@ pub fn aiworkspace_bucket_decls() -> HashMap<String, bucket_store::BucketDecl> {
     .expect("aiworkspace bucket declarations")
 }
 
+pub const AIWORKSPACE_SETTINGS_SCHEMA: &str = "buckyos.aiworkspace.settings.v1";
+
 /// `services/aiworkspace/settings`. Seeded by the scheduler boot builder with
 /// defaults (insert_json_if_absent, so user edits survive re-boot).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AiWorkspaceSettings {
+    pub schema: String,
     /// Upper bound of one Commit request body, in bytes.
     pub max_commit_bytes: u64,
     /// Upper bound of operations in one Commit.
@@ -136,7 +139,7 @@ pub struct AiWorkspaceSettings {
 /// names such as `llm.code`, or exact `model@provider`). The service runs no model and no program: every
 /// stage executes on an executor (the browser, or an Agent), which gets these as the stage's budget.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AiWorkspaceWishSettings {
     pub analyze_model: String,
     /// Model of the coding stage (writing and test-running the macro).
@@ -204,6 +207,7 @@ impl Default for AiWorkspaceWishSettings {
 impl Default for AiWorkspaceSettings {
     fn default() -> Self {
         AiWorkspaceSettings {
+            schema: AIWORKSPACE_SETTINGS_SCHEMA.to_string(),
             max_commit_bytes: 8 * 1024 * 1024,
             max_ops: 10_000,
             max_wait_ms: 30_000,
@@ -214,6 +218,12 @@ impl Default for AiWorkspaceSettings {
             history_retention_days: 30,
             traffic_quota_bytes: None,
         }
+    }
+}
+
+impl AiWorkspaceSettings {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json("services/aiworkspace/settings", raw, AIWORKSPACE_SETTINGS_SCHEMA)
     }
 }
 

@@ -71,7 +71,14 @@ pub(crate) fn load() -> Option<OsUser> {
     let HostAccountFile::V1 { account } = match serde_json::from_slice(&raw) {
         Ok(file) => file,
         Err(error) => {
-            error!("invalid {}: {error}", path.display());
+            error!(
+                "{}",
+                buckyos_api::completed_install::pre_release_data(
+                    path.display(),
+                    format!("an unreadable file ({error})"),
+                    "schema buckyos.host_account.v1",
+                )
+            );
             return None;
         }
     };

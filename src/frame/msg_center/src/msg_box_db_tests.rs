@@ -118,13 +118,51 @@ async fn opening_an_unversioned_or_unsupported_mailbox_preserves_it() {
     }
 }
 
+async fn layout(pool: &AnyPool) -> Vec<(String, String, String)> {
+    sqlx::query_as("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn stale_service_schema_adds_friend_requests_and_preserves_existing_data() {
+async fn a_new_mailbox_has_every_table_and_index() {
+    let (mgr, _tmp) = setup_test_mgr().await;
+    ensure_any_drivers_installed();
+    let reference = sqlx::any::AnyPoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for ddl in [
+        MSG_CENTER_RDB_SCHEMA_SQLITE,
+        include_str!("groups.sql"),
+        include_str!("notify.sql"),
+    ] {
+        sqlx::raw_sql(ddl).execute(&reference).await.unwrap();
+    }
+    let created = layout(mgr.pool()).await;
+    assert_eq!(created, layout(&reference).await);
+    let names: Vec<&str> = created.iter().map(|(_, name, _)| name.as_str()).collect();
+    for name in [
+        "mailbox_records",
+        "friend_requests",
+        "idx_friend_requests_owner",
+        "idx_friend_requests_expire",
+        "group_received_invitations",
+    ] {
+        assert!(names.contains(&name), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stale_service_schema_does_not_change_an_existing_mailbox() {
     let (mgr, tmp) = setup_test_mgr().await;
     let owner = sample_owner();
     let record = sample_record(&owner, MailboxKind::Inbox, "before-upgrade");
     mgr.upsert_record(&record).await.unwrap();
     mgr.pool().execute("DROP TABLE friend_requests").await.unwrap();
+    let before = layout(mgr.pool()).await;
     mgr.pool().close().await;
 
     let stale_ddl = MSG_CENTER_RDB_SCHEMA_SQLITE
@@ -138,6 +176,7 @@ async fn stale_service_schema_adds_friend_requests_and_preserves_existing_data()
     let mgr = MsgBoxDbMgr::open(&conn, RdbBackend::Sqlite, Some(&stale_ddl))
         .await
         .unwrap();
+    assert_eq!(layout(mgr.pool()).await, before);
     let restored = mgr
         .get_record(&owner, &record.record_id)
         .await
@@ -147,42 +186,6 @@ async fn stale_service_schema_adds_friend_requests_and_preserves_existing_data()
         serde_json::to_value(restored).unwrap(),
         serde_json::to_value(&record).unwrap()
     );
-    mgr.pool()
-        .execute("INSERT INTO deployment_metadata(name) VALUES ('retained')")
-        .await
-        .unwrap();
-    let indexes = sqlx::query(
-        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'friend_requests'",
-    )
-    .fetch_all(mgr.pool())
-    .await
-    .unwrap()
-    .into_iter()
-    .map(|row| row.get::<String, _>("name"))
-    .collect::<Vec<_>>();
-    assert!(indexes.iter().any(|name| name == "idx_friend_requests_owner"));
-    assert!(indexes.iter().any(|name| name == "idx_friend_requests_expire"));
-    mgr.pool()
-        .execute(
-            "INSERT INTO friend_requests (owner_key, request_id, peer_did, direction, state,
-                    created_at_ms, expires_at_ms, updated_at_ms)
-                 VALUES ('did:bns:alice', 'request-1', 'did:bns:bob', 'outgoing', 'pending', 1, 2, 1)",
-        )
-        .await
-        .unwrap();
-    mgr.pool().close().await;
-
-    let mgr = MsgBoxDbMgr::open(&conn, RdbBackend::Sqlite, Some(&stale_ddl))
-        .await
-        .unwrap();
-    for table in ["mailbox_records", "friend_requests", "deployment_metadata"] {
-        let count: i64 = sqlx::query(&format!("SELECT COUNT(*) AS count FROM {table}"))
-            .fetch_one(mgr.pool())
-            .await
-            .unwrap()
-            .get("count");
-        assert_eq!(count, 1, "{table}");
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]

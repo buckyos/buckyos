@@ -20,7 +20,7 @@
 
 use buckyos_api::{
     init_buckyos_api_runtime, set_buckyos_api_runtime, zone_document_hostname, BuckyOSRuntimeType,
-    NfsServerSettings, NFS_SERVER_SERVICE_NAME, NFS_SERVER_SERVICE_PORT,
+    NfsServerSettings, SystemConfigError, NFS_SERVER_SERVICE_NAME, NFS_SERVER_SERVICE_PORT,
 };
 use buckyos_kit::{get_buckyos_root_dir, init_logging};
 use clap::{Arg, ArgAction, Command};
@@ -222,16 +222,23 @@ async fn buckyos_service_main(matches: &clap::ArgMatches) {
         .and_then(|z| z.zone_document().ok())
         .map(|doc| zone_document_hostname(&doc).trim_end_matches('.').to_ascii_lowercase());
 
-    // Settings are optional: a zone booted before this service existed has no
-    // services/nfs-server/settings key yet — fall back to defaults.
-    let settings: NfsServerSettings = match runtime.get_my_settings().await {
-        Ok(v) => serde_json::from_value(v).unwrap_or_else(|e| {
-            log::warn!("bad nfs-server settings, using defaults: {}", e);
-            NfsServerSettings::default()
-        }),
+    let stored = match runtime.get_system_config_client().await {
+        Ok(client) => client.get(&format!("services/{NFS_SERVER_SERVICE_NAME}/settings")).await,
         Err(e) => {
-            log::warn!("load nfs-server settings failed, using defaults: {:?}", e);
-            NfsServerSettings::default()
+            log::error!("nfs-server system config unavailable: {:?}", e);
+            std::process::exit(1);
+        }
+    };
+    let settings = match stored.map(|v| NfsServerSettings::parse(&v.value)) {
+        Ok(Ok(settings)) => settings,
+        Ok(Err(e)) => {
+            log::error!("{e}");
+            std::process::exit(1);
+        }
+        Err(SystemConfigError::KeyNotFound(_)) => NfsServerSettings::default(),
+        Err(e) => {
+            log::error!("load nfs-server settings failed: {:?}", e);
+            std::process::exit(1);
         }
     };
     if let Err(e) = set_buckyos_api_runtime(runtime) {

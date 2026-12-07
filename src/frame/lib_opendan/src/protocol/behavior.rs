@@ -869,10 +869,6 @@ impl BehaviorConfig {
 pub struct IdentityText {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
-    /// `self.md` of sessions frozen before the mechanism was turned off
-    /// (12-04); no longer filled, and not assembled.
-    #[serde(default, rename = "self", skip_serializing_if = "String::is_empty")]
-    pub self_text: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub i18n: BTreeMap<String, String>,
 }

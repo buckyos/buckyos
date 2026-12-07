@@ -180,11 +180,12 @@ impl FileDb {
 
     /// Returns the persistent handle-signing key, creating it on first use.
     pub fn handle_key(&self) -> NfsResult<Vec<u8>> {
-        if let Some(hexkey) = self.kv_get("handle_key")? {
-            return hex::decode(&hexkey).map_err(|e| internal(format!("bad handle_key: {}", e)));
+        use buckyos_api::nfs_filedb::{parse_nfs_kv_key, NFS_KV_HANDLE_KEY};
+        if let Some(hexkey) = self.kv_get(NFS_KV_HANDLE_KEY)? {
+            return parse_nfs_kv_key(NFS_KV_HANDLE_KEY, &hexkey).map(|key| key.to_vec()).map_err(internal);
         }
         let key: [u8; 32] = rand::random();
-        self.kv_set("handle_key", &hex::encode(key))?;
+        self.kv_set(NFS_KV_HANDLE_KEY, &hex::encode(key))?;
         Ok(key.to_vec())
     }
 
@@ -1454,6 +1455,16 @@ mod tests {
         let k2 = d.handle_key().unwrap();
         assert_eq!(k1, k2);
         assert_eq!(k1.len(), 32);
+    }
+
+    #[test]
+    fn an_unreadable_handle_key_is_refused_not_replaced() {
+        let d = db();
+        let short = "ab".repeat(16);
+        d.kv_set("handle_key", &short).unwrap();
+        let err = d.handle_key().unwrap_err();
+        assert!(err.message.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{}", err.message);
+        assert_eq!(d.kv_get("handle_key").unwrap(), Some(short));
     }
 
     #[test]

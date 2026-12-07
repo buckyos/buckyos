@@ -1,5 +1,8 @@
 use crate::agent_mgr::{AgentKv, ZoneKv};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
+use buckyos_api::owner_resource::{
+    ObjectAliasRecord, OwnerOperation, OwnerShareRecord, ResourceBinding, ResourceBindingUpstream,
+};
 use buckyos_api::{
     agent_spec_key, get_buckyos_api_runtime, obj_service_url, AgentId, AgentPermissionMode,
     AgentSpec, AppInstanceId, TokenPrincipalKind,
@@ -44,11 +47,40 @@ async fn load(kv: &dyn AgentKv, key: &str) -> Result<Option<(Value, u64)>> {
         .transpose()
 }
 
-async fn save(kv: &dyn AgentKv, key: &str, version: Option<u64>, value: &Value) -> Result<bool> {
+async fn load_record<T>(
+    kv: &dyn AgentKv,
+    key: &str,
+    parse: fn(&str, &str) -> std::result::Result<T, String>,
+) -> Result<Option<(T, u64)>> {
+    kv.get(key)
+        .await?
+        .map(|(s, rev)| {
+            parse(key, &s)
+                .map(|v| (v, rev))
+                .map_err(RPCErrors::ReasonError)
+        })
+        .transpose()
+}
+
+async fn load_binding(kv: &dyn AgentKv, key: &str) -> Result<Option<(ResourceBinding, u64)>> {
+    load_record(kv, key, ResourceBinding::parse).await
+}
+
+async fn load_alias(kv: &dyn AgentKv, key: &str) -> Result<Option<(ObjectAliasRecord, u64)>> {
+    load_record(kv, key, ObjectAliasRecord::parse).await
+}
+
+async fn save<T: serde::Serialize>(
+    kv: &dyn AgentKv,
+    key: &str,
+    version: Option<u64>,
+    value: &T,
+) -> Result<bool> {
+    let value = serde_json::to_string(value).map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
     let action = if version.is_some() {
-        KVAction::Update(value.to_string())
+        KVAction::Update(value)
     } else {
-        KVAction::Create(value.to_string())
+        KVAction::Create(value)
     };
     match kv
         .exec_tx(
@@ -77,8 +109,8 @@ fn slot(p: &Value) -> Result<&str> {
 fn binding_key(owner: &str, slot: &str) -> String {
     format!("users/{owner}/resource_bindings/{slot}")
 }
-fn default_binding(slot: &str) -> Value {
-    json!({"schema_version":1,"slot":slot,"mode":"default","binding_revision":0})
+fn default_binding(slot: &str) -> ResourceBinding {
+    ResourceBinding::new(slot, "default", 0)
 }
 fn actions(slot: &str) -> &'static [&'static str] {
     if slot == "calendar" {
@@ -123,7 +155,7 @@ async fn declared_actions(
     slot: &str,
     raw: &str,
     token: Option<&str>,
-) -> Result<(Vec<String>, Option<Value>)> {
+) -> Result<(Vec<String>, Option<ResourceBindingUpstream>)> {
     let url = provider_ref(raw)?;
     let rt = get_buckyos_api_runtime()?;
     let origin = format!(
@@ -209,8 +241,11 @@ async fn declared_actions(
             {
                 return Err(invalid("invalid resource-binding declaration"));
             }
-            (source_zone == zone.id.to_string())
-                .then(|| json!({"owner_did":source_did,"slot":source_slot,"zone_did":source_zone}))
+            (source_zone == zone.id.to_string()).then(|| ResourceBindingUpstream {
+                owner_did: source_did.to_string(),
+                slot: source_slot.to_string(),
+                zone_did: source_zone.to_string(),
+            })
         }
         None => None,
     };
@@ -226,7 +261,7 @@ async fn commit_binding(
     kv: &dyn AgentKv,
     key: &str,
     expected_version: Option<u64>,
-    next: &Value,
+    next: &ResourceBinding,
     owner_did: &str,
     extra: HashMap<String, KVAction>,
 ) -> Result<bool> {
@@ -240,13 +275,13 @@ async fn commit_binding(
         if kv.get(key).await?.map(|(_, v)| v) != expected_version {
             return Ok(false);
         }
-        let node = digest(&json!([owner_did, slot(next)?]));
+        let node = digest(&json!([owner_did, next.slot]));
         let map = edges
             .as_object_mut()
             .ok_or_else(|| invalid("invalid binding graph"))?;
         map.remove(&node);
-        if let Some(upstream) = next.get("upstream") {
-            let dest = digest(&json!([field(upstream, "owner_did")?, slot(upstream)?]));
+        if let Some(upstream) = &next.upstream {
+            let dest = digest(&json!([upstream.owner_did, upstream.slot]));
             map.insert(node.clone(), json!(dest));
             let mut seen = std::collections::HashSet::new();
             let mut cursor = node.as_str();
@@ -267,7 +302,10 @@ async fn commit_binding(
                 KVAction::Create(v.to_string())
             }
         };
-        tx.insert(key.to_owned(), change(next, expected_version.is_some()));
+        tx.insert(
+            key.to_owned(),
+            change(&json!(next), expected_version.is_some()),
+        );
         tx.insert(GRAPH.to_owned(), change(&edges, revision.is_some()));
         match kv
             .exec_tx(tx, revision.map(|r| (GRAPH.to_owned(), r)))
@@ -295,36 +333,36 @@ async fn binding(
 ) -> Result<Value> {
     let s = slot(p)?;
     let key = binding_key(owner, s);
-    let current = load(kv, &key).await?;
+    let current = load_binding(kv, &key).await?;
     let (old, version) = current
         .map(|(v, r)| (v, Some(r)))
         .unwrap_or_else(|| (default_binding(s), None));
     if matches!(method, "owner.binding.get" | "owner.resolve") {
         let mut v = old;
-        if v["mode"] == "default" {
-            v["actions"] = json!(actions(s));
+        if v.mode == "default" {
+            v.actions = Some(actions(s).iter().map(|a| a.to_string()).collect());
         }
         if method == "owner.resolve" {
             return Ok(json!({
                 "slot": s,
-                "mode": v["mode"],
-                "binding_revision": v["binding_revision"],
-                "actions": v.get("actions").cloned().unwrap_or_else(|| json!([])),
+                "mode": v.mode,
+                "binding_revision": v.binding_revision,
+                "actions": v.actions.unwrap_or_default(),
             }));
         }
-        return Ok(v);
+        return Ok(json!(v));
     }
     let expected = p["if_revision"]
         .as_u64()
         .ok_or_else(|| invalid("if_revision required"))?;
-    let conflict = |v: &Value| {
+    let conflict = |v: &ResourceBinding| {
         fail(
             "BINDING_REVISION_CONFLICT",
             "the binding changed",
-            json!({"binding_revision":v["binding_revision"]}),
+            json!({"binding_revision":v.binding_revision}),
         )
     };
-    if old["binding_revision"] != expected {
+    if old.binding_revision != expected {
         return Ok(conflict(&old));
     }
     let mode = if method == "owner.binding.reset" {
@@ -332,40 +370,44 @@ async fn binding(
     } else {
         field(p, "mode")?
     };
-    let mut next = json!({"schema_version":1,"slot":s,"binding_revision":expected.checked_add(1).ok_or_else(||invalid("revision overflow"))?,"mode":mode});
+    let mut next = ResourceBinding::new(
+        s,
+        mode,
+        expected
+            .checked_add(1)
+            .ok_or_else(|| invalid("revision overflow"))?,
+    );
     let mut extra = HashMap::new();
     match mode {
         "object" => {
             let raw = field(p, "provider_ref")?;
             let (declared, upstream) = declared_actions(s, raw, token).await?;
-            next["actions"] = json!(declared);
-            next["provider_ref"] = json!(raw);
-            if let Some(upstream) = upstream {
-                next["upstream"] = upstream;
-            }
-            let marker = digest(&json!([subject, s, next["binding_revision"]]));
-            next["record_binding"] = json!(marker);
+            next.actions = Some(declared);
+            next.provider_ref = Some(raw.to_string());
+            next.upstream = upstream;
+            let marker = digest(&json!([subject, s, next.binding_revision]));
+            next.record_binding = Some(marker.clone());
             extra.insert(
                 history_key(subject, s, &marker),
-                KVAction::Create(next.to_string()),
+                KVAction::Create(json!(next).to_string()),
             );
         }
         "default" | "disabled" if !p.get("provider_ref").is_some_and(|r| !r.is_null()) => {
             if mode == "default" {
-                let revision = next["binding_revision"].to_string();
+                let revision = next.binding_revision.to_string();
                 extra.insert(
                     history_key(subject, s, &revision),
-                    KVAction::Create(next.to_string()),
+                    KVAction::Create(json!(next).to_string()),
                 );
             }
         }
         _ => return Err(invalid("invalid binding mode or provider_ref")),
     }
     if commit_binding(kv, &key, version, &next, owner_did, extra).await? {
-        Ok(next)
+        Ok(json!(next))
     } else {
         Ok(conflict(
-            &load(kv, &key)
+            &load_binding(kv, &key)
                 .await?
                 .map(|(v, _)| v)
                 .unwrap_or_else(|| default_binding(s)),
@@ -402,9 +444,9 @@ async fn record_target(
     subject: &str,
     slot: &str,
     reference: &str,
-) -> Result<Option<(Value, String)>> {
+) -> Result<Option<(ResourceBinding, String)>> {
     if let Some((raw, marker)) = buckyos_api::owner_record_ref::split_owner_record_ref(reference) {
-        return Ok(load(kv, &history_key(subject, slot, marker))
+        return Ok(load_binding(kv, &history_key(subject, slot, marker))
             .await?
             .map(|(v, _)| (v, raw.to_owned())));
     }
@@ -412,18 +454,24 @@ async fn record_target(
         let native = if revision == 0 {
             Some(default_binding(slot))
         } else {
-            load(kv, &history_key(subject, slot, &revision.to_string()))
+            load_binding(kv, &history_key(subject, slot, &revision.to_string()))
                 .await?
                 .map(|(v, _)| v)
-                .filter(|v| v["mode"] == "default")
+                .filter(|v| v.mode == "default")
         };
         return Ok(native.map(|v| (v, reference.to_owned())));
     }
     Ok(None)
 }
 
-fn same_resource(a: &Value, b: &Value) -> bool {
-    a["mode"] == b["mode"] && a["provider_ref"] == b["provider_ref"]
+fn same_resource(a: &ResourceBinding, b: &ResourceBinding) -> bool {
+    a.mode == b.mode && a.provider_ref == b.provider_ref
+}
+
+fn operation_reply(op: &OwnerOperation, replay: bool) -> Value {
+    let mut out = json!(op);
+    out["replay"] = json!(replay);
+    out
 }
 
 async fn prepare(
@@ -455,10 +503,10 @@ async fn prepare(
     let old = if action == "list" {
         None
     } else {
-        load(kv, &key).await?
+        load_record(kv, &key, OwnerOperation::parse).await?
     };
     if let Some((mut op, r)) = old {
-        if op["input_digest"] != hash {
+        if op.input_digest != hash {
             return Ok(fail(
                 "IDEMPOTENCY_CONFLICT",
                 "key already identifies a different request",
@@ -466,14 +514,14 @@ async fn prepare(
             ));
         }
         match method {
-            "owner.pin" if op["workspace_id"].is_null() => {
-                if op["mode"] != "default" {
+            "owner.pin" if op.workspace_id.is_none() => {
+                if op.mode != "default" {
                     return Err(invalid("cannot pin an external claim"));
                 }
-                op["workspace_id"] = json!(field(p, "workspace_id")?);
-                op["epoch"] = json!(field(p, "epoch")?);
+                op.workspace_id = Some(field(p, "workspace_id")?.to_string());
+                op.epoch = Some(field(p, "epoch")?.to_string());
                 if !save(kv, &key, Some(r), &op).await? {
-                    op = load(kv, &key)
+                    op = load_record(kv, &key, OwnerOperation::parse)
                         .await?
                         .ok_or_else(|| invalid("missing claim"))?
                         .0;
@@ -481,11 +529,9 @@ async fn prepare(
             }
             _ => {}
         }
-        op["replay"] = json!(
-            method == "owner.prepare" && (op["mode"] == "object" || !op["workspace_id"].is_null())
-        );
-        op.as_object_mut().unwrap().remove("receipt");
-        return Ok(op);
+        let replay =
+            method == "owner.prepare" && (op.mode == "object" || op.workspace_id.is_some());
+        return Ok(operation_reply(&op, replay));
     }
     if method != "owner.prepare" {
         return Err(invalid("missing original claim"));
@@ -497,7 +543,7 @@ async fn prepare(
         let anchors = matches!(name, "after" | "before");
         if anchors && selected.is_none() {
             selected = Some(
-                load(kv, &binding_key(owner, s))
+                load_binding(kv, &binding_key(owner, s))
                     .await?
                     .map(|(v, _)| v)
                     .unwrap_or_else(|| default_binding(s)),
@@ -552,17 +598,15 @@ async fn prepare(
             },
         );
     }
-    let mut op = match selected {
+    let binding = match selected {
         Some(v) => v,
-        None => load(kv, &binding_key(owner, s))
+        None => load_binding(kv, &binding_key(owner, s))
             .await?
             .map(|(v, _)| v)
             .unwrap_or_else(|| default_binding(s)),
     };
-    if !unwrapped.is_empty() && op["mode"] == "object" {
-        op["provider_params"] = Value::Object(unwrapped);
-    }
-    if op["mode"] == "disabled" {
+    let provider_params = (!unwrapped.is_empty() && binding.mode == "object").then_some(unwrapped);
+    if binding.mode == "disabled" {
         return Ok(fail(
             "RESOURCE_DISABLED",
             "this personal resource is disabled",
@@ -570,30 +614,36 @@ async fn prepare(
         ));
     }
     if action == "list" {
-        return Ok(op);
+        let mut out = json!(binding);
+        if let Some(params) = provider_params {
+            out["provider_params"] = Value::Object(params);
+        }
+        return Ok(out);
     }
-    op["record_id"] = json!(uuid::Uuid::new_v4().simple().to_string());
-    op["idempotency_key"] = json!(business_key);
-    op["input_digest"] = json!(hash);
-    op["alias_revision"] = p["alias_revision"].clone();
-    op["object"] = p["object"].clone();
+    let mut op = OwnerOperation::new(
+        binding,
+        uuid::Uuid::new_v4().simple().to_string(),
+        business_key.to_string(),
+        hash.to_string(),
+    );
+    op.provider_params = provider_params;
+    op.alias_revision = p["alias_revision"].clone();
+    op.object = p["object"].clone();
     if !save(kv, &key, None, &op).await? {
-        let (mut prior, _) = load(kv, &key)
+        let (prior, _) = load_record(kv, &key, OwnerOperation::parse)
             .await?
             .ok_or_else(|| invalid("missing concurrent claim"))?;
-        if prior["input_digest"] != hash {
+        if prior.input_digest != hash {
             return Ok(fail(
                 "IDEMPOTENCY_CONFLICT",
                 "key already identifies a different request",
                 Value::Null,
             ));
         }
-        prior["replay"] = json!(prior["mode"] == "object" || !prior["workspace_id"].is_null());
-        prior.as_object_mut().unwrap().remove("receipt");
-        return Ok(prior);
+        let replay = prior.mode == "object" || prior.workspace_id.is_some();
+        return Ok(operation_reply(&prior, replay));
     }
-    op["replay"] = json!(false);
-    Ok(op)
+    Ok(operation_reply(&op, false))
 }
 
 fn manager(p: &RpcAuthPrincipal) -> bool {
@@ -617,8 +667,8 @@ async fn aliases(kv: &dyn AgentKv, owner: &str, method: &str, p: &Value) -> Resu
     if method == "owner.alias.list" {
         let mut out = Vec::new();
         for name in kv.list(&prefix).await? {
-            if let Some((v, _)) = load(kv, &format!("{prefix}/{name}")).await? {
-                out.push(v)
+            if let Some((v, _)) = load_alias(kv, &format!("{prefix}/{name}")).await? {
+                out.push(v.to_api_value())
             }
         }
         return Ok(json!({"aliases":out}));
@@ -628,11 +678,8 @@ async fn aliases(kv: &dyn AgentKv, owner: &str, method: &str, p: &Value) -> Resu
         return Err(invalid("invalid alias name"));
     }
     let key = format!("{prefix}/{name}");
-    let old = load(kv, &key).await?;
-    let rev = old
-        .as_ref()
-        .and_then(|(v, _)| v["alias_revision"].as_u64())
-        .unwrap_or(0);
+    let old = load_alias(kv, &key).await?;
+    let rev = old.as_ref().map(|(v, _)| v.alias_revision).unwrap_or(0);
     let conflict = |r| {
         fail(
             "ALIAS_REVISION_CONFLICT",
@@ -648,7 +695,12 @@ async fn aliases(kv: &dyn AgentKv, owner: &str, method: &str, p: &Value) -> Resu
     } else {
         field(p, "kind")?
     };
-    let mut v = json!({"name":name,"kind":kind,"alias_revision":rev.checked_add(1).ok_or_else(||invalid("revision overflow"))?});
+    let mut v = ObjectAliasRecord::new(
+        name,
+        kind,
+        rev.checked_add(1)
+            .ok_or_else(|| invalid("revision overflow"))?,
+    );
     match kind {
         "link" => {
             let raw = field(p, "url")?;
@@ -659,7 +711,7 @@ async fn aliases(kv: &dyn AgentKv, owner: &str, method: &str, p: &Value) -> Resu
             {
                 return Err(invalid("invalid object URL"));
             }
-            v["url"] = json!(raw);
+            v.url = Some(raw.to_string());
         }
         "local" => {
             let id = field(p, "object")?;
@@ -673,18 +725,18 @@ async fn aliases(kv: &dyn AgentKv, owner: &str, method: &str, p: &Value) -> Resu
             {
                 return Err(invalid("invalid object id"));
             }
-            v["object"] = json!(id);
+            v.object = Some(id.to_string());
         }
         "disabled" | "default" => {}
         _ => return Err(invalid("invalid alias kind")),
     }
     if save(kv, &key, old.map(|(_, r)| r), &v).await? {
-        Ok(v)
+        Ok(v.to_api_value())
     } else {
         Ok(conflict(
-            load(kv, &key)
+            load_alias(kv, &key)
                 .await?
-                .and_then(|(v, _)| v["alias_revision"].as_u64())
+                .map(|(v, _)| v.alias_revision)
                 .unwrap_or(0),
         ))
     }
@@ -726,7 +778,7 @@ async fn sharing(
         "services/control_panel/owner_shares/{}",
         digest(&json!([subject, to]))
     );
-    let old = load(kv, &key).await?;
+    let old = load_record(kv, &key, OwnerShareRecord::parse).await?;
     if writing {
         if !manager(principal) {
             return Err(denied());
@@ -744,7 +796,7 @@ async fn sharing(
             }
         }
         let enabled = method == "owner.sharing.grant";
-        let next = json!({"owner":principal.owner_user_id,"enabled":enabled});
+        let next = OwnerShareRecord::new(&principal.owner_user_id, enabled);
         if !save(kv, &key, old.map(|(_, r)| r), &next).await? {
             return Ok(fail(
                 "SHARING_CONFLICT",
@@ -754,11 +806,11 @@ async fn sharing(
         }
         return Ok(json!({"granted":enabled,"slot":"availability","to":to}));
     }
-    let visible = old.map(|(v, _)| v).filter(|v| v["enabled"] == true);
+    let visible = old.map(|(v, _)| v).filter(|v| v.enabled);
     let owner = if subject == to {
         Some(principal.owner_user_id.as_str())
     } else {
-        visible.as_ref().and_then(|v| v["owner"].as_str())
+        visible.as_ref().map(|v| v.owner.as_str())
     };
     let Some(owner) = owner else {
         return if method == "owner.sharing.discover" {
@@ -775,12 +827,12 @@ async fn sharing(
     }
     let mut out = json!({"availability_ref":obj_service_url("aiworkspace",&["people",subject,"availability"])});
     if method == "owner.sharing.check" {
-        let binding = load(kv, &binding_key(owner, "calendar"))
+        let binding = load_binding(kv, &binding_key(owner, "calendar"))
             .await?
             .map(|(v, _)| v)
             .unwrap_or_else(|| default_binding("calendar"));
-        out["mode"] = binding["mode"].clone();
-        out["binding_revision"] = binding["binding_revision"].clone();
+        out["mode"] = json!(binding.mode);
+        out["binding_revision"] = json!(binding.binding_revision);
         out["owner_user_id"] = json!(owner);
     }
     Ok(out)
@@ -851,9 +903,9 @@ impl ControlPanelServer {
                         return Err(invalid("invalid alias"));
                     }
                     out["object_alias"] =
-                        load(&kv, &format!("users/{owner}/object_aliases/{alias}"))
+                        load_alias(&kv, &format!("users/{owner}/object_aliases/{alias}"))
                             .await?
-                            .map(|(v, _)| v)
+                            .map(|(v, _)| v.to_api_value())
                             .unwrap_or(Value::Null);
                 }
                 out
@@ -1033,10 +1085,7 @@ mod tests {
             let target = record_target(&kv, "zone/alice", "calendar", &reference)
                 .await
                 .unwrap();
-            assert_eq!(
-                target.and_then(|(v, _)| v["binding_revision"].as_u64()),
-                expected
-            );
+            assert_eq!(target.map(|(v, _)| v.binding_revision), expected);
             assert!(record_target(&kv, "zone/alice", "todo", &reference)
                 .await
                 .unwrap()
@@ -1055,12 +1104,14 @@ mod tests {
             (2, "https://two.invalid/todos"),
         ] {
             let marker = digest(&json!([subject, "todo", rev]));
-            let target = json!({"mode":"object", "slot":"todo", "binding_revision":rev, "provider_ref":provider, "record_binding":marker});
+            let mut target = ResourceBinding::new("todo", "object", rev);
+            target.provider_ref = Some(provider.to_string());
+            target.record_binding = Some(marker.clone());
             let key = binding_key("alice", "todo");
             let old = kv.get(&key).await.unwrap().map(|(_, r)| r);
             let extra = HashMap::from([(
                 history_key(subject, "todo", &marker),
-                KVAction::Create(target.to_string()),
+                KVAction::Create(json!(target).to_string()),
             )]);
             assert!(
                 commit_binding(&kv, &key, old, &target, "did:bns:alice", extra)

@@ -105,7 +105,7 @@ Indexes：`created_at_ms`、`(tenant_id, created_at_ms)`、`(task_id, created_at
 
 ### 4.3 已删除：`aicc_session_route_history`
 
-2026-11-28 删除（router N2）：路由不再按会话历史软优先，请求也没有 `session_id`。schema 4 的新库不建这张表；从 schema 3 升级时把它删掉，不迁移。
+2026-11-28 删除（router N2）：路由不再按会话历史软优先，请求也没有 `session_id`。新库不建这张表。
 
 ### 4.4 Table: `aicc_routing_layer`
 
@@ -232,7 +232,7 @@ usage event 的完整表结构见 [aicc_usage_log_db_requirements.md](aicc_usage
 
 ## 5. Schema Version
 
-`aicc_schema_meta.schema_version` 当前为 `10`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。版本 4、5 升级时保留旧策略及其主体，版本 3 保留用量历史并清理旧额度表；版本 3 到 6 都在同一次升级里给 `aicc_usage_event` 加上各计量维度的列（版本 7），旧事件的这些列为空，维度只留在 `usage_json` 里。版本 8、9 加个人音色；版本 10 给用量、Credit 分录和扣费加 `origin_zone`（从别的 Zone 迁入的记录记来源，见 [aicc_user_policy.md §5.1](aicc_user_policy.md#51-迁到另一个-zone-的-aicc)），版本 3 到 9 升级时一并加上。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
+`aicc_schema_meta.schema_version` 当前为 `11`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。11 是 ver0（0.7.0，第一个公开发布版）的版本：服务只接受 11，其他版本的库（包括 ver0 之前的 3–10）报错并提示卸载，不升级，库保持原样。以后的格式变化由 node_updater 的 reader 转换。`origin_zone` 记录从别的 Zone 迁入的记录的来源，见 [aicc_user_policy.md §5.1](aicc_user_policy.md#51-迁到另一个-zone-的-aicc)。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
 
 `finance_snapshot_json` 仍是权威数据，普通列是写入时生成且可直接信任的查询投影，读取时不反向解析 JSON，也不做双份校验。
 

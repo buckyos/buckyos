@@ -11,9 +11,9 @@ import { createReader, recordedReader } from "./read.ts";
 import { chainId, diffPaths, readRecordFile } from "./records.ts";
 import type { RecordFile } from "./records.ts";
 import { feedProblems, SiteBucket } from "./store.ts";
-import { assert, assertEquals, cannedFetch, fakeHomeStation, memoryStore, tempDir } from "./testing.ts";
+import { assert, assertEquals, assertFails, cannedFetch, fakeHomeStation, memoryStore, tempDir } from "./testing.ts";
 import type { Page } from "./testing.ts";
-import { feedKey } from "./types.ts";
+import { feedKey, recordFileKey } from "./types.ts";
 import type { Feed, FeedItem, RecordType, Spider } from "./types.ts";
 
 const DAY = 86_400_000;
@@ -525,6 +525,24 @@ Deno.test("chain ids are per section: the same thing in the cart and on its page
     assertEquals(Object.keys(file.chains), ["two/listing", "two/page"]);
     const listed = (lib.feed("two") as Feed).items as FeedItem[];
     assertEquals(listed.map((item) => item.section), ["listing", "page"]);
+  } finally {
+    await raw.close();
+  }
+});
+
+Deno.test("a record file of another schema is refused, not read as no record", async () => {
+  const lib = library();
+  const raw = await rawSource(lib, "two");
+  try {
+    raw.put({ records: [product(1, "Drones")] });
+    const report = await raw.sync();
+    const id = report.records[0].record;
+    const key = recordFileKey("product", id);
+    const file = await lib.record("product", id);
+    await lib.bucket.write(key, JSON.stringify({ ...file, schema: "buckyos.site.record/0" }));
+    const err = await assertFails(() => readRecordFile(lib.bucket, "product", id), `${key} in the bucket is not valid`);
+    assert(err.message.includes('found "buckyos.site.record/0"') && err.message.includes("pre-release build of BuckyOS"), err.message);
+    assertEquals(await readRecordFile(lib.bucket, "product", "0000000000000000"), null);
   } finally {
     await raw.close();
   }

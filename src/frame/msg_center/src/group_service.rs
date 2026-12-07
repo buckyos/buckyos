@@ -1019,7 +1019,7 @@ impl MessageCenter {
         // such as `roles` must not wipe the defaults of the other keys.
         let config = encoded(&c)?;
         let mut state = GroupState {
-            schema_version: 1,
+            schema_version: GROUP_RECORD_SCHEMA_VERSION,
             group_did: did.clone(),
             controller,
             owner: a.did.clone(),

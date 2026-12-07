@@ -1,7 +1,7 @@
 use buckyos_api::{
     get_buckyos_api_runtime, get_rdb_instance, init_buckyos_api_runtime, set_buckyos_api_runtime, zone_document_hostname, BuckyOSRuntimeType,
-    HomeStationSettings, RdbBackend, ZonePresentationConfig, ZonePresentationFields, HOMESTATION_RDB_INSTANCE_ID, HOMESTATION_SERVICE_NAME,
-    HOMESTATION_SERVICE_PORT, ZONE_PRESENTATION_KEY,
+    HomeStationSettings, RdbBackend, SystemConfigError, ZonePresentationConfig, ZonePresentationFields, HOMESTATION_RDB_INSTANCE_ID,
+    HOMESTATION_SERVICE_NAME, HOMESTATION_SERVICE_PORT, ZONE_PRESENTATION_KEY,
 };
 use clap::{Arg, ArgAction, Command};
 use homestation::auth::{RuntimeAccounts, RuntimeAuth};
@@ -117,11 +117,23 @@ async fn service_main() {
         log::error!("device key unavailable: {e}");
         std::process::exit(1);
     }
-    let settings: HomeStationSettings = match runtime.get_my_settings().await {
-        Ok(v) => serde_json::from_value(v).unwrap_or_default(),
+    let stored = match runtime.get_system_config_client().await {
+        Ok(client) => client.get(&format!("services/{HOMESTATION_SERVICE_NAME}/settings")).await,
         Err(e) => {
-            log::warn!("settings unavailable, using defaults: {e}");
-            HomeStationSettings::default()
+            log::error!("system config unavailable: {e}");
+            std::process::exit(1);
+        }
+    };
+    let settings = match stored.map(|v| HomeStationSettings::parse(&v.value)) {
+        Ok(Ok(settings)) => settings,
+        Ok(Err(e)) => {
+            log::error!("{e}");
+            std::process::exit(1);
+        }
+        Err(SystemConfigError::KeyNotFound(_)) => HomeStationSettings::default(),
+        Err(e) => {
+            log::error!("settings unavailable: {e}");
+            std::process::exit(1);
         }
     };
     let zone_doc = match runtime.get_zone_config().map(|z| z.zone_document()) {

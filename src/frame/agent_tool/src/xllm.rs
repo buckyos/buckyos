@@ -9120,9 +9120,10 @@ impl XllmRun {
         if record.version != RUN_RECORD_VERSION {
             return Err(XllmError::NotResumable {
                 run_id: record.run_id.clone(),
-                reason: format!(
-                    "run record version {} is not supported by this executor (only {})",
-                    record.version, RUN_RECORD_VERSION
+                reason: buckyos_api::completed_install::pre_release_data(
+                    "run record",
+                    format!("version {}", record.version),
+                    RUN_RECORD_VERSION,
                 ),
             });
         }
@@ -9149,9 +9150,10 @@ impl XllmRun {
         if record.prompt.protocol_version != RUNTIME_PROTOCOL_VERSION {
             return Err(XllmError::NotResumable {
                 run_id: record.run_id.clone(),
-                reason: format!(
-                    "saved runtime protocol `{}` is not supported by this executor (`{}`)",
-                    record.prompt.protocol_version, RUNTIME_PROTOCOL_VERSION
+                reason: buckyos_api::completed_install::pre_release_data(
+                    "run record",
+                    format!("runtime protocol {}", record.prompt.protocol_version),
+                    RUNTIME_PROTOCOL_VERSION,
                 ),
             });
         }

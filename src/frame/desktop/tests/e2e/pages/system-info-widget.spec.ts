@@ -234,60 +234,21 @@ test('removing a card deletes its descriptor and does not add it back on reload'
   await expect(page.getByTestId('system-info-widget')).toHaveCount(1)
 })
 
-test('an existing desktop gets system info once without replacing a colliding note', async ({ page }) => {
+test('an existing desktop without system info is left as it is', async ({ page }) => {
   const note = JSON.stringify({ widget: 'notepad', text: 'My existing notes' })
-  await seedDesktopFolder(page, { Settings: 'settings' }, { 'System Info.widget': { ...widget, text: note } }, { systemInfoInitialized: false })
+  await seedDesktopFolder(page, { Settings: 'settings' }, { 'System Info.widget': { ...widget, text: note } })
   await page.goto('/?scenario=normal')
-  await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
+  await expect(page.getByTestId('desktop-app-settings')).toBeVisible()
+  await expect(page.getByTestId('desktop-item-System Info.widget')).toContainText('My existing notes')
+  await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
   const entries = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).entries, MOCK_DESKTOP_FOLDER_KEY)
+  expect(Object.keys(entries)).toEqual(['Settings.lnk', 'System Info.widget'])
   expect(entries['System Info.widget'].text).toBe(note)
-  expect(JSON.parse(entries['System Info (2).widget'].text)).toEqual({ widget: 'system-info' })
-  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), defaultsKey)).toEqual({ initialized: true })
-  await page.reload()
-  await expect(page.getByTestId('system-info-widget')).toHaveCount(1)
-  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).entries, MOCK_DESKTOP_FOLDER_KEY)).toEqual(entries)
-})
-
-test('a renamed card from the preview is kept when default display is introduced', async ({ page }) => {
-  await seedDesktopFolder(page, {}, { 'My Zone.widget': widget }, { systemInfoInitialized: false })
-  await page.goto('/?scenario=normal')
-  await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
-  const entries = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).entries, MOCK_DESKTOP_FOLDER_KEY)
-  expect(Object.keys(entries)).toEqual(['My Zone.widget'])
-  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), defaultsKey)).toEqual({ initialized: true })
-})
-
-test('automatic creation failure leaves the desktop usable and retries after reload', async ({ page }) => {
-  await seedDesktopFolder(page, { Settings: 'settings' }, {}, { systemInfoInitialized: false })
-  await page.route(/\/src\/api\/desktop_items\.ts$/, (route) => route.fulfill({
-    contentType: 'text/javascript',
-    body: `export * from '/src/api/desktop_items.ts?system-info-original'; export async function writeDesktopItem() { throw new Error('permission denied'); }`,
-  }))
-  await page.goto('/?scenario=normal')
-  await expect(page.getByTestId('desktop-app-settings')).toBeVisible()
-  await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
   expect(await page.evaluate((key) => localStorage.getItem(key), defaultsKey)).toBeNull()
-  await page.unroute(/\/src\/api\/desktop_items\.ts$/)
   await page.reload()
-  await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
-  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), defaultsKey)).toEqual({ initialized: true })
-})
-
-test('an unavailable initialization record does not reset an existing desktop', async ({ page }) => {
-  await seedDesktopFolder(page, { Settings: 'settings' }, {}, { systemInfoInitialized: false })
-  await page.route(/\/src\/api\/desktop_state\.ts$/, (route) => route.fulfill({
-    contentType: 'text/javascript',
-    body: `export * from '/src/api/desktop_state.ts?system-info-original';
-      import { readDesktopState as original } from '/src/api/desktop_state.ts?system-info-original';
-      export async function readDesktopState(key) {
-        if (key === 'system-info-widget') throw new Error('state unavailable');
-        return original(key);
-      }`,
-  }))
-  await page.goto('/?scenario=normal')
   await expect(page.getByTestId('desktop-app-settings')).toBeVisible()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
-  expect(await page.evaluate((key) => Object.keys(JSON.parse(localStorage.getItem(key)!).entries), MOCK_DESKTOP_FOLDER_KEY)).toEqual(['Settings.lnk'])
+  expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).entries, MOCK_DESKTOP_FOLDER_KEY)).toEqual(entries)
 })
 
 test('a fresh desktop with limited height keeps the default card on a later page at the left', async ({ page }) => {
@@ -322,20 +283,20 @@ test('moving the default card to the previous page uses the free space there', a
 })
 
 test('restoring the card while its removal is still saving keeps one saved card', async ({ page }) => {
-  await page.route(/\/src\/api\/desktop_state\.ts$/, (route) => route.fulfill({
+  await page.route(/\/src\/api\/desktop_items\.ts$/, (route) => route.fulfill({
     contentType: 'text/javascript',
-    body: `export * from '/src/api/desktop_state.ts?system-info-original';
-      import { writeDesktopState as original } from '/src/api/desktop_state.ts?system-info-original';
-      export async function writeDesktopState(key, value, jsonPath) {
-        if (key === 'system-info-widget' && window.holdSystemInfoState) await window.holdSystemInfoState;
-        return original(key, value, jsonPath);
+    body: `export * from '/src/api/desktop_items.ts?system-info-original';
+      import { deleteDesktopItem as original } from '/src/api/desktop_items.ts?system-info-original';
+      export async function deleteDesktopItem(name) {
+        if (window.holdSystemInfoRemoval) await window.holdSystemInfoRemoval;
+        return original(name);
       }`,
   }))
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
   await page.evaluate(() => {
-    const w = window as unknown as { holdSystemInfoState: Promise<void>; releaseSystemInfoState: () => void }
-    w.holdSystemInfoState = new Promise((resolve) => { w.releaseSystemInfoState = resolve })
+    const w = window as unknown as { holdSystemInfoRemoval: Promise<void>; releaseSystemInfoRemoval: () => void }
+    w.holdSystemInfoRemoval = new Promise((resolve) => { w.releaseSystemInfoRemoval = resolve })
   })
   await page.getByTestId('system-info-widget').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Remove from desktop' }).click()
@@ -343,7 +304,7 @@ test('restoring the card while its removal is still saving keeps one saved card'
   await page.getByTestId('desktop-app-settings').click()
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByTestId('settings-add-system-info').click()
-  await page.evaluate(() => (window as unknown as { releaseSystemInfoState: () => void }).releaseSystemInfoState())
+  await page.evaluate(() => (window as unknown as { releaseSystemInfoRemoval: () => void }).releaseSystemInfoRemoval())
   const saved = () => page.evaluate((key) => Object.values(JSON.parse(localStorage.getItem(key)!).entries as Record<string, { text?: string }>)
     .filter((entry) => entry.text && JSON.parse(entry.text).widget === 'system-info').length, MOCK_DESKTOP_FOLDER_KEY)
   await expect.poll(saved).toBe(1)

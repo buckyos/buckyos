@@ -70,7 +70,7 @@ Zone（用户拥有的一组设备构成的逻辑云）第一次启动时，调�
 | system-config | Zone 的 KV 真相源：用户、设备、服务、权限、调度结果都写在这里 | 3200，`/kapi/system_config`；DID 文档解析路径 `/1.0/identifiers/*`、`/.well-known/*` | `local/system_config/` | [内核：system-config](kernel-system-config.md) |
 | scheduler（调度器） | 从 system-config 读取现状，推导各节点配置、服务信息、权限和网关配置，再写回 | 3400，`/kapi/scheduler` | 自身不保存数据，结果都在 system-config 里 | [内核：调度器](kernel-scheduler.md)、[调度器的驱动力](flow-scheduler-loop.md) |
 | node-daemon | 每个节点上的收敛进程：读本节点的节点配置，拉起或停止服务、应用和容器；同时承载本机的 kevent（内核事件通知，3181、3183，网关路径 `/kapi/kevent/*`）和 Node Executor（节点上的命令执行端，3184，只监听本机，节点设置里启用时才打开）；未激活时提供激活页（3182） | 无 kRPC 服务 | `local/node_daemon/` | [启动引导](flow-boot.md)、[kevent 与 kmsg](flow-kevent-kmsg.md) |
-| verify-hub | 统一登录，签发和校验会话令牌 | 3300，`/kapi/verify-hub` | `data/var/verify-hub/sessions.db`；设置 `services/verify-hub/settings` | [权限与隐私](permission-and-privacy.md) |
+| verify-hub | 统一登录，签发和校验会话令牌 | 3300，`/kapi/verify-hub` | `data/var/verify-hub/sessions.db` | [权限与隐私](permission-and-privacy.md) |
 | cyfs-gateway | Zone 和节点的网关：ZoneGateway（80 / 443）、NodeGateway（3180）、rtcp 隧道（2980） | 见左 | 配置在 `etc/`（`boot_gateway.yaml` 等）；证书等在 `data/var/cyfs_gateway/` | [内核：cyfs-gateway](kernel-gateway.md)、[rtcp](rtcp.md) |
 | kmsg | 内核的可靠消息队列 | 4030，`/kapi/kmsg` | `local/kmsg/` | [kevent 与 kmsg](flow-kevent-kmsg.md) |
 

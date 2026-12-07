@@ -10,8 +10,15 @@ import { downloadImage, NotAPicture, prepareImage } from "./images.ts";
 import type { Resize } from "./images.ts";
 import { mailParts } from "./mail.ts";
 import type { Net } from "./extract.ts";
-import type { SiteBucket } from "./store.ts";
-import { RECORD_OBJ_TYPES, RECORD_SCHEMA, recordAssetKey, recordFileKey, SiteError } from "./types.ts";
+import { invalid, type SiteBucket } from "./store.ts";
+import {
+  PRE_RELEASE_DATA_HINT,
+  RECORD_OBJ_TYPES,
+  RECORD_SCHEMA,
+  recordAssetKey,
+  recordFileKey,
+  SiteError,
+} from "./types.ts";
 import type {
   FeedAct,
   FeedItem,
@@ -120,8 +127,16 @@ export const recordId = (key: string) => sha16(key);
 export const chainId = (section: string, key: string) => sha16(`${section}\n${key}`);
 
 export async function readRecordFile(bucket: SiteBucket, type: RecordType, id: string): Promise<RecordFile | null> {
-  const found = await bucket.readJson(recordFileKey(type, id));
-  return found ? found.value as RecordFile : null;
+  const key = recordFileKey(type, id);
+  const found = await bucket.readJson(key);
+  if (!found) return null;
+  const schema = (found.value as { schema?: unknown } | null)?.schema;
+  if (schema !== RECORD_SCHEMA) {
+    throw invalid(`${key} in the bucket`, [
+      `schema must be "${RECORD_SCHEMA}", found ${JSON.stringify(schema) ?? "none"}. ${PRE_RELEASE_DATA_HINT}`,
+    ]);
+  }
+  return found.value as RecordFile;
 }
 
 export async function writeRecordFile(bucket: SiteBucket, id: string, file: RecordFile): Promise<void> {

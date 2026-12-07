@@ -22,12 +22,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::DecodingKey;
 use log::*;
 use serde::{Deserialize, Serialize};
 
-use buckyos_api::LocalNodeIdentityConfig;
+use buckyos_api::{
+    load_zone_document_override, normalize_zone_document_with_local_trust,
+    zone_boot_document_to_zone_document, zone_document_override_path, LocalNodeIdentityConfig,
+};
 use buckyos_kit::{buckyos_get_unix_timestamp, get_buckyos_system_etc_dir};
 use name_client::{
     resolve_did_ex, select_or_error, DnsProvider, LockOptions, ResolveOpts, Revision, Source,
@@ -109,58 +111,6 @@ fn zone_lkgs_file_path(etc_dir: &Path, zone_did: &DID) -> PathBuf {
     etc_dir.join(format!("{}.zone_lkgs.json", zone_did.to_raw_host_name()))
 }
 
-// 比较 Jwk 的关键材料（kty/crv/x），忽略 kid/alg/use 等元数据字段：
-// 两份指向同一把 ed25519 公钥的 Jwk 可能携带不同的元数据。
-fn jwk_key_material(jwk: &Jwk) -> Option<(String, String, String)> {
-    let value = serde_json::to_value(jwk).ok()?;
-    let get = |k: &str| value.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
-    Some((get("kty")?, get("crv").unwrap_or_default(), get("x")?))
-}
-
-// Boot 阶段对 candidate 的核心校验（Resolve 复用能力里的 Verify 部分，§5）：
-//  - id 必须是本节点所在 zone；
-//  - owner 与 node_identity 一致（缺省则填充）；
-//  - 文档声明的 zone 签名 key 必须等于激活时写入 node_identity 的 owner key
-//    （Root Trust 锚定；对 Jwt 形态这与验签互为印证，对本地 JsonLd 形态这是唯一锚）。
-fn normalize_zone_document_with_local_trust(
-    mut zone_document: ZoneDocument,
-    node_identity: &LocalNodeIdentityConfig,
-) -> Result<ZoneDocument, String> {
-    if zone_document.id != node_identity.zone_did {
-        return Err(format!(
-            "zone document id {} does not match node_identity zone_did {}",
-            zone_document.id.to_string(),
-            node_identity.zone_did.to_string()
-        ));
-    }
-    if zone_document.owner.is_valid() {
-        if zone_document.owner != node_identity.owner_did {
-            return Err(format!(
-                "zone document owner {} does not match node_identity owner_did {}",
-                zone_document.owner.to_string(),
-                node_identity.owner_did.to_string()
-            ));
-        }
-    } else {
-        zone_document.owner = node_identity.owner_did.clone();
-    }
-
-    let default_key = zone_document
-        .get_default_key()
-        .ok_or_else(|| "zone document's owner key is missing".to_string())?;
-    let candidate_material = jwk_key_material(&default_key)
-        .ok_or_else(|| "zone document's owner key is not a valid jwk".to_string())?;
-    let local_material = jwk_key_material(&node_identity.owner_public_key)
-        .ok_or_else(|| "node_identity owner_public_key is not a valid jwk".to_string())?;
-    if candidate_material != local_material {
-        return Err(
-            "zone document's key does not match local root trust (node_identity owner key)"
-                .to_string(),
-        );
-    }
-    Ok(zone_document)
-}
-
 // 网络来源的 Zone Document candidate：只接受 Jwt + 本地 owner key 验签。
 fn decode_signed_zone_document(
     doc: &EncodedDocument,
@@ -197,83 +147,50 @@ fn decode_signed_zone_boot_document(
     zone_boot_document_to_zone_document(boot_document, &doc.to_string(), node_identity)
 }
 
-fn zone_boot_document_to_zone_document(
-    mut boot_document: ZoneBootDocument,
-    boot_jwt: &str,
-    node_identity: &LocalNodeIdentityConfig,
-) -> Result<ZoneDocument, String> {
-    boot_document.id = Some(node_identity.zone_did.clone());
-    if let Some(owner) = boot_document.owner.as_ref() {
-        if owner != &node_identity.owner_did {
-            return Err(format!(
-                "zone boot document owner {} does not match node_identity owner_did {}",
-                owner.to_string(),
-                node_identity.owner_did.to_string()
-            ));
-        }
-    } else {
-        boot_document.owner = Some(node_identity.owner_did.clone());
-    }
-    boot_document.owner_key = Some(node_identity.owner_public_key.clone());
-    let zone_document = boot_document.to_zone_document(&boot_jwt.to_string());
-    normalize_zone_document_with_local_trust(zone_document, node_identity)
-}
-
 // -------------------- Last Known Good State --------------------
 
 fn load_last_known_zone_state_in(
     etc_dir: &Path,
     node_identity: &LocalNodeIdentityConfig,
-) -> Option<LastKnownZoneState> {
+) -> Result<Option<LastKnownZoneState>, String> {
     let path = zone_lkgs_file_path(etc_dir, &node_identity.zone_did);
-    if !path.exists() {
-        return None;
-    }
     let content = match std::fs::read_to_string(&path) {
         Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
-            warn!(
-                "read last known zone state {} failed, treat as first boot: {}",
+            return Err(format!(
+                "read last known zone state {} failed: {}",
                 path.display(),
                 err
-            );
-            return None;
+            ))
         }
     };
-    let state: LastKnownZoneState = match serde_json::from_str(&content) {
-        Ok(state) => state,
-        Err(err) => {
-            warn!(
-                "parse last known zone state {} failed, treat as first boot: {}",
-                path.display(),
-                err
-            );
-            return None;
-        }
+    let unreadable = |found: String| {
+        buckyos_api::completed_install::pre_release_data(path.display(), found, ZONE_LKGS_SCHEMA)
     };
-    if state.schema != ZONE_LKGS_SCHEMA {
-        warn!(
-            "last known zone state {} has unsupported schema '{}', treat as first boot",
-            path.display(),
-            state.schema
-        );
-        return None;
+    let state: serde_json::Value =
+        serde_json::from_str(&content).map_err(|err| unreadable(format!("invalid JSON ({err})")))?;
+    let schema = state.get("schema").and_then(|v| v.as_str()).unwrap_or_default();
+    if schema != ZONE_LKGS_SCHEMA {
+        return Err(unreadable(format!("schema '{schema}'")));
     }
+    let state: LastKnownZoneState =
+        serde_json::from_value(state).map_err(|err| unreadable(format!("an unknown layout ({err})")))?;
     // LKGS 与 node_identity 同级信任，但仍做锚定检查，防 zone 切换 / 重新激活后
     // 读到旧 zone 的残留状态。
     match normalize_zone_document_with_local_trust(state.zone_document.clone(), node_identity) {
-        Ok(zone_document) => Some(LastKnownZoneState {
+        Ok(zone_document) => Ok(Some(LastKnownZoneState {
             schema: state.schema,
             accepted_at: state.accepted_at,
             zone_document,
-        }),
+        })),
         Err(err) => {
             warn!(
                 "last known zone state {} does not match current node_identity, treat as first boot: {}",
                 path.display(),
                 err
             );
-            None
+            Ok(None)
         }
     }
 }
@@ -355,48 +272,15 @@ pub fn check_zone_smooth_upgrade(
 // 用于离线环境绕开 DNS（保留原有语义）。文件损坏视为配置错误，直接失败。
 fn load_debug_zone_document_override(
     node_identity: &LocalNodeIdentityConfig,
-    owner_public_key: &DecodingKey,
 ) -> Result<Option<ZoneDocument>, String> {
-    let path = get_buckyos_system_etc_dir().join(format!(
-        "{}.zone.json",
-        node_identity.zone_did.to_raw_host_name()
-    ));
-    if !path.exists() {
-        return Ok(None);
+    let path = zone_document_override_path(&get_buckyos_system_etc_dir(), &node_identity.zone_did);
+    if path.exists() {
+        warn!(
+            "debug zone document override {} exists, skip network discovery",
+            path.display()
+        );
     }
-    warn!(
-        "debug zone document override {} exists, skip network discovery",
-        path.display()
-    );
-    let content = std::fs::read_to_string(&path).map_err(|err| {
-        format!(
-            "read debug zone document {} failed: {}",
-            path.display(),
-            err
-        )
-    })?;
-    let encoded_doc = EncodedDocument::from_str(content.trim().to_string()).map_err(|err| {
-        format!(
-            "parse debug zone document {} failed: {}",
-            path.display(),
-            err
-        )
-    })?;
-
-    // debug 文件与 node_identity 同级信任：JsonLd 也放行，但同样过锚定检查。
-    if let Ok(zone_document) = ZoneDocument::decode(&encoded_doc, Some(owner_public_key)) {
-        return normalize_zone_document_with_local_trust(zone_document, node_identity).map(Some);
-    }
-    let boot_document =
-        ZoneBootDocument::decode(&encoded_doc, Some(owner_public_key)).map_err(|err| {
-            format!(
-                "parse debug zone document {} as zone/boot document failed: {}",
-                path.display(),
-                err
-            )
-        })?;
-    zone_boot_document_to_zone_document(boot_document, &encoded_doc.to_string(), node_identity)
-        .map(Some)
+    load_zone_document_override(&path, node_identity)
 }
 
 async fn discover_step<F>(step_name: &str, fut: F) -> Result<EncodedDocument, String>
@@ -501,15 +385,13 @@ pub async fn boot_resolve_zone_document(
         .map_err(|err| format!("parse owner public key from node_identity failed: {}", err))?;
 
     // debug override：显式人工短路，不参与 LKGS 演进。
-    if let Some(zone_document) =
-        load_debug_zone_document_override(node_identity, &owner_public_key)?
-    {
+    if let Some(zone_document) = load_debug_zone_document_override(node_identity)? {
         update_zone_document_cache(&zone_document).await;
         return Ok(zone_document);
     }
 
     let etc_dir = get_buckyos_system_etc_dir();
-    let last_known = load_last_known_zone_state_in(etc_dir.as_path(), node_identity);
+    let last_known = load_last_known_zone_state_in(etc_dir.as_path(), node_identity)?;
     let boot_mode = if last_known.is_some() {
         BootMode::WarmRestart
     } else {
@@ -616,7 +498,13 @@ fn refresh_last_known_zone_state(
     booted: &ZoneDocument,
     candidate: ZoneDocument,
 ) {
-    let last_known = load_last_known_zone_state_in(etc_dir, node_identity);
+    let last_known = match load_last_known_zone_state_in(etc_dir, node_identity) {
+        Ok(last_known) => last_known,
+        Err(err) => {
+            warn!("refresh zone document: {}", err);
+            return;
+        }
+    };
     match accept_zone_document(etc_dir, node_identity, last_known, Ok(candidate)) {
         Ok(accepted) if accepted != *booted => warn!(
             "zone document changed while running: iat {} -> {}, oods {:?} -> {:?}, sn {:?} -> {:?}. This node keeps running with the one it booted with; the new one is used from the next start",
@@ -819,7 +707,7 @@ pub(crate) fn boot_without_network(
     accept_zone_document(
         etc_dir,
         node_identity,
-        load_last_known_zone_state_in(etc_dir, node_identity),
+        load_last_known_zone_state_in(etc_dir, node_identity)?,
         Err("no network".to_string()),
     )
 }
@@ -827,6 +715,7 @@ pub(crate) fn boot_without_network(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jsonwebtoken::jwk::Jwk;
     use jsonwebtoken::EncodingKey;
     use name_lib::OODDescriptionString;
 
@@ -987,16 +876,6 @@ MC4CAQAwBQYDK2VwBCIEIBwApVoYjauZFuKMBRe02wKlKm2B6a1F0/WIPMqDaw5F
     }
 
     #[test]
-    fn jwk_key_material_ignores_metadata() {
-        let a: Jwk = serde_json::from_str(TEST_JWK).unwrap();
-        let b: Jwk = serde_json::from_str(
-            r##"{"kty":"OKP","crv":"Ed25519","x":"qJdNEtscIYwTo-I0K7iPEt_UZdBDRd4r16jdBfNR0tM","kid":"#main_key","alg":"EdDSA"}"##,
-        )
-        .unwrap();
-        assert_eq!(jwk_key_material(&a), jwk_key_material(&b));
-    }
-
-    #[test]
     fn lkgs_roundtrip_and_mismatch_guard() {
         // 用显式 etc_dir 注入，不碰 BUCKYOS_ROOT 全局缓存（并行测试下不可靠，
         // 且会污染真机 etc 目录）。
@@ -1014,7 +893,7 @@ MC4CAQAwBQYDK2VwBCIEIBwApVoYjauZFuKMBRe02wKlKm2B6a1F0/WIPMqDaw5F
             DID::new("web", "ood1.test.buckyos.io"),
             0,
         );
-        let loaded = load_last_known_zone_state_in(etc_dir, &node_identity).unwrap();
+        let loaded = load_last_known_zone_state_in(etc_dir, &node_identity).unwrap().unwrap();
         assert_eq!(loaded.zone_document, doc);
 
         // owner 不匹配的 LKGS 必须被拒绝（zone 重新激活后的残留防护）
@@ -1026,7 +905,44 @@ MC4CAQAwBQYDK2VwBCIEIBwApVoYjauZFuKMBRe02wKlKm2B6a1F0/WIPMqDaw5F
             DID::new("web", "ood1.test.buckyos.io"),
             0,
         );
-        assert!(load_last_known_zone_state_in(etc_dir, &other_identity).is_none());
+        assert!(load_last_known_zone_state_in(etc_dir, &other_identity).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_unreadable_state_stops_the_boot_and_stays() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let etc_dir = tmp_dir.path();
+        let node_identity = LocalNodeIdentityConfig::new(
+            DID::new("web", "test.buckyos.io"),
+            DID::new("bns", "testowner"),
+            test_jwk(),
+            "ood1".to_string(),
+            DID::new("web", "ood1.test.buckyos.io"),
+            0,
+        );
+        let path = zone_lkgs_file_path(etc_dir, &node_identity.zone_did);
+        let mut old = serde_json::to_value(LastKnownZoneState {
+            schema: ZONE_LKGS_SCHEMA.to_string(),
+            accepted_at: 1,
+            zone_document: make_zone_document(100, &["ood1"]),
+        })
+        .unwrap();
+        old["schema"] = serde_json::json!("buckyos.zone_lkgs.v0");
+        for content in [old.to_string(), "{".to_string()] {
+            std::fs::write(&path, &content).unwrap();
+            let error = boot_without_network(etc_dir, &node_identity).unwrap_err();
+            assert!(
+                error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT),
+                "{error}"
+            );
+            refresh_last_known_zone_state(
+                etc_dir,
+                &node_identity,
+                &make_zone_document(100, &["ood1"]),
+                make_zone_document(200, &["ood1"]),
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
     }
 
     #[test]
@@ -1053,7 +969,7 @@ MC4CAQAwBQYDK2VwBCIEIBwApVoYjauZFuKMBRe02wKlKm2B6a1F0/WIPMqDaw5F
             accept_zone_document(
                 etc_dir,
                 &node_identity,
-                load_last_known_zone_state_in(etc_dir, &node_identity),
+                load_last_known_zone_state_in(etc_dir, &node_identity).unwrap(),
                 Ok(candidate),
             )
             .unwrap()

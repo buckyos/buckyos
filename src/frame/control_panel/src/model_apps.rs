@@ -573,7 +573,7 @@ async fn local_models_settings() -> Option<LocalModelsSettings> {
     let runtime = get_buckyos_api_runtime().ok()?;
     let client = runtime.get_system_config_client().await.ok()?;
     let value = client.get(LOCAL_MODELS_SETTINGS_KEY).await.ok()?;
-    serde_json::from_str(&value.value).ok()
+    LocalModelsSettings::parse(&value.value).map_err(|error| warn!("{error}")).ok()
 }
 
 // ---------------------------------------------------------------------------

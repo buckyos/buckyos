@@ -20,10 +20,28 @@ use crate::KVAction;
 const CONFIG_CACHE_TIME: u64 = 10; //10s
 pub const SYSTEM_CONFIG_BOOTSTRAP_AUDIENCE: &str = "system-config-bootstrap";
 pub const BUCKYOS_INFO_KEY: &str = "system/buckyos_info";
-pub const BUCKYOS_INFO_SCHEMA_VERSION: u32 = 1;
+/// 2 marks an installation made by ver0 or later; pre-release builds wrote 1.
+pub const BUCKYOS_INFO_SCHEMA_VERSION: u32 = 2;
 pub const BUCKYOS_DEV_CONFIG_KEY: &str = "system/buckyos_dev_config";
 pub const BUCKYOS_DEV_CONFIG_SCHEMA_VERSION: u32 = 1;
 type ConfigCache = HashMap<String, (String, u64, u64)>;
+
+/// The zone owner's account from the stored `system/zone_owner_user_id` value: a JSON string
+/// holding a canonical user id.
+pub fn validate_zone_owner_user_id(raw: &str) -> Result<String, String> {
+    let owner_user_id: String = serde_json::from_str(raw)
+        .map_err(|error| format!("system/zone_owner_user_id is not a JSON string: {error}"))?;
+    let owner_user_id = owner_user_id.trim();
+    if owner_user_id.is_empty()
+        || owner_user_id.contains('@')
+        || !owner_user_id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
+        })
+    {
+        return Err("system/zone_owner_user_id is not a canonical user id".to_string());
+    }
+    Ok(owner_user_id.to_string())
+}
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -464,25 +482,7 @@ impl SystemConfigClient {
 
     pub async fn get_zone_owner_user_id(&self) -> SytemConfigResult<String> {
         let value = self.get(crate::ZONE_OWNER_USER_ID_KEY).await?;
-        let owner_user_id: String = serde_json::from_str(&value.value).map_err(|error| {
-            SystemConfigError::ReasonError(format!(
-                "system/zone_owner_user_id is not a JSON string: {error}"
-            ))
-        })?;
-        let owner_user_id = owner_user_id.trim();
-        if owner_user_id.is_empty()
-            || owner_user_id.contains('@')
-            || !owner_user_id.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'-' | b'_' | b'.')
-            })
-        {
-            return Err(SystemConfigError::ReasonError(
-                "system/zone_owner_user_id is not a canonical user id".to_string(),
-            ));
-        }
-        Ok(owner_user_id.to_string())
+        validate_zone_owner_user_id(&value.value).map_err(SystemConfigError::ReasonError)
     }
 
     fn need_cache(&self, key: &str) -> bool {
@@ -953,6 +953,15 @@ mod tests {
 
         document.hostname = String::new();
         assert_eq!(zone_document_hostname(&document), "");
+    }
+
+    #[test]
+    fn zone_owner_user_id_is_a_json_string_holding_a_canonical_user_id() {
+        assert_eq!(validate_zone_owner_user_id("\"alice\"").unwrap(), "alice");
+        assert_eq!(validate_zone_owner_user_id("\" bob.home \"").unwrap(), "bob.home");
+        for raw in ["alice", "\"\"", "\"Alice\"", "\"a@b\"", "{\"user_id\":\"alice\"}"] {
+            assert!(validate_zone_owner_user_id(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]

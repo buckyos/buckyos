@@ -16,7 +16,10 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use buckyos_api::bucket_client::{Binding, PutRequest};
-use buckyos_api::{AppAvailabilityResolver, AppInstanceId, ShortcutTarget, SystemConfigError, ZoneGatewaySettings, HOMESTATION_BUCKET_SPIDER};
+use buckyos_api::{
+    AppAvailabilityResolver, AppInstanceId, ShortcutTarget, SystemConfigError, ZoneGatewaySettings, HOMESTATION_BUCKET_SPIDER,
+    ZONE_GATEWAY_SETTINGS_KEY,
+};
 use kRPC::RPCErrors;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -89,11 +92,10 @@ impl GardenApps for RuntimeGardenApps {
         let (client, resolver) = resolver().await?;
         let spec = resolver.resolve_installation(app).await.map_err(unavailable)?.spec;
         let mut labels: Vec<String> = spec.spec_config.expose_config.get("www").map(|c| c.sub_hostname().to_vec()).unwrap_or_default();
-        match client.get("services/gateway/settings").await {
+        match client.get(ZONE_GATEWAY_SETTINGS_KEY).await {
             Ok(value) => {
-                if let Ok(settings) = serde_json::from_str::<ZoneGatewaySettings>(&value.value) {
-                    labels.extend(settings.shortcuts.into_iter().filter(|(_, t)| matches!(t, ShortcutTarget::App { app_instance_id } if app_instance_id == app)).map(|(l, _)| l));
-                }
+                let settings = ZoneGatewaySettings::parse(&value.value).map_err(unavailable)?;
+                labels.extend(settings.shortcuts.into_iter().filter(|(_, t)| matches!(t, ShortcutTarget::App { app_instance_id } if app_instance_id == app)).map(|(l, _)| l));
             }
             Err(SystemConfigError::KeyNotFound(_)) => {}
             Err(e) => return Err(unavailable(e)),

@@ -1,6 +1,6 @@
 # AGENTS
 
-当前工程版本由 `src/VERSION`、`src/Cargo.toml` 和 `src/bucky_project.yaml` 维护，目前均为 `0.7.0`。默认处于允许 breaking change 的开发阶段，除非任务明确要求，不做旧版本兼容实现。
+当前工程版本由 `src/VERSION`、`src/Cargo.toml` 和 `src/bucky_project.yaml` 维护，目前均为 `0.7.0`。0.7.0（友好名 beta2.2）是第一个公开发布版，也是 Node Updater 的基线（ver0），之后大约每周发一个正式版（0.7.1 / beta2.3 …）。从 ver0 起，已发布的落盘格式和协议格式不能随意改，规则见“通用处理原则”。
 
 ## BuckyOS 开发常用命令
 
@@ -153,7 +153,9 @@ WebUI 在各自目录运行 `pnpm install`、`pnpm build`。Desktop 和 OpenDAN 
 
 ## 通用处理原则
 
-- 默认处于开发阶段，除非明确要求，不要做任何向下兼容实现
+- 落盘数据（SQLite、sled、`$BUCKYOS_ROOT` 下的文件、system-config 的值、桶里的应用数据）改格式，必须在同一个变更里：升版本标记（同一个版本号下不改结构，加表、加列、加必填字段都算）；更新 `src/kernel/node_updater/readers.toml`；在该模块的 reader 里提供从上一个正式发布版本转换的代码和测试。服务打开数据时只接受当前版本：不自行升级，读不懂就报错，不当作不存在，不用默认值顶替。详见 `product/buckyos_desktop_installer/Node Updater 设计.md` §5、§6。
+- 协议格式（DID 文档、标准对象、跨 Zone 消息、kRPC 参数、App/扩展包格式）已发布的写法要继续能读。
+- 自上一个正式版以来新增、还没发布过的数据和接口不需要兼容实现，可以直接改。
 - 开始时用具体文字说明任务理解和修改范围。
 - 优先使用任务需求中明确要求的skill,如果没指定，查找skills的路径要优先使用`harness/SKILLS`。
 - 组合优于发明，总是选择新增代码更少的实现方式：优先复用已有组件、类型、脚本、依赖和既有模式。
@@ -164,7 +166,7 @@ WebUI 在各自目录运行 `pnpm install`、`pnpm build`。Desktop 和 OpenDAN 
 - 修改范围尽量小，不修改任务范围外的文件，不覆盖已有的无关改动。
 - 只通过分析当前仓库文件来确定“当前实现”；以源码、manifest、脚本和测试为依据，不把产品规划或历史笔记当作已实现能力。
 - 当来自不同源的信息冲突时，更相信新的信息。git commit的时间比文件修改时间更可靠。
-- 直接修改代码！除非明确要求，不做兼容性处理，不添加注释。
+- 直接修改代码！除上面两条要求的之外不做兼容性处理，不添加注释。
 - 不要破坏基础系统的可用性：代码改动应保持 `cargo test`、`buckyos-build.py` 可通过。先运行与改动相关的检查，再按影响范围验证构建和 DV；纯文档修改核对路径、命令和差异即可。未执行的检查必须说明，不能当成已通过。
 - 改协议、字段、命名、存储结构时，必须检查服务实现、`buckyos-api` 共享类型、SDK 消费方、前后端和文档是否联动。
 - 新增或调整服务时，同时检查 `src/Cargo.toml`、`src/bucky_project.yaml`、`src/rootfs/` 和 scheduler 的接入；具体流程见 `harness/Service Dev Loop.md` 与 `harness/trigger_rules.md`。

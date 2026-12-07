@@ -1,7 +1,7 @@
 import type { TransferableContentRef } from 'buckyos/content'
 import { MAX_FILE_SIZE, type TextFormat } from './codec.ts'
 import type { BufferHeader } from './bufferStore.ts'
-import { isMissingObject, type AppData } from './appData.ts'
+import { isMissingObject, preReleaseData, type AppData } from './appData.ts'
 import { translate } from '../i18n/index.ts'
 export interface RecoveryEntry extends Omit<TextFormat, 'mixedEol'> {
   format: 'buckyos.text-editor.recovery/1'
@@ -59,6 +59,8 @@ export class RecoveryStore {
       }
       if (entry?.format === 'buckyos.text-editor.recovery/1') {
         records.push({ id, entry, size: files.find(f => f.name === entry!.fileName)?.size ?? 0 })
+      } else if (typeof entry?.format === 'string') {
+        throw preReleaseData(`recovery ${id}/entry.json format`, entry.format, 'buckyos.text-editor.recovery/1')
       } else {
         for (const file of files.filter(f => f.name !== 'entry.json')) {
           records.push({ id, size: file.size, incomplete: true, entry: { format: 'buckyos.text-editor.recovery/1', reason: 'discarded', side: 'mine', displayName: file.name, fileName: file.name, createdAt: file.createdAt, encoding: 'utf-8', bom: false, eol: '\n', origin: { device: '' } } })

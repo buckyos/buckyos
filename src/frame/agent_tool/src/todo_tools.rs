@@ -1482,11 +1482,9 @@ fn read_list(path: &Path) -> Result<TodoList, AgentToolError> {
         AgentToolError::ExecFailed(format!("{}: not a todo list ({TODO_LIST_SCHEMA}): {e}", path.display()))
     })?;
     if list.schema != TODO_LIST_SCHEMA {
-        return Err(AgentToolError::ExecFailed(format!(
-            "{}: schema `{}` is not {TODO_LIST_SCHEMA}",
-            path.display(),
-            list.schema
-        )));
+        return Err(AgentToolError::ExecFailed(
+            buckyos_api::completed_install::pre_release_data(path.display(), &list.schema, TODO_LIST_SCHEMA),
+        ));
     }
     Ok(list)
 }

@@ -29,6 +29,26 @@ pub struct AgentDaemonDevice {
     pub created_at_ms: u64,
 }
 
+/// `services/control_panel/agent_executors/<executor_id>`: the Agent Daemon devices control-panel issued.
+pub const AGENT_EXECUTOR_RECORDS_KEY: &str = "services/control_panel/agent_executors";
+
+/// The value of `<AGENT_EXECUTOR_RECORDS_KEY>/<executor_id>`: the device and the digest of its credential.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentExecutorRecord {
+    pub device: AgentDaemonDevice,
+    pub credential_sha256: String,
+}
+
+impl AgentExecutorRecord {
+    /// Not revoked, not expired.
+    pub fn active(&self, now_ms: u64) -> bool {
+        self.device.enabled
+            && !self.credential_sha256.is_empty()
+            && self.device.expires_at_ms.is_none_or(|expiry| now_ms < expiry)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentDaemonSession {
     pub subject: String,

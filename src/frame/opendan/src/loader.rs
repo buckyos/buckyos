@@ -202,10 +202,7 @@ impl Loader {
     pub async fn start(env: LoaderEnv) -> Result<Self> {
         rootfs::claim(
             &env.agent_root,
-            &RootIdentity {
-                agent_did: env.agent_did.clone(),
-                agent_doc_object_id: env.spec.as_ref().map(|s| s.agent_doc_object_id.clone()),
-            },
+            &RootIdentity::new(env.agent_did.clone(), env.spec.as_ref().map(|s| s.agent_doc_object_id.clone())),
         )?;
         // The package is the template version the Agent is on: control-panel
         // rebuilds it with a newer template only when the Agent follows the
@@ -1024,7 +1021,8 @@ mod tests {
                 ("LLM_UNDERSTAND_MEDIA_ALWAYS_WORKFLOW".to_string(), "1".to_string()),
             ]
         );
-        let parsed: AgentSettings = serde_json::from_value(serde_json::json!({
+        let parsed = AgentSettings::decode_value(serde_json::json!({
+            "schema_version": buckyos_api::AGENT_SETTINGS_SCHEMA_VERSION,
             "media_understand": {"workflow": "corp.media.audit", "always_workflow": true}
         }))
         .unwrap();

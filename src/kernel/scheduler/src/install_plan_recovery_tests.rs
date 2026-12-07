@@ -319,6 +319,32 @@ async fn recovery_after_uninstall_or_reinstall_leaves_current_installation_untou
 }
 
 #[tokio::test]
+async fn recovery_stops_at_an_unreadable_execution_record() {
+    let test = TestConfig::new().await;
+    let (execution, _, _) = test.seed();
+    let path = execution.key.storage_key();
+    let mut old = serde_json::to_value(&execution).unwrap();
+    old["schema_version"] = json!(0);
+    for raw in [old.to_string(), "{\"state\":\"pending\"}".to_string()] {
+        test.db.lock().unwrap().put(path.clone(), raw.clone());
+        let error = test
+            .server
+            .recover_install_plan_executions()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+        assert_eq!(test.db.lock().unwrap().values[&path].0, raw);
+    }
+
+    let mut moved = execution.clone();
+    moved.key.task_id = "install-2".into();
+    test.put(&path, &moved);
+    let error = test.server.recover_install_plan_executions().await.unwrap_err();
+    assert!(error.to_string().contains("corrupt scheduler InstallPlan execution record"));
+}
+
+#[tokio::test]
 async fn committed_failure_and_success_update_matching_install_status() {
     let test = TestConfig::new().await;
     let (execution, spec, _) = test.seed();
@@ -445,6 +471,7 @@ async fn cancel_between_execution_snapshot_and_commit_prevents_spec_creation() {
     test.put(&path, &record);
     test.put(APP_REGISTRY_KEY, &AppRegistry::default());
     test.put(ZONE_OWNER_USER_ID_KEY, &"alice");
+    test.put(ZONE_GATEWAY_SETTINGS_KEY, &ZoneGatewaySettings::default());
     let mut canceled = record.clone();
     canceled.state = InstallPlanExecutionState::Canceled;
     test.db.lock().unwrap().after_get = Some((
@@ -565,6 +592,7 @@ async fn upgrade_and_reinstall_keep_the_admins_model_section() {
         test.put(&spec_key, &current);
         test.put(APP_REGISTRY_KEY, &AppRegistry::default());
         test.put(ZONE_OWNER_USER_ID_KEY, &"alice");
+        test.put(ZONE_GATEWAY_SETTINGS_KEY, &ZoneGatewaySettings::default());
         let mut record = InstallPlanExecutionRecord::new(plan);
         record.state = InstallPlanExecutionState::Claimed;
         record.commit_point = InstallPlanCommitPoint::Claimed;
@@ -680,6 +708,7 @@ async fn an_upgrade_keeps_a_model_section_written_while_it_runs() {
     test.put(&spec_key, &current);
     test.put(APP_REGISTRY_KEY, &AppRegistry::default());
     test.put(ZONE_OWNER_USER_ID_KEY, &"alice");
+    test.put(ZONE_GATEWAY_SETTINGS_KEY, &ZoneGatewaySettings::default());
     let mut record = InstallPlanExecutionRecord::new(plan);
     record.state = InstallPlanExecutionState::Claimed;
     record.commit_point = InstallPlanCommitPoint::Claimed;

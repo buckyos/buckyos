@@ -113,3 +113,24 @@ fn status_export_inspect_import_and_reset_through_the_command_line() {
     let (_, r, _) = run(&["status", "--root", &s(&target)], &result, None);
     assert_eq!(r["node"]["state"], "empty");
 }
+
+#[test]
+fn backing_up_pre_release_data_says_what_to_do() {
+    let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (source, dest, result) = (dir.path().join("source"), dir.path().join("dest"), dir.path().join("result.json"));
+    installed(&source);
+    fs::create_dir_all(&dest).unwrap();
+    let (_, jwk) = name_lib::generate_ed25519_key_pair();
+    write(
+        &source.join("etc/node_identity.json"),
+        serde_json::to_vec(&json!({"schema": "buckyos.node_identity.v2", "zone_did": "did:web:zone.example.org",
+            "owner_did": "did:bns:alice", "owner_public_key": jwk, "device_name": "ood1",
+            "device_did": "did:web:ood1.zone.example.org", "zone_iat": 1})).unwrap(),
+    );
+    write(&source.join("etc/start_config.json"), r#"{"schema":"buckyos.start_config.v1"}"#);
+    let s = |p: &PathBuf| p.to_str().unwrap().to_string();
+    let (ok, r, _) = run(&["export", "--root", &s(&source), "--dest", &s(&dest)], &result, None);
+    assert!(!ok);
+    assert_eq!((r["status"].as_str(), r["advice"].as_str()), (Some("unsupported_schema"), Some("uninstall_pre_release")), "{r}");
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+}

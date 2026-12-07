@@ -1604,11 +1604,11 @@ impl ControlPanelServer {
             let id = buckyos_api::AgentId::from_agent_did(&did).map_err(RPCErrors::InvalidToken)?;
             let kv = crate::agent_mgr::ZoneKv::connect().await?;
             let unavailable = || RPCErrors::NoPermission("Agent owner binding unavailable".into());
-            let key = format!("services/control_panel/agent_names/{id}");
-            let reservation = crate::agent_mgr::get_value::<Value>(&kv, &key)
-                .await
-                .ok_or_else(unavailable)?;
-            owner_user = reservation["owner_user_id"].as_str().ok_or_else(unavailable)?.to_owned();
+            let key = buckyos_api::agent_name_reservation_key(&id);
+            owner_user = crate::agent_mgr::get_typed::<buckyos_api::AgentNameReservation>(&kv, &key)
+                .await?
+                .ok_or_else(unavailable)?
+                .owner_user_id;
             let key = buckyos_api::agent_spec_key(&owner_user, &id);
             let spec = crate::agent_mgr::get_value::<buckyos_api::AgentSpec>(&kv, &key)
                 .await

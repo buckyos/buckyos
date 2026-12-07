@@ -28,12 +28,11 @@ fn validate_id(id: &str) -> Result<()> {
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-        && id != LEGACY_LOCAL_RUNTIME
-        && id != LEGACY_CONTAINER_RUNTIME;
+        && id != CONTAINER_RUNTIME;
     if !ok {
         return Err(invalid(
             "invalid_id",
-            format!("`{id}` (lowercase letters, digits, `-`, `_`; `{LEGACY_CONTAINER_RUNTIME}` and `{LEGACY_LOCAL_RUNTIME}` are the private runtime's former names)"),
+            format!("`{id}` (lowercase letters, digits, `-`, `_`; `{CONTAINER_RUNTIME}` names the private runtime)"),
         ));
     }
     Ok(())
@@ -60,11 +59,12 @@ impl FsRuntimes {
 
     fn read(&self, id: &str) -> Result<Option<RuntimeRecord>> {
         validate_id(id)?;
-        let record = fsutil::read_json_opt::<RuntimeRecord>(&self.layout.runtime_entry(id))?;
-        if record
-            .as_ref()
-            .is_some_and(|r| r.runtime_id != id || r.version != RUNTIME_RECORD_VERSION)
-        {
+        let record = fsutil::read_marked_json_opt::<RuntimeRecord>(
+            &self.layout.runtime_entry(id),
+            fsutil::FormatMark::Version(RUNTIME_RECORD_VERSION.into()),
+            OpenDanError::Other,
+        )?;
+        if record.as_ref().is_some_and(|r| r.runtime_id != id) {
             return Err(invalid("invalid_registration", id));
         }
         Ok(record)
@@ -103,10 +103,8 @@ impl FsRuntimes {
             let entry = entry.map_err(|e| OpenDanError::io(&dir, e))?;
             let name = entry.file_name().to_string_lossy().to_string();
             if let Some(id) = name.strip_suffix(".json").filter(|n| !n.starts_with('.')) {
-                match self.read(id) {
-                    Ok(Some(r)) => out.push(r),
-                    Ok(None) => {}
-                    Err(e) => log::warn!("runtime registration {name}: {e}"),
+                if let Some(r) = self.read(id)? {
+                    out.push(r);
                 }
             }
         }
@@ -442,16 +440,7 @@ impl RuntimeRegistry for FsRuntimes {
         let mut out = Vec::new();
         for req in builtin {
             validate_id(&req.runtime_id)?;
-            // Built-in records are the host's projection: one this version
-            // cannot read (an older record version) is written anew.
-            let existing = match self.read(&req.runtime_id) {
-                Ok(r) => r,
-                Err(e) => {
-                    log::warn!("runtime registration {}: {e}; rewritten by the host", req.runtime_id);
-                    None
-                }
-            };
-            let mut record = match existing {
+            let mut record = match self.read(&req.runtime_id)? {
                 // What the owner changed of the private runtime (name, desc)
                 // stays; how the host reaches a runtime, whether it is on and
                 // the default are the system's. What a runtime allows and

@@ -1,11 +1,11 @@
 use crate::error::{StorageError, StorageResult};
 use crate::execution::{
     ExecutionOutput, ExecutionRecord, ExecutionState, ExecutionStore, IdempotencyClaim,
-    IdempotencyScope, PinnedProviderTask, RecoverableExecutions, RetiredExecution,
-    UsageCompletion, UsageCompletionPort,
+    IdempotencyScope, PinnedProviderTask, UsageCompletion, UsageCompletionPort,
 };
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use buckyos_api::completed_install::pre_release_data;
 use buckyos_api::{
     ai_methods, get_rdb_instance, AiUsage, AiccError, AiccErrorCode, AiccRouteTraceEvent,
     AiccUsageEvent, Money, QueryRouteTraceRequest, QueryRouteTraceResponse, QueryUsageRequest,
@@ -33,7 +33,7 @@ pub(crate) use policy::{
 };
 
 const SERVICE_NAME: &str = "aicc";
-const STORAGE_SCHEMA_VERSION: i64 = 10;
+pub(crate) const STORAGE_SCHEMA_VERSION: i64 = 11;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;
@@ -48,15 +48,6 @@ const SCHEMA: &str = include_str!("schema.sql");
 enum UsageDimension {
     Count(Option<u64>),
     Amount(Option<f64>),
-}
-
-impl UsageDimension {
-    fn sql_type(self) -> &'static str {
-        match self {
-            Self::Count(_) => "BIGINT",
-            Self::Amount(_) => "DOUBLE PRECISION",
-        }
-    }
 }
 
 /// The metered fields of `usage` that `UsageAggregate::dimensions` sums, in
@@ -110,24 +101,6 @@ fn usage_dimensions(usage: &AiUsage) -> [(&'static str, UsageDimension); 17] {
         ("compute_seconds", Amount(*compute_seconds)),
         ("megapixels", Amount(*megapixels)),
     ]
-}
-
-/// Turns the usage and Credit tables back into their version 9 layout.
-#[cfg(test)]
-fn drop_origin_zone_columns() -> Vec<String> {
-    ["aicc_usage_event", "aicc_credit_entry", "aicc_credit_charge"]
-        .into_iter()
-        .map(|table| format!("ALTER TABLE {table} DROP COLUMN origin_zone"))
-        .collect()
-}
-
-/// Turns the current usage table back into its version 6 layout.
-#[cfg(test)]
-fn drop_usage_dimension_columns() -> Vec<String> {
-    usage_dimensions(&AiUsage::default())
-        .into_iter()
-        .map(|(name, _)| format!("ALTER TABLE aicc_usage_event DROP COLUMN {name}"))
-        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -370,13 +343,7 @@ impl AiccStorage {
     }
 
     /// Creates the full current schema in an empty database; an existing one
-    /// must already record `STORAGE_SCHEMA_VERSION`, or versions 3 through 9, which
-    /// are upgraded once (version 3 loses its token quota and visibility
-    /// tables, the usage history is kept; versions 4 and 5 retain policies and their bindings;
-    /// earlier usage events keep their metered fields in `usage_json` only;
-    /// version 7 gains the personal voice table; version 8 the custody of a
-    /// voice and the recordings AICC keeps; version 9 the origin Zone of
-    /// imported usage, entries and charges).
+    /// must already record `STORAGE_SCHEMA_VERSION`.
     async fn init_schema(&self) -> StorageResult<()> {
         let mut connection = self.pool.acquire().await?;
         self.init_schema_on(&mut connection).await
@@ -426,137 +393,28 @@ impl AiccStorage {
             };
             match version {
                 Some(STORAGE_SCHEMA_VERSION) => {}
-                Some(version @ 3..=9) => self.upgrade(&mut transaction, version).await?,
-                Some(version) => {
+                Some(version) if version > STORAGE_SCHEMA_VERSION => {
                     return Err(StorageError::UnsupportedSchema(format!(
-                        "schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
+                        "AICC storage schema version {version}; this build reads {STORAGE_SCHEMA_VERSION}"
+                    )))
+                }
+                Some(version) => {
+                    return Err(StorageError::UnsupportedSchema(pre_release_data(
+                        "AICC storage",
+                        format!("schema version {version}"),
+                        format!("schema version {STORAGE_SCHEMA_VERSION}"),
                     )))
                 }
                 None => {
-                    return Err(StorageError::UnsupportedSchema(format!(
-                        "tables {tables:?} exist without a schema version"
+                    return Err(StorageError::UnsupportedSchema(pre_release_data(
+                        "AICC storage",
+                        format!("tables {tables:?} without a schema version"),
+                        format!("schema version {STORAGE_SCHEMA_VERSION}"),
                     )))
                 }
             }
         }
         transaction.commit().await?;
-        Ok(())
-    }
-
-    async fn upgrade(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Any>,
-        version: i64,
-    ) -> StorageResult<()> {
-        match version {
-            3 => self.upgrade_from_v3(transaction).await?,
-            4 | 5 => self.upgrade_policy_catalog(transaction, version).await?,
-            _ => {}
-        }
-        // Version 7 stores the metered usage fields in columns of their own.
-        if version < 7 {
-            for (name, dimension) in usage_dimensions(&AiUsage::default()) {
-                transaction
-                    .execute(
-                        format!(
-                            "ALTER TABLE aicc_usage_event ADD COLUMN {name} {}",
-                            dimension.sql_type()
-                        )
-                        .as_str(),
-                    )
-                    .await?;
-            }
-        }
-        // Version 9 records who keeps a voice; version 8 voices live on their device.
-        if version == 8 {
-            transaction
-                .execute("ALTER TABLE aicc_voice ADD COLUMN custody TEXT NOT NULL DEFAULT 'device'")
-                .await?;
-        }
-        // Version 10 records the Zone an imported record came from. Version 3
-        // has no Credit tables yet: the policy schema above created them.
-        transaction
-            .execute("ALTER TABLE aicc_usage_event ADD COLUMN origin_zone TEXT")
-            .await?;
-        if version >= 4 {
-            for table in ["aicc_credit_entry", "aicc_credit_charge"] {
-                transaction
-                    .execute(format!("ALTER TABLE {table} ADD COLUMN origin_zone TEXT").as_str())
-                    .await?;
-            }
-        }
-        // Version 8 adds the personal voices, version 9 the kept recordings.
-        for statement in voice::VOICE_SCHEMA
-            .split(';')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            transaction.execute(statement).await?;
-        }
-        let update = self.sql(
-            "UPDATE aicc_schema_meta SET schema_version=?, updated_at_ms=? WHERE schema_key='aicc'",
-        );
-        sqlx::query(&update)
-            .bind(STORAGE_SCHEMA_VERSION)
-            .bind(now_ms_i64())
-            .execute(&mut **transaction)
-            .await?;
-        log::info!("AICC storage upgraded from schema version {version} to {STORAGE_SCHEMA_VERSION}");
-        Ok(())
-    }
-
-    /// Version 6 separates reusable definitions from entity assignments.
-    async fn upgrade_policy_catalog(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Any>,
-        version: i64,
-    ) -> StorageResult<()> {
-        for statement in policy::POLICY_SCHEMA
-            .split(';')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            transaction.execute(statement).await?;
-        }
-        if version == 5 {
-            transaction.execute("ALTER TABLE aicc_api_token ADD COLUMN policy_required INTEGER NOT NULL DEFAULT 0").await?;
-        }
-        transaction.execute("INSERT INTO aicc_policy_definition
-            (policy_id,name,source,body_json,enabled,version,implicit,created_by)
-            SELECT policy_id,subject,source,body_json,enabled,version,0,created_by FROM aicc_policy").await?;
-        transaction.execute("INSERT INTO aicc_policy_assignment
-            (assignment_id,policy_id,source,subject,version,created_by,created_at_ms,updated_by,updated_at_ms)
-            SELECT policy_id,policy_id,source,subject,version,created_by,created_at_ms,updated_by,updated_at_ms
-            FROM aicc_policy").await?;
-        transaction.execute("DROP TABLE aicc_policy").await?;
-        Ok(())
-    }
-
-    async fn upgrade_from_v3(&self, transaction: &mut sqlx::Transaction<'_, Any>) -> StorageResult<()> {
-        for table in policy::V3_TABLES {
-            transaction
-                .execute(format!("DROP TABLE IF EXISTS {table}").as_str())
-                .await?;
-        }
-        transaction
-            .execute("DELETE FROM aicc_state WHERE state_key IN ('visibility_revision','visibility_seeded')")
-            .await?;
-        transaction
-            .execute("ALTER TABLE aicc_usage_event ADD COLUMN credit_micro BIGINT")
-            .await?;
-        transaction
-            .execute("ALTER TABLE aicc_usage_event ADD COLUMN credit_status TEXT")
-            .await?;
-        transaction
-            .execute("ALTER TABLE aicc_usage_event ADD COLUMN fallback_from TEXT")
-            .await?;
-        for statement in policy::POLICY_SCHEMA
-            .split(';')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            transaction.execute(statement).await?;
-        }
         Ok(())
     }
 
@@ -1311,81 +1169,26 @@ impl AiccStorage {
             == 1)
     }
 
-    async fn recoverable_executions(&self) -> StorageResult<RecoverableExecutions> {
+    async fn recoverable_executions(&self) -> StorageResult<Vec<ExecutionRecord>> {
         let rows = sqlx::query(
             "SELECT task_id,state,record_json FROM aicc_execution_record
              WHERE state IN ('submitted','queued','running') ORDER BY created_at_ms,task_id",
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut recoverable = RecoverableExecutions::default();
-        for row in rows {
-            let task_id: String = row.try_get("task_id")?;
-            let record_json: String = row.try_get("record_json")?;
-            match serde_json::from_str::<ExecutionRecord>(&record_json) {
-                Ok(record) => recoverable.records.push(record),
-                Err(error) => {
-                    log::warn!(
-                        "AICC task recovery: retiring unreadable execution {task_id}: {error}"
-                    );
-                    recoverable
-                        .retired
-                        .push(self.retire_execution(task_id, &record_json).await?);
-                }
-            }
-        }
-        Ok(recoverable)
-    }
-
-    /// Stores an unreadable execution as failed. The record keeps what this
-    /// build can still read; its provider binding and staged output, which
-    /// name removed methods or API types, are dropped.
-    async fn retire_execution(
-        &self,
-        task_id: String,
-        record_json: &str,
-    ) -> StorageResult<RetiredExecution> {
-        let error = AiccError::new(
-            AiccErrorCode::UnsupportedOperation,
-            "the task was started with a request this AICC version no longer supports",
-        );
-        let mut value = serde_json::from_str::<Value>(record_json).unwrap_or(Value::Null);
-        let charge = value
-            .pointer("/binding/charge")
-            .cloned()
-            .and_then(|plan| serde_json::from_value(plan).ok());
-        let retired = match value.as_object_mut() {
-            Some(object) => {
-                object.remove("binding");
-                object.remove("output");
-                object.insert("state".into(), serde_json::to_value(ExecutionState::Failed)?);
-                object.insert("error".into(), serde_json::to_value(&error)?);
-                serde_json::from_value::<ExecutionRecord>(value).ok()
-            }
-            None => None,
-        };
-        match retired {
-            Some(record) => {
-                let sql = self.sql(
-                    "UPDATE aicc_execution_record SET state='failed',record_json=? WHERE task_id=?",
-                );
-                sqlx::query(&sql)
-                    .bind(serde_json::to_string(&record)?)
-                    .bind(&task_id)
-                    .execute(&self.pool)
-                    .await?;
-            }
-            None => {
-                let sql =
-                    self.sql("UPDATE aicc_execution_record SET state='failed' WHERE task_id=?");
-                sqlx::query(&sql).bind(&task_id).execute(&self.pool).await?;
-            }
-        }
-        Ok(RetiredExecution {
-            task_id,
-            error,
-            charge,
-        })
+        rows.into_iter()
+            .map(|row| {
+                let task_id: String = row.try_get("task_id")?;
+                let record_json: String = row.try_get("record_json")?;
+                serde_json::from_str::<ExecutionRecord>(&record_json).map_err(|error| {
+                    StorageError::UnsupportedSchema(pre_release_data(
+                        format!("AICC execution record {task_id}"),
+                        error,
+                        "a record this build writes",
+                    ))
+                })
+            })
+            .collect()
     }
 
     pub(crate) async fn query_usage(
@@ -1792,7 +1595,7 @@ impl ExecutionStore for AiccStorage {
         .map_err(storage_error)
     }
 
-    async fn recoverable(&self) -> Result<RecoverableExecutions, AiccError> {
+    async fn recoverable(&self) -> Result<Vec<ExecutionRecord>, AiccError> {
         self.recoverable_executions().await.map_err(storage_error)
     }
 
@@ -1880,6 +1683,26 @@ fn validate_initial_execution(record: &ExecutionRecord) -> StorageResult<()> {
     Ok(())
 }
 
+/// Decodes one stored JSON column value the way AICC reads it back.
+pub(crate) fn validate_persisted_json(table: &str, column: &str, raw: &str) -> Result<(), String> {
+    let decoded = match (table, column) {
+        ("aicc_execution_record", "record_json") => {
+            serde_json::from_str::<ExecutionRecord>(raw).map(drop)
+        }
+        ("aicc_policy_definition", "body_json") => {
+            serde_json::from_str::<buckyos_api::PolicyBody>(raw).map(drop)
+        }
+        ("aicc_routing_layer" | "aicc_routing_group", "content_json") => {
+            serde_json::from_str::<buckyos_api::AiccUsecaseRoutes>(raw).map(drop)
+        }
+        ("aicc_price_entry", "pricing_json") => {
+            serde_json::from_str::<crate::catalog::Pricing>(raw).map(drop)
+        }
+        _ => return Err(format!("AICC does not read {table}.{column} as JSON")),
+    };
+    decoded.map_err(|error| format!("{table}.{column}: {error}"))
+}
+
 fn execution_from_row(row: AnyRow) -> StorageResult<ExecutionRecord> {
     let record_json: String = row.try_get("record_json")?;
     Ok(serde_json::from_str(&record_json)?)
@@ -1904,10 +1727,11 @@ fn execution_is_terminal(state: ExecutionState) -> bool {
 }
 
 fn storage_error(error: StorageError) -> AiccError {
-    let mut result = AiccError::new(
-        AiccErrorCode::InternalError,
-        "persistent AICC storage operation failed",
-    );
+    let message = match &error {
+        StorageError::UnsupportedSchema(message) => message.as_str(),
+        _ => "persistent AICC storage operation failed",
+    };
+    let mut result = AiccError::new(AiccErrorCode::InternalError, message);
     result.retriable = error.is_retryable();
     result
 }
@@ -2541,12 +2365,6 @@ fn valid_obj_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-' | b'.'))
-}
-fn now_ms_i64() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
-        .unwrap_or_default()
 }
 fn to_i64(value: u64) -> StorageResult<i64> {
     i64::try_from(value).map_err(|_| StorageError::InvalidRecord("integer overflow".into()))

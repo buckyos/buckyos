@@ -1,8 +1,15 @@
 use super::{files, Context, Failure};
 use buckyos_api::{
-    build_current_rbac_config, decode_device_config_without_verify, oauth_subject_key,
-    user_did_from_doc_value, OAuthSubject, RetiredOAuthSource, SsoSettings, UserSettings, UserType,
+    build_current_rbac_config, decode_contact_projection_config,
+    decode_device_config_without_verify, decode_user_group, did_binding_key, oauth_subject_key,
+    resource_share_acceptance_key, resource_share_pending_key, user_did_from_doc_value,
+    valid_resource_share_id, valid_user_invite_id, AppIdentityBinding, AppInstanceId,
+    AppLoginSettings, AuthTarget, DidBindingRecord, ExclusiveInvite, FederationConsents,
+    OAuthSubject, ResourceShare, ResourceShareAcceptance, ResourceShareRecipientEmail,
+    ResourceShareRequestIndex, RetiredOAuthSource, SsoSettings, UserInviteRecord, UserSettings,
+    UserType,
 };
+use jsonwebtoken::EncodingKey;
 use name_lib::{DeviceInfo, UserPrivateProfile, DID};
 
 pub(super) fn identity(ctx: &mut Context) -> Result<(), Failure> {
@@ -70,6 +77,16 @@ pub(super) fn identity(ctx: &mut Context) -> Result<(), Failure> {
                     return Err(ctx.unsupported(key, "device name differs from the config path"));
                 }
             }
+            ["system", "user_groups", "_projections"] => {
+                decode_contact_projection_config(text()?).map_err(|e| ctx.unsupported(key, e))?;
+            }
+            ["system", "user_groups", id] => {
+                decode_user_group(id, text()?).map_err(|e| ctx.unsupported(key, e))?;
+            }
+            ["security", _, "key"] => {
+                EncodingKey::from_ed_pem(bytes)
+                    .map_err(|_| ctx.unsupported(key, "not an Ed25519 PKCS#8 private key"))?;
+            }
             _ => continue,
         }
     }
@@ -122,6 +139,120 @@ pub(super) fn sso(ctx: &mut Context) -> Result<(), Failure> {
                     return Err(ctx.unsupported(key, "unrecognized login source"));
                 }
             }
+            ["services", "control_panel", "user_invites", id] => {
+                let refuse = || ctx.unsupported(key, "unrecognized user invitation");
+                let invite: UserInviteRecord = serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                if !valid_user_invite_id(id)
+                    || invite.invite_id != *id
+                    || !matches!(invite.state.as_str(), "pending" | "accepted")
+                {
+                    return Err(refuse());
+                }
+            }
+            ["services", "control_panel", "user_invite_receipts", id] => {
+                if !valid_user_invite_id(id) {
+                    return Err(ctx.unsupported(key, "unrecognized invitation receipt"));
+                }
+                account(&serde_json::from_slice::<String>(bytes).unwrap_or_default())?;
+            }
+            ["services", "control_panel", "system_invite_issuers"] => {
+                let issuers = serde_json::from_slice::<Vec<String>>(bytes);
+                if issuers.map_or(true, |issuers| issuers.iter().any(String::is_empty)) {
+                    return Err(ctx.unsupported(key, "unrecognized invitation issuers"));
+                }
+            }
+            ["services", "control_panel", "did_bindings", _] => {
+                let refuse = || ctx.unsupported(key, "unrecognized DID binding");
+                let binding: DidBindingRecord = serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                if did_binding_key(&binding.did) != key || DID::from_str(&binding.did).is_err() {
+                    return Err(refuse());
+                }
+                account(&binding.user_id)?;
+            }
+            ["users", _, "federation_app_consents"] => {
+                let refuse = || ctx.unsupported(key, "unrecognized federation consents");
+                let consents: FederationConsents =
+                    serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                let valid = |id: &String| {
+                    id.split_once('|').is_some_and(|(zone, app)| {
+                        DID::from_str(zone).is_ok() && AuthTarget::from_canonical_key(app).is_ok()
+                    })
+                };
+                if !consents.keys().all(valid) {
+                    return Err(refuse());
+                }
+            }
+            ["services", "control_panel", "resource_shares", id] => {
+                let refuse = || ctx.unsupported(key, "unrecognized resource share");
+                let share: ResourceShare = serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                if !valid_resource_share_id(id) || share.invite_id != *id {
+                    return Err(refuse());
+                }
+            }
+            [
+                "services",
+                "control_panel",
+                kind @ ("resource_share_acceptances" | "resource_share_pending"),
+                _,
+                _,
+            ] => {
+                let refuse = || ctx.unsupported(key, "unrecognized resource share acceptance");
+                let accepted: ResourceShareAcceptance =
+                    serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                let expected = if *kind == "resource_share_pending" {
+                    resource_share_pending_key(&accepted.invite_id, &accepted.did)
+                } else {
+                    resource_share_acceptance_key(&accepted.invite_id, &accepted.did)
+                };
+                if expected != key {
+                    return Err(refuse());
+                }
+            }
+            ["services", "control_panel", "resource_share_callbacks", id] => {
+                let secret = serde_json::from_slice::<String>(bytes).unwrap_or_default();
+                if !valid_resource_share_id(id) || secret.is_empty() {
+                    return Err(ctx.unsupported(key, "unrecognized resource share callback"));
+                }
+            }
+            ["services", "control_panel", "resource_share_requests", _] => {
+                let refuse = || ctx.unsupported(key, "unrecognized resource share request");
+                let index: ResourceShareRequestIndex =
+                    serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                if !valid_resource_share_id(&index.invite_id) || index.digest.is_empty() {
+                    return Err(refuse());
+                }
+            }
+            ["services", "control_panel", "resource_share_recipients", id] => {
+                if !valid_resource_share_id(id)
+                    || serde_json::from_slice::<ResourceShareRecipientEmail>(bytes).is_err()
+                {
+                    return Err(ctx.unsupported(key, "unrecognized resource share recipient"));
+                }
+            }
+            ["services", "control_panel", "exclusive_invites", id] => {
+                let refuse = || ctx.unsupported(key, "unrecognized exclusive invitation");
+                let invite: ExclusiveInvite = serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                if invite.invite_id != *id {
+                    return Err(refuse());
+                }
+                account(&invite.user_id)?;
+            }
+            ["services", "control_panel", "app_login", id] => {
+                if id.parse::<AppInstanceId>().is_err()
+                    || serde_json::from_slice::<AppLoginSettings>(bytes).is_err()
+                {
+                    return Err(ctx.unsupported(key, "unrecognized App login switch"));
+                }
+            }
+            ["services", "control_panel", "app_identities", id, _] => {
+                let refuse = || ctx.unsupported(key, "unrecognized App identity binding");
+                let binding: AppIdentityBinding =
+                    serde_json::from_slice(bytes).map_err(|_| refuse())?;
+                if id.parse::<AppInstanceId>().is_err() {
+                    return Err(refuse());
+                }
+                account(&binding.user_id)?;
+            }
             _ => continue,
         }
     }
@@ -130,8 +261,6 @@ pub(super) fn sso(ctx: &mut Context) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn verifying_identity_records_preserves_authorization_text_and_revisions() {
         let root = tempfile::tempdir().unwrap();
@@ -139,8 +268,7 @@ mod tests {
         let path = root.path().join("local/system_config");
         let policy = b"# local grant\r\ng, demo, users\r\n";
         {
-            drop(system_config::sled_provider::SledStore::open(&path).unwrap());
-            let db = sled::open(&path).unwrap();
+            let db = crate::readers::ver0_system_config(&path);
             db.insert(b"system/rbac/policy", policy.as_slice()).unwrap();
             db.insert(b"users/demo/doc", br#"{"id":"did:bns:demo"}"#.as_slice())
                 .unwrap();
@@ -179,8 +307,7 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("local/system_config");
-            drop(system_config::sled_provider::SledStore::open(&path).unwrap());
-            let db = sled::open(&path).unwrap();
+            let db = crate::readers::ver0_system_config(&path);
             db.insert(key, value.as_bytes()).unwrap();
             db.flush().unwrap();
             drop(db);

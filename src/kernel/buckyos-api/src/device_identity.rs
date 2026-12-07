@@ -8,7 +8,7 @@ use jsonwebtoken::{DecodingKey, EncodingKey};
 use name_client::{IdentityMaterial, IdentityRoots, IdentityUsage};
 use name_lib::{
     decode_jwt_claim_without_verify, load_private_key, DIDDocumentTrait, DeviceDocument,
-    EncodedDocument, DID,
+    EncodedDocument, ZoneBootDocument, ZoneDocument, DID,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,7 +31,6 @@ pub const ZONE_DOCUMENT_JWT_FILE_NAME: &str = "zone_document.jwt";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalNodeIdentityConfig {
-    #[serde(default)]
     pub schema: String,
     pub zone_did: DID,
     pub owner_did: DID,
@@ -77,15 +76,18 @@ pub fn load_local_node_identity_config(
 ) -> std::result::Result<LocalNodeIdentityConfig, String> {
     let contents = fs::read_to_string(file_path)
         .map_err(|err| format!("read {} failed: {}", file_path.display(), err))?;
-    let config: LocalNodeIdentityConfig = serde_json::from_str(&contents)
+    let value: Value = serde_json::from_str(&contents)
         .map_err(|err| format!("parse {} failed: {}", file_path.display(), err))?;
-    if config.schema != NODE_IDENTITY_SCHEMA_V2 {
-        return Err(format!(
-            "unsupported node_identity schema '{}', expected '{}'",
-            config.schema, NODE_IDENTITY_SCHEMA_V2
+    let schema = value.get("schema").and_then(Value::as_str).unwrap_or_default();
+    if schema != NODE_IDENTITY_SCHEMA_V2 {
+        return Err(crate::completed_install::pre_release_data(
+            file_path.display(),
+            format!("schema '{schema}'"),
+            NODE_IDENTITY_SCHEMA_V2,
         ));
     }
-    Ok(config)
+    serde_json::from_value(value)
+        .map_err(|err| format!("parse {} failed: {}", file_path.display(), err))
 }
 
 pub fn identity_roots() -> std::result::Result<IdentityRoots, String> {
@@ -208,7 +210,14 @@ pub fn new_device_config_by_jwk_with_did(
 }
 
 pub fn load_device_doc_jwt(device_did: &DID) -> std::result::Result<String, String> {
-    let paths = device_identity_paths(device_did)?;
+    load_device_doc_jwt_for_roots(&identity_roots()?, device_did)
+}
+
+fn load_device_doc_jwt_for_roots(
+    roots: &IdentityRoots,
+    device_did: &DID,
+) -> std::result::Result<String, String> {
+    let paths = device_identity_paths_for_roots(roots, device_did)?;
     fs::read_to_string(paths.device_doc_jwt.as_path()).map_err(|err| {
         format!(
             "read device_doc.jwt {} failed: {}",
@@ -233,7 +242,17 @@ pub fn load_local_device_config(
     node_identity: &LocalNodeIdentityConfig,
     verify: bool,
 ) -> std::result::Result<(String, DeviceDocument), String> {
-    let device_doc_jwt = load_device_doc_jwt(&node_identity.device_did)?;
+    load_local_device_config_for_roots(&identity_roots()?, node_identity, verify)
+}
+
+/// [`load_local_device_config`] for the installation whose identity directories are `roots`
+/// (see [`identity_roots_for_buckyos_root`]).
+pub fn load_local_device_config_for_roots(
+    roots: &IdentityRoots,
+    node_identity: &LocalNodeIdentityConfig,
+    verify: bool,
+) -> std::result::Result<(String, DeviceDocument), String> {
+    let device_doc_jwt = load_device_doc_jwt_for_roots(roots, &node_identity.device_did)?;
     let encoded_doc = EncodedDocument::from_str(device_doc_jwt.clone())
         .map_err(|err| format!("parse device_doc.jwt failed: {}", err))?;
     let owner_key = if verify {
@@ -257,7 +276,14 @@ pub fn load_local_device_config(
 }
 
 pub fn load_local_device_private_key(device_did: &DID) -> std::result::Result<EncodingKey, String> {
-    let paths = device_identity_paths(device_did)?;
+    load_local_device_private_key_for_roots(&identity_roots()?, device_did)
+}
+
+pub fn load_local_device_private_key_for_roots(
+    roots: &IdentityRoots,
+    device_did: &DID,
+) -> std::result::Result<EncodingKey, String> {
+    let paths = device_identity_paths_for_roots(roots, device_did)?;
     let key_path = paths.authentication_private_key;
     load_private_key(key_path.as_path()).map_err(|err| {
         format!(
@@ -450,4 +476,203 @@ fn write_json_pretty<T: Serialize>(path: &Path, value: &T) -> std::result::Resul
     let content = serde_json::to_string_pretty(value)
         .map_err(|err| format!("serialize {} failed: {}", path.display(), err))?;
     atomic_write(path, content.as_bytes())
+}
+
+/// `etc/<zone host>.zone.json`: a Zone Document or Zone Boot Document placed on the node
+/// (`buckyos provision` writes it); boot uses it instead of discovering the Zone.
+pub fn zone_document_override_path(etc_dir: &Path, zone_did: &DID) -> PathBuf {
+    etc_dir.join(format!("{}.zone.json", zone_did.to_raw_host_name()))
+}
+
+/// The Zone Document at `path`, `None` when there is no file. A file that cannot be read, is not
+/// signed by the owner key of `node_identity` or names another Zone is an error. A local file is
+/// trusted like `node_identity`, so the JSON form is accepted too, anchored to the same key.
+pub fn load_zone_document_override(
+    path: &Path,
+    node_identity: &LocalNodeIdentityConfig,
+) -> std::result::Result<Option<ZoneDocument>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let owner_public_key = DecodingKey::from_jwk(&node_identity.owner_public_key)
+        .map_err(|err| format!("parse owner public key from node_identity failed: {}", err))?;
+    let content = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "read debug zone document {} failed: {}",
+            path.display(),
+            err
+        )
+    })?;
+    let encoded_doc = EncodedDocument::from_str(content.trim().to_string()).map_err(|err| {
+        format!(
+            "parse debug zone document {} failed: {}",
+            path.display(),
+            err
+        )
+    })?;
+    if let Ok(zone_document) = ZoneDocument::decode(&encoded_doc, Some(&owner_public_key)) {
+        return normalize_zone_document_with_local_trust(zone_document, node_identity).map(Some);
+    }
+    let boot_document =
+        ZoneBootDocument::decode(&encoded_doc, Some(&owner_public_key)).map_err(|err| {
+            format!(
+                "parse debug zone document {} as zone/boot document failed: {}",
+                path.display(),
+                err
+            )
+        })?;
+    zone_boot_document_to_zone_document(boot_document, &encoded_doc.to_string(), node_identity)
+        .map(Some)
+}
+
+// The key material of a Jwk (kty/crv/x), without kid/alg/use: two Jwks of one ed25519 key may
+// carry different metadata.
+fn jwk_key_material(jwk: &Jwk) -> Option<(String, String, String)> {
+    let value = serde_json::to_value(jwk).ok()?;
+    let get = |k: &str| value.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
+    Some((get("kty")?, get("crv").unwrap_or_default(), get("x")?))
+}
+
+/// Anchors a Zone Document to the root trust set up at activation: its id is the Zone of
+/// `node_identity`, its owner is that owner (filled in when missing), and its signing key is the
+/// owner key `node_identity` holds.
+pub fn normalize_zone_document_with_local_trust(
+    mut zone_document: ZoneDocument,
+    node_identity: &LocalNodeIdentityConfig,
+) -> std::result::Result<ZoneDocument, String> {
+    if zone_document.id != node_identity.zone_did {
+        return Err(format!(
+            "zone document id {} does not match node_identity zone_did {}",
+            zone_document.id.to_string(),
+            node_identity.zone_did.to_string()
+        ));
+    }
+    if zone_document.owner.is_valid() {
+        if zone_document.owner != node_identity.owner_did {
+            return Err(format!(
+                "zone document owner {} does not match node_identity owner_did {}",
+                zone_document.owner.to_string(),
+                node_identity.owner_did.to_string()
+            ));
+        }
+    } else {
+        zone_document.owner = node_identity.owner_did.clone();
+    }
+
+    let default_key = zone_document
+        .get_default_key()
+        .ok_or_else(|| "zone document's owner key is missing".to_string())?;
+    let candidate_material = jwk_key_material(&default_key)
+        .ok_or_else(|| "zone document's owner key is not a valid jwk".to_string())?;
+    let local_material = jwk_key_material(&node_identity.owner_public_key)
+        .ok_or_else(|| "node_identity owner_public_key is not a valid jwk".to_string())?;
+    if candidate_material != local_material {
+        return Err(
+            "zone document's key does not match local root trust (node_identity owner key)"
+                .to_string(),
+        );
+    }
+    Ok(zone_document)
+}
+
+/// The Zone Document a verified Zone Boot Document (`boot_jwt`) stands for, anchored like
+/// [`normalize_zone_document_with_local_trust`].
+pub fn zone_boot_document_to_zone_document(
+    mut boot_document: ZoneBootDocument,
+    boot_jwt: &str,
+    node_identity: &LocalNodeIdentityConfig,
+) -> std::result::Result<ZoneDocument, String> {
+    boot_document.id = Some(node_identity.zone_did.clone());
+    if let Some(owner) = boot_document.owner.as_ref() {
+        if owner != &node_identity.owner_did {
+            return Err(format!(
+                "zone boot document owner {} does not match node_identity owner_did {}",
+                owner.to_string(),
+                node_identity.owner_did.to_string()
+            ));
+        }
+    } else {
+        boot_document.owner = Some(node_identity.owner_did.clone());
+    }
+    boot_document.owner_key = Some(node_identity.owner_public_key.clone());
+    let zone_document = boot_document.to_zone_document(&boot_jwt.to_string());
+    normalize_zone_document_with_local_trust(zone_document, node_identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jwk_key_material_ignores_metadata() {
+        let a: Jwk = serde_json::from_str(
+            r#"{"kty":"OKP","crv":"Ed25519","x":"qJdNEtscIYwTo-I0K7iPEt_UZdBDRd4r16jdBfNR0tM"}"#,
+        )
+        .unwrap();
+        let b: Jwk = serde_json::from_str(
+            r##"{"kty":"OKP","crv":"Ed25519","x":"qJdNEtscIYwTo-I0K7iPEt_UZdBDRd4r16jdBfNR0tM","kid":"#main_key","alg":"EdDSA"}"##,
+        )
+        .unwrap();
+        assert_eq!(jwk_key_material(&a), jwk_key_material(&b));
+    }
+
+    #[test]
+    fn the_zone_document_override_is_read_from_its_path_and_verified() {
+        let private_key_pem = r#"-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIBwApVoYjauZFuKMBRe02wKlKm2B6a1F0/WIPMqDaw5F
+-----END PRIVATE KEY-----"#;
+        let owner_jwk: Jwk = serde_json::from_str(
+            r#"{"kty":"OKP","crv":"Ed25519","x":"qmtOLLWpZeBMzt97lpfj2MxZGWn3QfuDB7Q4uaP3Eok"}"#,
+        )
+        .unwrap();
+        let identity = |owner_public_key: Jwk| {
+            LocalNodeIdentityConfig::new(
+                DID::new("web", "test.buckyos.io"),
+                DID::new("bns", "testowner"),
+                owner_public_key,
+                "ood1".to_string(),
+                DID::new("web", "ood1.test.buckyos.io"),
+                0,
+            )
+        };
+        let node_identity = identity(owner_jwk);
+        let etc = std::env::temp_dir().join(format!("zone-override-{}", std::process::id()));
+        fs::create_dir_all(&etc).unwrap();
+        let path = zone_document_override_path(&etc, &node_identity.zone_did);
+        assert_eq!(path, etc.join("test.buckyos.io.zone.json"));
+        let _ = fs::remove_file(&path);
+        assert!(load_zone_document_override(&path, &node_identity)
+            .unwrap()
+            .is_none());
+
+        let boot_document = ZoneBootDocument {
+            id: None,
+            oods: vec!["ood1@wan".parse().unwrap()],
+            sn: None,
+            exp: 4_102_444_800,
+            owner: None,
+            owner_key: None,
+            extra_info: Default::default(),
+        };
+        let jwt = boot_document
+            .encode(Some(
+                &EncodingKey::from_ed_pem(private_key_pem.as_bytes()).unwrap(),
+            ))
+            .unwrap();
+        fs::write(&path, jwt.to_string()).unwrap();
+        let zone = load_zone_document_override(&path, &node_identity)
+            .unwrap()
+            .unwrap();
+        assert_eq!(zone.id, node_identity.zone_did);
+        assert_eq!(zone.owner, node_identity.owner_did);
+
+        let stranger: Jwk = serde_json::from_str(
+            r#"{"kty":"OKP","crv":"Ed25519","x":"qJdNEtscIYwTo-I0K7iPEt_UZdBDRd4r16jdBfNR0tM"}"#,
+        )
+        .unwrap();
+        assert!(load_zone_document_override(&path, &identity(stranger)).is_err());
+        fs::write(&path, "{").unwrap();
+        assert!(load_zone_document_override(&path, &node_identity).is_err());
+        let _ = fs::remove_dir_all(&etc);
+    }
 }

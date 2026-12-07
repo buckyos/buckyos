@@ -20,7 +20,8 @@ use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use async_trait::async_trait;
 use buckyos_api::bucket_client::PutRequest;
 use buckyos_api::{
-    agent_info_key, agent_install_record_key, agent_key_path, agent_profile_key,
+    agent_info_key, agent_install_record_key, agent_key_path, agent_name_reservation_key, agent_profile_key,
+    AgentNameReservation, AGENT_NAME_RESERVATIONS_KEY,
     agent_settings_key, agent_short_name, agent_spec_key, agent_template_record_key,
     get_buckyos_api_runtime, user_app_spec_key, AgentCreateError, AgentSlot, AGENT_SLOT_KEY, AgentCreateStep, AgentId,
     AgentInstallRecord, AgentInstallState, AgentMsgTunnelSettings, AgentPermissionMode,
@@ -50,8 +51,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-const AGENT_NAME_PREFIX: &str = "services/control_panel/agent_names";
-const GATEWAY_SETTINGS_KEY: &str = "services/gateway/settings";
 const DEFAULT_TEMPLATE_APP_ID: &str = "jarvis.buckyos.bns.did";
 const AGENT_SERVICE_NAME: &str = "www";
 const AGENT_LOADER: &str = "opendan";
@@ -165,8 +164,32 @@ pub(crate) async fn get_value<T: DeserializeOwned>(kv: &dyn AgentKv, key: &str) 
     }
 }
 
+/// `key` decoded; `None`: not written. A value that cannot be read is an error.
+pub(crate) async fn get_typed<T: DeserializeOwned>(
+    kv: &dyn AgentKv,
+    key: &str,
+) -> Result<Option<T>, RPCErrors> {
+    Ok(get_json(kv, key).await?.map(|(value, _)| value))
+}
+
+/// The Agent's settings; `None`: not written.
+pub(crate) async fn load_agent_settings(
+    kv: &dyn AgentKv,
+    owner: &str,
+    agent_id: &AgentId,
+) -> Result<Option<AgentSettings>, RPCErrors> {
+    let key = agent_settings_key(owner, agent_id);
+    kv.get(&key)
+        .await?
+        .map(|(raw, _)| {
+            AgentSettings::decode(&raw)
+                .map_err(|error| RPCErrors::ReasonError(format!("`{key}`: {error}")))
+        })
+        .transpose()
+}
+
 fn reservation_key(agent_id: &AgentId) -> String {
-    format!("{AGENT_NAME_PREFIX}/{agent_id}")
+    agent_name_reservation_key(agent_id)
 }
 
 /// Adds the run slot to an Agent's reservation: `Create` fails the whole
@@ -317,7 +340,7 @@ pub(crate) struct AgentNameIndex {
 impl AgentNameIndex {
     pub(crate) async fn load(kv: &dyn AgentKv, zone: &DID) -> Result<Self, RPCErrors> {
         let users: HashSet<String> = kv.list("users").await?.into_iter().collect();
-        let mut agents: HashSet<String> = kv.list(AGENT_NAME_PREFIX).await?.into_iter().collect();
+        let mut agents: HashSet<String> = kv.list(AGENT_NAME_RESERVATIONS_KEY).await?.into_iter().collect();
         for user in &users {
             agents.extend(kv.list(&format!("users/{user}/agents")).await?);
         }
@@ -333,11 +356,10 @@ impl AgentNameIndex {
                 );
             }
         }
-        if let Some((settings, _)) = get_json::<Value>(kv, GATEWAY_SETTINGS_KEY).await? {
-            if let Some(shortcuts) = settings.get("shortcuts").and_then(Value::as_object) {
-                for name in shortcuts.keys() {
-                    hostnames.insert(name.clone(), None);
-                }
+        if let Some((raw, _)) = kv.get(buckyos_api::ZONE_GATEWAY_SETTINGS_KEY).await? {
+            let settings = buckyos_api::ZoneGatewaySettings::parse(&raw).map_err(RPCErrors::ReasonError)?;
+            for name in settings.shortcuts.into_keys() {
+                hostnames.insert(name, None);
             }
         }
         Ok(Self {
@@ -622,8 +644,8 @@ async fn template_users(kv: &dyn AgentKv, owner: &str) -> Result<Vec<TemplateUse
         if record.state == AgentInstallState::Removed {
             continue;
         }
-        let follows = get_value::<AgentSettings>(kv, &agent_settings_key(owner, &record.agent_id))
-            .await
+        let follows = load_agent_settings(kv, owner, &record.agent_id)
+            .await?
             .unwrap_or_default()
             .template_auto_update;
         let display_name = get_value::<AgentProfile>(kv, &agent_profile_key(owner, &record.agent_id))
@@ -1263,13 +1285,19 @@ fn validate_bot_token(token: &str) -> Result<(), RPCErrors> {
     }
 }
 
-/// Telegram account ids are stored bare; older writers used a `user:` prefix.
-pub(crate) fn bare_telegram_account(account_id: &str) -> &str {
+/// A stored Telegram account id: the bare user id.
+fn telegram_account(account_id: &str) -> Result<&str, RPCErrors> {
     let account_id = account_id.trim();
-    account_id
-        .strip_prefix("user:")
-        .unwrap_or(account_id)
-        .trim()
+    if account_id.starts_with("user:") {
+        return Err(RPCErrors::ReasonError(
+            buckyos_api::completed_install::pre_release_data(
+                "Telegram account of the profile",
+                account_id,
+                "a bare Telegram user id",
+            ),
+        ));
+    }
+    Ok(account_id)
 }
 
 /// Online check of a bot token; returns the bot's own Telegram id.
@@ -1571,7 +1599,9 @@ pub(crate) fn reservation_actions(
         ),
         (
             reservation_key(agent_id),
-            KVAction::Create(json!({ "owner_user_id": owner }).to_string()),
+            KVAction::Create(to_json(&AgentNameReservation {
+                owner_user_id: owner.to_string(),
+            })?),
         ),
     ]))
 }
@@ -2067,8 +2097,8 @@ async fn step_tunnel(
     version: u64,
 ) -> Result<bool, RPCErrors> {
     let settings_key = agent_settings_key(owner, &record.agent_id);
-    let mut settings = get_value::<AgentSettings>(ops.kv(), &settings_key)
-        .await
+    let mut settings = load_agent_settings(ops.kv(), owner, &record.agent_id)
+        .await?
         .unwrap_or_default();
     record.tunnel_state = AgentTunnelState::Skipped;
     if let Some(tunnel) = settings
@@ -2331,8 +2361,8 @@ async fn finish_removal(
     ]);
     // The runtime App is uninstalled and its instances stopped: the run
     // slot is free for another Agent.
-    if get_value::<AgentSlot>(ops.kv(), AGENT_SLOT_KEY)
-        .await
+    if get_typed::<AgentSlot>(ops.kv(), AGENT_SLOT_KEY)
+        .await?
         .is_some_and(|slot| slot.holds(owner, record.agent_id.as_str()))
     {
         actions.insert(AGENT_SLOT_KEY.to_string(), KVAction::Remove);
@@ -2701,15 +2731,10 @@ impl ControlPanelServer {
         include_removed: bool,
     ) -> Result<(String, AgentInstallRecord, u64), RPCErrors> {
         let not_found = || reason("agent_not_found", agent_id);
-        let owner = get_value::<Value>(kv, &reservation_key(agent_id))
-            .await
-            .and_then(|value| {
-                value
-                    .get("owner_user_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .ok_or_else(not_found)?;
+        let owner = get_typed::<AgentNameReservation>(kv, &reservation_key(agent_id))
+            .await?
+            .ok_or_else(not_found)?
+            .owner_user_id;
         if owner != principal.owner_user_id && !Self::principal_admin(principal) {
             return Err(not_found());
         }
@@ -3062,10 +3087,9 @@ impl ControlPanelServer {
             if record.state != AgentInstallState::Ready || record.runtime_task_id.is_some() {
                 continue;
             }
-            let settings =
-                get_value::<AgentSettings>(&kv, &agent_settings_key(&owner, &record.agent_id))
-                    .await
-                    .unwrap_or_default();
+            let settings = load_agent_settings(&kv, &owner, &record.agent_id)
+                .await?
+                .unwrap_or_default();
             if !settings.template_auto_update {
                 continue;
             }
@@ -3085,11 +3109,11 @@ impl ControlPanelServer {
                         }
                     }
                     Ok((AgentTemplateSource::Installed, app_id)) => {
-                        get_value::<AgentTemplateRecord>(
+                        get_typed::<AgentTemplateRecord>(
                             &kv,
                             &agent_template_record_key(&owner, &app_id),
                         )
-                        .await
+                        .await?
                         .map(|template| template.app_doc_object_id)
                     }
                     Err(_) => None,
@@ -3185,8 +3209,8 @@ impl ControlPanelServer {
         record: &AgentInstallRecord,
     ) -> Result<Value, RPCErrors> {
         let agent_id = &record.agent_id;
-        let settings = get_value::<AgentSettings>(kv, &agent_settings_key(owner, agent_id))
-            .await
+        let settings = load_agent_settings(kv, owner, agent_id)
+            .await?
             .unwrap_or_default();
         let profile = get_value::<AgentProfile>(kv, &agent_profile_key(owner, agent_id))
             .await
@@ -3234,17 +3258,19 @@ impl ControlPanelServer {
         }))
     }
 
-    async fn owner_has_telegram(kv: &dyn AgentKv, owner: &str) -> bool {
-        get_value::<UserPrivateProfile>(kv, &format!("users/{owner}/profile"))
+    async fn owner_has_telegram(kv: &dyn AgentKv, owner: &str) -> Result<bool, RPCErrors> {
+        let Some(contact) = get_value::<UserPrivateProfile>(kv, &format!("users/{owner}/profile"))
             .await
             .as_ref()
             .and_then(profile_system_contact)
-            .is_some_and(|contact| {
-                contact.bindings.iter().any(|binding| {
-                    binding.platform == TELEGRAM
-                        && !bare_telegram_account(&binding.account_id).is_empty()
-                })
-            })
+        else {
+            return Ok(false);
+        };
+        let mut found = false;
+        for binding in contact.bindings.iter().filter(|binding| binding.platform == TELEGRAM) {
+            found |= !telegram_account(&binding.account_id)?.is_empty();
+        }
+        Ok(found)
     }
 
     // ── agent.check_name ────────────────────────────────────────────────
@@ -3555,7 +3581,7 @@ impl ControlPanelServer {
             &request.template_id,
         )
         .await?;
-        if request.bot_token.is_some() && !Self::owner_has_telegram(&kv, &owner).await {
+        if request.bot_token.is_some() && !Self::owner_has_telegram(&kv, &owner).await? {
             return Err(reason(
                 "owner_identity_missing",
                 "add your Telegram account to your profile before binding a Telegram bot",
@@ -3675,7 +3701,7 @@ impl ControlPanelServer {
         let (owner, mut record, version) =
             Self::locate_agent(&kv, principal, &agent_id, false).await?;
         let settings_key = agent_settings_key(&owner, &agent_id);
-        let settings = get_value::<AgentSettings>(&kv, &settings_key).await;
+        let settings = load_agent_settings(&kv, &owner, &agent_id).await?;
         let mut actions = HashMap::new();
         if let Some(settings) = prepare_retry(
             &mut record,
@@ -3825,8 +3851,8 @@ impl ControlPanelServer {
         let kv = ZoneKv::connect().await?;
         let (owner, record, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
         let key = agent_settings_key(&owner, &agent_id);
-        let mut settings = get_value::<AgentSettings>(&kv, &key)
-            .await
+        let mut settings = load_agent_settings(&kv, &owner, &agent_id)
+            .await?
             .unwrap_or_default();
         let followed = settings.template_auto_update;
         if let Some(allow_group) = allow_group {
@@ -3939,7 +3965,7 @@ impl ControlPanelServer {
             Some(_) => {
                 let agent_id = Self::param_agent_id(&req)?;
                 let (owner, _, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
-                let settings = get_value::<AgentSettings>(&kv, &agent_settings_key(&owner, &agent_id)).await;
+                let settings = load_agent_settings(&kv, &owner, &agent_id).await?;
                 (owner, Some(agent_id), settings)
             }
             None => (principal.owner_user_id.clone(), None, None),
@@ -3947,7 +3973,7 @@ impl ControlPanelServer {
         let offers = crate::agent_runtimes::runtime_directory(&kv, &owner).await?;
         let container_available = crate::agent_runtimes::container_available(&kv).await;
         let others: Vec<_> = crate::agent_runtimes::assignments(&kv, &owner)
-            .await
+            .await?
             .into_iter()
             .filter(|(other, _)| Some(other) != agent.as_ref())
             .collect();
@@ -4065,15 +4091,15 @@ impl ControlPanelServer {
         require_own_agent_for_app(principal, &agent_id)?;
         let kv = ZoneKv::connect().await?;
         let (owner, _, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
-        if !Self::owner_has_telegram(&kv, &owner).await {
+        if !Self::owner_has_telegram(&kv, &owner).await? {
             return Err(reason(
                 "owner_identity_missing",
                 "add your Telegram account to your profile before binding a Telegram bot",
             ));
         }
         let key = agent_settings_key(&owner, &agent_id);
-        let mut settings = get_value::<AgentSettings>(&kv, &key)
-            .await
+        let mut settings = load_agent_settings(&kv, &owner, &agent_id)
+            .await?
             .unwrap_or_default();
         let bot_account_id = match settings
             .msg_tunnels
@@ -4123,8 +4149,8 @@ impl ControlPanelServer {
         let kv = ZoneKv::connect().await?;
         let (owner, _, _) = Self::locate_agent(&kv, principal, &agent_id, false).await?;
         let key = agent_settings_key(&owner, &agent_id);
-        let mut settings = get_value::<AgentSettings>(&kv, &key)
-            .await
+        let mut settings = load_agent_settings(&kv, &owner, &agent_id)
+            .await?
             .unwrap_or_default();
         let before = settings.msg_tunnels.len();
         settings
@@ -4653,7 +4679,7 @@ pub(crate) mod tests {
             &json!({}),
         );
         kv.put(
-            &format!("{AGENT_NAME_PREFIX}/pending.test.buckyos.io"),
+            &format!("{AGENT_NAME_RESERVATIONS_KEY}/pending.test.buckyos.io"),
             &json!({"owner_user_id": "bob"}),
         );
         let notes = AppId::parse("notes.publisher.bns.did").unwrap();
@@ -4693,8 +4719,8 @@ pub(crate) mod tests {
         };
         kv.put(APP_REGISTRY_KEY, &registry);
         kv.put(
-            GATEWAY_SETTINGS_KEY,
-            &json!({"shortcuts": {"files": {"type": "app"}}}),
+            buckyos_api::ZONE_GATEWAY_SETTINGS_KEY,
+            &json!({"schema": buckyos_api::ZONE_GATEWAY_SETTINGS_SCHEMA, "shortcuts": {"files": {"type": "system", "service_id": "files"}}}),
         );
         let index = AgentNameIndex::load(&kv, &zone()).await.unwrap();
         let reason_of = |name: &str| index.check(name).err().map(|conflict| conflict.reason);
@@ -4719,6 +4745,15 @@ pub(crate) mod tests {
         assert_eq!(
             index.suggest("dev_test", "alice").as_deref(),
             Some("dev-test-alice")
+        );
+        kv.put(
+            buckyos_api::ZONE_GATEWAY_SETTINGS_KEY,
+            &json!({"shortcuts": {"files": {"type": "system", "service_id": "files"}}}),
+        );
+        assert!(AgentNameIndex::load(&kv, &zone()).await.is_err());
+        kv.put(
+            buckyos_api::ZONE_GATEWAY_SETTINGS_KEY,
+            &json!({"schema": buckyos_api::ZONE_GATEWAY_SETTINGS_SCHEMA, "shortcuts": {"files": {"type": "system", "service_id": "files"}}}),
         );
 
         kv.put(
@@ -4776,8 +4811,12 @@ pub(crate) mod tests {
         let mut missing = params;
         missing.as_object_mut().unwrap().remove("idempotency_key");
         assert!(AgentCreateRequest::parse(&missing).is_err());
-        assert_eq!(bare_telegram_account(" user:42 "), "42");
-        assert_eq!(bare_telegram_account("42"), "42");
+        assert_eq!(telegram_account(" 42 ").unwrap(), "42");
+        let error = telegram_account(" user:42 ").unwrap_err().to_string();
+        assert!(
+            error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT),
+            "{error}"
+        );
     }
 
     #[test]
@@ -5043,7 +5082,7 @@ pub(crate) mod tests {
         kv.put(&agent_settings_key("alice", &jarvis), &first);
         assert!(crate::agent_runtimes::apply_update(&kv, "alice", Some(&helper), &mut second, Some(&assign(true)), None).await.unwrap());
         kv.put(&agent_settings_key("alice", &helper), &second);
-        let catalog = crate::agent_runtimes::catalog_view(&offers, &crate::agent_runtimes::assignments(&kv, "alice").await, &|_| false, true);
+        let catalog = crate::agent_runtimes::catalog_view(&offers, &crate::agent_runtimes::assignments(&kv, "alice").await.unwrap(), &|_| false, true);
         assert_eq!(
             catalog["runtimes"][0]["assigned_to"],
             json!([

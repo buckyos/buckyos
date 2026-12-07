@@ -10,25 +10,29 @@ pub enum ShortcutTarget {
     System { service_id: String },
 }
 
-// services/gateway/settings
+pub const ZONE_GATEWAY_SETTINGS_KEY: &str = "services/gateway/settings";
+pub const ZONE_GATEWAY_SETTINGS_SCHEMA: &str = "buckyos.gateway.settings.v1";
+
+/// `services/gateway/settings`: the Zone's short host names. Written at boot; a Zone without it is not one this build set up.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ZoneGatewaySettings {
+    pub schema: String,
     pub shortcuts: HashMap<String, ShortcutTarget>,
 }
 
 impl Default for ZoneGatewaySettings {
     fn default() -> Self {
         Self {
+            schema: ZONE_GATEWAY_SETTINGS_SCHEMA.to_string(),
             shortcuts: HashMap::new(),
         }
     }
 }
 
 impl ZoneGatewaySettings {
-    pub fn new() -> Self {
-        Self {
-            shortcuts: HashMap::new(),
-        }
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json(ZONE_GATEWAY_SETTINGS_KEY, raw, ZONE_GATEWAY_SETTINGS_SCHEMA)
     }
 
     pub fn get_shortcut(&self, app_instance_id: &AppInstanceId) -> Vec<String> {

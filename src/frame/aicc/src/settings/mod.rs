@@ -14,7 +14,7 @@ use buckyos_api::{
 
 mod metadata_feed;
 pub(crate) use metadata_feed::{
-    preinstalled_items, AiccFeedConsumer, FeedRuntimeInputs,
+    preinstalled_items, validate_local_metadata_dir, AiccFeedConsumer, FeedRuntimeInputs,
     LocalDirectoryLayer, RegistryCheck, SystemConfigFeedSettings, SystemConfigLayer,
     FEED_NAMESPACE,
 };
@@ -487,7 +487,7 @@ pub(crate) fn load_builtin_metadata() -> Result<Vec<MetadataFile>, SettingsError
     Ok(files)
 }
 
-async fn read_metadata_directory(
+fn read_metadata_directory(
     root: &Path,
     require_all_directories: bool,
 ) -> Result<Vec<DiskMetadataDocument>, SettingsError> {
@@ -500,7 +500,7 @@ async fn read_metadata_directory(
         ("logical-tree", CatalogKind::LogicalTree),
     ] {
         let path = root.join(directory);
-        let mut entries = match tokio::fs::read_dir(&path).await {
+        let entries = match std::fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound && !require_all_directories =>
@@ -515,12 +515,9 @@ async fn read_metadata_directory(
             }
             Err(error) => return Err(SettingsError::MetadataIo(error)),
         };
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(SettingsError::MetadataIo)?
-        {
-            let file_type = entry.file_type().await.map_err(SettingsError::MetadataIo)?;
+        for entry in entries {
+            let entry = entry.map_err(SettingsError::MetadataIo)?;
+            let file_type = entry.file_type().map_err(SettingsError::MetadataIo)?;
             let file_name = entry.file_name();
             let file_name =
                 file_name
@@ -546,9 +543,7 @@ async fn read_metadata_directory(
             documents.push(DiskMetadataDocument {
                 relative_path: format!("{directory}/{file_name}"),
                 kind,
-                contents: tokio::fs::read(entry.path())
-                    .await
-                    .map_err(SettingsError::MetadataIo)?,
+                contents: std::fs::read(entry.path()).map_err(SettingsError::MetadataIo)?,
             });
         }
     }
@@ -997,6 +992,17 @@ mod tests {
         .unwrap();
         let (second_revision, _) = loader.load().await.unwrap();
         assert_ne!(first_revision, second_revision);
+
+        validate_local_metadata_dir(&local_root).unwrap();
+        validate_local_metadata_dir(&temp.path().join("absent")).unwrap();
+        tokio::fs::write(
+            local_root.join("providers/vendor.json"),
+            br#"{"schema_version":1}"#,
+        )
+        .await
+        .unwrap();
+        assert!(loader.load().await.is_err());
+        assert!(validate_local_metadata_dir(&local_root).is_err());
     }
 
     #[test]
@@ -1064,6 +1070,8 @@ mod tests {
             .unwrap();
         use config_feed::LocalLayer;
         let error = LocalDirectoryLayer::new(temp.path()).load().await.unwrap_err();
+        assert!(error.contains("invalid metadata path"), "{error}");
+        let error = validate_local_metadata_dir(local_root.parent().unwrap()).unwrap_err();
         assert!(error.contains("invalid metadata path"), "{error}");
     }
 

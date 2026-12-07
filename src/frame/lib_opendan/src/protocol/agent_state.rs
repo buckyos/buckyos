@@ -152,21 +152,21 @@ pub struct RegistryEntry {
     pub location_rev: u64,
 }
 
+/// The kind of every perception record.
+pub const PERCEPTION_KIND: &str = "observation";
+
 /// One line of `state/perception/<sid>.jsonl` (Memory requirements A.5).
 ///
-/// Sessions write `observation` records (`ctl perceive`). The Runtime kinds
-/// (`run_digest`, `task_outcome`, `task_discarded`) are no longer written
-/// (2026-11-08): progress stays in the Task / Goal; lines of those kinds in
-/// existing files are still parsed but are neither material nor changes.
-/// After a consolidation disposes a record, cleanup keeps the line with its
-/// identity, key, source and `cleared` marker and drops the body.
+/// Sessions write `observation` records (`ctl perceive`); progress stays in
+/// the Task / Goal. After a consolidation disposes a record, cleanup keeps
+/// the line with its identity, key, source and `cleared` marker and drops
+/// the body.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PerceptionRecord {
     pub seq: u64,
     pub at_ms: u64,
     pub session_id: String,
-    /// `observation`; legacy files also hold `run_digest | task_outcome |
-    /// task_discarded`.
+    /// [`PERCEPTION_KIND`].
     pub kind: String,
     /// `session | self`.
     #[serde(default = "session_source")]
@@ -213,9 +213,6 @@ pub struct PerceptionRecord {
     /// Raw mentions and the candidates the component found for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
-    /// Synthesized later (a missing run digest), not an original observation.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub backfilled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared: Option<ClearedMarker>,
 }
@@ -266,11 +263,6 @@ impl PerceptionRecord {
         format!("{}:{}", self.session_id, self.seq)
     }
 
-    /// A legacy Runtime record (no longer written): not observed by a
-    /// Session, never material nor a change (A.9).
-    pub fn is_runtime(&self) -> bool {
-        matches!(self.kind.as_str(), "run_digest" | "task_outcome" | "task_discarded")
-    }
 }
 
 fn session_source() -> String {

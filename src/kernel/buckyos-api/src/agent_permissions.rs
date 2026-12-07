@@ -187,9 +187,9 @@ pub async fn check_agent_runtime_session(
         let settings_key = agent_settings_key(owner, &agent_id);
         client.invalidate_cache(&settings_key).await;
         let enabled = match client.get(&settings_key).await {
-            Ok(value) => serde_json::from_str::<AgentSettings>(&value.value)
-                .map(|s| s.enabled)
-                .unwrap_or(false),
+            Ok(value) => AgentSettings::decode(&value.value)
+                .map_err(|error| RPCErrors::ReasonError(format!("{settings_key}: {error}")))?
+                .enabled,
             Err(SystemConfigError::KeyNotFound(_)) => true,
             Err(error) => {
                 return Err(RPCErrors::ReasonError(format!(

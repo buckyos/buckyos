@@ -4,6 +4,18 @@ use serde::{Deserialize, Serialize};
 pub const RESOURCE_SHARES_PREFIX: &str = "services/control_panel/resource_shares";
 pub const RESOURCE_SHARE_ACCEPTANCES_PREFIX: &str =
     "services/control_panel/resource_share_acceptances";
+/// `<prefix>/<invite_id>/<digest of the DID>`: a [`ResourceShareAcceptance`] between the
+/// issuing service's `prepare` and `commit` callbacks.
+pub const RESOURCE_SHARE_PENDING_PREFIX: &str = "services/control_panel/resource_share_pending";
+/// `<prefix>/<invite_id>`: the secret control-panel calls the issuing service back with (a
+/// JSON string).
+pub const RESOURCE_SHARE_CALLBACKS_PREFIX: &str =
+    "services/control_panel/resource_share_callbacks";
+/// `<prefix>/<digest of [target, request_id]>`: [`ResourceShareRequestIndex`].
+pub const RESOURCE_SHARE_REQUESTS_PREFIX: &str = "services/control_panel/resource_share_requests";
+/// `<prefix>/<invite_id>`: [`ResourceShareRecipientEmail`].
+pub const RESOURCE_SHARE_RECIPIENTS_PREFIX: &str =
+    "services/control_panel/resource_share_recipients";
 pub const SHARE_DIRECTED_PERMISSION: &str = "sso/share/directed";
 pub const SHARE_OPEN_PERMISSION: &str = "sso/share/open";
 
@@ -69,6 +81,21 @@ pub struct ResourceShareAcceptance {
     pub accepted_at: u64,
 }
 
+/// The invitation one issue request made, so a retried request gets the same one.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ResourceShareRequestIndex {
+    pub invite_id: String,
+    pub digest: String,
+}
+
+/// The address a directed invitation was sent to, from one of the issuer's login sources.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceShareRecipientEmail {
+    pub source_id: String,
+    pub email: String,
+}
+
 pub fn valid_resource_share_id(id: &str) -> bool {
     id.strip_prefix("inv-").is_some_and(|s| {
         s.len() == 32
@@ -84,6 +111,13 @@ pub fn resource_share_key(id: &str) -> String {
 pub fn resource_share_acceptance_key(id: &str, did: &str) -> String {
     format!(
         "{RESOURCE_SHARE_ACCEPTANCES_PREFIX}/{id}/{}",
+        invite_secret_digest(did)
+    )
+}
+
+pub fn resource_share_pending_key(id: &str, did: &str) -> String {
+    format!(
+        "{RESOURCE_SHARE_PENDING_PREFIX}/{id}/{}",
         invite_secret_digest(did)
     )
 }

@@ -196,11 +196,7 @@ impl BehaviorCatalog for FsBehaviorCatalog {
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        Ok(IdentityText {
-            role,
-            self_text: String::new(),
-            i18n,
-        })
+        Ok(IdentityText { role, i18n })
     }
 
     async fn get(&self, name: &str) -> Result<Option<BehaviorConfig>> {
@@ -642,7 +638,6 @@ mod tests {
         std::fs::write(dir.path().join(ROLE_SUPPLEMENT_FILE), "Answer in Japanese.\n").unwrap();
         let with = catalog.identity().await.unwrap();
         assert_eq!(with.role, "You are Jarvis.\n\nAnswer in Japanese.");
-        assert_eq!(with.self_text, "", "self.md is not read");
         let after = catalog.revision().await.unwrap();
         assert_ne!(before, after, "the supplement is part of the catalog revision");
 

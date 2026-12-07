@@ -256,6 +256,7 @@ pub(crate) fn desired_for(entry: &ExtToolsCatalogEntry, old: Option<&ExtToolsDes
         None => None,
     };
     Some(ExtToolsDesired {
+        schema: buckyos_api::EXT_TOOLS_DESIRED_SCHEMA.to_string(),
         app_id: entry.app_id.clone(),
         version: entry.manifest.version.clone(),
         pikg_digest: entry.pikg_digest.clone(),
@@ -355,12 +356,12 @@ pub(crate) async fn desired_state_in(client: &SystemConfigClient) -> DesiredStat
     let mut state = DesiredState::default();
     for id in ids {
         let read = client.get(&ext_tools_desired_key(&id)).await.map_err(|e| e.to_string());
-        match read.and_then(|value| serde_json::from_str::<ExtToolsDesired>(&value.value).map_err(|e| e.to_string())) {
+        match read.and_then(|value| ExtToolsDesired::parse(&id, &value.value)) {
             Ok(desired) => {
                 state.records.insert(id, desired);
             }
             Err(error) => {
-                log::warn!("ext_tools: {} does not read: {error}", ext_tools_desired_key(&id));
+                log::warn!("ext_tools: {error}");
                 state.errors.insert(id, error);
             }
         }
@@ -558,6 +559,7 @@ impl ControlPanelServer {
                 writes.push((
                     gone.clone(),
                     ExtToolsDesired {
+                        schema: buckyos_api::EXT_TOOLS_DESIRED_SCHEMA.to_string(),
                         app_id: String::new(),
                         version: String::new(),
                         pikg_digest: String::new(),

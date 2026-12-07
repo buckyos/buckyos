@@ -67,9 +67,10 @@ async fn builtin_runtimes_are_created_once_and_kept() {
     assert_eq!(again[0].name, "My box");
     assert_eq!(again[0].revision, renamed.revision, "nothing changed");
     assert_eq!(state.runtimes().list().await.unwrap().len(), 2);
-    // `local` and `container` are the private runtime's former names.
-    assert_eq!(state.runtimes().lookup("local").await.unwrap().unwrap().name, "My box");
+    // `container` names the private runtime; `local`, a pre-release name, names none.
+    assert_eq!(state.runtimes().lookup("container").await.unwrap().unwrap().name, "My box");
     assert_eq!(state.runtimes().lookup("container").await.unwrap().unwrap().runtime_id, "private");
+    assert!(state.runtimes().lookup("local").await.unwrap().is_none());
 
     let stale = state
         .runtimes()
@@ -105,7 +106,7 @@ async fn builtin_runtimes_are_created_once_and_kept() {
     let mut other = added.clone();
     other.name = "else".into();
     assert!(state.runtimes().register(&other, "owner").await.is_err());
-    assert!(state.runtimes().register(&RuntimeRegister { runtime_id: "local".into(), ..added.clone() }, "owner").await.is_err());
+    assert!(state.runtimes().register(&RuntimeRegister { runtime_id: "container".into(), ..added.clone() }, "owner").await.is_err());
     // Unregistering retires the record: it stays with its history.
     let retired = state.runtimes().unregister("studio", studio.revision, "owner").await.unwrap();
     assert_eq!(retired.lifecycle, RuntimeLifecycle::Retired);
@@ -113,6 +114,28 @@ async fn builtin_runtimes_are_created_once_and_kept() {
     let kept = state.runtimes().lookup("studio").await.unwrap().unwrap();
     assert_eq!(kept.lifecycle, RuntimeLifecycle::Retired);
     assert!(kept.last_error.as_deref().unwrap().contains("retired"));
+}
+
+/// A registration of a pre-release build is refused, never written anew.
+#[tokio::test]
+async fn a_pre_release_runtime_registration_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = state(temp.path());
+    state.runtimes().ensure_builtin(&builtin(temp.path()), "host").await.unwrap();
+    let path = temp.path().join("agent/state/runtimes/private.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old["version"] = json!(4);
+    let old = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&path, &old).unwrap();
+    for e in [
+        state.runtimes().ensure_builtin(&builtin(temp.path()), "host").await.unwrap_err(),
+        state.runtimes().list().await.unwrap_err(),
+        state.runtimes().lookup("private").await.unwrap_err(),
+    ] {
+        let e = e.to_string();
+        assert!(e.contains("found version 4, expected version 5") && e.contains(libopendan::error::PRE_RELEASE_DATA_HINT), "{e}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), old);
 }
 
 /// The private runtime's check: the Agent's own commands come first, a named
@@ -218,8 +241,8 @@ async fn runtimes_over_krpc() {
     assert!(!libopendan::state::krpc::is_write("runtimes.list"));
 }
 
-/// V04: workspaces live in the private runtime (`container` / `local` still
-/// read); the host runtime cannot hold one yet and says why.
+/// V04: workspaces live in the private runtime (also named `container`);
+/// the host runtime cannot hold one yet and says why.
 #[tokio::test]
 async fn workspaces_follow_the_runtime_registry() {
     let temp = tempfile::tempdir().unwrap();
@@ -240,11 +263,14 @@ async fn workspaces_follow_the_runtime_registry() {
     };
     let a = state.workspaces().create(&create("container", "a", "a"), "u").await.unwrap();
     assert_eq!(a.location.runtime_id, "container");
-    let b = state.workspaces().create(&create("local", "b", "b"), "u").await.unwrap();
-    assert_eq!(b.location.runtime_id, "local");
+    let b = state.workspaces().create(&create("private", "b", "b"), "u").await.unwrap();
+    assert_eq!(b.location.runtime_id, "private");
     // One runtime: overlapping directories are refused across both names.
     let nested = state.workspaces().create(&create("container", "b/inner", "c"), "u").await.unwrap_err();
     assert!(nested.to_string().contains("overlapping_directory"), "{nested}");
+    // `local`, a pre-release name of the private runtime, names no runtime.
+    let local = state.workspaces().create(&create("local", "l", "l"), "u").await.unwrap_err();
+    assert!(local.to_string().contains("local"), "{local}");
     let err = state.workspaces().create(&create("host", "h", "h"), "u").await.unwrap_err();
     assert!(err.to_string().contains("runtime_unavailable") && err.to_string().contains("host"), "{err}");
     assert_eq!(

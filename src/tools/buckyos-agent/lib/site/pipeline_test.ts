@@ -255,6 +255,25 @@ Deno.test("a sync that finds nothing new makes one request and still says it che
   }
 });
 
+Deno.test("a job state of another schema is dropped and rebuilt", async () => {
+  const w = await world();
+  try {
+    w.articles([raw(w.home, 1)]);
+    await Deno.writeTextFile(
+      `${w.data}/state.json`,
+      JSON.stringify({ schema: "buckyos.site.job/0", extract: { runs: 7 }, validators: {}, lengths: [], listed: 9, rejected: {}, cleaned_at: 0 }),
+    );
+    const report = await w.sync();
+    assertEquals(report.ok, true);
+    const state = await w.local("state.json");
+    assertEquals([state.schema, state.extract, state.listed], ["buckyos.site.job/1", { runs: 1 }, 1]);
+    await w.sync();
+    assertEquals((await w.local("state.json")).extract, { runs: 2 }, "the job's own state is kept");
+  } finally {
+    await w.close();
+  }
+});
+
 Deno.test("the feed is rewritten after every 10 articles, so a long sync shows as it goes", async () => {
   const w = await world();
   try {

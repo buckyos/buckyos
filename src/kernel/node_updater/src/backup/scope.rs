@@ -36,15 +36,20 @@ pub const MACHINE: &[&str] = &[
 
 /// Caches and run state inside the exported areas. The executor's records are
 /// history owned by the executor's uid, which another computer does not have.
+/// What the model runtime deployed holds this computer's paths and processes.
 const SKIPPED: &[&str] = &[
     "local/did_docs",
     "local/app_native",
+    "local/model_runtime",
     "local/node_daemon/node_daemon.lock",
     "local/node_daemon/run.plist",
     "local/node_daemon/desktop_status.json",
     "local/node_daemon/executor",
     "local/node_daemon/root_pkg_env",
+    "local/node_daemon/finder_cache.json",
     "data/cache",
+    "data/.fsdb/archive",
+    "data/var/control-panel/oauth.sqlite",
     "data/var/cyfs_gateway/config_cache",
     "data/var/cyfs_gateway/*_saved.json",
     "data/home/*/agents/*/.cache",

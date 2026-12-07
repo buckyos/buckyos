@@ -461,8 +461,14 @@ mod test {
         assert!(init_map.contains_key("services/task-manager/spec"));
         assert!(init_map.contains_key("services/kmsg/spec"));
         assert!(init_map.contains_key("services/repo-service/spec"));
-        assert!(init_map.contains_key("services/repo-service/settings"));
-        assert!(init_map.contains_key("services/repo-service/pkg_list"));
+        for unread in [
+            "services/repo-service/settings",
+            "services/repo-service/pkg_list",
+            "services/verify-hub/settings",
+            "system/system_pkgs",
+        ] {
+            assert!(!init_map.contains_key(unread), "{unread}");
+        }
         let aicc_spec: buckyos_api::KernelServiceSpec = serde_json::from_str(
             init_map
                 .get("services/aicc/spec")
@@ -491,6 +497,11 @@ mod test {
         assert!(init_map.contains_key("services/aiworkspace/settings"));
         assert!(init_map.contains_key("services/homestation/spec"));
         assert!(init_map.contains_key("services/homestation/settings"));
+        buckyos_api::NfsServerSettings::parse(&init_map["services/nfs-server/settings"]).unwrap();
+        buckyos_api::AiWorkspaceSettings::parse(&init_map["services/aiworkspace/settings"]).unwrap();
+        buckyos_api::HomeStationSettings::parse(&init_map["services/homestation/settings"]).unwrap();
+        buckyos_api::MsgCenterSettings::parse(&init_map[buckyos_api::MSG_CENTER_SETTINGS_KEY]).unwrap();
+        buckyos_api::ZoneGatewaySettings::parse(&init_map[buckyos_api::ZONE_GATEWAY_SETTINGS_KEY]).unwrap();
         //assert!(init_map.contains_key("services/smb-service/spec"));
         assert!(init_map.contains_key(&format!("users/{}/profile", TEST_USERNAME)));
         let install_settings: buckyos_api::SystemInstallSettings = serde_json::from_str(

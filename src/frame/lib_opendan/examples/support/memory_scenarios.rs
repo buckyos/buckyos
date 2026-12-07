@@ -1355,7 +1355,7 @@ pub fn world_selection(h: &mut Host) {
     h.trace.step(
         &h.now_local(),
         "Runtime",
-        "T1 被用户放弃。Runtime 不再写 task_discarded（2026-11-08 删除）：写入口拒绝这种 kind",
+        "T1 被用户放弃。Runtime 不写 task_discarded：写入口只收 observation",
     );
     let mut discard_src = SourceRef::event(SourceType::System, "unused");
     discard_src.event_ref = None;
@@ -1372,8 +1372,8 @@ pub fn world_selection(h: &mut Host) {
     );
     h.check(
         "S45.runtime_kind_refused",
-        matches!(&refused, Err(MemoryError::Invalid(m)) if m.contains("no longer written")),
-        "the Runtime kinds are refused at the write entry; progress stays in the Task",
+        matches!(&refused, Err(MemoryError::Invalid(m)) if m.contains("unknown perception kind task_discarded")),
+        "the write entry takes observations only; progress stays in the Task",
     );
     h.trace.step(
         &h.now_local(),

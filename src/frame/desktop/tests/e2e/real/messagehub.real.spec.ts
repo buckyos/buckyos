@@ -51,7 +51,7 @@ async function login(page: Page, request: APIRequestContext, baseURL: string): P
   const refresh = String(result.refresh_token)
   const url = new URL(baseURL)
   await page.context().addCookies([{ name: 'buckyos_refresh_token', value: refresh, domain: url.hostname, path: '/', httpOnly: true, secure: false, sameSite: 'Lax' }])
-  await page.addInitScript((userInfo) => { window.localStorage.setItem('user_info', JSON.stringify(userInfo)) }, result.user_info)
+  await page.addInitScript((userInfo) => { window.localStorage.setItem('user_info', JSON.stringify({ user_name: userInfo.show_name, user_id: userInfo.user_id, user_type: userInfo.user_type })) }, result.user_info as JsonRecord)
   return String(result.session_token)
 }
 

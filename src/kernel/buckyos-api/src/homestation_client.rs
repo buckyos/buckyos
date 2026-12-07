@@ -87,9 +87,13 @@ pub fn homestation_default_rdb_instance_config() -> RdbInstanceConfig {
     }
 }
 
+pub const HOMESTATION_SETTINGS_SCHEMA: &str = "buckyos.homestation.settings.v1";
+
+/// `services/homestation/settings`, seeded by the scheduler boot builder.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct HomeStationSettings {
+    pub schema: String,
     /// Accept and index public submissions from anyone (collector role).
     pub collector: bool,
     /// Attach the `candidate` / `preferred` admission disclosure to `accepted`.
@@ -113,6 +117,7 @@ pub struct HomeStationSettings {
 impl Default for HomeStationSettings {
     fn default() -> Self {
         Self {
+            schema: HOMESTATION_SETTINGS_SCHEMA.to_string(),
             collector: false,
             disclose_admission: true,
             peers: HashMap::new(),
@@ -123,6 +128,12 @@ impl Default for HomeStationSettings {
             zone_feed_writers: None,
             zone_name: None,
         }
+    }
+}
+
+impl HomeStationSettings {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json("services/homestation/settings", raw, HOMESTATION_SETTINGS_SCHEMA)
     }
 }
 

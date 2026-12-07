@@ -199,18 +199,16 @@ impl ModelEnv {
         self.engine_locks.lock().unwrap().entry(engine_id.to_string()).or_default().clone()
     }
 
-    pub(crate) async fn settings(&self, node_id: &str) -> ModelRuntimeSettings {
+    pub(crate) async fn settings(&self, node_id: &str) -> std::result::Result<ModelRuntimeSettings, String> {
         if let Some(settings) = self.settings.lock().unwrap().clone() {
-            return settings;
+            return Ok(settings);
         }
-        let read = self.zone.get(&model_runtime_settings_key(node_id)).await.and_then(|raw| serde_json::from_str::<ModelRuntimeSettings>(&raw).ok());
-        match read {
-            Some(settings) => {
-                *self.settings.lock().unwrap() = Some(settings.clone());
-                settings
-            }
-            None => ModelRuntimeSettings::default(),
-        }
+        let Some(raw) = self.zone.get(&model_runtime_settings_key(node_id)).await else {
+            return Ok(ModelRuntimeSettings::default());
+        };
+        let settings = ModelRuntimeSettings::parse(node_id, &raw)?;
+        *self.settings.lock().unwrap() = Some(settings.clone());
+        Ok(settings)
     }
 
     fn cached_settings(&self) -> ModelRuntimeSettings {

@@ -143,9 +143,10 @@ impl DispatchDb {
         existing: &[String],
     ) -> std::result::Result<(), sqlx::Error> {
         let mismatch = |detail: String| {
-            sqlx::Error::Protocol(format!(
-                "task-dispatcher store does not match schema v{}: {}",
-                TASK_DISPATCHER_RDB_SCHEMA_VERSION, detail
+            sqlx::Error::Protocol(completed_install::pre_release_data(
+                "task-dispatcher store",
+                detail,
+                format!("schema v{TASK_DISPATCHER_RDB_SCHEMA_VERSION}"),
             ))
         };
         if existing.len() != DISPATCH_TABLES.len() {

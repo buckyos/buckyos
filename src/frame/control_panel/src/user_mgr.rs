@@ -4,49 +4,23 @@ use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{kRPC, RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use buckyos_api::{
-    get_buckyos_api_runtime, AccessDenial, DenyReason, PasswordState, ProfileLink, SchedulerClient,
-    SystemConfigClient, SystemConfigError, UserContactSettings, UserPrivateProfile, UserProfile,
+    did_binding_key, get_buckyos_api_runtime, valid_user_invite_id, AccessDenial, DenyReason,
+    DidBindingRecord, PasswordState, ProfileLink, SchedulerClient, SystemConfigClient,
+    SystemConfigError, UserContactSettings, UserInviteRecord, UserPrivateProfile, UserProfile,
     UserSettings, UserState, UserTunnelBinding, UserType, CONTROL_PANEL_SERVICE_UNIQUE_ID,
-    SCHEDULER_SERVICE_SERVICE_PORT,
+    DID_BINDING_PREFIX, SCHEDULER_SERVICE_SERVICE_PORT, USER_INVITE_PREFIX,
+    USER_INVITE_RECEIPTS_PREFIX,
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
 use jsonwebtoken::jwk::Jwk;
 use log::*;
 use name_lib::{generate_ed25519_key_pair, OwnerDocument, DID};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const USER_INVITE_PREFIX: &str = "services/control_panel/user_invites";
 const PROFILE_SYSTEM_CONTACT_KEY: &str = "system_contact";
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct UserInviteRecord {
-    invite_id: String,
-    created_by: String,
-    created_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    expires_at: Option<u64>,
-    state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    target_user_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    target_did: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    show_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    oauth_email: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    bind_existing: bool,
-    default_user_type: UserType,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    groups: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    accepted_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    accepted_user_id: Option<String>,
-}
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -452,29 +426,6 @@ async fn require_unmapped_native_did(kv: &dyn AgentKv, did: &DID) -> Result<(), 
     Ok(())
 }
 
-const DID_BINDING_PREFIX: &str = "services/control_panel/did_bindings";
-
-/// A DID of another Zone an administrator bound to an account of this Zone (UserType.md §3.1,
-/// `user.did_binding.add` / `user.create` with `bound_did`): that Zone still proves the DID with
-/// its own device's signature, and verify-hub then signs it in as the account (for now only to
-/// AICC, the cross-Zone target `aicc`). The login mapping itself is the
-/// `native_login_binding_key(did)` record; this one keeps the DID so the binding can be listed
-/// and removed. Unlike an invitation, nothing requires the DID's OwnerDocument to name this Zone.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct DidBindingRecord {
-    did: String,
-    user_id: String,
-    created_by: String,
-    created_at: u64,
-}
-
-/// `services/control_panel/did_bindings/<sha256(did)>`, the same digest as the login mapping.
-fn did_binding_key(did: &str) -> String {
-    let login_key = buckyos_api::native_login_binding_key(did);
-    let digest = login_key.rsplit('/').next().unwrap_or_default();
-    format!("{DID_BINDING_PREFIX}/{digest}")
-}
-
 /// A native DID an administrator may bind; an OAuth identity this Zone synthesizes is bound
 /// through its login source instead.
 fn bindable_did(settings: &buckyos_api::SsoSettings, raw: &str) -> Result<DID, RPCErrors> {
@@ -593,12 +544,7 @@ async fn verified_owner_document(did: &DID) -> Result<OwnerDocument, RPCErrors> 
 }
 
 fn invite_key(id: &str) -> Result<String, RPCErrors> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if !valid_user_invite_id(id) {
         return Err(RPCErrors::ParseRequestError("invalid invite_id".into()));
     }
     Ok(format!("{USER_INVITE_PREFIX}/{id}"))
@@ -721,10 +667,7 @@ async fn finish_invitation(
     invite.accepted_at = Some(now);
     invite.accepted_user_id = Some(user_id.clone());
     actions.insert(
-        format!(
-            "services/control_panel/user_invite_receipts/{}",
-            invite.invite_id
-        ),
+        format!("{USER_INVITE_RECEIPTS_PREFIX}/{}", invite.invite_id),
         KVAction::Create(to_json(&user_id)?),
     );
     actions.insert(path, KVAction::Update(to_json(&invite)?));
@@ -1641,13 +1584,15 @@ impl ControlPanelServer {
         require_self_or_admin(principal, &target)?;
 
         let platform = Self::require_param_str(&req, "platform")?;
-        let mut account_id = Self::require_param_str(&req, "account_id")?;
-        if platform == "telegram" {
-            account_id = crate::agent_mgr::bare_telegram_account(&account_id).to_string();
-        }
+        let account_id = Self::require_param_str(&req, "account_id")?;
         if account_id.trim().is_empty() {
             return Err(RPCErrors::ParseRequestError(
                 "account_id cannot be empty".to_string(),
+            ));
+        }
+        if platform == "telegram" && account_id.trim().starts_with("user:") {
+            return Err(RPCErrors::ParseRequestError(
+                "a Telegram account_id is the bare Telegram user id".to_string(),
             ));
         }
         let display_id = Self::param_str(&req, "display_id");
@@ -1963,7 +1908,7 @@ impl ControlPanelServer {
                 sources.entry(did.clone()).or_default().push(source.clone());
                 if let Some((recipient, _)) = get_json::<Value>(
                     &kv,
-                    &format!("services/control_panel/resource_share_recipients/{id}"),
+                    &format!("{}/{id}", buckyos_api::RESOURCE_SHARE_RECIPIENTS_PREFIX),
                 )
                 .await?
                 {

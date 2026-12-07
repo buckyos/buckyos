@@ -155,9 +155,10 @@ impl SessionRuns {
             .read_record(run_id)
             .map_err(|e| blocked(format!("run record unusable: {e}")))?;
         if record.version != agent_tool::xllm::RUN_RECORD_VERSION {
-            return Err(blocked(format!(
-                "run record version {} is not supported",
-                record.version
+            return Err(blocked(crate::error::pre_release_message(
+                format!("run record {run_id}"),
+                format!("version {}", record.version),
+                agent_tool::xllm::RUN_RECORD_VERSION,
             )));
         }
         let snapshot = match record.latest_snapshot_idx {
@@ -170,9 +171,10 @@ impl SessionRuns {
         };
         if let Some(s) = &snapshot {
             if s.state.snapshot_version != llm_context::SNAPSHOT_FORMAT_VERSION {
-                return Err(blocked(format!(
-                    "snapshot format version {} is not supported",
-                    s.state.snapshot_version
+                return Err(blocked(crate::error::pre_release_message(
+                    format!("snapshot of run {run_id}"),
+                    format!("format version {}", s.state.snapshot_version),
+                    llm_context::SNAPSHOT_FORMAT_VERSION,
                 )));
             }
         }

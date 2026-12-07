@@ -110,7 +110,11 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 
 ### 6. 返回值与历史兼容
 
-**ver0 是基线。** 第一个公开发布的版本记为 ver0，`readers.toml` 在 ver0 登记的格式就是 Node Updater 支持的最早格式。ver0 之前的构建（内部测试、开发环境）写下的数据不算历史版本：`node_updater` 不转换，返回 `unsupported_schema`，用户需要卸载旧版本再安装正式发布版。ver0 的 `node_updater` 里没有任何转换，reader 只校验，也不会向用户提问。从 ver0 之后的第一个版本起，reader 按实际发布过的 schema 补充读取和转换。下表是 `node_updater` 返回给安装程序的结果。
+**ver0 是基线。** 第一个公开发布的版本 0.7.0（beta2.2）记为 ver0，`readers.toml` 在 ver0 登记的格式就是 Node Updater 支持的最早格式。ver0 之前的构建（内部测试、开发环境）写下的数据不算历史版本：`node_updater` 不转换，返回 `unsupported_schema`，用户需要卸载旧版本再安装正式发布版。ver0 的 `node_updater` 里没有任何转换，reader 只校验，也不会向用户提问。从 ver0 之后的第一个版本起，reader 按实际发布过的 schema 补充读取和转换。
+
+**整个安装是否早于 ver0** 不靠逐个格式判断：ver0 起 `system/buckyos_info` 的 `schema_version` 是 2（之前的构建写 1）。已激活的 Zone 没有这条记录或版本不是 2，kernel-config reader 在读其他模块的数据之前就返回 `unsupported_schema`，所以开发期写下的、结构上看不出差别的数据（比如同一个版本号下后加的字段）也会被拒绝。未激活的节点没有 system-config，只校验节点本地的文件。
+
+下表是 `node_updater` 返回给安装程序的结果。
 
 | 迁移结果 | 返回信息 | 安装程序的动作 |
 | --- | --- | --- |
@@ -149,7 +153,7 @@ BuckyOS 发布新版 SDK 时，默认向下兼容。例如，基于 SDK 100 开�
 
 备份不加密，是普通文件夹，可以交给别的工具继续处理：恢复不依赖其中文件的权限、属主和时间，逐个文件按摘要核对。
 
-**范围**（`backup/scope.rs`）。顶层取 `data/`、`storage/`、`var/`、`bin/applist.json`、`local/`、`etc/`、安全目录。不取：程序文件（构建时从 `bucky_project.yaml` 的 `apps.buckyos.modules` 生成）；这台电脑和这次安装的文件（`etc/machine.json`、`product.json`、`product-profiles/`、`desktop_runtime.json`、`container-runtime`、`cyfs_gateway/`、`devenv.json`、安装与恢复记录、`local/node_daemon/com.buckyos.runtime.plist`、`paios_images_state.json`）；缓存和运行状态（`data/cache/`、`local/did_docs/`、`local/app_native/`、执行器记录 `local/node_daemon/executor/`、`root_pkg_env/`、`node_daemon.lock`、`run.plist`、`desktop_status.json`、网关的 `config_cache` 与 `*_saved.json`、各 AgentRoot 的 `.cache/`、`etc/cross_zone_socks*.json`、SQLite 的 `-shm`）。`storage/named_store.json` 指到 `<root>` 外的 store 放进 `payload/storage/<store_id>/`，导入时改成相对路径。应用实例卷不导出，由 node_daemon 重新部署。
+**范围**（`backup/scope.rs`）。顶层取 `data/`、`storage/`、`var/`、`bin/applist.json`、`local/`、`etc/`、安全目录。不取：程序文件（构建时从 `bucky_project.yaml` 的 `apps.buckyos.modules` 生成）；这台电脑和这次安装的文件（`etc/machine.json`、`product.json`、`product-profiles/`、`desktop_runtime.json`、`container-runtime`、`cyfs_gateway/`、`devenv.json`、安装与恢复记录、`local/node_daemon/com.buckyos.runtime.plist`、`paios_images_state.json`）；缓存和运行状态（`data/cache/`、`local/did_docs/`、`local/app_native/`、执行器记录 `local/node_daemon/executor/`、本地模型的部署与进程记录 `local/model_runtime/`、`local/node_daemon/finder_cache.json`、压缩包浏览的解压缓存 `data/.fsdb/archive/`、在途登录 `data/var/control-panel/oauth.sqlite`、`root_pkg_env/`、`node_daemon.lock`、`run.plist`、`desktop_status.json`、网关的 `config_cache` 与 `*_saved.json`、各 AgentRoot 的 `.cache/`、`etc/cross_zone_socks*.json`、SQLite 的 `-shm`）。`storage/named_store.json` 指到 `<root>` 外的 store 放进 `payload/storage/<store_id>/`，导入时改成相对路径。应用实例卷不导出，由 node_daemon 重新部署。
 
 **导出。** 取锁 → 停服或确认已停（只看本安装：可执行文件在 `<root>` 下的进程、挂载了 `<root>` 的容器）→ 用本版本的 reader 校验一遍（`readers::prepare`，结果丢弃）→ 遍历范围，每个名字按 [path_usage.md](../../doc/path_usage.md) 的文件名规则 R1–R7 检查（不合规返回 `unportable_names`）→ 查空间和文件系统（FAT32 放不下 4 GiB 的文件）→ 边读边算摘要复制，记下每个源文件的大小和 mtime → 离线生成验收清单 → 回读校验 → 确认服务一直没起来、源数据没变（否则 `source_changed`）→ 写 `backup.json` → 对新备份自检。中途重启、取消、有人启动了服务，都没有 `backup.json`，从头再导；不拦 BuckyOS 启动。`--dry-run` 只做取锁和遍历，不要求停服。`--no-validate` 跳过校验和名字检查，清单记 `validated: false`。Linux 上要以 root 运行（数据区里有 root 的 0700 目录）。
 

@@ -244,7 +244,6 @@ impl Memory {
         let mut perceptions: Vec<MemoryEntry> = self
             .load_perceptions(None)?
             .iter()
-            .filter(|r| !r.is_runtime())
             .map(|r| perception_entry(&view, r))
             .collect();
         order(&mut perceptions);

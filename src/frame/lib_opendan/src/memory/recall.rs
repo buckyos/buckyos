@@ -210,9 +210,6 @@ pub(super) fn perception_topic_hit(
     r: &PerceptionRecord,
     topic: &TopicScope,
 ) -> Option<Vec<String>> {
-    if r.is_runtime() {
-        return None;
-    }
     let scope = r.scope.as_ref()?;
     let q = topic.query_scope();
     if !scope.matches(&q) {
@@ -489,7 +486,7 @@ impl Memory {
         let mut perceptions = Vec::new();
         let mut clarifications = Vec::new();
         for r in &pending {
-            if r.is_runtime() || !record_visible(r, caller) {
+            if !record_visible(r, caller) {
                 continue;
             }
             if r.scope.as_ref().is_some_and(|s| s.matches(&q_scope)) {

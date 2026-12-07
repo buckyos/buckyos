@@ -8,8 +8,6 @@
 pub const STORAGE_SCHEMA_VERSION: u32 = 7;
 pub const LOCAL_SCHEMA_VERSION: u32 = 1;
 
-pub const RECORD_ORDER_INDEX: &str = "CREATE INDEX IF NOT EXISTS table_records_created ON table_records(source_id, created_seq, record_id) WHERE deleted_seq IS NULL";
-
 /// The document database: the working form of one portable Workspace.
 pub const DOC_DDL: &str = r#"
 CREATE TABLE workspace_meta (
@@ -84,6 +82,7 @@ CREATE TABLE table_records (
   deleted_seq INTEGER,
   PRIMARY KEY (source_id, record_id)
 ) WITHOUT ROWID;
+CREATE INDEX table_records_created ON table_records(source_id, created_seq, record_id) WHERE deleted_seq IS NULL;
 
 CREATE TABLE richtext_states (
   entity_id      TEXT PRIMARY KEY REFERENCES entities(entity_id),
@@ -262,13 +261,8 @@ CREATE TABLE staged_assets (
   bucket_key TEXT NOT NULL,
   bucket_version INTEGER NOT NULL
 ) WITHOUT ROWID;
-"#;
 
-/// Tables of `local.sqlite` that came after the first format: made on every open. The permission tables (权限需求 §4.3,
-/// R2–R8, R19, R28) replaced `grants`; an old `grants` table and an entry table of the template form are dropped when
-/// opened, not migrated.
-pub const LOCAL_ADDED_DDL: &str = r#"
-CREATE TABLE IF NOT EXISTS acl_entries (
+CREATE TABLE acl_entries (
   subject         TEXT NOT NULL,
   scope_entity_id TEXT NOT NULL DEFAULT '',
   allow           INTEGER NOT NULL DEFAULT 0,
@@ -277,9 +271,9 @@ CREATE TABLE IF NOT EXISTS acl_entries (
   updated_at      TEXT NOT NULL,
   PRIMARY KEY (subject, scope_entity_id)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS acl_entries_scope ON acl_entries(scope_entity_id);
+CREATE INDEX acl_entries_scope ON acl_entries(scope_entity_id);
 
-CREATE TABLE IF NOT EXISTS acl_groups (
+CREATE TABLE acl_groups (
   group_id    TEXT PRIMARY KEY,
   title       TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
@@ -287,7 +281,7 @@ CREATE TABLE IF NOT EXISTS acl_groups (
   created_at  TEXT NOT NULL
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS acl_members (
+CREATE TABLE acl_members (
   group_id  TEXT NOT NULL,
   member    TEXT NOT NULL,
   via_entry TEXT,
@@ -296,7 +290,7 @@ CREATE TABLE IF NOT EXISTS acl_members (
   PRIMARY KEY (group_id, member)
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS acl_macro_bindings (
+CREATE TABLE acl_macro_bindings (
   wish_id  TEXT PRIMARY KEY,
   group_id TEXT NOT NULL,
   mode     TEXT NOT NULL,
@@ -304,7 +298,7 @@ CREATE TABLE IF NOT EXISTS acl_macro_bindings (
   set_at   TEXT NOT NULL
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS acl_audit (
+CREATE TABLE acl_audit (
   seq         INTEGER PRIMARY KEY AUTOINCREMENT,
   at          TEXT NOT NULL,
   actor       TEXT NOT NULL,
@@ -315,19 +309,19 @@ CREATE TABLE IF NOT EXISTS acl_audit (
   after_json  TEXT
 );
 
-CREATE TABLE IF NOT EXISTS publication_reads (
+CREATE TABLE publication_reads (
   entity_id    TEXT PRIMARY KEY,
   reads        INTEGER NOT NULL DEFAULT 0,
   last_read_at TEXT
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS publication_versions (
+CREATE TABLE publication_versions (
   content_root TEXT PRIMARY KEY,
   entity_id    TEXT NOT NULL,
   created_at   TEXT NOT NULL
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS share_entries (
+CREATE TABLE share_entries (
   entry_id   TEXT PRIMARY KEY,
   group_id   TEXT NOT NULL,
   methods    INTEGER NOT NULL,
@@ -338,7 +332,7 @@ CREATE TABLE IF NOT EXISTS share_entries (
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS staged_commits (
+CREATE TABLE staged_commits (
   principal  TEXT NOT NULL,
   idem_key   TEXT NOT NULL,
   part       INTEGER NOT NULL,
@@ -347,5 +341,15 @@ CREATE TABLE IF NOT EXISTS staged_commits (
   digest     TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   PRIMARY KEY (principal, idem_key, part)
+) WITHOUT ROWID;
+
+CREATE TABLE registered_entries (
+  entry_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, creator TEXT NOT NULL,
+  request TEXT NOT NULL, secret TEXT NOT NULL, share_url TEXT,
+  UNIQUE(creator, request_id)
+) WITHOUT ROWID;
+CREATE TABLE entry_acceptances (
+  entry_id TEXT NOT NULL, member TEXT NOT NULL, reserved_until INTEGER NOT NULL, committed INTEGER NOT NULL,
+  PRIMARY KEY(entry_id, member)
 ) WITHOUT ROWID;
 "#;

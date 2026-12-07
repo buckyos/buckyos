@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const APP_REGISTRY_SCHEMA_VERSION: u32 = 1;
 pub const AGENT_SPEC_SCHEMA_VERSION: u32 = 1;
 pub const NODE_EXECUTION_SPEC_SCHEMA_VERSION: u32 = 1;
+pub const AGENT_SETTINGS_SCHEMA_VERSION: u32 = 1;
 pub const APP_REGISTRY_KEY: &str = "system/app_registry";
 pub const ZONE_OWNER_USER_ID_KEY: &str = "system/zone_owner_user_id";
 pub const MAX_ALLOCATABLE_APP_INDEX: u16 = 3470;
@@ -510,7 +511,7 @@ pub const HOST_RUNTIME_ID: &str = "host";
 pub const CONTAINER_RUNTIME_ID: &str = "container";
 /// The Agent's private runtime: the environment its Agent Service runs in
 /// (its container, or the host process when it runs natively). Always
-/// present and usable; `container` and `local` are its former names.
+/// present and usable. The Agent's settings still name it `container`.
 pub const PRIVATE_RUNTIME_ID: &str = "private";
 
 /// Where an execution runtime of an Agent actually runs; resolved when the
@@ -569,7 +570,10 @@ impl RuntimeBaseline {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentSettings {
+    /// [`AGENT_SETTINGS_SCHEMA_VERSION`]; read stored settings with [`AgentSettings::decode`].
+    pub schema_version: u32,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_true")]
@@ -624,6 +628,7 @@ pub struct AgentSettings {
 /// `media.understand`, and whether every input goes through it, even one the
 /// model takes as it is (notepads/llm-understand-media-upgrade-todo.md U7).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MediaUnderstandSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<String>,
@@ -640,6 +645,7 @@ impl MediaUnderstandSettings {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
+            schema_version: AGENT_SETTINGS_SCHEMA_VERSION,
             enabled: true,
             auto_start: true,
             allow_other_users: false,
@@ -666,6 +672,7 @@ pub const MAX_GROUP_CONTEXT: u32 = 200;
 /// What starts a turn of an Agent in a group and what it reads. Read again
 /// for every group message.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroupChatSettings {
     /// Conditions, any one of which lets a message start a turn:
     /// `{"type"?: "message", "who": "owner" | "everyone" | [member DIDs],
@@ -690,6 +697,27 @@ impl GroupChatSettings {
 }
 
 impl AgentSettings {
+    /// Stored settings (`users/<owner>/agents/<agent_id>/settings`). Another
+    /// `schema_version`, or none, is a pre-release build's.
+    pub fn decode(raw: &str) -> Result<Self, String> {
+        Self::decode_value(
+            serde_json::from_str(raw).map_err(|error| format!("invalid Agent settings: {error}"))?,
+        )
+    }
+
+    /// [`AgentSettings::decode`] of a JSON value.
+    pub fn decode_value(value: serde_json::Value) -> Result<Self, String> {
+        let found = value.get("schema_version");
+        if found.and_then(serde_json::Value::as_u64) != Some(AGENT_SETTINGS_SCHEMA_VERSION.into()) {
+            return Err(crate::completed_install::pre_release_data(
+                "Agent settings",
+                found.map_or_else(|| "no schema_version".to_string(), |v| format!("schema_version {v}")),
+                format!("schema_version {AGENT_SETTINGS_SCHEMA_VERSION}"),
+            ));
+        }
+        serde_json::from_value(value).map_err(|error| format!("invalid Agent settings: {error}"))
+    }
+
     /// Whether the Agent publishes to its HomeStation on its own.
     pub fn shares_results(&self) -> bool {
         self.enabled && self.homestation && self.auto_share_results
@@ -794,15 +822,18 @@ pub fn native_agent_node(
     if crate::ProductProfile::from_system_config(input).map_or(true, |p| p.container_enabled()) {
         return None;
     }
-    let zone_owner = input.get(ZONE_OWNER_USER_ID_KEY).map(|raw| {
-        serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.trim().trim_matches('"').to_string())
-    })?;
+    let zone_owner = crate::validate_zone_owner_user_id(input.get(ZONE_OWNER_USER_ID_KEY)?).ok()?;
     if zone_owner != owner_user_id {
         return None;
     }
     let agent_id = AgentId::parse(app_id.as_str()).ok()?;
-    let settings: AgentSettings =
-        serde_json::from_str(input.get(&agent_settings_key(owner_user_id, &agent_id))?).ok()?;
+    let settings = match AgentSettings::decode(input.get(&agent_settings_key(owner_user_id, &agent_id))?) {
+        Ok(settings) => settings,
+        Err(error) => {
+            log::warn!("Agent {agent_id} of {owner_user_id} is not run natively: {error}");
+            return None;
+        }
+    };
     let runtime = settings.runtimes.get(settings.effective_default_runtime())?;
     let AgentRuntimeTarget::Node { node_id, .. } = &runtime.target else {
         return None;
@@ -973,6 +1004,24 @@ mod tests {
         assert_eq!(native_agent_node(&input(disabled.clone(), true), "devtest", &app), None, "host switched off");
         disabled.runtimes.remove(HOST_RUNTIME_ID);
         assert!(disabled.validate_runtimes().is_err(), "the default names a runtime the Agent has");
+    }
+
+    #[test]
+    fn agent_settings_carry_their_schema_version() {
+        let stored = serde_json::to_string(&AgentSettings::default()).unwrap();
+        assert!(stored.contains(r#""schema_version":1"#), "{stored}");
+        assert_eq!(AgentSettings::decode(&stored).unwrap(), AgentSettings::default());
+        for (raw, found) in [
+            (r#"{"enabled":true}"#, "found no schema_version"),
+            (r#"{"schema_version":2}"#, "found schema_version 2"),
+        ] {
+            let error = AgentSettings::decode(raw).unwrap_err();
+            assert!(error.contains(found) && error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+        }
+        let error = AgentSettings::decode(r#"{"schema_version":1,"enabled":true,"sync_secret":{}}"#).unwrap_err();
+        assert!(error.contains("unknown field"), "{error}");
+        assert!(AgentSettings::decode(r#"{"schema_version":1,"group_chat":{"context":5}}"#).is_err());
+        assert!(AgentSettings::decode(r#"{"schema_version":1}"#).unwrap().enabled);
     }
 
     fn reserved() -> BTreeSet<String> {

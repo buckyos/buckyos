@@ -141,12 +141,10 @@ pub fn named_store(ctx: &mut Convert<'_>) -> Result<()> {
     let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
     if let Some(stores) = config["stores"].as_array_mut() {
         for store in stores {
-            for key in ["path", "base_dir", "root_path", "store_path"] {
-                let Some(p) = store[key].as_str() else { continue };
-                if let Some(r) = ctx.manifest.relocated.iter().find(|r| r.original == p) {
-                    let rel = r.payload.trim_start_matches("storage/");
-                    store[key] = format!("./{rel}").into();
-                }
+            let Some(p) = store["path"].as_str() else { continue };
+            if let Some(r) = ctx.manifest.relocated.iter().find(|r| r.original == p) {
+                let rel = r.payload.trim_start_matches("storage/");
+                store["path"] = format!("./{rel}").into();
             }
         }
     }

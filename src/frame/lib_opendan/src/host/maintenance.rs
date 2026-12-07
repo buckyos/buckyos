@@ -31,17 +31,15 @@ use crate::memory::{Memory, MemoryConfig, MemoryError, PendingWork};
 use crate::protocol::*;
 use crate::skills::SkillFile;
 use crate::state::{
-    GoalCaller, GoalCheckChange, GoalCreate, GoalReopen, GoalRestart, GoalRevise, GoalStatusChange, GoalStore,
+    GoalCaller, GoalCheckChange, GoalCreate, GoalReopen, GoalRevise, GoalStatusChange, GoalStore,
 };
 
 /// Check timetable of the self improvement Goal (30 minutes).
 pub const SELF_IMPROVE_SLOT_SECS: u64 = 1800;
 /// Its package check script (relative to the AgentRoot).
 pub const SELF_IMPROVE_CHECK: &str = "goal_checks/self_improve.ts";
-/// What was built in before it (`extensions.opendan.builtin`): the Goal that
-/// consolidated Memory becomes the self improvement Goal, one for the manuals
-/// is merged into it.
-const FORMER: [&str; 2] = ["memory_maintenance", "skill_crystallize"];
+/// The built-in Goals (`extensions.opendan.builtin`) this host seeds.
+const BUILTINS: [&str; 2] = [BUILTIN_SELF_IMPROVE, BUILTIN_HOMESTATION];
 
 /// Goal skills the self improvement Goal starts with: one per duty, and how it keeps itself cheap.
 pub const SELF_IMPROVE_SKILLS: [&str; 4] = ["self_improve_memory", "self_improve_manuals", "self_improve_tools", "goal_upkeep"];
@@ -89,15 +87,12 @@ fn package_check(agent_root: Option<&Path>, rel: &str) -> Option<String> {
 }
 
 /// Give a built-in Goal its package check script: when it has none, or still
-/// runs an older package version (one it changed itself is kept, unless it
-/// `became` this Goal: the script of another duty would never name these),
-/// with the timetable `every_secs`.
+/// runs an older package version (one it changed itself is kept).
 pub async fn sync_package_check(
     goals: &dyn GoalStore,
     goal: GoalDefinition,
     agent_root: Option<&Path>,
     rel: &str,
-    became: Option<u64>,
     caller: &GoalCaller,
 ) -> Result<GoalDefinition> {
     let Some(script) = package_check(agent_root, rel) else {
@@ -107,7 +102,7 @@ pub async fn sync_package_check(
     let current = goal.schedule.check.as_ref();
     let replace = match current {
         None => true,
-        Some(c) => (became.is_some() || c.source.starts_with("package:")) && c.sha256 != digest,
+        Some(c) => c.source.starts_with("package:") && c.sha256 != digest,
     };
     if !replace {
         return Ok(goal);
@@ -118,7 +113,6 @@ pub async fn sync_package_check(
             &GoalCheckChange {
                 script: Some(script),
                 package: Some(rel.to_string()),
-                every_secs: became,
                 reason: Some(format!("check script of the agent package ({rel})")),
                 ..Default::default()
             },
@@ -128,29 +122,29 @@ pub async fn sync_package_check(
 }
 
 /// Seed the self improvement Goal (switched on in `agent.toml`) once per Agent: the deterministic key makes a repeat
-/// return the same Goal. An agent that had the built-in Goals before it keeps the one that consolidated Memory (with
-/// its receipts), rewritten to this policy with a fresh context — its behavior is gone — and the package's check, and
-/// the other is archived. What the owner set stays: status, token budgets, intervals.
+/// return the same Goal. A built-in Goal this host does not seed was made by a pre-release build: refused. A higher
+/// [`SELF_IMPROVE_POLICY_VERSION`] revises the definition; what the owner set stays: status, token budgets, intervals.
 pub async fn seed_self_improve(goals: &dyn GoalStore, agent_did: &str, agent_root: Option<&Path>) -> Result<GoalDefinition> {
     let caller = GoalCaller::owner(agent_did);
     let policy = self_improve_create(agent_did);
     let all = goals.list().await?;
-    let kept = std::iter::once(BUILTIN_SELF_IMPROVE)
-        .chain(FORMER)
-        .find_map(|name| all.iter().find(|g| g.is_builtin(name) && (name == BUILTIN_SELF_IMPROVE || g.status.is_live())));
-    let mut goal = match kept {
-        Some(g) => g.clone(),
+    for g in &all {
+        if let Some(name) = g.opendan().and_then(|e| e.builtin).filter(|n| !BUILTINS.contains(&n.as_str())) {
+            return Err(OpenDanError::pre_release(
+                format!("goal {}", g.goal_id),
+                format!("built-in `{name}`"),
+                BUILTINS.join(" | "),
+            ));
+        }
+    }
+    let mut goal = match all.into_iter().find(|g| g.is_builtin(BUILTIN_SELF_IMPROVE)) {
+        Some(g) => g,
         None => goals.create(&policy, &caller).await?,
     };
-    let before = goal.opendan().unwrap_or_default();
-    let became = (!before.is_builtin(BUILTIN_SELF_IMPROVE)).then_some(SELF_IMPROVE_SLOT_SECS);
-    // Before the marker changes: what is not finished is done again.
-    goal = sync_package_check(goals, goal, agent_root, SELF_IMPROVE_CHECK, became, &caller).await?;
-    if !before.is_builtin(BUILTIN_SELF_IMPROVE) || before.policy_version < SELF_IMPROVE_POLICY_VERSION {
+    goal = sync_package_check(goals, goal, agent_root, SELF_IMPROVE_CHECK, &caller).await?;
+    if goal.opendan().unwrap_or_default().policy_version < SELF_IMPROVE_POLICY_VERSION {
         let mut ext = goal.extensions.clone();
         ext.extend(policy.extensions.clone());
-        let mut budget = goal.budget.clone();
-        budget.period.max_works = policy.budget.period.max_works;
         goal = goals
             .revise(
                 &goal.goal_id,
@@ -163,26 +157,12 @@ pub async fn seed_self_improve(goals: &dyn GoalStore, agent_did: &str, agent_roo
                     distance_evaluation: Some(policy.distance_evaluation.clone()),
                     constraints: Some(policy.constraints.clone()),
                     initial_skills: Some(policy.initial_skills.clone()),
-                    budget: Some(budget),
-                    behavior: Some(crate::goal::GOAL_CLASS.to_string()),
                     extensions: Some(ext),
                     ..Default::default()
                 },
                 &caller,
             )
             .await?;
-        if goal.status.is_live() {
-            let restart = GoalRestart { reason: "self improvement takes over".into(), carry_state: false };
-            goal = goals.restart(&goal.goal_id, &restart, &caller).await?;
-        }
-    }
-    for g in all.iter().filter(|g| g.goal_id != goal.goal_id && g.status.is_live() && FORMER.iter().any(|n| g.is_builtin(n))) {
-        let merged = GoalStatusChange {
-            status: GoalStatus::Archived,
-            reason: Some(format!("merged into self improvement ({})", goal.goal_id)),
-            evidence: None,
-        };
-        goals.set_status(&g.goal_id, &merged, &caller).await?;
     }
     Ok(goal)
 }
@@ -329,7 +309,7 @@ pub async fn seed_homestation(goals: &dyn GoalStore, agent_did: &str, agent_root
     if !goal.status.is_live() {
         return Ok(goal);
     }
-    goal = sync_package_check(goals, goal, agent_root, HOMESTATION_CHECK, None, &caller).await?;
+    goal = sync_package_check(goals, goal, agent_root, HOMESTATION_CHECK, &caller).await?;
     if goal.opendan().unwrap_or_default().policy_version < HOMESTATION_POLICY_VERSION {
         let mut ext = goal.extensions.clone();
         ext.extend(policy.extensions.clone());

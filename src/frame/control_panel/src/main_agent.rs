@@ -4,22 +4,16 @@
 //! while its install record is neither removed nor failed. The main Agent is read-write and is not deleted
 //! (notepads/personal-agent-main-agent-home-ui-todo.md A1, A2).
 
-use crate::agent_mgr::{get_value, list_records, reason, AgentKv, ZoneKv};
+use crate::agent_mgr::{get_typed, get_value, list_records, reason, AgentKv, ZoneKv};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
     agent_spec_key, user_main_agent_key, AgentId, AgentInstallRecord, AgentInstallState, AgentPermissionMode,
-    AgentSpec, AuthTarget, MainAgentView, TokenPrincipalKind,
+    AgentSpec, AuthTarget, MainAgentChoice, MainAgentView, TokenPrincipalKind,
 };
 use buckyos_kit::KVAction;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-#[derive(Serialize, Deserialize)]
-struct Chosen {
-    agent_id: String,
-}
 
 fn counts(record: &AgentInstallRecord) -> bool {
     !matches!(record.state, AgentInstallState::Removed | AgentInstallState::Failed)
@@ -52,7 +46,7 @@ async fn read_write(kv: &dyn AgentKv, user_id: &str, record: &AgentInstallRecord
 
 pub(crate) async fn main_agent_of(kv: &dyn AgentKv, user_id: &str) -> Result<MainAgentView, RPCErrors> {
     let mut agents = agents_of(kv, user_id).await?;
-    if let Some(chosen) = get_value::<Chosen>(kv, &user_main_agent_key(user_id)).await {
+    if let Some(chosen) = get_typed::<MainAgentChoice>(kv, &user_main_agent_key(user_id)).await? {
         if let Some(record) = agents.iter().find(|r| r.agent_id.as_str() == chosen.agent_id) {
             return Ok(view(record, true));
         }
@@ -118,7 +112,7 @@ pub(crate) async fn set_main_agent(
             if !read_write(kv, user_id, record).await {
                 return Err(reason("main_agent_read_only", format!("{agent_id} is read-only: the main Agent is read-write")));
             }
-            let raw = serde_json::to_string(&Chosen { agent_id: agent_id.to_string() })
+            let raw = serde_json::to_string(&MainAgentChoice { agent_id: agent_id.to_string() })
                 .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
             KVAction::Update(raw)
         }
@@ -325,6 +319,8 @@ mod tests {
         assert_eq!((main.agent_id.as_deref(), main.explicit), (Some(a.as_str()), false));
         assert!(!kv.has(&user_main_agent_key("alice")));
         set_main_agent(&kv, "carol", None).await.unwrap();
+        kv.put(&user_main_agent_key("alice"), &json!({ "agent": b.as_str() }));
+        assert!(main_agent_of(&kv, "alice").await.is_err(), "an unreadable choice is not taken for none");
     }
 
     #[tokio::test]

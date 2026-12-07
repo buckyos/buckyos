@@ -325,16 +325,6 @@ CREATE TABLE IF NOT EXISTS library_seeded (
   PRIMARY KEY (owner, pkg_id));
 ";
 
-/// Format 1 recorded how a package came in as `mode` (`dev` or `installer`) and nothing of rule 3.
-const FROM_V1: &str = "
-ALTER TABLE library_packages RENAME COLUMN mode TO origin;
-UPDATE library_packages SET origin = CASE origin WHEN 'installer' THEN 'pikg' ELSE 'workspace' END;
-ALTER TABLE library_packages ADD COLUMN app_doc_object_id TEXT;
-ALTER TABLE library_packages ADD COLUMN record_json TEXT;
-CREATE TABLE library_seeded (owner TEXT NOT NULL, pkg_id TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (owner, pkg_id));
-PRAGMA user_version = 2;
-";
-
 /// The refusal of rule 4 as the library answers it.
 fn version_refused(pkg_id: &str, r: &buckyos_api::pikg_trust::PikgVersionRejection) -> WsError {
     invalid(format!("{pkg_id}: {r}")).with_data(json!({ "version_rejection": r }))
@@ -343,9 +333,6 @@ fn version_refused(pkg_id: &str, r: &buckyos_api::pikg_trust::PikgVersionRejecti
 impl Library {
     pub fn open(path: &Path, objects: Arc<ObjectStore>, clock: crate::workspace::Clock) -> WsResult<Library> {
         let conn = Connection::open(path).map_err(db_err)?;
-        if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).map_err(db_err)? == 1 {
-            conn.execute_batch(&format!("BEGIN IMMEDIATE; {FROM_V1} COMMIT;")).map_err(db_err)?;
-        }
         buckyos_sqlite_schema::initialize(&conn, SCHEMA_VERSION, &[DDL]).map_err(db_err)?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(db_err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;

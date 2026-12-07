@@ -2667,22 +2667,29 @@ impl ControlPanelServer {
         let current = client.get(&key).await.map_err(|error| {
             RPCErrors::ReasonError(format!("read app mutation owner failed: {error}"))
         })?;
-        let current_value: Value = serde_json::from_str(&current.value).map_err(|error| {
-            RPCErrors::ReasonError(format!("invalid app mutation owner: {error}"))
-        })?;
-        let same_request = current_value.get("creator_user_id").and_then(Value::as_str)
-            == Some(creator_user_id)
-            && current_value.get("creator_app_id").and_then(Value::as_str) == Some(creator_app_id)
-            && current_value.get("idempotency_key").and_then(Value::as_str)
-                == Some(idempotency_key);
-        if same_request {
-            return Ok(AppMutationLease {
-                key,
-                owner: current_value,
-            });
-        }
-        let tasks = runtime.get_task_mgr_client().await?;
-        if app_mutation::reclaimable(&current_value, &tasks).await? {
+        let reclaim = match app_mutation::readable_owner(&current.value) {
+            Some(current_value) => {
+                let same_request = current_value.get("creator_user_id").and_then(Value::as_str)
+                    == Some(creator_user_id)
+                    && current_value.get("creator_app_id").and_then(Value::as_str)
+                        == Some(creator_app_id)
+                    && current_value.get("idempotency_key").and_then(Value::as_str)
+                        == Some(idempotency_key);
+                if same_request {
+                    return Ok(AppMutationLease {
+                        key,
+                        owner: current_value,
+                    });
+                }
+                let tasks = runtime.get_task_mgr_client().await?;
+                app_mutation::reclaimable(&current_value, &tasks).await?
+            }
+            None => {
+                warn!("discarding unreadable app mutation lease {key}");
+                true
+            }
+        };
+        if reclaim {
             let mut actions = HashMap::new();
             actions.insert(key.clone(), KVAction::Update(value.to_string()));
             if client

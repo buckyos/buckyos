@@ -1,6 +1,6 @@
 # 公开发布基线：清理旧格式兼容代码 + Node Updater 基线初始化 TODO
 
-日期：2026-12-06。状态：**立项，未实施**。写给接手实施的 CodeAgent。§9 的问题等 owner 答复；每条都写了答复前先按哪种做法推进，不用停下来等。
+日期：2026-12-06。状态：**owner 已答复 §9（Q1–Q10），12-06 按答复实施中，未提交**。实施记录见 §12。写给接手实施的 CodeAgent。
 
 owner 的要求（原话）：
 
@@ -354,15 +354,25 @@ system-config：
 每条后面是答复前先按的做法。
 
 - **Q1** 基线版本的版本号、构建号、tag 名是什么？现在 `src/VERSION` 是 `0.7.0`，`notepads/兼容性思考快速手册.md` 写的是 Beta2.2。——先在文档里写占位符 `<基线版本>`，B2–B3 等到有 tag 再填。
+> 用0.7.0 ，beta2.2是 0.7.0 版本的友好名称。每次正式发版后（一般一周一次），版本后会逐步变成 0.7.1 ，beta2.3 ... 
 - **Q2** 要不要在 `node_updater` 加一个整体下限（U8）：来源构建早于基线就整体拒绝？好处是 §3.6 那一类不用逐个处理，开发期的安装在一个地方、用一句话被挡住。不加机制的做法是：只靠各格式自己的严格检查，并在基线提交里把 §3.6 列出的格式统一升一次版本号。——先不加，§3.6 也先不动，等答复。
+> 可以。node-updater要拒绝一些旧测试用户的老数据，这部分用户不超过50人，没必要让正式包承担这个永久代价
 - **Q3** “卸载旧版本”具体让用户做什么？现在卸载默认保留数据和身份。可选：(a) 不加机制，提示句里写明删哪个目录；(b) 在线卸载脚本加一个连身份一起删的选项；(c) 让用户用 `node_updater reset`。另外：要不要提醒用户先把 `data/home/<用户>/` 里的个人文件拷走？——先按 (a) 做，并验证 (c) 是否可用（I5）。
+> 提示 数据不兼容，需要彻底卸载 即可，早期用户都是工程师能明白的
 - **Q4** 提示句的文字（§1.2）要不要改？——先用 §1.2 的。
+> 如上
 - **Q5** 这条规则适用于 BuckyOSApp 的本地数据吗（§4.2）？vault 里是助记词密文，拒绝旧 vault 等于让用户丢身份。——先不动客户端。
+> 适用。不过buckyos app的兼容性审查更严格（那边改动很少可以逐版本审核)
 - **Q6** 基线数据样本（B4）放哪里：全量备份不进 git，放发布资产还是内部存储？仓库里那份小样本可以接受多大？cyfs-ndn 的遗留列 `chunk_items.progress`（D4）发布前删不删？——全量备份先放本机并在实施记录里写路径；小样本控制在 1 MB 以内；遗留列先留着。
+> 能删的都删除。样本数据用独立repo （https://github.com/buckyos/buckyos-data-samples）
 - **Q7** §6 列的协议格式兼容分支，哪些趁基线清掉？尤其是 AIWorkspace 的 `manifest_version` 1–5、host API 2–6（清掉要同时改 Rust、websdk、Desktop、仓库示例和大量 e2e 夹具）。——全部保留。
+> 保留schema的版本号，但对node-upater来说，之前的版本全都不兼容了。
 - **Q8** 外部输入的宽松读取保留吗：第三方 AppDoc 的 `rdb_instances` 缺省值（K6）、离线包转在线时从 `machine.json` 推断集群和缺 `product.json` 按 full（§4.1 末）？——保留。
+> 保留
 - **Q9** `etc/*.zone_lkgs.json`（K2）算必须读懂的数据还是缓存？`node_updater` 现在按前者拒绝，node_daemon 按后者丢弃重建，要统一成一种。——先按前者，改 node_daemon。
+> 按你的建议
 - **Q10** AICC 读不出的在途任务记录（F3）：继续改写成 failed，还是报错（会挡住 AICC 启动）？——继续改写。
+> 都是全新安装，AICC不应该有在途任务
 
 ## 10. 实施顺序
 
@@ -396,3 +406,109 @@ system-config：
 ## 12. 实施记录
 
 （实施时在这里追加：实际改动、与本文不一致的地方、没做的和原因、验收结果。）
+
+### 12.1 2026-12-06：按 owner 答复实施（未提交）
+
+**对答复的理解**（写给各子任务的共用约定）：
+
+- Q2 同意 U8，§3.6 不再逐个处理。Q6“能删的都删”：判断标准是“当前版本全新安装、正常使用时会不会走到这段代码”，走不到就删，包括原来写“先不动”的 F3、F4、D4、F29。Q7：协议格式的版本号和读取分支保留；只存在于本地存储、只可能来自开发期数据的分支按 Q6 删。Q8 优先于 I6：缺 `product.json` 按 full 保留。
+- Q3/Q4 提示句改成：`Incompatible data: it was written by a pre-release build of BuckyOS. Uninstall BuckyOS completely, including its data, then install the official release.`；界面中文：`数据不兼容：这些数据由正式发布前的 BuckyOS 写入。请彻底卸载 BuckyOS（包括数据），再安装正式发布版。` 不写各平台要删的目录。
+- 数据比当前版本新（降级）时，报错不带这句提示。
+
+**U8 的实现**：没有用构建号比较——开发期构建也是 `0.7.0+build…`，本机开发构建是 `0+build…`，分不出来。改为把 `system/buckyos_info` 的 `schema_version` 从 1 升到 2 当 ver0 标记（`BUCKYOS_INFO_SCHEMA_VERSION`）；kernel-config reader 对“已激活（system-config 里有数据）但没有这条记录”的 Zone 也返回 `unsupported_schema`。设计 §6 已写明。
+
+**G1**：`buckyos_api::completed_install::{PRE_RELEASE_DATA_HINT, pre_release_data(area, found, expected)}`。不依赖 buckyos-api 的 crate（`buckyos_sqlite_schema`、BuckyOSApp、各 TS 模块、安装器）各放一份同文本常量。
+
+（各组的落点、测试、遗留见 12.2 起。）
+
+### 12.2 各组落点（2026-12-06，未提交）
+
+7 个并行子任务共用一棵工作树，各组摘要如下；行号以提交时的树为准。
+
+- **U（主会话）**：U8 见 12.1。备份类命令（export / import）遇到开发期数据时也带 `advice`：`backup/export.rs`、`import.rs` 把 reader 报出的 `source_build` 带进报告，`main.rs` 的 `Advice::of_build` 按它判断；新增合约测试 `backing_up_pre_release_data_says_what_to_do`（真实 export，断言 `unsupported_schema` + `uninstall_pre_release` + 目标目录为空）。U3 见 D 组、U5 见 AIWS 组。`readers.toml`：kernel-config 的 `schema` 改为 `buckyos_info 2 (ver0 marker), …`，tool-receipts 改为 `buckyos.ext_tools.install/1`（原文与常量不一致）。
+- **K**：K1 `device_identity.rs` 的 schema 去掉 default，node_daemon `local_node_identity()`：不存在 → 激活，存在读不懂 → 带提示退出。K2 `load_last_known_zone_state_in` 改返回 `Result<Option>`，读不懂启动失败（refresh 只警告不覆盖；owner/身份不匹配仍按无缓存）。K4 `app_id` 必填、删 `same_app`（control-panel 停用墓碑的 `app_id: ""` 仍可读）。K5 `read_receipt`，`prepare()` 和 CLI `status` 都检查回执。K6 `parse_spec_rdb_instances`：`services/*/spec`、`users/*/apps/*/spec` 的 version/partitions 必填，第三方 AppDoc 的缺省值保留（Q8）。K7 只认 `id`；`profile_keeps_did` 拒绝带 `id` 键。K8 root 拥有的 executor 报错、不改名，BuckyOSApp 的拷贝同步。K9 `read_install_record`。K10 `local_models_node()` → `Result`，多节点报错并跳过本轮模型调度。K3、K12 只改文字，K11 不改。G2：sqlite_schema、sled_provider、kmsg、task_manager、dispatcher、node_executor。
+- **F**：F1 AICC 删 3–9 升级链，3–9、2、无版本号但有表 → `UnsupportedSchema`（带提示），>10 普通报错；`policy.rs` 删 `V3_TABLES`。F2、F4 去掉 default（`skip_serializing_if` 保留）。F3 读不懂的在途记录 → `UnsupportedSchema`，`recover()` 失败、记录不动。F11 msg_center / repo_service 的 DDL 移到建库，`on_open` 不再执行 DDL；SQLite 不再执行 spec 里的覆盖 DDL（Postgres 照旧）。F12 `standard_text` 必填。F13 `group_record_schema`。F14 带 `user:` 前缀的绑定记错误日志并跳过，`user.set_msg_tunnel` 也拒绝这个前缀。F15 删 `get_entry_at_path`。F16 HomeStation settings 解析失败报错。F17 local-models schema 不符报错。F5、F18 不动。
+- **AIWS**：F6 删 `FROM_V1`，版本 1 被 `initialize` 拒绝。F7 后加的表和索引并入 `DOC_DDL` / `LOCAL_DDL`，`open()` 不执行 DDL；新装结构不变，不升版本号。U5 node_updater `workspaces()` 按 DOC_DDL / LOCAL_DDL 校验。F8 `services/aiworkspace/settings` 缺失或读不懂 → 带提示退出。F9 先 `require_workspace_storage` 再写 runs；列表类路径打不开的工作区记错误日志跳过。没有 `commit_deltas` 的 Commit：删掉容忍分支，`get_changes` 返回 `UNSUPPORTED_VERSION` + 提示。
+- **OpenDAN**：公共 `fsutil.rs` 的 `read_marked_json_opt` / `read_schema_json_opt`、`OpenDanError::pre_release`。F19 删 `SessionReadonly`，会话 config/state/summary/binding 读时校验 → `RecoveryBlocked` + 提示（退出码 6）。F20–F29 照清单做；F26 `load_manifest` 不存在 → 空 v2，非 2 → 报错；F27 只读 `agent.toml` 的 `[identity]`；F28 只映射 `container`；F29 删 default 组过滤。Agent Memory major 不符报错。G2：todo_tools、xllm run record / runtime protocol、`runtime/node.rs`、llm_context 快照。
+- **W**：W1 删 `ensureDefaultSystemInfo` 和标记键。W2 Text Editor settings `schema_version !== 1` 报错，恢复记录 `format` 不是 `recovery/1` 报错。W3 site record 检查 `buckyos.site.record/1`，pipeline `state.json` 不符就丢弃重建。W4 `recent.ts` 不再合并 `aiworkspace.recent`；MessageHub 本地快照形状不对就丢弃。W5 不动。websdk：`account.ts` 删 `show_name` 回退，`content.ts` 的 `readSchemaV1`。
+- **D**：D1 删 ndm / fs_daemon 的旧字段别名。D2 chunk 状态未知值报错。D3 删 fs_meta 的 `migrate_schema`（改 `check_schema`）和打开时重算 `ref_by`。D4 删 `chunk_items.progress` 列。D5 meta_index 只按 `pkg:<hex>` 查。D6 keyref schema 必填、x509 metadata 校验 schema（文件名是 `<usage>.meta.json`；`X509Metadata.schema` 仍是 `Option`，改 `String` 会破坏 control_panel 测试和 cyfs-gateway）。D7 `UserPrivateProfile` 删 `id` / `displayName` 别名。D8 收件箱只认 `{did}.{doc_type}.doc.json`。D9 不改。顺带修了 node_updater named-store reader：从 09b83b527 起算了 expected 却没比对，补 `verify_schema`。U3 删 `sql.rs`、`export.rs`、`convert.rs` 里的别名。
+- **I**：I1–I3 三个平台的安装器和 `node_update.py` 按 `advice` 显示提示句；`unsupported_schema` 且 `recovery = unchanged` 时清掉续装记录（`.offline-pending` / `.offline-hold` / `.online-pending.json`）并恢复旧服务，否则 pending 留在 root 同级、删 root 也删不掉。I4 BuckyOSApp 读 `advice`，9 种语言加 `node_backup.problem.pre_release`。I6 macOS 旧 plist / 旧 node_daemon 路径、Windows 旧服务和旧注册表名 → 报错；`installer_min_version` 必须是 3，删 Protocol 分支。I7 文档。devkit 删 start_config 两处。§4.2 BuckyOSApp vault version < 2 → `VaultCorrupted` + 提示；macOS 钥匙串旧三分项当作不存在（登录缓存可重建）。pve-pack-system 的 package-kit 子模块手工同步同样 8 个文件。
+- **P**：见 12.1 列的文档；另改了 `design/aicc/aicc_runtime_durable_data_schema.md`、`aicc_user_policy.md`（只接受 10），`design/opendan/protocol/` 三份（删 `session_readonly`），两份 AgentTool 文档（身份只来自 `agent.toml` 的 `[identity]`）。
+
+### 12.3 替 owner 做的判断、要 owner 看的
+
+1. F27：`agent.toml` 的 `[identity]` 这一级保留（Agent 包格式的一部分）。要不要也去掉？
+2. AIWS `filter_annotation_ops` 用 `ctx.entity` 兜底：保留（它挡住批注 context 的脱敏），要不要删？
+3. AIWS `ws.select_name` 和同名容忍：保留，现行 stable RPC、websdk CLI `aiws select-name` 都在用；要删得和 websdk 一起。
+4. BuckyOSApp：vault 损坏时用同一句提示，要不要给 App 单独一句；7 种外语的新文案需要过目。
+5. devkit `config_builder.py` / `perpare_installer.py` 整个模块没有入口引用，只删了 start_config 两处；要不要整删？
+6. websdk `parseSystemOpen` 的旧深链接 `open=…&intent=preview`：按 Q8（外部输入）保留。
+7. ext-fonts 1.0.0、ext-model-loader 1.0.0 的 release manifest 没有 `app_id`（build.py 不写），所以 `ext_tools_install.rs` 的 seed 包 `app_id` 回退保留；两个包重发带 `app_id` 后再删。
+8. SN 的 `sn_device_info.rs` 有 DROP TABLE 式升级（D9 不改），需要告知 SN 维护者。
+9. demo.buckyos.io 的 HomeStation 有 `cyfs://` 旧条目，ver0 上线前要重置（V5）。
+10. F14 顺带让 `user.set_msg_tunnel` 拒绝 `user:` 前缀。
+11. `buckyos-api/src/test_config.rs` 仍往 node_dir 写 `start_config.json`（测试夹具，没改）。
+12. `security/<user>/key`（本地账户的 Ed25519 私钥）现在没有读取方。owner 12-06 答：**security 里的东西都不会删除**。保留写入，第二轮登记进 identity-config（能解析成 Ed25519 私钥）。
+13. `AgentProfile`（owner 编辑的名片，三个字段都可选）没有加标记，也没加 deny。
+14. 容器入口 `sync_tree.ts` 按 `AR/.sync/upstream.json` 同步一遍，Loader 再按 `.meta/rootfs_sync.json` 同步一遍，两套对“本地改过”各记一份。建议把 `.sync/*` 声明为可重建；入口这一套留不留由 owner 定。
+15. msg-center 设置里的 `telegram_tunnel.bindings[]`、`gateway.session_dir` 只有手写配置在用（PRD B.8），按 Q8 保留。
+16. nfs-server、homestation、msg-center 的设置每次 boot 都会写，缺 key 只可能来自开发期，但读取方仍按“缺 key 用默认值”处理。
+17. 宽松读取保留：Lite 上 `native_agent_node` 读不懂时打 warn 并不放到宿主机；scheduler `executor_auth`、AIWS `auth` 读不懂 Agent 设置时当作未启用（拒绝放行）；`skills::package_files` 只取清单的 `files` 键；`tools/online/*.json` 的 `online_record()` 不比对 schema。
+18. `owner_records/binding_graph`（`{hex64: hex64}`）没有结构体：第二轮只查形状，要不要声明为可重建由 owner 定（现在没有重建代码）。
+19. 第一轮之后，开发期 Zone 上这些服务会拒绝启动：aiworkspace、nfs、homestation、msg-center 的设置没有标记，AICC 库是 10。这是预期行为（V5 本来就要重装）。
+
+### 12.4 测试（第一轮）
+
+- 各组自测：sqlite-schema、buckyos-api 550、kmsg、system_config、node_executor、task_manager、scheduler 140、node_daemon 323；aicc 1073、repo_service、homestation、local_models 60、control_panel 298；libopendan、llm_context 109、opendan 138、opendan web tsc + playwright 34；Desktop tsc、system-info-widget e2e 14/14、text_editor 25 + e2e 31、buckyos-agent deno 202、websdk jest 1714（1 条 `file_meta` 用本机样本，无关）；buckyos-base name-client / name-lib、cyfs-ndn fs_meta 136 / package-lib 39 / named_store 128；publish 76、pve 安装器各套、devkit 105、BuckyOSApp vitest 52。
+- 整合（加上 buckyos-base 本地 patch 后）：`cargo check --workspace --tests` 0 错误；control_panel 298、msg_center 278（子任务报的 2 条 `test_group_remote` 失败在整合时通过）、node_daemon 323、node_updater 47 + 2 + 3、system_config 5 + 49、verify_hub 51 全过。负载低时重跑：`aiworkspace --test process` 6/6、`aiworkspace-store` 全过、cyfs-ndn `concurrent_writes` 4/4。
+- msg_center `test_group_remote::cross_zone_accept_recovers_lost_response_and_first_sync_failure`（:764 `sync_pending`）时过时不过：在干净的 HEAD 工作树上只跑 `test_group_remote::` 同样 3 次挂 2 次，是原有的时序问题。`stale_invitation_cannot_erase_recovery_of_a_confirmed_invitation`（:942）在本树整包跑时挂过两次，只跑这一组时没挂过；HEAD 上只跑这一组 3 次都过，整包跑没在 HEAD 上对照，**未确认**与改动无关。
+- 没跑的：agent_tool 的 4 条 grep 用例缺 `rg`；fs_daemon 缺 fuse3；macOS / Windows 安装器脚本（本机无 zsh / pwsh）；BuckyOSApp tauri `cargo test`（缺 libsoup-3.0）；node_updater 正式版二进制（本机构建号 `0+build…` 低于夹具）。
+
+### 12.5 提交顺序与本机临时改动
+
+- cyfs-ndn、buckyos-base 先提交推送 → buckyos 更新 `Cargo.lock` → 再定 `[audited_sources]`（B2）。websdk 先推，buckyos 侧再 `pnpm update`。publish 子模块提交后更新 pve-pack-system 的 package-kit 指针，再跑 `sync --check`。
+- `src/.cargo/config.toml` 里 cyfs-gateway、cyfs-ndn、buckyos-base 的 path patch 只在本机，不提交。
+
+### 12.6 R 组第一轮：写入方的准备（2026-12-06，未提交）
+
+四个并行子任务按数据项分工，只改写入方、读取方和结构体（node_updater 的 reader 在第二轮）。
+
+- **服务设置**：`services/{aiworkspace,nfs-server,homestation,msg-center,gateway}/settings` 加 `schema`（`buckyos.<服务>.settings.v1`）和 `deny_unknown_fields`，通用解码 `completed_install::decode_marked_json`；msg-center 的设置结构体挪进 buckyos-api；删了重复的 `buckyos-api/src/zone_gateway.rs`。scheduler boot 写带标记的值，boot 模板里自带的设置必须能解析，否则 boot 失败。读取方：缺 key 时 gateway、aiworkspace 报错（boot 一定会写），nfs-server、homestation、msg-center 用默认值；读不懂一律报错。`nodes/*/model_runtime/settings`（`buckyos.model_runtime.settings/1`）、`services/local-models/settings`（加 `parse` 和 deny）同样处理。
+- **ext tools**：`system/ext_tools/desired/<id>` 加 `buckyos.ext_tools.desired/1`；`tools/versions/*/*.json`（`VersionSidecar`，`buckyos.ext_tools.version/1`）改为公开并按标记检查；node_daemon 启动时按回执重写 `tools/current.json`（只管本机 root，容器卷 root 没做）。
+- **OpenDAN / Agent**：`.meta/identity.json`（`opendan.root_identity/1`）和 `.meta/rootfs_sync.json` 的结构体挪进 `libopendan::agent_root`。**认领 AgentRoot 时文件损坏或格式不对改为报错，不再把整个 AgentRoot 归档走**；只有记录明确属于另一个 Agent 才归档（PRD 已改）。`users/*/agents/*/settings` 加 `schema_version: 1` 和 deny，所有读取方改用 `AgentSettings::decode`；`MainAgentChoice`、`AgentNameReservation`、`AgentExecutorRecord` 挪进 buckyos-api；`system/agent_slot` 读不懂报错；会话 `transfers/<id>.json` 读不懂就丢弃。
+- **control_panel / scheduler / SSO**：调度快照、`app_mutations` 的租约读不懂就丢弃重建；`system/product` 由 control-panel 每次启动重写，读不懂时 scheduler 跳过本轮（不再按 full 处理）；在途安装记录、removal 请求读不懂报错。SSO 和分享的私有结构体挪进 buckyos-api。`StagingQuota`、`validate_zone_owner_user_id`、`decode_user_group` 等校验函数。`boot/config` 是跨进程协议（经 `BUCKYOS_ZONE_CONFIG` 传给所有服务和 App），按 Q7 不加字段。
+- **Q6 删除**：`services/verify-hub/settings`、`services/repo-service/settings`、`services/repo-service/pkg_list`、`system/system_pkgs` 的写入（四个仓库都没有读取方）。`security/<user>/key` 按 owner 答复保留。
+- **nfs-server**：filedb `kv` 的 `mounts` 改成 `{schema: "buckyos.nfs_server.mounts.v1", mounts}`（结构体挪进 `buckyos-api::nfs_filedb`）；`handle_key` 加 32 字节检查，`acl_defaults_seeded` 值必须是 `"1"`。
+- **AICC**：导出 `validate_persisted_json`、`validate_local_metadata_dir`、`STORAGE_SCHEMA_VERSION`；按 Q6 删了只写不读的 `aicc_credit_charge.pricing_json`、`aicc_quota_counter.scope_json`，**库版本 10 → 11**（只删列不升版本的话，旧库第一次计费会撞 NOT NULL）。设计文档已改。
+- **owner 资源**：`ResourceBinding`、`ObjectAliasRecord`、`OwnerOperation`、`OwnerShareRecord` 在 buckyos-api 定义（`schema_version: 1` + deny），`owner.rs` 改用它们；`object_aliases`、`owner_shares` 的存储值新增 `schema_version`，API 输出不变。
+- **节点身份**：`load_local_device_config_for_roots`、`load_zone_document_override` 等按 root 读取、严格校验的函数，给第二轮的 node-daemon reader 用。
+
+替 owner 做的判断、待定的事见 12.3 第 13–19 条。
+
+### 12.7 R 组第二轮与验收（2026-12-06，未提交）
+
+**第二轮（node_updater）**：两个并行子任务。
+- system-config 里的 key：kernel-config、application-config、service-settings、identity-config、sso-config、config-feed 扩了 areas。新建 agent-config、owner-resources 两个 reader。`security/*/key` 登记成能解析的 Ed25519 私钥。
+- 节点文件和数据库：
+  - node-daemon 校验节点身份。owner 签名的 Device / Zone 文档要验签，设备私钥沿身份找到，TLS 证书校验 metadata 和 keyref。
+  - tool-receipts 加了 `versions/`、`online/`；`journal.json` 存在时报 `migration_failed`，提示先启动一次 BuckyOS。
+  - aicc 改用 `aicc::STORAGE_SCHEMA_VERSION`（11），JSON 列逐行校验。
+  - nfs-metadata 校验 `kv` 四行。
+  - agent-storage 加了 AgentRoot 的归属、模板同步、runtimes、workspaces、perception、Goal 作业、TodoList。
+  - rdb reader 改用 `parse_spec_rdb_instances`（buckyos-api 里改成 `pub`）。
+  - `backup/scope.rs` 不再备份 `local/model_runtime`、`finder_cache.json`、`data/.fsdb/archive`、`oauth.sqlite`，设计文档已同步。
+  - `[review].conclusion` 列出了已登记的范围、声明为可重建的清单、写不进 areas 的、不登记的，以及还没登记的（AIWS 的 `trash/`、`.opendan-workspace.json`；AgentRoot 的 `state/artifacts/`、`deliveries.jsonl`、`browser/visits.json`、`sync/<task>/task.json`、`runtime_ops/`、`sessions/.ids/`；spider 桶）。
+- 主会话的取舍：AgentRoot 的 `.meta/identity.json` 指向另一个 Agent 时，reader **不拒绝**（Loader 认领时会把旧根归档，这是现行版本能处理的状态），只校验格式。
+- 要 owner 看的：
+  - 下列结构体没有 `deny_unknown_fields`，多出来的字段拒不掉：`AgentProfile`、`ZoneConfig`、`NodeConfig`、SSO 各记录。
+  - `PolicyBody`、`StoredSources`、`AppLoginSettings` 的字段全有默认值，JSON `[]` 也能解析成功。
+  - Device / Zone 文档 JWT 的 `exp` 是激活时的 5 年，过期后 migrate 判 unsupported，与 node_daemon 启动时一致。
+  - SKIPPED 没加的候选：AIWS `runs`、`.fsdb/staging`、`copy-locks`、`ndm_uploads`、`llm_map`。
+- 测试：node_updater 61 + 2 + 3 全过（含新增的 CI 构建号解析用例）；`test_audit_node_readers.py` 通过。`audit-node-readers.py` 提示 cyfs-gateway 自 d05b7af 有 1 个提交（`f17e06e4`，只改 `AGENTS.md`）。
+
+**V3（2026-12-06，VM 301 alice 的开发期数据拷贝）**：用本树的静态构建，`VERSION=0.7.0` 模拟正式版的构建号，对 `/root/v3-ver0/root`（570 个文件）跑 migrate 和 export。
+- 两者都返回 `unsupported_schema`，`module = kernel-config`，`area = system/buckyos_info`，`recovery = unchanged`，`advice = uninstall_pre_release`，stderr 是 Q3 的提示句。来源构建 `0.7.0+build261105.main.e6a07ed77176`。export 的目标目录是空的。
+- 数据区逐文件摘要不变，只多了 node_updater 自己的空锁文件 `.node-updater/lock`。
+- 试跑时发现并修了一处：CI 构建号形如 `261105.main.<sha>`，原来整串解析失败、当成 0。现在取开头的数字，新增用例 `a_ci_build_number_is_compared_by_its_date`。
+- 开发构建（版本 `0+build…`）跑同样的数据会得到 `upgrade_buckyos`，因为 `0 < 0.7.0`。这只是开发构建版本号的问题，正式版不会出现，但用开发构建做验收时要注意。
+- 没做：安装器层面（覆盖安装、显示提示句、旧服务重新启动）；单项校验（AICC 标记 5、`library.sqlite` 版本 1、`node_identity` v1 时 node_daemon 退出），这些被 U8 先挡住，只由单测覆盖。

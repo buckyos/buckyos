@@ -402,7 +402,7 @@ test('relocation keeps identity and exposes errors without hiding the registrati
   const workspace = page.getByTestId('workspace-ws-project-notes')
   await workspace.getByRole('button', { name: 'Locate moved workspace' }).click()
   const dialog = page.getByRole('dialog', { name: 'Locate moved workspace' })
-  await dialog.getByTestId('workspace-runtime-select').selectOption('local')
+  await dialog.getByTestId('workspace-runtime-select').selectOption('container')
   await dialog.getByLabel('Directory', { exact: true }).fill('/home/devtest/Downloads')
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('identity does not match')

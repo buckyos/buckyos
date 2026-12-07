@@ -108,8 +108,9 @@ impl AppState {
 /// They are ordinary records afterwards, so the owner may change them.
 fn seed_default_acls(config: &ServerConfig, db: &FileDb, acls: &AclTable) -> NfsResult<()> {
     use crate::acl::{AclEntry, AclRecord, Level, PUBLIC, ZONE_USERS};
-    if db.kv_get("acl_defaults_seeded")?.is_some() {
-        return Ok(());
+    use buckyos_api::nfs_filedb::NFS_KV_ACL_DEFAULTS_SEEDED;
+    if let Some(seeded) = db.kv_get(NFS_KV_ACL_DEFAULTS_SEEDED)? {
+        return buckyos_api::nfs_filedb::check_nfs_kv_acl_defaults_seeded(&seeded).map_err(crate::error::internal);
     }
     for (path, principal, level) in [("library", ZONE_USERS, Level::Write), ("publish", PUBLIC, Level::Read)] {
         if config.root("srv").is_some_and(|r| r.path.join(path).is_dir()) && acls.get("srv", path).is_none() {
@@ -126,5 +127,5 @@ fn seed_default_acls(config: &ServerConfig, db: &FileDb, acls: &AclTable) -> Nfs
             )?;
         }
     }
-    db.kv_set("acl_defaults_seeded", "1")
+    db.kv_set(NFS_KV_ACL_DEFAULTS_SEEDED, "1")
 }

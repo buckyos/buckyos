@@ -34,7 +34,7 @@ OpenDAN kRPC 对只读 Agent 的 App token 同样检查该授权：保留已有 
 | `profile` | 首页资料卡读写它（`agent.profile` / `agent.profile_set`） |
 | `info` | 加载成功后写入 `{agent_doc_object_id, generation, loaded_at, template_version}`（`loaded_at` 为秒），写不进去时退避重试；control_panel 据此判断就绪 |
 
-- **AgentRoot 身份**：`.meta/identity.json` = `{agent_did, agent_doc_object_id}`。记录的是另一个 Agent，或同名删除后重建的 Agent（AgentDocument 不同），旧目录整体移到 `agents/.archived/<agent_id>-<毫秒时间戳>`（重名时追加 `-1`、`-2` 等序号），再从空目录初始化，不继承任何数据。没有身份文件的目录（手工准备的）直接认领。
+- **AgentRoot 身份**：`.meta/identity.json` = `{schema: "opendan.root_identity/1", agent_did, agent_doc_object_id}`（`libopendan::agent_root`）。记录的是另一个 Agent，或同名删除后重建的 Agent（AgentDocument 不同），旧目录整体移到 `agents/.archived/<agent_id>-<毫秒时间戳>`（重名时追加 `-1`、`-2` 等序号），再从空目录初始化，不继承任何数据。没有身份文件的目录（手工准备的）直接认领；身份文件读不懂（损坏、缺 `schema`）时 Loader 报错停下，不归档。
 - **模板同步**：每次启动从部署的包（`agent` 子包，有 `agent_skills` 子包时连同它）同步 AgentRoot（`rootfs::sync`）：新文件复制；Agent 没改过的文件跟随模板；模板去掉的文件在没改过时删除，只删 `.meta/rootfs_sync.json` 里记为来自模板包（`origin`: `agent` / `agent_skills`）的文件，删空的目录一起删；`agent.toml` 按键三方合并（Agent 改过的键保留，其余跟随模板，上次的模板原文在 `.meta/rootfs_base/agent.toml`；任何一方不是 TOML 时按整文件处理）；装上的 skill 包拥有的目录不动。“钉住模板”（`template_auto_update = false`）由 control_panel 负责：不再用新模板重建这个 Agent 的 App，除非主人手动 `agent.template.update`；所以 Loader 不看这个开关，`info.template_version` 总是本次部署的包版本（环境变量 `app_instance_config` 里 `agent` 包的 `#<version>`）。删除替换过模板 skill 的 skill 包后，`rootfs::restore_builtin_skill` 当场从部署的包恢复模板的那份。
 - **给 control_panel 和 `pikg doctor` 的两个命令**：`opendan check-package <agent 包目录>`（Loader 启动时对 `agent.toml` 的检查、每个 `[session.<class>]`、每个 `behaviors/*.toml`，输出 `{ok, problems[{file, message}]}`，不通过退出码 1）；`opendan rootfs-plan --agent-root <dir> --package <dir> [--skills-package <dir>]`（同步会做什么，`{added, updated, kept, removed, unchanged}`，不改任何文件）。
 - **角色补充**：`settings.role_supplement` 写到 `.meta/role_supplement.md`（为空则删除），运行中改了也跟着重写，libopendan 的 behavior catalog 把它接在 `role.md` 之后，并计入 catalog revision。Session 创建时冻结身份文本，修改只对新 Session 生效。
@@ -72,7 +72,7 @@ opendan --dev --agent-root <dir> --agent-did <did> --queue-dir <dir> \
         [--port <n>] [--web <目录>] [--poll-ms <n>]
 ```
 
-`--dev` 没有 system-config：`--records <dir>` 下的 `settings.json` / `profile.json` / `info.json` 充当 Agent 记录（缺省全部取默认值、只在内存里）；没有 AgentSpec，`identity.json` 只记 `agent_did`，不写 `info`。
+`--dev` 没有 system-config：`--records <dir>` 下的 `settings.json` / `profile.json` / `info.json` 充当 Agent 记录（缺省全部取默认值、只在内存里；手写的 `settings.json` 要带 `"schema_version": 1`）；没有 AgentSpec，`identity.json` 只记 `agent_did`，不写 `info`。
 
 `--trust-loopback` 只用于本机调试：来自回环地址、不带 token 的调用按 owner 处理（本机网关转发来的请求也是回环地址，所以不要在正式环境里用）。服务端口被占用时进程直接退出：占着端口的就是同一个 Agent 的另一个宿主。
 

@@ -1,8 +1,6 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
 use crate::{normalize_abs_path, AgentToolError};
 
 pub const OPENDAN_AGENT_ROOT_ENV: &str = "OPENDAN_AGENT_ROOT";
@@ -124,7 +122,7 @@ impl RuntimeContext {
     pub fn require_identity(&self) -> Result<&AgentIdentity, AgentToolError> {
         self.identity.as_ref().ok_or_else(|| {
             AgentToolError::ExecFailed(format!(
-                "missing Agent RootFS identity metadata under {}; expected canonical $BUCKYOS_ROOT/data/home/<owner>/.local/share/<agent_id>, agent.toml owner_user_id+agent_id, or .meta/agent_identity.json",
+                "missing Agent RootFS identity metadata under {}; expected agent.toml owner_user_id+agent_id",
                 self.agent_root.display()
             ))
         })
@@ -196,24 +194,6 @@ fn canonicalize_or_normalize(path: PathBuf, base_dir: Option<&Path>) -> PathBuf 
 }
 
 fn resolve_agent_identity(agent_root: &Path) -> Option<AgentIdentity> {
-    read_json_identity(agent_root)
-        .or_else(|| read_agent_toml_identity(agent_root))
-        .or_else(|| canonical_path_identity(agent_root))
-}
-
-#[derive(Deserialize)]
-struct JsonIdentity {
-    owner_user_id: Option<String>,
-    agent_id: Option<String>,
-}
-
-fn read_json_identity(agent_root: &Path) -> Option<AgentIdentity> {
-    let raw = std::fs::read_to_string(agent_root.join(".meta/agent_identity.json")).ok()?;
-    let parsed: JsonIdentity = serde_json::from_str(&raw).ok()?;
-    build_identity(parsed.owner_user_id, parsed.agent_id)
-}
-
-fn read_agent_toml_identity(agent_root: &Path) -> Option<AgentIdentity> {
     let raw = std::fs::read_to_string(agent_root.join("agent.toml")).ok()?;
     let mut owner_user_id = None;
     let mut agent_id = None;
@@ -257,23 +237,6 @@ fn parse_toml_string_value(raw: &str) -> Option<String> {
     Some(value.to_string())
 }
 
-fn canonical_path_identity(agent_root: &Path) -> Option<AgentIdentity> {
-    let parts = agent_root
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().to_string())
-        .collect::<Vec<_>>();
-    for window in parts.windows(6) {
-        if window[0] == "data"
-            && window[1] == "home"
-            && window[3] == ".local"
-            && window[4] == "share"
-        {
-            return build_identity(Some(window[2].clone()), Some(window[5].clone()));
-        }
-    }
-    None
-}
-
 fn build_identity(
     owner_user_id: Option<String>,
     agent_id: Option<String>,
@@ -295,7 +258,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn resolves_identity_from_json_metadata() {
+    fn pre_release_identity_metadata_is_not_read() {
         let dir = tempdir().unwrap();
         let meta = dir.path().join(".meta");
         std::fs::create_dir_all(&meta).unwrap();
@@ -304,9 +267,7 @@ mod tests {
             r#"{"owner_user_id":"alice","agent_id":"buckyos_jarvis"}"#,
         )
         .unwrap();
-        let identity = resolve_agent_identity(dir.path()).unwrap();
-        assert_eq!(identity.owner_user_id, "alice");
-        assert_eq!(identity.agent_id, "buckyos_jarvis");
+        assert!(resolve_agent_identity(dir.path()).is_none());
     }
 
     #[test]
@@ -323,11 +284,9 @@ mod tests {
     }
 
     #[test]
-    fn resolves_identity_from_canonical_path() {
+    fn the_pre_release_agentroot_path_names_no_agent() {
         let root = PathBuf::from("/opt/buckyos/data/home/alice/.local/share/buckyos_jarvis");
-        let identity = resolve_agent_identity(&root).unwrap();
-        assert_eq!(identity.owner_user_id, "alice");
-        assert_eq!(identity.agent_id, "buckyos_jarvis");
+        assert!(resolve_agent_identity(&root).is_none());
     }
 
     #[test]
@@ -339,11 +298,9 @@ mod tests {
     #[test]
     fn minimal_contract_builds_complete_context() {
         let dir = tempdir().unwrap();
-        let meta = dir.path().join(".meta");
-        std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(
-            meta.join("agent_identity.json"),
-            r#"{"owner_user_id":"alice","agent_id":"buckyos_jarvis"}"#,
+            dir.path().join("agent.toml"),
+            "[identity]\nowner_user_id = \"alice\"\nagent_id = \"buckyos_jarvis\"\n",
         )
         .unwrap();
 

@@ -248,7 +248,7 @@ async fn the_workspace_never_chooses_the_session_runtime() {
     let frozen = cfg.runtime.frozen.clone().unwrap();
     assert_eq!((frozen.runtime_id.as_str(), frozen.selected_by), ("private", RuntimeSelection::Private));
     assert_eq!(frozen.baseline(), RuntimeBaseline::Extended);
-    assert_eq!(cfg.workspace_binding.as_ref().unwrap().location.runtime_id, "local");
+    assert_eq!(cfg.workspace_binding.as_ref().unwrap().location.runtime_id, "container");
     let view = libopendan::runtime::workspace_view(&cfg).unwrap();
     assert_eq!(view["runtime_id"], "private");
     assert_eq!(view["same_runtime"], true);
@@ -669,6 +669,16 @@ async fn files_are_copied_between_the_session_and_its_workspace() {
         .await
         .unwrap();
     assert_eq!(again, got);
+    // A record that cannot be read is dropped: the call copies again.
+    std::fs::write(sd.state_dir().join("transfers").join(format!("{}.json", got.transfer_id)), "{ not json").unwrap();
+    assert!(matches!(status(&sd, &got.transfer_id), Err(OpenDanError::NotFound(_))));
+    std::fs::remove_file(sd.path().join("in/a.bin")).unwrap();
+    let recopied = copy(agent.as_ref(), &sd, &req("workspace:素材 a.bin", "session:in/a.bin", false, Some("c1")))
+        .await
+        .unwrap();
+    assert_eq!((recopied.state, recopied.transfer_id.as_str()), (TransferState::Committed, got.transfer_id.as_str()), "{recopied:?}");
+    assert_eq!(std::fs::read(sd.path().join("in/a.bin")).unwrap(), payload);
+    assert_eq!(status(&sd, &got.transfer_id).unwrap(), recopied);
 
     // Back into the workspace: an existing target only with --replace.
     std::fs::write(sd.path().join("in/a.bin"), b"processed").unwrap();

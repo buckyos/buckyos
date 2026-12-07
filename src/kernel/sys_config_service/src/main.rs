@@ -298,22 +298,18 @@ fn preview_kv_action(key: &str, current: Option<&str>, action: &KVAction) -> Res
     })
 }
 
-/// Every DID field of the profile (`did`, or its alias `id`) names `bound`.
+/// The profile names `bound` in `did`, and has no `id` a reader could take for it.
 fn profile_keeps_did(profile: &str, bound: &DID) -> bool {
     let Ok(Value::Object(profile)) = serde_json::from_str::<Value>(profile) else {
         return false;
     };
-    let dids: Vec<&Value> = ["did", "id"]
-        .iter()
-        .filter_map(|field| profile.get(*field))
-        .collect();
-    !dids.is_empty()
-        && dids.iter().all(|did| {
-            did.as_str()
-                .and_then(|did| DID::from_str(did).ok())
-                .as_ref()
-                == Some(bound)
-        })
+    !profile.contains_key("id")
+        && profile
+            .get("did")
+            .and_then(Value::as_str)
+            .and_then(|did| DID::from_str(did).ok())
+            .as_ref()
+            == Some(bound)
 }
 
 async fn user_is_privileged(store: &dyn KVStoreProvider, user_name: &str) -> Result<bool> {

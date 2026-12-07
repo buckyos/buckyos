@@ -85,7 +85,6 @@ struct NamedConfig {
 struct NamedStore {
     #[serde(default)]
     store_id: Option<String>,
-    #[serde(alias = "base_dir", alias = "root_path", alias = "store_path")]
     path: PathBuf,
 }
 
@@ -648,6 +647,7 @@ pub fn validate(layout: &Layout, store: &crate::transaction::Store, report: &mut
         .map_err(|e| {
             report.module = e.module.clone();
             report.area = e.area.clone();
+            report.source_build = e.source_build.clone();
             refuse(
                 if e.unsupported { "unsupported_schema" } else { "migration_failed" },
                 e.reason,

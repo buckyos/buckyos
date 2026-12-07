@@ -51,7 +51,9 @@ use buckyos_api::{
     BuckyOSRuntimeType, DeliveryRecordWithObject, DeliveryReportResult, DeliveryState,
     project_contacts, MsgCenterClient, MsgCenterServerHandler, SystemConfigClient,
     UserContactSettings, UserGroupDirectory, UserPrivateProfile, UserSettings,
-    contact_tag_kind, ContactTagKind, MSG_CENTER_SERVICE_NAME, MSG_CENTER_SERVICE_PORT,
+    contact_tag_kind, ContactTagKind, MsgCenterSettings, SystemConfigError, TelegramBindingSettings,
+    TelegramGatewayMode, TelegramTunnelSettings, MSG_CENTER_DEFAULT_TG_TUNNEL_INSTANCE_ID,
+    MSG_CENTER_SERVICE_NAME, MSG_CENTER_SERVICE_PORT, MSG_CENTER_SETTINGS_KEY,
 };
 use buckyos_http_server::Runner;
 use buckyos_http_server::{
@@ -64,7 +66,6 @@ use http_body_util::combinators::BoxBody;
 use log::{error, info, warn};
 use name_lib::DID;
 use ndn_lib::{MsgContent, MsgContentFormat, MsgObject};
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -82,7 +83,6 @@ use crate::tg_tunnel::{GrammersTgGatewayConfig, TgBotBinding, TgTunnel, TgTunnel
 use crate::zone_agent::{load_zone_agents, ZoneAgent, TELEGRAM_PLATFORM};
 
 const MSG_CENTER_HTTP_PATH: &str = "/kapi/msg-center";
-const MSG_CENTER_DEFAULT_TG_TUNNEL_DID: &str = "did:bns:msg-center-default-tunnel";
 const PROFILE_SYSTEM_CONTACT_KEY: &str = "system_contact";
 const TG_BINDING_BOT_TOKEN_KEY: &str = "bot_token";
 const METHOD_RELOAD_SETTINGS: &str = "reload_settings";
@@ -93,88 +93,6 @@ const DELIVERY_PUMP_IDLE_SLEEP_MS: u64 = 300;
 const ZONE_USER_SYNC_INTERVAL_SECS: u64 = 30;
 const DELIVERY_PUMP_ERROR_SLEEP_MS: u64 = 1_000;
 const DELIVERY_PUMP_RETRY_AFTER_MS: u64 = 2_000;
-
-#[derive(Debug, Clone, Default)]
-struct MsgCenterSettings {
-    telegram_tunnel: TelegramTunnelSettings,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-struct RawMsgCenterSettings {
-    #[serde(default)]
-    telegram_tunnel: Option<TelegramTunnelSettings>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum TelegramGatewayMode {
-    DryRun,
-    Grammers,
-    BotApi,
-}
-
-impl Default for TelegramGatewayMode {
-    fn default() -> Self {
-        Self::DryRun
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
-struct TelegramGatewaySettings {
-    #[serde(default)]
-    mode: TelegramGatewayMode,
-    #[serde(default)]
-    api_id: Option<i32>,
-    #[serde(default)]
-    api_hash: Option<String>,
-    #[serde(default)]
-    session_dir: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct TelegramBindingSettings {
-    owner_did: String,
-    bot_token: String,
-    #[serde(default)]
-    bot_account_id: Option<String>,
-    #[serde(default)]
-    extra: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct TelegramTunnelSettings {
-    #[serde(default = "default_tg_tunnel_enabled")]
-    enabled: bool,
-    /// The tunnel instance's own DID: DELIVERY_QUEUE owner / delivery executor.
-    #[serde(default = "default_tg_transport_did")]
-    transport_did: String,
-    /// Stable tunnel instance id embedded in shadow endpoint DIDs
-    /// (e.g. `tg-main-tunnel`). Locally unique, never reused.
-    #[serde(default = "default_tg_tunnel_instance_id")]
-    tunnel_instance_id: String,
-    #[serde(default = "default_true")]
-    supports_ingress: bool,
-    #[serde(default = "default_true")]
-    supports_egress: bool,
-    #[serde(default)]
-    gateway: TelegramGatewaySettings,
-    #[serde(default)]
-    bindings: Vec<TelegramBindingSettings>,
-}
-
-impl Default for TelegramTunnelSettings {
-    fn default() -> Self {
-        Self {
-            enabled: default_tg_tunnel_enabled(),
-            transport_did: default_tg_transport_did(),
-            tunnel_instance_id: default_tg_tunnel_instance_id(),
-            supports_ingress: default_true(),
-            supports_egress: default_true(),
-            gateway: TelegramGatewaySettings::default(),
-            bindings: vec![],
-        }
-    }
-}
 
 struct MsgCenterHttpServer {
     rpc_handler: MsgCenterServerHandler<MessageCenter>,
@@ -343,35 +261,12 @@ impl HttpServer for MsgCenterHttpServer {
     }
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn default_tg_tunnel_enabled() -> bool {
-    true
-}
-
-fn default_tg_transport_did() -> String {
-    MSG_CENTER_DEFAULT_TG_TUNNEL_DID.to_string()
-}
-
-fn default_tg_tunnel_instance_id() -> String {
-    "tg-main-tunnel".to_string()
-}
-
 fn default_tg_session_dir() -> PathBuf {
     get_buckyos_service_data_dir(MSG_CENTER_SERVICE_NAME).join("tg_sessions")
 }
 
 fn parse_msg_center_settings(settings: &Value) -> Result<MsgCenterSettings> {
-    if settings.is_null() {
-        return Ok(MsgCenterSettings::default());
-    }
-    let raw = serde_json::from_value::<RawMsgCenterSettings>(settings.clone())
-        .map_err(|err| anyhow::anyhow!("parse msg-center settings failed: {}", err))?;
-
-    let telegram_tunnel = raw.telegram_tunnel.unwrap_or_default();
-    Ok(MsgCenterSettings { telegram_tunnel })
+    MsgCenterSettings::parse(&settings.to_string()).map_err(anyhow::Error::msg)
 }
 
 fn now_ms() -> u64 {
@@ -584,16 +479,18 @@ fn build_zone_user_seed(
 
         for binding in contact_cfg.bindings {
             let platform = binding.platform.trim().to_string();
-            let account_id = binding.account_id.trim();
-            let account_id = if platform.eq_ignore_ascii_case(TELEGRAM_PLATFORM) {
-                account_id
-                    .strip_prefix("user:")
-                    .unwrap_or(account_id)
-                    .trim()
-            } else {
-                account_id
+            let account_id = binding.account_id.trim().to_string();
+            if platform.eq_ignore_ascii_case(TELEGRAM_PLATFORM) && account_id.starts_with("user:") {
+                error!(
+                    "{}",
+                    buckyos_api::completed_install::pre_release_data(
+                        format!("Telegram account of {username}"),
+                        &account_id,
+                        "a bare Telegram user id",
+                    )
+                );
+                continue;
             }
-            .to_string();
             if platform.is_empty() || account_id.is_empty() {
                 warn!(
                     "skip invalid user tunnel binding for {}: platform='{}', account_id='{}'",
@@ -860,7 +757,18 @@ async fn load_zone_directory() -> Result<ZoneDirectory> {
 }
 
 async fn load_msg_center_settings() -> Result<Value> {
-    Ok(get_buckyos_api_runtime()?.get_my_settings().await?)
+    let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+    load_msg_center_settings_from(&client).await
+}
+
+/// `services/msg-center/settings` as read, checked; the defaults when the key does not exist.
+async fn load_msg_center_settings_from(client: &SystemConfigClient) -> Result<Value> {
+    let settings = match client.get(MSG_CENTER_SETTINGS_KEY).await {
+        Ok(value) => MsgCenterSettings::parse(&value.value).map_err(anyhow::Error::msg)?,
+        Err(SystemConfigError::KeyNotFound(_)) => MsgCenterSettings::default(),
+        Err(error) => return Err(anyhow::anyhow!("load msg-center settings failed: {}", error)),
+    };
+    Ok(serde_json::to_value(settings)?)
 }
 
 async fn load_system_zone_agents() -> Result<Vec<ZoneAgent>> {
@@ -1317,7 +1225,7 @@ async fn apply_tg_tunnel_settings(
     let transport_did = resolve_tg_transport_did(tunnel)?;
     let tunnel_instance_id = tunnel.tunnel_instance_id.trim().to_string();
     let tunnel_instance_id = if tunnel_instance_id.is_empty() {
-        default_tg_tunnel_instance_id()
+        MSG_CENTER_DEFAULT_TG_TUNNEL_INSTANCE_ID.to_string()
     } else {
         tunnel_instance_id
     };
@@ -1447,16 +1355,7 @@ pub async fn start_msg_center_service() -> Result<()> {
     }
     runtime.set_main_service_port(MSG_CENTER_SERVICE_PORT).await;
 
-    let settings = match runtime.get_my_settings().await {
-        Ok(settings) => settings,
-        Err(err) => {
-            warn!(
-                "load msg-center settings failed, fallback to empty settings, err={}",
-                err
-            );
-            serde_json::json!({})
-        }
-    };
+    let settings = load_msg_center_settings_from(&*runtime.get_system_config_client().await?).await?;
 
     // Native messages of this Zone's users leave signed by the OOD device
     // (Zone custody), which also logs them in at other Zones.
@@ -1593,7 +1492,8 @@ mod zone_contact_tests {
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    fn zone_agent(did: &str, owner: &DID, settings: Value, profile: Value) -> ZoneAgent {
+    fn zone_agent(did: &str, owner: &DID, mut settings: Value, profile: Value) -> ZoneAgent {
+        settings["schema_version"] = json!(buckyos_api::AGENT_SETTINGS_SCHEMA_VERSION);
         let did = DID::new("web", did);
         ZoneAgent {
             agent_id: AgentId::from_agent_did(&did).unwrap(),
@@ -1713,7 +1613,7 @@ mod zone_contact_tests {
     }
 
     #[test]
-    fn zone_user_telegram_accounts_are_bare_ids() {
+    fn zone_user_telegram_accounts_with_a_user_prefix_are_refused() {
         let profile: UserPrivateProfile = serde_json::from_value(json!({
             "did": "did:web:alice.test.buckyos.io",
             "private_extra": {"system_contact": {"bindings": [
@@ -1731,11 +1631,7 @@ mod zone_contact_tests {
             .collect();
         assert_eq!(
             accounts,
-            vec![
-                ("telegram", "10001"),
-                ("telegram", "20002"),
-                ("email", "user:alice@example.com")
-            ]
+            vec![("telegram", "20002"), ("email", "user:alice@example.com")]
         );
     }
 
@@ -1812,7 +1708,7 @@ mod zone_contact_tests {
         );
         let agents = crate::zone_agent::load_zone_agents(&config).await.unwrap();
 
-        let settings = parse_msg_center_settings(&json!({"telegram_tunnel": {
+        let settings = parse_msg_center_settings(&json!({"schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA, "telegram_tunnel": {
             "gateway": {"mode": "bot_api"},
             "bindings": [
                 {"owner_did": ready.id.to_string(), "bot_token": "9:replaced"},
@@ -1843,11 +1739,21 @@ mod zone_contact_tests {
         assert_eq!(merged.gateway.mode, TelegramGatewayMode::BotApi);
     }
 
+    #[test]
+    fn settings_without_their_schema_are_refused() {
+        let error = parse_msg_center_settings(&json!({"telegram_tunnel": {"enabled": false}}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT));
+        let unknown = json!({"schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA, "telegram_tunnel": {"bot_token": "1:a"}});
+        assert!(parse_msg_center_settings(&unknown).is_err());
+    }
+
     #[tokio::test]
     async fn forced_zone_sync_requires_contact_directory() {
         let (center, _tmp) = new_center().await;
         let sync = ZoneSync::new(center, Arc::new(DeliveryExecutorMgr::new()));
-        let settings = json!({"telegram_tunnel": {"enabled": false}});
+        let settings = json!({"schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA, "telegram_tunnel": {"enabled": false}});
         let expected = load_zone_directory().await.unwrap_err().to_string();
 
         assert_eq!(
@@ -1864,7 +1770,7 @@ mod zone_contact_tests {
         let (center, _tmp) = new_center().await;
         let executor_mgr = Arc::new(DeliveryExecutorMgr::new());
         let sync = ZoneSync::new(center, executor_mgr.clone());
-        let activated = json!({"telegram_tunnel": {
+        let activated = json!({"schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA, "telegram_tunnel": {
             "enabled": true,
             "gateway": {"mode": "bot_api"},
             "bindings": []
@@ -1873,7 +1779,7 @@ mod zone_contact_tests {
         assert_eq!(result["ok"], true);
         assert_eq!(result["tunnel_started"], true);
         assert_eq!(result["bindings"], 0);
-        let transport = DID::from_str(MSG_CENTER_DEFAULT_TG_TUNNEL_DID).unwrap();
+        let transport = DID::from_str(buckyos_api::MSG_CENTER_DEFAULT_TG_TUNNEL_DID).unwrap();
         let state = || {
             executor_mgr
                 .list_instances()
@@ -1884,7 +1790,7 @@ mod zone_contact_tests {
         };
         assert_eq!(state(), Some(ExecutorInstanceState::Running));
 
-        let dry_run = json!({"telegram_tunnel": {"gateway": {"mode": "dry_run"}}});
+        let dry_run = json!({"schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA, "telegram_tunnel": {"gateway": {"mode": "dry_run"}}});
         sync.apply(&dry_run, &[], false).await.unwrap();
         executor_mgr.stop_instance(&transport).await.unwrap();
         sync.apply(&dry_run, &[], false).await.unwrap();

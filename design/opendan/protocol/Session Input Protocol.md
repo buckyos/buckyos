@@ -48,7 +48,7 @@ kmsg 映射：headers `schema` / `type` / `key` / `from` / `at_ms`（全部为�
 
 **容量**：每个 Session 的总线最多保留 64 条尚未提交消费的记录（三种类型共用）。满时 append 被拒绝，返回可重试的 `input_full`，不覆盖已有记录；已消费但还在等累积 ack 的位置不计入。容量检查与 append 在同一临界区内（`SessionRegistry::post_input`，`.opendan_agent_session/post.lock`）。bridge 遇到满队列不确认上游，稍后重投。
 
-**旧 Session**：`state.json` / `session_config.json` 不是当前 schema 的 Session 在显式迁移前只读：`post_input` 返回 `session_readonly`，drive 返回 RecoveryBlocked。
+**旧 Session**：`state.json` / `session_config.json` 不是当前 schema 的 Session 读取即被拒绝：`post_input`、drive、列表和历史都返回 RecoveryBlocked。
 
 CLI：`post <sid> --json <file | ->` 接受逻辑记录（`schema`、`from`、`at_ms` 可省略；`msg` 的 `key` 可省略，由 MsgObject 计算；出现 `src` / `index` 报错）；`post <sid> --msg <text> [--from <did>] [--attach <obj_id>[=<name>]]… [--reply-to <obj_id>]` 用构造 helper。
 

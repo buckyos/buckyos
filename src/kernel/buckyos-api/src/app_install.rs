@@ -1599,6 +1599,42 @@ pub struct PikgStagingMetadata {
     pub source: crate::pikg_trust::PikgSourceRecord,
 }
 
+/// The administrator's setting for how much staged PIKG content may wait to be installed. No
+/// component writes it; without it control-panel uses [`StagingQuota::default`].
+pub const PIKG_STAGING_SETTINGS_KEY: &str = "services/control_panel/settings/pikg_staging";
+
+/// Staging quota (I8). The largest package that can be installed is the principal quota: a docker App with a
+/// few images or a platform's extension package (ext-core is several GiB) must fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StagingQuota {
+    pub principal_quota_bytes: u64,
+    pub zone_quota_bytes: u64,
+}
+
+impl Default for StagingQuota {
+    fn default() -> Self {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        Self {
+            principal_quota_bytes: 8 * GIB,
+            zone_quota_bytes: 16 * GIB,
+        }
+    }
+}
+
+impl StagingQuota {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let quota: Self = serde_json::from_str(raw)
+            .map_err(|error| format!("invalid {PIKG_STAGING_SETTINGS_KEY}: {error}"))?;
+        if quota.principal_quota_bytes == 0 || quota.zone_quota_bytes == 0 {
+            return Err(format!(
+                "invalid {PIKG_STAGING_SETTINGS_KEY}: both quotas must be greater than 0"
+            ));
+        }
+        Ok(quota)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // misc helpers
 // ---------------------------------------------------------------------------

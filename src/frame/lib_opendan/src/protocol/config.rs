@@ -15,7 +15,7 @@ use serde_json::Value;
 /// catalog) and `prompt.initial_inputs` (bootstrap material of a session
 /// without an input queue). 4: input templates, `input.mode / media`,
 /// `session.timezone`, event sources of subscriptions. Earlier versions are
-/// read-only until migrated.
+/// refused.
 pub const SESSION_CONFIG_SCHEMA: &str = "opendan.session_config/7";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

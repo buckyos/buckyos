@@ -1237,7 +1237,7 @@ async fn agent_state_over_krpc_matches_the_files() {
     let directory = external.path().join("project");
     let registered = rpc(port, "workspaces.create", json!({ "request": {
         "operation_id": "homepage-workspace", "name": "Shared project", "description": "A long-term project",
-        "location": { "runtime_id": "local", "directory": directory }, "usage": "collaborative"
+        "location": { "runtime_id": "container", "directory": directory }, "usage": "collaborative"
     }})).await.unwrap();
     let canonical = std::fs::canonicalize(&directory).unwrap();
     let workspace_id = registered["workspace_id"].as_str().unwrap();

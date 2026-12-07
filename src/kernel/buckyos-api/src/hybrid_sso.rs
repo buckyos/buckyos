@@ -978,6 +978,83 @@ pub fn invite_secret_digest(secret: &str) -> String {
     name_lib::bearer_token::digest(secret)
 }
 
+pub const USER_INVITE_PREFIX: &str = "services/control_panel/user_invites";
+/// `<prefix>/<invite_id>`: the account an invitation created (a JSON string), written once
+/// in the transaction that accepts it.
+pub const USER_INVITE_RECEIPTS_PREFIX: &str = "services/control_panel/user_invite_receipts";
+
+pub fn valid_user_invite_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `services/control_panel/user_invites/<invite_id>`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserInviteRecord {
+    pub invite_id: String,
+    pub created_by: String,
+    pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_did: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_email: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bind_existing: bool,
+    pub default_user_type: UserType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_user_id: Option<String>,
+}
+
+pub const DID_BINDING_PREFIX: &str = "services/control_panel/did_bindings";
+
+/// A DID of another Zone an administrator bound to an account of this Zone (UserType.md §3.1,
+/// `user.did_binding.add` / `user.create` with `bound_did`): that Zone still proves the DID with
+/// its own device's signature, and verify-hub then signs it in as the account (for now only to
+/// AICC, the cross-Zone target `aicc`). The login mapping itself is the
+/// `native_login_binding_key(did)` record; this one keeps the DID so the binding can be listed
+/// and removed. Unlike an invitation, nothing requires the DID's OwnerDocument to name this Zone.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DidBindingRecord {
+    pub did: String,
+    pub user_id: String,
+    pub created_by: String,
+    pub created_at: u64,
+}
+
+/// `services/control_panel/did_bindings/<sha256(did)>`, the same digest as the login mapping.
+pub fn did_binding_key(did: &str) -> String {
+    let login_key = native_login_binding_key(did);
+    let digest = login_key.rsplit('/').next().unwrap_or_default();
+    format!("{DID_BINDING_PREFIX}/{digest}")
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FederationConsent {
+    pub granted_at: u64,
+    pub profile_scope: u32,
+}
+
+/// `users/<id>/federation_app_consents`: `<client zone DID>|<App canonical key>` → consent.
+pub type FederationConsents = std::collections::BTreeMap<String, FederationConsent>;
+
+pub fn federation_consents_key(user_id: &str) -> String {
+    format!("users/{user_id}/federation_app_consents")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

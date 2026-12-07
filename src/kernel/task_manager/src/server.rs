@@ -4166,6 +4166,7 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .err()
             .expect("store without schema version must fail startup");
         assert!(err.contains("no schema version"), "{err}");
+        assert!(err.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{err}");
         assert_eq!(
             task_ids_in(&temp_dir, "system.db").await,
             vec!["legacy-task".to_string()]

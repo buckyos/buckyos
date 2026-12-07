@@ -863,7 +863,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     {
       version: 1, runtime_host: 'mock-host',
       workspace_id: 'ws-downloads', name: 'Downloads', description: 'Weekly reports from shared downloads.', url: null,
-      location: { runtime_id: 'local', directory: '/home/devtest/Downloads' },
+      location: { runtime_id: 'container', directory: '/home/devtest/Downloads' },
       usage: 'collaborative', lifecycle: 'active', availability: 'available',
       revision: 2, location_revision: 1, updated_at_ms: ago(4), checked_at_ms: ago(30),
       source_session: WORK_RUNNING, conflict: null, last_error: null,
@@ -871,7 +871,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     {
       version: 1, runtime_host: 'mock-host',
       workspace_id: 'ws-photos', name: 'Photos', description: 'Organize photographs and keep rename reports.', url: 'https://github.com/example/photos',
-      location: { runtime_id: 'local', directory: `${ROOT}/workspace/photos` },
+      location: { runtime_id: 'container', directory: `${ROOT}/workspace/photos` },
       usage: 'private', lifecycle: 'active', availability: 'available',
       revision: 1, location_revision: 1, updated_at_ms: ago(900), checked_at_ms: ago(900),
       source_session: WORK_PENDING, conflict: null, last_error: null,
@@ -887,7 +887,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     {
       version: 1, runtime_host: 'mock-host',
       workspace_id: 'ws-project-notes', name: 'Project notes', description: 'Archived notes whose directory was moved.', url: null,
-      location: { runtime_id: 'local', directory: '/home/devtest/Projects/notes-old' },
+      location: { runtime_id: 'container', directory: '/home/devtest/Projects/notes-old' },
       usage: 'collaborative', lifecycle: 'archived', availability: 'missing',
       revision: 2, location_revision: 1, updated_at_ms: ago(8000), checked_at_ms: ago(120),
       source_session: null, conflict: null, last_error: 'Directory does not exist; locate the moved workspace to restore access.',
@@ -903,7 +903,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     {
       version: 1, runtime_host: 'mock-host',
       workspace_id: 'ws-scratch', name: 'Scratch', description: '', url: null,
-      location: { runtime_id: 'local', directory: `${ROOT}/workspace/scratch` },
+      location: { runtime_id: 'container', directory: `${ROOT}/workspace/scratch` },
       usage: 'private', lifecycle: 'active', availability: 'available',
       revision: 1, location_revision: 1, updated_at_ms: ago(90000), checked_at_ms: ago(90000),
       source_session: null, conflict: null, last_error: null,
@@ -1025,7 +1025,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       }
     }
   }
-  const availableRuntimeIds = () => runtimes.filter((r) => r.availability === 'available').map((r) => r.runtime_id).concat('local', 'container')
+  const availableRuntimeIds = () => runtimes.filter((r) => r.availability === 'available').map((r) => r.runtime_id).concat('container')
   const findWorkspace = (workspaceId: string) => {
     const workspace = workspaces.find((record) => record.workspace_id === workspaceId)
     if (!workspace) throw new OpenDanError('not_found', `workspace ${workspaceId} is not registered`)
@@ -1446,7 +1446,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       if (workspace.revision !== expected.revision) throw new OpenDanError('conflict', 'Workspace registration changed; reload before retrying.')
       if (!location.directory.startsWith('/')) throw new OpenDanError('invalid_argument', 'Workspace directory must be absolute.')
       if (!availableRuntimeIds().includes(location.runtime_id)) throw new OpenDanError('invalid_argument', 'Runtime is unavailable.')
-      if (workspace.location.runtime_id !== 'local') throw new OpenDanError('conflict', 'Cannot verify relocation while the original runtime is unavailable.')
+      if (workspace.location.runtime_id !== 'container') throw new OpenDanError('conflict', 'Cannot verify relocation while the original runtime is unavailable.')
       if (workspaces.some((record) => record.workspace_id !== workspace.workspace_id && record.location.directory === location.directory)) {
         throw new OpenDanError('conflict', 'Directory identity does not match the selected workspace.')
       }
@@ -1639,7 +1639,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     postMessage: async (sid, text) => {
       await delay()
       const e = find(sid)
-      if (!e.input_queue) throw new OpenDanError('session_readonly', `session ${sid} has no input queue`)
+      if (!e.input_queue) throw new OpenDanError('channel', `session ${sid} has no input queue`)
       if (e.status.run_state === 'finished') throw new OpenDanError('session_finished', `session ${sid} is finished`)
       inputIndex += 1
       log(sid, { t: 'user_message', run_id: fx.details[sid]?.state?.last_run ?? '', turn: (fx.details[sid]?.state?.turn_seq ?? 0) + 1, content: text })

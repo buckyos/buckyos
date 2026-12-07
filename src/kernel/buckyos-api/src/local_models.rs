@@ -29,6 +29,7 @@ pub const MODEL_PACKAGE_SCHEMA: &str = "buckyos.model/1";
 pub const MODEL_APP_FEED_KIND: &str = "model_app";
 pub const MODEL_APP_FEED_SCHEMA_VERSION: u32 = 1;
 pub const MODEL_RUNTIME_STATUS_SCHEMA: &str = "buckyos.model_runtime.status/1";
+pub const MODEL_RUNTIME_SETTINGS_SCHEMA: &str = "buckyos.model_runtime.settings/1";
 /// Service name of the engine port in `service_ports_config`.
 pub const MODEL_ENGINE_SERVICE_NAME: &str = "engine";
 pub const MODEL_IDLE_EXIT_MIN_SECS: u64 = 60;
@@ -382,7 +383,9 @@ impl ModelInstanceAlloc {
 
 /// Written by local-models (`engine.select`, `device.set`). Detection runs only when it exists.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ModelRuntimeSettings {
+    pub schema: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// engine id → `auto` or a backend (`cuda`, `rocm`, `vulkan`, `metal`, `cpu`).
@@ -402,7 +405,14 @@ pub struct ModelRuntimeSettings {
 
 impl Default for ModelRuntimeSettings {
     fn default() -> Self {
-        Self { enabled: true, backends: BTreeMap::new(), pool_limits_mb: BTreeMap::new(), detect_seq: 0, detect_engine: None }
+        Self {
+            schema: MODEL_RUNTIME_SETTINGS_SCHEMA.to_string(),
+            enabled: true,
+            backends: BTreeMap::new(),
+            pool_limits_mb: BTreeMap::new(),
+            detect_seq: 0,
+            detect_engine: None,
+        }
     }
 }
 
@@ -415,6 +425,11 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl ModelRuntimeSettings {
+    /// `nodes/<node_id>/model_runtime/settings`.
+    pub fn parse(node_id: &str, raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json(model_runtime_settings_key(node_id), raw, MODEL_RUNTIME_SETTINGS_SCHEMA)
+    }
+
     pub fn backend_for(&self, engine: &str) -> &str {
         self.backends.get(engine).map(|s| s.as_str()).unwrap_or(DEVICE_AUTO)
     }
@@ -1160,6 +1175,7 @@ pub enum LoadPolicy {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LocalModelsDefaults {
     pub idle_exit_secs: u64,
     pub start_deadline_secs: u64,
@@ -1177,6 +1193,7 @@ impl Default for LocalModelsDefaults {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ModelEntrySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_exit_secs: Option<u64>,
@@ -1189,6 +1206,7 @@ pub struct ModelEntrySettings {
 
 /// `services/local-models/settings`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LocalModelsSettings {
     pub schema: String,
     /// Bearer key AICC uses on the entry; generated on first start.
@@ -1216,8 +1234,15 @@ impl Default for LocalModelsSettings {
     }
 }
 
+impl LocalModelsSettings {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json(LOCAL_MODELS_SETTINGS_KEY, raw, LOCAL_MODELS_SETTINGS_SCHEMA)
+    }
+}
+
 /// Price entries and visibility local-models wrote into AICC for installed models (design/aicc/local_models.md §10).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LmAiccGrants {
     /// `exact:<served_name>@local` entries it wrote at 0; deleted with the model while they are still 0.
     #[serde(default)]

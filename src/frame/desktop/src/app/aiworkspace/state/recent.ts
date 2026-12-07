@@ -85,17 +85,11 @@ function forgetIn(key: string, kind: RecentKind, id: string) {
   writeKey(LIST_KEY, { ...all, [key]: list.filter((e) => !(e.kind === kind && e.id === id)) })
 }
 
-/** The home's "Recent", newest first. The restore record counts too (it was written before this list existed). */
+/** The home's "Recent", newest first. */
 export async function readRecentList(transport: Transport): Promise<RecentEntry[]> {
   const key = await identitySlot(transport)
   if (!key) return []
-  const list = validEntries(readKey<unknown>(LIST_KEY)[key])
-  const restore = readKey<Recent>(KEY)[key]
-  if (restore && !list.some((e) => e.kind === 'workspace' && e.id === restore.workspace_id)) {
-    list.push({ kind: 'workspace', id: restore.workspace_id, at: restore.at })
-    list.sort((a, b) => b.at.localeCompare(a.at))
-  }
-  return list.slice(0, RECENT_LIMIT)
+  return validEntries(readKey<unknown>(LIST_KEY)[key]).slice(0, RECENT_LIMIT)
 }
 
 /** Something was opened from the home (before going to it: a workspace may open on its own origin, a public class in

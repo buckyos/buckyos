@@ -223,8 +223,7 @@ impl From<OpenDanError> for Fail {
             | OpenDanError::Unregistered(_)
             | OpenDanError::Bind(_)
             | OpenDanError::RuntimeMismatch { .. }
-            | OpenDanError::RecoveryBlocked(_)
-            | OpenDanError::SessionReadonly { .. } => 6,
+            | OpenDanError::RecoveryBlocked(_) => 6,
             _ => 1,
         };
         Fail {
@@ -694,7 +693,7 @@ fn exit_code(r: &DriveResult) -> i32 {
         DriveResult::Error { error, .. } => {
             match error.get("kind").and_then(Value::as_str).unwrap_or_default() {
                 "invalid_argument" | "channel" | "json" => 2,
-                "session_readonly" | "runtime_mismatch" | "bind_failed" | "recovery_blocked" => 6,
+                "runtime_mismatch" | "bind_failed" | "recovery_blocked" => 6,
                 "input_full" | "queue_missing" => 3,
                 _ => 1,
             }

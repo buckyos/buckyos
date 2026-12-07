@@ -625,7 +625,7 @@ async fn current_agent(client: &buckyos_api::SystemConfigClient, owner: &str, id
     let key = agent_settings_key(owner, id);
     client.invalidate_cache(&key).await;
     match client.get(&key).await {
-        Ok(v) if !serde_json::from_str::<AgentSettings>(&v.value).map_err(|_| inactive_agent())?.enabled => Ok(None),
+        Ok(v) if !AgentSettings::decode(&v.value).map_err(|_| inactive_agent())?.enabled => Ok(None),
         Ok(_) | Err(SystemConfigError::KeyNotFound(_)) => Ok(Some(spec)),
         Err(_) => Err(AuthError::Denied(unavailable())),
     }
@@ -658,16 +658,15 @@ async fn agent_for_did(subject: &str) -> Result<Option<(String, buckyos_api::Age
     let did = name_lib::DID::from_str(subject).map_err(|_| inactive_agent())?;
     let Ok(id) = AgentId::from_agent_did(&did) else { return Ok(None) };
     let client = get_buckyos_api_runtime().map_err(|_| AuthError::Denied(unavailable()))?.get_system_config_client().await.map_err(|_| AuthError::Denied(unavailable()))?;
-    let key = format!("services/control_panel/agent_names/{id}");
+    let key = buckyos_api::agent_name_reservation_key(&id);
     client.invalidate_cache(&key).await;
-    let record: serde_json::Value = match client.get(&key).await {
-        Ok(v) => serde_json::from_str(&v.value).map_err(|_| inactive_agent())?,
+    let owner = match client.get(&key).await {
+        Ok(v) => serde_json::from_str::<buckyos_api::AgentNameReservation>(&v.value).map_err(|_| inactive_agent())?.owner_user_id,
         Err(SystemConfigError::KeyNotFound(_)) => return Ok(None),
         Err(_) => return Err(AuthError::Denied(unavailable())),
     };
-    let owner = record["owner_user_id"].as_str().ok_or_else(inactive_agent)?;
-    let spec = current_agent(&client, owner, &id).await?;
-    Ok(spec.filter(|s| s.agent_did == did).map(|s| (owner.to_owned(), s)))
+    let spec = current_agent(&client, &owner, &id).await?;
+    Ok(spec.filter(|s| s.agent_did == did).map(|s| (owner, s)))
 }
 
 #[cfg(test)]

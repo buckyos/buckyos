@@ -65,6 +65,23 @@ fn sign(key: &str, claims: &Value) -> String {
     jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA), claims, &key).unwrap()
 }
 
+/// The Zone Document activation writes, signed by the owner key.
+fn zone_document_jwt(key: &str, jwk: &Value) -> String {
+    use name_lib::DIDDocumentTrait;
+    let key = jsonwebtoken::EncodingKey::from_ed_pem(key.as_bytes()).unwrap();
+    let boot = name_lib::ZoneBootDocument {
+        id: Some(name_lib::DID::from_str("did:web:zone.example.org").unwrap()),
+        oods: vec!["ood1@wan".parse().unwrap()],
+        sn: None,
+        exp: 4_000_000_000,
+        owner: Some(name_lib::DID::from_str("did:bns:alice").unwrap()),
+        owner_key: Some(serde_json::from_value(jwk.clone()).unwrap()),
+        extra_info: Default::default(),
+    };
+    let boot_jwt = boot.encode(Some(&key)).unwrap().to_string();
+    boot.to_zone_document(&boot_jwt).encode(Some(&key)).unwrap().to_string()
+}
+
 /// An activated node with a little of everything a backup has to carry.
 fn activated() -> Node {
     let dir = base();
@@ -81,23 +98,18 @@ fn activated() -> Node {
         }))
         .unwrap(),
     );
-    write(
-        &root.join("etc/zone_document.jwt"),
-        sign(&key, &json!({"id": "did:web:zone.example.org", "oods": ["ood1@wan"]})),
-    );
+    write(&root.join("etc/zone_document.jwt"), zone_document_jwt(&key, &jwk));
     write(&root.join("security/start_config.json"), r#"{"schema":"buckyos.start_config.v1"}"#);
-    write(&root.join("security/ood1.zone.example.org/authentication.private.pem"), "device key");
+    write(&root.join("security/ood1.zone.example.org/authentication.private.pem"), &key);
     write(
         &root.join("local/identity/ood1.zone.example.org/device_doc.jwt"),
         device_doc_jwt(&key, &jwk, true),
     );
     {
-        let db = system_config::sled_provider::SledStore::open(&root.join("local/system_config")).unwrap();
-        drop(db);
-        let db = sled::open(root.join("local/system_config")).unwrap();
+        let db = crate::readers::ver0_system_config(&root.join("local/system_config"));
         db.insert(
             b"nodes/ood1/settings",
-            serde_json::to_vec(&json!({"executor": {"owner_agents": {"workdir_roots": ["/home/old"]}}})).unwrap(),
+            serde_json::to_vec(&json!({"executor": {"owner_agents": {"enabled": true, "workdir_roots": ["/home/old"]}}})).unwrap(),
         )
         .unwrap();
         db.flush().unwrap();
@@ -233,7 +245,23 @@ fn edit_manifest(backup: &Path, f: impl FnOnce(&mut Value)) {
 #[test]
 fn scope_takes_the_data_and_leaves_programs_caches_and_this_computer() {
     let node = activated();
+    // Rebuilt where they are missing: model deployments, the finder's cache,
+    // unpacked archives and sign-ins in flight.
+    let rebuilt = [
+        ("local/model_runtime", "models/qwen.json"),
+        ("local/node_daemon/finder_cache.json", ""),
+        ("data/.fsdb/archive", "objects/aa"),
+        ("data/var/control-panel/oauth.sqlite", ""),
+    ];
+    for (area, file) in rebuilt {
+        let path = node.root.join(area);
+        write(&if file.is_empty() { path } else { path.join(file) }, "rebuilt");
+    }
     let rels: Vec<String> = tree(&node.root).into_keys().collect();
+    for (area, _) in rebuilt {
+        assert!(!scope::included(area), "{area}");
+        assert!(!rels.iter().any(|r| r.starts_with(area)), "{area} in {rels:?}");
+    }
     for expected in [
         "data/home/alice/文件 é.txt",
         "data/home/alice/empty",

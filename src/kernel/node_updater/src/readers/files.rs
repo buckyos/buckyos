@@ -1,8 +1,29 @@
 use super::*;
-use buckyos_api::ext_tools_install::{ExtToolsInstall, EXT_TOOLS_INSTALL_SCHEMA};
+use buckyos_api::ext_tools_install::{
+    read_version_sidecar, ExtToolsInstall, ExtToolsOnlineRecord, EXT_TOOLS_INSTALL_SCHEMA,
+    EXT_TOOLS_JOURNAL_FILE, EXT_TOOLS_ONLINE_SCHEMA,
+};
 
 pub(super) fn component(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0', ':'])
+}
+
+/// The `<id><suffix>` records of a directory with their ids. Writers stage a
+/// record as `.<name>…` or `<name>.tmp` beside it; those are not records.
+fn records(ctx: &Context, dir: &Path, suffix: &str) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let mut out = Vec::new();
+    for path in ctx.entries(dir)? {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Some(id) = name
+            .strip_suffix(suffix)
+            .filter(|id| !id.is_empty() && !id.starts_with('.'))
+        {
+            out.push((id.to_string(), path.clone()));
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn zones(ctx: &mut Context) -> Result<(), Failure> {
@@ -41,7 +62,39 @@ pub(super) fn account(ctx: &mut Context) -> Result<(), Failure> {
 }
 
 pub(super) fn receipts(ctx: &mut Context) -> Result<(), Failure> {
-    for path in ctx.entries(&ctx.root.join("tools/installs"))? {
+    let tools = ctx.root.join("tools");
+    // node_daemon finishes or undoes an interrupted activation (ToolsRoot::recover)
+    // the next time it manages the tools; until then installs/ and versions/ disagree.
+    let journal = tools.join(EXT_TOOLS_JOURNAL_FILE);
+    if ctx.exists(&journal)? {
+        return Err(ctx.error(
+            journal.display(),
+            "an extension tool activation was interrupted; start BuckyOS once so it can finish, then update again",
+        ));
+    }
+    for package in ctx.entries(&tools.join("versions"))? {
+        if !package.is_dir() {
+            continue;
+        }
+        for (_, path) in records(ctx, &package, ".json")? {
+            ctx.exists(&path)?;
+            read_version_sidecar(&path).map_err(|e| ctx.unsupported(path.display(), e))?;
+        }
+    }
+    for (id, path) in records(ctx, &tools.join("online"), ".json")? {
+        let record: ExtToolsOnlineRecord = serde_json::from_value(ctx.json(&path)?)
+            .map_err(|e| ctx.unsupported(path.display(), e))?;
+        if record.schema != EXT_TOOLS_ONLINE_SCHEMA {
+            return Err(ctx.unsupported(
+                path.display(),
+                format!("actual {}, target {EXT_TOOLS_ONLINE_SCHEMA}", record.schema),
+            ));
+        }
+        if record.id != id {
+            return Err(ctx.unsupported(path.display(), "record of another online item"));
+        }
+    }
+    for path in ctx.entries(&tools.join("installs"))? {
         if path.extension().and_then(|s| s.to_str()) == Some("json") {
             let receipt: ExtToolsInstall = serde_json::from_value(ctx.json(&path)?)
                 .map_err(|e| ctx.unsupported(path.display(), e))?;
@@ -72,6 +125,86 @@ pub(super) fn startup(ctx: &mut Context) -> Result<(), Failure> {
             pre_release.display(),
             "start configuration at its pre-release location",
         ));
+    }
+    identity(ctx)?;
+    certificates(ctx)
+}
+
+/// What activation wrote: `node_identity.json`, the Device and Zone documents
+/// its owner key signed, and the device key in the security directory, which
+/// is found through the identity rather than claimed as an area.
+fn identity(ctx: &Context) -> Result<(), Failure> {
+    use buckyos_api::{
+        device_identity_paths_for_roots, load_local_device_config_for_roots,
+        load_local_device_private_key_for_roots, load_local_node_identity_config,
+        load_zone_document_override, zone_document_override_path, ZONE_DOCUMENT_JWT_FILE_NAME,
+    };
+    let etc = ctx.root.join("etc");
+    let path = etc.join("node_identity.json");
+    if !ctx.exists(&path)? {
+        return Ok(());
+    }
+    let id = load_local_node_identity_config(&path).map_err(|e| ctx.unsupported(path.display(), e))?;
+    let roots = name_client::IdentityRoots::new(
+        ctx.root.join("local/identity"),
+        ctx.security.to_path_buf(),
+    );
+    let device = device_identity_paths_for_roots(&roots, &id.device_did)
+        .map_err(|e| ctx.unsupported(path.display(), e))?;
+    if ctx.exists(&device.device_doc_jwt)? {
+        load_local_device_config_for_roots(&roots, &id, true)
+            .map_err(|e| ctx.unsupported(device.device_doc_jwt.display(), e))?;
+    }
+    if ctx.exists(&device.authentication_private_key)? {
+        load_local_device_private_key_for_roots(&roots, &id.device_did)
+            .map_err(|e| ctx.unsupported(device.authentication_private_key.display(), e))?;
+    }
+    for zone in [
+        etc.join(ZONE_DOCUMENT_JWT_FILE_NAME),
+        zone_document_override_path(&etc, &id.zone_did),
+    ] {
+        if ctx.exists(&zone)? {
+            load_zone_document_override(&zone, &id)
+                .map_err(|e| ctx.unsupported(zone.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
+/// TLS certificates of the node's hosts: `local/identity/<host>/<usage>.meta.json`
+/// and the key references beside their keys in `security/<host>/`.
+fn certificates(ctx: &Context) -> Result<(), Failure> {
+    use name_client::{decode_filename, IdentityRoots, IdentityUsage};
+    let public = ctx.root.join("local/identity");
+    let roots = IdentityRoots::new(public.clone(), ctx.security.to_path_buf());
+    for dir in ctx.entries(&public)? {
+        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        for (usage, meta) in records(ctx, &dir, ".meta.json")? {
+            ctx.exists(&meta)?;
+            let host = decode_filename(name).map_err(|e| ctx.unsupported(dir.display(), e))?;
+            let usage: IdentityUsage = usage
+                .parse()
+                .map_err(|e| ctx.unsupported(meta.display(), e))?;
+            roots
+                .parse_x509_metadata(&host, usage)
+                .map_err(|e| ctx.unsupported(meta.display(), e))?;
+        }
+    }
+    for dir in ctx.entries(ctx.security)? {
+        if !dir.is_dir() {
+            continue;
+        }
+        for (_, keyref) in records(ctx, &dir, ".keyref.json")? {
+            ctx.exists(&keyref)?;
+            roots
+                .load_keyref(&keyref)
+                .map_err(|e| ctx.unsupported(keyref.display(), e))?;
+        }
     }
     Ok(())
 }
@@ -182,6 +315,22 @@ fn validate_goals(ctx: &Context, agent: &Path) -> Result<(), Failure> {
         if ctx.exists(&schedule)? {
             validate_goal_file::<GoalSchedule>(ctx, &schedule, GOAL_SCHEDULE_SCHEMA)?;
         }
+        // The jobs the Goal runs. Their schedules, runs and logs are rebuilt; a
+        // job's data/ is in the format of its program (the site CLI for Spider).
+        let goal_id = goal.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        if ctx.exists(&goal.join("jobs"))? {
+            let jobs = libopendan::goal_jobs::JobFiles::new(&goal, goal_id);
+            for id in jobs.ids() {
+                let path = goal.join("jobs").join(&id).join("job.json");
+                ctx.exists(&path)?;
+                let job = jobs
+                    .get(&id)
+                    .map_err(|e| ctx.unsupported(path.display(), e))?;
+                if job.is_some_and(|j| j.job_id != id || j.goal_id != goal_id) {
+                    return Err(ctx.unsupported(path.display(), "job record of another job or goal"));
+                }
+            }
+        }
         for name in ["changes.jsonl", "activations.jsonl"] {
             let path = goal.join(name);
             if !ctx.exists(&path)? {
@@ -204,6 +353,57 @@ fn validate_goals(ctx: &Context, agent: &Path) -> Result<(), Failure> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// The AgentRoot's own records: whose it is, what the template sync placed,
+/// the runtimes and workspaces registered with the Agent and its perception.
+fn agent_root(ctx: &Context, agent: &Path) -> Result<(), Failure> {
+    use libopendan::agent_root::{read_root_identity, read_sync_manifest, IDENTITY_FILE, SYNC_MANIFEST};
+    use libopendan::fsutil::{read_marked_json_opt, FormatMark};
+    use libopendan::protocol::*;
+    use libopendan::OpenDanError;
+
+    let identity = agent.join(IDENTITY_FILE);
+    if ctx.exists(&identity)? {
+        // A record naming another Agent is valid: the Loader archives that root when it claims it.
+        read_root_identity(agent).map_err(|e| ctx.unsupported(identity.display(), e))?;
+    }
+    let sync = agent.join(SYNC_MANIFEST);
+    if ctx.exists(&sync)? {
+        read_sync_manifest(&sync).map_err(|e| ctx.unsupported(sync.display(), e))?;
+    }
+    let layout = libopendan::state::AgentLayout::new(agent);
+    for (id, path) in records(ctx, &layout.runtimes_dir(), ".json")? {
+        ctx.exists(&path)?;
+        let record = read_marked_json_opt::<RuntimeRecord>(
+            &path,
+            FormatMark::Version(RUNTIME_RECORD_VERSION.into()),
+            OpenDanError::Other,
+        )
+        .map_err(|e| ctx.unsupported(path.display(), e))?;
+        if record.is_some_and(|r| r.runtime_id != id) {
+            return Err(ctx.unsupported(path.display(), "record of another runtime"));
+        }
+    }
+    for (id, path) in records(ctx, &layout.workspaces_dir(), ".json")? {
+        ctx.exists(&path)?;
+        let record = read_marked_json_opt::<WorkspaceRecord>(
+            &path,
+            FormatMark::Version(WORKSPACE_RECORD_VERSION.into()),
+            OpenDanError::Other,
+        )
+        .map_err(|e| ctx.unsupported(path.display(), e))?;
+        if record.is_some_and(|r| r.workspace_id != id) {
+            return Err(ctx.unsupported(path.display(), "record of another workspace"));
+        }
+    }
+    // Like its owner, a damaged line is skipped; a record of another kind is not.
+    for (_, path) in records(ctx, &layout.perception_dir(), ".jsonl")? {
+        ctx.exists(&path)?;
+        libopendan::state::perception::read_records(&path)
+            .map_err(|e| ctx.unsupported(path.display(), e))?;
     }
     Ok(())
 }
@@ -242,6 +442,7 @@ pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
             }
         }
         validate_goals(ctx, agent)?;
+        agent_root(ctx, agent)?;
 
         let memory = agent.join("memory");
         if ctx.exists(&memory)? {
@@ -324,6 +525,12 @@ pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
             }
             sd.binding_opt()
                 .map_err(|e| ctx.unsupported(dir.display(), e))?;
+            let todos = area.join(agent_tool::todo_tools::TODO_LIST_FILE);
+            if session_record_exists(ctx, &todos)? {
+                agent_tool::todo_tools::TodoStore::in_dir(&area)
+                    .load()
+                    .map_err(|e| ctx.unsupported(todos.display(), e))?;
+            }
             let len = sd
                 .worklog()
                 .len()

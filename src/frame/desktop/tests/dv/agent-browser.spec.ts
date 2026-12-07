@@ -196,7 +196,7 @@ async function signIn(browser: Browser, request: APIRequestContext, options: Par
     await page.getByRole('button', { name: 'Sign In', exact: true }).click()
   } else {
     await context.addCookies([{ name: 'buckyos_refresh_token', value: String(session.refresh_token), domain: new URL(base).hostname, path: '/', httpOnly: true, secure: false, sameSite: 'Lax' }])
-    await page.addInitScript((userInfo) => { window.localStorage.setItem('user_info', JSON.stringify(userInfo)) }, session.user_info)
+    await page.addInitScript((userInfo) => { window.localStorage.setItem('user_info', JSON.stringify({ user_name: userInfo.show_name, user_id: userInfo.user_id, user_type: userInfo.user_type })) }, session.user_info)
     await page.goto(`${base}/`)
   }
   await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 40_000 })

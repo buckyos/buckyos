@@ -23,15 +23,14 @@ pub const RUNTIME_RECORD_VERSION: u32 = 5;
 pub const PRIVATE_RUNTIME: &str = "private";
 /// The owner's desktop node (an id of the owner's settings).
 pub const HOST_RUNTIME: &str = "host";
-/// Former names of [`PRIVATE_RUNTIME`] (runtime records, workspace
-/// locations, the owner's `default_runtime_id`), still read.
-pub const LEGACY_CONTAINER_RUNTIME: &str = "container";
-pub const LEGACY_LOCAL_RUNTIME: &str = "local";
+/// The name of [`PRIVATE_RUNTIME`] in the owner's Agent settings
+/// (`default_runtime_id`) and in what is placed by them (workspace locations).
+pub const CONTAINER_RUNTIME: &str = buckyos_api::CONTAINER_RUNTIME_ID;
 
 /// The runtime an id names, aliases resolved.
 pub fn canonical_runtime(runtime_id: &str) -> &str {
     match runtime_id {
-        LEGACY_CONTAINER_RUNTIME | LEGACY_LOCAL_RUNTIME => PRIVATE_RUNTIME,
+        CONTAINER_RUNTIME => PRIVATE_RUNTIME,
         other => other,
     }
 }
@@ -702,9 +701,9 @@ mod tests {
     #[test]
     fn aliases_resolve_to_the_private_runtime() {
         assert_eq!(canonical_runtime("container"), PRIVATE_RUNTIME);
-        assert_eq!(canonical_runtime("local"), PRIVATE_RUNTIME);
+        assert_eq!(canonical_runtime("local"), "local", "a pre-release name of the private runtime");
         assert_eq!(canonical_runtime("host"), "host");
-        assert!(is_private_runtime("local") && !is_private_runtime("host"));
+        assert!(is_private_runtime("container") && !is_private_runtime("local") && !is_private_runtime("host"));
     }
 
     #[test]

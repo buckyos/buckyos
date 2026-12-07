@@ -432,3 +432,21 @@ async fn test_ensure_node_gateway_dir_pkgs_installed_does_not_accept_friendly_di
         other => panic!("unexpected error: {}", other),
     }
 }
+
+#[test]
+fn only_a_missing_identity_leads_to_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("node_identity.json");
+    assert!(local_node_identity(&path).unwrap().is_none());
+
+    std::fs::write(
+        &path,
+        r#"{"zone_did":"did:web:test.buckyos.io","owner_did":"did:bns:devtest"}"#,
+    )
+    .unwrap();
+    let error = local_node_identity(&path).unwrap_err();
+    assert!(error.contains(completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+
+    std::fs::write(&path, "{").unwrap();
+    assert!(local_node_identity(&path).is_err());
+}

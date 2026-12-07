@@ -5,7 +5,7 @@
 
 use crate::docdb::{apply_changes, db_err, meta_get, meta_set, DocCache, SqlCtx, WriteStats};
 use crate::objects::{bucket_id, ObjectStore, ASSETS, OBJECTS};
-use crate::schema::{DOC_DDL, LOCAL_ADDED_DDL, LOCAL_DDL, STORAGE_SCHEMA_VERSION};
+use crate::schema::{DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, STORAGE_SCHEMA_VERSION};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::canonical::{canonical_json, sha256_hex};
 use aiworkspace_core::id::{check_id, check_idempotency_key, is_prefixed_id, prefixed_id};
@@ -521,8 +521,8 @@ pub fn err_json(e: &WsError) -> Value {
     json!({ "ok": false, "error": e.to_json() })
 }
 
-/// Storage 5 → 6: every entity without a name gets the name the rule gives (in tree order), in one transaction
-/// with the version change. Not a Commit: no version moves, history is untouched.
+/// Every entity without a name gets the name the rule gives (in tree order), in one transaction. Not a Commit: no
+/// version moves, history is untouched.
 pub(crate) fn backfill_names(doc: &Connection) -> WsResult<()> {
     let cache = RefCell::new(DocCache::default());
     let names = {
@@ -553,13 +553,20 @@ pub fn validate_workspace_storage(doc: &Connection, local: &Connection) -> WsRes
     let local_version: i64 = local.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db_err)?;
     if storage.as_deref() != Some(STORAGE_SCHEMA_VERSION.to_string().as_str())
         || format.as_deref() != Some(FORMAT_VERSION)
-        || local_version != i64::from(crate::schema::LOCAL_SCHEMA_VERSION)
+        || local_version != i64::from(LOCAL_SCHEMA_VERSION)
     {
         return Err(WsError::new(Code::UnsupportedVersion, format!(
-            "unsupported workspace format {format:?}, document schema {storage:?}, local schema {local_version}"
+            "unsupported workspace format {format:?}, document schema {storage:?}, local schema {local_version}; \
+             expected format {FORMAT_VERSION:?}, document schema \"{STORAGE_SCHEMA_VERSION}\", local schema {LOCAL_SCHEMA_VERSION}"
         )));
     }
     Ok(())
+}
+
+/// [`validate_workspace_storage`] as the service answers it.
+pub(crate) fn require_workspace_storage(doc: &Connection, local: &Connection) -> WsResult<()> {
+    validate_workspace_storage(doc, local)
+        .map_err(|e| WsError::new(e.code, format!("{}. {}", e.detail, buckyos_api::completed_install::PRE_RELEASE_DATA_HINT)))
 }
 
 impl Workspace {
@@ -584,7 +591,7 @@ impl Workspace {
         configure_db(&doc, true)?;
         configure_db(&local, false)?;
         doc.execute_batch(DOC_DDL).map_err(db_err)?;
-        buckyos_sqlite_schema::initialize(&local, crate::schema::LOCAL_SCHEMA_VERSION, &[LOCAL_DDL, LOCAL_ADDED_DDL]).map_err(db_err)?;
+        buckyos_sqlite_schema::initialize(&local, LOCAL_SCHEMA_VERSION, &[LOCAL_DDL]).map_err(db_err)?;
         let now = format_utc_ms(clock());
         let epoch = random_id("ep_");
         let peer_id: u64 = rand::random::<u64>() >> 1;
@@ -624,11 +631,9 @@ impl Workspace {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
         let doc = Connection::open_with_flags(dir.join("doc.sqlite"), flags).map_err(db_err)?;
         let local = Connection::open_with_flags(dir.join("local.sqlite"), flags).map_err(db_err)?;
-        validate_workspace_storage(&doc, &local)?;
+        require_workspace_storage(&doc, &local)?;
         configure_db(&doc, true)?;
-        doc.execute_batch(crate::schema::RECORD_ORDER_INDEX).map_err(db_err)?;
         configure_db(&local, false)?;
-        local.execute_batch(crate::entries::REGISTERED_ENTRIES_DDL).map_err(db_err)?;
         let get = |k: &str| -> WsResult<String> {
             meta_get(&doc, k)?.ok_or_else(|| WsError::io(format!("workspace_meta.{k} missing")))
         };
@@ -1824,8 +1829,7 @@ impl Workspace {
             if !keys.iter().any(|k| matches!(k["key"].as_str(), Some("context" | "target"))) {
                 continue;
             }
-            // Older commits may have only operations. The entity type is immutable, but the head's
-            // target says nothing about that earlier context.
+            // The entity type is immutable, but the head's target says nothing about that earlier context.
             if !targets.contains_key(&id) && !ctx.entity(&id)?.is_some_and(|e| e.type_id == TYPE_ANNOTATION) {
                 continue;
             }
@@ -1922,15 +1926,13 @@ impl Workspace {
                              "undo_group": undo_group, "author": principal, "accepted_at": accepted_at, "touched": touched_out });
                 if with_ops {
                     let target_visible = |target: Option<&Value>| aiworkspace_core::anchor::target_visible(&ctx, target, &|e| access.can_read(&ctx, e));
-                    let mut targets = BTreeMap::new();
                     // the row delta, restricted to what the caller may read (D20)
-                    let delta: Option<String> = self.doc.query_row("SELECT rows_json FROM commit_deltas WHERE seq = ?1", [seq], |r| r.get(0)).optional().map_err(db_err)?;
-                    if let Some(d) = delta {
-                        let mut rows: Value = serde_json::from_str(&d).map_err(|e| WsError::io(e.to_string()))?;
-                        bytes += d.len();
-                        targets = filter_rows(&mut rows, &mut can_read, &target_visible)?;
-                        ev["rows"] = rows;
-                    }
+                    let d: String = self.doc.query_row("SELECT rows_json FROM commit_deltas WHERE seq = ?1", [seq], |r| r.get(0)).optional().map_err(db_err)?
+                        .ok_or_else(|| WsError::new(Code::UnsupportedVersion, buckyos_api::completed_install::pre_release_data(format!("commit {seq}"), "no row delta", "the row delta every Commit records")))?;
+                    let mut rows: Value = serde_json::from_str(&d).map_err(|e| WsError::io(e.to_string()))?;
+                    bytes += d.len();
+                    let targets = filter_rows(&mut rows, &mut can_read, &target_visible)?;
+                    ev["rows"] = rows;
                     self.filter_annotation_ops(&ctx, seq, &mut ops_out, targets, &target_visible)?;
                     ev["ops"] = Value::Array(ops_out.into_iter().map(|(_, op)| op).collect());
                 }

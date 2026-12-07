@@ -47,9 +47,8 @@ pub const UI_MANUAL_WARN_BYTES: u64 = 16 * 1024;
 /// A plan skill larger than this is reported.
 pub const PLAN_MANUAL_WARN_BYTES: u64 = 3 * 1024;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillsRecord {
-    #[serde(default)]
     pub schema: String,
     #[serde(default)]
     pub installed: BTreeMap<String, SkillInstallRecord>,
@@ -64,20 +63,19 @@ fn parse_key(key: &str) -> Option<(SkillKind, &str)> {
     Some((SkillKind::parse(kind)?, name))
 }
 
-pub fn load_record(root: &Path) -> Result<SkillsRecord> {
-    let path = root.join(SKILLS_RECORD);
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map_err(|e| OpenDanError::Other(format!("{} is damaged: {e}", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SkillsRecord::default()),
-        Err(e) => Err(OpenDanError::io(&path, e)),
+impl Default for SkillsRecord {
+    fn default() -> Self {
+        Self { schema: SKILLS_RECORD_SCHEMA.into(), installed: BTreeMap::new() }
     }
 }
 
+pub fn load_record(root: &Path) -> Result<SkillsRecord> {
+    Ok(crate::fsutil::read_schema_json_opt(&root.join(SKILLS_RECORD), SKILLS_RECORD_SCHEMA, OpenDanError::Other)?
+        .unwrap_or_default())
+}
+
 fn save_record(root: &Path, record: &SkillsRecord) -> Result<()> {
-    let mut r = record.clone();
-    r.schema = SKILLS_RECORD_SCHEMA.into();
-    crate::fsutil::atomic_replace_json(&root.join(SKILLS_RECORD), &r)
+    crate::fsutil::atomic_replace_json(&root.join(SKILLS_RECORD), record)
 }
 
 /// One change the host made or let the agent make to the skills, for the owner to read.
@@ -95,9 +93,8 @@ pub struct SkillAudit {
 }
 
 /// `.meta/skills_state.json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillsState {
-    #[serde(default)]
     pub schema: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub disabled: BTreeMap<String, SkillDisabled>,
@@ -136,14 +133,23 @@ pub fn set_duty(root: &Path, duty: &str, enabled: bool, who: &str) -> Result<Ski
     })
 }
 
-pub fn load_state(root: &Path) -> Result<SkillsState> {
-    let path = root.join(SKILLS_STATE);
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw)
-            .map_err(|e| OpenDanError::Other(format!("{} is damaged: {e}", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SkillsState::default()),
-        Err(e) => Err(OpenDanError::io(&path, e)),
+impl Default for SkillsState {
+    fn default() -> Self {
+        Self {
+            schema: SKILLS_STATE_SCHEMA.into(),
+            disabled: BTreeMap::new(),
+            ui_cmd_skills: None,
+            usage: BTreeMap::new(),
+            install: BTreeMap::new(),
+            audit: Vec::new(),
+            self_improve: BTreeMap::new(),
+        }
     }
+}
+
+pub fn load_state(root: &Path) -> Result<SkillsState> {
+    Ok(crate::fsutil::read_schema_json_opt(&root.join(SKILLS_STATE), SKILLS_STATE_SCHEMA, OpenDanError::Other)?
+        .unwrap_or_default())
 }
 
 /// Change the state file under its lock: sessions are created by several processes at once.
@@ -162,7 +168,6 @@ pub fn update_state<T>(root: &Path, change: impl FnOnce(&mut SkillsState) -> Res
     };
     let mut state = load_state(root)?;
     let out = change(&mut state)?;
-    state.schema = SKILLS_STATE_SCHEMA.into();
     let extra = state.audit.len().saturating_sub(AUDIT_KEPT);
     state.audit.drain(..extra);
     crate::fsutil::atomic_replace_json(&root.join(SKILLS_STATE), &state)?;

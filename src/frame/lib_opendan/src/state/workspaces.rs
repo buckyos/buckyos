@@ -415,11 +415,12 @@ impl FsWorkspaces {
 
     fn read(&self, id: &str) -> Result<Option<WorkspaceRecord>> {
         validate_workspace_id(id)?;
-        let record = fsutil::read_json_opt::<WorkspaceRecord>(&self.layout.workspace_entry(id))?;
-        if record
-            .as_ref()
-            .is_some_and(|r| r.workspace_id != id || r.version != WORKSPACE_RECORD_VERSION)
-        {
+        let record = fsutil::read_marked_json_opt::<WorkspaceRecord>(
+            &self.layout.workspace_entry(id),
+            fsutil::FormatMark::Version(WORKSPACE_RECORD_VERSION.into()),
+            OpenDanError::Other,
+        )?;
+        if record.as_ref().is_some_and(|r| r.workspace_id != id) {
             return Err(invalid("invalid_registration", id));
         }
         Ok(record)
@@ -444,12 +445,8 @@ impl FsWorkspaces {
                 continue;
             }
             if let Some(id) = name.strip_suffix(".json") {
-                match self.read(id) {
-                    Ok(Some(record)) => records.push(record),
-                    Ok(None) => {}
-                    // One unreadable registration (an older record version)
-                    // does not hide the others; it is reported where it is read.
-                    Err(e) => log::warn!("workspace registration {name}: {e}"),
+                if let Some(record) = self.read(id)? {
+                    records.push(record);
                 }
             }
         }

@@ -18,6 +18,7 @@
 //!   opportunities, budgets); the Goal object is in [`state::GoalStore`].
 //! - [`xagent_cli`]: the `xagent` command line.
 
+pub mod agent_root;
 pub mod api;
 pub mod baseline;
 pub mod bridge;

@@ -4419,7 +4419,7 @@ pub struct ProviderInstanceRules {
     #[serde(default)]
     pub model_driver_overrides: BTreeMap<String, String>,
     /// Operator-facing allowlist over the provider's `static_inventory_models`.
-    /// `None` publishes every declared static model (backward compatible);
+    /// `None` publishes every declared static model;
     /// `Some(set)` publishes only the selected subset. Models that arrive from a
     /// live discovery response are never filtered by this list.
     #[serde(default, skip_serializing_if = "Option::is_none")]

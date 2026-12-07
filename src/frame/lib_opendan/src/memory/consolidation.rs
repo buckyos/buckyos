@@ -222,9 +222,7 @@ impl Memory {
         };
         let mut excluded: BTreeMap<String, bool> = BTreeMap::new();
         for r in self.load_perceptions(None)? {
-            // Legacy Runtime records (run digests, task outcomes) are not
-            // material any more: left in place, never read by a batch.
-            if r.cleared.is_some() || r.is_runtime() {
+            if r.cleared.is_some() {
                 continue;
             }
             let skip = *excluded.entry(r.session_id.clone()).or_insert_with(|| {
@@ -639,7 +637,6 @@ impl<'a> Consolidator<'a> {
         let record = self
             .memory
             .perception(reference)?
-            .filter(|r| !r.is_runtime())
             .ok_or_else(|| MemoryError::NotFound(reference.to_string()))?;
         let settled = match (&record.cleared, view.disposition(reference)) {
             (Some(marker), _) => Some((marker.outcome.clone(), marker.cognition_refs.clone())),

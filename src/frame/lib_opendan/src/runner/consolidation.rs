@@ -374,12 +374,6 @@ fn material_view(m: &Material) -> Value {
             "goal_ref": s.goal_ref,
         });
     }
-    if r.is_runtime() {
-        v["runtime_record"] = json!(true);
-    }
-    if r.backfilled {
-        v["backfilled"] = json!(true);
-    }
     if !m.cited.is_empty() {
         v["cites"] = json!(m
             .cited

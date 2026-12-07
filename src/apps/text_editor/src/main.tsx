@@ -157,7 +157,7 @@ async function start(): Promise<void> {
   const buckets = new bucket.BucketClient(new buckyos.kRPCClient(`${location.origin}/kapi/nfs-server`, null, null, { sessionTokenProvider: token }), { dataPlaneBase: location.origin, sessionTokenProvider: token })
   const data = new AppData(buckets, account.user_id)
   const local = new LocalStore(account.user_id)
-  const config = test ? { get: async (key: string) => ({ value: localStorage.getItem(key) ?? '{}' }), set: async (key: string, value: string) => { localStorage.setItem(key, value) } } : buckyos.getSystemConfigClient()
+  const config = test ? { get: async (key: string) => { const value = localStorage.getItem(key); if (value === null) throw new Error(`system_config key not found: ${key}`); return { value } }, set: async (key: string, value: string) => { localStorage.setItem(key, value) } } : buckyos.getSystemConfigClient()
   workspace = new Workspace(store, new BufferStore(data, local), new RecoveryStore(data), local, new SettingsStore(config, account.user_id))
   workspace.locale = locale
   // Known before the first render when the host answered already, so a phone never shows the tab strip.

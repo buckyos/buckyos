@@ -9,11 +9,14 @@ pub const NFS_SERVER_UNIQUE_ID: &str = "nfs-server";
 pub const NFS_SERVER_SERVICE_NAME: &str = "nfs-server";
 pub const NFS_SERVER_SERVICE_PORT: u16 = 4110;
 
+pub const NFS_SERVER_SETTINGS_SCHEMA: &str = "buckyos.nfs_server.settings.v1";
+
 /// `services/nfs-server/settings`. Seeded by the scheduler boot builder with
 /// defaults (insert_json_if_absent, so user edits survive re-boot).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NfsServerSettings {
+    pub schema: String,
     /// Reconciler scan interval in seconds; 0 disables the background loop.
     pub scan_interval_secs: u64,
     /// Enables `POST /nfs/v1/debug/*` (dev/test only).
@@ -35,6 +38,7 @@ pub struct NfsServerSettings {
 impl Default for NfsServerSettings {
     fn default() -> Self {
         NfsServerSettings {
+            schema: NFS_SERVER_SETTINGS_SCHEMA.to_string(),
             scan_interval_secs: 30,
             debug_api: false,
             named_store_gc_evict: true,
@@ -42,5 +46,11 @@ impl Default for NfsServerSettings {
             ndn_anonymous_bytes_per_sec: 32 * 1024 * 1024,
             public_cache_app_mib: 4 * 1024,
         }
+    }
+}
+
+impl NfsServerSettings {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json("services/nfs-server/settings", raw, NFS_SERVER_SETTINGS_SCHEMA)
     }
 }

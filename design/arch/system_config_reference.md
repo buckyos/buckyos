@@ -99,11 +99,7 @@ scheduler 初始化当前会创建这些系统服务 spec：
 
 ### verify-hub
 
-| Key | 内容 | 主要写入方 | 主要读取方/意义 |
-| --- | --- | --- | --- |
-| `services/verify-hub/settings` | `VerifyHubSettings`，初始化包含 `trust_keys` 空数组。 | scheduler 初始化 | verify-hub 相关设置的保留位置。当前信任 key 主要从 `boot/config` 和 RBAC 刷新逻辑派生。 |
-
-verify-hub 的私钥不在 `services/verify-hub/settings`，而在 `security/verify-hub/key`。
+verify-hub 没有 `services/verify-hub/settings`：信任 key 从 `boot/config` 和 RBAC 刷新逻辑派生，私钥在 `security/verify-hub/key`。
 
 ### aicc
 
@@ -118,13 +114,6 @@ verify-hub 的私钥不在 `services/verify-hub/settings`，而在 `security/ver
 | Key | 内容 | 主要写入方 | 主要读取方/意义 |
 | --- | --- | --- | --- |
 | `services/msg-center/settings` | msg-center 设置。当前初始化包含 `telegram_tunnel`：`enabled=true`、`transport_did`、`tunnel_instance_id`、ingress/egress 支持、`gateway.mode=bot_api`、空 `bindings`。激活不写入任何 Bot Token。 | scheduler 初始化 | msg-center 启动和 reload 时读取。 |
-
-### repo-service
-
-| Key | 内容 | 主要写入方 | 主要读取方/意义 |
-| --- | --- | --- | --- |
-| `services/repo-service/settings` | `RepoServiceSettings`，包含 `remote_source` 和 `enable_dev_mode`。 | scheduler 初始化 | repo-service 读取远端 repo source 和开发模式。 |
-| `services/repo-service/pkg_list` | 平台包更新状态表。初始化时 node-daemon 相关包状态为 `"no"`。 | scheduler 初始化 | repo-service / 包管理流程使用。 |
 
 ### control-panel
 
@@ -167,10 +156,9 @@ AI provider 的运行时主配置仍是 `services/aicc/settings`；`services/con
 | `system/domain_hosting` | `DomainHosting`（`src/kernel/buckyos-api/src/domain_hosting.rs`，必填 `schema_version` = 1）：自有域名的托管方式、证书来源、域名，`dns_api` 时还有服务商和凭据 id，可选 ACME 目录。默认域名没有这个 key。不含 token 和私钥。 | scheduler 首次启动从 `start_config.json` 的 `domain_hosting` 写入；之后由 node-daemon 更新（`domain.update`） | scheduler 生成 `nodes/<node>/gateway_config` 的 `acme`、443 的 TLS 栈和 `self_cert_report`；设置页。 |
 | `system/app_registry` | 严格 versioned `AppRegistry`，保存稳定 AppName、AppHostName 和按 AppInstance 分配的 AppIndex。 | scheduler InstallPlan/shortcut executor（唯一 writer，完整 JSON CAS） | scheduler 校验所有 AppSpec 投影并分配默认 hostname/端口索引。 |
 | `system/scheduler/install_plan_executions/<execution_key>` | `InstallPlanExecutionRecord`，保存 claim、commit point、registry/spec revision、错误和幂等结果。 | scheduler | submit/status/cancel/retry、重启恢复和 CAS 冲突处理。 |
-| `system/system_pkgs` | 系统包信息。当前初始化为空对象。 | scheduler 初始化 | 包管理保留路径。 |
 | `security/verify-hub/key` | verify-hub 私钥 PEM。 | scheduler 初始化 | verify-hub 启动时读取，用于 token 签发。敏感数据。 |
 | `system/rbac/policy` | Casbin policy 文本。包含初始策略、用户角色、节点角色、服务/app/kernel 分组等。 | scheduler 初始化和重建；control-panel 用户流程会追加用户分组 | system-config RBAC、verify-hub / 权限判断。 |
-| `system/scheduler/snapshot` | scheduler 内部 `NodeScheduler` 状态快照。 | scheduler | scheduler 重启后恢复调度状态。 |
+| `system/scheduler/snapshot` | scheduler 内部 `NodeScheduler` 状态快照。 | scheduler | 上一轮调度结果的缓存：不存在或读不懂时丢弃，整套重新调度后重写。 |
 
 `system/rbac/policy` 是动态派生 key。scheduler 会根据当前用户、设备、service spec、app spec 重新生成动态 tail，因此不应把手工追加内容当作长期稳定来源。
 
@@ -185,7 +173,7 @@ scheduler 首次启动时，如果 `boot/config` 不存在，会合并 rootfs bo
 3. 写入系统服务 spec 和 settings：`services/*/spec`、`services/*/settings`。
 4. 创建空 `system/app_registry`，原样保留预装 seed；此时不读取 PIKG，不创建普通 AppSpec、InstallRecord、安装 Task 或 scheduler execution record。Control Panel 启动后才把 seed 转换为标准 Installer Task，最终完整 InstallPlan 仍由 scheduler transaction 创建 Registry/AppSpec/InstallRecord。
 5. 写入初始 node target：`nodes/<ood>/config`、`nodes/<ood>/gateway_config`、`nodes/<ood>/gateway_info`。
-6. 写入安全和调度基础数据：`system/rbac/policy`、`security/verify-hub/key`、`system/system_pkgs`。
+6. 写入安全和调度基础数据：`system/rbac/policy`、`security/verify-hub/key`。
 
 ### 调度循环
 

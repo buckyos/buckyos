@@ -2,7 +2,7 @@
 
 use crate::audience::AudienceSpec;
 use crate::db::{get_setting, set_setting, Conn};
-use crate::error::HsResult;
+use crate::error::{HsError, HsResult};
 use crate::Station;
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,13 @@ const KEY: &str = "user_settings";
 
 pub fn load(conn: &Conn) -> HsResult<UserSettings> {
     Ok(match get_setting(conn, KEY)? {
-        Some(value) => serde_json::from_str(&value).unwrap_or_default(),
+        Some(value) => serde_json::from_str(&value).map_err(|e| {
+            HsError::Internal(buckyos_api::completed_install::pre_release_data(
+                "HomeStation user settings",
+                e,
+                "the current settings format",
+            ))
+        })?,
         None => UserSettings::default(),
     })
 }
@@ -176,5 +182,21 @@ impl Station {
             Ok(s) if !s.profile.name.is_empty() => s.profile.name,
             _ => self.cfg.owner_name.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_settings_are_refused_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("homestation-main.db")).unwrap().for_owner("alice");
+        let stored = r#"{"defaultAudience":"everyone"}"#;
+        db.with(|c| set_setting(c, KEY, stored)).unwrap();
+        let error = db.with(|c| load(c)).unwrap_err().to_string();
+        assert!(error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+        assert_eq!(db.with(|c| get_setting(c, KEY)).unwrap().as_deref(), Some(stored));
     }
 }

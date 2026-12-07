@@ -394,7 +394,7 @@ fn resume_rejects_other_snapshot_versions() {
             .err()
             .expect("an unsupported version is refused");
         assert!(
-            matches!(err, LLMComputeError::SnapshotCorrupted(_)),
+            matches!(&err, LLMComputeError::SnapshotCorrupted(m) if m.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT)),
             "version {version}: {err:?}"
         );
     }

@@ -626,11 +626,24 @@ async fn new_participants_see_the_configured_number_of_earlier_messages() {
     assert!(!readable(guest(), quiet).await);
     assert!(readable(member(), earlier[2].clone()).await);
 
-    // Metadata stored before the text check still counts.
+    // Metadata stored before the text check is not read.
     let g = c.groups.load(&group()).await.unwrap().unwrap();
     let mut stored = serde_json::to_value(&g.messages[&earlier[0].gen_obj_id().0.to_string()]).unwrap();
     stored.as_object_mut().unwrap().remove("standard_text");
-    assert!(serde_json::from_value::<MessageMeta>(stored).unwrap().standard_text);
+    assert!(serde_json::from_value::<MessageMeta>(stored).is_err());
+
+    // A group record of another schema version is not read.
+    let mut state = serde_json::to_value(&g).unwrap();
+    assert!(serde_json::from_value::<GroupState>(state.clone()).is_ok());
+    for (version, pre_release) in [(0, true), (2, false)] {
+        state["schema_version"] = json!(version);
+        let error = serde_json::from_value::<GroupState>(state.clone()).unwrap_err().to_string();
+        assert_eq!(
+            error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT),
+            pre_release,
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test]

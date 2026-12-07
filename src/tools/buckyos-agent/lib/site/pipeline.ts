@@ -389,7 +389,8 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   const path = (name: string) => `${env.dataDir}/${name}`;
   await Deno.mkdir(env.dataDir, { recursive: true });
 
-  const state: JobState = {
+  const kept = await readLocal<JobState>(path("state.json"));
+  const state: JobState = kept?.schema === STATE_SCHEMA ? kept : {
     schema: STATE_SCHEMA,
     extract: null,
     validators: {},
@@ -397,7 +398,6 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
     listed: 0,
     rejected: {},
     cleaned_at: 0,
-    ...await readLocal<JobState>(path("state.json")),
   };
   const index = await readLocal<Index>(path("index.json")) ?? {};
   const chains = await readLocal<ChainIndex>(path("records.json")) ?? {};

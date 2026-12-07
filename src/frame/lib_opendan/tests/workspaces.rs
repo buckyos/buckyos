@@ -234,7 +234,7 @@ async fn runtime_removal_and_missing_directories_keep_registrations() {
     assert_eq!(
         state
             .workspaces()
-            .runtime_impact("local")
+            .runtime_impact("container")
             .await
             .unwrap()
             .len(),
@@ -242,7 +242,7 @@ async fn runtime_removal_and_missing_directories_keep_registrations() {
     );
     let unavailable = state
         .workspaces()
-        .set_runtime_available("local", false, "user")
+        .set_runtime_available("container", false, "user")
         .await
         .unwrap();
     assert_eq!(
@@ -259,7 +259,7 @@ async fn runtime_removal_and_missing_directories_keep_registrations() {
         .contains("runtime_unavailable"));
     let restored = state
         .workspaces()
-        .set_runtime_available("local", true, "user")
+        .set_runtime_available("container", true, "user")
         .await
         .unwrap();
     assert_eq!(restored[0].availability, WorkspaceAvailability::Available);
@@ -539,13 +539,9 @@ async fn unknown_registration_version_is_not_silently_rewritten() {
     let mut value = serde_json::to_value(&record).unwrap();
     value["version"] = serde_json::json!(99);
     std::fs::write(&path, value.to_string()).unwrap();
-    assert!(state
-        .workspaces()
-        .lookup(&record.workspace_id)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("invalid_registration"));
+    let err = state.workspaces().lookup(&record.workspace_id).await.unwrap_err().to_string();
+    assert!(err.contains("found version 99, expected version 2") && err.contains(libopendan::error::PRE_RELEASE_DATA_HINT), "{err}");
+    assert!(state.workspaces().query(&Default::default()).await.is_err(), "the list does not hide it");
     assert!(state
         .workspaces()
         .check(&record.workspace_id)

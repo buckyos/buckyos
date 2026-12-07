@@ -1224,6 +1224,7 @@ async fn dispatch_db_rejects_old_layout_without_dropping_tables() {
         .err()
         .expect("old dispatcher layout must be rejected");
     assert!(err.contains("unsupported SQLite schema 0") && err.contains("expected 4"), "{err}");
+    assert!(err.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{err}");
     assert_eq!(
         single_text(
             &path,

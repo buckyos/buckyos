@@ -423,7 +423,7 @@ pub(crate) enum StorageError {
     Database(#[from] sqlx::Error),
     #[error("invalid storage record: {0}")]
     InvalidRecord(String),
-    #[error("unsupported AICC storage schema: {0}")]
+    #[error("{0}")]
     UnsupportedSchema(String),
     #[error("invalid cursor")]
     InvalidCursor,

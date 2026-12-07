@@ -377,3 +377,20 @@ fn a_draft_is_installed_by_the_owner_as_imported() {
     assert_eq!(list_drafts(root).unwrap().len(), 1);
     assert!(discard_draft(root, "howto", "o", false).is_err());
 }
+
+#[test]
+fn skill_files_of_a_pre_release_build_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert_eq!(load_record(root).unwrap().schema, SKILLS_RECORD_SCHEMA, "missing: a new record");
+    assert_eq!(load_state(root).unwrap().schema, SKILLS_STATE_SCHEMA, "missing: a new state");
+    write(root, SKILLS_RECORD, r#"{"schema":"opendan.skills/1","installed":{}}"#);
+    let e = load_record(root).unwrap_err().to_string();
+    assert!(e.contains("found opendan.skills/1, expected opendan.skills/2") && e.contains(crate::error::PRE_RELEASE_DATA_HINT), "{e}");
+    write(root, "cmd_skills/share/SKILL.md", "x");
+    write(root, SKILLS_STATE, r#"{"disabled":{}}"#);
+    let e = load_state(root).unwrap_err().to_string();
+    assert!(e.contains("found no schema") && e.contains(crate::error::PRE_RELEASE_DATA_HINT), "{e}");
+    assert!(set_enabled(root, SkillKind::Work, "share", false, None, "o").is_err(), "nothing is written over it");
+    assert_eq!(std::fs::read_to_string(root.join(SKILLS_STATE)).unwrap(), r#"{"disabled":{}}"#);
+}

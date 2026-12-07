@@ -287,17 +287,6 @@ impl Workspace {
     }
 }
 
-pub const REGISTERED_ENTRIES_DDL: &str = "
-CREATE TABLE IF NOT EXISTS registered_entries (
-  entry_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, creator TEXT NOT NULL,
-  request TEXT NOT NULL, secret TEXT NOT NULL, share_url TEXT,
-  UNIQUE(creator, request_id)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS entry_acceptances (
-  entry_id TEXT NOT NULL, member TEXT NOT NULL, reserved_until INTEGER NOT NULL, committed INTEGER NOT NULL,
-  PRIMARY KEY(entry_id, member)
-) WITHOUT ROWID;";
-
 impl Workspace {
     pub fn share_request(
         &mut self,

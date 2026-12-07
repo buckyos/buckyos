@@ -323,16 +323,15 @@ pub fn random_key() -> String {
 /// Loads `services/local-models/settings`, creating it (with a random key) on first start.
 pub async fn ensure_settings(cp: &dyn ControlPlane) -> Result<LocalModelsSettings, CpError> {
     let mut settings = cp.load_settings().await?.unwrap_or_default();
-    let mut changed = false;
     if settings.schema != LOCAL_MODELS_SETTINGS_SCHEMA {
-        settings.schema = LOCAL_MODELS_SETTINGS_SCHEMA.to_string();
-        changed = true;
+        return Err(CpError::Other(buckyos_api::completed_install::pre_release_data(
+            "services/local-models/settings",
+            &settings.schema,
+            LOCAL_MODELS_SETTINGS_SCHEMA,
+        )));
     }
     if settings.api_key.is_empty() {
         settings.api_key = random_key();
-        changed = true;
-    }
-    if changed {
         cp.save_settings(&settings).await?;
     }
     Ok(settings)

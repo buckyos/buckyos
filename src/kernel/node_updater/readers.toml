@@ -6,8 +6,25 @@ conclusion = """
 ver0：第一个公开发布版本的基线。本文件登记的格式就是 ver0 的格式，以这个提交的代码为准。
 ver0 之前的构建写下的数据不算历史版本：reader 一律返回 unsupported_schema，node_updater 不做任何转换。
 此前的复核记录是 node_updater 开发期间的试运行，不再保留。从 ver0 起，每个版本发布前按《Node Updater 设计》§5 复核并更新本节。
-登记时核对了：各 reader 的版本号与代码里的常量一致（aiworkspace 的 library 由 1 改为 2）；依赖仓库里登记的格式源文件自上次记录以来没有改动。
-没有做：用全新安装的 ver0 Zone 的数据跑一遍 migrate 和 export（发布前必须通过）；还没登记的落盘数据没有逐项决定是登记还是声明为可重建。
+登记时核对了：各 reader 的版本号与代码里的常量一致（aiworkspace 的 library 由 1 改为 2，aicc 由 10 改为 11）；依赖仓库里登记的格式源文件自上次记录以来没有改动。
+
+已登记：system-config 里各服务读回的键（内核、应用与节点、服务设置、身份与 SSO、Agent 配置、owner 资源、配置订阅），各服务的 SQLite 库（含 AICC 的 JSON 列、nfs 的 kv 行），节点身份（node_identity、owner 签名的 Device/Zone 文档、设备私钥、TLS 证书元数据与 keyref）和启动配置，ext tools 的安装、版本与在线项记录，AgentRoot（会话与 TodoList、Goal 与作业定义、记忆、技能、归属、模板同步记录、运行时与工作区登记、感知），AI 工作区，named store、fs_meta、包索引、kmsg、executor 记录，text-editor 的桶数据。
+
+声明为可重建（不写 reader；括号里是丢了或读不懂时谁、何时重建）：
+- system-config：system/scheduler/snapshot（scheduler 读不懂即丢弃、整套重排）；services/control_panel/app_mutations/*（300 秒租约，reconcile 读不懂即回收）；system/product（control-panel 每次启动按 etc/product.json 重写）；system/content_registry（scheduler 每轮重算）；system/control_panel/pre_install_apps/*（只写的诊断，每轮对账覆盖）；nodes/*/gateway_config、gateway_info（scheduler 每轮重算）；nodes/*/ext_tools/*、ext_tools_online/*、model_runtime/status、model_runtime/models/*（节点每轮重写的报告；重新下载请求丢了等于没请求）；services/*/info、instances/*、static_evidence/*（scheduler、node_daemon 启动后重写）；users/*/agents/*/info（Loader 每次加载重写）；users/*/apps/*/doc_state（定期重新检查）；users/*/desktop/<session>/*、services/control_panel/settings/locale（界面状态，逐字段容忍读取，读不懂回到默认）。
+- 节点文件：tools/current.json（node_daemon 启动时按 installs 重写）；local/model_runtime/*（部署与进程记录，缺了重新部署、校验）；etc/node_gateway.json、node_gateway_info.json（node_daemon 每轮重写）；etc/node_gateway_params.json、node_executor_acl.json（每次启动重写）；etc/sn_zone_info.json（SN 每次刷新覆盖）；local/node_daemon/app_removals/*（再做一次幂等卸载）、domain_state.json（最多再通知 owner 一次）、finder_cache.json（读不出按空缓存）；logs/*/log_meta.db。
+- 数据目录：data/var/control-panel/oauth.sqlite（几分钟内有效的在途登录）；data/.fsdb/archive、staging、copy-locks、ndm_uploads（解压缓存、暂存、运行期锁、未完成的上传，客户端重传）；data/var/cyfs_gateway 的 ACME 账号、refused_orders、self_certs、token_key、device_online.db（重新注册、重签、重新生成）；AI 工作区的 workspaces/*/runs（运行沙箱）、cache/llm_map（按内容寻址的回答缓存，未命中再调模型）；AICC 的 aicc_provider_inventory_lkgs 行（发现失败时的兜底，下次刷新覆盖；表结构仍由 aicc reader 核对）。
+- AgentRoot：会话的 transfers/（读不懂当不存在，重试时重新复制）、usage.jsonl、static.json、lease.json、锁与 .runtime/；.sync/*，sync/<task>/ 的 out.json、schedule.json、runs.jsonl；state/browser 的 groups、sign_ins、visits.jsonl、things.jsonl；.meta/rootfs_base/、.meta/role_supplement.md（派生自模板和 system-config）；state/session_token.key（重新生成，已发的会话 token 重发）；.locks/、state/sessions/.runtime_unavailable/；Goal 作业的 schedule.json、runs.jsonl、logs/、jobs/usage.jsonl 和 hs-scan 的当日计数。
+- 桶：Temp、Cache、Ambient 策略的桶（workflow 的 artifacts、scratch，HomeStation 的 cache、scratch、following、following-entries，nfs-server 的 preview-cache、public-cache，各服务的 exports，control-panel 的 pikg_staging）；spider 桶的 _data/reading.json（从 _read/ 批次重算）。
+
+写不进 areas 的（reader 沿已登记的数据找到再校验，不加“排除”机制）：
+- 安全目录：设备私钥 security/<device>/authentication.private.pem 沿 node_identity 找到；security/<host>/*.keyref.json 和 local/identity 的证书一起校验；证书私钥 PEM 只由证书安装方读，不校验。security 下登记成 areas 的只有 start_config.json 和 dns_credentials。
+- <root> 外的会话目录：沿 state/sessions 的登记找到，只读固定的协议文件。
+- Spider 站点作业的数据（state/goals/*/jobs/*/data/）在 agent-storage 的 area 里，格式归 site CLI：它的源文件列在 agent-storage 的 audit 里，reader 不校验内容。
+
+不登记：开发环境专用的 etc/.buckycli/、etc/ca.cert、security/ca_key.pem、security/scheduler/、security/readme，AgentRoot 的 state/notifies/、shares/，Desktop 不部署的 slog_server 库。用户文件、App 数据、第三方和手写格式原样保留：storage/apps/*、data/home/*/.local/share/*、Desktop 的 .lnk 与 .widget、agents/.archived/*、security/oauth/*、msg-center 的 tg_sessions、手写的 gateway yaml、用户文件的桶。
+
+没有做：用全新安装的 ver0 Zone 的数据跑一遍 migrate 和 export（发布前必须通过）。判为要登记、还没登记的：AI 工作区的 trash/ 和工作区目录里的 .opendan-workspace.json；AgentRoot 的 state/artifacts/、state/deliveries.jsonl、state/browser/visits.json、sync/<task>/task.json、runtime_ops/、state/sessions/.ids/；spider 桶（_data/*、_read/）。
 """
 
 [audited_sources]
@@ -31,9 +48,9 @@ id = "kernel-config"
 library = "buckyos-api"
 rust = "config::kernel"
 owner = "kernel"
-areas = ["kv/system/buckyos_info", "kv/system/buckyos_dev_config", "kv/system/zone_presentation", "kv/system/domain_hosting"]
-schema = "1"
-audit = ["kernel/buckyos-api/src/system_config.rs", "kernel/buckyos-api/src/completed_install.rs", "kernel/buckyos-api/src/domain_hosting.rs", "kernel/sys_config_service/src/install_info.rs"]
+areas = ["kv/system/buckyos_info", "kv/system/buckyos_dev_config", "kv/system/zone_presentation", "kv/system/domain_hosting", "kv/boot/config", "kv/system/zone_owner_user_id", "kv/system/default_device"]
+schema = "buckyos_info 2 (ver0 marker), dev_config 1, zone_presentation 1, domain_hosting 1, boot/config ZoneConfig (no marker), zone_owner_user_id and default_device JSON strings"
+audit = ["kernel/buckyos-api/src/system_config.rs", "kernel/buckyos-api/src/completed_install.rs", "kernel/buckyos-api/src/domain_hosting.rs", "kernel/sys_config_service/src/install_info.rs", "kernel/buckyos-api/src/object_url.rs", "kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/system_config_builder.rs", "buckyos-base:src/name-lib/src/zone.rs"]
 depends = ["system-config"]
 
 [[reader]]
@@ -41,19 +58,19 @@ id = "application-config"
 library = "buckyos-api"
 rust = "config::applications"
 owner = "scheduler"
-areas = ["kv/system/app_registry", "kv/users/*/apps/*/install_record", "kv/users/*/agents/*/spec", "kv/users/*/agents/*/install_record"]
-schema = "registry 1, app 4, agent 1"
-audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs"]
+areas = ["kv/system/app_registry", "kv/users/*/apps/*/install_record", "kv/users/*/agents/*/spec", "kv/users/*/agents/*/install_record", "kv/system/scheduler/install_plan_executions", "kv/system/scheduler/shortcut_mutations", "kv/system/install_settings", "kv/services/control_panel/app_availability", "kv/users/*/apps/*/removal", "kv/services/*/removal", "kv/services/gateway/settings", "kv/system/ext_tools/desired", "kv/nodes/*/config", "kv/nodes/*/settings", "kv/nodes/*/model_runtime/settings"]
+schema = "registry 1, app 4, agent 1, install plan execution 1, shortcut mutation 1, install settings (agent template 1), availability 1, buckyos.gateway.settings.v1, buckyos.ext_tools.desired/1, buckyos.model_runtime.settings/1; removal request/report, NodeConfig, NodeSettings without marker"
+audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs", "kernel/buckyos-api/src/scheduler_client.rs", "kernel/buckyos-api/src/app_install.rs", "kernel/scheduler/src/system_config_builder.rs", "rootfs/etc/scheduler/boot.template.toml", "kernel/buckyos-api/src/app_availability.rs", "frame/control_panel/src/app_servcie_mgr.rs", "frame/control_panel/src/app_installer.rs", "kernel/buckyos-api/src/app_lifecycle.rs", "kernel/scheduler/src/app.rs", "kernel/node_daemon/src/app_mgr.rs", "kernel/buckyos-api/src/gateway_control.rs", "kernel/buckyos-api/src/ext_tools.rs", "frame/control_panel/src/ext_tools_feed.rs", "frame/control_panel/src/ext_tools_mgr.rs", "kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/node_executor.rs", "kernel/node_daemon/src/node_executor_host.rs", "frame/control_panel/src/agent_runtimes.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/node_daemon/src/model_runtime/mod.rs"]
 depends = ["system-config"]
 
 [[reader]]
 id = "service-settings"
 library = "aicc"
 rust = "config::settings"
-owner = "aicc, smb-service, text-editor"
-areas = ["kv/services/aicc/driver_metadata", "kv/services/aicc/settings", "kv/services/smb-service/latest_smb_items", "kv/services/smb-service/latest_users", "kv/users/*/samba/settings", "kv/users/*/apps/text-editor.buckyos.bns.did/settings"]
-schema = "buckyos.aicc.settings.v1, driver metadata 1, buckyos.samba.settings.v1, SMB sync arrays, text-editor 1"
-audit = ["frame/aicc/src/settings/mod.rs", "frame/aicc/src/service/ports.rs", "kernel/buckyos-api/src/aicc_client.rs", "kernel/scheduler/src/system_config_builder.rs", "kernel/scheduler/src/system_config_agent.rs", "dev_configs/aicc.json", "rootfs/etc/scheduler/buckyos_boot.toml.sample", "frame/smb_service/src/samba.rs", "frame/smb_service/src/main.rs", "apps/text_editor/src/platform/settings.ts"]
+owner = "aicc, smb-service, text-editor, aiworkspace, nfs-server, homestation, msg-center, local-models, control-panel"
+areas = ["kv/services/aicc/driver_metadata", "kv/services/aicc/settings", "kv/services/smb-service/latest_smb_items", "kv/services/smb-service/latest_users", "kv/users/*/samba/settings", "kv/users/*/apps/text-editor.buckyos.bns.did/settings", "kv/services/aiworkspace/settings", "kv/services/nfs-server/settings", "kv/services/homestation/settings", "kv/services/msg-center/settings", "kv/services/local-models/settings", "kv/services/control_panel/settings/pikg_staging", "file/etc/aicc/driver_metadata/local"]
+schema = "buckyos.aicc.settings.v1, driver metadata 1, buckyos.samba.settings.v1, SMB sync arrays, text-editor 1, buckyos.aiworkspace.settings.v1, buckyos.nfs_server.settings.v1, buckyos.homestation.settings.v1, buckyos.msg_center.settings.v1, buckyos.local_models.settings.v1, pikg staging quota (no marker), local driver metadata (catalog schema_version per kind)"
+audit = ["frame/aicc/src/settings/mod.rs", "frame/aicc/src/service/ports.rs", "kernel/buckyos-api/src/aicc_client.rs", "kernel/scheduler/src/system_config_builder.rs", "kernel/scheduler/src/system_config_agent.rs", "dev_configs/aicc.json", "rootfs/etc/scheduler/buckyos_boot.toml.sample", "frame/smb_service/src/samba.rs", "frame/smb_service/src/main.rs", "apps/text_editor/src/platform/settings.ts", "kernel/buckyos-api/src/aiworkspace_client.rs", "kernel/buckyos-api/src/nfs_server_client.rs", "kernel/buckyos-api/src/homestation_client.rs", "kernel/buckyos-api/src/msg_center_client.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/buckyos-api/src/completed_install.rs", "frame/local_models/src/service.rs", "frame/msg_center/src/main.rs", "dev_configs/msg_center.json", "kernel/buckyos-api/src/app_install.rs", "frame/control_panel/src/app_staging.rs", "frame/aicc/src/lib.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/aicc/src/catalog/mod.rs"]
 depends = ["system-config"]
 
 [[reader]]
@@ -61,9 +78,9 @@ id = "identity-config"
 library = "buckyos-api"
 owner = "kernel"
 rust = "identity_config::identity"
-areas = ["kv/system/rbac/policy", "kv/users/*/doc", "kv/users/*/settings", "kv/users/*/profile", "kv/devices/*/doc", "kv/devices/*/info"]
-schema = "1"
-audit = ["kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/rbac_config.rs", "kernel/buckyos-api/src/device_identity.rs", "kernel/sys_config_service/src/main.rs", "buckyos-base:src/name-lib/src/device.rs", "buckyos-base:src/name-lib/src/user.rs", "buckyos-base:src/name-lib/src/user_profile.rs"]
+areas = ["kv/system/rbac/policy", "kv/users/*/doc", "kv/users/*/settings", "kv/users/*/profile", "kv/devices/*/doc", "kv/devices/*/info", "kv/system/user_groups", "kv/security/*/key"]
+schema = "1; user groups and projections without marker; security keys Ed25519 PKCS#8 PEM"
+audit = ["kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/rbac_config.rs", "kernel/buckyos-api/src/device_identity.rs", "kernel/sys_config_service/src/main.rs", "buckyos-base:src/name-lib/src/device.rs", "buckyos-base:src/name-lib/src/user.rs", "buckyos-base:src/name-lib/src/user_profile.rs", "kernel/buckyos-api/src/user_groups.rs", "frame/control_panel/src/user_group_mgr.rs", "frame/control_panel/src/user_mgr.rs", "kernel/scheduler/src/system_config_builder.rs", "kernel/verify_hub/src/main.rs", "buckyos-base:src/name-lib/src/utility.rs"]
 depends = ["system-config"]
 
 [[reader]]
@@ -71,9 +88,29 @@ id = "sso-config"
 library = "buckyos-api"
 owner = "control-panel"
 rust = "identity_config::sso"
-areas = ["kv/system/sso/settings", "kv/services/control_panel/oauth", "kv/services/control_panel/native_login_bindings", "kv/services/control_panel/user_login_sources"]
-schema = "1"
-audit = ["kernel/buckyos-api/src/hybrid_sso.rs", "kernel/buckyos-api/src/oauth.rs", "frame/control_panel/src/oauth.rs", "frame/control_panel/src/sso_settings.rs", "frame/control_panel/src/user_mgr.rs"]
+areas = ["kv/system/sso/settings", "kv/services/control_panel/oauth", "kv/services/control_panel/native_login_bindings", "kv/services/control_panel/user_login_sources", "kv/services/control_panel/user_invites", "kv/services/control_panel/user_invite_receipts", "kv/services/control_panel/system_invite_issuers", "kv/services/control_panel/did_bindings", "kv/users/*/federation_app_consents", "kv/services/control_panel/resource_shares", "kv/services/control_panel/resource_share_acceptances", "kv/services/control_panel/resource_share_pending", "kv/services/control_panel/resource_share_callbacks", "kv/services/control_panel/resource_share_requests", "kv/services/control_panel/resource_share_recipients", "kv/services/control_panel/exclusive_invites", "kv/services/control_panel/app_login", "kv/services/control_panel/app_identities"]
+schema = "1; invites, DID bindings, federation consents, resource shares, exclusive invites, App login and identities without marker"
+audit = ["kernel/buckyos-api/src/hybrid_sso.rs", "kernel/buckyos-api/src/oauth.rs", "frame/control_panel/src/oauth.rs", "frame/control_panel/src/sso_settings.rs", "frame/control_panel/src/user_mgr.rs", "kernel/buckyos-api/src/resource_share.rs", "frame/control_panel/src/resource_share.rs", "frame/control_panel/src/federation.rs", "frame/control_panel/src/exclusive_invite.rs", "frame/control_panel/src/app_login.rs", "kernel/buckyos-api/src/app_identity.rs"]
+depends = ["system-config"]
+
+[[reader]]
+id = "agent-config"
+library = "buckyos-api"
+owner = "control-panel"
+rust = "agent_config::agents"
+areas = ["kv/users/*/agents/*/settings", "kv/users/*/agents/*/profile", "kv/users/*/agents/*/key", "kv/users/*/main_agent", "kv/users/*/agent_templates", "kv/services/control_panel/agent_names", "kv/services/control_panel/agent_executors", "kv/system/agent_slot"]
+schema = "Agent settings schema_version 1; profile, main Agent, template record, name reservation, executor record, run slot without marker; key Ed25519 PKCS#8 PEM"
+audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/buckyos-api/src/app_install.rs", "kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/agent_daemon.rs", "kernel/buckyos-api/src/product.rs", "kernel/buckyos-api/src/pikg.rs", "frame/control_panel/src/agent_mgr.rs", "frame/control_panel/src/agent_runtimes.rs", "frame/control_panel/src/main_agent.rs", "frame/control_panel/src/agent_daemon.rs", "frame/control_panel/src/agent_signing.rs", "frame/control_panel/src/pre_install_reconciler.rs", "buckyos-base:src/name-lib/src/agent.rs", "buckyos-base:src/name-lib/src/utility.rs"]
+depends = ["application-config"]
+
+[[reader]]
+id = "owner-resources"
+library = "buckyos-api"
+owner = "control-panel"
+rust = "owner_resources::resources"
+areas = ["kv/users/*/resource_bindings", "kv/users/*/object_aliases", "kv/services/control_panel/owner_records", "kv/services/control_panel/owner_operations", "kv/services/control_panel/owner_shares"]
+schema = "owner resource records 1 (binding, alias, operation, share); binding_graph digest map without marker"
+audit = ["kernel/buckyos-api/src/owner_resource.rs", "kernel/buckyos-api/src/owner_record_ref.rs", "kernel/buckyos-api/src/object_extensions.rs", "frame/control_panel/src/owner.rs"]
 depends = ["system-config"]
 
 [[reader]]
@@ -140,10 +177,10 @@ depends = ["rdb"]
 id = "config-feed"
 library = "config_feed"
 rust = "config::config_feed"
-owner = "aicc (config_feed)"
-areas = ["kv/system/publisher_trust", "kv/system/config_feed/sources", "file/etc/config_feed/local.json", "file/data/aicc/config_feed"]
+owner = "aicc, local-models, control-panel (config_feed)"
+areas = ["kv/system/publisher_trust", "kv/system/config_feed/sources", "file/etc/config_feed/local.json", "file/data/aicc/config_feed", "file/data/var/local-models/config_feed/local-models", "file/data/var/control-panel/config_feed/local-models"]
 schema = "publisher trust 1, config feed sources 1, local test 1, buckyos.config-feed.state"
-audit = ["kernel/config_feed/src/settings.rs", "kernel/config_feed/src/trust.rs", "kernel/config_feed/src/store.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/control_panel/src/config_feed_settings.rs", "kernel/buckyos-api/src/pikg_trust.rs"]
+audit = ["kernel/config_feed/src/settings.rs", "kernel/config_feed/src/trust.rs", "kernel/config_feed/src/store.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/control_panel/src/config_feed_settings.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/local_models/src/feed.rs", "frame/local_models/src/main.rs", "frame/control_panel/src/model_apps.rs"]
 depends = ["system-config"]
 
 [[reader]]
@@ -152,8 +189,8 @@ library = "aicc"
 rust = "sql::aicc"
 owner = "aicc"
 areas = ["rdb/aicc/aicc-usage-log"]
-schema = "10"
-audit = ["frame/aicc/src/storage/mod.rs", "frame/aicc/src/storage/policy.rs", "frame/aicc/src/storage/schema.sql", "frame/aicc/src/storage/policy.sql", "frame/aicc/src/storage/voice.sql"]
+schema = "11"
+audit = ["frame/aicc/src/storage/mod.rs", "frame/aicc/src/storage/policy.rs", "frame/aicc/src/storage/schema.sql", "frame/aicc/src/storage/policy.sql", "frame/aicc/src/storage/voice.sql", "frame/aicc/src/storage/routing.rs", "frame/aicc/src/storage/api_token.rs", "frame/aicc/src/storage/voice.rs", "frame/aicc/src/storage/policy/catalog.rs", "frame/aicc/src/storage/policy/transfer.rs", "frame/aicc/src/execution/mod.rs", "frame/aicc/src/policy/pricing.rs", "frame/aicc/src/policy/mod.rs", "frame/aicc/src/catalog/schema.rs", "frame/aicc/src/provider/inventory.rs", "frame/aicc/src/provider/mod.rs", "kernel/buckyos-api/src/aicc_quota.rs", "kernel/buckyos-api/src/aicc_routing.rs", "kernel/buckyos-api/src/aicc_usage_log.rs"]
 depends = ["rdb"]
 
 [[reader]]
@@ -202,8 +239,8 @@ library = "node_updater"
 rust = "sql::filedb"
 owner = "nfs-server"
 areas = ["file/data/.fsdb/filedb.sqlite"]
-schema = "1"
-audit = ["kernel/sqlite_schema/src/lib.rs", "frame/nfs_server/src/filedb.rs", "frame/nfs_server/src/filedb.sql", "frame/nfs_server/src/share/share.sql", "frame/nfs_server/src/ndm/ndm.sql", "frame/nfs_server/src/preview/preview.sql", "frame/nfs_server/src/archive/password.sql"]
+schema = "1; kv: mounts buckyos.nfs_server.mounts.v1, share_token_secret and handle_key 32-byte hex, acl_defaults_seeded \"1\""
+audit = ["kernel/sqlite_schema/src/lib.rs", "frame/nfs_server/src/filedb.rs", "frame/nfs_server/src/filedb.sql", "frame/nfs_server/src/share/share.sql", "frame/nfs_server/src/ndm/ndm.sql", "frame/nfs_server/src/preview/preview.sql", "frame/nfs_server/src/archive/password.sql", "kernel/buckyos-api/src/nfs_filedb.rs", "frame/nfs_server/src/mount/mod.rs", "frame/nfs_server/src/share/mod.rs", "frame/nfs_server/src/state.rs"]
 depends = []
 
 [[reader]]
@@ -221,9 +258,9 @@ id = "node-daemon"
 library = "node_updater"
 rust = "files::startup"
 owner = "node-daemon"
-areas = ["file/etc/start_config.json", "security/start_config.json"]
-schema = "buckyos.start_config.v1"
-audit = ["kernel/buckyos-api/src/device_identity.rs", "kernel/buckyos-api/src/domain_hosting.rs", "kernel/buckyos-api/src/test_config.rs", "kernel/node_daemon/src/active_server.rs", "kernel/node_daemon/src/domain/runtime.rs", "kernel/scheduler/src/system_config_builder.rs", "frame/control_panel/src/zone_mgr.rs", "make_config.ts", "active.ts"]
+areas = ["file/etc/start_config.json", "security/start_config.json", "file/etc/node_identity.json", "file/etc/zone_document.jwt", "file/etc/*.zone.json", "file/local/identity"]
+schema = "buckyos.start_config.v1, buckyos.node_identity.v2, Device/Zone documents signed by the owner key, buckyos.identity.x509.metadata.v1, buckyos.identity.keyref.v1"
+audit = ["kernel/buckyos-api/src/device_identity.rs", "kernel/buckyos-api/src/domain_hosting.rs", "kernel/buckyos-api/src/test_config.rs", "kernel/node_daemon/src/active_server.rs", "kernel/node_daemon/src/domain/runtime.rs", "kernel/node_daemon/src/zone_boot_resolve.rs", "kernel/scheduler/src/system_config_builder.rs", "frame/control_panel/src/zone_mgr.rs", "make_config.ts", "active.ts", "buckyos-base:src/name-lib/src/zone.rs", "buckyos-base:src/name-lib/src/device.rs", "buckyos-base:src/name-client/src/identity_mgr.rs", "cyfs-gateway:src/components/cyfs-identity-cert/src/install.rs"]
 depends = []
 
 [[reader]]
@@ -252,9 +289,9 @@ id = "tool-receipts"
 library = "buckyos-api"
 rust = "files::receipts"
 owner = "node-daemon"
-areas = ["file/tools/installs/*.json"]
-schema = "ext_tools.install/1"
-audit = ["kernel/buckyos-api/src/ext_tools_install.rs"]
+areas = ["file/tools/installs/*.json", "file/tools/versions", "file/tools/online", "file/tools/journal.json"]
+schema = "buckyos.ext_tools.install/1, buckyos.ext_tools.version/1, buckyos.ext_tools.online/1; journal.json present: activation to recover first"
+audit = ["kernel/buckyos-api/src/ext_tools_install.rs", "kernel/buckyos-api/src/ext_tools_install/online.rs", "kernel/node_daemon/src/ext_tools.rs"]
 depends = []
 
 [[reader]]
@@ -294,7 +331,7 @@ rust = "sql::workspaces"
 owner = "aiworkspace"
 areas = ["file/data/aiworkspace/workspaces/*", "file/data/aiworkspace/sessions.sqlite", "file/data/aiworkspace/users.sqlite", "file/data/aiworkspace/library.sqlite"]
 schema = "format 1.0, doc 7, local 1, library 2, users 1, sessions 1"
-audit = ["kernel/sqlite_schema/src/lib.rs", "frame/aiworkspace/store/src/users.rs", "frame/aiworkspace/store/src/session/registry.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/users.sql", "frame/aiworkspace/store/src/library.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/store/src/session/sessions.sql"]
+audit = ["kernel/sqlite_schema/src/lib.rs", "frame/aiworkspace/store/src/users.rs", "frame/aiworkspace/store/src/session/registry.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/users.sql", "frame/aiworkspace/store/src/library.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/store/src/session/sessions.sql", "frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/materialize.rs"]
 depends = []
 
 [[reader]]
@@ -304,7 +341,7 @@ rust = "sql::named"
 owner = "cyfs-ndn"
 areas = ["file/storage/named_store.json"]
 schema = "cyfs-ndn native layout (user_version 0)"
-audit = ["kernel/buckyos-api/src/runtime.rs", "cyfs-ndn:src/named_store/src/store_db.rs", "cyfs-ndn:src/named_store/src/ndm.rs", "cyfs-ndn:src/named_store/src/named_store.rs"]
+audit = ["kernel/buckyos-api/src/runtime.rs", "cyfs-ndn:src/named_store/src/store_db.rs", "cyfs-ndn:src/named_store/src/ndm.rs", "cyfs-ndn:src/named_store/src/named_store.rs", "cyfs-ndn:src/named_store/src/local_fs_backend.rs"]
 depends = []
 convert = "named_store"
 
@@ -313,9 +350,9 @@ id = "agent-storage"
 library = "libopendan"
 rust = "files::agents"
 owner = "OpenDAN"
-areas = ["file/data/home/*/agents/*/state/sessions", "file/data/home/*/agents/*/state/goals", "file/data/home/*/agents/*/.meta/skills.json", "file/data/home/*/agents/*/.meta/skills_state.json", "file/data/home/*/agents/*/memory"]
-schema = "session 7/6/3, goal 1, skills 2/1, memory 4.0"
-audit = ["frame/lib_opendan/src/protocol/mod.rs", "frame/lib_opendan/src/session/live.rs", "frame/lib_opendan/src/session/mod.rs", "frame/lib_opendan/src/session/worklog.rs", "frame/lib_opendan/src/state/registry.rs", "frame/lib_opendan/src/state/fs_client.rs", "frame/lib_opendan/src/protocol/config.rs", "frame/lib_opendan/src/protocol/state.rs", "frame/lib_opendan/src/protocol/summary.rs", "frame/lib_opendan/src/protocol/goal.rs", "frame/lib_opendan/src/protocol/worklog.rs", "frame/lib_opendan/src/skills.rs", "frame/agent_tool/src/agent_memory/mod.rs"]
+areas = ["file/data/home/*/agents/*/state/sessions", "file/data/home/*/agents/*/state/goals", "file/data/home/*/agents/*/.meta/skills.json", "file/data/home/*/agents/*/.meta/skills_state.json", "file/data/home/*/agents/*/memory", "file/data/home/*/agents/*/.meta/identity.json", "file/data/home/*/agents/*/.meta/rootfs_sync.json", "file/data/home/*/agents/*/state/runtimes", "file/data/home/*/agents/*/state/workspaces", "file/data/home/*/agents/*/state/perception", "file/data/home/*/agents/*/sessions"]
+schema = "session 7/6/3, goal 1, goal job opendan.goal_job/1, todo list opendan.todo_list/1, skills 2/1, memory 4.0, root identity opendan.root_identity/1, rootfs sync 2, runtime 5, workspace 2, perception kind observation"
+audit = ["frame/lib_opendan/src/protocol/mod.rs", "frame/lib_opendan/src/session/live.rs", "frame/lib_opendan/src/session/mod.rs", "frame/lib_opendan/src/session/worklog.rs", "frame/lib_opendan/src/state/registry.rs", "frame/lib_opendan/src/state/fs_client.rs", "frame/lib_opendan/src/protocol/config.rs", "frame/lib_opendan/src/protocol/state.rs", "frame/lib_opendan/src/protocol/summary.rs", "frame/lib_opendan/src/protocol/goal.rs", "frame/lib_opendan/src/protocol/worklog.rs", "frame/lib_opendan/src/skills.rs", "frame/agent_tool/src/agent_memory/mod.rs", "frame/lib_opendan/src/agent_root.rs", "frame/opendan/src/rootfs.rs", "frame/lib_opendan/src/fsutil.rs", "frame/lib_opendan/src/protocol/runtime.rs", "frame/lib_opendan/src/state/runtimes.rs", "frame/lib_opendan/src/protocol/workspace.rs", "frame/lib_opendan/src/state/workspaces.rs", "frame/lib_opendan/src/protocol/agent_state.rs", "frame/lib_opendan/src/state/perception.rs", "frame/lib_opendan/src/goal_jobs.rs", "frame/agent_tool/src/todo_tools.rs", "tools/buckyos-agent/lib/site/pipeline.ts", "tools/buckyos-agent/lib/site/types.ts"]
 depends = ["application-config"]
 convert = "agents"
 

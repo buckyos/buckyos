@@ -257,9 +257,13 @@ fn check_meta(meta: &Value) -> Result<Option<String>> {
     let (major, minor) = schema_parts(found);
     let (want_major, want_minor) = schema_parts(SCHEMA_VERSION);
     if major != want_major {
-        return Err(AgentMemoryError::Unsupported(format!(
-            "schema_version {found}; this build reads {SCHEMA_VERSION}"
-        )));
+        return Err(AgentMemoryError::Unsupported(
+            buckyos_api::completed_install::pre_release_data(
+                "Agent Memory",
+                format!("schema_version {found}"),
+                SCHEMA_VERSION,
+            ),
+        ));
     }
     let lang = meta
         .get("primary_language")

@@ -1,4 +1,5 @@
 use crate::msg_box_db::MsgBoxDbMgr;
+use buckyos_api::completed_install::pre_release_data;
 use buckyos_api::{
     contact_tag_kind, AccessDecision, AccessGroupLevel, AccountBinding, Contact,
     ContactChangedEvent, ContactPatch, ContactQuery, ContactSource, ContactTagKind, FriendState,
@@ -1852,17 +1853,16 @@ impl ContactMgr {
                     did_str, error
                 ))
             })?;
+            let area = format!("contact payload for {did_str}");
             if value.get("groups").is_some() {
-                return Err(RPCErrors::ReasonError(format!(
-                    "unsupported contact payload for {}: `groups` is not part of the current Contact format",
-                    did_str
+                return Err(RPCErrors::ReasonError(pre_release_data(
+                    area,
+                    "a `groups` field",
+                    "the current Contact format",
                 )));
             }
             let contact: Contact = serde_json::from_value(value).map_err(|error| {
-                RPCErrors::ReasonError(format!(
-                    "failed to parse contact payload for {}: {}",
-                    did_str, error
-                ))
+                RPCErrors::ReasonError(pre_release_data(area, error, "the current Contact format"))
             })?;
             contacts.insert(did, contact);
         }

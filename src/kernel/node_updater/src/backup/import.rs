@@ -216,6 +216,7 @@ fn migrate(layout: &Layout, store: &crate::transaction::Store, report: &mut crat
         .map_err(|e| {
             report.module = e.module.clone();
             report.area = e.area.clone();
+            report.source_build = e.source_build.clone();
             refuse(
                 if e.unsupported { "unsupported_schema" } else { "migration_failed" },
                 e.reason,

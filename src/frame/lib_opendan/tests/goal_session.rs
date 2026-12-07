@@ -1997,7 +1997,7 @@ async fn a_runtime_out_for_a_while_holds_the_goal_session_instead_of_ending_it()
     req.scope.workspace = Some(ws.workspace_id.clone());
     let g = h.agent.goals().create(&req, &owner()).await.unwrap();
     h.until("activation 1", |h| h.activations(&g.goal_id).len() == 1).await;
-    h.agent.workspaces().set_runtime_available("local", false, "test").await.unwrap();
+    h.agent.workspaces().set_runtime_available("container", false, "test").await.unwrap();
     h.clock.advance(SLOT * 1000);
     for _ in 0..40 {
         h.tick().await;
@@ -2007,7 +2007,7 @@ async fn a_runtime_out_for_a_while_holds_the_goal_session_instead_of_ending_it()
     assert_ne!(state.run_state, RunState::Finished, "the session waits: {:?}", state.last_error);
     assert_eq!(h.activations(&g.goal_id).len(), 1, "nothing ran meanwhile");
     assert!(h.state(&g.goal_id).unwrap().last_error.is_none());
-    h.agent.workspaces().set_runtime_available("local", true, "test").await.unwrap();
+    h.agent.workspaces().set_runtime_available("container", true, "test").await.unwrap();
     h.until("activation 2", |h| h.activations(&g.goal_id).len() == 2).await;
     assert_eq!(h.goal(&g.goal_id).await.session.epoch, 1, "the same session went on");
     assert_eq!(llm.count(), 2);
@@ -3365,7 +3365,8 @@ async fn the_self_improvement_check_names_the_duty() {
     let agent = env.agent();
     let g = agent.goals().create(&goal_req("self improvement"), &owner()).await.unwrap();
     let script = Path::new(JARVIS).join("goal_checks/self_improve.ts");
-    let state = |v: Value| {
+    let state = |mut v: Value| {
+        v["schema"] = json!(libopendan::skills::SKILLS_STATE_SCHEMA);
         std::fs::create_dir_all(env.agent_root.join(".meta")).unwrap();
         std::fs::write(env.agent_root.join(".meta/skills_state.json"), v.to_string()).unwrap();
     };
@@ -3454,11 +3455,11 @@ async fn the_self_improvement_check_names_the_duty() {
 }
 
 /// SI1 / SI6: the self improvement Goal is seeded once, with the standard
-/// goal behavior; an agent that had the built-in Goals before it keeps the
-/// one that consolidated Memory, rewritten with a fresh context, the other is
-/// merged into it; a switched-off Goal says so.
+/// goal behavior and the package's check; a built-in Goal of a pre-release
+/// build (`memory_maintenance`, `skill_crystallize`) refuses the seeding and
+/// is left as it is; a switched-off Goal says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_self_improvement_goal_is_seeded_and_takes_over() {
+async fn the_self_improvement_goal_is_seeded_once() {
     let env = Env::new();
     std::fs::write(env.agent_root.join("agent.toml"), "[session.goal.self_improve]\nenabled = true\n").unwrap();
     std::fs::create_dir_all(env.agent_root.join("goal_checks")).unwrap();
@@ -3482,29 +3483,36 @@ async fn the_self_improvement_goal_is_seeded_and_takes_over() {
     };
     let manuals = former("builtin:skill_crystallize", "skill_crystallize", 600_000);
     let old = former("builtin:memory_maintenance", "memory_maintenance", 123_000);
-    // It had a check script of its own, at its own times.
-    block({
-        let (agent, id) = (env.agent(), old.goal_id.clone());
-        async move {
-            let own = libopendan::state::GoalCheckChange { script: Some("export default () => true;\n".into()), every_secs: Some(7200), ..Default::default() };
-            agent.goals().set_check(&id, &own, &owner()).await.unwrap()
-        }
-    });
     std::fs::write(env.agent_root.join("goal_checks/self_improve.ts"), "export default () => ({ run: false });\n").unwrap();
+    let agent = env.agent();
+    let err = libopendan::host::maintenance::seed_self_improve(agent.goals(), agent.agent_did(), agent.agent_root())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("built-in `") && err.contains(libopendan::error::PRE_RELEASE_DATA_HINT), "{err}");
     let h = hosted(&env, llm.clone());
     for _ in 0..3 {
         h.tick().await;
     }
     let goals = h.agent.goals().list().await.unwrap();
     assert_eq!(goals.len(), 2, "none is added: {goals:?}");
-    let merged = goals.iter().find(|g| g.goal_id == manuals.goal_id).unwrap();
-    assert_eq!(merged.status, GoalStatus::Archived);
-    assert!(merged.status_reason.as_deref().unwrap().contains(&old.goal_id));
-    let g = goals.iter().find(|g| g.goal_id == old.goal_id).unwrap();
+    for (before, after) in [(&manuals, goals.iter().find(|g| g.goal_id == manuals.goal_id).unwrap()), (&old, goals.iter().find(|g| g.goal_id == old.goal_id).unwrap())] {
+        assert_eq!((after.revision, after.status, after.extensions.clone()), (before.revision, before.status, before.extensions.clone()), "left as it is");
+    }
+    h.shutdown().await;
+
+    // A new agent: one Goal, the standard behavior and the package's check.
+    let env = Env::new();
+    std::fs::write(env.agent_root.join("agent.toml"), "[session.goal.self_improve]\nenabled = true\n").unwrap();
+    std::fs::create_dir_all(env.agent_root.join("goal_checks")).unwrap();
+    std::fs::write(env.agent_root.join("goal_checks/self_improve.ts"), "export default () => ({ run: false });\n").unwrap();
+    let h = hosted(&env, llm.clone());
+    h.tick().await;
+    let goals = h.agent.goals().list().await.unwrap();
+    assert_eq!(goals.len(), 1);
+    let g = goals[0].clone();
+    assert_eq!((g.behavior.clone(), g.idempotency_key.as_deref()), (None, Some(BUILTIN_SELF_IMPROVE_KEY)));
     assert!(g.is_builtin(BUILTIN_SELF_IMPROVE) && g.has_capability(CAP_MEMORY_CONSOLIDATION));
-    assert_eq!((g.behavior.as_deref(), g.session.epoch), (Some("goal"), 2));
-    assert_eq!(g.budget.period.max_total_tokens, Some(123_000), "the owner's budget stays");
-    assert_eq!(g.budget.period.max_works, None, "it may send work");
     assert_eq!(g.schedule.check.as_ref().unwrap().source, "package:goal_checks/self_improve.ts");
     assert_eq!(g.schedule.every_secs, Some(1800), "the times of its check");
     let names: Vec<&str> = g.initial_skills.iter().map(|k| k.name.as_str()).collect();
@@ -3526,16 +3534,22 @@ async fn the_self_improvement_goal_is_seeded_and_takes_over() {
     assert!(!schedule_of(&h2, &g.goal_id).switched_off);
     h.shutdown().await;
     h2.shutdown().await;
+}
 
-    // A new agent: one Goal, the standard behavior.
+/// A Goal file another schema wrote is refused wherever it is read.
+#[tokio::test]
+async fn a_goal_of_another_schema_is_refused() {
     let env = Env::new();
-    std::fs::write(env.agent_root.join("agent.toml"), "[session.goal.self_improve]\nenabled = true\n").unwrap();
-    let h = hosted(&env, ScriptedLlm::new(|_, _| no_action()));
-    h.tick().await;
-    let goals = h.agent.goals().list().await.unwrap();
-    assert_eq!(goals.len(), 1);
-    assert_eq!((goals[0].behavior.clone(), goals[0].idempotency_key.as_deref()), (None, Some(BUILTIN_SELF_IMPROVE_KEY)));
-    h.shutdown().await;
+    let agent = env.agent();
+    let g = agent.goals().create(&goal_req("keep the inbox empty"), &owner()).await.unwrap();
+    let path = env.agent_root.join("state/goals").join(&g.goal_id).join("goal.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("schema");
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    for e in [agent.goals().get(&g.goal_id).await.unwrap_err(), agent.goals().list().await.unwrap_err()] {
+        let e = e.to_string();
+        assert!(e.contains("found no schema, expected opendan.goal/1") && e.contains(libopendan::error::PRE_RELEASE_DATA_HINT), "{e}");
+    }
 }
 
 /// TG3 (ai-topic-goal-pictorial-todo): a HomeStation Goal seeded by an older

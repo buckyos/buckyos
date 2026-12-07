@@ -20,7 +20,6 @@
 
 - 库存：`pricing.source` 与 `pricing.basis`。
 - 用量日志：`finance_snapshot_json` 在 `amount`、`currency` 之外带 `pricing_source`，比例价还带 `pricing_basis`；费用来自 Provider 自报时不带。
-- Credit 扣费记录：按“Provider 成本 × `credit_rates`”扣费时，`pricing_json` 的 `provider_pricing` 带同样的来源和基准条目。
 
 路由 trace 里只有预估成本（Provider 的原币种），不带来源。
 

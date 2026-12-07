@@ -297,7 +297,7 @@ impl JobFiles {
 
     pub fn get(&self, job_id: &str) -> Result<Option<GoalJob>> {
         check_job_id(job_id)?;
-        fsutil::read_json_opt(&self.file(job_id, "job.json"))
+        fsutil::read_schema_json_opt(&self.file(job_id, "job.json"), GOAL_JOB_SCHEMA, OpenDanError::Other)
     }
 
     pub fn must(&self, job_id: &str) -> Result<GoalJob> {

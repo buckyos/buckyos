@@ -15,7 +15,7 @@ use super::input::{AgentEvent, EventReceipt, EventSource, ReplyRoute};
 
 /// 5: session input protocol 3 — `pending_events`, `reply`,
 /// `watched_tasks`, accepted Input events per source; `pending_task_calls`
-/// removed. Earlier versions are read-only until migrated.
+/// removed. Earlier versions are refused.
 pub const SESSION_STATE_SCHEMA: &str = "opendan.session_state/6";
 
 /// Upper bound on `inputs.recent_keys` (bounded dedup cache).

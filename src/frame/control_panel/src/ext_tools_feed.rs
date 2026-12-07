@@ -638,6 +638,7 @@ mod tests {
         let mut manual = seed("1.0.2").version_ref();
         manual.seed = false;
         let by_hand = ExtToolsDesired {
+            schema: buckyos_api::EXT_TOOLS_DESIRED_SCHEMA.to_string(),
             app_id: ext_tools_seed_app_id(EXT_MODEL_LOADER_PACKAGE_ID),
             version: "1.0.2".to_string(),
             pikg_digest: manual.pikg_digest,
@@ -675,6 +676,7 @@ mod tests {
                 wrong
             }, official.clone(), PikgSecurityLevel::Unsigned, None),
             ("another publisher", entry("1.0.1", &digest), official.clone(), PikgSecurityLevel::Unsigned, Some(ExtToolsDesired {
+                schema: buckyos_api::EXT_TOOLS_DESIRED_SCHEMA.to_string(),
                 app_id: "ext-model-loader.mallory.bns.did".to_string(),
                 version: "0.9.0".to_string(),
                 pikg_digest: "sha256:mallory".to_string(),

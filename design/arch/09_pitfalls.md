@@ -134,7 +134,7 @@
     - `merge meta-index-db failed`
     - `no source-meta-index and no pub-meta-index, there is no record can write to meta-index-db found`
     - `update meta-index-db:source tag root, download url:`）
-  - KV: (间接) repo-service settings 常通过 `services/repo-service/settings` 控制；node-daemon/调度器会以 KV 意图驱动实例。
+  - KV: node-daemon/调度器会以 KV 意图驱动实例。
   - notepads: `new_doc/ref/notepads/app-pkg-system.md`、`new_doc/ref/notepads/repo-server重构.md`
 - Quick confirm steps：
   - 看 node-daemon 是否在更新 root env：grep `update root env's meta-index.db OK` / `download new meta-index.db success`。

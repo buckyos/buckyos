@@ -25,18 +25,6 @@ mod transfer;
 const POLICY_REVISION_KEY: &str = "policy_revision";
 const PRICE_REVISION_KEY: &str = "price_revision";
 
-/// Tables of schema version 3 the 3 → 4 upgrade removes; their rules,
-/// token accounts and session route history are not migrated.
-pub(super) const V3_TABLES: [&str; 7] = [
-    "aicc_session_route_history",
-    "aicc_quota_rule",
-    "aicc_quota_counter",
-    "aicc_quota_account",
-    "aicc_quota_grant",
-    "aicc_quota_attempt",
-    "aicc_visibility_policy",
-];
-
 static POLICY_ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn new_policy_id(prefix: &str, salt: &str) -> String {
@@ -724,8 +712,8 @@ impl AiccStorage {
         } else {
             let insert = self.sql(
                 "INSERT INTO aicc_credit_charge (attempt_id,task_id,usage_event_id,user_id,app_id,operator_id,
-                 provider_instance_name,exact_model,admitted_at_ms,tokens,credit_micro,status,pricing_json,
-                 settled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 provider_instance_name,exact_model,admitted_at_ms,tokens,credit_micro,status,
+                 settled_at_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             );
             sqlx::query(&insert)
                 .bind(&plan.attempt_id)
@@ -740,7 +728,6 @@ impl AiccStorage {
                 .bind(to_i64(outcome.tokens)?)
                 .bind(outcome.credit_micro)
                 .bind(outcome.status.as_str())
-                .bind(serde_json::to_string(&plan.price)?)
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
@@ -778,12 +765,11 @@ impl AiccStorage {
         let key = scope.key();
         let length = scope.period.length_ms();
         let insert = self.sql(
-            "INSERT INTO aicc_quota_counter (scope_key,scope_json,window_start_ms,window_end_ms,
-             used_credit_micro,used_tokens,updated_at_ms) VALUES (?,?,?,?,0,0,?) ON CONFLICT(scope_key) DO NOTHING",
+            "INSERT INTO aicc_quota_counter (scope_key,window_start_ms,window_end_ms,
+             used_credit_micro,used_tokens,updated_at_ms) VALUES (?,?,?,0,0,?) ON CONFLICT(scope_key) DO NOTHING",
         );
         sqlx::query(&insert)
             .bind(&key)
-            .bind(serde_json::to_string(scope)?)
             .bind(admitted_at_ms)
             .bind(admitted_at_ms.saturating_add(length))
             .bind(now_ms)

@@ -202,7 +202,7 @@ sudo /opt/buckyos/bin/node-updater/node_updater record-install --root /opt/bucky
 
 `status` 是 `unsupported_schema` 表示数据不是这个版本能读的格式，数据保持原样，结果里的 `advice` 说明该怎么办：
 
-- `uninstall_pre_release`：数据是正式发布前的构建（内部测试版、开发构建）写下的。第一个正式发布版是升级的起点，更早的数据不能升级，也不能用 `node_updater export` 备份后恢复到正式版。按下文“卸载”删除旧版本和它的运行时目录，再安装正式发布版并重新激活；个人文件（`data/home/<用户>/` 下自己放的文件）需要保留的，删除前先拷到别处。
+- `uninstall_pre_release`：数据是正式发布前的构建（内部测试版、开发构建）写下的。第一个正式发布版（0.7.0）是升级的起点，更早的数据不能升级，也不能用 `node_updater export` 备份后恢复到正式版。按下文“卸载”删除旧版本和它的运行时目录，再安装正式发布版并重新激活；个人文件（`data/home/<用户>/` 下自己放的文件）需要保留的，删除前先拷到别处。
 - `upgrade_buckyos`：数据是更新的 BuckyOS 写下的，要安装那个版本或更新的版本。
 
 用系统包安装的，安装新版本的包即可，包的安装脚本会检查兼容性并迁移数据。

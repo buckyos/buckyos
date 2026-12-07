@@ -7,10 +7,11 @@ use buckyos_api::{
     generate_homestation_doc, generate_msg_center_service_doc, generate_nfs_server_doc, generate_repo_service_doc, generate_scheduler_service_doc,
     generate_task_manager_service_doc, generate_verify_hub_service_doc,
     generate_workflow_service_doc, AppDoc, AppRegistry, BuckyOSDevConfig, BuckyOSInfo,
-    DomainHosting, GatewaySettings, GatewayShortcut, KernelServiceSpec, NodeConfig, NodeState,
+    DomainHosting, KernelServiceSpec, MsgCenterSettings, NodeConfig, NodeState, ShortcutTarget,
     ServiceEndpointConfig, ServiceExposeConfig, ServiceExposeRouteConfig, ServiceProtocol,
     ServiceSpecConfig, ServiceState, SubPkgDesc, UserPrivateProfile, UserProfile, UserSettings,
-    UserState, UserType, ZoneConfig, APP_REGISTRY_KEY, BUCKYOS_DEV_CONFIG_KEY, BUCKYOS_INFO_KEY,
+    TelegramGatewayMode, TelegramGatewaySettings, TelegramTunnelSettings, UserState, UserType,
+    ZoneConfig, ZoneGatewaySettings, APP_REGISTRY_KEY, BUCKYOS_DEV_CONFIG_KEY, BUCKYOS_INFO_KEY,
     DOMAIN_HOSTING_KEY, SCHEDULER_SERVICE_UNIQUE_ID, START_CONFIG_DOMAIN_HOSTING,
     VERIFY_HUB_UNIQUE_ID, ZONE_OWNER_USER_ID_KEY,
 };
@@ -309,7 +310,6 @@ impl SystemConfigBuilder {
         buckyos_info.validate().map_err(anyhow::Error::msg)?;
         self.insert_json(BUCKYOS_INFO_KEY, &buckyos_info)?;
         self.insert_json(BUCKYOS_DEV_CONFIG_KEY, &BuckyOSDevConfig::default())?;
-        self.insert_json("system/system_pkgs", &json!({}))?;
         self.insert_json_if_absent(APP_REGISTRY_KEY, &AppRegistry::default())?;
         Ok(self)
     }
@@ -351,9 +351,6 @@ impl SystemConfigBuilder {
 
         let config = build_kernel_service_spec(VERIFY_HUB_UNIQUE_ID, 3300, 1, service_doc).await?;
         self.insert_json("services/verify-hub/spec", &config)?;
-
-        let settings = VerifyHubSettings { trust_keys: vec![] };
-        self.insert_json_if_absent("services/verify-hub/settings", &settings)?;
 
         Ok(self)
     }
@@ -462,7 +459,11 @@ impl SystemConfigBuilder {
             Some(buckyos_api::MSG_CENTER_STORAGE_QUOTA_MIB);
         self.insert_json("services/msg-center/spec", &service_spec)?;
         let settings = build_msg_center_settings(config);
-        self.insert_json_if_absent("services/msg-center/settings", &settings)?;
+        self.insert_settings_if_absent(
+            buckyos_api::MSG_CENTER_SETTINGS_KEY,
+            &settings,
+            MsgCenterSettings::parse,
+        )?;
         Ok(self)
     }
 
@@ -481,25 +482,16 @@ impl SystemConfigBuilder {
     }
 
     pub fn add_gateway_settings(&mut self) -> Result<&mut Self> {
-        let settings = GatewaySettings {
-            shortcuts: HashMap::from([
-                // (
-                //     "www".to_string(),
-                //     GatewayShortcut {
-                //         target_type: "app".to_string(),
-                //         user_id: Some(config.user_name.clone()),
-                //         app_id: "buckyos_filebrowser".to_string(),
-                //     },
-                // ),
-                (
-                    "_".to_string(),
-                    GatewayShortcut::System {
-                        service_id: "control-panel".to_string(),
-                    },
-                ),
-            ]),
+        let settings = ZoneGatewaySettings {
+            shortcuts: HashMap::from([(
+                "_".to_string(),
+                ShortcutTarget::System {
+                    service_id: "control-panel".to_string(),
+                },
+            )]),
+            ..Default::default()
         };
-        self.insert_json("services/gateway/settings", &settings)?;
+        self.insert_json(buckyos_api::ZONE_GATEWAY_SETTINGS_KEY, &settings)?;
         Ok(self)
     }
 
@@ -514,39 +506,6 @@ impl SystemConfigBuilder {
         config.spec_config.buckets = buckyos_api::repo_service_bucket_decls();
         config.spec_config.storage_quota_mib = Some(buckyos_api::REPO_SERVICE_STORAGE_QUOTA_MIB);
         self.insert_json("services/repo-service/spec", &config)?;
-
-        let settings = RepoServiceSettings {
-            remote_source: HashMap::from([(
-                "default".to_string(),
-                "https://buckyos.ai/ndn/repo/meta_index.db".to_string(),
-            )]),
-            enable_dev_mode: true,
-        };
-        self.insert_json_if_absent("services/repo-service/settings", &settings)?;
-
-        let pkg_list = HashMap::from([
-            (
-                "nightly-linux-amd64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-linux-aarch64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-windows-amd64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-apple-amd64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-apple-aarch64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-        ]);
-        self.insert_json("services/repo-service/pkg_list", &pkg_list)?;
         Ok(self)
     }
 
@@ -578,7 +537,11 @@ impl SystemConfigBuilder {
         self.insert_json("services/nfs-server/spec", &config)?;
 
         let settings = NfsServerSettings::default();
-        self.insert_json_if_absent("services/nfs-server/settings", &settings)?;
+        self.insert_settings_if_absent(
+            "services/nfs-server/settings",
+            &settings,
+            NfsServerSettings::parse,
+        )?;
         Ok(self)
     }
 
@@ -597,7 +560,11 @@ impl SystemConfigBuilder {
         self.insert_json("services/aiworkspace/spec", &config)?;
 
         let settings = AiWorkspaceSettings::default();
-        self.insert_json_if_absent("services/aiworkspace/settings", &settings)?;
+        self.insert_settings_if_absent(
+            "services/aiworkspace/settings",
+            &settings,
+            AiWorkspaceSettings::parse,
+        )?;
         Ok(self)
     }
 
@@ -621,7 +588,11 @@ impl SystemConfigBuilder {
         self.insert_json("services/homestation/spec", &config)?;
 
         let settings = HomeStationSettings::default();
-        self.insert_json_if_absent("services/homestation/settings", &settings)?;
+        self.insert_settings_if_absent(
+            "services/homestation/settings",
+            &settings,
+            HomeStationSettings::parse,
+        )?;
         Ok(self)
     }
 
@@ -729,6 +700,21 @@ impl SystemConfigBuilder {
         }
         self.insert_json(key, value)
     }
+
+    /// A service's settings, unless the boot template gives them; then those must read.
+    fn insert_settings_if_absent<T: serde::Serialize>(
+        &mut self,
+        key: &str,
+        value: &T,
+        parse: fn(&str) -> std::result::Result<T, String>,
+    ) -> Result<()> {
+        match self.entries.get(key) {
+            Some(seeded) => parse(seeded)
+                .map(|_| ())
+                .map_err(|e| anyhow!("the scheduler boot template: {e}")),
+            None => self.insert_json(key, value),
+        }
+    }
 }
 
 fn trim_to_option(value: &str) -> Option<String> {
@@ -746,12 +732,8 @@ fn resolve_telegram_transport_did(config: &StartConfigSummary) -> String {
         .zone_name
         .strip_prefix("did:web:")
         .map(|zone_host| format!("did:web:tg-tunnel.{}", zone_host))
-        .unwrap_or_else(|| "did:bns:msg-center-default-tunnel".to_string())
+        .unwrap_or_else(|| buckyos_api::MSG_CENTER_DEFAULT_TG_TUNNEL_DID.to_string())
 }
-
-/// The stable tunnel instance id embedded in shadow endpoint DIDs. This is a
-/// short logical id, never the transport DID.
-const TELEGRAM_TUNNEL_INSTANCE_ID: &str = "tg-main-tunnel";
 
 fn build_aicc_settings_with_endpoints(
     config: &StartConfigSummary,
@@ -770,20 +752,18 @@ fn build_aicc_settings_with_endpoints(
     json!({ "providers": providers })
 }
 
-fn build_msg_center_settings(config: &StartConfigSummary) -> Value {
-    json!({
-        "telegram_tunnel": {
-            "enabled": true,
-            "transport_did": resolve_telegram_transport_did(config),
-            "tunnel_instance_id": TELEGRAM_TUNNEL_INSTANCE_ID,
-            "supports_ingress": true,
-            "supports_egress": true,
-            "gateway": {
-                "mode": "bot_api"
+fn build_msg_center_settings(config: &StartConfigSummary) -> MsgCenterSettings {
+    MsgCenterSettings {
+        telegram_tunnel: TelegramTunnelSettings {
+            transport_did: resolve_telegram_transport_did(config),
+            gateway: TelegramGatewaySettings {
+                mode: TelegramGatewayMode::BotApi,
+                ..Default::default()
             },
-            "bindings": []
-        }
-    })
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 async fn build_kernel_service_spec(
@@ -865,17 +845,6 @@ fn attach_current_platform_service_pkg(service_doc: &mut AppDoc, service_id: &st
             service_doc.pkg_list.aarch64_apple_app = Some(current_pkg);
         }
     }
-}
-
-#[derive(Serialize)]
-struct VerifyHubSettings {
-    trust_keys: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct RepoServiceSettings {
-    remote_source: HashMap<String, String>,
-    enable_dev_mode: bool,
 }
 
 impl TryFrom<&Value> for StartConfigSummary {
@@ -1110,14 +1079,15 @@ mod beta22_tests {
 
     #[test]
     fn msg_center_settings_enable_bot_api_without_bindings() {
-        let settings = build_msg_center_settings(&start_config());
+        let settings = serde_json::to_value(build_msg_center_settings(&start_config())).unwrap();
         assert_eq!(
             settings,
             json!({
+                "schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA,
                 "telegram_tunnel": {
                     "enabled": true,
                     "transport_did": "did:web:tg-tunnel.alice.example.com",
-                    "tunnel_instance_id": TELEGRAM_TUNNEL_INSTANCE_ID,
+                    "tunnel_instance_id": "tg-main-tunnel",
                     "supports_ingress": true,
                     "supports_egress": true,
                     "gateway": {"mode": "bot_api"},
@@ -1125,6 +1095,7 @@ mod beta22_tests {
                 }
             })
         );
+        MsgCenterSettings::parse(&settings.to_string()).unwrap();
     }
 
     #[test]
@@ -1225,6 +1196,25 @@ mod beta22_tests {
             assert!(error.contains("buckyos.aicc.settings.v1"));
             assert!(!error.contains("not-for-logs"));
         }
+    }
+
+    #[tokio::test]
+    async fn service_settings_from_the_boot_template_must_read() {
+        let key = buckyos_api::MSG_CENTER_SETTINGS_KEY;
+        let example = include_str!("../../../dev_configs/msg_center.json");
+        let mut builder = SystemConfigBuilder::new(HashMap::from([(key.into(), example.into())]));
+        builder.add_msg_center(&start_config()).await.unwrap();
+        assert_eq!(builder.entries[key], example);
+        let unmarked = r#"{"telegram_tunnel":{"enabled":false}}"#;
+        let mut builder = SystemConfigBuilder::new(HashMap::from([(key.into(), unmarked.into())]));
+        let error = builder.add_msg_center(&start_config()).await.err().unwrap().to_string();
+        assert!(error.contains(key) && error.contains(buckyos_api::MSG_CENTER_SETTINGS_SCHEMA));
+        let sample: toml::Value =
+            toml::from_str(include_str!("../../../rootfs/etc/scheduler/buckyos_boot.toml.sample")).unwrap();
+        MsgCenterSettings::parse(sample[key].as_str().unwrap()).unwrap();
+        let template: toml::Value =
+            toml::from_str(include_str!("../../../rootfs/etc/scheduler/boot.template.toml")).unwrap();
+        ZoneGatewaySettings::parse(template[buckyos_api::ZONE_GATEWAY_SETTINGS_KEY].as_str().unwrap()).unwrap();
     }
 
     #[test]

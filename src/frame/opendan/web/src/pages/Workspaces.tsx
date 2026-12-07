@@ -252,8 +252,7 @@ function WorkspaceCard({ workspace, entries, artifacts, runtimes, refresh }: {
   const relatedArtifacts = artifacts.filter((artifact) => artifact.workspace?.workspace_id === workspace.workspace_id)
     .sort((a, b) => b.updated_at_ms - a.updated_at_ms).slice(0, 3)
   const unfinished = sessions.filter((entry) => entry.status.run_state !== 'finished').length
-  const runtimeId = workspace.location.runtime_id === 'local' ? 'container' : workspace.location.runtime_id
-  const runtime = runtimes.find((r) => r.runtime_id === runtimeId)
+  const runtime = runtimeOf(workspace, runtimes)
   const check = async () => {
     setBusy(true)
     setError(undefined)
@@ -336,7 +335,7 @@ const lastUsed = (workspace: KnownWorkspace, entries: RegistryEntry[]) =>
 
 const runtimeOf = (workspace: KnownWorkspace, runtimes: KnownRuntime[]) => {
   const id = workspace.location.runtime_id
-  return runtimes.find((r) => r.runtime_id === id || (r.connector.type === 'native' && (id === 'local' || id === 'container' || r.connector.aliases?.includes(id))))
+  return runtimes.find((r) => r.runtime_id === id || (r.connector.type === 'native' && (id === 'container' || r.connector.aliases?.includes(id))))
 }
 
 function AddWorkspace({ refresh }: { refresh: () => Promise<unknown> }) {

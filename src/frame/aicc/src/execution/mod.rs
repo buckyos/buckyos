@@ -361,7 +361,6 @@ pub(crate) enum PinnedPricingBasis {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         video_output_token: Option<f64>,
         output_token: Option<f64>,
-        #[serde(default)]
         tiers: Option<PricingTiers>,
         /// Unit charges on top of the token charge, such as a per-request fee.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -856,7 +855,6 @@ pub(crate) struct NativeTaskResumeDescriptor {
     pub base_url: String,
     pub credential: Option<ResumeCredential>,
     pub resource_access_context: ResourceAccessContext,
-    #[serde(default)]
     pub input_leases: Vec<crate::resource::ResourceLeaseSpec>,
     pub resolved_parameters: BTreeMap<String, Value>,
     pub output_video_seconds: Option<u64>,
@@ -1044,23 +1042,6 @@ fn log_llm_input(record: &ExecutionRecord, call: &ResolvedProviderCall) {
     log::info!("aicc.llm.input {}", event);
 }
 
-/// Non-terminal executions found at startup. A record this build can no
-/// longer read (written for a removed method or API type) is retired: stored
-/// as failed without its provider binding, so it is never polled again and
-/// cannot block the recovery of other tasks.
-#[derive(Debug, Default)]
-pub(crate) struct RecoverableExecutions {
-    pub records: Vec<ExecutionRecord>,
-    pub retired: Vec<RetiredExecution>,
-}
-
-#[derive(Debug)]
-pub(crate) struct RetiredExecution {
-    pub task_id: String,
-    pub error: AiccError,
-    pub charge: Option<crate::policy::ChargePlan>,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) enum IdempotencyClaim {
     Created(ExecutionRecord),
@@ -1084,7 +1065,8 @@ pub(crate) trait ExecutionStore: Send + Sync {
         -> Result<bool, AiccError>;
     async fn try_fail(&self, task_id: &str, error: AiccError) -> Result<bool, AiccError>;
     async fn try_cancel(&self, task_id: &str) -> Result<bool, AiccError>;
-    async fn recoverable(&self) -> Result<RecoverableExecutions, AiccError>;
+    /// Non-terminal executions found at startup.
+    async fn recoverable(&self) -> Result<Vec<ExecutionRecord>, AiccError>;
     async fn find(&self, scope: &IdempotencyScope) -> Result<Option<ExecutionRecord>, AiccError>;
 }
 
@@ -2470,23 +2452,7 @@ impl ExecutionEngine {
     }
 
     pub(crate) async fn recover(&self) -> Result<Vec<ExecutionReceipt>, AiccError> {
-        let RecoverableExecutions { records, retired } = self.store.recoverable().await?;
-        for retired in retired {
-            // An upstream task an earlier build submitted keeps running at
-            // the Provider; its result is not collected, so the attempt is
-            // charged as an unknown usage rather than as a known amount.
-            self.settle(
-                retired.charge.as_ref(),
-                AttemptSettlement::Unknown,
-            )
-            .await;
-            if let Err(error) = self.tasks.fail_task(&retired.task_id, &retired.error).await {
-                log::warn!(
-                    "AICC task recovery: cannot report retired task {}: {error}",
-                    retired.task_id
-                );
-            }
-        }
+        let records = self.store.recoverable().await?;
         let task_ids: Vec<String> = records
             .iter()
             .map(|record| record.task_id.clone())
@@ -3222,18 +3188,15 @@ pub(crate) mod tests {
             })
         }
 
-        async fn recoverable(&self) -> Result<RecoverableExecutions, AiccError> {
-            Ok(RecoverableExecutions {
-                records: self
-                    .scopes
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter(|record| !record.state.is_terminal())
-                    .cloned()
-                    .collect(),
-                retired: Vec::new(),
-            })
+        async fn recoverable(&self) -> Result<Vec<ExecutionRecord>, AiccError> {
+            Ok(self
+                .scopes
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|record| !record.state.is_terminal())
+                .cloned()
+                .collect())
         }
 
         async fn find(
@@ -4655,7 +4618,7 @@ pub(crate) mod tests {
         let record = store.get_task("task-1").await.unwrap().unwrap();
         assert_eq!(record.state, ExecutionState::Running);
         assert!(record.output.is_some());
-        assert_eq!(store.recoverable().await.unwrap().records.len(), 1);
+        assert_eq!(store.recoverable().await.unwrap().len(), 1);
         assert_eq!(usage.writes.lock().unwrap().len(), 1);
         assert!(tasks.completed.lock().unwrap().is_empty());
 

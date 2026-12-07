@@ -685,10 +685,12 @@ pub struct AgentSlot {
 }
 
 impl AgentSlot {
-    pub fn from_system_config(input: &HashMap<String, String>) -> Option<Self> {
+    /// `None`: no Agent holds the slot.
+    pub fn from_system_config(input: &HashMap<String, String>) -> Result<Option<Self>, String> {
         input
             .get(AGENT_SLOT_KEY)
-            .and_then(|raw| serde_json::from_str(raw).ok())
+            .map(|raw| serde_json::from_str(raw).map_err(|error| format!("invalid {AGENT_SLOT_KEY}: {error}")))
+            .transpose()
     }
 
     pub fn holds(&self, owner_user_id: &str, agent_id: &str) -> bool {
@@ -1230,8 +1232,14 @@ mod tests {
             AGENT_SLOT_KEY.to_string(),
             serde_json::to_string(&slot).unwrap(),
         )]);
-        let read = AgentSlot::from_system_config(&input).unwrap();
+        let read = AgentSlot::from_system_config(&input).unwrap().unwrap();
         assert!(read.holds("devtest", "jarvis.test.buckyos.io"));
         assert!(!read.holds("devtest", "other.test.buckyos.io"));
+        assert_eq!(AgentSlot::from_system_config(&HashMap::new()), Ok(None));
+        let unreadable = HashMap::from([(
+            AGENT_SLOT_KEY.to_string(),
+            serde_json::json!({"owner_user_id": "devtest", "agent_id": "jarvis.test.buckyos.io"}).to_string(),
+        )]);
+        assert!(AgentSlot::from_system_config(&unreadable).is_err(), "an unreadable slot is not a free one");
     }
 }

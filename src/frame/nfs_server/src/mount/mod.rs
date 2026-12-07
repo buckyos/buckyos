@@ -18,8 +18,9 @@ use crate::fsutil::{check_new_name, file_uri, join_root, r7_siblings, rel_join, 
 use crate::namespace::{canonical_path, Node};
 use crate::state::{AppState, SharedState};
 use crate::types::Locator;
+use buckyos_api::nfs_filedb::{NfsMountTable, NFS_KV_MOUNTS};
 use os::{Credentials, FailKind, Failure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,6 @@ use std::time::{Duration, Instant};
 use target::{local_dir, SmbTarget, Target};
 
 pub const FEATURE: &str = "mount";
-const KV_KEY: &str = "mounts";
 const BROWSE_LIMIT: usize = 2000;
 const BROWSE_IDLE: Duration = Duration::from_secs(120);
 /// A share that does not answer within this long counts as not connected.
@@ -36,31 +36,16 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAINTAIN_EVERY: Duration = Duration::from_secs(15);
 const RETRY_STEPS: [u64; 5] = [0, 60, 120, 300, 600];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MountRecord {
-    pub id: String,
-    pub root: String,
-    pub path: String,
-    /// Canonical target address, without credentials.
-    pub target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub username: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
-    pub created_by: String,
-    pub created_at: i64,
+pub use buckyos_api::nfs_filedb::NfsMountRecord as MountRecord;
+
+fn credentials(record: &MountRecord) -> Credentials {
+    Credentials { username: record.username.clone(), password: record.password.clone() }
 }
 
-impl MountRecord {
-    fn credentials(&self) -> Credentials {
-        Credentials { username: self.username.clone(), password: self.password.clone() }
-    }
-
-    fn smb(&self) -> Option<SmbTarget> {
-        match Target::parse(&self.target) {
-            Ok((Target::Smb(t), _)) => Some(t),
-            _ => None,
-        }
+fn smb_target(record: &MountRecord) -> Option<SmbTarget> {
+    match Target::parse(&record.target) {
+        Ok((Target::Smb(t), _)) => Some(t),
+        _ => None,
     }
 }
 
@@ -124,8 +109,8 @@ fn is_under(path: &str, ancestor: &str) -> bool {
 
 impl MountMgr {
     pub fn load(db: &FileDb, mnt_dir: PathBuf) -> NfsResult<MountMgr> {
-        let records: Vec<MountRecord> = match db.kv_get(KV_KEY)? {
-            Some(text) => serde_json::from_str(&text).map_err(|e| internal(format!("bad mount table: {}", e)))?,
+        let records = match db.kv_get(NFS_KV_MOUNTS)? {
+            Some(text) => NfsMountTable::parse(&text).map_err(internal)?.mounts,
             None => Vec::new(),
         };
         let table = records.into_iter().map(|r| (key(&r.root, &r.path), Arc::new(r))).collect();
@@ -133,8 +118,8 @@ impl MountMgr {
     }
 
     fn save(&self, db: &FileDb, table: &BTreeMap<Key, Arc<MountRecord>>) -> NfsResult<()> {
-        let records: Vec<&MountRecord> = table.values().map(|r| r.as_ref()).collect();
-        db.kv_set(KV_KEY, &serde_json::to_string(&records).map_err(|e| internal(e.to_string()))?)
+        let records = NfsMountTable::new(table.values().map(|r| r.as_ref().clone()).collect());
+        db.kv_set(NFS_KV_MOUNTS, &serde_json::to_string(&records).map_err(|e| internal(e.to_string()))?)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -592,7 +577,7 @@ async fn op_add(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<V
             }
             record.username = parsed.username.filter(|u| !u.trim().is_empty()).or(in_url.username);
             record.password = record.username.as_ref().and(parsed.password.or(in_url.password));
-            let (smb, creds, dir, owner) = (smb.clone(), record.credentials(), state.mounts.dir_of(&id), owner_of(&full));
+            let (smb, creds, dir, owner) = (smb.clone(), credentials(&record), state.mounts.dir_of(&id), owner_of(&full));
             let link_target = os::link_target(&smb, &dir);
             let probe = link_target.clone();
             blocking(move || {
@@ -653,10 +638,10 @@ fn op_remove(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<Valu
 
 /// Connects an SMB mount again (optionally with a new account) and puts the link back on it.
 async fn connect(state: &SharedState, record: Arc<MountRecord>) -> Result<(), Failure> {
-    let Some(smb) = record.smb() else { return Ok(()) };
+    let Some(smb) = smb_target(&record) else { return Ok(()) };
     let Some(link) = state.mount_link(&record) else { return Ok(()) };
     let dir = state.mounts.dir_of(&record.id);
-    let (creds, owner) = (record.credentials(), link.parent().map(owner_of).unwrap_or((0, 0)));
+    let (creds, owner) = (credentials(&record), link.parent().map(owner_of).unwrap_or((0, 0)));
     let want = os::link_target(&smb, &dir);
     let result = tokio::task::spawn_blocking(move || {
         mount_share(&smb, &creds, &dir, owner)?;
@@ -929,6 +914,16 @@ mod tests {
         let gone = mgr.take_subtree(&db, "home", "alice").unwrap();
         assert_eq!(gone.len(), 2);
         assert_eq!(MountMgr::load(&db, PathBuf::from("/nonexistent")).unwrap().all().len(), 1);
+    }
+
+    #[test]
+    fn a_pre_release_mount_table_is_refused_and_kept() {
+        let db = FileDb::open_memory().unwrap();
+        let old = serde_json::to_string(&[record("home", "alice/photo")]).unwrap();
+        db.kv_set(NFS_KV_MOUNTS, &old).unwrap();
+        let err = MountMgr::load(&db, PathBuf::from("/nonexistent")).err().unwrap();
+        assert!(err.message.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{}", err.message);
+        assert_eq!(db.kv_get(NFS_KV_MOUNTS).unwrap().as_deref(), Some(old.as_str()));
     }
 
     #[test]

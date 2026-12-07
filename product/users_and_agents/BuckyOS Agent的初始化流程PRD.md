@@ -1162,7 +1162,7 @@ p, agent, obj://config/users/{user}/agents/{agent}/profile,read|write,allow
 | Agent 邮箱观察（B.8） | 只有该 Agent 的 Owner 能观察其邮箱，Admin 也不能 | 多用户 Agent 下原规则会泄露他人与其 Agent 的私聊 |
 | 入群检查（B.8） | `agent_group_disabled` 覆盖全部加入类方法：`accept_invitation`、`request_join`、`accept_session_invitation`、`submit_guest_request` | 只拦 `accept_invitation` 可被其他加入方式绕过 |
 | 用户名规则（B.5） | `user.create` 改用共享名称检查后，含 `_` 或 `.` 的用户名被拒绝 | 用户与 Agent 共用名字空间且必须是 DNS 标签（§5.1） |
-| AgentRoot 认领（B.7） | 没有 `.meta/identity.json` 的已有目录直接认领，不归档；记录不一致或文件损坏时才归档 | 手工准备的 AgentRoot 与测试夹具需要直接使用 |
+| AgentRoot 认领（B.7） | 没有 `.meta/identity.json` 的已有目录直接认领，不归档；记录属于另一个 Agent 时才归档；文件损坏或格式不对时报错，不归档 | 手工准备的 AgentRoot 与测试夹具需要直接使用 |
 | 模板分支（B.3） | 分支位于 inspect 之后，inspect 取不到默认节点时会先失败 | 复用 inspect 的信任与包完整性检查 |
 | 桌面图标（B.9） | 仓库没有 Jarvis 图标资源，引导入口使用通用图标；Bot Token 不写入本地草稿 | 资源缺失；秘密信息不落浏览器存储 |
 

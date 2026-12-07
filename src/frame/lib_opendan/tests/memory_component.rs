@@ -1293,10 +1293,9 @@ fn s44_observing_while_the_graph_writer_lock_is_held() {
 }
 
 /// S45 (2026-11-08): the Runtime kinds are refused at the write entry; a
-/// legacy run_digest line in an existing file is readable but is neither a
-/// change, nor material, nor a topic hit.
+/// line of such a kind, written by a pre-release build, is refused when read.
 #[test]
-fn s45_runtime_records_are_refused_and_legacy_ones_are_not_material() {
+fn s45_runtime_records_are_refused_when_written_and_when_read() {
     let (_t, mut h) = host();
     let mut b = h.session("B", "ui-b", &[U1, A1], &[U1], &[ALPHA_GAME]);
     b.topic(&mut h, "调整游戏背景效果", &[]).unwrap();
@@ -1311,10 +1310,10 @@ fn s45_runtime_records_are_refused_and_legacy_ones_are_not_material() {
         },
     );
     assert!(
-        matches!(&refused, Err(e) if e.to_string().contains("no longer written")),
+        matches!(&refused, Err(e) if e.to_string().contains("unknown perception kind run_digest")),
         "{refused:?}"
     );
-    // A legacy line, appended by the state client as a driver once did.
+    // A line a pre-release driver appended through the state client.
     let client = FsAgentStateClient::open(&h.root, "did:bns:a1", None, None).unwrap();
     let legacy = PerceptionRecord {
         seq: 1,
@@ -1332,18 +1331,12 @@ fn s45_runtime_records_are_refused_and_legacy_ones_are_not_material() {
         .unwrap()
         .block_on(client.perception().append(&w.lease, "work-w", vec![legacy]))
         .unwrap();
-    assert!(b.observe(&mut h).unwrap().changes.is_empty());
-    let view = h.memory.read_perception(&b.caller, "work-w:1").unwrap();
-    assert_eq!(view.record.kind, "run_digest");
-    assert_eq!(h.memory.pending_work().unwrap().new, 0);
-    let si = h.si("si");
-    let batch = si.begin(&mut h, 10).unwrap();
-    assert!(batch.materials.is_empty(), "{:?}", batch.materials);
-    assert!(b
-        .topic(&mut h, "调整游戏背景效果", &["运行"])
-        .unwrap()
-        .result
-        .is_none_or(|r| r.perceptions.is_empty()));
+    let hint = libopendan::error::PRE_RELEASE_DATA_HINT;
+    let err = h.memory.read_perception(&b.caller, "work-w:1").unwrap_err().to_string();
+    assert!(err.contains("found kind run_digest, expected observation") && err.contains(hint), "{err}");
+    let err = h.memory.pending_work().unwrap_err().to_string();
+    assert!(err.contains(hint), "{err}");
+    assert!(b.observe(&mut h).is_err());
 }
 
 const CHILD_ROOT: &str = "MEMORY_COMPONENT_CHILD_ROOT";

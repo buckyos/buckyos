@@ -54,10 +54,15 @@ async fn stored_contacts_in_old_format_are_rejected_and_kept() {
             .await
             .unwrap();
 
-        assert!(mgr
+        let error = mgr
             .get_contact(DID::new("bns", "bob"), Some(owner.clone()))
             .await
-            .is_err());
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT),
+            "{error}"
+        );
         assert!(mgr
             .check_access_permission(DID::new("bns", "bob"), None, Some(owner.clone()))
             .await

@@ -303,8 +303,7 @@ impl Station {
         if home == self.home() {
             let entry = entry.to_string();
             return self.db.call(move |c| {
-                let row = crate::publish::get_entry_at_path(c, &entry)?;
-                crate::publish::get_head(c, row.as_ref().map(|r| r.entry.as_str()).unwrap_or(&entry))
+                crate::publish::get_head(c, &entry)
             }).await;
         }
         let origin = self.directory.origin_of_zone(&home.zone).await.map_err(dir_error)?;

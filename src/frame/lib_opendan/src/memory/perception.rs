@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::lock::Lease;
-use crate::protocol::{Mention, MentionCandidate, PerceptionAnchors, PerceptionRecord};
+use crate::protocol::{Mention, MentionCandidate, PerceptionAnchors, PerceptionRecord, PERCEPTION_KIND};
 use crate::state::perception::{
     append_locked, content_digest, lock_perception_file, read_records, tail_seq,
 };
@@ -142,16 +142,8 @@ impl Memory {
         let kind = input
             .kind
             .clone()
-            .unwrap_or_else(|| "observation".to_string());
-        if matches!(
-            kind.as_str(),
-            "run_digest" | "task_outcome" | "task_discarded"
-        ) {
-            return Err(invalid(format!(
-                "Runtime perception kind {kind} is no longer written: progress stays in the Task / Goal"
-            )));
-        }
-        if kind != "observation" {
+            .unwrap_or_else(|| PERCEPTION_KIND.to_string());
+        if kind != PERCEPTION_KIND {
             return Err(invalid(format!("unknown perception kind {kind}")));
         }
         let content = input.content.trim().to_string();
@@ -250,7 +242,6 @@ impl Memory {
             occurred_at: input.occurred_at.clone(),
             source_ref: source,
             mentions: mentions.clone(),
-            backfilled: false,
             cleared: None,
         };
         record.content_digest = Some(content_digest(&record));

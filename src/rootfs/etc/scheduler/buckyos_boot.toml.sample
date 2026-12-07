@@ -3,8 +3,9 @@
 
 "services/msg-center/settings" = """
 {
+    "schema": "buckyos.msg_center.settings.v1",
     "telegram_tunnel": {
-        "tunnel_did":"did:web:tg-tunnel.test.buckyos.io",
+        "transport_did": "did:web:tg-tunnel.test.buckyos.io",
         "enabled": true,
         "gateway": {
             "mode": "bot_api"

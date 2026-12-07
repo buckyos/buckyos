@@ -1633,8 +1633,6 @@ pub struct OpenActivation {
     #[serde(default)]
     pub usage_offset: u64,
     /// What it reads of the earlier Activations, decided when it opened.
-    /// (An Activation opened before this was recorded carried the history.)
-    #[serde(default = "carried")]
     pub context: GoalContext,
     /// Length of the committed worklog when it opened: its history with a
     /// fresh context is what comes after.
@@ -1647,10 +1645,6 @@ pub struct OpenActivation {
     /// Work whose end it consumed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub absorbed: Vec<String>,
-}
-
-fn carried() -> GoalContext {
-    GoalContext::Carry
 }
 
 /// How the Goal Session ends (decided by its Goal).

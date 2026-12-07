@@ -335,7 +335,33 @@ async fn load_install_rdb_configs(
             )));
         }
     };
-    let view: SpecInstallView = serde_json::from_str(&raw)
+    parse_spec_rdb_instances(&key, &raw)
+}
+
+/// Unlike an AppDoc, a spec the system wrote names every instance's `version` and `partitions`.
+pub fn parse_spec_rdb_instances(key: &str, raw: &str) -> Result<HashMap<String, RdbInstanceConfig>> {
+    let spec: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|err| RPCErrors::ReasonError(format!("parse spec at {} failed: {}", key, err)))?;
+    if let Some(instances) = spec
+        .pointer("/spec_config/rdb_instances")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (id, instance) in instances {
+            if let Some(field) = ["version", "partitions"]
+                .into_iter()
+                .find(|field| instance.get(*field).is_none())
+            {
+                return Err(RPCErrors::ReasonError(
+                    crate::completed_install::pre_release_data(
+                        format!("{key} rdb instance {id}"),
+                        format!("no `{field}`"),
+                        format!("`{field}` set"),
+                    ),
+                ));
+            }
+        }
+    }
+    let view: SpecInstallView = serde_json::from_value(spec)
         .map_err(|err| RPCErrors::ReasonError(format!("parse spec at {} failed: {}", key, err)))?;
     Ok(view.spec_config.rdb_instances)
 }
@@ -827,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn old_spec_defaults_to_user_data_and_keeps_connection() {
+    fn an_app_doc_instance_defaults_to_user_data_and_keeps_connection() {
         let raw = r#"{
             "backend": "sqlite",
             "version": 3,
@@ -848,7 +874,26 @@ mod tests {
     }
 
     #[test]
-    fn old_spec_keeps_cross_app_connection() {
+    fn a_spec_instance_must_name_version_and_partitions() {
+        let spec = |instance: serde_json::Value| {
+            serde_json::json!({ "spec_config": { "rdb_instances": { "main": instance } } }).to_string()
+        };
+        let full = serde_json::to_value(sqlite_config(vec![RdbPartition::UserData], "")).unwrap();
+        let configs = parse_spec_rdb_instances("services/demo/spec", &spec(full.clone())).unwrap();
+        assert_eq!(configs["main"].version, 3);
+        for field in ["version", "partitions"] {
+            let mut old = full.clone();
+            old.as_object_mut().unwrap().remove(field);
+            let error = parse_spec_rdb_instances("services/demo/spec", &spec(old))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_app_doc_instance_keeps_cross_app_connection() {
         let cfg: RdbInstanceConfig =
             serde_json::from_str(r#"{"backend":"sqlite","version":1,"schema":{},"connection":""}"#)
                 .unwrap();

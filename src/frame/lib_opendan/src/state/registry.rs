@@ -791,17 +791,7 @@ impl SessionRegistry for FsRegistry {
         // counted twice).
         let _post_lock = match crate::session::SessionDir::open(&entry.location) {
             Ok(sd) => {
-                let state = sd.state()?;
                 let config = sd.config()?;
-                if state.schema != SESSION_STATE_SCHEMA || config.schema != SESSION_CONFIG_SCHEMA {
-                    return Err(OpenDanError::SessionReadonly {
-                        session_id: sid.to_string(),
-                        reason: format!(
-                            "it uses `{}` / `{}`; migrate it before posting or driving",
-                            state.schema, config.schema
-                        ),
-                    });
-                }
                 let lock = lock_posts(&sd.state_dir()).await?;
                 // Re-read under the lock: it may have finished meanwhile.
                 let state = sd.state()?;

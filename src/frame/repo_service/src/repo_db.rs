@@ -81,9 +81,9 @@ pub struct RepoDb {
 pub type DbResult<T> = Result<T, sqlx::Error>;
 
 impl RepoDb {
-    /// Open a pool against `connection`. `schema` is the DDL to apply (usually
-    /// what the service spec carried for the chosen backend); an empty / None
-    /// value means "use the compile-time default for `backend`".
+    /// Open a pool against `connection`. A SQLite database is created from the
+    /// compiled-in DDL; for Postgres, `schema` is the DDL to apply (usually what
+    /// the service spec carried), an empty / None value means the compiled-in one.
     pub async fn open(
         connection: &str,
         backend: RdbBackend,
@@ -126,22 +126,18 @@ impl RepoDb {
     }
 
     async fn apply_schema(&self, override_ddl: Option<&str>) -> DbResult<()> {
-        let ddl: &str =
-            override_ddl
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(match self.backend {
-                    RdbBackend::Sqlite => REPO_SERVICE_RDB_SCHEMA_SQLITE,
-                    RdbBackend::Postgres => REPO_SERVICE_RDB_SCHEMA_POSTGRES,
-                });
         if self.backend == RdbBackend::Sqlite {
             return buckyos_sqlite_schema::initialize_pool(
                 &self.pool,
                 buckyos_api::REPO_SERVICE_RDB_SCHEMA_VERSION as u32,
+                &[REPO_SERVICE_RDB_SCHEMA_SQLITE],
                 &[],
-                &[ddl],
             )
             .await;
         }
+        let ddl = override_ddl
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(REPO_SERVICE_RDB_SCHEMA_POSTGRES);
         // sqlx::AnyPool::execute accepts a single statement at a time when the
         // backend driver is strict, so split on ';' and run each non-empty
         // fragment.
@@ -506,6 +502,48 @@ mod tests {
             .await
             .expect("open sqlite repo db");
         (db, dir)
+    }
+
+    async fn layout(pool: &AnyPool) -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_new_database_has_every_table_and_index_and_reopening_changes_nothing() {
+        let (db, dir) = open_test_db().await;
+        ensure_any_drivers_installed();
+        let reference = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(REPO_SERVICE_RDB_SCHEMA_SQLITE)
+            .execute(&reference)
+            .await
+            .unwrap();
+        let created = layout(db.pool()).await;
+        assert_eq!(created, layout(&reference).await);
+        let names: Vec<&str> = created.iter().map(|(_, name, _)| name.as_str()).collect();
+        for name in ["objects", "proofs", "receipts", "pending_announces", "idx_proof_content_kind"] {
+            assert!(names.contains(&name), "{name}");
+        }
+
+        db.pool().execute("DROP TABLE pending_announces").await.unwrap();
+        db.pool().close().await;
+        let conn = format!("sqlite://{}?mode=rwc", dir.path().join("repo.db").display());
+        let reopened = RepoDb::open(&conn, RdbBackend::Sqlite, Some(REPO_SERVICE_RDB_SCHEMA_SQLITE))
+            .await
+            .unwrap();
+        let without: Vec<_> = created
+            .into_iter()
+            .filter(|(_, name, _)| name != "pending_announces")
+            .collect();
+        assert_eq!(layout(reopened.pool()).await, without);
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -38,7 +38,20 @@ pub(super) fn decode<T: DeserializeOwned>(ctx: &Context, key: &str, bytes: &[u8]
     serde_json::from_slice(bytes).map_err(|e| ctx.unsupported(key, e))
 }
 
+pub(super) fn text<'a>(ctx: &Context, key: &str, bytes: &'a [u8]) -> Result<&'a str, Failure> {
+    std::str::from_utf8(bytes).map_err(|e| ctx.unsupported(key, e))
+}
+
 pub(super) fn kernel(ctx: &mut Context) -> Result<(), Failure> {
+    // Every activated ver0 Zone has this record; a pre-release build may not.
+    if ctx.snapshot.keys().any(|k| !k.starts_with(b"__meta/"))
+        && !ctx.snapshot.contains_key(BUCKYOS_INFO_KEY.as_bytes())
+    {
+        return Err(ctx.unsupported(
+            BUCKYOS_INFO_KEY,
+            "missing: the Zone was installed by a pre-release build",
+        ));
+    }
     for key in [
         BUCKYOS_INFO_KEY,
         BUCKYOS_DEV_CONFIG_KEY,
@@ -53,6 +66,20 @@ pub(super) fn kernel(ctx: &mut Context) -> Result<(), Failure> {
                 _ => decode::<DomainHosting>(ctx, key, v)?.validate(),
             }
             .map_err(|e| ctx.unsupported(key, e))?;
+        }
+    }
+    if let Some(v) = ctx.snapshot.get(b"boot/config".as_slice()) {
+        decode::<ZoneConfig>(ctx, "boot/config", v)?
+            .zone_document()
+            .map_err(|e| ctx.unsupported("boot/config", e))?;
+    }
+    if let Some(v) = ctx.snapshot.get(ZONE_OWNER_USER_ID_KEY.as_bytes()) {
+        validate_zone_owner_user_id(text(ctx, ZONE_OWNER_USER_ID_KEY, v)?)
+            .map_err(|e| ctx.unsupported(ZONE_OWNER_USER_ID_KEY, e))?;
+    }
+    if let Some(v) = ctx.snapshot.get(DEFAULT_DEVICE_KEY.as_bytes()) {
+        if decode::<String>(ctx, DEFAULT_DEVICE_KEY, v)?.is_empty() {
+            return Err(ctx.unsupported(DEFAULT_DEVICE_KEY, "empty device name"));
         }
     }
     Ok(())
@@ -93,6 +120,77 @@ pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
                 let record: AgentInstallRecord = decode(ctx, key, v)?;
                 require(ctx, key, record.schema_version, AGENT_SPEC_SCHEMA_VERSION)?;
             }
+            ["system", "scheduler", "install_plan_executions", _] => {
+                let record: InstallPlanExecutionRecord = decode(ctx, key, v)?;
+                require(ctx, key, record.schema_version, INSTALL_PLAN_EXECUTION_SCHEMA_VERSION)?;
+                require(ctx, key, record.plan.schema_version, APP_INSTALL_SCHEMA_VERSION)?;
+                if record.key.storage_key() != key {
+                    return Err(ctx.unsupported(key, "record of another install plan"));
+                }
+            }
+            ["system", "scheduler", "shortcut_mutations", _, _] => {
+                let record: SchedulerShortcutMutationRecord = decode(ctx, key, v)?;
+                require(ctx, key, record.schema_version, INSTALL_PLAN_EXECUTION_SCHEMA_VERSION)?;
+                require(ctx, key, record.plan.schema_version, INSTALL_PLAN_EXECUTION_SCHEMA_VERSION)?;
+                if !record.plan.fingerprint_is_valid() || record.plan.storage_key() != key {
+                    return Err(ctx.unsupported(key, "record of another shortcut mutation"));
+                }
+            }
+            ["system", "install_settings"] => {
+                let settings: SystemInstallSettings = decode(ctx, key, v)?;
+                settings
+                    .pre_install_apps
+                    .values()
+                    .map(PreInstallAppConfig::validate)
+                    .chain(settings.agent_templates.values().map(AgentTemplateConfig::validate))
+                    .collect::<Result<(), _>>()
+                    .map_err(|e| ctx.unsupported(key, e))?;
+            }
+            ["services", "control_panel", "app_availability", "policies", id] => {
+                let policy: AppAvailabilityPolicy = decode(ctx, key, v)?;
+                require(ctx, key, policy.schema_version, APP_AVAILABILITY_SCHEMA_VERSION)?;
+                validate_availability_rules(&policy.group_rules, &policy.user_rules)
+                    .map_err(|e| ctx.unsupported(key, e))?;
+                if policy.app_instance_id.to_string() != *id {
+                    return Err(ctx.unsupported(key, "policy of another App instance"));
+                }
+            }
+            ["services", "control_panel", "app_availability", "audit", id, revision] => {
+                let entry: Value = decode(ctx, key, v)?;
+                if entry["schema_version"] != APP_AVAILABILITY_SCHEMA_VERSION
+                    || entry["app_instance_id"] != *id
+                    || entry["new_revision"].as_u64().is_none_or(|r| r.to_string() != *revision)
+                {
+                    return Err(ctx.unsupported(key, "unrecognized availability audit entry"));
+                }
+            }
+            ["users", _, "apps", _, "removal"] => {
+                decode::<AppRemovalRequest>(ctx, key, v)?;
+            }
+            ["services", id, "removal", node] => {
+                let report: AppNodeRemovalReport = decode(ctx, key, v)?;
+                if report.app_instance_id.to_string() != *id || report.node_id != *node {
+                    return Err(ctx.unsupported(key, "report of another App instance or node"));
+                }
+            }
+            ["services", "gateway", "settings"] => {
+                ZoneGatewaySettings::parse(text(ctx, key, v)?).map_err(|e| ctx.unsupported(key, e))?;
+            }
+            ["system", "ext_tools", "desired", id] => {
+                ExtToolsDesired::parse(id, text(ctx, key, v)?).map_err(|e| ctx.unsupported(key, e))?;
+            }
+            ["nodes", node, "config"] => {
+                if decode::<NodeConfig>(ctx, key, v)?.node_id != *node {
+                    return Err(ctx.unsupported(key, "config of another node"));
+                }
+            }
+            ["nodes", _, "settings"] => {
+                decode::<NodeSettings>(ctx, key, v)?;
+            }
+            ["nodes", node, "model_runtime", "settings"] => {
+                ModelRuntimeSettings::parse(node, text(ctx, key, v)?)
+                    .map_err(|e| ctx.unsupported(key, e))?;
+            }
             _ => continue,
         }
     }
@@ -108,7 +206,8 @@ fn require(ctx: &Context, key: &str, actual: u32, target: u32) -> Result<(), Fai
 }
 
 /// The configuration subscription's trust table, source list, node-local
-/// test file and AICC's feed state (design/arch/config_feed.md).
+/// test file and the feed state of each service that subscribes
+/// (design/arch/config_feed.md).
 pub(super) fn config_feed(ctx: &mut Context) -> Result<(), Failure> {
     for (k, v) in &ctx.snapshot {
         let Ok(key) = std::str::from_utf8(k) else {
@@ -129,9 +228,15 @@ pub(super) fn config_feed(ctx: &mut Context) -> Result<(), Failure> {
         let raw = std::fs::read_to_string(&local).map_err(|e| ctx.error(local.display(), e))?;
         config_feed::parse_local_test_document(&raw).map_err(|e| ctx.unsupported(local.display(), e))?;
     }
-    let store = ctx.root.join("data/aicc/config_feed/aicc");
-    if ctx.exists(&store)? {
-        config_feed::check_store(&store).map_err(|e| ctx.unsupported(store.display(), e))?;
+    for store in [
+        "data/aicc/config_feed/aicc",
+        "data/var/local-models/config_feed/local-models",
+        "data/var/control-panel/config_feed/local-models",
+    ] {
+        let store = ctx.root.join(store);
+        if ctx.exists(&store)? {
+            config_feed::check_store(&store).map_err(|e| ctx.unsupported(store.display(), e))?;
+        }
     }
     Ok(())
 }
@@ -162,8 +267,30 @@ pub(super) fn settings(ctx: &mut Context) -> Result<(), Failure> {
                     return Err(ctx.unsupported(key, "Text Editor requires schema_version 1"));
                 }
             }
+            [
+                "services",
+                service @ ("aiworkspace" | "nfs-server" | "homestation" | "msg-center" | "local-models"),
+                "settings",
+            ] => {
+                let raw = text(ctx, key, v)?;
+                match *service {
+                    "aiworkspace" => AiWorkspaceSettings::parse(raw).map(drop),
+                    "nfs-server" => NfsServerSettings::parse(raw).map(drop),
+                    "homestation" => HomeStationSettings::parse(raw).map(drop),
+                    "msg-center" => MsgCenterSettings::parse(raw).map(drop),
+                    _ => LocalModelsSettings::parse(raw).map(drop),
+                }
+                .map_err(|e| ctx.unsupported(key, e))?;
+            }
+            ["services", "control_panel", "settings", "pikg_staging"] => {
+                StagingQuota::parse(text(ctx, key, v)?).map_err(|e| ctx.unsupported(key, e))?;
+            }
             _ => (),
         }
+    }
+    let local = ctx.root.join("etc/aicc/driver_metadata/local");
+    if ctx.exists(&local)? {
+        aicc::validate_local_metadata_dir(&local).map_err(|e| ctx.unsupported(local.display(), e))?;
     }
     Ok(())
 }

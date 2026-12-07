@@ -492,7 +492,7 @@ impl FsGoals {
 
     fn read(&self, goal_id: &str) -> Result<Option<GoalDefinition>> {
         check_goal_id(goal_id)?;
-        fsutil::read_json_opt(&self.goal_file(goal_id))
+        read_goal(&self.goal_file(goal_id))
     }
 
     fn must(&self, goal_id: &str) -> Result<GoalDefinition> {
@@ -696,6 +696,21 @@ impl FsGoals {
     }
 }
 
+fn read_goal(path: &Path) -> Result<Option<GoalDefinition>> {
+    fsutil::read_schema_json_opt(path, GOAL_SCHEMA, OpenDanError::Other)
+}
+
+fn read_goal_state(path: &Path) -> Result<Option<GoalState>> {
+    fsutil::read_schema_json_opt(path, GOAL_STATE_SCHEMA, OpenDanError::Other)
+}
+
+fn check_activation(path: &Path, a: &GoalActivation) -> Result<()> {
+    if a.schema != GOAL_ACTIVATION_SCHEMA {
+        return Err(OpenDanError::pre_release(path.display(), &a.schema, GOAL_ACTIVATION_SCHEMA));
+    }
+    Ok(())
+}
+
 pub(crate) fn last_lines<T: serde::de::DeserializeOwned>(path: &Path, limit: usize) -> Result<Vec<T>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -728,10 +743,8 @@ impl GoalStore for FsGoals {
             if name.starts_with('.') || crate::ids::validate_session_id(&name).is_err() {
                 continue;
             }
-            match fsutil::read_json_opt::<GoalDefinition>(&e.path().join("goal.json")) {
-                Ok(Some(g)) => out.push(g),
-                Ok(None) => {}
-                Err(err) => log::warn!("goal {name}: {err}"),
+            if let Some(g) = read_goal(&e.path().join("goal.json"))? {
+                out.push(g);
             }
         }
         out.sort_by(|a, b| (a.created_at_ms, &a.goal_id).cmp(&(b.created_at_ms, &b.goal_id)));
@@ -744,7 +757,7 @@ impl GoalStore for FsGoals {
 
     async fn revision(&self, goal_id: &str, revision: u64) -> Result<Option<GoalDefinition>> {
         check_goal_id(goal_id)?;
-        fsutil::read_json_opt(
+        read_goal(
             &self
                 .dir(goal_id)
                 .join("revisions")
@@ -1305,12 +1318,12 @@ impl GoalStore for FsGoals {
 
     async fn state(&self, goal_id: &str) -> Result<Option<GoalState>> {
         check_goal_id(goal_id)?;
-        fsutil::read_json_opt(&self.state_file(goal_id))
+        read_goal_state(&self.state_file(goal_id))
     }
 
     async fn epoch_state(&self, goal_id: &str, epoch: u64) -> Result<Option<GoalState>> {
         check_goal_id(goal_id)?;
-        let archived: Option<GoalState> = fsutil::read_json_opt(
+        let archived = read_goal_state(
             &self
                 .dir(goal_id)
                 .join("epochs")
@@ -1325,8 +1338,11 @@ impl GoalStore for FsGoals {
 
     async fn activations(&self, goal_id: &str, q: &ActivationQuery) -> Result<Vec<GoalActivation>> {
         check_goal_id(goal_id)?;
-        let mut all: Vec<GoalActivation> =
-            last_lines(&self.dir(goal_id).join("activations.jsonl"), 0)?;
+        let path = self.dir(goal_id).join("activations.jsonl");
+        let mut all: Vec<GoalActivation> = last_lines(&path, 0)?;
+        for a in &all {
+            check_activation(&path, a)?;
+        }
         if let Some(e) = q.epoch {
             all.retain(|a| a.epoch == e);
         }
@@ -1338,7 +1354,7 @@ impl GoalStore for FsGoals {
 
     async fn schedule(&self, goal_id: &str) -> Result<Option<GoalSchedule>> {
         check_goal_id(goal_id)?;
-        fsutil::read_json_opt(&self.dir(goal_id).join("schedule.json"))
+        fsutil::read_schema_json_opt(&self.dir(goal_id).join("schedule.json"), GOAL_SCHEDULE_SCHEMA, OpenDanError::Other)
     }
 
     async fn stats(&self, goal_id: &str, periods: usize) -> Result<crate::goal_stats::GoalStats> {
@@ -1406,7 +1422,7 @@ impl GoalStore for FsGoals {
         lease.check()?;
         check_goal_id(&state.goal_id)?;
         let _lock = self.lock(&state.goal_id)?;
-        if let Some(cur) = fsutil::read_json_opt::<GoalState>(&self.state_file(&state.goal_id))? {
+        if let Some(cur) = read_goal_state(&self.state_file(&state.goal_id))? {
             if cur.epoch > state.epoch {
                 return Err(OpenDanError::GoalConflict(format!(
                     "goal {} is in epoch {}; the state of epoch {} is not published",
@@ -1434,6 +1450,9 @@ impl GoalStore for FsGoals {
         } else {
             None
         };
+        if let Some(a) = &last {
+            check_activation(&path, a)?;
+        }
         let last_key = last.map(|a| (a.epoch, a.seq));
         let new: Vec<&GoalActivation> = records
             .iter()
@@ -1455,7 +1474,7 @@ impl GoalStore for FsGoals {
             .clone();
         let now = crate::now_ms();
         let path = self.state_file(goal_id);
-        let cur: Option<GoalState> = fsutil::read_json_opt(&path)?;
+        let cur = read_goal_state(&path)?;
         let next = match cur {
             Some(s) if s.epoch == epoch => return Ok(s),
             Some(s) if s.epoch > epoch => {

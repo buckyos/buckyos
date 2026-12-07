@@ -1179,28 +1179,28 @@ impl ZoneDidResolver {
 
     // 当前 zone owner 的 owner doc（按真实 DID 查询，如 did:bns:alice?type=owner）：
     // 存在 users/{system/zone_owner_user_id}/doc。store 有且 id 一致 → 锚定后的回答；
-    // miss / corrupt / id 不一致 → 本地最小文档。
+    // miss / corrupt / id 不一致（含 zone_owner_user_id 缺失或读不懂）→ 本地最小文档。
     async fn resolve_zone_owner(
         &self,
         zone: &ZoneIdentity,
         did: &DID,
         doc_type: &DidDocType,
     ) -> ZoneAnswer {
-        let user_id = match self.store_get(ZONE_OWNER_USER_ID_KEY).await {
-            Ok(Some(raw)) => serde_json::from_str::<String>(&raw).ok(),
-            _ => None,
-        }
-        .unwrap_or_else(|| did.id.clone());
-        match self.load_owner_doc(user_id.as_str()).await {
+        let loaded = match self.store_get(ZONE_OWNER_USER_ID_KEY).await {
+            Ok(Some(raw)) => match buckyos_api::validate_zone_owner_user_id(&raw) {
+                Ok(user_id) => self.load_owner_doc(user_id.as_str()).await,
+                Err(e) => Err(e),
+            },
+            Ok(None) => Err(format!("{ZONE_OWNER_USER_ID_KEY} is not set")),
+            Err(e) => Err(e),
+        };
+        match loaded {
             Ok(Some((owner_doc, encoded))) if owner_doc.id == *did => {
                 Self::guarded_owner_active(zone, owner_doc, encoded, doc_type)
             }
             other => {
                 if let Err(e) = &other {
-                    error!(
-                        "zone owner doc users/{}/doc unusable ({}); degrading to minimal owner doc",
-                        user_id, e
-                    );
+                    error!("zone owner doc unusable ({}); degrading to minimal owner doc", e);
                 }
                 match Self::minimal_zone_owner_doc(zone) {
                     Some(minimal) => {

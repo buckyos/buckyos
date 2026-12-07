@@ -112,6 +112,17 @@ test('buffers and recovery entries are keys in the editor buckets, not files', a
   assert.equal(new TextDecoder().decode(await recovery.read(record)), 'mine')
   objects.set(`${data.bucketId('recovery')}/20260101T000000-x/lost.txt`, new TextEncoder().encode('half'))
   assert.deepEqual((await recovery.list()).map(r => [r.entry.displayName, !!r.incomplete]).sort(), [['a.md', false], ['lost.txt', true]])
+  objects.set(`${data.bucketId('recovery')}/20260101T000000-y/torn.txt`, new TextEncoder().encode('torn'))
+  objects.set(`${data.bucketId('recovery')}/20260101T000000-y/entry.json`, new TextEncoder().encode('{"format":'))
+  assert.deepEqual((await recovery.list()).map(r => [r.entry.displayName, !!r.incomplete]).sort(), [['a.md', false], ['lost.txt', true], ['torn.txt', true]])
+  objects.delete(`${data.bucketId('recovery')}/20260101T000000-y/torn.txt`)
+  objects.delete(`${data.bucketId('recovery')}/20260101T000000-y/entry.json`)
+  const other = `${data.bucketId('recovery')}/20260101T000000-z/`
+  objects.set(`${other}old.txt`, new TextEncoder().encode('old'))
+  objects.set(`${other}entry.json`, new TextEncoder().encode(JSON.stringify({ format: 'buckyos.text-editor.recovery/0', fileName: 'old.txt' })))
+  await assert.rejects(recovery.list(), /found "buckyos.text-editor.recovery\/0".*pre-release build of BuckyOS/)
+  objects.delete(`${other}old.txt`)
+  objects.delete(`${other}entry.json`)
   await recovery.remove(record)
   assert.deepEqual([...objects.keys()], [`${data.bucketId('recovery')}/20260101T000000-x/lost.txt`])
   const entries = new Map<string, any>()
@@ -123,6 +134,24 @@ test('buffers and recovery entries are keys in the editor buckets, not files', a
   assert.deepEqual((await buffers.list()).map(b => [b.key, b.text]), [['k.b1.buf', 'draft']])
   await buffers.remove(buffer)
   assert.ok(!objects.has(`${data.bucketId('buffers')}/k.b1.buf`))
+})
+
+test('settings: a missing key gives the defaults, another schema_version is refused', async () => {
+  const { SettingsStore, defaultSettings } = await import('../../src/platform/settings.ts')
+  const stored = new Map<string, string>()
+  const client = {
+    get: async (key: string) => { const value = stored.get(key); if (value === undefined) throw new Error(`system_config key not found: ${key}`); return { value } },
+    set: async (key: string, value: string) => { stored.set(key, value) },
+  }
+  const settings = new SettingsStore(client, 'alice')
+  assert.deepEqual(await settings.load(), defaultSettings)
+  await settings.save({ ...defaultSettings, fontSize: 18 })
+  assert.equal((await settings.load()).fontSize, 18)
+  const key = 'users/alice/apps/text-editor.buckyos.bns.did/settings'
+  stored.set(key, JSON.stringify({ fontSize: 18 }))
+  await assert.rejects(settings.load(), /schema_version: found nothing, expected 1\. .*pre-release build of BuckyOS/)
+  stored.set(key, JSON.stringify({ ...defaultSettings, schema_version: 2 }))
+  await assert.rejects(settings.load(), /schema_version: found 2, expected 1\. .*pre-release build of BuckyOS/)
 })
 
 test('Markdown and HTML outlines come from parsed syntax nodes', async () => {

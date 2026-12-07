@@ -57,7 +57,13 @@ pub(crate) fn empty_node_config(node_id: &str) -> String {
 
 /// A Zone with the given nodes (`(id, device type, containers)`), no Apps.
 pub(crate) fn zone_input(nodes: &[(&str, &str, bool)]) -> HashMap<String, String> {
-    let mut input = HashMap::from([("boot/config".to_string(), zone_config())]);
+    let mut input = HashMap::from([
+        ("boot/config".to_string(), zone_config()),
+        (
+            buckyos_api::ZONE_GATEWAY_SETTINGS_KEY.to_string(),
+            serde_json::to_string(&buckyos_api::ZoneGatewaySettings::default()).unwrap(),
+        ),
+    ]);
     for (node_id, device_type, containers) in nodes {
         input.insert(
             format!("devices/{node_id}/info"),
@@ -818,10 +824,10 @@ async fn model_apps_go_only_on_the_local_models_node() {
     assert!(entry(&input, &later).is_none(), "local models are off on ood1");
 }
 
-/// A Zone that got `local-models` on two nodes (before entries counted as instances) binds model
-/// Apps on the first by id; an instance elsewhere, running or not, is stopped and moved there.
+/// A Zone that got `local-models` on two nodes (before entries counted as instances) is
+/// pre-release data: the model pass leaves model Apps as they are.
 #[tokio::test]
-async fn with_local_models_on_two_nodes_model_apps_go_on_the_first() {
+async fn with_local_models_on_two_nodes_model_apps_stay_put() {
     let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", true)]);
     place_local_models(&mut input, "ood1");
     put_model_runtime(&mut input, "ood1", &[("mem", 8000)], true);
@@ -837,7 +843,7 @@ async fn with_local_models_on_two_nodes_model_apps_go_on_the_first() {
     place_local_models(&mut input, "node2");
     round(&mut input).await;
     assert_eq!(kernel_nodes(&input, buckyos_api::LOCAL_MODELS_UNIQUE_ID), ["node2", "ood1"]);
-    assert_eq!(placement(&input, &a).unwrap(), ("node2".to_string(), PlacementTier::Gpu, res(&[("gpu0", 6000)])));
+    assert_eq!(placement(&input, &a).unwrap(), ("ood1".to_string(), PlacementTier::Cpu, res(&[("mem", 6000)])));
     assert!(started(&input, &a));
 }
 

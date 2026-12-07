@@ -271,10 +271,13 @@ impl Store {
             }
             Some(meta) => {
                 if meta.schema_version != STORE_SCHEMA_VERSION {
-                    return Err(StoreOpenError::Degraded(format!(
-                        "unknown ledger schema {}",
-                        meta.schema_version
-                    )));
+                    return Err(StoreOpenError::Degraded(
+                        buckyos_api::completed_install::pre_release_data(
+                            meta_path.display(),
+                            format!("ledger schema {}", meta.schema_version),
+                            STORE_SCHEMA_VERSION,
+                        ),
+                    ));
                 }
                 if meta.node_did != node_did {
                     return Err(StoreOpenError::Degraded(format!(

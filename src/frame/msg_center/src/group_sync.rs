@@ -259,6 +259,7 @@ impl JoinedGroupRoute {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinedGroupState {
+    #[serde(deserialize_with = "group_record_schema")]
     pub schema_version: u32,
     pub owner_did: DID,
     pub group_did: DID,
@@ -278,7 +279,7 @@ pub struct JoinedGroupState {
 impl JoinedGroupState {
     fn new(route: &JoinedGroupRoute) -> Self {
         Self {
-            schema_version: 1,
+            schema_version: GROUP_RECORD_SCHEMA_VERSION,
             owner_did: route.owner_did.clone(),
             group_did: route.group_did.clone(),
             session_cache: vec![],

@@ -131,6 +131,29 @@ fn a_restart_marks_owned_runs_interrupted_before_anyone_asks() {
 }
 
 #[test]
+fn a_restart_writes_nothing_into_a_workspace_of_another_format() {
+    let env = env();
+    let id = project(&env);
+    let dir = {
+        let h = env.svc.workspace(&id).unwrap();
+        let mut ws = h.lock().unwrap();
+        let (run_id, _) = ws.wish_run_create(&alice(), "wish.xllm@1", &json!({ "wish_id": "w", "stage": "analyze" }), "k1", &json!({ "mode": "workspace_owner", "user_id": "alice" })).unwrap();
+        ws.wish_run_set(&run_id, Some("running"), None, None, None, None).unwrap();
+        ws.dir.clone()
+    };
+    env.svc.close(&id);
+    rusqlite::Connection::open(dir.join("doc.sqlite")).unwrap()
+        .execute("UPDATE workspace_meta SET value = '6' WHERE key = 'storage_schema_version'", []).unwrap();
+    let env = env.reopen();
+    let state: String = rusqlite::Connection::open(dir.join("local.sqlite")).unwrap().query_row("SELECT state FROM runs", [], |r| r.get(0)).unwrap();
+    assert_eq!(state, "running");
+    let e = env.svc.workspace(&id).err().unwrap();
+    assert_eq!(e.code.as_str(), "UNSUPPORTED_VERSION");
+    assert!(e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
+    assert_eq!(env.svc.list_workspaces(&alice()).unwrap()["workspaces"], json!([]));
+}
+
+#[test]
 fn the_history_floor_refuses_what_lies_below_it() {
     let env = env();
     let id = project(&env);

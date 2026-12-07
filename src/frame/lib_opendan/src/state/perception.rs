@@ -85,6 +85,9 @@ pub fn read_records(path: &Path) -> Result<Vec<PerceptionRecord>> {
             continue;
         }
         match serde_json::from_slice::<PerceptionRecord>(line) {
+            Ok(r) if r.kind != PERCEPTION_KIND => {
+                return Err(OpenDanError::pre_release(format!("{} line {}", path.display(), n + 1), format!("kind {}", r.kind), PERCEPTION_KIND))
+            }
             Ok(r) => out.push(r),
             Err(e) => log::warn!("perception {}: bad line {}: {e}", path.display(), n + 1),
         }
@@ -257,7 +260,6 @@ pub fn clear_records(
                     cites: r.cites,
                     occurred_at: r.occurred_at,
                     source_ref: r.source_ref,
-                    backfilled: r.backfilled,
                     tags: r.tags,
                     cleared: Some(marker),
                     ..Default::default()

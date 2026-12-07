@@ -1126,10 +1126,8 @@ impl NodeScheduler {
         Ok(reconciled_instances)
     }
 
-    /// The node model Apps go on: where `local-models` is placed (one instance per Zone). Placed
-    /// twice (by schedulers before kernel service entries counted as instances), the first by node
-    /// id, so it does not change from round to round.
-    fn local_models_node(&self) -> Option<String> {
+    /// The node model Apps go on: where `local-models` is placed (one instance per Zone).
+    fn local_models_node(&self) -> std::result::Result<Option<String>, String> {
         let mut nodes: Vec<&String> = self
             .replica_instances
             .values()
@@ -1139,9 +1137,13 @@ impl NodeScheduler {
         nodes.sort();
         nodes.dedup();
         if nodes.len() > 1 {
-            warn!("local-models is placed on {:?}: model apps go only on {}", nodes, nodes[0]);
+            return Err(buckyos_api::completed_install::pre_release_data(
+                LOCAL_MODELS_UNIQUE_ID,
+                format!("placed on {:?}", nodes),
+                "one node",
+            ));
         }
-        nodes.first().map(|node| node.to_string())
+        Ok(nodes.first().map(|node| node.to_string()))
     }
 
     /// The model pass (`local-model-runtime-todo.md` §4.7), every round and apart from the
@@ -1150,7 +1152,13 @@ impl NodeScheduler {
     /// step with the spec, suspends stopped ones and starts requested ones, first come first
     /// served, when the node's ledger has room. Nothing here fails the round.
     fn schedule_models(&mut self) -> Vec<SchedulerAction> {
-        let models_node = self.local_models_node();
+        let models_node = match self.local_models_node() {
+            Ok(node) => node,
+            Err(error) => {
+                error!("model pass skipped: {}", error);
+                return Vec::new();
+            }
+        };
         let mut model_nodes: Vec<NodePools> = self
             .nodes
             .values()

@@ -102,12 +102,10 @@ impl LocalLayer for LocalDirectoryLayer {
     }
 
     async fn load(&self) -> Result<(String, Vec<FeedItem>), String> {
-        let first = read_metadata_directory(&self.root, false)
-            .await
-            .map_err(|error| error.to_string())?;
-        let second = read_metadata_directory(&self.root, false)
-            .await
-            .map_err(|error| error.to_string())?;
+        let first =
+            read_metadata_directory(&self.root, false).map_err(|error| error.to_string())?;
+        let second =
+            read_metadata_directory(&self.root, false).map_err(|error| error.to_string())?;
         if first != second {
             return Err(SettingsError::MetadataSourceChanged(MetadataSource::Local).to_string());
         }
@@ -115,6 +113,19 @@ impl LocalLayer for LocalDirectoryLayer {
         let files = parse_disk_metadata(first, MetadataSource::Local).map_err(|e| e.to_string())?;
         Ok((revision, local_items(&files)?))
     }
+}
+
+/// The files [`LocalDirectoryLayer`] loads from `dir`, each checked as the feed checks an item.
+pub(crate) fn validate_local_metadata_dir(dir: &Path) -> Result<(), String> {
+    let documents = read_metadata_directory(dir, false).map_err(|error| error.to_string())?;
+    let files = parse_disk_metadata(documents, MetadataSource::Local).map_err(|e| e.to_string())?;
+    let consumer = AiccFeedConsumer::default();
+    for item in local_items(&files)? {
+        if consumer.supports(&item.header) {
+            consumer.validate_item(&item)?;
+        }
+    }
+    Ok(())
 }
 
 /// `services/aicc/driver_metadata` in system-config.

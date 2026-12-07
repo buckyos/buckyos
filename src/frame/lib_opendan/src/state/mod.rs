@@ -102,8 +102,8 @@ pub trait SessionRegistry: Send + Sync {
     /// `input_full` while the bus holds [`MAX_PENDING_INPUTS`] records that
     /// are not consumed yet (nothing is overwritten; retry later), with
     /// `queue_missing` while the queue is lost and not yet recreated by the
-    /// driver (retry later), and with `session_readonly` for a session of an
-    /// older protocol version.
+    /// driver (retry later), and with `recovery_blocked` for a session whose
+    /// files a pre-release build wrote.
     async fn post_input(&self, sid: &str, input: &PostedInput) -> Result<u64>;
 }
 
@@ -188,7 +188,7 @@ pub trait WorkspaceManager: Send + Sync {
 #[async_trait]
 pub trait RuntimeRegistry: Send + Sync {
     async fn list(&self) -> Result<Vec<RuntimeRecord>>;
-    /// `container` / `local` are read as `private`.
+    /// `container` is read as `private`.
     async fn lookup(&self, runtime_id: &str) -> Result<Option<RuntimeRecord>>;
     /// A runtime an owner adds (idempotent for the same registration);
     /// checked at once.

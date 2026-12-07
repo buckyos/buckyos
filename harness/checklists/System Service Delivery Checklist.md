@@ -12,7 +12,7 @@
 
 - [ ] 已明确服务边界：做什么 / 不做什么
 - [ ] 已有协议文档
-- [ ] 已有持久数据格式文档
+- [ ] 已有持久数据格式文档，并已登记到 `src/kernel/node_updater/readers.toml`（或在 `[review].conclusion` 里声明为可重建）
 - [ ] 已区分 Durable Data 与 Disposable Data
 - [ ] 已定义 Service Spec / Settings Schema
 - [ ] 已说明默认 settings 与资源需求

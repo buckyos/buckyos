@@ -4,6 +4,7 @@ use buckyos_api::{
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
 use kRPC::RPCErrors;
+use log::warn;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -44,6 +45,15 @@ pub(crate) fn task_is_finished(result: Result<TaskPhase, RPCErrors>) -> Result<b
     }
 }
 
+/// A lease is a JSON object with a task id or a creation time; anything else is discarded.
+pub fn readable_owner(raw: &str) -> Option<Value> {
+    let value = serde_json::from_str::<Value>(raw).ok()?;
+    let task_id = value.get("task_id")?;
+    let readable = task_id.is_string()
+        || (task_id.is_null() && value.get("created_at").is_some_and(Value::is_u64));
+    readable.then_some(value)
+}
+
 pub async fn reclaimable(value: &Value, client: &TaskManagerClient) -> Result<bool, RPCErrors> {
     if let Some(task_id) = value.get("task_id").and_then(Value::as_str) {
         task_is_finished(client.get_task(task_id).await.map(|task| task.phase))
@@ -69,9 +79,9 @@ pub async fn release_owned(
             Err(SystemConfigError::KeyNotFound(_)) => return Ok(()),
             Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
         };
-        let owner: Value = serde_json::from_str(&current.value).map_err(|error| {
-            RPCErrors::ReasonError(format!("invalid app mutation owner: {error}"))
-        })?;
+        let Some(owner) = readable_owner(&current.value) else {
+            return Ok(());
+        };
         if owner.get("task_id").and_then(Value::as_str) != Some(task_id) {
             return Ok(());
         }
@@ -107,10 +117,14 @@ pub async fn reconcile(
             Err(SystemConfigError::KeyNotFound(_)) => continue,
             Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
         };
-        let value: Value = serde_json::from_str(&current.value).map_err(|error| {
-            RPCErrors::ReasonError(format!("invalid app mutation owner: {error}"))
-        })?;
-        if reclaimable(&value, tasks).await? {
+        let reclaim = match readable_owner(&current.value) {
+            Some(value) => reclaimable(&value, tasks).await?,
+            None => {
+                warn!("discarding unreadable app mutation lease {key}");
+                true
+            }
+        };
+        if reclaim {
             let _ = client
                 .exec_tx(
                     HashMap::from([(key.clone(), KVAction::Remove)]),
@@ -175,6 +189,7 @@ pub(crate) mod tests {
                         "sys_config_get" => kRPC::RPCResult::Success(
                             json!({"value":state.owner.to_string(), "version":state.version}),
                         ),
+                        "sys_config_list" => kRPC::RPCResult::Success(json!(["app"])),
                         "sys_config_exec_tx" => {
                             state.removals += 1;
                             let expected = request.params["main_key"]["revision"].as_u64().unwrap();
@@ -243,6 +258,40 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(state.lock().unwrap().owner["task_id"], "new-task");
         assert_eq!(state.lock().unwrap().removals, 0);
+        server.abort();
+    }
+
+    #[test]
+    fn only_leases_with_a_task_or_creation_time_are_readable() {
+        assert!(readable_owner(r#"{"task_id":"t"}"#).is_some());
+        assert!(readable_owner(r#"{"task_id":null,"created_at":1}"#).is_some());
+        for raw in [
+            "",
+            "not json",
+            "[]",
+            "\"lease\"",
+            r#"{"created_at":1}"#,
+            r#"{"task_id":null}"#,
+            r#"{"task_id":7,"created_at":1}"#,
+        ] {
+            assert!(readable_owner(raw).is_none(), "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reconcile_discards_an_unreadable_lease() {
+        let state = Arc::new(Mutex::new(ConfigState {
+            owner: json!("not a lease"),
+            version: 1,
+            removals: 0,
+            replace_on_remove: false,
+        }));
+        let (client, server) = config_server(state.clone()).await;
+        let tasks = TaskManagerClient::new_in_process(Box::new(TestTasks::default()));
+        reconcile(&client, &tasks).await.unwrap();
+        assert_eq!(state.lock().unwrap().removals, 1);
+        assert_eq!(state.lock().unwrap().owner, Value::Null);
+        release_owned(&client, "mutation", "old-task").await.unwrap();
         server.abort();
     }
 

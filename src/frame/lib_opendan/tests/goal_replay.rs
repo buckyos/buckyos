@@ -973,7 +973,7 @@ async fn a_missing_command_becomes_a_tool() {
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(&toml, text.replace("[session.goal.self_improve]\nenabled = false", "[session.goal.self_improve]\nenabled = true")).unwrap();
     std::fs::create_dir_all(env.agent_root.join(".meta")).unwrap();
-    std::fs::write(env.agent_root.join(".meta/skills_state.json"), json!({ "self_improve": { "memory": false, "manuals": false } }).to_string()).unwrap();
+    std::fs::write(env.agent_root.join(".meta/skills_state.json"), json!({ "schema": libopendan::skills::SKILLS_STATE_SCHEMA, "self_improve": { "memory": false, "manuals": false } }).to_string()).unwrap();
     let llm = mixed(|_| None).await;
     let data = env.root.join("exports");
     std::fs::create_dir_all(&data).unwrap();

@@ -29,7 +29,6 @@ import { fetchCurrentAccount } from '../api/account'
 import { userTypeCanCreateAgents } from '../api/user_type'
 import { fetchAppList } from '../api/app_mgr'
 import { deleteDesktopItem, listDesktopFolder, writeDesktopItem, type DesktopFolderListing, type DesktopSeedItem } from '../api/desktop_items'
-import { readDesktopState, writeDesktopState } from '../api/desktop_state'
 import { translateNow } from '../i18n/translate'
 import { currentZoneHost } from '../presentation/zone'
 import { AGENT_GUIDE_APP_ID } from '../app/agent-setup/model'
@@ -834,8 +833,7 @@ export class DesktopUIStore {
   private async listFolder(): Promise<DesktopFolderListing & { unavailable?: boolean }> {
     const seed = desktopSeed(translateNow)
     try {
-      const folder = await listDesktopFolder(seed)
-      return await this.ensureDefaultSystemInfo(folder, seed)
+      return await listDesktopFolder(seed)
     } catch (error) {
       console.warn('desktop: the Desktop folder is unavailable, showing the default items', error)
       return {
@@ -845,29 +843,6 @@ export class DesktopUIStore {
         items: seed.map((item) => ({ name: item.name, kind: 'file' as const, size: item.text.length, mtime: 0, text: item.text })),
       }
     }
-  }
-
-  private async ensureDefaultSystemInfo(folder: DesktopFolderListing, seed: DesktopSeedItem[]): Promise<DesktopFolderListing> {
-    const hasInfo = (listing: DesktopFolderListing) => listing.items.some((item) => desktopEntryTarget(parseDesktopEntry(item)) === 'widget:system-info')
-    try {
-      const { value } = await readDesktopState<{ initialized?: boolean }>('system-info-widget')
-      if (value?.initialized === true) return folder
-      if (!hasInfo(folder)) {
-        const name = uniqueFileName('System Info', WIDGET_EXTENSION, new Set(folder.items.map((item) => item.name)))
-        let writeError: unknown
-        try {
-          await writeDesktopItem(name, widgetText({ widget: 'system-info' }), { create: true })
-        } catch (error) {
-          writeError = error
-        }
-        folder = { ...await listDesktopFolder(seed), created: folder.created }
-        if (!hasInfo(folder)) throw writeError ?? new Error('System info widget was not saved')
-      }
-      await writeDesktopState('system-info-widget', { initialized: true })
-    } catch (error) {
-      console.warn('desktop: default system info could not be initialized', error)
-    }
-    return folder
   }
 
   /** Takes a listing in; null means no folder (the empty mock scenario). */
@@ -1065,12 +1040,7 @@ export class DesktopUIStore {
     this.desktopEntries = this.desktopEntries.filter((other) => other !== entry)
     this.update({ runtime: { contextMenu: null, selectedItemId: null, resizingItemId: null } })
     this.relayoutFromFolder()
-    await this.writeFolder(async () => {
-      if (entry.kind === 'widget' && entry.widget === 'system-info') {
-        await writeDesktopState('system-info-widget', { initialized: true })
-      }
-      await deleteDesktopItem(entry.name)
-    })
+    await this.writeFolder(() => deleteDesktopItem(entry.name))
   }
 
   // ========================================================================

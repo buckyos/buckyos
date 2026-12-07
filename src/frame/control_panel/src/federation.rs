@@ -13,8 +13,9 @@ use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult, RPCSessionToken};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use buckyos_api::{
-    get_buckyos_api_runtime, owner_canonical_zone, zone_document_hostname, AccessDenial,
-    AuthTarget, DenyReason, FederationProfile, IssueFederationCodeRequest,
+    federation_consents_key, get_buckyos_api_runtime, owner_canonical_zone,
+    zone_document_hostname, AccessDenial, AuthTarget, DenyReason, FederationConsent,
+    FederationConsents, FederationProfile, IssueFederationCodeRequest,
     LoginByRemoteVerifyHubRequest, LoginByRemoteVerifyHubResult, SsoSettings, UserPrivateProfile,
     UserSettings, CONTROL_PANEL_SERVICE_UNIQUE_ID,
 };
@@ -28,7 +29,7 @@ use name_lib::{DIDDocumentTrait, DidDocType, OwnerDocument, ZoneDocument, DID};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub(crate) const DID_CALLBACK_PATH: &str = "/sso/did_callback";
@@ -221,19 +222,6 @@ fn validate_redirect_uri(
         return Err(invalid());
     }
     Ok(url)
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-struct FederationConsent {
-    granted_at: u64,
-    profile_scope: u32,
-}
-
-/// `users/<id>/federation_consents`: client zone DID → consent.
-type FederationConsents = BTreeMap<String, FederationConsent>;
-
-fn consents_key(user_id: &str) -> String {
-    format!("users/{user_id}/federation_app_consents")
 }
 
 /// The canonical account as the consent checks see it.
@@ -859,7 +847,7 @@ impl ControlPanelServer {
         if req.method == "auth.federation.forget" {
             let id = Self::require_param_str(&req, "id")?;
             if consents.remove(&id).is_some() {
-                let key = consents_key(&principal.username);
+                let key = federation_consents_key(&principal.username);
                 let raw = serde_json::to_string(&consents)
                     .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
                 kv.exec_tx(
@@ -1017,7 +1005,7 @@ async fn load_consents(
     kv: &dyn AgentKv,
     user_id: &str,
 ) -> Result<(FederationConsents, Option<u64>), RPCErrors> {
-    match kv.get(&consents_key(user_id)).await? {
+    match kv.get(&federation_consents_key(user_id)).await? {
         Some((raw, version)) => serde_json::from_str(&raw)
             .map(|consents| (consents, Some(version)))
             .map_err(|error| RPCErrors::ReasonError(format!("consents of {user_id}: {error}"))),
@@ -1051,7 +1039,7 @@ async fn save_consent(
     );
     let raw = serde_json::to_string(&consents)
         .map_err(|error| RPCErrors::ReasonError(format!("serialize consents: {error}")))?;
-    let key = consents_key(user_id);
+    let key = federation_consents_key(user_id);
     let (action, main_key) = match version {
         Some(version) => (KVAction::Update(raw), Some((key.clone(), version))),
         None => (KVAction::Create(raw), None),

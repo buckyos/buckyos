@@ -698,6 +698,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::completed_install::{pre_release_data, PRE_RELEASE_DATA_HINT};
 use crate::process_util::{hide_background_child_console, hide_child_console};
 
 use serde::{Deserialize, Serialize};
@@ -1615,8 +1616,8 @@ fn chown_tree(path: &Path, uid: u32, gid: u32, skip: Option<&Path>) -> std::io::
 }
 
 /// Installer-side (root) preparation of a root for its bound user: the user
-/// owns everything the Runtime writes, the bundle stays root-owned, and a
-/// ledger left by a root (A-system) node_daemon is set aside, not adopted.
+/// owns everything the Runtime writes and the bundle stays root-owned. A
+/// ledger left by a root (A-system) node_daemon is refused.
 #[cfg(unix)]
 fn prepare_macos_root_ownership(
     buckyos_root: &Path,
@@ -1634,16 +1635,10 @@ fn prepare_macos_root_ownership(
         .map(|m| m.uid() == 0)
         .unwrap_or(false)
     {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default();
-        let aside = ledger.with_file_name(format!("executor.legacy-root-{}", stamp));
-        std::fs::rename(&ledger, &aside)
-            .map_err(|e| format!("set aside {} failed: {}", ledger.display(), e))?;
-        actions.push(format!(
-            "set aside root executor ledger (not migrated): {}",
-            aside.display()
+        return Err(pre_release_data(
+            ledger.display(),
+            "a ledger owned by root",
+            format!("one owned by {}", user.name),
         ));
     }
     let bundle_module = buckyos_root.join("bin").join("node-daemon");
@@ -2194,7 +2189,7 @@ pub fn detect_host_control_state_at(buckyos_root: PathBuf) -> NodeHostControlSta
             let legacy = PathBuf::from(MACOS_LEGACY_DAEMON_PLIST);
             if legacy.is_file() {
                 evidence.push(format!(
-                    "legacy system LaunchDaemon still registered: {} (reinstall or uninstall removes it)",
+                    "legacy system LaunchDaemon still registered: {} (uninstalling BuckyOS removes it)",
                     legacy.display()
                 ));
                 legacy_service = Some(legacy);
@@ -2609,8 +2604,10 @@ fn macos_host_status(host: &NodeHostControlState) -> Option<(CheckStatus, String
     if host.legacy_service.is_some() {
         return Some((
             CheckStatus::Fail,
-            "A pre-LaunchAgent system service competes with this Runtime; reinstall or uninstall to remove it"
-                .to_string(),
+            format!(
+                "A pre-LaunchAgent system service competes with this Runtime. {}",
+                PRE_RELEASE_DATA_HINT
+            ),
         ));
     }
     if host.pending_user_binding {
@@ -2934,8 +2931,8 @@ pub fn node_start(req: NodeStartRequest) -> Result<NodeStartReport, String> {
     {
         if host.legacy_service.is_some() {
             return Err(format!(
-                "{} still registers the old system service; reinstall BuckyOS or remove it first",
-                MACOS_LEGACY_DAEMON_PLIST
+                "{} still registers the old system service. {}",
+                MACOS_LEGACY_DAEMON_PLIST, PRE_RELEASE_DATA_HINT
             ));
         }
         if host.launch_agent.is_none() {

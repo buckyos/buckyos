@@ -1937,6 +1937,15 @@ async fn generate_boot_session_token(
     return Ok(device_session_token_jwt);
 }
 
+/// `None` only when the file is absent: a node that cannot read its identity must not activate again.
+fn local_node_identity(path: &Path) -> std::result::Result<Option<LocalNodeIdentityConfig>, String> {
+    match path.try_exists() {
+        Ok(false) => Ok(None),
+        Ok(true) => load_local_node_identity_config(path).map(Some),
+        Err(err) => Err(format!("check {} failed: {}", path.display(), err)),
+    }
+}
+
 async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
     let node_id = matches.get_one::<String>("id");
     let enable_active = matches.get_flag("enable_active");
@@ -1987,8 +1996,11 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
 
     //load node identity config
     let node_identity_file = get_buckyos_system_etc_dir().join("node_identity.json");
-    let node_identity = load_local_node_identity_config(&node_identity_file);
-    if node_identity.is_err() {
+    let node_identity = local_node_identity(&node_identity_file).map_err(|err| {
+        error!("load node identity config failed! {}", err);
+        err
+    })?;
+    let Some(node_identity) = node_identity else {
         let desktop_task = if is_desktop {
             info!("start desktop daemon...");
             let task_handle = tokio::task::spawn(desktop_daemon());
@@ -1999,15 +2011,12 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
 
         if enable_active {
             //befor start node_active_service ,try check and upgrade self
-            info!("node_identity.json load error or not found, start node active service...");
+            info!("node_identity.json not found, start node active service...");
             start_node_active_service().await;
             info!("node active service returned,restart node_daemon ...");
             exit(0);
         } else {
-            error!(
-                "load node identity config failed! {}",
-                node_identity.err().unwrap()
-            );
+            error!("{} not found", node_identity_file.display());
             warn!("Would you like to enable activation mode? (Use `--enable_active` to proceed)");
         }
 
@@ -2018,10 +2027,9 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
             info!("desktop daemon returned,exit node_daemon...");
             exit(0);
         } else {
-            return Err(String::from("load node identity config failed!"));
+            return Err(String::from("node_identity.json not found"));
         }
-    }
-    let node_identity = node_identity.unwrap();
+    };
     info!(
         "node_identity.json load OK,  zone_did:{}, owner_did:{}.",
         node_identity.zone_did.to_string(),

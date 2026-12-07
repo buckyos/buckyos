@@ -775,8 +775,15 @@ pub(crate) fn read_locator_checked(run_dir: &Path, call_id: &str) -> Result<Opti
     };
     let locator: OperationLocator = serde_json::from_slice(&bytes)
         .map_err(|_| AgentToolError::ExecFailed("Operation locator is invalid; query the original operation instead of replaying it".into()))?;
-    if locator.version != LOCATOR_VERSION || locator.op_id.is_empty() || locator.store_id.is_empty() {
-        return Err(AgentToolError::ExecFailed("Operation locator has an invalid version or identity".into()));
+    if locator.version != LOCATOR_VERSION {
+        return Err(AgentToolError::ExecFailed(buckyos_api::completed_install::pre_release_data(
+            "Operation locator",
+            format!("version {}", locator.version),
+            LOCATOR_VERSION,
+        )));
+    }
+    if locator.op_id.is_empty() || locator.store_id.is_empty() {
+        return Err(AgentToolError::ExecFailed("Operation locator has an invalid identity".into()));
     }
     Ok(Some(locator))
 }

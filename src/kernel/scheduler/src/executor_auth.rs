@@ -89,7 +89,7 @@ fn device_dids(input: &HashMap<String, String>) -> BTreeSet<String> {
 fn agent_settings(input: &HashMap<String, String>, spec: &AgentSpec) -> Option<AgentSettings> {
     let owner = spec.binding.target_app_instance_id.owner_user_id();
     let raw = input.get(&agent_settings_key(owner, &spec.agent_id))?;
-    match serde_json::from_str::<AgentSettings>(raw) {
+    match AgentSettings::decode(raw) {
         Ok(settings) => Some(settings),
         Err(err) => {
             warn!("executor: settings of {} are invalid: {err}", spec.agent_id);
@@ -107,11 +107,7 @@ fn agent_enabled(input: &HashMap<String, String>, spec: &AgentSpec) -> bool {
 }
 
 fn zone_owner(input: &HashMap<String, String>) -> Option<String> {
-    let raw = input.get(ZONE_OWNER_USER_ID_KEY)?;
-    serde_json::from_str::<String>(raw)
-        .ok()
-        .or_else(|| Some(raw.trim().trim_matches('"').to_string()))
-        .filter(|s| !s.is_empty())
+    buckyos_api::validate_zone_owner_user_id(input.get(ZONE_OWNER_USER_ID_KEY)?).ok()
 }
 
 /// The node's device DID as the device reports it (`devices/<node>/info`,

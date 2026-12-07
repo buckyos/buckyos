@@ -228,7 +228,15 @@ impl Advice {
             .ok()
             .flatten()
             .map(|receipt| receipt.target_build);
-        if newer_build(source_build) || newer_build(installed.as_deref()) {
+        if newer_build(installed.as_deref()) {
+            Self::UpgradeBuckyos
+        } else {
+            Self::of_build(source_build)
+        }
+    }
+
+    fn of_build(source_build: Option<&str>) -> Self {
+        if newer_build(source_build) {
             Self::UpgradeBuckyos
         } else {
             Self::UninstallPreRelease
@@ -251,7 +259,9 @@ fn build_number(build: &str) -> Option<(Vec<u64>, u64)> {
         .split('.')
         .map(|p| p.parse().ok())
         .collect::<Option<Vec<u64>>>()?;
-    let b = rest.trim_start_matches("build").parse().unwrap_or(0);
+    let digits = rest.trim_start_matches("build");
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let b = digits[..end].parse().unwrap_or(0);
     Some((v, b))
 }
 
@@ -573,6 +583,15 @@ fn main() -> ExitCode {
             }
             report.reason = format!("{err:#}");
             eprintln!("{}: {}", report.status, report.reason);
+            if report.status == "unsupported_schema" {
+                // A backup carries the build that made it; local data carries its own.
+                let source = report.source_build.clone().or_else(|| {
+                    report.extra.get("backup")?["source"]["build"].as_str().map(String::from)
+                });
+                let advice = Advice::of_build(source.as_deref());
+                eprintln!("{}", advice.hint());
+                report.advice = Some(advice);
+            }
         }
         report.phase = ui.last_phase();
         if let Err(err) = transaction::write_json(result, &report)
@@ -617,5 +636,18 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_number;
+
+    #[test]
+    fn a_ci_build_number_is_compared_by_its_date() {
+        let ci = build_number("0.7.0+build261105.main.e6a07ed77176").unwrap();
+        assert_eq!(ci, (vec![0, 7, 0], 261105));
+        assert!(ci < build_number("0.7.0+build261210").unwrap());
+        assert!(build_number("0.7.0+build261220.main.0123abcd").unwrap() > build_number("0.7.0+build261210").unwrap());
     }
 }

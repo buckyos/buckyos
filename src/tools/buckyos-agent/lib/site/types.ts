@@ -7,6 +7,8 @@ export const ARTICLE_SCHEMA = "buckyos.site.article/1";
 export const READING_SCHEMA = "buckyos.site.reading/1";
 export const SOURCE_SCHEMA = "buckyos.site.source/1";
 export const RECORD_SCHEMA = "buckyos.site.record/1";
+export const PRE_RELEASE_DATA_HINT =
+  "Incompatible data: it was written by a pre-release build of BuckyOS. Uninstall BuckyOS completely, including its data, then install the official release.";
 
 /** The bucket `user/homestation/<user>/spider`, declared by HomeStation (§2). */
 export const SPIDER_APP = "homestation";

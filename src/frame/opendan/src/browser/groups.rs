@@ -609,7 +609,7 @@ impl Groups {
             }
         };
         self.default_session_id = file.default_session_id.filter(|s| !s.is_empty());
-        for saved in file.groups.into_iter().filter(|g| g.group_id == DEFAULT_GROUP) {
+        for saved in file.groups {
             let group = self.entry(&saved.group_id);
             group.saved = saved.tabs;
             group.saved_active = saved.active;
@@ -807,19 +807,6 @@ mod tests {
         assert_eq!(saved[0].1.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), vec!["https://a.example/", "https://b.example/"]);
         assert_eq!(saved[0].2, Some(0));
         assert!(again.take_saved().is_empty());
-
-        // A file from when every conversation had a group of its own: only the default group's tabs come back.
-        let old = serde_json::json!({ "schema": SCHEMA, "default_session_id": "conv-1", "groups": [
-            { "group_id": "default", "tabs": [{ "url": "https://a.example/" }], "active": 0 },
-            { "group_id": "conv-2", "tabs": [{ "url": "https://c.example/" }], "user_hold": true },
-        ] });
-        std::fs::write(&path, old.to_string()).unwrap();
-        let mut again = Groups::new(12);
-        again.load(&path);
-        assert_eq!(again.default_session(), Some("conv-1"));
-        let saved = again.take_saved();
-        assert_eq!(saved.iter().map(|(id, tabs, _)| (id.as_str(), tabs.len())).collect::<Vec<_>>(), vec![(DEFAULT_GROUP, 1)]);
-        assert!(!again.group(DEFAULT_GROUP, T0).user_hold);
     }
 
     /// A browser that runs for background work only leaves the tabs it

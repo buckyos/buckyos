@@ -589,7 +589,7 @@ impl Station {
         let ctx2 = ctx.clone();
         self.db
             .call(move |c| {
-                let Some(row) = crate::publish::get_entry_at_path(c, &entry)? else { return Ok(None) };
+                let Some(row) = crate::publish::get_entry(c, &entry)? else { return Ok(None) };
                 let entry = row.entry.clone();
                 if !crate::audience::allows(&row.audience, &ctx2.reader, &ctx2.rel) {
                     return Ok(None);

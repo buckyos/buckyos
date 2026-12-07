@@ -381,8 +381,8 @@ impl AiccStorage {
         }
         let insert = self.sql(
             "INSERT INTO aicc_credit_charge (attempt_id,task_id,usage_event_id,user_id,app_id,operator_id,
-             provider_instance_name,exact_model,admitted_at_ms,tokens,credit_micro,status,pricing_json,
-             settled_at_ms,origin_zone) VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,'null',?,?)",
+             provider_instance_name,exact_model,admitted_at_ms,tokens,credit_micro,status,
+             settled_at_ms,origin_zone) VALUES (?,?,NULL,?,?,?,?,?,?,?,?,?,?,?)",
         );
         sqlx::query(&insert)
             .bind(&charge.attempt_id)

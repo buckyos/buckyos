@@ -392,11 +392,18 @@ pub fn uninstance_app_service(
 pub fn app_removal_request(
     app_instance_id: &AppInstanceId,
     input_config: &HashMap<String, String>,
-) -> Option<AppRemovalRequest> {
+) -> Result<Option<AppRemovalRequest>> {
     let key = app_removal_request_key(app_instance_id.owner_user_id(), app_instance_id.app_id());
-    input_config
-        .get(&key)
-        .and_then(|raw| serde_json::from_str(raw).ok())
+    let Some(raw) = input_config.get(&key) else {
+        return Ok(None);
+    };
+    serde_json::from_str(raw).map(Some).map_err(|error| {
+        anyhow::anyhow!(completed_install::pre_release_data(
+            &key,
+            format!("an unknown layout ({error})"),
+            "an AppRemovalRequest",
+        ))
+    })
 }
 
 pub fn update_app_service_instance(
@@ -434,4 +441,27 @@ pub fn set_app_service_state(
     let mut result = HashMap::new();
     result.insert(key, KVAction::SetByJsonPath(set_paths));
     Ok(result)
+}
+
+#[cfg(test)]
+mod removal_request_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_removal_request_is_an_error() {
+        let id = AppInstanceId::new(AppId::parse("notes.example").unwrap(), "alice").unwrap();
+        let key = app_removal_request_key("alice", id.app_id());
+        let mut input = HashMap::new();
+        assert_eq!(app_removal_request(&id, &input).unwrap(), None);
+        let request = AppRemovalRequest {
+            task_id: "uninstall-1".into(),
+            data_disposition: AppDataDisposition::Delete,
+            requested_at: 7,
+        };
+        input.insert(key.clone(), serde_json::to_string(&request).unwrap());
+        assert_eq!(app_removal_request(&id, &input).unwrap(), Some(request));
+        input.insert(key, json!({"task_id": "uninstall-1", "keep_data": true}).to_string());
+        let error = app_removal_request(&id, &input).unwrap_err().to_string();
+        assert!(error.contains(completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+    }
 }

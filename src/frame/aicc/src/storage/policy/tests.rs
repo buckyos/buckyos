@@ -278,7 +278,7 @@ async fn policies_upsert_with_versions_and_prices_with_a_revision() {
 }
 
 #[tokio::test]
-async fn schema_five_preserves_existing_policy_id_version_and_subject() {
+async fn schema_five_policies_are_refused_and_left_in_place() {
     let db = db().await;
     for sql in [
         "DROP TABLE aicc_policy_assignment",
@@ -288,21 +288,26 @@ async fn schema_five_preserves_existing_policy_id_version_and_subject() {
          enabled INTEGER, version BIGINT, created_by TEXT, created_at_ms BIGINT, updated_by TEXT, updated_at_ms BIGINT)",
         "INSERT INTO aicc_policy VALUES ('pol_1','admin','group:students','{}',1,7,'alice',10,'bob',15)",
         "UPDATE aicc_schema_meta SET schema_version=5 WHERE schema_key='aicc'",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .chain(crate::storage::drop_usage_dimension_columns())
-    .chain(crate::storage::drop_origin_zone_columns())
-    {
-        db.pool.execute(sql.as_str()).await.unwrap();
+    ] {
+        db.pool.execute(sql).await.unwrap();
     }
-    db.init_schema().await.unwrap();
-    let catalog = db.policy_catalog().await.unwrap();
-    assert_eq!(catalog.definitions.len(), 1);
-    assert_eq!(catalog.definitions[0].policy_id, "pol_1");
-    assert_eq!(catalog.assignments[0].subject.to_string(), "group:students");
-    assert_eq!(catalog.assignments[0].version, 7);
-    let applied = db.policy("pol_1").await.unwrap().unwrap();
-    assert_eq!(applied.created_at_ms, 10);
-    assert_eq!(applied.updated_by, "bob");
+    let error = db.init_schema().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT),
+        "{error}"
+    );
+    let kept: Vec<String> = sqlx::query_scalar("SELECT policy_id FROM aicc_policy")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, ["pol_1"]);
+    let definitions: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='aicc_policy_definition'",
+    )
+    .fetch_optional(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(definitions, None);
 }

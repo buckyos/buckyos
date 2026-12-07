@@ -12,6 +12,7 @@ use sqlx::Row;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct JoinedGroupBinding {
+    #[serde(deserialize_with = "group_record_schema")]
     schema_version: u32,
     owner_did: DID,
     group_did: DID,
@@ -37,6 +38,7 @@ struct PendingJoinRequest {
 /// the notice's proven sender; the rest is checked by the host on acceptance).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ReceivedInvitation {
+    #[serde(deserialize_with = "group_record_schema")]
     schema_version: u32,
     group_did: DID,
     invitation_id: String,
@@ -63,7 +65,7 @@ fn is_final_join_answer(error: &kRPC::RPCErrors) -> bool {
 impl JoinedGroupBinding {
     fn new(owner_did: DID, group_did: DID, host: String) -> Self {
         Self {
-            schema_version: 1,
+            schema_version: GROUP_RECORD_SCHEMA_VERSION,
             owner_did,
             group_did,
             host,
@@ -788,7 +790,7 @@ impl MessageCenter {
             .cloned()
             .unwrap_or(Value::Null);
         Some(ReceivedInvitation {
-            schema_version: 1,
+            schema_version: GROUP_RECORD_SCHEMA_VERSION,
             group_did,
             invitation_id,
             invited_by: msg.from.clone(),

@@ -35,6 +35,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const EXT_TOOLS_INSTALL_SCHEMA: &str = "buckyos.ext_tools.install/1";
+pub const EXT_TOOLS_VERSION_SCHEMA: &str = "buckyos.ext_tools.version/1";
 /// What a release ships next to the payloads: `bin/ext-tools/ext_tools.json`.
 pub const EXT_TOOLS_PIN_SCHEMA: &str = "buckyos.ext-tools/v1";
 pub const EXT_TOOLS_PIN_DIR: &str = "bin/ext-tools";
@@ -43,7 +44,8 @@ pub const EXT_TOOLS_PIN_FILE: &str = "ext_tools.json";
 pub const EXT_TOOLS_SKIP_SMOKE_ENV: &str = "BUCKYOS_EXT_TOOLS_SKIP_SMOKE";
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(180);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-const JOURNAL_FILE: &str = "journal.json";
+/// An activation that was cut short: the next writer finishes or undoes it (`ToolsRoot::recover`).
+pub const EXT_TOOLS_JOURNAL_FILE: &str = "journal.json";
 const LOCK_FILE: &str = ".lock";
 const ONLINE_DIR: &str = "online";
 
@@ -105,15 +107,23 @@ pub enum ExtToolsSmokeResult {
     Skipped,
 }
 
+/// `versions/<id>/<dir>.json`: what a version directory holds, read when it becomes active again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct VersionSidecar {
-    version: String,
-    payload_digest: String,
+#[serde(deny_unknown_fields)]
+pub struct VersionSidecar {
+    pub schema: String,
+    pub version: String,
+    pub payload_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pikg_digest: Option<String>,
+    pub pikg_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    app_doc_object_id: Option<String>,
-    platform: String,
+    pub app_doc_object_id: Option<String>,
+    pub platform: String,
+}
+
+pub fn read_version_sidecar(path: &Path) -> ExtToolsResult<VersionSidecar> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::completed_install::decode_marked_json(path.display(), &raw, EXT_TOOLS_VERSION_SCHEMA)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +210,17 @@ impl ExtToolsPinFile {
         let tar = dir.join(&entry.file);
         tar.is_file().then(|| (tar, entry.sha256.clone()))
     }
+}
+
+fn read_receipt(path: &Path) -> ExtToolsResult<ExtToolsInstall> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let unreadable = |found: String| crate::completed_install::pre_release_data(path.display(), found, EXT_TOOLS_INSTALL_SCHEMA);
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| unreadable(format!("invalid JSON ({e})")))?;
+    let schema = value.get("schema").and_then(serde_json::Value::as_str).unwrap_or_default();
+    if schema != EXT_TOOLS_INSTALL_SCHEMA {
+        return Err(unreadable(format!("schema '{schema}'")));
+    }
+    serde_json::from_value(value).map_err(|e| unreadable(format!("an unknown layout ({e})")))
 }
 
 /// Who publishes what a release seeds, when the pin file does not say: the official packages (`publish/exttool`).
@@ -458,7 +479,26 @@ impl ToolsRoot {
         let probe = self.root.join(format!(".write-check-{}", std::process::id()));
         fs::write(&probe, b"").map_err(|e| format!("{} is not writable ({e}); give the BuckyOS account write access to it", self.root.display()))?;
         let _ = fs::remove_file(probe);
+        self.check_receipts()
+    }
+
+    /// A receipt this build cannot read stops whatever would act on the root, instead of the package passing for not
+    /// installed.
+    fn check_receipts(&self) -> ExtToolsResult<()> {
+        for path in self.receipt_paths() {
+            read_receipt(&path)?;
+        }
         Ok(())
+    }
+
+    fn receipt_paths(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.root.join("installs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect()
     }
 
     /// One writer at a time; a second one fails at once instead of waiting.
@@ -491,23 +531,17 @@ impl ToolsRoot {
         }
     }
 
+    /// The receipts that read; `prepare` refuses a root with any other.
     pub fn installed(&self) -> BTreeMap<String, ExtToolsInstall> {
-        let mut out = BTreeMap::new();
-        let Ok(entries) = fs::read_dir(self.root.join("installs")) else {
-            return out;
-        };
-        for entry in entries.flatten() {
-            let Ok(raw) = fs::read_to_string(entry.path()) else { continue };
-            if let Ok(install) = serde_json::from_str::<ExtToolsInstall>(&raw) {
-                out.insert(install.id.clone(), install);
-            }
-        }
-        out
+        self.receipt_paths()
+            .iter()
+            .filter_map(|path| read_receipt(path).ok())
+            .map(|install| (install.id.clone(), install))
+            .collect()
     }
 
     pub fn install_record(&self, id: &str) -> Option<ExtToolsInstall> {
-        let raw = fs::read_to_string(self.install_path(id)).ok()?;
-        serde_json::from_str(&raw).ok()
+        read_receipt(&self.install_path(id)).ok()
     }
 
     fn write_json<T: Serialize>(path: &Path, value: &T) -> ExtToolsResult<()> {
@@ -539,6 +573,14 @@ impl ToolsRoot {
             &self.root.join("current.json"),
             &serde_json::json!({"packages":packages,"object_extensions":extensions}),
         )
+    }
+
+    /// `current.json` made again from the receipts it is derived from, so that a new build's layout is there before
+    /// anything reads it.
+    pub fn rewrite_current(&self) -> ExtToolsResult<()> {
+        let _lock = self.lock()?;
+        self.recover()?;
+        self.write_current()
     }
 
     /// A problem with an active package that a reinstall of its version directory would fix.
@@ -670,15 +712,13 @@ impl ToolsRoot {
     }
 
     fn read_sidecar(&self, id: &str, dir: &str) -> ExtToolsResult<VersionSidecar> {
-        let path = self.sidecar_path(id, dir);
-        let raw = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
+        read_version_sidecar(&self.sidecar_path(id, dir))
     }
 
     /// Finish an activation that was cut short. It has either not moved anything, or moved parts that the same steps
     /// move again, so finishing means doing it once more; only a target that vanished means going back.
     pub fn recover(&self) -> ExtToolsResult<()> {
-        let path = self.root.join(JOURNAL_FILE);
+        let path = self.root.join(EXT_TOOLS_JOURNAL_FILE);
         let raw = match fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -735,7 +775,7 @@ impl ToolsRoot {
         let current = self.install_record(id);
         let from_dir = current.as_ref().map(|i| i.dir.clone());
         let old_launchers = current.as_ref().map(|i| i.launchers.clone()).unwrap_or_default();
-        let journal_path = self.root.join(JOURNAL_FILE);
+        let journal_path = self.root.join(EXT_TOOLS_JOURNAL_FILE);
         Self::write_json(&journal_path, &Journal { id: id.to_string(), to_dir: dir.to_string(), from_dir: from_dir.clone() })?;
         match self.activate_dir(id, dir, from_dir.as_deref(), &old_launchers, origin) {
             Ok(install) => {
@@ -921,6 +961,7 @@ impl ToolsRoot {
         Self::write_json(
             &self.sidecar_path(apply.id, &dir),
             &VersionSidecar {
+                schema: EXT_TOOLS_VERSION_SCHEMA.to_string(),
                 version: manifest.version.clone(),
                 payload_digest: digest.to_string(),
                 pikg_digest: apply.pikg_digest.map(str::to_string),
@@ -1064,7 +1105,10 @@ pub fn ext_tools_cli_main(args: &[String]) -> i32 {
             serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
         }
         match command {
-            "status" => Ok(to_json(&root.installed())),
+            "status" => {
+                root.check_receipts()?;
+                Ok(to_json(&root.installed()))
+            }
             "apply" => {
                 let tar = PathBuf::from(required(args, "--tar")?);
                 let id = required(args, "--id")?;
@@ -1301,6 +1345,63 @@ mod tests {
         assert!(!root.path().join("versions/ext-a").exists());
     }
 
+    #[test]
+    fn a_receipt_this_build_cannot_read_stops_the_root() {
+        let scratch = Scratch::new("old-receipt");
+        let root = ToolsRoot::new(scratch.0.join("tools"));
+        root.prepare().unwrap();
+        let receipt = root.path().join("installs/ext-a.json");
+        for old in [r#"{"id":"ext-a","version":"1.0.0"}"#, r#"{"schema":"buckyos.ext_tools.install/0","id":"ext-a"}"#] {
+            fs::write(&receipt, old).unwrap();
+            for error in [root.prepare().unwrap_err(), root.remove("ext-a").unwrap_err()] {
+                assert!(error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+            }
+            assert_eq!(fs::read_to_string(&receipt).unwrap(), old);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_directory_without_its_marked_record_is_not_activated_again() {
+        let scratch = Scratch::new("old-sidecar");
+        let root = ToolsRoot::new(scratch.0.join("tools"));
+        let one = payload(&scratch.0, &manifest("ext-a", "1.0.0", &["cmd-a"], &[]), "#!/bin/sh\n");
+        let two = payload(&scratch.0, &manifest("ext-a", "2.0.0", &["cmd-a"], &[]), "#!/bin/sh\n");
+        let first = root.install(&ExtToolsApply { pikg_digest: Some("sha256:one"), ..apply(&one, "ext-a") }, &mut |_| {}).unwrap();
+        root.install(&apply(&two, "ext-a"), &mut |_| {}).unwrap();
+        assert_eq!(root.find_version("ext-a", "sha256:one", None), Some(first.dir.clone()));
+        let sidecar = root.sidecar_path("ext-a", &first.dir);
+        let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(written["schema"], EXT_TOOLS_VERSION_SCHEMA);
+        let mut unmarked = written.clone();
+        unmarked.as_object_mut().unwrap().remove("schema");
+        let mut unknown = written.clone();
+        unknown["retired"] = serde_json::json!(true);
+        for old in [unmarked, unknown] {
+            fs::write(&sidecar, old.to_string()).unwrap();
+            let error = root.activate_existing("ext-a", &first.dir, ExtToolsOrigin::Desired).unwrap_err();
+            assert!(error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+            assert_eq!(root.find_version("ext-a", "sha256:one", None), None);
+        }
+        assert_eq!(root.install_record("ext-a").unwrap().version, "2.0.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn current_json_is_made_again_from_the_receipts() {
+        let scratch = Scratch::new("current");
+        let root = ToolsRoot::new(scratch.0.join("tools"));
+        let one = payload(&scratch.0, &manifest("ext-a", "1.0.0", &["cmd-a"], &[]), "#!/bin/sh\n");
+        root.install(&apply(&one, "ext-a"), &mut |_| {}).unwrap();
+        let current = root.path().join("current.json");
+        for layout in [r#"{"ext-a":"0.9.0"}"#, "not json"] {
+            fs::write(&current, layout).unwrap();
+            root.rewrite_current().unwrap();
+            let made: serde_json::Value = serde_json::from_str(&fs::read_to_string(&current).unwrap()).unwrap();
+            assert_eq!(made["packages"]["ext-a"]["version"], "1.0.0");
+        }
+    }
+
     /// A package of online items only (the font package): no commands, no `bin/`, nothing downloaded until asked.
     #[cfg(unix)]
     #[test]
@@ -1353,7 +1454,7 @@ mod tests {
             assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 1.0.0");
             assert_eq!(root.install_record("ext-a").unwrap().version, "1.0.0");
             assert_eq!(fs::read_dir(root.path().join("staging")).unwrap().count(), 0, "staging is left clean");
-            assert!(!root.path().join(JOURNAL_FILE).exists());
+            assert!(!root.path().join(EXT_TOOLS_JOURNAL_FILE).exists());
         };
 
         let wrong_digest = root.install(&ExtToolsApply { expected_digest: Some("sha256:00"), ..apply(&good, "ext-a") }, &mut |_| {}).unwrap_err();
@@ -1473,14 +1574,14 @@ mod tests {
         let second = root.install(&apply(&two, "ext-a"), &mut |_| {}).unwrap();
         // The state after a crash right after the journal is written and the pointer moved, launchers still on the old one.
         root.switch_pointer("ext-a", &first.dir).unwrap();
-        ToolsRoot::write_json(&root.path().join(JOURNAL_FILE), &Journal { id: "ext-a".into(), to_dir: second.dir.clone(), from_dir: Some(first.dir.clone()) }).unwrap();
+        ToolsRoot::write_json(&root.path().join(EXT_TOOLS_JOURNAL_FILE), &Journal { id: "ext-a".into(), to_dir: second.dir.clone(), from_dir: Some(first.dir.clone()) }).unwrap();
         root.recover().unwrap();
         assert_eq!(root.install_record("ext-a").unwrap().dir, second.dir);
         assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 2.0.0");
-        assert!(!root.path().join(JOURNAL_FILE).exists());
+        assert!(!root.path().join(EXT_TOOLS_JOURNAL_FILE).exists());
 
         // A target that vanished means going back to where it came from.
-        ToolsRoot::write_json(&root.path().join(JOURNAL_FILE), &Journal { id: "ext-a".into(), to_dir: "9.9.9-gone".into(), from_dir: Some(first.dir.clone()) }).unwrap();
+        ToolsRoot::write_json(&root.path().join(EXT_TOOLS_JOURNAL_FILE), &Journal { id: "ext-a".into(), to_dir: "9.9.9-gone".into(), from_dir: Some(first.dir.clone()) }).unwrap();
         root.recover().unwrap();
         assert_eq!(root.install_record("ext-a").unwrap().dir, first.dir);
         assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 1.0.0");
@@ -1501,7 +1602,7 @@ mod tests {
         assert!(error.contains("cmd-b"), "{error}");
         assert_eq!(root.install_record("ext-a").unwrap().dir, first.dir);
         assert_eq!(run_command(root.path(), "cmd-a"), "cmd-a 1.0.0");
-        assert!(!root.path().join(JOURNAL_FILE).exists());
+        assert!(!root.path().join(EXT_TOOLS_JOURNAL_FILE).exists());
     }
 
     #[cfg(unix)]

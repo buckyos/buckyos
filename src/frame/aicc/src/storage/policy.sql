@@ -24,11 +24,11 @@ CREATE TABLE IF NOT EXISTS aicc_credit_charge (
  attempt_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, usage_event_id TEXT, user_id TEXT NOT NULL, app_id TEXT,
  operator_id TEXT, provider_instance_name TEXT NOT NULL, exact_model TEXT NOT NULL,
  admitted_at_ms BIGINT NOT NULL, tokens BIGINT NOT NULL, credit_micro BIGINT NOT NULL, status TEXT NOT NULL,
- pricing_json TEXT NOT NULL, settled_at_ms BIGINT NOT NULL, origin_zone TEXT);
+ settled_at_ms BIGINT NOT NULL, origin_zone TEXT);
 CREATE INDEX IF NOT EXISTS idx_aicc_credit_charge_user_time ON aicc_credit_charge(user_id, settled_at_ms);
 CREATE INDEX IF NOT EXISTS idx_aicc_credit_charge_task ON aicc_credit_charge(task_id);
 CREATE TABLE IF NOT EXISTS aicc_quota_counter (
- scope_key TEXT PRIMARY KEY, scope_json TEXT NOT NULL, window_start_ms BIGINT NOT NULL,
+ scope_key TEXT PRIMARY KEY, window_start_ms BIGINT NOT NULL,
  window_end_ms BIGINT NOT NULL, used_credit_micro BIGINT NOT NULL, used_tokens BIGINT NOT NULL,
  updated_at_ms BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS aicc_quota_audit (

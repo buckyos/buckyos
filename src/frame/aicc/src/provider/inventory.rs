@@ -745,9 +745,7 @@ impl ProviderInventoryModel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderInventorySnapshot {
-    #[serde(default)]
     pub instance_rules_fingerprint: String,
-    #[serde(default)]
     pub discovered_model_ids: BTreeSet<String>,
     pub schema_version: u32,
     pub provider_instance_name: String,

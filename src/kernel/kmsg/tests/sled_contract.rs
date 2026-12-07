@@ -742,3 +742,12 @@ async fn post_1k_with_sync_write(sync_write: bool) -> Result<u128, Box<dyn std::
 
     Ok(start.elapsed().as_millis())
 }
+
+#[test]
+fn a_store_without_the_marker_is_refused_with_the_hint() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("kmsg");
+    drop(sled::open(&path).unwrap().open_tree("queues").unwrap());
+    let error = SledMsgQueue::new_in_dir(&path).err().unwrap().to_string();
+    assert!(error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+}

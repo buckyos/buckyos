@@ -475,7 +475,7 @@ shell 的环境由两部分组成：runtime 配置的 `env`，以及宿主注入
 | `agent_root` | `OPENDAN_AGENT_ROOT` |
 | `session_id` | `OPENDAN_SESSION_ID` |
 | `trace_id` | `OPENDAN_TRACE_ID`，缺失时生成默认值 |
-| `agent_id` / owner user id | `<agent_root>/.meta/agent_identity.json` → `<agent_root>/agent.toml` 的 `[identity]` → 规范路径 `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<agent_id>/` |
+| `agent_id` / owner user id | `<agent_root>/agent.toml` 的 `[identity]` |
 | session root | `<agent_root>/sessions/<session_id>/` |
 | behavior / step / wakeup | session state / last step record，不从进程 env 读取 |
 | memory / notebook / todo / workspace | Agent RootFS 固定目录规则 |

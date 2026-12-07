@@ -73,7 +73,7 @@
 
 `Access`（`policy::Access`）是一个调用者的结果：可见的 Provider → 模型，以及其中未定价（§3）的模型。`models.list`、`provider.list`、usage / trace 的隐藏处理、路由预览看“可见”；逻辑路由的候选、直接调用看“可用”（可见且不是未定价）。
 
-新 Zone 首次建库时写入两条默认策略：`type:admin`、`type:user` 各一条 `{ "all_providers": true, "price_coefficient": 0 }`（`storage/policy/catalog.rs` 的 `seed_default_policies`），之后是普通策略，系统不自动恢复；`type:limited` 没有策略。效果是 Limited 以外的用户开箱就能免费使用所有 Provider，包括 scheduler 写入的 SN Provider（`sn-ai-provider-default`）和用 CLI 添加的 Provider；管理员要开始计费时改这两层的系数。从旧版本升级上来的库不补写。一个账户在用户、用户组和用户类型各层都没有获得可见模型时，没有可调用的模型。只创建策略定义不会授予配额。
+新 Zone 首次建库时写入两条默认策略：`type:admin`、`type:user` 各一条 `{ "all_providers": true, "price_coefficient": 0 }`（`storage/policy/catalog.rs` 的 `seed_default_policies`），之后是普通策略，系统不自动恢复；`type:limited` 没有策略。效果是 Limited 以外的用户开箱就能免费使用所有 Provider，包括 scheduler 写入的 SN Provider（`sn-ai-provider-default`）和用 CLI 添加的 Provider；管理员要开始计费时改这两层的系数。一个账户在用户、用户组和用户类型各层都没有获得可见模型时，没有可调用的模型。只创建策略定义不会授予配额。
 
 Desktop 的添加 Provider 向导（管理员）默认把新 Provider 的全部模型开放给 `type:admin`、`type:user`（已经 `all_providers` 的层不用再开），不开放给 `type:limited` 和用户组；Zone 还没有开始计费时（没有非 0 的 `credit_rates`、没有非 0 价格、用户侧策略没有非 0 系数）同时设为免费，只给对它还不是系数 0 的层写 0，否则这些层按价目表付费。管理员在审阅步可以改（`providers/wizard/providerAccess.ts` 的 `defaultProviderAccess`）。
 
@@ -136,7 +136,7 @@ Desktop 的添加 Provider 向导（管理员）默认把新 Provider 的全部�
   - 已有的 `entry_id`、`event_id` 跳过。扣费有本地记录或内容相同也跳过；导入过的扣费内容变了（旧区域后来结算了 `unknown_usage`）就更新。
   - 分录的 `request_id`（充值单号等）被本 Zone 别的分录占用，或用量的 `task_id` 撞上本 Zone 的用量时，不导入，列在 `conflicts` 里。
 - 页里带 `transfer` 时写一条 `transfer_in` 分录（`request_id = "<transfer_id>:in"`），余额加上 `amount`。同一笔转移再导入时返回 `transfer_replayed: true`，同号不同金额返回 `idempotency_conflict`。响应是 `{ user_id, inserted, updated, skipped, conflicts, transfer?, transfer_replayed, account }`。
-- 导入的用量事件改记到本 Zone 的账号，去掉 `idempotency_key`，不带调用时的 `type:*` / `group:*`，所以按用户组的统计不含迁来的历史。导入的扣费没有 `pricing_json` 和 `usage_event_id`。策略、limit 计数器、API Token、个人音色都不迁移。
+- 导入的用量事件改记到本 Zone 的账号，去掉 `idempotency_key`，不带调用时的 `type:*` / `group:*`，所以按用户组的统计不含迁来的历史。导入的扣费没有 `usage_event_id`。策略、limit 计数器、API Token、个人音色都不迁移。
 - 权限：两个方法都要 `obj://aicc/credit/recharge` 的 `write`，外部调用者不能用。
 
 SN 的做法：
@@ -193,7 +193,7 @@ SN 的做法：
 
 ## 8. 存储
 
-`STORAGE_SCHEMA_VERSION = 10`（`storage/mod.rs`）。首次建库创建空策略目录。版本 4、5 的每条 `aicc_policy` 记录迁移为一条以原主体命名的定义及其绑定，保留原 ID、版本、内容和启用状态。版本 3 按原升级路径清理旧额度规则并保留用量历史。版本 6 到 7 只给用量表加计量维度的列（版本 3、4、5 升级时一并加上）。版本 8、9 加个人音色的表和列。版本 10 给 `aicc_usage_event`、`aicc_credit_entry`、`aicc_credit_charge` 加 `origin_zone`（§5.1），版本 3 到 9 升级时一并加上。node_updater 允许服务自行升级版本 3 到 9，并校验版本 10 的表结构。
+`STORAGE_SCHEMA_VERSION = 11`（`storage/mod.rs`，`aicc::STORAGE_SCHEMA_VERSION`），是 ver0（0.7.0）的版本。首次建库创建空策略目录。服务和 node_updater 都只接受版本 11：ver0 之前的 3–10 报错并提示卸载，不升级。`aicc_usage_event`、`aicc_credit_entry`、`aicc_credit_charge` 的 `origin_zone` 见 §5.1。
 
 | 表 | 内容 |
 | --- | --- |
@@ -202,7 +202,7 @@ SN 的做法：
 | `aicc_price_entry` / `aicc_price_rate` | 价目表条目（每 token 存储）/ Credit 汇率 |
 | `aicc_credit_account` | 余额缓存（micro-Credit） |
 | `aicc_credit_entry` | 充值、调整与转移（`transfer_out` / `transfer_in`）；`request_id` 唯一；迁入的记录 `origin_zone` 是来源 Zone |
-| `aicc_credit_charge` | 每次上游尝试一条；`attempt_id` 唯一；`pricing_json` 存钉住的价格与系数（迁入的记录没有）；迁入的记录 `origin_zone` 是来源 Zone |
+| `aicc_credit_charge` | 每次上游尝试一条；`attempt_id` 唯一；钉住的价格与系数只在计费时使用，不落库；迁入的记录 `origin_zone` 是来源 Zone |
 | `aicc_quota_counter` | 每个作用域 + 周期一行：窗口起止、已用 Credit 与 token |
 | `aicc_quota_audit` | 策略、价目表、Credit 的变更审计 |
 | `aicc_usage_event_subject` | 用量事件在调用时的 `type:*` / `group:*`，`usage.query` 的 `user_group` 分组与 `user_groups` 过滤用它（只对管理员开放）；组成员后来变化不改历史 |

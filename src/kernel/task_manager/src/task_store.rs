@@ -164,9 +164,10 @@ impl TaskStore {
             Self::probe_physical_schema_version(system_connection, system_backend).await?;
         if let (Some(user), Some(system)) = (user_physical_version, system_physical_version) {
             if user != system {
-                return Err(format!(
-                    "task-manager physical schema version mismatch: User={}, System={}",
-                    user, system
+                return Err(completed_install::pre_release_data(
+                    "task-manager stores",
+                    format!("schema version User={user}, System={system}"),
+                    TASK_MANAGER_RDB_SCHEMA_VERSION,
                 ));
             }
         }
@@ -227,9 +228,10 @@ impl TaskStore {
         .await
         .map_err(|err| format!("resolve task-manager local rdb instance failed: {}", err))?;
         if user.version != system.version || user.version != TASK_MANAGER_RDB_SCHEMA_VERSION {
-            return Err(format!(
-                "task-manager storage-domain schema version mismatch: user={}, system={}, expected={}",
-                user.version, system.version, TASK_MANAGER_RDB_SCHEMA_VERSION
+            return Err(completed_install::pre_release_data(
+                format!("services/{TASK_MANAGER_SERVICE_NAME}/spec"),
+                format!("rdb version user={}, system={}", user.version, system.version),
+                TASK_MANAGER_RDB_SCHEMA_VERSION,
             ));
         }
         info!("task_store.open User {}", user.connection);
@@ -250,9 +252,10 @@ impl TaskStore {
         version: Option<i64>,
     ) -> std::result::Result<(), String> {
         if let Some(actual) = version.filter(|v| *v != TASK_MANAGER_RDB_SCHEMA_VERSION as i64) {
-            return Err(format!(
-                "{} store schema version {} does not match expected {}",
-                domain, actual, TASK_MANAGER_RDB_SCHEMA_VERSION
+            return Err(completed_install::pre_release_data(
+                format!("{domain} task store"),
+                format!("schema version {actual}"),
+                TASK_MANAGER_RDB_SCHEMA_VERSION,
             ));
         }
         Ok(())
@@ -284,9 +287,10 @@ impl TaskStore {
         };
         match version {
             Some(version) => Ok(Some(version)),
-            None => Err(sqlx::Error::Protocol(format!(
-                "task store has tables {:?} but no schema version",
-                existing
+            None => Err(sqlx::Error::Protocol(completed_install::pre_release_data(
+                "task store",
+                format!("tables {:?} and no schema version", existing),
+                TASK_MANAGER_RDB_SCHEMA_VERSION,
             ))),
         }
     }

@@ -620,7 +620,7 @@ pub(crate) async fn ensure_engine_build(env: &Arc<ModelEnv>, node_id: &str, engi
     let launcher = env.launcher(engine_id).ok_or_else(|| format!("the engine `{engine_id}` is not offered on this node"))?;
     let lock = env.engine_lock(engine_id);
     let _guard = lock.lock().await;
-    let settings = env.settings(node_id).await;
+    let settings = env.settings(node_id).await?;
     let hardware = env.hardware(settings.detect_seq).await;
     let requested = settings.backend_for(engine_id).to_string();
     let explicit = requested != DEVICE_AUTO;
@@ -839,10 +839,10 @@ pub(crate) async fn detect_round(env: &Arc<ModelEnv>, node_id: &str) {
     let Some(raw) = env.zone.get(&model_runtime_settings_key(node_id)).await else {
         return;
     };
-    let settings: ModelRuntimeSettings = match serde_json::from_str(&raw) {
+    let settings = match ModelRuntimeSettings::parse(node_id, &raw) {
         Ok(settings) => settings,
         Err(error) => {
-            warn!("model runtime: {}: {error}", model_runtime_settings_key(node_id));
+            warn!("model runtime: {error}");
             return;
         }
     };

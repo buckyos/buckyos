@@ -1,6 +1,8 @@
 import { bucket } from 'buckyos'
 import { ContentError } from './codec.ts'
 export const APP_ID = 'text-editor.buckyos.bns.did'
+export const PRE_RELEASE_DATA_HINT = 'Incompatible data: it was written by a pre-release build of BuckyOS. Uninstall BuckyOS completely, including its data, then install the official release.'
+export const preReleaseData = (area: string, found: unknown, expected: unknown): Error => new Error(`${area}: found ${JSON.stringify(found) ?? 'nothing'}, expected ${JSON.stringify(expected)}. ${PRE_RELEASE_DATA_HINT}`)
 /** Buckets the editor declares in `dapp_meta/app.json` (app_data); they hold its own data, never user files. */
 export type AppBucket = 'buffers' | 'recovery'
 export type BucketApi = Pick<bucket.BucketClient, 'putBytes' | 'fetchObject' | 'listObjects' | 'delete'>

@@ -210,12 +210,23 @@ fn record_install_marks_only_successful_deployment_with_the_installed_build() {
 
 #[test]
 fn validates_current_system_config_and_wal_backed_messages_without_rewriting_them() {
-    use buckyos_api::{BuckyOSInfo, BUCKYOS_INFO_KEY, MSG_CENTER_RDB_SCHEMA_SQLITE};
+    use buckyos_api::{BuckyOSInfo, ZoneConfig, BUCKYOS_INFO_KEY, MSG_CENTER_RDB_SCHEMA_SQLITE};
     use rusqlite::Connection;
 
     let dir = tempdir().unwrap();
     let root = dir.path().join("node");
     let config = root.join("local/system_config");
+    let owner_key = serde_json::from_value(serde_json::json!({
+        "kty": "OKP", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }))
+    .unwrap();
+    let zone = name_lib::ZoneDocument::new(
+        name_lib::DID::new("web", "zone.example.org"),
+        name_lib::DID::new("bns", "alice"),
+        owner_key,
+    );
+    let zone_config =
+        serde_json::to_vec(&ZoneConfig::new(serde_json::to_string(&zone).unwrap())).unwrap();
     {
         drop(system_config::sled_provider::SledStore::open(&config).unwrap());
         let store = sled::open(&config).unwrap();
@@ -224,7 +235,7 @@ fn validates_current_system_config_and_wal_backed_messages_without_rewriting_the
             .insert(BUCKYOS_INFO_KEY, serde_json::to_vec(&info).unwrap())
             .unwrap();
         store
-            .insert(b"boot/config", b"signed.payload.unchanged")
+            .insert(b"boot/config", zone_config.as_slice())
             .unwrap();
         store.flush().unwrap();
     }
@@ -283,7 +294,7 @@ fn validates_current_system_config_and_wal_backed_messages_without_rewriting_the
         let store = sled::open(&config).unwrap();
         assert_eq!(
             store.get("boot/config").unwrap().unwrap().as_ref(),
-            b"signed.payload.unchanged"
+            zone_config.as_slice()
         );
         assert_eq!(
             store

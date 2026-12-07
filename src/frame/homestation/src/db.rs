@@ -84,7 +84,12 @@ impl Db {
             if populated {
                 let version = get_meta(&tx, "schema_version")?;
                 if version != Some(current) {
-                    return Err(HsError::Internal(format!("unsupported HomeStation schema {version:?}")));
+                    let found = version.unwrap_or_else(|| "no schema version".into());
+                    return Err(HsError::Internal(if found.parse::<u64>().is_ok_and(|v| v > SCHEMA_VERSION) {
+                        format!("HomeStation schema {found}; this build reads {SCHEMA_VERSION}")
+                    } else {
+                        buckyos_api::completed_install::pre_release_data("HomeStation database schema", found, SCHEMA_VERSION)
+                    }));
                 }
             } else {
                 tx.execute_batch(buckyos_api::HOMESTATION_RDB_SCHEMA_SQLITE)?;
@@ -165,8 +170,14 @@ mod tests {
         drop(Db::open(&path).unwrap());
         let conn = Connection::open(&path).unwrap();
         conn.execute("DELETE FROM meta WHERE key='schema_version'", []).unwrap();
-        assert!(Db::open(&path).is_err());
+        let error = Db::open(&path).err().unwrap().to_string();
+        assert!(error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
         assert_eq!(get_meta(&conn, "schema_version").unwrap(), None);
+        for (version, pre_release) in [(SCHEMA_VERSION - 1, true), (SCHEMA_VERSION + 1, false)] {
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?1)", [version.to_string()]).unwrap();
+            let error = Db::open(&path).err().unwrap().to_string();
+            assert_eq!(error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), pre_release, "{error}");
+        }
     }
 
     #[test]

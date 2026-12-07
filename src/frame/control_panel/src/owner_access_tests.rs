@@ -131,7 +131,16 @@ async fn concurrent_delegations_cannot_form_a_cycle_or_leave_history() {
     let kv = MemoryKv::default();
     let ak = binding_key("alice", "calendar");
     let bk = binding_key("bob", "calendar");
-    let delegation = |to: &str| json!({"slot":"calendar","mode":"object","upstream":{"owner_did":to,"slot":"calendar"}});
+    let delegation = |to: &str| {
+        let mut binding = ResourceBinding::new("calendar", "object", 0);
+        binding.provider_ref = Some("https://example.test/calendar".into());
+        binding.upstream = Some(ResourceBindingUpstream {
+            owner_did: to.into(),
+            slot: "calendar".into(),
+            zone_did: "did:web:example.test".into(),
+        });
+        binding
+    };
     let to_a = delegation("did:bns:alice");
     let to_b = delegation("did:bns:bob");
     assert!(
@@ -181,12 +190,15 @@ async fn concurrent_delegations_cannot_form_a_cycle_or_leave_history() {
 #[tokio::test]
 async fn resolve_exposes_only_the_personal_slot_contract() {
     let kv = MemoryKv::default();
-    let target = json!({
-        "slot":"calendar", "mode":"object", "binding_revision":3, "actions":["list"],
-        "provider_ref":"https://example.test/private",
-        "upstream":{"owner_did":"did:bns:bob","slot":"calendar"},
-        "record_binding":"private-history-key"
+    let mut target = ResourceBinding::new("calendar", "object", 3);
+    target.actions = Some(vec!["list".into()]);
+    target.provider_ref = Some("https://example.test/private".into());
+    target.upstream = Some(ResourceBindingUpstream {
+        owner_did: "did:bns:bob".into(),
+        slot: "calendar".into(),
+        zone_did: "did:web:example.test".into(),
     });
+    target.record_binding = Some("private-history-key".into());
     assert!(save(&kv, &binding_key("alice", "calendar"), None, &target)
         .await
         .unwrap());

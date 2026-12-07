@@ -399,7 +399,7 @@ impl Station {
         let entry = entry.to_string();
         self.db
             .call(move |c| {
-                let Some(row) = crate::publish::get_entry_at_path(c, &entry)? else { return Ok(None) };
+                let Some(row) = crate::publish::get_entry(c, &entry)? else { return Ok(None) };
                 if !allows(&row.audience, &reader, &rel) {
                     return Ok(None);
                 }

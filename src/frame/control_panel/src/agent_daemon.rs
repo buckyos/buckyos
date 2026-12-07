@@ -10,7 +10,6 @@ use http_body_util::combinators::BoxBody;
 use hyper_util::rt::TokioIo;
 use kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use rand::{rngs::OsRng, RngCore};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
@@ -24,7 +23,6 @@ use tokio_tungstenite::{
 
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 
-const RECORD_ROOT: &str = "services/control_panel/agent_executors";
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
 fn now_ms() -> u64 {
@@ -68,21 +66,7 @@ fn record_key(id: &str) -> Result<String, RPCErrors> {
     if id.len() != 36 || uuid::Uuid::parse_str(id).is_err() {
         return Err(invalid("invalid executor_id"));
     }
-    Ok(format!("{RECORD_ROOT}/{id}"))
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Record {
-    device: AgentDaemonDevice,
-    credential_sha256: String,
-}
-
-impl Record {
-    fn active(&self, now: u64) -> bool {
-        self.device.enabled
-            && !self.credential_sha256.is_empty()
-            && self.device.expires_at_ms.is_none_or(|expiry| now < expiry)
-    }
+    Ok(format!("{AGENT_EXECUTOR_RECORDS_KEY}/{id}"))
 }
 
 struct Connection {
@@ -111,7 +95,7 @@ impl Connection {
             && self.ready
             && self.last_heartbeat.elapsed() < Duration::from_millis(AGENT_DAEMON_LEASE_MS)
     }
-    fn target(&self, record: &Record, profiles: Vec<String>) -> AgentDaemonOnlineTarget {
+    fn target(&self, record: &AgentExecutorRecord, profiles: Vec<String>) -> AgentDaemonOnlineTarget {
         AgentDaemonOnlineTarget {
             executor_id: record.device.executor_id.clone(),
             name: record.device.name.clone(),
@@ -148,7 +132,7 @@ async fn config_client() -> Result<Arc<SystemConfigClient>, RPCErrors> {
     get_buckyos_api_runtime()?.get_system_config_client().await
 }
 
-async fn load_record(id: &str) -> Result<Record, RPCErrors> {
+async fn load_record(id: &str) -> Result<AgentExecutorRecord, RPCErrors> {
     let raw = config_client()
         .await?
         .get(&record_key(id)?)
@@ -157,7 +141,7 @@ async fn load_record(id: &str) -> Result<Record, RPCErrors> {
     serde_json::from_str(&raw.value).map_err(failure)
 }
 
-async fn save_record(record: &Record) -> Result<(), RPCErrors> {
+async fn save_record(record: &AgentExecutorRecord) -> Result<(), RPCErrors> {
     config_client()
         .await?
         .set(
@@ -169,10 +153,10 @@ async fn save_record(record: &Record) -> Result<(), RPCErrors> {
     Ok(())
 }
 
-async fn records() -> Result<Vec<Record>, RPCErrors> {
+async fn records() -> Result<Vec<AgentExecutorRecord>, RPCErrors> {
     let client = config_client().await?;
     let mut result = Vec::new();
-    for id in client.list(RECORD_ROOT).await.map_err(failure)? {
+    for id in client.list(AGENT_EXECUTOR_RECORDS_KEY).await.map_err(failure)? {
         result.push(load_record(&id).await?);
     }
     Ok(result)
@@ -189,8 +173,9 @@ pub(crate) async fn owner_devices(
     owner: &str,
 ) -> Result<Vec<(AgentDaemonDevice, bool)>, RPCErrors> {
     let mut devices = Vec::new();
-    for id in kv.list(RECORD_ROOT).await.unwrap_or_default() {
-        let Some(record) = crate::agent_mgr::get_value::<Record>(kv, &format!("{RECORD_ROOT}/{id}")).await else {
+    for id in kv.list(AGENT_EXECUTOR_RECORDS_KEY).await.unwrap_or_default() {
+        let key = format!("{AGENT_EXECUTOR_RECORDS_KEY}/{id}");
+        let Some(record) = crate::agent_mgr::get_typed::<AgentExecutorRecord>(kv, &key).await? else {
             continue;
         };
         if record.device.owner_user_id == owner {
@@ -216,7 +201,7 @@ fn config_generation(previous: Option<&ExecutorConfig>, revision: &str, issued: 
 }
 
 async fn snapshot(
-    record: &Record,
+    record: &AgentExecutorRecord,
     previous: Option<&ExecutorConfig>,
 ) -> Result<ExecutorConfig, RPCErrors> {
     let client = config_client().await?;
@@ -245,7 +230,7 @@ async fn snapshot(
     for spec in &specs {
         let did = spec.agent_did.to_string();
         let settings = match client.get(&agent_settings_key(owner, &spec.agent_id)).await {
-            Ok(raw) => Some(serde_json::from_str::<AgentSettings>(&raw.value).map_err(failure)?),
+            Ok(raw) => Some(AgentSettings::decode(&raw.value).map_err(failure)?),
             Err(SystemConfigError::KeyNotFound(_)) => None,
             Err(error) => return Err(failure(error)),
         };
@@ -531,7 +516,7 @@ impl ControlPanelServer {
                         limits.validate().map_err(invalid)?;
                         let expires_at_ms = expiry(&req)?;
                         let credential = secret();
-                        let record = Record {
+                        let record = AgentExecutorRecord {
                             device: AgentDaemonDevice {
                                 executor_id: uuid::Uuid::new_v4().to_string(),
                                 name,
@@ -603,7 +588,7 @@ impl ControlPanelServer {
         Ok(RPCResponse::new(RPCResult::Success(result), req.seq))
     }
 
-    fn executor_issued(&self, record: &Record, credential: &str) -> Result<Value, RPCErrors> {
+    fn executor_issued(&self, record: &AgentExecutorRecord, credential: &str) -> Result<Value, RPCErrors> {
         let mut url = self.executor_public_base()?;
         url.set_path(AGENT_DAEMON_MANAGE_PATH);
         url.query_pairs_mut()
@@ -949,7 +934,7 @@ impl ControlPanelServer {
                             let config = snapshot(&record, previous.as_ref()).await?;
                             Ok((record, config))
                         }.await;
-                        let Ok((record, config)): Result<(Record, ExecutorConfig), RPCErrors> = refreshed_config else { close_reason = "authorization_unavailable"; break; };
+                        let Ok((record, config)): Result<(AgentExecutorRecord, ExecutorConfig), RPCErrors> = refreshed_config else { close_reason = "authorization_unavailable"; break; };
                         if let Some(connection) = self.agent_daemon.connections.lock().await.get_mut(&id).filter(|connection| connection.generation == generation) { connection.config = config.clone(); }
                         let update = AgentDaemonServerMessage::Snapshot { generation, server_time_ms: now_ms(), expires_at_ms: record.device.expires_at_ms, config };
                         if send_control(&mut socket, &update).await.is_err() { break; }

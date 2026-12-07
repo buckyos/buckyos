@@ -579,25 +579,31 @@ async fn reposts_are_deduplicated_and_reply_follows_the_last_message() {
     ));
 }
 
-/// After a protocol upgrade an old session is read-only until migrated: no
-/// append, no drive; reading it still works.
+/// A session a pre-release build wrote is refused wherever it is read: no
+/// append, no drive, no history; nothing is written.
 #[tokio::test]
-async fn an_old_session_is_read_only() {
+async fn an_old_session_is_refused() {
     let env = Env::new();
-    let sd = env.create_work(work_spec("old")).await;
-    let path = sd.state_dir().join("state.json");
-    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    v["schema"] = json!("opendan.session_state/4");
-    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
-    let err = libopendan::post_input(env.agent().as_ref(), sd.sid(), &msg("hi"))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, OpenDanError::SessionReadonly { .. }), "{err}");
-    let llm = ScriptedLlm::new(|_, _| text("never"));
-    let r = drive(&sd, &env.deps(llm.clone()), StopWhen::Finished).await;
-    assert!(matches!(r, DriveResult::RecoveryBlocked(_)), "{r:?}");
-    assert_eq!(llm.count(), 0);
-    assert_eq!(sd.state().unwrap().rev, 1, "nothing was written");
+    let hint = libopendan::error::PRE_RELEASE_DATA_HINT;
+    for (file, schema) in [("state.json", "opendan.session_state/4"), ("session_config.json", "opendan.session_config/6")] {
+        let sd = env.create_work(work_spec(file)).await;
+        let path = sd.state_dir().join(file);
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["schema"] = json!(schema);
+        let old = serde_json::to_vec(&v).unwrap();
+        std::fs::write(&path, &old).unwrap();
+        let err = libopendan::post_input(env.agent().as_ref(), sd.sid(), &msg("hi"))
+            .await
+            .unwrap_err();
+        assert!(matches!(&err, OpenDanError::RecoveryBlocked(b) if b.reason.contains(schema) && b.reason.contains(hint)), "{err}");
+        let llm = ScriptedLlm::new(|_, _| text("never"));
+        let r = drive(&sd, &env.deps(llm.clone()), StopWhen::Finished).await;
+        assert!(matches!(&r, DriveResult::RecoveryBlocked(b) if b.reason.contains(hint)), "{r:?}");
+        assert_eq!(llm.count(), 0);
+        let read = if file == "state.json" { sd.state().map(|_| ()) } else { sd.config().map(|_| ()) };
+        assert!(read.unwrap_err().to_string().contains(hint));
+        assert_eq!(std::fs::read(&path).unwrap(), old, "nothing was written");
+    }
 }
 
 /// A template that fails (unknown format) keeps the scene: the selected

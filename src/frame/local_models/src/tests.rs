@@ -1964,3 +1964,18 @@ async fn a_running_model_that_grew_holds_its_current_need() {
     assert!(message(&r).contains("held by a"), "{}", message(&r));
     assert_eq!(h.requests("b"), 0);
 }
+
+#[tokio::test]
+async fn settings_of_another_schema_are_refused_and_kept() {
+    let cp = FakeCp::default();
+    assert_eq!(crate::service::ensure_settings(&cp).await.unwrap().api_key.len(), 48, "first start writes a key");
+    let old = LocalModelsSettings {
+        schema: "buckyos.local_models.settings.v0".to_string(),
+        api_key: KEY.to_string(),
+        ..Default::default()
+    };
+    cp.w.lock().unwrap().settings = Some(old.clone());
+    let error = crate::service::ensure_settings(&cp).await.unwrap_err().to_string();
+    assert!(error.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+    assert_eq!(cp.w.lock().unwrap().settings, Some(old));
+}

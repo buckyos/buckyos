@@ -330,7 +330,6 @@ async fn profile_writes_keep_the_did_bound_by_the_account_doc() {
     for action in [
         KVAction::Update(profile("did:bns:bob")),
         KVAction::Create(profile("did:bns:bob")),
-        KVAction::Update(json!({ "id": "did:bns:bob" }).to_string()),
         path("/name", json!("Bobby")),
         path("/did", json!("did:bns:bob")),
     ] {
@@ -342,6 +341,8 @@ async fn profile_writes_keep_the_did_bound_by_the_account_doc() {
             KVAction::Create(profile("did:bns:alice")),
             KVAction::Update(json!({ "name": "no did" }).to_string()),
             KVAction::Update(json!({ "did": "did:bns:bob", "id": "did:bns:alice" }).to_string()),
+            KVAction::Update(json!({ "id": "did:bns:bob" }).to_string()),
+            KVAction::Update(json!({ "did": "did:bns:bob", "id": "did:bns:bob" }).to_string()),
             KVAction::Update("not json".to_string()),
             path("/did", json!("did:bns:alice")),
             path("/id", json!("did:bns:alice")),

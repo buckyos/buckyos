@@ -59,6 +59,7 @@ pub async fn drive(sd: &SessionDir, deps: &RunnerDeps, until: StopWhen) -> Drive
             }
         }
         Err(OpenDanError::NotDriver { driver, .. }) => return DriveResult::NotDriver { driver },
+        Err(OpenDanError::RecoveryBlocked(b)) => return DriveResult::RecoveryBlocked(b),
         Err(e) => {
             return DriveResult::Error {
                 rev: 0,

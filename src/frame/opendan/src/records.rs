@@ -42,7 +42,10 @@ async fn put_typed<T: Serialize>(records: &dyn AgentRecords, name: &str, value: 
 }
 
 pub async fn settings(records: &dyn AgentRecords) -> Result<AgentSettings, String> {
-    Ok(typed(records, SETTINGS).await?.unwrap_or_default())
+    match records.get(SETTINGS).await? {
+        Some(value) => AgentSettings::decode_value(value).map_err(|e| format!("agent {SETTINGS}: {e}")),
+        None => Ok(AgentSettings::default()),
+    }
 }
 
 pub async fn set_settings(records: &dyn AgentRecords, settings: &AgentSettings) -> Result<(), String> {

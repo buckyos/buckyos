@@ -456,7 +456,9 @@ fn v20_unknown_content_is_preserved() {
             conn.pragma_update(None, "user_version", local_version).unwrap();
         }
         let before = (std::fs::read(&doc).unwrap(), std::fs::read(&local).unwrap());
-        assert_eq!(env.svc.workspace(&id).err().unwrap().code.as_str(), "UNSUPPORTED_VERSION");
+        let e = env.svc.workspace(&id).err().unwrap();
+        assert_eq!(e.code.as_str(), "UNSUPPORTED_VERSION");
+        assert!(e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
         assert_eq!((std::fs::read(&doc).unwrap(), std::fs::read(&local).unwrap()), before);
     }
 }

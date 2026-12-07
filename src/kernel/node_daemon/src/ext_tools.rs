@@ -1183,6 +1183,12 @@ pub(crate) fn spawn_reconciler(node_id: String) {
         return;
     }
     tokio::spawn(async move {
+        let root = ToolsRoot::new(get_buckyos_root_dir().join("tools"));
+        match tokio::task::spawn_blocking(move || root.rewrite_current()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!("ext_tools native: current.json: {error}"),
+            Err(error) => warn!("ext_tools native: current.json: {error}"),
+        }
         let mut reconciler = Reconciler::new(node_id);
         loop {
             reconciler.tick().await;

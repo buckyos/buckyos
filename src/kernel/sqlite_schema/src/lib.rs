@@ -5,6 +5,9 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 const STATE: &str = "SELECT user_version, schema_version, EXISTS(SELECT 1 FROM main.sqlite_schema)
                      FROM pragma_user_version, pragma_schema_version";
 
+/// `buckyos_api::completed_install::PRE_RELEASE_DATA_HINT`, which this crate does not depend on.
+pub const PRE_RELEASE_DATA_HINT: &str = "Incompatible data: it was written by a pre-release build of BuckyOS. Uninstall BuckyOS completely, including its data, then install the official release.";
+
 fn needs_initialization(
     version: i64,
     generation: i64,
@@ -18,7 +21,7 @@ fn needs_initialization(
         return Ok(true);
     }
     Err(format!(
-        "unsupported SQLite schema {version} (schema_version={generation}, populated={populated}), expected {target}"
+        "unsupported SQLite schema {version} (schema_version={generation}, populated={populated}), expected {target}. {PRE_RELEASE_DATA_HINT}"
     ))
 }
 
@@ -92,7 +95,8 @@ mod tests {
         initialize(&conn, 13, &[ddl]).unwrap();
         for version in [0, 12, 14] {
             conn.pragma_update(None, "user_version", version).unwrap();
-            assert!(initialize(&conn, 13, &["CREATE TABLE changed(n)"]).is_err());
+            let error = initialize(&conn, 13, &["CREATE TABLE changed(n)"]).unwrap_err();
+            assert!(error.to_string().contains(PRE_RELEASE_DATA_HINT), "{error}");
             assert_eq!(tables(&conn), 1);
             assert_eq!(
                 conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))

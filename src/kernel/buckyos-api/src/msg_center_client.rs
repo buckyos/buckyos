@@ -16,6 +16,120 @@ pub const MSG_CENTER_SERVICE_UNIQUE_ID: &str = "msg-center";
 pub const MSG_CENTER_SERVICE_NAME: &str = "msg-center";
 pub const MSG_CENTER_SERVICE_PORT: u16 = 4050;
 
+pub const MSG_CENTER_SETTINGS_KEY: &str = "services/msg-center/settings";
+pub const MSG_CENTER_SETTINGS_SCHEMA: &str = "buckyos.msg_center.settings.v1";
+pub const MSG_CENTER_DEFAULT_TG_TUNNEL_DID: &str = "did:bns:msg-center-default-tunnel";
+pub const MSG_CENTER_DEFAULT_TG_TUNNEL_INSTANCE_ID: &str = "tg-main-tunnel";
+
+/// `services/msg-center/settings`, seeded by the scheduler boot builder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MsgCenterSettings {
+    pub schema: String,
+    #[serde(default)]
+    pub telegram_tunnel: TelegramTunnelSettings,
+    /// Native dispatch routes, written by hand; msg-center checks them when it loads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cyfs_dispatch: Option<Value>,
+}
+
+impl Default for MsgCenterSettings {
+    fn default() -> Self {
+        Self {
+            schema: MSG_CENTER_SETTINGS_SCHEMA.to_string(),
+            telegram_tunnel: TelegramTunnelSettings::default(),
+            cyfs_dispatch: None,
+        }
+    }
+}
+
+impl MsgCenterSettings {
+    pub fn parse(raw: &str) -> std::result::Result<Self, String> {
+        crate::completed_install::decode_marked_json(MSG_CENTER_SETTINGS_KEY, raw, MSG_CENTER_SETTINGS_SCHEMA)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramGatewayMode {
+    #[default]
+    DryRun,
+    Grammers,
+    BotApi,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramGatewaySettings {
+    #[serde(default)]
+    pub mode: TelegramGatewayMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramBindingSettings {
+    pub owner_did: String,
+    pub bot_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub extra: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramTunnelSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The tunnel instance's own DID: DELIVERY_QUEUE owner / delivery executor.
+    #[serde(default = "default_tg_transport_did")]
+    pub transport_did: String,
+    /// Stable tunnel instance id embedded in shadow endpoint DIDs
+    /// (e.g. `tg-main-tunnel`). Locally unique, never reused.
+    #[serde(default = "default_tg_tunnel_instance_id")]
+    pub tunnel_instance_id: String,
+    #[serde(default = "default_true")]
+    pub supports_ingress: bool,
+    #[serde(default = "default_true")]
+    pub supports_egress: bool,
+    #[serde(default)]
+    pub gateway: TelegramGatewaySettings,
+    #[serde(default)]
+    pub bindings: Vec<TelegramBindingSettings>,
+}
+
+impl Default for TelegramTunnelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            transport_did: default_tg_transport_did(),
+            tunnel_instance_id: default_tg_tunnel_instance_id(),
+            supports_ingress: true,
+            supports_egress: true,
+            gateway: TelegramGatewaySettings::default(),
+            bindings: vec![],
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tg_transport_did() -> String {
+    MSG_CENTER_DEFAULT_TG_TUNNEL_DID.to_string()
+}
+
+fn default_tg_tunnel_instance_id() -> String {
+    MSG_CENTER_DEFAULT_TG_TUNNEL_INSTANCE_ID.to_string()
+}
+
 /// Logical name of the msg-center rdb instance. The scheduler writes this into
 /// `services/msg-center/spec` and the msg-center service resolves it at start
 /// via `get_rdb_instance`.

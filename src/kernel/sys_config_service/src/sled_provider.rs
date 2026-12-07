@@ -11,6 +11,17 @@ use std::{collections::HashMap, sync::Arc};
 
 type TxResult<T> = std::result::Result<T, ConflictableTransactionError<KVStoreErrors>>;
 
+/// The service tells the user what to do about a store it will not open; offline probes give their own advice.
+fn pre_release(error: sled::Error) -> sled::Error {
+    match error {
+        sled::Error::Unsupported(reason) => sled::Error::Unsupported(format!(
+            "{reason}. {}",
+            buckyos_api::completed_install::PRE_RELEASE_DATA_HINT
+        )),
+        error => error,
+    }
+}
+
 pub struct SledStore {
     db: Arc<Db>,
 }
@@ -36,14 +47,14 @@ impl SledStore {
             Err(e) => return Err(e.into()),
         };
         if !fresh {
-            return Self::open_existing(path);
+            return Self::open_existing(path).map_err(pre_release);
         }
         let db = sled::open(path)?;
         if !db.was_recovered() {
             db.insert(Self::SCHEMA_KEY, Self::SCHEMA)?;
             db.flush()?;
         }
-        Self::from_existing_db(db)
+        Self::from_existing_db(db).map_err(pre_release)
     }
 
     // A recovered database must already declare its own format. Never relabel it.
@@ -683,5 +694,17 @@ mod tests {
             .await
             .is_err());
         assert!(store.list_data("users/alice/apps/").await.is_err());
+    }
+
+    #[test]
+    fn a_store_without_the_marker_is_refused_with_the_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("system_config");
+        sled::open(&path).unwrap().insert("users/alice/doc", "{}").unwrap();
+        let hint = buckyos_api::completed_install::PRE_RELEASE_DATA_HINT;
+        let error = SledStore::open(&path).err().unwrap().to_string();
+        assert!(error.contains(hint), "{error}");
+        let error = SledStore::open_existing(&path).err().unwrap().to_string();
+        assert!(!error.contains(hint), "{error}");
     }
 }

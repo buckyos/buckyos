@@ -3,6 +3,7 @@ use crate::execution::{
     NativeTaskResumeDescriptor, PinnedPricingBasis, PinnedPricingSnapshot, ResumeCredential,
     ResumeCredentialKind,
 };
+use buckyos_api::completed_install::PRE_RELEASE_DATA_HINT;
 use buckyos_api::{AiCost, ApiType, UsageQueryBucket, UsageQueryFilters};
 use serde_json::json;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -50,7 +51,7 @@ async fn insert_route_trace(storage: &AiccStorage, trace_id: &str) {
 async fn storage_rejects_other_schema_versions_without_touching_rows() {
     let storage = db().await;
     insert_route_trace(&storage, "trace-kept").await;
-    for version in [2, STORAGE_SCHEMA_VERSION + 1] {
+    for version in (2..STORAGE_SCHEMA_VERSION).chain([STORAGE_SCHEMA_VERSION + 1]) {
         sqlx::query("UPDATE aicc_schema_meta SET schema_version=? WHERE schema_key='aicc'")
             .bind(version)
             .execute(&storage.pool)
@@ -62,6 +63,11 @@ async fn storage_rejects_other_schema_versions_without_touching_rows() {
             "{error}"
         );
         assert_eq!(
+            error.to_string().contains(PRE_RELEASE_DATA_HINT),
+            version < STORAGE_SCHEMA_VERSION,
+            "{error}"
+        );
+        assert_eq!(
             route_trace_ids(&storage).await,
             vec!["trace-kept".to_string()]
         );
@@ -69,100 +75,54 @@ async fn storage_rejects_other_schema_versions_without_touching_rows() {
 }
 
 #[tokio::test]
-async fn schema_3_is_upgraded_once_keeping_usage_history() {
-    // C24: the token quota and visibility tables go, usage stays, the
-    // new catalog starts empty.
+async fn pre_release_schema_versions_are_refused_without_changing_the_database() {
     let dir = tempfile::tempdir().unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
-    {
-        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-        storage
-            .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
-            .await
-            .unwrap();
-        for statement in [
-            "DROP TABLE aicc_policy_assignment",
-            "DROP TABLE aicc_policy_definition",
-            "DROP TABLE aicc_price_entry",
-            "DROP TABLE aicc_price_rate",
-            "DROP TABLE aicc_credit_account",
-            "DROP TABLE aicc_credit_entry",
-            "DROP TABLE aicc_credit_charge",
-            "DROP TABLE aicc_quota_counter",
-            "DROP TABLE aicc_usage_event_subject",
-            "ALTER TABLE aicc_usage_event DROP COLUMN credit_micro",
-            "ALTER TABLE aicc_usage_event DROP COLUMN credit_status",
-            "ALTER TABLE aicc_usage_event DROP COLUMN fallback_from",
-            "DELETE FROM aicc_state",
-            "INSERT INTO aicc_state (state_key,int_value,updated_at_ms) VALUES ('visibility_seeded',1,0)",
-            "CREATE TABLE aicc_visibility_policy (subject TEXT PRIMARY KEY, entries_json TEXT NOT NULL)",
-            "CREATE TABLE aicc_quota_rule (rule_id TEXT PRIMARY KEY)",
-            "CREATE TABLE aicc_quota_counter (counter_key TEXT PRIMARY KEY, settled_tokens BIGINT)",
-            "CREATE TABLE aicc_quota_account (account_id TEXT PRIMARY KEY)",
-            "CREATE TABLE aicc_quota_grant (grant_id TEXT PRIMARY KEY)",
-            "CREATE TABLE aicc_quota_attempt (attempt_id TEXT PRIMARY KEY)",
-            "UPDATE aicc_schema_meta SET schema_version=3 WHERE schema_key='aicc'",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(drop_usage_dimension_columns())
-        .chain(["ALTER TABLE aicc_usage_event DROP COLUMN origin_zone".to_string()])
+    for version in 3..STORAGE_SCHEMA_VERSION {
+        let path = dir.path().join(format!("aicc-{version}.db"));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
         {
-            sqlx::query(&statement).execute(&storage.pool).await.unwrap();
+            let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
+            storage
+                .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE aicc_schema_meta SET schema_version=? WHERE schema_key='aicc'")
+                .bind(version)
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            storage.pool.close().await;
         }
-        storage.pool.close().await;
-    }
-    let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-    let version: i64 =
-        sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
-            .fetch_one(&storage.pool)
-            .await
-            .unwrap();
-    assert_eq!(version, STORAGE_SCHEMA_VERSION);
-    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table'")
-        .fetch_all(&storage.pool)
-        .await
-        .unwrap();
-    for gone in ["aicc_visibility_policy", "aicc_quota_rule", "aicc_quota_account", "aicc_quota_attempt"] {
-        assert!(!tables.iter().any(|table| table == gone), "{gone}");
-    }
-    let usage = storage
-        .query_usage(
-            &QueryUsageRequest {
-                output_mode: UsageQueryOutputMode::Events,
-                ..QueryUsageRequest::new(UsageQueryTimeRange::Explicit {
-                    start_time_ms: 0,
-                    end_time_ms: 100,
-                })
-            },
-            100,
-        )
-        .await
-        .unwrap();
-    assert_eq!(usage.events.len(), 1);
-    assert_eq!(usage.events[0].credit, None);
-    assert!(storage.policies().await.unwrap().is_empty());
-    // The upgraded layout is the layout of a new database (node_updater
-    // compares them), whitespace aside.
-    let layout = |pool: &AnyPool| {
-        let pool = pool.clone();
-        async move {
+        let contents = || async {
+            let mut conn = SqliteConnectOptions::from_str(&url).unwrap().connect().await.unwrap();
             let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
+                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name",
             )
-            .fetch_all(&pool)
+            .fetch_all(&mut conn)
             .await
             .unwrap();
-            rows.into_iter()
-                .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
-                .collect::<Vec<_>>()
-        }
-    };
-    let fresh = db().await;
-    assert_eq!(layout(&storage.pool).await, layout(&fresh.pool).await);
-    storage.pool.close().await;
-    let reopened = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-    assert!(reopened.policies().await.unwrap().is_empty());
+            let marker: i64 =
+                sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+            let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM aicc_usage_event")
+                .fetch_all(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+            (rows, marker, events)
+        };
+        let old = contents().await;
+        assert_eq!(old.1, version);
+        let error = match AiccStorage::open(&url, RdbBackend::Sqlite).await {
+            Err(error) => error,
+            Ok(_) => panic!("schema version {version} was accepted"),
+        };
+        assert!(matches!(error, StorageError::UnsupportedSchema(_)), "{error}");
+        assert!(error.to_string().contains(PRE_RELEASE_DATA_HINT), "{error}");
+        assert_eq!(contents().await, old, "schema version {version}");
+    }
 }
 
 #[tokio::test]
@@ -243,6 +203,7 @@ async fn storage_rejects_non_empty_database_without_schema_version() {
         matches!(error, StorageError::UnsupportedSchema(_)),
         "{error}"
     );
+    assert!(error.to_string().contains(PRE_RELEASE_DATA_HINT), "{error}");
 
     sqlx::query("DROP TABLE aicc_schema_meta")
         .execute(&storage.pool)
@@ -1094,7 +1055,7 @@ async fn execution_store_persists_claim_binding_and_terminal_cas() {
     let encoded_binding = serde_json::to_string(restored_binding).unwrap();
     assert!(encoded_binding.contains("system-config://secrets/aicc/openai-primary/api-key"));
     assert!(!encoded_binding.contains("plaintext-secret"));
-    assert_eq!(db.recoverable().await.unwrap().records, vec![restored]);
+    assert_eq!(db.recoverable().await.unwrap(), vec![restored]);
     assert!(db.try_cancel(&running.task_id).await.unwrap());
     assert!(!db
         .try_complete(&running.task_id, execution_output())
@@ -1137,11 +1098,11 @@ async fn execution_store_persists_claim_binding_and_terminal_cas() {
         db.try_cancel(&raced.task_id)
     );
     assert_ne!(complete.unwrap(), cancel.unwrap());
-    assert!(db.recoverable().await.unwrap().records.is_empty());
+    assert!(db.recoverable().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn an_execution_of_a_removed_api_type_is_retired_without_blocking_recovery() {
+async fn an_unreadable_execution_fails_recovery_and_stays_unchanged() {
     let db = db().await;
     let current = execution_record("task-current", "key-current");
     db.claim(current.clone()).await.unwrap();
@@ -1149,12 +1110,6 @@ async fn an_execution_of_a_removed_api_type_is_retired_without_blocking_recovery
     db.claim(old.clone()).await.unwrap();
     let mut binding = serde_json::to_value(provider_binding()).unwrap();
     binding["api_type"] = json!("video.txt2video");
-    binding["charge"] = json!({
-        "attempt_id": "attempt-old", "task_id": old.task_id, "usage_event_id": "usage-old",
-        "user_id": "user-a", "provider_instance_name": "p", "exact_model": "m@p",
-        "admitted_at_ms": 1, "subjects": ["type:user"], "token_metered": true,
-        "price": {"kind": "free", "provider_coefficient": 0.0, "model_coefficient": 1.0}
-    });
     let mut old_json = serde_json::to_value(&old).unwrap();
     old_json["state"] = json!("running");
     old_json["binding"] = binding;
@@ -1165,25 +1120,68 @@ async fn an_execution_of_a_removed_api_type_is_retired_without_blocking_recovery
         .await
         .unwrap();
 
-    let recoverable = db.recoverable().await.unwrap();
-    assert_eq!(recoverable.records, vec![current]);
-    assert_eq!(recoverable.retired.len(), 1);
-    assert_eq!(recoverable.retired[0].task_id, old.task_id);
-    assert_eq!(
-        recoverable.retired[0]
-            .charge
-            .as_ref()
-            .map(|charge| charge.attempt_id.as_str()),
-        Some("attempt-old")
-    );
-    let retired = db.get_task(&old.task_id).await.unwrap().unwrap();
-    assert_eq!(retired.state, ExecutionState::Failed);
-    assert!(retired.binding.is_none());
-    assert_eq!(
-        retired.error.unwrap().code,
-        AiccErrorCode::UnsupportedOperation
-    );
-    assert!(db.recoverable().await.unwrap().retired.is_empty());
+    let error = db.recoverable().await.unwrap_err();
+    assert!(error.message.contains(PRE_RELEASE_DATA_HINT), "{}", error.message);
+    assert!(error.message.contains(&old.task_id), "{}", error.message);
+    let current_json: String =
+        sqlx::query_scalar("SELECT record_json FROM aicc_execution_record WHERE task_id=?")
+            .bind(&current.task_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    validate_persisted_json("aicc_execution_record", "record_json", &current_json).unwrap();
+    assert!(validate_persisted_json(
+        "aicc_execution_record",
+        "record_json",
+        &old_json.to_string()
+    )
+    .is_err());
+    let (state, record_json): (String, String) =
+        sqlx::query_as("SELECT state,record_json FROM aicc_execution_record WHERE task_id=?")
+            .bind(&old.task_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "running");
+    assert_eq!(record_json, old_json.to_string());
+}
+
+#[tokio::test]
+async fn stored_json_columns_are_validated_as_aicc_reads_them() {
+    let db = db().await;
+    db.put_routing_layer("user:alice", &buckyos_api::AiccUsecaseRoutes::new(), 0, 1)
+        .await
+        .unwrap();
+    for (table, column) in [
+        ("aicc_policy_definition", "body_json"),
+        ("aicc_routing_layer", "content_json"),
+    ] {
+        let values: Vec<String> = sqlx::query_scalar(&format!("SELECT {column} FROM {table}"))
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert!(!values.is_empty(), "{table}");
+        for value in values {
+            validate_persisted_json(table, column, &value).unwrap();
+        }
+    }
+    validate_persisted_json("aicc_routing_group", "content_json", "{}").unwrap();
+    validate_persisted_json("aicc_price_entry", "pricing_json", r#"{"currency":"USD"}"#).unwrap();
+    for (table, column, raw) in [
+        (
+            "aicc_price_entry",
+            "pricing_json",
+            r#"{"currency":"USD","input":1}"#,
+        ),
+        ("aicc_policy_definition", "body_json", r#"{"unknown":1}"#),
+        ("aicc_routing_layer", "content_json", "[]"),
+        ("aicc_usage_event", "usage_json", "{}"),
+    ] {
+        assert!(
+            validate_persisted_json(table, column, raw).is_err(),
+            "{table}.{column}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1796,149 +1794,6 @@ async fn metered_usage_fields_are_columns_summed_by_name() {
 }
 
 #[tokio::test]
-async fn schema_6_gains_the_usage_dimension_columns_keeping_its_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
-    {
-        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-        storage
-            .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
-            .await
-            .unwrap();
-        for statement in drop_usage_dimension_columns().into_iter().chain(drop_origin_zone_columns()) {
-            sqlx::query(&statement).execute(&storage.pool).await.unwrap();
-        }
-        sqlx::query("UPDATE aicc_schema_meta SET schema_version=6 WHERE schema_key='aicc'")
-            .execute(&storage.pool)
-            .await
-            .unwrap();
-        storage.pool.close().await;
-    }
-    let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-    let version: i64 =
-        sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
-            .fetch_one(&storage.pool)
-            .await
-            .unwrap();
-    assert_eq!(version, STORAGE_SCHEMA_VERSION);
-    let layout = |pool: &AnyPool| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query_as::<_, (String, String)>(
-                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
-            .collect::<Vec<_>>()
-        }
-    };
-    assert_eq!(layout(&storage.pool).await, layout(&db().await.pool).await);
-    let mut call = completion("usage-new", "task-new", "idem-new", 6);
-    call.usage = Some(AiUsage {
-        image_units: Some(3),
-        ..AiUsage::default()
-    });
-    storage.write_provider_completion(call).await.unwrap();
-    let response = storage
-        .query_usage(&usage_request(UsageQueryOutputMode::Summary), 100)
-        .await
-        .unwrap();
-    let total = response.total.unwrap();
-    assert_eq!(total.total_requests, 2);
-    assert_eq!(total.dimensions, BTreeMap::from([("image_units".to_string(), 3.0)]));
-}
-
-#[tokio::test]
-async fn schema_7_gains_the_voice_table_keeping_its_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
-    {
-        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-        storage
-            .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
-            .await
-            .unwrap();
-        sqlx::query("DROP TABLE aicc_voice")
-            .execute(&storage.pool)
-            .await
-            .unwrap();
-        for statement in drop_origin_zone_columns() {
-            sqlx::query(&statement).execute(&storage.pool).await.unwrap();
-        }
-        sqlx::query("UPDATE aicc_schema_meta SET schema_version=7 WHERE schema_key='aicc'")
-            .execute(&storage.pool)
-            .await
-            .unwrap();
-        storage.pool.close().await;
-    }
-    let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-    let layout = |pool: &AnyPool| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query_as::<_, (String, String)>(
-                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
-            .collect::<Vec<_>>()
-        }
-    };
-    assert_eq!(layout(&storage.pool).await, layout(&db().await.pool).await);
-    let response = storage
-        .query_usage(&usage_request(UsageQueryOutputMode::Summary), 100)
-        .await
-        .unwrap();
-    assert_eq!(response.total.unwrap().total_requests, 1);
-}
-
-#[tokio::test]
-async fn schema_8_voices_stay_on_their_device_and_gain_the_kept_recordings() {
-    let dir = tempfile::tempdir().unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
-    {
-        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-        for statement in [
-            "DROP TABLE aicc_voice",
-            "DROP TABLE aicc_voice_sample",
-            "CREATE TABLE aicc_voice (
-                 voice_ref TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT,
-                 exact_model TEXT NOT NULL, provider_instance_name TEXT NOT NULL, provider_model_id TEXT NOT NULL,
-                 model_driver_id TEXT NOT NULL, origin_model_id TEXT NOT NULL, device_origin TEXT NOT NULL,
-                 backend_voice TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
-                 created_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT)",
-            "CREATE INDEX idx_aicc_voice_owner ON aicc_voice(tenant_id, user_id, created_at_ms)",
-            "CREATE INDEX idx_aicc_voice_state ON aicc_voice(state, created_at_ms)",
-            "INSERT INTO aicc_voice VALUES ('vref_old','alice','alice',NULL,'tts@vllm','vllm','tts','qwen',
-                 'qwen3-tts-12hz-1.7b-base','http://127.0.0.1:8091','aicc_old','active',1,NULL)",
-            "UPDATE aicc_schema_meta SET schema_version=8 WHERE schema_key='aicc'",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(drop_origin_zone_columns())
-        {
-            sqlx::query(&statement).execute(&storage.pool).await.unwrap();
-        }
-        storage.pool.close().await;
-    }
-    let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-    let version: i64 =
-        sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
-            .fetch_one(&storage.pool)
-            .await
-            .unwrap();
-    assert_eq!(version, STORAGE_SCHEMA_VERSION);
-    let old = storage.voice("vref_old").await.unwrap().unwrap();
-    assert_eq!((old.custody, old.state), (VoiceCustody::Device, VoiceState::Active));
-    assert_eq!(storage.voice_sample("vref_old").await.unwrap(), None);
-}
-
-#[tokio::test]
 async fn route_trace_filters_are_applied_before_cursor_pagination() {
     let db = db().await;
     for (id, at, fallback, warnings, outcome) in [
@@ -2074,70 +1929,6 @@ async fn trace_and_usage_are_correlated() {
             .and_then(Value::as_str),
         Some("trace-1")
     );
-}
-
-#[tokio::test]
-async fn schema_9_gains_the_origin_zone_keeping_usage_and_credit() {
-    let dir = tempfile::tempdir().unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.path().join("aicc.db").display());
-    {
-        let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-        storage
-            .write_provider_completion(completion("usage-old", "task-old", "idem-old", 5))
-            .await
-            .unwrap();
-        storage
-            .apply_credit_entry(CreditEntryDraft {
-                user_id: "alice",
-                request_id: "pay-1",
-                kind: buckyos_api::CreditEntryKind::Recharge,
-                amount_micro: 2_000_000,
-                note: None,
-                external_ref: None,
-                operator: "admin",
-                now_ms: 7,
-            })
-            .await
-            .unwrap();
-        for statement in drop_origin_zone_columns() {
-            sqlx::query(&statement).execute(&storage.pool).await.unwrap();
-        }
-        sqlx::query("UPDATE aicc_schema_meta SET schema_version=9 WHERE schema_key='aicc'")
-            .execute(&storage.pool)
-            .await
-            .unwrap();
-        storage.pool.close().await;
-    }
-    let storage = AiccStorage::open(&url, RdbBackend::Sqlite).await.unwrap();
-    let version: i64 =
-        sqlx::query_scalar("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'")
-            .fetch_one(&storage.pool)
-            .await
-            .unwrap();
-    assert_eq!(version, STORAGE_SCHEMA_VERSION);
-    let layout = |pool: &AnyPool| {
-        let pool = pool.clone();
-        async move {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name",
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-            rows.into_iter()
-                .map(|(name, sql)| (name, sql.split_whitespace().collect::<String>()))
-                .collect::<Vec<_>>()
-        }
-    };
-    assert_eq!(layout(&storage.pool).await, layout(&db().await.pool).await);
-    let entry = storage.credit_entry("pay-1").await.unwrap().unwrap();
-    assert_eq!((entry.amount.as_str(), entry.origin_zone), ("2", None));
-    let usage = storage
-        .query_usage(&usage_request(UsageQueryOutputMode::Events), 100)
-        .await
-        .unwrap();
-    assert_eq!(usage.events.len(), 1);
-    assert_eq!(usage.events[0].origin_zone, None);
 }
 
 /// #782: an ascending page starts at the oldest event; a timestamp

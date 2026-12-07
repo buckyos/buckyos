@@ -10,8 +10,9 @@ use crate::pikg::PikgReader;
 use buckyos_api::bucket_client::{Binding, PutRequest};
 use buckyos_api::pikg_trust::PikgSourceRecord;
 use buckyos_api::{
-    get_buckyos_api_runtime, PikgStagingMetadata, PikgStagingPurpose, StagingHandle,
-    APP_INSTALL_SCHEMA_VERSION, CONTROL_PANEL_PIKG_STAGING_BUCKET,
+    get_buckyos_api_runtime, PikgStagingMetadata, PikgStagingPurpose, StagingHandle, StagingQuota,
+    SystemConfigError, APP_INSTALL_SCHEMA_VERSION, CONTROL_PANEL_PIKG_STAGING_BUCKET,
+    PIKG_STAGING_SETTINGS_KEY,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use kRPC::RPCErrors;
@@ -29,31 +30,11 @@ const INSTALL_TTL_SECS: u64 = 24 * 60 * 60;
 /// A lease of a running install task keeps the handle this long past its last renewal.
 const LEASED_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const IMPORT_LEASE_SECS: u64 = 24 * 60 * 60;
-const GIB: u64 = 1024 * 1024 * 1024;
 const METADATA_KEY: &str = "staging";
-/// The administrator's setting for how much staged PIKG content may wait to be installed.
-pub(crate) const STAGING_SETTINGS_KEY: &str = "services/control_panel/settings/pikg_staging";
 /// Opened staged PIKGs kept so a handle is hashed once, not on every inspect / submit / stage (I8). The named
 /// store is content addressed: the FileObject id fixes the bytes, so the digest computed when it was opened stays
 /// true for that id.
 const READER_CACHE_SIZE: usize = 8;
-
-/// Staging quota (I8). The largest package that can be installed is the principal quota: a docker App with a
-/// few images or a platform's extension package (ext-core is several GiB) must fit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct StagingQuota {
-    pub principal_quota_bytes: u64,
-    pub zone_quota_bytes: u64,
-}
-
-impl Default for StagingQuota {
-    fn default() -> Self {
-        Self {
-            principal_quota_bytes: 8 * GIB,
-            zone_quota_bytes: 16 * GIB,
-        }
-    }
-}
 
 /// A live staging entry: its metadata and the FileObject it binds.
 struct Staged {
@@ -202,19 +183,19 @@ impl PikgStagingStore {
         Ok(reader)
     }
 
-    /// The staging quota: the administrator's setting, or the defaults.
-    pub(crate) async fn quota(&self) -> StagingQuota {
+    /// The staging quota: the administrator's setting, or the defaults when there is none.
+    pub(crate) async fn quota(&self) -> Result<StagingQuota, RPCErrors> {
         if let Some(quota) = self.quota {
-            return quota;
+            return Ok(quota);
         }
-        let read = async {
-            let client = get_buckyos_api_runtime().ok()?.get_system_config_client().await.ok()?;
-            let value = client.get(STAGING_SETTINGS_KEY).await.ok()?;
-            serde_json::from_str::<StagingQuota>(&value.value).ok()
-        };
-        read.await
-            .filter(|quota| quota.principal_quota_bytes > 0 && quota.zone_quota_bytes > 0)
-            .unwrap_or_default()
+        let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+        match client.get(PIKG_STAGING_SETTINGS_KEY).await {
+            Ok(value) => StagingQuota::parse(&value.value).map_err(Self::error),
+            Err(SystemConfigError::KeyNotFound(_)) => Ok(StagingQuota::default()),
+            Err(error) => Err(Self::error(format!(
+                "read {PIKG_STAGING_SETTINGS_KEY} failed: {error}"
+            ))),
+        }
     }
 
     async fn load(&self, handle: &StagingHandle) -> Result<Option<Staged>, RPCErrors> {
@@ -296,7 +277,7 @@ impl PikgStagingStore {
         purpose: PikgStagingPurpose,
         source: PikgSourceRecord,
     ) -> Result<PikgStagingMetadata, RPCErrors> {
-        let quota = self.quota().await;
+        let quota = self.quota().await?;
         let _guard = self.lock.lock().await;
         let now = buckyos_get_unix_timestamp();
         let live = self.live_entries(now).await?;
@@ -552,7 +533,7 @@ impl PikgStagingStore {
         if expected_digest.is_some() {
             self.validate_expected_content(expected_digest, 4).await?;
         }
-        let quota = self.quota().await;
+        let quota = self.quota().await?;
         let work = crate::app_install_driver::work_root().join("zone_pikg");
         tokio::fs::create_dir_all(&work)
             .await
@@ -666,7 +647,7 @@ impl PikgStagingStore {
                 "invalid pikg_digest".to_string(),
             ));
         }
-        if size < 4 || size > self.quota().await.principal_quota_bytes {
+        if size < 4 || size > self.quota().await?.principal_quota_bytes {
             return Err(Self::error(
                 "pikg size exceeds staging quota or is too small",
             ));

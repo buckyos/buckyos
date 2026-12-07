@@ -557,3 +557,18 @@ fn local_developer_authority_is_scoped_to_pikg_sources() {
     snapshot.document_status = DocumentStatus::Migrated;
     assert!(!snapshot.is_trust_ready_for_source(InstallPolicy::LocalDeveloper, &pikg));
 }
+
+#[test]
+fn a_staging_quota_written_wrong_is_an_error() {
+    let quota = StagingQuota::parse(r#"{"principal_quota_bytes":1024,"zone_quota_bytes":2048}"#).unwrap();
+    assert_eq!(quota.principal_quota_bytes, 1024);
+    for raw in [
+        r#"{"principal_quota_bytes":1024}"#,
+        r#"{"principal_quota_bytes":0,"zone_quota_bytes":2048}"#,
+        r#"{"principal_quota_bytes":1024,"zone_quota_bytes":2048,"zone_quota":4096}"#,
+        "8GiB",
+    ] {
+        let error = StagingQuota::parse(raw).unwrap_err();
+        assert!(error.contains(PIKG_STAGING_SETTINGS_KEY), "{error}");
+    }
+}

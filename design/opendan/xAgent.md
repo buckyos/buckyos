@@ -1018,7 +1018,7 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
 | 3 | Idle / TurnOpen / OutcomesHandled：未正常完成所请求的推进，或调试停止条件已达到；等待用户、工具或子 Session 可再次 run；投递 input_full / queue_missing 也以可重试诊断返回 3；Goal 周期预算用尽（goal_budget_exhausted） |
 | 4 | 被 stop / 中断 |
 | 5 | Busy：session lease 或 run 锁被他人持有；Goal 冲突（修订号不符、状态迁移不合法） |
-| 6 | 阻塞：NotDriver / Unregistered / BindFailed / RuntimeMismatch / RecoveryBlocked / session_readonly；Goal 操作越权（forbidden） |
+| 6 | 阻塞：NotDriver / Unregistered / BindFailed / RuntimeMismatch / RecoveryBlocked；Goal 操作越权（forbidden） |
 
 驱动命令 `--format json` 时 stdout 是带 kind 的 `DriveResult` JSON，各变体仅包含自己的字段；新增 TurnClosed / TurnOpen 带 §4.9 的字段。日志与诊断走 stderr，不能混入 JSON。现有 Idle 的等待信息可由 `status` 读取 state 的 `watched_tasks` / `wait_children` 与登记表的 `needs_input`；不把本地推测补写回 state。
 
@@ -1281,7 +1281,7 @@ C4 默认无队列 work 用 `run`；如果由父的 ChildDriver 调度，无输�
 
 | # | 状态（2026-10-03） | 落点 | 仍未做 |
 |---|---|---|---|
-| C1 | 已实施 | CLI `post` / `ctl` 与 bridge 都经 `SessionRegistry::post_input`；`input_full` → 退出码 3，`session_readonly` → 6 | 跨主机 producer 与直接写 kmsg 不受 64 条上限保护（限制不变） |
+| C1 | 已实施 | CLI `post` / `ctl` 与 bridge 都经 `SessionRegistry::post_input`；`input_full` → 退出码 3（`session_readonly` 已于 2026-12 删除，旧 schema 的 Session 读取即 RecoveryBlocked） | 跨主机 producer 与直接写 kmsg 不受 64 条上限保护（限制不变） |
 | C2 | 已实施 | 冻结 behavior 的模板经生成的 `extensions.opendan.behaviors` 进入现有装配；E14 的 context-switch 快照用例已补 | — |
 | C3 | 已实施（kevent 未在真实 zone 验证） | `bridge::EventBridge`、`TimerBridge`、`KEventBridge`；`host::serve` 按 `config_rev` 重启 bridge；`--no-bridge` | timer 的间隔取 `extensions.opendan.timers.<name>.every_secs`（缺省 300s）是本轮的默认选择；kevent 的对象 → 事件 id 映射只在本机编译通过 |
 | C4 | 已实施 | `SessionSpec.input_channel`、`prompt.initial_inputs`、`channel::BootstrapSource`（`_bootstrap`） | — |

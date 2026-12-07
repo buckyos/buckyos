@@ -692,7 +692,7 @@ fn workspace_commands_preserve_identity_and_create_fixed_session_bindings() {
         std::fs::canonicalize(&directory).unwrap()
     );
     std::fs::write(directory.join("result.txt"), "retained").unwrap();
-    let (code, _, err) = cli.run(&["workspace", "set-runtime", "local", "unavailable"]);
+    let (code, _, err) = cli.run(&["workspace", "set-runtime", "container", "unavailable"]);
     assert_eq!(code, 0, "{err}");
     let (code, listed, err) = cli.run(&["workspace", "list", "--json"]);
     assert_eq!(code, 0, "{err}");

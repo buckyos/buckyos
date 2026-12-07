@@ -2356,7 +2356,12 @@ impl AppLoader {
         if admission == AppAdmission::Agent && product.capabilities.max_running_agents.is_some() {
             client.invalidate_cache(AGENT_SLOT_KEY).await;
             let slot = match client.get(AGENT_SLOT_KEY).await {
-                Ok(value) => serde_json::from_str::<AgentSlot>(&value.value).ok(),
+                Ok(value) => Some(serde_json::from_str::<AgentSlot>(&value.value).map_err(|error| {
+                    ControlRuntItemErrors::ExecuteError(
+                        "authorize_start".to_string(),
+                        format!("invalid {AGENT_SLOT_KEY}: {error}"),
+                    )
+                })?),
                 Err(SystemConfigError::KeyNotFound(_)) => None,
                 Err(error) => {
                     return Err(ControlRuntItemErrors::ExecuteError(
@@ -4665,10 +4670,13 @@ fn validate_system_config_mount() -> Result<()> {
     let host_path = get_buckyos_system_etc_dir();
     for name in ["start_config.json", "ca_key.pem"] {
         if host_path.join(name).exists() {
-            return Err(ControlRuntItemErrors::ParserConfigError(format!(
-                "move {} from etc to the security directory before mounting etc into containers",
-                host_path.join(name).display()
-            )));
+            return Err(ControlRuntItemErrors::ParserConfigError(
+                buckyos_api::completed_install::pre_release_data(
+                    host_path.join(name).display(),
+                    "it in etc",
+                    "it in the security directory",
+                ),
+            ));
         }
     }
     let template_path = host_path.join("scheduler/boot.template.toml");
@@ -4681,10 +4689,13 @@ fn validate_system_config_mount() -> Result<()> {
             ))
         })?;
         if template.contains("-----BEGIN PRIVATE KEY-----") {
-            return Err(ControlRuntItemErrors::ParserConfigError(format!(
-                "move private boot template {} to security/scheduler and restore the public template before mounting etc into containers",
-                template_path.display()
-            )));
+            return Err(ControlRuntItemErrors::ParserConfigError(
+                buckyos_api::completed_install::pre_release_data(
+                    template_path.display(),
+                    "a private key in it",
+                    "the public template, with the private one in security/scheduler",
+                ),
+            ));
         }
     }
     Ok(())

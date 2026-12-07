@@ -150,13 +150,20 @@ impl SledMsgQueue {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(e) => return Err(e.into()),
         };
+        let pre_release = |reason: &str| {
+            format!(
+                "{}: {reason}. {}",
+                path.display(),
+                buckyos_api::completed_install::PRE_RELEASE_DATA_HINT
+            )
+        };
         if !fresh && (!path.join("conf").is_file() || !path.join("db").is_file()) {
-            return Err("incomplete KMsg database".into());
+            return Err(pre_release("incomplete KMsg database").into());
         }
         let db = sled::open(path)?;
         let initialize = fresh && !db.was_recovered();
         if !initialize {
-            validate_header(&db)?;
+            validate_header(&db).map_err(|reason| pre_release(&reason))?;
         }
         let queue = Self {
             queues: db.open_tree("queues")?,

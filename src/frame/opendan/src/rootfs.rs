@@ -9,38 +9,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use libopendan::agent_root::{read_root_identity, read_sync_manifest, SyncEntry as Entry, SyncManifest as Manifest};
+pub use libopendan::agent_root::{Origin, RootIdentity, IDENTITY_FILE, SYNC_MANIFEST};
 use libopendan::protocol::SkillKind;
 use libopendan::state::ROLE_SUPPLEMENT_FILE;
-use ndn_lib::ObjId;
+use libopendan::OpenDanError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use toml_edit::{Decor, DocumentMut, Item, Key, TableLike};
 
-pub const SYNC_MANIFEST: &str = ".meta/rootfs_sync.json";
-pub const IDENTITY_FILE: &str = ".meta/identity.json";
 /// Next to the AgentRoots: AgentRoots of earlier agents of the same name.
 pub const ARCHIVE_DIR: &str = ".archived";
-const SYNC_VERSION: u32 = 2;
-
-/// The agent an AgentRoot belongs to. `agent_doc_object_id` is the
-/// AgentDocument of its AgentSpec (`None` outside a zone): an agent deleted
-/// and created again under the same name has a new one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootIdentity {
-    pub agent_did: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_doc_object_id: Option<ObjId>,
-}
-
-impl RootIdentity {
-    fn same_agent(&self, other: &RootIdentity) -> bool {
-        self.agent_did == other.agent_did
-            && match (&self.agent_doc_object_id, &other.agent_doc_object_id) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
-    }
-}
 
 fn is_empty_dir(dir: &Path) -> Result<bool> {
     match fs::read_dir(dir) {
@@ -120,19 +99,22 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Claim a new or hand-prepared AgentRoot. A conflicting identity moves the old root into
-/// `<parent>/.archived/<name>-<ms>`, with a numeric suffix if that name is occupied.
+/// `<parent>/.archived/<name>-<ms>`, with a numeric suffix if that name is occupied. An identity
+/// record that cannot be read stops the claim and leaves the AgentRoot as it is.
 pub fn claim(agent_root: &Path, identity: &RootIdentity) -> Result<Option<PathBuf>> {
     let path = agent_root.join(IDENTITY_FILE);
     let mut archived = None;
     if !is_empty_dir(agent_root)? {
-        let stored = match fs::read_to_string(&path) {
-            Ok(raw) => Some(serde_json::from_str::<RootIdentity>(&raw).ok()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
-        };
+        let stored = read_root_identity(agent_root).map_err(|e| match e {
+            OpenDanError::Json { .. } => anyhow::Error::new(e).context(format!(
+                "{} is damaged; repair or remove it by hand (without it the AgentRoot is taken as it is)",
+                path.display()
+            )),
+            e => e.into(),
+        })?;
         match stored {
             None => {}
-            Some(Some(stored)) if stored.same_agent(identity) => {
+            Some(stored) if stored.same_agent(identity) => {
                 if stored.agent_doc_object_id.is_some() || identity.agent_doc_object_id.is_none() {
                     return Ok(None);
                 }
@@ -141,11 +123,10 @@ pub fn claim(agent_root: &Path, identity: &RootIdentity) -> Result<Option<PathBu
                 let target = archive_root(agent_root, libopendan::now_ms())
                     .with_context(|| format!("archive {}", agent_root.display()))?;
                 log::warn!(
-                    "rootfs: {} belonged to {}; archived to {}",
+                    "rootfs: {} belonged to {} ({:?}); archived to {}",
                     agent_root.display(),
-                    stored
-                        .map(|s| format!("{} ({:?})", s.agent_did, s.agent_doc_object_id.map(|o| o.to_string())))
-                        .unwrap_or_else(|| "an unknown agent".to_string()),
+                    stored.agent_did,
+                    stored.agent_doc_object_id.map(|o| o.to_string()),
                     target.display()
                 );
                 archived = Some(target);
@@ -176,30 +157,6 @@ pub fn write_role_supplement(agent_root: &Path, text: &str) -> Result<()> {
     }
     libopendan::fsutil::atomic_replace(&path, format!("{text}\n").as_bytes())
         .with_context(|| format!("write {}", path.display()))
-}
-
-/// Which package of the template a file of the AgentRoot came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Origin {
-    Agent,
-    AgentSkills,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Manifest {
-    version: u32,
-    files: BTreeMap<String, Entry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Entry {
-    source_sha256: String,
-    installed_sha256: String,
-    /// `None`: recorded before origins were; such a file is never removed by a sync, it takes the origin of the
-    /// package that next carries it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    origin: Option<Origin>,
 }
 
 /// The template's packages as deployed for the Agent: its `agent` sub package and, when the template has one, its
@@ -364,18 +321,17 @@ fn remove(agent_root: &Path, key: &str) -> Result<()> {
 }
 
 /// The manifest is the Loader's only persistent state of its own: it is
-/// written with a real fsync and a damaged one stops the start instead of
-/// being taken for an empty one (which would overwrite local changes).
+/// written with a real fsync and a damaged one, or one of another version,
+/// stops the start instead of being taken for an empty one (which would
+/// overwrite local changes).
 fn load_manifest(path: &Path) -> Result<Manifest> {
-    match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).with_context(|| {
-            format!(
-                "{} is damaged; repair or remove it by hand (removing it makes the next sync keep every file that differs from the package)",
-                path.display()
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Manifest::default()),
-        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    match read_sync_manifest(path) {
+        Ok(manifest) => Ok(manifest.unwrap_or_else(Manifest::empty)),
+        Err(e @ OpenDanError::Json { .. }) => Err(anyhow::Error::new(e).context(format!(
+            "{} is damaged; repair or remove it by hand (removing it makes the next sync keep every file that differs from the package)",
+            path.display()
+        ))),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -438,7 +394,7 @@ fn sync_file(
         (false, Some(p)) => p.installed_sha256.clone(),
         (false, None) => source_hash.clone(),
     };
-    Ok((action, Entry { source_sha256: source_hash, installed_sha256, origin: Some(origin) }))
+    Ok((action, Entry { source_sha256: source_hash, installed_sha256, origin }))
 }
 
 fn run(agent_root: &Path, packages: Packages, apply: bool) -> Result<SyncPlan> {
@@ -460,7 +416,6 @@ fn run(agent_root: &Path, packages: Packages, apply: bool) -> Result<SyncPlan> {
     }
     let manifest_path = agent_root.join(SYNC_MANIFEST);
     let mut manifest = load_manifest(&manifest_path)?;
-    manifest.version = SYNC_VERSION;
     let owned = skill_owned(agent_root)?;
     let mut plan = SyncPlan::default();
     for (key, (source, origin)) in &sources {
@@ -479,7 +434,7 @@ fn run(agent_root: &Path, packages: Packages, apply: bool) -> Result<SyncPlan> {
     let dropped: Vec<String> = manifest
         .files
         .iter()
-        .filter(|(key, entry)| entry.origin.is_some() && !sources.contains_key(*key))
+        .filter(|(key, _)| !sources.contains_key(*key))
         .map(|(key, _)| key.clone())
         .collect();
     for key in dropped {
@@ -811,7 +766,7 @@ fn merge_agent_toml(
         Entry {
             source_sha256: source_hash.to_string(),
             installed_sha256: sha256_bytes(installed.as_bytes()),
-            origin: Some(Origin::Agent),
+            origin: Origin::Agent,
         },
     )))
 }
@@ -860,7 +815,6 @@ pub fn restore_builtin_skill(agent_root: &Path, kind: SkillKind, name: &str) -> 
     }
     let manifest_path = agent_root.join(SYNC_MANIFEST);
     let mut manifest = load_manifest(&manifest_path)?;
-    manifest.version = SYNC_VERSION;
     for (key, (source, origin)) in &sources {
         let (_, entry) = sync_file(agent_root, key, source, *origin, manifest.files.get(key), true)?;
         manifest.files.insert(key.clone(), entry);
@@ -1000,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn files_of_an_older_manifest_are_never_removed() {
+    fn an_older_manifest_stops_the_sync() {
         let dir = tempfile::tempdir().unwrap();
         let (pkg, root) = (dir.path().join("pkg"), dir.path().join("root"));
         fs::create_dir_all(&pkg).unwrap();
@@ -1008,13 +962,16 @@ mod tests {
         ensure_layout(&root).unwrap();
         fs::write(root.join("gone.md"), "x").unwrap();
         let hash = sha256_bytes(b"x");
-        fs::write(
-            root.join(SYNC_MANIFEST),
-            serde_json::json!({ "version": 1, "files": { "gone.md": { "source_sha256": hash, "installed_sha256": hash } } }).to_string(),
-        )
-        .unwrap();
-        let r = sync_agent(&pkg, &root);
-        assert!(r.removed.is_empty() && root.join("gone.md").is_file());
+        let older = serde_json::json!({ "version": 1, "files": { "gone.md": { "source_sha256": hash, "installed_sha256": hash } } }).to_string();
+        fs::write(root.join(SYNC_MANIFEST), &older).unwrap();
+        let err = format!("{:#}", sync(&root, Packages { agent: &pkg, skills: None }).unwrap_err());
+        assert!(err.contains("found version 1, expected version 2") && err.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{err}");
+        assert!(root.join("gone.md").is_file() && !root.join("role.md").exists());
+        assert_eq!(fs::read_to_string(root.join(SYNC_MANIFEST)).unwrap(), older, "the manifest is left as it is");
+        // Version 2 entries carry their origin.
+        let unmarked = serde_json::json!({ "version": 2, "files": { "gone.md": { "source_sha256": hash, "installed_sha256": hash } } }).to_string();
+        fs::write(root.join(SYNC_MANIFEST), unmarked).unwrap();
+        assert!(sync(&root, Packages { agent: &pkg, skills: None }).is_err());
     }
 
     #[test]
@@ -1135,10 +1092,10 @@ mod tests {
     }
 
     fn identity(did: &str, doc: Option<&str>) -> RootIdentity {
-        RootIdentity {
-            agent_did: did.to_string(),
-            agent_doc_object_id: doc.map(|d| ObjId::new(&format!("agentdoc:{}", d.repeat(32))).unwrap()),
-        }
+        RootIdentity::new(
+            did.to_string(),
+            doc.map(|d| ndn_lib::ObjId::new(&format!("agentdoc:{}", d.repeat(32))).unwrap()),
+        )
     }
 
     #[test]
@@ -1229,9 +1186,18 @@ mod tests {
         assert!(!root.join("memory/notes.md").exists());
         let stored: RootIdentity = serde_json::from_str(&fs::read_to_string(root.join(IDENTITY_FILE)).unwrap()).unwrap();
         assert_eq!(stored, second);
-        // A damaged record names nobody: archived as well.
+        // A record that cannot be read stops the claim; the AgentRoot stays.
+        fs::write(root.join("memory/notes.md"), "kept").unwrap();
         fs::write(root.join(IDENTITY_FILE), "{").unwrap();
-        assert!(claim(&root, &second).unwrap().is_some());
+        let err = format!("{:#}", claim(&root, &second).unwrap_err());
+        assert!(err.contains("damaged"), "{err}");
+        let pre_release = serde_json::json!({ "agent_did": "did:web:xiaobai.example.com" }).to_string();
+        fs::write(root.join(IDENTITY_FILE), &pre_release).unwrap();
+        let err = format!("{:#}", claim(&root, &second).unwrap_err());
+        assert!(err.contains("found no schema") && err.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{err}");
+        assert_eq!(fs::read_to_string(root.join(IDENTITY_FILE)).unwrap(), pre_release, "the record is left as it is");
+        assert_eq!(fs::read_to_string(root.join("memory/notes.md")).unwrap(), "kept");
+        assert_eq!(fs::read_dir(dir.path().join("agents").join(ARCHIVE_DIR)).unwrap().count(), 1, "nothing more is archived");
         // A directory nobody claimed yet is taken as it is.
         let prepared = dir.path().join("agents").join("prepared");
         fs::create_dir_all(&prepared).unwrap();

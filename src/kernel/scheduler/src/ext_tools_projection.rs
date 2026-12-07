@@ -20,12 +20,12 @@ fn desired_state(input: &HashMap<String, String>) -> (BTreeMap<String, ExtToolsD
     let mut broken = BTreeSet::new();
     for (key, raw) in input {
         let Some(id) = key.strip_prefix(EXT_TOOLS_DESIRED_PREFIX) else { continue };
-        match serde_json::from_str(raw) {
+        match ExtToolsDesired::parse(id, raw) {
             Ok(record) => {
                 desired.insert(id.to_string(), record);
             }
             Err(err) => {
-                warn!("ext_tools: {key} is invalid, its nodes keep what they have: {err}");
+                warn!("ext_tools: its nodes keep what they have: {err}");
                 broken.insert(id.to_string());
             }
         }
@@ -86,6 +86,7 @@ mod tests {
 
     fn desired(version: &str, enabled: bool) -> String {
         serde_json::to_string(&ExtToolsDesired {
+            schema: buckyos_api::EXT_TOOLS_DESIRED_SCHEMA.to_string(),
             app_id: "ext-core.buckyos.bns.did".to_string(),
             version: version.to_string(),
             pikg_digest: format!("sha256:{version}"),

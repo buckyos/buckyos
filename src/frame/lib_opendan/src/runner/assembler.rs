@@ -294,8 +294,6 @@ impl SessionAssembler for DefaultAssembler {
         let mut identity = String::new();
         if let Some(f) = &cfg.prompt.frozen {
             // Frozen with the session: the AgentRoot is not read again.
-            // `self_text` of sessions frozen before self.md was turned off
-            // is left out too.
             if !f.identity.role.trim().is_empty() {
                 identity.push_str(f.identity.role.trim());
                 identity.push_str("\n\n");
@@ -910,7 +908,7 @@ impl SessionAssembler for BehaviorAssembler {
             let name = cfg.prompt.behavior.clone().unwrap_or_default();
             let behavior = frozen.behaviors.get(&name);
             let vars = json!({
-                "identity": { "role": frozen.identity.role, "self": frozen.identity.self_text, "i18n": frozen.identity.i18n },
+                "identity": { "role": frozen.identity.role, "i18n": frozen.identity.i18n },
                 "behavior": {
                     "name": name,
                     "objective": behavior.map(|b| b.meta.objective.clone()).unwrap_or_default(),

@@ -81,31 +81,31 @@ impl SessionDir {
         self.state_dir().join(name)
     }
 
+    /// A session file of another schema blocks the session: a pre-release
+    /// build wrote it.
+    fn read_opt<T: serde::de::DeserializeOwned>(&self, name: &str, schema: &str) -> Result<Option<T>> {
+        fsutil::read_schema_json_opt(&self.file(name), schema, |m| OpenDanError::blocked(m, None))
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&self, name: &str, schema: &str) -> Result<T> {
+        self.read_opt(name, schema)?
+            .ok_or_else(|| OpenDanError::NotFound(self.file(name).display().to_string()))
+    }
+
     pub fn config(&self) -> Result<SessionConfig> {
-        fsutil::read_json(&self.file(SESSION_CONFIG_FILE))
+        self.read(SESSION_CONFIG_FILE, SESSION_CONFIG_SCHEMA)
     }
 
     pub fn state(&self) -> Result<SessionState> {
-        fsutil::read_json(&self.file(STATE_FILE))
+        self.read(STATE_FILE, SESSION_STATE_SCHEMA)
     }
 
     pub fn summary_opt(&self) -> Result<Option<SessionSummary>> {
-        fsutil::read_json_opt(&self.file(SUMMARY_FILE))
+        self.read_opt(SUMMARY_FILE, SESSION_SUMMARY_SCHEMA)
     }
 
     pub fn binding_opt(&self) -> Result<Option<Binding>> {
-        let value: Option<serde_json::Value> = fsutil::read_json_opt(&self.file(BINDING_FILE))?;
-        if value
-            .as_ref()
-            .is_some_and(|v| v["schema"] != crate::runtime::BINDING_SCHEMA)
-        {
-            return Err(OpenDanError::blocked("unsupported binding format", None));
-        }
-        let binding: Option<Binding> = value
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|e| OpenDanError::json(&self.file(BINDING_FILE), e.to_string()))?;
-        Ok(binding)
+        self.read_opt(BINDING_FILE, crate::runtime::BINDING_SCHEMA)
     }
 
     pub fn statistics(&self) -> Result<SessionStatic> {

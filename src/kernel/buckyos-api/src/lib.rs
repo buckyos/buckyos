@@ -45,7 +45,6 @@ pub mod workflow_dsl;
 pub mod workflow_runtime;
 mod workflow_service;
 pub mod workflow_types;
-mod zone_gateway;
 
 pub mod agent_daemon;
 pub use agent_daemon::*;
@@ -63,6 +62,7 @@ mod app_availability;
 mod app_doc;
 pub mod local_models;
 pub use local_models::*;
+pub mod nfs_filedb;
 pub mod object_extensions;
 pub mod owner_record_ref;
 pub mod owner_resource;
@@ -158,7 +158,6 @@ pub use workflow_dsl::*;
 pub use workflow_runtime::*;
 pub use workflow_service::*;
 pub use workflow_types::*;
-pub use zone_gateway::*;
 
 pub use app_mgr::*;
 pub use gateway_control::*;

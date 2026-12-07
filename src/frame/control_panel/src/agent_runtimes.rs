@@ -31,7 +31,7 @@ use name_lib::DeviceInfo;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::agent_mgr::{get_value, reason, AgentKv, ZoneKv};
+use crate::agent_mgr::{get_value, load_agent_settings, reason, AgentKv, ZoneKv};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 
 /// Runtime id of a device joined by daemon URL: `exec-<executor_id>`.
@@ -180,17 +180,17 @@ pub(crate) async fn runtime_directory(kv: &dyn AgentKv, owner: &str) -> Result<V
 }
 
 /// The runtime settings of every Agent of `owner`.
-pub(crate) async fn assignments(kv: &dyn AgentKv, owner: &str) -> Vec<(AgentId, AgentSettings)> {
+pub(crate) async fn assignments(kv: &dyn AgentKv, owner: &str) -> Result<Vec<(AgentId, AgentSettings)>, RPCErrors> {
     let mut out = Vec::new();
     for entry in kv.list(&format!("users/{owner}/agents")).await.unwrap_or_default() {
         let Ok(agent_id) = AgentId::parse(&entry) else {
             continue;
         };
-        if let Some(settings) = get_value::<AgentSettings>(kv, &agent_settings_key(owner, &agent_id)).await {
+        if let Some(settings) = load_agent_settings(kv, owner, &agent_id).await? {
             out.push((agent_id, settings));
         }
     }
-    out
+    Ok(out)
 }
 
 /// The Agent that has the device `executor_id` switched on (a device is
@@ -334,7 +334,7 @@ pub(crate) async fn apply_update(
                     })?;
                     if let Some(executor_id) = &offer.executor_id {
                         if others.is_none() {
-                            others = Some(assignments(kv, owner).await.into_iter().filter(|(other, _)| Some(other) != agent).collect());
+                            others = Some(assignments(kv, owner).await?.into_iter().filter(|(other, _)| Some(other) != agent).collect());
                         }
                         if let Some(user) = device_user(others.as_deref().unwrap_or_default(), executor_id) {
                             return Err(reason(
@@ -374,7 +374,7 @@ pub(crate) async fn apply_update(
 /// its owner (their records of it are kept as history by the Agent).
 pub(crate) async fn unassign_device(kv: &dyn AgentKv, owner: &str, executor_id: &str) -> Result<Vec<AgentId>, RPCErrors> {
     let mut changed = Vec::new();
-    for (agent_id, mut settings) in assignments(kv, owner).await {
+    for (agent_id, mut settings) in assignments(kv, owner).await? {
         let ids: Vec<String> = settings
             .runtimes
             .iter()
@@ -619,7 +619,7 @@ impl ControlPanelServer {
         let kv = ZoneKv::connect().await?;
         let owner = principal.owner_user_id.clone();
         let offers = runtime_directory(&kv, &owner).await?;
-        let assigned = assignments(&kv, &owner).await;
+        let assigned = assignments(&kv, &owner).await?;
         let online = self.agent_daemon.online_ids().await;
         let containers = container_available(&kv).await;
         let view = catalog_view(&offers, &assigned, &|id| online.contains(id), containers);
@@ -645,8 +645,8 @@ impl ControlPanelServer {
         let owner = principal.owner_user_id.clone();
         let kv = ZoneKv::connect().await?;
         let key = agent_settings_key(&owner, &agent_id);
-        let mut settings = get_value::<AgentSettings>(&kv, &key)
-            .await
+        let mut settings = load_agent_settings(&kv, &owner, &agent_id)
+            .await?
             .ok_or_else(|| reason("agent_not_found", &agent_id))?;
         if !settings.runtimes.contains_key(&runtime_id) {
             return Err(reason("runtime_not_assigned", format!("runtime `{runtime_id}` is not assigned to this Agent")));

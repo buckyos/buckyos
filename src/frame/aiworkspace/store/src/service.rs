@@ -5,7 +5,7 @@ use crate::export::{load_workspace, open_package, LoadSpec};
 use crate::objects::ObjectStore;
 use crate::urlsource::SourceRegistry;
 use crate::docdb::db_err;
-use crate::workspace::{random_id, system_clock, Caller, Clock, FailPoint, Workspace};
+use crate::workspace::{random_id, require_workspace_storage, system_clock, Caller, Clock, FailPoint, Workspace};
 use aiworkspace_core::value::format_utc_ms;
 use rusqlite::{Connection, OptionalExtension};
 use aiworkspace_core::access::Cap;
@@ -125,8 +125,21 @@ impl Service {
     /// idempotency record when they are next read.
     fn mark_interrupted_runs(&self) -> WsResult<()> {
         for id in self.workspace_ids()? {
-            let path = self.ws_dir(&id).join("local.sqlite");
-            let Ok(local) = Connection::open(&path) else { continue };
+            let dir = self.ws_dir(&id);
+            let opened = (|| {
+                let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+                let doc = Connection::open_with_flags(dir.join("doc.sqlite"), flags).map_err(db_err)?;
+                let local = Connection::open_with_flags(dir.join("local.sqlite"), flags).map_err(db_err)?;
+                require_workspace_storage(&doc, &local)?;
+                Ok::<_, WsError>(local)
+            })();
+            let local = match opened {
+                Ok(local) => local,
+                Err(e) => {
+                    log::error!("workspace {id}: {e}");
+                    continue;
+                }
+            };
             let states = crate::wish::runs::active_states_sql().replace("'applying'", "''");
             let mut st = local.prepare(&format!("SELECT run_id, result_json FROM runs WHERE state IN ({states})")).map_err(db_err)?;
             let rows: Vec<(String, Option<String>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
@@ -149,7 +162,7 @@ impl Service {
         let now = (self.clock)();
         let (mut workspaces, mut staged, mut history) = (0, 0, 0);
         for id in self.workspace_ids()? {
-            let Ok(handle) = self.workspace(&id) else { continue };
+            let Some(handle) = self.listed_workspace(&id) else { continue };
             let released = handle.lock().unwrap().release_expired()?;
             staged += released["staged"].as_u64().unwrap_or(0);
             history += released["history"].as_u64().unwrap_or(0);
@@ -179,7 +192,14 @@ impl Service {
     /// Unbind what a folder that goes for good (trash, a show clone, a failed import) holds under its own key
     /// prefix, except what the live Workspace of the same id still holds.
     pub(crate) fn release_folder(&self, dir: &Path) -> WsResult<()> {
-        let Ok(folder) = Workspace::open(dir, self.objects.clone(), self.clock.clone()) else { return Ok(()) };
+        let folder = match Workspace::open(dir, self.objects.clone(), self.clock.clone()) {
+            Ok(folder) => folder,
+            Err(e) if e.code == Code::NotFound => return Ok(()),
+            Err(e) => {
+                log::error!("release bindings of {}: {e}", dir.display());
+                return Ok(());
+            }
+        };
         let held = folder.held_keys()?;
         let live = match self.ws_dir(&folder.workspace_id) {
             path if path != dir && path.exists() => self.workspace(&folder.workspace_id)?.lock().unwrap().held_keys()?,
@@ -252,6 +272,11 @@ impl Service {
         let handle = Arc::new(Mutex::new(ws));
         open.insert(id.to_string(), handle.clone());
         Ok(handle)
+    }
+
+    /// A Workspace of a pass over every folder: one that does not open is logged and passed over.
+    fn listed_workspace(&self, id: &str) -> Option<WsHandle> {
+        self.workspace(id).map_err(|e| log::error!("workspace {id}: {e}")).ok()
     }
 
     /// Release the writer of an idle Workspace (its WAL is checkpointed on close).
@@ -416,7 +441,7 @@ impl Service {
     pub fn dynamic_subjects(&self) -> WsResult<Vec<String>> {
         let mut out = std::collections::BTreeSet::new();
         for name in self.workspace_ids()? {
-            let Ok(handle) = self.workspace(&name) else { continue };
+            let Some(handle) = self.listed_workspace(&name) else { continue };
             out.extend(handle.lock().unwrap().dynamic_subjects()?);
         }
         Ok(out.into_iter().collect())
@@ -436,7 +461,7 @@ impl Service {
             *live.entry(s.source_workspace_id).or_default() += 1;
         }
         for name in self.workspace_ids()? {
-            let Ok(handle) = self.workspace(&name) else { continue };
+            let Some(handle) = self.listed_workspace(&name) else { continue };
             let ws = handle.lock().unwrap();
             // a show clone belongs to its stage only (third phase §8.3)
             if ws.purpose().is_some() {

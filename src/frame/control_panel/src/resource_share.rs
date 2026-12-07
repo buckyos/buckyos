@@ -4,9 +4,11 @@ use crate::federation::{NameServiceDirectory, ZoneDirectory};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use buckyos_api::{
     get_buckyos_api_runtime, invite_secret_digest, resource_share_acceptance_key,
-    resource_share_key, user_app_spec_key, valid_resource_share_id, AppInstanceId, AppServiceSpec,
-    AuthMethod, AuthTarget, ResourceShare, ResourceShareAcceptance, ShareAudience, ShareLevel,
-    TokenPrincipalKind,
+    resource_share_key, resource_share_pending_key, user_app_spec_key, valid_resource_share_id,
+    AppInstanceId, AppServiceSpec, AuthMethod, AuthTarget, ResourceShare,
+    ResourceShareAcceptance, ResourceShareRecipientEmail, ResourceShareRequestIndex,
+    ShareAudience, ShareLevel, TokenPrincipalKind, RESOURCE_SHARE_CALLBACKS_PREFIX,
+    RESOURCE_SHARE_RECIPIENTS_PREFIX, RESOURCE_SHARE_REQUESTS_PREFIX,
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
 use kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
@@ -15,9 +17,6 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
-
-const CALLBACK_PREFIX: &str = "services/control_panel/resource_share_callbacks";
-const REQUESTS_PREFIX: &str = "services/control_panel/resource_share_requests";
 
 fn denied(reason: &str) -> RPCErrors {
     RPCErrors::NoPermission(reason.into())
@@ -39,16 +38,9 @@ struct Issue {
     request_id: String,
     resource_id: String,
     audience: IssueAudience,
-    recipient_email: Option<RecipientEmail>,
+    recipient_email: Option<ResourceShareRecipientEmail>,
     callback_secret: String,
     return_path: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RecipientEmail {
-    source_id: String,
-    email: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -65,12 +57,6 @@ struct ResourceFacts {
     operations: Vec<String>,
     methods: buckyos_api::EntryMethods,
     expires_at: Option<u64>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct RequestIndex {
-    invite_id: String,
-    digest: String,
 }
 
 fn issue_target(principal: &RpcAuthPrincipal) -> Result<AuthTarget, RPCErrors> {
@@ -331,7 +317,8 @@ async fn route_credential(kv: &dyn AgentKv, share: &ResourceShare) -> Result<Str
     {
         return Err(denied("share route changed"));
     }
-    let secret = read::<String>(kv, &format!("{CALLBACK_PREFIX}/{}", share.invite_id))
+    let key = format!("{RESOURCE_SHARE_CALLBACKS_PREFIX}/{}", share.invite_id);
+    let secret = read::<String>(kv, &key)
         .await?
         .ok_or_else(|| denied("invitation unavailable"))?;
     Ok(secret)
@@ -476,7 +463,7 @@ impl ControlPanelServer {
         let runtime = get_buckyos_api_runtime()?;
         let host = Self::sso_zone_host(runtime)?;
         let key = format!(
-            "{REQUESTS_PREFIX}/{}",
+            "{RESOURCE_SHARE_REQUESTS_PREFIX}/{}",
             invite_secret_digest(&json!([target, p.request_id]).to_string())
         );
         let digest = invite_secret_digest(
@@ -498,7 +485,7 @@ impl ControlPanelServer {
                 req.seq,
             )
         };
-        let replay = |index: RequestIndex| {
+        let replay = |index: ResourceShareRequestIndex| {
             if index.digest == digest {
                 Ok(reply(&index.invite_id))
             } else {
@@ -534,13 +521,13 @@ impl ControlPanelServer {
                 KVAction::Create(json!(share).to_string()),
             ),
             (
-                format!("{CALLBACK_PREFIX}/{id}"),
+                format!("{RESOURCE_SHARE_CALLBACKS_PREFIX}/{id}"),
                 KVAction::Create(json!(p.callback_secret).to_string()),
             ),
             (
                 key.clone(),
                 KVAction::Create(
-                    json!(RequestIndex {
+                    json!(ResourceShareRequestIndex {
                         invite_id: id.clone(),
                         digest: digest.clone()
                     })
@@ -550,7 +537,7 @@ impl ControlPanelServer {
         ]);
         if let Some(email) = &p.recipient_email {
             actions.insert(
-                format!("services/control_panel/resource_share_recipients/{id}"),
+                format!("{RESOURCE_SHARE_RECIPIENTS_PREFIX}/{id}"),
                 KVAction::Create(json!(email).to_string()),
             );
         }
@@ -626,11 +613,7 @@ async fn accept_registered_share(
         }
         return Ok(());
     }
-    let pending_key = format!(
-        "services/control_panel/resource_share_pending/{}/{}",
-        share.invite_id,
-        invite_secret_digest(did)
-    );
+    let pending_key = resource_share_pending_key(&share.invite_id, did);
     let pending = read::<ResourceShareAcceptance>(kv, &pending_key).await?;
     if let Some(grant) = pending.as_ref() {
         if grant.invite_id != share.invite_id
@@ -823,11 +806,7 @@ mod tests {
         };
         let kv = MemKv::default();
         let acceptance_key = resource_share_acceptance_key(&share.invite_id, DID);
-        let pending_key = format!(
-            "services/control_panel/resource_share_pending/{}/{}",
-            share.invite_id,
-            invite_secret_digest(DID)
-        );
+        let pending_key = resource_share_pending_key(&share.invite_id, DID);
         let grant = ResourceShareAcceptance {
             invite_id: share.invite_id.clone(),
             did: DID.into(),

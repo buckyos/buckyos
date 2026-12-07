@@ -65,7 +65,7 @@ Workspace 改造新增稳定 ID、Agent State 登记和不可变执行快照；�
 
 ## 4. 版本规则
 
-- 各 JSON 文件带 `schema` 字段（`opendan.<name>/<major>`）。读者遇到不认识的主版本必须拒绝（恢复时返回 RecoveryBlocked），不得猜测。当前实现加载 session 时要求 `state.json` / `session_config.json` 的 schema 精确等于当前版本；更旧的主版本以 RecoveryBlocked 拒绝推进，投递返回 `session_readonly`：旧 Session 在显式迁移前只读（可查看、导出，不能 append 或 drive）。
+- 各 JSON 文件带 `schema` 字段（`opendan.<name>/<major>`）。读者遇到不认识的主版本必须拒绝（恢复时返回 RecoveryBlocked），不得猜测。当前实现读 session 的 `state.json` / `session_config.json` / `summary.json` / `binding.json` 时要求 schema 精确等于当前版本，不符以 RecoveryBlocked 拒绝（列表、历史、投递、drive 都一样），错误里提示数据不兼容、需要彻底卸载；Session 文件格式变化由 node_updater 转换，服务不自行升级。
 - 同一主版本内只做**加法**：新增字段都有默认值；读者必须容忍未知字段，写者必须保留自己不理解的宿主元数据（如快照的 `state.host`）。
 - 主版本升级是 breaking change（beta 2.2）：不提供 serde 别名、不双读双写、不迁移旧目录；版本 1 的 session 与 run 只能保留现场，不能被版本 2 的 runner 推进。
 - 快照：`LLMContextState.snapshot_version` 当前为 5（显式 report_end、报告产物与 JSON result）。`LLMContext::resume` 只接受当前版本，更旧或更新的快照都拒绝恢复（RecoveryBlocked）。

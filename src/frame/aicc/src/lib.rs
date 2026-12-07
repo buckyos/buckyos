@@ -29,3 +29,19 @@ pub async fn run_service() -> anyhow::Result<()> {
 pub fn validate_persisted_settings(key: &str, contents: &str) -> Result<(), String> {
     settings::validate_persisted(key, contents).map_err(|e| e.to_string())
 }
+
+/// The `aicc_schema_meta` version of the AICC database this build creates and reads.
+pub const STORAGE_SCHEMA_VERSION: i64 = storage::STORAGE_SCHEMA_VERSION;
+
+/// Validate one value of a JSON column in the AICC database:`aicc_execution_record.record_json`,
+/// `aicc_policy_definition.body_json`, `aicc_routing_layer.content_json`,
+/// `aicc_routing_group.content_json` or `aicc_price_entry.pricing_json`.
+pub fn validate_persisted_json(table: &str, column: &str, raw: &str) -> Result<(), String> {
+    storage::validate_persisted_json(table, column, raw)
+}
+
+/// Validate `etc/aicc/driver_metadata/local` (the directory itself) the way AICC loads it.
+/// A missing directory holds no metadata.
+pub fn validate_local_metadata_dir(dir: &std::path::Path) -> Result<(), String> {
+    settings::validate_local_metadata_dir(dir)
+}

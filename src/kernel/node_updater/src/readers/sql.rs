@@ -11,16 +11,6 @@ macro_rules! source_sql {
     };
 }
 
-#[derive(Deserialize)]
-struct Spec {
-    spec_config: Config,
-}
-#[derive(Deserialize)]
-struct Config {
-    #[serde(default)]
-    rdb_instances: BTreeMap<String, RdbInstanceConfig>,
-}
-
 type InstanceKey = (String, String);
 fn key(service: &str, id: &str) -> InstanceKey {
     (service.into(), id.into())
@@ -75,8 +65,12 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
             ["users", u, "apps", id, "spec"] => (Some(*u), *id),
             _ => continue,
         };
-        let config: Spec = serde_json::from_slice(v).map_err(|e| ctx.unsupported(name, e))?;
-        for (id, cfg) in &config.spec_config.rdb_instances {
+        let raw = std::str::from_utf8(v).map_err(|e| ctx.unsupported(name, e))?;
+        let instances: BTreeMap<String, RdbInstanceConfig> = parse_spec_rdb_instances(name, raw)
+            .map_err(|e| ctx.unsupported(name, e))?
+            .into_iter()
+            .collect();
+        for (id, cfg) in &instances {
             let paths = offline_rdb_paths(ctx.root, app, owner, id, cfg)
                 .map_err(|e| ctx.unsupported(format!("{name}/{id}"), e))?;
             let known = defaults.iter().find(|(service, instance, _)| {
@@ -416,19 +410,78 @@ pub(super) fn repo(ctx: &mut Context) -> Result<(), Failure> {
         &[REPO_SERVICE_RDB_SCHEMA_SQLITE],
     )
 }
+/// `check(key, value)` for every row of `sql`, which selects two text columns.
+fn json_rows(
+    ctx: &Context,
+    db: &Database,
+    sql: &str,
+    mut check: impl FnMut(&str, &str) -> Result<(), String>,
+) -> Result<(), Failure> {
+    let failed = |e: rusqlite::Error| ctx.error(db.src.display(), e);
+    let mut stmt = db.conn.prepare(sql).map_err(failed)?;
+    let mut rows = stmt.query([]).map_err(failed)?;
+    while let Some(row) = rows.next().map_err(failed)? {
+        let (key, value) = match (row.get_ref(0), row.get_ref(1)) {
+            (Ok(k), Ok(v)) => (k.as_str().ok(), v.as_str().ok()),
+            (Err(e), _) | (_, Err(e)) => return Err(failed(e)),
+        };
+        let (Some(key), Some(value)) = (key, value) else {
+            return Err(ctx.unsupported(db.src.display(), format!("{sql}: a value is not text")));
+        };
+        check(key, value).map_err(|e| ctx.unsupported(db.src.display(), e))?;
+    }
+    Ok(())
+}
+
 pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
-    rdb(
-        ctx,
-        "aicc",
-        AICC_USAGE_LOG_RDB_INSTANCE_ID,
-        10,
-        Some("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'"),
-        &[
-            source_sql!("frame/aicc/src/storage/schema.sql"),
-            source_sql!("frame/aicc/src/storage/policy.sql"),
-            source_sql!("frame/aicc/src/storage/voice.sql"),
-        ],
-    )
+    // In-flight execution records are resumed; finished ones are only shown.
+    const JSON: [(&str, &str, &str, &str); 5] = [
+        (
+            "aicc_execution_record",
+            "task_id",
+            "record_json",
+            " WHERE state IN ('submitted','queued','running')",
+        ),
+        ("aicc_policy_definition", "policy_id", "body_json", ""),
+        ("aicc_routing_layer", "subject", "content_json", ""),
+        ("aicc_routing_group", "group_id", "content_json", ""),
+        ("aicc_price_entry", "entry_key", "pricing_json", ""),
+    ];
+    let paths = ctx
+        .rdb
+        .remove(&key("aicc", AICC_USAGE_LOG_RDB_INSTANCE_ID))
+        .ok_or_else(|| ctx.error(AICC_USAGE_LOG_RDB_INSTANCE_ID, "unresolved registered instance"))?;
+    for path in paths {
+        let Some(db) = Database::copy(ctx, &path)? else {
+            continue;
+        };
+        let expected = reference(
+            ctx,
+            &[
+                source_sql!("frame/aicc/src/storage/schema.sql"),
+                source_sql!("frame/aicc/src/storage/policy.sql"),
+                source_sql!("frame/aicc/src/storage/voice.sql"),
+            ],
+        )?;
+        verify_schema(
+            ctx,
+            &db,
+            ::aicc::STORAGE_SCHEMA_VERSION,
+            Some("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'"),
+            &expected,
+        )?;
+        for (table, id, column, filter) in JSON {
+            json_rows(
+                ctx,
+                &db,
+                &format!("SELECT {id}, {column} FROM {table}{filter}"),
+                |id, raw| {
+                    ::aicc::validate_persisted_json(table, column, raw).map_err(|e| format!("{id}: {e}"))
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 pub(super) fn home(ctx: &mut Context) -> Result<(), Failure> {
     rdb(
@@ -475,11 +528,13 @@ pub(super) fn workflow(ctx: &mut Context) -> Result<(), Failure> {
     )
 }
 pub(super) fn filedb(ctx: &mut Context) -> Result<(), Failure> {
-    stores(
+    use nfs_filedb::*;
+    let path = ctx.root.join("data/.fsdb/filedb.sqlite");
+    let Some(db) = Database::copy(ctx, &path)? else {
+        return Ok(());
+    };
+    let expected = reference(
         ctx,
-        vec![ctx.root.join("data/.fsdb/filedb.sqlite")],
-        1,
-        None,
         &[
             source_sql!("frame/nfs_server/src/filedb.sql"),
             source_sql!("frame/nfs_server/src/share/share.sql"),
@@ -487,7 +542,18 @@ pub(super) fn filedb(ctx: &mut Context) -> Result<(), Failure> {
             source_sql!("frame/nfs_server/src/preview/preview.sql"),
             source_sql!("frame/nfs_server/src/archive/password.sql"),
         ],
-    )
+    )?;
+    verify_schema(ctx, &db, 1, None, &expected)?;
+    // nfs-server reads these keys of `kv` and no other.
+    json_rows(ctx, &db, "SELECT k, v FROM kv", |k, v| {
+        match k {
+            NFS_KV_MOUNTS => NfsMountTable::parse(v).map(drop),
+            NFS_KV_SHARE_TOKEN_SECRET | NFS_KV_HANDLE_KEY => parse_nfs_kv_key(k, v).map(drop),
+            NFS_KV_ACL_DEFAULTS_SEEDED => check_nfs_kv_acl_defaults_seeded(v),
+            _ => Ok(()),
+        }
+        .map_err(|e| format!("kv {k}: {e}"))
+    })
 }
 pub(super) fn copy_jobs(ctx: &mut Context) -> Result<(), Failure> {
     stores(
@@ -519,7 +585,6 @@ pub(super) fn index(ctx: &mut Context) -> Result<(), Failure> {
 struct NamedConfig {
     #[serde(default = "one")]
     epoch: u64,
-    #[serde(alias = "targets")]
     stores: Vec<Store>,
 }
 #[derive(Deserialize)]
@@ -534,7 +599,6 @@ struct Store {
     enabled: bool,
     #[serde(default)]
     readonly: bool,
-    #[serde(alias = "base_dir", alias = "root_path", alias = "store_path")]
     path: PathBuf,
 }
 fn one() -> u64 {
@@ -548,7 +612,6 @@ fn enabled() -> bool {
 }
 #[derive(Deserialize)]
 struct FsDaemonConfig {
-    #[serde(alias = "meta_db_path", alias = "fs_meta_path")]
     fs_meta_db_path: Option<PathBuf>,
 }
 
@@ -702,6 +765,7 @@ pub(super) fn named(ctx: &mut Context) -> Result<(), Failure> {
                 expected =
                     Some(layout(&conn).map_err(|e| ctx.error("Named Store target schema", e))?);
             }
+            verify_schema(ctx, &db, 0, None, expected.as_ref().unwrap())?;
             if !ctx.editor.records.is_empty() {
                 // Reading a NamedObject can update LRU state. Give the content
                 // reader a disposable metadata DB distinct from the apply plan.
@@ -740,7 +804,7 @@ fn check_workspace_layout<'a>(
 }
 
 pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_ADDED_DDL, LOCAL_DDL};
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
     let data = ctx.root.join("data/aiworkspace");
     stores(
         ctx,
@@ -797,23 +861,9 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
             ctx,
             &doc,
             &[DOC_DDL],
-            &[
-                ("session_events", aiworkspace_store::session::EVENTS_DDL),
-                (
-                    "table_records_created",
-                    aiworkspace_store::schema::RECORD_ORDER_INDEX,
-                ),
-            ],
+            &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
         )?;
-        check_workspace_layout(
-            ctx,
-            &local,
-            &[LOCAL_DDL, LOCAL_ADDED_DDL],
-            &[(
-                "registered_entries",
-                aiworkspace_store::entries::REGISTERED_ENTRIES_DDL,
-            )],
-        )?;
+        check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
     }
     Ok(())
 }

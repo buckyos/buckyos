@@ -436,7 +436,7 @@ async fn unsupported_snapshot_version_blocks_recovery_and_keeps_everything() {
     std::fs::write(&snap_path, serde_json::to_vec(&v).unwrap()).unwrap();
     let llm = script("simple_tool");
     match drive(&sd, &env.deps(llm.clone()), StopWhen::Finished).await {
-        DriveResult::RecoveryBlocked(b) => assert!(b.reason.contains("not supported"), "{b:?}"),
+        DriveResult::RecoveryBlocked(b) => assert!(b.reason.contains("format version 99") && b.reason.contains(libopendan::error::PRE_RELEASE_DATA_HINT), "{b:?}"),
         r => panic!("{r:?}"),
     }
     assert_eq!(llm.count(), 0, "no inference");

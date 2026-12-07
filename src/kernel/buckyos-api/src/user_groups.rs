@@ -47,6 +47,7 @@ pub fn validate_user_group_id(group_id: &str) -> Result<(), RPCErrors> {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct UserGroup {
     pub group_id: String,
     pub name: String,
@@ -131,12 +132,41 @@ impl ContactProjectionRule {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ContactProjectionConfig {
     pub rules: Vec<ContactProjectionRule>,
     #[serde(default)]
     pub updated_by: String,
     #[serde(default)]
     pub updated_at: u64,
+}
+
+/// The group stored at `system/user_groups/<group_id>`.
+pub fn decode_user_group(group_id: &str, raw: &str) -> Result<UserGroup, String> {
+    let key = user_group_config_key(group_id);
+    validate_user_group_id(group_id).map_err(|error| format!("{key}: {error}"))?;
+    let group: UserGroup = serde_json::from_str(raw).map_err(|error| {
+        crate::completed_install::pre_release_data(
+            &key,
+            format!("an unknown layout ({error})"),
+            "a UserGroup",
+        )
+    })?;
+    if group.group_id != group_id {
+        return Err(format!("{key} holds group `{}`", group.group_id));
+    }
+    Ok(group)
+}
+
+/// The rules stored at `system/user_groups/_projections`.
+pub fn decode_contact_projection_config(raw: &str) -> Result<ContactProjectionConfig, String> {
+    serde_json::from_str(raw).map_err(|error| {
+        crate::completed_install::pre_release_data(
+            CONTACT_PROJECTIONS_CONFIG_KEY,
+            format!("an unknown layout ({error})"),
+            "a ContactProjectionConfig",
+        )
+    })
 }
 
 /// Used while `system/user_groups/_projections` does not exist: Admin and User
@@ -251,6 +281,38 @@ mod tests {
             groups: groups.iter().map(|group| group.to_string()).collect(),
             password_state: crate::PasswordState::Set,
         }
+    }
+
+    #[test]
+    fn stored_groups_and_rules_are_read_strictly() {
+        let group = UserGroup {
+            group_id: "staff".to_string(),
+            name: "Staff".to_string(),
+            description: None,
+            updated_by: "admin".to_string(),
+            created_at: 1,
+            updated_at: 2,
+        };
+        let raw = serde_json::to_string(&group).unwrap();
+        assert_eq!(decode_user_group("staff", &raw).unwrap(), group);
+        assert!(decode_user_group("other", &raw).is_err());
+        assert!(decode_user_group("_projections", &raw).is_err());
+        let mut extra = serde_json::to_value(&group).unwrap();
+        extra["policy"] = serde_json::json!("p, group:staff, obj://config/*, read");
+        let error = decode_user_group("staff", &extra.to_string()).unwrap_err();
+        assert!(error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+
+        let config = ContactProjectionConfig {
+            rules: default_contact_projection_rules(),
+            updated_by: "admin".to_string(),
+            updated_at: 3,
+        };
+        let raw = serde_json::to_string(&config).unwrap();
+        assert_eq!(decode_contact_projection_config(&raw).unwrap(), config);
+        let mut extra = serde_json::to_value(&config).unwrap();
+        extra["version"] = serde_json::json!(1);
+        let error = decode_contact_projection_config(&extra.to_string()).unwrap_err();
+        assert!(error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
     }
 
     #[test]

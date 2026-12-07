@@ -31,18 +31,6 @@ impl Session {
     pub(super) fn load(dir: SessionDir) -> Result<Self> {
         let config = dir.config()?;
         let state = dir.state()?;
-        if state.schema != SESSION_STATE_SCHEMA {
-            return Err(OpenDanError::blocked(
-                format!("unsupported state.json schema `{}`", state.schema),
-                None,
-            ));
-        }
-        if config.schema != SESSION_CONFIG_SCHEMA {
-            return Err(OpenDanError::blocked(
-                format!("unsupported session_config.json schema `{}`", config.schema),
-                None,
-            ));
-        }
         let next_seq = state.worklog.committed_seq + 1;
         let worklog_end = state.worklog.committed_bytes;
         Ok(Self {

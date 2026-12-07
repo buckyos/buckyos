@@ -66,9 +66,6 @@ pub enum OpenDanError {
     /// session; retry later.
     #[error("input queue of session {session_id} is missing (queue_missing); its driver recreates it, retry later")]
     QueueMissing { session_id: String },
-    /// A session of an older protocol version: read-only until migrated.
-    #[error("session {session_id} is read-only: {reason}")]
-    SessionReadonly { session_id: String, reason: String },
     #[error("runtime mismatch: session is bound to {bound}, runner provides {provided}")]
     RuntimeMismatch { bound: String, provided: String },
     #[error("workspace binding invalid: {0}")]
@@ -112,6 +109,8 @@ pub enum OpenDanError {
 
 pub type Result<T> = std::result::Result<T, OpenDanError>;
 
+pub use buckyos_api::completed_install::{pre_release_data as pre_release_message, PRE_RELEASE_DATA_HINT};
+
 impl OpenDanError {
     pub fn io(path: impl AsRef<std::path::Path>, source: std::io::Error) -> Self {
         OpenDanError::Io {
@@ -125,6 +124,11 @@ impl OpenDanError {
             path: path.as_ref().display().to_string(),
             reason: reason.to_string(),
         }
+    }
+
+    /// Persisted data in a format of a pre-release build.
+    pub fn pre_release(area: impl std::fmt::Display, found: impl std::fmt::Display, expected: impl std::fmt::Display) -> Self {
+        OpenDanError::Other(pre_release_message(area, found, expected))
     }
 
     pub fn blocked(reason: impl Into<String>, run_id: Option<&str>) -> Self {
@@ -151,7 +155,6 @@ impl OpenDanError {
             OpenDanError::SessionFinished(_) => "session_finished",
             OpenDanError::InputFull { .. } => "input_full",
             OpenDanError::QueueMissing { .. } => "queue_missing",
-            OpenDanError::SessionReadonly { .. } => "session_readonly",
             OpenDanError::RuntimeMismatch { .. } => "runtime_mismatch",
             OpenDanError::Bind(_) => "bind_failed",
             OpenDanError::WorkspaceBindingInvalid(_) => "workspace_binding_invalid",

@@ -22,7 +22,7 @@ use crate::zone_route_builder::{
 use buckyos_api::{
     app_availability_policy_key, get_buckyos_api_runtime, zone_document_hostname, AppAvailabilityPolicy, AppId, AppInstanceId, AppRegistry,
     AppServiceSpec, AvailabilityEffect, DomainHosting, DomainHostingMode, KernelServiceSpec, NodeConfig,
-    SchedulerRefreshRbacResponse, ServiceInstanceReportInfo, ServiceState, SystemConfigClient,
+    ProductProfile, PRODUCT_PROFILE_KEY, SchedulerRefreshRbacResponse, ServiceInstanceReportInfo, ServiceState, SystemConfigClient,
     UserSettings, UserState, UserType as ApiUserType, ZoneConfig, ZoneGatewaySettings,
     validate_user_group_id, USER_GROUPS_CONFIG_PREFIX, USER_GROUP_REF_PREFIX, APP_REGISTRY_KEY, CONTROL_PANEL_SERVICE_PORT, DOMAIN_HOSTING_KEY, NFS_SERVER_SERVICE_NAME,
 };
@@ -178,7 +178,7 @@ fn node_model_runtime(
             return None;
         }
     };
-    let settings = match settings.map(|raw| serde_json::from_str::<buckyos_api::ModelRuntimeSettings>(raw)) {
+    let settings = match settings.map(|raw| buckyos_api::ModelRuntimeSettings::parse(node_id, raw)) {
         None => None,
         Some(Ok(settings)) => Some(settings),
         Some(Err(error)) => {
@@ -576,10 +576,10 @@ pub(crate) fn schedule_action_to_tx_actions(
             match service_spec.spec_type {
                 ServiceSpecType::App => {
                     info!("will uninstance app service: {}", instance.spec_id);
-                    let removal = instance
-                        .replica_key
-                        .app_instance_id()
-                        .and_then(|id| crate::app::app_removal_request(id, input_config));
+                    let removal = match instance.replica_key.app_instance_id() {
+                        Some(id) => crate::app::app_removal_request(id, input_config)?,
+                        None => None,
+                    };
                     let uninstance_action = uninstance_app_service(&instance, removal.as_ref())?;
                     result.extend(uninstance_action);
                 }
@@ -803,20 +803,15 @@ pub fn get_zone_config(input_system_config: &HashMap<String, String>) -> Result<
 pub fn get_zone_gateway_settings(
     input_system_config: &HashMap<String, String>,
 ) -> Result<ZoneGatewaySettings> {
-    let key = "services/gateway/settings";
-    let zone_gateway_settings = input_system_config.get(key);
-    if zone_gateway_settings.is_none() {
-        warn!("zone_gateway_settings not found, use default");
-        return Ok(ZoneGatewaySettings::default());
-    }
-    let zone_gateway_settings = zone_gateway_settings.unwrap();
-    info!("zone_gateway_settings: {}", zone_gateway_settings);
-    let zone_gateway_settings: ZoneGatewaySettings =
-        serde_json::from_str(zone_gateway_settings.as_str()).map_err(|e| {
-            error!("serde_json::from_str failed: {:?}", e);
-            e
-        })?;
-    Ok(zone_gateway_settings)
+    let key = buckyos_api::ZONE_GATEWAY_SETTINGS_KEY;
+    let raw = input_system_config.get(key).ok_or_else(|| {
+        anyhow::anyhow!(buckyos_api::completed_install::pre_release_data(
+            key,
+            "no settings",
+            "the settings the scheduler writes at boot"
+        ))
+    })?;
+    ZoneGatewaySettings::parse(raw).map_err(anyhow::Error::msg)
 }
 
 pub fn get_web_app_list(
@@ -2150,11 +2145,16 @@ fn validate_beta22_app_state(input: &HashMap<String, String>) -> Result<()> {
         // every AI Workspace's own origin folds onto this entry (`aiws-<id>.<zone>`)
         "aiws".to_string(),
     ]);
-    if let Some(raw) = input.get("services/gateway/settings") {
-        let settings: ZoneGatewaySettings = serde_json::from_str(raw)?;
+    if let Some(raw) = input.get(buckyos_api::ZONE_GATEWAY_SETTINGS_KEY) {
+        let settings = ZoneGatewaySettings::parse(raw).map_err(anyhow::Error::msg)?;
         reserved.extend(settings.shortcuts.keys().cloned());
     }
     registry.validate(&reserved).map_err(anyhow::Error::msg)?;
+    ProductProfile::from_system_config(input).map_err(|error| {
+        anyhow::anyhow!(
+            "{PRODUCT_PROFILE_KEY} is unreadable, waiting for control-panel to republish it: {error}"
+        )
+    })?;
 
     for (path, raw) in input {
         let parts = path.split('/').collect::<Vec<_>>();
@@ -2647,6 +2647,23 @@ mod beta22_state_tests {
     }
 
     #[test]
+    fn an_unreadable_product_skips_the_round() {
+        let mut input = HashMap::from([(
+            APP_REGISTRY_KEY.to_string(),
+            serde_json::to_string(&AppRegistry::default()).unwrap(),
+        )]);
+        validate_beta22_app_state(&input).unwrap();
+        input.insert(PRODUCT_PROFILE_KEY.to_string(), "{\"edition\":\"lite\"}".to_string());
+        let error = validate_beta22_app_state(&input).unwrap_err();
+        assert!(error.to_string().contains(PRODUCT_PROFILE_KEY));
+        input.insert(
+            PRODUCT_PROFILE_KEY.to_string(),
+            serde_json::to_string(&ProductProfile::full()).unwrap(),
+        );
+        validate_beta22_app_state(&input).unwrap();
+    }
+
+    #[test]
     fn unknown_registry_schema_fails_closed() {
         let mut registry = AppRegistry::default();
         registry.schema_version += 1;
@@ -2854,6 +2871,28 @@ mod content_registry_tests {
     }
 }
 
+#[cfg(test)]
+mod schedule_snapshot_tests {
+    use super::*;
+    use crate::model_pass_test::zone_input;
+
+    #[tokio::test]
+    async fn an_unreadable_snapshot_is_discarded_and_rewritten() {
+        let mut input = zone_input(&[("ood1", "ood", true)]);
+        let fresh = build_schedule_plan(&input, false).await.unwrap();
+        assert!(fresh.need_persist_snapshot);
+
+        input.insert("system/scheduler/snapshot".to_string(), "{\"nodes\":7}".to_string());
+        assert!(load_schedule_snapshot(&input).is_none());
+        let plan = build_schedule_plan(&input, false).await.unwrap();
+        assert!(plan.need_persist_snapshot);
+        assert_eq!(plan.tx_actions.keys().collect::<BTreeSet<_>>(), fresh.tx_actions.keys().collect::<BTreeSet<_>>());
+
+        input.insert("system/scheduler/snapshot".to_string(), serde_json::to_string(&plan.schedule_snapshot).unwrap());
+        assert!(load_schedule_snapshot(&input).is_some());
+    }
+}
+
 fn is_model_action(action: &SchedulerAction, scheduler_ctx: &NodeScheduler) -> bool {
     let spec_id = match action {
         SchedulerAction::InstanceReplica(instance) => instance.spec_id.clone(),
@@ -2869,19 +2908,25 @@ fn generic_specs(specs: &HashMap<String, ServiceSpec>) -> HashMap<&String, Servi
     specs.iter().map(|(id, spec)| (id, spec.generic_part())).collect()
 }
 
+pub(crate) fn load_schedule_snapshot(
+    input_system_config: &HashMap<String, String>,
+) -> Option<NodeScheduler> {
+    let snapshot_str = input_system_config.get("system/scheduler/snapshot")?;
+    match serde_json::from_str::<NodeScheduler>(snapshot_str) {
+        Ok(snapshot) => Some(snapshot),
+        Err(err) => {
+            warn!("discarding unreadable system/scheduler/snapshot, rescheduling from specs: {err}");
+            None
+        }
+    }
+}
+
 pub(crate) async fn build_schedule_plan(
     input_system_config: &HashMap<String, String>,
     is_boot: bool,
 ) -> Result<SchedulePlan> {
     let (mut scheduler_ctx, device_list) = create_scheduler_by_system_config(input_system_config)?;
-    let last_schedule_snapshot =
-        if let Some(snapshot_str) = input_system_config.get("system/scheduler/snapshot") {
-            Some(serde_json::from_str::<NodeScheduler>(
-                snapshot_str.as_str(),
-            )?)
-        } else {
-            None
-        };
+    let last_schedule_snapshot = load_schedule_snapshot(input_system_config);
     info!(
         "build_schedule_plan: is_boot={} nodes={} specs={} instances={} last_snapshot_present={}",
         is_boot,

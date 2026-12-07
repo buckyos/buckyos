@@ -30,6 +30,7 @@
 
 "services/gateway/settings" = """
 {
+  "schema": "buckyos.gateway.settings.v1",
   "shortcuts": {
     "_": {"type": "system", "service_id": "control-panel"}
   }

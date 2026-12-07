@@ -495,3 +495,77 @@ fn v03_structure_and_limits() {
         { "op": "entity.delete", "entity_id": "project-info", "expect": { "rev": life } }]));
     assert_eq!(ws.verify_refs().unwrap()["ok"], true);
 }
+
+fn layout(conn: &rusqlite::Connection) -> Vec<(String, String)> {
+    let mut st = conn.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// A new Workspace has its whole layout from creation, the record order index and the entry tables included;
+/// opening one never adds to it.
+#[test]
+fn a_new_workspace_has_its_whole_layout_from_creation() {
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
+    let env = env();
+    let id = env.svc.create_workspace(&alice(), "t", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let dir = env.svc.workspace(&id).unwrap().lock().unwrap().dir.clone();
+    env.svc.close(&id);
+    let reference = |ddl: &str| {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(ddl).unwrap();
+        layout(&conn)
+    };
+    let doc = rusqlite::Connection::open(dir.join("doc.sqlite")).unwrap();
+    let local = rusqlite::Connection::open(dir.join("local.sqlite")).unwrap();
+    assert_eq!(layout(&doc), reference(DOC_DDL));
+    assert_eq!(layout(&local), reference(LOCAL_DDL));
+    let names = |conn: &rusqlite::Connection| layout(conn).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert!(names(&doc).contains(&"table_records_created".to_string()));
+    assert!(names(&local).contains(&"registered_entries".to_string()) && names(&local).contains(&"entry_acceptances".to_string()));
+    doc.execute_batch("DROP INDEX table_records_created").unwrap();
+    local.execute_batch("DROP TABLE entry_acceptances").unwrap();
+    drop(env.svc.workspace(&id).unwrap());
+    env.svc.close(&id);
+    assert!(!names(&doc).contains(&"table_records_created".to_string()));
+    assert!(!names(&local).contains(&"entry_acceptances".to_string()));
+}
+
+/// Every Commit records its row delta in the same transaction: one without it was written before this release.
+#[test]
+fn a_commit_without_its_row_delta_is_refused() {
+    let env = env();
+    let id = project(&env);
+    let (epoch, dir) = {
+        let h = env.svc.workspace(&id).unwrap();
+        let ws = h.lock().unwrap();
+        (ws.epoch.clone(), ws.dir.clone())
+    };
+    env.svc.close(&id);
+    rusqlite::Connection::open(dir.join("doc.sqlite")).unwrap().execute("DELETE FROM commit_deltas WHERE seq = 1", []).unwrap();
+    let h = env.svc.workspace(&id).unwrap();
+    let ws = h.lock().unwrap();
+    assert!(ws.get_changes(&alice(), &epoch, 0, 100, false).is_ok());
+    assert!(ws.get_changes(&alice(), &epoch, 1, 100, true).is_ok());
+    let e = ws.get_changes(&alice(), &epoch, 0, 100, true).unwrap_err();
+    assert_eq!(e.code.as_str(), "UNSUPPORTED_VERSION");
+    assert!(e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
+}
+
+/// The control library reads only the version it creates: a library of format 1 is refused and left as it was.
+#[test]
+fn a_library_of_another_version_is_refused_and_left_alone() {
+    use aiworkspace_store::library::Library;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.sqlite");
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "CREATE TABLE library_packages (owner TEXT NOT NULL, pkg_id TEXT NOT NULL, version TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
+           mode TEXT NOT NULL, digest TEXT NOT NULL, manifest_json TEXT NOT NULL, installed_at INTEGER NOT NULL, PRIMARY KEY (owner, pkg_id));
+         INSERT INTO library_packages VALUES ('alice', 'acme.chart', '1.0.0', 'Chart', 'acme', 'installer', 'd', '{}', 1);
+         PRAGMA user_version = 1;",
+    ).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let clock: aiworkspace_store::workspace::Clock = std::sync::Arc::new(|| T0);
+    let e = Library::open(&path, objects(dir.path()), clock).err().unwrap();
+    assert!(e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

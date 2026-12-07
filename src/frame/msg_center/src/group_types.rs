@@ -21,6 +21,26 @@ pub fn revision() -> String {
 }
 pub const GROUP_NOTICE_INTENT: &str = "buckyos.group_invitation";
 
+pub const GROUP_RECORD_SCHEMA_VERSION: u32 = 1;
+
+/// The `schema_version` of a stored group record; any other version is refused.
+pub fn group_record_schema<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    match version {
+        GROUP_RECORD_SCHEMA_VERSION => Ok(version),
+        newer if newer > GROUP_RECORD_SCHEMA_VERSION => Err(serde::de::Error::custom(format!(
+            "group record schema_version {newer}; this build reads {GROUP_RECORD_SCHEMA_VERSION}"
+        ))),
+        older => Err(serde::de::Error::custom(buckyos_api::completed_install::pre_release_data(
+            "group record",
+            format!("schema_version {older}"),
+            GROUP_RECORD_SCHEMA_VERSION,
+        ))),
+    }
+}
+
 pub fn session_key(group: &DID, session: Option<&str>) -> Result<String> {
     MailboxAddress::new(group.clone(), session.map(str::to_owned))
         .map(|m| m.to_string())
@@ -724,13 +744,8 @@ pub struct MessageMeta {
     pub relation: Option<(MsgRelType, ObjId, Option<String>)>,
     pub redacted: bool,
     /// [`is_standard_text`], the only messages that count toward
-    /// `history_before_join`. Metadata stored before this field reads as
-    /// true; for it the kind and relation checks of `history_start` remain.
-    #[serde(default = "stored_before_text_check")]
+    /// `history_before_join`.
     pub standard_text: bool,
-}
-fn stored_before_text_check() -> bool {
-    true
 }
 /// A standard text message: a participant's post or reply whose content is
 /// plain or Markdown text, without attachments, a card or a voice note.
@@ -775,6 +790,7 @@ pub struct SavedOperation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GroupState {
+    #[serde(deserialize_with = "group_record_schema")]
     pub schema_version: u32,
     pub group_did: DID,
     pub controller: DID,
@@ -1013,8 +1029,6 @@ impl GroupState {
                     && m.group_seq < seq
                     && m.standard_text
                     && !m.redacted
-                    && matches!(m.kind, MsgObjKind::GroupMsg | MsgObjKind::Chat)
-                    && m.relation.as_ref().is_none_or(|(r, _, _)| *r == MsgRelType::Thread)
             })
             .map(|m| m.group_seq)
             .collect();

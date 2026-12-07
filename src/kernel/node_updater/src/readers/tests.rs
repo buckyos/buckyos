@@ -5,8 +5,7 @@ use system_config::sled_provider::SledStore;
 use tempfile::tempdir;
 
 fn current_system_config(path: &Path) -> sled::Db {
-    drop(SledStore::open(path).unwrap());
-    sled::open(path).unwrap()
+    super::ver0_system_config(path)
 }
 
 fn run(root: &Path, work: &Path) -> Result<Vec<Change>, Failure> {
@@ -20,6 +19,21 @@ fn database(root: &Path, path: &str, ddl: &str) -> Connection {
     db.execute_batch(ddl).unwrap();
     db
 }
+
+/// `boot/config` as the scheduler writes it at activation.
+fn zone_config() -> Vec<u8> {
+    let owner_key = serde_json::from_value(serde_json::json!({
+        "kty": "OKP", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }))
+    .unwrap();
+    let zone = name_lib::ZoneDocument::new(
+        name_lib::DID::new("web", "zone.example.org"),
+        name_lib::DID::new("bns", "alice"),
+        owner_key,
+    );
+    serde_json::to_vec(&ZoneConfig::new(serde_json::to_string(&zone).unwrap())).unwrap()
+}
+
 #[test]
 fn fresh_install_does_not_create_data_areas() {
     let root = tempdir().unwrap();
@@ -75,15 +89,15 @@ fn aicc_requires_the_ver0_version_and_its_whole_layout() {
     );
     db.execute("INSERT INTO aicc_schema_meta VALUES ('aicc',3,0)", [])
         .unwrap();
-    // Pre-release builds wrote 3 to 9 and upgraded them on open. None is a released format.
-    for version in [3, 5, 9, 11] {
+    // Pre-release builds wrote 3 to 10 and upgraded them on open. None is a released format.
+    for version in 3..=10 {
         db.execute("UPDATE aicc_schema_meta SET schema_version=?1", [version])
             .unwrap();
         let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
         assert!(err.unsupported && err.module == "aicc", "{err}");
-        assert!(err.reason.contains(&format!("actual schema {version}, target 10")), "{err}");
+        assert!(err.reason.contains(&format!("actual schema {version}, target 11")), "{err}");
     }
-    db.execute("UPDATE aicc_schema_meta SET schema_version=10", [])
+    db.execute("UPDATE aicc_schema_meta SET schema_version=?1", [::aicc::STORAGE_SCHEMA_VERSION])
         .unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
     assert!(err.unsupported && err.module == "aicc", "the policy tables are missing");
@@ -93,6 +107,30 @@ fn aicc_requires_the_ver0_version_and_its_whole_layout() {
     assert!(err.unsupported && err.module == "aicc", "the voice table is missing");
     db.execute_batch(include_str!("../../../../frame/aicc/src/storage/voice.sql"))
         .unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+
+    // The JSON AICC reads back is checked row by row. A finished execution is only
+    // listed, so its record is not.
+    db.execute_batch(
+        "INSERT INTO aicc_policy_definition VALUES ('p1','P','owner','{}',1,1,0,'owner');
+         INSERT INTO aicc_execution_record VALUES ('t','m','k','task1','fp','succeeded','{}',0,0);",
+    )
+    .unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    db.execute("UPDATE aicc_execution_record SET state='running'", []).unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aicc", "{err}");
+    assert!(err.reason.contains("task1") && err.reason.contains("record_json"), "{err}");
+    db.execute("DELETE FROM aicc_execution_record", []).unwrap();
+    for body in [r#"{"retired":true}"#, r#"{"limits":"all"}"#] {
+        db.execute("UPDATE aicc_policy_definition SET body_json=?1", [body]).unwrap();
+        let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+        assert!(err.unsupported && err.reason.contains("p1"), "{err}");
+    }
+    db.execute("UPDATE aicc_policy_definition SET body_json=x'7b7d'", []).unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.reason.contains("not text"), "{err}");
+    db.execute("DELETE FROM aicc_policy_definition", []).unwrap();
     assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
     db.execute("DELETE FROM aicc_schema_meta", []).unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
@@ -225,10 +263,10 @@ fn configuration_is_not_applied_if_later_storage_fails() {
     let root = tempdir().unwrap();
     let work = tempdir().unwrap();
     let path = root.path().join("local/system_config");
-    let signed = b"some.jwt.\x00opaque";
+    let signed = zone_config();
     {
         let db = current_system_config(&path);
-        db.insert(b"boot/config", signed).unwrap();
+        db.insert(b"boot/config", signed.as_slice()).unwrap();
         db.flush().unwrap();
     }
     let data = root.path().join("data/.fsdb/filedb.sqlite");
@@ -494,7 +532,7 @@ fn non_sqlite_declaration_fails_even_if_instance_was_never_created() {
         let db = current_system_config(&path);
         db.insert(
             b"services/example/spec",
-            &br#"{"spec_config":{"rdb_instances":{"mydb":{"backend":"postgres"}}}}"#[..],
+            &br#"{"spec_config":{"rdb_instances":{"mydb":{"backend":"postgres","version":1,"partitions":["user_data"]}}}}"#[..],
         )
         .unwrap();
         db.flush().unwrap();
@@ -506,7 +544,7 @@ fn non_sqlite_declaration_fails_even_if_instance_was_never_created() {
 
 #[test]
 fn workspaces_require_current_explicit_versions_for_both_databases() {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_ADDED_DDL, LOCAL_DDL};
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
     let root = tempdir().unwrap();
     let id = "ws_2611abcd";
     let dir = format!("data/aiworkspace/workspaces/{id}");
@@ -520,33 +558,38 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
             .unwrap();
     }
     let local = database(root.path(), &format!("{dir}/local.sqlite"), LOCAL_DDL);
-    local.execute_batch(LOCAL_ADDED_DDL).unwrap();
     let probe = || run(root.path(), tempdir().unwrap().path());
     assert!(probe().unwrap_err().unsupported);
     local.pragma_update(None, "user_version", 1).unwrap();
     assert!(probe().unwrap().is_empty());
     local
-        .execute_batch(aiworkspace_store::entries::REGISTERED_ENTRIES_DDL)
-        .unwrap();
-    local
         .execute_batch("INSERT INTO entry_acceptances VALUES ('share', 'member', 0, 1)")
         .unwrap();
     assert!(probe().unwrap().is_empty());
-    doc.execute_batch(aiworkspace_store::schema::RECORD_ORDER_INDEX)
-        .unwrap();
-    assert!(probe().unwrap().is_empty());
+    let created = |db: &Connection, name: &str| -> String {
+        db.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name=?1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let index = created(&doc, "table_records_created");
     doc.execute_batch("DROP INDEX table_records_created; CREATE INDEX table_records_created ON table_records(source_id)").unwrap();
     assert!(probe().unwrap_err().unsupported);
     doc.execute_batch("DROP INDEX table_records_created")
         .unwrap();
+    assert!(probe().unwrap_err().unsupported);
+    doc.execute_batch(&index).unwrap();
+    assert!(probe().unwrap().is_empty());
 
+    let registered = created(&local, "registered_entries");
     local
         .execute_batch("DROP TABLE registered_entries")
         .unwrap();
     assert!(probe().unwrap_err().unsupported);
-    local
-        .execute_batch(aiworkspace_store::entries::REGISTERED_ENTRIES_DDL)
-        .unwrap();
+    local.execute_batch(&registered).unwrap();
+    let acceptances = created(&local, "entry_acceptances");
     local
         .execute_batch("ALTER TABLE entry_acceptances ADD COLUMN extra TEXT")
         .unwrap();
@@ -563,9 +606,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     );
     local.execute_batch("DROP TABLE entry_acceptances").unwrap();
     assert!(probe().unwrap_err().unsupported);
-    local
-        .execute_batch(aiworkspace_store::entries::REGISTERED_ENTRIES_DDL)
-        .unwrap();
+    local.execute_batch(&acceptances).unwrap();
     assert!(probe().unwrap().is_empty());
     for old in ["5", "6", "8"] {
         doc.execute(
@@ -593,7 +634,7 @@ fn malformed_text_editor_data_aborts_after_verified_config_and_bucket_copies() {
     let sys = root.path().join("local/system_config");
     {
         let db = current_system_config(&sys);
-        db.insert(b"boot/config", b"signed text").unwrap();
+        db.insert(b"boot/config", zone_config()).unwrap();
         db.flush().unwrap();
     }
     let storage = root.path().join("storage");
@@ -694,7 +735,7 @@ fn service_specs_select_explicit_partition_connections_for_the_dispatcher() {
     let work = tempdir().unwrap();
     let id = TASK_DISPATCHER_RDB_INSTANCE_ID;
     let dir = root.path().join("local/system_config");
-    let spec = serde_json::json!({"spec_config":{"rdb_instances":{id:{"backend":"sqlite","connection":"sqlite:$partdata/custom.db?mode=rwc"}}}});
+    let spec = serde_json::json!({"spec_config":{"rdb_instances":{id:{"backend":"sqlite","version":TASK_DISPATCHER_RDB_SCHEMA_VERSION,"partitions":["user_data"],"connection":"sqlite:$partdata/custom.db?mode=rwc"}}}});
     {
         let config = current_system_config(&dir);
         config
@@ -1036,6 +1077,17 @@ fn registered_external_opendan_sessions_are_read_only() {
     cfg["schema"] = json!(SESSION_CONFIG_SCHEMA);
     write(SESSION_CONFIG_FILE, cfg);
 
+    // The session's TodoList, as the session's host writes it.
+    use agent_tool::todo_tools::{TodoList, TODO_LIST_FILE};
+    write(TODO_LIST_FILE, json!(TodoList::default()));
+    assert!(probe().is_ok());
+    for invalid in [json!({"next_seq": 1, "rev": 0}), json!({"schema": "opendan.todo_list/0", "next_seq": 1, "rev": 0})] {
+        write(TODO_LIST_FILE, invalid);
+        let error = probe().unwrap_err();
+        assert!(error.unsupported && error.module == "agent-storage", "{error}");
+    }
+    fs::remove_file(area.join(TODO_LIST_FILE)).unwrap();
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -1070,4 +1122,1119 @@ fn registered_external_opendan_sessions_are_read_only() {
     moved["location"] = json!(escaped);
     fs::write(&registry, serde_json::to_vec(&moved).unwrap()).unwrap();
     assert!(probe().is_err());
+}
+
+#[test]
+fn a_zone_without_the_ver0_install_record_is_pre_release() {
+    for info in [
+        None,
+        Some(serde_json::json!({
+            "schema_version": 1, "version": "0.7.0", "build_version": "build261120",
+            "release_channel": "beta", "target": "amd64-linux", "installed_at": 1, "updated_at": 1,
+        })),
+    ] {
+        let root = tempdir().unwrap();
+        let work = tempdir().unwrap();
+        let path = root.path().join("local/system_config");
+        drop(SledStore::open(&path).unwrap());
+        let db = sled::open(&path).unwrap();
+        db.insert(b"boot/config", b"signed.payload").unwrap();
+        if let Some(info) = &info {
+            db.insert(BUCKYOS_INFO_KEY, serde_json::to_vec(info).unwrap()).unwrap();
+        }
+        db.flush().unwrap();
+        drop(db);
+        let e = run(root.path(), work.path()).unwrap_err();
+        assert!(e.unsupported && e.module == "kernel-config" && e.area == BUCKYOS_INFO_KEY, "{e}");
+    }
+}
+
+#[test]
+fn named_store_accepts_only_its_current_config_names_and_layout() {
+    let root = tempdir().unwrap();
+    let storage = root.path().join("storage");
+    let db = storage.join("local/named_store.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    drop(named_store::NamedLocalStoreDB::new(db.to_string_lossy().into_owned()).unwrap());
+    let cfg = storage.join("named_store.json");
+    let current = r#"{"stores":[{"store_id":"local","path":"./local"}]}"#;
+    fs::write(&cfg, current).unwrap();
+    let work = tempdir().unwrap();
+    assert!(run(root.path(), work.path()).unwrap().is_empty());
+
+    for renamed in [
+        r#"{"targets":[{"store_id":"local","path":"./local"}]}"#,
+        r#"{"stores":[{"store_id":"local","base_dir":"./local"}]}"#,
+    ] {
+        fs::write(&cfg, renamed).unwrap();
+        let work = tempdir().unwrap();
+        let e = run(root.path(), work.path()).unwrap_err();
+        assert_eq!(e.module, "named-store", "{e}");
+    }
+
+    fs::write(&cfg, current).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("ALTER TABLE chunk_items ADD COLUMN progress TEXT")
+        .unwrap();
+    let work = tempdir().unwrap();
+    let e = run(root.path(), work.path()).unwrap_err();
+    assert!(e.unsupported && e.module == "named-store", "{e}");
+}
+
+/// Each `(path, value)` replaced in turn must make `probe` refuse the data as
+/// `module`'s; the original bytes are put back after each.
+fn refused_one_by_one(
+    probe: impl Fn() -> Result<Vec<Change>, Failure>,
+    module: &str,
+    cases: &[(&Path, &[u8])],
+) {
+    for (path, invalid) in cases {
+        let original = fs::read(path).unwrap();
+        fs::write(path, invalid).unwrap();
+        let err = probe().unwrap_err();
+        assert!(
+            err.unsupported && err.module == module,
+            "{} as {:?}: {err}",
+            path.display(),
+            String::from_utf8_lossy(invalid)
+        );
+        fs::write(path, original).unwrap();
+    }
+    assert!(probe().unwrap().is_empty());
+}
+
+/// `claims` as a JWT signed with the Ed25519 key `pem`.
+fn sign(pem: &str, claims: &impl serde::Serialize) -> String {
+    let key = jsonwebtoken::EncodingKey::from_ed_pem(pem.as_bytes()).unwrap();
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+    jsonwebtoken::encode(&header, claims, &key).unwrap()
+}
+
+#[test]
+fn the_node_identity_is_verified_with_its_owner_key() {
+    use name_client::{IdentityRoots, IdentityUsage, X509Metadata, X509_METADATA_SCHEMA};
+    use name_lib::{DeviceDocument, ZoneBootDocument, DID};
+    let root = tempdir().unwrap();
+    let probe = || run(root.path(), tempdir().unwrap().path());
+    let etc = root.path().join("etc");
+    fs::create_dir_all(&etc).unwrap();
+    let (owner_pem, owner_jwk) = name_lib::generate_ed25519_key_pair();
+    let (device_pem, device_jwk) = name_lib::generate_ed25519_key_pair();
+    let (stranger_pem, _) = name_lib::generate_ed25519_key_pair();
+    let zone = DID::new("web", "home.example.com");
+    let owner = DID::new("bns", "alice");
+    let device_did = build_device_did("ood1", &zone).unwrap();
+    let identity = LocalNodeIdentityConfig::new(
+        zone.clone(),
+        owner.clone(),
+        serde_json::from_value(owner_jwk.clone()).unwrap(),
+        "ood1".into(),
+        device_did.clone(),
+        1,
+    );
+    let mut device = DeviceDocument::new_by_jwk("ood1", serde_json::from_value(device_jwk).unwrap());
+    device.id = device_did.clone();
+    device.owner = owner.clone();
+    device.iat = 100;
+    device.exp = 4_000_000_000;
+    let device_jwt = sign(&owner_pem, &device);
+    let roots = IdentityRoots::new(root.path().join("local/identity"), root.path().join("security"));
+    let paths = save_local_device_identity_for_roots(
+        &etc, &roots, &identity, &device, &device_jwt, &device_jwt, &device_pem,
+    )
+    .unwrap();
+    let boot = ZoneBootDocument {
+        id: Some(zone.clone()),
+        oods: vec!["ood1@wan".parse().unwrap()],
+        sn: None,
+        exp: 4_000_000_000,
+        owner: Some(owner.clone()),
+        owner_key: Some(serde_json::from_value(owner_jwk).unwrap()),
+        extra_info: Default::default(),
+    };
+    let boot_jwt = sign(&owner_pem, &boot);
+    let zone_jwt = save_zone_document_jwt(&etc, &sign(&owner_pem, &boot.to_zone_document(&boot_jwt))).unwrap();
+    let provisioned = zone_document_override_path(&etc, &zone);
+    fs::write(&provisioned, &boot_jwt).unwrap();
+    // A certificate of the Zone's host, with the key reference beside its key.
+    let meta = root.path().join("local/identity/home.example.com/server.meta.json");
+    fs::create_dir_all(meta.parent().unwrap()).unwrap();
+    let metadata = X509Metadata {
+        schema: Some(X509_METADATA_SCHEMA.into()),
+        did: "did:web:home.example.com".into(),
+        raw_host_uri: "home.example.com".into(),
+        dir_name: "home.example.com".into(),
+        usage: IdentityUsage::Server,
+        match_info: None,
+        certificate: None,
+        san: None,
+        paths: None,
+        did_binding: None,
+        renewal: None,
+        updated_at: None,
+        generation: None,
+    };
+    fs::write(&meta, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    let keyref = root.path().join("security/home.example.com/server.keyref.json");
+    fs::create_dir_all(keyref.parent().unwrap()).unwrap();
+    let mut reference = serde_json::json!({
+        "schema": "buckyos.identity.keyref.v1", "did": "did:web:home.example.com", "usage": "server",
+        "algorithm": "ed25519", "public_key_fingerprint": "sha256:00", "mode": "file",
+        "ref": {"type": "file", "path": "server.private.pem"},
+    });
+    fs::write(&keyref, serde_json::to_vec(&reference).unwrap()).unwrap();
+    assert!(probe().unwrap().is_empty());
+
+    let mut pre_release = serde_json::to_value(&identity).unwrap();
+    pre_release["schema"] = "buckyos.node_identity.v1".into();
+    let pre_release = serde_json::to_vec(&pre_release).unwrap();
+    let mut no_schema = serde_json::to_value(&metadata).unwrap();
+    no_schema["schema"] = serde_json::Value::Null;
+    let no_schema = serde_json::to_vec(&no_schema).unwrap();
+    reference.as_object_mut().unwrap().remove("schema");
+    let keyref_without_schema = serde_json::to_vec(&reference).unwrap();
+    let stranger_device = sign(&stranger_pem, &device);
+    let stranger_zone = sign(&stranger_pem, &boot);
+    refused_one_by_one(
+        probe,
+        "node-daemon",
+        &[
+            (&etc.join("node_identity.json"), &pre_release),
+            (&paths.device_doc_jwt, stranger_device.as_bytes()),
+            (&paths.authentication_private_key, b"device key"),
+            (&zone_jwt, stranger_zone.as_bytes()),
+            (&provisioned, b"{}"),
+            (&meta, &no_schema),
+            (&keyref, &keyref_without_schema),
+        ],
+    );
+    // Files the identity names but that are not there are not read.
+    fs::remove_file(&paths.authentication_private_key).unwrap();
+    fs::remove_file(&zone_jwt).unwrap();
+    assert!(probe().unwrap().is_empty());
+}
+
+
+#[test]
+fn extension_tool_records_require_their_schemas_and_a_finished_activation() {
+    use buckyos_api::ext_tools_install::*;
+    let root = tempdir().unwrap();
+    let probe = || run(root.path(), tempdir().unwrap().path());
+    let tools = root.path().join("tools");
+    let versions = tools.join("versions/ffmpeg");
+    fs::create_dir_all(versions.join("7.1-0123456789ab/bin")).unwrap();
+    let sidecar = versions.join("7.1-0123456789ab.json");
+    let version = VersionSidecar {
+        schema: EXT_TOOLS_VERSION_SCHEMA.into(),
+        version: "7.1".into(),
+        payload_digest: "sha256:00".into(),
+        pikg_digest: None,
+        app_doc_object_id: None,
+        platform: "linux-amd64".into(),
+    };
+    fs::write(&sidecar, serde_json::to_vec(&version).unwrap()).unwrap();
+    fs::write(versions.join("7.2-0123456789ab.json.tmp"), b"being written").unwrap();
+    let online = tools.join("online/whisper-base.json");
+    fs::create_dir_all(tools.join("online/whisper-base")).unwrap();
+    let record = serde_json::json!({
+        "schema": EXT_TOOLS_ONLINE_SCHEMA, "id": "whisper-base", "version": "1", "package": "ext-asr",
+        "platform": "linux-amd64", "sha256": "00", "state": "ready", "size_bytes": 1,
+        "downloaded_bytes": 1, "error": null, "updated_at_ms": 1,
+    });
+    fs::write(&online, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(probe().unwrap().is_empty());
+
+    let mut renamed = record.clone();
+    renamed["id"] = "whisper-large".into();
+    let mut unmarked = record.clone();
+    unmarked.as_object_mut().unwrap().remove("schema");
+    refused_one_by_one(
+        probe,
+        "tool-receipts",
+        &[
+            (&sidecar, br#"{"version":"7.1","payload_digest":"sha256:00","platform":"linux-amd64"}"#),
+            (&sidecar, &serde_json::to_vec(&serde_json::json!({"extra": 1, "schema": EXT_TOOLS_VERSION_SCHEMA})).unwrap()),
+            (&online, &serde_json::to_vec(&unmarked).unwrap()),
+            (&online, &serde_json::to_vec(&renamed).unwrap()),
+        ],
+    );
+
+    // An activation cut short is finished by node_daemon, not by the update.
+    fs::write(tools.join(EXT_TOOLS_JOURNAL_FILE), br#"{"id":"ffmpeg","to_dir":"7.1-0123456789ab"}"#).unwrap();
+    let err = probe().unwrap_err();
+    assert!(!err.unsupported && err.module == "tool-receipts", "{err}");
+    assert!(err.reason.contains("start BuckyOS once"), "{err}");
+}
+
+#[test]
+fn the_file_metadata_keys_are_read_as_nfs_server_reads_them() {
+    use buckyos_api::nfs_filedb::*;
+    let root = tempdir().unwrap();
+    let probe = || run(root.path(), tempdir().unwrap().path());
+    let db = database(
+        root.path(),
+        "data/.fsdb/filedb.sqlite",
+        &[
+            include_str!("../../../../frame/nfs_server/src/filedb.sql"),
+            include_str!("../../../../frame/nfs_server/src/share/share.sql"),
+            include_str!("../../../../frame/nfs_server/src/ndm/ndm.sql"),
+            include_str!("../../../../frame/nfs_server/src/preview/preview.sql"),
+            include_str!("../../../../frame/nfs_server/src/archive/password.sql"),
+        ]
+        .join("\n"),
+    );
+    db.pragma_update(None, "user_version", 1).unwrap();
+    let key = "11".repeat(32);
+    let mounts = serde_json::to_string(&NfsMountTable::new(Vec::new())).unwrap();
+    for (k, v) in [
+        (NFS_KV_MOUNTS, mounts.as_str()),
+        (NFS_KV_SHARE_TOKEN_SECRET, key.as_str()),
+        (NFS_KV_HANDLE_KEY, key.as_str()),
+        (NFS_KV_ACL_DEFAULTS_SEEDED, "1"),
+        ("not_read", "anything"),
+    ] {
+        db.execute("INSERT INTO kv(k, v) VALUES (?1, ?2)", [k, v]).unwrap();
+    }
+    assert!(probe().unwrap().is_empty());
+    for (k, invalid) in [
+        (NFS_KV_MOUNTS, "[]"),
+        (NFS_KV_MOUNTS, r#"{"schema":"buckyos.nfs_server.mounts.v1","mounts":[],"extra":1}"#),
+        (NFS_KV_SHARE_TOKEN_SECRET, "secret"),
+        (NFS_KV_HANDLE_KEY, &"11".repeat(16)),
+        (NFS_KV_ACL_DEFAULTS_SEEDED, "true"),
+    ] {
+        let original: String = db.query_row("SELECT v FROM kv WHERE k=?1", [k], |r| r.get(0)).unwrap();
+        db.execute("UPDATE kv SET v=?2 WHERE k=?1", [k, invalid]).unwrap();
+        let err = probe().unwrap_err();
+        assert!(err.unsupported && err.module == "nfs-metadata" && err.reason.contains(k), "{k}: {err}");
+        db.execute("UPDATE kv SET v=?2 WHERE k=?1", [k, original.as_str()]).unwrap();
+    }
+    assert!(probe().unwrap().is_empty());
+}
+
+/// An Agent registered for `alice` as control-panel registers it; its AgentRoot.
+fn registered_agent(root: &Path) -> (PathBuf, name_lib::DID, ndn_lib::ObjId) {
+    use name_lib::{generate_ed25519_key_pair, AgentDocument, DID};
+    let owner = "alice";
+    let did = DID::new("web", "agent.example.com");
+    let (_, key) = generate_ed25519_key_pair();
+    let doc = AgentDocument::new(
+        did.clone(),
+        DID::new("web", "alice.example.com"),
+        serde_json::from_value(key).unwrap(),
+    );
+    let (object_id, _) =
+        ndn_lib::build_named_object_by_json("agentdoc", &serde_json::to_value(&doc).unwrap());
+    let agent_id = AgentId::from_agent_did(&did).unwrap();
+    let spec = AgentSpec {
+        schema_version: AGENT_SPEC_SCHEMA_VERSION,
+        agent_id: agent_id.clone(),
+        agent_did: did.clone(),
+        agent_doc: doc,
+        agent_doc_object_id: object_id.clone(),
+        permission_mode: AgentPermissionMode::ReadWrite,
+        binding: AgentServiceBinding {
+            schema_version: AGENT_SPEC_SCHEMA_VERSION,
+            agent_did: did.clone(),
+            agent_doc_object_id: object_id.clone(),
+            target_app_instance_id: format!("{agent_id}@{owner}").parse().unwrap(),
+            service_name: "www".into(),
+            generation: 1,
+        },
+        generation: 1,
+    };
+    let db = current_system_config(&root.join("local/system_config"));
+    db.insert(
+        agent_spec_key(owner, &agent_id).as_bytes(),
+        serde_json::to_vec(&spec).unwrap(),
+    )
+    .unwrap();
+    db.flush().unwrap();
+    let agent = root.join("data/home").join(owner).join("agents").join(agent_id.as_str());
+    (agent, did, object_id)
+}
+
+#[test]
+fn agent_root_records_require_their_marks() {
+    use libopendan::agent_root::{RootIdentity, IDENTITY_FILE, SYNC_MANIFEST};
+    use serde_json::json;
+    let root = tempdir().unwrap();
+    let probe = || run(root.path(), tempdir().unwrap().path());
+    let (agent, did, object_id) = registered_agent(root.path());
+    let put = |rel: &str, value: &[u8]| {
+        let path = agent.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, value).unwrap();
+        path
+    };
+    let to = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+    let identity = put(
+        IDENTITY_FILE,
+        &serde_json::to_vec(&RootIdentity::new(did.to_string(), Some(object_id))).unwrap(),
+    );
+    let sync = put(SYNC_MANIFEST, &to(json!({"version": 2, "files": {}})));
+    let runtime = json!({
+        "version": 5, "runtime_id": "laptop", "name": "Laptop", "runtime_host": "h1",
+        "connector": {"type": "native"}, "availability": "available", "revision": 1,
+        "registered_by": "owner", "registered_at_ms": 1, "updated_at_ms": 1,
+    });
+    let runtimes = put("state/runtimes/laptop.json", &to(runtime.clone()));
+    put("state/runtimes/.laptop.json.tmp", b"being written");
+    let workspace = json!({
+        "version": 2, "runtime_host": "h1", "workspace_id": "reading", "name": "Reading",
+        "description": "", "location": {"runtime_id": "private", "directory": "/srv/reading"},
+        "usage": "private", "lifecycle": "active", "availability": "available", "revision": 1,
+        "location_revision": 1, "created_at_ms": 1, "registered_at_ms": 1, "updated_at_ms": 1,
+        "checked_at_ms": null, "registered_by": "owner", "source": "owner",
+    });
+    let workspaces = put("state/workspaces/reading.json", &to(workspace.clone()));
+    let observation = r#"{"seq":1,"at_ms":1,"session_id":"s1","kind":"observation","summary":"x"}"#;
+    let perception = put("state/perception/s1.jsonl", format!("{observation}\nnot json\n").as_bytes());
+    put("state/perception/s1.jsonl.lock", b"");
+    put(
+        "state/goals/g1/goal.json",
+        &to(json!({
+            "schema": libopendan::protocol::GOAL_SCHEMA, "goal_id": "g1", "revision": 1, "title": "t",
+            "objective": "o", "owner": "alice", "created_by": {"principal": "owner", "via": "owner"},
+            "status": "active", "session": {"epoch": 1, "sid": "goal-g1-1"}, "created_at_ms": 1,
+        })),
+    );
+    let job = json!({
+        "schema": libopendan::goal_jobs::GOAL_JOB_SCHEMA, "goal_id": "g1", "job_id": "scan",
+        "title": "t", "version": 1, "command": ["site", "sync"], "timeout_secs": 60, "enabled": true,
+        "updated_at_ms": 1, "updated_by": "owner",
+    });
+    let jobs = put("state/goals/g1/jobs/scan/job.json", &to(job.clone()));
+    put("state/goals/g1/jobs/scan/data/index.json", b"site CLI data");
+    assert!(probe().unwrap().is_empty());
+
+    let other = |mut v: serde_json::Value, field: &str, value: serde_json::Value| {
+        v[field] = value;
+        to(v)
+    };
+    let mut unmarked_job = job.clone();
+    unmarked_job.as_object_mut().unwrap().remove("schema");
+    let claimed = std::fs::read(&identity).unwrap();
+    let another = json!({"schema": "opendan.root_identity/1", "agent_did": "did:web:other.example.com"});
+    std::fs::write(&identity, to(another)).unwrap();
+    assert!(probe().unwrap().is_empty());
+    std::fs::write(&identity, claimed).unwrap();
+    refused_one_by_one(
+        probe,
+        "agent-storage",
+        &[
+            (&identity, &to(json!({"schema": "opendan.root_identity/1", "agent_did": did.to_string(), "owner": "alice"}))),
+            (&identity, &to(json!({"agent_did": did.to_string()}))),
+            (&sync, &to(json!({"version": 1, "files": {}}))),
+            (&runtimes, &other(runtime.clone(), "version", 4.into())),
+            (&runtimes, &other(runtime, "runtime_id", "desktop".into())),
+            (&workspaces, &other(workspace.clone(), "version", 1.into())),
+            (&workspaces, &other(workspace, "workspace_id", "writing".into())),
+            (&perception, br#"{"seq":1,"at_ms":1,"session_id":"s1","kind":"run_digest"}
+"#),
+            (&jobs, &to(unmarked_job)),
+            (&jobs, &other(job.clone(), "job_id", "other".into())),
+            (&jobs, &other(job, "goal_id", "g2".into())),
+        ],
+    );
+}
+
+#[path = "../../../../test/install_plan_fixture.rs"]
+mod install_plan_fixture;
+
+/// Each of `invalid` at `key` is refused by `module`; `valid` then passes and is left as it is.
+/// `context` is written first: the records `key` is checked against.
+fn check_record(
+    module: &str,
+    context: &[(String, String)],
+    key: &str,
+    valid: &str,
+    invalid: &[String],
+) -> Vec<Failure> {
+    let root = tempdir().unwrap();
+    for (k, v) in context {
+        set_config(root.path(), k, v.as_bytes());
+    }
+    let mut failures = Vec::new();
+    for bad in invalid {
+        set_config(root.path(), key, bad.as_bytes());
+        let Err(failure) = run(root.path(), tempdir().unwrap().path()) else {
+            panic!("{key} {bad}: accepted");
+        };
+        assert!(
+            failure.unsupported && failure.module == module && failure.area == key,
+            "{key} {bad}: {failure}"
+        );
+        failures.push(failure);
+    }
+    set_config(root.path(), key, valid.as_bytes());
+    let result = run(root.path(), tempdir().unwrap().path());
+    assert!(result.as_ref().is_ok_and(Vec::is_empty), "{key}: {result:?}");
+    let db = sled::open(root.path().join("local/system_config")).unwrap();
+    assert_eq!(db.get(key).unwrap().as_deref(), Some(valid.as_bytes()));
+    failures
+}
+
+/// `record` with the field at `pointer` set to `value`, or removed.
+fn edited(record: &str, pointer: &str, value: Option<serde_json::Value>) -> String {
+    let mut record: serde_json::Value = serde_json::from_str(record).unwrap();
+    let (parent, field) = pointer.rsplit_once('/').unwrap();
+    let parent = record.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+    match value {
+        Some(value) => drop(parent.insert(field.to_string(), value)),
+        None => drop(parent.remove(field)),
+    }
+    record.to_string()
+}
+
+/// The value of `key` in the scheduler's boot template.
+fn boot_template(key: &str) -> String {
+    let template = include_str!("../../../../rootfs/etc/scheduler/boot.template.toml");
+    let head = format!("\"{key}\" = \"\"\"");
+    let body = &template[template.find(&head).unwrap() + head.len()..];
+    body[..body.find("\"\"\"").unwrap()].trim().to_string()
+}
+
+#[test]
+fn kernel_keys_are_read_as_activation_writes_them() {
+    use serde_json::json;
+    let zone = String::from_utf8(zone_config()).unwrap();
+    for (key, valid, invalid) in [
+        (
+            "boot/config",
+            zone,
+            vec!["signed.payload".to_string(), json!({"zone_document": "signed.payload"}).to_string()],
+        ),
+        (
+            ZONE_OWNER_USER_ID_KEY,
+            json!("alice").to_string(),
+            vec!["alice".to_string(), json!("alice@gmail.com").to_string()],
+        ),
+        (
+            DEFAULT_DEVICE_KEY,
+            json!("ood1").to_string(),
+            vec!["ood1".to_string(), json!("").to_string()],
+        ),
+    ] {
+        check_record("kernel-config", &[], key, &valid, &invalid);
+    }
+}
+
+#[test]
+fn user_groups_and_security_keys_are_read_as_their_writers_store_them() {
+    use serde_json::json;
+    let group = |id: &str| {
+        json!({"group_id": id, "name": "Family", "updated_by": "alice", "created_at": 1, "updated_at": 1})
+            .to_string()
+    };
+    let projections = serde_json::to_string(&ContactProjectionConfig {
+        rules: default_contact_projection_rules(),
+        updated_by: "alice".into(),
+        updated_at: 1,
+    })
+    .unwrap();
+    let (private_key, jwk) = name_lib::generate_ed25519_key_pair();
+    let garbled = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_string();
+    for (key, valid, invalid) in [
+        (
+            "system/user_groups/family",
+            group("family"),
+            vec![group("friends"), edited(&group("family"), "/members", Some(json!(["bob"])))],
+        ),
+        (
+            "system/user_groups/_projections",
+            projections.clone(),
+            vec![
+                edited(&projections, "/version", Some(json!(1))),
+                edited(&projections, "/rules", None),
+            ],
+        ),
+        (
+            "security/alice/key",
+            private_key.clone(),
+            vec!["device key".to_string(), jwk.to_string(), garbled.clone()],
+        ),
+        ("security/verify-hub/key", private_key.clone(), vec![jwk.to_string(), garbled.clone()]),
+    ] {
+        check_record("identity-config", &[], key, &valid, &invalid);
+    }
+}
+
+#[test]
+fn invitations_shares_and_app_logins_are_read_as_control_panel_writes_them() {
+    use serde_json::json;
+    let app = "notes.example.com@alice";
+    let share_id = format!("inv-{}", "a".repeat(32));
+    let did = "did:web:bob.example.com";
+    let target = json!({"kind": "app", "app_instance_id": app});
+    let invite = |id: &str, state: &str| {
+        json!({"invite_id": id, "created_by": "alice", "created_at": 1, "state": state, "default_user_type": "user"})
+            .to_string()
+    };
+    let binding = |did: &str, user: &str| {
+        json!({"did": did, "user_id": user, "created_by": "alice", "created_at": 1}).to_string()
+    };
+    let consent = json!({"granted_at": 1, "profile_scope": 1});
+    let consented = format!("did:web:zone.example.org|app:{app}");
+    let share = |id: &str| {
+        json!({
+            "invite_id": id, "issuer": "alice", "target": target,
+            "target_url": "https://notes.example.com/doc/1", "resource_id": "doc-1", "sharer": "alice",
+            "title": "Doc", "operations": ["read"], "methods": {}, "audience": {"kind": "directed", "did": did},
+            "expires_at": null,
+        })
+        .to_string()
+    };
+    let acceptance = |did: &str| {
+        json!({"invite_id": share_id, "did": did, "target": target, "accepted_at": 1}).to_string()
+    };
+    let exclusive = |user: &str| {
+        json!({
+            "invite_id": "x1", "user_id": user, "issuer": {"kind": "user", "user_id": "alice"},
+            "channel": {"kind": "email"}, "return_path": "/", "state": "active",
+            "credential": {"version": 1, "digest": "d", "issued_at": 1, "expires_at": 2, "state": "active"},
+            "created_at": 1, "updated_at": 1,
+        })
+        .to_string()
+    };
+    let identity =
+        |user: &str| json!({"user_id": user, "created_at": 1, "last_issued_at": 1}).to_string();
+    let cases: Vec<(String, String, Vec<String>)> = vec![
+        (
+            format!("{USER_INVITE_PREFIX}/inv1"),
+            invite("inv1", "pending"),
+            vec![invite("inv2", "pending"), invite("inv1", "used"), json!({"invite_id": "inv1"}).to_string()],
+        ),
+        (
+            format!("{USER_INVITE_RECEIPTS_PREFIX}/inv1"),
+            json!("bob").to_string(),
+            vec!["bob".to_string(), json!("../bob").to_string()],
+        ),
+        (
+            "services/control_panel/system_invite_issuers".to_string(),
+            json!(["alice"]).to_string(),
+            vec![json!([""]).to_string(), json!({"alice": true}).to_string()],
+        ),
+        (
+            did_binding_key(did),
+            binding(did, "bob"),
+            vec![binding("did:web:carol.example.com", "bob"), binding(did, "../bob")],
+        ),
+        (
+            "users/bob/federation_app_consents".to_string(),
+            json!({consented.clone(): consent}).to_string(),
+            vec![
+                json!({app: consent}).to_string(),
+                json!({consented.clone(): {"granted_at": 1}}).to_string(),
+            ],
+        ),
+        (
+            resource_share_key(&share_id),
+            share(&share_id),
+            vec![share(&format!("inv-{}", "b".repeat(32))), json!({"invite_id": share_id}).to_string()],
+        ),
+        (
+            resource_share_acceptance_key(&share_id, did),
+            acceptance(did),
+            vec![acceptance("did:web:carol.example.com"), json!({"invite_id": share_id, "did": did}).to_string()],
+        ),
+        (
+            resource_share_pending_key(&share_id, did),
+            acceptance(did),
+            vec![acceptance("did:web:carol.example.com")],
+        ),
+        (
+            format!("{RESOURCE_SHARE_CALLBACKS_PREFIX}/{share_id}"),
+            json!("secret").to_string(),
+            vec!["secret".to_string(), json!("").to_string()],
+        ),
+        (
+            format!("{RESOURCE_SHARE_REQUESTS_PREFIX}/digest"),
+            json!({"invite_id": share_id, "digest": "d"}).to_string(),
+            vec![
+                json!({"invite_id": "inv1", "digest": "d"}).to_string(),
+                json!({"invite_id": share_id, "digest": ""}).to_string(),
+            ],
+        ),
+        (
+            format!("{RESOURCE_SHARE_RECIPIENTS_PREFIX}/{share_id}"),
+            json!({"source_id": "google", "email": "bob@example.com"}).to_string(),
+            vec![json!({"source_id": "google", "email": "bob@example.com", "name": "bob"}).to_string()],
+        ),
+        (
+            format!("{EXCLUSIVE_INVITE_PREFIX}/x1"),
+            exclusive("bob"),
+            vec![exclusive("../bob"), json!({"invite_id": "x1", "user_id": "bob"}).to_string()],
+        ),
+        (
+            format!("{APP_LOGIN_PREFIX}/{app}"),
+            json!({"enabled": true, "updated_by": "alice", "updated_at": 1}).to_string(),
+            vec![json!({"enabled": "bob"}).to_string(), json!("on").to_string()],
+        ),
+        (
+            format!("{APP_IDENTITIES_PREFIX}/{app}/digest"),
+            identity("bob"),
+            vec![identity("../bob"), json!({"user_id": "bob"}).to_string()],
+        ),
+    ];
+    for (key, valid, invalid) in cases {
+        for failure in check_record("sso-config", &[], &key, &valid, &invalid) {
+            assert!(!failure.reason.contains("bob"), "{failure}");
+        }
+    }
+}
+
+#[test]
+fn installation_and_node_records_are_read_as_their_writers_store_them() {
+    use serde_json::json;
+    let plan = install_plan_fixture::plan();
+    let id = plan.app_instance_id.clone();
+    let execution = InstallPlanExecutionRecord::new(plan.clone());
+    let execution_key = execution.key.storage_key();
+    let execution = serde_json::to_string(&execution).unwrap();
+
+    let mut shortcut = SchedulerShortcutMutationPlan {
+        schema_version: INSTALL_PLAN_EXECUTION_SCHEMA_VERSION,
+        task_id: "shortcut-1".into(),
+        shortcut_hostname: "notes".into(),
+        target_app_instance_id: Some(id.clone()),
+        plan_fingerprint: String::new(),
+    };
+    shortcut.plan_fingerprint = shortcut.expected_fingerprint();
+    let shortcut_key = shortcut.storage_key();
+    let shortcut = serde_json::to_string(&SchedulerShortcutMutationRecord {
+        schema_version: INSTALL_PLAN_EXECUTION_SCHEMA_VERSION,
+        plan: shortcut,
+        state: SchedulerShortcutMutationState::Claimed,
+        settings_revision: None,
+        error: None,
+        claimed_at: 1,
+        updated_at: 1,
+    })
+    .unwrap();
+
+    let install_settings = boot_template("system/install_settings");
+    let policy =
+        serde_json::to_string(&AppAvailabilityPolicy::owner_default(id.clone())).unwrap();
+    let audit = json!({
+        "schema_version": APP_AVAILABILITY_SCHEMA_VERSION, "app_instance_id": id,
+        "updated_by": "alice", "updated_at": 1, "old_revision": 0, "new_revision": 1,
+        "group_rule_count": 0, "user_rule_count": 0, "guest_allowed": false,
+    })
+    .to_string();
+    let removal = serde_json::to_string(&AppRemovalRequest {
+        task_id: "uninstall-1".into(),
+        data_disposition: AppDataDisposition::Retain,
+        requested_at: 1,
+    })
+    .unwrap();
+    let report = serde_json::to_string(&AppNodeRemovalReport {
+        app_instance_id: id.clone(),
+        node_id: "ood1".into(),
+        task_id: "uninstall-1".into(),
+        data_disposition: AppDataDisposition::Delete,
+        deleted_paths: vec!["data/home/alice/.local/share/notes".into()],
+        kept_paths: Vec::new(),
+        removed_volumes: Vec::new(),
+        removed_packages: Vec::new(),
+        removed_images: Vec::new(),
+        errors: Vec::new(),
+        completed_at: 1,
+    })
+    .unwrap();
+    let gateway = boot_template("services/gateway/settings");
+    let desired = json!({
+        "schema": EXT_TOOLS_DESIRED_SCHEMA, "app_id": "", "version": "1.0.0", "pikg_digest": "sha256:00",
+        "seed": true, "enabled": true, "platforms": ["linux-amd64"], "by": "alice", "at_ms": 1,
+    })
+    .to_string();
+    let node = json!({
+        "node_id": "ood1", "node_did": "did:web:ood1.zone.example.org", "kernel": {}, "apps": {},
+        "frame_services": {}, "state": "running",
+    })
+    .to_string();
+    let node_settings =
+        json!({"executor": {"owner_agents": {"enabled": true, "workdir_roots": ["/home/alice"]}}})
+            .to_string();
+    let runtime = serde_json::to_string(&ModelRuntimeSettings::default()).unwrap();
+    let cases: Vec<(String, String, Vec<String>)> = vec![
+        (
+            execution_key,
+            execution.clone(),
+            vec![
+                edited(&execution, "/schema_version", Some(json!(0))),
+                edited(&execution, "/legacy", Some(json!(true))),
+                edited(&execution, "/key/task_id", Some(json!("install-2"))),
+            ],
+        ),
+        (
+            shortcut_key,
+            shortcut.clone(),
+            vec![
+                edited(&shortcut, "/plan/plan_fingerprint", Some(json!("stale"))),
+                edited(&shortcut, "/schema_version", Some(json!(2))),
+            ],
+        ),
+        (
+            "system/install_settings".to_string(),
+            install_settings.clone(),
+            vec![
+                edited(&install_settings, "/agent_templates/jarvis.buckyos.bns.did/schema_version", Some(json!(2))),
+                edited(&install_settings, "/legacy", Some(json!(true))),
+            ],
+        ),
+        (
+            app_availability_policy_key(&id),
+            policy.clone(),
+            vec![
+                edited(&policy, "/schema_version", Some(json!(0))),
+                edited(&policy, "/app_instance_id", Some(json!("files.example.com@alice"))),
+            ],
+        ),
+        (
+            app_availability_audit_key(&id, 1),
+            audit.clone(),
+            vec![edited(&audit, "/schema_version", None), edited(&audit, "/new_revision", Some(json!(2)))],
+        ),
+        (
+            app_removal_request_key("alice", id.app_id()),
+            removal.clone(),
+            vec![
+                edited(&removal, "/legacy", Some(json!(true))),
+                edited(&removal, "/data_disposition", Some(json!("keep"))),
+            ],
+        ),
+        (
+            app_removal_report_key(&id, "ood1"),
+            report.clone(),
+            vec![edited(&report, "/node_id", Some(json!("ood2"))), edited(&report, "/completed_at", None)],
+        ),
+        (
+            "services/gateway/settings".to_string(),
+            gateway.clone(),
+            vec![
+                edited(&gateway, "/schema", None),
+                edited(&gateway, "/schema", Some(json!("buckyos.gateway.settings.v0"))),
+            ],
+        ),
+        (
+            ext_tools_desired_key("ext-core"),
+            desired.clone(),
+            vec![edited(&desired, "/schema", None), edited(&desired, "/legacy", Some(json!(true)))],
+        ),
+        (
+            "nodes/ood1/config".to_string(),
+            node.clone(),
+            vec![edited(&node, "/node_id", Some(json!("ood2"))), edited(&node, "/state", None)],
+        ),
+        (
+            "nodes/ood1/settings".to_string(),
+            node_settings.clone(),
+            vec![
+                edited(&node_settings, "/executor/owner_agents/enabled", None),
+                edited(&node_settings, "/executor/legacy", Some(json!(true))),
+            ],
+        ),
+        (
+            "nodes/ood1/model_runtime/settings".to_string(),
+            runtime.clone(),
+            vec![
+                edited(&runtime, "/schema", Some(json!("buckyos.model_runtime.settings/0"))),
+                edited(&runtime, "/legacy", Some(json!(true))),
+            ],
+        ),
+    ];
+    for (key, valid, invalid) in cases {
+        check_record("application-config", &[], &key, &valid, &invalid);
+    }
+}
+
+#[test]
+fn service_settings_are_read_as_their_services_seed_them() {
+    use serde_json::json;
+    for (key, settings) in [
+        ("services/aiworkspace/settings", serde_json::to_string(&AiWorkspaceSettings::default())),
+        ("services/nfs-server/settings", serde_json::to_string(&NfsServerSettings::default())),
+        ("services/homestation/settings", serde_json::to_string(&HomeStationSettings::default())),
+        ("services/msg-center/settings", serde_json::to_string(&MsgCenterSettings::default())),
+        ("services/local-models/settings", serde_json::to_string(&LocalModelsSettings::default())),
+    ] {
+        let settings = settings.unwrap();
+        let invalid = [
+            edited(&settings, "/schema", None),
+            edited(&settings, "/schema", Some(json!("buckyos.settings.v0"))),
+            edited(&settings, "/legacy", Some(json!(true))),
+        ];
+        check_record("service-settings", &[], key, &settings, &invalid);
+    }
+    let quota = serde_json::to_string(&StagingQuota::default()).unwrap();
+    check_record(
+        "service-settings",
+        &[],
+        "services/control_panel/settings/pikg_staging",
+        &quota,
+        &[
+            edited(&quota, "/principal_quota_bytes", Some(json!(0))),
+            edited(&quota, "/legacy", Some(json!(true))),
+        ],
+    );
+}
+
+#[test]
+fn local_driver_metadata_is_read_as_aicc_loads_it() {
+    let root = tempdir().unwrap();
+    let local = root.path().join("etc/aicc/driver_metadata/local");
+    fs::create_dir_all(local.join("models")).unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    let provider = local.join("providers/vendor.json");
+    fs::create_dir_all(provider.parent().unwrap()).unwrap();
+    fs::write(&provider, br#"{"schema_version":1}"#).unwrap();
+    let failure = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(failure.unsupported && failure.module == "service-settings", "{failure}");
+    assert_eq!(fs::read(&provider).unwrap(), br#"{"schema_version":1}"#);
+}
+
+#[test]
+fn local_models_feed_stores_are_read_as_config_feed_keeps_them() {
+    for store in [
+        "data/var/local-models/config_feed/local-models",
+        "data/var/control-panel/config_feed/local-models",
+    ] {
+        let root = tempdir().unwrap();
+        let dir = root.path().join(store);
+        fs::create_dir_all(dir.join("merged")).unwrap();
+        fs::write(dir.join("sources.json"), b"{}").unwrap();
+        assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+        fs::write(dir.join("sources.json"), br#"{"sources":[]}"#).unwrap();
+        let failure = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+        assert!(failure.unsupported && failure.module == "config-feed", "{failure}");
+        fs::write(dir.join("sources.json"), b"{}").unwrap();
+        fs::write(dir.join("merged/state.json"), br#"{"format":"buckyos.config-feed.state.v0"}"#).unwrap();
+        let failure = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+        assert!(failure.unsupported && failure.module == "config-feed", "{failure}");
+    }
+}
+
+#[test]
+fn agent_records_are_read_as_control_panel_writes_them() {
+    use name_lib::{generate_ed25519_key_pair, AgentDocument, DID};
+    use serde_json::json;
+    let owner = "alice";
+    let did = DID::new("web", "agent.example.com");
+    let agent_id = AgentId::from_agent_did(&did).unwrap();
+    let (private_key, jwk) = generate_ed25519_key_pair();
+    let (other_key, _) = generate_ed25519_key_pair();
+    let doc = AgentDocument::new(
+        did.clone(),
+        DID::new("web", "alice.example.com"),
+        serde_json::from_value(jwk).unwrap(),
+    );
+    let (object_id, _) =
+        ndn_lib::build_named_object_by_json("agentdoc", &serde_json::to_value(&doc).unwrap());
+    let target: AppInstanceId = format!("{agent_id}@{owner}").parse().unwrap();
+    let spec = AgentSpec {
+        schema_version: AGENT_SPEC_SCHEMA_VERSION,
+        agent_id: agent_id.clone(),
+        agent_did: did.clone(),
+        agent_doc: doc,
+        agent_doc_object_id: object_id.clone(),
+        permission_mode: AgentPermissionMode::ReadWrite,
+        binding: AgentServiceBinding {
+            schema_version: AGENT_SPEC_SCHEMA_VERSION,
+            agent_did: did.clone(),
+            agent_doc_object_id: object_id.clone(),
+            target_app_instance_id: target.clone(),
+            service_name: "www".into(),
+            generation: 1,
+        },
+        generation: 1,
+    };
+    let record = AgentInstallRecord {
+        schema_version: AGENT_SPEC_SCHEMA_VERSION,
+        agent_id: agent_id.clone(),
+        agent_doc_object_id: object_id.clone(),
+        target_app_instance_id: target,
+        service_name: "www".into(),
+        generation: 1,
+        state: AgentInstallState::Ready,
+        step: AgentCreateStep::Done,
+        last_error: None,
+        idempotency_key: "create-1".into(),
+        request_fingerprint: "fingerprint".into(),
+        pending_spec: None,
+        runtime_task_id: None,
+        tunnel_state: AgentTunnelState::None,
+        template_id: "jarvis".into(),
+        template_source: AgentTemplateSource::Bundled,
+        template_app_did: DID::new("web", "jarvis.example.com"),
+        template_app_doc_object_id: object_id.clone(),
+        template_version: "0.7.0".into(),
+        created_at: 1,
+        updated_at: 1,
+    };
+    let context = vec![
+        (agent_spec_key(owner, &agent_id), serde_json::to_string(&spec).unwrap()),
+        (
+            agent_install_record_key(owner, &agent_id),
+            serde_json::to_string(&record).unwrap(),
+        ),
+    ];
+    let agent = |leaf: &str| format!("users/{owner}/agents/{agent_id}/{leaf}");
+    let settings = serde_json::to_string(&AgentSettings::default()).unwrap();
+    let template = |app: &str| {
+        json!({
+            "app_did": DID::new("web", app), "app_doc_object_id": object_id, "version": "0.7.0",
+            "digest": "sha256:00", "bucket_key": "jarvis", "bucket_version": 1, "installed_at": 1,
+        })
+        .to_string()
+    };
+    let executor_id = "123e4567-e89b-12d3-a456-426614174000";
+    let executor = |id: &str| {
+        json!({
+            "device": {
+                "executor_id": id, "name": "laptop", "owner_user_id": owner, "enabled": true,
+                "generation": 1, "profiles": {}, "limits": ExecutorLimits::default(), "created_at_ms": 1,
+            },
+            "credential_sha256": "0".repeat(64),
+        })
+        .to_string()
+    };
+    let slot = json!({"owner_user_id": owner, "agent_id": agent_id.as_str(), "acquired_at": 1}).to_string();
+    let cases: Vec<(String, String, Vec<String>)> = vec![
+        (
+            agent("settings"),
+            settings.clone(),
+            vec![edited(&settings, "/schema_version", None), edited(&settings, "/legacy", Some(json!(true)))],
+        ),
+        (
+            agent("profile"),
+            json!({"display_name": "Agent"}).to_string(),
+            vec![json!({"display_name": 1}).to_string()],
+        ),
+        (agent("key"), private_key.clone(), vec![other_key, "device key".to_string()]),
+        (
+            user_main_agent_key(owner),
+            json!({"agent_id": agent_id.as_str()}).to_string(),
+            vec![
+                json!({"agent_id": "Agent Example"}).to_string(),
+                json!({"agent_id": agent_id.as_str(), "explicit": true}).to_string(),
+            ],
+        ),
+        (
+            format!("users/{owner}/agent_templates/jarvis.example.com"),
+            template("jarvis.example.com"),
+            vec![
+                template("other.example.com"),
+                edited(&template("jarvis.example.com"), "/legacy", Some(json!(true))),
+            ],
+        ),
+        (
+            agent_name_reservation_key(&agent_id),
+            json!({"owner_user_id": owner}).to_string(),
+            vec![
+                json!({"owner_user_id": "bob"}).to_string(),
+                json!({"owner_user_id": owner, "agent_did": did}).to_string(),
+            ],
+        ),
+        (
+            format!("{AGENT_EXECUTOR_RECORDS_KEY}/{executor_id}"),
+            executor(executor_id),
+            vec![
+                executor("123e4567-e89b-12d3-a456-426614174001"),
+                edited(&executor(executor_id), "/device/legacy", Some(json!(true))),
+            ],
+        ),
+        (
+            AGENT_SLOT_KEY.to_string(),
+            slot.clone(),
+            vec![
+                edited(&slot, "/agent_id", Some(json!("other.example.com"))),
+                edited(&slot, "/acquired_at", None),
+            ],
+        ),
+    ];
+    for (key, valid, invalid) in cases {
+        check_record("agent-config", &context, &key, &valid, &invalid);
+    }
+    // Without the spec the key is checked on its own.
+    check_record(
+        "agent-config",
+        &context[1..],
+        &agent("key"),
+        &private_key,
+        &["device key".to_string()],
+    );
+}
+
+#[test]
+fn owner_resource_records_are_read_as_control_panel_writes_them() {
+    use buckyos_api::owner_resource::*;
+    use serde_json::json;
+    let digest = "a".repeat(64);
+    let other = "b".repeat(64);
+    let binding =
+        |slot: &str| serde_json::to_string(&ResourceBinding::new(slot, "default", 1)).unwrap();
+    let alias =
+        |name: &str| serde_json::to_string(&ObjectAliasRecord::new(name, "disabled", 1)).unwrap();
+    let operation = serde_json::to_string(&OwnerOperation::new(
+        ResourceBinding::new("todo", "default", 1),
+        "record-1".into(),
+        "key-1".into(),
+        "input-1".into(),
+    ))
+    .unwrap();
+    let share = serde_json::to_string(&OwnerShareRecord::new("alice", true)).unwrap();
+    let cases: Vec<(String, String, Vec<String>)> = vec![
+        (
+            "users/alice/resource_bindings/todo".to_string(),
+            binding("todo"),
+            vec![binding("calendar"), edited(&binding("todo"), "/schema_version", None)],
+        ),
+        (
+            "users/alice/object_aliases/notes.inbox".to_string(),
+            alias("notes.inbox"),
+            vec![
+                alias("notes.archive"),
+                edited(&alias("notes.inbox"), "/schema_version", Some(json!(2))),
+            ],
+        ),
+        (
+            format!("services/control_panel/owner_records/bindings/{digest}"),
+            binding("todo"),
+            vec![
+                edited(&binding("todo"), "/mode", Some(json!("shared"))),
+                edited(&binding("todo"), "/legacy", Some(json!(true))),
+            ],
+        ),
+        (
+            "services/control_panel/owner_records/binding_graph".to_string(),
+            json!({digest.clone(): other.clone()}).to_string(),
+            vec![
+                json!({"alice/todo": other.clone()}).to_string(),
+                json!([[digest.clone(), other.clone()]]).to_string(),
+            ],
+        ),
+        (
+            format!("services/control_panel/owner_operations/{digest}"),
+            operation.clone(),
+            vec![
+                edited(&operation, "/record_id", None),
+                edited(&operation, "/schema_version", Some(json!(0))),
+            ],
+        ),
+        (
+            format!("services/control_panel/owner_shares/{digest}"),
+            share.clone(),
+            vec![edited(&share, "/legacy", Some(json!(true)))],
+        ),
+    ];
+    for (key, valid, invalid) in cases {
+        check_record("owner-resources", &[], &key, &valid, &invalid);
+    }
+    // Records are keyed by the digest of their subject.
+    let root = tempdir().unwrap();
+    set_config(root.path(), "services/control_panel/owner_shares/alice", share.as_bytes());
+    let failure = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(failure.unsupported && failure.module == "owner-resources", "{failure}");
 }

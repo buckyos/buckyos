@@ -168,10 +168,13 @@ impl LLMContext {
         } = snapshot;
 
         if state.snapshot_version != SNAPSHOT_FORMAT_VERSION {
-            return Err(LLMComputeError::SnapshotCorrupted(format!(
-                "unsupported snapshot format version {} (this build only supports {})",
-                state.snapshot_version, SNAPSHOT_FORMAT_VERSION
-            )));
+            return Err(LLMComputeError::SnapshotCorrupted(
+                buckyos_api::completed_install::pre_release_data(
+                    "LLM context snapshot",
+                    format!("format version {}", state.snapshot_version),
+                    SNAPSHOT_FORMAT_VERSION,
+                ),
+            ));
         }
         let behavior = deps.result_parser.is_some();
         apply_fill(&mut request, &mut state, fill, behavior, now_ms())?;

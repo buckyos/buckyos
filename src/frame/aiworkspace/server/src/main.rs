@@ -30,9 +30,11 @@ use aiworkspace_store::urlsource::GeneratedSource;
 use aiworkspace_store::objects::ObjectStore;
 use aiworkspace_store::workspace::FailPoint;
 use aiworkspace_store::Service;
+use buckyos_api::completed_install::pre_release_data;
 use buckyos_api::{
     aiworkspace_bucket_decls, init_buckyos_api_runtime, set_buckyos_api_runtime, zone_document_hostname, AiWorkspaceSettings, BucketClient,
-    BuckyOSRuntimeType, AIWORKSPACE_SERVICE_NAME, AIWORKSPACE_SERVICE_PORT, AIWORKSPACE_STORAGE_QUOTA_MIB, NFS_SERVER_SERVICE_NAME,
+    BuckyOSRuntimeType, SystemConfigError, AIWORKSPACE_SERVICE_NAME, AIWORKSPACE_SERVICE_PORT, AIWORKSPACE_STORAGE_QUOTA_MIB,
+    NFS_SERVER_SERVICE_NAME,
 };
 use buckyos_kit::init_logging;
 use clap::{Arg, ArgAction, Command};
@@ -129,12 +131,27 @@ async fn buckyos_service_main(fixtures: bool) {
         Some(dir) => log::info!("AI Workspace page files: {}", dir.display()),
         None => log::warn!("no Desktop build found beside this service: Workspace pages are unavailable on their own hosts"),
     }
-    // a zone booted before this service existed has no settings key yet
-    let settings: AiWorkspaceSettings = match runtime.get_my_settings().await {
-        Ok(v) => serde_json::from_value(v).unwrap_or_default(),
+    let settings_key = format!("services/{AIWORKSPACE_SERVICE_NAME}/settings");
+    let stored = match runtime.get_system_config_client().await {
+        Ok(client) => client.get(&settings_key).await,
         Err(e) => {
-            log::warn!("load aiworkspace settings failed, using defaults: {:?}", e);
-            AiWorkspaceSettings::default()
+            log::error!("aiworkspace system config unavailable: {:?}", e);
+            std::process::exit(1);
+        }
+    };
+    let settings = match stored.map(|v| AiWorkspaceSettings::parse(&v.value)) {
+        Ok(Ok(settings)) => settings,
+        Ok(Err(e)) => {
+            log::error!("{e}");
+            std::process::exit(1);
+        }
+        Err(SystemConfigError::KeyNotFound(_)) => {
+            log::error!("{}", pre_release_data(&settings_key, "no settings", "the settings the scheduler writes at boot"));
+            std::process::exit(1);
+        }
+        Err(e) => {
+            log::error!("load aiworkspace settings failed: {:?}", e);
+            std::process::exit(1);
         }
     };
     // Workspace documents are user data: the service data folder survives a soft reset

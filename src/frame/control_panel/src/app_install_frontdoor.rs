@@ -767,7 +767,7 @@ impl ControlPanelServer {
                 }
             }
             None => {
-                let quota = self.staging_store.quota().await;
+                let quota = self.staging_store.quota().await?;
                 let limit = buckyos_api::pikg_size_limit(kind, quota.principal_quota_bytes);
                 let bytes = facts.size.unwrap_or(0);
                 PikgSizeCheck {

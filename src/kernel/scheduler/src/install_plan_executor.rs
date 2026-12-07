@@ -10,7 +10,6 @@ use crate::scheduler_server::SchedulerServer;
 use crate::system_config_agent::{refresh_rbac, schedule_loop};
 
 const EXECUTION_ROOT: &str = "system/scheduler/install_plan_executions";
-const GATEWAY_SETTINGS_KEY: &str = "services/gateway/settings";
 const MAX_CAS_RETRIES: usize = 8;
 
 fn install_error(
@@ -23,6 +22,43 @@ fn install_error(
 
 fn rpc_error(error: impl ToString) -> RPCErrors {
     RPCErrors::ReasonError(error.to_string())
+}
+
+fn read_install_record(key: &str, raw: &str) -> Result<InstallRecord> {
+    let unreadable = |found: String| {
+        rpc_error(completed_install::pre_release_data(
+            key,
+            found,
+            format!("schema_version {APP_INSTALL_SCHEMA_VERSION}"),
+        ))
+    };
+    let record: InstallRecord = serde_json::from_str(raw)
+        .map_err(|error| unreadable(format!("an unknown layout ({error})")))?;
+    if record.schema_version != APP_INSTALL_SCHEMA_VERSION {
+        return Err(unreadable(format!("schema_version {}", record.schema_version)));
+    }
+    Ok(record)
+}
+
+fn read_execution_record(path: &str, raw: &str) -> Result<InstallPlanExecutionRecord> {
+    let unreadable = |found: String| {
+        rpc_error(completed_install::pre_release_data(
+            path,
+            found,
+            format!("schema_version {INSTALL_PLAN_EXECUTION_SCHEMA_VERSION}"),
+        ))
+    };
+    let record: InstallPlanExecutionRecord = serde_json::from_str(raw)
+        .map_err(|error| unreadable(format!("an unknown layout ({error})")))?;
+    if record.schema_version != INSTALL_PLAN_EXECUTION_SCHEMA_VERSION {
+        return Err(unreadable(format!("schema_version {}", record.schema_version)));
+    }
+    if record.key.storage_key() != path {
+        return Err(rpc_error(format!(
+            "corrupt scheduler InstallPlan execution record at {path}"
+        )));
+    }
+    Ok(record)
 }
 
 fn validate_install_target(
@@ -278,13 +314,17 @@ fn initial_policy_write(
 }
 
 impl SchedulerServer {
-    async fn load_gateway_settings(&self) -> Result<(ZoneGatewaySettings, Option<u64>)> {
-        match self.system_config_client.get(GATEWAY_SETTINGS_KEY).await {
+    async fn load_gateway_settings(&self) -> Result<(ZoneGatewaySettings, u64)> {
+        match self.system_config_client.get(ZONE_GATEWAY_SETTINGS_KEY).await {
             Ok(value) => Ok((
-                serde_json::from_str(&value.value).map_err(rpc_error)?,
-                Some(value.version),
+                ZoneGatewaySettings::parse(&value.value).map_err(rpc_error)?,
+                value.version,
             )),
-            Err(SystemConfigError::KeyNotFound(_)) => Ok((ZoneGatewaySettings::default(), None)),
+            Err(SystemConfigError::KeyNotFound(_)) => Err(rpc_error(completed_install::pre_release_data(
+                ZONE_GATEWAY_SETTINGS_KEY,
+                "no settings",
+                "the settings the scheduler writes at boot",
+            ))),
             Err(error) => Err(rpc_error(error)),
         }
     }
@@ -299,9 +339,8 @@ impl SchedulerServer {
             .get(&path)
             .await
             .map_err(rpc_error)?;
-        let record =
-            serde_json::from_str::<InstallPlanExecutionRecord>(&value.value).map_err(rpc_error)?;
-        if record.schema_version != INSTALL_PLAN_EXECUTION_SCHEMA_VERSION || record.key != *key {
+        let record = read_execution_record(&path, &value.value)?;
+        if record.key != *key {
             return Err(rpc_error("corrupt scheduler InstallPlan execution record"));
         }
         Ok((record, value.version))
@@ -345,7 +384,7 @@ impl SchedulerServer {
             Err(SystemConfigError::KeyNotFound(_)) => return Ok(None),
             Err(error) => return Err(rpc_error(error)),
         };
-        let installed: InstallRecord = serde_json::from_str(&value.value).map_err(rpc_error)?;
+        let installed = read_install_record(&installed_path, &value.value)?;
         Ok(
             execution_owns_installation(record, &spec, &installed).then_some((
                 spec_path,
@@ -665,11 +704,12 @@ impl SchedulerServer {
                 &record.plan.owner_user_id,
                 record.plan.app_instance_id.app_id(),
             );
-            let current_install_record = self
-                .system_config_client
-                .get(&install_record_key)
-                .await
-                .ok();
+            let current_install_record =
+                match self.system_config_client.get(&install_record_key).await {
+                    Ok(value) => Some(read_install_record(&install_record_key, &value.value)?),
+                    Err(SystemConfigError::KeyNotFound(_)) => None,
+                    Err(error) => return Err(rpc_error(error)),
+                };
             let now = buckyos_get_unix_timestamp();
             let initial_guest_policy = initial_guest_availability_policy(
                 &record.plan.app_instance_id,
@@ -728,8 +768,7 @@ impl SchedulerServer {
                 plan_fingerprint: record.plan.plan_fingerprint.clone(),
                 created_at: current_install_record
                     .as_ref()
-                    .and_then(|value| serde_json::from_str::<InstallRecord>(&value.value).ok())
-                    .map(|value| value.created_at)
+                    .map(|current| current.created_at)
                     .unwrap_or(now),
                 updated_at: now,
                 last_error: None,
@@ -738,12 +777,11 @@ impl SchedulerServer {
                 previous: current_install_record
                     .as_ref()
                     .filter(|_| !reinstall)
-                    .and_then(|value| serde_json::from_str::<InstallRecord>(&value.value).ok())
                     .and_then(|current| {
                         if current.app.object_id != record.plan.app.object_id {
-                            Some(buckyos_api::InstallRecordPrevious::of(&current))
+                            Some(buckyos_api::InstallRecordPrevious::of(current))
                         } else {
-                            current.previous
+                            current.previous.clone()
                         }
                     }),
             };
@@ -859,13 +897,12 @@ impl SchedulerServer {
         };
         for entry in entries {
             let path = format!("{EXECUTION_ROOT}/{entry}");
-            let Ok(value) = self.system_config_client.get(&path).await else {
-                continue;
+            let value = match self.system_config_client.get(&path).await {
+                Ok(value) => value,
+                Err(SystemConfigError::KeyNotFound(_)) => continue,
+                Err(error) => return Err(rpc_error(error)),
             };
-            let Ok(record) = serde_json::from_str::<InstallPlanExecutionRecord>(&value.value)
-            else {
-                continue;
-            };
+            let record = read_execution_record(&path, &value.value)?;
             if matches!(
                 record.state,
                 InstallPlanExecutionState::Pending | InstallPlanExecutionState::Claimed
@@ -1271,7 +1308,7 @@ impl SchedulerHandler for SchedulerServer {
                 settings.shortcuts.remove(&plan.shortcut_hostname);
             }
             record.state = SchedulerShortcutMutationState::Committed;
-            record.settings_revision = Some(settings_revision.unwrap_or(0) + 1);
+            record.settings_revision = Some(settings_revision + 1);
             record.updated_at = buckyos_get_unix_timestamp();
             let mut actions = HashMap::new();
             actions.insert(
@@ -1279,12 +1316,8 @@ impl SchedulerHandler for SchedulerServer {
                 KVAction::Update(serialize(&registry)?),
             );
             actions.insert(
-                GATEWAY_SETTINGS_KEY.to_string(),
-                if settings_revision.is_some() {
-                    KVAction::Update(serialize(&settings)?)
-                } else {
-                    KVAction::Create(serialize(&settings)?)
-                },
+                ZONE_GATEWAY_SETTINGS_KEY.to_string(),
+                KVAction::Update(serialize(&settings)?),
             );
             actions.insert(path.clone(), KVAction::Update(serialize(&record)?));
             if self

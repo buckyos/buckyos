@@ -28,7 +28,7 @@
 
 | 上下文 | 推导来源 |
 |--------|----------|
-| `agent_id` / app id | Agent RootFS identity metadata（`<agent_root>/.meta/agent_identity.json` → `agent.toml [identity]` → 规范路径），缺失时走 BuckyOS runtime / `app_instance_config` |
+| `agent_id` / app id | `<agent_root>/agent.toml` 的 `[identity]`，缺失时走 BuckyOS runtime / `app_instance_config` |
 | owner user id | 同上 |
 | session root | `<agent_root>/sessions/<session_id>/` |
 | behavior / step / wakeup | session state / last step record |

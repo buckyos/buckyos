@@ -138,10 +138,21 @@ fn save(sd: &SessionDir, r: &TransferRecord) -> Result<()> {
     crate::fsutil::atomic_replace_json(&record_path(sd, &r.transfer_id)?, r)
 }
 
+/// A copy's record; one that cannot be read is dropped (a retry of its call copies again).
+fn load(sd: &SessionDir, id: &str) -> Result<Option<TransferRecord>> {
+    let path = record_path(sd, id)?;
+    match crate::fsutil::read_json_opt(&path) {
+        Err(e @ OpenDanError::Json { .. }) => {
+            log::warn!("transfer: dropping unreadable record {}: {e}", path.display());
+            Ok(None)
+        }
+        r => r,
+    }
+}
+
 /// A copy's record.
 pub fn status(sd: &SessionDir, id: &str) -> Result<TransferRecord> {
-    crate::fsutil::read_json_opt(&record_path(sd, id)?)?
-        .ok_or_else(|| OpenDanError::NotFound(format!("transfer {id}")))
+    load(sd, id)?.ok_or_else(|| OpenDanError::NotFound(format!("transfer {id}")))
 }
 
 /// The copies of a session, newest first.
@@ -364,7 +375,7 @@ fn transfer_id(sid: &str, req: &CopyRequest) -> String {
 pub async fn copy(agent: &dyn AgentStateClient, sd: &SessionDir, req: &CopyRequest) -> Result<TransferRecord> {
     let cfg = sd.config()?;
     let id = transfer_id(sd.sid(), req);
-    let previous = crate::fsutil::read_json_opt::<TransferRecord>(&record_path(sd, &id)?)?;
+    let previous = load(sd, &id)?;
     let src = open_side(agent, sd, &cfg, &req.from, false).await?;
     let dst = open_side(agent, sd, &cfg, &req.to, true).await?;
     let source = src

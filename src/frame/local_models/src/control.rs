@@ -344,7 +344,10 @@ impl ControlPlane for SystemConfigControl {
 
     async fn runtime_settings(&self, node_id: &str) -> CpResult<Option<ModelRuntimeSettings>> {
         let client = client().await?;
-        get_json(&client, &model_runtime_settings_key(node_id)).await
+        let Some((raw, _)) = get_optional(&client, &model_runtime_settings_key(node_id)).await? else {
+            return Ok(None);
+        };
+        ModelRuntimeSettings::parse(node_id, &raw).map(Some).map_err(CpError::Other)
     }
 
     async fn put_runtime_settings(&self, node_id: &str, settings: &ModelRuntimeSettings, create_only: bool) -> CpResult<()> {
@@ -377,7 +380,10 @@ impl ControlPlane for SystemConfigControl {
     async fn load_settings(&self) -> CpResult<Option<LocalModelsSettings>> {
         let client = client().await?;
         client.invalidate_cache(LOCAL_MODELS_SETTINGS_KEY).await;
-        get_json(&client, LOCAL_MODELS_SETTINGS_KEY).await
+        let Some((raw, _)) = get_optional(&client, LOCAL_MODELS_SETTINGS_KEY).await? else {
+            return Ok(None);
+        };
+        LocalModelsSettings::parse(&raw).map(Some).map_err(CpError::Other)
     }
 
     async fn save_settings(&self, settings: &LocalModelsSettings) -> CpResult<()> {

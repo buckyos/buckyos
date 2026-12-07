@@ -110,7 +110,7 @@ pub async fn load_users(client: std::sync::Arc<buckyos_api::SystemConfigClient>)
         let Ok(agents) = client.list(&format!("users/{owner_id}/agents")).await else { continue };
         for name in agents {
             let Ok(agent_id) = buckyos_api::AgentId::parse(&name) else { continue };
-            let Some(agent) = load_agent(&client, &owner_id, &agent_id).await else { continue };
+            let Some(agent) = load_agent(&client, &owner_id, &agent_id).await? else { continue };
             if !valid_user_segment(&agent.user) || users.iter().any(|u| u.user == agent.user || u.did == agent.did) {
                 log::warn!("agent {agent_id} of {owner_id}: short name `{}` cannot be a home", agent.user);
                 continue;
@@ -122,26 +122,33 @@ pub async fn load_users(client: std::sync::Arc<buckyos_api::SystemConfigClient>)
 }
 
 /// A zone Agent as a publisher: `None` while it has no spec (still being created), when its
-/// owner turned `homestation` off, or when it is disabled.
-async fn load_agent(client: &buckyos_api::SystemConfigClient, owner_id: &str, agent_id: &buckyos_api::AgentId) -> Option<ZoneUser> {
-    use buckyos_api::{agent_profile_key, agent_settings_key, agent_spec_key, AgentProfile, AgentSettings, AgentSpec};
+/// owner turned `homestation` off, or when it is disabled. Settings that cannot be read are an error.
+async fn load_agent(client: &buckyos_api::SystemConfigClient, owner_id: &str, agent_id: &buckyos_api::AgentId) -> Result<Option<ZoneUser>, String> {
+    use buckyos_api::{agent_profile_key, agent_settings_key, agent_spec_key, AgentProfile, AgentSettings, AgentSpec, SystemConfigError};
     let read = |key: String| async move { client.get(&key).await.ok().map(|v| v.value) };
-    let spec: AgentSpec = serde_json::from_str(&read(agent_spec_key(owner_id, agent_id)).await?).ok()?;
+    let Some(spec) = read(agent_spec_key(owner_id, agent_id)).await.and_then(|v| serde_json::from_str::<AgentSpec>(&v).ok()) else {
+        return Ok(None);
+    };
     if spec.validate().is_err() || &spec.agent_id != agent_id {
-        return None;
+        return Ok(None);
     }
-    let settings: AgentSettings = read(agent_settings_key(owner_id, agent_id)).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let key = agent_settings_key(owner_id, agent_id);
+    let settings = match client.get(&key).await {
+        Ok(v) => AgentSettings::decode(&v.value).map_err(|e| format!("{key}: {e}"))?,
+        Err(SystemConfigError::KeyNotFound(_)) => AgentSettings::default(),
+        Err(e) => return Err(format!("read {key}: {e}")),
+    };
     if !settings.enabled || !settings.homestation {
-        return None;
+        return Ok(None);
     }
     let profile: AgentProfile = read(agent_profile_key(owner_id, agent_id)).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-    Some(ZoneUser {
+    Ok(Some(ZoneUser {
         user: buckyos_api::agent_short_name(agent_id),
         did: spec.agent_doc.id.to_string(),
         name: profile.resolved_display_name(agent_id),
         zone_feed_writer: false,
         agent: Some(ZoneAgentRef { agent_id: agent_id.as_str().to_string(), owner_did: spec.agent_doc.owner.to_string(), permission_mode: spec.permission_mode }),
-    })
+    }))
 }
 
 /// Cached view of the zone's users. A lookup miss reloads, at most every few seconds, so a

@@ -15,6 +15,13 @@ interface LocalRecord {
 }
 
 const DB_NAME = 'messagehub-local-v1'
+const RECORD_FIELDS = ['drafts', 'draftAttachments', 'showActions', 'policies'] as const
+
+function isLocalRecord(value: unknown): value is LocalRecord {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return RECORD_FIELDS.every(field => record[field] !== null && typeof record[field] === 'object')
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -59,12 +66,12 @@ export class LocalStateStore {
       // later edits in this page stay in memory only.
       db.onversionchange = () => { db.close(); if (this.db === db) this.db = undefined }
       this.db = db
-      const stored = await new Promise<LocalRecord | undefined>((resolve, reject) => {
+      const stored = await new Promise<unknown>((resolve, reject) => {
         const request = this.db!.transaction('state').objectStore('state').get('snapshot')
         request.onsuccess = () => resolve(request.result)
         request.onerror = () => reject(request.error)
       })
-      if (stored) this.state = { ...this.state, ...stored, draftAttachments: stored.draftAttachments ?? {} }
+      if (isLocalRecord(stored)) this.state = stored
     } catch (error) {
       console.warn('MessageHub local state unavailable, drafts will not persist.', error)
     }

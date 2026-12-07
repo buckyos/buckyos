@@ -405,6 +405,7 @@ pub const EXT_TOOLS_RESERVED_COMMANDS: &[&str] = &[
 
 /// Administrator's choice for one package: `system/ext_tools/desired/<id>`, written by control-panel only.
 pub const EXT_TOOLS_DESIRED_PREFIX: &str = "system/ext_tools/desired/";
+pub const EXT_TOOLS_DESIRED_SCHEMA: &str = "buckyos.ext_tools.desired/1";
 
 pub fn ext_tools_desired_key(id: &str) -> String {
     format!("{EXT_TOOLS_DESIRED_PREFIX}{id}")
@@ -460,6 +461,7 @@ pub struct ExtToolsOnlineStatus {
 
 /// A version of a package the desired state names, or named before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExtToolsVersionRef {
     pub version: String,
     pub pikg_digest: String,
@@ -474,9 +476,10 @@ pub struct ExtToolsVersionRef {
 /// The administrator's choice for one package, under its manifest `id`: the one name a tools root has room for.
 /// `app_id` says whose package of that name it is (design/pikg/types.md §3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExtToolsDesired {
-    /// Empty: written before AppIds were recorded; it then matches any publisher's package of the id.
-    #[serde(default)]
+    pub schema: String,
+    /// Empty only on the record that disables a package the Zone had no record of.
     pub app_id: String,
     pub version: String,
     /// `sha256:<hex>` of the `.pikg` file.
@@ -507,6 +510,11 @@ pub struct ExtToolsDesired {
 }
 
 impl ExtToolsDesired {
+    /// The record under `system/ext_tools/desired/<id>`.
+    pub fn parse(id: &str, raw: &str) -> Result<Self, String> {
+        crate::completed_install::decode_marked_json(ext_tools_desired_key(id), raw, EXT_TOOLS_DESIRED_SCHEMA)
+    }
+
     pub fn version_ref(&self) -> ExtToolsVersionRef {
         ExtToolsVersionRef {
             version: self.version.clone(),
@@ -633,8 +641,7 @@ pub struct ExtToolsCatalogEntry {
     /// The FileObject the Repo pins; empty for the seed.
     #[serde(default)]
     pub content_id: String,
-    /// Whose package it is (design/pikg/types.md §3.4). Empty: published before AppIds were kept with it.
-    #[serde(default)]
+    /// Whose package it is (design/pikg/types.md §3.4).
     pub app_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app_doc_object_id: String,
@@ -764,10 +771,6 @@ pub fn ext_tools_sub_pkg_errors<'a>(manifest: &ExtToolsManifest, keys: impl Into
     errors
 }
 
-fn same_app(a: &str, b: &str) -> bool {
-    a.is_empty() || b.is_empty() || a == b
-}
-
 /// Whose package of `id` is meant: the one asked for, the one the Zone has (enabled or not), or the only publisher.
 fn app_of(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsDesired>, id: &str, asked: Option<&str>) -> Result<String, String> {
     if let Some(app_id) = asked {
@@ -784,7 +787,7 @@ fn app_of(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMap<String, ExtToolsD
 }
 
 fn pick_version<'a>(catalog: &'a [ExtToolsCatalogEntry], id: &str, app_id: &str, accepts: impl Fn(&ExtToolsCatalogEntry) -> bool) -> Option<&'a ExtToolsCatalogEntry> {
-    let mut found: Vec<&ExtToolsCatalogEntry> = catalog.iter().filter(|e| e.manifest.id == id && same_app(&e.app_id, app_id) && accepts(e)).collect();
+    let mut found: Vec<&ExtToolsCatalogEntry> = catalog.iter().filter(|e| e.manifest.id == id && e.app_id == app_id && accepts(e)).collect();
     found.sort_by(|a, b| version_of(&b.manifest.version).cmp(&version_of(&a.manifest.version)).then(a.seed.cmp(&b.seed)));
     found.first().copied()
 }
@@ -800,7 +803,7 @@ fn seed_hint(catalog: &[ExtToolsCatalogEntry], id: &str) -> String {
 /// Rule 4 for `entry` against what the Zone has enabled under the same id. Another publisher's package is no version of
 /// this one: that is a replacement, which the caller handles.
 fn decide(entry: &ExtToolsCatalogEntry, desired: Option<&ExtToolsDesired>, rollback: bool) -> Result<PikgVersionDecision, String> {
-    let Some(current) = desired.filter(|d| d.enabled && same_app(&d.app_id, &entry.app_id)) else {
+    let Some(current) = desired.filter(|d| d.enabled && d.app_id == entry.app_id) else {
         return Ok(PikgVersionDecision::Install);
     };
     let (installed, offered) = if !current.app_doc_object_id.is_empty() && !entry.app_doc_object_id.is_empty() {
@@ -911,7 +914,7 @@ pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMa
         });
         return plan;
     };
-    if let Some(current) = current.filter(|d| !same_app(&d.app_id, &target.app_id)) {
+    if let Some(current) = current.filter(|d| d.app_id != target.app_id) {
         let replacement = ExtToolsReplacement { id: id.to_string(), app_id: current.app_id.clone(), by_app_id: target.app_id.clone() };
         if !request.replace {
             plan.errors.push(format!(
@@ -946,7 +949,7 @@ pub fn ext_tools_plan_enable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeMa
         }
     }
     let manifest_of = |id: &str, state: &ExtToolsDesired| {
-        catalog.iter().find(|e| e.manifest.id == id && e.manifest.version == state.version && same_app(&e.app_id, &state.app_id)).map(|e| &e.manifest)
+        catalog.iter().find(|e| e.manifest.id == id && e.manifest.version == state.version && e.app_id == state.app_id).map(|e| &e.manifest)
     };
     for (other, state) in desired.iter().filter(|(_, d)| d.enabled) {
         if plan.enable.iter().any(|e| &e.manifest.id == other) {
@@ -974,7 +977,7 @@ pub fn ext_tools_plan_disable(catalog: &[ExtToolsCatalogEntry], desired: &BTreeM
         let requires = if state.requires.is_empty() {
             catalog
                 .iter()
-                .find(|e| &e.manifest.id == other && e.manifest.version == state.version && same_app(&e.app_id, &state.app_id))
+                .find(|e| &e.manifest.id == other && e.manifest.version == state.version && e.app_id == state.app_id)
                 .is_some_and(|e| e.manifest.requires.iter().any(|r| r.id == id))
         } else {
             state.requires.iter().any(|r| r == id)
@@ -1082,6 +1085,7 @@ mod tests {
 
     fn desired_of(e: &ExtToolsCatalogEntry) -> ExtToolsDesired {
         ExtToolsDesired {
+            schema: EXT_TOOLS_DESIRED_SCHEMA.to_string(),
             app_id: e.app_id.clone(),
             version: e.manifest.version.clone(),
             pikg_digest: e.pikg_digest.clone(),
@@ -1255,13 +1259,36 @@ mod tests {
     }
 
     #[test]
-    fn a_desired_record_from_before_app_ids_still_reads() {
-        let old = serde_json::json!({"version": "1.0.0", "pikg_digest": "sha256:a", "content_id": "file:a", "enabled": true, "platforms": ["linux-x86_64"], "by": "root", "at_ms": 1});
-        let desired: ExtToolsDesired = serde_json::from_value(old).unwrap();
-        assert!(desired.app_id.is_empty() && desired.previous.is_none() && desired.record.is_none());
+    fn a_desired_record_from_before_app_ids_does_not_read() {
+        let mut record = serde_json::json!({"schema": EXT_TOOLS_DESIRED_SCHEMA, "version": "1.0.0", "pikg_digest": "sha256:a", "content_id": "file:a", "enabled": true, "platforms": ["linux-x86_64"], "by": "root", "at_ms": 1});
+        assert!(ExtToolsDesired::parse("ext-core", &record.to_string()).is_err());
+        record["app_id"] = serde_json::json!("ext-core.buckyos.bns.did");
+        let desired = ExtToolsDesired::parse("ext-core", &record.to_string()).unwrap();
+        assert!(desired.previous.is_none() && desired.record.is_none());
         let node = &ext_tools_for_node(&BTreeMap::from([("ext-core".to_string(), desired)]), "linux", "amd64", false)["ext-core"];
         assert!(node.is_same_package(Some("sha256:a"), None));
         assert!(!node.is_same_package(Some("sha256:b"), Some("")), "no AppDoc id to go by");
+    }
+
+    #[test]
+    fn a_desired_record_without_its_schema_does_not_read() {
+        let mut record = serde_json::to_value(desired_of(&entry("ext-core", "1.0.0", &[], &[]))).unwrap();
+        ExtToolsDesired::parse("ext-core", &record.to_string()).unwrap();
+        record.as_object_mut().unwrap().remove("schema");
+        let error = ExtToolsDesired::parse("ext-core", &record.to_string()).unwrap_err();
+        assert!(error.contains(&ext_tools_desired_key("ext-core")) && error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+        record["schema"] = serde_json::json!(EXT_TOOLS_DESIRED_SCHEMA);
+        record["note"] = serde_json::json!("unknown");
+        assert!(ExtToolsDesired::parse("ext-core", &record.to_string()).is_err());
+    }
+
+    #[test]
+    fn a_package_without_an_app_id_is_no_version_of_another_publishers() {
+        let mut nameless = entry("ext-x", "2.0.0", &[], &[]);
+        nameless.app_id = String::new();
+        let enabled = enabled(&[&entry("ext-x", "1.0.0", &[], &[])]);
+        let plan = ext_tools_plan_enable(&[nameless], &enabled, &enable("ext-x", None));
+        assert!(!plan.errors.is_empty() && plan.enable.is_empty(), "{plan:?}");
     }
 
     #[test]

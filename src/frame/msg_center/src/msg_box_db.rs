@@ -95,8 +95,9 @@ const DELIVERY_COLUMNS: &str = r#"
 "#;
 
 impl MsgBoxDbMgr {
-    /// Open a pool against `connection`, applying the service spec's DDL and
-    /// the required schema compiled into this version of the service.
+    /// Open a pool against `connection`. A new SQLite database is created from
+    /// the schema compiled into this version of the service; Postgres also
+    /// applies the service spec's DDL.
     pub async fn open(
         connection: &str,
         backend: RdbBackend,
@@ -171,30 +172,27 @@ impl MsgBoxDbMgr {
     }
 
     async fn apply_schema(&self, override_ddl: Option<&str>) -> std::result::Result<(), RPCErrors> {
-        let required_ddl = match self.backend() {
-            RdbBackend::Sqlite => MSG_CENTER_RDB_SCHEMA_SQLITE,
-            RdbBackend::Postgres => MSG_CENTER_RDB_SCHEMA_POSTGRES,
-        };
-        let override_ddl =
-            override_ddl.filter(|ddl| !ddl.trim().is_empty() && *ddl != required_ddl);
-        let scripts: Vec<_> = override_ddl
-            .into_iter()
-            .chain([
-                required_ddl,
-                include_str!("groups.sql"),
-                include_str!("notify.sql"),
-            ])
-            .collect();
         if self.backend() == RdbBackend::Sqlite {
             return buckyos_sqlite_schema::initialize_pool(
                 self.pool(),
                 buckyos_api::MSG_CENTER_RDB_SCHEMA_VERSION as u32,
+                &[
+                    MSG_CENTER_RDB_SCHEMA_SQLITE,
+                    include_str!("groups.sql"),
+                    include_str!("notify.sql"),
+                ],
                 &[],
-                &scripts,
             )
             .await
             .map_err(|e| RPCErrors::ReasonError(format!("initialize msg-center schema: {e}")));
         }
+        let override_ddl = override_ddl
+            .filter(|ddl| !ddl.trim().is_empty() && *ddl != MSG_CENTER_RDB_SCHEMA_POSTGRES);
+        let scripts = override_ddl.into_iter().chain([
+            MSG_CENTER_RDB_SCHEMA_POSTGRES,
+            include_str!("groups.sql"),
+            include_str!("notify.sql"),
+        ]);
         for ddl in scripts {
             for statement in split_sql_statements(ddl) {
                 self.pool().execute(statement.as_str()).await.map_err(|e| {

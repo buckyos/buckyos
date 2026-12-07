@@ -1,8 +1,10 @@
 //! All service open/recovery routines run on private copies while writers are stopped.
+mod agent_config;
 mod appdata;
 mod config;
 mod files;
 mod identity_config;
+mod owner_resources;
 mod sql;
 pub use sql::configured_external_db;
 #[cfg(test)]
@@ -221,6 +223,18 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 include!(concat!(env!("OUT_DIR"), "/readers.rs"));
+
+/// A system-config store as an activated ver0 Zone has it.
+#[cfg(test)]
+pub(crate) fn ver0_system_config(path: &Path) -> sled::Db {
+    drop(system_config::sled_provider::SledStore::open(path).unwrap());
+    let db = sled::open(path).unwrap();
+    let info = buckyos_api::BuckyOSInfo::from_runtime("0.7.0+build261207", "beta", "amd64-linux", 1);
+    db.insert(buckyos_api::BUCKYOS_INFO_KEY, serde_json::to_vec(&info).unwrap())
+        .unwrap();
+    db.flush().unwrap();
+    db
+}
 
 #[derive(Debug)]
 pub struct Prepared {

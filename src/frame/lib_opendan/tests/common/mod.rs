@@ -167,7 +167,7 @@ impl Env {
                 &libopendan::protocol::WorkspaceImport {
                     operation_id: path.display().to_string(),
                     location: libopendan::protocol::WorkspaceLocation {
-                        runtime_id: "local".into(),
+                        runtime_id: "container".into(),
                         directory: path.to_path_buf(),
                     },
                     name: Some("test workspace".into()),
