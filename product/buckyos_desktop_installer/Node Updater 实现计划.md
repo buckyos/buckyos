@@ -2,6 +2,8 @@
 
 **Node Updater 只适用于 BuckyOS Desktop（单机版）。** 该版本没有 etcd，System Config 使用本机 sled，所有 RDB 实例均为本机 SQLite。下文的停服、迁移、覆盖和恢复均在同一台主机上完成。[已确定的产品设计](./Node%20Updater%20设计.md)
 
+> **状态（2026-12-06）：** 本文是 Node Updater 开发期的实现计划，下面的版本号、行号和“核对范围”都是立项时源码快照的值，不再更新。第一个公开发布的版本是基线 ver0：各 reader 现行的 schema 以 `src/kernel/node_updater/readers.toml` 为准，基线和发版流程以[设计](./Node%20Updater%20设计.md)第 5、6 节为准。计划里“旧 `start_config.json` 的位置迁移”已随 ver0 取消：`etc/start_config.json` 是 ver0 之前的位置，遇到即返回 `unsupported_schema`。
+
 本期交付一个随 Desktop 目标版本发布的 Rust 程序 `node_updater`。在线安装脚本默认选择本机平台最新发布的版本。在线和离线覆盖安装都先准备目标包、检查应用兼容性，再停服并验证写入进程已退出。Node Updater 在临时目录准备全部迁移结果，全部校验通过后才执行最终提交（apply）。安装程序收到成功结果后覆盖程序文件并启动新版。建议用 **System Config、Task Manager 和 Message Center** 先跑通。三者分别覆盖共享配置事务、有版本标记的 SQLite 分区库，以及只有目标版本声明的 SQLite 存量库。
 
 **核对范围。** 以 BuckyOS `88554310f`、其打包子模块 `src/publish` 的 `5e07858`、在线安装与发布脚本 `acfd993e` 为基线。从 Desktop 的打包清单追到服务的实际读写入口，并核对相邻 `cyfs-ndn` 的底层存储。下列版本均指这个源码快照。表中“未见库级标记”指检查过该库的创建、打开或验证逻辑。用户机器上的实际数据、可选组件和第三方应用要由安装时的只读探测确定。[Desktop 模块清单](../../src/bucky_project.yaml#L102) · [安装包子模块](../../.gitmodules)

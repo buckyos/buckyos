@@ -96,12 +96,12 @@ const planParams = (input: PlanInput = {}) => ({
 
 /** A Zone file is read by the server where it is (I7): its bytes do not pass through this device. */
 export function stageZoneFile(zonePath: string, source: PikgSourceRef): Promise<StagedPikg> {
-  return cp<StagedPikg>('apps.staging.finalize', { zone_path: zonePath, purpose: 'inspect', source })
+  return cp<StagedPikg>('apps.staging.finalize', { zone_path: zonePath, purpose: 'install', source })
 }
 
 /** An object of the named store the caller can read (a message attachment made readable to them). */
 export function stageNamedObject(objId: string, size: number, source: PikgSourceRef): Promise<StagedPikg> {
-  return cp<StagedPikg>('apps.staging.finalize', { source_obj_id: objId, size, purpose: 'inspect', source })
+  return cp<StagedPikg>('apps.staging.finalize', { source_obj_id: objId, size, purpose: 'install', source })
 }
 
 /** A file of this device: uploaded once through NDM, then staged by its FileObject (the browser does not hash it). */
@@ -122,7 +122,7 @@ export async function stageLocalFile(
       onProgress: progress => onProgress(progress.totalBytes ? 100 * progress.uploadedBytes / progress.totalBytes : null),
     })
     signal.throwIfAborted()
-    return await cp<StagedPikg>('apps.staging.finalize', { source_obj_id: imported.selection.objectId, size: file.size, purpose: 'inspect', source })
+    return await cp<StagedPikg>('apps.staging.finalize', { source_obj_id: imported.selection.objectId, size: file.size, purpose: 'install', source })
   } finally {
     ndm.releaseImportSession(imported.sessionId)
   }

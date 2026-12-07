@@ -416,46 +416,19 @@ pub(super) fn repo(ctx: &mut Context) -> Result<(), Failure> {
         &[REPO_SERVICE_RDB_SCHEMA_SQLITE],
     )
 }
-/// AICC migrates these versions on first open. Current databases must already
-/// contain the reusable policy definitions and entity assignments, the usage
-/// dimension columns, the personal voice tables with the custody of a voice,
-/// and the origin Zone of imported usage, entries and charges.
-const AICC_SELF_UPGRADED_SCHEMAS: [i64; 7] = [3, 4, 5, 6, 7, 8, 9];
-const AICC_SCHEMA_MARKER: &str = "SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'";
-
 pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
-    let paths = ctx
-        .rdb
-        .remove(&key("aicc", AICC_USAGE_LOG_RDB_INSTANCE_ID))
-        .ok_or_else(|| ctx.error(AICC_USAGE_LOG_RDB_INSTANCE_ID, "unresolved registered instance"))?;
-    let mut expected = None;
-    for path in paths {
-        let Some(db) = Database::copy(ctx, &path)? else {
-            continue;
-        };
-        let marker = db
-            .conn
-            .query_row(AICC_SCHEMA_MARKER, [], |r| r.get::<_, i64>(0))
-            .optional()
-            .ok()
-            .flatten();
-        if marker.is_some_and(|version| AICC_SELF_UPGRADED_SCHEMAS.contains(&version)) {
-            continue;
-        }
-        let schema = match expected.as_ref() {
-            Some(s) => s,
-            None => expected.insert(reference(
-                ctx,
-                &[
-                    source_sql!("frame/aicc/src/storage/schema.sql"),
-                    source_sql!("frame/aicc/src/storage/policy.sql"),
-                    source_sql!("frame/aicc/src/storage/voice.sql"),
-                ],
-            )?),
-        };
-        verify_schema(ctx, &db, 10, Some(AICC_SCHEMA_MARKER), schema)?;
-    }
-    Ok(())
+    rdb(
+        ctx,
+        "aicc",
+        AICC_USAGE_LOG_RDB_INSTANCE_ID,
+        10,
+        Some("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'"),
+        &[
+            source_sql!("frame/aicc/src/storage/schema.sql"),
+            source_sql!("frame/aicc/src/storage/policy.sql"),
+            source_sql!("frame/aicc/src/storage/voice.sql"),
+        ],
+    )
 }
 pub(super) fn home(ctx: &mut Context) -> Result<(), Failure> {
     rdb(
@@ -788,7 +761,7 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
     stores(
         ctx,
         vec![data.join("library.sqlite")],
-        1,
+        u64::from(aiworkspace_store::library::SCHEMA_VERSION),
         None,
         &[aiworkspace_store::library::DDL],
     )?;

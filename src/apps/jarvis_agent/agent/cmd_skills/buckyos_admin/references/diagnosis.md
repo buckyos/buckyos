@@ -18,7 +18,7 @@ Match server checkout to commit12. Without a local tree, clone into session dir 
 
 ## Desktop node upgrades
 
-Packaged Node Updater runs before service deployment. Linux installer `--silent --auto-update --tag latest` stops on SDK conflict before shutdown. On interrupted deploy keep services stopped, rerun installer for the recorded build, inspect updater JSON reader/data area/recovery state.
+Packaged Node Updater runs before service deployment. Linux installer `--silent --auto-update --tag latest` stops on SDK conflict before shutdown. On interrupted deploy keep services stopped, rerun installer for the recorded build, inspect updater JSON reader/data area/recovery state. `status: unsupported_schema` leaves the data untouched; its `advice` says why: `uninstall_pre_release` means the data was written by a build older than the first official release, which is the starting point of every upgrade — there is no conversion, the owner uninstalls the old version (removing its runtime directory) and installs the official release; `upgrade_buckyos` means a newer BuckyOS wrote the data, install that version or a later one.
 
 ## Backup, restore and moving a Desktop node
 

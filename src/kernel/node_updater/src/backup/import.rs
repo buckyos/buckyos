@@ -212,7 +212,7 @@ fn copy_in(
 fn migrate(layout: &Layout, store: &crate::transaction::Store, report: &mut crate::Report) -> Result<()> {
     let build = buckyos_api::completed_install::target_build();
     let work = store.work()?;
-    let prepared = crate::readers::prepare(&layout.root, &layout.security, work.path(), &|_| Ok(false))
+    let prepared = crate::readers::prepare(&layout.root, &layout.security, work.path())
         .map_err(|e| {
             report.module = e.module.clone();
             report.area = e.area.clone();

@@ -378,7 +378,8 @@ export function MobileAppHeader({
   const { t } = useI18n()
   const { kind } = model
   const [searching, setSearching] = useState(false)
-  // Another page (another title) starts with its own row, not with the search the last one left open.
+  // Another page (another title) starts with its own row, not with the search the last one left open; a query the
+  // page still applies is always shown, so a filtered list is never left without its search box.
   const [searchTitle, setSearchTitle] = useState(model.title)
   if (searchTitle !== model.title) {
     setSearchTitle(model.title)
@@ -386,7 +387,7 @@ export function MobileAppHeader({
   }
   const [titleAnchor, setTitleAnchor] = useState<HTMLElement | null>(null)
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null)
-  const searchOpen = searching && model.search !== null
+  const searchOpen = model.search !== null && (searching || Boolean(model.search.value))
   const hasTitleMenu = model.titleMenu.length > 0
   const { titlePanel } = model
   const subtitle = [model.zone?.name, model.subtitle].filter(Boolean).join(' · ')

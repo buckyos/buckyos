@@ -5,6 +5,9 @@ use std::path::Path;
 
 pub const COMPLETED_INSTALL_FILE: &str = "etc/.last-buckyos-install.json";
 
+/// What a user is told when data on disk predates the first official release (ver0).
+pub const PRE_RELEASE_DATA_HINT: &str = "This data was written by a pre-release build of BuckyOS and cannot be upgraded. Uninstall the old version, then install the official release.";
+
 #[derive(Debug, Deserialize, Serialize)]
 enum Schema {
     #[serde(rename = "buckyos.completed_install.v1")]

@@ -644,7 +644,7 @@ pub fn refuse_pending(root: &Path) -> Result<()> {
 
 pub fn validate(layout: &Layout, store: &crate::transaction::Store, report: &mut crate::Report) -> Result<()> {
     let work = store.work()?;
-    let prepared = crate::readers::prepare(&layout.root, &layout.security, work.path(), &|_| Ok(false))
+    let prepared = crate::readers::prepare(&layout.root, &layout.security, work.path())
         .map_err(|e| {
             report.module = e.module.clone();
             report.area = e.area.clone();

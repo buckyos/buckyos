@@ -1,7 +1,7 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { createHash, createPrivateKey, randomBytes, sign as signDetached } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { access, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -31,7 +31,7 @@ const VERIFY_HUB_URL =
 const TASK_MANAGER_URL =
   getEnv('BUCKYOS_TASK_MANAGER_URL') ??
   `${NODE_GATEWAY_URL}/kapi/task-manager`
-const TEST_APP_ID = 'control-panel'
+const CONTROL_PANEL_SERVICE_ID = 'control-panel'
 const TEST_USER_ID =
   getEnv('BUCKYOS_TEST_USER_ID') ??
   'devtest'
@@ -179,7 +179,7 @@ function getSdkContext() {
 async function initSdkContext() {
   await probeRpc(SYSTEM_CONFIG_URL, 'sys_config_get', { key: 'boot/config' })
   await probeRpc(CONTROL_PANEL_URL, 'auth.logout', {})
-  const accountInfo = await loginWithAppClient()
+  const accountInfo = await loginWithPassword()
 
   if (!accountInfo?.session_token) {
     throw new Error('login did not return a session_token')
@@ -200,98 +200,51 @@ async function initSdkContext() {
   }
 }
 
-function encodeJwtPart(value) {
-  return Buffer.from(JSON.stringify(value)).toString('base64url')
-}
-
-async function getNodeSigningCredential() {
-  const identity = JSON.parse(
-    await readFile('/opt/buckyos/etc/node_identity.json', 'utf8'),
-  )
-  const deviceHost = String(identity.device_did ?? '').replace(/^did:web:/, '')
-  return {
-    path: path.join(
-      '/opt/buckyos/security',
-      deviceHost,
-      'authentication.private.pem',
-    ),
-    kid: identity.device_name ?? getEnv('BUCKYOS_TEST_NODE_KID') ?? 'ood1',
+// 安装入口只认管理员的 Control Panel 会话（提交还要 sudo）、命令行或管理员的 Agent；
+// 设备密钥换来的是 System 会话，进不了安装入口，所以用管理员密码登录。
+async function loginWithPassword() {
+  if (!SSO_PASSWORD) {
+    throw new Error('BUCKYOS_TEST_ADMIN_PASSWORD is required: installing needs the administrator\'s Control Panel session')
   }
-}
-
-async function createOwnerSignedLoginJwt(userId) {
-  // 本地可用的 zone owner 或当前 device 信任凭证。
-  const candidates = [
-    { path: '/opt/buckyos/etc/.buckycli/user_private_key.pem', kid: 'root' },
-    await getNodeSigningCredential(),
-  ]
-  for (const candidate of candidates) {
-    if (!(await fileExists(candidate.path))) {
-      continue
-    }
-    const keyPem = (await readFile(candidate.path, 'utf8')).trim()
-    if (!keyPem) {
-      continue
-    }
-
-    const now = Math.floor(Date.now() / 1000)
-    const header = {
-      alg: 'EdDSA',
-      kid: candidate.kid,
-    }
-    const payload = {
-      appid: TEST_APP_ID,
-      userid: userId,
-      sub: userId,
-      iss: candidate.kid,
-      jti: String(now),
-      session: now,
-      exp: now + 5 * 60,
-    }
-
-    const signingInput = `${encodeJwtPart(header)}.${encodeJwtPart(payload)}`
-    const signature = signDetached(
-      null,
-      Buffer.from(signingInput),
-      createPrivateKey(keyPem),
-    ).toString('base64url')
-
-    return `${signingInput}.${signature}`
-  }
-  return null
-}
-
-async function loginWithAppClient() {
-  const ownerSignedJwt = await createOwnerSignedLoginJwt(TEST_USER_ID)
-  if (!ownerSignedJwt) {
-    throw new Error('No local owner or device signing credential is available')
-  }
-  const accountInfo = {
-    session_token: ownerSignedJwt,
-    user_id: TEST_USER_ID,
-  }
-
-  if (!accountInfo?.session_token) {
-    throw new Error('AppClient login did not return a session_token')
-  }
-
+  const nonce = Date.now()
   const verifyHubRpc = new buckyos.kRPCClient(VERIFY_HUB_URL)
-  const tokenPair = await verifyHubRpc.call('login_by_jwt', {
-    type: 'jwt',
-    jwt: accountInfo.session_token,
-    target: { kind: 'system', service_id: 'control-panel' },
+  const tokenPair = await verifyHubRpc.call('login_by_password', {
+    type: 'password',
+    username: TEST_USER_ID,
+    password: hashPassword(TEST_USER_ID, SSO_PASSWORD, nonce),
+    target: { kind: 'system', service_id: CONTROL_PANEL_SERVICE_ID },
+    login_nonce: nonce,
   })
-
   if (!tokenPair?.session_token) {
-    throw new Error('verify-hub login_by_jwt did not return a session_token')
+    throw new Error('verify-hub login_by_password did not return a session_token')
   }
-
   return {
-    ...accountInfo,
-    user_id: ownerSignedJwt ? TEST_USER_ID : accountInfo.user_id,
+    user_id: TEST_USER_ID,
     session_token: tokenPair.session_token,
     refresh_token: tokenPair.refresh_token,
   }
+}
+
+// 管理员的 sudo 会话，和 Desktop 的确认框一样按用途（aud）每次单独申请。
+async function sudoByPassword(aud) {
+  const nonce = Date.now()
+  const verifyHubRpc = new buckyos.kRPCClient(VERIFY_HUB_URL)
+  const sudo = await verifyHubRpc.call('sudo_by_password', {
+    username: TEST_USER_ID,
+    password: hashPassword(TEST_USER_ID, SSO_PASSWORD, nonce),
+    target: { kind: 'system', service_id: CONTROL_PANEL_SERVICE_ID },
+    aud,
+    login_nonce: nonce,
+  })
+  if (!sudo?.session_token) {
+    throw new Error('verify-hub sudo_by_password did not return a session token')
+  }
+  return sudo.session_token
+}
+
+async function callControlPanelAsSudo(method, params) {
+  const rpc = new buckyos.kRPCClient(CONTROL_PANEL_URL, await sudoByPassword(method))
+  return rpc.call(method, params)
 }
 
 async function waitForTaskResult(taskId) {
@@ -581,20 +534,7 @@ async function getSeedRpcClient() {
   if (!SSO_PASSWORD) {
     throw new Error('BUCKYOS_TEST_ADMIN_PASSWORD is required for resolver fixture writes')
   }
-  const ctx = await getSdkContext()
-  const nonce = Date.now() + 1
-  const verifyHubRpc = new buckyos.kRPCClient(VERIFY_HUB_URL)
-  const sudo = await verifyHubRpc.call('sudo_by_password', {
-    username: ctx.accountInfo.user_id,
-    password: hashPassword(ctx.accountInfo.user_id, SSO_PASSWORD, nonce),
-    target: { kind: 'system', service_id: 'control-panel' },
-    aud: 'system-config',
-    login_nonce: nonce,
-  })
-  if (!sudo?.session_token) {
-    throw new Error('verify-hub sudo_by_password did not return a session token')
-  }
-  seedRpcClient = new buckyos.kRPCClient(SYSTEM_CONFIG_URL, sudo.session_token)
+  seedRpcClient = new buckyos.kRPCClient(SYSTEM_CONFIG_URL, await sudoByPassword('system-config'))
   return seedRpcClient
 }
 
@@ -726,7 +666,7 @@ async function installPikgToCompletion({
     approved_plan_fingerprint: plan.plan_fingerprint,
     idempotency_key: createRunId('install'),
   }
-  const startResult = await callControlPanel('apps.submit', submitParams)
+  const startResult = await callControlPanelAsSudo('apps.submit', submitParams)
   assert.ok(startResult.task_id, 'apps.submit should return task_id')
   const taskId = startResult.task_id
 
@@ -735,14 +675,14 @@ async function installPikgToCompletion({
     task.data?.result?.completed_at,
     'completed install task must carry a structured result',
   )
-  const replay = await callControlPanel('apps.submit', submitParams)
+  const replay = await callControlPanelAsSudo('apps.submit', submitParams)
   assert.equal(replay.action, 'replay')
   assert.equal(replay.task_id, taskId)
   return { task, plan }
 }
 
 async function uninstallApp({ appInstanceId, userId, removeData = false }) {
-  const result = await callControlPanel('apps.uninstall', {
+  const result = await callControlPanelAsSudo('apps.uninstall', {
     selector: appInstanceId,
     owner_user_id: userId,
     data_disposition: removeData ? 'delete' : 'retain',

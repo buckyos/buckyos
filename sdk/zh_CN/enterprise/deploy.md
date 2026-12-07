@@ -200,6 +200,11 @@ sudo /opt/buckyos/bin/node-updater/node_updater record-install --root /opt/bucky
 
 `buckyos-install` 只复制文件，所以数据迁移要自己运行：`migrate` 把数据转换到新版本的格式，结果文件里 `status` 是 `success` 才能启动服务；失败时结果里的 `recovery` 说明数据是否保持原样，这时先恢复旧版本的程序文件，或者从备份恢复。`--profile` 填 `etc/product.json` 里的版本类型（没有这个文件时是 `full`）。`record-install` 记下这次安装已完成，“设置”和 `buckyos system info` 显示的版本才会更新。这条路线不检查已装应用能否在新版本上加载，开发包所用 SDK 低于新系统要求的应用，升级后会无法加载。
 
+`status` 是 `unsupported_schema` 表示数据不是这个版本能读的格式，数据保持原样，结果里的 `advice` 说明该怎么办：
+
+- `uninstall_pre_release`：数据是正式发布前的构建（内部测试版、开发构建）写下的。第一个正式发布版是升级的起点，更早的数据不能升级，也不能用 `node_updater export` 备份后恢复到正式版。按下文“卸载”删除旧版本和它的运行时目录，再安装正式发布版并重新激活；个人文件（`data/home/<用户>/` 下自己放的文件）需要保留的，删除前先拷到别处。
+- `upgrade_buckyos`：数据是更新的 BuckyOS 写下的，要安装那个版本或更新的版本。
+
 用系统包安装的，安装新版本的包即可，包的安装脚本会检查兼容性并迁移数据。
 
 用官方安装器安装的，重新运行同一条安装命令就是升级：它下载并校验新版本，用 `node_updater preflight` 检查已装应用的兼容性（有应用无法加载时，交互运行会询问是否继续，`--silent` 时直接中止，服务器不受影响），停止服务后运行 `node_updater migrate`，再替换程序文件并启动。中途被打断时，再运行一次同样的命令会从记录的阶段接着做。`--auto-update` 适合放进自己的定时任务。

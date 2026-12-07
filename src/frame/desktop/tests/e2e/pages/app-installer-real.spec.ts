@@ -130,7 +130,7 @@ test('an App from a Zone file: staged where it is, levels and risk items shown, 
   await page.goto('/sysdlg/app_installer?identifier=placeholder')
   await expect(page.getByTestId('app-installer-package-name')).toHaveText('Notes')
   const finalize = calls.find(call => call.method === 'apps.staging.finalize')!
-  expect(finalize.params).toEqual({ zone_path: '/home/alice/Downloads/notes.pikg', purpose: 'inspect', source: { kind: 'zone_file' } })
+  expect(finalize.params).toEqual({ zone_path: '/home/alice/Downloads/notes.pikg', purpose: 'install', source: { kind: 'zone_file' } })
   expect(calls.find(call => call.method === 'apps.inspect')!.params).toEqual({ source: { kind: 'local_pikg', staging_handle: staged.handle } })
   await expect(page.getByTestId('app-installer-security-level')).toContainText('Not signed (development)')
   await expect(page.getByTestId('app-installer-risk-level')).toContainText('High')
@@ -164,6 +164,24 @@ test('an App from a Zone file: staged where it is, levels and risk items shown, 
   expect(status).toBeGreaterThan(0)
   // the staging handle went to the task: it is not released
   expect(methods(calls)).not.toContain('apps.staging.release')
+})
+
+test('a package with nothing to list: the front door leaves risk_items out and the page still shows the plan', async ({ page }) => {
+  const trust = { security_level: 'unsigned', signer: null, content_class: 'no_code', risk_level: 'medium', source: 'zone_file' }
+  await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:first', { trust, high_risk_params: {} })
+      case 'zone.devices.list': return { devices: [{ name: 'ood1', is_ood: true, online: true, os: 'linux', arch: 'amd64' }] }
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-package-name')).toHaveText('Notes')
+  await expect(page.getByTestId('app-installer-risk-level')).toContainText('Medium')
+  await expect(page.getByTestId('app-installer-risk-items')).toHaveCount(0)
+  await expect(page.getByTestId('app-installer-trust')).toHaveAttribute('data-risk', 'medium')
 })
 
 test('a mount is turned on by choosing a Zone folder: the plan carries its cyfs:/// path', async ({ page }) => {

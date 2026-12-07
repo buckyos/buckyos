@@ -10,7 +10,7 @@ fn current_system_config(path: &Path) -> sled::Db {
 }
 
 fn run(root: &Path, work: &Path) -> Result<Vec<Change>, Failure> {
-    prepare(root, &root.join("security"), work, &|_| Ok(false)).map(|result| result.changes)
+    prepare(root, &root.join("security"), work).map(|result| result.changes)
 }
 
 fn database(root: &Path, path: &str, ddl: &str) -> Connection {
@@ -66,35 +66,27 @@ fn host_account_requires_its_inline_schema() {
 }
 
 #[test]
-fn aicc_accepts_older_policy_databases_and_verifies_the_current_layout() {
+fn aicc_requires_the_ver0_version_and_its_whole_layout() {
     let root = tempdir().unwrap();
     let db = database(
         root.path(),
         "data/aicc/aicc-usage-log.db",
         include_str!("../../../../frame/aicc/src/storage/schema.sql"),
     );
-    db.execute("INSERT INTO aicc_schema_meta VALUES ('aicc',5,0)", [])
+    db.execute("INSERT INTO aicc_schema_meta VALUES ('aicc',3,0)", [])
         .unwrap();
-    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
-    // Version 6 lacks the usage dimension columns; AICC adds them on open.
-    db.execute("UPDATE aicc_schema_meta SET schema_version=6", [])
-        .unwrap();
-    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
-    // Version 7 lacks the personal voice table; AICC adds it on open.
-    db.execute("UPDATE aicc_schema_meta SET schema_version=7", [])
-        .unwrap();
-    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
-    // Version 8 lacks the custody of a voice, version 9 the origin Zone of
-    // imported records; AICC adds them on open.
-    for version in [8, 9] {
+    // Pre-release builds wrote 3 to 9 and upgraded them on open. None is a released format.
+    for version in [3, 5, 9, 11] {
         db.execute("UPDATE aicc_schema_meta SET schema_version=?1", [version])
             .unwrap();
-        assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+        let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+        assert!(err.unsupported && err.module == "aicc", "{err}");
+        assert!(err.reason.contains(&format!("actual schema {version}, target 10")), "{err}");
     }
     db.execute("UPDATE aicc_schema_meta SET schema_version=10", [])
         .unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
-    assert!(err.unsupported && err.module == "aicc");
+    assert!(err.unsupported && err.module == "aicc", "the policy tables are missing");
     db.execute_batch(include_str!("../../../../frame/aicc/src/storage/policy.sql"))
         .unwrap();
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
@@ -102,6 +94,56 @@ fn aicc_accepts_older_policy_databases_and_verifies_the_current_layout() {
     db.execute_batch(include_str!("../../../../frame/aicc/src/storage/voice.sql"))
         .unwrap();
     assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    db.execute("DELETE FROM aicc_schema_meta", []).unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aicc", "the version marker is missing");
+}
+
+#[test]
+fn the_start_configuration_is_read_in_the_security_root_only() {
+    let root = tempdir().unwrap();
+    let probe = || run(root.path(), tempdir().unwrap().path());
+    let active = root.path().join("security/start_config.json");
+    fs::create_dir_all(active.parent().unwrap()).unwrap();
+    fs::write(&active, br#"{"schema":"buckyos.start_config.v1"}"#).unwrap();
+    assert!(probe().unwrap().is_empty());
+
+    // Where pre-release builds kept it. Nothing is moved: the installation is refused.
+    let pre_release = root.path().join("etc/start_config.json");
+    fs::create_dir_all(pre_release.parent().unwrap()).unwrap();
+    fs::write(&pre_release, br#"{"schema":"buckyos.start_config.v1"}"#).unwrap();
+    let err = probe().unwrap_err();
+    assert!(err.unsupported && err.module == "node-daemon", "{err}");
+    assert!(err.area.ends_with("start_config.json") && err.reason.contains("pre-release"), "{err}");
+    assert!(pre_release.is_file() && !root.path().join("security/start_config.legacy.json").exists());
+    fs::remove_file(&pre_release).unwrap();
+
+    for invalid in [b"{}".as_slice(), br#"{"schema":"buckyos.start_config.v0"}"#] {
+        fs::write(&active, invalid).unwrap();
+        let err = probe().unwrap_err();
+        assert!(err.unsupported && err.module == "node-daemon", "{err}");
+        assert_eq!(fs::read(&active).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn the_control_library_requires_the_version_its_owner_creates() {
+    use aiworkspace_store::library::{DDL, SCHEMA_VERSION};
+    let root = tempdir().unwrap();
+    let db = database(root.path(), "data/aiworkspace/library.sqlite", DDL);
+    let probe = || run(root.path(), tempdir().unwrap().path());
+    // 0: no marker. 1: the pre-release layout its owner used to upgrade on open.
+    for version in [0, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+        db.pragma_update(None, "user_version", version).unwrap();
+        let err = probe().unwrap_err();
+        assert!(err.unsupported && err.module == "aiworkspace", "{err}");
+    }
+    db.pragma_update(None, "user_version", SCHEMA_VERSION).unwrap();
+    assert!(probe().unwrap().is_empty());
+    db.execute_batch("ALTER TABLE library_packages ADD COLUMN mode TEXT")
+        .unwrap();
+    let err = probe().unwrap_err();
+    assert!(err.unsupported && err.module == "aiworkspace", "{err}");
 }
 
 #[test]

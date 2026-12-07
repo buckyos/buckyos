@@ -305,7 +305,7 @@ pub struct Library {
     clock: crate::workspace::Clock,
 }
 
-const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 2;
 
 pub const DDL: &str = "
 CREATE TABLE IF NOT EXISTS library_packages (

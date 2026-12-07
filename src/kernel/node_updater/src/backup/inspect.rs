@@ -131,23 +131,11 @@ pub fn check_backup(backup: &Path, deep: bool) -> Result<(Manifest, Vec<IndexEnt
     Ok((manifest, index))
 }
 
-fn build_number(build: &str) -> Option<(Vec<u64>, u64)> {
-    let (version, rest) = build.split_once('+').unwrap_or((build, ""));
-    let v = version.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
-    let b = rest.trim_start_matches("build").parse().unwrap_or(0);
-    Some((v, b))
-}
-
-/// Per reader: `same`, `convert` (older data the migration handles) or `unsupported`.
+/// Per reader: `same` or `unsupported`. ver0 converts nothing: a backup in
+/// another format was made either before it or by a later BuckyOS.
 pub fn modules(manifest: &Manifest) -> Vec<Value> {
     let local = reader_schemas();
-    let newer = match (
-        manifest.source.build.as_deref().and_then(build_number),
-        build_number(buckyos_api::completed_install::target_build()),
-    ) {
-        (Some(s), Some(l)) => s > l,
-        _ => false,
-    };
+    let newer = crate::newer_build(manifest.source.build.as_deref());
     let mut out = Vec::new();
     let Some(source) = manifest.source.schemas.as_object() else {
         return out;
@@ -161,7 +149,10 @@ pub fn modules(manifest: &Manifest) -> Vec<Value> {
                 "unsupported",
                 "the data is newer than this BuckyOS; upgrade this node first".to_string(),
             ),
-            Some(_) => ("convert", String::new()),
+            Some(_) => (
+                "unsupported",
+                "the backup was made by a pre-release build of BuckyOS; the official release cannot restore it".to_string(),
+            ),
         };
         out.push(json!({"id": id, "source": schema, "local": here, "action": action, "reason": reason}));
     }
@@ -202,7 +193,6 @@ pub fn dry_run(backup: &Path, manifest: &Manifest, report: &mut crate::Report) -
         &payload,
         &payload.join("security"),
         work.path(),
-        &|_| Ok(false),
         &relocations,
     )
     .map_err(|e| {

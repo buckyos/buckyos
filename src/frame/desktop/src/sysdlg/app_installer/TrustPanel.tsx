@@ -114,6 +114,7 @@ export function TrustPanel({ inspection }: { inspection: WireInspection }) {
     }
   }
   const high = trust.risk_level === 'high'
+  const riskItems = trust.risk_items ?? []
   return (
     <section data-testid="app-installer-trust" data-security={trust.security_level} data-risk={trust.risk_level} className="space-y-3">
       <dl className="rounded-xl border border-[var(--cp-border)] px-4">
@@ -145,18 +146,18 @@ export function TrustPanel({ inspection }: { inspection: WireInspection }) {
             : t(`appInstaller.sourceKind.${trust.source}`, trust.source)}
         </Row>
       </dl>
-      {high && trust.risk_items.length > 0 ? (
+      {high && riskItems.length > 0 ? (
         <section data-testid="app-installer-risk-items" className="rounded-xl border border-[var(--cp-danger)] p-4 text-sm">
           <h3 className="font-semibold">{t('appInstaller.risk.title', 'Check these before you install')}</h3>
           <ul className="mt-2 space-y-2">
-            {trust.risk_items.map(item => <li key={item} data-risk-item={item} className="min-w-0 break-words">{riskItem(item)}</li>)}
+            {riskItems.map(item => <li key={item} data-risk-item={item} className="min-w-0 break-words">{riskItem(item)}</li>)}
           </ul>
         </section>
-      ) : trust.risk_items.length > 0 ? (
+      ) : riskItems.length > 0 ? (
         <details className="rounded-xl border border-[var(--cp-border)] px-4 text-sm" data-testid="app-installer-risk-items">
           <summary className="min-h-11 cursor-pointer py-3 font-semibold">{t('appInstaller.risk.details', 'What it can do')}</summary>
           <ul className="space-y-2 pb-3">
-            {trust.risk_items.map(item => <li key={item} data-risk-item={item} className="min-w-0 break-words">{riskItem(item)}</li>)}
+            {riskItems.map(item => <li key={item} data-risk-item={item} className="min-w-0 break-words">{riskItem(item)}</li>)}
           </ul>
         </details>
       ) : null}

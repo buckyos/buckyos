@@ -150,7 +150,6 @@ mod tests {
             root.path(),
             &root.path().join("security"),
             work.path(),
-            &|_| Ok(false),
         )
         .unwrap();
         assert!(run.changes.is_empty());
@@ -189,7 +188,6 @@ mod tests {
                 root.path(),
                 &root.path().join("security"),
                 tempfile::tempdir().unwrap().path(),
-                &|_| Ok(false),
             );
             match result {
                 Ok(run) => assert!(accepted && run.changes.is_empty(), "{key} {value}"),

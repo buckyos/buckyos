@@ -17,11 +17,12 @@ def verify(staged_root):
         work = Path(temp)
         root = work / "node"
         security = work / "external-security"
-        retained = root / "etc/start_config.json"
+        start_config = b'{"schema":"buckyos.start_config.v1","cluster":"test"}\n'
+        retained = security / "start_config.json"
+        pre_release = root / "etc/start_config.json"
         personal = root / "data/home/untouched.txt"
-        retained.parent.mkdir(parents=True)
+        pre_release.parent.mkdir(parents=True)
         personal.parent.mkdir(parents=True)
-        retained.write_bytes(b'{"schema":"buckyos.start_config.v1","cluster":"test"}\n')
         personal.write_bytes(b"personal")
 
         def migrate(expect):
@@ -36,26 +37,37 @@ def verify(staged_root):
                 raise ValueError(f"unexpected migration result {report}: {run.stderr}")
             return report
 
+        # The official release converts nothing. Data left by a pre-release build is
+        # refused as it is, and the report tells the user to uninstall that build.
+        pre_release.write_bytes(start_config)
+        failed = migrate((1, "unsupported_schema"))
+        if (failed["module"] != "node-daemon" or failed.get("advice") != "uninstall_pre_release"
+                or failed["recovery"] != "unchanged" or pre_release.read_bytes() != start_config
+                or security.exists()):
+            raise ValueError(f"a pre-release start configuration was accepted or moved: {failed}")
+        pre_release.unlink()
+        security.mkdir()
+        retained.write_bytes(start_config)
+
         account = root / "etc/host_account.json"
         receipt = root / "etc/.last-buckyos-install.json"
         account.write_bytes(b'{"account":"alice"}\n')
         failed = migrate((1, "unsupported_schema"))
-        if failed["module"] != "host-account" or failed["recovery"] != "unchanged" or security.exists():
+        if failed["module"] != "host-account" or failed["recovery"] != "unchanged":
             raise ValueError("unversioned host account was accepted or data was modified")
         versioned = b'{"schema":"buckyos.host_account.v1","account":"alice"}\n'
         account.write_bytes(versioned)
 
-        # The later-owned invalid executor must leave the earlier location move uncommitted.
         executor = root / "local/node_daemon/executor"
         executor.mkdir(parents=True)
         failed = migrate((1, "unsupported_schema"))
-        if failed["recovery"] != "unchanged" or not retained.is_file() or security.exists():
+        if failed["recovery"] != "unchanged":
             raise ValueError("failed prepare changed live data")
         executor.rmdir()
-        migrate((0, "success"))
+        first = migrate((0, "success"))
         retry = migrate((0, "success"))
-        if (retained.exists() or (security / retained.name).read_bytes() != b'{"schema":"buckyos.start_config.v1","cluster":"test"}\n'
-                or retry["changed_areas"] or personal.read_bytes() != b"personal"
+        if (retained.read_bytes() != start_config or pre_release.exists()
+                or first["changed_areas"] or retry["changed_areas"] or personal.read_bytes() != b"personal"
                 or account.read_bytes() != versioned or (account.parent / "host_account.schema.json").exists()
                 or receipt.exists()):
             raise ValueError("migration retry changed retained files")

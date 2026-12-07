@@ -185,6 +185,9 @@ struct Report {
     reason: String,
     source_build: Option<String>,
     changed_areas: usize,
+    /// With `unsupported_schema` on an installed node: what its user has to do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advice: Option<Advice>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incompatible_apps: Vec<String>,
     #[serde(flatten)]
@@ -203,9 +206,60 @@ impl Report {
             reason: String::new(),
             source_build: None,
             changed_areas: 0,
+            advice: None,
             incompatible_apps: Vec::new(),
             extra: serde_json::Map::new(),
         }
+    }
+}
+
+/// ver0 is the first official release and converts nothing: data it cannot read
+/// was written either before it or by a later BuckyOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Advice {
+    UninstallPreRelease,
+    UpgradeBuckyos,
+}
+
+impl Advice {
+    fn of(root: &Path, source_build: Option<&str>) -> Self {
+        let installed = buckyos_api::completed_install::read(root)
+            .ok()
+            .flatten()
+            .map(|receipt| receipt.target_build);
+        if newer_build(source_build) || newer_build(installed.as_deref()) {
+            Self::UpgradeBuckyos
+        } else {
+            Self::UninstallPreRelease
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::UninstallPreRelease => buckyos_api::completed_install::PRE_RELEASE_DATA_HINT,
+            Self::UpgradeBuckyos => {
+                "This data was written by a newer BuckyOS. Install that version or a later one."
+            }
+        }
+    }
+}
+
+fn build_number(build: &str) -> Option<(Vec<u64>, u64)> {
+    let (version, rest) = build.split_once('+').unwrap_or((build, ""));
+    let v = version
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    let b = rest.trim_start_matches("build").parse().unwrap_or(0);
+    Some((v, b))
+}
+
+/// Whether `build` names a later build than this updater's own.
+fn newer_build(build: Option<&str>) -> bool {
+    match (build.and_then(build_number), build_number(target_build())) {
+        (Some(source), Some(local)) => source > local,
+        _ => false,
     }
 }
 
@@ -284,18 +338,14 @@ fn run(args: &Args, migrate: bool, report: &mut Report) -> Result<()> {
         report.recovery = "unchanged";
         report.phase = "prepare";
         let work = store.work()?;
-        let prepared = readers::prepare(&root, &security, work.path(), &|message| {
-            if args.mode == Mode::Silent {
-                return Ok(false);
-            }
-            preflight::ask(message)
-        })
-        .map_err(|e| {
+        let prepared = readers::prepare(&root, &security, work.path()).map_err(|e| {
             report.module = e.module;
             report.area = e.area;
             if e.unsupported {
                 report.status = "unsupported_schema";
+                report.advice = Some(Advice::of(&root, e.source_build.as_deref()));
             }
+            report.source_build = e.source_build;
             anyhow::anyhow!(e.reason)
         })?;
         report.source_build = prepared.source_build;
@@ -553,6 +603,9 @@ fn main() -> ExitCode {
     if let Err(err) = run(&args, migrate, &mut report) {
         report.reason = format!("{err:#}");
         eprintln!("{} ({}): {}", report.phase, report.area, report.reason);
+        if let Some(advice) = report.advice {
+            eprintln!("{}", advice.hint());
+        }
     }
     if let Err(err) = transaction::write_json(&args.result, &report)
         .with_context(|| format!("write result {}", args.result.display()))

@@ -60,57 +60,19 @@ pub(super) fn receipts(ctx: &mut Context) -> Result<(), Failure> {
 }
 
 pub(super) fn startup(ctx: &mut Context) -> Result<(), Failure> {
-    let old = ctx.root.join("etc/start_config.json");
-    let new = ctx.security.join("start_config.json");
-    let active_exists = ctx.exists(&new)?;
-    if active_exists {
-        buckyos_api::validate_start_config_schema(&ctx.json(&new)?)
-            .map_err(|e| ctx.unsupported(new.display(), e))?;
+    let config = ctx.security.join("start_config.json");
+    if ctx.exists(&config)? {
+        buckyos_api::validate_start_config_schema(&ctx.json(&config)?)
+            .map_err(|e| ctx.unsupported(config.display(), e))?;
     }
-    if old == new || !ctx.exists(&old)? {
-        return Ok(());
+    // Builds before ver0 kept this file under etc/.
+    let pre_release = ctx.root.join("etc/start_config.json");
+    if pre_release != config && ctx.exists(&pre_release)? {
+        return Err(ctx.unsupported(
+            pre_release.display(),
+            "start configuration at its pre-release location",
+        ));
     }
-    buckyos_api::validate_start_config_schema(&ctx.json(&old)?)
-        .map_err(|e| ctx.unsupported(old.display(), e))?;
-    let read = |p: &Path| fs::read(p).map_err(|e| ctx.error(p.display(), e));
-    let new = if active_exists && read(&new)? != read(&old)? {
-        let archive = ctx.security.join("start_config.legacy.json");
-        if ctx.exists(&archive)? && read(&archive)? != read(&old)? {
-            return Err(ctx.error(
-                archive.display(),
-                "existing legacy archive differs from the source",
-            ));
-        }
-        let message = format!(
-            "{} and {} differ. Keep the active security configuration and archive the older copy at {}?",
-            old.display(), new.display(), archive.display()
-        );
-        let accepted = (ctx.confirm)(&message).map_err(|e| ctx.error(old.display(), e))?;
-        if !accepted {
-            return Err(ctx.error(old.display(), message));
-        }
-        archive
-    } else {
-        new
-    };
-    let private = ctx.copy_path();
-    fs::copy(&old, &private).map_err(|e| ctx.error(old.display(), e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&private, fs::Permissions::from_mode(0o600))
-            .map_err(|e| ctx.error(old.display(), e))?;
-    }
-    ctx.changes.push(Change {
-        permissions_from: Some(old.clone()),
-        target: new,
-        staged: Some(private),
-    });
-    ctx.changes.push(Change {
-        permissions_from: None,
-        target: old,
-        staged: None,
-    });
     Ok(())
 }
 

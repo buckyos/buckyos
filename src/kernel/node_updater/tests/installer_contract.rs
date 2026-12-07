@@ -41,20 +41,26 @@ fn same_build_retry_and_prepare_failure_through_the_installer_entry_point() {
     .unwrap();
     let build = build.trim();
     let value = b"{ \"schema\": \"buckyos.start_config.v1\", \"test_seed\": \"preserved byte for byte\" }\n";
-    let source = root.join("etc/start_config.json");
-    for invalid in [b"{}".as_slice(), br#"{"schema":"buckyos.start_config.v0"}"#] {
-        fs::write(&source, invalid).unwrap();
-        let (ok, report) = invoke(&root, &security, build, &result);
-        assert!(!ok);
-        assert_eq!(report["status"], "unsupported_schema");
-        assert_eq!(report["recovery"], "unchanged");
-        assert_eq!(fs::read(&source).unwrap(), invalid);
-    }
-    fs::write(&source, value).unwrap();
+
+    // Before ver0 the start configuration lived under etc/. Such an installation is
+    // refused as it is: nothing is moved, and the report says what its user has to do.
+    let pre_release = root.join("etc/start_config.json");
+    fs::write(&pre_release, value).unwrap();
+    let (ok, report) = invoke(&root, &security, build, &result);
+    assert!(!ok);
+    assert_eq!(report["status"], "unsupported_schema");
+    assert_eq!(report["advice"], "uninstall_pre_release");
+    assert_eq!(report["module"], "node-daemon");
+    assert_eq!(report["recovery"], "unchanged");
+    assert_eq!(fs::read(&pre_release).unwrap(), value);
+    assert!(!security.exists());
+    fs::remove_file(&pre_release).unwrap();
+
     let (ok, report) = invoke(&root, &security, "wrong-build", &result);
     assert!(!ok);
     assert_eq!(report["status"], "migration_failed");
     assert_eq!(report["target_build"], build);
+    assert!(report.get("advice").is_none(), "{report}");
 
     #[cfg(unix)]
     {
@@ -67,48 +73,47 @@ fn same_build_retry_and_prepare_failure_through_the_installer_entry_point() {
         fs::remove_file(&security).unwrap();
     }
 
-    // A malformed later data area prevents installation of the security-root move.
+    fs::create_dir(&security).unwrap();
+    let active = security.join("start_config.json");
+    fs::write(&active, value).unwrap();
+
+    // A malformed data area fails the preparation and leaves everything as it was.
     fs::create_dir_all(root.join("local/node_daemon/executor")).unwrap();
     let (ok, report) = invoke(&root, &security, build, &result);
     assert!(!ok);
     assert_eq!(report["phase"], "prepare");
     assert_eq!(report["recovery"], "unchanged");
-    assert_eq!(fs::read(&source).unwrap(), value);
-    assert!(!security.exists());
-
+    assert_eq!(fs::read(&active).unwrap(), value);
     fs::remove_dir(root.join("local/node_daemon/executor")).unwrap();
-    // A choice is mandatory when the external root already holds another configuration.
-    fs::create_dir(&security).unwrap();
-    let active = br#"{"schema":"buckyos.start_config.v1","test_seed":"other"}"#;
-    fs::write(security.join("start_config.json"), active).unwrap();
-    let (ok, report) = invoke(&root, &security, build, &result);
-    assert!(!ok);
-    assert_eq!(report["recovery"], "unchanged");
-    assert!(report["reason"].as_str().unwrap().contains("archive"));
-    assert_eq!(fs::read(&source).unwrap(), value);
-    assert_eq!(
-        fs::read(security.join("start_config.json")).unwrap(),
-        active
-    );
-    fs::remove_file(security.join("start_config.json")).unwrap();
-    let (ok, report) = invoke(&root, &security, build, &result);
-    assert!(ok, "{report}");
-    assert_eq!(report["status"], "success");
-    assert_eq!(report["changed_areas"], 2);
-    assert!(!source.exists());
-    assert_eq!(fs::read(security.join("start_config.json")).unwrap(), value);
-    let (ok, report) = invoke(&root, &security, build, &result);
-    assert!(ok, "{report}");
-    assert_eq!(report["changed_areas"], 0);
+
+    // ver0 data is validated and left byte for byte. A retry finds the same.
+    for _ in 0..2 {
+        let (ok, report) = invoke(&root, &security, build, &result);
+        assert!(ok, "{report}");
+        assert_eq!(report["status"], "success");
+        assert_eq!(report["changed_areas"], 0);
+        assert_eq!(fs::read(&active).unwrap(), value);
+    }
     assert!(!root.join("data").exists());
 
-    let active_path = security.join("start_config.json");
-    fs::write(&active_path, b"{}").unwrap();
+    fs::write(&active, b"{}").unwrap();
     let (ok, report) = invoke(&root, &security, build, &result);
     assert!(!ok);
     assert_eq!(report["status"], "unsupported_schema");
+    assert_eq!(report["advice"], "uninstall_pre_release");
     assert_eq!(report["recovery"], "unchanged");
-    assert_eq!(fs::read(active_path).unwrap(), b"{}");
+    assert_eq!(fs::read(&active).unwrap(), b"{}");
+
+    // The same refusal on a node a later BuckyOS installed: its data is newer, not older.
+    fs::write(
+        root.join("etc/.last-buckyos-install.json"),
+        br#"{"schema":"buckyos.completed_install.v1","target_build":"99.0.0+build991231","runtime_build":"99.0.0+build991231.main","completed_at":41}"#,
+    )
+    .unwrap();
+    let (ok, report) = invoke(&root, &security, build, &result);
+    assert!(!ok);
+    assert_eq!(report["status"], "unsupported_schema");
+    assert_eq!(report["advice"], "upgrade_buckyos");
 
     let identity: Value = serde_json::from_slice(
         &Command::new(UPDATER)
@@ -120,6 +125,7 @@ fn same_build_retry_and_prepare_failure_through_the_installer_entry_point() {
     .unwrap();
     assert_eq!(identity["target_build"], build);
     assert_eq!(identity["schemas"]["msg-center"], "13");
+    assert_eq!(identity["review"]["commit"].as_str().unwrap().len(), 40);
 }
 
 #[test]

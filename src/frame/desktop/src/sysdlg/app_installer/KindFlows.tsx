@@ -221,7 +221,7 @@ export function AiwsFlow({ pkg, mayInstall, onInstalled, doneActions }: FlowProp
   const contents = aiwsContentsOf(inspection.contents)
   const [done, setDone] = useState<{ result: PikgInstalledResult; controls: Array<{ name: string; kind?: string }>; templates: Array<{ name: string }> } | null>(null)
   const { run, busy, error } = useSubmitOnce(pkg, 'apps.submit')
-  const html = contents?.controls.some(control => control.kind === 'html') || inspection.trust?.risk_items.includes('html_controls') || inspection.trust?.content_class === 'sandboxed_code'
+  const html = contents?.controls.some(control => control.kind === 'html') || inspection.trust?.risk_items?.includes('html_controls') || inspection.trust?.content_class === 'sandboxed_code'
   const satisfied = isSatisfied(inspection)
   const install = async () => {
     const result = await run()

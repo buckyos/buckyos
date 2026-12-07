@@ -77,12 +77,20 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 
 模块在创建持久化状态时，必须把实际采用的 schema 版本写入数据区。格式发生变化时，模块负责人要同步维护版本标记。如果新格式仍被标成旧 schema，Node Updater 可能选错转换逻辑，甚至损坏数据。
 
-每次正式发布前，各模块负责人核对本模块的持久化 schema。发生变化时，确认模块能否自行读取历史数据。需要离线迁移时，由熟悉业务的模块负责人提供对应的转换。发布记录应列出每个正式发布的 BuckyOS 版本及各模块随该版本交付的 schema，内部测试期间出现、从未正式发布的格式不计入历史兼容范围。
+每次正式发布前，各模块负责人核对本模块的持久化 schema。发生变化时，确认模块能否自行读取历史数据。需要离线迁移时，由熟悉业务的模块负责人提供对应的转换。内部测试期间出现、从未正式发布的格式不计入历史兼容范围（基线见第 6 节）。
+
+**发布记录不另外维护文档。** 每个正式发布包里的 `bin/node-updater/release.json`（`node_updater --identity` 的输出：构建号、各 reader 的 schema、依赖仓库的提交、review 信息）加上该版本 tag 上的 `readers.toml`，就是“BuckyOS 发布版本 → 各模块 schema”的记录。
+
+**基线（ver0）之后改落盘格式的规则：**
+
+- 改结构必须同时升版本标记。同一个版本号下不改结构，加表、加列、加必填字段都算。
+- 旧格式只由 `node_updater` 的 reader 转换。服务打开数据时只接受当前版本：不在启动时自行升级，不把读不懂的数据当作不存在，不用默认值顶替缺失的必填内容。
+- 同一个变更里更新 `readers.toml` 的 `schema`，并给 reader 加上从上一个正式发布版本转换的代码和测试。
 
 审计不依赖 Git commit hook，按以下步骤进行：
 
 1. 业务照常提交代码。
-2. 定期 review `readers.toml`，每周版本前必须 review 一次。在仓库根目录运行 `python3 .github/scripts/audit-node-readers.py`，列出本仓和各依赖仓库自上次 review 以来动过的已登记格式。
+2. 定期 review `readers.toml`，每周版本前必须 review 一次。在仓库根目录运行 `python3 .github/scripts/audit-node-readers.py`，列出本仓和各依赖仓库自上次 review 以来动过的已登记格式。再对照上一个正式发布版本 tag 上的 `readers.toml`：`schema` 一栏变了的 reader 必须有从那个版本转换的代码，否则用户的覆盖安装会被拒绝。
 3. 脚本只看已登记的文件，review 还要找出新的持久化数据：新增的 system-config key、数据库和表、节点本地文件。有新数据时补登记，确认它带有版本标记。
 4. 无论有没有改动，review 后都更新 `readers.toml`。有改动时，继续完成 Node Updater 的开发和测试。
 5. 同时核对备份与恢复（第 8 节）：新增的持久化数据是否落在导出范围内（`backup/scope.rs`）；是否新增了持久化的绝对路径或宿主信息（要补导入转换，登记 `convert`）；是否新增了对外发布的地址（要进验收清单）；是否新增了往数据区写文件的入口（新名字要过 [path_usage.md](../../doc/path_usage.md) 的文件名规则）。
@@ -96,16 +104,18 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 | `[audited_sources]` | 各依赖仓库已核对到的提交（完整 SHA） |
 | `[[reader]].convert` | 可选。恢复到另一个目录或宿主系统时，这份数据的导入转换（`backup/convert.rs` 里的函数名，见第 8 节） |
 
+`[review]` 从 ver0 起记录正式的复核。ver0 之前的记录是 Node Updater 开发期间的试运行，不保留。
+
 构建时检查这些字段，并在依赖仓库解析到的提交与登记不同时给出警告。`commit`、`date`、`changed` 随 `node_updater --identity` 输出，写入发布包的 `release.json`。
 
 ### 6. 返回值与历史兼容
 
-当前没有需要兼容的历史发布版本。本期先定义 `node_updater` 返回给安装程序的结果，后续首次出现已发布的旧 schema 时，再补充相应的历史读取和转换逻辑。下表给出结果语义和建议的状态名。
+**ver0 是基线。** 第一个公开发布的版本记为 ver0，`readers.toml` 在 ver0 登记的格式就是 Node Updater 支持的最早格式。ver0 之前的构建（内部测试、开发环境）写下的数据不算历史版本：`node_updater` 不转换，返回 `unsupported_schema`，用户需要卸载旧版本再安装正式发布版。ver0 的 `node_updater` 里没有任何转换，reader 只校验，也不会向用户提问。从 ver0 之后的第一个版本起，reader 按实际发布过的 schema 补充读取和转换。下表是 `node_updater` 返回给安装程序的结果。
 
 | 迁移结果 | 返回信息 | 安装程序的动作 |
 | --- | --- | --- |
 | 成功（`success`） | 最终 apply 已完成，或确认所有模块本来就满足目标格式。 | 继续覆盖程序文件。 |
-| schema 不受支持（`unsupported_schema`） | 返回模块、数据区的实际 schema、目标 schema，以及原因（过旧或过新）。将来启用最低支持范围后，过旧时还要返回仍可读取该数据的最新过渡安装包版本。 | 中止覆盖，显示不兼容原因。有过渡版本时，向用户指出应先使用哪个 BuckyOS 安装包。 |
+| schema 不受支持（`unsupported_schema`） | 返回模块、数据区和原因。覆盖安装（`migrate`）时带 `advice`：`uninstall_pre_release` 表示数据早于 ver0，用户要卸载旧版本再安装正式发布版；`upgrade_buckyos` 表示数据由更新的 BuckyOS 写入（`system/buckyos_info` 或安装回执里的构建比本包新）。对应的提示句同时写到标准错误。将来启用最低支持范围后，过旧时还要返回仍可读取该数据的最新过渡安装包版本。 | 中止覆盖，显示不兼容原因和 `advice` 对应的提示。有过渡版本时，向用户指出应先使用哪个 BuckyOS 安装包。 |
 | 迁移失败（`migration_failed`） | 返回失败步骤和原因。模块内出错时附上模块名。 | 中止覆盖，报告失败。 |
 
 两类失败结果都应说明失败阶段和正式数据状态。准备阶段遇到需要确认的情况时，静默运行返回 `migration_failed` 并给出原因。准备失败返回“未改动”，最终 apply 出错按实际状态报告“未改动”“已回滚”或“恢复未完成”。已停服时，只有正式数据未改动或已回滚且旧版可读，才可以重新启动旧版。恢复未完成或无法确认提交状态时保持停服。
@@ -143,7 +153,7 @@ BuckyOS 发布新版 SDK 时，默认向下兼容。例如，基于 SDK 100 开�
 
 **导出。** 取锁 → 停服或确认已停（只看本安装：可执行文件在 `<root>` 下的进程、挂载了 `<root>` 的容器）→ 用本版本的 reader 校验一遍（`readers::prepare`，结果丢弃）→ 遍历范围，每个名字按 [path_usage.md](../../doc/path_usage.md) 的文件名规则 R1–R7 检查（不合规返回 `unportable_names`）→ 查空间和文件系统（FAT32 放不下 4 GiB 的文件）→ 边读边算摘要复制，记下每个源文件的大小和 mtime → 离线生成验收清单 → 回读校验 → 确认服务一直没起来、源数据没变（否则 `source_changed`）→ 写 `backup.json` → 对新备份自检。中途重启、取消、有人启动了服务，都没有 `backup.json`，从头再导；不拦 BuckyOS 启动。`--dry-run` 只做取锁和遍历，不要求停服。`--no-validate` 跳过校验和名字检查，清单记 `validated: false`。Linux 上要以 root 运行（数据区里有 root 的 0700 目录）。
 
-**检测（inspect）。** 校验清单、索引摘要、归属与 payload 一致、Zone 文档由 owner 签名；逐模块比较 reader schema（`same` / `convert` / `unsupported`，源版本比本机新且 schema 不同即“太新”）；以 `payload/` 为根干跑 reader（数据里的绝对路径按“源 root → payload”换算）；带 `--root` 时比较网络（`web3_bridge.bns`、`bns_host` 必须相同）、列出要做的转换和本机版本类型运行不了的应用（只是告知）、本机放不下的名字（Windows：R1–R4、R7；macOS：R1、R5、R7；Linux：R1、R5）。`--deep` 重算每个文件的摘要。`restorable` 只说这份备份能不能恢复到这个节点上；本机已激活时（`local.state`）要先重置。
+**检测（inspect）。** 校验清单、索引摘要、归属与 payload 一致、Zone 文档由 owner 签名；逐模块比较 reader schema（`same` / `unsupported`：schema 不同时，源版本比本机新即“太新”，否则是 ver0 之前的构建做的备份；ver0 没有可转换的旧格式，以后出现时再加 `convert`）；以 `payload/` 为根干跑 reader（数据里的绝对路径按“源 root → payload”换算）；带 `--root` 时比较网络（`web3_bridge.bns`、`bns_host` 必须相同）、列出要做的转换和本机版本类型运行不了的应用（只是告知）、本机放不下的名字（Windows：R1–R4、R7；macOS：R1、R5、R7；Linux：R1、R5）。`--deep` 重算每个文件的摘要。`restorable` 只说这份备份能不能恢复到这个节点上；本机已激活时（`local.state`）要先重置。
 
 **导入。** 只进空节点（没有身份、system-config、`start_config`、用户目录和 named store 对象），只有 owner 能恢复：`--owner-proof` 是客户端用 owner 密钥签的 `buckyos.backup.restore` JWT（`backup_id`、`zone_did`、`owner_did`，有效期不超过 10 分钟），用备份里的 owner 公钥验。步骤：写导入记录 `.node-updater/restore.json` → 清数据区 → 按索引复制（数据在前，`local/`、`etc/`、安全目录在后，`etc/node_identity.json` 留到最后）并核对摘要 → 补回缺少的安装默认文件 → 导入转换 → migrate → 写 `etc/node_identity.json` 和 `etc/.last-buckyos-restore.json` → 删除导入记录。失败或取消就回到空节点（`recovery = rolled_back`）；进程被杀时节点以未激活状态启动，`status` 报告 `pending = restore`，再次导入先清回空节点。属主与权限：Unix 来源保留 mode，host 账号的文件交给本机同名账号，安全目录一律 0700 / 0600；Windows 继承父目录。
 

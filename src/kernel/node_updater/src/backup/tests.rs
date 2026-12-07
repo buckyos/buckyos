@@ -440,17 +440,36 @@ fn a_backup_from_a_newer_version_is_refused_and_the_node_is_untouched() {
 }
 
 #[test]
-fn an_old_layout_is_migrated_on_import() {
+fn pre_release_data_is_neither_restored_nor_exported() {
+    // Readers that differ in a backup that is not newer: it was made before ver0.
     let node = activated();
-    let old = fs::read(node.root.join("security/start_config.json")).unwrap();
-    fs::remove_file(node.root.join("security/start_config.json")).unwrap();
-    write(&node.root.join("etc/start_config.json"), &old);
     let backup = exported(&node);
+    edit_manifest(&backup, |m| {
+        m["source"]["build"] = "0+build250101".into();
+        m["source"]["schemas"]["msg-center"] = "12".into();
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!(status, "unsupported_schema");
+    assert!(r.reason.contains("pre-release"), "{}", r.reason);
+    let modules = r.extra["modules"].as_array().unwrap();
+    assert!(modules.iter().all(|m| m["action"] == "same" || m["action"] == "unsupported"));
     let target = empty_node(&node.base, "target");
+    let before = tree(&target);
     let (status, r) = import(&target, &backup);
-    assert_eq!(status, "success", "{}", r.reason);
-    assert_eq!(fs::read(target.join("security/start_config.json")).unwrap(), old);
-    assert!(!target.join("etc/start_config.json").exists());
+    assert_eq!((status, r.recovery), ("unsupported_schema", "unchanged"));
+    assert_eq!(tree(&target), before);
+
+    // A node that still has the pre-release layout is not exported and stays as it is.
+    let config = fs::read(node.root.join("security/start_config.json")).unwrap();
+    write(&node.root.join("etc/start_config.json"), &config);
+    let before = tree(&node.root);
+    let dest = node.base.join("refused");
+    fs::create_dir_all(&dest).unwrap();
+    let (status, r) = export(&node, &export_args(&dest));
+    assert_eq!(status, "unsupported_schema", "{}", r.reason);
+    assert!(r.reason.contains("pre-release"), "{}", r.reason);
+    assert_eq!(tree(&node.root), before);
+    assert_eq!(fs::read(node.root.join("etc/start_config.json")).unwrap(), config);
 }
 
 #[test]

@@ -19,11 +19,11 @@ pnpm install
 pnpm run demo
 ```
 
-完整安装测试：
+完整安装测试（需要 Zone 管理员的密码）：
 
 ```bash
 pnpm install
-pnpm test
+BUCKYOS_TEST_ADMIN_PASSWORD=<zone-admin-password> pnpm test
 ```
 
 样例类型、生成命令、输出和 Docker 前提统一维护在 [PIKG samples](pikg_samples/README.md)，本页只维护安装测试。
@@ -36,6 +36,7 @@ BUCKYOS_CONTROL_PANEL_URL=http://127.0.0.1:4020/kapi/control-panel
 BUCKYOS_VERIFY_HUB_URL=http://127.0.0.1:3300/kapi/verify-hub
 BUCKYOS_TASK_MANAGER_URL=http://127.0.0.1:3380/kapi/task-manager
 BUCKYOS_NODE_GATEWAY_URL=http://127.0.0.1:3180
+BUCKYOS_TEST_USER_ID=devtest
 BUCKYOS_TEST_OWNER_DID=did:bns:root
 BUCKYOS_TEST_DOCKER_BASE_IMAGE=busybox:1.36.1
 BUCKYOS_TEST_SKIP_STATIC=0
@@ -77,10 +78,7 @@ BUCKYOS_TEST_UNINSTALL_AFTER_INSTALL=1 pnpm test
 
 说明：
 
-- 测试默认使用本机 zone owner 或当前 device 信任凭证生成初始 JWT，并把 `appid` 固定成 `control-panel`。
-- 自签 JWT 之后，测试会显式调用 `verify-hub.login_by_jwt`，换取 `control-panel` 可接受的 verify-hub session token。
-- `app_installer_flow.test.mjs` 不再允许通过环境变量覆盖测试 `appid`。
-- 当前自签 token 的 `sub` 固定为测试用户，签名 key 来自 zone owner 或当前 device 的 `authentication.private.pem`。
+- 安装入口只接受管理员的 Control Panel 会话（提交和卸载还要 sudo）、命令行或管理员的 Agent。测试用 `BUCKYOS_TEST_USER_ID`（默认 `devtest`）和 `BUCKYOS_TEST_ADMIN_PASSWORD` 调 `verify-hub.login_by_password` 登录 `control-panel`；`apps.submit`、`apps.uninstall` 和写 resolver fixture 时，像 Desktop 的确认框一样按用途调 `sudo_by_password` 拿一次性的 sudo 会话。用设备密钥换来的是 System 会话，安装入口会以 `install:session_not_allowed` 拒绝。
 - PIKG CLI 构造不依赖 `app.publish` 或 `repo-service`；Docker fixture 的前置 build 可能拉基础镜像。安装测试仍需运行中的 BuckyOS DV 环境。
 - 测试里生成的 App/subpackage version 保持在 `0.1.x` 且 `x <= 65535`。
 - static web case 按 `/opt/buckyos/bin/all.web.<app_id>` friendly alias 是否落地来判断安装成功；实际运行内容仍由已 pin 的 Package Meta ObjectId 严格目录决定，不依赖 ready 状态。

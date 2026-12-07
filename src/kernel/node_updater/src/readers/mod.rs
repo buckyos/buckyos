@@ -14,6 +14,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+/// A data change a reader hands to the transaction. No reader produces one at
+/// ver0: there is no earlier released format to convert from.
 #[derive(Debug)]
 pub struct Change {
     pub target: PathBuf,
@@ -27,6 +29,8 @@ pub struct Failure {
     pub area: String,
     pub reason: String,
     pub unsupported: bool,
+    /// The build that wrote the data, when it could still be read.
+    pub source_build: Option<String>,
 }
 
 impl Display for Failure {
@@ -43,7 +47,6 @@ pub struct Context<'a> {
     security: &'a Path,
     work: &'a Path,
     module: &'static str,
-    confirm: &'a dyn Fn(&str) -> anyhow::Result<bool>,
     snapshot: RawConfig,
     rdb: BTreeMap<(String, String), Vec<PathBuf>>,
     editor: appdata::TextEditorData,
@@ -81,6 +84,7 @@ impl Context<'_> {
             area: area.to_string(),
             reason: e.to_string(),
             unsupported: false,
+            source_build: None,
         }
     }
 
@@ -226,13 +230,22 @@ pub struct Prepared {
     pub snapshot: RawConfig,
 }
 
-pub fn prepare(
-    root: &Path,
-    security_root: &Path,
-    work: &Path,
-    confirm: &dyn Fn(&str) -> anyhow::Result<bool>,
-) -> Result<Prepared, Failure> {
-    prepare_relocated(root, security_root, work, confirm, &[])
+pub fn prepare(root: &Path, security_root: &Path, work: &Path) -> Result<Prepared, Failure> {
+    prepare_relocated(root, security_root, work, &[])
+}
+
+fn source_build(ctx: &Context) -> Result<Option<String>, Failure> {
+    ctx.snapshot
+        .get(buckyos_api::BUCKYOS_INFO_KEY.as_bytes())
+        .map(|value| {
+            let info: buckyos_api::BuckyOSInfo = serde_json::from_slice(value)
+                .map_err(|e| ctx.unsupported(buckyos_api::BUCKYOS_INFO_KEY, e))?;
+            Ok(match info.build_version {
+                Some(build) => format!("{}+{build}", info.version),
+                None => info.version,
+            })
+        })
+        .transpose()
 }
 
 /// `prepare` for data whose persisted absolute paths start with another root:
@@ -241,13 +254,11 @@ pub fn prepare_relocated(
     root: &Path,
     security_root: &Path,
     work: &Path,
-    confirm: &dyn Fn(&str) -> anyhow::Result<bool>,
     relocations: &[(String, PathBuf)],
 ) -> Result<Prepared, Failure> {
     let mut ctx = Context {
         root,
         security: security_root,
-        confirm,
         work,
         module: "system-config",
         snapshot: Default::default(),
@@ -260,20 +271,12 @@ pub fn prepare_relocated(
         next_copy: 0,
         relocations,
     };
-    run_registered(&mut ctx)?;
+    if let Err(mut failure) = run_registered(&mut ctx) {
+        failure.source_build = source_build(&ctx).ok().flatten();
+        return Err(failure);
+    }
     ctx.module = "system-config";
-    let source_build = ctx
-        .snapshot
-        .get(buckyos_api::BUCKYOS_INFO_KEY.as_bytes())
-        .map(|value| -> Result<String, Failure> {
-            let info: buckyos_api::BuckyOSInfo = serde_json::from_slice(value)
-                .map_err(|e| ctx.unsupported(buckyos_api::BUCKYOS_INFO_KEY, e))?;
-            Ok(match info.build_version {
-                Some(build) => format!("{}+{build}", info.version),
-                None => info.version,
-            })
-        })
-        .transpose()?;
+    let source_build = source_build(&ctx)?;
     Ok(Prepared {
         changes: ctx.changes,
         owners: ctx.owners,
