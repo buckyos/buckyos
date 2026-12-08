@@ -64,7 +64,7 @@ async function desktop(browser: Browser): Promise<{ context: BrowserContext; pag
   await page.getByLabel('Username', { exact: true }).fill(owner)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 30_000 })
   return { context, page }
 }
 const editorWindow = (page: Page, name: string) => page.locator('[data-testid^="window-"]').filter({ hasText: name }).first()

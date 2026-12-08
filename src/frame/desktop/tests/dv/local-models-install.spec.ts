@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 
 /* Local models, the real install from the official download service (TODO local-model-runtime §8,
  * DV 2): AI Center › Models › the model's local deployment › Deploy opens the system installer on
@@ -36,7 +37,7 @@ async function shot(page: Page, name: string) {
 
 async function openModels(page: Page) {
   await page.goto(`${base}/`)
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('button', { name: MODELS }).first().click()
   await expect(page.getByTestId('local-models')).toBeVisible()
 }
@@ -84,7 +85,7 @@ test('a model App installs from the official download service through the system
   await shot(page, 'install-done')
 
   await page.goto(`${base}/`)
-  await page.getByTestId('desktop-app-app-service').click()
+  await openFromAllApps(page, 'app-service')
   const card = page.locator(`[data-testid^="app-service-card-${model.replaceAll('.', '-')}"]`).first()
   await expect(card).toBeVisible()
   await expect(card).toContainText(/Model|模型/)

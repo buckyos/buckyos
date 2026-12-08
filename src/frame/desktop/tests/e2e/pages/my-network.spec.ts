@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 function trackConsole(page: Page) {
   const errors: string[] = []
@@ -12,7 +13,7 @@ function trackConsole(page: Page) {
 async function openMyNetwork(page: Page, query = '') {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/?scenario=normal${query}`)
-  await page.getByTestId('desktop-app-my-network').click()
+  await openFromAllApps(page, 'my-network')
   const win = page.getByTestId('window-my-network')
   await expect(win.getByTestId('my-network-home')).toBeVisible()
   return win
@@ -453,13 +454,7 @@ test.describe('My Network mobile', () => {
   test('mobile: views stack and the add friend dialog is a sheet', async ({ page }) => {
     const errors = trackConsole(page)
     await page.goto('/?scenario=normal')
-    const app = page.getByRole('button', { name: 'My Network' }).first()
-    await app.scrollIntoViewIfNeeded()
-    const box = await app.boundingBox()
-    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-    await app.dispatchEvent('pointerdown', { bubbles: true, clientX: x, clientY: y, pointerId: 7, pointerType: 'touch' })
-    await page.locator('body').dispatchEvent('pointerup', { bubbles: true, clientX: x + 4, clientY: y + 4, pointerId: 7, pointerType: 'touch' })
+    await openFromAllApps(page, 'my-network')
 
     const shell = page.getByTestId('my-network')
     await expect(shell).toHaveAttribute('data-stage', 'nav')
@@ -501,7 +496,7 @@ test.describe('My Network: the phone title row', () => {
   test('a list’s name, count, search and actions are the row’s; the filters stay in the page', async ({ page }) => {
     const errors = trackConsole(page)
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-my-network').click()
+    await openFromAllApps(page, 'my-network')
     const content = page.locator('[data-window-content]')
     const title = page.getByTestId('mobile-header-title')
     await expect(title).toHaveText('My Network')

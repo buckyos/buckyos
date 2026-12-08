@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /**
  * Managing an installed App in the App Service prototype (PIKG TODO U5, U12, I6, I9, M5, M7, §3.7): restart, the
@@ -32,7 +33,7 @@ test.afterEach(async ({ page }) => {
 
 async function openApp(page: Page, query = '') {
   await page.goto(`/?scenario=normal${query}`)
-  await page.getByRole('button', { name: 'App Service', exact: true }).click()
+  await openFromAllApps(page, 'app-service')
   await expect(page.getByRole('heading', { name: 'App Service', exact: true })).toBeVisible()
 }
 
@@ -202,7 +203,7 @@ test.describe('on a phone', () => {
 
   test('the detail page and the published packages stay within the screen', async ({ page }, testInfo) => {
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-app-service').click()
+    await openFromAllApps(page, 'app-service')
     await page.getByTestId(`app-service-card-${ALICE_HA}`).click()
     await expect(page.getByTestId('app-service-manage')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 const MOCK_CONTROL_PANEL = 'buckyos.mock.control-panel.v1'
 const browserErrors = new WeakMap<Page, string[]>()
@@ -64,7 +65,7 @@ async function installRpcControls(page: Page) {
 async function openUsersAgents(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   const win = page.getByTestId('window-users-agents')
   await expect(win.locator('[data-entity-id="bob"]')).toBeVisible()
   return win
@@ -123,7 +124,7 @@ test('deletion waits for the RPC, survives reload, and restores the original acc
   await expect(win.locator('[data-entity-id="bob"]')).toHaveCount(0)
   expect(await storedBob(page)).toEqual({ ...original, state: 'deleted' })
   await page.reload()
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   win = page.getByTestId('window-users-agents')
   await expect(win.getByTestId('users-agents-deleted-users')).toBeVisible()
   await expect(win.locator('[data-entity-id="bob"]')).toHaveCount(0)

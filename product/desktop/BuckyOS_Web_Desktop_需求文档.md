@@ -1198,7 +1198,7 @@ WinBox.js：窗口系统。⚠️ **未采用。** `winbox` 仍残留在 `packag
 
 Desktop 使用完整 `app_instance_id` 作为实例和窗口主键，但不得直接把它显示为 App 名称。已知 App 使用本地 catalog 的短名称和图标；未知 App 使用 AppDoc `show_name`，缺失时回退到首个 Gateway Web host 或逻辑 `app_id`。
 
-AI Center、Files、Task Center、Workflow 和 Control Panel 管理面板属于 Desktop 自身提供的内建 App，即使没有 AppSpec、没有出现在 `apps.list` 中，也必须保留在默认桌面。
+AI Center、Files、Task Center、Workflow 和 Control Panel 管理面板属于 Desktop 自身提供的内建 App，即使没有 AppSpec、没有出现在 `apps.list` 中，也必须出现在 All apps 里。默认桌面只放其中几个的快捷方式（2026-12-07 起：My Agent、MessageHub、Files、AI Workspace、Agent 浏览器，见 `src/frame/desktop/src/models/desktopFolder.ts`）。
 
 `apps.list` 为具有 Web expose 配置的 App 返回 `web_hosts`。这类第三方 Web App 默认沿用 Systest 的承载方式，在 Desktop 管理的窗口中通过对应 Zone 子域 iframe 打开；没有 Web host 的外部 App 才进入 new-container/unsupported 回退。
 

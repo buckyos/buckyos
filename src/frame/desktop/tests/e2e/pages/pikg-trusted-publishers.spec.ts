@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /* Trusted package publishers (PIKG round 2, Rule B): the `pikg` domain of Settings › Configuration subscription
  * (mock runtime), and the installer dialog saying which table entry made a signature trusted (fake front door). */
@@ -13,7 +14,7 @@ const ACME = JSON.stringify({
 
 async function openConfigFeed(page: Page) {
   await page.goto('/?scenario=normal')
-  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+  await openFromAllApps(page, 'settings')
   await page.getByRole('button', { name: 'Configuration subscription' }).first().tap()
   const view = page.getByTestId('settings-config-feed-page')
   await expect(view).toBeVisible()

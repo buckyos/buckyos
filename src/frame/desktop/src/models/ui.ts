@@ -234,19 +234,6 @@ export const systemPreferencesInputSchema = z.object({
 
 export type SystemPreferencesInput = z.infer<typeof systemPreferencesInputSchema>
 
-/** A note widget's text is a small file in the Desktop folder; this keeps it a note. */
-export const NOTE_MAX_LENGTH = 2000
-
-export const noteInputSchema = z.object({
-  content: z
-    .string()
-    .trim()
-    .min(1)
-    .max(NOTE_MAX_LENGTH),
-})
-
-export type NoteInput = z.infer<typeof noteInputSchema>
-
 /**
  * Launch request carried by a window (multi-instance apps such as Preview).
  * `requestId` changes on every re-targeting of the same window so the app

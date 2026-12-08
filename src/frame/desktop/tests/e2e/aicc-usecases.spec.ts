@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from './fixtures/desktop'
 
 // The usecase table, routing groups and the Add Provider coverage step against the mock usecase world
 // (src/app/ai-center/mock/usecases.ts): in the populated scenario the Zone default locks llm.plan to
@@ -15,7 +16,7 @@ async function openAiCenter(page: Page, options: { user?: string; populated?: bo
     }
   }, { user: options.user })
   await page.goto(options.populated === false ? '/' : '/?aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
 }
 
 async function openPage(page: Page, name: string) {

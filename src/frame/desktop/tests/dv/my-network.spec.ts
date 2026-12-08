@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 
 /**
  * My Network against a running zone with the msg-center, homestation and Desktop of this tree
@@ -52,7 +53,7 @@ async function loginThroughUi(page: Page, username: string, password: string) {
   await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 30_000 })
 }
 
 /** RFC 8785 canonical JSON of plain data (no floats), the input of a named object id. */
@@ -92,7 +93,7 @@ function signedFriendRequest(to: string, name: string, message: string) {
 }
 
 async function openMyNetwork(page: Page): Promise<Locator> {
-  await page.getByTestId('desktop-app-my-network').click()
+  await openFromAllApps(page, 'my-network')
   const win = page.getByTestId('window-my-network')
   await expect(win.getByTestId('my-network-home')).toBeVisible({ timeout: 30_000 })
   return win

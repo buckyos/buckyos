@@ -14,7 +14,7 @@ const setDown = (page: Page, down: boolean) => page.evaluate((value) => window._
 async function openTaskbar(page: Page) {
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/?scenario=normal')
-  await page.getByRole('button', { name: 'BuckyOS' }).click()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).click()
   const status = page.getByTestId('taskbar-status')
   await expect(status).toContainText(/CPU\s*\d+%/)
   return status
@@ -38,7 +38,7 @@ test('the offline mark follows the Zone, not the system network', async ({ page,
   await expect(status).toHaveText('Zoneoffline', { timeout: 10_000 })
   await status.screenshot({ path: testInfo.outputPath('taskbar-unreachable.png') })
   await page.mouse.move(900, 400)
-  await page.getByRole('button', { name: 'BuckyOS' }).hover()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
   await expect(page.getByTestId('taskbar-profile-card')).toContainText('Zone unreachable')
   await setDown(page, false)
   await expect(status).toContainText('CPU', { timeout: 3_000 })
@@ -62,7 +62,7 @@ for (const locale of supportedLocales) {
     await page.addInitScript((value) => localStorage.setItem('buckyos.prototype.locale.v1', value), locale)
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto('/?scenario=normal')
-    await page.getByRole('button', { name: 'BuckyOS' }).click()
+    await page.getByRole('button', { name: 'BuckyOS', exact: true }).click()
     await setDown(page, true)
     const status = page.getByTestId('taskbar-status')
     await expect(status).toContainText('Zone', { timeout: 10_000 })

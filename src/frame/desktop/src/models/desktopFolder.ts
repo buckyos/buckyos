@@ -114,23 +114,16 @@ interface SeedShortcut {
 }
 
 /**
- * Default shortcuts to built-in apps, in the order the first screens show them. Shortcuts to installed Apps
- * (the Text Editor) are declared by the system's install settings and added by Control Panel.
+ * Default shortcuts to built-in apps, in the order the first screen shows them. The other built-in apps are under
+ * All apps. Shortcuts to installed Apps (the Text Editor) are declared by the system's install settings and added
+ * by Control Panel.
  */
 const SEED_SHORTCUTS: readonly SeedShortcut[] = [
   { app: 'agent-guide', labelKey: 'apps.agentGuide', fallback: 'My Agent' },
   { app: 'messagehub', labelKey: 'apps.messagehub', fallback: 'MessageHub' },
-  { app: 'my-network', labelKey: 'apps.myNetwork', fallback: 'My Network' },
-  { app: 'aiworkspace', labelKey: 'apps.aiworkspace', fallback: 'AI Workspace' },
-  { app: 'ai-center', labelKey: 'apps.aiCenter', fallback: 'AI Center' },
-  { app: 'homestation', labelKey: 'apps.homestation', fallback: 'HomeStation' },
   { app: 'files', labelKey: 'apps.files', fallback: 'Files' },
-  { app: 'app-service', labelKey: 'apps.appService', fallback: 'App Service' },
-  { app: 'settings', labelKey: 'apps.settings', fallback: 'Settings' },
-  { app: 'users-agents', labelKey: 'apps.usersAgents', fallback: 'Users & Agents' },
-  { app: 'task-center', labelKey: 'apps.taskCenter', fallback: 'Task Center' },
-  { app: 'preview', labelKey: 'apps.preview', fallback: 'Preview' },
-  { app: 'workflow', labelKey: 'apps.workflow', fallback: 'Workflow' },
+  { app: 'aiworkspace', labelKey: 'apps.aiworkspace', fallback: 'AI Workspace' },
+  { app: 'agent-browser', labelKey: 'apps.agentBrowser', fallback: 'Agent Browser' },
 ]
 
 /** A display name as one file name: no separators or control characters. */
@@ -163,7 +156,6 @@ export function desktopSeed(t: Translate): DesktopSeedItem[] {
       WIDGET_EXTENSION,
       widgetText({ widget: 'notepad', text: t('desktop.guide.text') }),
     ),
-    add('System Info', WIDGET_EXTENSION, widgetText({ widget: 'system-info' })),
     ...SEED_SHORTCUTS.map((shortcut) =>
       add(fileNameStem(t(shortcut.labelKey, shortcut.fallback), shortcut.fallback), SHORTCUT_EXTENSION, shortcutText(shortcut.app)),
     ),
@@ -200,8 +192,8 @@ interface Arrangement {
 }
 
 /**
- * Desktop: the clock and the getting-started note on the left, then rows of shortcuts; the second screen has
- * the content tools. Grid coordinates are column/row.
+ * One screen. Desktop: the clock and the getting-started note on the left, the shortcuts in two rows beside them.
+ * Grid coordinates are column/row.
  */
 const DESKTOP_ARRANGEMENT: Arrangement = {
   widgets: [
@@ -209,25 +201,20 @@ const DESKTOP_ARRANGEMENT: Arrangement = {
     { target: 'widget:notepad', page: 0, x: 0, y: 1, w: 2, h: 3 },
   ],
   rows: [
-    { page: 0, x: 2, y: 0, apps: ['agent-guide', 'messagehub', 'my-network'] },
-    { page: 0, x: 2, y: 1, apps: ['aiworkspace', 'ai-center', 'homestation'] },
-    { page: 0, x: 2, y: 2, apps: ['files', 'app-service', 'settings', 'users-agents', 'task-center'] },
-    { page: 1, x: 0, y: 0, apps: ['preview', OTHER_APPS, 'workflow'] },
+    { page: 0, x: 2, y: 0, apps: ['agent-guide', 'messagehub'] },
+    { page: 0, x: 2, y: 1, apps: ['files', 'aiworkspace', 'agent-browser', OTHER_APPS] },
   ],
 }
 
-/** Phone: four columns, the note spans the screen width. */
+/** Phone: four columns; the note across the top, the clock below it with two shortcuts beside it. */
 const MOBILE_ARRANGEMENT: Arrangement = {
   widgets: [
-    { target: 'widget:clock', page: 0, x: 0, y: 0, w: 2, h: 1 },
-    { target: 'widget:notepad', page: 0, x: 0, y: 1, w: 4, h: 2 },
+    { target: 'widget:notepad', page: 0, x: 0, y: 0, w: 4, h: 2 },
+    { target: 'widget:clock', page: 0, x: 0, y: 2, w: 2, h: 1 },
   ],
   rows: [
-    { page: 0, x: 2, y: 0, apps: ['agent-guide', 'messagehub'] },
-    { page: 0, x: 0, y: 3, apps: ['my-network', 'aiworkspace', 'ai-center', 'homestation'] },
-    { page: 0, x: 0, y: 4, apps: ['files', 'app-service', 'settings', 'users-agents'] },
-    { page: 0, x: 0, y: 5, apps: ['task-center'] },
-    { page: 1, x: 0, y: 0, apps: ['preview', OTHER_APPS, 'workflow'] },
+    { page: 0, x: 2, y: 2, apps: ['agent-guide', 'messagehub'] },
+    { page: 0, x: 0, y: 3, apps: ['files', 'aiworkspace', 'agent-browser', OTHER_APPS] },
   ],
 }
 

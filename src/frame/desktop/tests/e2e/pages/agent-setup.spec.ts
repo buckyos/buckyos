@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { pickLocal } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /** The mock control panel (src/api/control_panel_mock.ts) merges this object over its defaults. */
 const MOCK_KEY = 'buckyos.mock.control-panel.v1'
@@ -19,7 +20,7 @@ async function seedMock(page: Page, state: Record<string, unknown>) {
 const NO_AGENTS = { agents: [] }
 
 async function openAddAgentWizard(page: Page) {
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   await page.getByTestId('window-users-agents').getByTestId('users-agents-add-agent').click()
   const wizard = page.getByTestId('window-agent-setup')
   await expect(wizard).toBeVisible()
@@ -325,9 +326,9 @@ test.describe('Agent setup wizard', () => {
   test('limited users get no guide and a disabled Add Agent', async ({ page }) => {
     await seedMock(page, { account: { user_id: 'lim', user_name: 'Lim', user_type: 'limited', did: 'did:bns:lim' } })
     await page.goto('/?scenario=normal')
-    await expect(page.getByTestId('desktop-app-settings')).toBeVisible()
+    await expect(page.getByTestId('desktop-app-files')).toBeVisible()
     await expect(page.getByTestId('desktop-app-agent-guide')).toHaveCount(0)
-    await page.getByTestId('desktop-app-users-agents').click()
+    await openFromAllApps(page, 'users-agents')
     const users = page.getByTestId('window-users-agents')
     const addAgent = users.getByTestId('users-agents-add-agent')
     await expect(addAgent).toHaveAttribute('aria-disabled', 'true')
@@ -525,7 +526,7 @@ test.describe('Agent setup wizard', () => {
   test('BuckyOS Desktop Lite runs one Agent: Add Agent explains the taken run slot', async ({ page }) => {
     await seedMock(page, { edition: 'lite' })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-users-agents').click()
+    await openFromAllApps(page, 'users-agents')
     await page.getByTestId('window-users-agents').getByTestId('users-agents-add-agent').click()
     const wizard = page.getByTestId('window-agent-setup')
     await expect(wizard.getByTestId('agent-setup-slot-occupied')).toContainText('assistant.alice')
@@ -534,7 +535,7 @@ test.describe('Agent setup wizard', () => {
 
   test('Add Agent uses the same wizard; a taken name offers the Owner-prefixed suggestion', async ({ page }) => {
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-users-agents').click()
+    await openFromAllApps(page, 'users-agents')
     await page.getByTestId('window-users-agents').getByTestId('users-agents-add-agent').click()
     const wizard = page.getByTestId('window-agent-setup')
     await expect(wizard.getByTestId('agent-setup-name')).toHaveValue('')
@@ -567,7 +568,7 @@ test.describe('Agent details and group chats', () => {
       ],
     })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-users-agents').click()
+    await openFromAllApps(page, 'users-agents')
     const users = page.getByTestId('window-users-agents')
     await users.getByText('BuckyOS Assistant', { exact: true }).click()
     const card = users.getByTestId('agent-template')

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { pickLocal, pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /** A landscape picture drawn in the page, as a file the picker can take. */
 async function landscapePicture(page: Page, name = 'sunset.jpg') {
@@ -26,7 +27,7 @@ const accountAppearance = (page: Page): Promise<any> =>
 
 async function openSettings(page: Page, item?: string) {
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await expect(win.getByTestId('settings-general-page')).toBeVisible()
   if (item) await win.getByRole('button', { name: item, exact: true }).click()
@@ -82,7 +83,7 @@ test.describe('settings', () => {
 
     await win.getByTestId('settings-icon-size').selectOption('large')
     await page.reload()
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
     await expect(page.getByTestId('settings-icon-size')).toHaveValue('large')
   })
@@ -135,7 +136,7 @@ test.describe('settings', () => {
     await expect(page.getByTestId('desktop-background')).toHaveAttribute('data-wallpaper-mode', 'tile')
     await expect(wallpaperLayer(page)).toHaveCSS('background-image', /^url\("blob:/)
 
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
     await expect(page.getByTestId('settings-wallpaper-fit-tile')).toHaveAttribute('aria-checked', 'true')
     await page.getByTestId('settings-wallpaper-reset').click()
@@ -165,7 +166,7 @@ test.describe('settings', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await expect(page.getByTestId('desktop-background')).toHaveAttribute('data-wallpaper-mode', 'fit')
     await expect(wallpaperLayer(page)).toHaveCSS('background-image', /^url\("blob:/)
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
     await expect(page.getByTestId('settings-icon-size')).toHaveValue('large')
     await expect(page.getByTestId('settings-wallpaper-status')).toContainText('sunset.jpg')
@@ -207,7 +208,7 @@ test.describe('settings', () => {
       }
     })
     await page.reload()
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
     await expect(page.getByTestId('settings-accent-preview')).toHaveAttribute('data-accent', '#3366cc')
     await expect(page.getByTestId('settings-mobile-feed')).toHaveValue('activity')
@@ -446,12 +447,7 @@ test.describe('settings on a phone', () => {
 
   test('appearance: the picture covers the home screen and its labels turn light', async ({ page }) => {
     await page.goto('/?scenario=normal')
-    // Launcher tiles open on a touch pointer release (see mobile.spec.ts).
-    const settings = page.getByRole('button', { name: 'Settings' })
-    const box = (await settings.boundingBox())!
-    const at = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, pointerId: 1, pointerType: 'touch', bubbles: true }
-    await settings.dispatchEvent('pointerdown', at)
-    await page.locator('body').dispatchEvent('pointerup', at)
+    await openFromAllApps(page, 'settings')
     await page.getByRole('button', { name: 'Appearance' }).first().click()
 
     await expect(page.getByTestId('settings-wallpaper-preview-phone').locator('xpath=..')).toContainText('Phone · this screen')
@@ -486,7 +482,7 @@ test.describe('settings: the phone title row', () => {
 
   test('the list’s search and a page’s name are the row’s; the content starts below it', async ({ page }) => {
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     const content = page.locator('[data-window-content]')
     const title = page.getByTestId('mobile-header-title')
     await expect(title).toHaveText('Settings')

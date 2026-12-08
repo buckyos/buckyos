@@ -1,4 +1,10 @@
 import { expect, test } from '@playwright/test'
+import { openFromAllApps, seedDefaultDesktopWith } from '../fixtures/desktop'
+
+// These open Settings from its desktop shortcut, which a new account has only under All apps.
+test.beforeEach(async ({ page }) => {
+  await seedDefaultDesktopWith(page, { Settings: 'settings' })
+})
 
 // Minimizing a desktop window must hide it, not unmount it: an embedded web
 // app (iframe) would otherwise reload and lose its state on every restore.
@@ -32,7 +38,8 @@ test('desktop focus changes keep window DOM nodes in place', async ({ page }) =>
   await page.getByRole('button', { name: 'Files' }).first().click()
   const files = page.getByTestId('window-files')
   await expect(files).toBeVisible()
-  await page.getByRole('button', { name: 'Settings' }).first().click()
+  // The Files window now covers the Settings shortcut: back to Settings from All apps.
+  await openFromAllApps(page, 'settings')
   await expect(settings).toBeVisible()
   await files.evaluate((el) => { (el as HTMLElement).dataset.marker = 'same-node' })
   const order = () => page.evaluate(() => [...document.querySelectorAll('[data-testid^="window-"]')].map((el) => el.getAttribute('data-testid')).filter((id) => id === 'window-settings' || id === 'window-files'))

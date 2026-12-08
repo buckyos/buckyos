@@ -1,12 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from './fixtures/desktop'
 
 /** Local models on AI Center's Models page (§4.12, L9-1–L9-3) over the mock `local-models` service (`?lmScenario=`). */
 async function openModels(page: Page, lmScenario = 'gpu', chinese = false) {
   await page.addInitScript((locale) => localStorage.setItem('buckyos.prototype.locale.v1', locale), chinese ? 'zh-CN' : 'en')
   await page.goto(`/?aiccScenario=populated&lmScenario=${lmScenario}`)
   const phone = (page.viewportSize()?.width ?? 1440) < 768
-  if (phone) await page.getByTestId('desktop-app-ai-center').tap()
-  else await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole(phone ? 'tab' : 'button', { name: chinese ? '模型' : 'Models', exact: true }).click()
 }
 
@@ -202,7 +202,7 @@ test('the local Provider is registered by local-models: not offered in Add Provi
   })
   await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'en'))
   await page.goto('/?aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('navigation').getByRole('button', { name: 'Providers', exact: true }).click()
   const card = page.getByRole('button').filter({ hasText: 'local/buckyos-local' })
   await expect(card).toContainText('System managed')
@@ -351,7 +351,7 @@ test('polling stops while the AI Center window is minimized or the page is hidde
   const minimized = await polled()
   await page.waitForTimeout(6500)
   expect(await polled()).toEqual(minimized)
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await expect(win).toBeVisible()
   await expect.poll(async () => (await polled())[0], { timeout: 2000 }).toBeGreaterThan(minimized[0])
 

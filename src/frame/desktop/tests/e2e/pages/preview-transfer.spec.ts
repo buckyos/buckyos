@@ -1,6 +1,7 @@
 import { CONTENT_REFS_FORMAT, contentRefsRepresentations } from 'buckyos/transfer'
 import { expect, test, type Page } from '@playwright/test'
 import { pickLocal } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /**
  * Preview as a source and a receiver of Zone content (剪贴板规范 §2.1, §2.2, TODO #798) on the mock runtime: the More
@@ -91,7 +92,7 @@ test('a picture drags out itself at fit with a reference and DownloadURL, and co
 test('a file of this device has no address to copy and nothing to drag out', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-preview').click()
+  await openFromAllApps(page, 'preview')
   const previewWindow = page.getByTestId('window-preview')
   await previewWindow.getByTestId('preview-landing-choose').click()
   await pickLocal(page, { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from this device') })
@@ -106,7 +107,7 @@ test('a file of this device has no address to copy and nothing to drag out', asy
 test('landing page: a Zone file dropped on it opens like opening it from Files; a folder is explained', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-preview').click()
+  await openFromAllApps(page, 'preview')
   const previewWindow = page.getByTestId('window-preview')
   const landing = previewWindow.getByTestId('preview-landing')
   await expect(landing).toBeVisible()

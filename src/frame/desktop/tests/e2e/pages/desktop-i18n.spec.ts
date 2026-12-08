@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { dictionaries } from '../../../src/i18n/dictionaries'
 import { supportedLocales } from '../../../src/models/ui'
+import { openFromAllApps } from '../fixtures/desktop'
 
 const appearance = {
   en: 'Appearance', 'zh-CN': '外观', 'zh-TW': '外觀', ja: '外観', ko: '모양',
@@ -27,7 +28,7 @@ for (const locale of supportedLocales) {
   test(`Settings applies ${locale} to the desktop, search and other apps, and restores it after reload`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 860 })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     const settings = page.getByTestId('window-settings')
     await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
     await settings.getByTestId('settings-language').selectOption(locale)
@@ -40,7 +41,7 @@ for (const locale of supportedLocales) {
     await settings.getByRole('button').filter({ hasText: table['settings.general.softwareInfo'] }).first().click()
     await expect(settings.getByTestId('settings-software-info')).toContainText(table['settings.general.softwareInfo'])
     await page.reload()
-    await expect(page.getByTestId('desktop-app-settings')).toContainText(table['apps.settings'])
+    await expect(page.getByTestId('desktop-app-files')).toContainText(table['apps.files'])
     await page.getByTestId('desktop-app-files').click()
     await expect(page.getByTestId('window-files')).toContainText(table['filebrowser.column.name'])
   })
@@ -48,7 +49,7 @@ for (const locale of supportedLocales) {
 
 test('a failed language pack keeps the selection through preference changes and recovers when online', async ({ page }) => {
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const settings = page.getByTestId('window-settings')
   await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
   const french = /\/locales\/fr\.json(?:\?|$)/
@@ -69,7 +70,7 @@ test('a failed language pack keeps the selection through preference changes and 
 
 test('a late language pack cannot override a more recent selection', async ({ page }) => {
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const settings = page.getByTestId('window-settings')
   await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
   const french = /\/locales\/fr\.json(?:\?|$)/
@@ -96,7 +97,7 @@ test('a standalone workspace uses the launch language and keeps other URL parame
 
   const desktop = await context.newPage()
   await desktop.goto('/?scenario=normal')
-  await desktop.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(desktop, 'settings')
   const settings = desktop.getByTestId('window-settings')
   await settings.getByRole('button', { name: /^(Apparence|Appearance)$/ }).click()
   await settings.getByTestId('settings-language').selectOption('ar')

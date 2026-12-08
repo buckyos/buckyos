@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /**
  * Read-only Desktop Lite DV through a real Gateway.
@@ -115,10 +116,10 @@ for (const viewport of [
         await page.getByLabel('Username', { exact: true }).fill(username)
         await page.getByLabel('Password', { exact: true }).fill(password)
         await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-        const appServiceIcon = page.getByRole('button', { name: 'App Service', exact: true })
-        await expect(appServiceIcon).toBeVisible({ timeout: 60_000 })
+        // A new account's desktop has no App Service shortcut: it is under All apps.
+        await expect(page.getByRole('button', { name: 'Files', exact: true })).toBeVisible({ timeout: 60_000 })
         authenticated = true
-        await openDesktopIcon(appServiceIcon, viewport.touch)
+        await openFromAllApps(page, 'app-service')
         const app = viewport.touch ? page.getByRole('main').last() : page.getByTestId('window-app-service')
         const backToList = viewport.touch
           ? page.getByRole('button', { name: 'Back', exact: true })

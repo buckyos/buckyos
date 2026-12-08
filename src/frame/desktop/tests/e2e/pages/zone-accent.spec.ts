@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { routeAppHost } from '../fixtures/desktop'
+import { routeAppHost, openFromAllApps } from '../fixtures/desktop'
 
 test("apps get the Zone's color with their theme, and hear when it changes", async ({ page, baseURL }) => {
   const origin = new URL(baseURL!).origin
@@ -27,7 +27,7 @@ test("apps get the Zone's color with their theme, and hear when it changes", asy
   await expect(themes).toContainText('light:#b8437f')
 
   for (const window of ['window-notes-fixture', 'window-files']) await page.getByTestId(window).getByRole('button', { name: 'Minimize', exact: true }).click()
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByTestId('settings-accent-reset').click()
   await expect(themes).toContainText('light:-')

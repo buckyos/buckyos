@@ -1,31 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 import { pickZone, selectDialog } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 const storageKey = 'buckyos.app-service.v4:prototype-zone:alice:admin'
 const isPhone = (page: Page) => (page.viewportSize()?.width ?? 1280) <= 767
 async function openAppService(page: Page) {
-  const button = page.getByRole('button', { name: 'App Service', exact: true })
-  if (isPhone(page)) {
-    const box = await button.boundingBox()
-    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-    await button.dispatchEvent('pointerdown', {
-      bubbles: true,
-      clientX: x,
-      clientY: y,
-      pointerId: 21,
-      pointerType: 'touch',
-    })
-    await page
-      .locator('body')
-      .dispatchEvent('pointerup', {
-        bubbles: true,
-        clientX: x + 5,
-        clientY: y + 5,
-        pointerId: 21,
-        pointerType: 'touch',
-      })
-  } else await button.click()
+  await openFromAllApps(page, 'app-service')
   // A phone names the App in its title row only.
   await expect(
     isPhone(page)
@@ -486,7 +466,7 @@ test('Chinese source, verification, plan and authorization are translated', asyn
     localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'),
   )
   await page.goto('/')
-  await page.getByRole('button', { name: '应用服务', exact: true }).click()
+  await openFromAllApps(page, 'app-service')
   await page.getByRole('button', { name: '添加应用' }).click()
   await expect(page.getByRole('heading', { name: '选择应用包' })).toBeVisible()
   await page.getByLabel('输入链接或应用标识').fill('nextcloud')

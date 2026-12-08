@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 function trackConsoleErrors(page: Page): string[] {
   const errors: string[] = []
@@ -148,7 +149,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         localStorage.setItem('buckyos.prototype.locale.v1', 'en')
       }, colorScheme)
       await page.goto('/?scenario=normal')
-      await page.getByTestId('desktop-app-task-center').click()
+      await openFromAllApps(page, 'task-center')
 
       const standalone = page.locator('[data-window-id*="|task-center|"]')
       await expect(standalone).toBeVisible()

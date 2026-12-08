@@ -1,9 +1,10 @@
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 test('AI Center exposes the complete catalog and expands multi-currency totals', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
 
   const costCard = page.getByRole('button', { name: /Est\. cost/ })
   await expect(costCard).toContainText('3 currencies')
@@ -54,7 +55,7 @@ test('AI Center exposes the complete catalog and expands multi-currency totals',
 })
 
 async function openCustomEndpoint(page: Page) {
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('button', { name: 'Providers', exact: true }).click()
   await page.getByRole('button', { name: 'Add Provider' }).click()
   await page.getByTestId('provider-choice-custom').click()
@@ -166,7 +167,7 @@ test('custom endpoint probe preselects the answering clients and asks about the 
 
 test('a gateway Profile is added without a key at its default address', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('button', { name: 'Providers', exact: true }).click()
   await page.getByRole('button', { name: 'Add Provider' }).click()
   await page.getByTestId('provider-group-gateway').getByRole('button', { name: /vLLM/ }).click()
@@ -400,7 +401,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         localStorage.setItem('buckyos.prototype.locale.v1', 'en')
       }, colorScheme)
       await page.goto('/?scenario=normal&aiccScenario=populated')
-      await page.getByTestId('desktop-app-ai-center').click()
+      await openFromAllApps(page, 'ai-center')
 
       const header = page.getByTestId('mobile-app-header')
       const title = page.getByTestId('mobile-header-title')

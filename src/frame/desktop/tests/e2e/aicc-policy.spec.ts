@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from './fixtures/desktop'
 
 // A fresh mock catalog has no assignments. Credit balances and historical usage are seeded independently.
 
@@ -13,7 +14,7 @@ async function openAiCenter(page: Page, options: { user?: string; chinese?: bool
     }
   }, { user: options.user, locale: options.chinese ? 'zh-CN' : 'en', theme: options.dark ? 'dark' : '' })
   await page.goto(`/?aiccScenario=${options.scenario ?? 'populated'}`)
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
 }
 
 async function openPage(page: Page, name: string) {
@@ -346,7 +347,7 @@ test.describe('touch viewport', () => {
     await page.setViewportSize({ width: 375, height: 812 })
     await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
     await page.goto('/?aiccScenario=populated')
-    await page.getByTestId('desktop-app-ai-center').tap()
+    await openFromAllApps(page, 'ai-center')
     await page.getByRole('tab', { name: '配额策略', exact: true }).tap()
     const policies = page.getByTestId('policies-page')
     await expect(policies.getByRole('heading', { name: '配额策略' })).toBeVisible()

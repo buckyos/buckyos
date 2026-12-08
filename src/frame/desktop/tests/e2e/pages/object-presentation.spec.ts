@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 // An 8×8 PNG, small enough for both the avatar and the Zone icon limits.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGN4VmGDFTEMLQkAN6BmgaudJikAAAAASUVORK5CYII=', 'base64')
@@ -8,7 +9,7 @@ const MOCK_CONTROL_PANEL_KEY = 'buckyos.mock.control-panel.v1'
 const favicon = (page: Page) => page.locator('link[rel~="icon"]').getAttribute('href')
 
 async function openZoneSettings(page: Page) {
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await win.getByRole('button', { name: 'Zone Config' }).click()
   await expect(win.getByTestId('settings-zone-page')).toBeVisible()
@@ -80,10 +81,10 @@ test.describe('object presentation', () => {
 
   test('the profile picture is uploaded, kept after a reload, shown in the taskbar, and removable', async ({ page }) => {
     await page.goto('/?scenario=normal')
-    const taskbarAvatar = page.getByRole('button', { name: 'BuckyOS' }).locator('img')
+    const taskbarAvatar = page.getByRole('button', { name: 'BuckyOS', exact: true }).locator('img')
     await expect(taskbarAvatar).toHaveCount(0)
 
-    await page.getByRole('button', { name: 'BuckyOS' }).hover()
+    await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
     await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Manage account' }).click()
     const win = page.getByTestId('window-users-agents')
     await win.getByRole('button', { name: 'Avatar' }).click()
@@ -102,15 +103,15 @@ test.describe('object presentation', () => {
     await expect(taskbarAvatar).toHaveAttribute('src', /^data:image\/jpeg;base64,/)
 
     await page.reload()
-    await expect(page.getByRole('button', { name: 'BuckyOS' }).locator('img')).toHaveAttribute('src', /^data:image\/jpeg;base64,/)
+    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).locator('img')).toHaveAttribute('src', /^data:image\/jpeg;base64,/)
 
-    await page.getByRole('button', { name: 'BuckyOS' }).hover()
+    await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
     await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Manage account' }).click()
     await win.getByRole('button', { name: 'Avatar' }).click()
     await dialog.getByRole('button', { name: 'Remove' }).click()
     await dialog.getByTestId('self-avatar-save').click()
     await expect(dialog).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'BuckyOS' }).locator('img')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).locator('img')).toHaveCount(0)
   })
 
   test('a broken picture falls back to the default without a broken image', async ({ page }) => {
@@ -120,7 +121,7 @@ test.describe('object presentation', () => {
       }))
     }, MOCK_CONTROL_PANEL_KEY)
     await page.goto('/?scenario=normal')
-    const avatar = page.getByRole('button', { name: 'BuckyOS' })
+    const avatar = page.getByRole('button', { name: 'BuckyOS', exact: true })
     await expect(avatar).toBeVisible()
     await expect(avatar.locator('img')).toHaveCount(0)
     await expect(avatar).toContainText('A')

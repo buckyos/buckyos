@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 async function openFiles(page: Page) {
   await page.setViewportSize({ width: 1440, height: 1000 })
@@ -77,7 +78,7 @@ test('FP-02: inherited grants are shown with their source and can be cut off', a
 test('FP-03: settings lists every permission record and opens the same editor', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 })
   await page.goto('/?scenario=normal&fbData=mock')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await expect(win.getByTestId('settings-general-page')).toBeVisible()
   await win.getByRole('button', { name: 'File Permissions', exact: true }).click()

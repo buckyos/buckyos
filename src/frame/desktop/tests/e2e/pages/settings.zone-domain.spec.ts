@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { pickLocal, pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /** The mock node's state (api/zone_domain_mock.ts); left out, the Zone is on its default hostname. */
 const STATE_KEY = 'buckyos.mock.zone-domain.v1'
@@ -31,7 +32,7 @@ async function openSection(page: Page, state?: object, account?: object): Promis
     if (zone) localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify(zone))
   }, [STATE_KEY, state, account] as const)
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await win.getByRole('button', { name: 'Zone Config', exact: true }).click()
   const section = win.getByTestId('settings-zone-domain')
@@ -328,7 +329,7 @@ test('phone: the domain section fits the width at every step', async ({ browser 
   const page = await context.newPage()
   await page.addInitScript(([key, value]) => localStorage.setItem(key as string, JSON.stringify(value)), [STATE_KEY, hosted('sn', 'acme', { taken: [DOMAIN] })] as const)
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').tap()
+  await openFromAllApps(page, 'settings')
   await page.getByRole('button', { name: 'Zone Config', exact: true }).tap()
   const section = page.getByTestId('settings-zone-domain')
   const fits = async () => {

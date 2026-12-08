@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { MOCK_DESKTOP_FOLDER_KEY, seedDesktopFolder } from '../fixtures/desktop'
+import { MOCK_DESKTOP_FOLDER_KEY, seedDesktopFolder, openFromAllApps } from '../fixtures/desktop'
 
 const accountKey = 'buckyos.mock.control-panel.v1'
 const defaultsKey = 'buckyos.mock.desktop-state.system-info-widget'
@@ -14,6 +14,20 @@ declare global {
 async function seedCard(page: Page, account = { user_id: 'bob', user_name: 'Bob', user_type: 'user' }) {
   await seedDesktopFolder(page, {}, { 'System Info.widget': widget })
   await page.addInitScript(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [accountKey, { zone: 'owner-zone', account, zone_presentation: { display_name: 'Home Lab' } }] as const)
+}
+
+/**
+ * The default desktop with the card added to it (it is not in a new account's folder): the clock, the getting-started
+ * note, the default shortcuts and the card, which the desktop places itself.
+ */
+async function seedDesktopWithCard(page: Page) {
+  await seedDesktopFolder(page, {
+    'My Agent': 'agent-guide', MessageHub: 'messagehub', Files: 'files', 'AI Workspace': 'aiworkspace', 'Agent Browser': 'agent-browser',
+  }, {
+    'Clock.widget': { ...widget, text: JSON.stringify({ widget: 'clock' }) },
+    'Getting Started.widget': { ...widget, text: JSON.stringify({ widget: 'notepad', text: 'Getting started' }) },
+    'System Info.widget': widget,
+  })
 }
 
 async function softwareFixture(page: Page, delay = 0) {
@@ -46,7 +60,7 @@ test('adds one descriptor through Appearance, preserves a colliding file and per
   const existing = JSON.stringify({ widget: 'notepad', text: 'Keep this note' })
   await seedDesktopFolder(page, { Settings: 'settings' }, { 'System Info.widget': { ...widget, text: existing } })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
   const add = page.getByTestId('settings-add-system-info')
   await add.click()
@@ -206,7 +220,7 @@ test('a failed folder write is reported and reconciled, without leaving a fake w
     body: `export * from '/src/api/desktop_items.ts?system-info-original'; export async function writeDesktopItem() { throw new Error('permission denied'); }`,
   }))
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByTestId('settings-add-system-info').click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
@@ -218,6 +232,7 @@ test('a failed folder write is reported and reconciled, without leaving a fake w
 })
 
 test('removing a card deletes its descriptor and does not add it back on reload', async ({ page }) => {
+  await seedDesktopWithCard(page)
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
   await page.getByTestId('system-info-widget').click({ button: 'right' })
@@ -226,7 +241,7 @@ test('removing a card deletes its descriptor and does not add it back on reload'
   await page.evaluate(() => localStorage.removeItem('buckyos.layout.desktop.v3'))
   await page.reload()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByTestId('settings-add-system-info').click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(1)
@@ -251,8 +266,9 @@ test('an existing desktop without system info is left as it is', async ({ page }
   expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).entries, MOCK_DESKTOP_FOLDER_KEY)).toEqual(entries)
 })
 
-test('a fresh desktop with limited height keeps the default card on a later page at the left', async ({ page }) => {
+test('with limited height a card the desktop places itself goes to a later page, at the left', async ({ page }) => {
   await page.setViewportSize({ width: 1080, height: 553 })
+  await seedDesktopWithCard(page)
   await page.goto('/?scenario=normal')
   const card = page.getByTestId('system-info-widget')
   await expect(card).toContainText('0.7.0')
@@ -265,8 +281,9 @@ test('a fresh desktop with limited height keeps the default card on a later page
   await expect(page.getByTestId('system-info-copy')).toBeInViewport()
 })
 
-test('moving the default card to the previous page uses the free space there', async ({ page }) => {
+test('moving the card to the previous page uses the free space there', async ({ page }) => {
   await page.setViewportSize({ width: 1080, height: 553 })
+  await seedDesktopWithCard(page)
   await page.goto('/?scenario=normal')
   const card = page.getByTestId('system-info-widget')
   await expect(card).toContainText('0.7.0')
@@ -292,6 +309,7 @@ test('restoring the card while its removal is still saving keeps one saved card'
         return original(name);
       }`,
   }))
+  await seedDesktopWithCard(page)
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
   await page.evaluate(() => {
@@ -301,7 +319,7 @@ test('restoring the card while its removal is still saving keeps one saved card'
   await page.getByTestId('system-info-widget').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Remove from desktop' }).click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
   await page.getByTestId('settings-add-system-info').click()
   await page.evaluate(() => (window as unknown as { releaseSystemInfoRemoval: () => void }).releaseSystemInfoRemoval())

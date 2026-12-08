@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from './fixtures/desktop'
 
 async function openModels(page: Page, scenario = 'populated', chinese = false) {
   await page.addInitScript((locale) => localStorage.setItem('buckyos.prototype.locale.v1', locale), chinese ? 'zh-CN' : 'en')
   await page.goto(`/?aiccScenario=${scenario}`)
   const phone = (page.viewportSize()?.width ?? 1440) < 768
-  if (phone) await page.getByTestId('desktop-app-ai-center').tap()
-  else await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   // A phone's pages are tabs in the title row's second row.
   await page.getByRole(phone ? 'tab' : 'button', { name: chinese ? '模型' : 'Models', exact: true }).click()
 }

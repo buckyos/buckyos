@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 import { pickLocal, pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 
 const definition = JSON.stringify({ schema_version: '0.2.0', id: 'zone_pipeline', name: 'zone_pipeline', trigger: { type: 'manual' }, steps: [], edges: [] })
@@ -6,8 +7,7 @@ const definition = JSON.stringify({ schema_version: '0.2.0', id: 'zone_pipeline'
 async function openImport(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.locator('.swiper-pagination-bullet').nth(1).click()
-  await page.locator('.swiper-slide-active').getByTestId('desktop-app-workflow').click()
+  await openFromAllApps(page, 'workflow')
   const win = page.getByTestId('window-workflow')
   await win.getByTitle('Import Workflow').click()
   await win.getByRole('button', { name: 'File', exact: true }).click()

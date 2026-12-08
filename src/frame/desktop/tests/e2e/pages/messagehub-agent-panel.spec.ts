@@ -451,7 +451,7 @@ test('the desktop opens Settings on the page a `?settings=` link names and ignor
   await expect(page.getByTestId('window-settings').getByTestId('settings-agent-runtimes')).toBeVisible()
   await expect(page).not.toHaveURL(/settings=/)
   await page.goto('/?scenario=normal&settings=no-such-page')
-  await expect(page.getByTestId('desktop-app-settings')).toBeVisible()
+  await expect(page.getByTestId('desktop-app-files')).toBeVisible()
   await expect(page).not.toHaveURL(/settings=/)
   await expect(page.getByTestId('window-settings')).toHaveCount(0)
 })

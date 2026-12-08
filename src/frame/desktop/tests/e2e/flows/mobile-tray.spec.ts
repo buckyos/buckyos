@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 test.use({
   viewport: { width: 390, height: 844 },
@@ -62,7 +63,7 @@ test('the message preview setting lives in Settings > Notifications', async ({ p
   await expect(alice.getByTestId('tray-row-text')).toHaveText('1 new message')
   await page.keyboard.press('Escape')
 
-  await page.getByTestId('desktop-app-settings').tap()
+  await openFromAllApps(page, 'settings')
   await page.getByText('Notifications', { exact: true }).first().click()
   const toggle = page.getByRole('switch', { name: 'Show message content in the status bar' })
   await expect(toggle).not.toBeChecked()

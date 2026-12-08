@@ -15,6 +15,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { openFromAllApps } from '../fixtures/desktop'
 
 const target = resolve('../..', process.env.CARGO_TARGET_DIR ?? 'target', 'debug')
 const OWNER = 'copy-test-user'
@@ -108,7 +109,7 @@ test.describe('File permissions on real nfs_server', () => {
 
   test('the zone owner sees every user\'s permissions in Settings', async ({ browser }) => {
     const page = await desktopAs(browser, ownerToken)
-    await page.getByTestId('desktop-app-settings').click()
+    await openFromAllApps(page, 'settings')
     const win = page.getByTestId('window-settings')
     await win.getByRole('button', { name: 'File Permissions', exact: true }).click()
     const record = win.getByTestId(`file-permission-/home/${OWNER}/shared`)

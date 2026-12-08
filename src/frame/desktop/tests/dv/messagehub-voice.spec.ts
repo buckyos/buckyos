@@ -29,7 +29,7 @@ async function login(browser: Browser, userId: string): Promise<{ context: Brows
   await page.getByLabel('Username', { exact: true }).fill(userId)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 30_000 })
   const token = (await context.cookies()).find((cookie) => cookie.name === 'buckyos_session_token')?.value
   if (!token) throw new Error('real login returned no session cookie')
   return { context, page, token }

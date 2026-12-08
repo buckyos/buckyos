@@ -63,7 +63,7 @@ async function signIn(browser: Browser): Promise<{ context: BrowserContext; page
   await page.getByLabel('Username', { exact: true }).fill(owner)
   await page.getByLabel('Password', { exact: true }).fill(ownerPassword)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 40_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 40_000 })
   return { context, page }
 }
 

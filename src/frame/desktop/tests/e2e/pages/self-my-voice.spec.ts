@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 import { encodeWav } from '../../../src/app/users-agents/datamodel/voice'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /**
  * "My voice" in the profile's AI materials (local-model-phase2-todo §4.12.4), on the mock runtime: AICC's
@@ -24,7 +25,7 @@ async function openSelf(page: Page, lmScenario = 'gpu') {
   await page.goto(`/?scenario=normal&lmScenario=${lmScenario}`)
   const phone = (page.viewportSize()?.width ?? 1440) < 768
   if (phone) {
-    await page.getByTestId('desktop-app-users-agents').tap()
+    await openFromAllApps(page, 'users-agents')
     await page.getByTestId('users-agents-mobile-home').getByRole('button').filter({ hasText: 'did:bns:alice' }).first().tap()
   } else {
     await page.getByTestId('desktop-taskbar-avatar').hover()

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { pickLocal, pickZone, selectDialog } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /**
  * Preview App / Component acceptance (PRD §21) on the mock runtime.
@@ -172,7 +173,7 @@ test.describe('Preview App', () => {
   test('a narrow window keeps Share and moves the rest into More; a file of this device cannot be shared', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-preview').click()
+    await openFromAllApps(page, 'preview')
     const previewWindow = page.getByTestId('window-preview')
     await previewWindow.getByTestId('preview-landing-choose').click()
     await pickLocal(page, { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from this device') })
@@ -197,7 +198,7 @@ test.describe('Preview App', () => {
   test('landing page: "Choose files…" opens Zone files by reference as one session', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-preview').click()
+    await openFromAllApps(page, 'preview')
     const previewWindow = page.getByTestId('window-preview')
     await expect(previewWindow.getByTestId('preview-landing')).toBeVisible()
 
@@ -214,7 +215,7 @@ test.describe('Preview App', () => {
   test('landing page: "Choose files…" also takes a file of this device', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-preview').click()
+    await openFromAllApps(page, 'preview')
     const previewWindow = page.getByTestId('window-preview')
     await previewWindow.getByTestId('preview-landing-choose').click()
     await pickLocal(page, { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from this device') })
@@ -224,7 +225,7 @@ test.describe('Preview App', () => {
   test('landing page opens the sample gallery; unsupported, permission and retry states', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-preview').click()
+    await openFromAllApps(page, 'preview')
     const previewWindow = page.getByTestId('window-preview')
     await expect(previewWindow).toBeVisible()
     await expect(previewWindow.getByTestId('preview-landing')).toBeVisible()

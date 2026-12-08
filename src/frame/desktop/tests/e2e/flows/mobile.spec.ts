@@ -1,10 +1,15 @@
 import { expect, test, type Page } from '@playwright/test'
-import { openFromAllApps, TILE_HOLD_MS, touchTile } from '../fixtures/desktop'
+import { openFromAllApps, seedDefaultDesktopWith, TILE_HOLD_MS, touchTile } from '../fixtures/desktop'
 
 test.use({
   viewport: { width: 375, height: 812 },
   hasTouch: true,
   isMobile: true,
+})
+
+// The launcher tests use the Settings, AI Center and App Service tiles, which a new account has only under All apps.
+test.beforeEach(async ({ page }) => {
+  await seedDefaultDesktopWith(page, { Settings: 'settings', 'AI Center': 'ai-center', 'App Service': 'app-service' })
 })
 
 /** An App open on the phone: the one title row (the shell's) names it. */

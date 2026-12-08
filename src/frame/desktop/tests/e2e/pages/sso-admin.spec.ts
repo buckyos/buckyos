@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 const MOCK_CONTROL_PANEL = 'buckyos.mock.control-panel.v1'
 
@@ -23,7 +24,7 @@ function trackConsole(page: Page) {
 
 async function openSettings(page: Page) {
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await expect(win.getByTestId('settings-general-page')).toBeVisible()
   return win
@@ -31,7 +32,7 @@ async function openSettings(page: Page) {
 
 async function openInvites(page: Page): Promise<Locator> {
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   const win = page.getByTestId('window-users-agents')
   await win.getByTestId('users-agents-exclusive-invites').click()
   const invites = win.getByTestId('exclusive-invites-page')

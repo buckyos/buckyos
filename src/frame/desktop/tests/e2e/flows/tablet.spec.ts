@@ -11,11 +11,11 @@ test.use({
 const nextFrame = (page: Page) =>
   page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
-/** Drags the Settings tile 150,90px in 30 steps; returns how far the tile's centre was from the pointer at each. */
-async function dragSettings(page: Page, input: 'touch' | 'mouse') {
-  const settings = page.getByTestId('desktop-app-settings')
-  await expect(settings).toBeVisible()
-  const box = (await settings.boundingBox())!
+/** Drags the Files tile 150,90px in 30 steps; returns how far the tile's centre was from the pointer at each. */
+async function dragFiles(page: Page, input: 'touch' | 'mouse') {
+  const files = page.getByTestId('desktop-app-files')
+  await expect(files).toBeVisible()
+  const box = (await files.boundingBox())!
   const x = box.x + box.width / 2
   const y = box.y + box.height / 2
   const cdp = input === 'touch' ? await page.context().newCDPSession(page) : null
@@ -33,7 +33,7 @@ async function dragSettings(page: Page, input: 'touch' | 'mouse') {
     if (cdp) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: px, y: py, id: 1 }] })
     else await page.mouse.move(px, py)
     await nextFrame(page)
-    const now = (await settings.boundingBox())!
+    const now = (await files.boundingBox())!
     gaps.push(Math.hypot(px - (now.x + now.width / 2), py - (now.y + now.height / 2)))
   }
   if (cdp) {
@@ -48,22 +48,22 @@ async function dragSettings(page: Page, input: 'touch' | 'mouse') {
 test('a tablet shows the desktop layout and a tap opens the app', async ({ page }) => {
   await page.goto('/?scenario=normal')
   await expect(page.locator('[data-form-factor]')).toHaveAttribute('data-form-factor', 'desktop')
-  await page.getByTestId('desktop-app-settings').tap()
-  await expect(page.getByText('Software Info')).toBeVisible()
+  await page.getByTestId('desktop-app-files').tap()
+  await expect(page.getByTestId('window-files')).toBeVisible()
 })
 
 for (const input of ['touch', 'mouse'] as const) {
   test(`a tile dragged by ${input} stays under the pointer and lands without opening`, async ({ page }) => {
     await page.goto('/?scenario=normal')
-    const { before, gaps } = await dragSettings(page, input)
+    const { before, gaps } = await dragFiles(page, input)
     expect(Math.max(...gaps)).toBeLessThan(2)
-    const settings = page.getByTestId('desktop-app-settings')
-    await expect.poll(async () => (await settings.boundingBox())!.x - before.x).toBeGreaterThan(100)
-    await expect(page.getByText('Software Info')).toHaveCount(0)
+    const files = page.getByTestId('desktop-app-files')
+    await expect.poll(async () => (await files.boundingBox())!.x - before.x).toBeGreaterThan(100)
+    await expect(page.getByTestId('window-files')).toHaveCount(0)
     await expect(page.getByTestId('desktop-menu-show-in-files')).toHaveCount(0)
     // The press after a drag is an ordinary one again.
-    if (input === 'touch') await settings.tap()
-    else await settings.click()
-    await expect(page.getByText('Software Info')).toBeVisible()
+    if (input === 'touch') await files.tap()
+    else await files.click()
+    await expect(page.getByTestId('window-files')).toBeVisible()
   })
 }

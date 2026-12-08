@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /** The prototype has no workflow service: the store is given one definition with one running run. */
 async function seedWorkflow(page: Page) {
@@ -60,7 +61,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       }, colorScheme)
       await page.goto('/?scenario=normal')
       await seedWorkflow(page)
-      await page.getByTestId('desktop-app-workflow').click()
+      await openFromAllApps(page, 'workflow')
 
       const header = page.getByTestId('mobile-app-header')
       const title = page.getByTestId('mobile-header-title')

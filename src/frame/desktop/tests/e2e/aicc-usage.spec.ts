@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from './fixtures/desktop'
 
 async function openAiCenter(page: Page, options: { user?: string; chinese?: boolean } = {}) {
   await page.addInitScript(({ user, locale }) => {
@@ -10,7 +11,7 @@ async function openAiCenter(page: Page, options: { user?: string; chinese?: bool
     }
   }, { user: options.user, locale: options.chinese ? 'zh-CN' : 'en' })
   await page.goto('/?aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
 }
 
 async function expectOwner(rows: Locator, userId: string) {

@@ -24,7 +24,7 @@ const appCatalog: AppDefinition[] = [
     iconKey: 'ai-center',
     labelKey: 'apps.aiCenter',
     summaryKey: 'appSummary.aiCenter',
-    accent: 'var(--cp-app-blue)',
+    accent: 'var(--cp-app-violet)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',
@@ -220,7 +220,7 @@ const appCatalog: AppDefinition[] = [
     iconKey: 'messagehub',
     labelKey: 'apps.messagehub',
     summaryKey: 'appSummary.messagehub',
-    accent: 'var(--cp-app-blue)',
+    accent: 'var(--cp-app-green)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',
@@ -245,7 +245,7 @@ const appCatalog: AppDefinition[] = [
     iconKey: 'homestation',
     labelKey: 'apps.homestation',
     summaryKey: 'appSummary.homestation',
-    accent: 'var(--cp-app-blue)',
+    accent: 'var(--cp-app-orange)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',
@@ -339,7 +339,7 @@ const appCatalog: AppDefinition[] = [
     iconKey: 'my-network',
     labelKey: 'apps.myNetwork',
     summaryKey: 'appSummary.myNetwork',
-    accent: 'var(--cp-app-green)',
+    accent: 'var(--cp-app-blue)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',
@@ -389,7 +389,7 @@ const appCatalog: AppDefinition[] = [
     iconKey: 'agent-browser',
     labelKey: 'apps.agentBrowser',
     summaryKey: 'appSummary.agentBrowser',
-    accent: 'var(--cp-app-blue)',
+    accent: 'var(--cp-app-crimson)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',
@@ -414,7 +414,7 @@ const appCatalog: AppDefinition[] = [
     iconKey: 'task-center',
     labelKey: 'apps.taskCenter',
     summaryKey: 'appSummary.taskCenter',
-    accent: 'var(--cp-app-amber)',
+    accent: 'var(--cp-app-blue)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',

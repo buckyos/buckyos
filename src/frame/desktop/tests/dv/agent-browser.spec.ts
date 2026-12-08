@@ -199,7 +199,7 @@ async function signIn(browser: Browser, request: APIRequestContext, options: Par
     await page.addInitScript((userInfo) => { window.localStorage.setItem('user_info', JSON.stringify({ user_name: userInfo.show_name, user_id: userInfo.user_id, user_type: userInfo.user_type })) }, session.user_info)
     await page.goto(`${base}/`)
   }
-  await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 40_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 40_000 })
   return { context, page, token: String(session.session_token) }
 }
 
@@ -466,7 +466,7 @@ test('files: from the Zone and from this device into the page; a download saved 
     await press(page, 'file')
     await expect(picker).toBeVisible()
     await page.reload()
-    await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 40_000 })
+    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 40_000 })
     await openFromAllApps(page, 'agent-browser')
     // The browser has its page: the App opens on it.
     await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'page', { timeout: 40_000 })

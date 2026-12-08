@@ -1,48 +1,73 @@
-import { zodResolver } from '@hookform/resolvers/zod'
-import { Button } from '@mui/material'
-import clsx from 'clsx'
-import { useEffect, useId, useRef, useState } from 'react'
-import { useForm, useWatch } from 'react-hook-form'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
-import { NOTE_MAX_LENGTH, noteInputSchema, type NoteInput } from '../../models/ui'
 import type { DesktopWidgetProps } from './types'
 
+/**
+ * A sticky note. A tap or click puts the caret in it; it saves itself when it loses the focus (and when the page
+ * is hidden, so a phone switching apps keeps what was written). The text is the `.widget` file's `text`
+ * (models/desktopFolder.ts).
+ */
 export function NotepadWidget({ item, onUpdateConfig }: DesktopWidgetProps) {
   const { t } = useI18n()
-  const [isEditing, setIsEditing] = useState(false)
   const contentId = useId()
+  const stored = String(item.config.text ?? '')
+  /** The text being written; null when the note is not being edited. */
+  const [draft, setDraft] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  // The `.widget` file's `text` (models/desktopFolder.ts).
-  const value = String(item.config.text ?? '')
-  const form = useForm<NoteInput>({
-    resolver: zodResolver(noteInputSchema),
-    defaultValues: {
-      content: value,
-    },
-  })
-  const { ref: registerTextareaRef, ...textareaField } = form.register('content')
-  const noteValue =
-    useWatch({
-      control: form.control,
-      name: 'content',
-    }) ?? ''
-  const trimmedLength = noteValue.trim().length
-  const remaining = NOTE_MAX_LENGTH - trimmedLength
-  const previewContent = noteValue.trim()
+  /** The text last saved from this edit, so a blur after a page hide does not write it twice. */
+  const savedRef = useRef(stored)
+  const draftRef = useRef<string | null>(null)
+  const saveRef = useRef<() => void>(() => {})
 
-  useEffect(() => {
-    form.reset({ content: value })
-  }, [form, value])
-
-  useEffect(() => {
-    if (!isEditing) {
-      return
+  useLayoutEffect(() => {
+    saveRef.current = () => {
+      const text = draftRef.current
+      if (text === null || text === savedRef.current) return
+      savedRef.current = text
+      onUpdateConfig(item.id, { text })
     }
+  })
 
-    textareaRef.current?.focus()
-  }, [isEditing])
+  const editing = draft !== null
 
-  if (!isEditing) {
+  useEffect(() => {
+    if (!editing) return
+    const textarea = textareaRef.current
+    if (textarea) {
+      textarea.focus()
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+    }
+    const saveWhenHidden = () => {
+      if (document.visibilityState === 'hidden') saveRef.current()
+    }
+    const save = () => saveRef.current()
+    document.addEventListener('visibilitychange', saveWhenHidden)
+    window.addEventListener('pagehide', save)
+    return () => {
+      document.removeEventListener('visibilitychange', saveWhenHidden)
+      window.removeEventListener('pagehide', save)
+    }
+  }, [editing])
+
+  // Removed while being edited (the page turned, the desktop reloaded): what was written is still saved.
+  useEffect(() => () => saveRef.current(), [])
+
+  const startEditing = () => {
+    savedRef.current = stored
+    draftRef.current = stored
+    setDraft(stored)
+  }
+
+  const finishEditing = () => {
+    saveRef.current()
+    draftRef.current = null
+    setDraft(null)
+  }
+
+  const shown = draft ?? stored
+  const surface = 'h-full w-full rounded-[15px] bg-[color:var(--cp-note-bg)] p-4 text-left text-[13px] leading-5 text-[color:var(--cp-note-text)]'
+
+  if (!editing) {
     return (
       <button
         type="button"
@@ -50,63 +75,37 @@ export function NotepadWidget({ item, onUpdateConfig }: DesktopWidgetProps) {
         // A short name; the note itself is the description (it mentions app names, which other buttons carry).
         aria-label={t('widgets.editNote', 'Edit note')}
         aria-describedby={contentId}
-        onClick={() => setIsEditing(true)}
-        className="flex h-full w-full flex-col rounded-[15px] bg-[color:var(--cp-surface)] p-4 text-left"
+        onClick={startEditing}
+        className={`${surface} flex flex-col`}
       >
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <p
-            id={contentId}
-            className={clsx(
-              'whitespace-pre-line text-[13px] leading-5',
-              previewContent
-                ? 'text-[color:var(--cp-text)]'
-                : 'text-[color:var(--cp-muted)]',
-            )}
-          >
-            {previewContent || t('widgets.notesPlaceholder')}
-          </p>
-        </div>
+        <span
+          id={contentId}
+          className={`block min-h-0 flex-1 overflow-hidden whitespace-pre-wrap break-words ${shown.trim() ? '' : 'text-[color:var(--cp-note-muted)]'}`}
+        >
+          {shown.trim() ? shown : t('widgets.notesPlaceholder')}
+        </span>
       </button>
     )
   }
 
   return (
-    <form
-      onSubmit={form.handleSubmit((values) => {
-        if (values.content !== value) {
-          onUpdateConfig(item.id, { text: values.content })
-        }
-        form.reset({ content: values.content })
-        setIsEditing(false)
-      })}
-      className="flex h-full flex-col rounded-[15px] bg-[color:var(--cp-surface)] p-4"
-    >
-      <textarea
-        {...textareaField}
-        ref={(node) => {
-          registerTextareaRef(node)
-          textareaRef.current = node
-        }}
-        data-testid={`notepad-editor-${item.id}`}
-        aria-invalid={form.formState.isSubmitted && !form.formState.isValid}
-        className="widget-interactive min-h-0 flex-1 resize-none rounded-[8px] border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-2)] p-3 text-sm leading-6 text-[color:var(--cp-text)] outline-none placeholder:text-[color:var(--cp-muted)] focus:border-[color:var(--cp-accent)]"
-        placeholder={t('widgets.notesPlaceholder')}
-      />
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <span className="text-xs tabular-nums text-[color:var(--cp-muted)]">
-          {Math.max(remaining, 0)}/{NOTE_MAX_LENGTH}
-        </span>
-        <Button
-          type="submit"
-          variant="contained"
-          size="small"
-          data-testid={`notepad-save-${item.id}`}
-          className="widget-interactive"
-          disabled={!form.formState.isValid}
-        >
-          {t('common.save')}
-        </Button>
-      </div>
-    </form>
+    <textarea
+      ref={textareaRef}
+      value={shown}
+      onChange={(event) => {
+        draftRef.current = event.target.value
+        setDraft(event.target.value)
+      }}
+      onBlur={finishEditing}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') event.currentTarget.blur()
+      }}
+      data-testid={`notepad-editor-${item.id}`}
+      aria-label={t('widgets.editNote', 'Edit note')}
+      placeholder={t('widgets.notesPlaceholder')}
+      // The tile takes no text selection or touch panning (launcherGesture.ts) and a swipe turns the page; in the
+      // note's own text a finger selects and scrolls.
+      className={`widget-interactive swiper-no-swiping ${surface} block resize-none select-text touch-auto border-0 outline-none placeholder:text-[color:var(--cp-note-muted)]`}
+    />
   )
 }

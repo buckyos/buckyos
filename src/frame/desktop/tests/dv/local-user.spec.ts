@@ -90,7 +90,7 @@ async function loginThroughUi(page: Page, username: string, password: string): P
   await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible()
 }
 
 function jwtPayload(token: string): JsonRecord {
@@ -144,7 +144,7 @@ async function refreshBrowserSso(page: Page, expectedUserId: string): Promise<vo
 
 async function openUsersAgents(page: Page) {
   // From All apps: the desktop only has the shortcuts the user's Desktop folder holds.
-  await page.getByRole('button', { name: 'BuckyOS' }).click()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).click()
   await page.getByTestId('taskbar-all-apps').click()
   await page.getByTestId('all-apps-item-users-agents').click()
   const appWindow = page.getByTestId('window-users-agents')
@@ -254,7 +254,7 @@ test('admin creates, deletes and restores a real local user through the UI', asy
     await loginThroughUi(page, adminUser, adminPassword)
     await refreshBrowserSso(page, adminUser)
     await page.reload()
-    await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible()
     let appWindow = await openUsersAgents(page)
     await appWindow.getByLabel('Add User').click()
     await appWindow.getByLabel('Local username').fill(userId)
@@ -278,7 +278,7 @@ test('admin creates, deletes and restores a real local user through the UI', asy
     await expect(appWindow.locator('.MuiChip-label').filter({ hasText: /^Active$/ })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('admin-created-user.png'), fullPage: true })
 
-    await page.getByRole('button', { name: 'BuckyOS' }).hover()
+    await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
     await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Log out' }).click()
     await expect(page.getByLabel('Username')).toBeVisible()
     const cookiesAfterLogout = await page.context().cookies()
@@ -292,7 +292,7 @@ test('admin creates, deletes and restores a real local user through the UI', asy
     await loginThroughUi(page, userId, localPassword)
     await refreshBrowserSso(page, userId)
     await page.reload()
-    await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible()
     appWindow = await openUsersAgents(page)
     await expect(appWindow.getByText('Internal Entities')).toBeVisible()
     await appWindow.getByRole('button', { name: new RegExp(displayName) }).click()
@@ -308,7 +308,7 @@ test('admin creates, deletes and restores a real local user through the UI', asy
     await expect(appWindow.getByText('Change allowed', { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('local-user-self.png'), fullPage: true })
 
-    await page.getByRole('button', { name: 'BuckyOS' }).hover()
+    await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
     await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Log out' }).click()
     await loginThroughUi(page, adminUser, adminPassword)
     const adminLogin = await apiLogin(request, baseURL, adminUser, adminPassword)
@@ -339,7 +339,7 @@ test('admin creates, deletes and restores a real local user through the UI', asy
     }, sudoToken)).rejects.toThrow(/user_deleted/)
 
     await page.reload()
-    await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible()
     appWindow = await openUsersAgents(page)
     await expect(appWindow.locator(`[data-entity-id="${userId}"]`)).toHaveCount(0)
     await appWindow.getByTestId('users-agents-deleted-users').click()

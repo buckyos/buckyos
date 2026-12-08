@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { openFromAllApps, pinTaskbarApps, routeAppHost } from '../fixtures/desktop'
+import { openFromAllApps, pinTaskbarApps, routeAppHost, seedDefaultDesktopWith } from '../fixtures/desktop'
 import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '../../../src/shared/appframe/metrics'
 
 // The taskbar tests below exercise its mechanics with these pins rather than the defaults.
@@ -103,7 +103,7 @@ test('desktop flow opens settings window and supports locale switch', async ({
 
   await page.goto('/?scenario=normal')
 
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible()
   await expect(page.getByTestId('desktop-item-Clock.widget')).toBeVisible()
   await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toBeVisible()
   await expect(page.getByTestId('notepad-editor-Getting Started.widget')).toHaveCount(0)
@@ -111,22 +111,23 @@ test('desktop flow opens settings window and supports locale switch', async ({
   await expect(page.getByRole('button', { name: 'Prototype Lab' })).toHaveCount(0)
   await expect(page.getByTestId('drag-settings')).toHaveCount(0)
 
-  const settingsIcon = page.getByTestId('desktop-app-settings')
-  const beforeDrag = await settingsIcon.boundingBox()
-  await settingsIcon.hover()
+  const browserIcon = page.getByTestId('desktop-app-agent-browser')
+  const beforeDrag = await browserIcon.boundingBox()
+  await browserIcon.hover()
   await page.mouse.down()
   await page.mouse.move((beforeDrag?.x ?? 0) + 120, (beforeDrag?.y ?? 0) + 120, {
     steps: 12,
   })
   await page.mouse.up()
-  const afterDrag = await settingsIcon.boundingBox()
+  const afterDrag = await browserIcon.boundingBox()
   expect(afterDrag?.x).not.toBe(beforeDrag?.x)
 
+  // A click puts the caret in the note; it saves itself when it loses the focus.
   await page.getByTestId('notepad-preview-Getting Started.widget').click()
-  await expect(page.getByTestId('notepad-editor-Getting Started.widget')).toBeVisible()
-  await expect(page.getByTestId('notepad-save-Getting Started.widget')).toBeVisible()
+  await expect(page.getByTestId('notepad-editor-Getting Started.widget')).toBeFocused()
+  await expect(page.getByTestId('notepad-save-Getting Started.widget')).toHaveCount(0)
   await page.getByTestId('notepad-editor-Getting Started.widget').fill('Updated desktop note.')
-  await page.getByTestId('notepad-save-Getting Started.widget').click()
+  await page.getByTestId('notepad-editor-Getting Started.widget').blur()
   await expect(page.getByTestId('notepad-editor-Getting Started.widget')).toHaveCount(0)
   await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toContainText(
     'Updated desktop note.',
@@ -143,11 +144,11 @@ test('desktop flow opens settings window and supports locale switch', async ({
   // Compare the grid tiles (exact cell boxes), not the inner buttons: a
   // two-line label makes the button taller than the cell, so two icons that
   // legitimately sit in vertically adjacent cells would otherwise "overlap".
-  const settingsAfterWidgetDrag = await page.getByTestId('desktop-item-Settings.lnk').boundingBox()
+  const browserAfterWidgetDrag = await page.getByTestId('desktop-item-Agent Browser.lnk').boundingBox()
   const filesAfterWidgetDrag = await page.getByTestId('desktop-item-Files.lnk').boundingBox()
-  expect(boxesOverlap(settingsAfterWidgetDrag, filesAfterWidgetDrag)).toBeFalsy()
+  expect(boxesOverlap(browserAfterWidgetDrag, filesAfterWidgetDrag)).toBeFalsy()
 
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await expect(page.getByText('Software Info')).toBeVisible()
   const windowBeforeDrag = await page.getByTestId('window-settings').boundingBox()
   await page.getByTestId('window-drag-settings').hover()
@@ -187,7 +188,7 @@ test('desktop flow opens settings window and supports locale switch', async ({
     .click()
   await expect(page.getByTestId('window-settings')).toHaveCount(0)
 
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await expect(page.getByTestId('window-settings')).toBeVisible()
   const reopenedWindow = await page.getByTestId('window-settings').boundingBox()
   expect(Math.abs((reopenedWindow?.x ?? 0) - (windowAfterResize?.x ?? 0))).toBeLessThan(2)
@@ -245,7 +246,7 @@ test('double-clicking a window title bar toggles maximize and restore', async ({
 }) => {
   await page.goto('/?scenario=normal')
 
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
 
   const settingsWindow = page.getByTestId('window-settings')
   const titleBar = page.getByTestId('window-drag-settings')
@@ -274,7 +275,7 @@ test('double-clicking a window title bar toggles maximize and restore', async ({
   expect(restoredBounds?.height).toBeCloseTo(windowedBounds?.height ?? 0, 0)
 })
 
-test('the AI Center desktop shortcut opens its panel content', async ({
+test('AI Center opens its panel content from All apps', async ({
   page,
 }) => {
   const consoleErrors: string[] = []
@@ -286,8 +287,7 @@ test('the AI Center desktop shortcut opens its panel content', async ({
 
   await page.goto('/?scenario=normal')
 
-  await expect(page.getByTestId('desktop-app-ai-center')).toBeVisible()
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await expect(page.getByTestId('window-ai-center')).toBeVisible()
   await expect(page.getByText('AI is not set up yet')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add a Provider' })).toBeVisible()
@@ -318,7 +318,7 @@ test('the AI Center desktop shortcut opens its panel content', async ({
 test('SN Router is shown as a system-managed provider', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
 
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('button', { name: 'Providers', exact: true }).click()
 
   await expect(page.getByText('SN Router', { exact: true }).first()).toBeVisible()
@@ -372,7 +372,7 @@ test('large window can move offscreen while keeping title bar reachable', async 
 }) => {
   await page.goto('/?scenario=normal')
 
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await expect(page.getByTestId('window-settings')).toBeVisible()
 
   const windowBeforeResize = await page.getByTestId('window-settings').boundingBox()
@@ -468,7 +468,7 @@ test('logout clears persisted desktop auth state before returning to login', asy
   })
 
   // Log out lives on the profile card that hovering the avatar shows.
-  await page.getByRole('button', { name: 'BuckyOS' }).hover()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
   await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Log out' }).click()
   await page.waitForURL('**/login?**')
 
@@ -517,7 +517,7 @@ test('desktop taskbar slides out from the avatar, pins, and leaves windows the f
   await pinTaskbarApps(page, systemPins)
   await page.goto('/?scenario=normal')
 
-  const avatar = page.getByRole('button', { name: 'BuckyOS' })
+  const avatar = page.getByRole('button', { name: 'BuckyOS', exact: true })
   const taskbar = page.getByTestId('desktop-taskbar')
   await expect(avatar).toBeVisible()
   await expect(taskbar).toHaveAttribute('aria-hidden', 'true')
@@ -527,7 +527,7 @@ test('desktop taskbar slides out from the avatar, pins, and leaves windows the f
 
   // Auto-hidden taskbar: a maximized window covers the whole viewport and
   // centres its title, clear of the floating avatar.
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const settingsWindow = page.getByTestId('window-settings')
   // A windowed window can also be dragged flush against the top edge.
   const titleBar = await page.getByTestId('window-drag-settings').boundingBox()
@@ -738,7 +738,7 @@ test('taskbar profile and system status cards open on hover and hold on click', 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/?scenario=normal')
 
-  const avatar = page.getByRole('button', { name: 'BuckyOS' })
+  const avatar = page.getByRole('button', { name: 'BuckyOS', exact: true })
   await avatar.hover()
   const profile = page.getByTestId('taskbar-profile-card')
   await expect(profile).toBeVisible()
@@ -795,7 +795,7 @@ test('mobile All apps covers the screen and launches the chosen app', async ({ p
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/?scenario=normal')
 
-  await page.getByRole('button', { name: 'BuckyOS' }).first().click()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
   await page.getByTestId('mobile-taskbar').getByTestId('taskbar-all-apps').click()
   const allApps = page.getByTestId('all-apps-panel')
   await expect(allApps).toBeVisible()
@@ -814,7 +814,7 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await pinTaskbarApps(page, systemPins)
   await page.goto('/?scenario=normal')
 
-  await page.getByRole('button', { name: 'BuckyOS' }).first().click()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
   const rail = page.getByTestId('mobile-taskbar')
   await expect(rail).toHaveAttribute('data-open', 'true')
   // A floating panel clear of the screen's top and bottom (level with the footer tabs' bottom).
@@ -827,11 +827,11 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await rail.getByTestId('taskbar-app-settings').click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByTestId('mobile-app-header').getByTestId('mobile-header-title')).toHaveText('Settings')
-  await page.getByRole('button', { name: 'BuckyOS' }).first().click()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
 
   // The rail's avatar sits on its top edge, half out of it, right over the title row's, and holds the profile card.
   const avatar = page.getByTestId('mobile-taskbar-avatar')
-  const statusBarAvatar = await page.getByRole('button', { name: 'BuckyOS' }).first().boundingBox()
+  const statusBarAvatar = await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().boundingBox()
   await expect.poll(() => avatar.boundingBox()).toEqual(statusBarAvatar)
   const avatarBox = (await avatar.boundingBox())!
   expect(avatarBox.x + avatarBox.width / 2).toBe(railBox.x + railBox.width / 2)
@@ -878,19 +878,19 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await rail.getByTestId('taskbar-app-diagnostics').click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByText('Window system telemetry')).toBeVisible()
-  await page.getByRole('button', { name: 'BuckyOS' }).first().click()
+  await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
   const showDesktop = rail.getByTestId('taskbar-show-desktop')
   expect((await showDesktop.boundingBox())?.height).toBe(taskbarMetrics.button)
   await showDesktop.click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByText('Window system telemetry')).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible()
+  await expect(page.getByTestId('desktop-app-files')).toBeVisible()
 })
 
 test('window modal only blocks its owner window', async ({ page }) => {
   await page.goto('/?scenario=normal')
 
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   await expect(page.getByTestId('window-settings')).toBeVisible()
 
   const settingsBeforeDrag = await page.getByTestId('window-settings').boundingBox()
@@ -972,13 +972,18 @@ test('codeassistant history does not jump back to bottom while scrolling older m
 
 test('dragging a launcher icon keeps items that overflowed to another page', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
+  // A fuller desktop than a new account's, so the small grid below cannot hold everything on one screen.
+  await seedDefaultDesktopWith(page, {
+    'AI Center': 'ai-center', 'App Service': 'app-service', HomeStation: 'homestation', 'My Network': 'my-network',
+    Settings: 'settings', 'Task Center': 'task-center', 'Users & Agents': 'users-agents',
+  })
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('desktop-item-MessageHub.lnk')).toBeVisible()
 
   const noteText = 'Overflow note keeps its content.'
   await page.getByTestId('notepad-preview-Getting Started.widget').click()
   await page.getByTestId('notepad-editor-Getting Started.widget').fill(noteText)
-  await page.getByTestId('notepad-save-Getting Started.widget').click()
+  await page.getByTestId('notepad-editor-Getting Started.widget').blur()
   await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toContainText(noteText)
 
   const tileIds = () =>
@@ -989,10 +994,10 @@ test('dragging a launcher icon keeps items that overflowed to another page', asy
   expect(allIds.length).toBeGreaterThan(0)
 
   // Move the (three rows tall) notepad three rows down so a short viewport can no longer fit it.
-  // MessageHub and AI Center sit in one column, a row apart.
+  // MessageHub and AI Workspace sit in one column, a row apart.
   const messageHubBox = (await page.getByTestId('desktop-item-MessageHub.lnk').boundingBox())!
-  const aiCenterBox = (await page.getByTestId('desktop-item-AI Center.lnk').boundingBox())!
-  const cellHeight = aiCenterBox.y - messageHubBox.y
+  const workspaceBox = (await page.getByTestId('desktop-item-AI Workspace.lnk').boundingBox())!
+  const cellHeight = workspaceBox.y - messageHubBox.y
   const notepad = page.getByTestId('desktop-item-Getting Started.widget')
   const notepadBox = (await notepad.boundingBox())!
   await notepad.hover()
@@ -1016,7 +1021,7 @@ test('dragging a launcher icon keeps items that overflowed to another page', asy
   const messageHub = page.getByTestId('desktop-item-MessageHub.lnk')
   const before = (await messageHub.boundingBox())!
   const cellHeightSmall =
-    (await page.getByTestId('desktop-item-AI Center.lnk').boundingBox())!.y - before.y
+    (await page.getByTestId('desktop-item-AI Workspace.lnk').boundingBox())!.y - before.y
   await messageHub.hover()
   await page.mouse.down()
   await page.mouse.move(
@@ -1084,7 +1089,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(home).toBeVisible()
 
       // Settings is immersive: the row floats over its content, which starts at the top edge.
-      await page.getByTestId('desktop-app-settings').click()
+      await openFromAllApps(page, 'settings')
       await expect(header).toHaveAttribute('data-kind', 'immersive')
       expect((await rect(content)).top).toBe(0)
       expect(await content.evaluate((el) => getComputedStyle(el).getPropertyValue('--buckyos-inset-top').trim())).toBe(`${headerMetrics.controlRow}px`)
@@ -1099,6 +1104,13 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 test('phone home swipes its pages sideways: dots under them, the document stays put', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
+  // More than the default one screen holds (4 × 6 cells here, nine free): eleven more shortcuts. In file-name order
+  // the last two, Users & Agents and Workflow, go to the second screen.
+  await seedDefaultDesktopWith(page, {
+    'AI Center': 'ai-center', 'App Service': 'app-service', Demos: 'demos', Diagnostics: 'diagnostics', HomeStation: 'homestation',
+    'My Network': 'my-network', Preview: 'preview', Settings: 'settings', 'Task Center': 'task-center', 'Users & Agents': 'users-agents',
+    Workflow: 'workflow',
+  })
   await page.goto('/?scenario=normal')
   const pages = page.getByTestId('desktop-pages')
   await expect(pages).toBeVisible()

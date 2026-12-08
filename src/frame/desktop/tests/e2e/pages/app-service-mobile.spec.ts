@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 // Apart from app-service.spec.ts: its afterEach fails on any console error, and the detail page logs one in the
 // prototype (its sign-in state RPC runs without an initialized WebSDK).
@@ -12,7 +13,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         localStorage.setItem('buckyos.prototype.locale.v1', 'en')
       }, colorScheme)
       await page.goto('/?scenario=normal')
-      await page.getByTestId('desktop-app-app-service').click()
+      await openFromAllApps(page, 'app-service')
 
       const header = page.getByTestId('mobile-app-header')
       const title = page.getByTestId('mobile-header-title')

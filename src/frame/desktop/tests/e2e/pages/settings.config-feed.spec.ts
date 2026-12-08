@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /* Settings › Configuration subscription and AI Center's status card, at phone width first.
  * The mock runtime keeps the two documents in memory (api/config_feed.ts). */
@@ -14,7 +15,7 @@ const KEYGEN_ENTRY = JSON.stringify({
 
 async function openPage(page: Page) {
   await page.goto('/?scenario=normal')
-  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+  await openFromAllApps(page, 'settings')
   await page.getByRole('button', { name: 'Configuration subscription' }).first().tap()
   const view = page.getByTestId('settings-config-feed-page')
   await expect(view).toBeVisible()
@@ -130,7 +131,7 @@ test('sources: add, refuse a bad address, turn a default off and back', async ({
 
 test('AI Center status card fits the phone and names the shadowed official release', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
-  await page.getByRole('button', { name: 'AI Center' }).first().tap()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('tab', { name: 'Providers', exact: true }).tap()
   const card = page.getByTestId('aicenter-config-feed')
   await card.scrollIntoViewIfNeeded()
@@ -142,7 +143,7 @@ test('AI Center status card fits the phone and names the shadowed official relea
 
 test('a default-layer usecase card says where the default tree came from', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
-  await page.getByRole('button', { name: 'AI Center' }).first().tap()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('tab', { name: 'Routing management', exact: true }).tap()
   const chat = page.locator('[data-testid="usecase-row"][data-usecase="llm.chat"]')
   await expect(chat.getByTestId('usecase-source')).toHaveText('Default')

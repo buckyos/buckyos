@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /** The mock control panel's online items (api/settings_mock.ts): ext-core's `chromium` on ood1, ready to begin with. */
 interface ExtToolsMock {
@@ -15,7 +16,7 @@ const extToolsMock = (page: Page) => ({
 async function openPage(page: Page) {
   await page.setViewportSize({ width: 1280, height: 860 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await expect(win.getByTestId('settings-general-page')).toBeVisible()
   await win.getByRole('button', { name: 'Extension Tools', exact: true }).click()

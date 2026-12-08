@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createNamedSession, openNewSession, openSessionDetails } from '../fixtures/messagehub'
+import { openFromAllApps } from '../fixtures/desktop'
 
 test.describe('Users & Agents app panel', () => {
   test('desktop: internal entity manager renders and validates local-user form', async ({ page }) => {
@@ -12,7 +13,7 @@ test.describe('Users & Agents app panel', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/?scenario=normal')
 
-    await page.getByTestId('desktop-app-users-agents').click()
+    await openFromAllApps(page, 'users-agents')
     const win = page.getByTestId('window-users-agents')
     await expect(win).toBeVisible()
 
@@ -100,27 +101,7 @@ test.describe('Users & Agents mobile panel', () => {
 
     await page.goto('/?scenario=normal')
 
-    const usersAgentsButton = page.getByRole('button', { name: 'Users & Agents' })
-    await usersAgentsButton.scrollIntoViewIfNeeded()
-    const box = await usersAgentsButton.boundingBox()
-    expect(box).not.toBeNull()
-
-    const startX = (box?.x ?? 0) + (box?.width ?? 0) / 2
-    const startY = (box?.y ?? 0) + (box?.height ?? 0) / 2
-    await usersAgentsButton.dispatchEvent('pointerdown', {
-      bubbles: true,
-      clientX: startX,
-      clientY: startY,
-      pointerId: 7,
-      pointerType: 'touch',
-    })
-    await page.locator('body').dispatchEvent('pointerup', {
-      bubbles: true,
-      clientX: startX + 6,
-      clientY: startY + 6,
-      pointerId: 7,
-      pointerType: 'touch',
-    })
+    await openFromAllApps(page, 'users-agents')
 
     await expect(page.getByText('Internal Entities', { exact: true })).toBeVisible()
     await expect(page.getByText('Collections', { exact: true })).toHaveCount(0)
@@ -196,7 +177,7 @@ test.describe('Users & Agents: the phone title row', () => {
 
   test('the search and the add actions are the row’s; the list and a page start below it', async ({ page }) => {
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-users-agents').click()
+    await openFromAllApps(page, 'users-agents')
     const content = page.locator('[data-window-content]')
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Users & Agents')
     // No section bar of the App's own: its search and add buttons are gone from the content.
@@ -236,7 +217,7 @@ test.describe('Users & Agents: the phone title row', () => {
 test('Agent detail opens an explicit read-only owner view in a desktop window', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   const users = page.getByTestId('window-users-agents')
   await users.getByText('BuckyOS Assistant', { exact: true }).click()
   await expect(users.getByRole('button', { name: 'Chat with Agent', exact: true })).toBeVisible()
@@ -297,7 +278,7 @@ test('Agent detail shows the main Agent, makes another one main, and only then d
   // My Agent opens the main Agent.
   const guide = page.getByTestId('desktop-app-agent-guide')
   await expect(guide).toHaveAttribute('title', 'BuckyOS Assistant')
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   const win = page.getByTestId('window-users-agents')
   await win.getByText('BuckyOS Assistant', { exact: true }).click()
   const detail = win.getByTestId('agent-detail')

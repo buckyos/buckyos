@@ -8,6 +8,7 @@ import ja from '../../src/i18n/aiworkspace/locales/ja'
 import ru from '../../src/i18n/aiworkspace/locales/ru'
 import type { SupportedLocale } from '../../src/models/ui'
 import { backToList, closePermissions, desktopLabel, expect, LOCALE_STORAGE_KEY, openApp, openPermissions, openSide, openStatus, setCanvasMode, test, wishThreeSteps } from './fixtures'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 
 const ALICE = 'tok-alice'
 const CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/
@@ -49,7 +50,7 @@ async function expectEnglish(page: Page, where: string) {
 async function switchLanguage(page: Page, locale: SupportedLocale) {
   const workspace = page.getByTestId('window-aiworkspace')
   await workspace.getByRole('button', { name: desktopLabel('common.minimize') }).click()
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const settings = page.getByTestId('window-settings')
   await settings.getByRole('button', { name: desktopLabel('settings.nav.appearance'), exact: true }).click()
   await settings.getByTestId('settings-language').selectOption(locale)

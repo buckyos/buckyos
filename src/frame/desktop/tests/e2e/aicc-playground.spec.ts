@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { defaultRequest, fieldDefault, importRequest, PLAYGROUND_APIS, record, resourceUrl, taskResponse, validateRequest, type JsonObject, type PlaygroundField } from '../../src/app/ai-center/datamodel/playground'
 import type { ApiType } from '../../src/app/ai-center/mock/types'
+import { openFromAllApps } from './fixtures/desktop'
 
 const apis = Object.keys(PLAYGROUND_APIS) as ApiType[]
 const resource = { kind: 'url', url: 'https://example.com/input.png' }
@@ -67,8 +68,7 @@ async function openPlayground(page: Page, chinese = false) {
   await page.addInitScript((locale) => localStorage.setItem('buckyos.prototype.locale.v1', locale), chinese ? 'zh-CN' : 'en')
   await page.goto('/?aiccScenario=populated')
   const phone = (page.viewportSize()?.width ?? 1280) < 768
-  if (phone) await page.getByTestId('desktop-app-ai-center').tap()
-  else await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   // A phone's pages are tabs in the title row's second row.
   await page.getByRole(phone ? 'tab' : 'button', { name: chinese ? '测试台' : 'Playground', exact: true }).click()
 }
@@ -282,7 +282,7 @@ test('empty models and model-load retry', async ({ page }) => {
   await page.unroute('**/src/api/aicc_playground.ts*')
   await serviceFixture(page, 'empty')
   await page.reload()
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('button', { name: 'Playground', exact: true }).click()
   await expect(page.getByText('No connected model supports', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Run request', exact: true })).toBeDisabled()

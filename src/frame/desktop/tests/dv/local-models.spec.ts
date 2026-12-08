@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 
 /* Local models against a real Zone (TODO local-model-runtime §8, DV 2 and 12):
  * AI Center › Models lists the installed model Apps from `local-models`, the
@@ -40,7 +41,7 @@ test('local models on the real Zone: list, hardware, installer dialog, App manag
   await signIn(page)
   await expect(page.locator('[data-testid^="desktop-app-"][data-testid*="qwen"]')).toHaveCount(0)
 
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
   await page.getByRole('button', { name: MODELS }).first().click()
   const list = page.getByTestId('local-models')
   await expect(list).toBeVisible()
@@ -74,7 +75,7 @@ test('local models on the real Zone: list, hardware, installer dialog, App manag
   await installer.getByRole('button', { name: /^(Close|关闭|Cancel|取消)$/ }).first().click()
 
   await page.goto(`${base}/`)
-  await page.getByTestId('desktop-app-app-service').click()
+  await openFromAllApps(page, 'app-service')
   const cards = page.locator('[data-testid^="app-service-card-qwen"]')
   await expect(cards.first()).toBeVisible()
   expect(await cards.count()).toBe(installed)

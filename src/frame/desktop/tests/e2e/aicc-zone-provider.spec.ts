@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openFromAllApps } from './fixtures/desktop'
 
 // AICC as a Provider of another AICC (notepads/aicc-zone-aicc-provider-todo.md) against the mock runtime: API Tokens
 // and provider_access live in the mock policy world (src/app/ai-center/mock/policy.ts), the "BuckyOS AICC" Provider
@@ -15,7 +16,7 @@ async function openAiCenter(page: Page, options: { user?: string; chinese?: bool
     }))
   }, { user: options.user, locale: options.chinese ? 'zh-CN' : 'en' })
   await page.goto('/?aiccScenario=populated')
-  await page.getByTestId('desktop-app-ai-center').click()
+  await openFromAllApps(page, 'ai-center')
 }
 
 async function openPage(page: Page, name: string) {
@@ -234,7 +235,7 @@ test('Users & Agents: an account bound to another Zone’s DID needs no password
   page.on('dialog', (dialog) => void dialog.accept())
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   const win = page.getByTestId('window-users-agents')
   await win.getByLabel('Add User').click()
   await win.getByLabel('Local username').fill('zoneb')

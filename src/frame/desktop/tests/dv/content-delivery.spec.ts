@@ -105,10 +105,10 @@ async function login(page: Page, baseURL: string) {
   await page.getByLabel('Username').fill(adminUser)
   await page.getByLabel('Password').fill(adminPassword)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible({ timeout: 30_000 })
   // The SSO callback's redirect is not routed: load the Desktop again so it is the local build.
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible({ timeout: 30_000 })
   if (entry) expect(loaded.some((url) => url.endsWith(entry)), `the local build ${entry} is what runs`).toBe(true)
 }
 

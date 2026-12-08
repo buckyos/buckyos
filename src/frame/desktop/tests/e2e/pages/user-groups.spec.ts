@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 const MOCK_CONTROL_PANEL = 'buckyos.mock.control-panel.v1'
 
@@ -20,7 +21,7 @@ async function openUsersAgents(page: Page, theme = 'light') {
   await page.addInitScript(value => window.localStorage.setItem('buckyos.prototype.theme.v1', value), theme)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-users-agents').click()
+  await openFromAllApps(page, 'users-agents')
   const win = page.getByTestId('window-users-agents')
   await expect(win).toBeVisible()
   return win
@@ -184,7 +185,7 @@ test.describe('My Network projection entries', () => {
   async function openMyNetwork(page: Page) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-my-network').click()
+    await openFromAllApps(page, 'my-network')
     const win = page.getByTestId('window-my-network')
     await expect(win.getByTestId('my-network-home')).toBeVisible()
     return win

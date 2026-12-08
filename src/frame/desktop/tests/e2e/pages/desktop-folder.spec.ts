@@ -32,17 +32,13 @@ test.describe('Desktop folder', () => {
     await expect(note).toContainText('Click My Agent to create your own Agent.')
     await expect(note).toContainText('Chat with your Agent in MessageHub.')
     await expect(page.locator('[data-widget-type="clock"]')).toBeVisible()
-    await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
-    const noteBox = await page.getByTestId('desktop-item-Getting Started.widget').boundingBox()
-    const infoBox = await page.getByTestId('system-info-widget').boundingBox()
-    expect(Math.abs(infoBox!.x - noteBox!.x)).toBeLessThan(2)
-    expect(infoBox!.y).toBeGreaterThanOrEqual(noteBox!.y + noteBox!.height)
+    // The system info card is added by hand (Add…, Settings → Appearance).
+    await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
 
-    // Three rows of shortcuts to the right of the widgets.
+    // Two rows of shortcuts to the right of the widgets.
     const rows = [
-      ['agent-guide', 'messagehub', 'my-network'],
-      ['aiworkspace', 'ai-center', 'homestation'],
-      ['files', 'app-service', 'settings', 'users-agents', 'task-center'],
+      ['agent-guide', 'messagehub'],
+      ['files', 'aiworkspace', 'agent-browser'],
     ]
     const clock = await center(page, 'desktop-item-Clock.widget')
     let previousRowY = -Infinity
@@ -55,20 +51,16 @@ test.describe('Desktop folder', () => {
       previousRowY = points[0].y
     }
 
-    // Apps without a shortcut are only under All apps; the content tools are on the second screen.
-    await expect(page.getByTestId('desktop-app-diagnostics')).toHaveCount(0)
-    await expect(page.getByTestId('desktop-app-systest')).toHaveCount(0)
-    await expect(page.locator('.swiper-slide-active').getByTestId('desktop-app-preview')).toHaveCount(0)
-    await page.locator('.swiper-pagination-bullet').nth(1).click()
-    await expect(page.locator('.swiper-slide-active').getByTestId('desktop-app-preview')).toBeVisible()
-    await expect(page.locator('.swiper-slide-active').getByTestId('desktop-app-workflow')).toBeVisible()
+    // Apps without a shortcut are only under All apps, and everything fits on one screen.
+    for (const id of ['diagnostics', 'systest', 'settings', 'ai-center', 'preview', 'workflow']) {
+      await expect(page.getByTestId(`desktop-app-${id}`)).toHaveCount(0)
+    }
+    await expect(page.locator('.swiper-slide')).toHaveCount(1)
 
     // The desktop is the folder: every item is a file there.
     const entries = await folderEntries(page)
     expect(Object.keys(entries).sort()).toEqual([
-      'AI Center.lnk', 'AI Workspace.lnk', 'App Service.lnk', 'Clock.widget', 'Files.lnk', 'Getting Started.widget',
-      'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'Preview.lnk', 'Settings.lnk',
-      'System Info.widget', 'Task Center.lnk', 'Users & Agents.lnk', 'Workflow.lnk',
+      'AI Workspace.lnk', 'Agent Browser.lnk', 'Clock.widget', 'Files.lnk', 'Getting Started.widget', 'MessageHub.lnk', 'My Agent.lnk',
     ])
     expect(JSON.parse(entries['MessageHub.lnk'].text!)).toEqual({ app: 'messagehub' })
 
@@ -91,16 +83,16 @@ test.describe('Desktop folder', () => {
     await page.goto('/?scenario=normal')
     await expect(page.getByTestId('notepad-preview-使用说明.widget')).toContainText('点击 My Agent，创建你自己的 Agent')
     const names = Object.keys(await folderEntries(page))
-    expect(names).toEqual(expect.arrayContaining(['时钟.widget', '使用说明.widget', '设置.lnk', '文件.lnk', 'MessageHub.lnk']))
+    expect(names).toEqual(expect.arrayContaining(['时钟.widget', '使用说明.widget', '文件.lnk', 'MessageHub.lnk', 'Agent 浏览器.lnk']))
   })
 
   test('shortcuts are added from All apps and removed from the desktop; the folder keeps the change', async ({ page }) => {
     await page.goto('/?scenario=normal')
 
-    await page.getByTestId('desktop-app-settings').click({ button: 'right' })
+    await page.getByTestId('desktop-app-files').click({ button: 'right' })
     await page.getByTestId('desktop-menu-remove').click()
-    await expect(page.getByTestId('desktop-app-settings')).toHaveCount(0)
-    await expect.poll(async () => Object.keys(await folderEntries(page))).not.toContain('Settings.lnk')
+    await expect(page.getByTestId('desktop-app-files')).toHaveCount(0)
+    await expect.poll(async () => Object.keys(await folderEntries(page))).not.toContain('Files.lnk')
 
     await page.getByTestId('desktop-taskbar-avatar').click()
     await page.getByTestId('taskbar-all-apps').click()
@@ -117,18 +109,33 @@ test.describe('Desktop folder', () => {
 
     await page.reload()
     await expect(page.getByTestId('desktop-app-diagnostics')).toBeVisible()
-    await expect(page.getByTestId('desktop-app-settings')).toHaveCount(0)
+    await expect(page.getByTestId('desktop-app-files')).toHaveCount(0)
   })
 
-  test('the note is saved into its widget file', async ({ page }) => {
+  test('the note saves itself into its widget file when it loses the focus', async ({ page }) => {
     await page.goto('/?scenario=normal')
     await page.getByTestId('notepad-preview-Getting Started.widget').click()
-    await page.getByTestId('notepad-editor-Getting Started.widget').fill('Line one\nLine two')
-    await page.getByTestId('notepad-save-Getting Started.widget').click()
+    const editor = page.getByTestId('notepad-editor-Getting Started.widget')
+    await expect(editor).toBeFocused()
+    // No save button and no length counter: the note is just text.
+    await expect(page.getByTestId('notepad-save-Getting Started.widget')).toHaveCount(0)
+    await expect(page.getByTestId('desktop-item-Getting Started.widget')).not.toContainText('/2000')
+    await editor.fill('Line one\nLine two')
+    await editor.blur()
+    await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toHaveText('Line one\nLine two')
     await expect.poll(async () => JSON.parse((await folderEntries(page))['Getting Started.widget'].text!))
       .toEqual({ widget: 'notepad', text: 'Line one\nLine two' })
     await page.reload()
     await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toHaveText('Line one\nLine two')
+
+    // Escape also ends the edit and keeps what was written; an empty note is allowed.
+    await page.getByTestId('notepad-preview-Getting Started.widget').click()
+    await editor.fill('')
+    await editor.press('Escape')
+    await expect(editor).toHaveCount(0)
+    await expect.poll(async () => JSON.parse((await folderEntries(page))['Getting Started.widget'].text!))
+      .toEqual({ widget: 'notepad', text: '' })
+    await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toHaveText('Write a note…')
   })
 
   test('documents and folders in the Desktop folder show on the desktop and open in Files', async ({ page }) => {
@@ -163,16 +170,20 @@ test.describe('Desktop folder', () => {
 
   test('a phone shows the same items, in its own arrangement', async ({ page }) => {
     await page.goto('/?scenario=normal')
-    await page.getByTestId('desktop-app-task-center').click({ button: 'right' })
+    await page.getByTestId('desktop-app-agent-browser').click({ button: 'right' })
     await page.getByTestId('desktop-menu-remove').click()
-    await expect(page.getByTestId('desktop-app-task-center')).toHaveCount(0)
+    await expect(page.getByTestId('desktop-app-agent-browser')).toHaveCount(0)
     const desktopItems = await itemIds(page)
 
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
     await expect.poll(() => itemIds(page)).toEqual(desktopItems)
-    // The note spans the phone's width under the clock.
+    // The note spans the phone's width above the clock, on the one screen.
     await expect.poll(async () => (await page.getByTestId('desktop-item-Getting Started.widget').boundingBox())?.width ?? 0).toBeGreaterThan(300)
+    const note = await page.getByTestId('desktop-item-Getting Started.widget').boundingBox()
+    const clock = await page.getByTestId('desktop-item-Clock.widget').boundingBox()
+    expect(clock!.y).toBeGreaterThanOrEqual(note!.y + note!.height)
+    await expect(page.locator('.swiper-slide')).toHaveCount(1)
   })
 
   test('restoring defaults brings back the default items the folder lost', async ({ page }) => {
@@ -182,12 +193,12 @@ test.describe('Desktop folder', () => {
     await page.getByRole('button', { name: 'Restore defaults' }).click()
     await expect(page.getByTestId('desktop-app-messagehub')).toBeVisible()
     await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toContainText('Getting started')
-    expect(Object.keys(await folderEntries(page))).toContain('Settings.lnk')
+    expect(Object.keys(await folderEntries(page))).toContain('Agent Browser.lnk')
     // In the default arrangement, measured on the full-height grid (not the empty-state card).
     const files = await center(page, 'desktop-app-files')
-    const taskCenter = await center(page, 'desktop-app-task-center')
+    const agentBrowser = await center(page, 'desktop-app-agent-browser')
     const note = await center(page, 'desktop-item-Getting Started.widget')
-    expect(Math.abs(files.y - taskCenter.y)).toBeLessThan(2)
+    expect(Math.abs(files.y - agentBrowser.y)).toBeLessThan(2)
     expect(files.x).toBeGreaterThan(note.x)
   })
 

@@ -29,7 +29,7 @@ async function loginThroughUi(page: Page, user = adminUser, password = adminPass
   await page.getByLabel('Username').fill(user)
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible()
 }
 
 /** Chromium leaves `File.type` empty for HEIC: the upload must decide by the bytes. */

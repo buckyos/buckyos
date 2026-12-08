@@ -1,6 +1,7 @@
 import { deflateRawSync } from 'node:zlib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { pickLocal, putZoneFile } from '../fixtures/selectDialog'
+import { openFromAllApps } from '../fixtures/desktop'
 
 /**
  * Preview formats (preview-more-formats TODO, Phase A) on the mock runtime: spreadsheets in the sheet renderer
@@ -10,7 +11,7 @@ import { pickLocal, putZoneFile } from '../fixtures/selectDialog'
 async function openSample(page: Page, name: string): Promise<Locator> {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-preview').click()
+  await openFromAllApps(page, 'preview')
   const win = page.getByTestId('window-preview')
   await win.getByTestId(`preview-sample-${name}`).click()
   return win
@@ -19,7 +20,7 @@ async function openSample(page: Page, name: string): Promise<Locator> {
 async function openLocal(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<Locator> {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-preview').click()
+  await openFromAllApps(page, 'preview')
   const win = page.getByTestId('window-preview')
   await win.getByTestId('preview-landing-choose').click()
   await pickLocal(page, file)

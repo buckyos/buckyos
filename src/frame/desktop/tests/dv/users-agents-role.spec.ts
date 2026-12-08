@@ -53,7 +53,7 @@ for (const mobile of [false, true]) {
           await page.getByLabel('Username').fill(account.username)
           await page.getByLabel('Password').fill(account.password)
           await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-          await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible()
+          await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible()
 
           const detailResponse = page.waitForResponse((response) => {
             if (!response.url().includes('/kapi/control-panel')) return false

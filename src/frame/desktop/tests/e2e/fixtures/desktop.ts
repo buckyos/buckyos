@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { basename, join } from 'node:path'
+import { dictionaries } from '../../../src/i18n/dictionaries'
+import { desktopSeed } from '../../../src/models/desktopFolder'
 
 /**
  * Opens an app the way a user reaches one that has no desktop shortcut: the taskbar's All apps panel.
@@ -7,9 +9,11 @@ import { basename, join } from 'node:path'
  */
 export async function openFromAllApps(page: Page, appId: string) {
   const rail = page.getByTestId('mobile-taskbar')
+  // Wait for the shell: before it is drawn neither taskbar is there.
+  await expect(rail.or(page.getByTestId('desktop-taskbar'))).toBeAttached()
   if (await rail.count()) {
-    // Phone: the status bar's avatar opens the rail.
-    if ((await rail.getAttribute('data-open')) !== 'true') await page.getByRole('button', { name: 'BuckyOS' }).first().click()
+    // Phone: the status bar's avatar opens the rail. (Exact: My Agent's tile is named after the Agent, "BuckyOS …".)
+    if ((await rail.getAttribute('data-open')) !== 'true') await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
     await rail.getByTestId('taskbar-all-apps').click()
   } else {
     const taskbar = page.getByTestId('desktop-taskbar')
@@ -84,6 +88,18 @@ export async function seedDesktopFolder(
       window.sessionStorage.setItem('desktop-folder-seeded', '1')
     }
   }, [MOCK_DESKTOP_FOLDER_KEY, JSON.stringify({ entries })] as const)
+}
+
+/**
+ * Starts the mock account with a new account's Desktop folder (models/desktopFolder.ts, in English) plus shortcuts
+ * to these apps (`{label}.lnk` → app id), for tests that use the tile of an app a new desktop has only under All apps.
+ */
+export async function seedDefaultDesktopWith(page: Page, shortcuts: Record<string, string>) {
+  const t = (key: string, fallback?: string) => (dictionaries.en as Record<string, string>)[key] ?? fallback ?? key
+  const defaults = Object.fromEntries(
+    desktopSeed(t).map((item) => [item.name, { kind: 'file' as const, size: item.text.length, mtime: 1, text: item.text }]),
+  )
+  await seedDesktopFolder(page, shortcuts, defaults)
 }
 
 /** The taskbar's pinned apps before the first page load (instead of the defaults). */

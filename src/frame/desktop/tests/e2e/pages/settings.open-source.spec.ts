@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { openFromAllApps } from '../fixtures/desktop'
 
 interface SoftwarePackage {
   id: string
@@ -39,7 +40,7 @@ function componentRow(page: Page, dialog: Locator, pkg: SoftwarePackage) {
 
 async function openPanel(page: Page) {
   await page.goto('/?scenario=normal')
-  await page.getByTestId('desktop-app-settings').click()
+  await openFromAllApps(page, 'settings')
   const panel = page.getByTestId('settings-open-source')
   await expect(panel).toBeVisible()
   await expect(panel.getByTestId('settings-open-source-project').first()).toBeVisible()
@@ -190,12 +191,7 @@ test.describe('open-source software on a phone', () => {
   test('Chinese labels and long license content fit the phone viewport', async ({ page, request }, testInfo) => {
     await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
     await page.goto('/?scenario=normal')
-    const launcher = page.getByRole('button', { name: '设置', exact: true })
-    await expect(launcher).toBeVisible()
-    const box = (await launcher.boundingBox())!
-    const pointer = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, pointerId: 1, pointerType: 'touch', bubbles: true }
-    await launcher.dispatchEvent('pointerdown', pointer)
-    await page.locator('body').dispatchEvent('pointerup', pointer)
+    await openFromAllApps(page, 'settings')
     await page.getByRole('button', { name: '通用', exact: true }).click()
     const panel = page.getByTestId('settings-open-source')
     await expect(panel.getByRole('heading', { name: '开源软件', exact: true })).toBeVisible()

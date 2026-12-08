@@ -59,19 +59,13 @@ test.describe('desktop menu and widgets', () => {
 
     await page.mouse.click(empty.x, empty.y, { button: 'right' })
     await expect(page.getByTestId('desktop-menu-appearance')).toBeVisible()
-    // The default desktop has two screens and shows the first.
+    // The default desktop is one screen: no other screen to go to.
     await expect(page.getByTestId('desktop-menu-previous-page')).toHaveAttribute('aria-disabled', 'true')
+    await expect(page.getByTestId('desktop-menu-next-page')).toHaveAttribute('aria-disabled', 'true')
     await expect(page.getByTestId('desktop-menu-add')).not.toHaveAttribute('aria-disabled', 'true')
     // The item menu is not shown with it.
     await expect(page.getByTestId('desktop-menu-remove')).toHaveCount(0)
-    await page.getByTestId('desktop-menu-next-page').click()
-    await settled(page)
-    await expect(page.getByTestId('desktop-app-preview')).toBeInViewport()
-    await expect(page.getByTestId('desktop-app-messagehub')).not.toBeInViewport()
-
-    await page.mouse.click(empty.x, empty.y, { button: 'right' })
-    await expect(page.getByTestId('desktop-menu-next-page')).toHaveAttribute('aria-disabled', 'true')
-    await page.getByTestId('desktop-menu-previous-page').click()
+    await page.keyboard.press('Escape')
     await settled(page)
     await expect(page.getByTestId('desktop-app-messagehub')).toBeInViewport()
 
@@ -259,8 +253,9 @@ test.describe('desktop menu on a phone', () => {
     const clock = await box(page.getByTestId('desktop-item-Clock.widget'))
     const colStep = (clock.width + 2) / 2
     const rowStep = clock.height + 2
-    // Bottom-right cell of the second row below the clock: empty.
-    const point = { x: clock.x + colStep * 3.5, y: clock.y + rowStep * 3.5 }
+    // On a phone the clock is on the third row (under the note's place) and Files on the fourth; the last cell of
+    // Files' row is empty.
+    const point = { x: clock.x + colStep * 3.5, y: clock.y + rowStep * 1.5 }
 
     // A short touch is no menu, nor is a swipe.
     await touch(page, point, 0)
@@ -283,7 +278,7 @@ test.describe('desktop menu on a phone', () => {
     const handle = await box(page.getByTestId('desktop-resize-handle-s'))
     const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 }
     await touch(page, from, 0, [{ x: 0, y: rowStep / 3 }, { x: 0, y: rowStep * 2 / 3 }, { x: 0, y: rowStep }])
-    await expect.poll(() => savedCells(page, 'mobile', 'Clock.widget')).toMatchObject({ x: 0, y: 0, w: 2, h: 2 })
+    await expect.poll(() => savedCells(page, 'mobile', 'Clock.widget')).toMatchObject({ x: 0, y: 2, w: 2, h: 2 })
     // The page did not turn under the drag.
     await expect(page.getByTestId('desktop-item-Clock.widget')).toBeInViewport()
   })

@@ -5,6 +5,7 @@ import { crc32, deflateSync } from 'node:zlib'
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { previewPath } from '../../src/app/preview/path'
 import { attachLocalFiles, createNamedSession } from '../e2e/fixtures/messagehub'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 
 /**
  * "Import to AI Workspace…" on a real Zone (notepads/aiws-import-quick-entry-todo.md T9): files of My Files from Files,
@@ -119,9 +120,9 @@ async function login(page: Page, baseURL: string) {
   await page.getByLabel('Username').fill(adminUser)
   await page.getByLabel('Password').fill(adminPassword)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible({ timeout: 30_000 })
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'BuckyOS' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true })).toBeVisible({ timeout: 30_000 })
   if (entry) expect(loaded.some((url) => url.endsWith(entry)), `the local build ${entry} is what runs`).toBe(true)
   return { entry, loaded }
 }
@@ -304,7 +305,7 @@ test('HomeStation: a posted file into the workspace byte for byte', async ({ pag
   const picture = gradientPng(520, 360, 9)
   const name = `post-${stamp}.png`
   await login(page, baseURL!)
-  await page.getByTestId('desktop-app-homestation').click()
+  await openFromAllApps(page, 'homestation')
   const station = page.getByTestId('window-homestation')
   await expect(station.getByTestId('homestation')).toBeVisible({ timeout: 30_000 })
   await station.getByTestId('hs-publish-open').click()

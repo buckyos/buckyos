@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 
 const password = process.env.BUCKYOS_TEST_ADMIN_PASSWORD || ''
 const objectId = process.env.BUCKYOS_TEST_PREVIEW_OBJECT_ID || ''
@@ -12,7 +13,7 @@ async function login(page: Page) {
   await page.getByLabel('Username', { exact: true }).fill(process.env.BUCKYOS_TEST_ADMIN_USER || 'devtest')
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByTestId('desktop-app-preview')).toBeVisible()
+  await expect(page.getByTestId('desktop-app-files')).toBeVisible()
 }
 
 function trackErrors(page: Page, info: TestInfo) {
@@ -61,7 +62,7 @@ async function verifyVideo(preview: Locator, page: Page, info: TestInfo) {
 test('manual Object ID opens and plays the stored video', async ({ page }, info) => {
   const errors = trackErrors(page, info)
   await login(page)
-  await page.getByTestId('desktop-app-preview').click()
+  await openFromAllApps(page, 'preview')
   await page.getByTestId('preview-landing-input').fill(objectId)
   const metadataResponse = page.waitForResponse((response) => response.url().endsWith('/ndm/v1/store/get_object'))
   const contentResponse = page.waitForResponse((response) => response.url().endsWith('/ndm/proxy/v1/read/object/open'))
