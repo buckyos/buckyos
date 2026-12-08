@@ -1,4 +1,4 @@
-import { Button, Slider, TextField } from '@mui/material'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Slider, TextField } from '@mui/material'
 import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-store'
@@ -69,6 +69,48 @@ function OpacitySlider({
         }}
         slotProps={{ input: { 'aria-label': label, 'data-testid': testId } as never }}
       />
+    </div>
+  )
+}
+
+/** Puts this device's desktop items back in the default arrangement, after a confirmation (it replaces the arrangement). */
+function RestoreDesktop() {
+  const { t } = useI18n()
+  const desktop = useDesktopUIStore()
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [restored, setRestored] = useState(false)
+  const restore = async () => {
+    setBusy(true)
+    await desktop.restoreDefaults()
+    setBusy(false)
+    setConfirming(false)
+    setRestored(true)
+  }
+  return (
+    <div className="mt-4 space-y-2">
+      <Button size="small" variant="outlined" disabled={busy} onClick={() => setConfirming(true)} data-testid="settings-restore-desktop">
+        {t('settings.appearance.restoreDesktop', 'Restore default desktop')}
+      </Button>
+      <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }} role={restored ? 'status' : undefined} data-testid="settings-restore-desktop-note">
+        {restored
+          ? t('settings.appearance.restoreDesktopDone', 'The desktop is back in the default arrangement.')
+          : t('settings.appearance.restoreDesktopHint', 'Puts the icons and widgets on this device back in the default arrangement and adds back the default ones you removed. Nothing you added is removed.')}
+      </p>
+      <Dialog open={confirming} onClose={busy ? undefined : () => setConfirming(false)} fullWidth maxWidth="xs" data-testid="settings-restore-desktop-dialog">
+        <DialogTitle>{t('settings.appearance.restoreDesktopConfirm', 'Restore the default desktop?')}</DialogTitle>
+        <DialogContent>
+          <p className="text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>
+            {t('settings.appearance.restoreDesktopDetail', 'The way you arranged the desktop on this device will be replaced. Other devices keep their arrangement.')}
+          </p>
+        </DialogContent>
+        <DialogActions>
+          <Button variant="text" disabled={busy} onClick={() => setConfirming(false)}>{t('common.cancel', 'Cancel')}</Button>
+          <Button variant="contained" disabled={busy} onClick={() => void restore()} data-testid="settings-restore-desktop-confirm">
+            {t('settings.appearance.restoreDesktopAction', 'Restore')}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </div>
   )
 }
@@ -152,6 +194,7 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
             </option>
           ))}
         </TextField>
+        <RestoreDesktop />
       </Section>
 
       <Section title={t('settings.appearance.windows', 'Windows')}>

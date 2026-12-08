@@ -202,6 +202,78 @@ test.describe('Desktop folder', () => {
     expect(files.x).toBeGreaterThan(note.x)
   })
 
+  test('Settings restores the default desktop on a phone without removing anything or closing windows', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    // An older desktop: its own icons, Agent Browser saved on the second screen, AI Workspace deleted.
+    const notepad = JSON.stringify({ widget: 'notepad', text: 'Welcome to Buckyos' })
+    await seedDesktopFolder(page, {
+      'My Agent': 'agent-guide', MessageHub: 'messagehub', Files: 'files', HomeStation: 'homestation',
+      Settings: 'settings', 'AI Center': 'ai-center', 'Agent Browser': 'agent-browser',
+    }, {
+      'Getting Started.widget': { kind: 'file', size: notepad.length, mtime: 1, text: notepad },
+      'Clock.widget': { kind: 'file', size: 18, mtime: 1, text: JSON.stringify({ widget: 'clock' }) },
+    })
+    const app = (id: string, appId: string, x: number, y: number) => ({ id, type: 'app', appId, x, y, w: 1, h: 1 })
+    const saved = {
+      version: 1,
+      formFactor: 'mobile',
+      pages: [
+        {
+          id: 'mobile-page-1',
+          items: [
+            { id: 'Getting Started.widget', type: 'widget', widgetType: 'notepad', x: 0, y: 0, w: 4, h: 2, config: {} },
+            { id: 'Clock.widget', type: 'widget', widgetType: 'clock', x: 0, y: 2, w: 2, h: 1, config: {} },
+            app('My Agent.lnk', 'agent-guide', 2, 2), app('MessageHub.lnk', 'messagehub', 3, 2),
+            app('Files.lnk', 'files', 0, 3), app('HomeStation.lnk', 'homestation', 1, 3),
+            app('Settings.lnk', 'settings', 2, 3), app('AI Center.lnk', 'ai-center', 3, 3),
+          ],
+        },
+        { id: 'mobile-page-2', items: [app('Agent Browser.lnk', 'agent-browser', 0, 0)] },
+      ],
+    }
+    await page.addInitScript((layout) => {
+      if (!window.sessionStorage.getItem('desktop-layout-seeded')) {
+        window.localStorage.setItem('buckyos.layout.mobile.v3', layout)
+        window.sessionStorage.setItem('desktop-layout-seeded', '1')
+      }
+    }, JSON.stringify(saved))
+    const slideOf = (testId: string) => page.locator('.swiper-slide')
+      .filter({ has: page.getByTestId(testId) })
+      .evaluate((slide) => [...slide.parentElement!.children].indexOf(slide))
+
+    await page.goto('/?scenario=normal')
+    await expect(page.getByTestId('desktop-app-agent-browser')).toBeAttached()
+    expect(await slideOf('desktop-app-agent-browser')).toBe(1)
+
+    await openFromAllApps(page, 'settings')
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click()
+    const settings = page.getByTestId('settings-appearance-page')
+    await settings.getByTestId('settings-restore-desktop').click()
+    const dialog = page.getByTestId('settings-restore-desktop-dialog')
+    await expect(dialog).toContainText('Other devices keep their arrangement')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+    expect(await slideOf('desktop-app-agent-browser')).toBe(1)
+
+    await settings.getByTestId('settings-restore-desktop').click()
+    await page.getByTestId('settings-restore-desktop-confirm').click()
+    await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+    await expect(settings).toBeVisible()
+
+    // One screen: Agent Browser on it, the deleted default added back, nothing the account had removed.
+    await expect(page.locator('.swiper-slide')).toHaveCount(1)
+    expect(await slideOf('desktop-app-agent-browser')).toBe(0)
+    expect(await slideOf('desktop-app-aiworkspace')).toBe(0)
+    const entries = await folderEntries(page)
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['AI Workspace.lnk', 'HomeStation.lnk', 'Settings.lnk', 'AI Center.lnk']))
+    expect(JSON.parse(entries['Getting Started.widget'].text!).text).toBe('Welcome to Buckyos')
+
+    // The arrangement is saved: after a reload Agent Browser is still on the first screen.
+    await page.reload()
+    await expect(page.getByTestId('desktop-app-agent-browser')).toBeAttached()
+    await expect(page.locator('.swiper-slide')).toHaveCount(1)
+  })
+
   test('an app with no shortcut still opens from All apps', async ({ page }) => {
     await page.goto('/?scenario=normal')
     await openFromAllApps(page, 'diagnostics')

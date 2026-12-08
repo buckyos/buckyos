@@ -30,6 +30,7 @@ export const settingsSearchTerms: Record<SettingsPage, ReadonlyArray<readonly [s
     ["common.language", "Language"],
     ["settings.appearance.desktop", "Desktop"],
     ["settings.appearance.iconSize", "Desktop icon size"],
+    ["settings.appearance.restoreDesktop", "Restore default desktop"],
     ["settings.appearance.windows", "Windows"],
     ["settings.titleBarOpacity", "Window title bar opacity"],
     ["settings.backgroundOpacity", "Window background opacity"],

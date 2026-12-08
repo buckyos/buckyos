@@ -55,7 +55,9 @@ git diff -- public/open-source/
 
 ## 默认桌面
 
-新账号的 Desktop 文件夹（`/home/<user_id>/Desktop/`）只放一屏：便笺（Getting started）、时钟，以及 My Agent、MessageHub、Files、AI Workspace、Agent 浏览器五个快捷方式；系统安装设置声明的 App 快捷方式（Text Editor）由 Control Panel 写入，排在 Agent 浏览器后面。其它内置应用（AI Center、Settings、HomeStation、Users & Agents 等）在 All apps 里。手机上便笺横跨顶部（4×2），时钟在其下方，旁边是 My Agent 和 MessageHub；电脑上时钟和便笺在左列，快捷方式在右侧两行。种子和排列在 [desktopFolder.ts](src/models/desktopFolder.ts)；只影响新账号和没有保存过位置的设备，“恢复默认”会补回缺少的默认项。
+新账号的 Desktop 文件夹（`/home/<user_id>/Desktop/`）只放一屏：便笺（Getting started）、时钟，以及 My Agent、MessageHub、Files、AI Workspace、Agent 浏览器五个快捷方式；系统安装设置声明的 App 快捷方式（Text Editor）由 Control Panel 写入，排在 Agent 浏览器后面。其它内置应用（AI Center、Settings、HomeStation、Users & Agents 等）在 All apps 里。手机上便笺横跨顶部（4×2），时钟在其下方，旁边是 My Agent 和 MessageHub；电脑上时钟和便笺在左列，快捷方式在右侧两行。种子和排列在 [desktopFolder.ts](src/models/desktopFolder.ts)；只影响新账号和没有保存过位置的设备。
+
+已经摆过的桌面用 **Settings → Appearance → Desktop → Restore default desktop**（中文：恢复默认桌面，确认后执行）回到默认排列：只换这台设备、这种形态（手机/电脑）的位置，补回删掉的默认项，账号自己加的快捷方式、小部件和文件都保留并排在默认项后面，打开的窗口不关。桌面为空时的“恢复默认”按钮做同一件事（`DesktopUIStore.restoreDefaults`）。
 
 便笺点一下就进入编辑，失去焦点（或页面被切到后台）时自动保存，没有保存按钮和字数提示；Control Panel 对单个 `.widget` 文件的 64 KiB 上限仍在，超出时保存失败并提示。
 

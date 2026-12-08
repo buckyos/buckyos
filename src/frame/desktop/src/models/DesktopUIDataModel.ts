@@ -1682,17 +1682,14 @@ export class DesktopUIStore {
   }
 
   /**
-   * Puts this device's desktop back to the default arrangement and closes its windows. The default items the
-   * Desktop folder no longer has (by what they open, not by name) are written back first.
+   * Puts this device's desktop items back in the default arrangement (Settings → Appearance, or the empty desktop).
+   * The default items the Desktop folder no longer has (by what they open, not by name) are written back first;
+   * other items stay and follow them. Open windows are left alone.
    */
   async restoreDefaults() {
     if (!this.defaultPayload) return
     const { formFactor } = this.snapshot
     window.localStorage.removeItem(layoutStorageKey(formFactor))
-    this.cancelGeometryWrite()
-    window.localStorage.removeItem(windowGeometryStorageKey)
-    this.windowGeometryByApp = {}
-    this.update({ runtime: { windows: [] } })
 
     const missing: DesktopSeedItem[] = []
     if (this.canEditDesktop()) {
@@ -1968,12 +1965,6 @@ export class DesktopUIStore {
     window.clearTimeout(this.geometryWriteTimer)
     this.geometryWriteTimer = null
     writeJson(windowGeometryStorageKey, this.windowGeometryByApp)
-  }
-
-  private cancelGeometryWrite() {
-    if (this.geometryWriteTimer === null) return
-    window.clearTimeout(this.geometryWriteTimer)
-    this.geometryWriteTimer = null
   }
 
   /** 持久化合并后的 Layout（包含 Group 1 deadZone + Group 4 + Group 5） */
