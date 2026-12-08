@@ -319,7 +319,9 @@ fn app_launch_targets_are_the_requested_app_or_a_delegable_service() {
     // the wrong kind, a non-delegable service, nothing asked, or a route that does not resolve
     assert!(ControlPanelServer::resolve_app_launch_target(&params(Some("filebrowser@alice"), None), Ok(aiws.clone())).unwrap().is_none());
     assert!(ControlPanelServer::resolve_app_launch_target(&params(None, Some("aiworkspace")), Ok(files.clone())).unwrap().is_none());
-    assert!(ControlPanelServer::resolve_app_launch_target(&params(None, Some("control-panel")), Ok(resolved(AuthTarget::system("control-panel".parse().unwrap()), "https://example.test", "https://example.test/"))).unwrap().is_none());
+    // the Desktop on `sys.<zone>`, from a session signed in on the Zone root
+    assert!(ControlPanelServer::resolve_app_launch_target(&params(None, Some("control-panel")), Ok(resolved(AuthTarget::system("control-panel".parse().unwrap()), "https://sys.example.test", "https://sys.example.test/app/ai-center"))).unwrap().is_some());
+    assert!(ControlPanelServer::resolve_app_launch_target(&params(None, Some("system-config")), Ok(resolved(AuthTarget::system("system-config".parse().unwrap()), "https://example.test", "https://example.test/"))).unwrap().is_none());
     assert!(ControlPanelServer::resolve_app_launch_target(&params(None, None), Ok(aiws.clone())).unwrap().is_none());
     assert!(ControlPanelServer::resolve_app_launch_target(&params(None, Some("aiworkspace")), Err(RPCErrors::ParseRequestError("x".into()))).unwrap().is_none());
 }
@@ -780,15 +782,23 @@ fn gateway_route_identity_invariants_are_strict() {
             .is_err()
         );
     }
-    let sys_url = url::Url::parse("https://sys.example.test/").unwrap();
+    // `sys.<zone>` is the Desktop's other origin; `www.<zone>` also routes to control-panel but gets no token.
+    let sys_url = url::Url::parse("https://sys.example.test/app/ai-center").unwrap();
+    let sys = ControlPanelServer::resolve_sso_auth_target_from_gateway_info(
+        &sys_url,
+        "sys",
+        false,
+        &gateway_info(),
+    )
+    .unwrap();
+    assert_eq!(sys.auth_target, AuthTarget::system("control-panel".parse().unwrap()));
+    assert_eq!(sys.canonical_origin, "https://sys.example.test");
+    let mut info = gateway_info();
+    info["app_info"]["www"] = json!({"service_id": "control-panel"});
+    let www_url = url::Url::parse("https://www.example.test/").unwrap();
     assert!(
-        ControlPanelServer::resolve_sso_auth_target_from_gateway_info(
-            &sys_url,
-            "sys",
-            false,
-            &gateway_info(),
-        )
-        .is_err()
+        ControlPanelServer::resolve_sso_auth_target_from_gateway_info(&www_url, "www", false, &info)
+            .is_err()
     );
 }
 

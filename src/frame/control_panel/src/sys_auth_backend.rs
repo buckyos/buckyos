@@ -23,6 +23,8 @@ use std::collections::HashMap;
 const GATEWAY_SSO_SESSION_COOKIE: &str = "buckyos_session_token";
 const GATEWAY_SSO_REFRESH_COOKIE: &str = "buckyos_refresh_token";
 const PENDING_SSO_LOGIN_TTL_SECS: u64 = 60;
+/// Gateway `app_info` key of `sys.<zone>`, the Desktop's host besides the Zone root.
+const DESKTOP_SYS_HOST_KEY: &str = "sys";
 const MAX_SAFE_JSON_INTEGER_U64: u64 = (1u64 << 53) - 1;
 pub(super) const PREPARE_APP_LAUNCH_METHOD: &str = "auth.prepare_app_launch";
 
@@ -1401,9 +1403,14 @@ impl ControlPanelServer {
                         service_id
                     )));
                 }
-                if service_id.as_str() == CONTROL_PANEL_SERVICE_UNIQUE_ID && !is_zone_root {
+                // The Desktop's own origins: the Zone root, and `sys.<zone>`, its entry when the root is given
+                // to an App (buckyos.ai's official site). `www`/`homestation` serve public pages and get none.
+                if service_id.as_str() == CONTROL_PANEL_SERVICE_UNIQUE_ID
+                    && !is_zone_root
+                    && app_key != DESKTOP_SYS_HOST_KEY
+                {
                     return Err(RPCErrors::ParseRequestError(
-                        "control-panel system tokens can only be delivered to the Zone root origin"
+                        "control-panel system tokens can only be delivered to the Zone root or sys origin"
                             .to_string(),
                     ));
                 }

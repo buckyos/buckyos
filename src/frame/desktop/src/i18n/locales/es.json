@@ -6215,6 +6215,7 @@
   "sso.login.useDid": "Iniciar sesión con un DID",
   "sso.login.username": "Nombre de usuario",
   "sso.login.workspaceFailed": "No se pudo abrir este espacio con tu sesión actual. Recarga la página o vuelve a iniciar sesión.",
+  "sso.login.desktopFailed": "No se pudo abrir el escritorio con tu sesión actual. Recarga la página o vuelve a iniciar sesión.",
   "sso.login.zone": "Iniciar sesión en {{zone}}",
   "sso.oneTimeLink.copied": "Copiado",
   "sso.oneTimeLink.copy": "Copiar enlace",

@@ -6215,6 +6215,7 @@
   "sso.login.useDid": "Se connecter avec un DID",
   "sso.login.username": "Nom d’utilisateur",
   "sso.login.workspaceFailed": "Impossible d’ouvrir cet espace avec votre session actuelle. Rechargez la page ou reconnectez-vous.",
+  "sso.login.desktopFailed": "Impossible d’ouvrir le bureau avec votre session actuelle. Rechargez la page ou reconnectez-vous.",
   "sso.login.zone": "Connexion à {{zone}}",
   "sso.oneTimeLink.copied": "Copié",
   "sso.oneTimeLink.copy": "Copier le lien",

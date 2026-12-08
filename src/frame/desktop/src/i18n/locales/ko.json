@@ -6215,6 +6215,7 @@
   "sso.login.useDid": "DID로 로그인",
   "sso.login.username": "사용자 이름",
   "sso.login.workspaceFailed": "현재 로그인으로 이 워크스페이스를 열 수 없습니다. 새로 고침하거나 다시 로그인하세요.",
+  "sso.login.desktopFailed": "현재 로그인으로 데스크톱을 열 수 없습니다. 새로 고침하거나 다시 로그인하세요.",
   "sso.login.zone": "{{zone}}에 로그인",
   "sso.oneTimeLink.copied": "복사됨",
   "sso.oneTimeLink.copy": "링크 복사",

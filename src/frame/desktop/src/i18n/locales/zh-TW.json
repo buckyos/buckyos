@@ -6190,6 +6190,7 @@
   "sso.login.useDid": "使用 DID 登入",
   "sso.login.username": "使用者名稱",
   "sso.login.workspaceFailed": "無法以目前的登入身分開啟此工作區。請重新載入或重新登入。",
+  "sso.login.desktopFailed": "無法以目前的登入身分開啟桌面。請重新載入或重新登入。",
   "sso.login.zone": "登入 {{zone}}",
   "sso.oneTimeLink.copied": "已複製",
   "sso.oneTimeLink.copy": "複製連結",

@@ -6215,6 +6215,7 @@
   "sso.login.useDid": "Mit DID anmelden",
   "sso.login.username": "Benutzername",
   "sso.login.workspaceFailed": "Dieser Arbeitsbereich kann mit Ihrer aktuellen Anmeldung nicht geöffnet werden. Laden Sie die Seite neu oder melden Sie sich erneut an.",
+  "sso.login.desktopFailed": "Der Desktop kann mit Ihrer aktuellen Anmeldung nicht geöffnet werden. Laden Sie die Seite neu oder melden Sie sich erneut an.",
   "sso.login.zone": "Bei {{zone}} anmelden",
   "sso.oneTimeLink.copied": "Kopiert",
   "sso.oneTimeLink.copy": "Link kopieren",

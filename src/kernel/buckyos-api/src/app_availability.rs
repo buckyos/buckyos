@@ -81,8 +81,10 @@ pub struct ValidatedTokenClaims {
 const SYSTEM_LOGIN_TARGETS: &[&str] =
     &["control-panel", "kernel", "system-config", "aiworkspace", "msg-center"];
 /// System services a Control Panel user session may be delegated to without a password (the Desktop opening a
-/// page on the service's own origin): AI Workspace pages live on `aiws-<id>.<zone>` (内核架构改进 D21).
-const SYSTEM_DELEGATION_TARGETS: &[&str] = &["aiworkspace"];
+/// page on the service's own origin): AI Workspace pages live on `aiws-<id>.<zone>` (内核架构改进 D21), and the
+/// Desktop itself on `sys.<zone>` when the session was signed in on the Zone root (a DID or OAuth login, or a
+/// Zone whose root is given to an App).
+const SYSTEM_DELEGATION_TARGETS: &[&str] = &["aiworkspace", "control-panel"];
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -867,9 +869,11 @@ mod tests {
 
     #[test]
     fn pages_on_a_services_own_origin_sign_in_by_delegation() {
-        assert!(is_system_login_target("aiworkspace"));
-        assert!(is_system_delegation_target("aiworkspace"));
-        for service in ["control-panel", "kernel", "system-config", "messagehub"] {
+        for service in ["aiworkspace", "control-panel"] {
+            assert!(is_system_login_target(service), "{service}");
+            assert!(is_system_delegation_target(service), "{service}");
+        }
+        for service in ["kernel", "system-config", "messagehub"] {
             assert!(is_system_login_target(service), "{service}");
             assert!(!is_system_delegation_target(service), "{service}");
         }

@@ -6215,6 +6215,7 @@
   "sso.login.useDid": "Войти по DID",
   "sso.login.username": "Имя пользователя",
   "sso.login.workspaceFailed": "Не удалось открыть это пространство в текущем сеансе. Обновите страницу или войдите заново.",
+  "sso.login.desktopFailed": "Не удалось открыть рабочий стол в текущем сеансе. Обновите страницу или войдите заново.",
   "sso.login.zone": "Вход в {{zone}}",
   "sso.oneTimeLink.copied": "Скопировано",
   "sso.oneTimeLink.copy": "Скопировать ссылку",

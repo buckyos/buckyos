@@ -25,7 +25,9 @@ import { rememberedSharePage } from '../sso/shareReturn'
 import { OAuthButtons } from '../sso/OAuthButtons'
 import { DidLoginForm } from '../sso/DidLoginForm'
 import { AuthPageFrame } from './AuthPageFrame'
+import { isSysDesktopPage, sysDesktopOrigin } from './loginTarget'
 import { loginWithPassword } from './passwordLogin'
+import { isMockRuntime } from '../runtime'
 
 type LoginError =
   | { kind: 'denied'; denial: AccessDenial }
@@ -139,9 +141,23 @@ function useDidErrorText(code: string): string | null {
 }
 
 /** The system service whose pages live on the origin of `address`, when the Zone login can hand its own session
- * over to it: an AI Workspace on `aiws-<id>.<zone>`. */
-function handoffService(address: string): 'aiworkspace' | null {
-  return isZoneWorkspaceUrl(address) ? 'aiworkspace' : null
+ * over to it: an AI Workspace on `aiws-<id>.<zone>`, or the Desktop on `sys.<zone>` (this page being the root's). */
+function handoffService(address: string): 'aiworkspace' | 'control-panel' | null {
+  if (isZoneWorkspaceUrl(address)) return 'aiworkspace'
+  return isSysDesktopPage(address, window.location.origin) ? 'control-panel' : null
+}
+
+/** Whether `/` on this host is this Desktop, and not a site the Zone root is given to (buckyos.ai's official
+ * site): the page there loads the same entry module as this one. Unknown counts as yes. */
+async function hostRootIsDesktop(): Promise<boolean> {
+  const entry = document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute('src')
+  if (!entry) return true
+  try {
+    const response = await fetch('/', { cache: 'no-store', redirect: 'manual', headers: { Accept: 'text/html' } })
+    return response.ok && (await response.text()).includes(entry)
+  } catch {
+    return true
+  }
 }
 
 /** On failure, the DID callback wraps its original return page in another /login URL. */
@@ -202,9 +218,21 @@ const LoginPage = () => {
           window.location.hostname === 'sys.' + new URL(data.zone_origin).hostname) {
         const root = new URL('/login',data.zone_origin)
         root.search = window.location.search
+        // a login begun here with no page to return to comes back to the Desktop here
+        if (!root.searchParams.get('redirect_url')) root.searchParams.set('redirect_url', new URL('/', window.location.origin).href)
         root.hash = window.location.hash
         window.location.replace(root.href)
         return
+      }
+      // On the root with no page to return to: the Desktop's home, on `sys.<zone>` when the root is given to an App.
+      const zoneOrigin = data?.zone_origin
+      if (zoneOrigin && window.location.origin === zoneOrigin && !redirectUrl && !isMockRuntime()) {
+        void hostRootIsDesktop().then((desktop) => {
+          if (!live || desktop) return
+          const login = new URL(window.location.href)
+          login.searchParams.set('redirect_url', `${sysDesktopOrigin(zoneOrigin)}/`)
+          window.location.replace(login.href)
+        })
       }
       const remembered = rememberedSharePage(redirectUrl,window.location.hash)
       if (remembered) { window.location.replace(remembered); return }
@@ -228,7 +256,7 @@ const LoginPage = () => {
       if (!live) return
       if (launch?.status === 'ready') window.location.replace(launch.callback_url)
       else {
-        setHandoffFailed(service === 'aiworkspace' && (didReturned || identity.kind !== 'anonymous'))
+        setHandoffFailed(didReturned || identity.kind !== 'anonymous')
         setHandoff(false)
       }
     })()
@@ -340,8 +368,10 @@ const LoginPage = () => {
       )}
 
       {handoffFailed && (
-        <Alert severity="error" sx={{ mb: 2.5 }} data-testid="login-workspace-error">
-          {t('sso.login.workspaceFailed', 'Could not open this workspace with your current sign-in. Reload to retry or sign in again.')}
+        <Alert severity="error" sx={{ mb: 2.5 }} data-testid={service === 'control-panel' ? 'login-desktop-error' : 'login-workspace-error'}>
+          {service === 'control-panel'
+            ? t('sso.login.desktopFailed', 'Could not open the desktop with your current sign-in. Reload to retry or sign in again.')
+            : t('sso.login.workspaceFailed', 'Could not open this workspace with your current sign-in. Reload to retry or sign in again.')}
         </Alert>
       )}
 

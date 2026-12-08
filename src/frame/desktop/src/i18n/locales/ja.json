@@ -6190,6 +6190,7 @@
   "sso.login.useDid": "DID でログイン",
   "sso.login.username": "ユーザー名",
   "sso.login.workspaceFailed": "現在のアカウントではこのワークスペースを開けません。ページを再読み込みするか、ログインし直してください。",
+  "sso.login.desktopFailed": "現在のアカウントではデスクトップを開けません。ページを再読み込みするか、ログインし直してください。",
   "sso.login.zone": "{{zone}} にログイン",
   "sso.oneTimeLink.copied": "コピー済み",
   "sso.oneTimeLink.copy": "リンクをコピー",

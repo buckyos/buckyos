@@ -2251,7 +2251,7 @@ async fn delegate_rejects_sources_that_are_not_live_control_panel_user_sessions(
     assert!(matches!(
         delegate(
             desktop.session_token.clone(),
-            system_target("control-panel")
+            system_target("system-config")
         )
         .await,
         Err(RPCErrors::NoPermission(_))
@@ -2320,28 +2320,31 @@ async fn delegate_rejects_sources_that_are_not_live_control_panel_user_sessions(
 }
 
 #[tokio::test]
-async fn delegate_issues_the_aiworkspace_system_target_and_no_other_system_target() {
+async fn delegate_issues_the_aiworkspace_and_desktop_system_targets_and_no_other() {
     setup_test_environment().await;
     let (hub, zone) = test_hub();
     let caller = cp_caller().await;
     let user = unique_user("aiws");
     zone.add_user(&user, UserType::User, Some("pw"));
     let desktop = assertion_login(&hub, &user).await;
-    // AI Workspace pages live on `aiws-<id>.<zone>` and get their session the way an App does (内核架构改进 D21)
-    let issued = hub
-        .handle_delegate_user_session(
-            Some(caller.as_str()),
-            desktop.session_token.as_str(),
-            &system_target("aiworkspace"),
-        )
-        .await
-        .unwrap();
-    let DelegateUserSessionResult::Issued(pair) = issued else { panic!("expected an issued pair, got {issued:?}") };
-    let claims = validate_verify_hub_token_claims(&decoded(&pair.session_token), TokenUse::Session).unwrap();
-    assert_eq!(claims.target, system_target("aiworkspace"));
-    assert_eq!(decoded(&pair.session_token).sub.as_deref(), Some(user.as_str()));
+    // AI Workspace pages live on `aiws-<id>.<zone>` and get their session the way an App does (内核架构改进 D21);
+    // the Desktop on `sys.<zone>` gets one from a session signed in on the Zone root.
+    for service in ["aiworkspace", "control-panel"] {
+        let issued = hub
+            .handle_delegate_user_session(
+                Some(caller.as_str()),
+                desktop.session_token.as_str(),
+                &system_target(service),
+            )
+            .await
+            .unwrap();
+        let DelegateUserSessionResult::Issued(pair) = issued else { panic!("{service}: expected an issued pair, got {issued:?}") };
+        let claims = validate_verify_hub_token_claims(&decoded(&pair.session_token), TokenUse::Session).unwrap();
+        assert_eq!(claims.target, system_target(service));
+        assert_eq!(decoded(&pair.session_token).sub.as_deref(), Some(user.as_str()));
+    }
     // the other interactive system targets are never delegated
-    for service in ["control-panel", "kernel", "system-config", "messagehub"] {
+    for service in ["kernel", "system-config", "messagehub"] {
         let result = hub
             .handle_delegate_user_session(
                 Some(caller.as_str()),

@@ -10,7 +10,7 @@
 ## 前置条件
 
 - Desktop、verify-hub、control-panel、aiworkspace 已部署并可用。
-- 基础 URL 使用 Zone 根 origin；登录不能用 `sys.<zone>` 替代。
+- 基础 URL 使用桌面所在的 origin：通常是 Zone 根；根域交给 App 时用 `sys.<zone>`。
 - 已有 Playwright Chromium 与 Desktop 依赖，不在测试时安装或更新依赖。
 - 提供可创建、删除本地用户的管理员账号。双用户用例在同一 Zone 创建随机临时用户。
 - VM 必须处于 Running；执行节点命令前检查当前 VM 状态。

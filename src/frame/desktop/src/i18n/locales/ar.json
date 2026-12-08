@@ -6215,6 +6215,7 @@
   "sso.login.useDid": "تسجيل الدخول باستخدام DID",
   "sso.login.username": "اسم المستخدم",
   "sso.login.workspaceFailed": "تعذّر فتح مساحة العمل بجلسة تسجيل الدخول الحالية. أعد تحميل الصفحة أو سجّل الدخول مجددًا.",
+  "sso.login.desktopFailed": "تعذّر فتح سطح المكتب بجلسة تسجيل الدخول الحالية. أعد تحميل الصفحة أو سجّل الدخول مجددًا.",
   "sso.login.zone": "تسجيل الدخول إلى {{zone}}",
   "sso.oneTimeLink.copied": "تم النسخ",
   "sso.oneTimeLink.copy": "نسخ الرابط",

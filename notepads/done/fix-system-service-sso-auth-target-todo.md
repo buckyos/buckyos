@@ -244,7 +244,7 @@ cache key 必须区分两种用途：
 - URL 不允许 username/password；path、query、fragment 可以保留用于登录后恢复，但 canonical origin 必须单独保存和比较。
 - 登录时保存的 canonical origin 与 callback 实际 request origin、callback `redirect_url` origin 必须完全一致；这不是可选加固。
 - AppInstance 可以有多个合法 shortcut origin，但一次 pending login 只能绑定签发时选择的那个 origin，不能仅因两个 origin 解析到同一 AppInstance 就互换。
-- `System(control-panel)` 的交互式 token delivery origin 固定为 Zone 根域 `_`；`sys`/`www` 可以继续承载登录 UI，但不能成为 Desktop control-panel System token 的替代 Cookie origin。
+- `System(control-panel)` 的交互式 token delivery origin 固定为 Zone 根域 `_`；`sys`/`www` 可以继续承载登录 UI，但不能成为 Desktop control-panel System token 的替代 Cookie origin。（2026-12-07 修订：根域可以交给 App，`sys` 也可收桌面令牌，`www` 仍不行，见 SSO.md“其他入口”。）
 
 本任务不强制顺带重命名现有 `appid`/`client_id` query 参数；若实现中要统一命名，必须同步：
 
