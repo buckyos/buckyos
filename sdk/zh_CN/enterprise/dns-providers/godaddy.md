@@ -1,6 +1,6 @@
 # GoDaddy
 
-核对日期：2026-11-22，看了下面的官方文档，没有用真实账号操作。
+账号要求和申请流程于 2026-11-22 按下方 GoDaddy 文档核对。企业版部署中已使用 GoDaddy Personal Access Token，通过 cyfs-gateway 的 DNS-01 挑战为 Zone 域名和通配域名分别签发证书。
 
 ## 适用条件和费用
 
@@ -21,6 +21,8 @@
 | 字段 | 填什么 |
 | --- | --- |
 | Personal Access Token | 上面复制的 token |
+
+命令行离线激活时，在节点上创建凭据文件，由 cyfs-gateway 读取并续期。凭据格式、证书配置和验收步骤见[企业部署指南](../deploy.md#不使用-sn-的离线激活)。
 
 ## 权限建议
 

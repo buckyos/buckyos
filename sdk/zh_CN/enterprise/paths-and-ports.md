@@ -113,7 +113,7 @@ BuckyOS 的程序和数据都放在运行时目录里，文档中写作 `$BUCKYO
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
 | 80 | TCP | ZoneGateway（Zone 的对外入口）的 HTTP 入口 |
-| 443 | TCP | ZoneGateway 的 HTTPS 入口。只在 Zone 有 SN 账号或配置了自有域名托管时监听，命令行离线激活的 Zone 没有它 |
+| 443 | TCP | ZoneGateway 的 HTTPS 入口。有 SN 账号或启用了自有域名托管时由调度器配置。命令行离线激活的 Zone 可在 `etc/post_gateway.yaml` 配置 TLS 监听器和证书 |
 | 2980 | TCP | rtcp 隧道的默认端口，激活时可以改。rtcp 是基于设备 DID 认证的隧道协议，Zone 里的设备和客户端靠它直连 |
 
 ZoneGateway 由 cyfs-gateway 提供，负责公网访问、TLS 终止和按子域名把请求转给各个服务，见 [内核：cyfs-gateway](../../../doc/zh_CN/kernel-gateway.md)。

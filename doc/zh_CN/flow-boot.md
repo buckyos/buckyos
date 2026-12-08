@@ -88,7 +88,7 @@ rtcp 是 BuckyOS 用设备 DID 认证的加密隧道协议，见[rtcp：基于 D
 
 使用自有域名时，DNS 服务商的 token 存在 `security/dns_credentials/`，上传的证书存在 `local/identity/` 和 `security/` 下以域名命名的目录里。node-daemon 以 `node_identity.json` 是否存在判断设备是否已激活，所以它在身份文件里最后写入。
 
-不用 SN 也能激活，前提是有固定公网 IP 和自有域名：在设备上运行 `buckyos provision activate`（参数见 `buckyos provision activate --help`），它在本机生成所有者和设备的密钥与文档，写入同样的身份文件，并把 Zone 文档写成 `etc/<域名>.zone.json`。DNS 记录和证书都要自己管理，做法见[企业部署指南](../../sdk/zh_CN/enterprise/deploy.md)的“不使用 SN 的离线激活”。`buckyos provision status --root <运行时目录>` 按这条命令的布局列出激活文件是否齐全。
+有固定公网 IP 和自有域名时，也可以在设备上运行 `buckyos provision activate` 离线激活。它在本机生成所有者和设备的密钥与文档，将签名的 Zone 文档写入 `etc/zone_document.jwt`，并把本地启动所用的引导配置写入 `etc/<域名>.zone.json`。`buckyos provision status --root <运行时目录>` 检查这些材料。管理员配置地址记录后，可由 cyfs-gateway 通过 DNS-01 签发并续期证书。操作步骤见[企业部署指南](../../sdk/zh_CN/enterprise/deploy.md#不使用-sn-的离线激活)。
 
 ## 启动：恢复信任
 
