@@ -16,7 +16,7 @@ export interface EntityChildrenSection {
 export interface Entity {
   id: string
   type: EntityType
-  sessionCreation?: { policy: CreationPolicy; canCreate: boolean; unavailableReason?: string }
+  sessionCreation?: { canCreate: boolean; unavailableReason?: string }
   name: string
   avatar?: string
   /** Short status line, e.g. "online", "last seen 2h ago" */
@@ -118,7 +118,6 @@ export interface AccountBinding {
   displayId: string
 }
 
-export type CreationPolicy = 'default' | 'allow' | 'deny'
 export type SessionBinding =
   | { kind: 'native'; targetDid: string }
   | { kind: 'tunnel'; tunnelInstanceId: string; endpointDid: string; connectionName: string; remoteContextId?: string; supportsMultipleSessions: boolean; canCreateRemoteSession: boolean; canSend: boolean; connected: boolean; revision?: number }

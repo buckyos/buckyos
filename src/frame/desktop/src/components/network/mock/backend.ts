@@ -66,10 +66,10 @@ export function createMockNetworkBackend(): NetworkBackend {
   }
   syncHosts()
   onNetworkMockHosts(syncHosts)
-  const hostGroup = (did: string): { group: NetworkMockGroup; join: (invite?: string) => Promise<JoinOutcome> } | null => {
+  const hostGroup = (did: string): { group: NetworkMockGroup; join: (invite?: string, passphrase?: string) => Promise<JoinOutcome> } | null => {
     for (const host of networkMockHosts()) {
       const group = host.group(did)
-      if (group) return { group, join: invite => host.requestJoin(did, invite) }
+      if (group) return { group, join: (invite, passphrase) => host.requestJoin(did, invite, passphrase) }
     }
     return null
   }
@@ -221,6 +221,8 @@ export function createMockNetworkBackend(): NetworkBackend {
       .map(item => personCandidate(item.did, 'relation')!)
     const groups = [
       ...[...world.joined.values()].filter(group => matches(group.name, group.did)).map(group => groupCandidate(world.groups.get(group.did)!)),
+      // Groups of this Zone one can ask to join (msg-center `joinable_zone_groups`): found by name.
+      ...[...world.groups.values()].filter(group => group.hostedHere && group.joinPolicy !== 'invite_only' && !world.joined.has(group.did) && matches(group.name, group.did)).map(group => ({ ...groupCandidate(group), section: 'zone' as const })),
       ...networkMockHosts().flatMap(host => host.groups()).filter(group => matches(group.name, group.did)).map(group => hostGroupCandidate(group)),
     ]
     const zone = [...world.people.values()]
@@ -228,7 +230,9 @@ export function createMockNetworkBackend(): NetworkBackend {
       .map(person => personCandidate(person.did, 'zone')!)
     const found = [...relation, ...groups, ...zone]
     const bns = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(needle)
-    const resolvedDid = `did:bns:${needle}`
+    // msg-center `parse_lookup_input`: a bridge domain is its BNS name, three or more labels a did:web host.
+    const bridged = needle.match(/^([a-z0-9-]+)\.web3\.buckyos\.ai$/)
+    const resolvedDid = bridged ? `did:bns:${bridged[1]}` : needle.split('.').length >= 3 ? `did:web:${needle}` : `did:bns:${needle}`
     if (bns && !found.some(item => item.did === resolvedDid)) {
       const group = world.groups.get(resolvedDid)
       const resolved = group ? groupCandidate(group) : resolvedDid === MOCK_OWNER_DID ? null : personCandidate(resolvedDid, 'resolved')
@@ -256,7 +260,7 @@ export function createMockNetworkBackend(): NetworkBackend {
     return 'active'
   }
 
-  const joinOwn = (groupDid: string, invite?: string) => write((): JoinOutcome => {
+  const joinOwn = (groupDid: string, invite?: string, passphrase?: string) => write((): JoinOutcome => {
       const group = world.groups.get(groupDid)
       if (!group) throw new MockError('not-found')
       if (world.joined.has(groupDid)) throw new MockError('member-already-participating')
@@ -265,6 +269,11 @@ export function createMockNetworkBackend(): NetworkBackend {
         return join(group)
       }
       if (group.joinPolicy === 'invite_only') throw new MockError('invite-required')
+      if (group.joinPolicy === 'passphrase') {
+        if (!passphrase?.trim()) throw new MockError('passphrase-required')
+        if (group.passphraseExpiresAt !== undefined && group.passphraseExpiresAt <= now()) throw new MockError('passphrase-expired')
+        if (passphrase !== group.passphrase) throw new MockError('passphrase-mismatch')
+      }
       if (group.joinPolicy === 'request_and_approve') {
         world.pendingJoins.add(groupDid)
         return 'pending_admin_approval'
@@ -418,11 +427,11 @@ export function createMockNetworkBackend(): NetworkBackend {
       if (!group || !group.hostedHere) throw new MockError('not-found')
       return { did: group.did, name: group.name, description: group.description, owner: group.owner, host: group.host, joinPolicy: group.joinPolicy }
     },
-    requestJoin: async (groupDid, invite) => {
+    requestJoin: async (groupDid, invite, passphrase) => {
       const hosted = hostGroup(groupDid)
-      if (!hosted) return joinOwn(groupDid, invite)
+      if (!hosted) return joinOwn(groupDid, invite, passphrase)
       await delay(0.8)
-      const outcome = await hosted.join(invite)
+      const outcome = await hosted.join(invite, passphrase)
       emit('groups')
       return outcome
     },

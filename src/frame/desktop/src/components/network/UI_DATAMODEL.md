@@ -103,7 +103,7 @@ type RequestItem =
 | 动作 | 确认强度 | 调用 |
 | --- | --- | --- |
 | 移出分组 `remove_from_collection` | light：一句话，焦点在确认按钮，说明“仍保留在联系人中” | `contact.update_tags{remove:[tag]}` |
-| 删除联系人 `remove_contact` | explicit：列出后果，焦点在取消，危险按钮 | `contact.remove_contact`；系统关系被拒（`system-relation`）时显示原因 |
+| 删除联系人 `remove_contact` | explicit：列出后果，焦点在取消，危险按钮；「同时删除与此联系人的会话」默认不勾选 | `contact.remove_contact`（msg-center 同时把对方留在消息请求里的记录结清到 INBOX）；勾选时再对本人与对方的每个非群会话（按 MessageHub 投影归属，含别名）调 `msg.delete_session`，结果 `onDone('remove_contact', { deletedSessions })`；系统关系被拒（`system-relation`）时显示原因 |
 | 解除好友 `unfriend` | strong：列出后果 + 必须勾选“我明白…”才能确认；“告知对方”默认勾选 | `contact.remove_friend{notify}` |
 | 屏蔽 `block` | explicit | `contact.block_contact` |
 | 解除屏蔽 / 允许消息 / 撤回请求 / 接受 | 无确认（可逆） | `unblock_contact` / `update_contact{access_level:'allow'}` / `cancel_friend_request` / `respond_friend_request{accept}` |
@@ -194,7 +194,7 @@ addFriendResultSchema = { action: 'done', outcome: 'friends' | 'request_pending'
                       | { action: 'cancelled' }
 
 // JoinGroupDialog → /sysdlg/join_group
-joinGroupInputSchema  = { input? }                                       // 群 DID / BNS 名 / 邀请链接
+joinGroupInputSchema  = { input? }                                       // 群名 / 域名 / 群 DID / BNS 名 / 邀请链接
 joinGroupFormSchema   = { input: string 1–2048 }
 joinGroupResultSchema = { action: 'joined', groupDid, name, state: 'active' | 'pending_admin_approval' } | { action: 'cancelled' }
 
@@ -211,6 +211,8 @@ entityInfoResultSchema = { action: 'message', person } | { action: 'cancelled' }
 - 打开方式：`useSystemDialog().open(ENTITY_INFO_DIALOG_PATH, params)`（`sysdlg/index.tsx`）。选择「发消息」时对话框以 `{ action: 'message', person }` 关闭，
   打开哪个会话由宿主决定（MessageHub 在当前窗口切到与对方的会话）；关闭返回 `{ action: 'cancelled' }`。需要整页呈现的宿主（MessageHub 的触屏详情页）直接内嵌 `EntityInfo`，
   用 `onMessage` 接收同一个动作。
+
+加好友与加群共用 `contact.lookup` 的输入识别：完整 DID 与邀请链接直接定位；三段及以上的裸域名按 `did:web:<域名>`，BNS 桥接域名（`<名字>.web3.buckyos.ai`）按 `did:bns:<名字>`，一两段的名字按 BNS 名（`jarvis.alice` 这类子名）；其余文字在联系人、本 Zone 用户和本 Zone 可申请加入的群（`join_policy` 不是 `invite_only`）里按名称模糊匹配。候选每行显示名称和 DID，由用户选定后再操作所选的 DID。加群只列群：完整 DID、邀请链接或精确的 BNS 名直接进入预览，其他输入列出候选，选中后预览（可返回候选），没有匹配时显示 `network.joinGroup.noMatches`。凭口令加入的群在预览里要求输入口令，空口令在客户端就提示，错误与过期由群主 Zone 判定（`passphrase-mismatch` / `passphrase-expired`）。
 
 用户 tag 校验 `userTagSchema`：trim、1–64 字符、`contactTagKind(name) === 'user'`（不能是 `zone_user` / `zone_agent`，也不能形如 `<app>.<name>`）。
 
@@ -278,11 +280,14 @@ networkCache.refresh(key) / networkCache.lookup(input, opts) / networkCache.owne
 | --- | --- |
 | `bob` / `carol` | 本 Zone 用户，已是好友 |
 | `dave` | 本 Zone 新用户，加好友后立即成为好友 |
+| `dav` | Dave、Davis 两个候选，选中哪个就加哪个 |
+| `sam.example.org` / `did:web:sam.example.org` | 裸域名与完整 DID 找到同一个人 |
 | `did:bns:nora` | 他 Zone，可送达 → 等待对方确认 |
 | `did:bns:oscar` | 他 Zone，Zone 离线 → 等待送达 |
 | `did:bns:quinn` | 不可达（`zone-gateway-unreachable`） |
 | `did:bns:nobody` / `%%%` / `did:bns:secret` | `not-found` / `invalid-input` / `forbidden` |
 | `did:bns:book-club` / `design-guild` / `core-team` / `core-team?invite=core-2026` / `garden.eve` | 入群成功 / 待审批 / 需邀请 / 凭邀请加入 / 加入他 Zone 的群 |
+| `readi`（加群） | Reading Club（口令 `pages-2026`）与 Reading Circle（口令 `verse`，已过期）两个候选 |
 | Requests | Nina、Peggy 的好友请求；Victor（2 条）、Wendy 的消息请求；Hiking Club 邀请；Ruth 申请加入 Project Alpha；发出给 Ivan 的请求 |
 
 ### 10.1 mock 宿主桥（`mock/hosts.ts`）

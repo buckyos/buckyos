@@ -8,7 +8,7 @@ use buckyos_api::{CustodyResolver, ResolveFailure, StaticCustodyResolver};
 use crate::owner_session::{SessionTokenVerifier, ZoneAgentInfo};
 use buckyos_api::{
     bind_token_principal_kind, bind_token_target, AccessGroupLevel, AuthTarget, Contact,
-    ContactQuery, DeliveryRecord, DeliveryRecordWithObject, DeliveryState, FriendRequest,
+    ContactQuery, DeliveryRecord, DeliveryRecordWithObject, DeliveryState, FriendRequest, FriendRequestDirection,
     FriendRequestPage, FriendRequestResult, FriendState, LookupKind, LookupResult, MailboxAddress,
     MailboxKind, MsgCenterHandler, SystemServiceId, TokenPrincipalKind, TokenUse,
 };
@@ -438,6 +438,49 @@ async fn removing_a_contact_withdraws_requests_and_keeps_history() {
         .await
         .unwrap_err();
     assert!(unknown.to_string().contains("not-found"));
+}
+
+async fn dm_counts(c: &MessageCenter, owner: &DID, peer: &DID) -> (u64, u64) {
+    let session = format!("dm:{}", peer.to_string());
+    c.msg_box_db
+        .list_visible_session_index(owner)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.session_id == session)
+        .map(|entry| (entry.request_count, entry.unread_count))
+        .unwrap_or_default()
+}
+
+/// An accepted request leaves its message in the request box; deleting the
+/// friend afterwards must not turn it into a new request (nor a new unread).
+#[tokio::test]
+async fn removing_a_former_requester_does_not_raise_a_request_again() {
+    let zone = "z.example";
+    let alice = user("alice", zone);
+    let bob = user("bob", zone);
+    let (c, _tmp) = open("remove-requester", zone, &[alice.clone(), bob.clone()]).await;
+    let sent = send_request(&c, &bob, &alice).await;
+    let request = requests(&c, &alice)
+        .await
+        .into_iter()
+        .find(|r| r.direction == FriendRequestDirection::Incoming)
+        .expect("alice got the request");
+    assert_eq!(request.request_id, sent.request.unwrap().request_id);
+    assert_eq!(dm_counts(&c, &alice, &bob).await.0, 1);
+    respond(&c, &alice, &request.request_id, "accept").await;
+    assert_eq!(friend_state(&c, &alice, &bob).await, FriendState::Friend);
+    // Accepting answers the request: nothing is left open while they are friends.
+    let (requests_now, unread_before) = dm_counts(&c, &alice, &bob).await;
+    assert_eq!(requests_now, 0);
+    rpc(&c, "contact.remove_contact", json!({"did":bob,"contact_mgr_owner":alice}))
+        .await
+        .unwrap();
+    assert!(contact(&c, &alice, &bob).await.is_none());
+    assert_eq!(dm_counts(&c, &alice, &bob).await, (0, unread_before));
+    // The conversation and its history stay.
+    assert_eq!(dm_records(&c, &alice, &bob, MailboxKind::Inbox).await, 1);
+    assert_eq!(dm_records(&c, &alice, &bob, MailboxKind::RequestBox).await, 0);
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 import { notifyCategoryFromSessionId, type NotifyCategory } from 'buckyos'
 import { didDisplayName, usableImageUrl } from '../presentation/model.ts'
 import { formatVoiceDuration, isActionMessage, messageNotify, messageVoice, type MessageObject } from './msgobj.ts'
-import type { CreationPolicy, Entity, EntityDetail, MessagePreview, Session, SessionBinding } from './types.ts'
+import type { Entity, EntityDetail, MessagePreview, Session, SessionBinding } from './types.ts'
 import type { Contact, MailboxRecordWithObject, PeerConversation, SessionSummary } from './wire.ts'
 
 /** UI container for sessions without a determinable peer. Not a DID, never a send target. */
@@ -47,7 +47,6 @@ export interface ProjectionInput {
   peerProfiles?: ReadonlyMap<string, { name?: string; avatar?: string }>
   /** Shared titles of named group sessions, by local session key. */
   groupSessionTitles: Record<string, string>
-  policies: Record<string, CreationPolicy>
   labels: ProjectionLabels
   /** Accounts kept out of the entity list on top of the owner (buckyos#638): the logged-in user and `root`. */
   hiddenAccounts?: HiddenAccounts
@@ -487,7 +486,7 @@ export function projectOwner(input: ProjectionInput): ProjectedOwner {
       sources: [],
       domain: 'external',
       sessionCount: unassigned.length,
-      sessionCreation: { policy: 'deny', canCreate: false, unavailableReason: 'binding_unknown' },
+      sessionCreation: { canCreate: false, unavailableReason: 'binding_unknown' },
     }
     entities.push(container)
     details[container.id] = { ...container, bindings: [], createdAt: 0 }

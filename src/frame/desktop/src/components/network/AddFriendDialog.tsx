@@ -229,7 +229,8 @@ function Target({ did, seed, params, onBack, onDone }: { did: string; seed?: Loo
   const { t } = useI18n()
   const lookup = useLookup(did, { debounceMs: 0 })
   const result = lookup.input === did.trim() ? lookup.result : undefined
-  const candidate = result?.candidates.find(item => item.did === did) ?? result?.candidates[0] ?? seed
+  // The one the owner picked: never another result of the same search.
+  const candidate = result?.candidates.find(item => item.did === did) ?? seed ?? result?.candidates[0]
   if (!candidate && (!result || lookup.status === 'loading' || lookup.status === 'idle') && lookup.status !== 'error') return <ListSkeleton rows={2} />
   if (!candidate && lookup.status === 'error') return <StateMessage tone="danger" action={<Button variant="text" size="small" onClick={lookup.retry}>{t('network.retry')}</Button>}>{networkErrorText(t, lookup.error)}</StateMessage>
   if (!candidate) return <StateMessage tone="danger" testId="add-friend-lookup-error">{t(`network.lookup.${result?.error?.code ?? 'not-found'}`)}</StateMessage>

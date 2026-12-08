@@ -2,7 +2,7 @@ import { creationReason, viewerSessionKey } from '../sessionModel'
 import type { MessageHubContext, Session } from '../types'
 import type { DefaultSessionOptions, MessageHubStore } from './types'
 
-type DefaultSessionStore = Pick<MessageHubStore, 'ensureOwner' | 'canView' | 'ownerStatus' | 'agentDefaultSession' | 'defaultSession' | 'hasMoreEntities' | 'loadMoreEntities' | 'findEntity' | 'connections' | 'policy' | 'create' | 'manage' | 'sessions'>
+type DefaultSessionStore = Pick<MessageHubStore, 'ensureOwner' | 'canView' | 'ownerStatus' | 'agentDefaultSession' | 'defaultSession' | 'hasMoreEntities' | 'loadMoreEntities' | 'findEntity' | 'connections' | 'create' | 'manage' | 'sessions'>
 const pending = new WeakMap<DefaultSessionStore, Map<string, Promise<Session | null>>>()
 
 export function ensureDefaultSession(store: DefaultSessionStore, context: MessageHubContext, entityId: string, options: DefaultSessionOptions = {}): Promise<Session | null> {
@@ -37,7 +37,7 @@ async function resolveDefaultSession(store: DefaultSessionStore, context: Messag
   if (!entity || entity.type === 'group') return null
   const choices = store.connections(context, entityId)
     .filter(choice => entity.type !== 'agent' || choice.binding.kind === 'native')
-    .filter(choice => !creationReason(context, entity, store.policy(context, entityId), choice.binding))
+    .filter(choice => !creationReason(context, entity, choice.binding))
   const connection = choices.find(choice => choice.binding.kind === 'native') ?? choices[0]
   return connection ? store.create(context, { entityId, title: '', connection: connection.id }) : null
 }

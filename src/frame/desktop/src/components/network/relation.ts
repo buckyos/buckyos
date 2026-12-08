@@ -190,6 +190,10 @@ const KNOWN_ERRORS = new Set([
   'blocked',
   'rate-limited',
   'unavailable',
+  'passphrase-required',
+  'passphrase-mismatch',
+  'passphrase-expired',
+  'invalid-passphrase',
 ])
 
 /** A session token that lapsed on the way, such as a service's own while Verify Hub was slow: a retry passes, so it is not a missing permission. */

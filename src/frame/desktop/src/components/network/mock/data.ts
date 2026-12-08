@@ -26,10 +26,13 @@ export interface MockGroup {
   description: string
   owner: string
   host: string
-  joinPolicy: 'open' | 'request_and_approve' | 'invite_only'
+  joinPolicy: 'open' | 'request_and_approve' | 'invite_only' | 'passphrase'
   memberCount: number
   hostedHere: boolean
   invite?: string
+  /** `passphrase` groups: what the owner handed out, and until when it admits. */
+  passphrase?: string
+  passphraseExpiresAt?: number
 }
 
 export interface MockWorld {
@@ -51,6 +54,7 @@ const people: MockPerson[] = [
   { did: 'did:bns:bob', kind: 'user', name: 'Bob', zone: MOCK_ZONE, reachability: 'local', zoneMember: true },
   { did: 'did:bns:carol', kind: 'user', name: 'Carol', zone: MOCK_ZONE, reachability: 'local', zoneMember: true },
   { did: 'did:bns:dave', kind: 'user', name: 'Dave', zone: MOCK_ZONE, reachability: 'local', zoneMember: true },
+  { did: 'did:bns:davis', kind: 'user', name: 'Davis', zone: MOCK_ZONE, reachability: 'local', zoneMember: true },
   { did: 'did:bns:assistant.alice', kind: 'agent', name: 'BuckyOS Assistant', zone: MOCK_ZONE, reachability: 'local', zoneMember: true },
   { did: 'did:bns:eve', kind: 'user', name: 'Eve', zone: 'eve.buckyos.io', reachability: 'routable' },
   { did: 'did:bns:frank', kind: 'user', name: 'Frank', zone: 'frank.example.com', reachability: 'routable' },
@@ -69,6 +73,7 @@ const people: MockPerson[] = [
   { did: 'did:bns:ruth', kind: 'user', name: 'Ruth', zone: 'ruth.buckyos.io', reachability: 'routable' },
   { did: 'did:bns:victor', kind: 'user', name: 'Victor', zone: 'victor.example.com', reachability: 'routable' },
   { did: 'did:bns:wendy', kind: 'user', name: 'Wendy', zone: 'wendy.example.com', reachability: 'routable' },
+  { did: 'did:web:sam.example.org', kind: 'user', name: 'Sam', zone: 'sam.example.org', reachability: 'routable' },
 ]
 
 const groups: MockGroup[] = [
@@ -80,6 +85,8 @@ const groups: MockGroup[] = [
   { did: 'did:bns:core-team', name: 'Core Team', description: 'Maintainers only.', owner: 'did:bns:bob', host: MOCK_ZONE, joinPolicy: 'invite_only', memberCount: 4, hostedHere: true, invite: 'core-2026' },
   { did: 'did:bns:garden.eve', name: "Eve's Garden", description: 'Plants, seeds and weekend swaps.', owner: 'did:bns:eve', host: 'eve.buckyos.io', joinPolicy: 'open', memberCount: 23, hostedHere: false },
   { did: 'did:bns:hiking-club', name: 'Hiking Club', description: 'Weekend trails around the bay.', owner: 'did:bns:frank', host: MOCK_ZONE, joinPolicy: 'invite_only', memberCount: 9, hostedHere: true },
+  { did: 'did:bns:reading-club', name: 'Reading Club', description: 'Novels, one a month.', owner: 'did:bns:carol', host: MOCK_ZONE, joinPolicy: 'passphrase', memberCount: 7, hostedHere: true, passphrase: 'pages-2026' },
+  { did: 'did:bns:reading-circle', name: 'Reading Circle', description: 'Poetry read aloud on Fridays.', owner: 'did:bns:eve', host: MOCK_ZONE, joinPolicy: 'passphrase', memberCount: 4, hostedHere: true, passphrase: 'verse', passphraseExpiresAt: Date.UTC(2020, 0, 1) },
 ]
 
 function contact(did: string, now: number, patch: Partial<Contact> & { ageDays: number }): Contact {

@@ -21,6 +21,74 @@ pub fn revision() -> String {
 }
 pub const GROUP_NOTICE_INTENT: &str = "buckyos.group_invitation";
 
+/// `membership.join_policy` of a group anyone who knows its passphrase may join.
+pub const PASSPHRASE_JOIN_POLICY: &str = "passphrase";
+pub const MAX_JOIN_PASSPHRASE_CHARS: usize = 128;
+
+/// The join passphrase of a group: only its salted digest is kept, in the
+/// host's own group record (never in the configuration, its change events or
+/// the public document).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinPassphrase {
+    pub salt: String,
+    pub digest: String,
+    /// Absent: valid until replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+}
+impl JoinPassphrase {
+    fn digest_of(salt: &str, passphrase: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"buckyos.group_join_passphrase\0");
+        h.update(salt.as_bytes());
+        h.update(b"\0");
+        h.update(passphrase.as_bytes());
+        hex::encode(h.finalize())
+    }
+    /// A new passphrase; an empty one, one that is too long or one already
+    /// expired at `now_ms` is refused.
+    pub fn new(passphrase: &str, expires_at_ms: Option<u64>, now_ms: u64) -> Result<Self> {
+        if passphrase.trim().is_empty() {
+            return Err(invalid("passphrase-required"));
+        }
+        if passphrase.chars().count() > MAX_JOIN_PASSPHRASE_CHARS {
+            return Err(invalid("passphrase-too-long"));
+        }
+        if expires_at_ms.is_some_and(|t| t <= now_ms) {
+            return Err(invalid("passphrase-already-expired"));
+        }
+        let salt = buckyos_api::random_secret(16);
+        Ok(Self {
+            digest: Self::digest_of(&salt, passphrase),
+            salt,
+            expires_at_ms,
+        })
+    }
+    /// Checks a joiner's passphrase: missing, expired and wrong are told apart.
+    pub fn check(&self, passphrase: Option<&str>, now_ms: u64) -> Result<()> {
+        let given = passphrase.filter(|p| !p.trim().is_empty());
+        let Some(given) = given else {
+            return Err(denied("passphrase-required"));
+        };
+        if self.expires_at_ms.is_some_and(|t| t <= now_ms) {
+            return Err(denied("passphrase-expired"));
+        }
+        let computed = Self::digest_of(&self.salt, given);
+        let same = computed.len() == self.digest.len()
+            && computed
+                .bytes()
+                .zip(self.digest.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
+        if same {
+            Ok(())
+        } else {
+            Err(denied("passphrase-mismatch"))
+        }
+    }
+}
+
 pub const GROUP_RECORD_SCHEMA_VERSION: u32 = 1;
 
 /// The `schema_version` of a stored group record; any other version is refused.
@@ -583,7 +651,7 @@ impl GroupConfiguration {
                 return Err(invalid(format!("unsupported-required-feature:{f}")));
             }
         }
-        if !["invite_only", "request_and_approve", "open"]
+        if !["invite_only", "request_and_approve", "open", PASSPHRASE_JOIN_POLICY]
             .contains(&self.membership.join_policy.as_str())
             || !["members", "admins_only", "public"]
                 .contains(&self.membership.member_list_visibility.as_str())
@@ -826,6 +894,9 @@ pub struct GroupState {
     /// DIDs of former participants who may still read the deletion notice.
     #[serde(default)]
     pub tombstone_readers: BTreeSet<String>,
+    /// The passphrase of the `passphrase` join policy (its digest only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_passphrase: Option<JoinPassphrase>,
 }
 impl GroupState {
     pub fn public_doc(&self) -> Result<Value> {

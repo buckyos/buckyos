@@ -5,6 +5,8 @@ import type { MsgCenterClient } from 'buckyos'
 import { fetchUserDetail } from '../../api/user_mgr'
 import { onZoneRecovered, subscribeZoneEvents } from '../../api/zone_link'
 import { GROUP_INVITATION_INTENT } from './relation'
+import { attributeSession, canonicalizeDid } from '../../shared/messagehub/projection.ts'
+import type { SessionSummary } from '../../shared/messagehub/wire.ts'
 import type {
   GroupDocInfo,
   GroupInvitationItem,
@@ -163,6 +165,24 @@ export function createRealNetworkBackend(): NetworkBackend {
 
   const idempotencyKey = () => crypto.randomUUID()
 
+  /** The owner's one-to-one sessions that MessageHub lists under `did` (any lifecycle), never a group's. */
+  const sessionsWithPeer = async (owner: string, did: string): Promise<string[]> => {
+    const contact = await client().getContact(did, owner)
+    const contacts = (contact ? [contact] : []) as unknown as Parameters<typeof canonicalizeDid>[1]
+    const found: string[] = []
+    let cursor: { cursor_updated_at_ms?: number; cursor_session_id?: string } = {}
+    for (;;) {
+      const result = await call<{ items?: SessionSummary[]; next_cursor_updated_at_ms?: number; next_cursor_session_id?: string } | null>('msg.list_sessions', { owner, limit: SESSION_PAGE, with_object: true, lifecycle: 'all', ...cursor })
+      for (const summary of result?.items ?? []) {
+        const attribution = attributeSession(summary, owner)
+        if (!attribution.isGroup && attribution.peerDid && canonicalizeDid(attribution.peerDid, contacts) === did) found.push(summary.session_id)
+      }
+      if (!result?.next_cursor_session_id) break
+      cursor = { cursor_updated_at_ms: result.next_cursor_updated_at_ms, cursor_session_id: result.next_cursor_session_id }
+    }
+    return found
+  }
+
   const backend: NetworkBackend = {
     isMock: false,
     ownerDid,
@@ -179,7 +199,13 @@ export function createRealNetworkBackend(): NetworkBackend {
       return existing ?? client().updateContact(did, { access_level: 'stranger', ...(name ? { name } : {}) }, me)
     },
     updateTags: async (did, change) => client().updateContactTags(did, change, await ownerDid()),
-    removeContact: async (did) => client().removeContact(did, await ownerDid()),
+    removeContact: async (did, options) => {
+      const owner = await ownerDid()
+      // Which conversations are this contact's is read while its bindings still say so.
+      const sessions = options?.deleteSessions ? await sessionsWithPeer(owner, did) : []
+      await client().removeContact(did, owner)
+      for (const sessionId of sessions) await call('msg.delete_session', { owner, session_id: sessionId })
+    },
     blockContact: async (did) => client().blockContact(did, undefined, await ownerDid()),
     unblockContact: async (did) => client().unblockContact(did, await ownerDid()),
     allowMessages: async (did, name) => client().updateContact(did, { access_level: 'allow', ...(name ? { name } : {}) }, await ownerDid()),
@@ -240,8 +266,8 @@ export function createRealNetworkBackend(): NetworkBackend {
       if (!doc) throw new Error('not-found')
       return docInfo(doc)
     },
-    requestJoin: async (groupDid, invite) => {
-      const record = await call<GroupMemberWire>('group.request_join', { group_did: groupDid, ...(invite ? { invite } : {}) })
+    requestJoin: async (groupDid, invite, passphrase) => {
+      const record = await call<GroupMemberWire>('group.request_join', { group_did: groupDid, ...(invite ? { invite } : {}), ...(passphrase !== undefined ? { passphrase } : {}) })
       byMember = null
       return record.state === 'pending_admin_approval' ? 'pending_admin_approval' : 'active'
     },

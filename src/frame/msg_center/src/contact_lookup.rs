@@ -372,6 +372,43 @@ impl MessageCenter {
         Ok(out)
     }
 
+    /// Groups of this Zone the owner is not in yet but may ask to join (any
+    /// policy but invite-only), whose name or DID contains the keyword.
+    async fn joinable_zone_groups(&self, owner: &DID, keyword: &str) -> Result<Vec<LookupCandidate>> {
+        let keyword = keyword.trim().to_lowercase();
+        if keyword.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        for group in self.groups.list().await? {
+            if group.lifecycle != "active" || group.blocked(owner) {
+                continue;
+            }
+            let participating = group.members.get(&owner.to_string()).is_some_and(|m| {
+                matches!(
+                    m.state,
+                    MemberStatus::Active | MemberStatus::Invited | MemberStatus::PendingAdminApproval
+                )
+            });
+            let joinable = group
+                .config()
+                .is_ok_and(|c| c.membership.join_policy != "invite_only");
+            if participating || !joinable {
+                continue;
+            }
+            let candidate = Self::hosted_group_candidate(owner, &group, LookupSection::Zone, None);
+            if candidate.did.to_string().to_lowercase().contains(&keyword)
+                || candidate
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.to_lowercase().contains(&keyword))
+            {
+                out.push(candidate);
+            }
+        }
+        Ok(out)
+    }
+
     /// The input itself as one object: a contact, a group hosted here, a DID
     /// of this Zone, or whatever the name service says.
     async fn resolve_input(
@@ -516,6 +553,9 @@ impl MessageCenter {
                 candidates.push(self.contact_candidate(owner, contact).await?);
             }
             candidates.extend(self.relation_groups(owner, keyword.as_deref()).await?);
+            if let Some(keyword) = keyword.as_deref() {
+                candidates.extend(self.joinable_zone_groups(owner, keyword).await?);
+            }
         }
 
         // A bare name that already names someone the owner knows is that

@@ -69,6 +69,8 @@
 ```
 
 - `group_id` 可选，是群 DID 里的标识：1 到 63 个小写字母、数字或 `-`，不以 `-` 开头或结尾。不给就随机生成。也可以用 `group_did` 指定一个独立的 DID，这时这个 DID 的文档里 `controller` 必须是调用者、`host` 必须是本 Zone、`entity_type` 必须是 `group`。
+- 建群前可以用 `group.check_id { "group_id": "support" }` 查这个标识在本 Zone 会得到的 `group_did`，以及 `available`（是否还没有被占用）。标识不合法时报 `invalid-group-id`。调用权限与 `group.create` 相同。被占用的标识建群时报 `group-did-already-used`。
+- 入群方式是 `passphrase` 时必须带 `join_passphrase`，形如 `{ "passphrase": "...", "expires_at_ms": 1767225600000 }`。口令 1 到 128 个字符。不给 `expires_at_ms` 就长期有效；给了必须晚于当前时间，否则报 `passphrase-already-expired`。缺口令报 `passphrase-required`；入群方式不是 `passphrase` 时带了口令，报 `passphrase-requires-passphrase-policy`。群主 Zone 只保存口令的加盐摘要，口令明文不进配置、配置变更事件、公开的群文档和幂等记录。
 - `sessions` 的每一项可以带 `session_id`、`template`、`membership`、`rule_overrides`、`title`（最多 64 个字符）。另有 `invitations` 可以同时邀请成员。
 - 返回 `group_did`、配置版本 `revision`，以及新生成的 Hook 密钥 `hook_secrets`（见“业务 Hook”）。
 
@@ -81,7 +83,7 @@
 | `schema_version` | 固定为 `1` |
 | `required_features` | 这份配置依赖的功能，可选值：`sessions`、`session_guests`、`message_relations`、`read_markers`、`hooks`、`allowed_clients`、`panels`。托管方不认识的值会让写入失败（`unsupported-required-feature:<值>`），避免配置在不支持的系统上被部分执行 |
 | `profile` | 群资料，例如 `name` |
-| `membership` | 入群方式 `join_policy`（`invite_only`、`request_and_approve`、`open`，默认 `invite_only`）；成员名单可见范围 `member_list_visibility`（`members`、`admins_only`、`public`，默认 `members`）；公开访客入口 `guest_entry` |
+| `membership` | 入群方式 `join_policy`（`invite_only`、`request_and_approve`、`open`、`passphrase`，默认 `invite_only`，`passphrase` 见下文）；成员名单可见范围 `member_list_visibility`（`members`、`admins_only`、`public`，默认 `members`）；公开访客入口 `guest_entry` |
 | `roles` | 每种角色的能力集合 |
 | `default_session` | 默认群会话的规则 |
 | `session_templates` | 具名群会话的模板：`{ "<模板名>": { "membership": ..., "rules": ... } }` |
@@ -89,6 +91,8 @@
 | `display` | 群级的展示信息 |
 | `access` | 允许哪些客户端访问（见“自定义客户端”） |
 | `extensions.panels` | 面板声明（见“面板”） |
+
+凭口令加入（`passphrase`）的群，申请人找到群后调用 `group.request_join { "group_did": "...", "passphrase": "..." }`。群主 Zone 核对口令和有效期后直接写入成员，不需要审批。空口令、错误口令、已过期的口令分别报 `passphrase-required`、`passphrase-mismatch`、`passphrase-expired`。口令过期只挡新加入，已有成员不受影响。从别的 Zone 加入时，口令由申请人的 Zone 转给群主 Zone 核对。申请人的 Zone 在收到答复前保存这个口令，用于断线后重试。只有建群时设过口令的群，才能用 `group.apply_config` 把入群方式改成 `passphrase`，否则报 `passphrase-required`。目前没有建群后更换口令的接口。
 
 群会话的规则（`default_session` 和模板的 `rules`）：
 

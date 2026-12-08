@@ -32,6 +32,9 @@ struct PendingJoinRequest {
     idempotency_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     invite: Option<String>,
+    /// The join passphrase typed by the member; kept only until the host answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passphrase: Option<String>,
 }
 
 /// An invitation into a group hosted elsewhere, as its notice told this Zone (the inviter is
@@ -476,6 +479,16 @@ impl MessageCenter {
             ),
             None => None,
         };
+        let passphrase = match p.get("passphrase").filter(|v| !v.is_null()) {
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .filter(|text| text.chars().count() <= MAX_JOIN_PASSPHRASE_CHARS)
+                    .ok_or_else(|| invalid("invalid-passphrase"))?
+                    .to_owned(),
+            ),
+            None => None,
+        };
         let member = actor.did.clone();
         self.require_agent_owner_member(&member, group, None).await?;
         let _guard = self.groups.join_locks.lock(&member, group).await;
@@ -509,6 +522,7 @@ impl MessageCenter {
         binding.pending_request = Some(PendingJoinRequest {
             idempotency_key: revision(),
             invite,
+            passphrase,
         });
         self.save_group_binding(&binding, host_changed).await?;
         let result = self.resume_group_binding(binding).await;
@@ -577,12 +591,16 @@ impl MessageCenter {
                 .iter()
                 .map(|token| ("invite", token.clone()))
                 .collect();
+            let mut body = json!({"idempotency_key":request.idempotency_key});
+            if let Some(passphrase) = &request.passphrase {
+                body["passphrase"] = json!(passphrase);
+            }
             let result = route
                 .put_query(
                     self,
                     &format!("{}/join", route.base_path()),
                     &query,
-                    &json!({"idempotency_key":request.idempotency_key}),
+                    &body,
                 )
                 .await
                 .and_then(|member| Self::check_join_reply(&binding, member, None));

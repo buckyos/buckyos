@@ -160,7 +160,6 @@ export class ConversationReader {
       personalTitles: {},
       groups: people.groups,
       groupSessionTitles: {},
-      policies: {},
       labels: this.options.labels(),
       hiddenAccounts: { dids: [this.options.owner], usernames: [this.options.userId] },
     })

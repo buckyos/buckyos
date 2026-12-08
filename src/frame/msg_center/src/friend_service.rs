@@ -297,6 +297,21 @@ impl MessageCenter {
                 }
             })
             .await?;
+        self.settle_peer_requests(owner, peer).await
+    }
+
+    /// The owner answered `peer`'s request (friendship, or the contact is
+    /// dropped): what the peer left in the REQUEST_BOX, under its DID or an
+    /// alias of it, stops counting as an open request.
+    pub(crate) async fn settle_peer_requests(&self, owner: &DID, peer: &DID) -> Result<()> {
+        let mut senders = self
+            .contact_mgr
+            .list_alias_dids(peer.clone(), Some(owner.clone()))
+            .await?;
+        senders.push(peer.clone());
+        for sender in senders {
+            self.msg_box_db.settle_requests_from(owner, &sender).await?;
+        }
         Ok(())
     }
 

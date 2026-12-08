@@ -108,7 +108,7 @@ export function FindPeople({
         testId="find-people-result"
         person={candidate}
         onClick={onOpen ? () => onOpen(candidate) : undefined}
-        secondary={<><KindLabel kind={candidate.kind} />{candidate.reachability.zone ? ` · ${candidate.reachability.zone}` : ''}</>}
+        secondary={<><KindLabel kind={candidate.kind} /> · <span title={candidate.did}>{candidate.did}</span></>}
         trailing={
           <>
             {candidate.kind !== 'group' ? <RelationBadge relation={relation} compact /> : null}

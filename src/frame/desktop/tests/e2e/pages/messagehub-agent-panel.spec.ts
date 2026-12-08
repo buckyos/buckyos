@@ -81,7 +81,7 @@ test('desktop: the Info button opens and closes the panel, the choice is remembe
   await page.getByTestId('agent-panel-session').locator('summary').first().click()
   await expect(page.getByTestId('agent-panel-session').getByTestId('session-details')).toContainText('Members')
   await page.getByTestId('agent-panel-entity').locator('summary').click()
-  await expect(page.getByTestId('agent-panel-entity').getByText('Allow manual sessions with this entity')).toBeVisible()
+  await expect(page.getByTestId('agent-panel-entity').getByTestId('entity-tunnels')).toContainText('No manual sessions')
 })
 
 test('a conversation with someone who is not the viewer\'s Agent keeps its details and has no Info button', async ({ page }) => {

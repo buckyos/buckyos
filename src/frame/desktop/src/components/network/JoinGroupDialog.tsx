@@ -1,8 +1,8 @@
-/* ── JoinGroupDialog: group DID or invite link → preview (`group.get_doc`) → `group.request_join` ── */
+/* ── JoinGroupDialog: group name, domain, DID or invite link → candidates → preview (`group.get_doc`) → `group.request_join` ── */
 
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Button } from '@mui/material'
-import { Link2, Search, Users } from 'lucide-react'
+import { ArrowLeft, Link2, Search, Users } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { useI18n } from '../../i18n/provider'
@@ -10,7 +10,7 @@ import { ObjectAvatar } from '../../presentation/ObjectIcon'
 import { ObjectTitle } from '../../presentation/ObjectTitle'
 import { networkActions } from './cache'
 import { useLookup } from './hooks'
-import { ListSkeleton, Pill, PersonName, StateMessage } from './Person'
+import { ListSkeleton, Pill, PersonName, PersonRow, StateMessage } from './Person'
 import { personName } from './personPresentation'
 import { networkErrorCode, networkErrorText } from './relation'
 import { joinGroupFormSchema, type JoinGroupForm, type JoinGroupParams, type JoinGroupResult } from './schemas'
@@ -25,7 +25,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function GroupPreview({ candidate, onDone }: { candidate: LookupCandidate; onDone: (result: JoinGroupResult) => void }) {
+function GroupPreview({ candidate, onBack, onDone }: { candidate: LookupCandidate; onBack?: () => void; onDone: (result: JoinGroupResult) => void }) {
   const { t } = useI18n()
   const info = candidate.group
   const hostedHere = info?.hosted_here === true
@@ -33,6 +33,7 @@ function GroupPreview({ candidate, onDone }: { candidate: LookupCandidate; onDon
   const [pending, setPending] = useState(false)
   const [outcome, setOutcome] = useState<JoinOutcome | null>(null)
   const [error, setError] = useState<{ code: string; text: string } | null>(null)
+  const [passphrase, setPassphrase] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -49,12 +50,18 @@ function GroupPreview({ candidate, onDone }: { candidate: LookupCandidate; onDon
   const host = loadedDoc?.host ?? info?.host
   const state = candidate.relation.group_state
   const loadingDoc = doc?.did !== candidate.did
+  // An invite link admits by itself; otherwise a passphrase group asks for the passphrase the owner handed out.
+  const asksPassphrase = policy === 'passphrase' && !info?.invite
 
   const join = async () => {
+    if (asksPassphrase && !passphrase.trim()) {
+      setError({ code: 'passphrase-required', text: t('network.error.passphrase-required') })
+      return
+    }
     setPending(true)
     setError(null)
     try {
-      setOutcome(await networkActions.requestJoin(candidate.did, info?.invite))
+      setOutcome(await networkActions.requestJoin(candidate.did, info?.invite, asksPassphrase ? passphrase : undefined))
     } catch (failure) {
       setError({ code: networkErrorCode(failure), text: networkErrorText(t, failure) })
     } finally {
@@ -77,6 +84,7 @@ function GroupPreview({ candidate, onDone }: { candidate: LookupCandidate; onDon
 
   return (
     <div className="space-y-4" data-testid="join-group-preview">
+      {onBack ? <Button variant="text" size="small" startIcon={<ArrowLeft size={14} />} onClick={onBack}>{t('network.back')}</Button> : null}
       <div className="flex gap-4 rounded-2xl border border-[color:var(--cp-border)] bg-[color:color-mix(in_srgb,var(--cp-surface-2)_50%,var(--cp-surface))] p-4">
         <ObjectAvatar title={name} icons={[candidate.avatar]} size={56} shape="square" tone="var(--cp-warning)" fallbackIcon={<Users size={26} />} decorative />
         <div className="min-w-0 flex-1 space-y-2">
@@ -100,6 +108,22 @@ function GroupPreview({ candidate, onDone }: { candidate: LookupCandidate; onDon
       {state === 'active' ? <StateMessage tone="success" testId="join-group-member">{t('network.joinGroup.alreadyMember')}</StateMessage> : null}
       {state === 'pending_admin_approval' ? <StateMessage tone="warning">{t('network.joinGroup.alreadyPending')}</StateMessage> : null}
       {state === 'invited' ? <StateMessage>{t('network.joinGroup.invited')}</StateMessage> : null}
+      {asksPassphrase && state !== 'active' && state !== 'pending_admin_approval' ? (
+        <label className="block space-y-1 px-1 text-sm text-[color:var(--cp-text)]">
+          <span>{t('network.joinGroup.passphrase')}</span>
+          <input
+            value={passphrase}
+            maxLength={128}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={event => setPassphrase(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Enter' && !pending) { event.preventDefault(); void join() } }}
+            className="min-h-10 w-full rounded-lg border border-[color:var(--cp-border)] bg-[color:var(--cp-bg)] px-3 text-sm text-[color:var(--cp-text)]"
+            data-testid="join-group-passphrase"
+          />
+          <span className="block text-xs text-[color:var(--cp-muted)]">{t('network.joinGroup.passphraseHint')}</span>
+        </label>
+      ) : null}
       {error ? (
         <StateMessage tone={error.code === 'invite-required' ? 'warning' : 'danger'} testId="join-group-error">
           {error.code === 'invite-required' ? t('network.joinGroup.inviteRequired') : error.text}
@@ -118,19 +142,45 @@ function GroupPreview({ candidate, onDone }: { candidate: LookupCandidate; onDon
   )
 }
 
+/**
+ * What the input names: a full DID, a domain (`did:web:<domain>`) or an invite link is one group and
+ * goes straight to its preview; a partial name lists the groups it matches, each with its DID, and
+ * the owner picks one. Nothing matching is an empty result, never a guess.
+ */
 function Lookup({ input, onDone }: { input: string; onDone: (result: JoinGroupResult) => void }) {
   const { t } = useI18n()
   const lookup = useLookup(input, { kinds: ['group'], debounceMs: 0 })
+  const [picked, setPicked] = useState<LookupCandidate | null>(null)
   const result = lookup.input === input.trim() ? lookup.result : undefined
-  const candidate = result?.candidates.find(item => item.kind === 'group')
-  if (!candidate && (!result || lookup.status === 'loading' || lookup.status === 'idle') && lookup.status !== 'error') return <ListSkeleton rows={2} />
-  if (!candidate && lookup.status === 'error') {
+  const groups = result?.candidates.filter(item => item.kind === 'group') ?? []
+  const exact = result?.input_kind === 'did' || result?.input_kind === 'invite_link' ? groups[0]
+    : result?.input_kind === 'name' ? groups.find(item => item.section === 'resolved')
+      : undefined
+  if (!result && lookup.status !== 'error') return <ListSkeleton rows={2} />
+  if (!result && lookup.status === 'error') {
     return <StateMessage tone="danger" action={<Button variant="text" size="small" onClick={lookup.retry}>{t('network.retry')}</Button>}>{networkErrorText(t, lookup.error)}</StateMessage>
   }
-  if (!candidate) {
-    return <StateMessage tone="danger" testId="join-group-lookup-error">{t(`network.lookup.${result?.error?.code ?? 'group-not-found'}`)}</StateMessage>
+  if (exact) return <GroupPreview key={`${exact.did}|${input}`} candidate={exact} onDone={onDone} />
+  if (picked) return <GroupPreview key={`${picked.did}|${input}`} candidate={picked} onBack={() => setPicked(null)} onDone={onDone} />
+  if (groups.length === 0) {
+    const code = result?.error?.code
+    return <StateMessage tone={code && code !== 'not-found' ? 'danger' : 'muted'} testId="join-group-lookup-error">{code && code !== 'not-found' ? t(`network.lookup.${code}`) : t('network.joinGroup.noMatches')}</StateMessage>
   }
-  return <GroupPreview key={`${candidate.did}|${input}`} candidate={candidate} onDone={onDone} />
+  return (
+    <section className="space-y-0.5" data-testid="join-group-candidates" aria-label={t('network.joinGroup.candidates')}>
+      <p className="px-1 pb-1 text-xs text-[color:var(--cp-muted)]">{t('network.joinGroup.pick')}</p>
+      {groups.map(item => (
+        <PersonRow
+          key={item.did}
+          testId="join-group-candidate"
+          person={item}
+          onClick={() => setPicked(item)}
+          secondary={<span title={item.did}>{item.did}</span>}
+          trailing={item.relation.group_state === 'active' ? <Pill tone="var(--cp-success)">{t('network.joinGroup.member')}</Pill> : null}
+        />
+      ))}
+    </section>
+  )
 }
 
 export function JoinGroupDialog({ params, onDone }: { params: JoinGroupParams; onDone: (result: JoinGroupResult) => void }) {

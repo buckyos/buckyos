@@ -37,7 +37,8 @@ export interface RelationActionsProps {
   collectionTag?: string
   /** Hide these actions (the host shows its own entry for them). */
   exclude?: RelationActionId[]
-  onDone?: (action: RelationActionId) => void
+  /** `deletedSessions`: the owner also deleted their conversations with this person (Delete contact). */
+  onDone?: (action: RelationActionId, result?: { deletedSessions: boolean }) => void
 }
 
 export function RelationActions({ person, relation, collectionTag, exclude = [], onDone }: RelationActionsProps) {
@@ -67,6 +68,7 @@ export function RelationActions({ person, relation, collectionTag, exclude = [],
           title: t('network.confirm.removeContact.title', undefined, { name }),
           body: t('network.confirm.removeContact.body', undefined, { name }),
           consequences: [t('network.confirm.removeContact.c1'), t('network.confirm.removeContact.c2'), t('network.confirm.removeContact.c3', undefined, { name })],
+          option: { label: t('network.confirm.removeContact.deleteSessions'), initial: false },
           confirmLabel: t('network.action.remove_contact'),
         })
       case 'unfriend':
@@ -112,10 +114,10 @@ export function RelationActions({ person, relation, collectionTag, exclude = [],
         case 'block': await networkActions.blockContact(person.did); break
         case 'unblock': await networkActions.unblockContact(person.did); break
         case 'unfriend': await networkActions.removeFriend(person.did, confirmed.option); break
-        case 'remove_contact': await networkActions.removeContact(person.did); break
+        case 'remove_contact': await networkActions.removeContact(person.did, { deleteSessions: confirmed.option }); break
         case 'remove_from_collection': await networkActions.updateTags(person.did, { remove: [collectionTag!] }); break
       }
-      onDone?.(action)
+      onDone?.(action, action === 'remove_contact' ? { deletedSessions: confirmed.option } : undefined)
     } catch (failure) {
       setError(networkErrorText(t, failure))
     } finally {

@@ -592,6 +592,47 @@ ON CONFLICT(delivery_id) DO NOTHING
         Ok(result.rows_affected() == 1)
     }
 
+    /// Refile what `sender` left in `owner`'s REQUEST_BOX with the INBOX: the
+    /// owner has answered the request (became friends, or dropped the
+    /// contact), so the messages stay where they are in the conversation but
+    /// no longer count as an open request. State (read / unread) is kept; a
+    /// record whose INBOX twin already exists is the same message filed twice
+    /// and is dropped. Returns how many records left the REQUEST_BOX.
+    pub async fn settle_requests_from(
+        &self,
+        owner: &DID,
+        sender: &DID,
+    ) -> std::result::Result<u64, RPCErrors> {
+        const TWIN: &str = "SELECT 1 FROM mailbox_records x WHERE x.owner = mailbox_records.owner AND x.record_id = REPLACE(mailbox_records.record_id, '|REQUEST_BOX|', '|INBOX|')";
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
+        let moved = sqlx::query(&self.render_sql(&format!(
+            "UPDATE mailbox_records SET box_kind = 'INBOX', record_id = REPLACE(record_id, '|REQUEST_BOX|', '|INBOX|') WHERE owner = ? AND box_kind = 'REQUEST_BOX' AND msg_from = ? AND NOT EXISTS ({TWIN})"
+        )))
+        .bind(owner.to_string())
+        .bind(sender.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| RPCErrors::ReasonError(e.to_string()))?
+        .rows_affected();
+        let twins = sqlx::query(&self.render_sql(&format!(
+            "DELETE FROM mailbox_records WHERE owner = ? AND box_kind = 'REQUEST_BOX' AND msg_from = ? AND EXISTS ({TWIN})"
+        )))
+        .bind(owner.to_string())
+        .bind(sender.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| RPCErrors::ReasonError(e.to_string()))?
+        .rows_affected();
+        tx.commit()
+            .await
+            .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
+        Ok(moved + twins)
+    }
+
     pub async fn list_mailboxes(
         &self,
         owner: &DID,

@@ -372,7 +372,7 @@ incoming_pending --reject / ignore / 收到 cancel / 过期--> none
 ### 6.4 删除、屏蔽与好友关系
 
 - `contact.remove_friend`：系统关系（§7.1）返回 `system-relation`；否则 `friend` → `none`、`Allow` → `Stranger`；原来是好友且 `notify` 为真时发 `remove`。pending 请求不受影响。
-- `contact.remove_contact`：owner 由本 Zone 托管时先结清关系——结束好友并发 `remove`，撤回自己的 pending 请求（发 `cancel`），把对方的 pending 请求记为 `ignored`——再删除联系人记录与别名；历史消息与请求记录保留。系统关系拒绝删除。
+- `contact.remove_contact`：owner 由本 Zone 托管时先结清关系——结束好友并发 `remove`，撤回自己的 pending 请求（发 `cancel`），把对方的 pending 请求记为 `ignored`——再删除联系人记录与别名；历史消息保留，对方留在消息请求（REQUEST_BOX）里的记录结清到 INBOX，删除后不会凭空多出请求或未读（成为好友时也同样结清）。会话是否一起删除由客户端决定（确认框的「同时删除与此联系人的会话」，逐个 `msg.delete_session`）。系统关系拒绝删除。
 - `contact.block_contact` 与 `contact.update_contact{access_level: block}`（带 `contact_mgr_owner` 且该 owner 由本 Zone 托管时）：撤回自己的 pending 请求（发 `cancel`）、忽略对方的，**不结束好友关系**，也不通知对方（§6.5）。此后对方的消息和请求都被丢弃。
 - `contact.unblock_contact`：好友回到 `Allow`，否则回到 `Stranger`。
 

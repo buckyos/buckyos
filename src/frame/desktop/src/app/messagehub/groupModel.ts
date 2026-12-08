@@ -20,9 +20,35 @@ export const MAX_HISTORY_BEFORE_JOIN = 10_000
 /** A group holds single native identities: people and Agents, never another group or an external account. */
 export const GROUP_MEMBER_KINDS: Array<'user' | 'agent'> = ['user', 'agent']
 
+/** The host's rule for the label of a group DID (`validate_zone_child_label`): 1–63 of a–z, 0–9 and '-', not at either end. */
+export const GROUP_ID_MAX = 63
+export const groupIdSchema = z.string().max(GROUP_ID_MAX).regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/)
+
+/**
+ * The short DID a group name suggests: its ASCII letters and digits in lower case, every other run
+ * as one '-'. A name with none of them (周末读书会) suggests nothing and the host picks one.
+ */
+export function suggestGroupId(name: string): string {
+  return name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    .slice(0, GROUP_ID_MAX).replace(/-+$/, '')
+}
+
+/** How someone outside the group gets in: invited by an admin (the default), or with a passphrase the owner hands out. */
+export const CREATE_JOIN_POLICIES = ['invite_only', 'passphrase'] as const
+export type CreateJoinPolicy = typeof CREATE_JOIN_POLICIES[number]
+/** The host's limit (`MAX_JOIN_PASSPHRASE_CHARS`). */
+export const MAX_JOIN_PASSPHRASE = 128
+
 export const createGroupSchema = z.object({
   name: z.string().trim().max(64),
   members: z.array(z.string().min(1)).max(GROUP_MEMBER_LIMIT),
+  /** The label of the group DID in this Zone; without it the host assigns one. */
+  groupId: groupIdSchema.optional(),
+  joinPolicy: z.enum(CREATE_JOIN_POLICIES).optional(),
+  passphrase: z.string().max(MAX_JOIN_PASSPHRASE).optional(),
+  /** Absent: the passphrase does not expire. */
+  passphraseExpiresAt: z.number().int().positive().optional(),
 })
 
 /** Members that still occupy a slot: invited, waiting for approval or active. */

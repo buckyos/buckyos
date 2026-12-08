@@ -147,8 +147,6 @@ test.describe('Users & Agents mobile panel', () => {
     // On a phone the conversation's entity details are in the title row's "more" menu.
     await page.getByTestId('mobile-header-more').click()
     await page.getByRole('menuitem', { name: 'Entity details' }).click()
-    await page.getByLabel('Allow manual sessions with this entity').selectOption('allow')
-    await page.getByRole('button', { name: 'Save', exact: true }).click()
     await page.getByRole('button', { name: 'Close', exact: true }).last().click()
     await openNewSession(page)
     const dialog = page.getByRole('dialog')
@@ -254,8 +252,6 @@ test('Agent detail opens an explicit read-only owner view in a desktop window', 
   await expect(hub.locator('textarea')).toBeVisible()
   await expect(page).toHaveURL(/scenario=normal/)
   await hub.getByRole('button', { name: 'Entity details: Alice Chen' }).click()
-  await hub.getByLabel('Allow manual sessions with this entity').selectOption('allow')
-  await hub.getByRole('button', { name: 'Save', exact: true }).click()
   await hub.getByRole('button', { name: 'Close', exact: true }).last().click()
   await createNamedSession(hub, 'Desktop window session')
   await expect(hub.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')

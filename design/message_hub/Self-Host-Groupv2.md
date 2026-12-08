@@ -328,7 +328,7 @@ Invited → Included → Left / Removed
 - **群一方同意**：
   - Owner / Admin（准确说：接受时邀请人仍具有 `group.approve_member` 能力）发出的邀请视为群已同意，被邀请者接受后直接 `Active`。
   - 普通成员发出的邀请（群配置给 Member 加了 `group.invite_member`）在对方接受后进入 `PendingAdminApproval`，需要审批。
-  - 主动申请（`group.request_join`，不带邀请链接）：`join_policy = Open` 直接 `Active`；`RequestAndApprove` 进入 `PendingAdminApproval`；`InviteOnly` 以 `invite-required` 拒绝。
+  - 主动申请（`group.request_join`，不带邀请链接）：`join_policy = Open` 直接 `Active`；`RequestAndApprove` 进入 `PendingAdminApproval`；`InviteOnly` 以 `invite-required` 拒绝；`Passphrase` 由 host 核对 `passphrase` 与有效期后直接 `Active`（`passphrase-required` / `passphrase-mismatch` / `passphrase-expired`）。
   - 邀请链接视为管理员事先批准，直接 `Active`，除非链接 `require_approval = true`。
 - **成员一方同意**：
   - 同 Zone 用户：msg-center 投递邀请时查接收者作用域的 Contact Mgr。邀请人是好友（`target_box = INBOX`）→ 自动接受；陌生人（`REQUEST_BOX`）→ 邀请进入 REQUEST_BOX，等本人在 UI 接受；被屏蔽（`DROP`）→ 不投递、不接受，邀请记录保持 `Invited` 直到过期。
@@ -456,7 +456,7 @@ pub struct GroupConfiguration {
 }
 
 pub struct MembershipConfig {
-    pub join_policy: JoinPolicy,                   // InviteOnly | RequestAndApprove | Open
+    pub join_policy: JoinPolicy,                   // InviteOnly | RequestAndApprove | Open | Passphrase
     pub member_list_visibility: Visibility,        // Members | AdminsOnly | Public
     pub guest_entry: Option<GuestEntryConfig>,     // 是否接受 Guest 主动发起请求（§6.5.2）
 }
@@ -779,7 +779,7 @@ pub enum AllowedClients {
 
   持有者携带 token 申请加入（`group.request_join { invite }`，§11.1 `join?invite=`），视为管理员事先批准，直接进入 `Active`（`require_approval = true` 时进入 `PendingAdminApproval`），得到 `Member` 角色。链接过期、用尽或被撤销后失效；创建者失去 `group.invite_member` 能力或离开群时，其创建的链接一并失效。`blocked` 的 DID 不能使用链接。
 - **接受邀请**（`group.accept_invitation { group_did, invitation_id }`）：只有被邀请者本人可以接受（Agent 由其 owner 带 `member_did` 代为接受，owner 此时必须已是 `Active` 成员）。`invitation_id` 必填，防止误接受过期后重新发出的另一份邀请，不匹配返回 `invitation-mismatch`。接受即接受邀请中的角色。审批按邀请人区分：邀请人在接受时仍具有 `group.approve_member` 能力（Owner / Admin），直接进入 `Active`；否则进入 `PendingAdminApproval`，并向具有审批能力的成员发送待审批通知（带 `invited_by`）。
-- **主动申请**（`group.request_join`，不带邀请链接）：`join_policy = Open` 直接进入 `Active`；`RequestAndApprove` 进入 `PendingAdminApproval`，并向具有审批能力的成员的个人 INBOX 发送待审批通知；`InviteOnly` 以 `invite-required` 拒绝。
+- **主动申请**（`group.request_join`，不带邀请链接）：`join_policy = Open` 直接进入 `Active`；`RequestAndApprove` 进入 `PendingAdminApproval`，并向具有审批能力的成员的个人 INBOX 发送待审批通知；`InviteOnly` 以 `invite-required` 拒绝；`Passphrase` 核对口令后直接进入 `Active`。口令在建群时由 `group.create` 的 `join_passphrase { passphrase, expires_at_ms? }` 设置，host 的 GroupState 只存加盐摘要（`join_passphrase`），不进配置、变更事件和公开群文档；过期只挡新加入，不影响已有成员。跨 Zone 申请时成员 Zone 把口令转给 host，在得到答复前保存在待答复的申请里。
 - **审批**：只能把 `PendingAdminApproval` 推进到 `Active`。不能复活 `Left` / `Removed` 的成员，也不能绕过 `blocked`。
 - **拒绝**：状态变为 `Rejected`，并通知申请人。
 - **调整角色**：群主用 `group.update_member_role { member_did, role }` 把成员升为 `Admin` 或降回 `Member`，不需要本人同意。

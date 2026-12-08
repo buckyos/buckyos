@@ -63,7 +63,7 @@ function notifySummary(category: string, at: number | null, unread = 0, title = 
 Deno.test('the notification sessions project into one System notifications entity, ordered by category, empty ones hidden', () => {
   const summaries = [notifySummary('app', now - 10, 2), notifySummary('agent', now - 50, 1, 'Agent'), notifySummary('todo', null, 0, '待办')]
   // The zone's username would hide a did:web account; the notification sender never is.
-  const projected = projectOwner({ ownerDid: ME, summaries, contacts: [], agentDids: [AGENT], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels, hiddenAccounts: { dids: [ME], usernames: ['zone'] } })
+  const projected = projectOwner({ ownerDid: ME, summaries, contacts: [], agentDids: [AGENT], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels, hiddenAccounts: { dids: [ME], usernames: ['zone'] } })
   const entity = projected.entities.find(item => item.id === ZONE)
   equal([entity?.systemNotify, entity?.type, entity?.name, entity?.domain, entity?.unreadCount, entity?.sessionCount], [true, 'service', 'System notifications', 'managed', 3, 2])
   const sessions = projected.sessionsByEntity.get(ZONE) ?? []
@@ -74,7 +74,7 @@ Deno.test('the notification sessions project into one System notifications entit
   equal(selectDefaultSession(entity!, sessions)?.id, 'sysnotify:agent')
   // Nothing can be sent or created there.
   equal([sessionAccess(OWN, sessions[0], false).mode, sessionAccess(OWN, sessions[0], false).readOnlyReason, sessionAccess(OWN, sessions[0], false).canEditSharedState], ['read_only', 'system_notify', false])
-  equal(creationReason(OWN, entity!, 'allow', { kind: 'native', targetDid: ZONE }), 'system_notify')
+  equal(creationReason(OWN, entity!, { kind: 'native', targetDid: ZONE }), 'system_notify')
   equal(sessionAccess({ viewerDid: ME, ownerDid: AGENT, mode: 'observe' }, { ...sessions[0], ownerDid: AGENT }, false).readOnlyReason, 'agent_observer')
 })
 

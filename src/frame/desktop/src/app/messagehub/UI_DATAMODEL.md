@@ -448,25 +448,24 @@ export type SessionBinding =
 - 连接移除不删除历史；禁止发送及自动换路。`source` / `AccountBinding` 仅供展示或显式选择，
   无法证明当前 Session 的稳定绑定时保持只读。
 
-#### 3.3.3 实体级手工创建策略（目标契约）
+#### 3.3.3 实体级手工创建能力
 
 ```ts
 export interface EntitySessionCreation {
-  policy: 'default' | 'allow' | 'deny'
   canCreate: boolean
   unavailableReason?: string
 }
 ```
 
-策略按 `(ownerDid, entityId)` 保存，`default` 对 Agent 和 BuckyOS 原生连接为允许，其它外部连接为禁止。显式 `deny` 对所有类型生效。
+没有按实体保存的创建策略。实体详情按 tunnel 列出只读标签「支持手动创建会话」/「不支持手动创建会话」（`entity-tunnels`），取自该 tunnel 的 `supportsMultipleSessions && canCreateRemoteSession`（`tunnelSupportsManualSessions`）；没有 tunnel 的实体不显示这一栏。打开详情不写任何策略。
 
 入口还可以再带 `messageId`（原锚点消息的 ObjId，见 §3.5.4）：仅当 `sessionId` 指向的 Session 存在时生效。
 
-入口（`/messagehub` 的查询参数、桌面 launch payload）可以带 `sessionId`：该 owner 视图中存在这个 Session（active 或 archived）时直接打开它，不再解析默认会话；没有 `entityId` 时进入这个 Session 所属的实体；找不到时按没有 `sessionId` 处理。实体点击和带 `entityId` 的入口统一调用 `ensureDefaultSession`：Person / Group / Service 只选择 active 会话，按 `lastActiveAt` 降序、ID 升序选择，可以是已有的外部会话，置顶不影响；Agent 的规则见 §3.3.7。缺失时先继续查询分页，再在创建策略和连接能力允许的情况下登记空会话并进入；观察模式不创建。同一 viewer/owner/entity 的并发请求合并，切换实体后忽略旧请求的界面跳转。
-`canCreate` 是策略、当前视角、后端授权与所选连接能力共同计算的结果；多连接时在提交前明确选定连接，
+入口（`/messagehub` 的查询参数、桌面 launch payload）可以带 `sessionId`：该 owner 视图中存在这个 Session（active 或 archived）时直接打开它，不再解析默认会话；没有 `entityId` 时进入这个 Session 所属的实体；找不到时按没有 `sessionId` 处理。实体点击和带 `entityId` 的入口统一调用 `ensureDefaultSession`：Person / Group / Service 只选择 active 会话，按 `lastActiveAt` 降序、ID 升序选择，可以是已有的外部会话，置顶不影响；Agent 的规则见 §3.3.7。缺失时先继续查询分页，再在连接能力允许的情况下登记空会话并进入；观察模式不创建。同一 viewer/owner/entity 的并发请求合并，切换实体后忽略旧请求的界面跳转。
+`canCreate` 是当前视角、后端授权与所选连接能力共同计算的结果；多连接时在提交前明确选定连接，
 并重新校验对应能力。在 tunnel 中新建还要求 `supportsMultipleSessions && canCreateRemoteSession`。
-原生 Agent 会话不要求外部 tunnel 存在。配置允许不能绕过平台限制，不能解除已有 Session 的只读模式。
-Agent 观察视角中 `canCreate = false`，也不能编辑此策略。
+原生 Agent 会话不要求外部 tunnel 存在。创建入口不能解除已有 Session 的只读模式。
+Agent 观察视角中 `canCreate = false`。
 
 #### 3.3.4 会话读写能力
 
@@ -970,6 +969,9 @@ UI Turn 建出 work session 后，气泡附属 UI 以 work session 为主：`ren
   `ProfileDetails` 内嵌同一个 `EntityInfo`，关闭回到会话）。面板显示头像、名称、DID（可复制）、类型与 Zone、关系徽标与可达性，
   提供「发消息」和 `RelationActions`（加好友 / 允许消息 / 屏蔽…）。「发消息」：不在列表里的 DID 先 `addPeer`，再按默认会话规则打开与对方的会话；
   观察模式与本人不提供。
+- **其他头像入口**（2026-12-07）：群成员列表（`MemberAvatar`）和左侧实体列表的头像也是资料按钮（`ProfileAvatarButton`，`data-testid="avatar-profile"`，
+  可用 Tab 聚焦、Enter / 空格打开），点击只打开该 DID 的资料（包括本人和非好友），不触发所在行的操作；实体列表点名称仍切换会话，
+  系统通知与未分组项没有资料入口。本人的头像在群成员、发送者和资料里都用 MessageHub 标题栏的同一张图（`HubProfileContext.selfAvatar`）。
 
 #### 3.5.9 自己名下 Agent 的会话：Agent 面板、前台消息状态与工作控制（2026-11-10）
 
@@ -1141,7 +1143,7 @@ store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup 
 - **具名 Session 管理**（会话详情「群会话」一节）：归档 / 删除（`group.archive_session` / `group.delete_session`，带记录 `expected_revision`）、添加成员（`group.update_session { add_members }`）、邀请外部成员（`group.invite_session_guest`，对方在 `session_invite` 卡片上 `group.accept_session_invitation`，不需要 proof）、移出 / 退出（`group.remove_session_member` / `group.leave_session`）。`has_guests` 的 Session 在 Session 列表和详情显示「含外部成员」。
 - **共享状态与昵称**：群会话详情的共享标题 / 说明 / 公告走 `group.get_shared_state` + `group.update_shared_state { session_id?, expected_revision, set, unset, idempotency_key }`，昵称走 `group.get_member_state` + `group.update_member_state`；非群会话仍显示「尚未启用」。
 - **已读回执**：Session 规则 `receipts !== 'hidden'` 时，对本人最新一条群消息查 `group.list_messages` 得到 `session_seq`，再 `group.get_read_markers { session_id?, session_seq }` 显示「N 人已读」（`readers` 规则下附读者名）；标记已读时若已知 seq 则顺带 `group.update_read_marker`（host 也会按 READ 状态推进）。
-- **入口**：实体列表标题栏「+」菜单的「新建群聊」、Groups 过滤器首行、空会话页、个人 / Agent 详情「和 X 建群」（预选该联系人）。选人一律用公共 `PeoplePicker`：建群对话框内嵌（`embedded`，`filter: { kinds: GROUP_MEMBER_KINDS = ['user', 'agent'], excludeBlocked: true }`，上限 `GROUP_MEMBER_LIMIT`），邀请成员与 Guest 用对话框（已在群里的人以 `exclude` 列出并注明状态），具名 Session 加成员用 `candidates` 限定为群的 active 成员。候选来自 msg-center（`contact.lookup`：本人联系人与本 Zone 用户，可输入新 DID 并保存为联系人）。创建调用 `group.create({ profile: { name }, invitations })`；名称留空时用所选成员名生成。邀请失败的人与原因在关闭选人对话框后单独列出。
+- **入口**：实体列表标题栏「+」菜单的「新建群聊」、Groups 过滤器首行、空会话页、个人 / Agent 详情「和 X 建群」（预选该联系人）。选人一律用公共 `PeoplePicker`：建群对话框内嵌（`embedded`，`filter: { kinds: GROUP_MEMBER_KINDS = ['user', 'agent'], excludeBlocked: true }`，上限 `GROUP_MEMBER_LIMIT`），邀请成员与 Guest 用对话框（已在群里的人以 `exclude` 列出并注明状态），具名 Session 加成员用 `candidates` 限定为群的 active 成员。候选来自 msg-center（`contact.lookup`：本人联系人与本 Zone 用户，可输入新 DID 并保存为联系人）。创建调用 `group.create({ profile: { name }, invitations, group_id? })`；名称留空时用所选成员名生成。「短 DID」输入框默认取群名生成的建议值（`suggestGroupId`：转小写，连续的非 `[a-z0-9]` 变成 `-`），手工改过后不再随群名变化；边输入边用 `group.check_id` 预览完整 DID 并检查是否被占用，不合法或被占用时提示并禁用提交，清空则由 Zone 自动分配。入群方式默认「仅管理员邀请」；选「凭口令加入」时带 `configuration.membership.join_policy = 'passphrase'` 和 `join_passphrase { passphrase, expires_at_ms? }`，到期时间可选。邀请失败的人与原因在关闭选人对话框后单独列出。
 - **邀请与通知**：通知为 `kind = 'operation'`、`machine.intent = 'buckyos.group_invitation'`，`machine.data = { group_did, action, by?, data }`，群名取 `group.get_doc`。`invite`、`session_invite` 是邀请人发给还不在群里的人，投递到与邀请人的会话（`dm:<inviter>`）。其他通知的来源是群：`from` 是群 DID，记录带 `group:<group_did>` tag，进群的默认 Session，操作者在 `by`，卡片的 X 取 `by`。各 action 的卡片：
 
   | action | data | 卡片 |
@@ -1478,7 +1480,7 @@ export type UiSessionStateKey = keyof z.infer<typeof uiSessionStateSchema>
 关系的显示规则、可用动作与确认强度统一由 [`components/network/UI_DATAMODEL.md`](../../components/network/UI_DATAMODEL.md) §3 定义，MessageHub 不再自带准入逻辑（store 的 `admission` / `setAdmission` 已删除）：
 
 - **请求横幅**（`RelationPanel.tsx` `RequestBanner`）：会话 `requestCount > 0`，且本人视角下对方既不是好友、也未被允许（`allow` 或有效 `temporary`）时显示。内容为请求数、`RelationBadge` 与 `RelationActions`（加好友 = `contact.send_friend_request`，允许消息 = 只改 `access_level: 'allow'`，屏蔽 = `contact.block_contact`，已屏蔽时为解除屏蔽，收到请求时为接受）。关系来自 network 缓存（`contact.list_contacts` + `contact.list_friend_requests`），动作完成后 `ensureOwner(refresh)`。已加载的界面保持挂载，刷新期间 owner 状态为 `ready` 并带 `refreshing: true`，会话标题栏与实体列表标题栏显示局部 loading；刷新完成后收起提示。首次加载仍显示 loading 页面。
-- **实体详情「关系」**（`RelationSection`）：人和 Agent 显示完整的 `RelationBadge` 与 `RelationActions`（含解除好友、删除联系人），并可「在“我的网络”中打开」（`openMyNetwork({ entity })`）。群、服务、系统通知和 Agent 观察不显示。
+- **实体详情「关系」**（`RelationSection`）：人和 Agent 显示完整的 `RelationBadge` 与 `RelationActions`（含解除好友、删除联系人），并可「在“我的网络”中打开」（`openMyNetwork({ entity })`）。群、服务、系统通知和 Agent 观察不显示。删除联系人的确认框有「同时删除与此联系人的会话」，默认不勾选：只删联系人时会话与历史保留；勾选时 `removeContact(did, { deleteSessions: true })` 在删除联系人后对本人与对方的每个非群会话（按投影归属，包括别名）调用 `msg.delete_session`，再由 `store.contactRemoved` 把该实体移出列表；正打开它时视图关闭。msg-center 在成为好友和删除联系人时把对方留在消息请求里的记录结清到 INBOX，删除后不会凭空出现请求或未读。
 - **好友请求卡片**：`machine.intent = 'buckyos.friend'`、`data.action = 'request'` 的消息（`friendNotice.ts`）渲染为卡片，状态取 `contact.list_friend_requests` 中同 `request_id` 的记录（`pending` / `accepted` / `ignored` / `rejected` / `cancelled` / `expired`），本人收到的待处理请求可接受 / 忽略 / 屏蔽（屏蔽先 `ignore` 再 `block_contact`），本人发出的可撤回。accept / reject / cancel / remove 不留邮箱记录。
 
 当前改变联系人准入并不会迁移旧 REQUEST_BOX 记录；请求计数仍按记录统计，横幅只按关系决定是否出现。群发言、成员管理等权限仍通过 GroupMgr 判断，不能从好友关系或 native 连接推导。

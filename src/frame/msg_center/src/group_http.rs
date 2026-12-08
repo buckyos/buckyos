@@ -466,7 +466,7 @@ async fn serve_group(center: &MessageCenter, req: &mut Request<Body>) -> Option<
                     if !v.is_object() {
                         return Err(invalid("invalid-join-body"));
                     }
-                    for key in ["member_did", "idempotency_key"] {
+                    for key in ["member_did", "idempotency_key", "passphrase"] {
                         if let Some(value) = v.get(key) {
                             p[key] = value.clone();
                         }

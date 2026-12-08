@@ -1,4 +1,4 @@
-import { formatInviteLink, sortSessionParticipants } from '../../src/app/messagehub/groupModel.ts'
+import { createGroupSchema, formatInviteLink, groupIdSchema, sortSessionParticipants, suggestGroupId } from '../../src/app/messagehub/groupModel.ts'
 import { groupErrorText, parseGroupNotice, withinWindow } from '../../src/components/conversation/model/groupNotice'
 import { displayedContent, foldMessageRelations, isHiddenRelationMessage, mentionsViewer, messageObjId, messageRelations, ownReactionId } from '../../src/components/conversation/history/relations.ts'
 import { applyMention, collectMentions, matchMentionCandidates, mentionQueryAt } from '../../src/components/conversation/input/mentions.ts'
@@ -143,4 +143,25 @@ Deno.test('session participants list the owner first and pending guests last', (
     { did: 'admin', kind: 'group_member', role: 'admin', state: 'included' },
   ])
   equal(sorted.map(item => item.did), ['owner', 'admin', 'member', 'guest', 'g-invited'])
+})
+
+Deno.test('a group name suggests its short DID; a name without ASCII leaves it to the host', () => {
+  equal(suggestGroupId('reading-club'), 'reading-club')
+  equal(suggestGroupId('  Reading Club!  '), 'reading-club')
+  equal(suggestGroupId('Café  Society'), 'cafe-society')
+  equal(suggestGroupId('周末读书会'), '')
+  equal(suggestGroupId('周末 Book 会 2026'), 'book-2026')
+  equal(suggestGroupId('x'.repeat(70)).length, 63)
+  equal(suggestGroupId(`${'a'.repeat(62)}-b`), 'a'.repeat(62))
+  // The host's rule (`validate_zone_child_label`), checked before any request.
+  for (const id of ['books', 'a', 'reading-club', '2026', 'a'.repeat(63)]) equal(groupIdSchema.safeParse(id).success, true)
+  for (const id of ['', '-books', 'books-', 'Books', 'reading_club', 'café', 'a'.repeat(64)]) equal(groupIdSchema.safeParse(id).success, false)
+  equal(createGroupSchema.safeParse({ name: 'Weekend', members: [], groupId: 'books', joinPolicy: 'passphrase', passphrase: 'open sesame' }).success, true)
+  equal(createGroupSchema.safeParse({ name: 'Weekend', members: [], joinPolicy: 'open' }).success, false)
+})
+
+Deno.test('passphrase and short DID refusals read as their own text', () => {
+  for (const code of ['invalid-group-id', 'group-did-already-used', 'passphrase-required', 'passphrase-mismatch', 'passphrase-expired', 'passphrase-already-expired']) {
+    equal(groupErrorText(t, new Error(`rejected: NoPermission(${code})`)), `messagehub.groupError.${code}`)
+  }
 })

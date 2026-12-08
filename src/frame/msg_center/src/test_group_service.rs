@@ -3852,3 +3852,353 @@ async fn panel_declarations_display_and_hook_secrets_follow_the_extension_contra
     let sessions = c.group_sessions(&actor(owner()), &group()).await.unwrap();
     assert!(!sessions.to_string().contains(rotated["secret"].as_str().unwrap()));
 }
+
+fn denied_reason(result: Result<Value>) -> String {
+    match result {
+        Err(kRPC::RPCErrors::NoPermission(reason)) | Err(kRPC::RPCErrors::ParseRequestError(reason)) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn member_state(g: &GroupState, d: &DID) -> Option<MemberStatus> {
+    g.members.get(&d.to_string()).map(|m| m.state)
+}
+
+/// Every file of the test database, as bytes: nothing of it may hold a passphrase.
+fn database_bytes(dir: &std::path::Path) -> Vec<u8> {
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        out.extend(std::fs::read(entry.unwrap().path()).unwrap_or_default());
+    }
+    out
+}
+
+#[tokio::test]
+async fn a_default_group_admits_only_whom_its_admins_invite() {
+    let (c, _tmp, _) = center().await;
+    create(&c, json!({})).await;
+    join(&c, &member()).await;
+    assert_eq!(
+        denied_reason(
+            call(&c, &member(), "group.invite_member", json!({"member_did":guest()})).await
+        ),
+        "capability-denied"
+    );
+    assert_eq!(
+        denied_reason(call(&c, &member(), "group.create_invite_link", json!({})).await),
+        "capability-denied"
+    );
+    assert!(member_state(&c.groups.load(&group()).await.unwrap().unwrap(), &guest()).is_none());
+    assert_eq!(
+        denied_reason(call(&c, &guest(), "group.request_join", json!({})).await),
+        "invite-required"
+    );
+    assert_eq!(
+        denied_reason(
+            call(&c, &guest(), "group.request_join", json!({"passphrase":"anything"})).await
+        ),
+        "invite-required"
+    );
+    assert!(member_state(&c.groups.load(&group()).await.unwrap().unwrap(), &guest()).is_none());
+}
+
+#[tokio::test]
+async fn a_passphrase_group_admits_only_the_right_unexpired_passphrase() {
+    let (c, tmp, _) = center().await;
+    let secret = "reading club 7f3a";
+    call(
+        &c,
+        &owner(),
+        "group.create",
+        json!({"idempotency_key":"create","configuration":{"membership":{"join_policy":"passphrase"}},
+               "join_passphrase":{"passphrase":secret}}),
+    )
+    .await
+    .unwrap();
+    // A replay of the create with the same key answers the same, passphrase or not.
+    call(
+        &c,
+        &owner(),
+        "group.create",
+        json!({"idempotency_key":"create","configuration":{"membership":{"join_policy":"passphrase"}},
+               "join_passphrase":{"passphrase":secret}}),
+    )
+    .await
+    .unwrap();
+    let doc = call(&c, &guest(), "group.get_doc", json!({})).await.unwrap();
+    assert_eq!(doc["doc"]["join_policy"], "passphrase");
+    let g = c.groups.load(&group()).await.unwrap().unwrap();
+    let stored = g.join_passphrase.clone().expect("the digest is kept");
+    assert_eq!(stored.expires_at_ms, None);
+    for public in [
+        doc.to_string(),
+        call(&c, &owner(), "group.get_config", json!({})).await.unwrap().to_string(),
+    ] {
+        assert!(!public.contains(secret));
+        assert!(!public.contains(&stored.digest));
+    }
+
+    for (given, reason) in [
+        (json!({}), "passphrase-required"),
+        (json!({"passphrase":"   "}), "passphrase-required"),
+        (json!({"passphrase":"reading club"}), "passphrase-mismatch"),
+    ] {
+        assert_eq!(denied_reason(call(&c, &guest(), "group.request_join", given).await), reason);
+    }
+    let set_expiry = |at: Option<u64>| {
+        let c = &c;
+        async move {
+            let mut tx = c.groups.begin(&group()).await.unwrap();
+            tx.state.join_passphrase.as_mut().unwrap().expires_at_ms = at;
+            tx.commit().await.unwrap();
+        }
+    };
+    set_expiry(Some(MessageCenter::now_ms() - 1)).await;
+    assert_eq!(
+        denied_reason(call(&c, &guest(), "group.request_join", json!({"passphrase":secret})).await),
+        "passphrase-expired"
+    );
+    assert!(member_state(&c.groups.load(&group()).await.unwrap().unwrap(), &guest()).is_none());
+
+    set_expiry(Some(MessageCenter::now_ms() + 60_000)).await;
+    let joined = call(
+        &c,
+        &guest(),
+        "group.request_join",
+        json!({"passphrase":secret,"idempotency_key":"join-1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined["state"], "active");
+    // The same request again answers from the saved outcome.
+    let again = call(
+        &c,
+        &guest(),
+        "group.request_join",
+        json!({"passphrase":secret,"idempotency_key":"join-1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again, joined);
+    // Expiry closes the door to newcomers only.
+    set_expiry(Some(MessageCenter::now_ms() - 1)).await;
+    let g = c.groups.load(&group()).await.unwrap().unwrap();
+    assert_eq!(member_state(&g, &guest()), Some(MemberStatus::Active));
+    assert!(g.operations.values().all(|op| !op.request.to_string().contains(secret)));
+    drop(g);
+    // Nothing of the database holds the passphrase itself.
+    let bytes = database_bytes(tmp.path());
+    assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+}
+
+#[tokio::test]
+async fn the_passphrase_policy_needs_a_passphrase_that_is_still_valid() {
+    let (c, _tmp, _) = center().await;
+    let create_with = |config: Value, passphrase: Option<Value>, key: &'static str| {
+        let c = &c;
+        async move {
+            let mut p = json!({"idempotency_key":key,"configuration":config});
+            if let Some(passphrase) = passphrase {
+                p["join_passphrase"] = passphrase;
+            }
+            call(c, &owner(), "group.create", p).await
+        }
+    };
+    let policy = json!({"membership":{"join_policy":"passphrase"}});
+    assert_eq!(denied_reason(create_with(policy.clone(), None, "a").await), "passphrase-required");
+    assert_eq!(
+        denied_reason(create_with(policy.clone(), Some(json!({"passphrase":""})), "b").await),
+        "passphrase-required"
+    );
+    assert_eq!(
+        denied_reason(
+            create_with(
+                policy.clone(),
+                Some(json!({"passphrase":"x","expires_at_ms":MessageCenter::now_ms() - 1})),
+                "c"
+            )
+            .await
+        ),
+        "passphrase-already-expired"
+    );
+    assert_eq!(
+        denied_reason(create_with(json!({}), Some(json!({"passphrase":"x"})), "d").await),
+        "passphrase-requires-passphrase-policy"
+    );
+    assert!(c.groups.load(&group()).await.unwrap().is_none());
+    let until = MessageCenter::now_ms() + 3_600_000;
+    create_with(policy, Some(json!({"passphrase":"x","expires_at_ms":until})), "e")
+        .await
+        .unwrap();
+    let g = c.groups.load(&group()).await.unwrap().unwrap();
+    assert_eq!(g.join_passphrase.unwrap().expires_at_ms, Some(until));
+
+    // Switching an existing group to the policy without a passphrase is refused.
+    let (c, _tmp2, _) = center().await;
+    create(&c, json!({})).await;
+    let revision = call(&c, &owner(), "group.get_config", json!({})).await.unwrap()["revision"].clone();
+    assert_eq!(
+        denied_reason(
+            call(
+                &c,
+                &owner(),
+                "group.apply_config",
+                json!({"expected_revision":revision,"idempotency_key":"p",
+                       "patch":{"membership":{"join_policy":"passphrase"}}}),
+            )
+            .await
+        ),
+        "passphrase-required"
+    );
+}
+
+#[tokio::test]
+async fn a_chosen_short_id_names_the_group_and_is_checked_before_creation() {
+    let (c, _tmp, _) = center().await;
+    let check = |id: &'static str| {
+        let c = &c;
+        async move {
+            c.group_rpc("group.check_id", json!({"group_id":id}), context(&owner()))
+                .await
+        }
+    };
+    let books = check("books").await.unwrap();
+    assert_eq!(books["group_did"], json!(DID::new("web", "books.test.example")));
+    assert_eq!(books["available"], true);
+    for bad in ["Books", "-books", "读书会", ""] {
+        assert!(matches!(
+            c.group_rpc("group.check_id", json!({"group_id":bad}), context(&owner())).await,
+            Err(kRPC::RPCErrors::ParseRequestError(reason)) if reason == "invalid-group-id"
+        ));
+    }
+    let created = c
+        .group_rpc(
+            "group.create",
+            json!({"idempotency_key":"k1","group_id":"books","profile":{"name":"reading-club"}}),
+            context(&owner()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["group_did"], books["group_did"]);
+    assert_eq!(check("books").await.unwrap()["available"], false);
+    assert!(matches!(
+        c.group_rpc(
+            "group.create",
+            json!({"idempotency_key":"k2","group_id":"books","profile":{"name":"other"}}),
+            context(&owner()),
+        )
+        .await,
+        Err(kRPC::RPCErrors::ParseRequestError(reason)) if reason == "group-did-already-used"
+    ));
+    assert!(matches!(
+        c.group_rpc(
+            "group.create",
+            json!({"idempotency_key":"k3","group_id":"Bad Id"}),
+            context(&owner()),
+        )
+        .await,
+        Err(kRPC::RPCErrors::ParseRequestError(reason)) if reason == "invalid-group-id"
+    ));
+    // Renaming keeps the DID: the document and a lookup by DID still find it.
+    let did: DID = serde_json::from_value(created["group_did"].clone()).unwrap();
+    let revision = c
+        .group_rpc("group.get_config", json!({"group_did":did}), context(&owner()))
+        .await
+        .unwrap()["revision"]
+        .clone();
+    c.group_rpc(
+        "group.apply_config",
+        json!({"group_did":did,"expected_revision":revision,"idempotency_key":"rename",
+               "patch":{"profile":{"name":"周末读书会"}}}),
+        context(&owner()),
+    )
+    .await
+    .unwrap();
+    let doc = c
+        .group_rpc("group.get_doc", json!({"group_did":did}), context(&guest()))
+        .await
+        .unwrap();
+    assert_eq!(doc["doc"]["id"], json!(did));
+    assert_eq!(doc["doc"]["profile"]["name"], "周末读书会");
+    let found = c
+        .contact_lookup(
+            &guest(),
+            buckyos_api::ContactLookupReq {
+                input: did.to_string(),
+                kinds: None,
+                limit: None,
+                contact_mgr_owner: Some(guest()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(found.candidates[0].did, did);
+    assert_eq!(found.candidates[0].name.as_deref(), Some("周末读书会"));
+}
+
+#[tokio::test]
+async fn joinable_groups_of_this_zone_are_found_by_part_of_their_name() {
+    let (c, _tmp, _) = center().await;
+    for (id, name, config, extra) in [
+        ("reading-club", "Reading Club", json!({"membership":{"join_policy":"open"}}), json!(null)),
+        ("reading-circle", "Reading Circle", json!({"membership":{"join_policy":"passphrase"}}), json!({"passphrase":"p"})),
+        ("reading-room", "Reading Room", json!({}), json!(null)),
+    ] {
+        let mut p = json!({"idempotency_key":id,"group_id":id,"profile":{"name":name},"configuration":config});
+        if !extra.is_null() {
+            p["join_passphrase"] = extra;
+        }
+        c.group_rpc("group.create", p, context(&owner())).await.unwrap();
+    }
+    let lookup = |input: &'static str, kinds: Option<Vec<buckyos_api::LookupKind>>| {
+        let c = &c;
+        async move {
+            c.contact_lookup(
+                &guest(),
+                buckyos_api::ContactLookupReq {
+                    input: input.into(),
+                    kinds,
+                    limit: None,
+                    contact_mgr_owner: Some(guest()),
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let found = lookup("readi", Some(vec![buckyos_api::LookupKind::Group])).await;
+    let dids: Vec<String> = found.candidates.iter().map(|c| c.did.to_string()).collect();
+    // The invite-only room stays out of a stranger's search.
+    assert_eq!(dids.len(), 2, "{dids:?}");
+    assert!(dids.contains(&"did:web:reading-club.test.example".to_string()));
+    assert!(dids.contains(&"did:web:reading-circle.test.example".to_string()));
+    let circle = found
+        .candidates
+        .iter()
+        .find(|c| c.name.as_deref() == Some("Reading Circle"))
+        .unwrap();
+    assert_eq!(
+        circle.group.as_ref().unwrap().join_policy.as_deref(),
+        Some("passphrase")
+    );
+    assert!(lookup("Circle", None).await.candidates.iter().any(|c| c.did == circle.did));
+    // Once in, the group is the owner's relation, not a Zone suggestion.
+    c.group_rpc(
+        "group.request_join",
+        json!({"group_did":"did:web:reading-club.test.example"}),
+        context(&guest()),
+    )
+    .await
+    .unwrap();
+    let again = lookup("reading", Some(vec![buckyos_api::LookupKind::Group])).await;
+    let club = again
+        .candidates
+        .iter()
+        .find(|c| c.did.to_string() == "did:web:reading-club.test.example")
+        .unwrap();
+    assert_eq!(club.section, buckyos_api::LookupSection::Relation);
+    assert!(lookup("zzz qq", Some(vec![buckyos_api::LookupKind::Group]))
+        .await
+        .candidates
+        .is_empty());
+}

@@ -122,7 +122,11 @@ export interface NetworkBackend {
   /** Creates the contact record (Stranger level) when it does not exist. */
   saveContact(did: string, name?: string): Promise<Contact>
   updateTags(did: string, change: { add?: string[]; remove?: string[] }): Promise<Contact>
-  removeContact(did: string): Promise<void>
+  /**
+   * Drops the contact. With `deleteSessions` the owner's one-to-one conversations with it (native and
+   * over its tunnel bindings, as MessageHub attributes them) are deleted too; group sessions are not.
+   */
+  removeContact(did: string, options?: { deleteSessions?: boolean }): Promise<void>
   blockContact(did: string): Promise<void>
   unblockContact(did: string): Promise<Contact>
   allowMessages(did: string, name?: string): Promise<Contact>
@@ -135,7 +139,8 @@ export interface NetworkBackend {
   listRequestSessions(): Promise<RequestSession[]>
   listGroups(): Promise<GroupRef[]>
   getGroupDoc(groupDid: string): Promise<GroupDocInfo>
-  requestJoin(groupDid: string, invite?: string): Promise<JoinOutcome>
+  /** `passphrase`: for a group that admits with one (`join_policy: passphrase`); the host checks it. */
+  requestJoin(groupDid: string, invite?: string, passphrase?: string): Promise<JoinOutcome>
   leaveGroup(groupDid: string): Promise<void>
   listGroupInvitations(): Promise<GroupInvitationItem[]>
   acceptGroupInvitation(invitation: GroupInvitationItem): Promise<JoinOutcome>

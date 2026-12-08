@@ -49,7 +49,7 @@ export function RelationSection({ entity, context }: { entity: Entity; context: 
         person={{ did: entity.id, name: entity.name, avatar: entity.avatar, kind: entity.type === 'agent' ? 'agent' : 'user' }}
         relation={relation}
         exclude={['remove_from_collection']}
-        onDone={() => { void store.ensureOwner(context, true) }}
+        onDone={(action, result) => { void (action === 'remove_contact' ? store.contactRemoved(context, entity.id, result?.deletedSessions === true) : store.ensureOwner(context, true)) }}
       />
     </div>
   )

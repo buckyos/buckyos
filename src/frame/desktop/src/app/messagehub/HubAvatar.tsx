@@ -1,12 +1,23 @@
 /* ── MessageHub avatars: the identity's own picture; without one a person's initial in their colour, other kinds their type's glyph ── */
 
+import { useContext, type ReactNode } from 'react'
 import { Bell, Bot, SlidersHorizontal, User, Users } from 'lucide-react'
+import { useI18n } from '../../i18n/provider'
 import { ObjectAvatar } from '../../presentation/ObjectIcon'
 import { presentUnresolvedDid } from '../../presentation/model'
 import { useDidPresentation } from '../../presentation/useDidPresentation'
 import type { MessageHubStore } from './store/types'
 import type { EntityType, MessageHubContext } from './types'
 import { senderTone } from '../../presentation/senderTone'
+import { HubProfileContext } from './hubProfile'
+
+/** An avatar that opens the DID's profile when MessageHub can show one; otherwise just the picture. */
+export function ProfileAvatarButton({ did, name, children }: { did: string; name: string; children: ReactNode }) {
+  const { t } = useI18n()
+  const { openProfile } = useContext(HubProfileContext)
+  if (!openProfile) return <>{children}</>
+  return <button type="button" className="relative z-[1] inline-flex shrink-0 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--cp-accent)]" onClick={(event) => { event.stopPropagation(); openProfile(did, name) }} aria-label={t('messagehub.message.openProfile', undefined, { name })} title={name} data-testid="avatar-profile" data-did={did}>{children}</button>
+}
 
 /** Kinds without a face keep one tone each; a person gets their own (`senderTone`). */
 const typeColors: Record<EntityType, string> = {
@@ -91,7 +102,7 @@ export function UnknownMemberAvatar({ did, type, name, size }: { did: string; ty
   return <HubAvatar type={type} name={name} did={did} avatar={presentation.icons[0]} size={size} />
 }
 
-/** A member row's picture: the owner's own, a contact's, or the member's DID document's. */
+/** A member row's picture (the owner's own, a contact's, or the member's DID document's); it opens that member's profile. */
 export function MemberAvatar({
   store,
   context,
@@ -105,11 +116,16 @@ export function MemberAvatar({
   name: string
   size?: number
 }) {
+  const { selfAvatar } = useContext(HubProfileContext)
   const entity = store.findEntity(context, did)
   const type = entity?.type ?? 'person'
-  return entity || did === context.ownerDid
-    ? <HubAvatar type={type} name={name} did={did} avatar={store.avatarOf(context, did)} size={size} />
-    : <UnknownMemberAvatar did={did} type={type} name={name} size={size} />
+  return <ProfileAvatarButton did={did} name={name}>
+    {did === context.ownerDid
+      ? <HubAvatar type={type} name={name} did={did} avatar={selfAvatar ?? store.avatarOf(context, did)} size={size} />
+      : entity
+        ? <HubAvatar type={type} name={name} did={did} avatar={store.avatarOf(context, did)} size={size} />
+        : <UnknownMemberAvatar did={did} type={type} name={name} size={size} />}
+  </ProfileAvatarButton>
 }
 
 /** A sender's own picture, else the initial of their name (an Agent: its glyph) on their colour. */
@@ -140,8 +156,9 @@ export function SenderAvatar({
   name: string
   size?: number
 }) {
+  const { selfAvatar } = useContext(HubProfileContext)
   const entity = store.findEntity(context, did)
   return entity || did === context.ownerDid
-    ? <SenderPicture did={did} type={entity?.type} name={name} avatar={store.avatarOf(context, did)} size={size} />
+    ? <SenderPicture did={did} type={entity?.type} name={name} avatar={did === context.ownerDid ? selfAvatar ?? store.avatarOf(context, did) : store.avatarOf(context, did)} size={size} />
     : <UnknownSenderPicture did={did} name={name} size={size} />
 }

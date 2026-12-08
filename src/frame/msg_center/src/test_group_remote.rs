@@ -2097,6 +2097,53 @@ async fn cross_zone_join_requests_follow_the_hosts_join_policy() {
 }
 
 #[tokio::test]
+async fn cross_zone_passphrase_join_is_checked_by_the_host_and_not_kept() {
+    let zones = two_zones().await;
+    let secret = "pass across zones";
+    rpc(
+        &zones.host,
+        &alice(),
+        "group.create",
+        json!({"idempotency_key":"create","configuration":{"membership":{"join_policy":"passphrase"}},
+               "join_passphrase":{"passphrase":secret}}),
+    )
+    .await
+    .unwrap();
+    let doc = rpc(&zones.local, &bob(), "group.get_doc", json!({})).await.unwrap();
+    assert_eq!(doc["doc"]["join_policy"], "passphrase");
+    for (given, reason) in [
+        (json!({}), "passphrase-required"),
+        (json!({"passphrase":"pass across"}), "passphrase-mismatch"),
+    ] {
+        assert!(matches!(
+            rpc(&zones.local, &bob(), "group.request_join", given).await,
+            Err(RPCErrors::NoPermission(r)) if r == reason
+        ));
+        assert!(zones
+            .local
+            .load_group_binding(&bob(), &group())
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(host_member_state(&zones, &bob()).await, None);
+    }
+    let joined = rpc(&zones.local, &bob(), "group.request_join", json!({"passphrase":secret}))
+        .await
+        .unwrap();
+    assert_eq!(joined["state"], "active");
+    assert_eq!(host_member_state(&zones, &bob()).await, Some(MemberStatus::Active));
+    let binding = zones
+        .local
+        .load_group_binding(&bob(), &group())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!serde_json::to_string(&binding).unwrap().contains(secret));
+    let host = zones.host.groups.load(&group()).await.unwrap().unwrap();
+    assert!(!serde_json::to_string(&host).unwrap().contains(secret));
+}
+
+#[tokio::test]
 async fn cross_zone_invite_link_join_survives_a_lost_reply_without_using_the_link_twice() {
     let mut zones = two_zones().await;
     create(&zones).await;

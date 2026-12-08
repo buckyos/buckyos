@@ -11,11 +11,10 @@ interface LocalRecord {
   drafts: Record<string, string>
   draftAttachments: Record<string, ComposerAttachmentInput[]>
   showActions: Record<string, boolean>
-  policies: Record<string, 'default' | 'allow' | 'deny'>
 }
 
 const DB_NAME = 'messagehub-local-v1'
-const RECORD_FIELDS = ['drafts', 'draftAttachments', 'showActions', 'policies'] as const
+const RECORD_FIELDS = ['drafts', 'draftAttachments', 'showActions'] as const
 
 function isLocalRecord(value: unknown): value is LocalRecord {
   if (!value || typeof value !== 'object') return false
@@ -54,7 +53,7 @@ export async function clearMessageHubLocalState(timeoutMs = 1_500): Promise<void
 
 export class LocalStateStore {
   private db?: IDBDatabase
-  private state: LocalRecord = { drafts: {}, draftAttachments: {}, showActions: {}, policies: {} }
+  private state: LocalRecord = { drafts: {}, draftAttachments: {}, showActions: {} }
   private stateVersion = 0
   private queue = Promise.resolve()
 
@@ -84,7 +83,7 @@ export class LocalStateStore {
 
   update(mutate: (next: LocalRecord) => void): Promise<void> {
     const result = this.queue.then(async () => {
-      const next: LocalRecord = { drafts: { ...this.state.drafts }, draftAttachments: { ...this.state.draftAttachments }, showActions: { ...this.state.showActions }, policies: { ...this.state.policies } }
+      const next: LocalRecord = { drafts: { ...this.state.drafts }, draftAttachments: { ...this.state.draftAttachments }, showActions: { ...this.state.showActions } }
       mutate(next)
       this.state = next
       this.stateVersion++

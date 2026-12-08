@@ -26,7 +26,7 @@ Deno.test('a peer uses their contact alias or their own sender name before falli
     box_kind: from === owner ? 'SENT' : 'INBOX', from, from_name: name, to: from === owner ? peer : owner,
   })
   const projectedName = (record: SessionSummary, knownContacts: Contact[]) => {
-    const view = projectOwner({ ownerDid: owner, summaries: [record], contacts: knownContacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+    const view = projectOwner({ ownerDid: owner, summaries: [record], contacts: knownContacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
     const id = view.sessions[0].entityId
     equal(view.names[id], view.entities.find(entity => entity.id === id)?.name)
     return view.names[id]
@@ -59,7 +59,7 @@ Deno.test('group history identifies a group already present in contacts without 
   const group = 'did:bns:team'
   const contact: Contact = { did: group, name: 'Team', source: 'shared', is_verified: true, access_level: 'allow', created_at: 1, updated_at: 1 }
   const inbound = summary('team-session', { box_kind: 'INBOX', from: 'did:bns:alice', to: owner, tags: [`group:${group}`], msg: chat('did:bns:alice', [group], 'hi', 10, { kind: 'group_msg' }) })
-  const projected = projectOwner({ ownerDid: owner, summaries: [inbound], contacts: [contact], agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [inbound], contacts: [contact], agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   equal(projected.entities[0].type, 'group')
   equal(projected.entities[0].name, 'Team')
   equal(projected.sessions[0].entityId, group)
@@ -69,7 +69,7 @@ Deno.test('tunnel endpoints canonicalize through contact bindings and keep a tun
   equal(parseTunnelDid(peerEndpoint), { accountId: '5397330802', accountType: 'user', tunnelInstanceId: 'tg-main-tunnel' })
   equal(canonicalizeDid(peerEndpoint, contacts), peerEndpoint)
   const tg = summary('tg:lzc_jarvis:5397330802', { box_kind: 'REQUEST_BOX', from: peerEndpoint, to: owner, msg: chat(peerEndpoint, [owner], 'hello', 20) }, { request_count: 1, last_activity_ms: 20 })
-  const projected = projectOwner({ ownerDid: owner, summaries: [tg], contacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [tg], contacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   const session = projected.sessions[0]
   equal(session.entityId, peerEndpoint)
   equal(session.binding.kind, 'tunnel')
@@ -90,7 +90,7 @@ Deno.test('zone agents, unassigned sessions and previews follow the data model r
   const dm = summary(`dm:${agent}`, { box_kind: 'INBOX', from: agent, to: owner, msg: chat(agent, [owner], 'line one\nline two', 30) }, { last_activity_ms: 30, unread_count: 2 })
   const orphan = summary('mystery', { box_kind: 'SENT', from: owner, to: 'did:bns:a', msg: chat(owner, ['did:bns:a', 'did:bns:b'], 'x', 12) })
   const empty = summary('uuid-2', null, { last_activity_ms: 0, state: { owner, session_id: 'uuid-2', lifecycle: 'active', registered: true, peer_did: agent, title: 'Plan', created_at_ms: 40, updated_at_ms: 40 } })
-  const projected = projectOwner({ ownerDid: owner, summaries: [dm, orphan, empty], contacts, agentDids: [agent], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [dm, orphan, empty], contacts, agentDids: [agent], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   const agentEntity = projected.entities.find(item => item.id === agent)!
   equal(agentEntity.type, 'agent')
   equal(agentEntity.unreadCount, 2)
@@ -149,7 +149,7 @@ Deno.test('attachment-only protocol objects survive timeline loading and session
   equal(summarizeMessage({ ...restored, content: { ...restored.content, format: 'image/png' } }, labels), '[Image] photo.png')
   equal(summarizeMessage({ ...restored, content: { ...restored.content, content: '  Caption\nmore text' } }, labels), 'Caption')
   equal(summarizeMessage({ ...restored, content: {} }, labels), '')
-  const projected = projectOwner({ ownerDid: owner, summaries: [summary('photo-session', { box_kind: 'SENT', from: owner, to: peerEndpoint, msg: restored })], contacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [summary('photo-session', { box_kind: 'SENT', from: owner, to: peerEndpoint, msg: restored })], contacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   equal(projected.sessions[0].lastMessage?.text, '[Attachment] photo.png')
 })
 
@@ -158,14 +158,14 @@ Deno.test('web DID zone users are people and unknown local DIDs do not become ag
   const unknown = 'did:web:unregistered.test.buckyos.io'
   const agent = 'did:web:jarvis.test.buckyos.io'
   const userContact: Contact = { ...contacts[1], did: lucy, name: 'Lucy' }
-  const projected = projectOwner({ ownerDid: owner, summaries: [summary('unknown-session', { box_kind: 'SENT', from: owner, to: unknown, msg: chat(owner, [unknown], 'hi', 1) })], contacts: [...contacts, userContact], agentDids: [agent], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [summary('unknown-session', { box_kind: 'SENT', from: owner, to: unknown, msg: chat(owner, [unknown], 'hi', 1) })], contacts: [...contacts, userContact], agentDids: [agent], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   const entity = projected.entities.find(item => item.id === lucy)!
   equal(entity.type, 'person')
   equal(entity.domain, 'managed')
-  equal(creationReason({ viewerDid: owner, ownerDid: owner, mode: 'self' }, entity, 'default', { kind: 'native', targetDid: lucy }), undefined)
+  equal(creationReason({ viewerDid: owner, ownerDid: owner, mode: 'self' }, entity, { kind: 'native', targetDid: lucy }), undefined)
   equal(projected.entities.find(item => item.id === agent)?.type, 'agent')
   equal(projected.entities.find(item => item.id === unknown)?.type, 'person')
-  const own = projectOwner({ ownerDid: lucy, summaries: [], contacts: [userContact], agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const own = projectOwner({ ownerDid: lucy, summaries: [], contacts: [userContact], agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   equal(own.entities.some(item => item.id === lucy), false)
 })
 
@@ -174,7 +174,7 @@ Deno.test('registered tunnel bindings on canonical agent DIDs cannot become nati
   const binding = { kind: 'tunnel', tunnelInstanceId: 'tg-main-tunnel', endpointDid: peerEndpoint, connectionName: 'Telegram', connected: true, canSend: true }
   const registered = summary('registered-tunnel', null, { last_activity_ms: 20, state: { owner, session_id: 'registered-tunnel', lifecycle: 'active', registered: true, peer_did: agent, binding, created_at_ms: 20, updated_at_ms: 20 } })
   const native = summary(`dm:${agent}`, { box_kind: 'INBOX', from: agent, to: owner, msg: chat(agent, [owner], 'hi', 10) })
-  const projected = projectOwner({ ownerDid: owner, summaries: [registered, native], contacts, agentDids: [agent], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [registered, native], contacts, agentDids: [agent], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   equal(projected.sessions[0].binding.kind, 'tunnel')
   equal(selectDefaultSession(projected.entityById.get(agent)!, projected.sessions)?.id, `dm:${agent}`)
 })
@@ -189,7 +189,7 @@ Deno.test('self-host group sessions project to one group entity named after the 
   const main = summary(group, { box_kind: 'INBOX', from: group, to: group, tags: [`group:${group}`], msg: { from: group, to: [group], kind: 'event', created_at_ms: 5, content: { content: 'entity.group_created', machine: { intent: 'buckyos.action_log', data: { schema_version: 1, action: 'entity.group_created' } } } } }, { state: state(group) })
   const topic = summary(named, null, { state: state(named), last_activity_ms: 4 })
   const untitled = summary(groupSessionKey(group, 'later'), null, { state: state(groupSessionKey(group, 'later')), last_activity_ms: 3 })
-  const projected = projectOwner({ ownerDid: owner, summaries: [main, topic, untitled], contacts, agentDids: [], personalTitles: {}, groups: { [group]: { name: 'Hiking' }, 'did:web:g2.test.buckyos.io': { name: 'Empty' } }, groupSessionTitles: { [named]: 'Design' }, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [main, topic, untitled], contacts, agentDids: [], personalTitles: {}, groups: { [group]: { name: 'Hiking' }, 'did:web:g2.test.buckyos.io': { name: 'Empty' } }, groupSessionTitles: { [named]: 'Design' }, labels })
   const entity = projected.entityById.get(group)!
   equal([entity.type, entity.name, entity.domain, entity.sessionCount], ['group', 'Hiking', 'managed', 3])
   equal(projected.sessions.map(session => [session.id, session.entityId, session.binding, session.shared.title || session.title]), [[group, group, { kind: 'native', targetDid: group }, 'Group chat'], [named, group, { kind: 'native', targetDid: group }, 'Design'], [groupSessionKey(group, 'later'), group, { kind: 'native', targetDid: group }, 'Untitled']])
@@ -213,7 +213,7 @@ Deno.test('root and the logged-in account stay out of the entity list but their 
   equal(isHiddenAccount({ did: 'did:msgtunnel:1.user.tg', name: 'root' }, owner, hidden), false)
   equal(isHiddenAccount({ did: 'did:bns:root.zone.example' }, owner), true)
   const rootDm = summary('maintenance', { box_kind: 'INBOX', from: 'did:bns:root', to: owner, msg: chat('did:bns:root', [owner], 'maintenance', 10) })
-  const projected = projectOwner({ ownerDid: owner, summaries: [rootDm], contacts: all, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels, hiddenAccounts: hidden })
+  const projected = projectOwner({ ownerDid: owner, summaries: [rootDm], contacts: all, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels, hiddenAccounts: hidden })
   equal(projected.entities.map(entity => entity.id), ['did:bns:alice'])
   equal(projected.entityById.get('did:bns:root')?.sessionCount, 1)
   equal(projected.sessionsByEntity.get('did:bns:root')?.map(session => session.id), ['maintenance'])
@@ -227,7 +227,7 @@ Deno.test('contact pictures project onto entities and the owner, unloadable ones
     { did: bob, name: 'Bob', avatar: 'data:image/jpeg;base64,BOB', source: 'shared', is_verified: true, bindings: [], access_level: 'allow', tags: ['zone_user'], created_at: 1, updated_at: 1 } as unknown as Contact,
     { did: carol, name: 'Carol', avatar: 'javascript:alert(1)', source: 'shared', is_verified: true, bindings: [], access_level: 'allow', tags: ['zone_user'], created_at: 1, updated_at: 1 } as unknown as Contact,
   ]
-  const projected = projectOwner({ ownerDid: owner, summaries: [], contacts: people, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels })
+  const projected = projectOwner({ ownerDid: owner, summaries: [], contacts: people, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels })
   equal(projected.entityById.get(bob)?.avatar, 'data:image/jpeg;base64,BOB')
   equal(projected.entityById.get(carol)?.avatar, undefined)
   equal(projected.avatars[owner], 'data:image/png;base64,OWN')
@@ -237,10 +237,10 @@ Deno.test('contact pictures project onto entities and the owner, unloadable ones
 Deno.test('peers opened without a conversation are listed as native entities; contacts and tunnels keep their own projection', () => {
   const nora = 'did:web:nora.example.com'
   const bot = 'did:web:bot.example.com'
-  const projected = projectOwner({ ownerDid: owner, summaries: [], contacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, policies: {}, labels, peers: [{ did: nora, name: 'Nora' }, { did: bot, type: 'agent' }, { did: peerEndpoint, name: 'Ignored' }, { did: owner }] })
+  const projected = projectOwner({ ownerDid: owner, summaries: [], contacts, agentDids: [], personalTitles: {}, groups: {}, groupSessionTitles: {}, labels, peers: [{ did: nora, name: 'Nora' }, { did: bot, type: 'agent' }, { did: peerEndpoint, name: 'Ignored' }, { did: owner }] })
   const person = projected.entities.find(item => item.id === nora)!
   equal([person.type, person.name, person.domain], ['person', 'Nora', 'managed'])
-  equal(creationReason({ viewerDid: owner, ownerDid: owner, mode: 'self' }, person, 'default', { kind: 'native', targetDid: nora }), undefined)
+  equal(creationReason({ viewerDid: owner, ownerDid: owner, mode: 'self' }, person, { kind: 'native', targetDid: nora }), undefined)
   equal(projected.entities.find(item => item.id === bot)?.type, 'agent')
   equal(projected.entities.find(item => item.id === peerEndpoint)?.name, 'zzcc ll')
   equal(projected.entities.some(item => item.id === owner), false)

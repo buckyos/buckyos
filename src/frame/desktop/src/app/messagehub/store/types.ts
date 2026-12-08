@@ -7,7 +7,7 @@ import type { ConversationMessageReader } from '../../../components/conversation
 import type { MessageObject } from '../../../components/conversation/model/msgobj'
 import type { createSessionSchema } from '../sessionModel'
 import type { createGroupSchema } from '../groupModel'
-import type { CreationPolicy, Entity, EntityDetail, GroupInfo, GroupInvitation, GroupProfileInput, GroupInvitationView, GroupSessionInfo, GroupSessionParticipants, MessageHubContext, ReadReceipt, RuntimeState, Session, SessionAccess, SessionBinding, SessionPreferences } from '../types'
+import type { Entity, EntityDetail, GroupInfo, GroupInvitation, GroupProfileInput, GroupInvitationView, GroupSessionInfo, GroupSessionParticipants, MessageHubContext, ReadReceipt, RuntimeState, Session, SessionAccess, SessionBinding, SessionPreferences } from '../types'
 
 export interface ConnectionChoice {
   id: string
@@ -71,6 +71,11 @@ export interface MessageHubStore {
    * app) as a person or Agent entity, so a conversation with it can open; it stays once a session exists.
    */
   addPeer(context: MessageHubContext, did: string, info?: { name?: string; type?: 'person' | 'agent' }): void
+  /**
+   * A contact was deleted elsewhere (My Network actions). With `deletedSessions` its conversations
+   * went too: it leaves the entity list at once, without waiting for the next poll.
+   */
+  contactRemoved(context: MessageHubContext, did: string, deletedSessions: boolean): Promise<void>
   sessions(context: MessageHubContext, entityId?: string, lifecycle?: Session['lifecycle']): Session[]
   /** Where the entity's main entry leads. An Agent's is its stored default, as far as it is known here: null otherwise. */
   defaultSession(context: MessageHubContext, entityId: string): Session | null
@@ -102,8 +107,6 @@ export interface MessageHubStore {
   attachments(context: MessageHubContext, sessionId: string): ComposerAttachmentInput[]
   saveDraft(context: MessageHubContext, sessionId: string, value: string): Promise<void>
   saveAttachments(context: MessageHubContext, sessionId: string, attachments: ComposerAttachmentInput[]): Promise<void>
-  policy(context: MessageHubContext, entityId: string): CreationPolicy
-  setPolicy(context: MessageHubContext, entityId: string, policy: CreationPolicy): Promise<void>
   /** A session created for an entity that is muted as a whole (every session of it is) starts muted. */
   create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>): Promise<Session>
   manage(context: MessageHubContext, sessionId: string, action: ManageAction): Promise<void>
@@ -139,6 +142,8 @@ export interface MessageHubStore {
   ensureGroup(context: MessageHubContext, groupDid: string, refresh?: boolean): Promise<void>
   /** Creates the group and invites the members; resolves to the group DID (its entity id). */
   createGroup(context: MessageHubContext, input: z.infer<typeof createGroupSchema>): Promise<string>
+  /** The full DID a short group id becomes in this Zone and whether it is free (`invalid-group-id` when it breaks the rule). */
+  checkGroupId(context: MessageHubContext, groupId: string): Promise<{ did: string; available: boolean }>
   /** `group.apply_config` on `profile` (and `default_session.history_before_join` when given) with the group's current revision. */
   updateGroupProfile(context: MessageHubContext, groupDid: string, profile: GroupProfileInput): Promise<void>
   /** Invites each DID; resolves to the DIDs whose invitation failed, with the reason. */

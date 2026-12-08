@@ -150,6 +150,8 @@ impl MessageCenter {
                 if self.is_local_recipient(&owner) {
                     self.settle_friendship(&owner, &did, true).await?;
                 }
+                // Before the aliases go with the contact: its old requests are answered.
+                self.settle_peer_requests(&owner, &did).await?;
                 let removed = self.contact_mgr.remove_contact(did, Some(owner)).await?;
                 Ok(json!({"removed": true, "did": removed.did}))
             }

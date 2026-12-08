@@ -1,6 +1,6 @@
 import { useMessageHubClock } from './store'
 import { relativeActivity } from '../../components/conversation/model/activity'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import {
   ArrowLeft,
   BellOff,
@@ -19,7 +19,9 @@ import type {
   EntityFilter,
   EntityType,
 } from './types'
-import { HubAvatar } from './HubAvatar'
+import { HubAvatar, ProfileAvatarButton } from './HubAvatar'
+import { HubProfileContext } from './hubProfile'
+import { UNASSIGNED_ENTITY_ID } from '../../shared/messagehub/projection.ts'
 import { EntityListHeader, type HeaderMenuItem, type HubIdentity } from './EntityListHeader'
 import { hubButtonClass } from '../../components/conversation/DialogFocus'
 import { INSET_TOP, useHubWindowMenu, useInsetBottom } from './phoneChrome'
@@ -354,6 +356,34 @@ function TopLevelEntityItem({
 }) {
   const canOpenChildren = hasInlineChildren(entity) || hasDrilldownChildren(entity)
   const usesIconTrigger = canOpenChildren && childNavigationTrigger === 'icon'
+  // The avatar is the entity's profile; the rest of the row still opens its conversation.
+  const { openProfile } = useContext(HubProfileContext)
+  const hasProfile = !!openProfile && !entity.systemNotify && entity.id !== UNASSIGNED_ENTITY_ID
+
+  if (!usesIconTrigger && hasProfile) {
+    return (
+      <div
+        className="relative flex w-full items-center gap-2.5 px-3 py-2.5 transition-colors"
+        style={{
+          background: isSelected
+            ? 'color-mix(in srgb, var(--cp-accent) 14%, transparent)'
+            : 'transparent',
+        }}
+      >
+        {hasInlineChildren(entity) ? <InlineExpandIndicator isExpanded={isExpanded} /> : null}
+        <ProfileAvatarButton did={entity.id} name={entity.name}>
+          <EntityAvatar entity={entity} />
+        </ProfileAvatarButton>
+        <button
+          type="button"
+          onClick={onSelect}
+          className="min-w-0 flex-1 text-left before:absolute before:inset-0 before:content-['']"
+        >
+          <EntityRowBody entity={entity} />
+        </button>
+      </div>
+    )
+  }
 
   if (!usesIconTrigger) {
     return (

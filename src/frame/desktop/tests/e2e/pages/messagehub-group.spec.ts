@@ -36,7 +36,8 @@ test('a group is created from picked contacts and opens on its own conversation'
   await expect(dialog).toHaveCount(0)
 
   const groupDid = await page.evaluate(context => window.__messageHubMock.entities(context).find(entity => entity.name === 'Launch crew')?.id, OWN)
-  expect(groupDid).toMatch(/^did:buckyos:group:/)
+  // The short DID the name suggested (messagehub-ux-todo §2).
+  expect(groupDid).toBe('did:web:launch-crew.zone.example')
   await expect(page.getByRole('button', { name: 'Entity details: Launch crew' }).last()).toBeVisible()
   await expect(page.getByTestId('action-message')).toHaveText(['You created the group', 'You invited Alice Chen', 'You invited Bob Zhang'])
 
@@ -227,7 +228,7 @@ test('Join group in the + menu previews the group; an unknown token is rejected,
   await page.getByTestId('hub-create-menu').click()
   await page.getByTestId('join-group').click()
   const dialog = page.getByRole('dialog', { name: 'Join Group' })
-  const input = dialog.getByLabel('Group DID or invite link')
+  const input = dialog.getByLabel('Group name, domain, DID or invite link')
   await input.fill(`${BOOK}?invite=nope`)
   await dialog.getByRole('button', { name: 'Find', exact: true }).click()
   await expect(dialog.getByTestId('join-group-preview')).toContainText('Book Club')
@@ -418,8 +419,10 @@ test('the participants of a named group session are listed and can be removed', 
   await expect(participants.locator('li').first()).toContainText('Owner')
   await expect(participants.locator('li[data-kind="guest"]')).toContainText('Guest')
   // Neither the owner nor the viewer is offered for removal.
-  await expect(participants.locator('li[data-member-did="did:buckyos:person:alice"]').getByRole('button')).toHaveCount(0)
-  await expect(participants.locator(`li[data-member-did="${SELF}"]`).getByRole('button')).toHaveCount(0)
+  await expect(participants.locator('li[data-member-did="did:buckyos:person:alice"]').getByRole('button', { name: /^Remove from session/ })).toHaveCount(0)
+  await expect(participants.locator(`li[data-member-did="${SELF}"]`).getByRole('button', { name: /^Remove from session/ })).toHaveCount(0)
+  // The picture of each participant is their profile (buckyos messagehub-ux-todo §4).
+  await expect(participants.locator('li[data-member-did="did:buckyos:person:alice"]').getByTestId('avatar-profile')).toHaveAccessibleName(/^Profile of /)
   await page.screenshot({ path: 'test-results/messagehub-session-participants.png' })
 
   await participants.getByRole('button', { name: 'Remove from session: Bob Zhang' }).click()

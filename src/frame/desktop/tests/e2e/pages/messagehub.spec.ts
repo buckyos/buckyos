@@ -412,23 +412,20 @@ test('failed creation and deletion retain input, selection and data, and block d
   await expect(dialog).toHaveCount(0)
 })
 
-test('tunnel writing, explicit creation policy, connection limits and binding isolation', async ({ page }) => {
+test('tunnel writing, creation by the tunnel\'s own capability, connection limits and binding isolation', async ({ page }) => {
   await openHub(page, ALICE)
-  const restoreList = await openNewSession(page)
-  // The native connection is the default; a tunnel needs the entity's explicit policy.
-  await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Connection', exact: true })).toHaveValue('native')
-  await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Connection', exact: true }).locator('option:checked')).toHaveText('Named Message Protocol')
-  await page.getByRole('dialog').getByRole('combobox', { name: 'Connection', exact: true }).selectOption('telegram-work')
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
-  await restoreList()
+  // Whether a tunnel takes manual sessions is its capability, shown read-only (messagehub-ux-todo §5).
   await page.getByRole('button', { name: 'Entity details: Alice Chen' }).click()
-  await page.getByLabel('Allow manual sessions with this entity').selectOption('allow')
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  const tunnels = page.getByTestId('entity-tunnels')
+  await expect(tunnels.locator('[data-tunnel="telegram-work"]')).toHaveAttribute('data-manual-sessions', 'yes')
+  await expect(tunnels.locator('[data-tunnel="telegram-personal"]')).toHaveAttribute('data-manual-sessions', 'no')
+  await expect(page.getByLabel('Allow manual sessions with this entity')).toHaveCount(0)
   await page.getByRole('button', { name: 'Close', exact: true }).last().click()
   const restoreAgain = await openNewSession(page)
   const dialog = page.getByRole('dialog')
+  // The native connection is the default.
   await expect(dialog.getByRole('combobox', { name: 'Connection', exact: true })).toHaveValue('native')
+  await expect(dialog.getByRole('combobox', { name: 'Connection', exact: true }).locator('option:checked')).toHaveText('Named Message Protocol')
   await dialog.getByRole('combobox', { name: 'Connection', exact: true }).selectOption('telegram-personal')
   await expect(dialog.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
   await dialog.getByRole('combobox', { name: 'Connection', exact: true }).selectOption('telegram-work')

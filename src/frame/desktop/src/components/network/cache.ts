@@ -170,7 +170,7 @@ export const networkCache = new NetworkCache()
 export const networkActions = {
   saveContact: (did: string, name?: string) => networkCache.run(backend => backend.saveContact(did, name), ['contacts']),
   updateTags: (did: string, change: { add?: string[]; remove?: string[] }) => networkCache.run(backend => backend.updateTags(did, change), ['contacts']),
-  removeContact: (did: string) => networkCache.run(backend => backend.removeContact(did), ['contacts']),
+  removeContact: (did: string, options?: { deleteSessions?: boolean }) => networkCache.run(backend => backend.removeContact(did, options), ['contacts']),
   blockContact: (did: string) => networkCache.run(backend => backend.blockContact(did), ['contacts', 'requests']),
   unblockContact: (did: string) => networkCache.run(backend => backend.unblockContact(did), ['contacts']),
   allowMessages: (did: string, name?: string) => networkCache.run(backend => backend.allowMessages(did, name), ['contacts']),
@@ -179,7 +179,7 @@ export const networkActions = {
   cancelFriendRequest: (requestId: string) => networkCache.run(backend => backend.cancelFriendRequest(requestId), ['contacts', 'requests']),
   removeFriend: (did: string, notify: boolean) => networkCache.run(backend => backend.removeFriend(did, notify), ['contacts', 'requests']),
   getGroupDoc: (groupDid: string) => networkCache.run(backend => backend.getGroupDoc(groupDid), []),
-  requestJoin: (groupDid: string, invite?: string) => networkCache.run(backend => backend.requestJoin(groupDid, invite), ['groups']),
+  requestJoin: (groupDid: string, invite?: string, passphrase?: string) => networkCache.run(backend => backend.requestJoin(groupDid, invite, passphrase), ['groups']),
   leaveGroup: (groupDid: string) => networkCache.run(backend => backend.leaveGroup(groupDid), ['groups']),
   acceptGroupInvitation: (invitation: GroupInvitationItem) => networkCache.run(backend => backend.acceptGroupInvitation(invitation), ['groups', 'mailbox']),
   dismissGroupInvitation: (invitation: GroupInvitationItem) => networkCache.run(backend => backend.dismissGroupInvitation(invitation), ['mailbox']),

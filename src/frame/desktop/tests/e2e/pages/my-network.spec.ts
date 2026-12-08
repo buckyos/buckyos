@@ -40,7 +40,7 @@ async function openJoinGroup(win: Locator) {
 }
 
 async function previewGroup(dialog: Locator, input: string) {
-  await dialog.getByLabel('Group DID or invite link').fill(input)
+  await dialog.getByLabel('Group name, domain, DID or invite link').fill(input)
   await dialog.getByRole('button', { name: 'Find', exact: true }).click()
   await expect(dialog.getByTestId('join-group-preview')).toBeVisible()
 }
@@ -188,6 +188,84 @@ test.describe('My Network', () => {
     expect(errors).toEqual([])
   })
 
+  test('add friend by name or domain: the picked one of two similar people is the one asked; a domain is its did:web', async ({ page }) => {
+    const errors = trackConsole(page)
+    const win = await openMyNetwork(page)
+    const dialog = await openAddFriend(win)
+
+    // Two people of this Zone not yet added match a partial name; each row shows its DID.
+    await dialog.getByLabel('Find people').fill('dav')
+    const rows = dialog.getByTestId('find-people-result')
+    await expect(rows.filter({ hasText: 'did:bns:dave' })).toHaveCount(1)
+    await expect(rows.filter({ hasText: 'did:bns:davis' })).toHaveCount(1)
+    await rows.filter({ hasText: 'did:bns:davis' }).getByRole('button', { name: 'View', exact: true }).click()
+    await expect(dialog.getByTestId('network-profile-card')).toContainText('did:bns:davis')
+    await dialog.getByTestId('add-friend-send').click()
+    await expect(dialog.getByTestId('add-friend-outcome-text')).toContainText('Davis is in your Zone')
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click()
+    await expect(win.getByTestId('contact-detail')).toHaveAttribute('data-did', 'did:bns:davis')
+
+    // A bare domain and the full DID find the same person.
+    const again = await openAddFriend(win)
+    for (const input of ['sam.example.org', 'did:web:sam.example.org']) {
+      await again.getByLabel('Find people').fill(input)
+      await expect(again.getByTestId('find-people-result')).toHaveCount(1)
+      await expect(again.getByTestId('find-people-result')).toContainText('Sam')
+      await expect(again.getByTestId('find-people-result')).toContainText('did:web:sam.example.org')
+    }
+    expect(errors).toEqual([])
+  })
+
+  test('join group by name: similar groups are listed with their DIDs, the picked one is joined with its passphrase', async ({ page }) => {
+    const errors = trackConsole(page)
+    const win = await openMyNetwork(page)
+    const dialog = await openJoinGroup(win)
+    const input = dialog.getByLabel('Group name, domain, DID or invite link')
+
+    // A partial name lists every group of this Zone it matches, each with its DID.
+    await input.fill('readi')
+    await dialog.getByRole('button', { name: 'Find', exact: true }).click()
+    const candidates = dialog.getByTestId('join-group-candidate')
+    await expect(candidates).toHaveCount(2)
+    await expect(candidates.filter({ hasText: 'did:bns:reading-club' })).toContainText('Reading Club')
+    await expect(candidates.filter({ hasText: 'did:bns:reading-circle' })).toContainText('Reading Circle')
+    await page.screenshot({ path: 'test-results/my-network-join-candidates.png' })
+
+    // The second one is the one previewed and asked: its passphrase expired, so it refuses.
+    await candidates.filter({ hasText: 'did:bns:reading-circle' }).getByRole('button').first().click()
+    const preview = dialog.getByTestId('join-group-preview')
+    await expect(preview).toContainText('did:bns:reading-circle')
+    await expect(preview).toContainText('Join with a passphrase')
+    await dialog.getByTestId('join-group-passphrase').fill('verse')
+    await dialog.getByTestId('join-group-submit').click()
+    await expect(dialog.getByTestId('join-group-error')).toContainText('expired')
+
+    // Back to the list: the other one, empty and wrong passphrases are refused, the right one admits.
+    await dialog.getByRole('button', { name: 'Back', exact: true }).click()
+    await candidates.filter({ hasText: 'did:bns:reading-club' }).getByRole('button').first().click()
+    await expect(preview).toContainText('did:bns:reading-club')
+    await dialog.getByTestId('join-group-submit').click()
+    await expect(dialog.getByTestId('join-group-error')).toContainText('Enter the group’s passphrase')
+    await dialog.getByTestId('join-group-passphrase').fill('wrong')
+    await dialog.getByTestId('join-group-submit').click()
+    await expect(dialog.getByTestId('join-group-error')).toContainText('passphrase is wrong')
+    await dialog.getByTestId('join-group-passphrase').fill('pages-2026')
+    await dialog.getByTestId('join-group-submit').click()
+    await expect(dialog.getByTestId('join-group-outcome')).toHaveAttribute('data-outcome', 'active')
+    await dialog.getByRole('button', { name: 'Done', exact: true }).click()
+
+    // A full DID goes straight to its group; a name that matches nothing is an empty result.
+    const again = await openJoinGroup(win)
+    await again.getByLabel('Group name, domain, DID or invite link').fill('did:bns:reading-circle')
+    await again.getByRole('button', { name: 'Find', exact: true }).click()
+    await expect(again.getByTestId('join-group-preview')).toContainText('did:bns:reading-circle')
+    await again.getByLabel('Group name, domain, DID or invite link').fill('no such group here')
+    await again.getByRole('button', { name: 'Find', exact: true }).click()
+    await expect(again.getByTestId('join-group-lookup-error')).toHaveText('No group matches.')
+    await expect(again.getByTestId('join-group-candidate')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+
   test('join group: joined, pending approval, invite required and another Zone\'s group', async ({ page }) => {
     const errors = trackConsole(page)
     const win = await openMyNetwork(page)
@@ -313,7 +391,8 @@ test.describe('My Network', () => {
     await win.getByTestId('relation-actions').getByRole('button', { name: 'Delete contact' }).click()
     let confirm = win.getByRole('dialog', { name: 'Delete Heidi from contacts?' })
     await expect(confirm.getByTestId('network-confirm')).toHaveAttribute('data-strength', 'explicit')
-    await expect(confirm).toContainText('Message history is kept')
+    await expect(confirm).toContainText('kept unless you delete them below')
+    await expect(confirm.getByLabel('Also delete my conversations with this contact')).not.toBeChecked()
     await confirm.getByTestId('network-confirm-submit').click()
     await expect(win.getByRole('button', { name: 'Heidi', exact: true })).toHaveCount(0)
     await expect(win.getByTestId('my-network-person')).toHaveCount(11)

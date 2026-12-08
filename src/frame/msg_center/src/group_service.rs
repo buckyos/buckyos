@@ -31,6 +31,18 @@ fn optional<T: serde::de::DeserializeOwned>(v: &Value, k: &str) -> Result<Option
         .transpose()
         .map_err(|e| invalid(format!("{k}:{e}")))
 }
+/// A request as it may be saved for idempotency: without a join passphrase
+/// (`passphrase` of a join, `join_passphrase.passphrase` of a create).
+fn without_passphrase(p: &Value) -> Value {
+    let mut p = p.clone();
+    if let Some(map) = p.as_object_mut() {
+        map.remove("passphrase");
+        if let Some(created) = map.get_mut("join_passphrase").and_then(Value::as_object_mut) {
+            created.remove("passphrase");
+        }
+    }
+    p
+}
 fn encoded<T: serde::Serialize>(v: T) -> Result<Value> {
     serde_json::to_value(v).map_err(db_error)
 }
@@ -434,6 +446,11 @@ impl MessageCenter {
                 .await?;
             return self.create_group(&actor, p).await;
         }
+        if method == "group.check_id" {
+            self.authorize_resource(&ctx, "obj://msg-center/group", "create")
+                .await?;
+            return self.check_group_id(&p).await;
+        }
         if method == "group.list_by_member" {
             let mut groups = vec![];
             let mut invitations = vec![];
@@ -659,7 +676,7 @@ impl MessageCenter {
                     .get(&format!("{}|{}|{}", actor.did.to_string(), method, key))
                     .cloned()
             }) {
-                if saved.request != p {
+                if saved.request != without_passphrase(&p) {
                     return Err(invalid("idempotency-key-reused"));
                 }
                 return Ok(saved.result);
@@ -709,8 +726,9 @@ impl MessageCenter {
             .as_ref()
             .filter(|_| method != "group.accept_invitation")
             .map(|key| format!("{}|{}|{}", authenticated_did.to_string(), method, key));
+        let stored_request = without_passphrase(&p);
         if let Some(saved) = op_key.as_ref().and_then(|k| tx.state.operations.get(k)) {
-            if saved.request != p {
+            if saved.request != stored_request {
                 return Err(invalid("idempotency-key-reused"));
             }
             return Ok(saved.result.clone());
@@ -724,7 +742,7 @@ impl MessageCenter {
             tx.state.operations.insert(
                 k,
                 SavedOperation {
-                    request: p,
+                    request: stored_request,
                     result: result.clone(),
                 },
             );
@@ -927,11 +945,41 @@ impl MessageCenter {
         })
     }
 
+    /// The Zone new groups are hosted in; their DIDs are its child names.
+    fn group_host_zone(&self) -> Result<DID> {
+        match get_buckyos_api_runtime() {
+            Ok(r) => Ok(r.zone_id.clone()),
+            Err(_) => self
+                .cyfs_dispatch
+                .read()
+                .unwrap()
+                .target_zone
+                .as_ref()
+                .map(|s| DID::new("web", s))
+                .ok_or_else(|| invalid("host-zone-unavailable")),
+        }
+    }
+
+    /// `group.check_id`: the DID a short id would give a new group here and
+    /// whether it is still free (the create form previews it while typing).
+    async fn check_group_id(&self, p: &Value) -> Result<Value> {
+        let id: String = field(p, "group_id")?;
+        name_lib::validate_zone_child_label(&id).map_err(|_| invalid("invalid-group-id"))?;
+        let did = name_lib::zone_child_did(&self.group_host_zone()?, &id)
+            .map_err(|_| invalid("invalid-group-id"))?;
+        let taken = self.groups.load(&did).await?.is_some();
+        Ok(json!({"group_id":id,"group_did":did,"available":!taken}))
+    }
+
     async fn create_group(&self, a: &GroupActor, p: Value) -> Result<Value> {
         let key: String = field(&p, "idempotency_key")?;
         if key.is_empty() {
             return Err(invalid("idempotency-key-required"));
         }
+        // The passphrase itself is neither stored nor compared: the saved
+        // request keeps only its expiry.
+        let passphrase = optional::<Value>(&p, "join_passphrase")?;
+        let stored_request = without_passphrase(&p);
         let mut tx = self.groups.db.pool().begin().await.map_err(db_error)?;
         sqlx::query("UPDATE group_locks SET schema_version=schema_version WHERE lock_key='create'")
             .execute(&mut *tx)
@@ -947,26 +995,16 @@ impl MessageCenter {
         {
             use sqlx::Row;
             let request: String = r.try_get("request_json").map_err(db_error)?;
-            if serde_json::from_str::<Value>(&request).map_err(db_error)? != p {
+            if serde_json::from_str::<Value>(&request).map_err(db_error)? != stored_request {
                 return Err(invalid("idempotency-key-reused"));
             }
             let result: String = r.try_get("result_json").map_err(db_error)?;
             return serde_json::from_str(&result).map_err(db_error);
         }
-        let host = match get_buckyos_api_runtime() {
-            Ok(r) => r.zone_id.clone(),
-            Err(_) => self
-                .cyfs_dispatch
-                .read()
-                .unwrap()
-                .target_zone
-                .as_ref()
-                .map(|s| DID::new("web", s))
-                .ok_or_else(|| invalid("host-zone-unavailable"))?,
-        };
+        let host = self.group_host_zone()?;
         let chosen = optional::<String>(&p, "group_id")?;
         if let Some(id) = &chosen {
-            name_lib::validate_zone_child_label(id).map_err(invalid)?;
+            name_lib::validate_zone_child_label(id).map_err(|_| invalid("invalid-group-id"))?;
         }
         let did = match optional::<DID>(&p, "group_did")? {
             Some(did) => did,
@@ -1015,6 +1053,16 @@ impl MessageCenter {
             serde_json::from_value(config).map_err(|e| invalid(e.to_string()))?;
         c.revision = revision();
         c.validate(&host)?;
+        let join_passphrase = match (c.membership.join_policy == PASSPHRASE_JOIN_POLICY, passphrase) {
+            (true, Some(value)) => Some(JoinPassphrase::new(
+                &field::<String>(&value, "passphrase")?,
+                optional::<u64>(&value, "expires_at_ms")?,
+                Self::now_ms(),
+            )?),
+            (true, None) => return Err(invalid("passphrase-required")),
+            (false, Some(_)) => return Err(invalid("passphrase-requires-passphrase-policy")),
+            (false, None) => None,
+        };
         // Persist the fully populated form: a later partial patch of a map
         // such as `roles` must not wipe the defaults of the other keys.
         let config = encoded(&c)?;
@@ -1051,6 +1099,7 @@ impl MessageCenter {
             rates: BTreeMap::new(),
             audit: vec![],
             tombstone_readers: BTreeSet::new(),
+            join_passphrase,
         };
         state.check_client(a)?;
         state.members.insert(
@@ -1102,7 +1151,7 @@ impl MessageCenter {
         sqlx::query(&sql)
             .bind(a.did.to_string())
             .bind(key)
-            .bind(p.to_string())
+            .bind(stored_request.to_string())
             .bind(result.to_string())
             .execute(&mut *tx.tx)
             .await
@@ -1842,6 +1891,7 @@ impl MessageCenter {
         tx: &mut GroupTransaction<'_>,
         a: &GroupActor,
         invite: Option<String>,
+        passphrase: Option<String>,
     ) -> Result<Value> {
         if tx.state.blocked(&a.did) {
             return Err(denied("blocked"));
@@ -1875,6 +1925,14 @@ impl MessageCenter {
             link.require_approval
         } else if c.membership.join_policy == "invite_only" {
             return Err(denied("invite-required"));
+        } else if c.membership.join_policy == PASSPHRASE_JOIN_POLICY {
+            // A right passphrase admits at once; there is nobody to approve.
+            tx.state
+                .join_passphrase
+                .as_ref()
+                .ok_or_else(|| denied("invite-required"))?
+                .check(passphrase.as_deref(), Self::now_ms())?;
+            false
         } else {
             c.membership.join_policy != "open"
         };
@@ -2127,6 +2185,11 @@ impl MessageCenter {
                 let mut c = tx.state.config()?;
                 c.revision = revision();
                 c.validate(&tx.state.host)?;
+                if c.membership.join_policy == PASSPHRASE_JOIN_POLICY
+                    && tx.state.join_passphrase.is_none()
+                {
+                    return Err(invalid("passphrase-required"));
+                }
                 tx.state.validate_config_refs(&c)?;
                 for r in tx
                     .state
@@ -2450,7 +2513,10 @@ impl MessageCenter {
                 let id: String = field(p, "invitation_id")?;
                 self.accept_group_invitation(tx, a, &id, false).await
             }
-            "group.request_join" => self.request_group_join(tx, a, optional(p, "invite")?).await,
+            "group.request_join" => {
+                self.request_group_join(tx, a, optional(p, "invite")?, optional(p, "passphrase")?)
+                    .await
+            }
             "group.approve_member" | "group.reject_member" => {
                 tx.state.require_cap(a, "group.approve_member", None)?;
                 let d: DID = field(p, "member_did")?;

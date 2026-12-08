@@ -1,9 +1,5 @@
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import { zodResolver } from '@hookform/resolvers/zod'
 import { useMessageHubStore } from './store'
-import { hubButtonClass, hubInputClass } from '../../components/conversation/DialogFocus'
 import { RelationSection } from './RelationPanel'
 import { GroupPanel } from './GroupPanel'
 import {
@@ -21,6 +17,7 @@ import { useI18n } from '../../i18n/provider'
 import type { EntityDetail, MessageHubContext } from './types'
 import type { EntityPreferencePatch } from './EntityList'
 import { HubAvatar } from './HubAvatar'
+import { tunnelSupportsManualSessions } from './sessionModel'
 
 interface EntityDetailsProps {
   entity: EntityDetail
@@ -325,22 +322,30 @@ export function EntityDetails({ entity, context, onClose, onCreateGroup, onEntit
 
         {/* The system notify sender is neither a contact to admit nor a peer to start sessions with. */}
         {context && !entity.systemNotify && <RelationSection key={`relation:${entity.id}`} entity={entity} context={context} />}
-        {context && !entity.systemNotify && <CreationPolicyEditor key={entity.id} entity={entity} context={context} />}
+        {context && !entity.systemNotify && <TunnelSessionCapabilities entity={entity} context={context} />}
       </div>
     </div>
   )
 }
 
-const policySchema = z.object({ policy: z.enum(['default', 'allow', 'deny']) })
-function CreationPolicyEditor({ entity, context }: { entity: EntityDetail; context: MessageHubContext }) {
+/**
+ * The tunnels this entity is reached over, each with whether it lets the owner open more
+ * conversations by hand. Read from the tunnel's own capability; nothing here is a setting.
+ */
+function TunnelSessionCapabilities({ entity, context }: { entity: EntityDetail; context: MessageHubContext }) {
   const { t } = useI18n(), store = useMessageHubStore()
-  const form = useForm<z.infer<typeof policySchema>>({ resolver: zodResolver(policySchema), defaultValues: { policy: store.policy(context, entity.id) } })
-  const [status, setStatus] = useState('')
-  return <form className="space-y-3" onSubmit={form.handleSubmit(async ({ policy }) => { setStatus(''); try { await store.setPolicy(context, entity.id, policy); setStatus('saved') } catch { setStatus('operationFailed') } })}>
-    <label className="block text-sm">{t('messagehub.creationPolicy')}<select className={hubInputClass} disabled={context.mode === 'observe' || form.formState.isSubmitting} {...form.register('policy')}>{(['default', 'allow', 'deny'] as const).map(policy => <option key={policy} value={policy}>{t(`messagehub.policy.${policy}`)}</option>)}</select></label>
-    <p className="text-xs text-[color:var(--cp-muted)]">{t(entity.type === 'agent' ? 'messagehub.agentCreationDefault' : 'messagehub.otherCreationDefault')}</p>
-    {entity.sessionCreation?.unavailableReason && <p className="text-xs">{t(`messagehub.reason.${entity.sessionCreation.unavailableReason}`)}</p>}
-    <button className={hubButtonClass} type="submit" disabled={context.mode === 'observe' || form.formState.isSubmitting}>{t(form.formState.isSubmitting ? 'messagehub.saving' : 'messagehub.save')}</button>
-    {status && <p role={status === 'saved' ? 'status' : 'alert'}>{t(`messagehub.${status}`)}</p>}
-  </form>
+  const tunnels = store.connections(context, entity.id).flatMap(choice => choice.binding.kind === 'tunnel' ? [{ id: choice.id, label: choice.label, binding: choice.binding }] : [])
+  if (tunnels.length === 0) return null
+  return <div className="mb-4 rounded-xl px-3 py-2.5" style={{ background: 'color-mix(in srgb, var(--cp-text) 4%, transparent)' }} data-testid="entity-tunnels">
+    <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('messagehub.tunnels')}</p>
+    <ul className="mt-1 space-y-1.5">
+      {tunnels.map(tunnel => {
+        const manual = tunnelSupportsManualSessions(tunnel.binding)
+        return <li key={tunnel.id} className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="entity-tunnel" data-tunnel={tunnel.id} data-manual-sessions={manual ? 'yes' : 'no'}>
+          <span className="min-w-0 break-words">{tunnel.label}</span>
+          <span className="shrink-0 rounded-full px-2 py-0.5 text-xs" style={{ background: 'color-mix(in srgb, var(--cp-text) 7%, transparent)', color: manual ? 'var(--cp-text)' : 'var(--cp-muted)' }}>{t(manual ? 'messagehub.tunnelManualSessions' : 'messagehub.tunnelNoManualSessions')}</span>
+        </li>
+      })}
+    </ul>
+  </div>
 }

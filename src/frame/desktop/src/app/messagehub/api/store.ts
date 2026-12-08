@@ -20,7 +20,7 @@ import { InMemoryConversationMessageReader } from '../../../components/conversat
 import { registerObjectAccess, rememberLocalObject, resetObjectCaches } from '../../../components/conversation/history/objectAccess'
 import type { ConversationMessageReader } from '../../../components/conversation/history/types'
 import {
-  acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
+  acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, checkGroupId, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
   type Contact, type DefaultSession, type GroupDoc, type GroupMemberRecord, type GroupSessionItem, type MailboxRecord, type PeerConversations, type SessionMessageItem, type SessionSummary, type UiSessionStateEntry,
 } from '../datamodel/sessionApi'
 import { createGroupSchema, DEFAULT_HISTORY_BEFORE_JOIN, groupSessionId, MAX_HISTORY_BEFORE_JOIN } from '../groupModel'
@@ -33,7 +33,7 @@ import { collectUnreadRecords, markRecordsRead } from '../../../shared/messagehu
 import { createSessionSchema, creationReason, defaultPreferences, groupSharedStateSchema, memberStateSchema, NATIVE_CONNECTION_LABEL, pinnedMessageSchema, presentationSchema, selectDefaultSession, sessionKey, sessionTitle, sharedStateSchema, sortSessions, viewerSessionKey } from '../sessionModel'
 import { ensureDefaultSession } from '../store/defaultSession'
 import { sessionExtensions } from '../extensions/model'
-import { noGroupCapabilities, type CreationPolicy, type Entity, type EntityDetail, type GroupCapabilities, type GroupInfo, type GroupInvitation, type GroupInvitationView, type GroupProfileInput, type GroupSessionInfo, type GroupSessionParticipants, type MessageHubContext, type PinnedMessage, type ReadReceipt, type RuntimeState, type Session, type SessionAccess, type SessionBinding, type SessionPreferences } from '../types'
+import { noGroupCapabilities, type Entity, type EntityDetail, type GroupCapabilities, type GroupInfo, type GroupInvitation, type GroupInvitationView, type GroupProfileInput, type GroupSessionInfo, type GroupSessionParticipants, type MessageHubContext, type PinnedMessage, type ReadReceipt, type RuntimeState, type Session, type SessionAccess, type SessionBinding, type SessionPreferences } from '../types'
 import type { ConnectionChoice, DefaultSessionOptions, ManageAction, MessageHubStore, OwnerStatus, SyncStatus } from '../store/types'
 import type { OutgoingPayload, OutgoingUpload } from '../../../components/conversation/model/outgoing'
 import { canStage, pendingBubble, pendingBubbleId } from '../store/outgoing'
@@ -551,7 +551,6 @@ export class MessageHubApiStore implements MessageHubStore {
       personalTitles: Object.fromEntries(Object.entries(data.prefs).map(([id, prefs]) => [id, prefs.title])),
       groups: Object.fromEntries(Object.entries(data.groups).map(([did, group]) => [did, { name: group.name }])),
       groupSessionTitles: data.groupSessionTitles,
-      policies: {},
       labels: labels(),
       hiddenAccounts: { dids: [this.selfDid], usernames: [this.selfUsername] },
       peers: [...data.peers].map(([did, info]) => ({ did, ...info })),
@@ -572,11 +571,10 @@ export class MessageHubApiStore implements MessageHubStore {
     if (cached && cached.version === data.version && cached.localVersion === this.local.version) return cached.value
     const { entities } = this.projected(context)
     const value = entities.map(entity => {
-      const policy = this.policy(context, entity.id)
       const choices = this.connections(context, entity.id)
-      const reason = entity.id === UNASSIGNED_ENTITY_ID ? 'binding_unknown' : choices.some(choice => !creationReason(context, entity, policy, choice.binding)) ? undefined : creationReason(context, entity, policy, choices[0]?.binding)
+      const reason = entity.id === UNASSIGNED_ENTITY_ID ? 'binding_unknown' : choices.some(choice => !creationReason(context, entity, choice.binding)) ? undefined : creationReason(context, entity, choices[0]?.binding)
       const sessionPrefs = this.sessions(context, entity.id).map(session => this.preferences(context, session.id))
-      return { ...entity, isPinned: sessionPrefs.some(prefs => prefs.pinned), isMuted: sessionPrefs.length > 0 && sessionPrefs.every(prefs => prefs.muted), sessionCreation: { policy, canCreate: !reason, unavailableReason: reason } }
+      return { ...entity, isPinned: sessionPrefs.some(prefs => prefs.pinned), isMuted: sessionPrefs.length > 0 && sessionPrefs.every(prefs => prefs.muted), sessionCreation: { canCreate: !reason, unavailableReason: reason } }
     }).sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned) || b.lastActiveAt - a.lastActiveAt || a.name.localeCompare(b.name))
     data.entitiesCache.set(cacheKey, { version: data.version, localVersion: this.local.version, value })
     return value
@@ -590,6 +588,17 @@ export class MessageHubApiStore implements MessageHubStore {
 
   isOwnAgent(context: MessageHubContext, id: string): boolean {
     return context.mode === 'self' && context.ownerDid === context.viewerDid && context.ownerDid === this.selfDid && this.owner(context.ownerDid).agentDids.includes(id)
+  }
+
+  async contactRemoved(context: MessageHubContext, did: string, deletedSessions: boolean) {
+    const data = this.owner(context.ownerDid)
+    if (deletedSessions) {
+      data.peers.delete(did)
+      const gone = new Set(this.projected(context).sessionsByEntity.get(did)?.map(session => session.id) ?? [])
+      data.summaries = data.summaries.filter(summary => !gone.has(summary.session_id))
+      this.bump(data)
+    }
+    await this.ensureOwner(context, true)
   }
 
   addPeer(context: MessageHubContext, did: string, info: { name?: string; type?: 'person' | 'agent' } = {}) {
@@ -1064,21 +1073,13 @@ export class MessageHubApiStore implements MessageHubStore {
   saveDraft(context: MessageHubContext, sessionId: string, value: string) { this.requireOwn(context); return this.local.update(next => { next.drafts[viewerSessionKey(context, sessionId)] = value }) }
   saveAttachments(context: MessageHubContext, sessionId: string, attachments: ComposerAttachmentInput[]) { this.requireOwn(context); return this.local.update(next => { next.draftAttachments[viewerSessionKey(context, sessionId)] = attachments }) }
 
-  policy(context: MessageHubContext, entityId: string): CreationPolicy { return this.local.get().policies[sessionKey(context.ownerDid, entityId)] ?? 'default' }
-  async setPolicy(context: MessageHubContext, entityId: string, policy: CreationPolicy) {
-    this.requireOwn(context)
-    if (!this.findEntity(context, entityId)) throw new Error('binding_unknown')
-    await this.local.update(next => { next.policies[sessionKey(context.ownerDid, entityId)] = policy })
-    this.bump(this.owner(context.ownerDid))
-  }
-
   async create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>): Promise<Session> {
     this.requireOwn(context)
     const values = createSessionSchema.parse(input)
     const entity = this.findEntity(context, values.entityId)
     if (!entity) throw new Error('binding_unknown')
     const binding = this.connections(context, entity.id).find(choice => choice.id === values.connection)?.binding
-    const reason = creationReason(context, entity, this.policy(context, entity.id), binding)
+    const reason = creationReason(context, entity, binding)
     if (reason || !binding) throw new Error(reason ?? 'binding_unknown')
     if (binding.kind !== 'native') throw new Error('platform_read_only')
     const data = this.owner(context.ownerDid)
@@ -1672,7 +1673,16 @@ export class MessageHubApiStore implements MessageHubStore {
     if (!values.name) throw new Error('invalid-group-name')
     let result
     try {
-      result = await createGroup({ idempotency_key: crypto.randomUUID(), profile: { name: values.name }, invitations: [...new Set(values.members)].filter(did => did !== this.selfDid).map(did => ({ member_did: did })) })
+      result = await createGroup({
+        idempotency_key: crypto.randomUUID(),
+        ...(values.groupId ? { group_id: values.groupId } : {}),
+        profile: { name: values.name },
+        invitations: [...new Set(values.members)].filter(did => did !== this.selfDid).map(did => ({ member_did: did })),
+        ...(values.joinPolicy === 'passphrase' ? {
+          configuration: { membership: { join_policy: 'passphrase' } },
+          join_passphrase: { passphrase: values.passphrase ?? '', ...(values.passphraseExpiresAt ? { expires_at_ms: values.passphraseExpiresAt } : {}) },
+        } : {}),
+      })
     } catch (error) {
       throw groupFailure(error)
     }
@@ -1681,6 +1691,16 @@ export class MessageHubApiStore implements MessageHubStore {
     this.bump(data)
     await Promise.all([this.reloadGroups(context).catch(() => undefined), this.refreshSummaries(context)])
     return result.group_did
+  }
+
+  async checkGroupId(context: MessageHubContext, groupId: string) {
+    this.requireOwn(context)
+    try {
+      const result = await checkGroupId(groupId)
+      return { did: result.group_did, available: result.available }
+    } catch (error) {
+      throw groupFailure(error)
+    }
   }
 
   async updateGroupProfile(context: MessageHubContext, groupDid: string, profile: GroupProfileInput) {

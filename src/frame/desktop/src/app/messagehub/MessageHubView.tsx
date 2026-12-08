@@ -47,6 +47,7 @@ import { CreateSessionForm, ManageSessionForm } from './SessionDialogs'
 import { hubButtonClass } from '../../components/conversation/DialogFocus'
 import { NewChatForm, type NewChatTarget } from './NewChatDialog'
 import { ProfileDetails } from './ProfileDetails'
+import { HubProfileContext } from './hubProfile'
 import { confirmGroupAction } from '../../components/conversation/confirmDialog'
 import { ENTITY_INFO_DIALOG_PATH, useSystemDialog, type EntityInfoDialogParams } from '../../sysdlg'
 import type { Entity, MessageHubContext, Session } from './types'
@@ -301,6 +302,13 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     return null
   }
   const selectedEntity = findProjectedEntity(selectedEntityId)
+  // An open entity that leaves the list (its contact and conversations were deleted) closes its view.
+  const [shownEntityId, setShownEntityId] = useState<string | null>(null)
+  if (selectedEntity && shownEntityId !== selectedEntity.id) setShownEntityId(selectedEntity.id)
+  if (!selectedEntity && selectedEntityId && shownEntityId === selectedEntityId && store.ownerStatus(context).phase === 'ready') {
+    setShownEntityId(null); setSelectedEntityId(null); setSelectedSessionId(null); setDetailsTarget(null); setShowSessionSidebar(false)
+    if (!isDesktop) setMobileView('entity-list')
+  }
   // Without a selected entity nothing is rendered, so no session may become
   // active (an empty entity id would otherwise return every session).
   const sessions = useMemo(() => {
@@ -334,7 +342,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   useEffect(() => { if (selectedGroupId) void store.ensureGroup(context, selectedGroupId) }, [store, context.ownerDid, context.mode, context.viewerDid, selectedGroupId]) // eslint-disable-line react-hooks/exhaustive-deps
   const createReason = selectedEntity ? (() => {
     const choices = store.connections(context, selectedEntity.id)
-    return choices.some(choice => !creationReason(context, selectedEntity, store.policy(context, selectedEntity.id), choice.binding)) ? undefined : creationReason(context, selectedEntity, store.policy(context, selectedEntity.id), choices[0]?.binding)
+    return choices.some(choice => !creationReason(context, selectedEntity, choice.binding)) ? undefined : creationReason(context, selectedEntity, choices[0]?.binding)
   })() : undefined
   const openCreate = () => {
     const entity = selectedEntity
@@ -499,7 +507,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const openProfile = (did: string, name: string) => {
     const entity = store.findEntity(context, did)
     const type = entity?.type ?? 'person'
-    const params: EntityInfoDialogParams = { did, name: entity?.name ?? name, avatar: store.avatarOf(context, did), kind: type === 'agent' ? 'agent' : type === 'group' ? 'group' : 'user', canMessage: canManage && did !== context.ownerDid && (Boolean(entity) || canOpenPeer(did)) }
+    const params: EntityInfoDialogParams = { did, name: entity?.name ?? name, avatar: did === context.ownerDid ? identity.avatar ?? store.avatarOf(context, did) : store.avatarOf(context, did), kind: type === 'agent' ? 'agent' : type === 'group' ? 'group' : 'user', canMessage: canManage && did !== context.ownerDid && (Boolean(entity) || canOpenPeer(did)) }
     if (!isDesktop) { setProfile(params); setDetailsTarget('profile'); setMobileView('details'); return }
     const trigger = document.activeElement
     void systemDialog.open(ENTITY_INFO_DIALOG_PATH, params).then((result) => {
@@ -507,6 +515,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
       else if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
     })
   }
+  const profileContext = { selfAvatar: identity.avatar, openProfile }
   const messageProfile = (did: string, name: string, type: Entity['type']) => {
     if (!store.findEntity(context, did)) store.addPeer(context, did, { name, type: type === 'agent' ? 'agent' : 'person' })
     handleSelectEntity(did)
@@ -773,6 +782,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
 
   if (!isDesktop) {
     return (
+      <HubProfileContext.Provider value={profileContext}>
       <div className="relative h-full w-full" style={{ background: 'var(--cp-bg)', zIndex: 1 }}>
         {mobileView === 'entity-list' ? (
           <EntityList
@@ -839,10 +849,12 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
           </div>
         ) : null}
       </div>
+      </HubProfileContext.Provider>
     )
   }
 
   return (
+    <HubProfileContext.Provider value={profileContext}>
     <div
       ref={desktopLayoutRef}
       className="relative flex h-full w-full"
@@ -953,6 +965,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
         </>
       ) : null}
     </div>
+    </HubProfileContext.Provider>
   )
 }
 

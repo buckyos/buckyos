@@ -6,7 +6,6 @@ import type { Session as SharedSession } from '../../shared/messagehub/types.ts'
 export type { GroupInvitation, GroupInvitationView, GroupRole, PinnedMessage, ReadReceipt, RuntimeState, SessionAccess, SessionPanelInfo }
 export type {
   AccountBinding,
-  CreationPolicy,
   Entity,
   EntityChildrenMode,
   EntityChildrenSection,

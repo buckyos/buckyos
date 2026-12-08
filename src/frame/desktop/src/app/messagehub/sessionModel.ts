@@ -65,14 +65,17 @@ export function sessionAccess(context: MessageHubContext, session: Session, conf
   const reason = !own ? 'agent_observer' : notifyCategoryFromSessionId(session.id) ? 'system_notify' : session.binding.kind === 'unknown' ? 'binding_unknown' : tunnel && !tunnel.connected ? 'transport_unavailable' : tunnel && !tunnel.canSend ? 'platform_read_only' : tunnel && !confirmed ? 'tunnel_default' : undefined
   return { mode: reason ? 'read_only' : 'read_write', canManage: own, canEnableWrite: own && !!tunnel?.connected && tunnel.canSend && !confirmed, canEditPresentation: own, canEditSharedState: own && native, canEditOwnMemberState: own && native, readOnlyReason: reason }
 }
-export function creationReason(context: MessageHubContext, entity: Entity, policy: string, binding?: SessionBinding) {
+/** Whether a tunnel lets the owner open more conversations on it by hand (its own capability, not a setting). */
+export function tunnelSupportsManualSessions(binding: Extract<SessionBinding, { kind: 'tunnel' }>) {
+  return binding.supportsMultipleSessions && binding.canCreateRemoteSession
+}
+export function creationReason(context: MessageHubContext, entity: Entity, binding?: SessionBinding) {
   if (context.mode !== 'self' || context.viewerDid !== context.ownerDid) return 'agent_observer'
   if (entity.systemNotify) return 'system_notify'
-  if (policy === 'deny' || (policy !== 'allow' && entity.type !== 'agent' && binding?.kind !== 'native')) return 'creation_disabled'
   if (!binding || binding.kind === 'unknown') return 'binding_unknown'
   if (binding.kind === 'tunnel') {
     if (!binding.connected) return 'transport_unavailable'
-    if (!binding.supportsMultipleSessions || !binding.canCreateRemoteSession) return 'platform_read_only'
+    if (!tunnelSupportsManualSessions(binding)) return 'platform_read_only'
   }
   return undefined
 }

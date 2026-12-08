@@ -1,4 +1,4 @@
-import { creationReason, defaultPreferences, isChannelSession, readingContext, selectDefaultSession, sessionAccess, sessionKey, sessionTitle, sortSessions, viewerSessionKey } from '../../src/app/messagehub/sessionModel.ts'
+import { creationReason, tunnelSupportsManualSessions, defaultPreferences, isChannelSession, readingContext, selectDefaultSession, sessionAccess, sessionKey, sessionTitle, sortSessions, viewerSessionKey } from '../../src/app/messagehub/sessionModel.ts'
 import { isActionMessage, isMessageActivity, relativeActivity } from '../../src/components/conversation/model/activity'
 import { ensureDefaultSession } from '../../src/app/messagehub/store/defaultSession.ts'
 import type { Entity, MessageHubContext, Session } from '../../src/app/messagehub/types.ts'
@@ -47,15 +47,18 @@ Deno.test('owner scope, observer capabilities and tunnel creation limits cannot 
   equal(viewerSessionKey(context, session.id) === viewerSessionKey({ ...context, viewerDid: entity.id }, session.id), false)
   equal(sessionAccess(observe, { ...session, ownerDid: entity.id }, true).canManage, false)
   equal(sessionAccess(observe, { ...session, ownerDid: entity.id }, true).mode, 'read_only')
-  equal(creationReason(context, entity, 'default', session.binding), undefined)
+  equal(creationReason(context, entity, session.binding), undefined)
   for (const type of ['person', 'agent', 'group', 'service'] as const) {
-    equal(creationReason(context, { ...entity, type }, 'default', session.binding), undefined)
-    equal(creationReason(context, { ...entity, type }, 'deny', session.binding), 'creation_disabled')
-    equal(creationReason(observe, { ...entity, type }, 'allow', session.binding), 'agent_observer')
+    equal(creationReason(context, { ...entity, type }, session.binding), undefined)
+    equal(creationReason(observe, { ...entity, type }, session.binding), 'agent_observer')
   }
+  // Whether a tunnel takes manual sessions is its own capability (TODO messagehub-ux §5), not a setting.
   const tunnel = { kind: 'tunnel' as const, tunnelInstanceId: 'work', endpointDid: 'did:telegram:alice', connectionName: 'Telegram · Work', supportsMultipleSessions: false, canCreateRemoteSession: true, canSend: true, connected: true }
-  equal(creationReason(context, { ...entity, type: 'person' }, 'allow', tunnel), 'platform_read_only')
-  equal(creationReason(context, { ...entity, type: 'person' }, 'allow', { ...tunnel, supportsMultipleSessions: true }), undefined)
+  equal(tunnelSupportsManualSessions(tunnel), false)
+  equal(creationReason(context, { ...entity, type: 'person' }, tunnel), 'platform_read_only')
+  equal(tunnelSupportsManualSessions({ ...tunnel, supportsMultipleSessions: true }), true)
+  equal(creationReason(context, { ...entity, type: 'person' }, { ...tunnel, supportsMultipleSessions: true }), undefined)
+  equal(creationReason(context, { ...entity, type: 'person' }, { ...tunnel, supportsMultipleSessions: true, connected: false }), 'transport_unavailable')
   equal(sessionAccess(context, { ...session, binding: tunnel }, false).canManage, true)
   equal(sessionAccess(context, { ...session, binding: tunnel }, false).mode, 'read_only')
   equal(sessionAccess(context, { ...session, binding: tunnel }, true).mode, 'read_write')

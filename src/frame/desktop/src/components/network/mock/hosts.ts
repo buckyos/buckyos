@@ -36,7 +36,7 @@ export interface NetworkMockHost {
   group(did: string): NetworkMockGroup | null
   /** Groups the owner is an active member of. */
   groups(): NetworkMockGroup[]
-  requestJoin(did: string, invite?: string): Promise<JoinOutcome>
+  requestJoin(did: string, invite?: string, passphrase?: string): Promise<JoinOutcome>
 }
 
 const hosts = new Set<NetworkMockHost>()

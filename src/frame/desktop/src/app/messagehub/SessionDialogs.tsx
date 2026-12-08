@@ -17,7 +17,7 @@ export function CreateSessionForm({ context, entityId, onCreated, onCancel }: { 
   const entity = store.findEntity(context, entityId)
   const agent = entity?.type === 'agent'
   const choices = store.connections(context, entityId)
-  const reasonFor = (connection: string) => entity ? creationReason(context, entity, store.policy(context, entityId), choices.find(choice => choice.id === connection)?.binding) : 'binding_unknown'
+  const reasonFor = (connection: string) => entity ? creationReason(context, entity, choices.find(choice => choice.id === connection)?.binding) : 'binding_unknown'
   // The native connection is the default; another one only when the native one cannot create a session here.
   const preferred = choices.find(choice => choice.binding.kind === 'native' && !reasonFor(choice.id)) ?? choices.find(choice => !reasonFor(choice.id)) ?? choices.find(choice => choice.binding.kind === 'native') ?? choices[0]
   const form = useForm<z.infer<typeof newSessionFormSchema>>({ resolver: zodResolver(newSessionFormSchema), defaultValues: { title: '', description: '', connection: preferred?.id ?? '', setDefault: false, memoryMode: 'normal' } })
