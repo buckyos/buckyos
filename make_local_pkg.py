@@ -823,11 +823,12 @@ def _timings_subdir(timings_dir: str | None, target: TargetScript, project_key: 
 
 def _buckyos_build_command(
     *,
+    entrypoint: list[str],
     app_keys: list[str],
     rust_target: str | None,
     timings_dir: Path | None,
 ) -> list[str]:
-    cmd = ["buckyos-build"]
+    cmd = list(entrypoint)
     for app_key in app_keys:
         cmd.append(f"--app={app_key}")
     if rust_target:
@@ -1061,6 +1062,7 @@ def _prepare_publish_dependencies(
             if not skip_cargo_update:
                 _run_checked(["cargo", "update"], cwd=dep.source_dir, dry_run=dry_run)
             dep_build_cmd = _buckyos_build_command(
+                entrypoint=["buckyos-build"],
                 app_keys=[dep.key],
                 rust_target=rust_target,
                 timings_dir=_timings_subdir(timings_dir, target, dep.key),
@@ -1095,17 +1097,12 @@ def _prepare_common_build_root(
     if not skip_cargo_update:
         _run_checked(["cargo", "update"], cwd=SRC_DIR, dry_run=dry_run)
     buckyos_build_cmd = _buckyos_build_command(
+        entrypoint=[_python_executable(), str(SRC_DIR / "buckyos-build.py")],
         app_keys=["buckyos"],
         rust_target=rust_target,
         timings_dir=_timings_subdir(timings_dir, target, "buckyos"),
     )
     _run_checked(buckyos_build_cmd, cwd=SRC_DIR, dry_run=dry_run)
-    if target.platform_key == "macos":
-        _run_checked(
-            [_python_executable(), str(SRC_DIR / "tools" / "macos_runtime_bundle.py"), "assemble"],
-            cwd=SRC_DIR,
-            dry_run=dry_run,
-        )
     _run_checked(
         ["buckyos-install", "--all", f"--target-rootfs={buckyos_root}", "--app=buckyos"],
         cwd=SRC_DIR,
