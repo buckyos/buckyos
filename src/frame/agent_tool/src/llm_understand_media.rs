@@ -1855,6 +1855,10 @@ fn parse_report_output(output: &ContextOutput) -> Result<UnderstandingReport, St
             parse_jsonish(content)?
         }
     };
+    let value = match value {
+        Value::Array(mut items) if items.len() == 1 => items.remove(0),
+        value => value,
+    };
     let mut report: UnderstandingReport =
         serde_json::from_value(value).map_err(|err| err.to_string())?;
     normalize_report(&mut report)?;

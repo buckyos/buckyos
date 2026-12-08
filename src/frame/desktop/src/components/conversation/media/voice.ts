@@ -62,6 +62,70 @@ export function voiceFileName(at: Date, extension: string): string {
   return `voice-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.${extension}`
 }
 
+interface EbmlElement { id: number; dataStart: number; size: number | null; dataEnd: number; sizeStart: number }
+
+function vintLength(first: number): number {
+  for (let length = 1; length <= 8; length++) if (first & (0x80 >> (length - 1))) return length
+  return 0
+}
+
+function ebmlElement(bytes: Uint8Array, at: number): EbmlElement | null {
+  const idLength = at < bytes.length ? vintLength(bytes[at]) : 0
+  if (idLength === 0 || idLength > 4 || at + idLength >= bytes.length) return null
+  let id = 0
+  for (let index = 0; index < idLength; index++) id = id * 256 + bytes[at + index]
+  const sizeStart = at + idLength
+  const sizeLength = vintLength(bytes[sizeStart])
+  if (sizeLength === 0 || sizeStart + sizeLength > bytes.length) return null
+  const mask = 0xff >> sizeLength
+  let size = bytes[sizeStart] & mask
+  let unknown = size === mask
+  for (let index = 1; index < sizeLength; index++) {
+    size = size * 256 + bytes[sizeStart + index]
+    unknown &&= bytes[sizeStart + index] === 0xff
+  }
+  const dataStart = sizeStart + sizeLength
+  return { id, sizeStart, dataStart, size: unknown ? null : size, dataEnd: unknown ? bytes.length : dataStart + size }
+}
+
+function ebmlSize(value: number): Uint8Array<ArrayBuffer> {
+  let length = 1
+  while (value >= 2 ** (7 * length) - 1) length++
+  const out = new Uint8Array(length)
+  for (let index = length - 1, rest = value; index >= 0; index--, rest = Math.floor(rest / 256)) out[index] = rest % 256
+  out[0] |= 0x80 >> (length - 1)
+  return out
+}
+
+/**
+ * A WebM recording with its duration written into the Segment Info, which
+ * MediaRecorder leaves out (speech recognition refuses such a file). Anything
+ * else, or a file that already has one, comes back as it is.
+ */
+export function withWebmDuration(bytes: Uint8Array<ArrayBuffer>, durationMs: number): Uint8Array<ArrayBuffer> {
+  const header = ebmlElement(bytes, 0)
+  if (header?.id !== 0x1a45dfa3 || header.size === null) return bytes
+  const segment = ebmlElement(bytes, header.dataEnd)
+  if (segment?.id !== 0x18538067 || segment.size !== null) return bytes
+  const info = ebmlElement(bytes, segment.dataStart)
+  if (info?.id !== 0x1549a966 || info.size === null || info.dataEnd > bytes.length) return bytes
+  let scale = 1_000_000
+  for (let at = info.dataStart; at < info.dataEnd;) {
+    const child = ebmlElement(bytes, at)
+    if (!child || child.size === null || child.dataEnd > info.dataEnd || child.id === 0x4489) return bytes
+    if (child.id === 0x2ad7b1) scale = bytes.subarray(child.dataStart, child.dataEnd).reduce((value, byte) => value * 256 + byte, 0)
+    at = child.dataEnd
+  }
+  if (scale <= 0 || !(durationMs > 0)) return bytes
+  const duration = new Uint8Array(11)
+  duration.set([0x44, 0x89, 0x88])
+  new DataView(duration.buffer).setFloat64(3, (durationMs * 1_000_000) / scale)
+  const parts = [bytes.subarray(0, info.sizeStart), ebmlSize(info.size + duration.length), bytes.subarray(info.dataStart, info.dataEnd), duration, bytes.subarray(info.dataEnd)]
+  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
+  parts.reduce((at, part) => (out.set(part, at), at + part.length), 0)
+  return out
+}
+
 export const VOICE_RATES = [1, 1.5, 2] as const
 
 /** Recording needs MediaRecorder and microphone access (secure contexts only). */

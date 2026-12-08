@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronLeft, ChevronUp, Lock, Mic, Send, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import type { VoiceNote } from '../model/msgobj'
-import { compressWaveform, formatRecordingTime, pickRecorderType, VOICE_MAX_MS, voiceFileName } from '../media/voice'
+import { compressWaveform, formatRecordingTime, pickRecorderType, VOICE_MAX_MS, voiceFileName, withWebmDuration } from '../media/voice'
 import { voicePlayer } from '../media/voicePlayer'
 
 /** A press released sooner than this is a tap: it records hands-free instead of sending. */
@@ -176,9 +176,10 @@ function useVoiceRecorder(onLimit: () => void) {
       setError('silent')
       return null
     }
+    const content = current.extension === 'webm' ? withWebmDuration(new Uint8Array(await blob.arrayBuffer()), durationMs) : blob
     const now = new Date()
     return {
-      file: new File([blob], voiceFileName(now, current.extension), { type, lastModified: now.getTime() }),
+      file: new File([content], voiceFileName(now, current.extension), { type, lastModified: now.getTime() }),
       voice: { duration_ms: durationMs, waveform: compressWaveform(current.levels) },
     }
   }, [cancel, release])

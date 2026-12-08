@@ -489,6 +489,23 @@ fn parse_error_result_persists_raw_output_diagnostics() {
 }
 
 #[test]
+fn a_report_wrapped_in_an_array_still_answers() {
+    let work_dir = tempfile::tempdir().unwrap();
+    let mut record = crate::xllm::RunRecord::synthetic("r1", work_dir.path(), crate::xllm::RunStatus::Completed);
+    record.result = Some(crate::xllm::RunResultRecord {
+        raw: r#"[{"observations":[{"id":"obs-1","description":"A man asks a question in Mandarin.","where":"00:00–00:03"}],"reasoning":"obs-1","conclusion":"今天晚上要出去吗？","confidence":"Uncertain"}]"#.to_string(),
+        extracted: None,
+        extract_error: None,
+        json_valid: None,
+        json_error: None,
+        response_model: None,
+    });
+    let (result, code) = build_outcome_result(RunOutcome::Completed(record), "audio/webm", work_dir.path(), "r1", "what is said?", "cyfile:a", false);
+    assert_eq!((result.status, code), (AgentToolStatus::Success, CLI_EXIT_SUCCESS));
+    assert!(result.output.unwrap().contains("今天晚上要出去吗"));
+}
+
+#[test]
 fn a_folder_reading_that_ends_in_prose_still_answers() {
     let work_dir = tempfile::tempdir().unwrap();
     let mut record = crate::xllm::RunRecord::synthetic("r1", work_dir.path(), crate::xllm::RunStatus::Completed);

@@ -1,5 +1,5 @@
 import { emojiOnlyCount, loadEmojiGroups, searchEmoji } from '../../src/components/conversation/input/emoji.ts'
-import { compressWaveform, formatRecordingTime, formatVoiceDuration, pickRecorderType, resampleWaveform, voiceBarCount, voiceFileName } from '../../src/components/conversation/media/voice.ts'
+import { compressWaveform, formatRecordingTime, formatVoiceDuration, pickRecorderType, resampleWaveform, voiceBarCount, voiceFileName, withWebmDuration } from '../../src/components/conversation/media/voice.ts'
 import { messageSummaryText } from '../../src/components/conversation/history/relations.ts'
 import { summarizeMessage, type ProjectionLabels } from '../../src/app/messagehub/api/projection.ts'
 import { pendingBubble } from '../../src/app/messagehub/store/outgoing.ts'
@@ -56,6 +56,23 @@ Deno.test('voice times, recorder formats and file names', () => {
   equal(pickRecorderType(type => type.startsWith('audio/webm')), { mimeType: 'audio/webm;codecs=opus', extension: 'webm' })
   equal(pickRecorderType(() => false), null)
   equal(voiceFileName(new Date(2026, 9, 19, 9, 5, 7), 'webm'), 'voice-20261019-090507.webm')
+})
+
+Deno.test('a recorded WebM gets its duration written into the Segment Info', () => {
+  const ebml = [0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]
+  const unknownSize = [0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+  const scale = [0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40]
+  const cluster = [0x1f, 0x43, 0xb6, 0x75, ...unknownSize, 0xe7, 0x81, 0x00]
+  const recorded = new Uint8Array([...ebml, 0x18, 0x53, 0x80, 0x67, ...unknownSize, 0x15, 0x49, 0xa9, 0x66, 0x87, ...scale, ...cluster])
+  const fixed = withWebmDuration(recorded, 3200)
+  const duration = [0x44, 0x89, 0x88, 0x40, 0xa9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+  equal([...fixed], [...ebml, 0x18, 0x53, 0x80, 0x67, ...unknownSize, 0x15, 0x49, 0xa9, 0x66, 0x92, ...scale, ...duration, ...cluster])
+  equal(withWebmDuration(fixed, 5000) === fixed, true)
+  const sized = new Uint8Array([...ebml, 0x18, 0x53, 0x80, 0x67, 0x8e, 0x15, 0x49, 0xa9, 0x66, 0x87, ...scale])
+  equal(withWebmDuration(sized, 3200) === sized, true)
+  const mp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70])
+  equal(withWebmDuration(mp4, 3200) === mp4, true)
+  equal(withWebmDuration(new Uint8Array(), 3200).length, 0)
 })
 
 Deno.test('messageVoice reads the voice extension leniently and never from an edit', () => {
