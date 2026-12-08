@@ -61,28 +61,28 @@
 
 ## 4. 各处要改的
 
-- [ ] **T1 共用实现**：把 `OpenWithSheet.importToWorkspace` 抽到共用模块（例如 `components/aiwsImport.ts`），统一处理“能不能导入、怎么交接、交给谁”，返回不能导入的原因。格式不再按导入器过滤，`importFormatOf` 只用于决定落到画布时走哪个导入器。
-- [ ] **T2 接手面板**：按 §3.1 新做一个组件，放在 AI 工作区里（例如 `app/aiworkspace/ui/handover/`），由入口按需加载。
+- [x] **T1 共用实现**：把 `OpenWithSheet.importToWorkspace` 抽到共用模块（例如 `components/aiwsImport.ts`），统一处理“能不能导入、怎么交接、交给谁”，返回不能导入的原因。格式不再按导入器过滤，`importFormatOf` 只用于决定落到画布时走哪个导入器。
+- [x] **T2 接手面板**：按 §3.1 新做一个组件，放在 AI 工作区里（例如 `app/aiworkspace/ui/handover/`），由入口按需加载。
   - 数据：工作区列表来自 `ws.list` 和首页的“最近”；画布树用 `doc.outline`；默认画布读 `surface:active`。
   - 显示：行和图标尽量复用 SurfacePicker，但不依赖已打开的工作区。
   - 功能：新建工作区、新画布。
   - 手机上是底部面板。
-- [ ] **T3 定向交接与窗口复用**：
+- [x] **T3 定向交接与窗口复用**：
   - `externalImports.offer` 带上目标 `{ workspaceId, surfaceId }`（新建的工作区或画布先建好再交接）。
   - AI 工作区窗口按 §3.2 复用；打开后切到目标画布（`LaunchTarget.surfaceId`），由这张画布接手并打开导入向导。
   - 现在的等待条只留给没有目标的交接，改为显示接手面板。
-- [ ] **T4 入口**：在这些地方加入口（Q2）：
+- [x] **T4 入口**：在这些地方加入口（Q2）：
   - Preview 的“更多”（所有宿主，不只 Preview App）；
   - Files 右键菜单和工具栏；
   - 聊天气泡、HomeStation 文件卡片、Agent 面板的交付物（放在它们的“更多”里，不另加按钮）；
   - Preview 里打开的压缩包成员。
 
   打开方式面板里原有的那一项改用 T1，措辞同步。
-- [ ] **T5 别人的对象**：按 Q7，在来源宿主里读成字节再交接；超过上限（§5）时提示先“存到我的文件…”。在真实 Zone 上验证聊天和 HomeStation 收到的文件。
-- [ ] **T6 多选**：Files 多选的文件一次导入，接手面板只弹一次（画布现在已经能一次收多个文件，作为多个文件块插入）。
-- [ ] **T7 新标签页里的 Preview**：按 §3.2 第三条做。先核实工作区源上的页面能否用自己的会话读 Zone 文件（§5）；读不了就不显示这一项。
-- [ ] **T8 i18n**：9 种语言同步。中文里的“AI Workspace”统一成“AI 工作区”，包括打开方式面板的 `previewApp.openWith.importAiws*`，以及其他还写英文名的地方。
-- [ ] **T9 测试**：
+- [x] **T5 别人的对象**：按 Q7，在来源宿主里读成字节再交接；超过上限（§5）时提示先“存到我的文件…”。在真实 Zone 上验证聊天和 HomeStation 收到的文件。
+- [x] **T6 多选**：Files 多选的文件一次导入，接手面板只弹一次（画布现在已经能一次收多个文件，作为多个文件块插入）。
+- [x] **T7 新标签页里的 Preview**：按 §3.2 第三条做。先核实工作区源上的页面能否用自己的会话读 Zone 文件（§5）；读不了就不显示这一项。
+- [x] **T8 i18n**：9 种语言同步。中文里的“AI Workspace”统一成“AI 工作区”，包括打开方式面板的 `previewApp.openWith.importAiws*`，以及其他还写英文名的地方。
+- [x] **T9 测试**：
   - 更新 `tests/aiworkspace/preview-import.spec.ts`。
   - 新增用例：
     - 接手面板：选工作区、选画布、新建、只读画布不能选、取消；
@@ -153,3 +153,79 @@
 - 新标签页里单独打开的 Preview：自己的文件能导入到工作区页面的目标画布；其他内容不显示这一项。
 - 手机宽度：入口和接手面板都能用；AI 工作区全屏打开。
 - 名称在各处一致，9 种语言的 i18n 检查通过；中文里不再出现“导入到 AI Workspace”。
+
+## 8. 实施记录（2026-12-07）
+
+T1–T9 已实施，未提交、未部署。e2e 和真实 Zone DV 都过了；DV 用本地构建替换静态资源，后端是本机 Zone。
+
+**落点**（都在 `src/frame/desktop/src/` 下）
+
+- 共用请求：`components/aiwsImport.ts` 判断能不能显示、走哪条路（Desktop 窗口 `window` 或单独页面 `page`），定 200 MB 上限，提供读字节的辅助函数。聊天附件的条目在 `components/conversation/media/aiwsImport.ts`。
+- 面板宿主：`components/AiwsImportHost.tsx`，挂在 Desktop（`desktop/DesktopRoute.tsx`）和单独页面（`app/standalone/StandalonePage.tsx`）上。用到时才加载 AI 工作区的代码。
+- 接手面板：`app/aiworkspace/ui/handover/`。
+  - `HandoverPanel.tsx`：面板本身，来源处和 AI 工作区窗口共用。
+  - `data.ts`：读工作区列表和画布树。不打开工作区，直接调 `ws.list` 和 `doc.outline`。
+  - `SourceHandover.tsx`：来源处读字节、新建工作区、交接。
+  - `pageImport.ts`：单独标签页走的 `?import=`。
+  - `windowTarget.ts`：AI 工作区窗口作为“发送到”的目标。
+- 定向交接：
+  - `ui/import/externalImport.ts`：目标、`retarget`、`windowWorkspace`。
+  - `ui/shell/WorkspaceShell.tsx`：先建好新画布再切过去。
+  - `AIWorkspaceAppPanel.tsx`：按 §3.2 复用窗口；没有目标时显示面板。
+  - `ui/canvas/CanvasView.tsx`：由画布接手，放在可见区域中间，多个文件错开 24 px。
+  - `standalone/StandalonePage.tsx`：读 `?import=`。
+  - `ui/surfaces/tree.ts`：读取函数改成只要 outline，面板不打开工作区也能用。
+- 入口：
+  - Preview 的“更多”（`ContentPreview.tsx`）：所有宿主都有，压缩包成员也走这里。
+  - 打开方式面板（`app/content/OpenWithSheet.tsx`）。
+  - Files 的右键菜单和工具栏“更多”（`filebrowser/menu/*`、`FileBrowserView.tsx`）。
+  - 聊天气泡的“更多”（`history/renderers.tsx`）。
+  - HomeStation 卡片菜单（`homestation/card/itemMenuItems.tsx`、`media.ts`）。
+  - Agent 交付物（`messagehub/agentpanel/AgentSessionPanel.tsx`）。
+- i18n：
+  - 新增 `delivery.importAiws`，以及 `i18n/aiworkspace/handover.ts` 和它的 8 个 locale。
+  - 去掉旧的 `previewApp.openWith.import*` 和 `core.app.import.openWorkspace` / `openPage`。
+  - 中文和繁中里的 “AI Workspace” 改成 “AI 工作区” / “AI 工作區”。
+
+**验证**
+
+- `tsc` 通过。eslint 只剩改动前就有的 `DesktopRoute.tsx` `preserve-manual-memoization`。
+- i18n 检查（`deno test --allow-read --allow-env tests/datamodel/aiworkspace-i18n.test.ts`）：新键 9 种语言齐全。剩下 3 项失败在改动前就有：拼接键、99 个未用键、后端中文。
+- e2e `tests/aiworkspace/preview-import.spec.ts` 7/7，用真后端：
+  - PV-01：PDF 弹出选择。
+  - PV-02：Markdown 变成脑图；DOCX 按 DOCX 交。
+  - HO-01：取消、只读画布不能选、新画布、新工作区。
+  - HO-02：换工作区；窗口关了以后重新打开。
+  - HO-03：Files 多选。
+  - HO-04：聊天附件。
+  - HO-05：手机宽度下是底部面板。
+- 相关 e2e 全过：Preview、打开方式、Files、聊天、HomeStation、交付物，以及 AI 工作区的剪贴板、PDF/Office/表格导入、脑图、画布、i18n 等。`messagehub-agent-panel` 有一条在并行时偶发失败，单跑 3/3 通过，与本改动无关。另有两条在未改动的 HEAD 上同样失败（用单独的 worktree 核对过）：
+  - `basics.spec` 的 (b)：`getByLabel('任务 task-41')` 匹配到 3 个元素。
+  - `home.spec` 的 §15-30：手机上标题行的分类栏盖住了新建对话框的关闭按钮。
+- 真实 Zone DV `tests/dv/aiws-import.spec.ts` 4/4，本机 test.buckyos.io（ver0 之前的后端），没有部署：
+  - Files 选两个文件，新建工作区（标题默认取文件名）：两个文件 sha256 都一致。
+  - 聊天附件、HomeStation 帖子里的文件按字节读后导入：sha256 一致。
+  - **T7 已核实，这一项保留。** 单独标签页里的 Preview 打开工作区页面（`aiws-<id>.<zone>`，经 `/sso_callback` 登录）。页面用自己的会话读 Zone 路径，导入后 sha256 一致，`?import=` 已从地址里去掉。
+
+**和文档不一致的地方，请过目**
+
+1. **只能写部分画布的工作区不在列表里。** `ws.list` 只给根节点的能力，面板用根能力判断能不能写入（structure、append、update 有一个就算）。别人共享过来、只开了某张画布写权限的工作区因此不会列出。要列出它们，得逐个读 outline，或者让 `ws.list` 带上“有没有能写的画布”。
+2. **别人的对象只验证了读取路径。** DV 里的聊天附件和 HomeStation 帖子是自己发的。别人的对象走同一条路（按对象 ID 在来源宿主读字节），但没有在真实 Zone 上用第二个用户验证。Agent 交付物和压缩包成员只接好了代码，没有 e2e 或 DV。
+3. **单独打开的 MessageHub、HomeStation 页面也按 Q8 处理。** 这类页面只能交 Zone 引用，所以里面的聊天附件和帖子文件不显示这一项，只有在 Desktop 窗口里才有。
+4. **新打开的标签页保留 opener。** 两个页面都属于本 Zone。标签页按名字 `aiws-<workspace id>` 复用；第二次导入是否真的落到同一个标签页，没有在 DV 里验证。
+5. **画布树的读取耗时没有测。** DV 证实不打开工作区也能调用 `doc.outline`，但工作区有几百张画布时读一次要多久，没有测。
+6. **多个文件错开 24 px，和拖放一样。** 文件块较大时会叠在一起，DV 截图里 txt 压在了图片上。
+
+**DV 跑法**
+
+```bash
+cd src/frame/desktop
+npx vite build --outDir <tmp>/dist --emptyOutDir
+BUCKYOS_UI_DV_BASE_URL=https://test.buckyos.io BUCKYOS_DV_HOME=/opt/buckyos/data/home/devtest \
+BUCKYOS_DV_LOCAL_DIST=<tmp>/dist pnpm exec playwright test --config=playwright.dv.config.ts tests/dv/aiws-import.spec.ts
+```
+
+两点要注意：
+
+- 工作区的源有自己的入口（`aiws.html`，加载 `assets/aiws-*.js`），换静态资源时要一起换。
+- 重定向要改成页面脚本跳转，否则 `/sso_callback` 之后加载的是已部署的版本。

@@ -67,6 +67,7 @@ import type { SelectedContent } from 'buckyos/content'
 import { classifyFileKind } from './data/fileKinds'
 import { extensionOf, mediaTypeFromExtension } from 'buckyos/content'
 import { canCopyImage, canSendCopy, copyImage, deliveryFailureText, isTouchDevice, prepareSendCopy, sendCopyState, sendPreparedCopy, subscribeSendCopy } from '../../components/delivery'
+import { importableItems, importToAiws, useAiwsImportWay, type AiwsImportItem } from '../../components/aiwsImport'
 import '../../components/preview/files.css'
 import './filebrowser.css'
 import type { FileItem } from './data/FolderReader'
@@ -1323,9 +1324,24 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     )
   }
 
+  // "Import to AI Workspace…" (TODO aiws-import-quick-entry §3, T6): the files selected, at once; a Zone file by its
+  // path, a file of this computer by its bytes (read once the user has chosen where they go). Not for folders.
+  const aiwsWay = useAiwsImportWay()
+  const aiwsItemsOf = (items: FileItem[]): AiwsImportItem[] => {
+    if (!aiwsWay || !items.length || items.some((item) => item.entry.kind === 'folder')) return []
+    return importableItems(items.map(({ entry }): AiwsImportItem => (isZoneEntry(entry)
+      ? { name: entry.name, mime: mimeOfEntry(entry), size: entry.sizeBytes, zone: zoneContentOfEntry(entry) }
+      : { name: entry.name, mime: mimeOfEntry(entry), size: entry.sizeBytes, read: () => folderOps().readContent(entry.path) })), aiwsWay)
+  }
+  const importEntries = async (items: FileItem[]) => {
+    if (items.some((item) => parseDeviceUrl(item.entry.path)) && !isHostUnlocked(hostKey) && !await unlockComputer()) return
+    importToAiws(aiwsItemsOf(items))
+  }
+
   /** Everything the TopBar toolbar row needs, resolved per pane. */
   const contextFor = (pane: BrowserPane, items: FileItem[]): FileMenuContext => ({
     delivery: deliveryOf(items),
+    aiwsImport: aiwsItemsOf(items).length === items.length && items.length > 0,
     target: items.length > 1 ? 'selection' : items.length ? 'item' : 'view',
     items, entries: items.map((item) => item.entry), currentUrl: pane.currentUrl,
     viewMode: pane.viewMode, iconSize, capabilities: pane.list.capabilities, sortKey: pane.sortKey,
@@ -1532,6 +1548,9 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
         break
       case 'download':
         void downloadEntries(entries)
+        break
+      case 'import-aiws':
+        void importEntries(items)
         break
       case 'copy-image':
         // Inside the click: the clipboard item is made now, the picture is read and encoded after.

@@ -10,6 +10,9 @@ import { placeholderSvg } from './mock/media'
 import type { ndn } from 'buckyos'
 import type { ObjId } from './protocol/feed'
 import type { ZoneSaveSource } from '../../components/saveToZone'
+import { readWithin, type AiwsImportItem } from '../../components/aiwsImport'
+import { mediaTypeFromExtension, extensionOf } from '../../components/preview/mediaTypes'
+import type { FeedItemView } from './datamodel/types'
 
 export const HOMESTATION_FILE_SOURCE = 'homestation-file'
 
@@ -155,4 +158,26 @@ export function installHomeStationPreviewSource() {
   if (installed) return
   installed = true
   registerPreviewSourceResolver(HOMESTATION_FILE_SOURCE, { resolvePreviewSource: resolveFile, saveSource: saveFile })
+}
+
+/**
+ * "Import to AI Workspace…" of a post's files (TODO aiws-import-quick-entry §3, T4/T5): the file it wraps and its
+ * attachments, read here as Preview reads them (the bucket binding or HomeStation's content route, Q7), once the reader
+ * has chosen where they go. A long read's folder and posted folders are not files: left out.
+ */
+export function postImportItems(item: FeedItemView): AiwsImportItem[] {
+  const parts: Array<{ objId: ObjId; file?: ndn.FileObjectJson; name: string }> = []
+  const wraps = item.object.wraps
+  if (wraps && item.contentType !== 'article') parts.push({ objId: wraps, file: item.wrappedFile, name: item.wrappedFile?.name ?? item.object.content?.title ?? wraps })
+  for (const part of item.media) parts.push({ objId: part.object, file: part.file, name: part.alt || part.file?.name || part.object })
+  return parts.filter(({ objId }) => !objId.startsWith('cydir:')).map(({ objId, file, name }) => ({
+    name,
+    mime: file?.mime ?? (mediaTypeFromExtension(extensionOf(name)) || undefined),
+    size: file?.size,
+    read: async (signal) => {
+      const resolved = await resolveFile(fileSourceRef(objId, file, name), { signal })
+      if (!resolved.readRef) throw new PreviewError('NOT_FOUND', 'This file has no content to read')
+      return readWithin(resolved.readRef, signal)
+    },
+  }))
 }

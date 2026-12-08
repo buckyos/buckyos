@@ -10,6 +10,7 @@ import { parseSystemOpenApp } from 'buckyos/open-app'
 import { openContent } from '../app/content/open'
 import { openAppAddress, openAppRequest } from '../app/openApp'
 import { OpenWithHost, requestOpenWith } from '../app/content/OpenWithSheet'
+import { AiwsImportHost } from '../components/AiwsImportHost'
 import { openPreview } from '../app/preview/launch'
 import { agentGuide } from '../app/agent-setup/guide'
 import { agentSetupLaunchSchema, openAgentSetup } from '../app/agent-setup/launch'
@@ -1192,6 +1193,7 @@ export function DesktopRoute() {
         />
       ) : null}
       <OpenWithHost />
+      <AiwsImportHost />
       <ShellFailureDialog />
     </main>
   )

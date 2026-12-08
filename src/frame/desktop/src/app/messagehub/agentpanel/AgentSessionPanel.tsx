@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Bell, BellOff, ChevronRight, Download, ExternalLink, File, FileText, Film, FolderCheck, FolderDown, Forward, Image, LocateFixed, MoreHorizontal, Music, Pin, PinOff, Play, RefreshCw, Star, X } from 'lucide-react'
+import { Bell, BellOff, ChevronRight, Download, ExternalLink, File, FileText, Film, FolderCheck, FolderDown, Forward, Image, Import, LocateFixed, MoreHorizontal, Music, Pin, PinOff, Play, RefreshCw, Star, X } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { fetchAgentList } from '../../../api/user_mgr'
@@ -14,6 +14,8 @@ import { effectiveContent, messageRelations } from '../../../components/conversa
 import { attachmentKindOf, attachmentSaveSource, objectContextOf } from '../../../components/conversation/media/source'
 import { useSaveToZone } from '../../../components/saveToZone'
 import { downloadToDevice } from '../../../components/delivery'
+import { fetchWithin, importableItems, importToAiws, useAiwsImportWay, type AiwsImportItem } from '../../../components/aiwsImport'
+import { extensionOf, mediaTypeFromExtension } from '../../../components/preview/mediaTypes'
 import { latestTurnAnchor } from '../../../components/conversation/input/foregroundState'
 import { CopyValue } from '../../../components/conversation/tasks/MessageTask'
 import { cardRunning, flattenWork, interruptedRoots, isWorkFinished, localizeLine, type WorkCard, type WorkTree } from '../../../components/conversation/worksessions/model'
@@ -458,6 +460,13 @@ function DeliveryRow({ delivery, agentDid, context, now, carrier, onLocateMessag
     setSaved({ phase: 'saving' })
     saveToZone(saveSource).then(result => setSaved(result.status === 'saved' ? { phase: 'saved', path: result.path } : null), () => setSaved({ phase: 'failed' }))
   }
+  // "Import to AI Workspace…" (TODO aiws-import-quick-entry §3): the deliverable's bytes, read as the download reads them
+  const aiwsWay = useAiwsImportWay()
+  const importItem = useMemo<AiwsImportItem | null>(() => {
+    if (!url || !aiwsWay) return null
+    const item: AiwsImportItem = { name: delivery.name, mime: mediaTypeFromExtension(extensionOf(delivery.name)) || undefined, size: delivery.size, read: (signal) => fetchWithin(bucketObjectUrl(url), signal) }
+    return importableItems([item], aiwsWay).length ? item : null
+  }, [aiwsWay, delivery.name, delivery.size, url])
   const forward = () => onForward({
     from: agentDid, to: [context.ownerDid], kind: 'chat', created_at_ms: delivery.at_ms,
     content: { format: 'text/plain', content: '', refs: [{ role: 'output', label: delivery.name, target: { type: 'data_obj', obj_id: delivery.obj_id, ...(url ? { uri_hint: url } : {}) } }] },
@@ -472,6 +481,7 @@ function DeliveryRow({ delivery, agentDid, context, now, carrier, onLocateMessag
       disabled: !saveSource || saved?.phase === 'saving',
       testId: 'delivery-save',
     },
+    ...(importItem ? [{ key: 'import-aiws', label: t('delivery.importAiws', 'Import to AI Workspace…'), icon: <Import size={16} />, onSelect: () => { importToAiws([importItem]) }, testId: 'delivery-import-aiws' }] : []),
     { key: 'download', label: t('delivery.download', 'Download to this device'), icon: <Download size={16} />, onSelect: download, disabled: !url, testId: 'delivery-download' },
     { key: 'collect', label: t(note === 'collected' ? 'messagehub.media.collected' : 'messagehub.agentPanel.delivery.collect'), icon: <Star size={16} />, onSelect: () => { collect!(delivery.obj_id, carrierContext!).then(() => setNote('collected'), () => setNote('failed')) }, disabled: !owner || !collect || !carrierContext, testId: 'delivery-collect' },
     { key: 'forward', label: t('messagehub.message.forward'), icon: <Forward size={16} />, onSelect: forward, disabled: !owner, testId: 'delivery-forward' },

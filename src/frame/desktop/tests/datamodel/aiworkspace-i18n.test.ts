@@ -54,6 +54,7 @@ import * as datasource from '../../src/i18n/aiworkspace/datasource.ts'
 import * as print from '../../src/i18n/aiworkspace/print.ts'
 import * as printrender from '../../src/i18n/aiworkspace/printrender.ts'
 import * as pdfframe from '../../src/i18n/aiworkspace/pdfframe.ts'
+import * as handover from '../../src/i18n/aiworkspace/handover.ts'
 import * as activity from '../../src/i18n/aiworkspace/activity.ts'
 import * as customize from '../../src/i18n/aiworkspace/customize.ts'
 import * as datamode from '../../src/i18n/aiworkspace/datamode.ts'
@@ -107,6 +108,7 @@ const PARTS: Part[] = [
   { name: 'print', prefixes: ['print'], ...print },
   { name: 'printrender', prefixes: ['printrender'], ...printrender },
   { name: 'pdfframe', prefixes: ['pdfframe'], ...pdfframe },
+  { name: 'handover', prefixes: ['handover'], ...handover },
   { name: 'activity', prefixes: ['activity'], ...activity },
   { name: 'customize', prefixes: ['customize'], ...customize },
   { name: 'datamode', prefixes: ['datamode'], ...datamode },

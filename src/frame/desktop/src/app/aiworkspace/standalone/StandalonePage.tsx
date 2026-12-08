@@ -26,6 +26,8 @@ import { AiwsClient } from '../api/client'
 import { resolveTransport } from '../api/transport'
 import { openWorkspaceById } from '../launch'
 import { loginUrl, targetOf, workspaceIdOfHost, WORKSPACE_ROUTE, zoneOrigin } from '../links'
+import { IMPORT_PARAM, readPageImport } from '../ui/handover/pageImport'
+import { externalImports } from '../ui/import/externalImport'
 import { useAiwsText } from '../useAiwsText'
 import { SessionPage } from '../session/SessionPage'
 import { PageFormFactor } from '../ui/shell/shellContext'
@@ -202,6 +204,25 @@ export function StandalonePage() {
   const workspaceId = useMemo(() => workspaceIdOfHost(), [])
   const joined = useEntryJoin()
   const [target] = useState(() => targetOf(new URLSearchParams(window.location.search)))
+  // files a Preview opened alone in a tab handed over by reference (`?import=`, TODO aiws-import-quick-entry §3.2): for the
+  // canvas named, or a new one; taken out of the address at once, so that reloading the page does not import them again
+  const offered = useRef(false)
+  useEffect(() => {
+    if (offered.current || !workspaceId) return
+    offered.current = true
+    const url = new URL(window.location.href)
+    const handed = readPageImport(url.searchParams)
+    if (!url.searchParams.has(IMPORT_PARAM)) return
+    url.searchParams.delete(IMPORT_PARAM)
+    window.history.replaceState(window.history.state, '', url)
+    if (!handed) return
+    externalImports.offer({
+      name: handed.items[0]?.hints.name ?? '',
+      items: handed.items,
+      // without a canvas the panel asks for one
+      target: handed.newSurface ? { workspaceId, surfaceId: null, newSurface: handed.newSurface } : target?.surfaceId ? { workspaceId, surfaceId: target.surfaceId } : null,
+    })
+  }, [workspaceId, target])
   const appName = t('apps.aiworkspace')
   const [shownTitle, setShownTitle] = useState<string | null>(null)
   useDocumentTitle(shownTitle ? `${shownTitle} · ${appName}` : appName)

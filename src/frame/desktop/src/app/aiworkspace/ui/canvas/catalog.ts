@@ -123,6 +123,9 @@ export interface InsertRequest {
   config?: Record<string, Json>
   /** A control instance's named data bindings (`bindings` of the new Cell; 扩展控件 P0). */
   bindings?: Record<string, string>
+  /** Handed over from elsewhere ("Import to AI Workspace…"): a phone, which views a free canvas, takes it as it takes
+   * handwriting there — by the right to add, not by the mode. */
+  handover?: boolean
 }
 
 /** Data entities of the data tree a definition can show (for "needs data" and "add existing data"). */

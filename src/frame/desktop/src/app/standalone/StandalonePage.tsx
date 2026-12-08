@@ -29,6 +29,7 @@ import { useDocumentTitle } from '../../presentation/documentHead'
 import { useThemeColor } from '../../presentation/themeColor'
 import { useThemeMode } from '../../theme/provider'
 import { OpenWithHost } from '../content/OpenWithSheet'
+import { AiwsImportHost } from '../../components/AiwsImportHost'
 import { pathOfLaunch } from '../launchPath'
 import { AppPathContext } from '../pathContext'
 import { PREVIEW_APP_ID } from '../preview/types'
@@ -281,6 +282,7 @@ export function StandalonePage({ appId, launch, routed = false, title, editsAppe
               {children({ app, windowId, launch: record?.launch })}
             </StandaloneBody>
             <OpenWithHost />
+            <AiwsImportHost />
             <ShellFailureDialog />
           </AppPathContext.Provider>
         </MobileWindowScope>

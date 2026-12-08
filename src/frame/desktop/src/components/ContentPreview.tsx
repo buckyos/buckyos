@@ -30,6 +30,7 @@ import {
   FolderDown,
   Fullscreen,
   Image as ImageIcon,
+  Import,
   Info,
   Link,
   Loader2,
@@ -85,6 +86,7 @@ import {
   useSendCopyState,
 } from './delivery'
 import { copyAddressLabel, sourceAddressOf } from './preview/address'
+import { importableItems, importToAiws, previewImportItem, useAiwsImportWay } from './aiwsImport'
 import {
   classifyMedia,
   contentLabelOf,
@@ -1123,6 +1125,20 @@ function ContentViewer(props: ContentPreviewProps) {
     )
   }, [fail, invokeAction, itemKey, onRequestSave, originalRequest, save?.phase, saveToZone, t, zoneSave])
 
+  // "Import to AI Workspace…" (TODO aiws-import-quick-entry §3): a file of the user's own Zone by reference, anything
+  // else by the bytes a download reads. The handover panel opens over this Preview.
+  const aiwsWay = useAiwsImportWay()
+  const importItem = useMemo(() => {
+    if (!aiwsWay || !itemInfo || !exportable) return null
+    const item = previewImportItem(itemInfo.source, { name: displayName, mime: mediaType, size: current?.resolved?.size, readRef: canExport ? originalReadRef : null })
+    return item && importableItems([item], aiwsWay).length ? item : null
+  }, [aiwsWay, canExport, current?.resolved?.size, displayName, exportable, itemInfo, mediaType, originalReadRef])
+  const importCurrent = useCallback(() => {
+    if (!importItem) return
+    invokeAction('import-aiws')
+    importToAiws([importItem])
+  }, [importItem, invokeAction])
+
   // D "Send a copy…": the share sheet must open within the click, so the file is read when the menu opens (a large one
   // when the item is first chosen).
   const sendKey = itemKey ? `preview:${itemKey}` : null
@@ -1656,6 +1672,11 @@ function ContentViewer(props: ContentPreviewProps) {
                   {save?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…')
                     : save?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: save.path })
                       : t('delivery.saveToMyFiles', 'Save to My Files…')}
+                </MenuItem>
+              ) : null}
+              {importItem ? (
+                <MenuItem onClick={() => closeMenuThen(importCurrent)} data-testid="content-preview-menu-import-aiws">
+                  <Import size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('delivery.importAiws', 'Import to AI Workspace…')}
                 </MenuItem>
               ) : null}
               {offersDownloadHere ? (

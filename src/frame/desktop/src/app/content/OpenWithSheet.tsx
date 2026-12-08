@@ -4,7 +4,6 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { handlerOfApp, type HandlerPlan, type TransferableContentRef, type TransferableSessionContext } from 'buckyos/content'
 import { useI18n } from '../../i18n/provider'
 import { ensurePreviewProvider } from '../../components/preview/provider'
-import { normalizeCyfsPath } from '../../components/preview/session'
 import { isCyfsPathRef, isObjectIdRef, type ContentRef, type PreviewReadRef, type PreviewSessionContext } from '../../components/preview/types'
 import { copyAddressLabel, sourceAddressOf } from '../../components/preview/address'
 import { previewSaveSourceOf } from '../../components/preview/hostSources'
@@ -14,7 +13,7 @@ import {
   canSendCopy, copyText, downloadBlobToDevice, downloadToDevice, offersDownload, prepareSendCopy, SEND_COPY_MAX_BYTES, sendPreparedCopy, useSendCopyState,
 } from '../../components/delivery'
 import { refIdentity } from '../../components/preview/session'
-import { desktopUIStore } from '../../models/DesktopUIDataModel'
+import { importableItems, importToAiws, previewImportItem, useAiwsImportWay } from '../../components/aiwsImport'
 import type { PreviewLaunchOrigin } from '../preview/types'
 import { contentHandlers, handlerLabel, openContent } from './open'
 
@@ -58,37 +57,14 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
     void ensurePreviewProvider().then(provider => provider.resolvePreviewSource(source, {})).then(resolved => { if (current) setReadRef(resolved.readRef) }).catch(() => {})
     return () => { current = false }
   }, [source, target.readRef])
-  // AI Workspace imports the formats its own importers accept (`externalImport.ts`). A Zone file is handed over by its
-  // reference and read there with the user's session, as a pasted or dropped one is (剪贴板规范 §7 case 1); other
-  // content as the original's bytes. The AI Workspace window imports it on the page the user opens there.
+  // "Import to AI Workspace…" (TODO aiws-import-quick-entry §3, T1): the same as in Preview's More — the handover
+  // panel opens over this sheet's page; a file of the user's own Zone goes by reference, anything else by its bytes.
   const fileName = target.displayName ?? name
-  const [importable, setImportable] = useState(false)
-  const [importing, setImporting] = useState<{ state: 'reading' } | { state: 'failed'; reason: string } | null>(null)
-  useEffect(() => {
-    let current = true
-    // The bytes are handed over in memory: only to a window of this page.
-    const hasApp = !desktopUIStore.isStandalone() && desktopUIStore.getSnapshot().apps.some(app => app.id === 'aiworkspace')
-    if (hasApp) void import('../aiworkspace/ui/import/externalImport').then(m => { if (current) setImportable(m.importFormatOf(fileName, mediaType) !== null) })
-    return () => { current = false }
-  }, [fileName, mediaType])
-  const importToWorkspace = async () => {
-    if (!readRef) return
-    setImporting({ state: 'reading' })
-    try {
-      const { externalImports } = await import('../aiworkspace/ui/import/externalImport')
-      const zone = isCyfsPathRef(source) ? { kind: 'cyfs-path' as const, path: normalizeCyfsPath(source.path) }
-        : isObjectIdRef(source) ? { kind: 'object-id' as const, objectId: source.objectId, ...(source.innerPath ? { innerPath: source.innerPath } : {}) } : null
-      if (zone) {
-        externalImports.offer({ name: fileName, items: [{ origin: 'zone', kind: 'file', source: zone, hints: { name: fileName, ...(mediaType ? { mime: mediaType } : {}), ...(size !== undefined ? { size } : {}) } }] })
-      } else {
-        const blob = readRef.kind === 'blob' ? readRef.blob : await fetch(readRef.url).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob() })
-        externalImports.offer({ name: fileName, files: [new File([blob], fileName, { type: mediaType ?? blob.type })] })
-      }
-      desktopUIStore.openAppWindow('aiworkspace')
-      onClose()
-    } catch (error) {
-      setImporting({ state: 'failed', reason: error instanceof Error ? error.message : String(error) })
-    }
+  const aiwsWay = useAiwsImportWay()
+  const importItem = aiwsWay ? previewImportItem(source, { name: fileName, mime: mediaType, size, readRef }) : null
+  const importable = !!importItem && importableItems([importItem], aiwsWay).length > 0
+  const importToWorkspace = () => {
+    if (importItem && importToAiws([importItem])) onClose()
   }
   const apps = handlers.filter(p => p.appInstanceId)
   // Handing it elsewhere (TODO #798 §3, T2): save into my files, download, send a copy to an app of this device, or copy
@@ -157,32 +133,17 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
         </p>
         <div className="mt-3 flex flex-col gap-2">
           {handlers.map(plan => <button type="button" key={plan.handlerKey} className="rounded-xl border px-3 py-2 text-left" onClick={() => { void openContent({ source, session, origin: target.origin }, { handlerKey: plan.handlerKey, name, mime: mediaType, size, exclude }); onClose() }}>{handlerLabel(plan)}</button>)}
-          {importable && readRef ? (
-            <button
-              type="button"
-              onClick={() => void importToWorkspace()}
-              disabled={importing?.state === 'reading'}
-              data-testid="preview-open-with-import-aiws"
-              className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-left text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60"
-            >
-              {importing?.state === 'reading' ? <Loader2 size={15} className="shrink-0 animate-spin" /> : <Import size={15} className="shrink-0" />}
-              <span className="min-w-0">
-                <span className="block">{importing?.state === 'reading' ? t('previewApp.openWith.importReading', 'Reading {{name}}…', { name: fileName }) : t('previewApp.openWith.importAiws', 'Import to AI Workspace')}</span>
-                <span className="block text-[11px] text-[color:var(--cp-muted)]">{t('previewApp.openWith.importAiwsHint', 'Opens AI Workspace; the import starts on the page you open there')}</span>
-              </span>
-            </button>
-          ) : null}
-          {importing?.state === 'failed' ? (
-            <p role="alert" className="text-[12px] text-[color:var(--cp-danger,#c62828)]" data-testid="preview-open-with-import-error">
-              {t('previewApp.openWith.importFailed', 'Could not read {{name}}: {{reason}}', { name: fileName, reason: importing.reason })}
-            </p>
-          ) : null}
           {zoneSave ? (
             <button type="button" onClick={save} disabled={saving?.phase === 'saving'} data-testid="preview-open-with-save" data-state={saving?.phase ?? 'idle'} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-left text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60">
               {saving?.phase === 'saving' ? <Loader2 size={15} className="shrink-0 animate-spin" /> : saving?.phase === 'saved' ? <FolderCheck size={15} className="shrink-0" /> : <FolderDown size={15} className="shrink-0" />}
               <span className="min-w-0 [overflow-wrap:anywhere]">
                 {saving?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…') : saving?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: saving.path }) : t('delivery.saveToMyFiles', 'Save to My Files…')}
               </span>
+            </button>
+          ) : null}
+          {importable ? (
+            <button type="button" onClick={importToWorkspace} data-testid="preview-open-with-import-aiws" className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-left text-[13px] hover:border-[color:var(--cp-accent)]">
+              <Import size={15} className="shrink-0" /> {t('delivery.importAiws', 'Import to AI Workspace…')}
             </button>
           ) : null}
           {readRef && offersDownload(sendOffered) ? (

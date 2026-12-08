@@ -8,6 +8,7 @@ import {
   EyeOff,
   Globe,
   History,
+  Import,
   Lock,
   Pencil,
   Share2,
@@ -19,7 +20,9 @@ import {
 import { useMemo } from 'react'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
+import { importableItems, importToAiws, useAiwsImportWay } from '../../../components/aiwsImport'
 import { useItemActions } from '../actions'
+import { postImportItems } from '../media'
 import type { CardView } from '../datamodel/types'
 import { useHsNav } from '../navContext'
 import { useHomeStationStore } from '../store/context'
@@ -35,6 +38,7 @@ export function useItemMenuItems(view: CardView, allowOwnerActions = true): Menu
   const actions = useItemActions()
   const dialog = useWindowDialog()
   const nav = useHsNav()
+  const aiwsWay = useAiwsImportWay()
   return useMemo(() => {
     const { item, reading, personal } = view
     const list: MenuItemSpec[] = []
@@ -94,11 +98,14 @@ export function useItemMenuItems(view: CardView, allowOwnerActions = true): Menu
         ? { id: 'bookmark-public', label: t('homestation.menu.bookmarkPublic', 'Make bookmark public'), hint: t('homestation.menu.bookmarkPublicHint', 'Publishes a public bookmark signed by you'), icon: <Globe size={16} />, disabled: item.isPrivateCapture, onSelect: () => void actions.setBookmarkPublic(view, true) }
         : { id: 'bookmark-private', label: t('homestation.menu.bookmarkPrivate', 'Make bookmark private'), icon: <Lock size={16} />, onSelect: () => void actions.setBookmarkPublic(view, false) })
     }
+    // the post's files into AI Workspace (TODO aiws-import-quick-entry §3): read here, as Preview reads them
+    const importItems = aiwsWay ? importableItems(postImportItems(item), aiwsWay) : []
+    if (importItems.length) list.push({ id: 'import-aiws', label: t('delivery.importAiws', 'Import to AI Workspace…'), icon: <Import size={16} />, testId: 'hs-menu-import-aiws', onSelect: () => { importToAiws(importItems) } })
     const original = item.object.link ?? item.object.source?.original_url
     if (original) list.push({ id: 'original', label: t('homestation.menu.original', 'View original'), hint: original, icon: <ExternalLink size={16} />, onSelect: () => actions.openLink(original) })
     list.push({ id: 'copy', label: t('homestation.menu.copyId', 'Copy object ID'), hint: item.objId, icon: <Copy size={16} />, onSelect: () => void actions.copyObjId(item.objId) })
     return list
-  }, [actions, allowOwnerActions, dialog, nav, store, t, view])
+  }, [actions, aiwsWay, allowOwnerActions, dialog, nav, store, t, view])
 }
 
 /** Icons of the title row's menu (`src/desktop/headerIcons.tsx`) for the items that have one there. */

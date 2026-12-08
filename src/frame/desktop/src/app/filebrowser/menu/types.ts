@@ -35,6 +35,7 @@ export type FileMenuIcon =
   | 'link'
   | 'share'
   | 'download'
+  | 'import'
   | 'rename'
   | 'move'
   | 'trash'
@@ -129,6 +130,9 @@ export interface FileMenuContext {
     sendCopy: 'unavailable' | 'idle' | 'preparing' | 'ready' | 'failed'
     touch: boolean
   }
+  /** "Import to AI Workspace…" is offered for these entries (AI Workspace installed, files only; TODO
+   * aiws-import-quick-entry §3). */
+  aiwsImport?: boolean
 }
 
 export interface FileMenuProvider {

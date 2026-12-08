@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import './aiworkspace.css'
 import { desktopUIStore } from '../../models/DesktopUIDataModel'
 import type { AppContentLoaderProps } from '../types'
-import { AiwsClient, ServiceFailure } from './api/client'
+import { AiwsClient, ServiceFailure, unwrap } from './api/client'
 import { denialOf, describeDenial, describeError, OnlineWorkspaceSession, type WorkspaceSession } from './api/session'
 import { isGuestPrincipal, resolveTransport, TransportError } from './api/transport'
 import { loadCore } from './api/wasm'
@@ -20,7 +20,10 @@ import { ReplicaWorkspaceSession } from './offline/replicaSession'
 import { forgetRecent, readRecent, rememberRecent } from './state/recent'
 import { WorkspaceStore } from './state/store'
 import { TransferWindowContext } from './ui/canvas/transfer'
-import { externalImports } from './ui/import/externalImport'
+import { HandoverPanel, type HandoverChoice } from './ui/handover/HandoverPanel'
+import { useHandoverTransferTarget } from './ui/handover/windowTarget'
+import { externalImports, type HandoverTarget } from './ui/import/externalImport'
+import { usePhone } from './ui/shell/shellContext'
 import { LeaveDialog, NewDialog, type LeaveSummary } from './ui/shell/dialogs'
 import type { LaunchTarget } from './ui/shell/WorkspaceShell'
 import { WorkspaceList } from './ui/WorkspaceList'
@@ -72,8 +75,9 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
   const [checkingRecent, setCheckingRecent] = useState(() => availability.ok && !tab)
   /** The previous session letting go of its replica (database closed, holder lock released). */
   const closing = useRef<Promise<void>>(Promise.resolve())
-  /** Closing a workspace pauses the automatic restore for the rest of this app session. */
-  const autoRestore = useRef(!tab && !templateLaunch(props.launch?.payload))
+  /** Closing a workspace pauses the automatic restore for the rest of this app session; files handed over for a
+   * workspace open that one instead. */
+  const autoRestore = useRef(!tab && !templateLaunch(props.launch?.payload) && !externalImports.snapshot()?.target)
   const storeRef = useRef<WorkspaceStore | null>(null)
   useEffect(() => { storeRef.current = store }, [store])
   const openSeq = useRef(0)
@@ -88,8 +92,9 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
     const request = templateLaunch(launch.payload)
     if (request) setFromPackage(request)
   }
-  /** A file handed over to import ("Import to AI Workspace"), waiting for a page that can take it. */
+  /** Files handed over to import ("Import to AI Workspace…"), waiting for the canvas they go to. */
   const handedOver = useSyncExternalStore(externalImports.subscribe, externalImports.snapshot)
+  const phone = usePhone()
 
   useEffect(() => {
     if (!store) return
@@ -168,6 +173,59 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
     void confirmLeave(reason).then((go) => { if (go) then() })
   }, [confirmLeave])
 
+  // files handed over for a canvas (TODO aiws-import-quick-entry §3.2): this window goes there — the workspace open
+  // here only changes canvas; another one is left after the leave check (staying drops the files); none yet is opened.
+  // A workspace's own page opens only its workspace: what was handed over for it waits until it is open. Each target
+  // (a new handover, or one given its canvas in the panel) is routed once.
+  const isTabHost = tab !== null
+  const shownWorkspace = store?.session.workspaceId ?? null
+  const handoverTarget = handedOver?.target ?? null
+  const launchOf = (id: number, to: HandoverTarget): LaunchTarget => ({ surfaceId: to.surfaceId ?? null, handover: { id, newSurface: to.newSurface ?? null } })
+  const [shownFor, setShownFor] = useState<HandoverTarget | null>(null)
+  if (handedOver && handoverTarget && handoverTarget !== shownFor && shownWorkspace === handoverTarget.workspaceId) {
+    setShownFor(handoverTarget)
+    setTarget(launchOf(handedOver.id, handoverTarget))
+  }
+  const routedHandover = useRef<HandoverTarget | null>(null)
+  useEffect(() => {
+    if (!client || !handedOver || !handoverTarget || routedHandover.current === handoverTarget) return
+    if (shownWorkspace === handoverTarget.workspaceId) return
+    if (isTabHost) {
+      if (handoverTarget.workspaceId === tabRef.current?.workspaceId && !shownWorkspace) return
+      routedHandover.current = handoverTarget
+      externalImports.retarget(handedOver.id, null, t('aiworkspace.handover.otherWorkspaceHere'))
+      return
+    }
+    // the window is opening that workspace already (a restore): it takes the files once open
+    if (opening === handoverTarget.workspaceId) return
+    routedHandover.current = handoverTarget
+    autoRestore.current = false
+    const id = handedOver.id
+    // opened without a target: once it is shown, the render above gives it this one (once)
+    const go = () => { dispose(); setReport(null); setError(null); void open(handoverTarget.workspaceId) }
+    if (!storeRef.current) { go(); return }
+    void confirmLeave(t('aiworkspace.core.app.leave.switch')).then((ok) => { if (ok) go(); else externalImports.cancel(id) })
+  }, [client, handedOver, handoverTarget, shownWorkspace, opening, isTabHost, open, dispose, confirmLeave, t])
+  // the panel's choice for files that came without a target (the phone Shell's delivery, a canvas that was gone)
+  const chooseFor = useCallback(async (id: number, choice: HandoverChoice, progress: (text: string) => void) => {
+    if (!client) return
+    let workspaceId: string
+    if ('create' in choice.workspace) {
+      progress(t('aiworkspace.handover.creating'))
+      workspaceId = unwrap(await client.wsCreate(choice.workspace.create)).workspace_id
+    } else workspaceId = choice.workspace.id
+    const target: HandoverTarget = 'id' in choice.surface
+      ? { workspaceId, surfaceId: choice.surface.id }
+      : { workspaceId, surfaceId: null, newSurface: { ...choice.surface.create, layout: phone ? 'flow' : 'free' } }
+    externalImports.retarget(id, target)
+  }, [client, phone, t])
+  // the workspace this window shows, for the panel shown over another App
+  useEffect(() => {
+    if (isTabHost) return
+    externalImports.windowWorkspace = shownWorkspace
+    return () => { if (externalImports.windowWorkspace === shownWorkspace) externalImports.windowWorkspace = null }
+  }, [isTabHost, shownWorkspace])
+
   const routed = tab?.workspaceId ?? null
   const handledRoute = useRef<string | null | undefined>(undefined)
   useEffect(() => {
@@ -225,6 +283,8 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
 
   // the Desktop asks before closing this window or logging out, and so does the window a tab is the page of
   const windowId = props.windowId
+  // a delivery from the Shell while no canvas is shown ("Send to another BuckyOS app…" on a phone) waits for the panel
+  useHandoverTransferTarget(windowId)
   const confirmClose = useCallback((reason: 'user' | 'logout' | 'shell' = 'user') =>
     confirmLeave(reason === 'logout' ? t('aiworkspace.core.app.leave.logout') : t('aiworkspace.core.app.leave.closeWindow')), [confirmLeave, t])
   useEffect(() => {
@@ -285,12 +345,10 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
     <TransferWindowContext.Provider value={windowId}>
     <div className="aiws-root" data-testid="aiws-root">
       {error && <div className="aiws-error aiws-root-error" role="alert" data-testid="aiws-open-error">{error} <button type="button" className="aiws-link" onClick={() => setError(null)}>{t('aiworkspace.core.app.dismiss')}</button></div>}
-      {handedOver && (
+      {handedOver?.target && handedOver.blocked && (
         <div className="aiws-warning aiws-root-error" role="status" data-testid="aiws-external-import">
-          {!store ? t('aiworkspace.core.app.import.openWorkspace', { name: handedOver.name })
-            : handedOver.blocked ? t('aiworkspace.core.app.import.blocked', { name: handedOver.name, reason: handedOver.blocked })
-              : t('aiworkspace.core.app.import.openPage', { name: handedOver.name })}
-          {' '}<button type="button" className="aiws-link" onClick={() => externalImports.cancel()} data-testid="aiws-external-import-cancel">{t('aiworkspace.core.app.import.cancel')}</button>
+          {t('aiworkspace.core.app.import.blocked', { name: handedOver.name, reason: handedOver.blocked })}
+          {' '}<button type="button" className="aiws-link" onClick={() => externalImports.cancel(handedOver.id)} data-testid="aiws-external-import-cancel">{t('aiworkspace.core.app.import.cancel')}</button>
         </div>
       )}
       {report && store && (
@@ -319,6 +377,11 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
       {fromPackage && (
         <NewDialog client={client} store={null} initialTab="template" templatePackage={fromPackage.pkgId ?? undefined} onClose={() => setFromPackage(null)}
           onOpenWorkspace={(workspaceId) => (store ? switchTo(workspaceId) : pick(workspaceId))} />
+      )}
+      {handedOver && !handedOver.target && !opening && (
+        <HandoverPanel key={`${handedOver.id}:${handedOver.blocked ?? ''}`} client={client} notice={handedOver.blocked} names={[...(handedOver.items ?? []).map((item) => item.hints.name ?? ''), ...(handedOver.files ?? []).map((file) => file.name)]}
+          initialWorkspaceId={shownWorkspace} currentWorkspaceId={shownWorkspace} overlay="absolute" phone={phone}
+          onChoose={(choice, progress) => chooseFor(handedOver.id, choice, progress)} onCancel={() => externalImports.cancel(handedOver.id)} />
       )}
       {leave && (
         <LeaveDialog summary={leave.summary} reason={leave.reason}

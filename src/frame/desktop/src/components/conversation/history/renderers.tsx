@@ -1,7 +1,7 @@
 import { useI18n } from '../../../i18n/provider'
 import { isActionMessage } from '../model/activity'
 import { groupErrorText } from '../model/groupNotice'
-import { memo, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AtSign,
@@ -29,6 +29,8 @@ import { formatAttachmentSize } from '../input/attachmentDraft'
 import { senderInk } from '../../../presentation/senderTone'
 import { attachmentKindOf, attachmentMediaType, attachmentOfRef, isHttpUri, objectContextOf, type AttachmentKind, type MessageAttachment } from '../media/source'
 import { ConversationMessageActionsContext } from './actions'
+import { importableItems, importToAiws, useAiwsImportWay } from '../../aiwsImport'
+import { attachmentImportItems } from '../media/aiwsImport'
 import { bodyTextClass, bubbleStyle, bubbleWidthClass, framelessStyle, rowClass, type MessageRenderContext } from './bubble'
 import { registeredRenderers, type MessageRenderer } from './messageRenderers'
 import { LinkifiedText, MessageMarkdown } from './MessageMarkdown'
@@ -348,7 +350,11 @@ function useMessageActionSet(message: MessageObject, mode: ActionMode) {
   const can = mode === 'redacted' ? undefined : relations?.capabilities(message)
   const plain = mode === 'message'
   const sendable = plain && message.ui_delivery_status !== 'sending' && message.ui_delivery_status !== 'failed'
+  // "Import to AI Workspace…" (TODO aiws-import-quick-entry §3): the message's attachments, read here (Q7)
+  const aiwsWay = useAiwsImportWay()
+  const importItems = useMemo(() => (sendable && aiwsWay ? importableItems(attachmentImportItems(message, 0), aiwsWay) : []), [sendable, aiwsWay, message])
   return {
+    importAiws: importItems.length > 0 ? importItems : null,
     react: can?.react ?? false,
     reply: can?.reply ?? false,
     edit: can?.edit ?? false,
@@ -408,15 +414,17 @@ function DeleteMenuItems({ message, mode, run, onDone }: { message: MessageObjec
   </>
 }
 
-/** The less common actions behind "more": edit and pin. */
+/** The less common actions behind "more": edit, pin, and importing the attachments into AI Workspace. */
 function MoreMenuItems({ message, mode, run, onDone }: { message: MessageObject; mode: ActionMode; run: (operation: () => Promise<void> | void) => void; onDone: () => void }) {
   const { t } = useI18n()
   const { relations, pin } = useContext(ConversationMessageActionsContext)
   const can = useMessageActionSet(message, mode)
   const go = (operation: () => Promise<void> | void) => { onDone(); run(operation) }
+  const importItems = can.importAiws
   return <>
     {can.edit ? <button type="button" role="menuitem" className={menuItemClass} onClick={() => go(() => relations?.edit(message))}>{t('messagehub.message.edit')}</button> : null}
     {can.pin ? <button type="button" role="menuitem" className={menuItemClass} onClick={() => go(() => pin?.toggle(message))}>{t(pin?.isPinned(message) ? 'messagehub.message.unpin' : 'messagehub.message.pin')}</button> : null}
+    {importItems ? <button type="button" role="menuitem" className={menuItemClass} onClick={() => { onDone(); importToAiws(importItems) }} data-testid="message-import-aiws">{t('delivery.importAiws', 'Import to AI Workspace…')}</button> : null}
   </>
 }
 
@@ -428,7 +436,7 @@ function MessageHoverBar({ message, isSelf, selfDid, mode }: { message: MessageO
   useDismiss(open !== null, root, close)
   const { run, error } = useRelationRunner()
   const can = useMessageActionSet(message, mode)
-  const hasMore = can.edit || can.pin
+  const hasMore = can.edit || can.pin || !!can.importAiws
   if (!can.react && !can.reply && !can.copy && !can.forward && !can.remove && !can.redact && !can.details && !hasMore) return null
   const popoverClass = `absolute bottom-full z-30 mb-1 overflow-hidden rounded-xl shadow-lg ${isSelf ? 'right-0' : 'left-0'}`
   return <>
@@ -456,7 +464,7 @@ function MessageActionsMenu({ message, isSelf, selfDid, mode, selfTone }: { mess
   const { run, error } = useRelationRunner()
   const can = useMessageActionSet(message, mode)
   const hasIcons = can.reply || can.copy || can.forward || can.remove || can.redact || can.details
-  if (!can.react && !hasIcons && !can.edit && !can.pin) return null
+  if (!can.react && !hasIcons && !can.edit && !can.pin && !can.importAiws) return null
   const quickClass = 'flex h-8 w-8 items-center justify-center rounded-full text-base hover:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)] aria-pressed:bg-[color:color-mix(in_srgb,var(--cp-accent)_14%,transparent)]'
   const iconClass = 'flex h-10 w-10 items-center justify-center rounded-full hover:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)]'
   const popoverClass = `absolute bottom-full z-30 mb-1 overflow-hidden rounded-xl shadow-lg ${isSelf ? 'right-0' : 'left-0'}`

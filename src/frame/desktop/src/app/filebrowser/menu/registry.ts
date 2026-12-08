@@ -149,9 +149,12 @@ const transferProvider: FileMenuProvider = {
   order: 200,
   when: hasItems,
   build: (ctx) => {
-    if (ctx.delivery?.touch && sendsCopy(ctx)) return []
-    if (!isSelection(ctx) && ctx.entries[0]?.kind === 'folder') return []
-    return [[action('download', { key: 'delivery.download', fallback: 'Download to this device' }, { icon: 'download' })]]
+    const section: FileMenuSection = []
+    // first in this group: Files has no "Save to My Files…" (TODO aiws-import-quick-entry §3)
+    if (ctx.aiwsImport) section.push(action('import-aiws', { key: 'delivery.importAiws', fallback: 'Import to AI Workspace…' }, { icon: 'import' }))
+    const download = !(ctx.delivery?.touch && sendsCopy(ctx)) && (isSelection(ctx) || ctx.entries[0]?.kind !== 'folder')
+    if (download) section.push(action('download', { key: 'delivery.download', fallback: 'Download to this device' }, { icon: 'download' }))
+    return section.length ? [section] : []
   },
 }
 

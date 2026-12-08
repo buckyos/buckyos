@@ -20,8 +20,10 @@ import { WorkspaceUiContext, useEdits, useLoad, useOutlineVersion, useStore, use
 import { useAiwsText } from '../../useAiwsText'
 import { BlockHost } from '../blocks/BlockHost'
 import { CanvasView, type CanvasFocus } from '../canvas/CanvasView'
-import { SurfaceDeleteDialog } from '../canvas/surfaceManage'
-import { surfacesOf } from '../canvas/surfaceOps'
+import { accepted, SurfaceDeleteDialog } from '../canvas/surfaceManage'
+import { createSurfaceOps, surfacesOf } from '../canvas/surfaceOps'
+import { externalImports, type HandoverTarget } from '../import/externalImport'
+import { isCanvasFolder, SURFACES_ROOT } from '../surfaces/tree'
 import { DataModeStage } from '../datamode/DataModeView'
 import { dataTabsOf, onDataEditorRequest, openDataEditor, PERMISSIONS_TAB } from '../datamode/tabs'
 import type { OfflineActions } from '../WorkspaceView'
@@ -47,8 +49,14 @@ import type { RecordTarget } from '../../links'
 
 export type { TopMode } from './shellContext'
 
-/** Where a link or an explicit open asked to land (UI improvement §4 rule 1). */
-export interface LaunchTarget extends RecordTarget { surfaceId?: string | null; blockId?: string | null }
+/** Where a link or an explicit open asked to land (UI improvement §4 rule 1). `handover`: files handed over for that
+ * canvas ("Import to AI Workspace…"), or for a new canvas made here first (TODO aiws-import-quick-entry §3.1). A new
+ * target object is a new request, also for a workspace already open. */
+export interface LaunchTarget extends RecordTarget {
+  surfaceId?: string | null
+  blockId?: string | null
+  handover?: { id: number; newSurface?: HandoverTarget['newSurface'] }
+}
 
 /** Annotations in scope: under `parentId` or anchored to anything under it (plus the sources of Blocks there). */
 function useAnnotations(parentId: string | null, entities: EntityEnvelope[]): AnnotationMark[] {
@@ -222,19 +230,43 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opened workspace, when the outline is there
   }, [store, loaded])
-  // an explicit target (a link) wins over the remembered Surface (§4 rule 1); a target that is gone falls back and says so
-  const targetHandled = useRef(false)
+  // an explicit target (a link, a handover) wins over the remembered Surface (§4 rule 1); a target that is gone falls
+  // back and says so (files handed over for it go back to the handover panel, to be placed elsewhere)
+  const targetHandled = useRef<LaunchTarget | null>(null)
   useEffect(() => {
-    if (!loaded || !target || targetHandled.current) return
-    targetHandled.current = true
-    const surface = target.surfaceId ? surfaces.find((s) => s.entity_id === target.surfaceId) : undefined
-    if (surface) {
-      store.userState.set('surface:active', surface.entity_id)
-      store.userState.set('mode', 'canvas')
-    } else if (target.surfaceId) {
-      store.notify('info', surfaces.length > 0 ? t('aiworkspace.shell.workspace.targetGoneFallback') : t('aiworkspace.shell.workspace.targetGone'))
+    if (!loaded || !target || targetHandled.current === target) return
+    const first = targetHandled.current === null
+    targetHandled.current = target
+    const handover = target.handover
+    const show = (surfaceId: string) => {
+      store.userState.set('surface:active', surfaceId)
+      setTopMode('canvas')
+      if (!first) setFocus({ surfaceId, blockId: target.blockId ?? null, nonce: Date.now() })
     }
-  }, [loaded, target, surfaces, store, t])
+    if (handover?.newSurface) {
+      // the canvas chosen in the panel as "New canvas": made now, then it takes the files
+      const { parentId, title, layout } = handover.newSurface
+      const parent = parentId === SURFACES_ROOT || isCanvasFolder(store, store.outline.get(parentId)) ? parentId : SURFACES_ROOT
+      const { ops, surfaceId } = createSurfaceOps(store, title, phone ? 'flow' : layout, null, parent)
+      void store.submit({ editId: 'surface:new', label: t('aiworkspace.shell.new.canvas.editLabel', { name: title }), operations: ops }).then((outcome) => {
+        if (accepted(outcome)) {
+          externalImports.retarget(handover.id, { workspaceId: store.session.workspaceId, surfaceId })
+          show(surfaceId)
+        } else {
+          externalImports.retarget(handover.id, null, t('aiworkspace.handover.newCanvasFailed', { reason: outcome.status === 'rejected' || outcome.status === 'conflict' ? outcome.code : outcome.status }))
+        }
+      })
+      return
+    }
+    // a canvas just made for a handover may not be in `surfaces` of this render yet: the outline has it
+    const known = target.surfaceId ? surfaces.find((s) => s.entity_id === target.surfaceId) ?? store.outline.get(target.surfaceId) : undefined
+    const surface = known && !known.deleted ? known : undefined
+    if (surface) show(surface.entity_id)
+    else if (target.surfaceId) {
+      if (handover) externalImports.retarget(handover.id, null, t('aiworkspace.handover.canvasGone'))
+      else store.notify('info', surfaces.length > 0 ? t('aiworkspace.shell.workspace.targetGoneFallback') : t('aiworkspace.shell.workspace.targetGone'))
+    }
+  }, [loaded, target, surfaces, store, t, setTopMode, phone])
 
   // a new problem that needs a decision opens the status panel (UI 框架 PRD §4.5): problems stay visible (§10)
   const edits = useEdits()

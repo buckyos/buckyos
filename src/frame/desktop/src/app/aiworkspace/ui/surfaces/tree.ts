@@ -7,7 +7,11 @@ import { randomId } from '../../api/ids'
 import { pathOf } from '../../api/paths'
 import type { EntityEnvelope, Operation } from '../../api/types'
 import { aiwsT } from '../../i18n'
+import type { OutlineModel } from '../../state/outline'
 import type { WorkspaceStore } from '../../state/store'
+
+/** What the reading helpers need: an outline (an open workspace's, or one read without opening it, ui/handover/). */
+export type TreeSource = { outline: OutlineModel }
 
 export const SURFACES_ROOT = 'surfaces'
 
@@ -29,11 +33,11 @@ export function isPathFolder(e: EntityEnvelope): boolean {
 }
 
 /** Something the caller reads is in it, or it is readable itself. */
-function reachable(store: WorkspaceStore, e: EntityEnvelope): boolean {
+function reachable(store: TreeSource, e: EntityEnvelope): boolean {
   return !e.path_only || store.outline.treeChildrenOf(e.entity_id).some((c) => isCanvasEntry(c) && reachable(store, c))
 }
 
-export function isCanvasFolder(store: WorkspaceStore, e: EntityEnvelope | undefined): boolean {
+export function isCanvasFolder(store: TreeSource, e: EntityEnvelope | undefined): boolean {
   return Boolean(e && e.type_id === 'buckyos.container' && e.kind === 'folder' && store.outline.ancestors(e.entity_id).includes(SURFACES_ROOT))
 }
 
@@ -46,7 +50,7 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 
 /** The canvases and folders directly under `parentId`: in the shared order, or by name with folders first. A folder the
  * caller cannot read is there when something it reads is inside. */
-export function entriesOf(store: WorkspaceStore, parentId: string, byName = false): EntityEnvelope[] {
+export function entriesOf(store: TreeSource, parentId: string, byName = false): EntityEnvelope[] {
   const list = store.outline.treeChildrenOf(parentId).filter((e) => isCanvasEntry(e) && reachable(store, e))
   if (!byName) return list
   return list.sort((a, b) => (a.kind === b.kind ? collator.compare(entryLabel(a), entryLabel(b)) : a.kind === 'folder' ? -1 : 1))
@@ -55,7 +59,7 @@ export function entriesOf(store: WorkspaceStore, parentId: string, byName = fals
 export interface TreeRow { kind: 'folder' | 'surface'; entity: EntityEnvelope; depth: number; collapsed: boolean; childCount: number }
 
 /** The tree as rows, depth first; a collapsed folder hides what is in it. */
-export function treeRows(store: WorkspaceStore, collapsed: ReadonlySet<string>, byName: boolean): TreeRow[] {
+export function treeRows(store: TreeSource, collapsed: ReadonlySet<string>, byName: boolean): TreeRow[] {
   const out: TreeRow[] = []
   const walk = (parentId: string, depth: number) => {
     for (const e of entriesOf(store, parentId, byName)) {
@@ -71,7 +75,7 @@ export function treeRows(store: WorkspaceStore, collapsed: ReadonlySet<string>, 
 }
 
 /** Every canvas folder the caller reads, in tree order with its depth (move targets, the new canvas dialog). */
-export function allFolders(store: WorkspaceStore): { entity: EntityEnvelope; depth: number }[] {
+export function allFolders(store: TreeSource): { entity: EntityEnvelope; depth: number }[] {
   const out: { entity: EntityEnvelope; depth: number }[] = []
   const walk = (parentId: string, depth: number) => {
     for (const e of entriesOf(store, parentId)) if (e.kind === 'folder') { if (!e.path_only) out.push({ entity: e, depth }); walk(e.entity_id, depth + 1) }
@@ -81,7 +85,7 @@ export function allFolders(store: WorkspaceStore): { entity: EntityEnvelope; dep
 }
 
 /** The folders from the top down to the one holding `id` (not `id` itself). */
-export function folderTrail(store: WorkspaceStore, id: string): EntityEnvelope[] {
+export function folderTrail(store: TreeSource, id: string): EntityEnvelope[] {
   const ids = store.outline.ancestors(id).slice(1)
   const cut = ids.indexOf(SURFACES_ROOT)
   if (cut < 0) return []
@@ -98,7 +102,7 @@ export interface SearchHit { entity: EntityEnvelope; trail: string }
 
 /** Canvases and folders whose title or name contains `query` (no case), across the whole tree whatever is collapsed:
  * flat, canvases first (Enter opens the first one), each with the folders it is in. */
-export function searchEntries(store: WorkspaceStore, query: string, byName: boolean): SearchHit[] {
+export function searchEntries(store: TreeSource, query: string, byName: boolean): SearchHit[] {
   const q = query.trim().toLowerCase()
   if (!q) return []
   const surfaces: SearchHit[] = []
