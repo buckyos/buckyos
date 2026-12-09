@@ -343,6 +343,116 @@ async fn folder_share_excludes_and_lists() {
     assert_eq!(srv.get(&format!("/s/{token}/d")).send().await.unwrap().status(), 404, "a folder has no content");
 }
 
+fn write_finance_tree(root: &std::path::Path) {
+    for (path, body) in [
+        ("2025/Q1/jan.csv", "1"),
+        ("2025/Q1/feb.csv", "22"),
+        ("2025/Q2/apr.csv", "333"),
+        ("2025/Q2/may.csv", "4444"),
+        ("2025/summary.txt", "55555"),
+        ("2026/Q1/jan.csv", "666666"),
+        ("2026/Q1/feb.csv", "7777777"),
+        ("readme.txt", "88888888"),
+    ] {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+}
+
+async fn dir_objects(srv: &Server, root: &str) -> Vec<(ndn_lib::ObjId, ndn_lib::DirObject, String)> {
+    let mgr = srv.state.share.store(&srv.state.config).await.unwrap();
+    let mut out = Vec::new();
+    let mut pending = vec![ndn_lib::ObjId::new(root).unwrap()];
+    while let Some(id) = pending.pop() {
+        let stored = mgr.get_object(&id).await.unwrap();
+        let dir: ndn_lib::DirObject = ndn_lib::load_named_obj(&stored).unwrap();
+        for item in dir.values() {
+            if let ndn_lib::SimpleMapItem::ObjId(child) = item {
+                if child.is_dir_object() {
+                    pending.push(child.clone());
+                }
+            }
+        }
+        out.push((id, dir, stored));
+    }
+    out
+}
+
+async fn assert_finance_visible(srv: &Server, url: &str) {
+    let token = token_of(url);
+    let names = |v: &Value| -> Vec<String> {
+        v["items"].as_array().unwrap().iter().map(|i| format!("{}:{}", i["name"].as_str().unwrap(), i["size"])).collect()
+    };
+    let meta = |p: &str| srv.get(&format!("/s/{token}/meta?p={p}")).send();
+    let root: Value = meta("").await.unwrap().json().await.unwrap();
+    assert_eq!(names(&root), vec!["2025:15", "2026:13", "readme.txt:8"]);
+    let y2025: Value = meta("2025").await.unwrap().json().await.unwrap();
+    assert_eq!(names(&y2025), vec!["Q1:3", "Q2:7", "summary.txt:5"]);
+    let q1: Value = meta("2026/Q1").await.unwrap().json().await.unwrap();
+    assert_eq!(names(&q1), vec!["feb.csv:7", "jan.csv:6"]);
+    assert_eq!(srv.get(&format!("/s/{token}/d/2026/Q1/feb.csv")).send().await.unwrap().text().await.unwrap(), "7777777");
+    assert_eq!(srv.get(&format!("/s/{token}/d/2025/Q2/apr.csv")).send().await.unwrap().text().await.unwrap(), "333");
+}
+
+#[tokio::test]
+async fn nested_folder_shares_again_and_again() {
+    let srv = start().await;
+    write_finance_tree(&srv.data.join("home/alice/Finance"));
+    write_finance_tree(&srv.data.join("home/alice/backup/Finance"));
+    let alice = srv.client("alice").await;
+    let first = alice.create("home/alice/Finance", json!({"access": "holder"})).await;
+    let obj_id = first["share"]["obj_id"].as_str().unwrap().to_string();
+    for path in ["home/alice/Finance", "home/alice/Finance", "home/alice/Finance", "home/alice/backup/Finance"] {
+        let again = alice.create(path, json!({"access": "holder"})).await;
+        assert_eq!(again["share"]["obj_id"], obj_id.as_str(), "{path}");
+    }
+    let dirs = dir_objects(&srv, &obj_id).await;
+    assert_eq!(dirs.len(), 6);
+    for (id, dir, stored) in &dirs {
+        assert_eq!(dir.gen_obj_id().unwrap(), (id.clone(), stored.clone()), "stored as its canonical text");
+    }
+    assert_finance_visible(&srv, first["url"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn folder_shares_over_an_older_snapshot_layout() {
+    let fresh = start().await;
+    write_finance_tree(&fresh.data.join("home/alice/Finance"));
+    let made = fresh.client("alice").await.create("home/alice/Finance", json!({"access": "holder"})).await;
+    let obj_id = made["share"]["obj_id"].as_str().unwrap().to_string();
+    let fresh_mgr = fresh.state.share.store(&fresh.state.config).await.unwrap();
+    let mut older = Vec::new();
+    for (id, mut dir, _) in dir_objects(&fresh, &obj_id).await {
+        let files: Vec<(String, ndn_lib::ObjId)> = dir
+            .iter()
+            .filter_map(|(name, item)| match item {
+                ndn_lib::SimpleMapItem::ObjId(f) if f.is_file_object() => Some((name.clone(), f.clone())),
+                _ => None,
+            })
+            .collect();
+        for (name, f) in files {
+            let body: Value = serde_json::from_str(&fresh_mgr.get_object(&f).await.unwrap()).unwrap();
+            dir.object_map.insert(name, ndn_lib::SimpleMapItem::Object(ndn_lib::OBJ_TYPE_FILE.to_string(), body));
+        }
+        older.push((id, serde_json::to_string(&dir).unwrap()));
+    }
+
+    let srv = start().await;
+    write_finance_tree(&srv.data.join("home/alice/Finance"));
+    let mgr = srv.state.share.store(&srv.state.config).await.unwrap();
+    for (id, text) in &older {
+        mgr.put_object(id, text).await.unwrap();
+    }
+    let alice = srv.client("alice").await;
+    let op = alice.create("home/alice/Finance", json!({"access": "holder"})).await;
+    assert_eq!(op["share"]["obj_id"], obj_id.as_str());
+    for (id, text) in &older {
+        assert_eq!(&mgr.get_object(id).await.unwrap(), text, "the older layout is reused as stored");
+    }
+    assert_finance_visible(&srv, op["url"].as_str().unwrap()).await;
+}
+
 #[tokio::test]
 async fn permissions_and_live_caps() {
     let srv = start().await;
