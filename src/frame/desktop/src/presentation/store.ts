@@ -106,7 +106,10 @@ export function usePresentation(key: string | undefined, load?: Loader): ObjectP
 
 /** `/1.0/identifiers/<did>` (the Zone's system-config resolver) answers both bare and W3C-envelope documents. */
 export async function fetchDidDocument(did: string, fetcher: typeof fetch = fetch): Promise<unknown> {
-  const response = await fetcher(`/1.0/identifiers/${encodeURIComponent(did)}`, {
+  const didPathSegment = encodeURIComponent(did)
+    .replace(/%3A/g, ':')
+    .replace(/%25(?=[0-9a-f]{2})/gi, '%')
+  const response = await fetcher(`/1.0/identifiers/${didPathSegment}`, {
     headers: { accept: 'application/json' },
   })
   if (!response.ok) throw new Error(`resolve ${did}: HTTP ${response.status}`)

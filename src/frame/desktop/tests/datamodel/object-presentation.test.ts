@@ -132,16 +132,20 @@ Deno.test('the cache dedupes loads, retries failures later, and is isolated per 
 })
 
 Deno.test('DID documents are read from the Zone resolver, bare or in a resolution envelope', async () => {
+  const webDid = 'did:web:example.com%3A8443:users:alice'
   const responses: Record<string, unknown> = {
-    '/1.0/identifiers/did%3Abns%3Aalice': { didDocument: { id: 'did:bns:alice', display_name: 'Alice' } },
-    '/1.0/identifiers/did%3Abns%3Ahome': { id: 'did:bns:home', oods: [] },
+    '/1.0/identifiers/did:bns:alice': { didDocument: { id: 'did:bns:alice', display_name: 'Alice' } },
+    '/1.0/identifiers/did:bns:home': { id: 'did:bns:home', oods: [] },
+    [`/1.0/identifiers/${webDid}`]: { didDocument: { id: webDid } },
   }
   const fetcher = (async (url: string) => {
+    if (url.startsWith('/1.0/identifiers/did%3A')) return new Response('invalidDid', { status: 400 })
     const body = responses[url]
     return new Response(body ? JSON.stringify(body) : 'missing', { status: body ? 200 : 404 })
   }) as typeof fetch
   assertEquals(await fetchDidDocument('did:bns:alice', fetcher), { id: 'did:bns:alice', display_name: 'Alice' }, 'envelope')
   assertEquals(await fetchDidDocument('did:bns:home', fetcher), { id: 'did:bns:home', oods: [] }, 'bare')
+  assertEquals(await fetchDidDocument(webDid, fetcher), { id: webDid }, 'did:web port escape')
   let failed = false
   await fetchDidDocument('did:bns:nobody', fetcher).catch(() => { failed = true })
   assertEquals(failed, true, '404 rejects')
