@@ -82,6 +82,35 @@ test('the short DID follows the name until it is edited, previews the DID and is
   await expect(again.getByTestId('create-group-id-state')).toHaveAttribute('data-state', 'auto')
 })
 
+test('typing into the short DID and the passphrase keeps the focus there (#803)', async ({ page }) => {
+  await openHub(page)
+  const dialog = await openNewGroup(page)
+  const name = dialog.getByRole('textbox', { name: 'Group name' })
+  await expect(name).toBeFocused()
+
+  // Each key re-renders the form (and the short DID is checked against the host): the field keeps the focus.
+  const id = dialog.getByTestId('create-group-id')
+  await id.click()
+  await id.pressSequentially('owls', { delay: 80 })
+  await expect(id).toBeFocused()
+  await expect(id).toHaveValue('owls')
+  await expect(name).toHaveValue('')
+  await expect(dialog.getByTestId('create-group-id-state')).toHaveAttribute('data-state', 'available')
+  await expect(id).toBeFocused()
+
+  await dialog.getByTestId('create-group-join-policy').getByRole('radio', { name: 'Join with a passphrase' }).check()
+  const passphrase = dialog.getByTestId('create-group-passphrase')
+  await passphrase.click()
+  await passphrase.pressSequentially('owl 2026', { delay: 40 })
+  await expect(passphrase).toBeFocused()
+  await expect(passphrase).toHaveValue('owl 2026')
+  await expect(name).toHaveValue('')
+
+  // Escape still cancels, with the handler of the latest render.
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+})
+
 test('a new group is invite-only by default; a passphrase group needs the passphrase and an expiry in the future', async ({ page }) => {
   await openHub(page)
   const dialog = await openNewGroup(page)

@@ -7,13 +7,17 @@ export const hubIconButtonClass = 'flex h-11 w-11 shrink-0 items-center justify-
 
 export function DialogFocus({ children, onCancel }: { children: ReactNode; onCancel: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Callers pass a new `onCancel` every render; read the latest one at Escape time, so the focus
+  // effect below runs once when the dialog opens and does not pull focus back on every keystroke (#803).
+  const cancel = useRef(onCancel)
+  useEffect(() => { cancel.current = onCancel })
   useEffect(() => {
     const root = ref.current?.closest('[role="dialog"]')
     if (!(root instanceof HTMLElement)) return
     const buttons = () => [...root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')]
     buttons().find(element => element.hasAttribute('data-autofocus'))?.focus()
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onCancel() }
+      if (event.key === 'Escape') { event.preventDefault(); cancel.current() }
       if (event.key !== 'Tab') return
       const items = buttons(), first = items[0], last = items.at(-1)
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
@@ -21,6 +25,6 @@ export function DialogFocus({ children, onCancel }: { children: ReactNode; onCan
     }
     root.addEventListener('keydown', key)
     return () => root.removeEventListener('keydown', key)
-  }, [onCancel])
+  }, [])
   return <div ref={ref}>{children}</div>
 }
