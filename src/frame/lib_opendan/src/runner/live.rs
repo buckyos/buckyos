@@ -1541,6 +1541,70 @@ pub(super) async fn suspend_run(
     commit_and_report(sh, &mut s).await
 }
 
+/// The calls of a Turn end with it (#828): a sub context returns its result
+/// within the Turn it was called in, so once that Turn is closed (stopped,
+/// out of budget, failed) the callers waiting on `process_stack` are ended
+/// too — nothing will return to them, and while one sits on top the
+/// session takes no input. The session is back in the context that made
+/// the outermost call; the next input opens a new run there, and nothing of
+/// the ended calls goes on (no continuation, no result to deliver). Their
+/// runs are no longer referenced: drive start removes them. Returns the
+/// frames taken off, innermost first.
+pub(super) fn unwind_calls(state: &mut SessionState) -> Vec<ProcessFrame> {
+    let mut ended = Vec::new();
+    while let Some(f) = state.process_stack.pop_if(|f| f.role == FrameRole::Caller) {
+        ended.push(f);
+    }
+    if let Some(outer) = ended.last() {
+        let entry = Some(outer.entry.clone()).filter(|e| !e.is_empty());
+        state.process_entry = entry.clone();
+        state.current_behavior = entry;
+        state.internal_continuation = None;
+        state.process_result = None;
+    }
+    ended
+}
+
+/// Worklog `outcome` kind of a sub context that ended with its Turn without
+/// returning to its caller (#828): like a returned one's (`process_done`),
+/// its transcript stays out of the history other contexts are built from.
+pub(super) const PROCESS_ENDED: &str = "process_ended";
+
+/// The callers waiting on `process_stack`, innermost first.
+pub(super) fn callers(state: &SessionState) -> Vec<ProcessFrame> {
+    state
+        .process_stack
+        .iter()
+        .rev()
+        .take_while(|f| f.role == FrameRole::Caller)
+        .cloned()
+        .collect()
+}
+
+/// `process_ended` entries of the callers an unwind ends between the run
+/// that closed the Turn and the outermost caller (`ended` innermost first,
+/// as [`unwind_calls`] returns them): sub contexts themselves, they never
+/// returned either. The outermost caller is the context the session is back
+/// in: its transcript stays.
+pub(super) fn ended_call_outcomes(
+    ended: &[ProcessFrame],
+    turn: u64,
+    error: Option<String>,
+) -> Vec<WorklogBody> {
+    let inner = ended.len().saturating_sub(1);
+    ended[..inner]
+        .iter()
+        .map(|f| WorklogBody::Outcome {
+            run_id: f.run_id.clone(),
+            turn,
+            kind: PROCESS_ENDED.into(),
+            next_behavior: None,
+            report: None,
+            error: error.clone(),
+        })
+        .collect()
+}
+
 /// A suspended process becomes the live run again.
 pub(super) fn live_from_frame(f: ProcessFrame) -> LiveRun {
     LiveRun {

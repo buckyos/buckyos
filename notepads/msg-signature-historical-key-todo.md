@@ -181,7 +181,7 @@ Zone 外名字的版本查询返回 503，让客户端去问 BNS。Zone 内名�
 ## 4. 验收
 
 - [ ] bns.buckyos.ai 上按 §3.4 查询得到 v1 的密钥。
-- [ ] PVE 三 Zone 环境（VM 300–303）：
+- [x] PVE 三 Zone 环境（VM 300–303）（12-10 通过，记录见 §9.5）：
   1. A 建群，B 加入并发几条消息；
   2. B 的 OOD 重新激活，换设备密钥；
   3. C 加入；
@@ -314,5 +314,91 @@ buckyos：
     - 没过的两个是 `message relations…` 和 `My Network › load failure retries…`。在干净的 HEAD 上同样失败，与本改动无关。
 - 没做：
   - §3.4 部署 bns.buckyos.ai（动线上要先问）；
-  - §4 的 PVE 三 Zone DV 和 #823 实地验证；
+  - #823 实地验证（PVE 三 Zone DV 已在 12-10 做，见 §9.5）；
   - `NameServiceResolver` 把名字服务的结论映射成 `NotFound` / `Unavailable` 的那段，没有直接的单测。bns-server 测试只覆盖了 name-client 对回答的选择。
+
+### 9.5 PVE 三 Zone 验收（12-10）
+
+**环境**
+
+- VM 300–303 全新安装：buckyos f8f9362ad，cyfs-gateway 582f557d。SN 上的 bns_dv 就是本次的实现。
+- 为什么重装：VM 上原有的数据早于 ver0，新的 msg_center 拒绝读取，启动时报“pre-release build … uninstall completely”。
+  - 重装前给四台打了快照 `pre_823_20261210`，原来的开发期状态还能恢复。
+  - 然后回滚到 `init`，再 `ssotest install`。
+- `~/buckycli` 里 alice、bob、charlie、dave 的种子环境也早于 ver0：`start_config.json` 是旧格式，没有 schema。
+  - 按 `src/dev_configs/readme.md` 的做法，用新环境把 OOD 和 SN 一起重新生成。
+  - 旧目录改名为 `*.bak-pre823`。
+  - 密钥是确定性的，所以 owner 密钥和设备密钥都没变，只有文档的 iat 变了。
+- 装好后打了快照 `installed_20261210`。
+
+**换钥的做法**
+
+把 bob 的 OOD 当作重装处理：owner 密钥不变，换一把新的设备密钥 K2。
+
+- 新文档：用 `make_config.ts` 的 `buildUserEnv` 生成，只把设备密钥换成新的，得到 owner、zone、boot、ood1、device_mini_doc 一整套文档。
+- 发布：经 bns_dv 种子的 `apply_mutations` 发布为第 2 版，第 1 版留作历史。
+- bob 本地：身份文件换成新的，然后重启 BuckyOS。
+- 没有走 node_active 的激活流程。
+
+换钥后 BNS 的回答：
+- 当前版本是 K2，iat 1796927724。
+- `versionTime=1796927710` 和 `versionTime=1796927724` 都返回 v1（K1，iat 1796927160）。后者正好等于 v2 的 iat，说明“严格早于”生效了。
+- `versionTime=1796927725` 返回 v2。
+
+bob 自己 Zone 的 resolver 对 `did:bns:ood1.bob` 回答 K2：node_daemon 重启时会重新登记 `devices/ood1/doc`。
+
+**结果**（按脚本的阶段）
+
+1. **建群、K1 消息。** alice 建 G1、G2。bob 用邀请链接加入两个群，各发 3 条，签名的 kid 是 `did:bns:ood1.bob#main_key`。alice 各发 1 条。
+2. **换钥后。**
+   - 跨 Zone 登录用 K1：alice、charlie 都拒绝，报 `assertion signature does not verify`。用 K2：两边都签发会话。
+   - bob 用 K2 在每个群各发 2 条，宿主第一次就接受了。
+3. **BNS 未升级时入群。** SN 换回改动前的 bns_dv，版本查询返回 501。charlie 用邀请链接加入 G2：
+   - `request_join` 返回 `active`，`sync_pending=true`；
+   - G2 在 charlie 的群列表里；
+   - 没有记录无法验证的消息；
+   - K1 消息没有出现。
+   - 日志有两行：
+     - `signed message cymsg:494afa5f… from did:bns:bob (kid did:bns:ood1.bob#main_key) rejected: signing-key-unavailable (… bns-provider: 此来源不支持指定版本/closest 查询 …)`
+     - `holds session … at message cymsg:494afa5f…`
+4. **BNS 升级后。** SN 换回新的 bns_dv。
+   - 约 2 秒后，charlie 的 Zone 自己重拉成功。这时距初次失败约 23 秒。
+   - seq 4–9 按原顺序写入：3 条 K1、alice 的 1 条、2 条 K2。
+   - 此后没有验签告警。
+5. **§4 第 3、4 步。** 先重启 charlie 的 msg_center，清掉进程内的解析缓存，再加入 G1：
+   - `sync_pending=false`，群在列表里；
+   - 3 条 K1、alice 的 1 条、2 条 K2 都在；
+   - 没有记录无法验证的消息，日志里没有验签失败。
+   - SN 访问日志：这次加入，charlie 对 `did:bns:ood1.bob` 发了 4 次请求。查询串在日志里是脱敏的，看不出哪次是版本查询。3 条 K1 消息共用了一次历史查询。
+6. **加入后的新消息。** bob 再发 1 条，约 3 秒推送到 charlie。
+   - charlie 对 BNS 的请求是 0 次，也没有验签告警。
+   - 这段时间里只有宿主 alice 发了 1 次请求。
+7. **Q2：无法验证的消息。**
+   - 准备：alice 另建 G3，bob 发 3 条，alice 发 1 条。在 alice 的库里把“G3 bob #2”的签名换成随机字节，模拟宿主存了坏消息。
+   - charlie 加入 G3：
+     - `sync_pending=false`，确定失败不会停住同步；
+     - `unverified` 里有 1 条，`obj_id`、`invalid-signature`、kid、`from: did:bns:bob`、正文都对；
+     - 其余 3 条都在；
+     - 再同步一次，仍然只有 1 条记录。
+   - 日志两行（拒绝、跳过）都带 obj_id 和 kid。
+   - charlie 的真实 Desktop：
+     - 对话里没有 #2；
+     - 群信息的成员列表下面有提示（界面是英文）“This group contains messages that could not be verified”、开关 Show、“1 not shown in the conversation…”；
+     - 展开后是 bob、时间、正文“G3 bob #2”，以及“Signature does not match the sender's key”。
+   - 事后已把 alice 库里的签名改回原样。
+
+**对照 §4**
+
+- PVE 三 Zone 第 1–4 步：通过（阶段 1、2、5）。
+- 回归：
+  - 跨 Zone 登录仍取当前版本：通过（阶段 2）。
+  - 新消息的验签请求数不增加：通过，阶段 6 是 0 次。
+  - 申请入群在同步未完成时：后端在真实 Zone 上返回 `sync_pending=true`（阶段 3）。Desktop 的“还在同步”提示只在 mock 和 datamodel 测试里验过，没有在真实 Zone 上点过，所以“回归”一项没有打勾。
+- 还没做：升级 bns.buckyos.ai 和 #823 实地验证（动线上要先问）。
+
+**结束时的状态**
+
+- VM 300–303 已关机。
+- 当前盘上的状态是“bob 已换钥（K2）、G1–G3 在”。
+- SN 的 `bns_seed_docs/bob` 是 K2 版，原件在 `bns_seed_docs.bob.bak-823`。
+- 要回到干净的安装，恢复快照 `installed_20261210`。

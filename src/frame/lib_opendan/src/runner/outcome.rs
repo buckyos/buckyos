@@ -19,7 +19,10 @@ use crate::session::Session;
 use super::flush::{run_history_entries, FlushMarks};
 use super::history::{maybe_compact, HistoryLine};
 use super::inputs::side_effects_from_worklog;
-use super::live::{live_from_frame, remove_if_safe, suspend_run};
+use super::live::{
+    callers, ended_call_outcomes, live_from_frame, remove_if_safe, suspend_run, unwind_calls,
+    PROCESS_ENDED,
+};
 use super::shared::{commit_and_report, report, ClosedTurn, LiveCtx, Shared};
 
 const WAIT_USER_MSG: &str = "WAIT_USER_MSG";
@@ -909,8 +912,10 @@ async fn interpret_outcome(
                 next.outcome = Some(Outcome::Stopped);
                 next.turn_end = Some(TurnStatus::Stopped);
                 status = RunStatus::Interrupted;
-            } else if turn_stop && !site.child {
-                // Only the open Turn is stopped; the session goes on.
+            } else if turn_stop {
+                // Only the open Turn is stopped; the session goes on. In a
+                // sub context the call ends with the Turn (#828): nothing
+                // returns to its caller.
                 next.kind = FinishKind::Stopped;
                 next.run_ended = true;
                 next.waiting = true;
@@ -961,7 +966,8 @@ async fn interpret_outcome(
             }
         }
     }
-    if super::goal::is_goal(&cfg) && !site.child {
+    // A sub context only closes the Turn when the Turn is stopped.
+    if super::goal::is_goal(&cfg) && (!site.child || next.turn_end.is_some()) {
         let s = sh.session.lock().await;
         goal_turn_end(&s.state, &mut next);
     }
@@ -1250,7 +1256,7 @@ fn nudged(next: &mut Next) {
 /// What an outcome entry says of the run's error (prompt review TODO P1-8):
 /// its kind and the first line of its message, so a later history tells the
 /// model why the run ended (`[outcome error: …]`), not only that it did.
-fn error_line(error: &Value) -> Option<String> {
+pub(super) fn error_line(error: &Value) -> Option<String> {
     let kind = error.get("kind").and_then(Value::as_str).unwrap_or_default().trim();
     let message = error
         .get("message")
@@ -1445,11 +1451,20 @@ async fn commit_run_end(
             &render_report(s, next.answer.as_deref().unwrap_or_default(), next),
         )?;
     }
+    // A run whose end closes the Turn ends the calls made in it (#828):
+    // when it is a sub context, it and the callers it is nested in never
+    // return (only the outermost caller's context goes on).
+    let ends_calls = !next.finished && next.kind != FinishKind::ProcessDone && next.turn_end.is_some();
+    let callers = if ends_calls { callers(&s.state) } else { Vec::new() };
     // Flush the run's unwritten history into the worklog.
     bodies.push(WorklogBody::Outcome {
         run_id: run_id.clone(),
         turn,
-        kind: next.kind.as_str().into(),
+        kind: if callers.is_empty() {
+            next.kind.as_str().into()
+        } else {
+            PROCESS_ENDED.into()
+        },
         next_behavior: next.next_behavior.clone(),
         report: if next.report.is_some() && next.kind != FinishKind::ProcessDone {
             None
@@ -1464,6 +1479,7 @@ async fn commit_run_end(
         },
         error: next.error.as_ref().and_then(error_line),
     });
+    bodies.extend(ended_call_outcomes(&callers, turn, next.error.as_ref().and_then(error_line)));
     if let Some(status) = turn_closed {
         bodies.push(WorklogBody::TurnEnded {
             run_id: run_id.clone(),
@@ -1519,6 +1535,9 @@ async fn commit_run_end(
         s.state.wait_children = next.wait_children.clone();
     } else {
         s.state.run_state = RunState::Ready;
+    }
+    if ends_calls {
+        unwind_calls(&mut s.state);
     }
     if next.kind == FinishKind::ProcessDone {
         // A sub context ended: its caller becomes live again in this same

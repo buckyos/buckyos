@@ -524,12 +524,19 @@ fn entry_run(body: &WorklogBody) -> Option<&str> {
     }
 }
 
-/// Sub contexts that returned (`process_done`): their transcript stays in
+/// The `outcome` that ends a sub context's run.
+fn is_sub_context_end(kind: &str) -> bool {
+    kind == "process_done" || kind == super::live::PROCESS_ENDED
+}
+
+/// Sub contexts that returned (`process_done`) or ended with their Turn
+/// without returning (`process_ended`, #828): their transcript stays in
 /// the worklog for audit, but a history built for another context only
-/// carries what they handed back — the `process_done` outcome with its
-/// result. Without this a caller rebuilt from the session history would get
-/// the child's whole transcript mixed into its own. A final report shows
-/// once, as its delivery: the report call's arguments become a reference.
+/// carries what they handed back — the outcome with its result, or why
+/// they ended. Without this a caller rebuilt from the session history would
+/// get the child's whole transcript (its hand-over instructions included)
+/// mixed into its own. A final report shows once, as its delivery: the
+/// report call's arguments become a reference.
 #[derive(Default)]
 struct ReturnedChildren {
     children: HashSet<String>,
@@ -546,7 +553,7 @@ impl ReturnedChildren {
                 .insert(run_id.clone(), submission.source.clone());
         }
         if let WorklogBody::Outcome { run_id, kind, .. } = body {
-            if kind == "process_done" {
+            if is_sub_context_end(kind) {
                 self.children.insert(run_id.clone());
             }
         }
@@ -554,7 +561,7 @@ impl ReturnedChildren {
 
     /// The entry is part of a returned child's transcript (not its result).
     fn hides(&self, body: &WorklogBody) -> bool {
-        if matches!(body, WorklogBody::Outcome { kind, .. } if kind == "process_done") {
+        if matches!(body, WorklogBody::Outcome { kind, .. } if is_sub_context_end(kind)) {
             return false;
         }
         if let WorklogBody::Step {

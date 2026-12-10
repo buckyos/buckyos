@@ -273,6 +273,8 @@ enum StopAt {
     InAnalysis,
     /// After the conversation handed over, before the analysis started.
     BeforeAnalysis,
+    /// In an analysis the analysis called (two calls in progress).
+    InNestedAnalysis,
 }
 
 /// #828: a stop of the message whose analysis (a sub context) is under way
@@ -296,15 +298,28 @@ async fn stopping_a_handed_over_message(at: StopAt) {
                 stop();
                 text("looking into it")
             }
-            (StopAt::InAnalysis, 1) => text("looking into it"),
+            (StopAt::InAnalysis | StopAt::InNestedAnalysis, 1) => text("looking into it"),
             (StopAt::InAnalysis, 2) => {
                 assert!(last.contains("<sub_task") && last.contains("build the site"), "{last}");
+                stop();
+                tool_call("s1", "shell", json!({ "command": "echo analysing" }))
+            }
+            (StopAt::InNestedAnalysis, 2) => {
+                tool_call("a2", "call_behavior", json!({ "behavior": "analyze", "task": "check the details" }))
+            }
+            (StopAt::InNestedAnalysis, 3) => text("waiting for the details"),
+            (StopAt::InNestedAnalysis, 4) => {
+                assert!(last.contains("<sub_task") && last.contains("check the details"), "{last}");
                 stop();
                 tool_call("s1", "shell", json!({ "command": "echo analysing" }))
             }
             _ => {
                 assert!(last.contains("same request, with a picture"), "{last}");
                 assert!(!last.contains("<sub_task") && !last.contains("<process_result"), "{last}");
+                // The stopped analysis is not the conversation's own context.
+                let seen = render(&req.messages);
+                assert!(!seen.contains("<sub_task") && !seen.contains("echo analysing"), "{seen}");
+                assert!(!seen.contains("waiting for the details"), "{seen}");
                 text("second answer")
             }
         }
@@ -313,13 +328,32 @@ async fn stopping_a_handed_over_message(at: StopAt) {
 
     agent.sessions().post_input(sd.sid(), &msg("build me a site")).await.unwrap();
     drive(&sd, &deps, StopWhen::Idle).await;
-    let calls = if at == StopAt::InAnalysis { 3 } else { 2 };
+    let calls = match at {
+        StopAt::BeforeAnalysis => 2,
+        StopAt::InAnalysis => 3,
+        StopAt::InNestedAnalysis => 5,
+    };
     let st = sd.state().unwrap();
     assert_eq!((llm.count(), st.turn_seq, st.open_turn.is_none(), st.is_finished()), (calls, 1, true, false), "{st:?}");
     assert!(st.process_stack.is_empty(), "the call ended with its Turn: {:?}", st.process_stack);
     assert!(st.live_run.is_none() && st.internal_continuation.is_none() && st.process_result.is_none(), "{st:?}");
     assert_ne!(st.current_behavior.as_deref(), Some("analyze"));
     assert_eq!(applied(&sd, "stop")[0]["applied"].as_bool(), Some(true));
+    // The analyses that were called end without returning; the conversation's
+    // own run is the one the next message goes on from.
+    let ended: Vec<String> = read_worklog(&sd)
+        .into_iter()
+        .filter_map(|e| match e.body {
+            WorklogBody::Outcome { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    let expected: &[&str] = match at {
+        StopAt::BeforeAnalysis => &["suspended"],
+        StopAt::InAnalysis => &["suspended", "process_ended"],
+        StopAt::InNestedAnalysis => &["suspended", "suspended", "process_ended", "process_ended"],
+    };
+    assert_eq!(ended, expected);
 
     // The same request again: a new Turn of the conversation, once.
     let again = msg("the same request, with a picture");
@@ -354,6 +388,11 @@ async fn stopping_a_message_in_its_analysis_frees_the_conversation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_a_message_before_its_analysis_starts_frees_the_conversation() {
     stopping_a_handed_over_message(StopAt::BeforeAnalysis).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_message_in_a_nested_analysis_frees_the_conversation() {
+    stopping_a_handed_over_message(StopAt::InNestedAnalysis).await;
 }
 
 /// #828, sessions already left that way: a Turn that closed with a sub

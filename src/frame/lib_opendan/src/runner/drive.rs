@@ -949,6 +949,14 @@ async fn end_open_work(
                     },
                 ))
                 .await?;
+                // Handed over to a sub context that has not started: the
+                // call ends with the Turn and the sub context never starts.
+                let ended = super::live::unwind_calls(&mut s.state);
+                bodies.extend(super::live::ended_call_outcomes(
+                    &ended,
+                    turn,
+                    error.as_ref().and_then(super::outcome::error_line),
+                ));
                 bodies.push(WorklogBody::TurnEnded {
                     run_id: String::new(),
                     turn,

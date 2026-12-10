@@ -230,7 +230,9 @@ pub enum WorklogBody {
         run_id: String,
         turn: u64,
         /// Run ended: `done | process_done | budget | error | stopped`;
-        /// `wait`: the run ended waiting for the user's next message
+        /// `process_ended`: a sub context (or a caller nested inside the
+        /// outermost one) that ended with its Turn — stopped, out of budget —
+        /// without returning to its caller; `wait`: the run ended waiting for the user's next message
         /// (`WAIT_USER_MSG`), or it is kept while its tasks or sub sessions
         /// run and their ends are injected into it; `message`: it stopped for
         /// a message, which joins its open Turn; process suspended into
