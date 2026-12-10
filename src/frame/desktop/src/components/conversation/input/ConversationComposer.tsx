@@ -18,6 +18,7 @@ import {
   ListChecks,
   Loader2,
   Paperclip,
+  Plus,
   Send,
   Smile,
   Square,
@@ -233,6 +234,9 @@ const ConversationComposerInner = forwardRef<
   }, [attachments, flushDraft])
   const [pickerError, setPickerError] = useState('')
   const [emojiOpen, setEmojiOpen] = useState(false)
+  const [attachOpen, setAttachOpen] = useState(false)
+  const attachMenuRef = useRef<HTMLDivElement>(null)
+  const attachButtonRef = useRef<HTMLButtonElement>(null)
   const [recording, setRecording] = useState(false)
   const [canRecord] = useState(voiceRecordingSupported)
   const attachmentsRef = useRef<ComposerAttachmentItem[]>([])
@@ -304,7 +308,7 @@ const ConversationComposerInner = forwardRef<
   }, [mentionOpen, activeMentionIndex]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!mentionOpen && !emojiOpen) {
+    if (!mentionOpen && !emojiOpen && !attachOpen) {
       return
     }
 
@@ -312,6 +316,7 @@ const ConversationComposerInner = forwardRef<
       if (!composerRef.current?.contains(event.target as Node)) {
         setMentionQuery(null)
         setEmojiOpen(false)
+        setAttachOpen(false)
       }
     }
 
@@ -320,7 +325,7 @@ const ConversationComposerInner = forwardRef<
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown)
     }
-  }, [mentionOpen, emojiOpen])
+  }, [mentionOpen, emojiOpen, attachOpen])
 
   const appendAttachmentInputs = useCallback((selected: ComposerAttachmentInput[]) => {
     if (selected.length === 0) {
@@ -460,7 +465,7 @@ const ConversationComposerInner = forwardRef<
 
   const handleRecordingChange = useCallback((active: boolean) => {
     setRecording(active)
-    if (active) setEmojiOpen(false)
+    if (active) { setEmojiOpen(false); setAttachOpen(false) }
   }, [])
 
   /** Puts the emoji at the caret; the input keeps its focus (and a phone its keyboard state). */
@@ -568,7 +573,8 @@ const ConversationComposerInner = forwardRef<
     }
 
     if (event.key === 'Escape') {
-      if (emojiOpen) setEmojiOpen(false)
+      if (attachOpen) setAttachOpen(false)
+      else if (emojiOpen) setEmojiOpen(false)
       else if (relation) onCancelRelation?.()
     }
   }
@@ -676,6 +682,7 @@ const ConversationComposerInner = forwardRef<
 
   const pickAttachments = async (mode: 'open' | 'folder') => {
     setEmojiOpen(false)
+    setAttachOpen(false)
     setPickerError('')
     try {
       const result = await selectContent({ mode, multiple: mode === 'open', allowLocal: true }, { id: 'messagehub.attachments' })
@@ -702,18 +709,67 @@ const ConversationComposerInner = forwardRef<
 
   // The pieces of the input row: one capsule in a bar, or (floating) glass circles beside a glass capsule.
   const sendEnabled = hasDraft && (!sendBlocked || Boolean(command))
-  const attachmentButton = (mode: 'open' | 'folder') => allowFiles ? (
-    <button
-      className={floating ? 'mh-composer-circle mobile-glass' : 'flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full'}
-      style={floating ? undefined : { color: 'var(--cp-muted)' }}
-      onClick={() => void pickAttachments(mode)}
-      type="button"
-      aria-label={mode === 'open' ? t('messagehub.addAttachment', 'Add attachment') : t('messagehub.pickFolder', 'Choose folder')}
-      aria-haspopup="dialog"
-      title={mode === 'open' ? t('messagehub.addAttachment', 'Add attachment') : t('messagehub.pickFolder', 'Choose folder')}
-    >
-      {mode === 'open' ? <Paperclip size={floating ? 20 : 18} /> : <FolderOpen size={floating ? 20 : 18} />}
-    </button>
+  // One + opens a small menu: files, or a whole folder.
+  const attachLabel = t('messagehub.addAttachment', 'Add attachment')
+  const attachItems = [
+    { mode: 'open' as const, label: t('messagehub.pickFile', 'Choose file'), icon: <Paperclip size={16} /> },
+    { mode: 'folder' as const, label: t('messagehub.pickFolder', 'Choose folder'), icon: <FolderOpen size={16} /> },
+  ]
+  const moveAttachFocus = (step: number) => {
+    const entries = [...(attachMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+    const index = entries.indexOf(document.activeElement as HTMLElement)
+    entries[(index + step + entries.length) % entries.length]?.focus()
+  }
+  const attachControl = allowFiles ? (
+    <div className="relative flex flex-shrink-0">
+      <button
+        ref={attachButtonRef}
+        className={floating ? 'mh-composer-circle mobile-glass' : 'flex min-h-11 min-w-11 flex-shrink-0 items-center justify-center rounded-full'}
+        style={floating ? undefined : { color: attachOpen ? 'var(--cp-accent)' : 'var(--cp-muted)' }}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          setEmojiOpen(false)
+          setAttachOpen(previous => !previous)
+          if (!attachOpen && event.detail === 0) requestAnimationFrame(() => moveAttachFocus(1))
+        }}
+        type="button"
+        aria-label={attachLabel}
+        aria-haspopup="menu"
+        aria-expanded={attachOpen}
+        title={attachLabel}
+        data-testid="attach-button"
+      >
+        <Plus size={floating ? 22 : 20} className="transition-transform duration-150" style={attachOpen ? { transform: 'rotate(45deg)' } : undefined} />
+      </button>
+      {attachOpen ? (
+        <div
+          ref={attachMenuRef}
+          role="menu"
+          aria-label={attachLabel}
+          data-testid="attach-menu"
+          className={`absolute bottom-full left-0 z-40 mb-2 min-w-44 rounded-2xl p-1.5 ${floating ? 'mobile-glass' : 'shadow-lg'}`}
+          style={floating ? undefined : { background: 'color-mix(in srgb, var(--cp-surface) 96%, white)', border: '1px solid var(--cp-border)' }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); moveAttachFocus(event.key === 'ArrowDown' ? 1 : -1) }
+            else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setAttachOpen(false); attachButtonRef.current?.focus() }
+          }}
+        >
+          {attachItems.map(item => (
+            <button
+              key={item.mode}
+              type="button"
+              role="menuitem"
+              className="flex min-h-11 w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 text-left text-sm hover:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)] focus-visible:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)] focus-visible:outline-none md:min-h-9"
+              style={{ color: 'var(--cp-text)' }}
+              onClick={() => void pickAttachments(item.mode)}
+            >
+              <span className="flex w-4 shrink-0 justify-center" style={{ color: 'var(--cp-muted)' }} aria-hidden>{item.icon}</span>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   ) : null
   const mentionButton = showMentions ? (
     <button
@@ -761,6 +817,7 @@ const ConversationComposerInner = forwardRef<
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
         setEmojiOpen(previous => !previous)
+        setAttachOpen(false)
         if (window.matchMedia?.('(pointer: coarse)').matches) inputRef.current?.blur()
       }}
       type="button"
@@ -904,7 +961,7 @@ const ConversationComposerInner = forwardRef<
       ref={composerRef}
       data-testid="message-composer"
       aria-busy={pendingSends > 0}
-      onKeyDown={(event) => { if (event.key === 'Escape') setEmojiOpen(false) }}
+      onKeyDown={(event) => { if (event.key === 'Escape') { setEmojiOpen(false); setAttachOpen(false) } }}
       className={`relative z-20 flex min-h-0 flex-shrink-0 flex-col${floating ? ' mh-composer-floating' : ''}`}
       style={{
         ...(floating ? {} : { borderTop: '1px solid var(--cp-border)', background: 'var(--cp-surface)' }),
@@ -948,8 +1005,7 @@ const ConversationComposerInner = forwardRef<
       {!showInput ? null : floating ? (
         <div className="mh-composer-input flex-shrink-0 px-2 pb-2 pt-1.5">
           <div className="mh-composer-row relative flex items-end gap-1.5">
-            {attachmentButton('open')}
-            {attachmentButton('folder')}
+            {attachControl}
             <div className="mh-composer-field mobile-glass relative flex min-w-0 flex-1 items-end rounded-[23px] px-0.5">
               {mentionButton}
               {textInput}
@@ -964,8 +1020,7 @@ const ConversationComposerInner = forwardRef<
             className="relative flex min-w-0 items-end gap-0.5 rounded-[22px] border px-0.5 transition-[border-color,box-shadow] focus-within:border-[color:color-mix(in_srgb,var(--cp-accent)_55%,var(--cp-border))] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--cp-accent)_14%,transparent)]"
             style={{ background: 'var(--cp-message-canvas)', borderColor: 'var(--cp-border)' }}
           >
-            {attachmentButton('open')}
-            {attachmentButton('folder')}
+            {attachControl}
             {mentionButton}
             {textInput}
             {emojiButton}

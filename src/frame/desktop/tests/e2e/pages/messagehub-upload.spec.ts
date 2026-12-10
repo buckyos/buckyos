@@ -1,5 +1,5 @@
 import { crc32, deflateSync } from 'node:zlib'
-import { attachLocalFiles, createNamedSession } from '../fixtures/messagehub'
+import { attachLocalFiles, createNamedSession, openAttachPicker } from '../fixtures/messagehub'
 import { closeSelect, pickZone, pickZoneFolder, putZoneFile, selectDialog, selectGoto } from '../fixtures/selectDialog'
 import { expect, test, type Page } from '@playwright/test'
 
@@ -336,11 +336,10 @@ test('a directory read failure names the failed path in the composer', async ({ 
   await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')
 })
 
-test('the paperclip selects Zone files, shows standard thumbnails and previews the unsent bytes', async ({ page }) => {
+test('the + menu selects Zone files, shows standard thumbnails and previews the unsent bytes', async ({ page }) => {
   await openSession(page, 'Preview a draft')
   const composer = page.getByTestId('message-composer')
-  const add = composer.getByRole('button', { name: 'Add attachment', exact: true })
-  await add.click()
+  await openAttachPicker(page)
   const dialog = selectDialog(page)
   await expect(dialog).toHaveAttribute('data-mode', 'open')
   const note = '/home/Documents/draft-note.txt'
@@ -364,7 +363,7 @@ test('the paperclip selects Zone files, shows standard thumbnails and previews t
   await textFile.press('Enter')
   await expect(preview.getByTestId('content-preview-text')).toHaveText('Selected text')
   await page.keyboard.press('Escape')
-  await add.click()
+  await openAttachPicker(page)
   await closeSelect(page)
   await expect(textFile).toBeVisible()
   await composer.getByRole('button', { name: 'Remove draft-photo.png', exact: true }).click()
@@ -376,7 +375,7 @@ test('the paperclip selects Zone files, shows standard thumbnails and previews t
 test('a Zone folder in the draft previews its files in order', async ({ page }) => {
   await openSession(page, 'Preview a folder')
   const composer = page.getByTestId('message-composer')
-  await composer.getByRole('button', { name: 'Choose folder', exact: true }).click()
+  await openAttachPicker(page, 'Choose folder')
   const dialog = selectDialog(page)
   await expect(dialog).toHaveAttribute('data-mode', 'folder')
   const folder = '/home/Documents/Draft folder'

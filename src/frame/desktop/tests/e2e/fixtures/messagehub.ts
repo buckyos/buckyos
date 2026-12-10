@@ -4,9 +4,16 @@ import { pickLocal, selectDialog } from './selectDialog'
 /** The page, or the desktop window MessageHub runs in. */
 type Scope = Page | Locator
 
+/** Opens the composer's + menu and picks "Choose file" or "Choose folder", which opens the system picker. */
+export async function openAttachPicker(scope: Scope, item: 'Choose file' | 'Choose folder' = 'Choose file') {
+  const composer = scope.getByTestId('message-composer')
+  await composer.getByRole('button', { name: 'Add attachment', exact: true }).click()
+  await composer.getByRole('menuitem', { name: item, exact: true }).click()
+}
+
 /** Adds local files to the current draft through the system picker's device chooser. */
 export async function attachLocalFiles(page: Page, files: Parameters<typeof pickLocal>[1]) {
-  await page.getByTestId('message-composer').getByRole('button', { name: 'Add attachment', exact: true }).click()
+  await openAttachPicker(page)
   await pickLocal(page, files)
   await expect(selectDialog(page)).toHaveCount(0)
 }
