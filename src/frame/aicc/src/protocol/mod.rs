@@ -16,6 +16,8 @@ mod dsml;
 mod doubao_media;
 mod doubao_speech;
 mod fal_queue;
+#[cfg(test)]
+mod foreign_replay_tests;
 mod gemini;
 mod gemini_generate_content;
 mod glm_video;
@@ -120,7 +122,7 @@ pub(crate) use llama_server_tts::{
 };
 pub(crate) use openrouter_media::{OPENROUTER_IMAGES_OPERATION_ID, OPENROUTER_MUSIC_OPERATION_ID};
 pub(crate) use provider_state::{
-    drop_foreign_thinking, finish_provider_state,
+    drop_foreign_replay_blocks, finish_provider_state,
     foreign_provider_state_text, StateNamespaceRename,
     provider_state_is_native,
 };

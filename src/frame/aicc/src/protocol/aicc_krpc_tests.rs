@@ -514,6 +514,11 @@ async fn upstream_state_round_trips_through_the_downstream_block() {
     let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": "hello"}]})];
     messages.push(value["message"].clone());
     messages.push(json!({"role": "assistant", "content": [
+        {"type": "provider_state", "source": {"provider_profile_id": "openai", "adapter_type": "openai-responses", "origin_provider": "openai", "origin_model": "gpt-test"}, "provider": "openai", "value": {"type": "refusal", "refusal": "declined"}}
+    ]}));
+    // Reasoning of another source is dropped like its thinking; a message
+    // left empty goes away.
+    messages.push(json!({"role": "assistant", "content": [
         {"type": "provider_state", "source": {"provider_profile_id": "openai", "adapter_type": "openai-responses", "origin_provider": "openai", "origin_model": "gpt-test"}, "provider": "openai", "value": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "older"}]}}
     ]}));
     messages.push(json!({"role": "user", "content": [{"type": "text", "text": "again"}]}));
@@ -537,6 +542,13 @@ async fn upstream_state_round_trips_through_the_downstream_block() {
         "text",
         "provider state of another source is degraded to text"
     );
+    assert!(sent[2]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("declined"));
+    assert_eq!(sent.as_array().unwrap().len(), 4);
+    assert_eq!(sent[3]["content"][0]["text"], "again");
+    assert!(!sent.to_string().contains("older"));
 }
 
 /// A failed kRPC answer of an upstream AICC: every AICC error is a detailed

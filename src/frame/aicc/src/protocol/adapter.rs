@@ -332,8 +332,8 @@ pub(crate) struct CodecInput {
 }
 
 impl CodecInput {
-    fn without_foreign_thinking(&self, context: &CodecContext) -> Option<Self> {
-        super::drop_foreign_thinking(&self.canonical_request, &context.state_coordinate).map(
+    fn without_foreign_replay_blocks(&self, context: &CodecContext) -> Option<Self> {
+        super::drop_foreign_replay_blocks(&self.canonical_request, &context.state_coordinate).map(
             |canonical_request| Self {
                 canonical_request,
                 resolved_parameters: self.resolved_parameters.clone(),
@@ -1352,7 +1352,7 @@ impl CodecRegistry {
         }
         input.validate_for(&registered.binding)?;
         context.validate()?;
-        let filtered = input.without_foreign_thinking(context);
+        let filtered = input.without_foreign_replay_blocks(context);
         registered
             .codec
             .as_ref()
@@ -1507,7 +1507,7 @@ impl CodecRegistry {
         }
         let filtered = input
             .codec_input
-            .and_then(|codec_input| codec_input.without_foreign_thinking(input.context));
+            .and_then(|codec_input| codec_input.without_foreign_replay_blocks(input.context));
         match &filtered {
             Some(codec_input) => codec.encode_native(&NativeTaskInput {
                 operation: input.operation,

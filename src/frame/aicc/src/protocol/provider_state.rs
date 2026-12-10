@@ -83,17 +83,50 @@ pub(crate) fn bind_provider_state_source(
     }
 }
 
-/// Thinking is only replayable to the provider instance and model that
-/// produced it. Returns the request without the thinking blocks of any other
-/// (or unbound) source, or `None` when there is nothing to drop. The filter
-/// only depends on the coordinates, so the prefix sent to one target stays
-/// stable across requests.
-pub(crate) fn drop_foreign_thinking(
+/// Native item types whose content decode already split into canonical
+/// blocks: OpenAI Responses `message` (text), `reasoning` (thinking) and
+/// `function_call` (tool use); Gemini Interactions `model_output` (one block
+/// per part), `thought` (thinking) and `function_call` (tool use). Replaying
+/// such an item to another source would send its text a second time next to
+/// the canonical block, or turn reasoning into visible text.
+///
+/// Matched on `type` alone: a Provider may declare its own state namespace,
+/// so `provider` is not a stable key. The native items other clients keep as
+/// provider state (Claude `redacted_thinking`, `server_tool_use`, Chat
+/// Completions `chat_completion_refusal`, generateContent `{role, parts}`,
+/// a Responses `refusal` part) carry another type or none, and keep the
+/// usual fallback.
+const SPLIT_NATIVE_ITEM_TYPES: [&str; 5] = [
+    "message",
+    "reasoning",
+    "function_call",
+    "model_output",
+    "thought",
+];
+
+/// Thinking, and the native items decode already split into canonical blocks
+/// (`SPLIT_NATIVE_ITEM_TYPES`), are only replayed to the provider instance
+/// and model that produced them. Returns the request without those blocks of
+/// any other (or unbound) source, or `None` when there is nothing to drop; a
+/// message left empty is removed. The filter only depends on the coordinates
+/// and the item type, so the prefix sent to one target stays stable across
+/// requests.
+pub(crate) fn drop_foreign_replay_blocks(
     call: &buckyos_api::AiccCall,
     target: &buckyos_api::ProviderStateCoordinate,
 ) -> Option<buckyos_api::AiccCall> {
     use buckyos_api::{AiContent, AiccCall};
-    let foreign = |block: &AiContent| matches!(block, AiContent::Thinking { source, .. } if !provider_state_is_native(source, target));
+    let foreign = |block: &AiContent| match block {
+        AiContent::Thinking { source, .. } => !provider_state_is_native(source, target),
+        AiContent::ProviderState { source, value, .. } => {
+            value
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| SPLIT_NATIVE_ITEM_TYPES.contains(&kind))
+                && !provider_state_is_native(source, target)
+        }
+        _ => false,
+    };
     let messages = match call {
         AiccCall::ChatCompletionsCreate(request) => &request.messages,
         AiccCall::HelperLlmChat(request) => &request.messages,
@@ -285,16 +318,109 @@ mod tests {
             "m@p",
             vec![AiMessage::text(AiRole::User, "hi"), message],
         ));
-        assert!(super::drop_foreign_thinking(&call, &source).is_none());
+        assert!(super::drop_foreign_replay_blocks(&call, &source).is_none());
 
         let mut other = source.clone();
         other.provider_profile_id = "openrouter".to_string();
         let AiccCall::ChatCompletionsCreate(filtered) =
-            super::drop_foreign_thinking(&call, &other).unwrap()
+            super::drop_foreign_replay_blocks(&call, &other).unwrap()
         else {
             panic!("expected a chat call");
         };
         assert_eq!(filtered.messages.len(), 2);
         assert_eq!(filtered.messages[1].content, vec![AiContent::text("a")]);
+    }
+
+    #[test]
+    fn drops_foreign_native_items_already_split_into_canonical_blocks() {
+        use buckyos_api::{AiContent, AiMessage, AiRole, AiccCall, LlmChatInvokeRequest};
+
+        let source = ProviderStateCoordinate {
+            provider_profile_id: "openai".to_string(),
+            adapter_type: "openai-responses".to_string(),
+            origin_provider: "openai".to_string(),
+            origin_model: "gpt-a".to_string(),
+        };
+        let mut target = source.clone();
+        target.origin_model = "gpt-b".to_string();
+        let state = |source: &ProviderStateCoordinate, value: serde_json::Value| {
+            AiContent::ProviderState {
+                source: source.clone(),
+                // A declared namespace: only `type` decides.
+                provider: "doubao".to_string(),
+                value,
+            }
+        };
+        let split = [
+            json!({"type": "message", "content": [{"type": "output_text", "text": "a"}]}),
+            json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": "r"}]}),
+            json!({"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"}),
+            json!({"type": "model_output", "content": [{"type": "text", "text": "a"}]}),
+            json!({"type": "thought", "summary": [{"type": "text", "text": "r"}]}),
+        ];
+        let kept = [
+            json!({"type": "refusal", "refusal": "no"}),
+            json!({"type": "web_search_call", "id": "ws_1"}),
+            json!({"type": "chat_completion_refusal", "refusal": "no"}),
+            json!({"role": "model", "parts": [{"text": "a"}]}),
+        ];
+        let assistant = |source: &ProviderStateCoordinate, with_text: bool| {
+            let mut content = Vec::new();
+            if with_text {
+                content.push(AiContent::text("a"));
+            }
+            content.extend(split.iter().map(|value| state(source, value.clone())));
+            content.extend(kept.iter().map(|value| state(source, value.clone())));
+            AiMessage::new(AiRole::Assistant, content)
+        };
+        // Reasoning cut off before any answer: nothing canonical to keep.
+        let reasoning_only = AiMessage::new(
+            AiRole::Assistant,
+            vec![
+                state(&source, split[1].clone()),
+                state(&source, split[4].clone()),
+            ],
+        );
+        let call = AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new(
+            "m@p",
+            vec![
+                AiMessage::text(AiRole::User, "one"),
+                assistant(&source, true),
+                AiMessage::text(AiRole::User, "two"),
+                reasoning_only,
+                AiMessage::text(AiRole::User, "three"),
+            ],
+        ));
+
+        // The same source keeps every native item.
+        assert!(super::drop_foreign_replay_blocks(&call, &source).is_none());
+
+        let filtered = super::drop_foreign_replay_blocks(&call, &target).unwrap();
+        let AiccCall::ChatCompletionsCreate(request) = &filtered else {
+            panic!("expected a chat call");
+        };
+        assert_eq!(request.messages.len(), 4);
+        let mut expected = vec![AiContent::text("a")];
+        expected.extend(kept.iter().map(|value| state(&source, value.clone())));
+        assert_eq!(request.messages[1].content, expected);
+        assert_eq!(request.messages[3], AiMessage::text(AiRole::User, "three"));
+        // What is left still degrades as before.
+        assert!(foreign_provider_state_text("openai", &kept[0])
+            .unwrap()
+            .contains("no"));
+        // Filtering is idempotent.
+        assert!(super::drop_foreign_replay_blocks(&filtered, &target).is_none());
+
+        // Unbound native items are foreign to every target.
+        let unbound = AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new(
+            "m@p",
+            vec![assistant(&ProviderStateCoordinate::unbound(), true)],
+        ));
+        let AiccCall::ChatCompletionsCreate(request) =
+            super::drop_foreign_replay_blocks(&unbound, &source).unwrap()
+        else {
+            panic!("expected a chat call");
+        };
+        assert_eq!(request.messages[0].content.len(), 1 + kept.len());
     }
 }
