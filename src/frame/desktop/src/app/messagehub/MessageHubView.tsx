@@ -349,7 +349,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     if (!entity) return
     const epoch = ++contextEpoch.current, trigger = document.activeElement
     setDefaultSessionError(false); setDefaultSessionPending(false)
-    void dialog.open({ title: `${t('messagehub.newSession')}: ${entity.name}`, size: 'sm', dismissible: false, renderBody: controls => <CreateSessionForm context={context} entityId={entity.id} onCancel={() => { contextEpoch.current++; controls.close() }} onCreated={session => {
+    void dialog.open({ title: `${t('messagehub.newSession')}: ${entity.name}`, size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <CreateSessionForm context={context} entityId={entity.id} onCancel={() => { contextEpoch.current++; controls.close() }} onCreated={session => {
       controls.close()
       if (contextEpoch.current !== epoch) return
       setSelectedEntityId(session.entityId); setSelectedSessionId(session.id); setArchived(false); setDetailsTarget(restingDetails(session.entityId)); setMobileView('conversation')
@@ -375,7 +375,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const commands = ownChat && typeof sessionSource(activeSession.id) !== 'string' ? { '/new': () => { void startNewChat(activeSession) } } : undefined
   const openManage = (session: Session) => {
     const epoch = contextEpoch.current, trigger = document.activeElement
-    void dialog.open({ title: `${t('messagehub.manageSession')}: ${store.title(context, session)}`, size: 'sm', dismissible: false, renderBody: controls => <ManageSessionForm context={context} session={session} onCancel={() => controls.close()} onDone={action => {
+    void dialog.open({ title: `${t('messagehub.manageSession')}: ${store.title(context, session)}`, size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <ManageSessionForm context={context} session={session} onCancel={() => controls.close()} onDone={action => {
       controls.close()
       if (contextEpoch.current !== epoch) return
       if (session.id === activeSession?.id) {
@@ -431,7 +431,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
 
   const openNewChat = () => {
     const trigger = document.activeElement
-    void dialog.open<NewChatTarget>({ title: t('messagehub.newChat'), size: 'sm', dismissible: false, renderBody: controls => <NewChatForm context={context} onCancel={() => controls.close()} onEnter={target => controls.close(target)} /> }).then((target) => {
+    void dialog.open<NewChatTarget>({ title: t('messagehub.newChat'), size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <NewChatForm context={context} onCancel={() => controls.close()} onEnter={target => controls.close(target)} /> }).then((target) => {
       if (!target) { if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus(); return }
       if (!target.listed) store.addPeer(context, target.id, { name: target.name, type: target.type === 'agent' ? 'agent' : 'person' })
       setSearchQuery('')
@@ -442,7 +442,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
 
   const openCreateGroup = (members: string[] = []) => {
     const trigger = document.activeElement
-    void dialog.open({ title: t('messagehub.group.create'), size: 'md', dismissible: false, renderBody: controls => <CreateGroupForm context={context} initialMembers={members} onCancel={() => controls.close()} onCreated={groupDid => {
+    void dialog.open({ title: t('messagehub.group.create'), size: 'md', presentation: 'page', dismissible: false, renderBody: controls => <CreateGroupForm context={context} initialMembers={members} onCancel={() => controls.close()} onCreated={groupDid => {
       controls.close()
       setSearchQuery('')
       setFilter(current => current === 'groups' || current === 'all' ? current : 'all')
@@ -561,7 +561,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const isResizingSessionSidebar = sessionSidebarResizer.active
 
   const openForward = (message: import('../../components/conversation/model/msgobj').MessageObject) => {
-    void dialog.open({ title: t('messagehub.forward.title'), size: 'sm', dismissible: false, renderBody: controls => <ForwardMessageForm context={context} message={message} confirmationFor={sessionId => writeConfirmations[sessionId]} onCancel={() => controls.close()} onDone={() => controls.close()} /> })
+    void dialog.open({ title: t('messagehub.forward.title'), size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <ForwardMessageForm context={context} message={message} confirmationFor={sessionId => writeConfirmations[sessionId]} onCancel={() => controls.close()} onDone={() => controls.close()} /> })
   }
   const openMessageDetails = (message: import('../../components/conversation/model/msgobj').MessageObject, worklog?: WorklogDestination) => {
     const id = messageObjId(message)

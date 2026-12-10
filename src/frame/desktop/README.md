@@ -36,6 +36,12 @@ pnpm run build
 
 底部导航只能用 `src/components/FloatingTabBar.tsx`：浮动玻璃胶囊，内容向上滚动时隐藏、向下滚动或到顶/到底时出现，键盘打开时隐藏，并把自己需要的留白写进 `--buckyos-inset-bottom`。
 
+窗口对话框（`useWindowDialog`，`src/desktop/windows/dialogs.tsx`）在手机窗口里（`surface === 'mobile'` 且在窗口作用域内）：
+
+- `presentation: 'page'` 是窗口的二级页：标题行显示对话框标题，返回关闭它，正文在标题行与底部之间滚动；不在窗口里的手机页面是 sheet，电脑上是 modal。`auto` 在手机窗口里 `md` / `lg` 是二级页、`sm` 是卡片。表单、选择列表这类内容多的对话框用 `page`，确认框用卡片。
+- 任何对话框打开期间都接管标题行（`useMobileHeader` 的 `cover`）：二级页只显示它的标题，卡片和 sheet 保留页面的标题；页面的搜索、第二行、列表按钮和“更多”菜单项都不显示，不会从标题行再开出一个对话框。返回关闭对话框；正文用 `useWindowDialogBack` 登记自己的返回（`DialogFocus` 登记它的取消），不可关闭的对话框没有登记时返回什么都不做，不会退回下面的页面。有返回时客户端的底部 Tab 让开。
+- 卡片与 sheet 放在标题行和底部浮层之间（按 `--buckyos-inset-top` / `--buckyos-inset-bottom` 留白），不会被盖住。
+
 ## 开源软件清单
 
 设置 → 通用 → 开源软件展示人工维护清单中的依赖版本、许可证标识、项目来源及随包提供的许可原文。清单位于 `public/open-source/`，按需使用 [`src/tools/generate_open_source.py`](../../tools/generate_open_source.py) 辅助生成，再由维护者核对、修订并提交。列表先合并同一仓库的组件及同名软件的多个版本，再按名称前缀、npm 命名空间及明确的软件系列归组，例如 `serde`、`react`、`tokio`、`proc-macro`。跨项目归组显示“系列”标记，每个项目只归入一个系列，避免桥接包把多个系列串成一个大组。点击分组后可搜索组件、逐项查看确切版本、来源及许可原文；主列表搜索组件名也能找到所属分组。名称归组不代表来自同一上游项目或使用同一许可证，不删减清单的原始软件包记录。

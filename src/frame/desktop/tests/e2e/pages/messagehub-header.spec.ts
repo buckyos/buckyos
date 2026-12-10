@@ -64,7 +64,7 @@ test('the title shows the signed-in user and the unread total; a long name is cu
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true })
 
-  test('the list page has one title row: Messages, the unread count, search, the filters as tabs and the menu', async ({ page }) => {
+  test('the list page has one title row: Messages, the unread count, search, the filters in the title\'s menu and the menu', async ({ page }) => {
     await openHub(page, true)
     await expect(header(page)).toHaveCount(1)
     await expect(header(page)).toHaveAttribute('data-kind', 'immersive')
@@ -74,22 +74,29 @@ test.describe('on a phone', () => {
     await expect(page.getByTestId('mobile-header-avatar')).toBeVisible()
     await expect(page.getByTestId('mobile-header-back')).toHaveCount(0)
     await expect(page.getByTestId('mobile-header-subtitle')).toHaveText(`${await unreadTotal(page)} unread`)
-    const tabs = page.getByTestId('mobile-header-tabs')
-    await expect(tabs.getByRole('tab')).toHaveText(['All', 'Unread', 'People', 'Agents', 'Groups', 'Requests'])
-    await expect(tabs.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
+    // No row of tabs: the categories are picked from the title's menu.
+    await expect(page.getByTestId('mobile-header-tabs')).toHaveCount(0)
+    const title = page.getByTestId('mobile-header-title-button')
     // The list runs under the floating row: its scroller starts at the top of the screen and keeps its first row clear of the row.
     const scroller = page.getByTestId('entity-list-scroller')
     expect(Math.round((await scroller.boundingBox())!.y)).toBe(0)
-    const rowBottom = (await tabs.boundingBox())!
+    const rowBottom = (await header(page).boundingBox())!
     const first = (await scroller.getByRole('button').first().boundingBox())!
     expect(first.y).toBeGreaterThanOrEqual(rowBottom.y + rowBottom.height)
     await page.screenshot({ path: 'test-results/messagehub-header-phone-list.png' })
 
-    await tabs.getByRole('tab', { name: 'Agents' }).click()
-    await expect(tabs.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
+    await title.click()
+    const categories = page.getByRole('menu')
+    await expect(categories.getByRole('menuitem')).toHaveText(['All', 'Unread', 'People', 'Agents', 'Groups', 'Requests'])
+    await expect(categories.getByRole('menuitem', { name: 'All' })).toHaveClass(/Mui-selected/)
+    await categories.getByRole('menuitem', { name: 'Agents' }).click()
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Agents')
     await expect(page.getByRole('button', { name: /^CodeAssistant/ })).toBeVisible()
     await expect(page.getByRole('button', { name: /^Alice Chen/ })).toHaveCount(0)
-    await tabs.getByRole('tab', { name: 'All' }).click()
+    await title.click()
+    await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Agents' })).toHaveClass(/Mui-selected/)
+    await page.getByRole('menu').getByRole('menuitem', { name: 'All' }).click()
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Messages')
 
     await page.getByTestId('mobile-header-search-button').click()
     await page.getByTestId('mobile-header-search').getByRole('searchbox').fill('alice')

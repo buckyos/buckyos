@@ -34,13 +34,14 @@ export function useNetworkDialogs() {
   const { t } = useI18n()
   const narrow = useMediaQuery('(max-width: 767px)')
   const presentation = narrow ? 'sheet' : 'modal'
+  const form = narrow ? 'page' : 'modal'
 
   return useMemo(() => ({
     findPeople: async (input: FindPeopleInput = {}): Promise<FindPeopleResult> => {
       const params = findPeopleInputSchema.parse(input)
       const result = await dialog.open<FindPeopleResult>({
         title: params.title ?? t('network.find.title'),
-        presentation,
+        presentation: form,
         size: 'md',
         renderBody: ({ close }) => (
           <FindPeople
@@ -62,7 +63,7 @@ export function useNetworkDialogs() {
       const params = peoplePickerInputSchema.parse(input)
       const result = await dialog.open<PeoplePickerResult>({
         title: params.title ?? t(params.mode === 'single' ? 'network.picker.titleSingle' : 'network.picker.title'),
-        presentation,
+        presentation: form,
         size: 'md',
         renderBody: ({ close }) => <PeoplePicker params={params} onDone={close} />,
       })
@@ -72,7 +73,7 @@ export function useNetworkDialogs() {
       const params = addFriendInputSchema.parse(input)
       const result = await dialog.open<AddFriendResult>({
         title: t('network.addFriend.title'),
-        presentation,
+        presentation: form,
         size: 'md',
         renderBody: ({ close }) => <AddFriendDialog params={params} onDone={close} />,
       })
@@ -82,7 +83,7 @@ export function useNetworkDialogs() {
       const params = joinGroupInputSchema.parse(input)
       const result = await dialog.open<JoinGroupResult>({
         title: t('network.joinGroup.title'),
-        presentation,
+        presentation: form,
         size: 'md',
         renderBody: ({ close }) => <JoinGroupDialog params={params} onDone={close} />,
       })
@@ -97,7 +98,7 @@ export function useNetworkDialogs() {
       })
       return result ?? null
     },
-  }), [dialog, t, presentation])
+  }), [dialog, t, presentation, form])
 }
 
 export type NetworkDialogs = ReturnType<typeof useNetworkDialogs>

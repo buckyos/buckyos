@@ -951,8 +951,8 @@ export function EntityList({
   const allPinned = editTargets.length > 0 && editTargets.every(entity => entity.isPinned)
   const allMuted = editTargets.length > 0 && editTargets.every(entity => entity.isMuted)
 
-  // A phone: the host's title row holds the title, the unread count, the search, the filters (one at a time, as tabs)
-  // and the menus; Back leaves edit mode or the drill-down.
+  // A phone: the host's title row holds the title (the filter, when it is not All), the unread count, the search, the
+  // filters (in the title's menu) and the menus; Back leaves edit mode or the drill-down.
   const drilling = enableDrilldownNavigation && drilldownEntity !== null && !isEditing
   const insetBottom = useInsetBottom()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -960,21 +960,24 @@ export function EntityList({
   useMobileHeader(!phone ? null : isEditing ? {
     title: editTargets.length > 0 ? t('messagehub.header.selected', undefined, { count: editTargets.length }) : t('messagehub.header.selectChats'),
     subtitle: null,
+    title_menu: [],
     search: null,
     second_row: null,
   } : drilling ? {
     title: drilldownEntity.name,
     subtitle: drilldownEntities.length > 1 ? drilldownEntities.slice(0, -1).map((entity) => entity.name).join(' / ') : null,
+    title_menu: [],
     search: null,
     second_row: null,
   } : {
-    title: t('messagehub.mobile.title', 'Messages'),
+    title: filter === 'all' ? t('messagehub.mobile.title', 'Messages') : t(filters.find((item) => item.key === filter)?.labelKey ?? '', filter),
     subtitle: syncStatus ?? (unreadTotal > 0 ? t('messagehub.header.unread', undefined, { count: unreadTotal }) : null),
+    title_menu: filters.map((item) => ({ id: item.key, label: t(item.labelKey, item.key), active: filter === item.key })),
     search: { placeholder: searchPlaceholderOf(t, filter), value: searchQuery },
-    second_row: { kind: 'tabs', items: filters.map((item) => ({ id: item.key, label: t(item.labelKey, item.key), active: filter === item.key })) },
+    second_row: null,
   }, (event) => {
     if (event.kind === 'search') onSearchChange(event.value ?? '')
-    else if (event.kind === 'item' && filters.some((item) => item.key === event.id)) onFilterChange(event.id as EntityFilter)
+    else if (event.kind === 'title' && filters.some((item) => item.key === event.id)) onFilterChange(event.id as EntityFilter)
   })
   useMobileBackHandler(!phone ? null : isEditing ? stopEditing : drilling ? () => setDrilldownPath((prev) => prev.slice(0, -1)) : null)
   useHubWindowMenu(!phone || drilling ? [] : [

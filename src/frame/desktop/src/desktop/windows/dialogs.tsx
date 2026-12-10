@@ -4,18 +4,21 @@ import clsx from 'clsx'
 import { X } from 'lucide-react'
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type MutableRefObject,
   type ReactNode,
 } from 'react'
 import type { AppDefinition } from '../../models/ui'
 import { useMobileBackHandler, useMobileHeader, useWindowScope } from './MobileNavContext'
 
 export type WindowDialogSurface = 'desktop' | 'mobile'
-export type WindowDialogPresentation = 'auto' | 'modal' | 'sheet' | 'fullscreen'
+export type WindowDialogPresentation = 'auto' | 'modal' | 'sheet' | 'fullscreen' | 'page'
 export type WindowDialogSize = 'sm' | 'md' | 'lg' | 'fullscreen'
 
 export interface WindowDialogInsets {
@@ -44,7 +47,8 @@ export interface WindowDialogOptions<TResult = unknown> {
 
 export interface WindowDialogApi {
   canPresent: (presentation: WindowDialogPresentation) => boolean
-  /** A full-screen dialog here is a page of a phone window: it takes the window's title row (`WindowDialogPage`). */
+  /** This layer is in a phone window: a full-screen or `page` dialog is a page of the window (`WindowDialogPage`), and
+   * every dialog takes the window's title row while it is open (`WindowDialogRow`). */
   fullscreenAsPage: boolean
   close: (dialogId: string, result?: unknown) => void
   dismiss: (dialogId: string) => void
@@ -82,14 +86,37 @@ export class WindowDialogPermissionError extends Error {
 }
 
 function resolvePresentation(
-  _surface: WindowDialogSurface,
+  surface: WindowDialogSurface,
   presentation: WindowDialogPresentation,
-) {
+  size: WindowDialogSize = 'md',
+  phoneWindow = false,
+): Exclude<WindowDialogPresentation, 'auto'> {
+  if (presentation === 'page') {
+    return phoneWindow ? 'page' : surface === 'mobile' ? 'sheet' : 'modal'
+  }
   if (presentation !== 'auto') {
     return presentation
   }
 
-  return 'modal'
+  return phoneWindow && (size === 'md' || size === 'lg') ? 'page' : 'modal'
+}
+
+const WindowDialogBackContext = createContext<MutableRefObject<(() => void) | null> | null>(null)
+
+export function useWindowDialogBack(handler: () => void) {
+  const slotRef = useContext(WindowDialogBackContext)
+  const latest = useRef(handler)
+  useEffect(() => { latest.current = handler })
+  useEffect(() => {
+    if (!slotRef) return
+    const back = () => latest.current()
+    slotRef.current = back
+    return () => { if (slotRef.current === back) slotRef.current = null }
+  }, [slotRef])
+}
+
+function hostInset(edge: 'top' | 'bottom', layerInset: number, extra = 0) {
+  return `calc(max(0px, var(--buckyos-inset-${edge}, 0px) - ${layerInset}px) + ${extra}px)`
 }
 
 function isPresentationAllowed(
@@ -150,14 +177,14 @@ function WindowDialogOverlay({
   onClose: (result?: unknown) => void
   surface: WindowDialogSurface
 }) {
-  const { t } = useI18n()
+  const size = dialog.options.size ?? 'md'
   const presentation = resolvePresentation(
     surface,
     dialog.options.presentation ?? 'auto',
+    size,
+    asPage,
   )
-  const size = dialog.options.size ?? 'md'
   const dismissible = dialog.options.dismissible ?? true
-  const closeOnBackdrop = dialog.options.closeOnBackdrop ?? false
   const controls: WindowDialogControls = {
     close: (result) => onClose(result),
     dismiss: () => {
@@ -166,12 +193,49 @@ function WindowDialogOverlay({
       }
     },
   }
+  const isFullscreen = presentation === 'fullscreen' || size === 'fullscreen'
+  const page = asPage && (isFullscreen || presentation === 'page')
+  const bodyBack = useRef<(() => void) | null>(null)
+  const latestDismiss = useRef(controls.dismiss)
+  useEffect(() => { latestDismiss.current = controls.dismiss })
+  const back = useCallback(() => (bodyBack.current ?? latestDismiss.current)(), [])
+
+  return (
+    <WindowDialogBackContext.Provider value={bodyBack}>
+      {asPage ? <WindowDialogRow title={page ? dialog.options.title ?? dialog.options.ariaLabel ?? '' : null} onBack={back} /> : null}
+      {page ? (
+        <WindowDialogPage dialog={dialog} insets={insets} controls={controls} scrolls={!isFullscreen} />
+      ) : (
+        <WindowDialogCard dialog={dialog} insets={insets} controls={controls} presentation={presentation} size={size} surface={surface} dismissible={dismissible} />
+      )}
+    </WindowDialogBackContext.Provider>
+  )
+}
+
+function WindowDialogCard({
+  controls,
+  dialog,
+  dismissible,
+  insets,
+  presentation,
+  size,
+  surface,
+}: {
+  controls: WindowDialogControls
+  dialog: ActiveWindowDialog
+  dismissible: boolean
+  insets: WindowDialogInsets
+  presentation: WindowDialogPresentation
+  size: WindowDialogSize
+  surface: WindowDialogSurface
+}) {
+  const { t } = useI18n()
+  const closeOnBackdrop = dialog.options.closeOnBackdrop ?? false
   const isSheet = presentation === 'sheet'
   const isFullscreen = presentation === 'fullscreen' || size === 'fullscreen'
-
-  if (asPage && isFullscreen) {
-    return <WindowDialogPage dialog={dialog} insets={insets} controls={controls} dismissible={dismissible} />
-  }
+  const clear: CSSProperties | undefined = surface === 'mobile'
+    ? { paddingTop: hostInset('top', insets.top, 12), paddingBottom: hostInset('bottom', insets.bottom, 12) }
+    : undefined
 
   return (
     <div
@@ -200,6 +264,7 @@ function WindowDialogOverlay({
           'absolute inset-0 flex p-3 sm:p-4',
           isSheet ? 'items-end justify-stretch' : 'items-center justify-center',
         )}
+        style={clear}
         onPointerDown={(event) => event.stopPropagation()}
       >
         <section
@@ -255,22 +320,23 @@ function WindowDialogOverlay({
 }
 
 /**
- * A full-screen dialog in a phone window is a page of the window. It covers the window on the window's ground, under
- * the status bar and the title row, and starts its body below the row: the layer's top inset where the shell's sheet
- * hosts it, `--buckyos-inset-top` where an App's own layer sits under an immersive row. The row names the page and
- * its Back dismisses it, so it draws no header or close button of its own; a body may put its own title into the
- * row (`useMobileHeader` with `cover`).
+ * A full-screen or `page` dialog in a phone window is a page of the window. It covers the window on the window's
+ * ground, under the status bar and the title row, and keeps its body between the row and the host's bottom bars: the
+ * layer's insets where the shell's sheet hosts it, `--buckyos-inset-top` / `--buckyos-inset-bottom` where an App's own
+ * layer sits under an immersive row and over the bars. The row names the page and its Back dismisses it
+ * (`WindowDialogRow`), so it draws no header or close button of its own; a body may put its own title into the row
+ * (`useMobileHeader` with `cover`). A `page` body scrolls in the page with the usual margins; a full-screen one fills it.
  */
 function WindowDialogPage({
   controls,
   dialog,
-  dismissible,
   insets,
+  scrolls,
 }: {
   controls: WindowDialogControls
   dialog: ActiveWindowDialog
-  dismissible: boolean
   insets: WindowDialogInsets
+  scrolls: boolean
 }) {
   return (
     <section
@@ -282,18 +348,23 @@ function WindowDialogPage({
       className="absolute inset-0 z-[90] flex flex-col"
       style={{
         background: 'var(--cp-bg)',
-        paddingTop: `calc(${insets.top}px + var(--buckyos-inset-top, 0px))`,
+        paddingTop: `max(${insets.top}px, var(--buckyos-inset-top, 0px))`,
         paddingRight: insets.right,
-        paddingBottom: insets.bottom,
+        paddingBottom: `max(${insets.bottom}px, var(--buckyos-inset-bottom, 0px))`,
         paddingLeft: insets.left,
       }}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <WindowDialogPageTitle title={dialog.options.title ?? dialog.options.ariaLabel ?? ''} onBack={dismissible ? controls.dismiss : null} />
       {dialog.options.description ? (
         <p className="px-5 pt-2 text-sm leading-6 text-[color:var(--cp-muted)]">{dialog.options.description}</p>
       ) : null}
-      <div className="relative flex min-h-0 flex-1 flex-col">{dialog.options.renderBody(controls)}</div>
+      {scrolls ? (
+        <div className="desktop-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 pb-6 pt-3" data-testid="window-dialog-page-body">
+          {dialog.options.renderBody(controls)}
+        </div>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">{dialog.options.renderBody(controls)}</div>
+      )}
       {dialog.options.renderActions ? (
         <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-[color:color-mix(in_srgb,var(--cp-border)_74%,transparent)] px-5 py-4">
           {dialog.options.renderActions(controls)}
@@ -303,9 +374,14 @@ function WindowDialogPage({
   )
 }
 
-/** Before the body in the tree, so a title row registration of the body mounts later and wins. */
-function WindowDialogPageTitle({ title, onBack }: { title: string; onBack: (() => void) | null }) {
-  useMobileHeader({ title }, undefined, { cover: true })
+/**
+ * While a dialog is open in a phone window it is the window's whole state, title row included: the row shows only the
+ * page's title (a card or a sheet over the page) or the dialog's (a page), not the page's search, tabs, list button or
+ * "more" menu entries, so nothing there opens another dialog over it; Back closes it, and with Back the host's
+ * bottom tabs step aside. Before the body in the tree, so a title row registration of the body mounts later and wins.
+ */
+function WindowDialogRow({ title, onBack }: { title: string | null; onBack: () => void }) {
+  useMobileHeader(title === null ? {} : { title }, undefined, { cover: true, keepTitle: title === null })
   useMobileBackHandler(onBack)
   return null
 }
@@ -407,6 +483,7 @@ export function WindowDialogProvider({
         {children}
         {activeDialog ? (
           <WindowDialogOverlay
+            key={activeDialog.id}
             asPage={fullscreenAsPage}
             dialog={activeDialog}
             insets={insets}

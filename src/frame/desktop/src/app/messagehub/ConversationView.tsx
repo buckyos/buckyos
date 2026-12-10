@@ -121,8 +121,8 @@ export function ConversationView({
   // menu; the title itself is not a button there, so the details (the Agent panel) open from the menu.
   const insetBottom = useInsetBottom()
   // The history runs under the title row (its glass shows it through) and is the main scroller: the row's fade
-  // follows it. A notification session keeps its filters in place: there the page, which does not scroll, is the
-  // main scroller. The search's query is typed in the row; the surface steps through the matches.
+  // follows it. In a notification session the page, which does not scroll, is the main scroller; its filters are in
+  // the title's menu. The search's query is typed in the row; the surface steps through the matches.
   const pageRef = useRef<HTMLDivElement>(null)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   useAppScrollContainer(!phone ? null : notifyCategory ? pageRef : scroller)
@@ -131,14 +131,15 @@ export function ConversationView({
   useEffect(() => { setSearchQuery('') }, [session?.id])
   useMobileHeader(!phone ? null : {
     title: entity.name,
-    subtitle: covered ? null : [subtitle, muted ? t('messagehub.sessionMenu.muted') : ''].filter(Boolean).join(' · ') || null,
+    subtitle: covered ? null : [notifyCategory && notifyFilter !== 'all' ? t(`messagehub.notify.filter.${notifyFilter}`) : '', subtitle, muted ? t('messagehub.sessionMenu.muted') : ''].filter(Boolean).join(' · ') || null,
+    title_menu: !covered && notifyCategory ? NOTIFY_FILTERS.map(value => ({ id: value, label: t(`messagehub.notify.filter.${value}`), active: notifyFilter === value })) : [],
     list: covered ? null : { active: isSessionSidebarOpen },
     search: searchable ? { placeholder: t('messagehub.search.placeholder'), value: searchQuery } : null,
-    second_row: !covered && notifyCategory ? { kind: 'tabs', items: NOTIFY_FILTERS.map(value => ({ id: value, label: t(`messagehub.notify.filter.${value}`), active: notifyFilter === value })) } : null,
+    second_row: null,
   }, (event) => {
     if (event.kind === 'list') onOpenSessionSidebar()
     else if (event.kind === 'search') setSearchQuery(event.value ?? '')
-    else if (event.kind === 'item' && NOTIFY_FILTERS.some(value => value === event.id)) setNotifyFilter(event.id as NotifyFilter)
+    else if (event.kind === 'title' && NOTIFY_FILTERS.some(value => value === event.id)) setNotifyFilter(event.id as NotifyFilter)
   })
   useHubWindowMenu(!phone || covered ? [] : [
     // No icons: the title row has none for mute, and the entries stay aligned.

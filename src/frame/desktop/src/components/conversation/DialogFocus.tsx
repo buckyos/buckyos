@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { useWindowDialogBack } from '../../desktop/windows/dialogs'
 
 export const hubInputClass = 'mt-1 min-h-11 w-full rounded-lg border border-[color:var(--cp-border)] bg-[color:var(--cp-bg)] px-3 py-2 text-sm'
 export const hubButtonClass = 'min-h-11 rounded-lg border border-[color:var(--cp-border)] px-3 py-2 text-sm disabled:opacity-40'
@@ -11,6 +12,7 @@ export function DialogFocus({ children, onCancel }: { children: ReactNode; onCan
   // effect below runs once when the dialog opens and does not pull focus back on every keystroke (#803).
   const cancel = useRef(onCancel)
   useEffect(() => { cancel.current = onCancel })
+  useWindowDialogBack(() => cancel.current())
   useEffect(() => {
     const root = ref.current?.closest('[role="dialog"]')
     if (!(root instanceof HTMLElement)) return

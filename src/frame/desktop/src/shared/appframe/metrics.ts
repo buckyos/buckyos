@@ -12,7 +12,7 @@ export const headerMetrics = {
   button: 40,
   buttonGap: 8,
   /** A button of a capsule that holds two or three (a lone button is a circle of `button`). */
-  capsuleButton: 42,
+  capsuleButton: 34,
   /** The capsule's inner padding at each end when it holds several buttons. */
   capsulePad: 2,
   /** The optional second row (tabs, path, address). */

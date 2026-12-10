@@ -186,7 +186,7 @@ function GroupSessionSection({ session, entity, context, group, groupSession, on
     if (sessionId === null) return
     const trigger = document.activeElement
     const refresh = () => { void store.ensureGroupSessionMembers(context, entity.id, session.id, true) }
-    await dialog.open<void>({ title: text('invite.open'), size: 'md', dismissible: false, renderBody: controls => <ExclusiveInviteForm target={{ groupDid: entity.id, sessionId, title }} onCreated={refresh} onClose={() => controls.close()} /> })
+    await dialog.open<void>({ title: text('invite.open'), size: 'md', presentation: 'page', dismissible: false, renderBody: controls => <ExclusiveInviteForm target={{ groupDid: entity.id, sessionId, title }} onCreated={refresh} onClose={() => controls.close()} /> })
     if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
   }
   if (!group.myRole && !groupSession) return null

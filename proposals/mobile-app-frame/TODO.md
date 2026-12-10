@@ -84,7 +84,7 @@
 ```
 
 - 控件行高 52，左右内边距 12，各组之间 8。（2026-12-01 修订，参考 iOS 26 的 Telegram）
-- 左区最多 2 个按钮（头像/返回 + 列表）：只有 1 个时是 40×40 的圆；有 2 个时**合并成一个胶囊**。右区 1–3 个按钮（主界面常见“更多｜最小化”，MessageHub 是“搜索｜更多”）总在一个胶囊里。胶囊高 40，两端内边距 2，内部按钮 42 宽，按钮之间**不画分割线**，按下时按钮自身显示一块圆角底。
+- 左区最多 2 个按钮（头像/返回 + 列表）：只有 1 个时是 40×40 的圆；有 2 个时**合并成一个胶囊**。右区 1–3 个按钮（主界面常见“更多｜最小化”，MessageHub 是“搜索｜更多”）总在一个胶囊里。胶囊高 40，两端内边距 2，内部按钮 42 宽（浏览器外壳 2026-12-09 起是 34 宽，见 §16），按钮之间**不画分割线**，按下时按钮自身显示一块圆角底。
 - 标题区 2 行文本，**默认居中**：左右两区平分标题以外的宽度，标题在屏幕正中；标题太长时两区缩到自身宽度，标题占余下的全部并省略。全面屏类型里标题是一个独立的玻璃胶囊（高 40，左右内边距 16），标准类型里是底色上的文字。第一行 15/600，第二行 12/400 `--cp-muted`，各自单行省略；只有一行时垂直居中。有下拉时箭头紧跟第一行文本，整个标题胶囊是一个按钮。
 - 搜索打开后控件行就地变成搜索框：左侧“取消”，输入框占满，右区收起；输入每次变化发一次事件；返回手势/返回键先关闭搜索。
 - 所有按钮都有 `aria-label`；标题区有下拉时 `aria-haspopup="menu"`。
@@ -611,3 +611,27 @@ HomeStation Feed 下面的灰条（同日追加）：底栏收起时 Feed 下面
 原因（BuckyOSApp）：App 在前台时，客户端自己的页面只是 `visibility: hidden`（`AppRoutes.tsx` 的 `OwnPages`，`data-covered`），仍然挂着；首页 Tab 的浮动主导航（`PhoneNav`）的 `useBlock` 不知道被盖住，它 64px 胶囊的矩形一直登记在 `content_overlay` 的 `blocks` 里，iOS 的 `MainHost.hitTest` 把这块的触摸留给客户端页面，正好压在 App 内容视图底部的右下角控件上，只有更靠下、靠右的一点能点到 App。同样被盖住的 Tab 标题行的玻璃也会继续画。
 
 实施：`Overlays.update()`（`src/features/content/mobileViews.ts`）只登记看得见的部件（`checkVisibility({ visibilityProperty: true })`），blocks 与 glass 都是；`OwnPages` 在前台 App 变化时调 `overlays.update()`（打开 standard 类型的 App 时没有别的登记会触发它）。`mobileViews.test.ts` 新增“被盖住的部件不挡触摸、不画玻璃”。验证：`vitest` 226 个通过，`tsc` 无错误；模拟器里的客户端登录已失效（`JWT decode header error`），没有在客户端里实测。
+
+## 15. 2026-12-09 修订：手机上的对话框是窗口的二级页
+
+反馈（口述）：iOS 客户端 MessageHub 里创建群的界面被底部 Tab 挡住，应改成二级页面；发起聊天同样被挡住；加入群的界面跑到最下面；对话框打开时仍能从系统标题行的“…”菜单再开出新的对话框。要系统性地调整。
+
+原因：MessageHub 的对话框层在 App 的内容里，铺满整个内容视图，而内容视图在客户端里从屏幕顶边延伸到底边：居中的卡片上下压在标题行和浮动 Tab 下面，`sheet`（加入群等网络对话框在窄屏上用它）贴着底边、在 Tab 下面。标题行由客户端画，对话框打开时 App 登记的搜索、第二行和“更多”菜单项都还在。
+
+实施（Desktop WebUI，客户端不改）：
+
+- `desktop/windows/dialogs.tsx`：新的 `presentation: 'page'`——手机窗口里是窗口的二级页（`WindowDialogPage`，正文在标题行与 `--buckyos-inset-bottom` 之间滚动），不在窗口里的手机页面是 sheet，电脑上是 modal，不受全屏权限限制；`auto` 在手机窗口里 `md` / `lg` 为二级页、`sm` 为卡片。手机窗口里任何对话框打开期间都以 `cover` 接管标题行（`WindowDialogRow`）：二级页显示对话框标题，卡片和 sheet 保留页面的标题和副标题（`useMobileHeader` 新增 `keepTitle`），页面登记的其它标题行内容和“更多”菜单项不显示；同时登记返回——正文用 `useWindowDialogBack` 给出的返回（`DialogFocus` 登记它的取消，忙时取消不生效），否则可关闭的对话框关闭，不可关闭的什么都不做。返回让客户端 Tab 的主导航让开（`navStepsAside`）。卡片和 sheet 的定位区按 `--buckyos-inset-top/bottom` 留白。
+- MessageHub：发起聊天、新建群聊、新建会话、处理会话、转发、邀请链接用 `page`；`components/network/dialogs.tsx` 的找人、选人、加好友、加入群在窄屏上用 `page`，确认框仍是 sheet。新建群聊表单的 `fieldset` 加 `min-w-0`（默认 `min-width: min-content`，成员列表把页面撑宽）。
+
+验证：`tsc -p tsconfig.app.json`、改动文件 `eslint` 无问题；e2e `messagehub-group`、`messagehub`、`messagehub-ux`、`my-network`、`homestation` 94 个中 93 个通过，失败的 `message relations …`（桌面上消息的悬停操作按钮不可见）在改动前的代码上同样失败。浏览器 375×812 外壳：“…”里的新建群聊、发起聊天、加入群是二级页，标题行只有返回和标题，返回回到列表；会话里“清空聊天记录”的确认卡片打开时标题行保留会话标题、没有列表按钮、搜索和“…”，返回取消卡片并留在会话里。iOS 26.0 模拟器客户端（DV Zone，部署新 WebUI）：消息 Tab 的新建群聊、发起聊天、加入群都是二级页，底部 Tab 让开，创建按钮在 Home 指示条之上，返回回到列表并恢复 Tab；处理会话页的返回只关这一页。浏览器外壳里 HomeStation 的引用转发（`md`，按新的 `auto` 规则）是二级页，HomeStation 自己的底部 Tab 让开。未验证：Android 客户端与真机、HomeStation 的对话框在客户端里的样子。
+
+## 16. 2026-12-09 修订：MessageHub 的筛选进标题下拉；浏览器标题行右侧胶囊收窄
+
+反馈（口述）：移动端 App 里 MessageHub 的系统 Tab 区（标题下面一行“全部 / 未读 / 联系人 / 智能体 / 群组 / 请求”）去掉，改成在“消息”的下拉里选择分类；手机浏览器里右上角三个系统按钮的间距小一点。
+
+实施（Desktop WebUI，客户端不改）：
+
+- `app/messagehub/EntityList.tsx`：手机列表页不再登记第二行，筛选放进 `title_menu`（当前项打勾），选中后标题换成分类名（“全部”时仍是“消息”），副标题仍是未读总数或同步状态；编辑模式和子实体页清空 `title_menu`。`ConversationView.tsx` 的通知会话同样把“全部 / 待处理 / 已处理”放进标题下拉，筛选不是“全部”时副标题前加筛选名。客户端 `PhoneTabPage` 原本就把页面的 `title_menu` 接在客户端自己的标题菜单后面并转发 `{ kind: 'title', id }`，不用改。
+- `shared/appframe/metrics.ts`：`headerMetrics.capsuleButton` 42 → 34。只有浏览器外壳的 `MobileAppHeader` 读它，所以“搜索 / 更多 / 最小化”三个按钮的胶囊从 130 宽变成 106 宽，左侧“返回 + 列表”胶囊一并收窄；单个按钮的圆（40）不变。客户端的 `.sys-group`（`container.css`）仍是 42，没有改。
+
+验证：`tsc`、改动文件 `eslint` 无新问题（`EntityList.tsx` 608 行的 `set-state-in-effect` 改动前就有）；e2e `messagehub-header`、`messagehub-notify`、`messagehub-ux`、`messagehub-group`、`mobile-app-header` 47 个中 45 个通过，失败的两个在改动前的代码上同样失败（中文标签里“Agent / 智能体”的翻译、桌面上消息的悬停操作按钮）。浏览器 375×812 外壳：没有第二行，点标题出下拉，选“群组”后标题为“群组”、列表只剩群；右侧胶囊收窄。iOS 26.0 模拟器客户端（DV Zone，部署新 WebUI）：消息 Tab 没有第二行，标题“消息 ▾”的下拉列出六个分类，选“智能体”后只剩 Jarvis、标题变成“智能体”，选回“全部”恢复。未验证：Android 客户端与真机。

@@ -16,9 +16,10 @@ type HeaderEventHandler = (event: HeaderEvent) => void
 
 interface Slot<T> { id: symbol; seq: number; value: T }
 
-/** A header registration; a `cover` one is a page over the whole window (a viewer): while it is mounted the row shows
- * only it and what was registered after it, not the header and menu entries of the page under it. */
-interface HeaderSlot { state: HeaderState; onEvent?: HeaderEventHandler; cover?: boolean }
+/** A header registration; a `cover` one is a page over the whole window (a viewer, a dialog): while it is mounted the
+ * row shows only it and what was registered after it, not the header and menu entries of the page under it. A cover
+ * that `keepTitle`s (a dialog card over the page) still shows the page's title and subtitle, and nothing else of it. */
+interface HeaderSlot { state: HeaderState; onEvent?: HeaderEventHandler; cover?: boolean; keepTitle?: boolean }
 
 interface WindowSlots {
   back: Array<Slot<(() => void) | null>>
@@ -150,9 +151,16 @@ export class WindowChromeStore {
     if (!own && !global && !this.scrolls.has(windowId) && !this.insets.has(windowId)) return emptySnapshot
     const back = [...(own?.back ?? []), ...(global?.back ?? [])]
     const from = this.coverSeq(windowId)
+    const headers = own?.header ?? []
+    const merged = (slots: Array<Slot<HeaderSlot>>) => slots.reduce<HeaderState>((state, slot) => mergeHeader(state, definedFields(slot.value.state)), {})
+    let header = merged(headers.filter((slot) => slot.seq >= from))
+    if (headers.find((slot) => slot.seq === from)?.value.keepTitle) {
+      const under = merged(headers.filter((slot) => slot.seq < from))
+      header = { ...definedFields({ title: under.title, subtitle: under.subtitle }), ...header }
+    }
     const snapshot: WindowChromeSnapshot = {
       canGoBack: back.some((slot) => slot.value !== null),
-      header: (own?.header ?? []).filter((slot) => slot.seq >= from).reduce<HeaderState>((merged, slot) => mergeHeader(merged, definedFields(slot.value.state)), {}),
+      header,
       menu: (own?.menu ?? []).filter((slot) => slot.seq > from).flatMap((slot) => slot.value.items),
       scroller: own?.scroller ?? null,
       scroll: this.scrolls.get(windowId) ?? scrollHideStart(),
@@ -246,10 +254,10 @@ export function useMobileBackHandler(handler: (() => void) | null) {
  * What this window puts into the phone's title row (TODO.md §4.1): title, subtitle, title menu or title panel, list
  * button, search, second row (an address row may end with an action). `null` takes the registration back. Events of
  * the parts this call set come to `onEvent`; registrations mounted later override the fields they set. `cover`: a page
- * over the whole window (a viewer) — the row shows only this and what mounts after it, not the header and menu entries
- * of the page under it.
+ * over the whole window (a viewer, a dialog) — the row shows only this and what mounts after it, not the header and
+ * menu entries of the page under it; with `keepTitle` the page's title and subtitle stay (a dialog card over it).
  */
-export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEventHandler, options?: { cover?: boolean }) {
+export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEventHandler, options?: { cover?: boolean; keepTitle?: boolean }) {
   const store = useContext(ChromeStoreContext)
   const windowId = useContext(WindowScopeContext)
   const [id] = useState(() => Symbol('header'))
@@ -259,9 +267,10 @@ export function useMobileHeader(state: HeaderState | null, onEvent?: HeaderEvent
   // By value: callers pass a literal, which is a new object on every render.
   const key = state ? JSON.stringify(state) : null
   const cover = options?.cover === true
+  const keepTitle = cover && options?.keepTitle === true
   useLayoutEffect(() => {
-    store?.setHeader(windowId, id, key === null ? undefined : { state: JSON.parse(key) as HeaderState, onEvent: dispatch, ...(cover ? { cover } : {}) })
-  }, [cover, dispatch, id, key, store, windowId])
+    store?.setHeader(windowId, id, key === null ? undefined : { state: JSON.parse(key) as HeaderState, onEvent: dispatch, ...(cover ? { cover } : {}), ...(keepTitle ? { keepTitle } : {}) })
+  }, [cover, dispatch, id, keepTitle, key, store, windowId])
   useEffect(() => () => store?.setHeader(windowId, id, undefined), [id, store, windowId])
 }
 

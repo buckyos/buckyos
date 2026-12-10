@@ -96,7 +96,7 @@ export function CreateGroupForm({ context, initialMembers = [], onCreated, onCan
         <span className="block" style={{ color: !idValid || idTaken ? 'var(--cp-danger)' : 'var(--cp-muted)' }} data-testid="create-group-id-state" data-state={!groupId ? 'auto' : !idValid ? 'invalid' : check?.state === 'ready' ? (check.available ? 'available' : 'taken') : check?.state ?? 'checking'}>{idStatus}</span>
       </p>
     </div>
-    <fieldset className="space-y-1.5" data-testid="create-group-join-policy">
+    <fieldset className="min-w-0 space-y-1.5" data-testid="create-group-join-policy">
       <legend className="text-sm">{t('messagehub.group.joinPolicy')}</legend>
       {CREATE_JOIN_POLICIES.map(policy => <label key={policy} className="flex min-h-9 items-center gap-2 text-sm"><input type="radio" name="create-group-join-policy" value={policy} checked={joinPolicy === policy} onChange={() => setJoinPolicy(policy)} />{t(`messagehub.group.joinPolicy.${policy}`)}</label>)}
       {joinPolicy === 'passphrase' && <div className="space-y-2 border-l-2 border-[color:var(--cp-border)] pl-3">
@@ -109,7 +109,7 @@ export function CreateGroupForm({ context, initialMembers = [], onCreated, onCan
         </div>
       </div>}
     </fieldset>
-    <fieldset className="space-y-2">
+    <fieldset className="min-w-0 space-y-2">
       <legend className="flex w-full items-baseline justify-between gap-2 text-sm"><span>{t('messagehub.group.addMembers')}</span><span className="text-xs text-[color:var(--cp-muted)]" aria-live="polite">{t('messagehub.group.selectedCount', undefined, { count: members.length })}</span></legend>
       <PeoplePicker params={params} embedded onChange={setMembers} />
     </fieldset>
