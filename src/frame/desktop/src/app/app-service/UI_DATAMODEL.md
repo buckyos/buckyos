@@ -74,8 +74,9 @@
 | `UpgradeCheck` | state（`AppUpdateState`）、installedVersion、availableVersion（`resolved_version`）、permissionsAdded、checkedAt |
 | `UpgradeStart` | `{ launch: { taskId } }`（等待确认的任务）或 `{ check }`（没有可升级的，带原因） |
 | `AppTaskView` | taskId、kind（install / update / uninstall / lifecycle / batch / other）、title（安装和升级任务取 `apps.install.status` 的应用名和版本）、ownerUserId、state、updatedAt、followInInstaller |
-| `ShelfItem` | appId、name、version、appType、size、publishedAt、publishedBy、appDocObjectId、contentId |
-| `StagedPackage` | handle、fileName、size、name、version、appType、securityLevel（上架确认页用） |
+| `ShelfItem` | appId、name、version、appType、size、publishedAt、publishedBy、appDocObjectId、contentId、didCurrent（`did_current`：App DID 当前指向这一版，行上标“当前发布版本”） |
+| `ShelfPublishResult` | item（`entry`）、did（`{ appDid, published, reason }`，`apps.shelf.publish` 的 `did`） |
+| `StagedPackage` | handle、fileName、size、name、version、appType、securityLevel、publishesDid（App DID 是本 Zone 的子名字、AppDoc 的 owner 是本 Zone；本 Zone DID 取自 `zone.presentation.get`）（上架确认页用） |
 
 ### 3.2 规则
 
@@ -84,7 +85,7 @@
 - 跟踪：启停、卸载的任务每 1.5 秒查一次 TaskMgr，最多 10 分钟；结束后刷新应用列表，再做后续（花园卸载成功后撤销它的授权）。
 - 首页任务条：`app.install/v1`、`app.update/v1`、`app.uninstall/v1`、`app.start/v1`、`app.update_batch/v1` 各取最近 10 条；留进行中的和 30 分钟内结束的；有进行中的 4 秒一刷，否则 15 秒。
 - 升级：`apps.upgrade` 回 `batch_upgrade` 时按错误处理（那是不带 selector 的批量形式）；同一次检查用同一个幂等键，失败后再点会重放同一个任务。
-- 上架：Zone 文件 → `apps.staging.finalize { zone_path, purpose: 'install', source: { kind: 'zone_file' } }` → `apps.inspect`（只读出名称、版本、类型、签名等级；安装的阻塞不挡上架）→ 确认 → sudo → `apps.shelf.publish { staging_handle }`；取消或失败时释放 staging。只收 Zone 文件。
+- 上架：Zone 文件 → `apps.staging.finalize { zone_path, purpose: 'install', source: { kind: 'zone_file' } }` → `apps.inspect`（只读出名称、版本、类型、签名等级；安装的阻塞不挡上架）→ 确认 → sudo → `apps.shelf.publish { staging_handle }`；取消或失败时释放 staging。只收 Zone 文件。`publishesDid` 时确认页多一句“上架后，其他 Zone 可以核对这个应用的发布者”；完成提示按返回的 `did` 说 App DID 发布了没有、为什么没有（`not_in_zone` 是在本 Zone 自用的常见情形，只给普通提示）。
 
 ### 3.3 应用列表与运行证据
 

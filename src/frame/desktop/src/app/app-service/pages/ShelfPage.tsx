@@ -1,6 +1,7 @@
 /* "My published packages" (TODO U12, L2): the packages the user put on this Zone's Repo, with publishing a `.pikg` from
  * the Zone (system picker, staged and checked by the Zone, never read by the browser) and unpublishing. Publishing and
- * unpublishing are for administrators, with sudo (§3.7). */
+ * unpublishing are for administrators, with sudo (§3.7). Publishing also publishes the App DID when its name belongs to
+ * this Zone (notepads/shelf-publish-app-did-todo.md §2.6): the list marks the version the DID names. */
 
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, ArrowLeft, Loader2, PackageOpen, Upload } from 'lucide-react'
@@ -11,7 +12,7 @@ import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { SELECT_DIALOG_PATH, useSystemDialog } from '../../../sysdlg'
 import { formatBytes } from '../../settings/components/shared/format'
 import type { AppServiceNav } from '../components/layout/navigation'
-import { errorText, getAppManagement, useManagementAccess, type ShelfItem, type StagedPackage, type ZoneFile } from '../data'
+import { errorText, getAppManagement, useManagementAccess, type DidPublication, type ShelfItem, type StagedPackage, type ZoneFile } from '../data'
 import { useManagementSudo } from '../data/sudo'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -43,6 +44,7 @@ function PublishConfirm({ staged, onDone }: { staged: StagedPackage; onDone: (pu
         <Row label={t('appServiceManage.shelf.file')} value={staged.fileName} />
       </dl>
       <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.shelf.subtitle')}</p>
+      {staged.publishesDid && <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }} data-testid="app-service-shelf-did-note">{t('appServiceManage.shelf.didNote')}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" onClick={() => onDone(false)} className="min-h-11 rounded-xl px-4 text-sm font-semibold" style={{ color: 'var(--cp-text)', border: '1px solid var(--cp-border)' }}>
           {t('common.cancel')}
@@ -61,7 +63,14 @@ function ShelfRow({ item, canChange, onUnpublish }: { item: ShelfItem; canChange
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3" data-testid="app-service-shelf-item" data-content-id={item.contentId}>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{item.name}</p>
+        <p className="flex min-w-0 items-center gap-2 text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
+          <span className="truncate">{item.name}</span>
+          {item.didCurrent && (
+            <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium" style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }} data-testid="app-service-shelf-did-current">
+              {t('appServiceManage.shelf.didCurrent')}
+            </span>
+          )}
+        </p>
         <p className="mt-0.5 text-xs leading-5 tabular-nums" style={{ color: 'var(--cp-muted)' }}>
           {[
             typeLabel(t, item.appType),
@@ -83,6 +92,15 @@ function ShelfRow({ item, canChange, onUnpublish }: { item: ShelfItem; canChange
       </button>
     </li>
   )
+}
+
+/** The completion notice: whether other Zones can now check the publisher, and why not when they cannot. A name outside
+ * this Zone is the ordinary case of a package published here for local use, so it gets the plain notice. */
+function publishedText(t: Translate, names: { name: string; version: string }, did: DidPublication | null): string {
+  if (!did || did.reason === 'not_in_zone') return t('appServiceManage.shelf.published', undefined, names)
+  if (did.published) return t('appServiceManage.shelf.publishedWithDid', undefined, names)
+  const reason = did.reason ?? 'write_failed'
+  return t('appServiceManage.shelf.publishedNoDid', undefined, { ...names, reason: t(`appServiceManage.shelf.didReason.${reason}`, reason) })
 }
 
 export function ShelfPage({ onNavigate }: { onNavigate: (nav: AppServiceNav) => void }) {
@@ -150,8 +168,8 @@ export function ShelfPage({ onNavigate }: { onNavigate: (nav: AppServiceNav) => 
     }
     setBusy(t('appServiceManage.shelf.confirm'))
     try {
-      await shelf.publish(staged.handle, auth)
-      setNotice({ tone: 'ok', text: t('appServiceManage.shelf.published', undefined, { name: staged.name, version: staged.version }) })
+      const { did } = await shelf.publish(staged.handle, auth)
+      setNotice({ tone: 'ok', text: publishedText(t, { name: staged.name, version: staged.version }, did) })
       load()
     } catch (error) {
       void shelf.release(staged.handle).catch(() => undefined)

@@ -184,6 +184,65 @@ test('a package with nothing to list: the front door leaves risk_items out and t
   await expect(page.getByTestId('app-installer-trust')).toHaveAttribute('data-risk', 'medium')
 })
 
+// notepads/shelf-publish-app-did-todo.md: I1 (why the publisher cannot be checked), Q7 (a package signed by the App's
+// owner stands in for an App DID not published yet) and Q6 (another version than the one the publisher publishes).
+const ownerSigned = { security_level: 'trusted', signer: { signer_did: 'did:bns:example', kid: '#main_key' }, content_class: 'node_code', risk_level: 'high', source: 'zone_file', risk_items: ['executes_on_node'] }
+const devices = { devices: [{ name: 'ood1', is_ood: true, online: true, os: 'linux', arch: 'amd64' }] }
+
+test('a trusted package whose App DID is not published: it says the publisher has not published it yet', async ({ page }) => {
+  await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:first', {
+        trust: ownerSigned,
+        resolution_status: { document_status: 'Missing' },
+        status: { plan_fingerprint: 'planfp:first', readiness: { ...ready, trust: 'NOT_READY', install: 'TRUST_RESOLUTION_REQUIRED' } },
+      })
+      case 'zone.devices.list': return devices
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-publisher-notice')).toContainText('The publisher has not published this App on their own Zone yet')
+})
+
+test('a package signed by the App\'s owner stands in for its unpublished App DID, with the hint', async ({ page }) => {
+  await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return inspection('planfp:first', {
+        trust: ownerSigned,
+        resolution_status: { document_status: 'Missing' },
+        status: { plan_fingerprint: 'planfp:first', readiness: ready, warnings: ['app_did_not_published'] },
+      })
+      case 'zone.devices.list': return devices
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  const notice = page.getByTestId('app-installer-publisher-notice')
+  await expect(notice).toContainText('The publisher has not published this App yet')
+  await expect(notice).toContainText('it can be installed')
+  await expect(page.getByTestId('app-installer-dialog')).not.toContainText('app_did_not_published')
+  await expect(page.getByTestId('app-installer-configure')).toBeEnabled()
+})
+
+test('a package of another version than the one its publisher publishes is refused with both versions', async ({ page }) => {
+  const refusal = { stage: 'resolve', code: 'PUBLISHED_VERSION_MISMATCH', retryable: false, message: 'the publisher of did:bns:notes.example currently publishes 1.3.0; this package (1.2.0) is not it', details: { published_version: '1.3.0', package_version: '1.2.0' } }
+  await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': throw new Error(`RPC call error: ${JSON.stringify(refusal)}`)
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect(page.getByTestId('app-installer-call-error')).toContainText('The publisher currently publishes version 1.3.0. This package (1.2.0) is not that version.')
+})
+
 test('a mount is turned on by choosing a Zone folder: the plan carries its cyfs:/// path', async ({ page }) => {
   const withMounts = (fingerprint: string, params?: Record<string, unknown>) => {
     const result = params ? inspection(fingerprint, {}, 'dapp', params) : inspection(fingerprint)

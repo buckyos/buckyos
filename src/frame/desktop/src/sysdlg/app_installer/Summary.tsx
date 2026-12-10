@@ -3,7 +3,19 @@ import { useI18n } from '../../i18n/provider'
 import { TrustPanel } from './TrustPanel'
 import { formatBytes, localized, Notice, Row } from './ui'
 import { kindLabelKey, landingKind, modelOwnIssue, packageBlockers, type InspectedPackage } from './session'
-import type { PikgLandingKind } from './wire'
+import type { PikgLandingKind, WireInspection } from './wire'
+
+/** `RESOLUTION_WARNING_APP_DID_NOT_PUBLISHED`: the App DID resolved Missing and the package, signed by the App's owner,
+ * stands in for it (Q7 of notepads/shelf-publish-app-did-todo.md). */
+const APP_DID_NOT_PUBLISHED = 'app_did_not_published'
+
+/** I1 and Q7: why the publisher cannot be checked, or that the package stands in for an App DID not published yet. */
+function publisherNotice(inspection: WireInspection): 'not_published' | 'unreachable' | 'stands_in' | null {
+  if (inspection.status.readiness.install === 'TRUST_RESOLUTION_REQUIRED') {
+    return inspection.resolution_status?.document_status === 'Missing' ? 'not_published' : 'unreachable'
+  }
+  return (inspection.status.warnings ?? []).includes(APP_DID_NOT_PUBLISHED) ? 'stands_in' : null
+}
 
 /**
  * What every confirmation page starts with: the package, where it lands and the version change, the security and risk
@@ -22,7 +34,8 @@ export function PackageSummary({ pkg, expectKind, mayInstall }: { pkg: Inspected
   const installed = landing?.installed ?? (upgradeFrom ? { version: upgradeFrom.version, app_doc_object_id: upgradeFrom.object_id } : null)
   const decision = landing?.version_decision ?? (upgradeFrom ? 'upgrade' : null)
   const rejection = landing?.version_rejection
-  const warnings = (inspection.status.warnings ?? []).filter(warning => !modelOwnIssue(inspection, warning))
+  const warnings = (inspection.status.warnings ?? []).filter(warning => warning !== APP_DID_NOT_PUBLISHED && !modelOwnIssue(inspection, warning))
+  const publisher = publisherNotice(inspection)
   return (
     <div className="space-y-4">
       <header className="flex items-start gap-3">
@@ -75,6 +88,15 @@ export function PackageSummary({ pkg, expectKind, mayInstall }: { pkg: Inspected
         </Notice>
       ) : null}
       <TrustPanel inspection={inspection} />
+      {publisher === 'stands_in' ? (
+        <Notice tone="warn" testId="app-installer-publisher-notice" title={t('appInstaller.publisher.standsInTitle', 'The publisher has not published this App yet')}>
+          {t('appInstaller.publisher.standsIn', "The package is signed by the App's own publisher, so it can be installed. Once they publish it on their Zone, its version can be checked here and they can revoke it.")}
+        </Notice>
+      ) : publisher ? (
+        <Notice tone="danger" testId="app-installer-publisher-notice" title={t(`appInstaller.publisher.${publisher === 'not_published' ? 'notPublishedTitle' : 'unreachableTitle'}`)}>
+          {t(`appInstaller.publisher.${publisher === 'not_published' ? 'notPublished' : 'unreachable'}`)}
+        </Notice>
+      ) : null}
       {inspection.standards?.length ? (
         <section data-testid="app-installer-standards" className="flex flex-wrap gap-2">
           {inspection.standards.map(standard => (

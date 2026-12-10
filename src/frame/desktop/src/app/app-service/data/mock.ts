@@ -119,8 +119,8 @@ function installTaskView(task: InstallTask): AppTaskView {
 }
 
 const shelf: ShelfItem[] = [
-  { appId: 'home-dashboard.alice.bns.did', name: 'Home Dashboard', version: '0.8.4', appType: 'web', size: 1_842_000, publishedAt: Date.now() - 3 * 86_400_000, publishedBy: 'alice', appDocObjectId: 'appdoc:mock-dashboard', contentId: 'mock-content-dashboard' },
-  { appId: 'reading-desk.alice.bns.did', name: 'Reading Desk', version: '1.0.0', appType: 'aiws', size: 412_000, publishedAt: Date.now() - 86_400_000, publishedBy: 'alice', appDocObjectId: 'appdoc:mock-reading', contentId: 'mock-content-reading' },
+  { appId: 'home-dashboard.alice.bns.did', name: 'Home Dashboard', version: '0.8.4', appType: 'web', size: 1_842_000, publishedAt: Date.now() - 3 * 86_400_000, publishedBy: 'alice', appDocObjectId: 'appdoc:mock-dashboard', contentId: 'mock-content-dashboard', didCurrent: true },
+  { appId: 'reading-desk.alice.bns.did', name: 'Reading Desk', version: '1.0.0', appType: 'aiws', size: 412_000, publishedAt: Date.now() - 86_400_000, publishedBy: 'alice', appDocObjectId: 'appdoc:mock-reading', contentId: 'mock-content-reading', didCurrent: false },
 ]
 const staged = new Map<string, StagedPackage>()
 
@@ -190,7 +190,7 @@ export const mockManagement: AppManagementOps = {
       await delay(400)
       const handle = `staging:${crypto.randomUUID()}`
       const name = file.name.replace(/\.pikg$/i, '')
-      const item: StagedPackage = { handle, fileName: file.name, size: file.size, name, version: '1.0.0', appType: 'web', securityLevel: 'unsigned' }
+      const item: StagedPackage = { handle, fileName: file.name, size: file.size, name, version: '1.0.0', appType: 'web', securityLevel: 'unsigned', publishesDid: true }
       staged.set(handle, item)
       return item
     },
@@ -212,9 +212,14 @@ export const mockManagement: AppManagementOps = {
         publishedBy: getSharedAppServiceStore().scope.user_id,
         appDocObjectId: null,
         contentId: `mock-content-${crypto.randomUUID()}`,
+        didCurrent: item.publishesDid,
       }
+      for (const entry of shelf) if (entry.appId === published.appId && published.didCurrent) entry.didCurrent = false
       shelf.unshift(published)
-      return published
+      return {
+        item: published,
+        did: { appDid: `did:bns:${published.appId.split('.')[0]}.alice`, published: item.publishesDid, reason: item.publishesDid ? null : 'not_in_zone' },
+      }
     },
     async unpublish(item) {
       await delay(200)

@@ -83,7 +83,7 @@ Rust 代码通过 `SystemConfigClient`（`src/kernel/buckyos-api/src/system_conf
 | `system/scheduler/install_plan_executions/<id>` | 安装计划的执行记录 | 调度器 | Control Panel |
 | `system/content_registry` | 内容处理器登记：哪个应用能打开哪类内容 | 调度器 | 应用、桌面 |
 | `system/buckyos_info` | 系统版本、构建号、安装和更新时间 | 首次启动时的引导调度；系统升级后由 system-config 刷新 | Control Panel、`buckyos system status` |
-| `resolver/cache/<DID>/...` | Zone 的 DID 解析服务对外提供的文档，例如群的 DID 文档 | msg-center 发布群 DID 时 | 同端口上的 DID 解析 |
+| `resolver/cache/<DID>/...` | Zone 的 DID 解析服务对外提供的文档，例如群的 DID 文档、本 Zone 应用的 AppDoc | msg-center 发布群 DID 时；control-panel 上架 App 时 | 同端口上的 DID 解析 |
 
 两点说明：
 

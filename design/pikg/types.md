@@ -278,7 +278,15 @@ skill 的 `references/`、plan skill、goal skill 不冻结进会话，只有点
 | 列出 | `apps.shelf.list { mine? }`（缺省只列自己的） | `buckyos app published [--all]` |
 | 下架 | `apps.shelf.unpublish { content_id } \| { app_id, version }`（Repo 的 `unpin`） | `buckyos app unpublish <content_id \| app_id@version>` |
 
-Desktop 的入口是 App Service 里“我上架的包”一页。站在收录者角度的上架（把别人的包放上来给 Zone 里的人装）、让别的 Zone 取到包、发布到 BNS，这一版都没有。
+**上架时发布 App DID**（[notepads/shelf-publish-app-did-todo.md](../../notepads/shelf-publish-app-did-todo.md)）。App DID 是本 Zone 的子名字（`did:bns:<name>.<zone>`）、AppDoc 的 owner 是本 Zone 时，上架同时发布 App DID，和包有没有签名、谁签的无关：control-panel 用 OOD 的 Zone 托管签名签包里的 AppDoc，写进 `resolver/cache/<App DID>/app/{state,doc}`，由本 Zone 的 DID 解析服务回答。别的 Zone 由此能核对包的发布者（`trusted` 签名靠它就绪），以后也能撤销。
+
+- `apps.shelf.publish` 的返回多一个 `did`：`{ app_did, published, reason?, document_version?, current_version? }`。不发布的原因：`not_in_zone`、`owner_mismatch`、`older_than_published`（DID 仍指向更新的版本）、`conflicts_with_published`（打包时间相同、内容不同）、`exp_not_standard`（不是 `buckyos pikg build` 打的包：版本取 `exp - 5 年`）、`signer_unavailable`、`write_failed`。包已经在架上时也会补发 DID，用于失败后重试。
+- `apps.shelf.list` 的条目多一个 `did_current`：DID 当前指向的就是这一版。
+- 下架不动 DID。
+- 别的 Zone 安装时：DID 指向的版本和包不一致，拒绝，`PUBLISHED_VERSION_MISMATCH`（details 带 `published_version`、`package_version`）；DID 还没发布（missing）而包由 App DID 的上级受信签名时，和无签名包一样把包内 AppDoc 当本地依据，安全等级照样是 `trusted`，并带警告 `app_did_not_published`。
+- 解析侧：AppDoc 没有 `id` 字段，name-client 把 `did` 当文档主体（buckyos-base `ParsedDocument`，协议冻结讨论 §8.3）。别的 Zone 从发布者 Zone 的解析服务（普通来源）取到文档，按 Zone 托管签名验签；did:bns 的权威（SN 上的 BNS）只认上链的名字，对 Zone 子名字的 `app` 类型总回答 missing。安装器的规则是：权威说 missing、但别的来源给出了实际验签通过的文档时，当作已发布（control-panel `app_install_resolver.rs` `status_of`）；两处都取不到文档才是 missing。
+
+Desktop 的入口是 App Service 里“我上架的包”一页。站在收录者角度的上架（把别人的包放上来给 Zone 里的人装）、让别的 Zone 取到包，这一版都没有。
 
 ## 11. 下一轮
 

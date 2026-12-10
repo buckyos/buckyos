@@ -84,7 +84,7 @@ Les clés sont des chemins séparés par `/`. Les branches de premier niveau son
 | `system/scheduler/install_plan_executions/<id>` | Enregistrements d’exécution des plans d’installation | L’ordonnanceur | Control Panel |
 | `system/content_registry` | Registre des gestionnaires de contenu : quelle application peut ouvrir quel type de contenu | L’ordonnanceur | Les applications, Desktop |
 | `system/buckyos_info` | Version du système, numéro de build, dates d’installation et de mise à jour | L’ordonnancement d’amorçage au premier démarrage ; rafraîchi par system-config après une mise à niveau du système | Control Panel, `buckyos system status` |
-| `resolver/cache/<DID>/...` | Documents servis par le service de résolution DID de la Zone, par exemple les documents DID des groupes | msg-center, quand il publie le DID d’un groupe | La résolution DID sur le même port |
+| `resolver/cache/<DID>/...` | Documents servis par le service de résolution DID de la Zone, par exemple les documents DID des groupes et les AppDoc des applications propres à la Zone | msg-center, quand il publie le DID d’un groupe ; control-panel, quand il met une application en rayon | La résolution DID sur le même port |
 
 Deux précisions :
 

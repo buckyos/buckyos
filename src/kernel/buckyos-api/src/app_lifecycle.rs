@@ -7,6 +7,7 @@ use crate::{
     DeploymentHealth, DeploymentIdentity, DocumentStatus, InstallRecord, ServiceInstanceReportInfo,
     ServiceInstanceState, StaticWebDeploymentEvidence,
 };
+use name_lib::DID;
 use ndn_lib::ObjId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -490,6 +491,46 @@ pub struct AppShelfEntry {
     pub signer_did: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk_level: Option<crate::pikg_trust::PikgRiskLevel>,
+    /// The App DID published by this Zone names this entry's AppDoc: the version other Zones see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub did_current: bool,
+}
+
+/// Why `apps.shelf.publish` put a package on the shelf without publishing its App DID.
+pub mod app_did_not_published {
+    /// The App DID is not a direct child name of this Zone's DID: this Zone has no say over it.
+    pub const NOT_IN_ZONE: &str = "not_in_zone";
+    /// The AppDoc's `owner` is not the App DID's parent (this Zone's DID); other Zones would refuse it.
+    pub const OWNER_MISMATCH: &str = "owner_mismatch";
+    /// The App DID names a newer version (its document version is later); the DID keeps it.
+    pub const OLDER_THAN_PUBLISHED: &str = "older_than_published";
+    /// The App DID names another AppDoc with the same document version; the DID keeps it.
+    pub const CONFLICTS_WITH_PUBLISHED: &str = "conflicts_with_published";
+    /// The version derived from `exp` lies more than a year before `last_update_time`: the package was not built by
+    /// `buckyos pikg build`, and its version cannot be ordered. Rebuild it with `pikg build`.
+    pub const EXP_NOT_STANDARD: &str = "exp_not_standard";
+    /// This Control Panel has no OOD device key to sign the document with.
+    pub const SIGNER_UNAVAILABLE: &str = "signer_unavailable";
+    /// Reading or writing the Zone's resolver registration failed (`detail` says how); publishing again retries.
+    pub const WRITE_FAILED: &str = "write_failed";
+}
+
+/// The App DID part of `apps.shelf.publish`: whether other Zones can now resolve the App DID to this AppDoc.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppDidPublication {
+    pub app_did: DID,
+    pub published: bool,
+    /// One of [`app_did_not_published`] when `published` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The document version of this AppDoc (`exp` minus the five-year document lifetime).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_version: Option<u64>,
+    /// The document version the App DID names now, when it names another AppDoc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<u64>,
 }
 
 #[cfg(test)]

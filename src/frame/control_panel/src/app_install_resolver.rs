@@ -307,20 +307,42 @@ impl NameClientAppResolver {
     /// DID 级 / 类型级状态 → 协议状态。`invalid`(权威确定性校验拒绝)对安装器
     /// 等同 Missing。
     fn map_result_status(result: &name_client::DocResult) -> DocumentStatus {
-        match result.did_state.as_ref() {
+        let current = result.select(&name_client::Revision::current());
+        Self::status_of(
+            result.did_state.as_ref(),
+            result.type_state.as_ref(),
+            current.map(|choice| choice.report.is_signed),
+        )
+    }
+
+    /// `current_signed`:当前选择是否存在、是否实际验签通过。
+    fn status_of(
+        did_state: Option<&name_client::DidState>,
+        type_state: Option<&name_client::TypeState>,
+        current_signed: Option<bool>,
+    ) -> DocumentStatus {
+        match did_state {
             Some(name_client::DidState::Tombstoned) => return DocumentStatus::Tombstoned,
             Some(name_client::DidState::Migrated { .. }) => return DocumentStatus::Migrated,
             _ => {}
         }
-        match result.type_state.as_ref() {
+        match type_state {
             Some(name_client::TypeState::Revoked) => DocumentStatus::Revoked,
+            // 权威说 missing,但别的来源给出了按 owner 链实际验签通过的文档:当作已发布。
+            // did:bns 的权威(BNS)只知道上链的名字,Zone 的子名字(如上架时发布的 App DID,
+            // notepads/shelf-publish-app-did-todo.md)由 Zone 自己发布、经普通来源取得,BNS
+            // 对它总是回答 missing;协议也允许这样的文档在权威否定时成为 best。真正没发布的
+            // 名字取不到这样的文档,仍是 Missing(由包内 AppDoc 代替的规则见 Q7)。
+            Some(name_client::TypeState::Missing) if current_signed == Some(true) => {
+                DocumentStatus::Active
+            }
             Some(name_client::TypeState::Missing)
             | Some(name_client::TypeState::Invalid { .. }) => DocumentStatus::Missing,
             Some(name_client::TypeState::Expired) => DocumentStatus::Expired,
             Some(name_client::TypeState::Active) => DocumentStatus::Active,
             // 没有权威回答 != Missing(实现规则 5):有验证通过的选择即 Active。
             None => {
-                if result.select(&name_client::Revision::current()).is_some() {
+                if current_signed.is_some() {
                     DocumentStatus::Active
                 } else {
                     DocumentStatus::Unknown
@@ -632,6 +654,30 @@ mod tests {
             .build()
             .unwrap();
         serde_json::to_value(&doc).unwrap()
+    }
+
+    #[test]
+    fn authority_missing_yields_to_a_signed_document_from_another_source() {
+        use name_client::TypeState;
+        let status = NameClientAppResolver::status_of;
+        // BNS answers missing for a Zone child name; the publisher's Zone serves a verified JWT.
+        assert_eq!(status(None, Some(&TypeState::Missing), Some(true)), DocumentStatus::Active);
+        // Unsigned material (a trust/normal body not checked against the owner chain) does not.
+        assert_eq!(status(None, Some(&TypeState::Missing), Some(false)), DocumentStatus::Missing);
+        assert_eq!(status(None, Some(&TypeState::Missing), None), DocumentStatus::Missing);
+        // Revoked and an authority's deterministic rejection stay what they are.
+        assert_eq!(status(None, Some(&TypeState::Revoked), Some(true)), DocumentStatus::Revoked);
+        assert_eq!(
+            status(None, Some(&TypeState::Invalid { reason: "x".to_string() }), Some(true)),
+            DocumentStatus::Missing
+        );
+        assert_eq!(
+            status(Some(&name_client::DidState::Tombstoned), Some(&TypeState::Missing), Some(true)),
+            DocumentStatus::Tombstoned
+        );
+        // No authority answer: any current choice is Active, none is Unknown.
+        assert_eq!(status(None, None, Some(false)), DocumentStatus::Active);
+        assert_eq!(status(None, None, None), DocumentStatus::Unknown);
     }
 
     #[test]

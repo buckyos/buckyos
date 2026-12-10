@@ -148,6 +148,9 @@ test('my published packages: listed with type, version and size; unpublishing as
   await expect(items).toHaveCount(2)
   await expect(items.first()).toContainText('Home Dashboard')
   await expect(items.first()).toContainText('Web app · Version 0.8.4')
+  // The version the App DID names (notepads/shelf-publish-app-did-todo.md §2.6), and only that one.
+  await expect(items.first().getByTestId('app-service-shelf-did-current')).toHaveText('Current published version')
+  await expect(items.nth(1).getByTestId('app-service-shelf-did-current')).toHaveCount(0)
   await expect(page.getByTestId('app-service-shelf-publish')).toBeEnabled()
   await items.nth(1).getByRole('button', { name: 'Unpublish' }).click()
   await page.getByTestId('app-service-shelf-confirm-unpublish').click()

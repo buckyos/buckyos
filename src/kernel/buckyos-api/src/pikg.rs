@@ -260,6 +260,9 @@ pub struct PikgInspection {
     pub pikg_digest: String,
     pub app_doc: AppDoc,
     pub app_doc_object_id: ObjId,
+    /// The AppDoc as the package carries it: `app_doc_object_id` is computed from this value, so a landing side that
+    /// re-signs or republishes the AppDoc uses it rather than re-serializing `app_doc`.
+    pub app_doc_value: Value,
     /// 验签通过的 `APPDOC.jwt` 的签名人；没有 `APPDOC.jwt` 时为 None（验不过的包打不开）。
     pub signature: Option<crate::pikg_trust::PikgSignature>,
     /// The verified `APPDOC.jwt` itself, for landing sides that keep the signed document.
@@ -1301,6 +1304,7 @@ impl PikgReader {
             pikg_digest,
             app_doc,
             app_doc_object_id,
+            app_doc_value,
             signature: jwt_doc.as_ref().map(|(_, _, signature)| signature.clone()),
             signed_app_doc_jwt: jwt_doc.map(|(jwt, _, _)| jwt),
             package_meta,

@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n/provider'
 import { NOTIFY_PERMISSION } from '../../shared/permissions.ts'
 import { cancelTask, confirmTask, retryTask, taskStatus, toInstallerError, type InstallerCallError } from './rpc'
 import { newIdempotencyKey } from './session'
-import { Button, CallError, Footer, Notice, Row } from './ui'
+import { Button, CallError, detailVariables, Footer, Notice, Row } from './ui'
 import { useApproval } from './useApproval'
 import type { WirePermission, WireTaskStatus } from './wire'
 
@@ -153,6 +153,9 @@ export function TaskView({ taskId, onFollow, onBackground, onOpenApp, onOpenMode
       ) : null}
       {snapshot?.error && outcome !== 'Canceled' ? (
         <Notice tone="danger" testId="app-installer-task-error">
+          {t(`appInstaller.error.${snapshot.error.code}`, '', detailVariables(snapshot.error.details)) ? (
+            <p data-testid="app-installer-task-error-text">{t(`appInstaller.error.${snapshot.error.code}`, '', detailVariables(snapshot.error.details))}</p>
+          ) : null}
           <p className="break-all">{snapshot.error.message}</p>
           <code className="mt-1 block text-xs text-[var(--cp-muted)]">{snapshot.error.code}</code>
         </Notice>

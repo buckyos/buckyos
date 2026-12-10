@@ -117,6 +117,30 @@ export interface ShelfItem {
   publishedBy: string | null
   appDocObjectId: string | null
   contentId: string
+  /** The App DID this Zone published names this version: the one other Zones see. */
+  didCurrent: boolean
+}
+
+/** Why `apps.shelf.publish` put a package on the shelf without publishing its App DID (`app_did_not_published`). */
+export type DidNotPublishedReason =
+  | 'not_in_zone'
+  | 'owner_mismatch'
+  | 'older_than_published'
+  | 'conflicts_with_published'
+  | 'exp_not_standard'
+  | 'signer_unavailable'
+  | 'write_failed'
+
+/** The App DID part of a publish: whether other Zones can now check who published the package. */
+export interface DidPublication {
+  appDid: string
+  published: boolean
+  reason: DidNotPublishedReason | string | null
+}
+
+export interface ShelfPublishResult {
+  item: ShelfItem | null
+  did: DidPublication | null
 }
 
 /** A `.pikg` from the Zone, staged and checked, ready to be put on the shelf. */
@@ -129,6 +153,8 @@ export interface StagedPackage {
   appType: string | null
   /** `PikgSecurityLevel` of the package, when the Zone reports it. */
   securityLevel: string | null
+  /** The App DID is a child name of this Zone and the AppDoc's owner is the Zone: publishing also publishes the DID. */
+  publishesDid: boolean
 }
 
 /** A Zone file chosen with the system picker. */
@@ -158,7 +184,7 @@ export interface AppManagementOps {
     list(): Promise<ShelfItem[]>
     stage(file: ZoneFile): Promise<StagedPackage>
     release(handle: string): Promise<void>
-    publish(handle: string, auth: Authorization): Promise<ShelfItem | null>
+    publish(handle: string, auth: Authorization): Promise<ShelfPublishResult>
     unpublish(item: ShelfItem, auth: Authorization): Promise<void>
   }
 }

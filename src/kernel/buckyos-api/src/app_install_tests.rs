@@ -542,7 +542,16 @@ fn local_developer_authority_is_scoped_to_pikg_sources() {
         InstallSourceIdentity::Catalog { .. } => None,
     };
     assert!(snapshot.is_trust_ready_for_source(InstallPolicy::LocalDeveloper, &pikg));
-    assert!(!snapshot.is_trust_ready_for_source(InstallPolicy::Normal, &pikg));
+    // Q7: under NORMAL the package stands in only for an App DID that resolved Missing.
+    assert!(snapshot.is_trust_ready_for_source(InstallPolicy::Normal, &pikg));
+    assert!(!snapshot.is_trust_ready_for_source(InstallPolicy::StrictPublic, &pikg));
+    assert!(!snapshot.is_trust_ready_for_source(InstallPolicy::Normal, &catalog));
+    for status in [DocumentStatus::Unknown, DocumentStatus::Expired] {
+        snapshot.document_status = status;
+        assert!(!snapshot.is_trust_ready_for_source(InstallPolicy::Normal, &pikg), "{status:?}");
+        assert!(snapshot.is_trust_ready_for_source(InstallPolicy::LocalDeveloper, &pikg), "{status:?}");
+    }
+    snapshot.document_status = DocumentStatus::Missing;
     assert!(!snapshot.is_trust_ready_for_source(InstallPolicy::LocalDeveloper, &catalog));
     let mismatched_pikg = InstallSourceIdentity::Pikg {
         app_doc_object_id: ObjId::new_by_raw("appdoc".to_string(), vec![2u8; 32]),

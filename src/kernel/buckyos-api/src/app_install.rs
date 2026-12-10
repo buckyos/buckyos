@@ -425,9 +425,18 @@ impl DidResolutionSnapshot {
         source: &InstallSourceIdentity,
     ) -> bool {
         if !source.uses_local_developer_authority(policy) {
-            return self.is_trust_ready(policy);
+            return self.is_trust_ready(policy) || self.stands_in_for_unpublished_app_did(policy, source);
         }
         self.has_local_developer_authority_for(source)
+    }
+
+    /// Under NORMAL, a package the App's owner signed (a trusted signature, its key checked) stands in for an App DID
+    /// its publisher has not published yet: the resolver answered Missing, and the installer took the package's AppDoc
+    /// as local authority (Q7 of notepads/shelf-publish-app-did-todo.md). A published, expired or revoked DID decides.
+    pub fn stands_in_for_unpublished_app_did(&self, policy: InstallPolicy, source: &InstallSourceIdentity) -> bool {
+        policy == InstallPolicy::Normal
+            && self.document_status == DocumentStatus::Missing
+            && self.has_local_developer_authority_for(source)
     }
 }
 
@@ -912,6 +921,10 @@ pub enum InstallErrorCode {
     IdentityNotPublished,
     /// 权威源明确已过期（Expired）。
     IdentityExpired,
+    /// The App DID names another AppDoc than the package's: the publisher publishes another version, and the package
+    /// is not it (`details`: `published_version`, `package_version`). Under NORMAL the plan would follow the published
+    /// AppDoc, which does not describe this package.
+    PublishedVersionMismatch,
     UnsupportedTarget,
     InvalidPackage,
     ConfigBlocked,
@@ -1775,6 +1788,10 @@ pub const INSTALL_OPTION_VERSION_DECISION: &str = "version_decision";
 pub const INSTALL_OPTION_SOURCE: &str = "pikg_source";
 /// Who approved the submitted plan ([`PikgApprover`]): the approval the task records when it reaches it.
 pub const INSTALL_OPTION_APPROVER: &str = "pikg_approver";
+/// Resolution warning: the App DID resolved Missing, and the package's AppDoc stands in for it because the App's owner
+/// signed the package ([`DidResolutionSnapshot::stands_in_for_unpublished_app_did`]). The installer says the publisher
+/// has not published the App yet.
+pub const RESOLUTION_WARNING_APP_DID_NOT_PUBLISHED: &str = "app_did_not_published";
 pub const INSTALL_SERVER_OPTIONS: [&str; 4] = [
     INSTALL_OPTION_TRUST,
     INSTALL_OPTION_VERSION_DECISION,

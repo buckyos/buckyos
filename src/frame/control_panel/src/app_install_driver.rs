@@ -104,6 +104,61 @@ fn retain_error(stage: InstallStage, error: kRPC::RPCErrors) -> InstallError {
     )
 }
 
+/// Whether the App's owner signed the package: the front door rated the signature trusted (its key checked against
+/// the signer DID) and the signer is the owner the resolver expects for the App DID. The levels reach this step as
+/// the server-only option `pikg_trust`, never from a client.
+fn signed_by_app_owner(
+    data: &AppInstallTaskData,
+    snapshot: &buckyos_api::DidResolutionSnapshot,
+) -> bool {
+    let Some(owner) = snapshot.expected_owner.as_ref() else {
+        return false;
+    };
+    data.request
+        .options
+        .as_ref()
+        .and_then(|options| options.get(buckyos_api::INSTALL_OPTION_TRUST))
+        .and_then(|value| serde_json::from_value::<buckyos_api::pikg_trust::PikgTrust>(value.clone()).ok())
+        .is_some_and(|trust| {
+            trust.security_level == buckyos_api::pikg_trust::PikgSecurityLevel::Trusted
+                && trust
+                    .signer
+                    .as_ref()
+                    .is_some_and(|signer| signer.signer_did == owner.to_string())
+        })
+}
+
+/// Q6: under NORMAL the plan follows the AppDoc the App DID names, so a package that is not that version is refused
+/// rather than planned from another version's AppDoc.
+fn ensure_package_is_published_version(
+    snapshot: &buckyos_api::DidResolutionSnapshot,
+    published: Option<&Value>,
+    package_app_doc_object_id: &ObjId,
+    package_version: &str,
+) -> Result<(), InstallError> {
+    let (Some(published), Some(published_id)) = (published, snapshot.app_doc_object_id.as_ref()) else {
+        return Ok(());
+    };
+    if published_id == package_app_doc_object_id {
+        return Ok(());
+    }
+    let published_version = published.get("version").and_then(Value::as_str).unwrap_or_default();
+    Err(InstallError::new(
+        InstallStage::Resolve,
+        InstallErrorCode::PublishedVersionMismatch,
+        false,
+        format!(
+            "the publisher of {} currently publishes {published_version}; this package ({package_version}) is not it",
+            snapshot.app_did.to_string()
+        ),
+    )
+    .with_action(buckyos_api::InstallUserAction::None)
+    .with_details(serde_json::json!({
+        "published_version": published_version,
+        "package_version": package_version,
+    })))
+}
+
 impl ProductionInstallDriver {
     pub fn new(staging_store: Arc<PikgStagingStore>) -> Self {
         Self {
@@ -394,12 +449,32 @@ impl ProductionInstallDriver {
         let candidate_obj_id =
             bind_candidate_document(&app_did, &resolved.snapshot, &candidate_value)?;
 
-        let resolved_app_doc = if matches!(policy, buckyos_api::InstallPolicy::LocalDeveloper) {
+        let normal = policy == buckyos_api::InstallPolicy::Normal;
+        let resolved_app_doc = if matches!(policy, buckyos_api::InstallPolicy::LocalDeveloper)
+            || (normal
+                && resolved.snapshot.document_status == buckyos_api::DocumentStatus::Missing
+                && signed_by_app_owner(data, &resolved.snapshot))
+        {
+            // LOCAL_DEVELOPER, or (Q7) a package the App's owner signed while its App DID is not published: the
+            // package's AppDoc is the local authority, as for an unsigned package.
             resolved.snapshot.evidence =
                 Some(buckyos_api::DidEvidenceLevel::LocalDeveloperAuthority);
             resolved.snapshot.local_authority_app_doc_object_id = Some(candidate_obj_id.clone());
+            if normal {
+                resolved.snapshot.warnings.push(
+                    buckyos_api::RESOLUTION_WARNING_APP_DID_NOT_PUBLISHED.to_string(),
+                );
+            }
             Some(candidate_value.clone())
         } else {
+            if normal {
+                ensure_package_is_published_version(
+                    &resolved.snapshot,
+                    resolved.document_value.as_ref(),
+                    &candidate_obj_id,
+                    &inspection.app_doc.version,
+                )?;
+            }
             resolved
                 .document_value
                 .clone()
@@ -2119,4 +2194,93 @@ async fn node_targets() -> Result<Vec<InstallTarget>, String> {
         });
     }
     Ok(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buckyos_api::pikg_trust::{assess, PikgSecurityLevel, PikgSignature, PikgSourceKind};
+    use buckyos_api::{AppDocType, AppType, DidResolutionSnapshot, DocumentStatus, InstallPolicy};
+    use serde_json::json;
+
+    fn snapshot(status: DocumentStatus, published: Option<&ObjId>) -> DidResolutionSnapshot {
+        DidResolutionSnapshot {
+            app_did: DID::from_str("did:bns:notes.alice").unwrap(),
+            doc_type: AppDocType,
+            app_doc_object_id: published.cloned(),
+            local_authority_app_doc_object_id: None,
+            resolver_id: None,
+            document_status: status,
+            document_version: None,
+            authority_seq: None,
+            effective_owner: None,
+            expected_owner: Some(DID::from_str("did:bns:alice").unwrap()),
+            evidence: None,
+            verification_status: None,
+            cache_status: None,
+            doc_hash: None,
+            warnings: vec![],
+            migration_target: None,
+            resolved_at: None,
+        }
+    }
+
+    fn task(level: PikgSecurityLevel, signer: &str, server_option: bool) -> AppInstallTaskData {
+        let owner = DID::from_str("did:bns:alice").unwrap();
+        let app_doc = buckyos_api::AppDoc::builder(AppType::Web, "notes", "0.1.0", "alice", &owner)
+            .web_pkg(
+                buckyos_api::SubPkgDesc::new("web.notes.alice.bns.did#0.1.0")
+                    .package_meta_object_id(ObjId::new_by_raw("pkg".to_string(), vec![1u8; 32])),
+            )
+            .build()
+            .unwrap();
+        let trust = assess(
+            &app_doc,
+            false,
+            level,
+            Some(PikgSignature { signer_did: signer.to_string(), public_key: "x".to_string() }),
+            PikgSourceKind::Upload,
+        );
+        let options = server_option.then(|| json!({ buckyos_api::INSTALL_OPTION_TRUST: trust }));
+        AppInstallTaskData {
+            schema_version: buckyos_api::APP_INSTALL_SCHEMA_VERSION,
+            request: buckyos_api::AppInstallTaskRequest {
+                source: InstallSource::local_pikg("h".to_string()),
+                creator_user_id: "alice".to_string(),
+                creator_app_id: "control-panel".to_string(),
+                owner_user_id: "alice".to_string(),
+                idempotency_key: "k".to_string(),
+                submitted_plan: None,
+                approved_plan_fingerprint: None,
+                policy: InstallPolicy::Normal,
+                options,
+            },
+            state: Default::default(),
+        }
+    }
+
+    /// Q7: only a trusted signature (key checked) by the App's owner stands in for an unpublished App DID.
+    #[test]
+    fn only_the_app_owner_with_a_checked_key_signs_for_an_unpublished_app_did() {
+        let missing = snapshot(DocumentStatus::Missing, None);
+        assert!(signed_by_app_owner(&task(PikgSecurityLevel::Trusted, "did:bns:alice", true), &missing));
+        assert!(!signed_by_app_owner(&task(PikgSecurityLevel::Trusted, "did:bns:bob", true), &missing), "another trusted publisher");
+        assert!(!signed_by_app_owner(&task(PikgSecurityLevel::Stranger, "did:bns:alice", true), &missing), "the key was not checked");
+        assert!(!signed_by_app_owner(&task(PikgSecurityLevel::Trusted, "did:bns:alice", false), &missing), "no front-door levels");
+    }
+
+    /// Q6: under NORMAL a package that is not the version the App DID names is refused.
+    #[test]
+    fn a_package_that_is_not_the_published_version_is_refused() {
+        let ours = ObjId::new_by_raw(OBJ_TYPE_APP_DOC.to_string(), vec![1u8; 32]);
+        let other = ObjId::new_by_raw(OBJ_TYPE_APP_DOC.to_string(), vec![2u8; 32]);
+        let published = json!({"version": "0.4.3"});
+        assert!(ensure_package_is_published_version(&snapshot(DocumentStatus::Active, Some(&ours)), Some(&published), &ours, "0.4.3").is_ok());
+        assert!(ensure_package_is_published_version(&snapshot(DocumentStatus::Missing, None), None, &ours, "0.4.2").is_ok());
+        let refused = ensure_package_is_published_version(&snapshot(DocumentStatus::Active, Some(&other)), Some(&published), &ours, "0.4.2")
+            .unwrap_err();
+        assert_eq!(refused.code, InstallErrorCode::PublishedVersionMismatch);
+        assert_eq!(refused.details.unwrap(), json!({"published_version": "0.4.3", "package_version": "0.4.2"}));
+        assert!(refused.message.contains("currently publishes 0.4.3"), "{}", refused.message);
+    }
 }

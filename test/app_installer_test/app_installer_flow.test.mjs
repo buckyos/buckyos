@@ -1149,3 +1149,60 @@ test('app_installer local PIKG lifecycle', async (t) => {
     },
   )
 })
+
+// notepads/shelf-publish-app-did-todo.md T10: putting a package on the shelf publishes its App DID
+// when the name belongs to this Zone, and another Zone resolves it through this Zone's public
+// resolver API (`/1.0/identifiers`, what name-client asks as a Normal source). Needs
+// BUCKYOS_TEST_OWNER_DID to be the Zone DID; otherwise the App DID is not this Zone's and the
+// publication is refused with `not_in_zone`, which is checked instead. The App DID stays
+// published after the package is unpublished (Q5): the run leaves a `resolver/cache` entry for its
+// throwaway App name.
+test('shelf publish publishes the App DID and another Zone resolves it', async (t) => {
+  const presentation = await callControlPanel('zone.presentation.get', {})
+  const zoneDid = presentation?.zone_did
+  assert.ok(typeof zoneDid === 'string' && zoneDid.startsWith('did:'), 'zone.presentation.get returns the Zone DID')
+  const fixture = await stageStaticWebFixture()
+  let contentId = null
+  try {
+    const staged = await buildAndStagePikg(fixture.projectDir)
+    const result = await callControlPanelAsSudo('apps.shelf.publish', { staging_handle: staged.pikg_handle })
+    contentId = result.entry?.content_id ?? null
+    assert.equal(result.did?.app_did, staged.app_did)
+    if (OWNER_DID !== zoneDid) {
+      assert.equal(result.did.published, false)
+      assert.equal(result.did.reason, 'not_in_zone')
+      t.skip(`BUCKYOS_TEST_OWNER_DID (${OWNER_DID}) is not the Zone DID (${zoneDid})`)
+      return
+    }
+    const documentVersion = staged.app_doc.exp - 5 * 365 * 24 * 60 * 60
+    assert.equal(result.did.published, true, `App DID not published: ${result.did.reason} ${result.did.detail ?? ''}`)
+    assert.equal(result.did.document_version, documentVersion)
+    assert.equal(result.entry.did_current, true)
+
+    const listed = await callControlPanel('apps.shelf.list', { mine: true })
+    const entry = listed.entries.find((item) => item.content_id === contentId)
+    assert.equal(entry?.did_current, true)
+
+    const resolverBase = SSO_ZONE_BASE_URL ?? NODE_GATEWAY_URL
+    const url = `${resolverBase.replace(/\/+$/, '')}/1.0/identifiers/${staged.app_did}?type=app`
+    const response = await fetch(url)
+    assert.equal(response.status, 200, `${url} answered ${response.status}`)
+    const envelope = await response.json()
+    assert.equal(envelope.didDocumentMetadata?.buckyos?.documentStatus, 'active')
+    assert.equal(envelope.didDocumentMetadata?.versionId, String(documentVersion))
+    const jwt = envelope.didDocument
+    assert.equal(typeof jwt, 'string', 'the AppDoc is served as a JWT')
+    const header = JSON.parse(Buffer.from(jwt.split('.')[0], 'base64url').toString('utf8'))
+    const claims = decodeJwtPayload(jwt)
+    // Zone custody: the OOD's device key signs, the AppDoc names its App by `did` (no `id`).
+    assert.match(header.kid ?? '', new RegExp(`^did:bns:[^:#]+\\.${zoneDid.split(':').pop().replaceAll('.', '\\.')}#`))
+    assert.equal(claims.did, staged.app_did)
+    assert.equal(claims.owner, zoneDid)
+    assert.equal(claims.exp, staged.app_doc.exp)
+  } finally {
+    if (contentId) {
+      await callControlPanelAsSudo('apps.shelf.unpublish', { content_id: contentId }).catch(() => {})
+    }
+    await cleanupTempDir(fixture.tempRoot)
+  }
+})

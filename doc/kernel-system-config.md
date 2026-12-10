@@ -84,7 +84,7 @@ Keys are paths separated by `/`. The top-level branches are `boot`, `devices`, `
 | `system/scheduler/install_plan_executions/<id>` | Execution records of install plans | The scheduler | Control Panel |
 | `system/content_registry` | Content handler registry: which app can open which kind of content | The scheduler | Apps, Desktop |
 | `system/buckyos_info` | System version, build number, installation and update times | Bootstrap scheduling at first startup; refreshed by system-config after a system upgrade | Control Panel, `buckyos system status` |
-| `resolver/cache/<DID>/...` | Documents served by the Zone's DID resolution service, for example the DID Documents of groups | msg-center, when it publishes a group DID | DID resolution on the same port |
+| `resolver/cache/<DID>/...` | Documents served by the Zone's DID resolution service, for example the DID Documents of groups and the AppDocs of the Zone's own Apps | msg-center, when it publishes a group DID; control-panel, when it publishes an App on the shelf | DID resolution on the same port |
 
 Two notes:
 

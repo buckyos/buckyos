@@ -112,7 +112,7 @@ control-panel 是 Zone 的资源管理服务，用户、设备、应用、Agent 
 
 repo-service 是 Zone 在 Content Network（内容的发布、收录与传播网络）里的本地节点。它记录本 Zone 知道哪些命名对象（收录）、实际持有哪些（钉住），以及每个内容的来源、收录、下载和安装证明。它只管本地记录，不负责网络传输。
 
-当前它对用户最直接的用途是“货架”：管理员把自己的 `.pikg` 包（BuckyOS 的包格式）放进本 Zone 的 Repo，供安装应用和启用扩展工具时使用；下架只是取消钉住，不影响已安装的副本。
+当前它对用户最直接的用途是“货架”：管理员把自己的 `.pikg` 包（BuckyOS 的包格式）放进本 Zone 的 Repo，供安装应用和启用扩展工具时使用；应用的 DID 是本 Zone 的名字时，上架同时发布 App DID：control-panel 用 Zone 的 OOD 密钥签 AppDoc，登记到本 Zone 的 DID 解析服务，别的 Zone 就能核对这个应用的包是谁发布的。下架只是取消钉住，不影响已安装的副本，也不动 App DID。
 
 - 入口：`/kapi/repo-service`，端口 4000。方法有 `store`、`collect`、`pin`、`unpin`、`add_proof`、`resolve`、`list`、`serve` 等。
 - 数据：RDB 实例 `repo-service-main`（`data/repo-service/repo-service-main.db`）；钉住的内容本体由 Zone 桶 `zone/repo-service/_/packages` 保留。

@@ -298,7 +298,7 @@ export interface WireTaskStatus {
   progress?: { message?: string; percent?: number | null } | null
   approval_request?: { plan_fingerprint: string; inspection: WirePlanStatus } | null
   warnings?: string[]
-  error?: { code: string; message: string; retryable?: boolean; stage?: string; action?: string } | null
+  error?: { code: string; message: string; retryable?: boolean; stage?: string; action?: string; details?: unknown } | null
   available_actions?: string[]
   retry_of?: string | null
   /** Absent before Prepare; once present the desired state is committed and the task cannot be canceled. */

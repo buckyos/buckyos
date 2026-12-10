@@ -1609,11 +1609,16 @@ impl ControlPanelServer {
         task_type: &str,
         planning_task_id: Option<String>,
         policy: InstallPolicy,
+        trust: Option<&buckyos_api::pikg_trust::PikgTrust>,
     ) -> Result<buckyos_api::InstallInspection, RPCErrors> {
         let source = Self::parse_install_source(req)?;
         let owner_user_id = Self::resolve_target_user_id(req, principal);
         Self::require_install_scope(principal, owner_user_id.as_str())?;
-        let options = Self::merged_install_options(req)?;
+        let mut options = Self::merged_install_options(req)?;
+        // The levels the front door assessed reach the Resolve step the way a submitted task carries them.
+        if let (Some(trust), Some(map)) = (trust, options.as_object_mut()) {
+            map.insert(buckyos_api::INSTALL_OPTION_TRUST.to_string(), json!(trust));
+        }
         self.install_engine
             .inspect_request(
                 buckyos_api::AppInstallTaskRequest {
@@ -1675,7 +1680,7 @@ impl ControlPanelServer {
     ) -> Result<Value, RPCErrors> {
         let mut facts = self.package_facts(req, principal, origin).await?;
         let mut inspection = self
-            .inspect_from_rpc(req, principal, task_type, planning_task_id, facts.policy)
+            .inspect_from_rpc(req, principal, task_type, planning_task_id, facts.policy, Some(&facts.trust))
             .await?;
         facts.settle_identifier_trust(&inspection);
         Self::apply_user_admission(&mut inspection).await?;
@@ -3176,6 +3181,7 @@ impl ControlPanelServer {
                 buckyos_api::TASK_DATA_TYPE_APP_INSTALL,
                 Some(planning_task_id.clone()),
                 InstallPolicy::SystemInternal,
+                None,
             )
             .await?;
         let installed = Self::find_spec_for_inspection(&inspection).await?;
@@ -3187,6 +3193,7 @@ impl ControlPanelServer {
                     buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
                     Some(planning_task_id),
                     InstallPolicy::SystemInternal,
+                    None,
                 )
                 .await?;
         }
@@ -3386,6 +3393,7 @@ impl ControlPanelServer {
                 submitted_task_type,
                 submitted_plan.as_ref().map(|plan| plan.task_id.clone()),
                 facts.policy,
+                Some(&facts.trust),
             )
             .await?;
         facts.settle_identifier_trust(&inspection);
@@ -3543,6 +3551,7 @@ impl ControlPanelServer {
                     buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
                     None,
                     facts.policy,
+                    Some(&facts.trust),
                 )
                 .await?;
         }

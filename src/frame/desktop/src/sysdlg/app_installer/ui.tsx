@@ -86,10 +86,10 @@ export function Busy({ label }: { label: string }) {
 }
 
 /** The error of a call: its message, and the code it came with folded under it. */
-export function CallError({ error, testId }: { error: { code: string; message: string } | null; testId?: string }) {
+export function CallError({ error, testId }: { error: { code: string; message: string; details?: unknown } | null; testId?: string }) {
   const { t } = useI18n()
   if (!error) return null
-  const known = t(`appInstaller.error.${error.code}`, '')
+  const known = t(`appInstaller.error.${error.code}`, '', detailVariables(error.details))
   return (
     <Notice tone="danger" testId={testId ?? 'app-installer-call-error'}>
       <p>{known || error.message}</p>
@@ -97,6 +97,16 @@ export function CallError({ error, testId }: { error: { code: string; message: s
       <code className="mt-1 block break-all text-xs text-[var(--cp-muted)]">{error.code}</code>
     </Notice>
   )
+}
+
+/** Scalar `InstallError.details` (e.g. `published_version`) for the localized text of an error code. */
+export function detailVariables(details: unknown): Record<string, string | number> | undefined {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined
+  const variables: Record<string, string | number> = {}
+  for (const [key, value] of Object.entries(details)) {
+    if (typeof value === 'string' || typeof value === 'number') variables[key] = value
+  }
+  return variables
 }
 
 export function Footer({ children }: { children: ReactNode }) {

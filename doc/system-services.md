@@ -113,7 +113,7 @@ Command line: `buckyos app` (apps), `buckyos agent` (Agents), `buckyos runtime` 
 
 repo-service is the Zone's local node in the Content Network (the network for publishing, collecting and spreading content). It records which named objects this Zone knows about (collected), which it actually holds (pinned), and the source, collection, download and installation proofs of each piece of content. It only keeps local records; it does not handle network transfer.
 
-Its most direct use for users today is the "shelf": the administrator puts their own `.pikg` packages (BuckyOS's package format) into this Zone's Repo, to be used when installing apps and enabling extension tools. Taking a package off the shelf only unpins it and does not affect installed copies.
+Its most direct use for users today is the "shelf": the administrator puts their own `.pikg` packages (BuckyOS's package format) into this Zone's Repo, to be used when installing apps and enabling extension tools. When the App's DID is a name of this Zone, publishing also publishes the App DID: control-panel signs the AppDoc with the Zone's OOD key and registers it with this Zone's DID resolver, so other Zones can check who published a package of it. Taking a package off the shelf only unpins it; it does not affect installed copies or the App DID.
 
 - Entry: `/kapi/repo-service`, port 4000. Methods include `store`, `collect`, `pin`, `unpin`, `add_proof`, `resolve`, `list`, `serve` and others.
 - Data: RDB instance `repo-service-main` (`data/repo-service/repo-service-main.db`); the pinned content itself is retained by the Zone bucket `zone/repo-service/_/packages`.

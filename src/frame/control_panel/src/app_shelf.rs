@@ -1,13 +1,18 @@
 //! L2 (Q16): the administrator's own shelf. Publishing stores a staged `.pikg` byte for byte in the
 //! Zone's Repo (`store`, origin `local`, the publisher recorded as `published_by`); unpublishing is
 //! the Repo's `unpin`. Installed copies are not affected either way. Every package type is accepted.
-//! Offering the content to other Zones (`announce`, `serve`) is not part of this round.
+//!
+//! Publishing also publishes the App DID when it is a child name of this Zone (`app_did_publication`):
+//! other Zones then resolve it to this AppDoc and can check who published a package they were handed.
+//! A package already on the shelf is published again the same way (a DID that did not go out is
+//! retried). Unpublishing leaves the App DID as it is. Offering the content to other Zones
+//! (`announce`, `serve`) is not part of this round.
 
 use crate::app_install_frontdoor::{require_package_actor, PackageActor, PackageChange};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
-    get_buckyos_api_runtime, AppId, AppShelfEntry, AppType, PikgStagingPurpose, RepoClient,
+    get_buckyos_api_runtime, AppDidPublication, AppId, AppShelfEntry, AppType, PikgStagingPurpose, RepoClient,
     RepoListFilter, RepoRecord, REPO_META_PUBLISHED_BY, REPO_ORIGIN_LOCAL, REPO_STATUS_PINNED,
     SHELF_META_APP_ID, SHELF_META_PIKG_DIGEST, SHELF_META_RISK_LEVEL, SHELF_META_SHOW_NAME,
     SHELF_META_SIGNER,
@@ -63,7 +68,39 @@ pub(crate) fn shelf_entry(record: &RepoRecord) -> Option<AppShelfEntry> {
         risk_level: meta
             .get(SHELF_META_RISK_LEVEL)
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        did_current: false,
     })
+}
+
+/// Mark the entries whose AppDoc the App DID published by this Zone names (`did_current`). Names outside
+/// this Zone are never published by it; a registration that cannot be read marks nothing.
+async fn mark_did_current(entries: &mut [AppShelfEntry]) {
+    let Ok(runtime) = get_buckyos_api_runtime() else {
+        return;
+    };
+    let Ok(client) = runtime.get_system_config_client().await else {
+        return;
+    };
+    let mut current: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    for entry in entries.iter_mut() {
+        let Ok(app_id) = AppId::parse(&entry.app_id) else {
+            continue;
+        };
+        let app_did = app_id.app_did();
+        if app_did.upper_did().as_ref() != Some(&runtime.zone_id) {
+            continue;
+        }
+        if !current.contains_key(&entry.app_id) {
+            let named = crate::app_did_publication::current_app_did(client.as_ref(), &app_did)
+                .await
+                .map_err(|error| log::warn!("read the App DID registration of {}: {error}", entry.app_id))
+                .ok()
+                .flatten()
+                .map(|current| current.app_doc_object_id.to_string());
+            current.insert(entry.app_id.clone(), named);
+        }
+        entry.did_current = current[&entry.app_id].as_deref() == Some(entry.app_doc_object_id.as_str());
+    }
 }
 
 /// Rule 4 on the shelf: the same AppId and version is on it already. The same PIKG again is
@@ -111,7 +148,8 @@ async fn shelf_entries(
 }
 
 impl ControlPanelServer {
-    /// `apps.shelf.publish { staging_handle }` → `{ ok, already_published, entry }`.
+    /// `apps.shelf.publish { staging_handle }` → `{ ok, already_published, entry, did }`; `did` is the
+    /// [`AppDidPublication`]. A DID that could not be published does not undo the shelving.
     pub(crate) async fn handle_apps_shelf_publish(
         &self,
         req: RPCRequest,
@@ -154,8 +192,11 @@ impl ControlPanelServer {
             &app_doc.version,
             reader.pikg_digest(),
         )? {
+            let did = Self::publish_shelved_app_did(&inspection).await;
+            let mut existing = existing.clone();
+            existing.did_current = did.published;
             return Ok(RPCResponse::new(
-                RPCResult::Success(json!({"ok": true, "already_published": true, "entry": existing})),
+                RPCResult::Success(json!({"ok": true, "already_published": true, "entry": existing, "did": did})),
                 req.seq,
             ));
         }
@@ -195,11 +236,13 @@ impl ControlPanelServer {
         let stored = repo
             .store_by(&file_id.to_string(), Some(actor.owner_user_id.as_str()))
             .await?;
-        let entry = shelf_entries(&repo, Some(actor.owner_user_id.as_str()))
+        let mut entry = shelf_entries(&repo, Some(actor.owner_user_id.as_str()))
             .await?
             .into_iter()
             .find(|entry| entry.content_id == stored.to_string())
             .ok_or_else(|| reason(format!("{stored} is not on the shelf after store")))?;
+        let did = Self::publish_shelved_app_did(&inspection).await;
+        entry.did_current = did.published;
         log::info!(
             "{} published {} {} ({}) to the shelf as {stored}{}",
             actor.owner_user_id,
@@ -209,9 +252,18 @@ impl ControlPanelServer {
             actor.acting_agent.as_deref().map(|agent| format!(" (by its Agent {agent})")).unwrap_or_default()
         );
         Ok(RPCResponse::new(
-            RPCResult::Success(json!({"ok": true, "already_published": false, "entry": entry})),
+            RPCResult::Success(json!({"ok": true, "already_published": false, "entry": entry, "did": did})),
             req.seq,
         ))
+    }
+
+    async fn publish_shelved_app_did(inspection: &buckyos_api::pikg::PikgInspection) -> AppDidPublication {
+        crate::app_did_publication::publish_app_did(
+            &inspection.app_doc,
+            &inspection.app_doc_value,
+            &inspection.app_doc_object_id,
+        )
+        .await
     }
 
     /// `apps.shelf.list { mine?: bool = true }` → `{ entries: [AppShelfEntry] }`, newest first.
@@ -227,7 +279,8 @@ impl ControlPanelServer {
             .get_repo_client()
             .await
             .map_err(reason)?;
-        let entries = shelf_entries(&repo, mine.then_some(actor.owner_user_id.as_str())).await?;
+        let mut entries = shelf_entries(&repo, mine.then_some(actor.owner_user_id.as_str())).await?;
+        mark_did_current(&mut entries).await;
         Ok(RPCResponse::new(
             RPCResult::Success(json!({"mine": mine, "entries": entries})),
             req.seq,
@@ -235,7 +288,8 @@ impl ControlPanelServer {
     }
 
     /// `apps.shelf.unpublish { content_id } | { app_id, version }` → `{ ok, entry }`. The Repo keeps
-    /// the record (collected, no content) and its proofs; installed copies keep running.
+    /// the record (collected, no content) and its proofs; installed copies keep running. The App DID
+    /// is not touched: copies installed in other Zones can still check it.
     pub(crate) async fn handle_apps_shelf_unpublish(
         &self,
         req: RPCRequest,

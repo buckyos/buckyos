@@ -16,7 +16,9 @@ import type {
   DocState,
   ManagementAction,
   PermissionRequest,
+  DidPublication,
   ShelfItem,
+  ShelfPublishResult,
   StagedPackage,
   UpgradeCheck,
   UpgradeState,
@@ -210,7 +212,29 @@ function shelfItemOf(value: unknown): ShelfItem | null {
     publishedBy: text(value.published_by),
     appDocObjectId: text(value.app_doc_object_id),
     contentId,
+    didCurrent: value.did_current === true,
   }
+}
+
+function didPublicationOf(value: unknown): DidPublication | null {
+  if (!isRecord(value)) return null
+  const appDid = text(value.app_did)
+  if (!appDid) return null
+  return { appDid, published: value.published === true, reason: text(value.reason) }
+}
+
+/** `did:<method>:<name>.<parent>` → `did:<method>:<parent>` (the Zone a child name belongs to). */
+function parentDid(did: string): string | null {
+  const match = /^did:([a-z0-9]+):([^:]+)$/.exec(did)
+  if (!match) return null
+  const dot = match[2].indexOf('.')
+  return dot > 0 ? `did:${match[1]}:${match[2].slice(dot + 1)}` : null
+}
+
+/** This Zone's DID (`zone.presentation.get`, public). */
+async function zoneDid(): Promise<string | null> {
+  const value = await rpc<Json>('zone.presentation.get', {}).catch(() => null)
+  return text(value?.zone_did)
 }
 
 async function stagePackage(file: ZoneFile): Promise<StagedPackage> {
@@ -225,6 +249,8 @@ async function stagePackage(file: ZoneFile): Promise<StagedPackage> {
   const doc = isRecord(plan.app_doc) ? plan.app_doc : {}
   const trust = isRecord(inspection?.trust) ? inspection.trust : {}
   const landing = isRecord(inspection?.landing) ? inspection.landing : {}
+  const appDid = text(app.did) ?? text(doc.did)
+  const zone = appDid ? await zoneDid() : null
   return {
     handle,
     fileName: file.name,
@@ -233,6 +259,7 @@ async function stagePackage(file: ZoneFile): Promise<StagedPackage> {
     version: text(app.version) ?? text(doc.version) ?? '',
     appType: text(doc.app_type) ?? text(landing.kind),
     securityLevel: text(trust.security_level),
+    publishesDid: !!zone && !!appDid && parentDid(appDid) === zone && text(doc.owner) === zone,
   }
 }
 
@@ -286,9 +313,9 @@ export const realManagement: AppManagementOps = {
     async release(handle) {
       await rpc('apps.staging.release', { staging_handle: handle })
     },
-    async publish(handle, auth) {
+    async publish(handle, auth): Promise<ShelfPublishResult> {
       const value = await rpc<Json>('apps.shelf.publish', { staging_handle: handle }, auth)
-      return shelfItemOf(value.entry)
+      return { item: shelfItemOf(value.entry), did: didPublicationOf(value.did) }
     },
     async unpublish(item, auth) {
       await rpc('apps.shelf.unpublish', { content_id: item.contentId }, auth)
