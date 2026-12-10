@@ -11,7 +11,7 @@ import { pathOfLaunch } from '../launchPath'
 import { systemAppAddress } from './address'
 import { hasStandalonePage } from './catalog'
 import { standaloneFrame } from './frame'
-import { closeStandalonePage, forwardedAppAddress, openStandaloneWindow } from './host'
+import { closeStandalonePage, forwardedAppAddress, openInClient, openStandaloneWindow } from './host'
 import { pageLaunch } from './pageLaunch'
 import { StandalonePage, SystemAppContent } from './StandalonePage'
 
@@ -66,6 +66,8 @@ function AgentGuidePage() {
       openWindow: (app, request) => {
         if (hasStandalonePage(app.id)) {
           window.location.replace(systemAppAddress(app.id, request.path ?? pathOfLaunch(app, request.launch)))
+        } else if (standaloneFrame.inClient) {
+          void openInClient(app, request).then((opened) => { if (opened || !request.fallback) closeStandalonePage() })
         } else {
           openStandaloneWindow(app, request)
           closeStandalonePage()

@@ -57,24 +57,31 @@ function openTab(address: string, name: string, navigate: boolean) {
   tab.focus()
 }
 
+export async function openInClient(app: DesktopAppItem, request: OpenWindowRequest): Promise<boolean> {
+  const path = request.path ?? pathOfLaunch(app, request.launch)
+  const reply = await standaloneFrame.openApp({
+    app: app.logicalAppId ?? app.id,
+    ...(path ? { path } : {}),
+    ...(request.windowPath !== undefined ? { window: request.windowPath } : {}),
+    ...(request.mode ? { mode: request.mode } : {}),
+  }).catch(() => null)
+  if (reply?.ok) return true
+  if (request.fallback) request.fallback()
+  else desktopUIStore.setFailure(translateNow('webFrame.unableToOpen').replace('{{app}}', () => appTitleNow(app)))
+  return false
+}
+
 export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowRequest): string | null {
   if (app.id === AGENT_GUIDE_APP_ID) {
     void agentGuide.open()
     return null
   }
-  const path = request.path ?? pathOfLaunch(app, request.launch)
-  const catalogId = desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)
   if (standaloneFrame.inClient) {
-    void standaloneFrame.openApp({
-      app: app.logicalAppId ?? app.id,
-      ...(path ? { path } : {}),
-      ...(request.windowPath !== undefined ? { window: request.windowPath } : {}),
-      ...(request.mode ? { mode: request.mode } : {}),
-    }).then((reply) => {
-      if (!reply.ok) desktopUIStore.setFailure(translateNow('webFrame.unableToOpen').replace('{{app}}', () => appTitleNow(app)))
-    })
+    void openInClient(app, request)
     return app.id
   }
+  const path = request.path ?? pathOfLaunch(app, request.launch)
+  const catalogId = desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)
   if (hasOwnSite(app)) {
     const address = webAppAddress(app, path)
     if (address) window.open(address, '_blank', 'noopener')

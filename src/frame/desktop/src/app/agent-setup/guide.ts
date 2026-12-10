@@ -32,12 +32,13 @@ const REFRESH_INTERVAL_MS = 30_000
 /** Opens an Agent's home: its constructed App's Web entry, else its Users and Agents details. */
 export async function openAgentHome(entry: AgentEntry) {
   const target = agentHomeTarget(entry)
+  const details = () => openUsersAgents({ entityId: entry.agent_id })
   if (target.kind === 'app') {
     const known = () => desktopUIStore.getSnapshot().apps.some((app) => app.id === target.appId)
     if (!known() && !isMockRuntime()) await desktopUIStore.refreshApps().catch(() => undefined)
-    if (known() && desktopUIStore.openAppWindow(target.appId)) return
+    if (known() && desktopUIStore.openAppWindow(target.appId, { fallback: details })) return
   }
-  openUsersAgents({ entityId: entry.agent_id })
+  details()
 }
 
 class AgentGuideController {

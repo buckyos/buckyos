@@ -355,6 +355,7 @@ export interface OpenWindowRequest {
   /** Several windows for this request, whatever the app declares. */
   multi?: boolean
   windowId?: string
+  fallback?: () => void
 }
 
 /** A page that shows one app alone (app/standalone): the page is that app's only window here. */
