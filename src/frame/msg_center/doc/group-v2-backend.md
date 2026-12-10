@@ -119,6 +119,12 @@ read_markers 的标准 body 为 `{ "session": "群的规范 MailboxAddress", "la
 
 显式 Settings 的主机/凭据要与已建立的成员关系一致；有 authorization 时使用配置的 Bearer 凭据和根路径，省略时使用跨 Zone 会话和 kapi 前缀。显式 Bearer 凭据更新后用现有 reload_settings 刷新。补偿调度独立于入群恢复、DID 发布、清理和待上报的已读水位。已登记和显式配置的绑定均有独立的补偿调度，正常周期按绑定稳定错开在 13.5 至 15 分钟之间，首次建立基线可以立即同步。每个绑定分别退避；分页和投影按 `(owner_did, group_did)` 协调，可手动调用 `group.sync_joined`。满 100 项继续取下一页，未知或过期 token 另按各 Session 的 `session_seq` 补历史。
 
+拉取的签名消息按签名时的密钥验签（#823）：先用签名者当前的公钥；验不过、且当前设备文档签发于消息 `created_at_ms` 之后时，再向名字服务取 `closest(created_at_ms/1000 + 1)` 那一版的设备文档。custody 用决定结果的那份设备文档检查，先于签名结论报告。名字服务答不出历史版本（resolver 501、超时）是 `signing-key-unavailable`，不退回用当前公钥。
+
+逐条处理拉到的消息：
+- `invalid-signature`、`unknown-signing-key`、`signer-mismatch`、`joined-object-identity-mismatch` 是确定结论：跳过这条，Session 的 seq 照常前进，记进 `JoinedGroupState.unverified`（日志带 obj_id、kid）。它不进会话；`group.list_by_member` 的 `joined[].unverified` 列出它自称的发送者、时间、正文开头和原因，供群信息里按需展开。宿主之后撤回它时从列表删除。
+- 其他失败（`signing-key-unavailable`、网络）可重试：该 Session 停在这条之前，其余 Session 和这条之前的消息照常投影、群照常出现在列表里；本页游标不前进，本次同步返回错误（入群答复 `sync_pending=true`），由补偿调度重拉。
+
 ### 宿主向成员推送
 
 宿主根据读者 DID 的公开托管关系解析目标 Zone，再读取 Zone 文档的主机名。实际发送前重新核对。读者在宿主上的联邦登录别名可以保留本地 INBOX，同时其托管 OOD 也应收到推送。

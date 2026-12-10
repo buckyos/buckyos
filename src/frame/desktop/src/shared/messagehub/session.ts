@@ -1,5 +1,5 @@
 /** Rules of the session list that MessageHub's store and Activity both apply. */
-import type { GroupDoc, GroupDocEnvelope, GroupsByMember, UiSessionStateEntry } from './wire.ts'
+import type { GroupDoc, GroupDocEnvelope, GroupsByMember, UiSessionStateEntry, UnverifiedGroupMessage } from './wire.ts'
 import type { Session } from './types.ts'
 
 /** The owner's own settings of a session (`ui_session.list_state`). */
@@ -33,9 +33,9 @@ export function groupName(doc: GroupDoc | null): string {
 }
 
 /** The groups the caller participates in: joined elsewhere, and hosted by this Zone. */
-export function participatedGroups(result: GroupsByMember): Array<{ did: string; doc: GroupDoc | null; hosted: boolean }> {
+export function participatedGroups(result: GroupsByMember): Array<{ did: string; doc: GroupDoc | null; hosted: boolean; unverified?: UnverifiedGroupMessage[] }> {
   return [
-    ...(result.joined ?? []).filter(joined => !joined.stopped).map(joined => ({ did: joined.group_did, doc: groupDocOf(joined.doc_cache), hosted: false })),
+    ...(result.joined ?? []).filter(joined => !joined.stopped).map(joined => ({ did: joined.group_did, doc: groupDocOf(joined.doc_cache), hosted: false, unverified: joined.unverified ?? [] })),
     ...(result.items ?? []).flatMap(item => (item.doc?.id ? [{ did: item.doc.id, doc: item.doc, hosted: true }] : [])),
   ]
 }

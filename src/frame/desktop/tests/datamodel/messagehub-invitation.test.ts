@@ -30,9 +30,10 @@ async function fixture(run: (store: MessageHubApiStore, backend: {
   sessionFailure: boolean
   omitGroup: boolean
   responseFailure: string | null
+  unverified: Record<string, unknown>[]
   calls: Record<string, unknown>[]
 }) => Promise<void>) {
-  const backend = { state: 'active' as 'active' | 'pending_admin_approval', syncPending: false, accepted: false, listFailure: false, sessionFailure: false, omitGroup: false, responseFailure: null as string | null, calls: [] as Record<string, unknown>[] }
+  const backend = { state: 'active' as 'active' | 'pending_admin_approval', syncPending: false, accepted: false, listFailure: false, sessionFailure: false, omitGroup: false, responseFailure: null as string | null, unverified: [] as Record<string, unknown>[], calls: [] as Record<string, unknown>[] }
   const saved = { getCurrentIdentity: buckyos.getCurrentIdentity, getAccountInfo: buckyos.getAccountInfo, getServiceRpcClient: buckyos.getServiceRpcClient }
   buckyos.getCurrentIdentity = async () => ({ kind: 'anonymous' })
   buckyos.getAccountInfo = async () => ({ user_id: 'me', user_name: 'Me', session_token: 'test-only' })
@@ -48,10 +49,15 @@ async function fixture(run: (store: MessageHubApiStore, backend: {
         if (backend.responseFailure) throw Error(backend.responseFailure)
         return { member_did: input.member_did ?? owner, state: backend.state, role: 'member', entity_kind: input.member_did ? 'agent' : 'user', invitation_id: input.invitation_id, sync_pending: backend.syncPending }
       }
+      if (method === 'group.request_join') {
+        backend.calls.push(input)
+        backend.accepted = true
+        return { member_did: owner, state: backend.state, role: 'member', entity_kind: 'user', invitation_id: 'request-1', sync_pending: backend.syncPending }
+      }
       if (method === 'group.list_by_member') {
         if (backend.listFailure) throw Error('failed to fetch')
         if (backend.accepted && backend.state === 'pending_admin_approval') return { invitations: [{ group_did: group, hosted_here: false, member: { member_did: owner, invitation_id: invitation.inviteId, state: backend.state } }] }
-        return backend.accepted && backend.state === 'active' && !backend.omitGroup ? { joined: [{ group_did: group, doc_cache: doc }] } : {}
+        return backend.accepted && backend.state === 'active' && !backend.omitGroup ? { joined: [{ group_did: group, doc_cache: doc, ...(backend.unverified.length ? { unverified: backend.unverified } : {}) }] } : {}
       }
       if (method === 'msg.list_sessions') {
         if (backend.sessionFailure) throw Error('failed to fetch')
@@ -170,9 +176,38 @@ Deno.test('My Network verifies the group projection and preserves pending approv
   })
 })
 
+Deno.test('a join request the host accepted before this Zone synced the group does not read as joined', async () => {
+  await fixture(async (store, backend) => {
+    const context = store.defaultContext()
+    backend.syncPending = true
+    await rejects(() => store.requestGroupJoin(context, group), 'group-join-sync-pending')
+    backend.syncPending = false
+    equal(await store.requestGroupJoin(context, group), 'active')
+    const network = createRealNetworkBackend()
+    backend.syncPending = true
+    await rejects(() => network.requestJoin(group), 'group-join-sync-pending')
+    backend.syncPending = false
+    equal(await network.requestJoin(group), 'active')
+    backend.state = 'pending_admin_approval'
+    backend.syncPending = true
+    equal(await network.requestJoin(group), 'pending_admin_approval')
+  })
+})
+
+Deno.test('messages this Zone could not verify reach the group details, not the conversation', async () => {
+  await fixture(async (store, backend) => {
+    const context = store.defaultContext()
+    const skipped = { obj_id: 'msg:forged', seq: 3, reason: 'invalid-signature', kid: 'did:bns:ood1.alice#main_key', from: 'did:bns:alice', created_at_ms: 1_000, text: 'hello', accepted_at_ms: 2_000 }
+    backend.unverified = [skipped]
+    await store.acceptGroupInvitation(context, invitation)
+    await store.ensureGroup(context, group)
+    equal(store.group(context, group)?.unverifiedMessages, [skipped])
+  })
+})
+
 Deno.test('invitation errors distinguish remote failures, expired identity and local refresh failures', () => {
   const t = (key: string) => key
-  for (const reason of ['remote-group-unavailable', 'remote-group-auth-required', 'remote-group-auth-failed', 'remote-group-not-found', 'group-sync-pending', 'group-refresh-pending', 'invitation-mismatch', 'invite-expired', 'invitation-expired', 'invitation-revoked']) {
+  for (const reason of ['remote-group-unavailable', 'remote-group-auth-required', 'remote-group-auth-failed', 'remote-group-not-found', 'group-sync-pending', 'group-join-sync-pending', 'group-refresh-pending', 'invitation-mismatch', 'invite-expired', 'invitation-expired', 'invitation-revoked']) {
     equal(groupErrorReason(new MessageHubApiError(`msg-center: ${reason} timeout`, 'unavailable')), reason)
     equal(groupErrorText(t, Error(`msg-center: ${reason}`)), `messagehub.groupError.${reason}`)
     equal(networkErrorText(t, Error(`msg-center: ${reason}`)), `network.error.${reason}`)

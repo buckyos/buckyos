@@ -29,6 +29,7 @@ import { messageVoice, type MessageObject } from '../../../components/conversati
 import { isActionMessage } from '../../../components/conversation/model/activity'
 import { agentDidsOf } from '../../../shared/controlPanel/account.ts'
 import { applySessionPref, groupName, participatedGroups } from '../../../shared/messagehub/session.ts'
+import type { UnverifiedGroupMessage } from '../../../shared/messagehub/wire.ts'
 import { collectUnreadRecords, markRecordsRead } from '../../../shared/messagehub/unread.ts'
 import { createSessionSchema, creationReason, defaultPreferences, groupSharedStateSchema, memberStateSchema, NATIVE_CONNECTION_LABEL, pinnedMessageSchema, presentationSchema, selectDefaultSession, sessionKey, sessionTitle, sharedStateSchema, sortSessions, viewerSessionKey } from '../sessionModel'
 import { ensureDefaultSession } from '../store/defaultSession'
@@ -67,6 +68,7 @@ interface GroupSummaryEntry {
   lifecycle: GroupInfo['lifecycle']
   /** false: joined on a remote host, which this zone only syncs. */
   hosted: boolean
+  unverified?: UnverifiedGroupMessage[]
 }
 
 interface OwnerData {
@@ -1527,7 +1529,7 @@ export class MessageHubApiStore implements MessageHubStore {
   private async fetchGroups(): Promise<Record<string, GroupSummaryEntry>> {
     const result = await listGroupsByMember()
     const groups: Record<string, GroupSummaryEntry> = {}
-    for (const { did, doc, hosted } of participatedGroups(result)) groups[did] = doc ? groupEntry(doc, hosted) : { name: '', description: '', ownerDid: '', hostDid: '', lifecycle: 'active', hosted }
+    for (const { did, doc, hosted, unverified } of participatedGroups(result)) groups[did] = { ...(doc ? groupEntry(doc, hosted) : { name: '', description: '', ownerDid: '', hostDid: '', lifecycle: 'active', hosted }), unverified }
     const data = this.owner(this.selfDid)
     for (const invitation of result.invitations ?? []) {
       const groupDid = invitation.group_did ?? invitation.doc?.id
@@ -1593,7 +1595,7 @@ export class MessageHubApiStore implements MessageHubStore {
     if (summary && !summary.hosted) {
       // The host answers through this Zone's joined binding; management stays on the host.
       const membership = await listGroupMembers(groupDid).catch(() => null)
-      data.groupInfo.set(groupDid, { status: 'ready', value: { did: groupDid, name: summary.name, description: summary.description, ownerDid: summary.ownerDid, hostDid: summary.hostDid, hosted: false, lifecycle: summary.lifecycle, revision: '', members: membership ? membership.items.map(groupMemberInfo) : null, sessions: [], can: noGroupCapabilities, messageRules: {} } })
+      data.groupInfo.set(groupDid, { status: 'ready', value: { did: groupDid, name: summary.name, description: summary.description, ownerDid: summary.ownerDid, hostDid: summary.hostDid, hosted: false, lifecycle: summary.lifecycle, revision: '', members: membership ? membership.items.map(groupMemberInfo) : null, sessions: [], can: noGroupCapabilities, messageRules: {}, unverifiedMessages: summary.unverified ?? [] } })
       this.refreshLoadedSessionMembers(context, groupDid)
       this.bump(data)
       return
@@ -1797,6 +1799,8 @@ export class MessageHubApiStore implements MessageHubStore {
     let record
     try { record = await requestGroupJoin(groupDid, invite) } catch (error) { throw groupFailure(error) }
     await Promise.all([this.reloadGroups(context).catch(() => undefined), this.refreshSummaries(context)])
+    // Joined, but this Zone has not finished its first sync of the group.
+    if (record.sync_pending && record.state === 'active') throw new Error('group-join-sync-pending')
     return record.state
   }
 

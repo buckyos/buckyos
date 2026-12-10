@@ -132,7 +132,7 @@ MsgObject 以 ObjectId 索引的独立 `group_objects` 行保存，不复制正�
 | group_did | TEXT | 否 | 无 | 远端群 |
 | state_json | TEXT | 否 | 无 | `JoinedGroupState` JSON |
 
-联合主键 `(owner,group_did)`。JSON 包含 `schema_version=1`、owner_did、group_did、可见 session_cache、doc_cache、changes_token、member_epoch、recent_push_tokens、session_seqs、last_read_seq、reported_read_seq 和 stopped。recent_push_tokens 随投影事务保存最近 32 个快路径已提交的后继游标，成员周期改变时清空。旧记录缺少该字段时视为空列表。凭据不存于本表；自动登记从 `group_joined_bindings` 取得宿主，通过跨 Zone 断言登录取得目标会话，显式配置可从服务 Settings 取得 authorization/upstream。
+联合主键 `(owner,group_did)`。JSON 包含 `schema_version=1`、owner_did、group_did、可见 session_cache、doc_cache、changes_token、member_epoch、recent_push_tokens、session_seqs、last_read_seq、reported_read_seq、stopped，以及可选的 unverified（验签确定失败、被跳过的消息，最新 100 条：obj_id、session_id、seq、reason、kid、自称的 from / created_at_ms、正文前 1000 字、accepted_at_ms；缺省为空）。recent_push_tokens 随投影事务保存最近 32 个快路径已提交的后继游标，成员周期改变时清空。旧记录缺少该字段时视为空列表。凭据不存于本表；自动登记从 `group_joined_bindings` 取得宿主，通过跨 Zone 断言登录取得目标会话，显式配置可从服务 Settings 取得 authorization/upstream。
 
 ### `joined_group_projections`
 

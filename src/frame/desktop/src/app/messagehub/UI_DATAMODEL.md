@@ -1154,6 +1154,8 @@ store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup 
   | `session_invite` | `{ session_id, title?, profile? }` | 「X 邀请你加入会话」+「接受」→ `group.accept_session_invitation { group_did, session_id }`，成功后可打开 |
   | `rejected` / `removed` / `session_removed` | 不变 | 只显示文案 |
 
+- **无法验证的消息**：他 Zone 托管的群，`group.list_by_member.joined[].unverified` 是本 Zone 验签确定失败、已跳过的消息，不进会话。群信息面板在成员列表下显示“本群包含无法验证的消息”和条数，开关打开后按新到旧列出自称的发送者、时间、正文和原因（`messagehub.group.unverified.reason.*`），未验证。
+- **跨 Zone 申请入群**：`group.request_join` 返回 `active` 且 `sync_pending = true` 时报 `group-join-sync-pending`（已加入、仍在同步），不报加入成功。
 - **跨 Zone 接受邀请**：仍调用本 Zone 的 `group.accept_invitation`，由服务端解析群宿主并验证、转发邀请确认。卡片采用返回成员的 `state`：`pending_admin_approval` 显示等待审批；`active` 在本地群目录和会话刷新完成后显示已加入。`sync_pending = true` 表示宿主已接受但本 Zone 尚未完成同步，显示等待同步和重试，不显示打开；刷新失败单独提示 `group-refresh-pending`。重试沿用同一 `group_did / invitation_id / member_did`；后台同步完成后，本人的群目录与会话刷新会自动把卡片更新为已加入。`group.list_by_member.invitations` 恢复等待审批状态，刷新页面不会退回待接受。远端不可达、身份验证失败、邀请过期或撤销分别显示对应原因。
 
 - **管理**：群面板列出成员、角色和待加入状态；邀请、移出或撤销邀请（`group.remove_member`）、退出（`group.leave`）、解散（`group.delete`，仅群主）均先确认，失败显示 host 的原因码对应文案（`knownGroupErrors`：`invitation-mismatch`、`transfer-mismatch`、`agent-owner-required`、`invite-required`、`join-not-allowed`、`member-not-pending`、`revision-conflict` 等；未知码原样显示）。

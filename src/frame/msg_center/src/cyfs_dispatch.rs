@@ -1,6 +1,7 @@
 use crate::msg_center::MessageCenter;
 use buckyos_api::{
-    canonical_zone_of, check_custody, get_buckyos_api_runtime, resolve_signer_key, AccessDenial,
+    canonical_zone_of, check_custody, get_buckyos_api_runtime, resolve_signer_key,
+    signer_key_before, AccessDenial,
     CrossZoneError, CrossZoneRequest, CustodyError, DeliveryReportResult, DispatchResult,
     Principal, ResolveFailure, SessionScope,
 };
@@ -474,6 +475,9 @@ pub(crate) async fn serve(center: &MessageCenter, mut req: Request<Body>) -> Res
 
 /// Verify a signed message: the key behind its kid, and that the signer may
 /// speak for `from` (the one custody rule, `buckyos_api::check_custody`).
+/// The key is the current one; a message it does not verify, signed before the
+/// current document was issued, is checked with the key in force when it was
+/// signed (`created_at_ms`).
 pub(crate) async fn verify_signed_message_with(
     jwt: &str,
     center: &MessageCenter,
@@ -481,26 +485,52 @@ pub(crate) async fn verify_signed_message_with(
     let decoded =
         decode_msg_object_jwt(jwt).map_err(|_| (StatusCode::BAD_REQUEST, "invalid-message"))?;
     let resolver = center.custody.get();
-    let custody_error = |error: CustodyError| match error {
-        CustodyError::UnknownSigner => (StatusCode::FORBIDDEN, "unknown-signing-key"),
-        CustodyError::NotAuthorized => (StatusCode::FORBIDDEN, "signer-mismatch"),
-        // An unresolved document proves nothing: the sender retries later.
-        CustodyError::Unavailable(failure) => {
-            log::warn!("signer of {} unresolvable: {}", decoded.kid, failure);
-            (StatusCode::SERVICE_UNAVAILABLE, "signing-key-unavailable")
-        }
+    let failed = |code: StatusCode, reason: &'static str, detail: String| {
+        log::warn!(
+            "signed message {} from {} (kid {}) rejected: {}{}",
+            decoded.obj_id.to_string(),
+            decoded.msg.from.to_string(),
+            decoded.kid,
+            reason,
+            detail
+        );
+        (code, reason)
     };
-    let signer = resolve_signer_key(resolver.as_ref(), &decoded.kid)
+    let custody_error = |error: CustodyError| match error {
+        CustodyError::UnknownSigner => failed(StatusCode::FORBIDDEN, "unknown-signing-key", String::new()),
+        CustodyError::NotAuthorized => failed(StatusCode::FORBIDDEN, "signer-mismatch", String::new()),
+        // An unresolved document proves nothing: the sender retries later.
+        CustodyError::Unavailable(failure) => failed(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "signing-key-unavailable",
+            format!(" ({failure})"),
+        ),
+    };
+    let current = resolve_signer_key(resolver.as_ref(), &decoded.kid)
         .await
         .map_err(custody_error)?;
     let local = center
         .is_hosted_identity(&decoded.msg.from)
         .then(|| center.local_zone_did())
         .flatten();
+    let signer = match verify_msg_object_jwt(jwt, &current.key) {
+        Ok(verified) => {
+            check_custody(resolver.as_ref(), &current, &decoded.msg.from, local)
+                .await
+                .map_err(custody_error)?;
+            return Ok(verified);
+        }
+        Err(_) => signer_key_before(resolver.as_ref(), &current, decoded.msg.created_at_ms / 1000)
+            .await
+            .map_err(custody_error)?
+            .unwrap_or(current),
+    };
+    // A key that may not speak for `from` is reported before a signature that does not verify.
     check_custody(resolver.as_ref(), &signer, &decoded.msg.from, local)
         .await
         .map_err(custody_error)?;
-    verify_msg_object_jwt(jwt, &signer.key).map_err(|_| (StatusCode::FORBIDDEN, "invalid-signature"))
+    verify_msg_object_jwt(jwt, &signer.key)
+        .map_err(|_| failed(StatusCode::FORBIDDEN, "invalid-signature", String::new()))
 }
 
 /// Where native delivery to `target` goes without configuration: the

@@ -25,6 +25,7 @@ import { translate } from '../translate'
 import { mockAgentPanel } from './agentpanel'
 import type { ConnectionChoice, DefaultSessionOptions, MessageHubStore, OwnerStatus, SyncStatus } from '../store/types'
 import type { OutgoingPayload, OutgoingUpload } from '../../../components/conversation/model/outgoing'
+import type { UnverifiedGroupMessage } from '../../../shared/messagehub/wire.ts'
 import { registerNetworkMockHost, type NetworkMockGroup } from '../../../components/network/mock/hosts'
 import { canStage, pendingBubble } from '../store/outgoing'
 import { emptyDisplay, type GroupDisplayInfo, type GroupHookInfo, type GroupPanelRef } from '../extensions/model'
@@ -81,6 +82,8 @@ interface MockGroup {
   /** `membership.join_policy` when it is not `invite_only`, with the passphrase it admits by. */
   joinPolicy?: 'passphrase'
   passphrase?: { value: string; expiresAt?: number }
+  /** Messages a joined group's sync could not verify (`joined[].unverified`). */
+  unverified?: UnverifiedGroupMessage[]
 }
 
 type Snapshot = {
@@ -971,6 +974,7 @@ export class MessageHubMockStore implements MessageHubStore {
       messageRules: { editWindowMs: EDIT_WINDOW_MS, recallWindowMs: RECALL_WINDOW_MS },
       historyBeforeJoin: group.historyBeforeJoin ?? DEFAULT_HISTORY_BEFORE_JOIN,
       pendingTransfer: group.pendingTransfer,
+      unverifiedMessages: group.unverified,
     }
   }
   group(context: MessageHubContext, groupDid: string) {
@@ -1366,6 +1370,11 @@ export class MessageHubMockStore implements MessageHubStore {
     if (!group || member?.state !== 'invited') return
     member.state = 'active'
     this.groupLog(next, group, 'entity.member_joined', memberDid, memberDid)
+  })
+  /** Test hook: this Zone's sync of the group skipped messages that did not verify. */
+  simulateUnverified = (groupDid: string, messages: UnverifiedGroupMessage[]) => this.mutate(next => {
+    const group = next.groups[groupDid]
+    if (group) group.unverified = messages
   })
   /** Test hook: another member posts a relation (edit / redact / reaction / reply) into a group session. */
   injectRelation = (owner: string, id: string, from: string, target: string, relation: { rel: string; key?: string }, content = '') => this.mutate(next => {

@@ -136,8 +136,18 @@ impl Directory for StaticDirectory {
 /// judges standalone zones too: a key in `#main_key`, the devices that sign for it listed, its zone.
 #[async_trait]
 impl CustodyResolver for StaticDirectory {
-    async fn resolve(&self, did: &name_lib::DID, _doc_type: Option<name_lib::DidDocType>) -> Result<name_lib::EncodedDocument, ResolveFailure> {
+    async fn resolve(
+        &self,
+        did: &name_lib::DID,
+        _doc_type: Option<name_lib::DidDocType>,
+        revision: name_client::Revision,
+    ) -> Result<name_lib::EncodedDocument, ResolveFailure> {
         let id = did.to_string();
+        if let name_client::Revision::Exact { iat, .. } | name_client::Revision::Closest { before_iat: iat } = revision {
+            if iat <= 1 {
+                return Err(ResolveFailure::NotFound(id));
+            }
+        }
         let identity = self.identity(&id).ok_or_else(|| ResolveFailure::NotFound(id.clone()))?;
         let mut authentication: Vec<Value> = identity.devices.iter().map(|d| Value::String(format!("{d}#main_key"))).collect();
         let mut methods = Vec::new();

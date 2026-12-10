@@ -12,6 +12,7 @@ use std::sync::Arc;
 use common::*;
 use libopendan::api::create_sub_session;
 use libopendan::api::SubSessionSpec;
+use libopendan::lock::Acquire;
 use libopendan::protocol::*;
 use libopendan::runner::{drive, DriveResult, StopWhen};
 use libopendan::state::AgentStateClient;
@@ -251,6 +252,180 @@ async fn the_message_in_progress_is_stopped_or_retracted_and_the_conversation_go
     drive(&sd, &deps, StopWhen::Idle).await;
     assert_eq!(llm.count(), 3);
     assert_eq!(sd.state().unwrap().turns_completed, 1, "only the third Turn completed");
+}
+
+/// A conversation that hands requests to an analysis forked from it (as
+/// Jarvis does with `try_analyze_user_intent`).
+fn ui_with_analysis() -> libopendan::api::SessionSpec {
+    let mut spec = ui();
+    spec.prompt.llm_context = json!({
+        "tools": { "enabled": true, "tools": [{ "groupname": "bash_core" }, { "name": "call_behavior" }] }
+    });
+    spec.extensions.entry("opendan".into()).or_insert_with(|| json!({}))["behaviors"] =
+        json!({ "analyze": { "mode": "fork" } });
+    spec
+}
+
+/// Where the user stops the message handed to the analysis.
+#[derive(Clone, Copy, PartialEq)]
+enum StopAt {
+    /// While the analysis runs.
+    InAnalysis,
+    /// After the conversation handed over, before the analysis started.
+    BeforeAnalysis,
+}
+
+/// #828: a stop of the message whose analysis (a sub context) is under way
+/// ends the call as well as the Turn: the conversation is left as it was
+/// before the request, takes its next message in its own context, and the
+/// analysis does not go on.
+async fn stopping_a_handed_over_message(at: StopAt) {
+    let env = Env::new();
+    let agent = env.agent();
+    let sd = env.create_work(ui_with_analysis()).await;
+    let queue = queue_of(&sd);
+    let queue_dir = env.queue_dir.clone();
+    let stop = move || {
+        post_blocking(&queue_dir, &queue, control("stop-1", ControlCommand::Stop { reason: None, scope: StopScope::Turn }))
+    };
+    let llm = ScriptedLlm::new(move |req, n| {
+        let last = last_user_text(req);
+        match (at, n) {
+            (_, 0) => tool_call("a1", "call_behavior", json!({ "behavior": "analyze", "task": "build the site" })),
+            (StopAt::BeforeAnalysis, 1) => {
+                stop();
+                text("looking into it")
+            }
+            (StopAt::InAnalysis, 1) => text("looking into it"),
+            (StopAt::InAnalysis, 2) => {
+                assert!(last.contains("<sub_task") && last.contains("build the site"), "{last}");
+                stop();
+                tool_call("s1", "shell", json!({ "command": "echo analysing" }))
+            }
+            _ => {
+                assert!(last.contains("same request, with a picture"), "{last}");
+                assert!(!last.contains("<sub_task") && !last.contains("<process_result"), "{last}");
+                text("second answer")
+            }
+        }
+    });
+    let deps = env.deps(llm.clone());
+
+    agent.sessions().post_input(sd.sid(), &msg("build me a site")).await.unwrap();
+    drive(&sd, &deps, StopWhen::Idle).await;
+    let calls = if at == StopAt::InAnalysis { 3 } else { 2 };
+    let st = sd.state().unwrap();
+    assert_eq!((llm.count(), st.turn_seq, st.open_turn.is_none(), st.is_finished()), (calls, 1, true, false), "{st:?}");
+    assert!(st.process_stack.is_empty(), "the call ended with its Turn: {:?}", st.process_stack);
+    assert!(st.live_run.is_none() && st.internal_continuation.is_none() && st.process_result.is_none(), "{st:?}");
+    assert_ne!(st.current_behavior.as_deref(), Some("analyze"));
+    assert_eq!(applied(&sd, "stop")[0]["applied"].as_bool(), Some(true));
+
+    // The same request again: a new Turn of the conversation, once.
+    let again = msg("the same request, with a picture");
+    let key = again.key.clone();
+    agent.sessions().post_input(sd.sid(), &again).await.unwrap();
+    drive(&sd, &deps, StopWhen::Idle).await;
+    assert_eq!(llm.count(), calls + 1, "the next message was answered");
+    let st = sd.state().unwrap();
+    assert_eq!((st.turn_seq, st.turns_completed, st.open_turn.is_none()), (2, 1, true), "{st:?}");
+    assert!(st.process_stack.is_empty());
+    let picked = read_worklog(&sd)
+        .into_iter()
+        .filter_map(|e| match e.body {
+            WorklogBody::TurnStarted { inputs, .. } => Some(inputs),
+            _ => None,
+        })
+        .flatten()
+        .filter(|i| i.key == key)
+        .count();
+    assert_eq!(picked, 1, "the message is taken once");
+
+    // Nothing of the stopped analysis is left to run.
+    drive(&sd, &deps, StopWhen::Idle).await;
+    assert_eq!(llm.count(), calls + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_message_in_its_analysis_frees_the_conversation() {
+    stopping_a_handed_over_message(StopAt::InAnalysis).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_message_before_its_analysis_starts_frees_the_conversation() {
+    stopping_a_handed_over_message(StopAt::BeforeAnalysis).await;
+}
+
+/// #828, sessions already left that way: a Turn that closed with a sub
+/// context still on the call stack is repaired when the session is driven
+/// again — the messages that waited are answered in the conversation's own
+/// context.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_left_inside_a_stopped_call_takes_its_messages_again() {
+    let env = Env::new();
+    let agent = env.agent();
+    let sd = env.create_work(ui_with_analysis()).await;
+    let llm = ScriptedLlm::new(|req, n| match n {
+        0 => text("first answer"),
+        _ => {
+            let last = last_user_text(req);
+            assert!(last.contains("waited behind the call") && !last.contains("<sub_task"), "{last}");
+            text("second answer")
+        }
+    });
+    let deps = env.deps(llm.clone());
+    agent.sessions().post_input(sd.sid(), &msg("hello")).await.unwrap();
+    drive(&sd, &deps, StopWhen::Idle).await;
+    assert_eq!(llm.count(), 1);
+    // What a stop inside the analysis used to leave: the Turn closed, the
+    // caller's frame still waiting for the analysis, which no longer runs.
+    let Acquire::Acquired(lease) = sd
+        .acquire(HolderInfo {
+            runner_id: "rn-828".into(),
+            principal: APP.into(),
+            host: None,
+            pid: std::process::id(),
+            runtime_id: None,
+        })
+        .unwrap()
+    else {
+        panic!("session busy")
+    };
+    let mut s = sd.load(&lease).unwrap();
+    let caller = s.state.last_run.clone().unwrap();
+    let root = s.state.current_behavior.clone();
+    s.state.process_stack.push(ProcessFrame {
+        entry: root.clone().unwrap_or_default(),
+        role: FrameRole::Caller,
+        call: Some(ChildCall {
+            mode: ContextMode::Fork,
+            behavior: "analyze".into(),
+            trigger: CallTrigger::Tool { call_id: "a1".into(), task_id: "subctx:a1".into() },
+            task: Some("build the site".into()),
+        }),
+        run_id: caller,
+        turns: Vec::new(),
+        flushed_message_count: 0,
+        flushed_step_index: 0,
+        flushed_input_seq: 0,
+        flushed_epoch: 0,
+        applied_input_seq: 0,
+        handover_at_ms: 0,
+    });
+    s.state.current_behavior = Some("analyze".into());
+    s.state.process_entry = Some("analyze".into());
+    s.state.live_run = None;
+    s.state.run_state = RunState::Waiting;
+    s.commit_state(&lease).unwrap();
+    drop(lease);
+
+    agent.sessions().post_input(sd.sid(), &msg("this waited behind the call")).await.unwrap();
+    drive(&sd, &deps, StopWhen::Idle).await;
+    assert_eq!(llm.count(), 2, "the waiting message was answered");
+    let st = sd.state().unwrap();
+    assert!(st.process_stack.is_empty(), "{:?}", st.process_stack);
+    assert_eq!(st.current_behavior, root);
+    assert_eq!((st.turn_seq, st.open_turn.is_none()), (2, true), "{st:?}");
 }
 
 fn recovering(env: &Env, llm: Arc<ScriptedLlm>) -> libopendan::runner::RunnerDeps {

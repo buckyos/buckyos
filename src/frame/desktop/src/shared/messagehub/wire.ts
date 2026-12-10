@@ -249,10 +249,25 @@ export interface GroupDocEnvelope {
   doc: GroupDoc
 }
 
+/** A message of a joined group this Zone could not verify: not shown with the group's messages. Sender, time and text are what it claims, unverified. */
+export interface UnverifiedGroupMessage {
+  obj_id: string
+  session_id?: string | null
+  seq: number
+  /** `invalid-signature`, `unknown-signing-key`, `signer-mismatch` or `joined-object-identity-mismatch`. */
+  reason: string
+  kid?: string | null
+  from?: DID | null
+  created_at_ms?: number
+  text?: string
+  accepted_at_ms: number
+}
+
 export interface JoinedGroupSummary {
   group_did: DID
   stopped?: boolean
   doc_cache?: GroupDocEnvelope | GroupDoc | null
+  unverified?: UnverifiedGroupMessage[]
 }
 
 export interface GroupMemberRecord {

@@ -202,26 +202,28 @@ impl JoinedGroupRoute {
         }
         Ok(format!("{}{}", url.path(), url.query().map(|q| format!("?{q}")).unwrap_or_default()))
     }
+    /// The message object `id`; `Ok(Err(_))` when this Zone settled that it does not verify
+    /// (its signature, signer or identity), so that retrying cannot change it.
     async fn object(
         &self,
         center: &MessageCenter,
         id: &ObjId,
         session: Option<&str>,
-    ) -> Result<(MsgObject, Option<String>)> {
+    ) -> Result<std::result::Result<(MsgObject, Option<String>), UnverifiedMessage>> {
         let path = format!("{}/objects/{}", self.base_path(), id.to_string());
         let (headers, bytes) = self.send(center, reqwest::Method::GET, &path, vec![]).await?;
         let encoding = headers.get("content-type")
             .and_then(|h| h.to_str().ok())
             .and_then(CyfsNamedObjectEncoding::from_content_type)
             .ok_or_else(|| invalid("invalid-group-object-encoding"))?;
-        self.decode_object(
-            center,
-            id,
-            session,
-            encoding,
-            String::from_utf8(bytes).map_err(invalid)?,
-        )
-        .await
+        let raw = String::from_utf8(bytes).map_err(invalid)?;
+        match self.decode_object(center, id, session, encoding, raw.clone()).await {
+            Ok(object) => Ok(Ok(object)),
+            Err(error) => match unverifiable_reason(&error) {
+                Some(reason) => Ok(Err(UnverifiedMessage::claimed(id, session, reason, encoding, &raw))),
+                None => Err(error),
+            },
+        }
     }
     async fn decode_object(
         &self,
@@ -257,6 +259,84 @@ impl JoinedGroupRoute {
         Ok((msg, jwt))
     }
 }
+/// Rejections of a group's message that hold whatever the host serves again: the signature,
+/// the signer or the object's identity. A lookup this Zone could not settle
+/// (`signing-key-unavailable`) or a transport failure is retried instead.
+const UNVERIFIABLE: [&str; 4] = [
+    "invalid-signature",
+    "unknown-signing-key",
+    "signer-mismatch",
+    "joined-object-identity-mismatch",
+];
+/// Kept per joined group, newest last.
+const MAX_UNVERIFIED_MESSAGES: usize = 100;
+const MAX_UNVERIFIED_TEXT_CHARS: usize = 1000;
+
+fn unverifiable_reason(error: &kRPC::RPCErrors) -> Option<&'static str> {
+    match error {
+        kRPC::RPCErrors::NoPermission(reason) | kRPC::RPCErrors::ParseRequestError(reason) => {
+            UNVERIFIABLE.into_iter().find(|known| known == reason)
+        }
+        _ => None,
+    }
+}
+
+/// A message of a joined group that did not verify here. It is not shown with the group's
+/// messages; the group lists it, with what it claims about itself, for a member who asks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnverifiedMessage {
+    pub obj_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub seq: u64,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kid: Option<String>,
+    /// Unverified, as the message says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<DID>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+    /// The start of its text, unverified.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    pub accepted_at_ms: u64,
+}
+
+impl UnverifiedMessage {
+    fn claimed(
+        id: &ObjId,
+        session: Option<&str>,
+        reason: &str,
+        encoding: CyfsNamedObjectEncoding,
+        raw: &str,
+    ) -> Self {
+        let claimed = match encoding {
+            CyfsNamedObjectEncoding::Jwt => ndn_lib::decode_msg_object_jwt(raw)
+                .ok()
+                .map(|decoded| (decoded.msg, Some(decoded.kid))),
+            CyfsNamedObjectEncoding::Json => serde_json::from_str(raw)
+                .ok()
+                .and_then(|value| MsgObject::from_json_value_checked(value).ok())
+                .map(|(msg, _)| (msg, None)),
+        };
+        let (msg, kid) = claimed.unzip();
+        Self {
+            obj_id: id.to_string(),
+            session_id: session.map(str::to_owned),
+            seq: 0,
+            reason: reason.to_owned(),
+            kid: kid.flatten(),
+            from: msg.as_ref().map(|msg| msg.from.clone()),
+            created_at_ms: msg.as_ref().map_or(0, |msg| msg.created_at_ms),
+            text: msg
+                .map(|msg| msg.content.content.chars().take(MAX_UNVERIFIED_TEXT_CHARS).collect())
+                .unwrap_or_default(),
+            accepted_at_ms: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JoinedGroupState {
     #[serde(deserialize_with = "group_record_schema")]
@@ -275,8 +355,22 @@ pub struct JoinedGroupState {
     pub stopped: bool,
     #[serde(default)]
     pub doc_cache: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<UnverifiedMessage>,
 }
 impl JoinedGroupState {
+    /// Skip a message that did not verify: its session moves past it.
+    fn skip_unverified(&mut self, key: &str, message: UnverifiedMessage) {
+        self.session_seqs
+            .entry(key.to_owned())
+            .and_modify(|s| *s = (*s).max(message.seq))
+            .or_insert(message.seq);
+        self.unverified.retain(|known| known.obj_id != message.obj_id);
+        self.unverified.push(message);
+        let excess = self.unverified.len().saturating_sub(MAX_UNVERIFIED_MESSAGES);
+        self.unverified.drain(..excess);
+    }
+
     fn new(route: &JoinedGroupRoute) -> Self {
         Self {
             schema_version: GROUP_RECORD_SCHEMA_VERSION,
@@ -291,6 +385,7 @@ impl JoinedGroupState {
             reported_read_seq: BTreeMap::new(),
             stopped: false,
             doc_cache: None,
+            unverified: vec![],
         }
     }
 }
@@ -572,11 +667,43 @@ impl MessageCenter {
         pending.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
         pending.dedup_by(|a, b| a.1 == b.1 && a.2 == b.2);
         let mut fetched = vec![];
+        // A message that may yet verify holds its session from there on; the rest of the page
+        // is kept and the page is pulled again.
+        let mut held = std::collections::BTreeSet::new();
+        let mut retry = None;
         for (sid, key, seq, id, redacted, accepted_at) in pending {
+            if held.contains(&key) {
+                continue;
+            }
             let object = if redacted {
                 None
             } else {
-                Some(route.object(self, &id, sid.as_deref()).await?)
+                match route.object(self, &id, sid.as_deref()).await {
+                    Ok(Ok(object)) => Some(object),
+                    Ok(Err(mut unverified)) => {
+                        log::warn!(
+                            "joined group {} skips message {} (kid {}): {}",
+                            route.group_did.to_string(),
+                            id.to_string(),
+                            unverified.kid.as_deref().unwrap_or("-"),
+                            unverified.reason
+                        );
+                        unverified.seq = seq;
+                        unverified.accepted_at_ms = accepted_at;
+                        state.skip_unverified(&key, unverified);
+                        continue;
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "joined group {} holds session {key} at message {}: {error}",
+                            route.group_did.to_string(),
+                            id.to_string()
+                        );
+                        held.insert(key);
+                        retry.get_or_insert(error);
+                        continue;
+                    }
+                }
             };
             fetched.push(FetchedMessage {
                 key,
@@ -586,9 +713,14 @@ impl MessageCenter {
                 accepted_at,
             });
         }
-        state.changes_token = Some(next.to_owned());
+        if retry.is_none() {
+            state.changes_token = Some(next.to_owned());
+        }
         self.project_joined_page(route, &mut state, previous.as_deref(), &fetched, true)
             .await?;
+        if let Some(error) = retry {
+            return Err(error);
+        }
         Ok((fetched.len(), state.stopped, items.len() >= 100))
     }
 
@@ -757,6 +889,7 @@ impl MessageCenter {
                 .and_modify(|s| *s = (*s).max(*seq))
                 .or_insert(*seq);
         }
+        state.unverified.retain(|message| !purges.contains(&message.obj_id));
         for id in purges {
             crate::group_store::queue_purge(&self.msg_box_db, &mut tx, &ObjId::new(&id).map_err(invalid)?).await?;
             for statement in ["UPDATE group_objects SET body_json=NULL,jwt=NULL WHERE obj_id=?","DELETE FROM msg_jwt_originals WHERE msg_id=?"] {

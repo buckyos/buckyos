@@ -2389,3 +2389,133 @@ async fn an_agent_accepts_a_remote_group_only_after_its_owner_joined() {
         rpc(&zones.local, &bob(), "group.accept_invitation", accept_for_agent).await
     ));
 }
+
+/// Zone A's OOD after a reinstall: the same device with a new key (K2) from 1000 s on.
+fn reinstalled_ood(documents: StaticCustodyResolver) -> StaticCustodyResolver {
+    let device = ZONE_A.device();
+    documents.with_doc(&device, Some(name_lib::DidDocType::Device), json!({
+        "id": device,
+        "verificationMethod": [{"type": "Ed25519VerificationKey2020", "id": "#main_key", "controller": device,
+            "publicKeyJwk": {"kty": "OKP", "crv": "Ed25519", "x": ZONE_C.x}}],
+        "authentication": ["#main_key"],
+        "exp": 4102444800u64, "iat": 1000,
+        "zone_did": ZONE_A.did(), "owner": ZONE_A.did(), "device_type": "ood", "name": "ood1"
+    }))
+}
+
+/// Documents its owner revoked (`valid_iat` / `min_document_iat`): issued before `floor`,
+/// the name service answers that there is none.
+struct RevokedBefore {
+    inner: StaticCustodyResolver,
+    did: DID,
+    floor: u64,
+}
+
+#[async_trait::async_trait]
+impl buckyos_api::CustodyResolver for RevokedBefore {
+    async fn resolve(
+        &self,
+        did: &DID,
+        doc_type: Option<name_lib::DidDocType>,
+        revision: name_client::Revision,
+    ) -> Result<name_lib::EncodedDocument, buckyos_api::ResolveFailure> {
+        let doc = self.inner.resolve(did, doc_type, revision).await?;
+        let iat = doc.clone().to_json_value().ok().and_then(|doc| doc["iat"].as_u64());
+        if *did == self.did && iat.is_some_and(|iat| iat < self.floor) {
+            return Err(buckyos_api::ResolveFailure::NotFound(did.to_string()));
+        }
+        Ok(doc)
+    }
+}
+
+/// Alice's message at `created_at_ms`, as Zone A's OOD signed it with `key`.
+async fn signed_host_message(zones: &TwoZones, text: &str, created_at_ms: u64, key: &str) -> MsgObject {
+    let mut msg = message(&alice(), text, created_at_ms);
+    msg.created_at_ms = created_at_ms;
+    let result = zones.host.handle_post_send(msg.clone(), None, context(&alice())).await.unwrap();
+    assert!(result.ok, "{result:?}");
+    let signer = buckyos_api::DeviceSigner::new(ZONE_A.device(), EncodingKey::from_ed_pem(key.as_bytes()).unwrap());
+    let jwt = msg.to_jwt(signer.key(), &signer.kid).unwrap();
+    sqlx::query("UPDATE group_objects SET jwt=? WHERE obj_id=?")
+        .bind(jwt)
+        .bind(msg.gen_obj_id().0.to_string())
+        .execute(zones.host.msg_box_db.pool())
+        .await
+        .unwrap();
+    msg
+}
+
+/// What members said, without the group's own events.
+async fn said(center: &MessageCenter, who: &DID) -> Vec<MsgObject> {
+    projected(center, who).await.into_iter().filter(|msg| msg.kind == MsgObjKind::GroupMsg).collect()
+}
+
+fn unverified(listed: &Value) -> Vec<(String, String)> {
+    listed["joined"][0]["unverified"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| (m["text"].as_str().unwrap().to_owned(), m["reason"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+/// #823: the history a new member pulls is checked with the keys of its time, and a message
+/// that does not verify leaves the group and its other messages in place.
+#[tokio::test]
+async fn joining_after_a_key_rotation_verifies_history_with_the_keys_of_its_time() {
+    let zones = two_zones().await;
+    create(&zones).await;
+    let old = signed_host_message(&zones, "signed with K1 before the reinstall", 500_000, ZONE_A.key).await;
+    let new = signed_host_message(&zones, "signed with K2 after it", 2_000_000, ZONE_C.key).await;
+    let forged = signed_host_message(&zones, "signed with K1 after K2 took effect", 2_100_000, ZONE_A.key).await;
+    let invitation = invite(&zones, &alice(), &bob()).await;
+    pump_one(&zones.host).await;
+
+    // A name service that keeps no history (a resolver answering 501) proves nothing about
+    // the old message: the group is there, its session waits from that message on.
+    let rotated = reinstalled_ood(zone_documents().as_ref().clone());
+    zones.local.custody.set(Arc::new(rotated.clone().with_history_unavailable(&ZONE_A.device())));
+    assert_eq!(accept(&zones.local, &bob(), &invitation).await.unwrap()["sync_pending"], true);
+    let listed = list(&zones.local, &bob()).await;
+    assert_eq!(listed["joined"][0]["group_did"], json!(group()));
+    assert!(unverified(&listed).is_empty());
+    assert!(said(&zones.local, &bob()).await.is_empty());
+
+    // With history the old message verifies with K1; the one signed with K1 after the
+    // rotation is skipped, recorded, and nothing else is held up.
+    zones.local.custody.set(Arc::new(rotated));
+    sync(&zones.local, &bob()).await;
+    assert_eq!(said(&zones.local, &bob()).await, vec![old, new]);
+    let listed = list(&zones.local, &bob()).await;
+    assert_eq!(unverified(&listed), vec![(forged.content.content.clone(), "invalid-signature".to_owned())]);
+    let record = &listed["joined"][0]["unverified"][0];
+    assert_eq!(record["obj_id"], json!(forged.gen_obj_id().0.to_string()));
+    assert_eq!(record["kid"], json!(format!("{}#main_key", ZONE_A.device().to_string())));
+    assert_eq!(record["from"], json!(alice()));
+    // Pulling again changes nothing.
+    sync(&zones.local, &bob()).await;
+    assert_eq!(unverified(&list(&zones.local, &bob()).await).len(), 1);
+}
+
+/// When the owner revokes the old documents (after a leaked key), what K1 signed no longer
+/// verifies, whatever time it claims.
+#[tokio::test]
+async fn revoking_the_old_documents_rejects_what_the_old_key_signed() {
+    let zones = two_zones().await;
+    create(&zones).await;
+    signed_host_message(&zones, "signed with K1 before the reinstall", 500_000, ZONE_A.key).await;
+    let new = signed_host_message(&zones, "signed with K2 after it", 2_000_000, ZONE_C.key).await;
+    let invitation = invite(&zones, &alice(), &bob()).await;
+    pump_one(&zones.host).await;
+    zones.local.custody.set(Arc::new(RevokedBefore {
+        inner: reinstalled_ood(zone_documents().as_ref().clone()),
+        did: ZONE_A.device(),
+        floor: 1000,
+    }));
+    assert_eq!(accept(&zones.local, &bob(), &invitation).await.unwrap()["sync_pending"], false);
+    assert_eq!(said(&zones.local, &bob()).await, vec![new]);
+    assert_eq!(
+        unverified(&list(&zones.local, &bob()).await),
+        vec![("signed with K1 before the reinstall".to_owned(), "unknown-signing-key".to_owned())]
+    );
+}

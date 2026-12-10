@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Crown, Link2, LogOut, MoreHorizontal, Pencil, Shield, Trash2, UserMinus, UserPlus } from 'lucide-react'
+import { Switch } from '@mui/material'
+import { Crown, Link2, LogOut, MoreHorizontal, Pencil, Shield, ShieldAlert, Trash2, UserMinus, UserPlus } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { useWindowDialog } from '../../desktop/windows/dialogs'
 import { confirmGroupAction } from '../../components/conversation/confirmDialog'
@@ -16,8 +17,39 @@ import { MemberAvatar } from './HubAvatar'
 import { GroupExtensionPanels } from './extensions/GroupExtensionPanels'
 import { GroupDisplaySection, GroupHooksSection } from './extensions/GroupDisplaySection'
 import { groupHooks, mockPanelOrigins } from './extensions/model'
+import type { UnverifiedGroupMessage } from '../../shared/messagehub/wire.ts'
 
 const MUTE_MS = 3600_000
+
+/**
+ * Messages of a group joined elsewhere that this Zone could not verify. They stay out of
+ * the conversation; the switch lists what they claim (sender, time, text) and why they failed.
+ */
+function UnverifiedMessages({ messages, nameOf }: { messages: UnverifiedGroupMessage[]; nameOf: (did: string) => string }) {
+  const { t, locale } = useI18n()
+  const [shown, setShown] = useState(false)
+  return <div className="mt-3 rounded-lg border border-[color:var(--cp-border)] p-2.5 text-[13px]" data-testid="group-unverified">
+    <div className="flex items-center gap-2">
+      <ShieldAlert size={15} className="shrink-0 text-[color:var(--cp-warning)]" aria-hidden />
+      <p className="min-w-0 flex-1 font-medium">{t('messagehub.group.unverified.title')}</p>
+      <label className="flex shrink-0 items-center text-[12px] text-[color:var(--cp-muted)]">
+        {t('messagehub.group.unverified.show')}
+        <Switch size="small" checked={shown} onChange={event => setShown(event.target.checked)} inputProps={{ 'aria-label': t('messagehub.group.unverified.show') }} data-testid="group-unverified-switch" />
+      </label>
+    </div>
+    <p className="mt-1 text-[12px] text-[color:var(--cp-muted)]">{t('messagehub.group.unverified.hint', undefined, { count: messages.length })}</p>
+    {shown && <ul className="mt-2 space-y-2" data-testid="group-unverified-list">
+      {[...messages].reverse().map(message => <li key={message.obj_id} className="rounded-md px-2 py-1.5" style={{ background: 'color-mix(in srgb, var(--cp-text) 4%, transparent)' }} data-obj-id={message.obj_id} title={message.kid ?? undefined}>
+        <p className="flex gap-2 text-[12px] text-[color:var(--cp-muted)]">
+          <span className="min-w-0 truncate">{message.from ? nameOf(message.from) : t('messagehub.group.unverified.unknownSender')}</span>
+          {message.created_at_ms ? <time className="shrink-0">{new Date(message.created_at_ms).toLocaleString(locale)}</time> : null}
+        </p>
+        {message.text ? <p className="whitespace-pre-wrap break-words">{message.text}</p> : null}
+        <p className="text-[11px] text-[color:color-mix(in_srgb,var(--cp-warning)_70%,var(--cp-text))]">{t(`messagehub.group.unverified.reason.${message.reason}`, message.reason)}</p>
+      </li>)}
+    </ul>}
+  </div>
+}
 
 /**
  * Name, description and how many earlier messages new members see
@@ -218,6 +250,7 @@ export function GroupPanel({ entity, context }: { entity: Entity; context: Messa
           </li>
         })}
       </ul></>}
+    {group.unverifiedMessages?.length ? <UnverifiedMessages messages={group.unverifiedMessages} nameOf={nameOf} /> : null}
     {group.myRole && group.lifecycle !== 'deleted' && <div className="mt-3 flex flex-wrap gap-2">
       {group.myRole === 'owner'
         ? <button type="button" disabled={pending} className={`${hubButtonClass} flex items-center gap-1.5 text-[color:var(--cp-danger)]`} onClick={() => void disband()}><Trash2 size={15} aria-hidden />{t('messagehub.group.delete')}</button>

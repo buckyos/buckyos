@@ -269,6 +269,8 @@ export function createRealNetworkBackend(): NetworkBackend {
     requestJoin: async (groupDid, invite, passphrase) => {
       const record = await call<GroupMemberWire>('group.request_join', { group_did: groupDid, ...(invite ? { invite } : {}), ...(passphrase !== undefined ? { passphrase } : {}) })
       byMember = null
+      // Joined, but this Zone has not finished its first sync of the group.
+      if (record.sync_pending && record.state === 'active') throw new Error('group-join-sync-pending')
       return record.state === 'pending_admin_approval' ? 'pending_admin_approval' : 'active'
     },
     leaveGroup: async (groupDid) => {

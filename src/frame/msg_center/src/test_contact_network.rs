@@ -227,6 +227,7 @@ impl CustodyResolver for SlowResolver {
         &self,
         did: &DID,
         doc_type: Option<name_lib::DidDocType>,
+        revision: name_client::Revision,
     ) -> Result<name_lib::EncodedDocument, ResolveFailure> {
         if did == &self.did {
             let mut left = self.failures.lock().unwrap();
@@ -235,7 +236,7 @@ impl CustodyResolver for SlowResolver {
                 return Err(ResolveFailure::Timeout);
             }
         }
-        self.inner.resolve(did, doc_type).await
+        self.inner.resolve(did, doc_type, revision).await
     }
 }
 

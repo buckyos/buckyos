@@ -2,6 +2,7 @@ import type { GroupDisplayInfo, GroupHookInfo, GroupPanelRef } from './extension
 import type { GroupInvitation, GroupInvitationView, GroupRole, PinnedMessage, ReadReceipt, RuntimeState, SessionAccess, SessionPanelInfo } from '../../components/conversation/model/types'
 
 import type { Session as SharedSession } from '../../shared/messagehub/types.ts'
+import type { UnverifiedGroupMessage } from '../../shared/messagehub/wire.ts'
 
 export type { GroupInvitation, GroupInvitationView, GroupRole, PinnedMessage, ReadReceipt, RuntimeState, SessionAccess, SessionPanelInfo }
 export type {
@@ -167,4 +168,6 @@ export interface GroupInfo {
   historyBeforeJoin?: number
   /** An owner transfer the owner started and the target has not accepted yet. */
   pendingTransfer?: { memberDid: string; transferId: string; expiresAt: number }
+  /** Messages of a group joined elsewhere that this Zone could not verify: kept out of the conversation, listed in the group's details on request. */
+  unverifiedMessages?: UnverifiedGroupMessage[]
 }

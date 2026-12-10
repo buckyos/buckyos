@@ -439,3 +439,26 @@ test('the participants of a named group session are listed and can be removed', 
   await expect(page.getByTestId('mention-picker').getByRole('option', { name: 'Bob Zhang' })).toHaveCount(0)
   await expect(page.getByTestId('mention-picker').getByRole('option', { name: 'Dave Li' })).toBeVisible()
 })
+
+test('messages the sync could not verify stay out of the conversation and open from the group details', async ({ page }) => {
+  await openHub(page, TEAM)
+  await page.evaluate(({ group }) => window.__messageHubMock.simulateUnverified(group, [
+    { obj_id: 'msg:older', seq: 2, reason: 'unknown-signing-key', kid: 'did:web:ood1.bob.example#main_key', from: 'did:buckyos:person:bob', created_at_ms: Date.UTC(2026, 9, 28, 12), text: 'Trail map attached', accepted_at_ms: Date.UTC(2026, 9, 28, 12) },
+    { obj_id: 'msg:forged', seq: 5, reason: 'invalid-signature', kid: 'did:web:ood1.bob.example#main_key', from: 'did:buckyos:person:bob', created_at_ms: Date.UTC(2026, 11, 9, 9), text: 'Meet at the north gate', accepted_at_ms: Date.UTC(2026, 11, 9, 9) },
+  ]), { group: TEAM })
+  await expect(page.getByTestId('conversation-history').getByText('Meet at the north gate')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Entity details: Product Team' }).last().click()
+  const section = page.getByTestId('group-panel').getByTestId('group-unverified')
+  await expect(section).toContainText('This group contains messages that could not be verified')
+  await expect(section).toContainText('2 not shown in the conversation')
+  await expect(section.getByTestId('group-unverified-list')).toHaveCount(0)
+  await section.getByRole('switch', { name: 'Show' }).or(section.getByRole('checkbox', { name: 'Show' })).click()
+  const items = section.getByTestId('group-unverified-list').locator('li')
+  await expect(items).toHaveCount(2)
+  // Newest first, with who it claims to be from and why it failed.
+  await expect(items.first()).toContainText('Meet at the north gate')
+  await expect(items.first()).toContainText('Bob Zhang')
+  await expect(items.first()).toContainText("Signature does not match the sender's key")
+  await expect(items.last()).toContainText('Signing key unknown or revoked')
+  await page.screenshot({ path: 'test-results/messagehub-group-unverified.png' })
+})

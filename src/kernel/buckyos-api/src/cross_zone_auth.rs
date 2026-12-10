@@ -7,6 +7,7 @@ use ::kRPC::{RPCErrorDetail, RPCErrors};
 use async_trait::async_trait;
 use buckyos_kit::buckyos_get_unix_timestamp;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use name_client::Revision;
 use name_lib::{decode_jwt_claim_without_verify, DIDDocumentTrait, DidDocType, EncodedDocument, ZoneDocument, DID};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,39 +80,89 @@ impl std::fmt::Display for ResolveFailure {
 
 #[async_trait]
 pub trait CustodyResolver: Send + Sync {
-    async fn resolve(&self, did: &DID, doc_type: Option<DidDocType>) -> Result<EncodedDocument, ResolveFailure>;
+    /// `revision`: [`Revision::Current`] for the document in force now, [`Revision::Closest`]
+    /// for the one in force at a past moment (buckyos-base `doc/http_did_resolver_api.md` §7).
+    async fn resolve(
+        &self,
+        did: &DID,
+        doc_type: Option<DidDocType>,
+        revision: Revision,
+    ) -> Result<EncodedDocument, ResolveFailure>;
 }
 
 /// DID documents through name-client.
 #[derive(Default, Clone, Copy)]
 pub struct NameServiceResolver;
 
-#[async_trait]
-impl CustodyResolver for NameServiceResolver {
-    async fn resolve(&self, did: &DID, doc_type: Option<DidDocType>) -> Result<EncodedDocument, ResolveFailure> {
-        match tokio::time::timeout(RESOLVE_TIMEOUT, name_client::resolve_did(did, doc_type)).await {
-            Ok(Ok(doc)) => Ok(doc),
-            // Key-class DIDs (`did:dev`) and malformed ones have no document to wait for.
-            Ok(Err(name_lib::NSError::NotFound(reason) | name_lib::NSError::InvalidDID(reason))) => {
-                Err(ResolveFailure::NotFound(reason))
-            }
-            Ok(Err(name_lib::NSError::DeadlineExceeded(_))) | Err(_) => Err(ResolveFailure::Timeout),
-            Ok(Err(error)) => Err(ResolveFailure::Unavailable(error.to_string())),
-        }
+fn name_service_failure(error: name_lib::NSError) -> ResolveFailure {
+    match error {
+        // Key-class DIDs (`did:dev`) and malformed ones have no document to wait for.
+        name_lib::NSError::NotFound(reason) | name_lib::NSError::InvalidDID(reason) => ResolveFailure::NotFound(reason),
+        name_lib::NSError::DeadlineExceeded(_) => ResolveFailure::Timeout,
+        error => ResolveFailure::Unavailable(error.to_string()),
     }
 }
 
-/// Documents declared up front, for tests and standalone setups: `(did, doc type)` → document;
-/// a `None` type entry answers any type that has no entry of its own.
+impl NameServiceResolver {
+    /// An earlier version: what the name service settled (a version, none at that time, or
+    /// the type is gone) is an answer; a query it could not settle is not.
+    async fn resolve_revision(
+        did: &DID,
+        doc_type: Option<DidDocType>,
+        revision: Revision,
+    ) -> Result<EncodedDocument, ResolveFailure> {
+        let client = name_client::get_name_client()
+            .ok_or_else(|| ResolveFailure::Unavailable("name client is not initialized".to_string()))?;
+        let opts = client.default_resolve_opts().normalize(RESOLVE_TIMEOUT);
+        // The authority's current answer settles any moment after its version without another
+        // request (resolver API §7.3); both lookups share one round.
+        let _ = client.resolve_did_ex(did, doc_type.clone(), Revision::current(), opts.clone()).await;
+        let result = client
+            .resolve_did_ex(did, doc_type, revision.clone(), opts)
+            .await
+            .map_err(name_service_failure)?;
+        if let Some(choice) = result.select(&revision) {
+            return Ok(choice.doc.clone());
+        }
+        if result.is_disabled() || result.is_not_exist() || result.slot_for(&revision).is_some() {
+            return Err(ResolveFailure::NotFound(result.reason()));
+        }
+        Err(ResolveFailure::Unavailable(result.reason()))
+    }
+}
+
+#[async_trait]
+impl CustodyResolver for NameServiceResolver {
+    async fn resolve(
+        &self,
+        did: &DID,
+        doc_type: Option<DidDocType>,
+        revision: Revision,
+    ) -> Result<EncodedDocument, ResolveFailure> {
+        let lookup = async {
+            if revision.is_current() {
+                name_client::resolve_did(did, doc_type).await.map_err(name_service_failure)
+            } else {
+                Self::resolve_revision(did, doc_type, revision).await
+            }
+        };
+        tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await.unwrap_or(Err(ResolveFailure::Timeout))
+    }
+}
+
+/// Documents declared up front, for tests and standalone setups: `(did, doc type)` → its
+/// versions, oldest first; a `None` type entry answers any type that has no entry of its own.
 #[derive(Default, Clone)]
 pub struct StaticCustodyResolver {
-    docs: HashMap<(String, Option<String>), Value>,
+    docs: HashMap<(String, Option<String>), Vec<Value>>,
     unavailable: Vec<String>,
+    history_unavailable: Vec<String>,
 }
 
 impl StaticCustodyResolver {
+    /// A new current version; earlier ones stay as history, selected by their `iat`.
     pub fn with_doc(mut self, did: &DID, doc_type: Option<DidDocType>, doc: Value) -> Self {
-        self.docs.insert((did.to_string(), doc_type.map(|t| t.to_string())), doc);
+        self.docs.entry((did.to_string(), doc_type.map(|t| t.to_string()))).or_default().push(doc);
         self
     }
 
@@ -120,23 +171,48 @@ impl StaticCustodyResolver {
         self.unavailable.push(did.to_string());
         self
     }
+
+    /// Lookups of earlier versions of `did` fail as `Unavailable`, as with a resolver that
+    /// keeps no history.
+    pub fn with_history_unavailable(mut self, did: &DID) -> Self {
+        self.history_unavailable.push(did.to_string());
+        self
+    }
 }
 
 #[async_trait]
 impl CustodyResolver for StaticCustodyResolver {
-    async fn resolve(&self, did: &DID, doc_type: Option<DidDocType>) -> Result<EncodedDocument, ResolveFailure> {
+    async fn resolve(
+        &self,
+        did: &DID,
+        doc_type: Option<DidDocType>,
+        revision: Revision,
+    ) -> Result<EncodedDocument, ResolveFailure> {
         let key = did.to_string();
-        if self.unavailable.contains(&key) {
+        if self.unavailable.contains(&key)
+            || (!revision.is_current() && self.history_unavailable.contains(&key))
+        {
             return Err(ResolveFailure::Unavailable(key));
         }
         let typed = (key.clone(), doc_type.as_ref().map(|t| t.to_string()));
-        self.docs
+        let versions = self
+            .docs
             .get(&typed)
             .or_else(|| doc_type.is_some().then(|| self.docs.get(&(key.clone(), None))).flatten())
-            .cloned()
-            .map(EncodedDocument::JsonLd)
-            .ok_or(ResolveFailure::NotFound(key))
+            .ok_or_else(|| ResolveFailure::NotFound(key.clone()))?;
+        let selected = match revision {
+            Revision::Current => versions.last(),
+            Revision::Exact { iat, .. } => versions.iter().rev().find(|doc| doc_iat(doc) == Some(iat)),
+            Revision::Closest { before_iat } => {
+                versions.iter().rev().find(|doc| doc_iat(doc).is_some_and(|iat| iat < before_iat))
+            }
+        };
+        selected.cloned().map(EncodedDocument::JsonLd).ok_or(ResolveFailure::NotFound(key))
     }
+}
+
+fn doc_iat(doc: &Value) -> Option<u64> {
+    doc.get("iat").and_then(Value::as_u64)
 }
 
 /// Zone identity for comparisons: `did:bns:alice` and `did:web:alice.bns.did` are one Zone.
@@ -185,8 +261,8 @@ pub async fn canonical_zone_of(
 /// The document a user or Agent DID publishes: its OwnerDocument, else its default document
 /// (an Agent's). `Ok(None)` when there is neither.
 async fn resolve_principal_document(resolver: &dyn CustodyResolver, did: &DID) -> Result<Option<Value>, ResolveFailure> {
-    let encoded = match resolver.resolve(did, Some(DidDocType::Owner)).await {
-        Err(ResolveFailure::NotFound(_)) => resolver.resolve(did, None).await,
+    let encoded = match resolver.resolve(did, Some(DidDocType::Owner), Revision::Current).await {
+        Err(ResolveFailure::NotFound(_)) => resolver.resolve(did, None, Revision::Current).await,
         result => result,
     };
     match encoded {
@@ -247,7 +323,7 @@ async fn canonical_zone_from_doc(
 
 /// Hostname a Zone serves under: its ZoneDocument's `hostname`.
 pub async fn zone_hostname(resolver: &dyn CustodyResolver, zone: &DID) -> Result<String, ResolveFailure> {
-    let encoded = resolver.resolve(zone, Some(DidDocType::Zone)).await?;
+    let encoded = resolver.resolve(zone, Some(DidDocType::Zone), Revision::Current).await?;
     let doc = ZoneDocument::decode(&encoded, None).map_err(|error| ResolveFailure::NotFound(error.to_string()))?;
     let host = crate::zone_document_hostname(&doc).to_ascii_lowercase();
     if host.is_empty() || host.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')) {
@@ -321,14 +397,53 @@ fn kid_fragment(kid: &str) -> Option<String> {
 }
 
 /// The key behind `kid` (contract §3 step 1): a `did:dev` carries it; otherwise the device
-/// document, else the default document, of the kid's DID.
+/// document, else the default document, of the kid's DID, as in force now.
 pub async fn resolve_signer_key(resolver: &dyn CustodyResolver, kid: &str) -> Result<SignerKey, CustodyError> {
+    resolve_signer_key_revision(resolver, kid, Revision::Current).await
+}
+
+/// The key behind `kid` as it was at `signed_at` (unix seconds), for something signed then:
+/// the document in force at that second (`closest(signed_at + 1)`, so that a document issued
+/// in the same second counts). A lookup the name service cannot settle is `Unavailable`; it
+/// never falls back to the current key.
+pub async fn resolve_signer_key_at(
+    resolver: &dyn CustodyResolver,
+    kid: &str,
+    signed_at: u64,
+) -> Result<SignerKey, CustodyError> {
+    let current = resolve_signer_key(resolver, kid).await?;
+    Ok(signer_key_before(resolver, &current, signed_at).await?.unwrap_or(current))
+}
+
+/// The key `current`'s signer had at `signed_at`, when `current` was issued after it; `None`
+/// when `current` was already in force then (its own `iat` says so, resolver API §7.3) or has
+/// no document to have versions (`did:dev`).
+pub async fn signer_key_before(
+    resolver: &dyn CustodyResolver,
+    current: &SignerKey,
+    signed_at: u64,
+) -> Result<Option<SignerKey>, CustodyError> {
+    let Some(issued_at) = current.doc.as_ref().and_then(doc_iat) else {
+        return Ok(None);
+    };
+    let before = signed_at.saturating_add(1);
+    if issued_at < before {
+        return Ok(None);
+    }
+    resolve_signer_key_revision(resolver, &current.kid, Revision::closest(before)).await.map(Some)
+}
+
+async fn resolve_signer_key_revision(
+    resolver: &dyn CustodyResolver,
+    kid: &str,
+    revision: Revision,
+) -> Result<SignerKey, CustodyError> {
     let did = kid_did(kid).ok_or(CustodyError::UnknownSigner)?;
     if did.method == "dev" {
         let key = DecodingKey::from_ed_components(&did.id).map_err(|_| CustodyError::UnknownSigner)?;
         return Ok(SignerKey { did, kid: kid.to_string(), key, doc: None });
     }
-    let encoded = match resolve_device_document(resolver, &did).await {
+    let encoded = match resolve_device_document(resolver, &did, revision).await {
         Ok(doc) => doc,
         Err(ResolveFailure::NotFound(_)) => return Err(CustodyError::UnknownSigner),
         Err(error) => return Err(error.into()),
@@ -343,16 +458,20 @@ pub async fn resolve_signer_key(resolver: &dyn CustodyResolver, kid: &str) -> Re
 }
 
 /// The device document of `did`, else its default document.
-async fn resolve_device_document(resolver: &dyn CustodyResolver, did: &DID) -> Result<EncodedDocument, ResolveFailure> {
-    match resolver.resolve(did, Some(DidDocType::Device)).await {
-        Err(ResolveFailure::NotFound(_)) => resolver.resolve(did, None).await,
+async fn resolve_device_document(
+    resolver: &dyn CustodyResolver,
+    did: &DID,
+    revision: Revision,
+) -> Result<EncodedDocument, ResolveFailure> {
+    match resolver.resolve(did, Some(DidDocType::Device), revision.clone()).await {
+        Err(ResolveFailure::NotFound(_)) => resolver.resolve(did, None, revision).await,
         result => result,
     }
 }
 
 /// The Zone a device is in, by its document; `Ok(None)` when it has no document or names none.
 pub async fn device_zone_of(resolver: &dyn CustodyResolver, did: &DID) -> Result<Option<DID>, ResolveFailure> {
-    match resolve_device_document(resolver, did).await {
+    match resolve_device_document(resolver, did, Revision::Current).await {
         Ok(doc) => Ok(doc.to_json_value().ok().as_ref().and_then(device_zone)),
         Err(ResolveFailure::NotFound(_)) => Ok(None),
         Err(error) => Err(error),
@@ -853,6 +972,32 @@ pub(crate) mod tests {
             resolve_signer_key(&resolver, "did:web:ood9.alice.example#main_key").await,
             Err(CustodyError::UnknownSigner)
         ));
+    }
+
+    #[tokio::test]
+    async fn signing_keys_are_taken_at_the_signing_time() {
+        let ood = did("did:web:ood1.alice.example");
+        let kid = "did:web:ood1.alice.example#main_key";
+        let mut rotated = device_doc("did:web:ood1.alice.example", OTHER_X, "did:web:alice.example");
+        rotated["iat"] = json!(1000);
+        let resolver = fixture().with_doc(&ood, Some(DidDocType::Device), rotated);
+        let x = |signer: &SignerKey| signer.doc.as_ref().unwrap()["verificationMethod"][0]["publicKeyJwk"]["x"].clone();
+        // Before the rotation, in its second (the boundary is exclusive), and after it.
+        for (signed_at, expected) in [(999, DEVICE_X), (1000, OTHER_X), (5000, OTHER_X)] {
+            let signer = resolve_signer_key_at(&resolver, kid, signed_at).await.unwrap();
+            assert_eq!(x(&signer), json!(expected), "{signed_at}");
+        }
+        assert_eq!(x(&resolve_signer_key(&resolver, kid).await.unwrap()), json!(OTHER_X));
+        let current = resolve_signer_key(&resolver, kid).await.unwrap();
+        assert!(signer_key_before(&resolver, &current, 1000).await.unwrap().is_none());
+        // Nothing was published before the device existed: an answer, not a retry.
+        assert_eq!(resolve_signer_key_at(&resolver, kid, 0).await.err(), Some(CustodyError::UnknownSigner));
+        // A resolver without history leaves the old key unknown for now, never the current key.
+        let no_history = resolver.clone().with_history_unavailable(&ood);
+        assert!(matches!(resolve_signer_key_at(&no_history, kid, 999).await, Err(CustodyError::Unavailable(_))));
+        assert_eq!(x(&resolve_signer_key_at(&no_history, kid, 1000).await.unwrap()), json!(OTHER_X));
+        let dev = format!("did:dev:{DEVICE_X}#main_key");
+        assert!(resolve_signer_key_at(&no_history, &dev, 1).await.unwrap().doc.is_none());
     }
 
     #[tokio::test]

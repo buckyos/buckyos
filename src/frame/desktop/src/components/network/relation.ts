@@ -182,6 +182,7 @@ const KNOWN_ERRORS = new Set([
   'remote-group-auth-failed',
   'remote-group-not-found',
   'group-sync-pending',
+  'group-join-sync-pending',
   'group-refresh-pending',
   'invitation-mismatch',
   'member-list-hidden',

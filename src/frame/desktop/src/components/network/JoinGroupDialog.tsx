@@ -52,6 +52,8 @@ function GroupPreview({ candidate, onBack, onDone }: { candidate: LookupCandidat
   const loadingDoc = doc?.did !== candidate.did
   // An invite link admits by itself; otherwise a passphrase group asks for the passphrase the owner handed out.
   const asksPassphrase = policy === 'passphrase' && !info?.invite
+  // Joined; this Zone is still syncing the group, which shows up by itself.
+  const joinedSyncing = error?.code === 'group-join-sync-pending'
 
   const join = async () => {
     if (asksPassphrase && !passphrase.trim()) {
@@ -108,7 +110,7 @@ function GroupPreview({ candidate, onBack, onDone }: { candidate: LookupCandidat
       {state === 'active' ? <StateMessage tone="success" testId="join-group-member">{t('network.joinGroup.alreadyMember')}</StateMessage> : null}
       {state === 'pending_admin_approval' ? <StateMessage tone="warning">{t('network.joinGroup.alreadyPending')}</StateMessage> : null}
       {state === 'invited' ? <StateMessage>{t('network.joinGroup.invited')}</StateMessage> : null}
-      {asksPassphrase && state !== 'active' && state !== 'pending_admin_approval' ? (
+      {asksPassphrase && state !== 'active' && state !== 'pending_admin_approval' && !joinedSyncing ? (
         <label className="block space-y-1 px-1 text-sm text-[color:var(--cp-text)]">
           <span>{t('network.joinGroup.passphrase')}</span>
           <input
@@ -125,14 +127,14 @@ function GroupPreview({ candidate, onBack, onDone }: { candidate: LookupCandidat
         </label>
       ) : null}
       {error ? (
-        <StateMessage tone={error.code === 'invite-required' ? 'warning' : 'danger'} testId="join-group-error">
+        <StateMessage tone={error.code === 'invite-required' || joinedSyncing ? 'warning' : 'danger'} testId="join-group-error">
           {error.code === 'invite-required' ? t('network.joinGroup.inviteRequired') : error.text}
         </StateMessage>
       ) : null}
 
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="text" onClick={() => onDone({ action: 'cancelled' })}>{t('network.close')}</Button>
-        {state !== 'active' && state !== 'pending_admin_approval' ? (
+        {state !== 'active' && state !== 'pending_admin_approval' && !joinedSyncing ? (
           <Button variant="contained" disabled={pending || loadingDoc} onClick={() => void join()} data-testid="join-group-submit">
             {t(pending ? 'network.joinGroup.joining' : policy === 'request_and_approve' && !info?.invite ? 'network.joinGroup.request' : 'network.joinGroup.join')}
           </Button>

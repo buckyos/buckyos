@@ -218,7 +218,7 @@ entityInfoResultSchema = { action: 'message', person } | { action: 'cancelled' }
 
 AddFriend 的结果如实反映投递（TODO §3.6）：`friend_state = friend` → `friends`（本 Zone 显示“同一个 Zone，直接成为好友”）；`outgoing_pending` 且 `delivery.state` 为 `delivered`（或缺省）→ `request_pending`“等待对方确认”，`pending` → `request_queued`“等待送达”，`failed` → `request_failed` + 复制分享链接；lookup 已判定 `unreachable` 时不发送，显示原因与复制分享链接。“分享链接”目前复制本人 DID（`NetworkBackend.shareText()`）。
 
-JoinGroup：`contact.lookup{kinds:['group']}` 解析输入（含邀请 token）→ `group.get_doc` 补资料 → `group.request_join{group_did, invite?}` → `active` / `pending_admin_approval` / `invite-required`。他 Zone 托管的群（`group.hosted_here = false`）同样可以加入：本 Zone 把 `get_doc` 和 `request_join` 转给群宿主，结果按宿主的加入策略；查找结果的 `relation.group_state` 来自本 Zone 的 Joined Group 登记和收到的邀请（#760）。
+JoinGroup：`contact.lookup{kinds:['group']}` 解析输入（含邀请 token）→ `group.get_doc` 补资料 → `group.request_join{group_did, invite?}` → `active` / `pending_admin_approval` / `invite-required`。`active` 且 `sync_pending = true` 时不显示“已加入”，以提示语气显示 `group-join-sync-pending`（已加入、本 Zone 仍在同步），并收起加入按钮。他 Zone 托管的群（`group.hosted_here = false`）同样可以加入：本 Zone 把 `get_doc` 和 `request_join` 转给群宿主，结果按宿主的加入策略；查找结果的 `relation.group_state` 来自本 Zone 的 Joined Group 登记和收到的邀请（#760）。
 
 ## 8. 组件 API
 
