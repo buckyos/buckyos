@@ -1266,6 +1266,14 @@ async fn requests_hide_their_secrets_when_printed() {
     ));
     texts.push(format!(
         "{:?}",
+        SignSnOwnerLoginReq {
+            mnemonic_words: MNEMONIC.split(' ').map(ToString::to_string).collect(),
+            name: "alice".to_string(),
+            pwd_hash: "admin-hash".to_string(),
+        }
+    ));
+    texts.push(format!(
+        "{:?}",
         DeviceKeyPair {
             public_key: json!({}),
             private_key: request.device_private_key.clone(),
@@ -1328,4 +1336,67 @@ async fn the_owner_document_is_loaded_by_name() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("[active:owner_not_found]"), "{error}");
+}
+
+#[tokio::test]
+async fn the_recovery_phrase_signs_the_sn_sign_in_that_sets_the_new_password() {
+    let rig = Rig::new().await;
+    let words = MNEMONIC.split(' ').map(ToString::to_string).collect::<Vec<_>>();
+    let before = buckyos_get_unix_timestamp();
+    let signed = rig
+        .server
+        .sign_sn_owner_login(SignSnOwnerLoginReq {
+            mnemonic_words: words.clone(),
+            name: " Alice".to_string(),
+            pwd_hash: "new-hash".to_string(),
+        })
+        .await
+        .unwrap();
+    let jwt = signed["owner_authorization"].as_str().unwrap();
+    let owner = owner_of_alice();
+    let header = jsonwebtoken::decode_header(jwt).unwrap();
+    assert_eq!(header.alg, Algorithm::EdDSA);
+    let owner_value = serde_json::to_value(&owner).unwrap();
+    assert_eq!(
+        header.kid.as_deref(),
+        owner_value["authentication"][0].as_str()
+    );
+    let claims =
+        decode_json_from_jwt_with_default_pk(jwt, &owner.get_default_key().unwrap()).unwrap();
+    assert_eq!(claims["sub"], "did:bns:alice");
+    assert_eq!(claims["aud"], "sn");
+    assert_eq!(claims["operation"], "auth.owner_login");
+    assert_eq!(claims["name"], "alice");
+    assert_eq!(
+        claims["pwd_hash_sha256"],
+        hex::encode(Sha256::digest(b"new-hash"))
+    );
+    assert_eq!(claims["jti"].as_str().unwrap().len(), 32);
+    let iat = claims["iat"].as_u64().unwrap();
+    assert!(iat >= before && iat <= buckyos_get_unix_timestamp());
+    assert_eq!(claims["exp"].as_u64().unwrap(), iat + 300);
+
+    let other = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let error = rig
+        .server
+        .sign_sn_owner_login(SignSnOwnerLoginReq {
+            mnemonic_words: other.split(' ').map(ToString::to_string).collect(),
+            name: "alice".to_string(),
+            pwd_hash: "new-hash".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("mnemonic_owner_mismatch"), "{error}");
+
+    std::fs::write(rig.root.path().join("etc/node_identity.json"), "{}").unwrap();
+    let error = rig
+        .server
+        .sign_sn_owner_login(SignSnOwnerLoginReq {
+            mnemonic_words: words,
+            name: "alice".to_string(),
+            pwd_hash: "new-hash".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already_activated"), "{error}");
 }

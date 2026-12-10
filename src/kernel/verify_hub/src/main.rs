@@ -36,6 +36,10 @@ use federation::{
 // Session token: short-lived, used for API requests
 const SUDO_SESSION_TOKEN_EXPIRE_SECONDS: u64 = 3 * 60;
 const SUDO_SESSION_TOKEN_MAX_EXPIRE_SECONDS: u64 = 30 * 60;
+/// An owner-signed sudo statement lives at most this long (`exp - iat`).
+const OWNER_SUDO_STATEMENT_MAX_TTL_SECONDS: u64 = 5 * 60;
+const OWNER_SUDO_STATEMENT_LEEWAY_SECONDS: u64 = 30;
+const OWNER_SUDO_PURPOSE: &str = "sudo";
 const MAX_LOGIN_NONCE_AGE_SECONDS: u64 = 3600 * 8; // 8 hours
 const FAMILY_GC_INTERVAL_SECONDS: u64 = 60;
 /// Resolving the canonical zone and exchanging the code; a slower peer reads
@@ -193,6 +197,25 @@ fn login_assertion_denied(detail: &str) -> RPCErrors {
         .at(VERIFY_HUB_UNIQUE_ID, "login_by_jwt")
         .with_detail(detail)
         .into_rpc_error()
+}
+
+fn owner_sudo_denied(detail: &str) -> RPCErrors {
+    AccessDenial::new(DenyReason::CredentialState)
+        .at(VERIFY_HUB_UNIQUE_ID, "sudo_by_jwt")
+        .with_detail(detail)
+        .into_rpc_error()
+}
+
+/// Claims of an owner-signed sudo statement (`sudo_by_jwt`).
+#[derive(serde::Deserialize)]
+struct OwnerSudoStatement {
+    sub: String,
+    appid: String,
+    purpose: String,
+    zone: String,
+    jti: String,
+    iat: u64,
+    exp: u64,
 }
 
 fn family_invalidated() -> RPCErrors {
@@ -1447,6 +1470,11 @@ impl VerifyHubApiHandler for VerifyHubServer {
             .jti
             .clone()
             .ok_or(RPCErrors::ReasonError("Missing jti".to_string()))?;
+        if rpc_session_token.extra.get("purpose").and_then(Value::as_str)
+            == Some(OWNER_SUDO_PURPOSE)
+        {
+            return Err(login_assertion_denied("login_assertion_is_sudo_statement"));
+        }
         if rpc_session_token.extra.contains_key(TOKEN_USE_CLAIM)
             || rpc_session_token
                 .extra
@@ -1770,6 +1798,87 @@ impl VerifyHubApiHandler for VerifyHubServer {
 
         mark_used(nonce_key.as_str(), exp).await;
         info!("Sudo session token issued for session: {}", nonce_key);
+
+        Ok(SudoByPasswordResponse {
+            session_token: session_token.to_string(),
+        })
+    }
+
+    async fn handle_sudo_by_jwt(
+        &self,
+        jwt: &str,
+        target: &AuthTarget,
+        aud: Option<String>,
+        expires_in_secs: Option<u64>,
+    ) -> Result<SudoByPasswordResponse> {
+        self.gc().await;
+        let (claims, issuer_kind) = verify_trusted_jwt(jwt).await.map_err(|error| {
+            match AccessDenial::from_rpc_error(&error).and_then(|denial| denial.detail) {
+                Some(detail) if detail == "login_assertion_expired" => {
+                    owner_sudo_denied("owner_sudo_expired")
+                }
+                Some(_) => owner_sudo_denied("owner_sudo_signature_invalid"),
+                None => error,
+            }
+        })?;
+        if issuer_kind != TrustedIssuerKind::Root {
+            return Err(owner_sudo_denied("owner_sudo_signature_invalid"));
+        }
+        let statement: OwnerSudoStatement = serde_json::from_value(claims)
+            .map_err(|_| owner_sudo_denied("owner_sudo_invalid"))?;
+        let now = buckyos_get_unix_timestamp();
+        if statement.purpose != OWNER_SUDO_PURPOSE
+            || statement.jti.trim().is_empty()
+            || statement.exp < statement.iat
+            || statement.exp - statement.iat > OWNER_SUDO_STATEMENT_MAX_TTL_SECONDS
+            || statement.iat > now + OWNER_SUDO_STATEMENT_LEEWAY_SECONDS
+            || statement.appid != target.appid_claim()
+        {
+            return Err(owner_sudo_denied("owner_sudo_invalid"));
+        }
+        if statement.zone != self.state.zone.zone_did().await?.to_string() {
+            return Err(owner_sudo_denied("owner_sudo_other_zone"));
+        }
+        let owner = self
+            .state
+            .zone
+            .zone_owner_user_id()
+            .await?
+            .ok_or_else(|| owner_sudo_denied("owner_sudo_not_owner"))?;
+        if statement.sub != owner {
+            return Err(owner_sudo_denied("owner_sudo_not_owner"));
+        }
+        let replay_key = format!("owner_sudo:{}:{}", statement.sub, statement.jti);
+        if is_used(replay_key.as_str()).await {
+            return Err(owner_sudo_denied("owner_sudo_used"));
+        }
+
+        let user_settings = self.active_account(&statement.sub).await?;
+        if SessionCeiling::for_user_type(user_settings.user_type).restricted {
+            return Err(AccessDenial::new(DenyReason::SessionKindNotAllowed)
+                .with_detail("sudo")
+                .into_rpc_error());
+        }
+        let target = self
+            .resolve_user_auth_target(&statement.sub, target)
+            .await?;
+        let session = SessionSubject {
+            subject: statement.sub.clone(),
+            principal_kind: SessionPrincipalKind::User,
+            target,
+            session_id: rand::thread_rng().gen(),
+            claims: FamilyClaims::account(AuthMethod::Assertion, user_settings.user_type),
+        };
+        mark_used(
+            replay_key.as_str(),
+            statement.exp + OWNER_SUDO_STATEMENT_LEEWAY_SECONDS,
+        )
+        .await;
+        let exp = now + sudo_session_expire_seconds(expires_in_secs);
+        let jti = rand::thread_rng().gen::<u64>().to_string();
+        let session_token =
+            sign_session_token(&session, TokenUse::Session, &jti, exp, aud, true).await?;
+        info!("Owner-signed sudo session token issued for {}", statement.sub);
 
         Ok(SudoByPasswordResponse {
             session_token: session_token.to_string(),

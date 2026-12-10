@@ -99,6 +99,8 @@ export interface LocalUserEntity extends EntityBase {
   credentialStatus: CredentialStatus
   /** The account may change its password now (allowed and active). */
   canChangePassword: boolean
+  /** The Zone owner: only the owner changes this account's password. */
+  isZoneOwner: boolean
   /** Effective permissions and the per-account overrides behind them (null = type default). */
   passwordChangeAllowed: boolean
   passwordChangeOverride: boolean | null

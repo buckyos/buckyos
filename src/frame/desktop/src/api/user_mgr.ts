@@ -112,6 +112,8 @@ export interface UserInfo {
 export interface UsersListResponse {
   total: number
   users: UserInfo[]
+  /** `system/zone_owner_user_id`; only the owner changes the owner's password. */
+  zone_owner?: string | null
 }
 
 /** Full user detail as returned by `user.get`. */
@@ -775,7 +777,7 @@ export const deleteUser = async (
 ): Promise<{ data: UserStateChangeResponse | null; error: unknown }> =>
   callControlPanel<UserStateChangeResponse>('user.delete', { user_id: userId }, options)
 
-/** Change a user's password hash. Allowed for self or admin; User and Admin accounts need a sudo session. */
+/** Change a user's password hash. Allowed for self or admin (never the Zone owner's); User and Admin accounts need a sudo session. */
 export const changeUserPassword = async (input: {
   userId?: string
   newPasswordHash: string

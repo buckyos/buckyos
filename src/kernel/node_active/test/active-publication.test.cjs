@@ -13,7 +13,16 @@ const ownerDocument = {
 
 async function setup() {
   const calls = [];
-  const state = { failCommit: null, walletPrompts: 0, logins: 0, refreshes: 0, loginError: null };
+  const state = {
+    failCommit: null,
+    walletPrompts: 0,
+    walletBatches: [],
+    logins: 0,
+    refreshes: 0,
+    loginError: null,
+    ownerLoginError: null,
+    expiredRefresh: "expired",
+  };
   const answers = {
     prepare_active_documents: (request) => ({
       owner_document: request.owner_document,
@@ -36,6 +45,7 @@ async function setup() {
     },
     derive_web_owner_material: () => ({ mnemonic_words: ["w"], owner_public_jwk: jwk, evm_address: "0x1" }),
     load_owner_document: () => ({ owner_document: ownerDocument }),
+    sign_sn_owner_login: () => ({ owner_authorization: "node-signed" }),
   };
   class SnClient {
     constructor(url, token) {
@@ -43,8 +53,14 @@ async function setup() {
     }
     async refresh(token) {
       state.refreshes++;
-      if (token === "expired") throw new Error("expired");
+      calls.push({ method: "auth.refresh", request: token });
+      if (token === state.expiredRefresh) throw new Error("expired");
       return { code: 0, access_token: "refreshed" };
+    }
+    async ownerLogin(request) {
+      calls.push({ method: "auth.owner_login", request });
+      if (state.ownerLoginError) throw state.ownerLoginError;
+      return { code: 0, access_token: "owner-access", refresh_token: "owner-refresh" };
     }
     async login(request) {
       state.logins++;
@@ -69,11 +85,19 @@ async function setup() {
           hashPassword: async (name, password) => `hash:${name}:${password}`,
           walletSignWithActiveDid: async (payloads) => {
             state.walletPrompts++;
+            state.walletBatches.push(plain(payloads));
             return { signatures: payloads.map((_, index) => `sig-${index}`), pwd_hash: "wallet-hash" };
           },
         },
         namelib: {},
-        sn: { SnClient },
+        sn: {
+          SnClient,
+          buildSnOwnerLoginClaims: async ({ name, pwdHash }) => ({
+            operation: "auth.owner_login",
+            name,
+            ...(pwdHash ? { pwd_hash_sha256: `sha256:${pwdHash}` } : {}),
+          }),
+        },
       },
     },
   });
@@ -224,18 +248,64 @@ test("a retry sends the same signed documents; changed settings are signed again
   assert.equal(methods().filter((method) => method === "sign_web_active_documents").length, 3);
 });
 
-test("a wallet signs twice for an activation and not again for its retry", async () => {
-  const { api, data, state } = await setup();
+const walletData = (data) =>
   Object.assign(data, { is_wallet_runtime: true, web_owner_material: null, admin_password_hash: "", sn_refresh_token: "r" });
+
+test("a wallet signs twice for an activation and not again for its retry", async () => {
+  const { api, data, state, calls, methods } = await setup();
+  walletData(data);
   const memo = { current: null };
   state.failCommit = "x";
   await assert.rejects(api.activateNode(data, memo));
   await assert.rejects(api.activateNode(data, memo));
   assert.equal(state.walletPrompts, 2);
+  // The second prompt carries the SN sign-in that sets SN's password to the wallet's.
+  assert.equal(state.walletBatches[1].length, 2);
+  assert.deepEqual(state.walletBatches[1][1], {
+    operation: "auth.owner_login",
+    name: "alice",
+    pwd_hash_sha256: "sha256:wallet-hash",
+  });
+  const logins = calls.filter(({ method }) => method === "auth.owner_login");
+  assert.equal(logins.length, 1);
+  assert.deepEqual(plain(logins[0].request), { name: "alice", owner_authorization: "sig-1", pwd_hash: "wallet-hash" });
+  assert.equal(methods().includes("auth.login"), false);
+  // The retry refreshes the session the sign-in opened; the wizard's own refresh token is not used.
+  assert.deepEqual(calls.filter(({ method }) => method === "auth.refresh").map(({ request }) => request), ["owner-refresh"]);
+  const commits = calls.filter(({ method }) => method === "commit_active");
+  assert.equal(commits[0].request.sn.access_token, "owner-access");
+  assert.equal(commits[1].request.sn.access_token, "refreshed");
+  assert.equal(commits[1].request.system_settings.admin_password_hash, "wallet-hash");
+});
+
+test("a wallet retry whose SN session is gone signs again", async () => {
+  const { api, data, state, calls } = await setup();
+  walletData(data);
+  const memo = { current: null };
+  state.failCommit = "x";
+  await assert.rejects(api.activateNode(data, memo));
+  state.expiredRefresh = "owner-refresh";
+  state.failCommit = null;
+  await api.activateNode(data, memo);
+  assert.equal(state.walletPrompts, 4);
+  assert.equal(calls.filter(({ method }) => method === "auth.owner_login").length, 2);
+});
+
+test("a spent SN sign-in is not sent twice", async () => {
+  const { api, data, state, calls } = await setup();
+  walletData(data);
+  const memo = { current: null };
+  state.ownerLoginError = new Error("[SN:1031:owner_authorization_failed] owner authorization has already been used");
+  await assert.rejects(api.activateNode(data, memo), /owner_authorization_failed/);
+  state.ownerLoginError = null;
+  await api.activateNode(data, memo);
+  const authorizations = calls.filter(({ method }) => method === "auth.owner_login").map(({ request }) => request.owner_authorization);
+  assert.equal(authorizations.length, 2);
+  assert.equal(state.walletPrompts, 4);
 });
 
 test("the SN session is reused, then refreshed, and never opens the wallet", async () => {
-  const { api, data, state } = await setup();
+  const { api, data, state, calls } = await setup();
   assert.equal((await api.ensureSnSession(data)).sn_access_token, "session");
   assert.equal(state.refreshes + state.logins, 0);
   data.sn_access_token_at = null;
@@ -246,20 +316,37 @@ test("the SN session is reused, then refreshed, and never opens the wallet", asy
   data.is_wallet_runtime = true;
   assert.equal(await api.ensureSnSession(data), null);
   assert.equal(state.walletPrompts, 0);
-  const session = await api.authorizeWalletDomainSession(data, "home.example.com");
-  assert.equal(session.sn_refresh_token, "login-refresh");
+  const session = await api.authorizeWalletDomainSession(data);
+  assert.equal(session.sn_refresh_token, "owner-refresh");
   assert.equal(state.walletPrompts, 1);
+  // The domain step's sign-in leaves the SN password alone.
+  assert.deepEqual(state.walletBatches[0], [{ operation: "auth.owner_login", name: "alice" }]);
+  assert.deepEqual(plain(calls.at(-1)), {
+    method: "auth.owner_login",
+    request: { name: "alice", owner_authorization: "sig-0" },
+  });
 });
 
-test("restoring an identity needs the password, the phrase and the owner key on BNS to agree", async () => {
+test("restoring an identity: the phrase proves the owner key, signs the SN sign-in and sets the password", async () => {
   const { api, calls, state, methods } = await setup();
   const restored = await api.restoreWebOwner({ name: "alice", password: "pw", mnemonicWords: ["w"] });
-  assert.deepEqual(methods(), ["derive_web_owner_material", "auth.login", "load_owner_document"]);
-  assert.equal(calls[1].request.pwd_hash, "hash:alice:pw");
+  assert.deepEqual(methods(), [
+    "derive_web_owner_material",
+    "load_owner_document",
+    "sign_sn_owner_login",
+    "auth.owner_login",
+  ]);
+  assert.deepEqual(plain(calls[2].request), { mnemonic_words: ["w"], name: "alice", pwd_hash: "hash:alice:pw" });
+  assert.deepEqual(plain(calls[3].request), { name: "alice", owner_authorization: "node-signed", pwd_hash: "hash:alice:pw" });
+  assert.equal(restored.pwdHash, "hash:alice:pw");
   assert.equal(restored.ownerDocument.name, "alice");
-  assert.equal(restored.refreshToken, "login-refresh");
-  state.loginError = new Error("[SN:1005:invalid_password] invalid password");
-  await assert.rejects(api.restoreWebOwner({ name: "alice", password: "no", mnemonicWords: ["w"] }), /invalid_password/);
+  assert.equal(restored.refreshToken, "owner-refresh");
+  assert.equal(state.logins, 0);
+  state.ownerLoginError = new Error("[SN:1031:owner_authorization_failed] owner authorization failed");
+  await assert.rejects(
+    api.restoreWebOwner({ name: "alice", password: "pw", mnemonicWords: ["w"] }),
+    /owner_authorization_failed/,
+  );
 });
 
 test("a phrase that belongs to another key is refused", async () => {
@@ -270,6 +357,7 @@ test("a phrase that belongs to another key is refused", async () => {
       ctx.api.restoreWebOwner({ name: "alice", password: "pw", mnemonicWords: ["w"] }),
       /\[active:mnemonic_owner_mismatch\]/,
     );
+    assert.equal(ctx.methods().includes("sign_sn_owner_login"), false);
   } finally {
     ownerDocument.verificationMethod[0] = { publicKeyJwk: jwk };
   }

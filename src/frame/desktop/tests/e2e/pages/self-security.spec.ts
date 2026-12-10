@@ -114,6 +114,52 @@ test('change password: the current password is checked first, the new one is ent
   await page.screenshot({ path: testInfo.outputPath('self-password-changed.png') })
 })
 
+async function openLocalUser(page: Page, userId: string) {
+  await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'en'))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/?scenario=normal')
+  await page.getByTestId('desktop-taskbar-avatar').hover()
+  await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Manage account' }).click()
+  const win = page.getByTestId('window-users-agents')
+  await win.locator(`[data-entity-id="${userId}"]`).click()
+  await expect(win.getByTestId('local-user-delete')).toBeVisible()
+  return win
+}
+
+test('an administrator resets another account\'s password with their own password, never the owner\'s', async ({ page }, testInfo) => {
+  await seedMock(page, { zone_users: ZONE_USERS, zone_owner: 'alice' })
+  await recordControlPanel(page)
+  const sudo = await stubVerifyHub(page, 1)
+  const win = await openLocalUser(page, 'bob')
+  await win.getByTestId('local-user-password-reset').click()
+  const dialog = page.getByTestId('local-user-password-dialog')
+  await expect(page.getByRole('dialog', { name: 'Reset password for Bob' })).toBeVisible()
+  await expect(dialog.getByLabel('Your password')).toBeVisible()
+  await dialog.getByTestId('local-user-password-current').fill('admin-password')
+  await dialog.getByTestId('local-user-password-new').fill('bob-new-password')
+  await dialog.getByTestId('local-user-password-again').fill('bob-new-password')
+  await dialog.getByTestId('local-user-password-submit').click()
+  await expect(dialog.getByTestId('local-user-password-error')).toHaveText('Incorrect password. Please try again.')
+  await dialog.getByTestId('local-user-password-current').fill('admin-password')
+  await dialog.getByTestId('local-user-password-submit').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(win.getByTestId('local-user-password-reset-done')).toContainText('Give Bob the new password')
+  expect(sudo[1]).toMatchObject({ username: 'alice', aud: 'system-config', target: { kind: 'system', service_id: 'control-panel' } })
+  const calls = await page.evaluate(() => window.__cpCalls.filter((call) => call.method === 'user.change_password'))
+  expect(calls).toHaveLength(1)
+  expect(calls[0].params.user_id).toBe('bob')
+  expect(calls[0].params.new_password_hash).toMatch(/^[A-Za-z0-9+/]{43}=$/)
+  await page.screenshot({ path: testInfo.outputPath('admin-password-reset.png') })
+})
+
+test('the Zone owner\'s account has no Reset password button for another administrator', async ({ page }) => {
+  await seedMock(page, { zone_users: { ...ZONE_USERS, bob: { user_type: 'admin' } }, zone_owner: 'bob' })
+  const win = await openLocalUser(page, 'bob')
+  await expect(win.getByTestId('local-user-password-reset')).toHaveCount(0)
+  await win.locator('[data-entity-id="dave"]').click()
+  await expect(win.getByTestId('local-user-password-reset')).toBeVisible()
+})
+
 test('an account an administrator keeps from changing its password has no Change button', async ({ page }) => {
   await seedMock(page, { zone_users: { ...ZONE_USERS, alice: { user_type: 'admin', allow_password_change: false } } })
   const win = await openSelf(page)

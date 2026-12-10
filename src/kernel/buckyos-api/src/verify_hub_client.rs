@@ -280,6 +280,47 @@ pub struct SudoByPasswordResponse {
     pub session_token: String,
 }
 
+/// Sudo from a short-lived, one-shot owner-key statement (`iss = "root"`,
+/// `purpose = "sudo"`); see verify-hub `handle_sudo_by_jwt` for the claims.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SudoByJwtRequest {
+    pub jwt: String,
+    pub target: AuthTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_secs: Option<u64>,
+}
+
+impl SudoByJwtRequest {
+    pub fn new(
+        jwt: String,
+        target: AuthTarget,
+        aud: Option<String>,
+        expires_in_secs: Option<u64>,
+    ) -> Self {
+        Self {
+            jwt,
+            target,
+            aud,
+            expires_in_secs,
+        }
+    }
+
+    pub fn to_json(&self) -> Result<Value> {
+        serde_json::to_value(self).map_err(|error| {
+            RPCErrors::ReasonError(format!("Failed to serialize SudoByJwtRequest: {error}"))
+        })
+    }
+
+    pub fn from_json(value: Value) -> Result<Self> {
+        serde_json::from_value(value).map_err(|error| {
+            RPCErrors::ParseRequestError(format!("Failed to parse SudoByJwtRequest: {error}"))
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyTokenRequest {
@@ -684,6 +725,31 @@ impl VerifyHubClient {
         }
     }
 
+    pub async fn sudo_by_jwt(
+        &self,
+        jwt: &str,
+        target: AuthTarget,
+        aud: Option<String>,
+        expires_in_secs: Option<u64>,
+    ) -> Result<SudoByPasswordResponse> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_sudo_by_jwt(jwt, &target, aud, expires_in_secs)
+                    .await
+            }
+            Self::KRPC(client) => {
+                client.reset_session_token().await;
+                let params =
+                    SudoByJwtRequest::new(jwt.to_string(), target, aud, expires_in_secs)
+                        .to_json()?;
+                let result = client.call("sudo_by_jwt", params).await?;
+                serde_json::from_value(result)
+                    .map_err(|e| RPCErrors::ParserResponseError(e.to_string()))
+            }
+        }
+    }
+
     pub async fn delegate_user_session(
         &self,
         source_session_token: &str,
@@ -880,6 +946,16 @@ pub trait VerifyHubApiHandler: Send + Sync {
         expires_in_secs: Option<u64>,
     ) -> Result<SudoByPasswordResponse>;
 
+    async fn handle_sudo_by_jwt(
+        &self,
+        _jwt: &str,
+        _target: &AuthTarget,
+        _aud: Option<String>,
+        _expires_in_secs: Option<u64>,
+    ) -> Result<SudoByPasswordResponse> {
+        Err(RPCErrors::UnknownMethod("sudo_by_jwt".to_string()))
+    }
+
     async fn handle_delegate_user_session(
         &self,
         caller_token: Option<&str>,
@@ -1042,6 +1118,22 @@ impl<T: VerifyHubApiHandler> RPCHandler for VerifyHubRpcHandler<T> {
                         &request.target,
                         request.aud,
                         login_nonce,
+                        request.expires_in_secs,
+                    )
+                    .await?;
+                RPCResult::Success(
+                    serde_json::to_value(result)
+                        .map_err(|e| RPCErrors::ParserResponseError(e.to_string()))?,
+                )
+            }
+            "sudo_by_jwt" => {
+                let request = SudoByJwtRequest::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_sudo_by_jwt(
+                        &request.jwt,
+                        &request.target,
+                        request.aud,
                         request.expires_in_secs,
                     )
                     .await?;
@@ -1331,6 +1423,7 @@ mod tests {
         login_jwt: Option<(String, AuthTarget)>,
         login_password: Option<(String, String, AuthTarget, u64)>,
         sudo_password: Option<(String, String, AuthTarget, Option<String>, u64, Option<u64>)>,
+        sudo_jwt: Option<(String, AuthTarget, Option<String>, Option<u64>)>,
         verify_token: Option<(String, Option<AuthTarget>)>,
         refresh_token: Option<String>,
         logout: Option<String>,
@@ -1400,6 +1493,20 @@ mod tests {
             ));
             Ok(SudoByPasswordResponse {
                 session_token: "sudo-session-1".to_string(),
+            })
+        }
+
+        async fn handle_sudo_by_jwt(
+            &self,
+            jwt: &str,
+            target: &AuthTarget,
+            aud: Option<String>,
+            expires_in_secs: Option<u64>,
+        ) -> Result<SudoByPasswordResponse> {
+            self.calls.lock().unwrap().sudo_jwt =
+                Some((jwt.to_string(), target.clone(), aud, expires_in_secs));
+            Ok(SudoByPasswordResponse {
+                session_token: "sudo-jwt-session-1".to_string(),
             })
         }
 
@@ -1588,6 +1695,37 @@ mod tests {
             }
             _ => panic!("Expected success response"),
         }
+
+        let sudo_jwt_req = RPCRequest {
+            method: "sudo_by_jwt".to_string(),
+            params: json!({
+                "jwt": "owner-statement",
+                "target": {"kind": "system", "service_id": "control-panel"},
+                "expires_in_secs": 120
+            }),
+            seq: 11,
+            token: None,
+            trace_id: None,
+        };
+        let sudo_jwt_resp = rpc_handler.handle_rpc_call(sudo_jwt_req, ip).await.unwrap();
+        match sudo_jwt_resp.result {
+            RPCResult::Success(value) => {
+                let value: SudoByPasswordResponse = serde_json::from_value(value).unwrap();
+                assert_eq!(value.session_token, "sudo-jwt-session-1");
+            }
+            _ => panic!("Expected success response"),
+        }
+        let (jwt, target, aud, expires_in_secs) = calls.lock().unwrap().sudo_jwt.clone().unwrap();
+        assert_eq!(jwt, "owner-statement");
+        assert_eq!(target, AuthTarget::system("control-panel".parse().unwrap()));
+        assert_eq!(aud, None);
+        assert_eq!(expires_in_secs, Some(120));
+        assert!(SudoByJwtRequest::from_json(json!({
+            "jwt": "owner-statement",
+            "target": {"kind": "system", "service_id": "control-panel"},
+            "password": "smuggled"
+        }))
+        .is_err());
 
         let logout_req = RPCRequest {
             method: "logout".to_string(),

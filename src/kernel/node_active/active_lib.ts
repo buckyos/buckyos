@@ -201,19 +201,27 @@ async function loadOwnerDocument(ownerName: string): Promise<BuckyOSOwnerDocumen
   return result.owner_document;
 }
 
-/** "I already registered": the password proves the SN account, the recovery phrase the owner key on BNS. */
+/**
+ * "I already registered": the recovery phrase proves the owner key on BNS and signs the SN
+ * sign-in, which sets the SN password to the one entered here (a forgotten one is replaced).
+ */
 export async function restoreWebOwner(params: {
   name: string;
   password: string;
   mnemonicWords: string[];
 }) {
   const material = await deriveWebOwnerMaterial(params.mnemonicWords);
-  const pwdHash = await buckyos.hashPassword(params.name, params.password);
-  const session = await loginForSession(params.name, pwdHash);
   const ownerDocument = await loadOwnerDocument(params.name);
   if (!sameJwk(ownerDocument.verificationMethod?.[0]?.publicKeyJwk, material.owner_public_jwk)) {
     throw new ActiveError("mnemonic_owner_mismatch");
   }
+  const pwdHash = await buckyos.hashPassword(params.name, params.password);
+  const { owner_authorization } = (await activeRpc().call("sign_sn_owner_login", {
+    mnemonic_words: material.mnemonic_words,
+    name: params.name,
+    pwd_hash: pwdHash,
+  })) as { owner_authorization: string };
+  const session = await ownerLoginForSession(params.name, owner_authorization, pwdHash);
   return {
     material,
     pwdHash,
@@ -444,6 +452,19 @@ async function loginForSession(name: string, pwdHash: string) {
   return result;
 }
 
+/** `auth.owner_login`: the owner key's one-shot statement; with `pwdHash`, SN takes it as the password. */
+async function ownerLoginForSession(name: string, authorization: string, pwdHash?: string) {
+  const result = await new sn.SnClient(SN_API_URL).ownerLogin({
+    name,
+    owner_authorization: authorization,
+    ...(pwdHash ? { pwd_hash: pwdHash } : {}),
+  });
+  if (result.code !== 0 || !result.access_token) {
+    throw new Error("SN owner sign-in failed");
+  }
+  return result;
+}
+
 export async function acquireSnAccessToken(
   data: ActiveWizzardData,
   pwdHash?: string | null,
@@ -479,30 +500,15 @@ async function walletSign(payloads: Record<string, unknown>[]): Promise<WalletSi
   };
 }
 
-function randomNonce(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
-}
-
-export async function authorizeWalletDomainSession(
-  data: ActiveWizzardData,
-  domain: string,
-): Promise<SnSession> {
+/** The domain step's SN session: the wallet signs an SN sign-in that leaves the password alone. */
+export async function authorizeWalletDomainSession(data: ActiveWizzardData): Promise<SnSession> {
   if (!data.owner_document || !data.sn_user_name) throw new Error("Wallet owner is incomplete");
-  const authorization = await walletSign([
-    {
-      type: "buckyos.node_active.domain_bind",
-      domain,
-      owner_did: data.owner_document.id,
-      iat: Math.floor(Date.now() / 1000),
-      nonce: randomNonce(),
-    },
-  ]);
-  if (authorization.signatures.length !== 1 || !authorization.pwdHash) {
+  const claims = await sn.buildSnOwnerLoginClaims({ name: data.sn_user_name });
+  const authorization = await walletSign([claims as unknown as Record<string, unknown>]);
+  if (authorization.signatures.length !== 1) {
     throw new Error("Wallet did not authorize the SN session");
   }
-  const session = await loginForSession(data.sn_user_name, authorization.pwdHash);
+  const session = await ownerLoginForSession(data.sn_user_name, authorization.signatures[0]);
   return {
     sn_access_token: session.access_token,
     sn_access_token_at: Date.now(),
@@ -567,9 +573,17 @@ async function prepareDocuments(data: ActiveWizzardData): Promise<PreparedActive
   })) as PreparedActiveDocuments;
 }
 
-async function signWalletDocuments(prepared: PreparedActiveDocuments): Promise<{
+/**
+ * Two wallet prompts: the documents the ZoneDocument embeds, then the ZoneDocument with the SN
+ * sign-in that brings the SN password in line with the wallet's.
+ */
+async function signWalletDocuments(
+  prepared: PreparedActiveDocuments,
+  snUserName: string,
+): Promise<{
   signed: SignedActiveDocuments;
   pwdHash: string;
+  snAuthorization: string;
 }> {
   const first = await walletSign([
     prepared.boot_document as Record<string, unknown>,
@@ -585,15 +599,20 @@ async function signWalletDocuments(prepared: PreparedActiveDocuments): Promise<{
     device_document_jwt: first.signatures[2],
     device_mini_document_jwt: first.signatures[1],
   })) as SignedActiveDocuments["zone_document"];
-  const second = await walletSign([zoneDocument as Record<string, unknown>]);
-  if (second.signatures.length !== 1) {
-    throw new Error("Wallet did not return the ZoneDocument JWT");
+  const snClaims = await sn.buildSnOwnerLoginClaims({ name: snUserName, pwdHash: first.pwdHash });
+  const second = await walletSign([
+    zoneDocument as Record<string, unknown>,
+    snClaims as unknown as Record<string, unknown>,
+  ]);
+  if (second.signatures.length !== 2) {
+    throw new Error("Wallet did not return the ZoneDocument JWT and the SN sign-in");
   }
   if (second.pwdHash && second.pwdHash !== first.pwdHash) {
     throw new Error("Wallet returned inconsistent pwd_hash values");
   }
   return {
     pwdHash: first.pwdHash,
+    snAuthorization: second.signatures[1],
     signed: {
       boot_document: prepared.boot_document,
       boot_document_jwt: first.signatures[0],
@@ -612,25 +631,59 @@ export type SignedActivation = {
   prepared: PreparedActiveDocuments;
   signed: SignedActiveDocuments;
   adminPasswordHash: string;
+  /** Wallet: the unused SN sign-in statement (one-shot, five minutes). */
+  snAuthorization: string | null;
+  /** Wallet: the SN session the statement opened, reused by a retried commit. */
+  snRefreshToken: string | null;
 };
 
 async function signActivation(data: ActiveWizzardData, key: string): Promise<SignedActivation> {
   const prepared = await prepareDocuments(data);
   if (data.is_wallet_runtime) {
-    const { signed, pwdHash } = await signWalletDocuments(prepared);
-    return { key, prepared, signed, adminPasswordHash: pwdHash };
+    if (!data.sn_user_name) throw new Error("Wallet owner is incomplete");
+    const { signed, pwdHash, snAuthorization } = await signWalletDocuments(prepared, data.sn_user_name);
+    return {
+      key,
+      prepared,
+      signed,
+      adminPasswordHash: pwdHash,
+      snAuthorization,
+      snRefreshToken: null,
+    };
   }
   if (!data.web_owner_material) throw new Error("Web owner mnemonic is unavailable");
   const signed = (await activeRpc().call("sign_web_active_documents", {
     mnemonic_words: data.web_owner_material.mnemonic_words,
     prepared,
   })) as SignedActiveDocuments;
-  return { key, prepared, signed, adminPasswordHash: data.admin_password_hash };
+  return {
+    key,
+    prepared,
+    signed,
+    adminPasswordHash: data.admin_password_hash,
+    snAuthorization: null,
+    snRefreshToken: null,
+  };
+}
+
+/** `null`: the wallet's statement is spent and its session gone; sign again. */
+async function walletActivationAccessToken(
+  name: string,
+  activation: SignedActivation,
+): Promise<string | null> {
+  if (activation.snRefreshToken) return refreshAccessToken(activation.snRefreshToken);
+  const authorization = activation.snAuthorization;
+  if (!authorization) return null;
+  activation.snAuthorization = null;
+  const session = await ownerLoginForSession(name, authorization, activation.adminPasswordHash);
+  activation.snRefreshToken = session.refresh_token;
+  return session.access_token;
 }
 
 /**
  * Signs and commits. `memo` keeps the signed documents across a failed commit, so a retry with
- * unchanged settings sends the same bytes and does not ask the wallet again.
+ * unchanged settings sends the same bytes and does not ask the wallet again; a wallet retry
+ * refreshes the SN session its sign-in opened, and signs again only when that is gone.
  */
 export async function activateNode(
   data: ActiveWizzardData,
@@ -650,8 +703,22 @@ export async function activateNode(
     memo.current = null;
     memo.current = await signActivation(data, key);
   }
+  let accessToken: string;
+  if (data.is_wallet_runtime) {
+    const name = data.sn_user_name;
+    if (!name) throw new Error("Wallet owner is incomplete");
+    let walletToken = await walletActivationAccessToken(name, memo.current);
+    if (!walletToken) {
+      memo.current = null;
+      memo.current = await signActivation(data, key);
+      walletToken = await walletActivationAccessToken(name, memo.current);
+    }
+    if (!walletToken) throw new Error("No usable SN session");
+    accessToken = walletToken;
+  } else {
+    accessToken = await acquireSnAccessToken(data, memo.current.adminPasswordHash);
+  }
   const { prepared, signed, adminPasswordHash } = memo.current;
-  const accessToken = await acquireSnAccessToken(data, adminPasswordHash);
   const setup = deriveDomainSetup(data);
   // Sent for an account that already has its relay too: the node moves it when it is elsewhere.
   const relayRegion = regionMatters(prepared.topology.net_id) ? data.selected_region : null;

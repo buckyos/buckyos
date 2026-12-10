@@ -84,7 +84,7 @@ CP 的 `/sso_refresh` 与 `auth.current_identity` 返回 `identity`（Rust：`bu
 | 受限会话的 delegate 子会话 | 继承父会话 | 继承父会话 |
 
 - **旧会话不增权**：refresh、grace 与 delegate 的新 claims = 旧 claims ∩ 当前账号类型的上限。Limited 升级为 User 后旧会话仍受限，要获得新权限须重新登录；User 降为 Limited 后，下一次 refresh 即收窄（access 至多残留 15 分钟）。
-- sudo 只能经 `sudo_by_password`；受限会话不签发 sudo（Limited 的 `sudo_by_password` 拒绝）。
+- sudo 只能经 `sudo_by_password`，或所有者账号经 `sudo_by_jwt`（所有者私钥签的一次性声明，见 [verify-hub](verify-hub.md)「sudo 机制」）；受限会话不签发 sudo（Limited 的 `sudo_by_password` 拒绝，受限账号的 `sudo_by_jwt` 也拒绝）。
 
 ### 3.3 默认拒绝的闸口
 

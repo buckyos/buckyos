@@ -15,6 +15,7 @@ const RestoreIdentity = ({ initialName, onCancel, onRestored }: Props) => {
   const { t } = useTranslation();
   const [name, setName] = useState(initialName);
   const [password, setPassword] = useState("");
+  const [passwordConfirm, setPasswordConfirm] = useState("");
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorText | null>(null);
@@ -23,6 +24,7 @@ const RestoreIdentity = ({ initialName, onCancel, onRestored }: Props) => {
     const words = phrase.trim().toLowerCase().split(/[\s,]+/).filter(Boolean);
     const normalizedName = name.trim().toLowerCase();
     if (!normalizedName || !password) return setError({ message: t("error_restore_incomplete") });
+    if (password !== passwordConfirm) return setError({ message: t("error_password_mismatch") });
     if (words.length !== 12) return setError({ message: t("code_mnemonic_invalid") });
     setError(null);
     setBusy(true);
@@ -57,7 +59,15 @@ const RestoreIdentity = ({ initialName, onCancel, onRestored }: Props) => {
           label={t("restore_password_label")}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
-          autoComplete="current-password"
+          autoComplete="new-password"
+          helperText={t("restore_password_hint")}
+        />
+        <TextField
+          type="password"
+          label={t("confirm_password_placeholder")}
+          value={passwordConfirm}
+          onChange={(event) => setPasswordConfirm(event.target.value)}
+          autoComplete="new-password"
         />
         <TextField
           multiline

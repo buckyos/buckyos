@@ -773,7 +773,7 @@ function userList(state: MockState, includeDeleted = false) {
         can_edit_contacts: effective.allow_contact_edit && (user.state ?? 'active') === 'active',
       }
     })
-  return { total: users.length, users }
+  return { total: users.length, users, zone_owner: state.zone_owner }
 }
 
 function optionParam(params: Record<string, unknown>, key: string): boolean | null | undefined {
@@ -1984,8 +1984,10 @@ function handle(state: MockState, method: string, params: Record<string, unknown
     case 'user.change_password': {
       stringParam(params, 'new_password_hash')
       const userId = typeof params.user_id === 'string' ? params.user_id.toLowerCase() : state.account.user_id
-      if (userId !== state.account.user_id) requireAdmin(state)
-      else if (!effectiveOptions({ ...state.zone_users[userId], user_type: state.account.user_type }).allow_password_change) {
+      if (userId !== state.account.user_id) {
+        if (userId === state.zone_owner) throw new MockRpcError("only the Zone owner changes the owner's password")
+        requireAdmin(state)
+      } else if (!effectiveOptions({ ...state.zone_users[userId], user_type: state.account.user_type }).allow_password_change) {
         throw new MockRpcError('This account is not allowed to change its password')
       }
       return { ok: true, user_id: userId }

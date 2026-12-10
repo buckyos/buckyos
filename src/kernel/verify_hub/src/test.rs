@@ -20,6 +20,7 @@ fn app_target(app_instance_id: &str) -> AuthTarget {
 #[derive(Default)]
 struct DirectoryData {
     zone_did: Option<DID>,
+    zone_owner: Option<String>,
     users: HashMap<String, UserSettings>,
     docs: HashMap<String, UserDoc>,
     invites: HashMap<String, ExclusiveInvite>,
@@ -126,6 +127,10 @@ impl ZoneDirectory for MemoryDirectory {
 
     async fn user_doc(&self, user_id: &str) -> Result<Option<UserDoc>> {
         Ok(self.data().docs.get(user_id).cloned())
+    }
+
+    async fn zone_owner_user_id(&self) -> Result<Option<String>> {
+        Ok(self.data().zone_owner.clone())
     }
 
     async fn list_users(&self) -> Result<Vec<String>> {
@@ -3275,4 +3280,187 @@ async fn cross_zone_logins_follow_the_shared_custody_table() {
         };
         assert_eq!(outcome, case.outcome, "{} for {}", case.device, case.principal);
     }
+}
+
+fn owner_sudo_statement(
+    private_key: &EncodingKey,
+    sub: &str,
+    mutate: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> String {
+    let now = buckyos_get_unix_timestamp();
+    let mut claims = json!({
+        "iss": "root",
+        "sub": sub,
+        "appid": "control-panel",
+        "purpose": "sudo",
+        "zone": "did:bns:testzone",
+        "jti": rand::thread_rng().gen::<u64>().to_string(),
+        "iat": now,
+        "exp": now + 300,
+    });
+    mutate(claims.as_object_mut().unwrap());
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(Algorithm::EdDSA),
+        &claims,
+        private_key,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn owner_signed_statement_grants_sudo_to_the_zone_owner_only() {
+    let private_key = setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let target = system_target("control-panel");
+    let owner = unique_user("owner");
+    let admin = unique_user("admin");
+    zone.add_user(&owner, UserType::Admin, Some("forgotten"));
+    zone.add_user(&admin, UserType::Admin, Some("stored-admin"));
+    zone.data().zone_owner = Some(owner.clone());
+
+    let statement = owner_sudo_statement(&private_key, &owner, |_| {});
+    let sudo = hub
+        .handle_sudo_by_jwt(&statement, &target, None, None)
+        .await
+        .unwrap();
+    let token = decoded(&sudo.session_token);
+    assert!(token.sudo);
+    assert_eq!(token.sub.as_deref(), Some(owner.as_str()));
+    assert_eq!(token_auth_method(&token), Some(AuthMethod::Assertion));
+    let lifetime = token.exp.unwrap() - buckyos_get_unix_timestamp();
+    assert!((178..=180).contains(&lifetime), "{lifetime}");
+
+    let denied = |result: Result<SudoByPasswordResponse>| {
+        denial_reason(&result.unwrap_err()).and_then(|(_, detail)| detail)
+    };
+    assert_eq!(
+        denied(hub.handle_sudo_by_jwt(&statement, &target, None, None).await).as_deref(),
+        Some("owner_sudo_used")
+    );
+
+    let now = buckyos_get_unix_timestamp();
+    let cases: Vec<(&str, Box<dyn FnOnce(&mut serde_json::Map<String, Value>)>, &str)> = vec![
+        (
+            "expired",
+            Box::new(move |c| {
+                c.insert("iat".into(), json!(now - 900));
+                c.insert("exp".into(), json!(now - 600));
+            }),
+            "owner_sudo_expired",
+        ),
+        (
+            "longer than five minutes",
+            Box::new(move |c| {
+                c.insert("exp".into(), json!(now + 301));
+            }),
+            "owner_sudo_invalid",
+        ),
+        (
+            "issued in the future",
+            Box::new(move |c| {
+                c.insert("iat".into(), json!(now + 120));
+                c.insert("exp".into(), json!(now + 180));
+            }),
+            "owner_sudo_invalid",
+        ),
+        (
+            "not a sudo purpose",
+            Box::new(|c| {
+                c.insert("purpose".into(), json!("login"));
+            }),
+            "owner_sudo_invalid",
+        ),
+        (
+            "no purpose",
+            Box::new(|c| {
+                c.remove("purpose");
+            }),
+            "owner_sudo_invalid",
+        ),
+        (
+            "no jti",
+            Box::new(|c| {
+                c.remove("jti");
+            }),
+            "owner_sudo_invalid",
+        ),
+        (
+            "another target",
+            Box::new(|c| {
+                c.insert("appid".into(), json!("system-config"));
+            }),
+            "owner_sudo_invalid",
+        ),
+        (
+            "another Zone",
+            Box::new(|c| {
+                c.insert("zone".into(), json!("did:bns:otherzone"));
+            }),
+            "owner_sudo_other_zone",
+        ),
+        (
+            "device issuer",
+            Box::new(|c| {
+                c.insert("iss".into(), json!("ood1"));
+            }),
+            "owner_sudo_signature_invalid",
+        ),
+    ];
+    for (case, mutate, expected) in cases {
+        let statement = owner_sudo_statement(&private_key, &owner, mutate);
+        assert_eq!(
+            denied(hub.handle_sudo_by_jwt(&statement, &target, None, None).await).as_deref(),
+            Some(expected),
+            "{case}"
+        );
+    }
+
+    let statement = owner_sudo_statement(&private_key, &admin, |_| {});
+    assert_eq!(
+        denied(hub.handle_sudo_by_jwt(&statement, &target, None, None).await).as_deref(),
+        Some("owner_sudo_not_owner")
+    );
+
+    zone.data().zone_owner = None;
+    let statement = owner_sudo_statement(&private_key, &owner, |_| {});
+    assert_eq!(
+        denied(hub.handle_sudo_by_jwt(&statement, &target, None, None).await).as_deref(),
+        Some("owner_sudo_not_owner")
+    );
+    zone.data().zone_owner = Some(owner.clone());
+
+    zone.update_user(&owner, |user| {
+        user.state = UserState::Suspended("test".into())
+    });
+    let statement = owner_sudo_statement(&private_key, &owner, |_| {});
+    assert_eq!(
+        denial_reason(
+            &hub.handle_sudo_by_jwt(&statement, &target, None, None)
+                .await
+                .unwrap_err()
+        ),
+        Some((DenyReason::AccountState, None))
+    );
+}
+
+#[tokio::test]
+async fn login_by_jwt_refuses_an_owner_sudo_statement() {
+    let private_key = setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let owner = unique_user("owner");
+    zone.add_user(&owner, UserType::Admin, Some("stored"));
+    zone.data().zone_owner = Some(owner.clone());
+
+    let statement = owner_sudo_statement(&private_key, &owner, |_| {});
+    let error = hub
+        .handle_login_by_jwt(&statement, &system_target("control-panel"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        denial_reason(&error).and_then(|(_, detail)| detail).as_deref(),
+        Some("login_assertion_is_sudo_statement")
+    );
+    hub.handle_sudo_by_jwt(&statement, &system_target("control-panel"), None, None)
+        .await
+        .expect("the refused login does not consume the statement");
 }

@@ -53,7 +53,7 @@ verify-hub 签发两种令牌：
 - 会话令牌（session token）：15 分钟有效，调用服务时放在请求里。每个会话令牌绑定一个目标：某个应用实例，或者某个系统服务。
 - 刷新令牌（refresh token）：7 天有效，用来换新的会话令牌。每次刷新都会换出一个新的刷新令牌，旧的在 35 秒宽限期后作废。
 
-还有一种 sudo 会话：用户重新输入密码，verify-hub 签发一个带 `sudo` 标记的短时会话令牌，默认 3 分钟，最长 30 分钟，没有刷新令牌，Limited 账号不能申请。它表示“本人刚刚确认过”，本身不赋予管理员权限。目前要求 sudo 会话的操作有：在桌面（Control Panel）里安装、升级、回滚、卸载应用，这些操作还要求调用者是 Zone 管理员；修改密码；修改 Zone 域名；写入 `system/buckyos_dev_config`；在 Files 里访问“这台电脑”的宿主机文件、挂载本机目录。sudo 在 RBAC 里怎么生效，见[权限与隐私](../../doc/zh_CN/permission-and-privacy.md)。
+还有一种 sudo 会话：用户重新输入密码，verify-hub 签发一个带 `sudo` 标记的短时会话令牌，默认 3 分钟，最长 30 分钟，没有刷新令牌，Limited 账号不能申请。Zone 所有者忘了密码时，钱包用所有者私钥签一份一次性声明，经 `sudo_by_jwt` 换同样的 sudo 会话；这条路只给所有者账号，应用用不上。它表示“本人刚刚确认过”，本身不赋予管理员权限。目前要求 sudo 会话的操作有：在桌面（Control Panel）里安装、升级、回滚、卸载应用，这些操作还要求调用者是 Zone 管理员；修改密码；修改 Zone 域名；写入 `system/buckyos_dev_config`；在 Files 里访问“这台电脑”的宿主机文件、挂载本机目录。sudo 在 RBAC 里怎么生效，见[权限与隐私](../../doc/zh_CN/permission-and-privacy.md)。
 
 登录时交给 verify-hub 的凭据因形态而异，登录之后的续期都由 Runtime 自动完成，应用代码不用处理。
 

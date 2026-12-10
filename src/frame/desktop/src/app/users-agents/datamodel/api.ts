@@ -155,7 +155,7 @@ export async function fetchUsersAgentsSnapshot(): Promise<UsersAgentsSnapshot> {
   const self = toSelfEntity(selfDetail, selfApps, empty.self)
   const now = new Date().toISOString()
   const localUsers = usersResult.data
-    ? toVisibleLocalUserEntities(usersResult.data.users, appsByUser, self.id, now)
+    ? toVisibleLocalUserEntities(usersResult.data.users, appsByUser, self.id, now, usersResult.data.zone_owner ?? null)
     : []
   const userType = viewerType || String(selfDetail?.user_type ?? '')
   const agents = (agentsResult.data?.agents ?? []).map(toAgentEntity)
@@ -173,12 +173,13 @@ export async function fetchUsersAgentsSnapshot(): Promise<UsersAgentsSnapshot> {
 }
 
 /** The mock keeps its seed people and takes the account facts (type, groups, permissions) from the mock control panel. */
-function withAccountFacts(user: LocalUserEntity, listed: UserInfo | undefined, now: string): LocalUserEntity {
+function withAccountFacts(user: LocalUserEntity, listed: UserInfo | undefined, now: string, zoneOwner: string | null): LocalUserEntity {
   if (!listed) return user
-  const facts = toLocalUserEntity(listed, [], now)
+  const facts = toLocalUserEntity(listed, [], now, zoneOwner)
   return {
     ...user,
     role: facts.role,
+    isZoneOwner: facts.isZoneOwner,
     groups: facts.groups,
     passwordChangeAllowed: facts.passwordChangeAllowed,
     passwordChangeOverride: facts.passwordChangeOverride,
@@ -200,6 +201,7 @@ export async function fetchMockUsersAgentsSnapshot(): Promise<UsersAgentsSnapsho
   if (!usersResult.data) throw usersResult.error ?? new Error('user.list failed')
   const userGroups = await loadUserGroups(viewerIsAdmin)
   const listed = new Map((usersResult.data?.users ?? []).map((user) => [user.user_id, user]))
+  const zoneOwner = usersResult.data.zone_owner ?? null
   const now = new Date().toISOString()
   const base = createMockUsersAgentsSnapshot()
   const contact = (selfResult.data?.local_profile?.private_extra?.system_contact ?? {}) as UserContactSettings
@@ -219,10 +221,10 @@ export async function fetchMockUsersAgentsSnapshot(): Promise<UsersAgentsSnapsho
     },
     agents,
     mainAgents: await loadMainAgents(agents),
-    localUsers: toVisibleLocalUserEntities(usersResult.data.users, new Map(), account?.user_id ?? base.self.id, now)
+    localUsers: toVisibleLocalUserEntities(usersResult.data.users, new Map(), account?.user_id ?? base.self.id, now, zoneOwner)
       .map((user) => {
         const seed = base.localUsers.find((item) => item.id === user.id)
-        return seed ? { ...withAccountFacts(seed, listed.get(user.id), now), status: user.status, isOnline: user.isOnline } : user
+        return seed ? { ...withAccountFacts(seed, listed.get(user.id), now, zoneOwner), status: user.status, isOnline: user.isOnline } : user
       }),
     canCreateAgents: userTypeCanCreateAgents(account?.user_type),
     viewerIsAdmin,

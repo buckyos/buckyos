@@ -180,11 +180,13 @@ fn invite_user_type(raw: Option<&str>) -> Result<UserType, RPCErrors> {
 /// `auth.invite.set_password`): a User or Admin re-proves the password with a
 /// sudo session, as the system-config rule it replaces required; a Limited
 /// account cannot sudo and relies on its override. An administrator changes
-/// another account's password with a sudo session.
+/// another account's password with a sudo session, except the Zone owner's:
+/// only the owner changes that one (with the owner key when it is forgotten).
 fn password_change_allowed(
     principal: &RpcAuthPrincipal,
     target: &str,
     settings: &UserSettings,
+    zone_owner: Option<&str>,
 ) -> Result<(), RPCErrors> {
     if principal.session.is_external || !principal.is_control_panel_session {
         return Err(AccessDenial::new(DenyReason::SessionKindNotAllowed)
@@ -209,6 +211,11 @@ fn password_change_allowed(
             ));
         }
         return Ok(());
+    }
+    if zone_owner == Some(target) {
+        return Err(RPCErrors::NoPermission(
+            "only the Zone owner changes the owner's password".to_string(),
+        ));
     }
     if !principal.user_type.is_privileged() || principal.is_restricted() {
         return Err(RPCErrors::NoPermission(
@@ -1123,10 +1130,13 @@ impl ControlPanelServer {
             }
         }
 
+        let zone_owner = client.get_zone_owner_user_id().await.ok();
+
         Ok(RPCResponse::new(
             RPCResult::Success(json!({
                 "total": users.len(),
                 "users": users,
+                "zone_owner": zone_owner,
             })),
             req.seq,
         ))
@@ -2152,7 +2162,13 @@ impl ControlPanelServer {
             .ok_or_else(|| RPCErrors::ReasonError(format!("User '{}' not found", target)))?;
         let mut settings: UserSettings = serde_json::from_str(&raw)
             .map_err(|e| RPCErrors::ReasonError(format!("Corrupted user settings: {}", e)))?;
-        password_change_allowed(principal, &target, &settings)?;
+        let zone_owner = match kv.get(buckyos_api::ZONE_OWNER_USER_ID_KEY).await? {
+            Some((raw, _)) => Some(
+                buckyos_api::validate_zone_owner_user_id(&raw).map_err(RPCErrors::ReasonError)?,
+            ),
+            None => None,
+        };
+        password_change_allowed(principal, &target, &settings, zone_owner.as_deref())?;
 
         let first_password = !settings.password_state.is_set();
         settings.password = new_password_hash;

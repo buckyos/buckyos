@@ -242,7 +242,7 @@ S-PIKG/<Zone 代号>/rtp-note-0.1.0.pikg            显示名「RTP 便签」
 
 证据：修改密码的界面、旧密码登录失败的截图。
 
-当前实现：「修改」按钮没有响应（`src/frame/desktop/src/app/users-agents/components/sections/SecuritySection.tsx:38`，按钮没有 onClick）。同一节的「两步验证」开关也不起作用。现在脚本会在第 1 步失败。
+当前实现：「修改」打开修改密码的对话框，当前密码换一次 sudo 会话，新密码填两次（`src/frame/desktop/src/app/users-agents/components/sections/SecuritySection.tsx` 的 `ChangePasswordDialog`）。「两步验证」「上次登录」已经去掉。
 
 ### SYS-07.1 登录页的「忘记密码？」给出找回的指引
 
@@ -252,29 +252,40 @@ S-PIKG/<Zone 代号>/rtp-note-0.1.0.pikg            显示名「RTP 便签」
 
 步骤：在没登录的浏览器里打开 Zone，点「忘记密码？」。
 
-检查：进入找回密码的流程，或者看到怎么找回的说明。
+检查：
+
+- 不跳页、不弹角落提示，表单下方就地展开说明，再点一次收起。
+- 说明分三种人：Zone 是自己的，打开 BuckyOS App →「设置」→「管理 Zone」→ 选这个 Zone →「重设密码」；App 的密码也忘了，先在 App 里用助记词「导入账户」设新密码；Zone 的其他成员，请管理员重设。
 
 证据：点了以后的截图。
 
-当前实现：「忘记密码？」是一个空链接，点了没有反应（`src/frame/desktop/src/auth/LoginPage.tsx:436`，`// TODO: navigate to forgot-password flow`）。计划 §12 已经列为缺口：产品还没有设计。
+当前实现：`src/frame/desktop/src/auth/LoginPage.tsx` 的 `showForgotHelp`，三段文字是 `sso.login.forgot.*`。
 
 ### SYS-07.2 忘了密码，重新进入自己的 Zone
 
 - 验证：SYS-07
 - 方式：人工
 - 环境：Z1
-- 前置：一个在测试 Zone 上新建、存过文件和聊天的用户；找回所需的东西（产品定稿后补，例如助记词）
+- 前置：
+  - 所有者：用 BuckyOS App 激活的测试 Zone，App 里有这个身份，手上有它的助记词；Zone 上存过文件和聊天。
+  - 其他成员：同一个 Zone 上新建、存过文件和聊天的用户，以及一个管理员。
 
 步骤：
 
-1. 在没登录的浏览器里点「忘记密码？」，照界面的指引一步步做，不看别的文档。
-2. 用新密码登录，打开「文件」、MessageHub。
+1. 所有者：在没登录的浏览器里点「忘记密码？」，照界面的指引一步步做，不看别的文档：在 App 里对这个 Zone 点「重设密码」，输入 App 的密码。
+2. 所有者，App 的密码也忘了：在 App 里用助记词「导入账户」，设一个新密码（不用删除身份、不用重装），再做第 1 步。
+3. 其他成员：管理员在「用户与 Agent」里打开这个成员，点「重设密码」，输入自己的密码和新密码两遍；把新密码告诉成员。
+4. 各自用新密码登录，打开「文件」、MessageHub。
 
-检查：只靠界面指引重设了密码；登录后文件、聊天记录都在。
+检查：
+
+- 只靠界面指引重设了密码；登录后文件、聊天记录都在。
+- 所有者在第 1、2 步之后，Zone 的密码就是 App 的密码；下次用 App 激活别的设备时，SN 的密码也跟着换成它。
+- 别的管理员打开所有者时，没有「重设密码」。
 
 证据：全程截图。
 
-当前实现：同 SYS-07.1，没有找回流程。产品定稿后补步骤和通过标准（计划 §12）。
+当前实现：App 用身份私钥签一份一次性的 sudo 声明，经 verify-hub 的 `sudo_by_jwt` 换 sudo 会话，再调 control-panel 的 `user.change_password`；改所有者的密码只认所有者自己（`src/frame/control_panel/src/user_mgr.rs` 的 `password_change_allowed`）。设计见 `notepads/forgot-password-owner-key-reset-todo.md`。
 
 ### SYS-08.1 用户组：按组授权应用，成员变动后权限跟着变
 

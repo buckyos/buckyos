@@ -62,7 +62,7 @@ export function SecuritySection({ userId, role, canChangePassword }: SecuritySec
       {open ? (
         <ChangePasswordDialog
           userId={userId}
-          askCurrent={role !== 'limited'}
+          sudoUserId={role !== 'limited' ? userId : null}
           onClose={() => setOpen(false)}
           onChanged={() => { setOpen(false); setChanged(true) }}
         />
@@ -71,13 +71,24 @@ export function SecuritySection({ userId, role, canChangePassword }: SecuritySec
   )
 }
 
-function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
+/**
+ * Sets `userId`'s password. `sudoUserId` re-proves its own password for a sudo
+ * session first: the account itself, or the administrator resetting another
+ * account's password; `null` for a Limited account changing its own.
+ */
+export function ChangePasswordDialog({ userId, sudoUserId, title, testIdPrefix = 'self-password', onClose, onChanged }: {
   userId: string
-  askCurrent: boolean
+  sudoUserId: string | null
+  title?: string
+  testIdPrefix?: string
   onClose: () => void
   onChanged: () => void
 }) {
   const { t } = useI18n()
+  const askCurrent = sudoUserId !== null
+  const forOther = sudoUserId !== null && sudoUserId !== userId
+  const heading = title ?? t('usersAgents.password.title')
+  const titleId = `${testIdPrefix}-title`
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [again, setAgain] = useState('')
@@ -100,7 +111,7 @@ function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
     let sessionToken: string | undefined
     if (askCurrent) {
       try {
-        sessionToken = (await sudoByPassword({ username: userId, password: current, appid: 'control-panel', aud: 'system-config' })).sessionToken
+        sessionToken = (await sudoByPassword({ username: sudoUserId, password: current, appid: 'control-panel', aud: 'system-config' })).sessionToken
       } catch (failure) {
         setCurrent('')
         setError(sudoErrorText(t, failure))
@@ -109,7 +120,7 @@ function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
       }
     }
     const { data, error: failure } = await changeUserPassword(
-      { newPasswordHash: buckyos.hashPassword(userId, next) },
+      { ...(forOther ? { userId } : {}), newPasswordHash: buckyos.hashPassword(userId, next) },
       sessionToken ? { sessionToken } : {},
     )
     if (!data?.ok) {
@@ -121,19 +132,20 @@ function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
   }
 
   return (
-    <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth="xs" aria-labelledby="self-password-title">
-      <form onSubmit={(event) => void submit(event)} data-testid="self-password-dialog">
-        <DialogTitle id="self-password-title">{t('usersAgents.password.title')}</DialogTitle>
+    <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth="xs" aria-labelledby={titleId}>
+      <form onSubmit={(event) => void submit(event)} data-testid={`${testIdPrefix}-dialog`}>
+        <DialogTitle id={titleId}>{heading}</DialogTitle>
         <DialogContent>
           <div className="flex flex-col gap-3 pt-1">
             {askCurrent ? (
               <TextField
                 type="password"
-                label={t('usersAgents.password.current')}
+                label={forOther ? t('usersAgents.password.yours') : t('usersAgents.password.current')}
+                helperText={forOther ? t('usersAgents.password.yoursHint', undefined, { name: sudoUserId }) : undefined}
                 value={current}
                 autoFocus
                 autoComplete="current-password"
-                inputProps={{ 'data-testid': 'self-password-current' }}
+                inputProps={{ 'data-testid': `${testIdPrefix}-current` }}
                 onChange={(event) => setCurrent(event.target.value)}
               />
             ) : null}
@@ -144,7 +156,7 @@ function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
               autoFocus={!askCurrent}
               autoComplete="new-password"
               helperText={t('usersAgents.password.tooShort', undefined, { count: MIN_PASSWORD_LENGTH })}
-              inputProps={{ 'data-testid': 'self-password-new' }}
+              inputProps={{ 'data-testid': `${testIdPrefix}-new` }}
               onChange={(event) => setNext(event.target.value)}
             />
             <TextField
@@ -152,10 +164,10 @@ function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
               label={t('usersAgents.password.again')}
               value={again}
               autoComplete="new-password"
-              inputProps={{ 'data-testid': 'self-password-again' }}
+              inputProps={{ 'data-testid': `${testIdPrefix}-again` }}
               onChange={(event) => setAgain(event.target.value)}
             />
-            {error ? <Alert severity="error" data-testid="self-password-error">{error}</Alert> : null}
+            {error ? <Alert severity="error" data-testid={`${testIdPrefix}-error`}>{error}</Alert> : null}
           </div>
         </DialogContent>
         <DialogActions>
@@ -164,9 +176,9 @@ function ChangePasswordDialog({ userId, askCurrent, onClose, onChanged }: {
             type="submit"
             disabled={busy || (askCurrent && !current) || !next || !again}
             startIcon={busy ? <CircularProgress size={13} color="inherit" /> : undefined}
-            data-testid="self-password-submit"
+            data-testid={`${testIdPrefix}-submit`}
           >
-            {t('usersAgents.password.title')}
+            {heading}
           </Button>
         </DialogActions>
       </form>

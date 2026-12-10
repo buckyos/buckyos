@@ -132,6 +132,25 @@ test.describe('login page', () => {
     expect(await page.evaluate(() => sessionStorage.getItem('buckyos.mock.app-launch.count'))).toBeNull()
   })
 
+  test('forgot password opens the recovery paths in place', async ({ page }, testInfo) => {
+    await seedControlPanel(page, { session: { kind: 'anonymous' } })
+    await page.goto('/login')
+    const link = page.getByTestId('login-forgot-password')
+    await expect(link).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByTestId('login-forgot-password-help')).toHaveCount(0)
+    await link.click()
+    await expect(link).toHaveAttribute('aria-expanded', 'true')
+    const help = page.getByTestId('login-forgot-password-help')
+    await expect(help.getByTestId('login-forgot-password-owner')).toContainText('Settings → Manage Zones → choose this Zone → Reset password')
+    await expect(help).toContainText('Import Account with your mnemonic phrase')
+    await expect(help.getByTestId('login-forgot-password-member')).toContainText('ask an administrator to reset your password')
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('login-forgot-password.png') })
+    await link.click()
+    await expect(help).toHaveCount(0)
+  })
+
   test('hides DID login when the Zone switched it off', async ({ page }) => {
     await seedControlPanel(page, { session: { kind: 'anonymous' }, sso: { settings: { self_register_enabled: true, did_login_enabled: false } } })
     await page.goto('/login?username=acme-c3')

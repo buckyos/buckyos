@@ -39,6 +39,17 @@ sudo 的执行权限一样会受到 AppID 的限制。也就是说，其实对�
 
 所以说，一般都是在类似于 Control Panel 这种系统 UI 中，即它的 AppID 本来就具有大权限的情况下，给 sudo 才有意义。
 
+### sudo_by_jwt：所有者私钥换 sudo
+
+Zone 所有者忘了口令时，钱包不靠口令拿 sudo（buckyos 仓库 `notepads/forgot-password-owner-key-reset-todo.md` Z1、§5.2）。
+
+- 参数：`SudoByJwtRequest {jwt, target, aud?, expires_in_secs?}`（`deny_unknown_fields`）。不需要会话令牌。
+- `jwt` 是 EdDSA 声明：`iss = "root"`（只认 ZoneDocument 的所有者 key，Q5）、`sub` = `system/zone_owner_user_id`、`appid` = `target` 的 appid（钱包用 `control-panel`）、`purpose = "sudo"`、`zone` = 本 Zone 的 DID、`iat` / `exp`（`exp - iat <= 300`，`iat` 最多超前 30 秒）、`jti`。
+- 校验顺序：`verify_trusted_jwt` 验签（过期给 `owner_sudo_expired`，其它给 `owner_sudo_signature_invalid`）→ 签发者必须是 `root` → 字段（`owner_sudo_invalid`）→ `zone`（`owner_sudo_other_zone`）→ `sub` 必须是所有者（`owner_sudo_not_owner`）→ `jti` 没用过（键 `owner_sudo:<sub>:<jti>`，`owner_sudo_used`）→ 账号可用、不是受限账号。拒绝都是 `access_denied` / `credential_state`，原因在 `detail`。
+- 通过后签发和 `sudo_by_password` 一样的 sudo 会话，`auth_method = assertion`；`jti` 记到 `exp + 30` 秒。
+- `login_by_jwt` 拒绝 `purpose = "sudo"` 的声明（`login_assertion_is_sudo_statement`），这种声明不能当普通登录用。
+- Control Panel 的 `user.change_password`：所有者账号的密码只有所有者自己能改（Q10），其它 Admin 带 sudo 也不行。
+
 
 
 ## 会话持久化与混合 SSO 方法
@@ -47,3 +58,4 @@ sudo 的执行权限一样会受到 AppID 的限制。也就是说，其实对�
 - 每对用户 token 带 `auth_method`（password / exclusive_invite / did_federation / assertion）与会话上限（`restricted` + `scopes`）；refresh、delegate 只收窄不放宽。
 - 新方法：`login_by_exclusive_invite`、`revoke_families`、`issue_federation_code`、`login_by_remote_verify_hub`（这四个只接受 Control Panel 服务会话）与公开的 `exchange_federation_code`。wire 与流程见 [混合 SSO 技术契约](混合SSO技术契约.md) §5、§7、§9。
 - Limited 账号不签发 sudo；`password_state=unset` 的账号在比较摘要前即拒绝密码登录。
+- `sudo_by_jwt`：所有者私钥签的一次性声明换 sudo 会话，只给 `system/zone_owner_user_id`，见上文“sudo 机制”。

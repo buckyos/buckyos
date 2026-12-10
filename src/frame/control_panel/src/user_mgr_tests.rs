@@ -673,14 +673,16 @@ fn password_change_needs_a_control_panel_session_the_override_and_sudo() {
         password_change_allowed(
             &carol(UserType::Limited),
             "carol",
-            &account(UserType::Limited, None, set)
+            &account(UserType::Limited, None, set),
+            None
         ),
         Err(RPCErrors::NoPermission(_))
     ));
     assert!(password_change_allowed(
         &carol(UserType::Limited),
         "carol",
-        &account(UserType::Limited, Some(true), set)
+        &account(UserType::Limited, Some(true), set),
+        None
     )
     .is_ok());
     // A User re-proves the password with sudo.
@@ -688,21 +690,23 @@ fn password_change_needs_a_control_panel_session_the_override_and_sudo() {
         password_change_allowed(
             &carol(UserType::User),
             "carol",
-            &account(UserType::User, None, set)
+            &account(UserType::User, None, set),
+            None
         ),
         Err(RPCErrors::NoPermission(_))
     ));
     assert!(password_change_allowed(
         &caller("carol", UserType::User, true),
         "carol",
-        &account(UserType::User, None, set)
+        &account(UserType::User, None, set),
+        None
     )
     .is_ok());
     // Never from a session of another target (an App holding the user's session).
     let mut app_session = caller("carol", UserType::User, true);
     app_session.is_control_panel_session = false;
     let error =
-        password_change_allowed(&app_session, "carol", &account(UserType::User, None, set))
+        password_change_allowed(&app_session, "carol", &account(UserType::User, None, set), None)
             .unwrap_err();
     assert_eq!(
         AccessDenial::from_rpc_error(&error).map(|denial| denial.reason),
@@ -712,7 +716,8 @@ fn password_change_needs_a_control_panel_session_the_override_and_sudo() {
         password_change_allowed(
             &carol(UserType::User),
             "carol",
-            &account(UserType::User, Some(false), set)
+            &account(UserType::User, Some(false), set),
+            None
         ),
         Err(RPCErrors::NoPermission(_))
     ));
@@ -721,6 +726,7 @@ fn password_change_needs_a_control_panel_session_the_override_and_sudo() {
         &carol(UserType::Limited),
         "carol",
         &account(UserType::Limited, Some(true), PasswordState::Unset),
+        None,
     )
     .unwrap_err();
     assert_eq!(
@@ -732,17 +738,45 @@ fn password_change_needs_a_control_panel_session_the_override_and_sudo() {
     assert!(password_change_allowed(
         &caller("devtest", UserType::Admin, true),
         "carol",
-        &target
+        &target,
+        None
     )
     .is_ok());
     assert!(matches!(
-        password_change_allowed(&caller("devtest", UserType::Admin, false), "carol", &target),
+        password_change_allowed(
+            &caller("devtest", UserType::Admin, false),
+            "carol",
+            &target,
+            None
+        ),
         Err(RPCErrors::NoPermission(_))
     ));
     assert!(matches!(
-        password_change_allowed(&caller("bob", UserType::User, true), "carol", &target),
+        password_change_allowed(&caller("bob", UserType::User, true), "carol", &target, None),
         Err(RPCErrors::NoPermission(_))
     ));
+    // The Zone owner's password: the owner only, never another admin.
+    let owner = account(UserType::Admin, None, set);
+    assert!(matches!(
+        password_change_allowed(
+            &caller("devtest", UserType::Admin, true),
+            "carol",
+            &owner,
+            Some("carol")
+        ),
+        Err(RPCErrors::NoPermission(_))
+    ));
+    // The owner's own sudo session from an owner-key statement (`sudo_by_jwt`).
+    let mut owner_key_sudo = caller("carol", UserType::Admin, true);
+    owner_key_sudo.session.auth_method = Some(buckyos_api::AuthMethod::Assertion);
+    assert!(password_change_allowed(&owner_key_sudo, "carol", &owner, Some("carol")).is_ok());
+    assert!(password_change_allowed(
+        &caller("devtest", UserType::Admin, true),
+        "carol",
+        &target,
+        Some("alice")
+    )
+    .is_ok());
 }
 
 #[test]

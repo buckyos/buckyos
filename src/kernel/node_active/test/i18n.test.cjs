@@ -39,7 +39,13 @@ const DYNAMIC = {
   check_item_: ["ownership", "delegation", "entry", "challenge", "caa", "certificate"],
   write_status_: ["written", "unchanged", "needs_confirm", "failed"],
   result_cause_: ["node", "dns", "service"],
-  sn_error_: ["invalid_password", "user_auth_not_found", "user_not_activated", "email_already_bound"],
+  sn_error_: [
+    "invalid_password",
+    "user_auth_not_found",
+    "user_not_activated",
+    "email_already_bound",
+    "owner_authorization_failed",
+  ],
   cert_check_: [
     "readable", "key_matches", "covers_domain", "covers_wildcard", "validity", "server_usage", "not_ca", "public_trust",
     "key_algorithm",

@@ -235,6 +235,7 @@ export function toLocalUserEntity(
   user: UserInfo,
   apps: AppSummary[],
   now: string,
+  zoneOwner: string | null = null,
 ): LocalUserEntity {
   const source = zoneUserSource(user.is_local)
   const status = zoneUserStatus(user.state)
@@ -261,6 +262,7 @@ export function toLocalUserEntity(
         ? 'passkey-ready'
         : 'password-set',
     canChangePassword: passwordChangeAllowed && status === 'active',
+    isZoneOwner: zoneOwner !== null && user.user_id === zoneOwner,
     passwordChangeAllowed,
     passwordChangeOverride,
     contactEditAllowed,
@@ -290,6 +292,7 @@ export function toVisibleLocalUserEntities(
   appsByUser: ReadonlyMap<string, AppSummary[]>,
   selfUserId: string,
   now: string,
+  zoneOwner: string | null = null,
 ): LocalUserEntity[] {
   const seenUserIds = new Set([selfUserId])
   const visibleUsers: LocalUserEntity[] = []
@@ -304,7 +307,7 @@ export function toVisibleLocalUserEntities(
       continue
     }
     seenUserIds.add(userId)
-    visibleUsers.push(toLocalUserEntity(user, appsByUser.get(userId) ?? [], now))
+    visibleUsers.push(toLocalUserEntity(user, appsByUser.get(userId) ?? [], now, zoneOwner))
   }
 
   return visibleUsers

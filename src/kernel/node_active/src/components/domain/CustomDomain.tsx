@@ -89,7 +89,7 @@ const CustomDomain = ({ wizardData, onUpdate, onEditing }: Props) => {
     try {
       let session = await ensureSnSession(wizardData);
       if (!session && askWallet && wizardData.is_wallet_runtime) {
-        session = await authorizeWalletDomainSession(wizardData, domain).catch(() => null);
+        session = await authorizeWalletDomainSession(wizardData).catch(() => null);
       }
       if (session) onUpdate(session);
       const result = await inspectDomain({
@@ -150,7 +150,7 @@ const CustomDomain = ({ wizardData, onUpdate, onEditing }: Props) => {
   const authorize = async () => {
     setAuthorizing(true);
     try {
-      onUpdate(await authorizeWalletDomainSession(wizardData, wizardData.self_domain));
+      onUpdate(await authorizeWalletDomainSession(wizardData));
       recheck();
     } catch (cause) {
       setInspectError(errorText(t, cause));

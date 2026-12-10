@@ -48,7 +48,7 @@ RBAC 策略本身是 system-config（Zone 的 KV 真相源）里的数据，由�
 
 DID 和 DID 文档怎样解析和验证，见 [协议层：自由互联网](protocol-open-internet.md)。
 
-`root` 不是一个能登录的账号。`users/root/settings` 只标记 Zone 的所有者，verify-hub 拒绝为 `root` 签发任何会话。需要最高权限的操作，例如改写 Zone 的启动配置，靠所有者私钥直接签名。所有者日常使用的是激活时创建的第一个管理员账号，它的 `user_id` 记在 `system/zone_owner_user_id`。
+`root` 不是一个能登录的账号。`users/root/settings` 只标记 Zone 的所有者，verify-hub 拒绝为 `root` 签发任何会话。需要最高权限的操作，例如改写 Zone 的启动配置，靠所有者私钥直接签名。所有者日常使用的是激活时创建的第一个管理员账号，它的 `user_id` 记在 `system/zone_owner_user_id`。所有者忘了这个账号的口令时，也靠所有者私钥：签一份一次性的 sudo 声明交给 verify-hub 的 `sudo_by_jwt`，换到 sudo 会话后把口令改回来，不需要旧口令（见下文“sudo：短时提权”）。
 
 ### 会话令牌里有什么
 
@@ -104,7 +104,9 @@ Zone 的 SSO 设置保存在 `system/sso/settings`：可以登记 OAuth 来源�
 
 敏感操作需要 sudo 会话。用户重新输入口令，verify-hub 签发一个带 `sudo: true` 的会话令牌，默认 3 分钟，最长 30 分钟，没有刷新令牌，可以用 `aud` 限定用途。RBAC 判断时，用户本身的权限不够，才再用 `su_<user_id>` 这个主体判断一次。Limited 账号不能 sudo。
 
-现在需要 sudo 的例子：在 Control Panel 里安装、升级、回滚、卸载应用（还要求是 Zone 管理员）；修改密码；修改 Zone 域名；在 Files 里访问“这台电脑”的宿主机文件或挂载本机目录（只对 Zone 所有者开放）；写入 `system/buckyos_dev_config`。
+所有者账号还有一条不用口令的路（`sudo_by_jwt`）：钱包用所有者私钥签一份声明，`iss` 为 `root`、`purpose` 为 `sudo`、`sub` 是 `system/zone_owner_user_id`、`zone` 是本 Zone 的 DID、`appid` 是要用的目标，有效期不超过 5 分钟，`jti` 只能用一次。verify-hub 用 ZoneDocument 里的所有者公钥验签，核对这些字段后签发同样的 sudo 会话（登录方式记为 `assertion`）。它只给所有者账号：别的账号、别的 Zone、设备签的声明都被拒绝；`login_by_jwt` 也不接受这种声明。钱包用它在所有者忘了口令时，把口令改成钱包密码。
+
+现在需要 sudo 的例子：在 Control Panel 里安装、升级、回滚、卸载应用（还要求是 Zone 管理员）；修改密码（改自己的；管理员替别人重设也要 sudo，但谁都不能改所有者账号的口令，只有所有者自己能改）；修改 Zone 域名；在 Files 里访问“这台电脑”的宿主机文件或挂载本机目录（只对 Zone 所有者开放）；写入 `system/buckyos_dev_config`。
 
 ### 受限会话
 
@@ -360,7 +362,7 @@ BuckyOS 的出发点是用户自己拥有存放数据的设备。隐私边界因
 - `src/kernel/scheduler/src/executor_auth.rs`：节点命令执行器的授权规则
 - `src/kernel/node_daemon/src/app_loader.rs`：应用与 Agent 的容器挂载
 - `src/rootfs/etc/boot_gateway.yaml`：网关的 `check_oauth`、受保护头、`public.<zone>`、服务路由
-- `src/frame/control_panel/src/user_mgr.rs`：建用户、删用户、改类型
+- `src/frame/control_panel/src/user_mgr.rs`：建用户、删用户、改类型；改密码的权限（`password_change_allowed`，所有者账号只有自己能改）
 - `src/frame/control_panel/src/app_servcie_mgr.rs`、`src/frame/control_panel/src/app_installer.rs`：应用可用性策略的修改与重置
 - `src/frame/control_panel/src/app_install_frontdoor.rs`：安装应用需要管理员
 - `src/frame/control_panel/src/sso_entry.rs`、`sso_settings.rs`、`oauth.rs`、`federation.rs`、`exclusive_invite.rs`、`app_login.rs`、`resource_share.rs`：自助注册、SSO 设置、外部 OAuth、DID 联合、专属邀请、应用代登录、资源分享

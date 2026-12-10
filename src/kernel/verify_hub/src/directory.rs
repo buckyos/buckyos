@@ -33,6 +33,8 @@ pub trait ZoneDirectory: Send + Sync {
     async fn user_settings(&self, user_id: &str) -> Result<Option<UserSettings>>;
     /// `None` when the account has no usable OwnerDocument.
     async fn user_doc(&self, user_id: &str) -> Result<Option<UserDoc>>;
+    /// `system/zone_owner_user_id`; `None` before the Zone has one.
+    async fn zone_owner_user_id(&self) -> Result<Option<String>>;
     async fn native_login_binding(&self, _did: &DID) -> Result<Option<String>> {
         Ok(None)
     }
@@ -113,6 +115,15 @@ impl ZoneDirectory for SystemConfigDirectory {
 
     async fn user_settings(&self, user_id: &str) -> Result<Option<UserSettings>> {
         read_json(&format!("users/{user_id}/settings")).await
+    }
+
+    async fn zone_owner_user_id(&self) -> Result<Option<String>> {
+        read_optional(buckyos_api::ZONE_OWNER_USER_ID_KEY)
+            .await?
+            .map(|raw| {
+                buckyos_api::validate_zone_owner_user_id(&raw).map_err(RPCErrors::ReasonError)
+            })
+            .transpose()
     }
 
     async fn user_doc(&self, user_id: &str) -> Result<Option<UserDoc>> {

@@ -287,7 +287,7 @@ AppService 容器不持有设备私钥；旧 `BUCKYOS_APP_TOKEN` 是短期且一
 | JWT 有统一 `token_use` 字段 | 当前通过 `token_use`、结构化 AuthTarget 和主体类型集中校验；refresh 的 `aud=verify-hub`，sudo 还带 `sudo=true` |
 | service bootstrap JWT 包含 `target_service_id`、独立 nonce 等完整目标方案 | 当前 node-daemon 注入的是设备签名登录 JWT，`jti` 用于重放检测 |
 | `verify_token` 返回用户/app/exp | 当前 `verify_token` 返回 `bool`，可分别校验 `appid` 与 `app_instance_id`，且用户 token 缺少实例 claim 时拒绝 |
-| sudo 是用户私钥自签特权 token | 当前 `sudo_by_password` 返回 verify-hub 签发的短期 sudo token |
+| sudo 是用户私钥自签特权 token | 当前 `sudo_by_password` 返回 verify-hub 签发的短期 sudo token；只有 Zone 所有者能用所有者私钥签的一次性声明经 `sudo_by_jwt` 换同样的 token |
 
 ## 使用者检查清单
 
@@ -305,6 +305,6 @@ AppService 容器不持有设备私钥；旧 `BUCKYOS_APP_TOKEN` 是短期且一
 
 - `src/kernel/buckyos-api/src/runtime.rs`：`BuckyOSRuntime::login()`、后台 keep-alive、token 续期、trust key 刷新。
 - `src/kernel/buckyos-api/src/verify_hub_client.rs`：verify-hub RPC client 和请求/响应类型。
-- `src/kernel/verify_hub/src/main.rs`：`login_by_jwt`、`login_by_password`、`refresh_token`、`logout`、`sudo_by_password` 的服务端实现。
+- `src/kernel/verify_hub/src/main.rs`：`login_by_jwt`、`login_by_password`、`refresh_token`、`logout`、`sudo_by_password`、`sudo_by_jwt` 的服务端实现。
 - `src/frame/control_panel/src/sys_auth_backend.rs`：Web SSO 的 `auth.login`、`/sso_callback`、`/sso_refresh`、`/sso_logout`。
 - `src/kernel/node_daemon/src/app_loader.rs`：AppService 启动时注入 `app_instance_config` 和设备签名登录 JWT。

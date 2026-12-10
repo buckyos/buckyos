@@ -104,6 +104,10 @@ Deno.test('visible local users exclude the root tier, self, and duplicate ids', 
 
   assertEquals(entities.map((entity) => entity.id), ['devtest', 'localdemo'], 'visible ids')
   assertEquals(entities.map((entity) => entity.displayName), ['Liu Zhicong', 'Local Demo User'], 'visible names')
+  assertEquals(entities.map((entity) => entity.isZoneOwner), [false, false], 'no owner given')
+
+  const withOwner = toVisibleLocalUserEntities(users, new Map(), 'lucy', '2026-08-11T00:00:00Z', 'devtest')
+  assertEquals(withOwner.map((entity) => entity.isZoneOwner), [true, false], 'the Zone owner is marked')
 })
 
 Deno.test('ordinary users only query their own app list', () => {

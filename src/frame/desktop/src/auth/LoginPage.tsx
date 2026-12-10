@@ -206,6 +206,7 @@ const LoginPage = () => {
   const [providers,setProviders] = useState<PublicOAuthSource[]>([])
   const [didLoginEnabled, setDidLoginEnabled] = useState(false)
   const [showDidLogin, setShowDidLogin] = useState(false)
+  const [showForgotHelp, setShowForgotHelp] = useState(false)
   const [didErrorOpen, setDidErrorOpen] = useState(true)
 
   useDocumentTitle(t('sso.userInvite.signIn'))
@@ -454,22 +455,43 @@ const LoginPage = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'flex-end',
-              mb: 2.5,
+              mb: showForgotHelp ? 1 : 2.5,
             }}
           >
             <Link
-              href="#"
+              component="button"
+              type="button"
               variant="body2"
               underline="hover"
-              onClick={(e) => {
-                e.preventDefault()
-                // TODO: navigate to forgot-password flow
-              }}
+              aria-expanded={showForgotHelp}
+              aria-controls="login-forgot-password-help"
+              onClick={() => setShowForgotHelp((v) => !v)}
               sx={{ whiteSpace: 'nowrap' }}
+              data-testid="login-forgot-password"
             >
               {t('sso.login.forgotPassword')}
             </Link>
           </Box>
+          {showForgotHelp && (
+            <Box
+              id="login-forgot-password-help"
+              data-testid="login-forgot-password-help"
+              sx={{
+                mb: 2.5,
+                display: 'grid',
+                gap: 1,
+                color: 'text.secondary',
+              }}
+            >
+              <Typography variant="body2" data-testid="login-forgot-password-owner">
+                {t('sso.login.forgot.owner')}
+              </Typography>
+              <Typography variant="body2">{t('sso.login.forgot.wallet')}</Typography>
+              <Typography variant="body2" data-testid="login-forgot-password-member">
+                {t('sso.login.forgot.member')}
+              </Typography>
+            </Box>
+          )}
 
           <Button
             type="submit"

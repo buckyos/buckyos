@@ -358,6 +358,7 @@ macro_rules! impl_redacted_debug {
 impl_redacted_debug!(WebOwnerMaterial { owner_public_jwk, evm_address });
 impl_redacted_debug!(DeviceKeyPair { public_key });
 impl_redacted_debug!(SignWebActiveDocumentsReq { prepared });
+impl_redacted_debug!(SignSnOwnerLoginReq { name });
 impl_redacted_debug!(LocalSystemSettings { guest_access, enabled_features, host_account });
 impl_redacted_debug!(SnCommitConfig { sn_url, bns_url, relay_region });
 impl_redacted_debug!(CommitActiveReq { prepared, system_settings, sn, domain });
@@ -376,6 +377,17 @@ pub struct LoadOwnerDocumentReq {
     pub owner_name: String,
 }
 impl_from_json!(LoadOwnerDocumentReq);
+
+/// "I already registered" on the web: the recovery phrase signs the SN
+/// sign-in statement that also sets the account's new password.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignSnOwnerLoginReq {
+    pub mnemonic_words: Vec<String>,
+    pub name: String,
+    pub pwd_hash: String,
+}
+impl_from_secret_json!(SignSnOwnerLoginReq);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -670,6 +682,44 @@ impl ActiveServer {
             .collect::<Vec<_>>();
         web_owner_material(words.join(" ").as_str())
             .map_err(|_| active_error(DomainError::new("mnemonic_invalid", "")))
+    }
+
+    async fn sign_sn_owner_login(&self, req: SignSnOwnerLoginReq) -> Result<Value, RPCErrors> {
+        if self
+            .target
+            .paths
+            .etc_dir
+            .join("node_identity.json")
+            .exists()
+        {
+            return Err(active_error(DomainError::new("already_activated", "")));
+        }
+        let name = req.name.trim().to_lowercase();
+        if req.pwd_hash.trim().is_empty() {
+            return Err(RPCErrors::ParseRequestError(
+                "pwd_hash is required".to_string(),
+            ));
+        }
+        let owner = read_owner_document(self.target.bns_url.as_str(), name.as_str())
+            .await
+            .map_err(active_error)?
+            .ok_or_else(|| active_error(DomainError::new("owner_not_found", name.clone())))?;
+        let words = req
+            .mnemonic_words
+            .iter()
+            .map(|word| word.trim().to_lowercase())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>();
+        let signing_key = owner_signing_key(&words, &owner)
+            .map_err(|_| active_error(DomainError::new("mnemonic_owner_mismatch", "")))?;
+        let jwt = sn_owner_login_jwt(
+            &signing_key,
+            &owner,
+            name.as_str(),
+            req.pwd_hash.as_str(),
+            buckyos_get_unix_timestamp(),
+        )?;
+        Ok(json!({ "owner_authorization": jwt }))
     }
 
     async fn load_owner_document(&self, req: LoadOwnerDocumentReq) -> Result<Value, RPCErrors> {
@@ -1133,6 +1183,43 @@ fn web_owner_material(mnemonic: &str) -> Result<WebOwnerMaterial, RPCErrors> {
         evm_address: evm.address,
         evm_derivation_path: EVM_DERIVATION_PATH.to_string(),
     })
+}
+
+const SN_OWNER_LOGIN_TTL_SECS: u64 = 300;
+
+/// `auth.owner_login` statement (SN-Auth "owner signed sign-in"): signed by
+/// the owner key, `kid` naming its authentication method, valid five minutes
+/// and once; `pwd_hash_sha256` asks SN to set the account password to `pwd_hash`.
+fn sn_owner_login_jwt(
+    signing_key: &EncodingKey,
+    owner: &OwnerDocument,
+    name: &str,
+    pwd_hash: &str,
+    now: u64,
+) -> Result<String, RPCErrors> {
+    let owner_value =
+        serde_json::to_value(owner).map_err(|error| RPCErrors::ReasonError(error.to_string()))?;
+    let kid = owner_value
+        .get("authentication")
+        .and_then(Value::as_array)
+        .and_then(|methods| methods.iter().filter_map(Value::as_str).next())
+        .ok_or_else(|| {
+            RPCErrors::ReasonError("OwnerDocument authentication key is missing".to_string())
+        })?;
+    let claims = json!({
+        "sub": format!("did:bns:{name}"),
+        "aud": "sn",
+        "operation": "auth.owner_login",
+        "name": name,
+        "jti": hex::encode(rand::random::<[u8; 16]>()),
+        "iat": now,
+        "exp": now + SN_OWNER_LOGIN_TTL_SECS,
+        "pwd_hash_sha256": hex::encode(Sha256::digest(pwd_hash.as_bytes())),
+    });
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.typ = None;
+    header.kid = Some(kid.to_string());
+    encode(&header, &claims, signing_key).map_err(|error| RPCErrors::ReasonError(error.to_string()))
 }
 
 fn owner_signing_key(
@@ -2276,6 +2363,10 @@ impl RPCHandler for ActiveServer {
             "load_owner_document" => {
                 let params = LoadOwnerDocumentReq::from_json(req.params)?;
                 rpc_success(self.load_owner_document(params).await?, seq)
+            }
+            "sign_sn_owner_login" => {
+                let params = SignSnOwnerLoginReq::from_json(req.params)?;
+                rpc_success(self.sign_sn_owner_login(params).await?, seq)
             }
             "list_public_addresses" => {
                 ListPublicAddressesReq::from_json(req.params)?;
