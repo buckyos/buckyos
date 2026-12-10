@@ -9,7 +9,7 @@ interface ActiveToast extends ToastSpec {
 
 let nextToastId = 1
 
-/** `bottom`: a CSS length; the toasts keep that far from the bottom edge (clear of the tab bar, the safe area). */
+/** `bottom`: a CSS length; the toasts keep that far from the bottom edge (clear of the round "New post" button, the safe area). */
 export function ToastHost({ children, bottom = 'calc(16px + var(--sab))' }: { children: ReactNode; bottom?: string }) {
   const { t } = useI18n()
   const [toasts, setToasts] = useState<ActiveToast[]>([])

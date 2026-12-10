@@ -35,15 +35,15 @@ export interface HsNav {
   perspective: ViewPerspective
   reader: ReaderIdentity
   isDesktop: boolean
-  /** Shown in a tab of the BuckyOS client: there is no tab bar of its own. */
+  /** Shown in a tab of the BuckyOS client: its own navigation is at the bottom, so there is no round "New post" button. */
   inTab: boolean
   /**
    * The host draws the phone's title row (the Desktop's mobile shell, the BuckyOS client): a page puts its title, Back
    * and actions there (`PageHeader`) instead of drawing a header of its own.
    */
   hostHeader: boolean
-  /** `reset`: the page over the feed; `root`: the page alone (a tab of the phone's tab bar), with nothing to go back to. */
-  navigate: (page: HsPage, options?: { reset?: boolean; root?: boolean }) => void
+  /** `reset`: the page over the feed. */
+  navigate: (page: HsPage, options?: { reset?: boolean }) => void
   back: () => void
   openDetail: (objId: ObjId) => void
   showFilteredInFeed: () => void

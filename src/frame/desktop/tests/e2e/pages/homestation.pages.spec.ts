@@ -228,7 +228,9 @@ test.describe('HomeStation pages on a phone', () => {
     await gate.getByTestId('hs-terms-agree').click()
     await expect(gate).toHaveCount(0)
 
-    await page.getByTestId('hs-avatar').click()
+    // No tab bar: Me is in the title row's "more" menu.
+    await page.getByTestId('mobile-header-more').click()
+    await page.locator('[data-menu-source="app"][data-menu-id="me"]').click()
     await page.getByTestId('hs-me-terms').click()
     await expect(page.getByTestId('hs-terms-status')).toHaveAttribute('data-accepted', 'true')
     await page.getByRole('button', { name: 'Back' }).click()

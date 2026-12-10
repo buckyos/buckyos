@@ -19,7 +19,7 @@ import { COLUMN_GAP, COLUMN_MAX_WIDTH, INFO_PANEL_DEFAULT_WIDTH, INFO_PANEL_HIDE
 import { portalHref, portalShareUrl } from './links'
 import { MePage } from './MePage'
 import { installHomeStationPreviewSource } from './media'
-import { MobileTabs, NavRail } from './NavRail'
+import { ComposeFab, NavRail } from './NavRail'
 import { HsNavContext, useHsNav, type HsNav, type HsPage } from './navContext'
 import { awaitsWorkCard, ComposePrefillContext, type HomeStationCompose, type HomeStationLaunch } from './launch'
 import { AiwsWorkLaunch } from './publish/aiws/WorkLaunch'
@@ -151,12 +151,12 @@ function launchPages(launch: HomeStationLaunch | undefined): HsPage[] {
 
 export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {}) {
   const { t } = useI18n()
-  // Phone or desktop is the shell's call (a phone has the host's title row and the floating tab bar).
+  // Phone or desktop is the shell's call (a phone has the host's title row).
   const isDesktop = useFormFactor() !== 'mobile'
   const standalone = useStandalonePage()
   const inTab = standalone?.presentation === 'tab'
-  /** The BuckyOS client's tab has the client's own navigation instead. */
-  const tabBar = !isDesktop && !inTab
+  /** "New post" is a round button at the bottom right; the BuckyOS client's tab has the client's own navigation there. */
+  const composeFab = !isDesktop && !inTab
   const [pages, setPages] = useState<HsPage[]>(() => launchPages(launch))
   const pendingCompose = useRef<HomeStationCompose | null>(launch && 'compose' in launch ? launch.compose : null)
   const prefill = useMemo(() => ({ peek: () => pendingCompose.current, clear: () => { pendingCompose.current = null } }), [])
@@ -189,7 +189,7 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
     isDesktop,
     inTab,
     hostHeader: !isDesktop,
-    navigate: (next, options) => setPages(current => (options?.root ? [next] : options?.reset ? (next.name === 'feed' ? [next] : [{ name: 'feed' }, next]) : [...current, next])),
+    navigate: (next, options) => setPages(current => (options?.reset ? (next.name === 'feed' ? [next] : [{ name: 'feed' }, next]) : [...current, next])),
     back: () => setPages(current => (current.length > 1 ? current.slice(0, -1) : current)),
     openDetail: objId => setPages(current => [...current, { name: 'detail', objId }]),
     showFilteredInFeed: () => {
@@ -199,12 +199,14 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
   }), [inTab, isDesktop, page])
   // Back of the title row on a phone, and of a page of its own (the client's header, the system key).
   useMobileBackHandler((standalone || !isDesktop) && pages.length > 1 ? nav.back : null)
-  // Without the tab bar (a tab of the BuckyOS client) the places it leads to are in the title row's "more" menu.
-  const placeMenu: { id: string; label: string; icon?: string; page: HsPage }[] = !isDesktop && inTab ? [
+  // A phone has no tab bar: Catch up and Me are in the title row's "more" menu, and so is New post where there is no
+  // round button for it (a tab of the BuckyOS client, whose own navigation is at the bottom).
+  const places: { id: string; label: string; icon?: string; page: HsPage }[] = [
     { id: 'publish', label: t('homestation.publish.title', 'New post'), icon: 'add', page: { name: 'publish' } },
     { id: 'candidates', label: t('homestation.nav.catchup', 'Catch up'), page: { name: 'candidates' } },
     { id: 'me', label: t('homestation.me.title', 'Me'), page: { name: 'me' } },
-  ] : []
+  ]
+  const placeMenu = isDesktop ? [] : places.filter(place => !(composeFab && place.id === 'publish'))
   useWindowMenu(placeMenu.map(({ id, label, icon }) => ({ id, label, icon })), id => {
     const place = placeMenu.find(entry => entry.id === id)
     if (place) nav.navigate(place.page)
@@ -314,8 +316,8 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
                 ) : (
                   <>
                     <div className="relative min-h-0 flex-1">{content}</div>
-                    {/* Only on a tab's own page: a detail or any page opened over it has Back and the whole screen. */}
-                    {tabBar && pages.length === 1 && page.name !== 'publish' && page.name !== 'thread-wizard' ? <MobileTabs active={pages[0].name} /> : null}
+                    {/* Only on the feed itself: a detail or any page opened over it has Back and the whole screen. */}
+                    {composeFab && pages.length === 1 && page.name === 'feed' ? <ComposeFab /> : null}
                   </>
                 )}
                 {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}

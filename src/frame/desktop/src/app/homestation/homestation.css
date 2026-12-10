@@ -240,6 +240,33 @@
   color: var(--cp-text);
 }
 
+.hs-fab {
+  position: fixed;
+  right: 16px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border: none;
+  border-radius: 50%;
+  background: var(--cp-accent);
+  color: #fff;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--cp-accent) 40%, transparent), 0 2px 6px color-mix(in srgb, var(--cp-shadow) 18%, transparent);
+  transition: transform 120ms var(--cp-ease-smooth, ease);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hs-fab:active {
+  transform: scale(0.94);
+}
+
+.hs-fab:focus-visible {
+  outline: 2px solid var(--cp-accent);
+  outline-offset: 3px;
+}
+
 .hs-unread-dot {
   position: absolute;
   width: 6px;

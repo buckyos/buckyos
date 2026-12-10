@@ -1,16 +1,14 @@
 import clsx from 'clsx'
 import { AtSign, Bookmark, Clock, FilePen, Filter, Home, Inbox, Menu as MenuIcon, Plus, Rss, ScrollText, Search, Send, User, Waypoints } from 'lucide-react'
-import { useState } from 'react'
-import { FloatingTabBar, type FloatingTabItem } from '../../components/FloatingTabBar'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
+import { footerMetrics } from '../../shared/appframe/metrics'
 import { useHsNav, type HsPage } from './navContext'
 import { useStoreSelector } from './store/context'
 import type { HomeStationStore } from './store/types'
 import { Menu, type MenuItemSpec } from './ui/Popover'
-import { Avatar } from './ui/primitives'
 
 const selectSync = (store: HomeStationStore) => store.peekSyncStatus()
-const selectOwner = (store: HomeStationStore) => store.peekIdentity(store.owner)
 
 interface NavProps {
   searchOpen: boolean
@@ -120,41 +118,43 @@ export function NavRail({ searchOpen, onSearch }: NavProps) {
   )
 }
 
-const phoneTabs = ['feed', 'candidates', 'me'] as const
+// `--sab`: the bottom safe area inside the viewport, as for the floating tab bar of other Apps.
+const safeBottom = 'var(--sab, env(safe-area-inset-bottom, 0px))'
+const fabBottom = `calc(max(${safeBottom}, ${footerMetrics.minBottom}px) + 16px)`
+/** Room the content keeps free at its end for the button: its size, its distance from the edge, and a gap. */
+const fabInset = `calc(56px + 16px + ${footerMetrics.contentGap}px + max(${safeBottom}, ${footerMetrics.minBottom}px))`
 
 /**
- * Phone: the floating tab bar (search is in the title row). A tab is the root of its own pages, so it has no Back;
- * `active` is the page those pages start from. "New post" is an action, not a tab.
+ * Phone: "New post" as a round blue button at the bottom right of the feed (search, Catch up and Me are in the title
+ * row). Shown only on the feed itself: a page opened over it has Back and the whole screen.
  */
-export function MobileTabs({ active }: { active: HsPage['name'] }) {
+export function ComposeFab() {
   const { t } = useI18n()
   const nav = useHsNav()
-  const sync = useStoreSelector(selectSync)
-  const owner = useStoreSelector(selectOwner)
-  const items: FloatingTabItem[] = [
-    { id: 'feed', label: t('homestation.nav.feed', 'Reading feed'), icon: <Home size={24} /> },
-    { id: 'publish', label: t('homestation.publish.title', 'New post'), icon: <Plus size={22} />, action: true },
-    { id: 'candidates', label: t('homestation.nav.catchup', 'Catch up'), icon: <Inbox size={24} />, badge: sync.candidates > 0 ? sync.candidates : undefined },
-    {
-      id: 'me',
-      label: t('homestation.me.title', 'Me'),
-      icon: (
-        <span className="rounded-full" style={{ boxShadow: active === 'me' ? '0 0 0 2px var(--cp-accent)' : undefined }} data-testid="hs-avatar">
-          <Avatar identity={owner} size={24} />
-        </span>
-      ),
-    },
-  ]
+  const ref = useRef<HTMLButtonElement | null>(null)
+  // The content keeps room for the button at its end, so the last card is never under it.
+  useLayoutEffect(() => {
+    const root = ref.current?.parentElement?.closest<HTMLElement>('[data-window-content], main') ?? document.documentElement
+    const before = root.style.getPropertyValue('--buckyos-inset-bottom')
+    root.style.setProperty('--buckyos-inset-bottom', fabInset)
+    return () => {
+      if (before) root.style.setProperty('--buckyos-inset-bottom', before)
+      else root.style.removeProperty('--buckyos-inset-bottom')
+    }
+  }, [])
+  const label = t('homestation.publish.title', 'New post')
   return (
-    <FloatingTabBar
-      items={items}
-      activeId={active}
-      ariaLabel={t('homestation.nav.label', 'HomeStation')}
-      onSelect={id => {
-        const tab = phoneTabs.find(name => name === id)
-        if (id === 'publish') nav.navigate({ name: 'publish' })
-        else if (tab) nav.navigate({ name: tab }, { root: true })
-      }}
-    />
+    <button
+      ref={ref}
+      type="button"
+      className="hs-fab"
+      style={{ bottom: fabBottom }}
+      title={label}
+      aria-label={label}
+      onClick={() => nav.navigate({ name: 'publish' })}
+      data-testid="hs-publish-open"
+    >
+      <Plus size={26} />
+    </button>
   )
 }

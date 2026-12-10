@@ -431,14 +431,15 @@ async function expectOneTitleRow(page: Page) {
   await expect(page.getByTestId('homestation').locator('header, [role="banner"], .hs-column-head')).toHaveCount(0)
 }
 
-const tabBar = (page: Page) => page.getByTestId('floating-tab-bar')
-const hiddenTabBar = (page: Page) => page.locator('[data-testid="floating-tab-bar"][data-hidden]')
+/** The round "New post" button at the bottom right of the feed. */
+const composeFab = (page: Page) => page.getByTestId('hs-publish-open')
 
-/**
- * Chromium shows no soft keyboard, so its visual viewport never shrinks when a field takes focus. This stands in for
- * one: while an input or a text area has focus, `visualViewport.height` is 320px less than `innerHeight` and the
- * viewport fires `resize`, as a phone's browser does when its keyboard opens.
- */
+/** A place in the title row's "more" menu (HomeStation's own items, not the system's). */
+async function openPlace(page: Page, id: 'candidates' | 'me') {
+  await page.getByTestId('mobile-header-more').tap()
+  await page.locator(`[data-menu-source="app"][data-menu-id="${id}"]`).tap()
+}
+
 /** One finger across the middle of `target` by `dx`, in 10 moves `msPerMove` apart (0: a flick). */
 async function swipeAcross(page: Page, target: Locator, dx: number, msPerMove = 0) {
   const box = (await target.boundingBox())!
@@ -458,21 +459,6 @@ async function swipeAcross(page: Page, target: Locator, dx: number, msPerMove = 
   }
 }
 
-async function emulateSoftKeyboard(page: Page) {
-  await page.evaluate(() => {
-    const viewport = window.visualViewport!
-    let open = false
-    Object.defineProperty(viewport, 'height', { configurable: true, get: () => window.innerHeight - (open ? 320 : 0) })
-    const set = (next: boolean) => {
-      if (open === next) return
-      open = next
-      viewport.dispatchEvent(new Event('resize'))
-    }
-    document.addEventListener('focusin', event => set((event.target as Element).matches('input, textarea, [contenteditable="true"]')))
-    document.addEventListener('focusout', () => set(false))
-  })
-}
-
 test.describe('HomeStation on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
 
@@ -481,7 +467,7 @@ test.describe('HomeStation on a phone', () => {
     await mkdir(join(folder, 'reports'), { recursive: true })
     await writeFile(join(folder, 'reports', 'notes.txt'), 'nested notes')
     await openHomeStation(page)
-    await page.getByTestId('floating-tab-publish').tap()
+    await composeFab(page).tap()
     await page.getByTestId('hs-publish-folder').setInputFiles(folder)
     await page.getByTestId('hs-publish-submit').tap()
     await page.getByTestId('hs-toast').getByRole('button', { name: 'View', exact: true }).tap()
@@ -623,17 +609,17 @@ test.describe('HomeStation on a phone', () => {
     await expectOneTitleRow(page)
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Images')
     await expect(page.getByTestId('mobile-header-back')).toBeVisible()
-    // A detail has the whole screen: the tabs are only on a tab's own page.
-    await expect(tabBar(page)).toHaveCount(0)
+    // A detail has the whole screen: the round button is only on the feed itself.
+    await expect(composeFab(page)).toHaveCount(0)
     await noOverflow()
     await page.getByTestId('mobile-header-back').tap()
     await expect(page.getByTestId('mobile-header-title')).toHaveText('HomeStation')
-    await expect(tabBar(page)).toBeVisible()
-    await page.getByTestId('floating-tab-me').tap()
-    await expect(page.getByTestId('floating-tab-me')).toHaveAttribute('aria-current', 'page')
+    await expect(composeFab(page)).toBeVisible()
+    await openPlace(page, 'me')
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Me')
-    // A tab is a root: the avatar, not Back.
-    await expect(page.getByTestId('mobile-header-back')).toHaveCount(0)
+    // Me opens over the feed: Back, and no round button.
+    await expect(page.getByTestId('mobile-header-back')).toBeVisible()
+    await expect(composeFab(page)).toHaveCount(0)
     for (const entry of ['hs-me-profile', 'hs-me-published', 'hs-me-candidates', 'hs-me-bookmarks', 'hs-me-read-later', 'hs-me-sources', 'hs-me-prefs']) {
       await expect(page.getByTestId(entry)).toBeVisible()
     }
@@ -651,9 +637,9 @@ test.describe('HomeStation on a phone', () => {
     await expect(page.getByTestId('hs-source-row').first()).toBeVisible()
     await noOverflow()
     await page.getByTestId('mobile-header-back').tap()
-    await page.getByTestId('floating-tab-feed').tap()
+    await page.getByTestId('mobile-header-back').tap()
     await expect(page.getByTestId('hs-feed-scroll')).toBeVisible()
-    await page.getByTestId('floating-tab-publish').tap()
+    await composeFab(page).tap()
     await expect(page.getByTestId('mobile-header-title')).toHaveText('New post')
     await page.getByTestId('hs-publish-text').fill('Posting from my phone')
     await expect(page.getByTestId('hs-publish-audience')).toBeVisible()
@@ -661,7 +647,7 @@ test.describe('HomeStation on a phone', () => {
     const toast = page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })
     await expect(toast).toBeVisible()
     // The composer keeps its guarded Back action while the publication confirmation is shown.
-    await expect(tabBar(page)).toHaveCount(0)
+    await expect(composeFab(page)).toHaveCount(0)
     await noOverflow()
     expect(errors).toEqual([])
   })
@@ -717,59 +703,51 @@ test.describe('HomeStation on a phone', () => {
     expect(errors).toEqual([])
   })
 
-  test('the floating tab bar steps aside while the feed scrolls on and never covers its end', async ({ page }) => {
+  test('no tab bar: New post is a round blue button that never covers the feed\'s end; Catch up and Me are in the menu', async ({ page }) => {
     const errors = trackErrors(page)
     await openHomeStation(page)
-    const bar = tabBar(page)
-    await expect(bar).toBeVisible()
-    await expect(bar.getByRole('button')).toHaveCount(4)
-    for (const [id, label] of [['feed', 'Reading feed'], ['candidates', 'Catch up'], ['me', 'Me']]) {
-      await expect(bar.getByTestId(`floating-tab-${id}`)).toContainText(label)
-      await expect(bar.getByTestId(`floating-tab-${id}`)).toHaveAccessibleName(label)
-    }
-    await expect(bar.getByTestId('floating-tab-publish')).toHaveAccessibleName('New post')
-    // No search tab: search is the title row's.
-    await expect(bar.getByRole('button', { name: 'Search' })).toHaveCount(0)
-    await expect(bar.getByTestId('floating-tab-feed')).toHaveAttribute('aria-current', 'page')
-    await expect(hiddenTabBar(page)).toHaveCount(0)
+    await expect(page.getByTestId('floating-tab-bar')).toHaveCount(0)
+    const fab = composeFab(page)
+    await expect(fab).toBeVisible()
+    await expect(fab).toHaveAccessibleName('New post')
+    // Bottom right, in the accent colour.
+    const box = (await fab.boundingBox())!
+    expect(375 - (box.x + box.width)).toBeLessThanOrEqual(24)
+    expect(812 - (box.y + box.height)).toBeLessThanOrEqual(40)
+    const accent = await page.evaluate(() => {
+      const probe = document.createElement('span')
+      probe.style.color = 'var(--cp-accent)'
+      document.querySelector('[data-testid="homestation"]')!.append(probe)
+      const color = getComputedStyle(probe).color
+      probe.remove()
+      return color
+    })
+    await expect(fab).toHaveCSS('background-color', accent)
 
+    // The places the tab bar led to are in the title row's "more" menu; New post is not there twice.
+    await page.getByTestId('mobile-header-more').tap()
+    const menu = page.getByRole('menu', { name: 'App menu' })
+    await expect(menu.locator('[data-menu-source="app"]')).toHaveText(['Catch up', 'Me'])
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await openPlace(page, 'candidates')
+    await expect(page.getByTestId('mobile-header-title')).toHaveText('Catch up')
+    await expect(fab).toHaveCount(0)
+    await page.getByTestId('mobile-header-back').tap()
+    await expect(fab).toBeVisible()
+
+    // At the very end of the feed the last item is clear of the button.
     const scroll = page.getByTestId('hs-feed-scroll')
-    // On: the content moves up, the bar steps aside.
-    for (let step = 0; step < 4; step += 1) {
-      await scroll.evaluate(element => element.scrollBy(0, 120))
-      await page.waitForTimeout(50)
-    }
-    await expect(hiddenTabBar(page)).toHaveCount(1)
-    // Back: the bar returns.
-    await scroll.evaluate(element => element.scrollBy(0, -60))
-    await expect(hiddenTabBar(page)).toHaveCount(0)
-
-    // At the very end of the feed the last item is clear of the bar.
     await expect.poll(async () => {
       await scroll.evaluate(element => element.scrollTo(0, element.scrollHeight))
       return page.getByText(/End of this view/).count()
     }, { timeout: 20_000, intervals: [300] }).toBe(1)
     await page.waitForTimeout(250)
-    await expect(hiddenTabBar(page)).toHaveCount(0)
-    const barTop = (await bar.boundingBox())!.y
+    const fabTop = (await fab.boundingBox())!.y
     const last = (await page.getByTestId('hs-card').last().boundingBox())!
-    expect(last.y + last.height).toBeLessThanOrEqual(barTop)
+    expect(last.y + last.height).toBeLessThanOrEqual(fabTop)
     const end = (await page.getByText(/End of this view/).boundingBox())!
-    expect(end.y + end.height).toBeLessThanOrEqual(barTop)
-    expect(errors).toEqual([])
-  })
-
-  test('the floating tab bar is hidden while the soft keyboard is up', async ({ page }) => {
-    const errors = trackErrors(page)
-    await openHomeStation(page)
-    await emulateSoftKeyboard(page)
-    await page.getByTestId('mobile-header-search-button').tap()
-    const text = page.getByTestId('mobile-header-search').getByRole('searchbox')
-    await text.tap()
-    await expect(text).toBeFocused()
-    await expect(hiddenTabBar(page)).toHaveCount(1)
-    await text.blur()
-    await expect(hiddenTabBar(page)).toHaveCount(0)
+    expect(end.y + end.height).toBeLessThanOrEqual(fabTop)
     expect(errors).toEqual([])
   })
 })
