@@ -1,14 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { Search } from 'lucide-react'
+import { Search, UserPlus } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
-import { useLookup } from '../../components/network/hooks'
+import { useNetworkDialogs } from '../../components/network/dialogs'
+import { useLookup, useNetworkResource } from '../../components/network/hooks'
+import { useContactEditPermission } from '../../components/network/permissions'
 import { PersonAvatar } from '../../components/network/Person'
 import { personName, shortDid } from '../../components/network/personPresentation'
-import { networkErrorText } from '../../components/network/relation'
-import type { LookupCandidate } from '../../components/network/types'
+import { RelationBadge } from '../../components/network/RelationBadge'
+import { availableActions, networkErrorText, NOT_RELATED, relationOfCandidate, relationOfContact, withPendingRequest, type RelationFacts } from '../../components/network/relation'
+import type { LookupCandidate, LookupKind } from '../../components/network/types'
 import { rankEntities } from './entitySearch'
 import { HubAvatar } from './HubAvatar'
 import { DialogFocus, hubButtonClass, hubPrimaryButtonClass } from '../../components/conversation/DialogFocus'
+import { hasRelation } from './relation'
 import { useMessageHubStore } from './store'
 import type { Entity, MessageHubContext } from './types'
 
@@ -27,19 +31,34 @@ type Row =
 
 const LOOKUP_LIMIT = 20
 
+/** The search and the pick, held by the opener: the window shows only its top dialog, so the form is mounted again after “+”. */
+export interface NewChatDraft {
+  query: string
+  picked: string | null
+}
+
+/** What a row offers next to it: “+” to ask for friendship, or the request already waiting. */
+type RowRelation = { addFriend: true } | { addFriend: false; pending: RelationFacts } | null
+
 /**
  * The list's "new chat": a fuzzy search over the owner's entities, continued by
  * `contact.lookup` for people and Agents not listed yet. The first match is
- * selected, the arrow keys move the selection, and Enter opens it.
+ * selected, the arrow keys move the selection, and Enter opens it. A person or
+ * Agent who is not a friend yet has a “+” that opens the network's add-friend
+ * dialog over this one (#826); a request already sent or received is shown instead.
  */
-export function NewChatForm({ context, onEnter, onCancel }: { context: MessageHubContext; onEnter: (target: NewChatTarget) => void; onCancel: () => void }) {
+export function NewChatForm({ context, draft, onEnter, onCancel }: { context: MessageHubContext; draft: NewChatDraft; onEnter: (target: NewChatTarget) => void; onCancel: () => void }) {
   const { t } = useI18n(), store = useMessageHubStore()
-  const [query, setQuery] = useState('')
-  const [picked, setPicked] = useState<string | null>(null)
+  const [query, setQuery] = useState(draft.query)
+  const [picked, setPicked] = useState<string | null>(draft.picked)
   const listId = useId()
   const listRef = useRef<HTMLUListElement>(null)
   const canFind = context.mode === 'self' && context.ownerDid === context.viewerDid
   const lookup = useLookup(query, { kinds: ['user', 'agent'], limit: LOOKUP_LIMIT, enabled: canFind })
+  const dialogs = useNetworkDialogs()
+  const canEditContacts = useContactEditPermission()
+  const contacts = useNetworkResource('contacts')
+  const friendRequests = useNetworkResource('friendRequests')
   const snapshot = store.getSnapshot()
   const entities = useMemo(() => store.entities(context).flatMap(entity => [entity, ...(entity.children ?? [])]), [store, snapshot, context.ownerDid, context.viewerDid, context.mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo<Row[]>(() => {
@@ -58,6 +77,7 @@ export function NewChatForm({ context, onEnter, onCancel }: { context: MessageHu
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [activeKey])
+  useEffect(() => { Object.assign(draft, { query, picked }) }, [draft, query, picked])
 
   const move = (step: number) => {
     if (rows.length === 0) return
@@ -65,6 +85,20 @@ export function NewChatForm({ context, onEnter, onCancel }: { context: MessageHu
     setPicked(rows[Math.min(rows.length - 1, Math.max(0, index + step))].key)
   }
   const typeLabel = (type: Entity['type']) => t(`messagehub.entityType.${type}`)
+  // The owner's address book is the latest word (a request sent from here shows at once); a lookup result counts while it has no record.
+  const relationOf = (row: Row): RowRelation => {
+    if (!canFind || !canEditContacts) return null
+    const did = row.target.id
+    if ('entity' in row && !hasRelation(context, row.entity)) return null
+    const contact = contacts.data?.find(item => item.did === did)
+    const base = contact ? relationOfContact(contact) : 'candidate' in row ? relationOfCandidate(row.candidate) : contacts.data ? NOT_RELATED : null
+    if (!base) return null
+    const relation = withPendingRequest(base, did, friendRequests.data)
+    const kind: LookupKind = 'candidate' in row ? row.candidate.kind : did.startsWith('did:msgtunnel:') ? 'msgtunnel' : row.target.type === 'agent' ? 'agent' : 'user'
+    if (availableActions(relation, { kind }).includes('add_friend')) return { addFriend: true }
+    if (relation.accessLevel !== 'block' && (relation.friendState === 'outgoing_pending' || relation.friendState === 'incoming_pending')) return { addFriend: false, pending: relation }
+    return null
+  }
   const looking = canFind && (lookup.status === 'loading' || lookup.input !== query.trim())
   const lookupFailed = canFind && lookup.status === 'error' && query.trim() !== ''
 
@@ -94,6 +128,7 @@ export function NewChatForm({ context, onEnter, onCancel }: { context: MessageHu
     <ul ref={listRef} id={listId} role="listbox" aria-label={t('messagehub.newChat.results')} className="shell-scrollbar -mx-1 max-h-[min(50vh,420px)] min-h-24 space-y-0.5 overflow-y-auto px-1" data-testid="new-chat-results">
       {rows.map((row) => {
         const selected = row === active
+        const relation = relationOf(row)
         return <li
           key={row.key}
           id={optionId(row.key)}
@@ -118,6 +153,17 @@ export function NewChatForm({ context, onEnter, onCancel }: { context: MessageHu
                 : [typeLabel(row.target.type), row.candidate.reachability.zone, shortDid(row.candidate.did), t('messagehub.newChat.notListed')].filter(Boolean).join(' · ')}
             </span>
           </span>
+          {relation?.addFriend
+            ? <button
+                type="button"
+                className="-mr-1.5 inline-flex size-11 shrink-0 items-center justify-center rounded-full text-[color:var(--cp-accent)] hover:bg-[color:color-mix(in_srgb,var(--cp-accent)_14%,transparent)]"
+                aria-label={t('network.action.add_friend')}
+                title={t('network.action.add_friend')}
+                onClick={(event) => { event.stopPropagation(); setPicked(row.key); void dialogs.addFriend({ did: row.target.id }) }}
+                onDoubleClick={(event) => event.stopPropagation()}
+                data-testid="new-chat-add-friend"
+              ><UserPlus size={18} aria-hidden /></button>
+            : relation ? <span className="shrink-0" data-testid="new-chat-relation"><RelationBadge relation={relation.pending} compact /></span> : null}
         </li>
       })}
       {rows.length === 0 && !looking ? <li role="presentation" className="px-2.5 py-6 text-center text-sm text-[color:var(--cp-muted)]" data-testid="new-chat-empty">{t(canFind ? 'messagehub.newChat.empty' : 'messagehub.noSearchResults')}</li> : null}

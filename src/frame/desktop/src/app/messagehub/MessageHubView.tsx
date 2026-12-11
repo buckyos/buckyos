@@ -45,7 +45,7 @@ import { SessionDetails } from './SessionDetails'
 import { confirmDefaultChange } from './defaultChange'
 import { CreateSessionForm, ManageSessionForm } from './SessionDialogs'
 import { hubButtonClass } from '../../components/conversation/DialogFocus'
-import { NewChatForm, type NewChatTarget } from './NewChatDialog'
+import { NewChatForm, type NewChatDraft, type NewChatTarget } from './NewChatDialog'
 import { ProfileDetails } from './ProfileDetails'
 import { HubProfileContext } from './hubProfile'
 import { confirmGroupAction } from '../../components/conversation/confirmDialog'
@@ -431,7 +431,8 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
 
   const openNewChat = () => {
     const trigger = document.activeElement
-    void dialog.open<NewChatTarget>({ title: t('messagehub.newChat'), size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <NewChatForm context={context} onCancel={() => controls.close()} onEnter={target => controls.close(target)} /> }).then((target) => {
+    const draft: NewChatDraft = { query: '', picked: null }
+    void dialog.open<NewChatTarget>({ title: t('messagehub.newChat'), size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <NewChatForm context={context} draft={draft} onCancel={() => controls.close()} onEnter={target => controls.close(target)} /> }).then((target) => {
       if (!target) { if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus(); return }
       if (!target.listed) store.addPeer(context, target.id, { name: target.name, type: target.type === 'agent' ? 'agent' : 'person' })
       setSearchQuery('')
