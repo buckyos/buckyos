@@ -62,18 +62,19 @@ function SenderName({ did, name }: { did: string; name: string }) {
 }
 
 /**
- * One message row. In a group a peer's run starts with its sender's picture,
- * and the rest of the run stays aligned under it.
+ * One message row. In a group a peer's run ends with its sender's picture at
+ * the bottom, beside the last bubble's square corner; the rest of the run
+ * stays aligned above it.
  */
 export function MessageRow({ message, isSelf, context, children }: { message: MessageObject; isSelf: boolean; context: MessageRenderContext; children: React.ReactNode }) {
   const { t } = useI18n()
   const { senderAvatar, openProfile } = useContext(ConversationMessageActionsContext)
   if (!context.isGroup || isSelf || !senderAvatar) return <div className={rowClass(isSelf, context.continued)}>{children}</div>
   const name = getMessageSenderName(message)
-  const picture = context.continued ? null : senderAvatar(message.from, name)
+  const picture = context.endsRun ? senderAvatar(message.from, name) : null
   return (
     <div className={`${rowClass(false, context.continued)} gap-2`}>
-      <div className="w-8 shrink-0" data-testid="message-avatar-slot">
+      <div className="flex w-8 shrink-0 self-end" data-testid="message-avatar-slot">
         {picture && openProfile ? (
           <button type="button" className="mh-sender-avatar" onClick={() => openProfile(message.from, name)} aria-label={t('messagehub.message.openProfile', undefined, { name })} title={name} data-testid="message-avatar" data-did={message.from}>{picture}</button>
         ) : picture ? <span className="mh-sender-avatar" data-testid="message-avatar" data-did={message.from}>{picture}</span> : null}
@@ -102,12 +103,14 @@ export const ConversationListRow = memo(function ConversationListRow({
   isGroup,
   selfDid,
   continued = false,
+  endsRun = true,
   peerMarkdown = false,
 }: {
   item: ConversationListItem
   isGroup: boolean
   selfDid: DID
   continued?: boolean
+  endsRun?: boolean
   peerMarkdown?: boolean
 }) {
   if (item.kind === 'timestamp') return <DateSeparator date={item.date} />
@@ -130,7 +133,7 @@ export const ConversationListRow = memo(function ConversationListRow({
 
   return (
     <>
-      {messageRenderers().map((renderer) => renderer(item.data, { isGroup, selfDid, messageIndex: item.messageIndex, continued, peerMarkdown })).find(Boolean)}
+      {messageRenderers().map((renderer) => renderer(item.data, { isGroup, selfDid, messageIndex: item.messageIndex, continued, endsRun, peerMarkdown })).find(Boolean)}
     </>
   )
 })

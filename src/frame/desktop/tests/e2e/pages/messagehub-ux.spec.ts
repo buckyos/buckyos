@@ -35,7 +35,7 @@ async function openSessionMenu(page: Page, phone: boolean) {
 
 const row = (page: Page, text: string) => page.locator('.mh-row', { hasText: text })
 
-test('a group conversation shows each sender\'s picture at the start of their run; a direct one shows none', async ({ page }) => {
+test('a group conversation shows each sender\'s picture at the bottom of their run; a direct one shows none', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await openHub(page, TEAM)
   const history = page.getByTestId('conversation-history')
@@ -43,21 +43,24 @@ test('a group conversation shows each sender\'s picture at the start of their ru
   await expect(row(page, 'Shared the updated design tokens').getByTestId('message-avatar')).toHaveAttribute('data-did', 'did:buckyos:person:carol')
   // The viewer's own bubbles stay on the right without a picture.
   await expect(row(page, 'review the onboarding flow after lunch').getByTestId('message-avatar-slot')).toHaveCount(0)
-  // The picture sits left of the bubble, and the bubble keeps its width limit.
+  // The picture sits left of the bubble, its bottom level with the bubble's square corner; the bubble keeps its width limit.
   const avatar = await row(page, 'Sprint review at 3pm today').getByTestId('message-avatar').boundingBox()
   const bubble = await row(page, 'Sprint review at 3pm today').getByTestId('message-bubble').boundingBox()
   expect(avatar!.x + avatar!.width).toBeLessThanOrEqual(bubble!.x)
   expect(Math.round(avatar!.width)).toBe(32)
+  expect(Math.abs((avatar!.y + avatar!.height) - (bubble!.y + bubble!.height))).toBeLessThanOrEqual(1)
 
-  // A second message of the same sender continues the run: its slot is empty, the bubbles stay aligned.
+  // More messages of the same sender continue the run: the picture moves to the last one, the earlier slots stay empty and the bubbles aligned.
   for (const text of ['One more thing: bring the demo laptop.', 'And the spare charger.']) {
     await page.evaluate(({ session, bob, team, text }) => window.__messageHubMock.simulateIncoming(session, { from: bob, to: [team], kind: 'group_msg', ui_sender_name: 'Bob', content: { content: text } }), { session: TEAM_SESSION, bob: BOB, team: TEAM, text })
   }
-  const started = row(page, 'bring the demo laptop'), continued = row(page, 'And the spare charger')
-  await expect(started.getByTestId('message-avatar')).toHaveAttribute('data-did', BOB)
-  await expect(continued.getByTestId('message-avatar-slot')).toHaveCount(1)
-  await expect(continued.getByTestId('message-avatar')).toHaveCount(0)
-  expect(Math.round((await continued.getByTestId('message-bubble').boundingBox())!.x)).toBe(Math.round((await started.getByTestId('message-bubble').boundingBox())!.x))
+  const started = row(page, 'bring the demo laptop'), ended = row(page, 'And the spare charger')
+  await expect(ended.getByTestId('message-avatar')).toHaveAttribute('data-did', BOB)
+  await expect(started.getByTestId('message-avatar-slot')).toHaveCount(1)
+  await expect(started.getByTestId('message-avatar')).toHaveCount(0)
+  expect(Math.round((await ended.getByTestId('message-bubble').boundingBox())!.x)).toBe(Math.round((await started.getByTestId('message-bubble').boundingBox())!.x))
+  const endedAvatar = (await ended.getByTestId('message-avatar').boundingBox())!, endedBubble = (await ended.getByTestId('message-bubble').boundingBox())!
+  expect(Math.abs((endedAvatar.y + endedAvatar.height) - (endedBubble.y + endedBubble.height))).toBeLessThanOrEqual(1)
   await page.screenshot({ path: 'test-results/messagehub-group-avatars.png' })
 
   await openHub(page, ALICE)

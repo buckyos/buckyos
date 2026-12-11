@@ -6,6 +6,8 @@ export interface MessageRenderContext {
   selfDid: DID
   messageIndex: number
   continued: boolean
+  /** The last row of its sender's run: in a group a peer's picture stands beside it. */
+  endsRun: boolean
   peerMarkdown: boolean
 }
 

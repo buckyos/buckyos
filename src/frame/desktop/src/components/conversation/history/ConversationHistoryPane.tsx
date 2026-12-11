@@ -658,6 +658,7 @@ const ConversationHistoryPaneInner = forwardRef<ConversationHistoryPaneHandle, {
                         isGroup={isGroup}
                         selfDid={selfDid}
                         continued={continuesMessageRun(itemsByIndex.get(virtualItem.index - 1), item)}
+                        endsRun={!continuesMessageRun(item, itemsByIndex.get(virtualItem.index + 1))}
                         peerMarkdown={peerMarkdown}
                       />
                     ) : (
