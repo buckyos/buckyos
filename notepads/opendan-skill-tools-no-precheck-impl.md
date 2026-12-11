@@ -59,6 +59,7 @@ Rust（本机，`--no-fail-fast`；libopendan 与 opendan `--test-threads=1`）�
 ## 5. 没做的
 
 - §4.3 回放 lucy 的场景（Apple Silicon Mac 开发 Zone）、§4.4 平台手册、§4.5 按需下载与失败间隔、§4.6 VM 300–303 上从 ver0 升级：都没在真实 Zone 上跑。
-- ext-core 没升版本、没发版，buckyos 里没提钉住的版本。在那之前节点上还是旧的 agent-browser：新 Agent Service 的 `browser.ensure` 会替它发下载请求，但旧客户端接着 `acquire` 时以退出 3 报“正在下载”，下载完再用就好。
+- ext-core 12-10 升到 1.3.7 并发版（`ext-manifest.json` 的版本就是 buckyos 钉住的版本）。发版前补了 release 检查会跑的两处测试：`.github/scripts/test_ext_core_launcher.py` 改测新的 launcher（没有 buckyos、下载失败、下载成功三种），`agent-browser.test.mjs` 的中文换成转义（`test_related_scripts_are_ascii`）。节点拿到 1.3.7 之前还是旧的 agent-browser：新 Agent Service 的 `browser.ensure` 会替它发下载请求，但旧客户端接着 `acquire` 时以退出 3 报“正在下载”，下载完再用就好。
+- launcher 和 page-render 用的 `buckyos ext-tools ensure` 在 websdk 里，websdk 发布前节点上的 CLI 没有它，launcher 照旧退 127。
 - websdk 没推。
 - ext-core 的 Windows `.cmd` launcher 没在 Windows 上跑过；macOS 没测。

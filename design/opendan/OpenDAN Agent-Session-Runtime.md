@@ -165,7 +165,7 @@ Agent 只读安装事实：`xagent runtime ext-tools status <id>` 列出某个 r
 
 在 Agent 这边，`shell` 工具一次调用最多等 25 秒，之后命令转成后台任务继续跑，输出尾部就是进度行，下完后命令接着执行。手动入口保留：owner 仍可在 Desktop“设置 > 扩展工具”、Agent 浏览器的下载面板，或用 `buckyos ext-tools download ext-core chromium` 提前下载。
 
-> **规划（部分实现）：** `chromium` launcher、`page-render`、`agent-browser` 客户端的改动都在 `ext-core` 包里，要发 `ext-core` 新版本，再在 buckyos 里提钉住的版本号。截至 2026-12-10 源码已改、新版本还没发（清单仍是 1.3.6），节点上的 `ext-core` 仍是旧行为：没下好时只报错（`chromium` 退 127、`page-render` 退 6、`agent-browser` 退 3）。
+`chromium` launcher、`page-render`、`agent-browser` 客户端的这些行为在 `ext-core` 1.3.7 起（buckyos 钉住的版本就是 `ext-manifest.json` 里的版本）。更早的 `ext-core` 没下好时只报错（`chromium` 退 127、`page-render` 退 6、`agent-browser` 退 3）。`chromium` launcher 和 `page-render` 要用到 `buckyos ext-tools ensure`，节点上的 `buckyos` CLI 没有这个子命令时，它们照旧报错退出。
 
 只有完整构建，没有 headless shell，Playwright 的测试配置要写 `channel: 'chromium'`。浏览器下载好以后启动的 Session，环境里有 `PLAYWRIGHT_BROWSERS_PATH`（指到 `$BUCKYOS_ROOT/tools/online/chromium`）和 `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`，项目用同一版本的 `@playwright/test` 时不用下载浏览器，也不用装系统库。浏览器目录只读、只有这一个版本：项目用别的 Playwright 版本时按 `agent-browser env` 的输出设环境变量，把它自己的浏览器下到别处。版本用 `agent-browser version` 查。以 root 运行或在容器里启动 Chromium 要带 `--no-sandbox`。
 

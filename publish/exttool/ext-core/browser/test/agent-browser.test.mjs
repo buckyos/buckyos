@@ -115,7 +115,7 @@ test('the first use on a node waits while the node downloads the browser, then d
   }));
   const opened = await agentBrowser(['open', `${site.url}/form`]);
   assert.equal(opened.code, 0, opened.stderr);
-  assert.equal(opened.stdout, `url: ${site.url}/form\ntitle: 登记表\n`);
+  assert.equal(opened.stdout, `url: ${site.url}/form\ntitle: \u767b\u8bb0\u8868\n`);
   // Asked again every 2 seconds with the request of the first answer; a line of progress every 10 seconds.
   assert.deepEqual(
     called('browser.ensure').map((call) => call.params),
