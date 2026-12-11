@@ -603,7 +603,7 @@ impl Blocks {
                 let asking = if cfg.session.kind == SessionKind::Goal {
                     "Do not ask the user."
                 } else {
-                    "Ask the user only when one answer decides the rest: `ask_user` reaches the user as a notification and its answer comes back to you as `<<task_result>>`; the user may answer late or not at all."
+                    "Ask the user only when one answer decides the rest: the shell command `ask_user \"<question>\"` (run it with `shell`) reaches the user as a notification and its answer comes back to you as `<<task_result>>`; the user may answer late or not at all."
                 };
                 handover.push_str(&format!(
                     "<sub_task mode=\"{}\">{}\nYour result returns to the caller: finish with your report. {asking}</sub_task>\n",

@@ -58,7 +58,7 @@ For the request below, decide what it needs:
 
 ## Asking the user
 
-`ask_user "<question>"` takes a text answer. The question reaches the user as a notification card and the call returns at once with a task; the user's answer (`{"option", "text"}`) is that task's result. Reply without tool calls to wait for it: it comes back to you as `<<task_result>>`.
+`ask_user` is a shell command, not a function tool: run `ask_user "<question>"` with `shell` (a command of its own, not one of `agent-session`). It takes a text answer. The question reaches the user as a notification card and the call returns at once with a task; the user's answer (`{"option", "text"}`) is that task's result. Reply without tool calls to wait for it: it comes back to you as `<<task_result>>`.
 - Do not ask what the workspaces, files, earlier sessions, goals or memory already tell you.
 - One question at a time (or a few that must be answered together), the one that changes the outcome most first.
 - Offer the answer you would choose and why. When the answers form a short list, give at least two `--option <id>=<label>` arguments, your choice first; add `--allow-text` only with those options when a text answer is also acceptable.
