@@ -778,13 +778,7 @@ fn commands_section(cfg: &SessionConfig, ui: bool) -> String {
         .as_ref()
         .map(|f| f.cmd_skills.iter().filter(|k| !k.text.trim().is_empty()).collect())
         .unwrap_or_default();
-    let unavailable: &[UnavailableCmdSkill] = cfg
-        .prompt
-        .frozen
-        .as_ref()
-        .map(|f| f.unavailable_cmd_skills.as_slice())
-        .unwrap_or_default();
-    if skills.is_empty() && unavailable.is_empty() {
+    if skills.is_empty() {
         return String::new();
     }
     let mut s = String::from("## Commands\n");
@@ -798,19 +792,6 @@ fn commands_section(cfg: &SessionConfig, ui: bool) -> String {
         }
         s.push_str(k.text.trim());
         s.push_str("\n\n");
-        if !k.missing_commands.is_empty() {
-            s.push_str(&format!(
-                "This runtime has no `{}`: the steps that need them cannot run here. The owner can enable an extension package that provides them (`buckyos ext-tools list`), or they can be installed on this runtime some other way.\n\n",
-                k.missing_commands.join("`, `")
-            ));
-        }
-    }
-    if !unavailable.is_empty() {
-        s.push_str("Not available on this session's runtime (work that needs them goes to a session on a runtime that has them):\n");
-        for u in unavailable {
-            s.push_str(&format!("- {}: {}\n", u.name, u.reason));
-        }
-        s.push('\n');
     }
     s
 }

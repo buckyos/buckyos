@@ -131,7 +131,7 @@ pub fn is_write(method: &str) -> bool {
             | "runtimes.register"
             | "runtimes.update"
             | "runtimes.check"
-            | "runtimes.ext_tools_check"
+            | "runtimes.check_commands"
             | "runtimes.unregister"
             | "runtimes.note_usage"
             | "goals.create"
@@ -344,22 +344,18 @@ pub async fn serve_call(
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
         "runtimes.check" => match arg::<String>(params, "runtime_id") {
-            Ok(id) => {
-                let commands: Vec<String> = params
-                    .get("commands")
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|e| OpenDanError::InvalidArgument(format!("param `commands`: {e}")))
-                    .unwrap_or_default()
-                    .unwrap_or_default();
-                let full = params.get("full").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                agent.runtimes().check(&id, &commands, full).await.and_then(out)
-            }
+            Ok(id) => agent.runtimes().check(&id).await.and_then(out),
             Err(e) => Err(e),
         },
-        "runtimes.ext_tools" | "runtimes.ext_tools_check" => match arg::<String>(params, "runtime_id") {
-            Ok(id) => agent.runtimes().ext_tools(&id, method == "runtimes.ext_tools_check").await.and_then(out),
+        "runtimes.check_commands" => match (arg::<String>(params, "runtime_id"), arg::<Vec<String>>(params, "commands")) {
+            (Ok(id), Ok(commands)) => {
+                let full = params.get("full").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                agent.runtimes().check_commands(&id, &commands, full).await.and_then(out)
+            }
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+        "runtimes.ext_tools" => match arg::<String>(params, "runtime_id") {
+            Ok(id) => agent.runtimes().ext_tools(&id).await.and_then(out),
             Err(e) => Err(e),
         },
         "runtimes.unregister" => match (arg::<String>(params, "runtime_id"), arg::<u64>(params, "expected_revision")) {
@@ -843,8 +839,8 @@ impl BehaviorCatalog for KrpcAgentStateClient {
     async fn skills(&self, kind: Option<SkillKind>) -> Result<Vec<SkillMeta>> {
         self.call("skills.list", json!({ "kind": kind })).await
     }
-    async fn skills_status(&self, runtime_id: Option<&str>) -> Result<serde_json::Value> {
-        self.call("skills.status", json!({ "runtime_id": runtime_id })).await
+    async fn skills_status(&self) -> Result<serde_json::Value> {
+        self.call("skills.status", json!({})).await
     }
     async fn note_skills_frozen(&self, names: &[String], session_id: &str) -> Result<()> {
         self.call("skills.note_frozen", json!({ "names": names, "session_id": session_id })).await
@@ -1075,11 +1071,14 @@ impl RuntimeRegistry for KrpcAgentStateClient {
     async fn update(&self, runtime_id: &str, request: &RuntimeUpdate, _who: &str) -> Result<RuntimeRecord> {
         self.call("runtimes.update", json!({ "runtime_id": runtime_id, "request": request })).await
     }
-    async fn check(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<RuntimeRecord> {
-        self.call("runtimes.check", json!({ "runtime_id": runtime_id, "commands": commands, "full": full })).await
+    async fn check(&self, runtime_id: &str) -> Result<RuntimeRecord> {
+        self.call("runtimes.check", json!({ "runtime_id": runtime_id })).await
     }
-    async fn ext_tools(&self, runtime_id: &str, smoke: bool) -> Result<serde_json::Value> {
-        self.call(if smoke { "runtimes.ext_tools_check" } else { "runtimes.ext_tools" }, json!({ "runtime_id": runtime_id })).await
+    async fn check_commands(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<ToolsCheck> {
+        self.call("runtimes.check_commands", json!({ "runtime_id": runtime_id, "commands": commands, "full": full })).await
+    }
+    async fn ext_tools(&self, runtime_id: &str) -> Result<serde_json::Value> {
+        self.call("runtimes.ext_tools", json!({ "runtime_id": runtime_id })).await
     }
     async fn unregister(&self, runtime_id: &str, expected_revision: u64, _who: &str) -> Result<RuntimeRecord> {
         self.call(

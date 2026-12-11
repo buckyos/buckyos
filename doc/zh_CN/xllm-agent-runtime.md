@@ -178,29 +178,36 @@ Behavior 是决定会话在某个阶段怎样推理的配置，写在 `behaviors
 
 工作区（workspace）是项目文件所在的位置，它有自己的执行环境和目录，和会话的执行环境分开选择。绑定工作区不改变会话的默认工作目录：默认工作目录总是会话自己的工作目录。
 
-### 环境基线
+### 命令在用的时候才判断
 
-执行环境有两档基线，说明那里能找到哪些命令：
+系统不事先检查执行环境里有哪些命令，也不按这个挑选手册。命令来自 BuckyOS 的标准命令（下一节，每个执行环境都有）、扩展工具包，或者主人在节点上自己装的软件。用的时候：
 
-- `standard`：BuckyOS 的标准命令（下一节）都可用；
-- `extended`：在 `standard` 之上，还准备好了额外的第三方工具（例如 ffmpeg、ImageMagick、Python），具体有哪些仍要检查。
+- 命令在：照常运行。
+- 扩展工具包装了，但命令要用的在线项还没下载到这个节点：命令请求节点下载并等待，期间输出进度，下好后接着运行。对 Agent 来说，只是这次调用花的时间长。
+- 下载失败：命令如实报告失败的是哪一项、原因是什么。
+- 扩展工具包没装：shell 返回的 `command not found` 就是如实的结果。
 
-aios 容器声明为 `extended`；节点上的执行环境取主人的声明，缺省 `standard`。基线只是声明，系统不替你保证装齐了所有开发工具。命令行可以列出和检查：
+在线项是扩展工具包声明、但不随包分发的大文件，例如 `ext-core` 的浏览器（约 200 MB）。下载只由节点的 node_daemon 做，同一节点上的同一项同时只有一个下载，几个会话一起等它。谁先用到谁请求：Zone 里任何已登录的身份（用户、Agent、服务）都可以经 control-panel 的 `ext_tools.download` 请求，不要主人密码；只能请求节点上已装的包声明过的在线项，装不了新包。`ext-core` 的 `agent-browser` 等待时每 10 秒打一行进度，失败时以退出码 3 结束并给出原因；`chromium` 启动器和 `page-render` 用同样的方式等浏览器。脚本里要做同样的事，用 `buckyos ext-tools ensure <包> <在线项>`。
+
+失败以后，下次再用会重新下载。同一项连续失败 n 次（n ≥ 2）以后，距上次失败不到 min(2^(n−2) 分钟, 30 分钟) 的使用不再下载，直接得到上次的失败和下次重试的时间；下载成功或 node_daemon 重启后重新计数。主人在 Desktop 的“设置 › 扩展工具”或用 `buckyos ext-tools download` 提前下载，也按这条规则。
+
+诊断时可以检查某个执行环境：
 
 ```bash
-xagent runtime baseline                  # 当前版本的标准命令清单
-xagent runtime baseline --check          # 检查当前 PATH 里这些命令是否可用
-agent-session runtime check <runtime_id> # 在会话里检查某个执行环境
+agent-session runtime check <runtime_id>                    # 在会话里检查：可达性、平台、桌面
+xagent runtime check <runtime_id> --commands ffmpeg,pandoc  # 此刻有没有这些命令；加 --full 再取版本
 ```
 
-skill 手册在 front matter 里声明自己需要的基线和平台，会话只会拿到它所在执行环境满足条件的手册，见 [xllm：cmd_skills](xllm-cmd-skills.md)。
+`--commands` 的结果只打印出来，不保存，也不进提示词。
+
+skill 手册唯一能声明的环境条件是平台（`platforms`）：会话所在执行环境的系统不在其中，就拿不到这篇手册，见 [xllm：cmd_skills](xllm-cmd-skills.md)。
 
 ### 两种运行方式的区别
 
 | | 容器 | 宿主进程 |
 | --- | --- | --- |
 | 何时使用 | 默认 | 产品不启用容器，主人的 Agent 以某节点的本机环境为默认 |
-| 私有执行环境 | aios 容器，基线 `extended` | 宿主本身 |
+| 私有执行环境 | aios 容器 | 宿主本身 |
 | 文件访问 | 只能看到挂载进来的目录：Agent 根目录、主人 home（按权限读写或只读） | 遵循宿主的文件权限，没有只读挂载的隔离 |
 | 程序 | 镜像里的 Rust 程序只有 `opendan` 一个，`xagent`、`agent_tool`、`xcall` 是指向它的链接；TypeScript 写的命令由镜像里的 Deno 运行 | 节点上 `bin/opendan/` 下的 `opendan` 等程序 |
 
@@ -212,7 +219,7 @@ Agent 主要通过命令行使用系统能力：模型调用 `shell`，运行 PA
 
 ### 标准命令
 
-标准环境的命令清单只有一份，在 `libopendan::baseline::STANDARD_TOOLS`，镜像构建、宿主入口安装和基线检查都用它。按用途分：
+标准环境的命令清单只有一份，在 `libopendan::baseline::STANDARD_TOOLS`：宿主入口的安装用它，扩展工具包也不能提供其中的命令。按用途分：
 
 - Agent 与会话：`agent-session`（当前会话的操作入口：会话、Goal、Todo、执行环境、工作区、skill、任务、文件复制、向用户提问）、`xagent`、`agent_tool`（含 `agent_tool xllm`）、`xcall`；
 - BuckyOS 与 AICC：`buckyos`（系统、App、文件、AiWorkspace、skill 等的统一命令行）、`aicc-tool`、`ai_provider`、`ai_quota`、`ask_user`、`materialize_resource`、`resume_aicc_task` 等；
@@ -254,13 +261,19 @@ Agent 主要通过命令行使用系统能力：模型调用 `shell`，运行 PA
 - `src/frame/lib_opendan/src/api.rs`：会话创建与执行环境冻结（`freeze_runtime`）
 - `src/frame/lib_opendan/src/protocol/runtime.rs`：执行环境登记（`private`、`host`、连接方式）
 - `src/frame/lib_opendan/src/runtime/`：会话的执行环境构造、绑定、环境变量与核验
-- `src/frame/lib_opendan/src/baseline.rs`：标准命令清单与基线检查
+- `src/frame/lib_opendan/src/baseline.rs`：标准命令清单，诊断用的命令探测（`runtime check --commands`）
 - `src/frame/lib_opendan/src/session_context.rs`：会话进程的上下文与会话令牌
 - `src/frame/lib_opendan/src/transfer.rs`：执行环境之间的文件复制
 - `src/frame/lib_opendan/src/bin/`、`xagent_cli.rs`：`xagent` 与 `agent-session` 命令
 - `src/frame/agent_tool/src/runtime/`：执行环境（native、remote_node、remote_ssh）
 - `src/frame/agent_tool/src/runtime_context.rs`：会话令牌的注入
 - `src/kernel/node_daemon/src/app_loader.rs`：Agent 容器与宿主进程的启动、挂载
+- `src/kernel/node_daemon/src/ext_tools.rs`：扩展工具包的安装、在线项的下载与连续失败后的间隔
+- `src/kernel/buckyos-api/src/ext_tools_install/ensure.rs`：用到在线项时请求下载并等待
+- `src/frame/control_panel/src/ext_tools_mgr.rs`：`ext_tools.download`（请求下载在线项）
+- `src/frame/opendan/src/browser/download.rs`：浏览器第一次用时的下载
+- `publish/exttool/ext-core/`：`agent-browser`、`chromium` 启动器与 `page-render` 等浏览器下载
+- `buckyos-websdk` 仓库的 `cli/modules/ext_tools.ts`：`buckyos ext-tools ensure`、`download`
 - `src/frame/control_panel/src/agent_mgr.rs`、`agent_signing.rs`：创建 Agent、Agent 记录与替 Agent 签名
 - `build_aios`：aios 镜像的构建，`opendan` 与命令链接
 - `src/kernel/scheduler/src/app.rs`、`src/kernel/buckyos-api/src/app_schema.rs`：Agent 的运行方式（`agent_run_mode`、`native_agent_node`）

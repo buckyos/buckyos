@@ -2949,16 +2949,12 @@ pub(crate) fn build_contexts_system_text(
         ("arch", "Architecture"),
         ("hostname", "Hostname"),
         ("shell", "Shell"),
-        ("baseline", "Environment baseline"),
         ("tools", "Available tools"),
     ] {
         if referenced.contains_key(&format!("runtime.{key}")) {
             continue;
         }
         if let Some(v) = env.runtime.get(key) {
-            if key == "baseline" && v.is_empty() {
-                continue;
-            }
             lines.push(format!("{label}: {v}"));
         }
     }

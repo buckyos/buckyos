@@ -215,6 +215,7 @@ impl RpcAuthPrincipal {
                     | "apps.upgrade.check"
                     | "ext_tools.catalog"
                     | "ext_tools.status"
+                    | "ext_tools.download"
                     | "ext_tools.skills"
                     | "ext_tools.plan"
                     | "zone.overview"

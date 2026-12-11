@@ -31,12 +31,11 @@ type Translate = ReturnType<typeof useI18n>['t']
 
 const POLL_MS = 5000
 
-function runtimeAllows(runtime: Pick<AgentRuntimeCatalogEntry, 'workdir_roots' | 'read_only' | 'computer' | 'baseline'>, t: Translate): string {
+function runtimeAllows(runtime: Pick<AgentRuntimeCatalogEntry, 'workdir_roots' | 'read_only' | 'computer'>, t: Translate): string {
   return [
     runtime.workdir_roots?.length ? runtime.workdir_roots.join(', ') : t('settings.runtimes.noDirectories', 'No directories'),
     runtime.read_only ? t('settings.runtimes.readOnly', 'Read only') : t('settings.runtimes.readWrite', 'Read and write'),
     t('settings.runtimes.computerLevel', 'ComputerUse: {{level}}', { level: t(`settings.runtimes.computer.${runtime.computer}`, runtime.computer) }),
-    runtime.baseline === 'extended' ? t('settings.runtimes.baseline.extended', 'Extended environment') : t('settings.runtimes.baseline.standard', 'Standard environment'),
   ].join(' · ')
 }
 

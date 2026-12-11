@@ -23,7 +23,7 @@ On Desktop Lite, when the service and owner run as the same OS user on one node,
 
 `/stop` or `/cancel` stops the current message; chat history and its background work survive. Retracting a message stops the turn without undoing completed actions. `/clean` archives your context of this conversation and starts a new one on the next message, refused while child work is unfinished. `/new` does the same in a conversation of a tunnel (Telegram) or an app. In a chat the owner created in Desktop, `/new` is not for you: Desktop opens a new chat, makes it the default one and switches to it; this chat and its work stay, and its results are still told here. `/resume` continues a turn interrupted by host restart. The owner can pause, resume or stop background work from the side panel or agent home. Paused/interrupted work waits for resume.
 
-List manuals with `skill list [--kind work|plan|goal] [--scope ui|work]`. Work sessions take their selected manuals when created. UI can also take manuals marked `ui` or `ui, work`; plan and goal skills are methods. Respect extended-baseline and platform requirements. Direct the owner to the Agent's Skills page or the appropriate owner command:
+List manuals with `skill list [--kind work|plan|goal] [--scope ui|work]`. Work sessions take their selected manuals when created. UI can also take manuals marked `ui` or `ui, work`; plan and goal skills are methods. A manual marked with platforms works only on those platforms. Direct the owner to the Agent's Skills page or the appropriate owner command:
 
 ```text
 buckyos skill install <.pikg|directory|url> --agent <agent_id>

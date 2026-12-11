@@ -26,6 +26,7 @@
 pub mod background;
 pub mod cdp;
 pub mod display;
+pub mod download;
 pub mod groups;
 pub mod hint;
 pub mod http;
@@ -128,6 +129,8 @@ pub struct Tuning {
     /// The Zone uploads are read from and downloads are exported to
     /// (default: the one the service runs in).
     pub zone: Option<Arc<dyn transfer::Zone>>,
+    /// How the node is asked for the browser on its first use (default: [`download::ZoneRequests`]).
+    pub online_requests: Option<Arc<dyn download::OnlineRequests>>,
 }
 
 impl Default for Tuning {
@@ -143,6 +146,7 @@ impl Default for Tuning {
             screen: screen::Timing::default(),
             upload_limit: transfer::UPLOAD_LIMIT,
             zone: None,
+            online_requests: None,
         }
     }
 }
@@ -407,7 +411,7 @@ impl BrowserModule {
         }
         let exe = match chromium {
             Chromium::Ready(exe) => exe,
-            Chromium::NotDownloaded { why, .. } => return Err(BrowserError::no_browser("not_downloaded", why)),
+            Chromium::NotDownloaded { online, .. } => return Err(BrowserError::no_browser("not_downloaded", online.why())),
             Chromium::NoPackage(why) => return Err(BrowserError::no_browser("no_package", why)),
         };
         if self.headed() && display::find_xvnc().is_none() {
@@ -1351,6 +1355,10 @@ impl BrowserModule {
         }
         let chromium = self.chromium();
         let available = matches!(chromium, Chromium::Ready(_));
+        let download = match &chromium {
+            Chromium::NotDownloaded { online, .. } if self.cfg.enabled => Some(online.view()),
+            _ => None,
+        };
         // What the package says it brings, whether or not the browser is downloaded.
         let package = chromium
             .launcher()
@@ -1380,6 +1388,7 @@ impl BrowserModule {
             "unavailable": unavailable,
             "unavailable_code": unavailable_code,
             "version": version,
+            "download": download,
             "default_session_id": s.groups.default_session(),
             "groups": [s.groups.group(DEFAULT_GROUP, now)],
         })

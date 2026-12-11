@@ -41,22 +41,22 @@ Jarvis 模板自带的手册可以作为参照：`cmd_skills/` 里有 `ui_core`�
 | `description` | 发现索引：选手册的一方只看得到这一行 |
 | `requires` | 发现索引：原样显示的前提，给人和模型看 |
 | `scope` | 选择与冻结：work skill 给工作会话、UI 会话还是两者 |
-| `baseline`、`platforms` | 冻结：执行环境不满足的手册不注入 |
-| `commands` | 状态与冻结：报告某个执行环境缺哪些命令、哪个扩展工具包能补上 |
+| `platforms` | 冻结：执行环境的系统不在其中的手册不注入 |
+| `commands` | 状态：显示每个命令来自哪个扩展工具包、这个包装了没有；不参与冻结，也不做任何检查 |
 
 ## 发现索引
 
 模型不会读遍所有手册，它看的是由 front matter 生成的索引。会话里运行 `agent-session skill list`，每篇手册一行，例如：
 
 ```text
-media_check  [work] Check a delivered audio or video file with ffprobe. … — needs: extended environment — requires: a runtime with ffprobe — references: cmd_skills/media_check/references/ (1) — from media-check 0.1.0 — 518 bytes
+media_check  [work] Check a delivered audio or video file with ffprobe. … — requires: a runtime with ffprobe — references: cmd_skills/media_check/references/ (1) — from media-check 0.1.0 — 518 bytes
 ```
 
-一行里依次是名字、种类（`[work]`、`[ui]`、`[ui,work]`、`[plan]`、`[goal]`）、`description`，然后按需出现：需要的基线和平台、`requires`、`references/` 里的文件数、来自哪个包和版本、字节数；plan 和 goal skill 还给出读取路径，被主人停用的标 `OFF`。
+一行里依次是名字、种类（`[work]`、`[ui]`、`[ui,work]`、`[plan]`、`[goal]`）、`description`，然后按需出现：声明的平台（如 `platforms: macos`）、`requires`、`references/` 里的文件数、来自哪个包和版本、字节数；plan 和 goal skill 还给出读取路径，被主人停用的标 `OFF`。
 
 常用的筛选是 `--kind work|plan|goal` 和 `--scope ui|work`。缺省不列停用的手册，`--all` 连同它们一起列。`--stats` 附上每篇手册被会话冻结的次数和最近一次时间。
 
-`agent-session skill status [--runtime <id>]` 从另一个角度看：在某个执行环境上，每篇 work skill 是 `ready`，还是缺了哪些命令（并给出能补上它们的扩展工具包），还是根本不满足基线或平台。
+`agent-session skill status` 从主人的角度看每篇 work skill：`scope`、是否停用、声明的平台，以及 `commands` 里每个命令来自哪个扩展工具包、Zone 里装没装这个包；没有任何扩展工具包提供的命令标为“无扩展工具包提供”，标准层的命令不列。它不在任何机器上检查命令：命令在不在，运行时才知道。
 
 因为选择只凭索引，`description` 是手册最重要的一行。写清“做什么”和“什么时候用”，选择的一方才能选对。
 
@@ -75,7 +75,7 @@ flowchart LR
 
 工作会话：创建者点名。`agent-session create-worksession` 用 `--cmd-skill <name>`（可重复），Todo 用 `todo add --skill <name>`。一个会话最多 8 篇（`MAX_CMD_SKILLS`）。点名的必须是存在、未停用、`scope` 含 `work` 的 work skill；点了 plan 或 goal skill 会被拒绝，并提示它们是按需读的。没有点名时，由工作会话派生的工作会话继承父会话冻结的手册；UI 会话和 Goal 的手册不会被继承。
 
-点名的规则写在模板里，Jarvis 的是 `behaviors/skill_select_rule.inc`：按 `description` 选；每篇都会整篇进入提示词，所以只给用得上的，没有合适的就不给；手册是捷径，不是必须遵守的规定；手册的基线和平台要和工作所在的执行环境相符。
+点名的规则写在模板里，Jarvis 的是 `behaviors/skill_select_rule.inc`：按 `description` 选；每篇都会整篇进入提示词，所以只给用得上的，没有合适的就不给；手册是捷径，不是必须遵守的规定；标了平台的手册，只给放在这些平台的执行环境上的工作。
 
 规划会话：只当候选。Jarvis 的 `plan_simple` 在 Behavior 的能力里声明 `cmd_skills = "candidates"`，点名给它的手册不会冻结，而是在第一条输入的 `<skill_candidates>` 里列成 `- name: description`。规划会话给每个 Todo 用 `--skill` 另行点名；没有 `--skill` 的 Todo 一篇手册也拿不到。
 
@@ -89,8 +89,9 @@ UI 会话：UI 手册集。新对话带的手册来自模板 `agent.toml` 里这
 - 被主人停用的：不带，也不提示。
 - 规划会话（候选模式）：只记名字和 `description`，作为候选。
 - UI 会话里 `scope` 只有 `work` 的：不带。
-- 执行环境不满足 `baseline` 或 `platforms` 的：不注入，记进“不可用”清单，附上原因。如果是创建者明确点名的，创建直接失败，提示换执行环境或换手册。
-- 执行环境的检查确认缺少 `commands` 里某些命令的：照样冻结，附一句缺命令的说明。没被检查过的命令不算缺。
+- 声明了 `platforms`、而执行环境的系统不在其中的：不注入，提示词里也不提它。如果是创建者明确点名的，创建直接失败，理由只讲平台，提示把工作放到这些平台的执行环境上，或者不带这篇手册。
+
+除了平台，冻结不拿执行环境去匹配手册：手册用到的命令在不在，要到运行时才知道（见下文“手册与命令的分工”）。
 
 冻结的是去掉 front matter 的正文。之后安装、修订、停用手册，工作会话和 Goal 会话一直用冻结时的版本，只有新建的会话才看到变化。UI 会话例外：Agent 的提示词或手册变了以后，UI 会话在历史下一次被压缩时，或者闲置超过一小时再继续时，按当前的 UI 手册集和手册正文重新冻结一次。这样做的原因是让提示词在一段连续的工作里保持稳定：模型行为可复现，稳定的前缀也能被模型服务缓存；而压缩或长时间闲置之后，前缀本来就要重建，正好换上新的手册。
 
@@ -102,8 +103,7 @@ UI 会话：UI 手册集。新对话带的手册来自模板 `agent.toml` 里这
 
 - 工作会话的这一节先有一句说明：下面的手册是为这个会话选的捷径，合用就用，有更好的做法也可以。然后每篇手册一个 `### <name>` 小节。
 - UI 会话只带一篇手册时，直接放正文，不加小节标题。
-- 某篇手册附了缺命令的说明时，紧跟在它后面告诉模型：这些步骤在这里跑不了，主人可以启用提供这些命令的扩展工具包（`buckyos ext-tools list`）。
-- 最后列出“不可用”清单：哪些手册因为执行环境不满足而没带，需要它们的工作应当交给满足条件的执行环境上的会话。
+- 这一节只有注入的手册。因为平台不符而没带的手册不列出，执行环境有哪些命令也不写：模型看不到的手册，就是这个会话用不了的。
 
 `references/` 不进提示词。正文里写明路径（如 `$OPENDAN_AGENT_ROOT/cmd_skills/<name>/references/…`），模型需要时自己读。长材料放在这里，提示词只带每次都要用的部分。
 
@@ -111,13 +111,15 @@ UI 会话：UI 手册集。新对话带的手册来自模板 `agent.toml` 里这
 
 手册只写命令的用法，命令本身有三个来源：
 
-1. 标准层：BuckyOS 给每个执行环境提供的命令，如 `agent-session`、`buckyos`、`aicc-tool`，以及 `gen_image`、`speech_to_text` 这类媒体理解与生成命令。清单在 `src/frame/lib_opendan/src/baseline.rs` 的 `STANDARD_TOOLS`，在执行环境里可以用 `xagent runtime baseline` 查看。这些命令和常见的 shell 工具一样，手册不必声明。
-2. 扩展工具包：`ffmpeg`、`pandoc`、`python`、`chromium` 这类工具，打成 `ext_tools` 类型的 PIKG（BuckyOS 的包格式），由系统安装到节点上，Zone 里所有 Agent 共用，用 `buckyos ext-tools` 管理。其中核心扩展工具包 `ext-core` 提供的一组（`baseline.rs` 的 `EXTENDED_TOOLS`）就是 `extended` 基线的内容。
+1. 标准层：BuckyOS 给每个执行环境提供的命令，如 `agent-session`、`buckyos`、`aicc-tool`，以及 `gen_image`、`speech_to_text` 这类媒体理解与生成命令。清单在 `src/frame/lib_opendan/src/baseline.rs` 的 `STANDARD_TOOLS`。这些命令和常见的 shell 工具一样，手册不必声明，扩展工具包也不能提供同名的命令。
+2. 扩展工具包：`ffmpeg`、`pandoc`、`python`、`chromium` 这类工具，打成 `ext_tools` 类型的 PIKG（BuckyOS 的包格式），由系统安装到节点上，Zone 里所有 Agent 共用，用 `buckyos ext-tools` 管理。有的工具很大，不放在包里，而是作为在线项由节点下载，例如核心扩展工具包 `ext-core` 的浏览器（约 200 MB）。
 3. 主人在自己的节点上用别的方式装好的命令。
 
-front matter 的 `baseline` 和 `commands` 把两边连起来。`baseline: extended` 表示手册需要核心扩展工具包里的工具；在 aios 容器里运行的私有执行环境声明为 `extended`，接入的节点可能只有 `standard`。`commands` 列出标准层以外的命令，它不触发任何安装，只用来：在 `skill status` 和安装计划里报告哪些命令缺失、哪个扩展工具包能补上；冻结时给缺命令的手册加说明；检查时比对正文实际用到的命令。缺命令不阻止安装，也不阻止冻结。
+系统不在用手册之前检查命令。Agent 能看到的手册（装了、没停用、`scope` 合适、平台对得上）就能被点名、被注入；命令在用的时候才判断：命令在就照常运行；包装了、但命令要用的在线项还没下载到这个节点时，命令请求节点下载并等待，期间输出进度，下好后接着运行；下载失败就如实报告原因；包没装时，shell 返回的 `command not found` 就是如实的结果。
 
-执行环境、基线的细节见 [xllm：Agent Runtime](xllm-agent-runtime.md)。
+front matter 的 `commands` 列出标准层以外的命令。它不触发任何安装，也不影响安装和冻结，只用来：在 `skill status`、Skills 页和安装计划里显示每个命令来自哪个扩展工具包、Zone 里装没装这个包；检查时比对正文实际用到的命令。
+
+执行环境、在线项怎样下载的细节见 [xllm：Agent Runtime](xllm-agent-runtime.md)。
 
 ## 来源与记录
 
@@ -139,7 +141,7 @@ front matter 的 `baseline` 和 `commands` 把两边连起来。`baseline: exten
 
 ## 安装
 
-安装分两步：Agent 先生成安装计划，不写任何东西；确认后再带着计划的摘要（`plan_digest`）安装，计划和实际不一致就拒绝。计划列出每篇手册、它会取代谁、会移除什么、版本规则的判断、缺失的命令和能补上的扩展工具包，以及给主人看的风险提示：取代同名手册、`scope` 含 `ui`、让 Agent 下载脚本执行、用包管理器装软件、要 root、读密钥类的环境变量、从文本导入而没有签名等。安装本身只是检查和复制文件，不运行任何东西。
+安装分两步：Agent 先生成安装计划，不写任何东西；确认后再带着计划的摘要（`plan_digest`）安装，计划和实际不一致就拒绝。计划列出每篇手册、它会取代谁、会移除什么、版本规则的判断、每个命令来自哪个扩展工具包以及 Zone 里装没装这个包，以及给主人看的风险提示：取代同名手册、`scope` 含 `ui`、让 Agent 下载脚本执行、用包管理器装软件、要 root、读密钥类的环境变量、从文本导入而没有签名等。安装本身只是检查和复制文件，不运行任何东西。
 
 包以 AppId 为身份：更高的版本是升级，同一版本内容不同或版本更低都拒绝；和别的来源同名的手册默认拒绝，显式要求才取代，卸载时被取代的模板手册恢复。具体的命令和规则见 [Skills](../../sdk/zh_CN/app-skills.md) 的“发布与更新”。
 
@@ -158,7 +160,7 @@ skill 包的风险等级由签名决定。手册属于“Agent 文本”这一�
 
 Agent 能改的范围有限，凡是决定手册用在哪里、需要什么命令的部分，都留给主人。
 
-修订：`agent-session skill revise <name> --file <新 SKILL.md> --reason <原因>`。只能改不来自包的手册（来源是 `local` 或 `imported`）；`scope`、`commands`、`baseline`、`platforms` 一变就拒绝，要改这些得写草稿。旧文本保存在手册目录的 `revisions/<毫秒时间戳>.md`，并写一条审计记录。
+修订：`agent-session skill revise <name> --file <新 SKILL.md> --reason <原因>`。只能改不来自包的手册（来源是 `local` 或 `imported`）；`scope`、`commands`、`platforms` 一变就拒绝，要改这些得写草稿。旧文本保存在手册目录的 `revisions/<毫秒时间戳>.md`，并写一条审计记录。
 
 新增：`agent-session skill add <name> --file <SKILL.md> --reason <原因>`。只有自我改进 Goal 的会话和它派出的工作会话可以用，加的是来源为 `local` 的 work skill。它要通过和安装包相同的检查，必须有 `description` 和正文，`scope` 不能含 `ui`。
 
@@ -169,15 +171,15 @@ Agent 能改的范围有限，凡是决定手册用在哪里、需要什么命�
 ## 对应实现
 
 - `src/frame/lib_opendan/src/skills.rs`：手册的列出、包检查（lint）、安装计划与风险提示、版本规则、修订、新增、UI 手册集、使用统计、草稿，以及 `.meta/skills.json`、`.meta/skills_state.json` 的读写
-- `src/frame/lib_opendan/src/protocol/behavior.rs`：`SkillKind`、`SkillMeta`、front matter 的解析与校验（`split_front_matter`、`check_front_matter`、`skill_scope`、`skill_requirements`）、`MAX_CMD_SKILLS`、冻结结构 `FrozenPrompt`
+- `src/frame/lib_opendan/src/protocol/behavior.rs`：`SkillKind`、`SkillMeta`、front matter 的解析与校验（`split_front_matter`、`check_front_matter`、`skill_scope`、`skill_platforms`）、`MAX_CMD_SKILLS`、冻结结构 `FrozenPrompt`
 - `src/frame/lib_opendan/src/state/behaviors.rs`：会话创建时的冻结（`freeze_config`）、UI 会话的重新冻结（`refrozen`）、点名检查（`check_named_skills`、`check_cmd_skill_names`）
 - `src/frame/lib_opendan/src/runner/drive.rs`：UI 会话何时重新冻结（`refresh_frozen`）
-- `src/frame/lib_opendan/src/api.rs`：创建会话时点名手册不可用即拒绝、工作会话继承手册、记录使用
+- `src/frame/lib_opendan/src/api.rs`：创建会话时点名的手册平台不符即拒绝、工作会话继承手册、记录使用
 - `src/frame/lib_opendan/src/runner/assembler.rs`：`## Commands` 一节（`commands_section`）和 `<skill_candidates>`
 - `src/frame/lib_opendan/src/runner/goal.rs`：Goal 输入里的 `<current_skills>`
 - `src/frame/lib_opendan/src/template.rs`：`default_cmd_skills` 与主人的 UI 手册集
 - `src/frame/lib_opendan/src/xagent_cli.rs`：`agent-session skill list|status|revise|add`（索引行 `skill_line`），`create-worksession --cmd-skill`，`todo add --skill`
-- `src/frame/lib_opendan/src/baseline.rs`：标准层命令清单 `STANDARD_TOOLS` 与 `extended` 基线的 `EXTENDED_TOOLS`
+- `src/frame/lib_opendan/src/baseline.rs`：标准层命令清单 `STANDARD_TOOLS`
 - `src/frame/lib_opendan/src/goal.rs`：判断会话是否属于自我改进 Goal
 - `src/frame/opendan/src/skill_packages.rs`：从 Zone 读取 skill 包、风险等级、安装权限（`agent_may`）
 - `src/frame/opendan/src/service.rs`：`skills.*` 接口的主人专属、只读 Agent 与管理员检查和分发

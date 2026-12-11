@@ -519,24 +519,22 @@ async fn a_node_session_runtime_is_checked_copied_to_and_given_its_context() {
                 desc: String::new(),
                 enabled: true,
                 default: false,
-                baseline: RuntimeBaseline::Standard,
                 grant: RuntimeGrant { roots: vec![work.clone()], ..Default::default() },
             },
             "owner",
         )
         .await
         .unwrap();
-    let lab = agent.runtimes().check("lab", &["sh".into(), "no-such-command-xyz".into()], false).await.unwrap();
+    let lab = agent.runtimes().check("lab").await.unwrap();
     assert_eq!(lab.availability, RuntimeAvailability::Available);
     assert_eq!(lab.grant.roots, vec![work.clone()]);
     assert!(lab.grant.ops.contains(&ExecutorOp::Exec) && !lab.grant.read_only());
     assert_eq!(lab.caps.platform.os, std::env::consts::OS.replace("darwin", "macos"));
-    let checked = lab.caps.baseline_check.clone().unwrap();
-    assert!(checked.error.is_none(), "{checked:?}");
-    assert!(!checked.ok && checked.missing.iter().any(|m| m == "agent-session"), "{checked:?}");
-    let tools = lab.caps.tools_check.clone().unwrap();
+    // A diagnostic of commands answers and keeps nothing.
+    let tools = agent.runtimes().check_commands("lab", &["sh".into(), "no-such-command-xyz".into()], false).await.unwrap();
+    assert!(tools.error.is_none(), "{tools:?}");
     assert_eq!((tools.present, tools.missing), (vec!["sh".to_string()], vec!["no-such-command-xyz".to_string()]));
-    assert_eq!(lab.caps.baseline, RuntimeBaseline::Standard, "the check never changes the declaration");
+    assert_eq!(agent.runtimes().lookup("lab").await.unwrap().unwrap().caps, lab.caps);
     // Agent-level execution on the runtime, outside any session (R-U3).
     let op = libopendan::runtime::runtime_exec(&agent, "lab", "printf lab-%s ok", Some(&work.to_string_lossy()), 10_000, Some("test")).await.unwrap();
     assert_eq!((op.exit_code, op.stdout.trim()), (0, "lab-ok"), "{op:?}");

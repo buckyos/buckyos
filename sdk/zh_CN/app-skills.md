@@ -48,7 +48,6 @@ description: Check a delivered audio or video file with ffprobe — duration, co
 requires: a runtime with ffprobe (an extension package or the owner's own install)
 commands: ffprobe
 scope: work
-baseline: extended
 ---
 ```
 
@@ -61,12 +60,11 @@ front matter 不是完整的 YAML。解析器逐行读 `key: value`，值两端�
 | `requires` | 自由文本 | 不检查 | 给人看的前提，显示在手册列表里 |
 | `commands` | 命令名，逗号分隔 | 只有 work skill 能写，plan、goal 写了就拒绝 | 只列标准命令以外的命令 |
 | `scope` | `work`、`ui`、`ui, work` | 其他值拒绝；只有 work skill 能写 | 缺省 `work` |
-| `baseline` | `standard`、`extended` | 其他值拒绝 | 需要 `ffmpeg`、`python` 这类核心扩展工具时写 `extended`，缺省 `standard` |
-| `platforms` | `linux`、`macos`、`windows` 的组合 | 其他值拒绝 | 只能在某些系统上用时才写，缺省不限 |
+| `platforms` | `linux`、`macos`、`windows` 的组合 | 其他值拒绝 | 缺省不限。不鼓励只能在某些系统上用的手册，确实如此时才写。声明了的，会话所在执行环境的系统不在其中就拿不到这篇手册，点名给这样的执行环境的工作会被拒绝 |
 
-plan 和 goal skill 不能写 `commands` 和 `scope`，通常只写 `name`、`description`、`requires`。
+plan 和 goal skill 不能写 `commands` 和 `scope`，通常只写 `name`、`description`、`requires`。早期手册里的 `baseline` 行不用再写：读到就忽略，检查也不看它。
 
-`commands` 不需要列 shell 自带的工具和 BuckyOS 的标准命令（`agent-session`、`buckyos`、`aicc-tool`、媒体生成命令等，完整清单可以在 Agent 的执行环境里用 `xagent runtime baseline` 查看）。写不写 `commands` 不影响能否安装；它的作用是让 Agent 和主人看到某个执行环境缺了哪些命令、哪个扩展工具包能补上。
+`commands` 不需要列 shell 自带的工具和 BuckyOS 的标准命令（`agent-session`、`buckyos`、`aicc-tool`、媒体生成命令等，完整清单是 `src/frame/lib_opendan/src/baseline.rs` 的 `STANDARD_TOOLS`）。写不写 `commands` 不影响能否安装，也不影响 Agent 能否用这篇手册；它只用来显示：Skills 页、`skill status` 和安装计划列出每个命令来自哪个扩展工具包、Zone 里装没装这个包。系统不在用手册之前检查命令，命令在不在，运行时才知道；扩展工具包的在线项（例如 `ext-core` 的浏览器）在第一次用到时下载，见 [xllm：Agent Runtime](../../doc/zh_CN/xllm-agent-runtime.md)。
 
 ### 正文
 
@@ -228,11 +226,11 @@ buckyos skill install ./dapp_dist/media-check-0.1.0.pikg --agent <agent_id>
 buckyos skill install https://example.com/media-check-0.1.0.pikg --agent <agent_id>
 ```
 
-安装分两步。Agent 先生成安装计划，什么都不写：列出每篇手册、会取代谁、会移除什么、版本判断、在哪个执行环境上缺哪些命令以及能补上它们的扩展工具包，还有风险提示（上一步表格里的内容风险，以及取代同名手册、目录安装没有包摘要等）。终端里会问 `[y/N]`；非交互运行时要加全局选项 `--yes`（如 `buckyos --yes skill install …`），否则以 `CONFIRMATION_REQUIRED` 退出，错误详情里带着计划。确认后 Agent 校验计划摘要并复制文件，不运行任何东西。
+安装分两步。Agent 先生成安装计划，什么都不写：列出每篇手册、会取代谁、会移除什么、版本判断、每个命令来自哪个扩展工具包以及 Zone 里装没装这个包（终端里只列出没有已装的包提供的命令），还有风险提示（上一步表格里的内容风险，以及取代同名手册、目录安装没有包摘要等）。终端里会问 `[y/N]`；非交互运行时要加全局选项 `--yes`（如 `buckyos --yes skill install …`），否则以 `CONFIRMATION_REQUIRED` 退出，错误详情里带着计划。确认后 Agent 校验计划摘要并复制文件，不运行任何东西。
 
 `.pikg` 最大 64 MiB。命令行先在本地检查它，经控制面板把它放进 Zone，再由 Agent 自己读出来、重新检查并判定风险等级。
 
-`--runtime <id>` 决定计划拿哪个执行环境核对 `commands`，缺省是主人为这个 Agent 设定的默认执行环境（没有设定时是私有执行环境）。缺命令不会阻止安装。
+计划不在任何执行环境上检查命令。没装的扩展工具包不会阻止安装，要用时由 Zone 管理员用 `buckyos ext-tools enable <包>` 启用。
 
 开发时用目录反复试最方便：目录装的包以目录名为身份，没有版本规则，改了手册再装一次，就会更新它的手册，并移除目录里已经没有的。
 
@@ -247,7 +245,7 @@ buckyos skill list --agent <agent_id>
 buckyos skill status --agent <agent_id>
 ```
 
-`list` 列出 Agent 的手册，装上的会标出来源、来自哪个包和版本；加 `--stats` 能看到每篇手册被会话用过几次，以及有多少工作会话一篇手册也没带。`status` 显示每篇 work skill 在某个执行环境上是否可用、缺什么命令。
+`list` 列出 Agent 的手册，装上的会标出来源、来自哪个包和版本；加 `--stats` 能看到每篇手册被会话用过几次，以及有多少工作会话一篇手册也没带。`status` 显示每篇 work skill 的 `scope`、是否停用、声明的平台，以及每个命令来自哪个扩展工具包、Zone 里装没装这个包。
 
 装上的手册只对之后新建的工作会话生效，已有的工作会话继续用它创建时冻结的版本。work skill 由创建工作会话的一方按 `description` 挑选；你也可以在对话里直接请 Agent 用这篇手册去做某件事。`scope` 含 `ui` 的手册装上后不会自动进入对话，要由主人加入 UI 手册集：
 
@@ -296,12 +294,12 @@ buckyos skill install --draft notes-to-slides --agent <agent_id>
 
 ## 对应实现
 
-- `src/frame/lib_opendan/src/skills.rs`：包布局检查（`place`）、lint 规则、安装计划与风险提示、版本规则的应用、目录包的更新、安装与删除、草稿
+- `src/frame/lib_opendan/src/skills.rs`：包布局检查（`place`）、lint 规则、安装计划与风险提示、命令来自哪个扩展工具包（`command_sources`）、版本规则的应用、目录包的更新、安装与删除、草稿
 - `src/frame/lib_opendan/src/protocol/behavior.rs`：front matter 的解析与固定词校验
 - `src/frame/lib_opendan/src/ids.rs`：手册名的字符规则（`validate_session_id`）
-- `src/frame/lib_opendan/src/baseline.rs`：标准命令清单 `STANDARD_TOOLS` 与 `extended` 基线的工具 `EXTENDED_TOOLS`
+- `src/frame/lib_opendan/src/baseline.rs`：标准命令清单 `STANDARD_TOOLS`
 - `src/frame/opendan/src/skill_packages.rs`：从 Zone 读取 skill 包、安装权限
-- `src/frame/opendan/src/service.rs`、`home.rs`：Agent 服务的 `skills.*` 接口与权限检查；`home.rs` 里安装计划缺省核对的执行环境
+- `src/frame/opendan/src/service.rs`、`home.rs`：Agent 服务的 `skills.*` 接口与权限检查；`home.rs` 读 Zone 的扩展工具包，给安装计划和 `skills.status` 标出命令的来源
 - `src/kernel/buckyos-api/src/pikg_trust.rs`：PIKG 的安全等级、风险等级与版本规则（`decide_version`）
 - `src/kernel/buckyos-api/src/app_doc.rs`：`agent_skills` 包类型
 - `src/frame/control_panel/src/agent_signing.rs`：`--as-agent` 签名

@@ -2,7 +2,6 @@
 name: aigc_image
 description: Generate and edit images through the zone's AI models — text to image, edit or restyle from a reference image, masked inpaint, upscale, background removal — check the files and hand them over.
 requires: the buckyos-agent commands on PATH (gen_image, edit_image, …: aios agent container, or a node's agent-tools) and an AICC provider that serves the image method; results are kept in the Agent's `artifacts` bucket, which only read_write Agents may write
-baseline: standard
 commands: magick, identify, convert, deno
 ---
 #### Generate or edit

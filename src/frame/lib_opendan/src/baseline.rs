@@ -1,22 +1,18 @@
-//! The standard environment baseline (primary-runtime TODO §2, T1): the
-//! commands every session-runtime declared `standard` provides. One list
-//! serves the image build (`xagent runtime baseline --check`), host
-//! installation checks, the runtime check that records `baseline_check`
-//! and the manuals (`agent-session runtime baseline`).
-//!
-//! An `extended` runtime has all of these plus [`EXTENDED_TOOLS`], the
-//! `provides` of the core extension package (`publish/exttool/ext-core`, a
-//! test keeps the two in step). Other extension packages do not change a
-//! baseline: a cmd_skill that needs their commands names them.
+//! The standard layer of an Agent's commands: what every BuckyOS install
+//! gives its Agents ([`STANDARD_TOOLS`]; a host lays them out with
+//! [`install_entries`], and no extension package may provide one). Every
+//! other command comes from an extension package or the machine, and
+//! nothing checks for it before it runs: a command that is not there says
+//! so itself. The probes here only serve the diagnostic `runtime check
+//! --commands`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use buckyos_api::RuntimeBaseline;
 use serde::Serialize;
 
 use crate::error::OpenDanError;
-use crate::protocol::{ExtCheck, ExtStatus, ProvidedBy, ResolvedCommand};
+use crate::protocol::ProvidedBy;
 
 /// What a baseline command is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -108,129 +104,6 @@ pub const STANDARD_TOOLS: &[BaselineTool] = &[
     tool("upscale_video", ToolCategory::Media, AGENT_TOOLS_SOURCE),
 ];
 
-/// What an extended tool is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExtToolCategory {
-    AudioVideo,
-    Image,
-    Pdf,
-    Ocr,
-    Document,
-    Python,
-    JavaScript,
-    Browser,
-    Utility,
-}
-
-/// `Core` tools decide an `extended` baseline; a `Recommended` one is only
-/// reported when it is missing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExtToolTier {
-    Core,
-    Recommended,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct ExtCommand {
-    pub name: &'static str,
-    pub version_probe: &'static str,
-    /// A no-network check, relative to the root of the package's payload.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub smoke: Option<&'static str>,
-    /// The online item of the package it runs (`needs` in the package's
-    /// manifest): until the node has downloaded it, the launcher answers as a
-    /// stub and the command is waiting, not missing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub online: Option<&'static str>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct ExtendedTool {
-    pub id: &'static str,
-    pub category: ExtToolCategory,
-    pub tier: ExtToolTier,
-    pub commands: &'static [ExtCommand],
-}
-
-const fn ext_cmd(name: &'static str, version_probe: &'static str, smoke: Option<&'static str>) -> ExtCommand {
-    ExtCommand { name, version_probe, smoke, online: None }
-}
-
-const fn ext_online_cmd(name: &'static str, version_probe: &'static str, smoke: Option<&'static str>, online: &'static str) -> ExtCommand {
-    ExtCommand { name, version_probe, smoke, online: Some(online) }
-}
-
-const fn core_tool(id: &'static str, category: ExtToolCategory, commands: &'static [ExtCommand]) -> ExtendedTool {
-    ExtendedTool { id, category, tier: ExtToolTier::Core, commands }
-}
-
-/// The tools of an `extended` runtime: what `ext-core` provides.
-pub const EXTENDED_TOOLS: &[ExtendedTool] = &[
-    core_tool("ffmpeg", ExtToolCategory::AudioVideo, &[
-        ext_cmd("ffmpeg", "ffmpeg -version", Some("smoke/ffmpeg.sh")),
-        ext_cmd("ffprobe", "ffprobe -version", None),
-    ]),
-    core_tool("imagemagick", ExtToolCategory::Image, &[
-        ext_cmd("magick", "magick -version", Some("smoke/imagemagick.sh")),
-        ext_cmd("convert", "convert -version", None),
-        ext_cmd("identify", "identify -version", None),
-        ext_cmd("compare", "compare -version", None),
-    ]),
-    core_tool("poppler", ExtToolCategory::Pdf, &[
-        ext_cmd("pdftotext", "pdftotext -v", Some("smoke/poppler.sh")),
-        ext_cmd("pdftoppm", "pdftoppm -v", None),
-        ext_cmd("pdfinfo", "pdfinfo -v", None),
-    ]),
-    core_tool("tesseract", ExtToolCategory::Ocr, &[ext_cmd("tesseract", "tesseract --version", Some("smoke/tesseract.sh"))]),
-    core_tool("pandoc", ExtToolCategory::Document, &[ext_cmd("pandoc", "pandoc --version", Some("smoke/pandoc.sh"))]),
-    core_tool("libreoffice", ExtToolCategory::Document, &[ext_cmd("soffice", "soffice --version", Some("smoke/soffice.sh"))]),
-    core_tool("python", ExtToolCategory::Python, &[
-        ext_cmd("python3", "python3 --version", Some("smoke/python3.sh")),
-        ext_cmd("uv", "uv --version", None),
-    ]),
-    core_tool("node", ExtToolCategory::JavaScript, &[
-        ext_cmd("node", "node --version", Some("smoke/node.sh")),
-        ext_cmd("npm", "npm --version", None),
-        ext_cmd("npx", "npx --version", None),
-    ]),
-    core_tool("deno", ExtToolCategory::JavaScript, &[ext_cmd("deno", "deno --version", Some("smoke/deno.sh"))]),
-    core_tool("chromium", ExtToolCategory::Browser, &[
-        ext_online_cmd("chromium", "chromium --version", Some("smoke/chromium.sh"), "chromium"),
-        ext_cmd("agent-browser", "agent-browser version", Some("smoke/agent-browser.sh")),
-        ext_cmd("page-render", "page-render --version", Some("smoke/page-render.sh")),
-    ]),
-    core_tool("helpers", ExtToolCategory::Utility, &[
-        ext_cmd("git", "git --version", Some("smoke/helpers.sh")),
-        ext_cmd("curl", "curl --version", None),
-        ext_cmd("jq", "jq --version", None),
-        ext_cmd("tree", "tree --version", None),
-        ext_cmd("unzip", "unzip -v", None),
-        ext_cmd("xz", "xz --version", None),
-    ]),
-];
-
-/// The names a runtime of `level` must have on PATH. `overlay`: the runtime
-/// shares the agent process's machine, so session helpers come from the
-/// session bin overlay and their providing executable is what must exist.
-pub fn required_commands(level: RuntimeBaseline, overlay: bool) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
-    for t in STANDARD_TOOLS {
-        let name = match (overlay, t.session_helper_of) {
-            (true, Some(of)) => of,
-            _ => t.name,
-        };
-        if !out.contains(&name) {
-            out.push(name);
-        }
-    }
-    if level == RuntimeBaseline::Extended {
-        out.extend(EXTENDED_TOOLS.iter().filter(|t| t.tier == ExtToolTier::Core).flat_map(|t| t.commands.iter().map(|c| c.name)));
-    }
-    out
-}
-
 /// Where the tools of an Agent keep what they download (ExtTools TODO §3.6): its own directory, so that nothing lands in the
 /// account's global caches, npm prefix or interpreters. `HOME` stays; the Agent runs as the account it was given.
 /// `llm_understand_media` unpacks long documents there too (design/llm_context/LLM Understand Media.md §4.7).
@@ -247,97 +120,6 @@ pub fn tool_cache_env(cache: &Path) -> Vec<(String, String)> {
     .into_iter()
     .map(|(name, dir)| (name.to_string(), cache.join(dir).display().to_string()))
     .collect()
-}
-
-/// Every extended command a check looks for.
-pub fn extended_commands() -> Vec<&'static str> {
-    EXTENDED_TOOLS.iter().flat_map(|t| t.commands.iter().map(|c| c.name)).collect()
-}
-
-/// The commands a check of any declaration looks for: the extended ones are
-/// asked too, so a runtime declared `standard` still says what it has.
-pub fn checked_commands(overlay: bool) -> Vec<&'static str> {
-    let mut out = required_commands(RuntimeBaseline::Standard, overlay);
-    out.extend(extended_commands());
-    out
-}
-
-fn is_core_entry_ok(provider: ProvidedBy) -> bool {
-    matches!(provider, ProvidedBy::BuckyosRoot | ProvidedBy::Dev)
-}
-
-/// What one check found against what `level` declares.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BaselineFindings {
-    /// Commands of `level` not there (a stub is not there).
-    pub missing: Vec<String>,
-    /// Standard commands found outside `$BUCKYOS_ROOT`: their dependencies
-    /// are not the pinned ones, so the standard layer is not complete.
-    pub unmanaged: Vec<String>,
-    pub ext: ExtCheck,
-}
-
-impl BaselineFindings {
-    pub fn ok(&self) -> bool {
-        self.missing.is_empty() && self.unmanaged.is_empty()
-    }
-}
-
-/// Judge what a check `resolved`. The standard layer is strict about where a
-/// command comes from; the extended layer only asks that it is there, and
-/// remembers who provides it.
-pub fn evaluate(level: RuntimeBaseline, overlay: bool, resolved: &BTreeMap<String, ResolvedCommand>) -> BaselineFindings {
-    let present = |name: &str| resolved.get(name).filter(|c| !c.stub);
-    let mut missing = Vec::new();
-    let mut unmanaged = Vec::new();
-    for name in required_commands(RuntimeBaseline::Standard, overlay) {
-        match present(name) {
-            None => missing.push(name.to_string()),
-            Some(c) if !is_core_entry_ok(c.provided_by) => unmanaged.push(name.to_string()),
-            Some(_) => {}
-        }
-    }
-    let mut ext_missing = Vec::new();
-    let mut system = Vec::new();
-    let mut waiting = Vec::new();
-    let mut found = 0usize;
-    for tool in EXTENDED_TOOLS {
-        for command in tool.commands {
-            let name = command.name;
-            if command.online.is_some() && resolved.get(name).is_some_and(|c| c.stub) {
-                waiting.push(name.to_string());
-                continue;
-            }
-            match present(name) {
-                Some(c) => {
-                    found += 1;
-                    if c.provided_by != ProvidedBy::Exttools {
-                        system.push(name.to_string());
-                    }
-                }
-                None => {
-                    ext_missing.push(name.to_string());
-                    if level == RuntimeBaseline::Extended && tool.tier == ExtToolTier::Core {
-                        missing.push(name.to_string());
-                    }
-                }
-            }
-        }
-    }
-    let status = if found == 0 {
-        ExtStatus::None
-    } else if !ext_missing.is_empty() {
-        ExtStatus::Partial
-    } else if !system.is_empty() {
-        ExtStatus::System
-    } else {
-        ExtStatus::Ok
-    };
-    BaselineFindings {
-        missing,
-        unmanaged,
-        ext: ExtCheck { status, missing: ext_missing, system, waiting },
-    }
 }
 
 /// Where a command found on a runtime comes from, by its path.
@@ -389,49 +171,14 @@ pub(crate) fn powershell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// A command that prints each of `names` it cannot find on PATH, one per
-/// line, and exits 0: POSIX `sh`, or PowerShell when `windows`.
-pub fn missing_probe(names: &[&str], windows: bool) -> String {
-    if windows {
-        let list = names.iter().map(|n| powershell_quote(n)).collect::<Vec<_>>().join(",");
-        format!(
-            "foreach ($c in @({list})) {{ if (-not (Get-Command $c -ErrorAction SilentlyContinue)) {{ Write-Output $c }} }}"
-        )
-    } else {
-        let list = names
-            .iter()
-            .map(|n| agent_tool::runtime::shell_quote(n))
-            .collect::<Vec<_>>()
-            .join(" ");
-        format!("for c in {list}; do command -v \"$c\" >/dev/null 2>&1 || printf '%s\\n' \"$c\"; done; true")
-    }
-}
-
-/// The missing commands a [`missing_probe`] printed, limited to `asked`.
-pub fn parse_missing(stdout: &str, asked: &[&str]) -> Vec<String> {
-    stdout
-        .lines()
-        .map(str::trim)
-        .filter(|l| asked.contains(l))
-        .map(str::to_string)
-        .collect()
-}
-
-/// The version probe of a command: the extended tools' own, else `--version`.
+/// The version probe of a command: `<name> --version`.
 pub fn version_probe_of(name: &str) -> String {
-    EXTENDED_TOOLS
-        .iter()
-        .flat_map(|t| t.commands.iter())
-        .find(|c| c.name == name)
-        .map(|c| c.version_probe.to_string())
-        .unwrap_or_else(|| {
-            let quoted = if name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')) {
-                name.to_string()
-            } else {
-                agent_tool::runtime::shell_quote(name)
-            };
-            format!("{quoted} --version")
-        })
+    let quoted = if name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-')) {
+        name.to_string()
+    } else {
+        agent_tool::runtime::shell_quote(name)
+    };
+    format!("{quoted} --version")
 }
 
 /// One line per command of `names` found on PATH: `name<TAB>path`, and for
@@ -500,24 +247,9 @@ pub fn parse_resolved(stdout: &str, asked: &[&str]) -> BTreeMap<String, ProbedCo
 }
 
 /// A command `exit_code` says does not run: not found or not executable by
-/// the shell (a stub explaining how to get the real tool exits 127, and so
-/// does a launcher whose online item the node has not downloaded yet:
-/// `chromium` of `ext-core`).
+/// the shell (a stub explaining how to get the real tool exits 127).
 pub fn is_stub_exit(exit_code: Option<i32>) -> bool {
     matches!(exit_code, Some(126 | 127))
-}
-
-/// Keep what an earlier check learned of a command that has not moved: a
-/// background check only records paths.
-pub fn keep_versions(resolved: &mut BTreeMap<String, ResolvedCommand>, before: &BTreeMap<String, ResolvedCommand>) {
-    for (name, command) in resolved.iter_mut() {
-        if command.version.is_none() {
-            if let Some(known) = before.get(name).filter(|b| b.path == command.path) {
-                command.version = known.version.clone();
-                command.stub = known.stub;
-            }
-        }
-    }
 }
 
 fn executable_path_in(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -808,6 +540,23 @@ mod tests {
         );
     }
 
+    /// `build_aios` checks the image has every standard command on its PATH
+    /// (a session helper's provider stands for it): its list is this one.
+    #[test]
+    fn the_aios_image_checks_the_standard_commands() {
+        let mut standard: Vec<&str> = Vec::new();
+        for t in STANDARD_TOOLS {
+            let name = t.session_helper_of.unwrap_or(t.name);
+            if !standard.contains(&name) {
+                standard.push(name);
+            }
+        }
+        let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build_aios")).unwrap();
+        let line = script.lines().map(str::trim).find(|l| l.starts_with("for c in ")).expect("build_aios checks the standard commands");
+        let listed: Vec<&str> = line["for c in ".len()..].split("; do").next().unwrap().split_whitespace().collect();
+        assert_eq!(listed, standard, "build_aios's list and STANDARD_TOOLS differ");
+    }
+
     #[test]
     fn no_package_can_provide_a_standard_command() {
         let mut standard: Vec<&str> = STANDARD_TOOLS.iter().map(|t| t.name).collect();
@@ -815,139 +564,6 @@ mod tests {
         let mut reserved = buckyos_api::EXT_TOOLS_RESERVED_COMMANDS.to_vec();
         reserved.sort();
         assert_eq!(reserved, standard, "EXT_TOOLS_RESERVED_COMMANDS and STANDARD_TOOLS differ");
-    }
-
-    #[test]
-    fn extended_tools_are_what_the_core_extension_package_provides() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../publish/exttool/ext-core/ext-manifest.json");
-        let manifest = buckyos_api::ExtToolsManifest::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(manifest.id, "ext-core");
-        let mut provided: Vec<(String, String, Option<String>)> = manifest
-            .provides
-            .into_iter()
-            .map(|c| (c.command, c.version_probe, c.smoke))
-            .collect();
-        provided.sort();
-        let mut listed: Vec<(String, String, Option<String>)> = EXTENDED_TOOLS
-            .iter()
-            .flat_map(|t| t.commands.iter())
-            .map(|c| (c.name.to_string(), c.version_probe.to_string(), c.smoke.map(str::to_string)))
-            .collect();
-        listed.sort();
-        assert_eq!(listed, provided, "EXTENDED_TOOLS and ext-core's ext-manifest.json differ");
-        let smoke_dir = path.parent().unwrap();
-        for (name, _, smoke) in &listed {
-            if let Some(smoke) = smoke {
-                assert!(smoke_dir.join(smoke).is_file(), "{name}: {smoke} is not in publish/exttool/ext-core");
-            }
-        }
-        let standard = required_commands(RuntimeBaseline::Standard, false);
-        assert!(!extended_commands().iter().any(|c| standard.contains(c)), "extended tools never shadow a standard command");
-    }
-
-    #[test]
-    fn levels_ask_for_their_own_commands() {
-        let standard = required_commands(RuntimeBaseline::Standard, false);
-        let extended = required_commands(RuntimeBaseline::Extended, false);
-        assert!(!standard.contains(&"ffmpeg") && extended.contains(&"ffmpeg"), "{extended:?}");
-        assert!(standard.iter().all(|c| extended.contains(c)), "extended holds standard");
-        assert!(extended.contains(&"magick"), "ImageMagick 7's own entry is what a package guarantees");
-        assert!(checked_commands(false).contains(&"magick"));
-    }
-
-    fn found(entries: &[(&str, ProvidedBy)]) -> BTreeMap<String, ResolvedCommand> {
-        entries
-            .iter()
-            .map(|(n, by)| {
-                (
-                    n.to_string(),
-                    ResolvedCommand { path: format!("/x/{n}"), version: None, provided_by: *by, stub: false },
-                )
-            })
-            .collect()
-    }
-
-    fn all_standard() -> Vec<(&'static str, ProvidedBy)> {
-        required_commands(RuntimeBaseline::Standard, false).into_iter().map(|n| (n, ProvidedBy::BuckyosRoot)).collect()
-    }
-
-    fn all_extended(by: ProvidedBy) -> Vec<(&'static str, ProvidedBy)> {
-        EXTENDED_TOOLS.iter().flat_map(|t| t.commands.iter()).map(|c| (c.name, by)).collect()
-    }
-
-    #[test]
-    fn the_standard_layer_is_strict_about_where_a_command_comes_from() {
-        let mut entries = all_standard();
-        let complete = evaluate(RuntimeBaseline::Standard, false, &found(&entries));
-        assert!(complete.ok(), "{complete:?}");
-        assert_eq!(complete.ext.status, ExtStatus::None);
-
-        // a helper beside a development program serves, and shows where it is
-        entries[0].1 = ProvidedBy::Dev;
-        assert!(evaluate(RuntimeBaseline::Standard, false, &found(&entries)).ok());
-
-        // the user's own `xagent` on PATH is not the standard one
-        let xagent = entries.iter().position(|(n, _)| *n == "xagent").unwrap();
-        entries[xagent].1 = ProvidedBy::System;
-        let shadowed = evaluate(RuntimeBaseline::Standard, false, &found(&entries));
-        assert!(!shadowed.ok() && shadowed.missing.is_empty());
-        assert_eq!(shadowed.unmanaged, vec!["xagent".to_string()]);
-        // nor is an extension package's or an Agent's
-        entries[xagent].1 = ProvidedBy::Exttools;
-        assert!(!evaluate(RuntimeBaseline::Standard, false, &found(&entries)).ok());
-        entries[xagent].1 = ProvidedBy::Agent;
-        assert!(!evaluate(RuntimeBaseline::Standard, false, &found(&entries)).ok());
-    }
-
-    #[test]
-    fn the_extended_layer_is_wide_and_says_who_provides_it() {
-        let mut entries = all_standard();
-        entries.extend(all_extended(ProvidedBy::Exttools));
-        let managed = evaluate(RuntimeBaseline::Extended, false, &found(&entries));
-        assert!(managed.ok(), "{managed:?}");
-        assert_eq!(managed.ext.status, ExtStatus::Ok);
-        assert_eq!(managed.ext.summary(), "ok");
-
-        // the machine happens to have them: still extended, and it shows
-        let mut entries = all_standard();
-        entries.extend(all_extended(ProvidedBy::System));
-        let system = evaluate(RuntimeBaseline::Extended, false, &found(&entries));
-        assert!(system.ok());
-        assert_eq!(system.ext.summary(), "system");
-
-        // one core tool missing fails `extended` and never `standard`
-        entries.retain(|(n, _)| *n != "pandoc");
-        let partial = evaluate(RuntimeBaseline::Extended, false, &found(&entries));
-        assert!(!partial.ok());
-        assert_eq!(partial.missing, vec!["pandoc".to_string()]);
-        assert_eq!(partial.ext.summary(), "partial(missing pandoc)");
-        assert!(evaluate(RuntimeBaseline::Standard, false, &found(&entries)).ok());
-
-        // a stub found on PATH is not the tool
-        let mut stubbed = all_standard();
-        stubbed.extend(all_extended(ProvidedBy::Exttools));
-        let mut stubbed = found(&stubbed);
-        stubbed.get_mut("ffmpeg").unwrap().stub = true;
-        let stub = evaluate(RuntimeBaseline::Extended, false, &stubbed);
-        assert_eq!(stub.missing, vec!["ffmpeg".to_string()]);
-        assert!(stub.ext.summary().contains("missing ffmpeg"));
-
-        // the browser's launcher is there before the node has downloaded the browser: waiting, not missing
-        let mut waiting = all_standard();
-        waiting.extend(all_extended(ProvidedBy::Exttools));
-        let mut waiting = found(&waiting);
-        waiting.get_mut("chromium").unwrap().stub = true;
-        let not_yet = evaluate(RuntimeBaseline::Extended, false, &waiting);
-        assert!(not_yet.ok(), "{not_yet:?}");
-        assert_eq!(not_yet.ext.status, ExtStatus::Ok);
-        assert_eq!(not_yet.ext.waiting, vec!["chromium".to_string()]);
-        assert_eq!(not_yet.ext.summary(), "ok; not downloaded yet: chromium");
-        // without its launcher it is missing like any other
-        waiting.remove("chromium");
-        let gone = evaluate(RuntimeBaseline::Extended, false, &waiting);
-        assert_eq!(gone.missing, vec!["chromium".to_string()]);
-        assert!(gone.ext.waiting.is_empty());
-
     }
 
     #[test]
@@ -972,18 +588,6 @@ mod tests {
         assert_eq!(windows.of(r"c:\BuckyOS\tools\bin\ffmpeg.exe"), ProvidedBy::Exttools);
         assert_eq!(windows.of(r"C:\buckyos\bin\agent-tools\xagent.exe"), ProvidedBy::BuckyosRoot);
         assert_eq!(windows.of(r"C:\Windows\ffmpeg.exe"), ProvidedBy::System);
-    }
-
-    #[test]
-    fn versions_survive_a_check_that_only_looks_at_paths() {
-        let known = ResolvedCommand { path: "/x/ffmpeg".into(), version: Some("ffmpeg 7".into()), provided_by: ProvidedBy::System, stub: false };
-        let before = BTreeMap::from([("ffmpeg".to_string(), known.clone())]);
-        let mut now = BTreeMap::from([("ffmpeg".to_string(), ResolvedCommand { version: None, ..known.clone() })]);
-        keep_versions(&mut now, &before);
-        assert_eq!(now["ffmpeg"].version.as_deref(), Some("ffmpeg 7"));
-        let mut moved = BTreeMap::from([("ffmpeg".to_string(), ResolvedCommand { path: "/y/ffmpeg".into(), version: None, ..known })]);
-        keep_versions(&mut moved, &before);
-        assert_eq!(moved["ffmpeg"].version, None, "another file is another version");
     }
 
     #[cfg(unix)]
@@ -1027,11 +631,10 @@ mod tests {
     fn a_windows_resolve_probe_is_one_powershell_line() {
         let ps = resolve_probe(&["it's", "ffmpeg", "unzip"], &["ffmpeg", "unzip"], true);
         assert!(ps.contains("Get-Command") && ps.contains("$g.Source"));
-        assert!(ps.contains("p 'it''s' ''") && ps.contains("p 'ffmpeg' 'ffmpeg -version'"), "{ps}");
+        assert!(ps.contains("p 'it''s' ''") && ps.contains("p 'ffmpeg' 'ffmpeg --version'"), "{ps}");
         assert!(ps.contains("p 'unzip' 'unzip --help'"), "{ps}");
         assert!(!ps.contains('\n'), "{ps}");
         assert_eq!(version_probe_of("custom-tool"), "custom-tool --version");
-        assert_eq!(version_probe_of("pdftotext"), "pdftotext -v");
     }
 
     #[cfg(windows)]
@@ -1075,9 +678,6 @@ mod tests {
         for h in &helpers {
             assert!(STANDARD_TOOLS.iter().any(|t| t.name == h.name && t.session_helper_of == Some("agent_tool")));
         }
-        let overlay = required_commands(RuntimeBaseline::Standard, true);
-        assert!(overlay.contains(&"xagent") && !overlay.contains(&"agent-session"));
-        assert!(required_commands(RuntimeBaseline::Standard, false).contains(&"agent-session"));
     }
 
     #[cfg(unix)]
@@ -1092,7 +692,7 @@ mod tests {
         let made = install_entries(&dir, &program).unwrap();
         assert_eq!(made.len(), STANDARD_TOOLS.len());
         assert_eq!(install_entries(&dir, &program).unwrap(), made, "idempotent");
-        let names = required_commands(RuntimeBaseline::Standard, false);
+        let names: Vec<&str> = STANDARD_TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(resolve_locally(&names, &[], Some(dir.as_os_str()), &[]).len(), names.len());
         let out = std::process::Command::new(dir.join("agent-session")).args(["a b", "中文"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "agent-session a b 中文\n");
@@ -1101,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn probes_report_what_is_missing() {
+    fn a_local_resolve_finds_only_executables_on_the_path() {
         let dir = tempfile::tempdir().unwrap();
         let present = dir.path().join("present");
         std::fs::write(&present, "#!/bin/sh\n").unwrap();
@@ -1112,22 +712,5 @@ mod tests {
         }
         let found = resolve_locally(&["present", "absent-cmd"], &[], Some(dir.path().as_os_str()), &[]);
         assert_eq!(found.keys().cloned().collect::<Vec<_>>(), vec!["present".to_string()]);
-        #[cfg(unix)]
-        {
-            let script = missing_probe(&["present", "absent-cmd"], false);
-            let out = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(&script)
-                .env("PATH", dir.path())
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-            assert_eq!(
-                parse_missing(&String::from_utf8_lossy(&out.stdout), &["present", "absent-cmd"]),
-                vec!["absent-cmd".to_string()]
-            );
-        }
-        let ps = missing_probe(&["it's"], true);
-        assert!(ps.contains("@('it''s')") && ps.contains("Get-Command"));
     }
 }

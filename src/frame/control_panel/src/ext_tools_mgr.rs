@@ -393,15 +393,17 @@ pub(crate) async fn publish_ext_tools_pikg(
 impl ControlPanelServer {
     /// `ext_tools.download`: ask the nodes that have online item `item` of package `id` (or only `node`) to download it
     /// again, whatever became of the last attempt. A node's reconciler takes the request on its next round, and a node
-    /// in the middle of that download answers it with the one under way.
+    /// in the middle of that download answers it with the one under way. Anyone signed in to this Zone may ask (a user,
+    /// an Agent, a service): whoever uses an item first asks for it. Only an item a package installed there declares is
+    /// downloaded, so a request installs nothing; the reconciler decides whether a failed item is tried again yet.
     pub(crate) async fn handle_ext_tools_download(&self, req: RPCRequest, principal: Option<&RpcAuthPrincipal>) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        require_package_actor(principal, PackageChange::PLAN)?;
+        if principal.session.is_external {
+            return Err(RPCErrors::NoPermission("[install:session_not_allowed] only sessions of this Zone ask its nodes to download".into()));
+        }
         let id = Self::require_param_str(&req, "id")?;
         let item = Self::require_param_str(&req, "item")?;
         let node = Self::param_str(&req, "node");
-        let recorded = self.ext_tools_desired().await?.records.get(&id).and_then(|d| d.record.clone());
-        let actor = require_package_actor(principal, PackageChange::recorded(recorded.as_ref()).without_sudo())?;
         let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
         let mut reports: BTreeMap<String, ExtToolsNodeStatus> = BTreeMap::new();
         for node in client.list("devices").await.map_err(reason)? {
@@ -413,7 +415,7 @@ impl ControlPanelServer {
         }
         let nodes = online_request_nodes(&reports, &id, &item, node.as_deref()).map_err(reason)?;
         let request_ms = now_ms();
-        let request = ExtToolsOnlineRequest { package: id.clone(), request_ms, by: actor.owner_user_id.clone() };
+        let request = ExtToolsOnlineRequest { package: id.clone(), request_ms, by: principal.username.clone() };
         let raw = serde_json::to_string(&request).map_err(reason)?;
         for node in &nodes {
             client.set(&ext_tools_online_request_key(node, &item), &raw).await.map_err(reason)?;

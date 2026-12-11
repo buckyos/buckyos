@@ -194,14 +194,16 @@ pub trait RuntimeRegistry: Send + Sync {
     /// checked at once.
     async fn register(&self, request: &RuntimeRegister, who: &str) -> Result<RuntimeRecord>;
     async fn update(&self, runtime_id: &str, request: &RuntimeUpdate, who: &str) -> Result<RuntimeRecord>;
-    /// Whether this host can use it now (writes the observation), whether
-    /// the tools of its declared baseline are there, and whether `commands`
-    /// exist on it (`caps.tools_check`). `full` also runs the extended tools
-    /// and `commands`, for their versions and to find stubs.
-    async fn check(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<RuntimeRecord>;
-    /// What is installed under the runtime's `tools/` as its node's reconciler recorded it; `smoke`: and what each
-    /// package's smoke says now.
-    async fn ext_tools(&self, runtime_id: &str, smoke: bool) -> Result<serde_json::Value>;
+    /// Whether this host can use it now and what the machine is (platform,
+    /// desktop, roots); writes the observation. Nothing installed on it is
+    /// looked for.
+    async fn check(&self, runtime_id: &str) -> Result<RuntimeRecord>;
+    /// Whether `commands` exist on the runtime now, for a person diagnosing
+    /// it; `full` also runs them, for their versions and to find stubs. Only
+    /// returned: never kept in the record or shown to a model.
+    async fn check_commands(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<ToolsCheck>;
+    /// What is installed under the runtime's `tools/` as its node's reconciler recorded it.
+    async fn ext_tools(&self, runtime_id: &str) -> Result<serde_json::Value>;
     /// Retire a registration: it stays with its usage, never a candidate
     /// again. Built-in runtimes are refused.
     async fn unregister(&self, runtime_id: &str, expected_revision: u64, who: &str) -> Result<RuntimeRecord>;

@@ -190,7 +190,7 @@ Deno.test('host creation follows the offer and preserves an explicit opt-out', (
   const draft = newAgentSetupDraft('users_agents', 'host-key')
   const host: AgentRuntimeOffer = {
     runtime_id: 'host', kind: 'node', node_id: 'ood1', node_did: 'did:dev:ood1',
-    closed: false, computer: 'observe', baseline: 'standard', assigned: false, enabled: false, in_use_by: null,
+    closed: false, computer: 'observe', assigned: false, enabled: false, in_use_by: null,
   }
   const enabled = buildAgentCreateRequest(draft, '', host)
   assertEquals(enabled.runtimes, { host: { enabled: true } }, 'an assignment carries no permissions')
@@ -202,7 +202,7 @@ Deno.test('host creation follows the offer and preserves an explicit opt-out', (
   assertEquals(buildAgentCreateRequest(draft, '', { ...host, closed: true }).runtimes, { host: null }, 'a closed node never gets enabled')
   assertEquals(buildAgentCreateRequest(draft, '').runtimes, { host: null }, 'no offered host never gets enabled')
   const device = (id: string, patch: Partial<AgentRuntimeOffer> = {}): AgentRuntimeOffer => ({
-    runtime_id: `exec-${id}`, kind: 'executor', executor_id: id, closed: false, computer: 'none', baseline: 'standard',
+    runtime_id: `exec-${id}`, kind: 'executor', executor_id: id, closed: false, computer: 'none',
     assigned: false, enabled: false, in_use_by: null, ...patch,
   })
   const directory = {
@@ -221,7 +221,7 @@ Deno.test('the machine decides the default, the owner the choice', () => {
   const draft = newAgentSetupDraft('users_agents', 'choice-key')
   const host: AgentRuntimeOffer = {
     runtime_id: 'host', kind: 'node', node_id: 'ood1', node_did: 'did:dev:ood1', os: 'linux',
-    closed: false, computer: 'none', baseline: 'standard', assigned: false, enabled: false, in_use_by: null,
+    closed: false, computer: 'none', assigned: false, enabled: false, in_use_by: null,
   }
   const linux = { container_available: true, host_by_default: false }
   assertEquals(canChooseRuntime(host, linux), true, 'host and containers: the owner chooses')

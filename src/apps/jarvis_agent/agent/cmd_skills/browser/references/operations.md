@@ -23,13 +23,15 @@ For a screenshot in a script, `await page.bringToFront()` before `page.screensho
 
 #### Failed startup
 
-Use `agent-browser --help` or `agent-browser <command> --help` for syntax. Exit 0 is success, 1 is failure (last stderr line), 2 is usage, 3 means no browser for this session. Diagnose and report the reason. A browser you launch yourself has separate sign-ins and cannot be watched or taken over in the app.
+Use `agent-browser --help` or `agent-browser <command> --help` for syntax. Exit 0 is success, 1 is failure (last stderr line), 2 is usage, 3 means no browser for this session (a failed download included). Diagnose and report the reason. A browser you launch yourself has separate sign-ins and cannot be watched or taken over in the app.
+
+The browser is downloaded the first time it is used on a node (about 200 MB). The command waits and prints progress lines meanwhile; in a `shell` call it may turn into a background task whose output tail is that progress, and it goes on by itself when the download is done: do not start it again. The owner can also download it ahead in Desktop Settings › Extension tools.
 
 | Message | Meaning and action |
 | --- | --- |
-| command not found | Owner enables ext-core in Desktop Settings › Extension tools or with `buckyos ext-tools enable ext-core`. |
+| command not found | This runtime has no ext-core. Owner enables ext-core in Desktop Settings › Extension tools or with `buckyos ext-tools enable ext-core`. |
 | `OPENDAN_BROWSER_RPC is not set` | Only sessions on the Agent's private runtime reach the browser. |
-| Chromium not downloaded (`chromium --version` exits 127) | Enable networking and download/retry Chromium in Extension tools or with `buckyos ext-tools download ext-core chromium`. No restart needed. |
+| Download failed (exit 3, with the reason) | Tell the user plainly what failed and why. The next use downloads again; after repeated failures, not before the time the message gives. |
 | No `chromium` on this node | ext-core is missing or older than the browser. |
 | Switched off for this agent | Owner set `[loader.browser] enabled = false`. |
 | Cannot reach the Agent Service | Service unavailable. Report this and stop. |

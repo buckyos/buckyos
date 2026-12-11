@@ -48,10 +48,9 @@ pub trait BehaviorCatalog: Send + Sync {
         let _ = (kind, name, text, reason, who);
         Err(OpenDanError::InvalidArgument("this agent state does not revise skills".into()))
     }
-    /// The commands each cmd_skill relies on, against `runtime_id` (`None`: the private runtime), and which extension
-    /// package would bring what is missing (`skills.status`).
-    async fn skills_status(&self, runtime_id: Option<&str>) -> Result<serde_json::Value> {
-        let _ = runtime_id;
+    /// Each work skill as the owner sees it: scope, on or off, platforms, and the extension package each of its
+    /// commands comes from (`skills.status`). Nothing is probed.
+    async fn skills_status(&self) -> Result<serde_json::Value> {
         Err(crate::error::OpenDanError::InvalidArgument("skills.status needs the Agent Service".to_string()))
     }
 }
@@ -373,8 +372,9 @@ pub async fn freeze_config(
         skill_candidates: Vec::new(),
     };
     // The session's manuals are frozen with its behaviors: one the agent does not have is a configuration error;
-    // one that is off (disabled by the owner, commands not installed) is left out without a word; one its
-    // session-runtime does not meet (declared baseline, platform) is left out and reported, never injected. A session
+    // one that is off (disabled by the owner) is left out without a word; one whose `platforms` do not include the
+    // session-runtime's is left out (a work that names it is refused), never injected. Nothing else of the runtime is
+    // matched: what a manual's commands need is found out when they run. A session
     // whose entry behavior only chooses manuals for others (a plan) freezes none: it sees their names as candidates.
     check_cmd_skill_names(&cfg.prompt.cmd_skills)?;
     let candidates_only = match &cfg.prompt.behavior {
@@ -387,7 +387,7 @@ pub async fn freeze_config(
         .runtime
         .frozen
         .as_ref()
-        .map(|f| (f.baseline(), f.caps.platform.os.clone(), f.runtime_id.clone()));
+        .map(|f| (f.caps.platform.os.clone(), f.runtime_id.clone()));
     for name in &cfg.prompt.cmd_skills {
         let meta = known.iter().find(|s| &s.name == name);
         let Some(text) = catalog.cmd_skill(name).await? else {
@@ -422,25 +422,18 @@ pub async fn freeze_config(
                 "`{name}` is a conversation manual (scope: ui): work takes manuals whose scope includes `work`"
             )));
         }
-        if let Some((baseline, platform, runtime_id)) = &runtime {
-            if let Some(reason) = parsed.unmet_on(*baseline, platform) {
+        if let Some((platform, runtime_id)) = &runtime {
+            if let Some(reason) = parsed.unmet_on(platform) {
                 frozen.unavailable_cmd_skills.push(UnavailableCmdSkill {
                     name: name.clone(),
-                    reason: format!("{reason} (runtime `{runtime_id}`)"),
+                    reason: format!("{reason}; runtime `{runtime_id}` is {platform}"),
                 });
                 continue;
             }
         }
-        let missing_commands = cfg
-            .runtime
-            .frozen
-            .as_ref()
-            .map(|f| crate::skills::known_missing_commands(&parsed.commands, &f.caps))
-            .unwrap_or_default();
         frozen.cmd_skills.push(CmdSkill {
             name: name.clone(),
             text: split_front_matter(&text).1.to_string(),
-            missing_commands,
         });
     }
     let mut next = cfg.clone();

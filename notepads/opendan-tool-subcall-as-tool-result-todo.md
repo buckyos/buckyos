@@ -1,6 +1,6 @@
 # 工具触发的子调用：调用方只看到一次工具调用 TODO
 
-状态：2026-12-10 立项。owner 定 A、B、C、D 都做；§7 的 Q1–Q3 同日按建议定案。同日实施，未提交、未部署，V10 未做；实施记录和与方案不同的地方见 §8。
+状态：2026-12-10 立项。owner 定 A、B、C、D 都做；§7 的 Q1–Q3 同日按建议定案。同日实施，提交为 2a8bc0bc6（未推送）；本机 Zone 已换上新镜像和新 Jarvis 包，V10 通过（§8.4）。实施记录和与方案不同的地方见 §8。
 
 来源：
 - 用 AICC Reader 看 lucy 12-09 的日志。`logs/aicc/aicc.58290.r20261209_235026_147855.log` 第 25412000 字节处的请求（会话 `ui-20261209-3`，23:13 那一轮）里，chat_route 看到的 try_analyze_user_intent 是 #81–#88 八条消息。
@@ -322,4 +322,30 @@ V1–V9 对应：V1 `ui_chat` fork 结果、`context_switch` 第一个；V2 同�
 - 第一轮并发跑时，plan_simple_async、runtimes、session_runtime、turn_task 也有失败，单线程重跑全部通过。
 - Jarvis 的 `behaviors/*.toml` 都能解析。
 
-未做：V10 真实 Zone；Jarvis 包没有重新打包，paios 镜像没有重建；`goal_replay.rs` 等真实模型样例没跑。
+未做：`goal_replay.rs` 等真实模型样例没跑。
+
+### 8.4 V10（本机 Zone，真实模型）
+
+2026-12-10 做。
+
+部署：
+- 用 `./build_aios --local-test` 构建 `local/aios-test`，代码是 HEAD 87de007d6（含 2a8bc0bc6）。
+- `buckyos-build.py -s jarvis_agent` 重新打包，只把 pikg 换进 `/opt/buckyos/data/cache/`。
+- 没有跑 `start.py`，别的服务没动。
+
+本机 Zone 自 12-07 `--all` 以后 system config 里一个 Agent 也没有（`agents` 为空），所以用 Jarvis 模板新建了测试 Agent `subcalldv`（`did:web:subcalldv.test.buckyos.io`），旧的 `jarvis.test.buckyos.io` 目录没碰。
+
+会话：`ui-20261211-3`，MessageHub 会话名 `v10-subcall`，模型 gpt-6.2-sol（codex-proxy）。
+
+| 项 | 结果 |
+|---|---|
+| V1 | 请求是“写个 Python 脚本生成 1–200 的质数，存成 primes.txt 发给我”，父推理 2 次。返回后的请求是 system、user、tool_use X、X 的结果（分析的完整结果，`work_created`），后面没有别的消息。没有 `registered`、`<context_switch`、`<process_result`。分析没问问题，所以没有 `<clarifications>`，符合设计 |
+| V2 | 分支第一个请求是：同样的前缀、tool_use X、占位结果、交接消息 |
+| worklog | 占位 `action_result`、`suspended` Outcome、`process_done` Outcome 和最终 `action_result` 带的是同一个 call_id |
+| MessageHub | 占位“收到，开始处理…”之后，这个请求只有一条回复。约 40 秒后工作完成，这是另一个 Turn，单独回一条，带 primes.txt 附件 |
+| 第 2 个 Turn（热） | 复用快照：V1 形态 + 回复 + `finished` 事件 |
+| V3 | 空闲 61 分钟后发第 3 个 Turn，Agent 日志里 `cache_cold: true`，历史从 worklog 重建。前 6 条与热路径逐字节相同，没有 `[outcome suspended`、`[outcome process_done` 行；只回一条（“最大的是 199。”） |
+
+V3 唯一的差别是第 2 个 Turn 那个 shell 调用重建后没有 `provider_state`。这不是本次引入的：worklog 本来就不存 `provider_state`，热路径上更早 run 的调用也一样没有，第 2 个 Turn 里的 X 就已经不带了。
+
+DV 脚本和日志形态摘要工具留在会话 scratchpad（会被清理）：用 devtest 登录，`agent.create` / `msg.post_send` / `msg.list_session`；`shape.py` 复用 `src/read_aicc_log.py` 的解析。

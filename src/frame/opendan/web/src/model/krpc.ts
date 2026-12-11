@@ -245,8 +245,8 @@ export const createKrpcDataModel = (): OpenDanDataModel => {
     skills: () => call('skills.list'),
     skillsState: () => call('skills.state'),
     uiSkills: () => call('skills.ui_get'),
-    skillsStatus: (runtimeId) => call('skills.status', runtimeId ? { runtime_id: runtimeId } : {}),
-    skillInstallPlan: (source, runtimeId) => call('skills.install_plan', { ...source, ...(runtimeId ? { runtime_id: runtimeId } : {}) }),
+    skillsStatus: () => call('skills.status'),
+    skillInstallPlan: (source) => call('skills.install_plan', { ...source }),
     skillDrafts: () => call('skills.drafts'),
     skillDraftFile: (slug, file) => call('skills.draft_file', { slug, file }),
     installSkills: (source, planDigest, replace = false) =>

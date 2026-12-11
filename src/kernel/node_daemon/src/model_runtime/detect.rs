@@ -16,7 +16,7 @@
 
 use super::engine::{EngineDevice, EngineLauncher};
 use super::{now_ms, Deployed, ModelEnv};
-use buckyos_api::ext_tools_install::{ExtToolsOnlineEntry, ToolsRoot};
+use buckyos_api::ext_tools_install::{ensure_online_items, ExtToolsOnlineEntry, OnlineItemNode, ToolsRoot};
 use buckyos_api::*;
 use futures::future::BoxFuture;
 use log::{info, warn};
@@ -27,11 +27,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const LIST_DEVICES_TIMEOUT: Duration = Duration::from_secs(60);
-const ITEM_POLL: Duration = Duration::from_secs(2);
-/// A request nothing picks up (the reconciler is not running) fails after this long.
-const ITEM_UNANSWERED: Duration = Duration::from_secs(300);
-/// A failed download is asked for again at most this often, unless the administrator asks to detect again.
-const ITEM_RETRY_MS: u64 = 10 * 60 * 1000;
 /// A deploy's download progress goes into its report at most this often.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 const NVIDIA_SMI_QUERY: &[&str] = &["--query-gpu=index,name,memory.total,driver_version,pci.bus_id", "--format=csv,noheader,nounits"];
@@ -512,79 +507,48 @@ pub(crate) fn build_lib_dirs(tools_root: &Path, platform: &str, item_dirs: &[Pat
     dirs
 }
 
-/// The online items of a build in place: their directories, first the one with the engine. Asks the reconciler for
-/// the missing ones (a failed one again once `ITEM_RETRY_MS` passed or `detect_seq` went past its request) and waits
-/// for them, telling `progress` how far the ones it waits for got.
-async fn ensure_items(env: &ModelEnv, node_id: &str, build: &EngineBuild, detect_seq: u64, progress: OnProgress<'_>) -> Result<Vec<PathBuf>, String> {
-    let tools = ToolsRoot::new(env.tools_root());
-    let mut asked_at: BTreeMap<String, std::time::Instant> = BTreeMap::new();
-    let mut fetching: Option<Vec<&str>> = None;
-    let mut told: Option<(std::time::Instant, u64)> = None;
-    loop {
-        let entries = tools.online();
-        let mut waiting = false;
-        for item in build.online_items {
-            let entry = loader_item(&entries, item)
-                .ok_or_else(|| format!("{EXT_MODEL_LOADER_PACKAGE_ID} declares no engine build item `{item}` here: is it installed and enabled on this node?"))?;
-            match entry.status.state {
-                ExtToolsOnlineState::Ready => {}
-                ExtToolsOnlineState::Downloading => waiting = true,
-                state => {
-                    waiting = true;
-                    let last = env.item_requests.lock().unwrap().get(*item).copied();
-                    let pending = last.is_some_and(|(ms, _)| entry.request_ms < ms);
-                    if pending {
-                        if last.is_some_and(|(ms, _)| now_ms() > ms + ITEM_UNANSWERED.as_millis() as u64) {
-                            return Err(format!("nothing answered the download request of {item} in {}s", ITEM_UNANSWERED.as_secs()));
-                        }
-                        continue;
-                    }
-                    if let Some(at) = asked_at.get(*item) {
-                        if state == ExtToolsOnlineState::Missing {
-                            if at.elapsed() > ITEM_UNANSWERED {
-                                return Err(format!("{item} is still missing after its download request was answered"));
-                            }
-                            continue;
-                        }
-                    }
-                    let again = last.is_none_or(|(ms, seq)| now_ms() >= ms + ITEM_RETRY_MS || detect_seq > seq);
-                    if state == ExtToolsOnlineState::Failed && !again {
-                        let error = entry.status.error.clone().unwrap_or_else(|| "the download failed".to_string());
-                        return Err(format!("downloading {item} failed: {error}"));
-                    }
-                    request_item(env, node_id, item, &entry.package, detect_seq).await?;
-                    asked_at.insert(item.to_string(), std::time::Instant::now());
-                }
+/// The online items of a build in place: their directories, first the one with the engine. Asks the reconciler for the
+/// missing ones, once for this deploy ([`ensure_online_items`]; the reconciler spaces out the downloads of an item that
+/// keeps failing), and waits for them, telling `progress` how far the ones it waits for got.
+async fn ensure_items(env: &ModelEnv, node_id: &str, build: &EngineBuild, progress: OnProgress<'_>) -> Result<Vec<PathBuf>, String> {
+    let node = LoaderItems { env, node_id };
+    let told: std::sync::Mutex<Option<(std::time::Instant, u64)>> = std::sync::Mutex::new(None);
+    let heard = |downloaded_bytes: u64, size_bytes: u64| -> BoxFuture<'static, ()> {
+        let mut told = told.lock().unwrap();
+        match progress {
+            Some(progress) if told.is_none_or(|(at, done)| done != downloaded_bytes && at.elapsed() >= PROGRESS_INTERVAL) => {
+                *told = Some((std::time::Instant::now(), downloaded_bytes));
+                progress(ModelDeployProgress { build: build.id.to_string(), size_bytes, downloaded_bytes })
             }
+            _ => Box::pin(async {}),
         }
-        if !waiting {
-            return Ok(build.online_items.iter().map(|item| env.tools_root().join("online").join(item)).collect());
-        }
-        if let Some(progress) = progress {
-            let fetching = fetching.get_or_insert_with(|| {
-                build.online_items.iter().copied().filter(|i| entries.get(*i).is_none_or(|e| e.status.state != ExtToolsOnlineState::Ready)).collect()
-            });
-            let (size_bytes, downloaded_bytes) = fetching.iter().filter_map(|i| entries.get(*i)).fold((0, 0), |(size, done), e| {
-                let got = if e.status.state == ExtToolsOnlineState::Ready { e.status.size_bytes } else { e.status.downloaded_bytes.min(e.status.size_bytes) };
-                (size + e.status.size_bytes, done + got)
-            });
-            if told.is_none_or(|(at, done)| done != downloaded_bytes && at.elapsed() >= PROGRESS_INTERVAL) {
-                progress(ModelDeployProgress { build: build.id.to_string(), size_bytes, downloaded_bytes }).await;
-                told = Some((std::time::Instant::now(), downloaded_bytes));
-            }
-        }
-        tokio::time::sleep(ITEM_POLL).await;
-    }
+    };
+    ensure_online_items(&node, build.online_items, Some(&heard)).await?;
+    Ok(build.online_items.iter().map(|item| env.tools_root().join("online").join(item)).collect())
 }
 
-async fn request_item(env: &ModelEnv, node_id: &str, item: &str, package: &str, detect_seq: u64) -> Result<(), String> {
-    let request_ms = now_ms();
-    let request = ExtToolsOnlineRequest { package: package.to_string(), request_ms, by: "node-daemon:model-runtime".to_string() };
-    let body = serde_json::to_string(&request).map_err(|e| e.to_string())?;
-    env.zone.set(&ext_tools_online_request_key(node_id, item), &body).await.map_err(|e| format!("ask for {item}: {e}"))?;
-    env.item_requests.lock().unwrap().insert(item.to_string(), (request_ms, detect_seq));
-    info!("model runtime: asked for the engine build item {item} of {package}");
-    Ok(())
+/// The online items of ext-model-loader on this node.
+struct LoaderItems<'a> {
+    env: &'a ModelEnv,
+    node_id: &'a str,
+}
+
+#[async_trait::async_trait]
+impl OnlineItemNode for LoaderItems<'_> {
+    async fn online(&self) -> Result<BTreeMap<String, ExtToolsOnlineEntry>, String> {
+        let tools = ToolsRoot::new(self.env.tools_root());
+        let entries = tokio::task::spawn_blocking(move || tools.online()).await.map_err(|e| e.to_string())?;
+        Ok(entries.into_iter().filter(|(_, entry)| entry.package == EXT_MODEL_LOADER_PACKAGE_ID).collect())
+    }
+
+    async fn request(&self, item: &str, package: &str) -> Result<u64, String> {
+        let request_ms = now_ms();
+        let request = ExtToolsOnlineRequest { package: package.to_string(), request_ms, by: "node-daemon:model-runtime".to_string() };
+        let body = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+        self.env.zone.set(&ext_tools_online_request_key(self.node_id, item), &body).await.map_err(|e| format!("ask for {item}: {e}"))?;
+        info!("model runtime: asked for the engine build item {item} of {package}");
+        Ok(request_ms)
+    }
 }
 
 /// Level 2 for one build: the engine lists its devices. A GPU backend that sees none does not count.
@@ -650,7 +614,7 @@ pub(crate) async fn ensure_engine_build(env: &Arc<ModelEnv>, node_id: &str, engi
             let dirs = if build.online_items.is_empty() {
                 Vec::new()
             } else {
-                match ensure_items(env, node_id, build, settings.detect_seq, progress).await {
+                match ensure_items(env, node_id, build, progress).await {
                     Ok(dirs) => dirs,
                     Err(reason) => return Step::Fail(format!("{}: {reason}", build.id)),
                 }

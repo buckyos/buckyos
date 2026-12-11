@@ -3,7 +3,6 @@ name: hello
 description: Sample work skill for the skill PIKG install test — how to print a greeting. Use it to check that the manual of an installed skill reaches a work session.
 requires: Nothing beyond the shell of the runtime.
 scope: work
-baseline: standard
 ---
 # hello
 

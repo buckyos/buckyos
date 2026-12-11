@@ -105,6 +105,67 @@ test('browser_unavailable is reported and fails', async () => {
   assert.match(status.stdout, /browser: unavailable: chromium was not found/);
 });
 
+// The service asks the node for the browser at the first browser.ensure and answers at once while it downloads.
+test('the first use on a node waits while the node downloads the browser, then does its work', async () => {
+  const request = 1_794_800_000_000;
+  service.ensureAnswers = [0, 9_000_000, 21_000_000, 33_000_000, 52_000_000, 67_340_000].map((bytes) => ({
+    downloaded_bytes: bytes,
+    size_bytes: 182_000_000,
+    request_ms: request,
+  }));
+  const opened = await agentBrowser(['open', `${site.url}/form`]);
+  assert.equal(opened.code, 0, opened.stderr);
+  assert.equal(opened.stdout, `url: ${site.url}/form\ntitle: 登记表\n`);
+  // Asked again every 2 seconds with the request of the first answer; a line of progress every 10 seconds.
+  assert.deepEqual(
+    called('browser.ensure').map((call) => call.params),
+    [{}, ...Array(6).fill({ request_ms: request })],
+  );
+  assert.deepEqual(
+    opened.stderr.split('\n').filter((line) => line.includes('first use')),
+    [
+      'agent-browser: first use on this node: downloading the browser (ext-core online item chromium), 0% of 182 MB',
+      'agent-browser: first use on this node: downloading the browser (ext-core online item chromium), 37% of 182 MB',
+    ],
+  );
+  assert.equal(called('browser.acquire').length, 1);
+  assert.equal(called('browser.release').length, 1);
+});
+
+test('a download that fails ends the command with its reason and exit code 3', async () => {
+  const request = 1_794_800_000_000;
+  const why =
+    'the browser is not on this node: GET https://storage.googleapis.com/chrome-for-testing-public/x.zip: connection timed out; failed 2 times in a row; the node tries again after 10:42 UTC';
+  service.ensureAnswers = [{ downloaded_bytes: 0, size_bytes: 0, request_ms: request }, { fail: why }];
+  const opened = await agentBrowser(['open', `${site.url}/form`]);
+  assert.equal(opened.code, 3, opened.stderr);
+  assert.equal(opened.stdout, '');
+  const lines = opened.stderr.trimEnd().split('\n');
+  assert.equal(lines[0], 'agent-browser: first use on this node: downloading the browser (ext-core online item chromium), 0 MB so far');
+  assert.equal(lines.at(-1), `agent-browser: the Agent browser is unavailable: ${why}`);
+  assert.deepEqual(called('browser.ensure').map((call) => call.params), [{}, { request_ms: request }]);
+  assert.equal(called('browser.acquire').length, 0);
+});
+
+test('status says the browser is downloaded on first use, how far that is, or why the last download failed', async () => {
+  const cases = [
+    [{ state: 'missing', downloaded_bytes: 0, size_bytes: 182_000_000 }, 'browser: downloaded on first use (ext-core online item chromium)'],
+    [{ state: 'downloading', downloaded_bytes: 67_340_000, size_bytes: 182_000_000 }, 'browser: downloading on this node, 37% of 182 MB'],
+    [{ state: 'downloading', downloaded_bytes: 12_400_000, size_bytes: 0 }, 'browser: downloading on this node, 12 MB so far'],
+    [
+      { state: 'failed', downloaded_bytes: 0, size_bytes: 182_000_000, error: 'connection timed out' },
+      'browser: the last download failed: connection timed out; the next use tries again',
+    ],
+  ];
+  for (const [download, line] of cases) {
+    service.download = { package: 'ext-core', item: 'chromium', ...download };
+    const status = await agentBrowser(['status']);
+    assert.equal(status.code, 0, status.stderr);
+    assert.equal(status.stdout.split('\n')[0], line);
+  }
+  assert.equal(called('browser.ensure').length, 0, 'status does not start a download');
+});
+
 test('status shows who has control and the tabs', async () => {
   const text = await agentBrowser(['status']);
   assert.equal(text.code, 0, text.stderr);

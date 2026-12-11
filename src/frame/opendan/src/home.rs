@@ -463,20 +463,13 @@ impl Home {
         Ok(settings)
     }
 
-    /// `skills.status`: every work skill against one runtime — whether a session there would take it (`unmet`: its
-    /// baseline or platform), the commands its manual relies on and which extension package would bring what is missing.
-    /// The check runs now, so a package that just went active or away
-    /// shows at once. The package catalog is the Zone's: an Agent that cannot reach it still knows what is missing, only
-    /// not what would bring it.
-    pub async fn skills_status(&self, agent: &dyn AgentStateClient, params: &Value) -> Result<Value, OpenDanError> {
-        let runtime_id = text_param(params, "runtime_id")?.filter(|id| !id.is_empty()).unwrap_or_else(|| "private".to_string());
+    /// `skills.status`: every work skill as the owner sees it — scope, on or off, the platforms it declares, and the
+    /// extension package each of its commands comes from and whether the Zone has it. Nothing is probed: whether a
+    /// command is on a machine is found out when it runs. The package catalog is the Zone's: an Agent that cannot
+    /// reach it lists the commands without their packages.
+    pub async fn skills_status(&self, agent: &dyn AgentStateClient) -> Result<Value, OpenDanError> {
         let skills = agent.behaviors().skills(Some(SkillKind::Work)).await?;
-        let mut wanted: Vec<String> = skills.iter().flat_map(|s| s.commands.iter().cloned()).collect();
-        wanted.sort();
-        wanted.dedup();
-        let record = agent.runtimes().check(&runtime_id, &wanted, false).await?;
-        let resolved = resolved_of(&record);
-        let (catalog, desired) = zone_ext_tools().await;
+        let zone = zone_ext_packages().await;
         let reports: Vec<Value> = skills
             .iter()
             .map(|s| {
@@ -486,12 +479,12 @@ impl Home {
                     "enabled": s.enabled,
                     "off": s.why_off(),
                     "requires": s.requires,
-                    "unmet": s.unmet_on(record.caps.baseline, &record.caps.platform.os),
-                    "commands": libopendan::skills::commands_status(&s.commands, &resolved, &catalog, &desired),
+                    "platforms": s.platforms,
+                    "commands": libopendan::skills::command_sources(&s.commands, &zone),
                 })
             })
             .collect();
-        Ok(json!({"runtime_id": record.runtime_id, "baseline": record.caps.baseline, "platform": record.caps.platform.os, "skills": reports}))
+        Ok(json!({"skills": reports}))
     }
 
     /// The package of a call: a staged skill PIKG this service reads itself (`pikg`), a draft on the AgentRoot
@@ -543,38 +536,26 @@ impl Home {
     }
 
     /// `skills.install_plan`: what installing a package (a staged skill PIKG, a draft, or one sent whole) would do,
-    /// what a reader should know before saying yes, the version rule's answer and the package's levels, and what its
-    /// manuals rely on against a runtime (`runtime_id`, else the Agent's default runtime in effect). Nothing is
-    /// written. A skill PIKG is read for a Zone administrator (or their Agent) only. Asked by an Agent, what keeps it
+    /// what a reader should know before saying yes, the version rule's answer and the package's levels, and the
+    /// extension package each command of its manuals comes from (`command_sources`). Nothing is written. A skill PIKG is read for a Zone administrator (or their Agent) only. Asked by an Agent, what keeps it
     /// from installing the package itself is a blocker (rule A: `password_required`, `session_not_allowed`,
     /// `admin_required`): the owner installs it.
     pub async fn skills_install_plan(&self, agent: &dyn AgentStateClient, params: &Value, caller: &SkillCaller<'_>) -> Result<Value, OpenDanError> {
         let (package, draft) = self.skill_package(agent, params, caller).await?;
-        let runtime_id = text_param(params, "runtime_id")?.filter(|id| !id.is_empty());
         let mut plan = Self::plan_of(agent, &package, draft.as_deref()).await?;
         if let Err(refusal) = caller.agent_may(package.pikg.as_ref().map(|f| f.trust.risk_level), &format!("installing {} {}", plan.identity, plan.version)) {
             let refusal = crate::skill_packages::with_signing_hint(refusal, package.pikg.as_ref().map(|f| &f.trust));
             plan.blockers.push(refusal.blocker(&plan.identity));
         }
-        let against = match runtime_id {
-            Some(id) => id,
-            None => records::settings(self.records.as_ref())
-                .await
-                .map(|s| s.effective_default_runtime().to_string())
-                .unwrap_or_else(|_| "private".to_string()),
-        };
-        let record = agent.runtimes().lookup(&against).await?;
-        let resolved = record.as_ref().map(resolved_of).unwrap_or_default();
-        let (catalog, desired) = zone_ext_tools().await;
-        let command_status: Vec<Value> = plan
+        let zone = zone_ext_packages().await;
+        let command_sources: Vec<Value> = plan
             .skills
             .iter()
             .filter(|s| s.meta.kind == SkillKind::Work)
-            .map(|s| json!({"name": s.meta.name, "commands": s.meta.commands, "status": libopendan::skills::commands_status(&s.meta.commands, &resolved, &catalog, &desired)}))
+            .map(|s| json!({"name": s.meta.name, "commands": libopendan::skills::command_sources(&s.meta.commands, &zone)}))
             .collect();
         let mut out = serde_json::to_value(&plan).map_err(|e| OpenDanError::Other(e.to_string()))?;
-        out["command_status"] = json!(command_status);
-        out["checked_runtime_id"] = json!(record.map(|r| r.runtime_id));
+        out["command_sources"] = json!(command_sources);
         Ok(out)
     }
 
@@ -823,41 +804,40 @@ fn skill_ref(params: &Value) -> Result<(SkillKind, String), OpenDanError> {
     Ok((kind, required(params, "name")?))
 }
 
-fn resolved_of(record: &RuntimeRecord) -> BTreeMap<String, ResolvedCommand> {
-    let mut resolved = record.caps.baseline_check.as_ref().map(|b| b.resolved.clone()).unwrap_or_default();
-    if let Some(tools) = record.caps.tools_check.as_ref() {
-        resolved.extend(tools.resolved.clone());
-    }
-    resolved
-}
-
-/// The Zone's extension package catalog and desired state, from control-panel. Empty outside a Zone or when it does not
-/// answer: advice goes missing, nothing else.
-async fn zone_ext_tools() -> (Vec<buckyos_api::ExtToolsCatalogEntry>, std::collections::BTreeMap<String, buckyos_api::ExtToolsDesired>) {
+/// The Zone's extension packages, from control-panel's `ext_tools.status`: what each provides (its newest catalog
+/// entry) and which are installed (enabled in the desired state, or active on a node: a package only the seed installed
+/// has no desired record). Empty outside a Zone or when it does not answer: the packages go unnamed, nothing else.
+async fn zone_ext_packages() -> libopendan::skills::ZoneExtPackages {
     let answer = async {
         let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?;
         let client = runtime.get_zone_service_krpc_client("control-panel").await.map_err(|e| e.to_string())?;
         client.call("ext_tools.status", json!({})).await.map_err(|e| e.to_string())
     }
     .await;
-    let status: Value = match answer {
-        Ok(status) => status,
+    match answer {
+        Ok(status) => ext_packages_of(&status),
         Err(error) => {
             log::warn!("extension package catalog unavailable: {error}");
-            return Default::default();
-        }
-    };
-    let mut catalog = Vec::new();
-    let mut desired = std::collections::BTreeMap::new();
-    for package in status["packages"].as_array().into_iter().flatten() {
-        if let Ok(entry) = serde_json::from_value(package["latest"].clone()) {
-            catalog.push(entry);
-        }
-        if let Ok(state) = serde_json::from_value(package["desired"].clone()) {
-            desired.insert(package["id"].as_str().unwrap_or_default().to_string(), state);
+            Default::default()
         }
     }
-    (catalog, desired)
+}
+
+/// [`zone_ext_packages`] of one `ext_tools.status` answer. Pure.
+fn ext_packages_of(status: &Value) -> libopendan::skills::ZoneExtPackages {
+    let mut zone = libopendan::skills::ZoneExtPackages::default();
+    for package in status["packages"].as_array().into_iter().flatten() {
+        let Some(id) = package["id"].as_str() else { continue };
+        if let Ok(entry) = serde_json::from_value::<buckyos_api::ExtToolsCatalogEntry>(package["latest"].clone()) {
+            zone.provides.insert(id.to_string(), entry.manifest.provides.iter().map(|p| p.command.clone()).collect());
+        }
+        let enabled = package["desired"]["enabled"].as_bool() == Some(true);
+        let active = package["nodes"].as_object().is_some_and(|nodes| nodes.values().any(|n| n["stage"] == "active"));
+        if enabled || active {
+            zone.installed.insert(id.to_string());
+        }
+    }
+    zone
 }
 
 /// Switch a device runtime on for this agent through the control panel,
@@ -990,6 +970,28 @@ fn apply_profile(profile: &mut AgentProfile, params: &Value) -> Result<(), OpenD
 mod tests {
     use super::*;
     use crate::records::LocalRecords;
+
+    #[test]
+    fn a_package_is_installed_by_the_zone_or_by_a_node() {
+        let latest = |id: &str, commands: &[&str]| {
+            json!({
+                "manifest": {
+                    "schema": buckyos_api::EXT_TOOLS_MANIFEST_SCHEMA, "id": id, "version": "1.0.0", "platforms": ["linux-x86_64"],
+                    "provides": commands.iter().map(|c| json!({"command": c, "version_probe": format!("{c} --version")})).collect::<Vec<_>>(),
+                },
+                "pikg_digest": "sha256:00", "content_id": "", "app_id": "",
+            })
+        };
+        let status = json!({"packages": [
+            // Only the seed installed it: no desired record, active on a node.
+            {"id": "ext-core", "latest": latest("ext-core", &["ffmpeg"]), "desired": null, "nodes": {"ood1": {"stage": "active"}}},
+            {"id": "ext-docs", "latest": latest("ext-docs", &["pandoc"]), "desired": {"enabled": true}, "nodes": null},
+            {"id": "ext-blender", "latest": latest("ext-blender", &["blender"]), "desired": null, "nodes": {"ood1": {"stage": "failed"}}},
+        ]});
+        let zone = ext_packages_of(&status);
+        assert_eq!(zone.installed.iter().map(String::as_str).collect::<Vec<_>>(), vec!["ext-core", "ext-docs"]);
+        assert!(zone.provides["ext-blender"].contains("blender"));
+    }
 
     #[tokio::test]
     async fn profile_edits_are_checked_and_kept() {

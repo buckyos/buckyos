@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use agent_tool::runtime::{Capabilities, RuntimeDescriptor};
-use buckyos_api::{owner_agent_profile_id, AgentRuntimeTarget, AgentSettings, ComputerAccess, ExecutorOp, RuntimeBaseline};
+use buckyos_api::{owner_agent_profile_id, AgentRuntimeTarget, AgentSettings, ComputerAccess, ExecutorOp};
 
 pub const RUNTIME_RECORD_VERSION: u32 = 5;
 
@@ -160,7 +160,7 @@ impl RuntimePlatform {
             shell: shell.to_string(),
             ..Default::default()
         }
-        .with_declared(None);
+        .with_derived();
         Self {
             os: info.platform,
             arch: arch.to_string(),
@@ -205,109 +205,8 @@ pub struct ResolvedCommand {
     pub stub: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ExtStatus {
-    /// Every extended tool, all from extension packages.
-    Ok,
-    /// Some extended tools are missing.
-    Partial,
-    /// None of them is there.
-    None,
-    /// Every extended tool, some from the machine or the Agent.
-    System,
-}
-
-/// The extended layer of a runtime, whatever it declares.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ExtCheck {
-    pub status: ExtStatus,
-    #[serde(default)]
-    pub missing: Vec<String>,
-    /// Extended commands that are there but not from an extension package.
-    #[serde(default)]
-    pub system: Vec<String>,
-    /// Extended commands whose launcher is there while the online item it
-    /// runs (a download of its package, such as the browser) is not yet on
-    /// the node: not missing, not usable either.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waiting: Vec<String>,
-}
-
-impl ExtCheck {
-    /// `ok | partial(missing a, b) | none | system`: a segment of a runtime's
-    /// line in the plan table.
-    pub fn summary(&self) -> String {
-        let layer = match self.status {
-            ExtStatus::Ok => "ok".to_string(),
-            ExtStatus::Partial => format!("partial(missing {})", self.missing.join(", ")),
-            ExtStatus::None => "none".to_string(),
-            ExtStatus::System => "system".to_string(),
-        };
-        if self.waiting.is_empty() {
-            layer
-        } else {
-            format!("{layer}; not downloaded yet: {}", self.waiting.join(", "))
-        }
-    }
-}
-
-/// The last check of a runtime's tools ([`crate::baseline`]) against what it
-/// declares: only a hint, the declaration decides (Q5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BaselineCheck {
-    pub checked_at_ms: u64,
-    /// The declaration checked against.
-    #[serde(default = "standard_baseline")]
-    pub level: RuntimeBaseline,
-    /// Commands of that level not found on the runtime's PATH.
-    #[serde(default)]
-    pub missing: Vec<String>,
-    /// Standard commands found outside `$BUCKYOS_ROOT`: not the standard ones.
-    #[serde(default)]
-    pub unmanaged: Vec<String>,
-    /// Where each command found is, standard and extended.
-    #[serde(default)]
-    pub resolved: BTreeMap<String, ResolvedCommand>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ext: Option<ExtCheck>,
-    pub ok: bool,
-    /// Why the check could not run (the runtime was not reachable).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl BaselineCheck {
-    /// What is wrong, for a log line or a list; `None` when it passed.
-    pub fn problem(&self) -> Option<String> {
-        if self.ok {
-            return None;
-        }
-        if let Some(error) = &self.error {
-            return Some(error.clone());
-        }
-        let mut parts = Vec::new();
-        if !self.missing.is_empty() {
-            parts.push(format!("missing {}", self.missing.join(", ")));
-        }
-        if !self.unmanaged.is_empty() {
-            parts.push(format!("not from $BUCKYOS_ROOT: {}", self.unmanaged.join(", ")));
-        }
-        Some(parts.join("; "))
-    }
-
-    /// The commands that serve from beside a development build.
-    pub fn dev_helpers(&self) -> Vec<&str> {
-        self.resolved
-            .iter()
-            .filter(|(_, c)| c.provided_by == ProvidedBy::Dev)
-            .map(|(n, _)| n.as_str())
-            .collect()
-    }
-}
-
-/// Commands beyond the standard tools verified to exist on a runtime
-/// (`check --commands`).
+/// Commands a diagnostic check (`runtime check --commands`) looked for on a
+/// runtime: only its answer, never kept in the record or shown to a model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsCheck {
     pub checked_at_ms: u64,
@@ -322,10 +221,9 @@ pub struct ToolsCheck {
     pub error: Option<String>,
 }
 
-/// What the machine can do: learned when the runtime is checked. `baseline`
-/// is what the runtime is declared to provide (a node's policy, a device's
-/// profile, the registrar of a hand-registered one).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What the machine is: learned when the runtime is checked. What it has
+/// installed is never recorded: a command is found out when it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RuntimeCaps {
     #[serde(flatten)]
     pub platform: RuntimePlatform,
@@ -337,37 +235,10 @@ pub struct RuntimeCaps {
     /// `current_user` / `switch_user`: how a node executes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_mode: Option<String>,
-    /// Declared (Q5): decides the sessions' cmd_skills and what their
-    /// prompts say.
-    #[serde(default = "standard_baseline")]
-    pub baseline: RuntimeBaseline,
     /// `$BUCKYOS_ROOT` of that machine as its executor reports it; a machine
     /// without a managed install has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buckyos_root: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline_check: Option<BaselineCheck>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools_check: Option<ToolsCheck>,
-}
-
-fn standard_baseline() -> RuntimeBaseline {
-    RuntimeBaseline::Standard
-}
-
-impl Default for RuntimeCaps {
-    fn default() -> Self {
-        Self {
-            platform: RuntimePlatform::default(),
-            desktop: false,
-            desktop_error: None,
-            identity_mode: None,
-            baseline: RuntimeBaseline::Standard,
-            buckyos_root: None,
-            baseline_check: None,
-            tools_check: None,
-        }
-    }
 }
 
 /// What the runtime allows: its own configuration (a node's `owner_agents`
@@ -561,8 +432,6 @@ pub struct RuntimeRegister {
     pub enabled: bool,
     #[serde(default)]
     pub default: bool,
-    #[serde(default = "standard_baseline")]
-    pub baseline: RuntimeBaseline,
     #[serde(default)]
     pub grant: RuntimeGrant,
 }
@@ -592,10 +461,9 @@ pub struct PrivateRuntimeInfo {
 }
 
 /// The runtimes of an agent as the system configures them: its private
-/// runtime (always present and usable, declared `extended` in the aios
-/// container) and every runtime assigned to the agent in its settings
+/// runtime (always present and usable) and every runtime assigned to the agent in its settings
 /// (`host` among them when the owner's desktop is assigned). What a node or device runtime
-/// allows (roots, operations, ComputerUse, declared baseline, term) and its
+/// allows (roots, operations, ComputerUse, term) and its
 /// platform are learned from it (`login`, `describe`) when it is checked.
 pub fn builtin_runtimes(settings: &AgentSettings, agent_did: &str, private: &PrivateRuntimeInfo) -> Vec<RuntimeRegister> {
     let default = canonical_runtime(settings.effective_default_runtime()).to_string();
@@ -634,10 +502,6 @@ pub fn builtin_runtimes(settings: &AgentSettings, agent_did: &str, private: &Pri
         .to_string(),
         enabled: true,
         default: default == PRIVATE_RUNTIME || aliases.contains(&default),
-        // The aios image: the standard tools plus its toolchains and media
-        // tools (`build_aios` RUNTIME_PACKAGES, Node, Deno, uv). A native
-        // service learns the node's declaration when it is checked.
-        baseline: if private.native_service { RuntimeBaseline::Standard } else { RuntimeBaseline::Extended },
         grant: RuntimeGrant::private(),
     }];
     for (id, rs) in &settings.runtimes {
@@ -672,7 +536,6 @@ pub fn builtin_runtimes(settings: &AgentSettings, agent_did: &str, private: &Pri
             desc,
             enabled: rs.enabled,
             default: default == *id,
-            baseline: RuntimeBaseline::Standard,
             grant: RuntimeGrant::default(),
         });
     }

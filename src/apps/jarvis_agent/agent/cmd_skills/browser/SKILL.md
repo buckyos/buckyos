@@ -4,7 +4,6 @@ description: Use this Agent's own browser — open and read web pages, fill in a
 requires: a session on the Agent's private runtime (other runtimes do not reach its browser) with the ext-core extension package (agent-browser, chromium); changing the owner's reading sources or gardens needs read_write Agent permission
 commands: agent-browser, chromium, site
 scope: ui, work
-baseline: extended
 ---
 #### Work on a website
 

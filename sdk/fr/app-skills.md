@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-skills.md blob: d9ef1f67b655c9dcdd332ec7e468ae08c2e5ab57 -->
+<!-- source: sdk/zh_CN/app-skills.md blob: 3244e12d04c00f8fa8766e24524675307be61547 -->
 # Compétences
 
 Une compétence (manuel) est une notice en texte brut écrite pour un Agent : quelles commandes utiliser pour un type de tâche, comment vérifier que cela a marché, quels pièges éviter. Cet article vous guide pour fabriquer un paquet de compétences de bout en bout : écrire `SKILL.md`, le vérifier en local, l’empaqueter en `.pikg`, l’installer sur votre propre Agent, puis publier une nouvelle version. Il s’adresse aux développeurs qui veulent apprendre à un Agent à faire un type de tâche. Pour savoir comment les manuels sont choisis, figés et placés dans les prompts, qui peut les installer et comment sont fixés les niveaux de risque, voir [xllm : cmd_skills](../../doc/fr/xllm-cmd-skills.md).
@@ -49,7 +49,6 @@ description: Check a delivered audio or video file with ffprobe — duration, co
 requires: a runtime with ffprobe (an extension package or the owner's own install)
 commands: ffprobe
 scope: work
-baseline: extended
 ---
 ```
 
@@ -62,12 +61,11 @@ Le front matter n’est pas du YAML complet. L’analyseur lit `key: value` lign
 | `requires` | Texte libre | Non vérifié | Une condition préalable pour les humains, affichée dans la liste des manuels |
 | `commands` | Noms de commandes, séparés par des virgules | Seules les compétences work peuvent l’avoir ; refusé dans les compétences plan et goal | Ne listez que les commandes hors des commandes standard |
 | `scope` | `work`, `ui`, `ui, work` | Les autres valeurs sont refusées ; seules les compétences work peuvent l’avoir | `work` par défaut |
-| `baseline` | `standard`, `extended` | Les autres valeurs sont refusées | Écrivez `extended` quand des outils d’extension centraux comme `ffmpeg` ou `python` sont nécessaires ; `standard` par défaut |
-| `platforms` | Une combinaison de `linux`, `macos`, `windows` | Les autres valeurs sont refusées | À n’écrire que si le manuel ne fonctionne que sur certains systèmes ; aucune restriction par défaut |
+| `platforms` | Une combinaison de `linux`, `macos`, `windows` | Les autres valeurs sont refusées | Aucune restriction par défaut. Les manuels qui ne fonctionnent que sur certains systèmes sont déconseillés ; ne l’écrivez que si c’est vraiment le cas. Quand il est déclaré, une session dont le système de l’environnement d’exécution n’en fait pas partie ne reçoit pas le manuel, et un travail désigné pour un tel environnement d’exécution est refusé |
 
-Les compétences plan et goal ne peuvent pas avoir `commands` ni `scope` ; elles n’ont en général que `name`, `description` et `requires`.
+Les compétences plan et goal ne peuvent pas avoir `commands` ni `scope` ; elles n’ont en général que `name`, `description` et `requires`. La ligne `baseline` des anciens manuels n’est plus nécessaire : elle est lue puis ignorée, et les vérifications ne la regardent pas.
 
-`commands` n’a pas besoin de lister les outils fournis avec le shell ni les commandes standard de BuckyOS (`agent-session`, `buckyos`, `aicc-tool`, les commandes de génération de médias, etc. ; la liste complète se consulte dans l’environnement d’exécution de l’Agent avec `xagent runtime baseline`). Écrire ou non `commands` ne change rien à la possibilité d’installer le paquet. Son rôle est de permettre à l’Agent et au propriétaire de voir quelles commandes manquent dans un environnement d’exécution, et quel paquet d’outils d’extension peut les fournir.
+`commands` n’a pas besoin de lister les outils fournis avec le shell ni les commandes standard de BuckyOS (`agent-session`, `buckyos`, `aicc-tool`, les commandes de génération de médias, etc. ; la liste complète est `STANDARD_TOOLS` dans `src/frame/lib_opendan/src/baseline.rs`). Écrire ou non `commands` ne change rien ni à la possibilité d’installer le paquet, ni à la possibilité pour l’Agent d’utiliser le manuel. Il sert seulement à l’affichage : la page Compétences, `skill status` et le plan d’installation montrent de quel paquet d’outils d’extension vient chaque commande, et si la Zone a installé ce paquet. Le système ne vérifie pas les commandes avant qu’un manuel soit utilisé ; on ne sait si une commande est là qu’au moment où elle s’exécute. Les éléments en ligne des paquets d’outils d’extension (comme le navigateur d’`ext-core`) sont téléchargés à leur première utilisation ; voir [xllm : Agent Runtime](../../doc/fr/xllm-agent-runtime.md).
 
 ### Corps
 
@@ -229,11 +227,11 @@ buckyos skill install ./dapp_dist/media-check-0.1.0.pikg --agent <agent_id>
 buckyos skill install https://example.com/media-check-0.1.0.pikg --agent <agent_id>
 ```
 
-L’installation se fait en deux temps. D’abord, l’Agent génère un plan d’installation, sans rien écrire. Le plan indique chaque manuel, ce qu’il remplacera, ce qui sera supprimé, la décision de version, les commandes qui manquent sur quel environnement d’exécution avec les paquets d’outils d’extension qui peuvent les fournir, et les avertissements de risque (les risques liés au contenu du tableau de l’étape précédente, plus le remplacement d’un manuel du même nom, l’absence d’empreinte de paquet pour une installation depuis un répertoire, etc.). Dans un terminal, la question `[y/N]` est posée. En exécution non interactive, ajoutez l’option globale `--yes` (par exemple `buckyos --yes skill install …`) ; sinon, la commande se termine avec `CONFIRMATION_REQUIRED`, et le détail de l’erreur contient le plan. Après confirmation, l’Agent vérifie l’empreinte du plan et copie les fichiers ; rien ne s’exécute.
+L’installation se fait en deux temps. D’abord, l’Agent génère un plan d’installation, sans rien écrire. Le plan indique chaque manuel, ce qu’il remplacera, ce qui sera supprimé, la décision de version, le paquet d’outils d’extension dont vient chaque commande et si la Zone a installé ce paquet (le terminal ne liste que les commandes qu’aucun paquet installé ne fournit), et les avertissements de risque (les risques liés au contenu du tableau de l’étape précédente, plus le remplacement d’un manuel du même nom, l’absence d’empreinte de paquet pour une installation depuis un répertoire, etc.). Dans un terminal, la question `[y/N]` est posée. En exécution non interactive, ajoutez l’option globale `--yes` (par exemple `buckyos --yes skill install …`) ; sinon, la commande se termine avec `CONFIRMATION_REQUIRED`, et le détail de l’erreur contient le plan. Après confirmation, l’Agent vérifie l’empreinte du plan et copie les fichiers ; rien ne s’exécute.
 
 Un `.pikg` fait au plus 64 MiB. La ligne de commande le vérifie d’abord en local, le dépose dans la Zone par le panneau de configuration, puis l’Agent le relit lui-même, le vérifie de nouveau et détermine son niveau de risque.
 
-`--runtime <id>` détermine sur quel environnement d’exécution le plan vérifie `commands`. Par défaut, c’est l’environnement d’exécution par défaut que le propriétaire a fixé pour cet Agent (l’environnement d’exécution privé s’il n’en a pas fixé). Les commandes manquantes n’empêchent pas l’installation.
+Le plan ne vérifie les commandes sur aucun environnement d’exécution. Un paquet d’outils d’extension non installé n’empêche pas l’installation ; quand il est nécessaire, un administrateur de la Zone l’active avec `buckyos ext-tools enable <paquet>`.
 
 En développement, installer et réinstaller depuis un répertoire est le plus pratique. Un paquet installé depuis un répertoire a pour identité le nom du répertoire et n’est soumis à aucune règle de version : modifiez le manuel et installez de nouveau ; ses manuels sont mis à jour, et ceux qui ne sont plus dans le répertoire sont supprimés.
 
@@ -248,7 +246,7 @@ buckyos skill list --agent <agent_id>
 buckyos skill status --agent <agent_id>
 ```
 
-`list` liste les manuels de l’Agent ; ceux qui ont été installés indiquent leur origine, ainsi que le paquet et la version dont ils viennent. Ajoutez `--stats` pour voir combien de fois chaque manuel a été utilisé par des sessions, et combien de sessions de travail n’ont pris aucun manuel. `status` indique si chaque compétence work est utilisable sur un environnement d’exécution donné, et quelles commandes lui manquent.
+`list` liste les manuels de l’Agent ; ceux qui ont été installés indiquent leur origine, ainsi que le paquet et la version dont ils viennent. Ajoutez `--stats` pour voir combien de fois chaque manuel a été utilisé par des sessions, et combien de sessions de travail n’ont pris aucun manuel. `status` indique, pour chaque compétence work, son `scope`, si elle est désactivée, les plateformes déclarées, et de quel paquet d’outils d’extension vient chaque commande et si la Zone a installé ce paquet.
 
 Un manuel installé ne s’applique qu’aux sessions de travail créées ensuite ; les sessions de travail existantes continuent d’utiliser la version figée à leur création. Les compétences work sont choisies d’après leur `description` par celui qui crée la session de travail ; vous pouvez aussi demander directement à l’Agent, dans une conversation, d’utiliser ce manuel pour une tâche. Un manuel dont le `scope` contient `ui` n’entre pas automatiquement dans les conversations après l’installation : le propriétaire doit l’ajouter à l’ensemble de manuels d’interface :
 
@@ -297,12 +295,12 @@ buckyos skill install --draft notes-to-slides --agent <agent_id>
 
 ## Implémentation
 
-- `src/frame/lib_opendan/src/skills.rs` : vérification de l’organisation des paquets (`place`), règles de lint, plans d’installation et avertissements de risque, application des règles de version, mise à jour des paquets installés depuis un répertoire, installation et suppression, brouillons
+- `src/frame/lib_opendan/src/skills.rs` : vérification de l’organisation des paquets (`place`), règles de lint, plans d’installation et avertissements de risque, paquet d’outils d’extension dont vient chaque commande (`command_sources`), application des règles de version, mise à jour des paquets installés depuis un répertoire, installation et suppression, brouillons
 - `src/frame/lib_opendan/src/protocol/behavior.rs` : analyse du front matter et validation des valeurs fixes
 - `src/frame/lib_opendan/src/ids.rs` : les règles de caractères des noms de manuels (`validate_session_id`)
-- `src/frame/lib_opendan/src/baseline.rs` : la liste des commandes standard `STANDARD_TOOLS` et les outils du niveau de référence `extended`, `EXTENDED_TOOLS`
+- `src/frame/lib_opendan/src/baseline.rs` : la liste des commandes standard `STANDARD_TOOLS`
 - `src/frame/opendan/src/skill_packages.rs` : lecture des paquets de compétences depuis la Zone, autorisations d’installation
-- `src/frame/opendan/src/service.rs`, `home.rs` : l’interface `skills.*` du service d’Agent et les vérifications d’autorisations ; dans `home.rs`, l’environnement d’exécution que vérifie par défaut le plan d’installation
+- `src/frame/opendan/src/service.rs`, `home.rs` : l’interface `skills.*` du service d’Agent et les vérifications d’autorisations ; `home.rs` lit les paquets d’outils d’extension de la Zone et indique d’où viennent les commandes pour le plan d’installation et `skills.status`
 - `src/kernel/buckyos-api/src/pikg_trust.rs` : niveaux de sécurité, niveaux de risque et règles de version des PIKG (`decide_version`)
 - `src/kernel/buckyos-api/src/app_doc.rs` : le type de paquet `agent_skills`
 - `src/frame/control_panel/src/agent_signing.rs` : la signature `--as-agent`

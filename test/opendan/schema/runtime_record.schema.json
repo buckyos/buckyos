@@ -1,74 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
-    "BaselineCheck": {
-      "description": "The last check of a runtime's tools ([`crate::baseline`]) against what it declares: only a hint, the declaration decides (Q5).",
-      "properties": {
-        "checked_at_ms": {
-          "format": "uint64",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "error": {
-          "description": "Why the check could not run (the runtime was not reachable).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ext": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ExtCheck"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "level": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/RuntimeBaseline"
-            }
-          ],
-          "default": "standard",
-          "description": "The declaration checked against."
-        },
-        "missing": {
-          "default": [],
-          "description": "Commands of that level not found on the runtime's PATH.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "ok": {
-          "type": "boolean"
-        },
-        "resolved": {
-          "additionalProperties": {
-            "$ref": "#/definitions/ResolvedCommand"
-          },
-          "default": {},
-          "description": "Where each command found is, standard and extended.",
-          "type": "object"
-        },
-        "unmanaged": {
-          "default": [],
-          "description": "Standard commands found outside `$BUCKYOS_ROOT`: not the standard ones.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "checked_at_ms",
-        "ok"
-      ],
-      "type": "object"
-    },
     "ComputerAccess": {
       "description": "ComputerUse capability of an Agent on a runtime: `none` grants no Computer operation, `observe` grants inspect/observe, `control` adds act.",
       "enum": [
@@ -126,73 +58,6 @@
         }
       ]
     },
-    "ExtCheck": {
-      "description": "The extended layer of a runtime, whatever it declares.",
-      "properties": {
-        "missing": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "status": {
-          "$ref": "#/definitions/ExtStatus"
-        },
-        "system": {
-          "default": [],
-          "description": "Extended commands that are there but not from an extension package.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "waiting": {
-          "default": [],
-          "description": "Extended commands whose launcher is there while the online item it runs (a download of its package, such as the browser) is not yet on the node: not missing, not usable either.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "status"
-      ],
-      "type": "object"
-    },
-    "ExtStatus": {
-      "oneOf": [
-        {
-          "description": "Every extended tool, all from extension packages.",
-          "enum": [
-            "ok"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Some extended tools are missing.",
-          "enum": [
-            "partial"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "None of them is there.",
-          "enum": [
-            "none"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Every extended tool, some from the machine or the Agent.",
-          "enum": [
-            "system"
-          ],
-          "type": "string"
-        }
-      ]
-    },
     "NativeComputerConfig": {
       "additionalProperties": false,
       "properties": {
@@ -217,72 +82,6 @@
       ],
       "type": "object"
     },
-    "ProvidedBy": {
-      "description": "Who provides a command found on a runtime.",
-      "oneOf": [
-        {
-          "description": "The standard layer: under `$BUCKYOS_ROOT`, outside `tools/`.",
-          "enum": [
-            "buckyos_root"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An extension package: under `$BUCKYOS_ROOT/tools`.",
-          "enum": [
-            "exttools"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The Agent's own (`<agent_root>/tools`).",
-          "enum": [
-            "agent"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Beside a development build of the program: serves as a standard helper, and views say so.",
-          "enum": [
-            "dev"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The machine's own PATH.",
-          "enum": [
-            "system"
-          ],
-          "type": "string"
-        }
-      ]
-    },
-    "ResolvedCommand": {
-      "description": "Where a check found a command. `version` comes from a full check only.",
-      "properties": {
-        "path": {
-          "type": "string"
-        },
-        "provided_by": {
-          "$ref": "#/definitions/ProvidedBy"
-        },
-        "stub": {
-          "description": "A full check found it does not run (exit 126 / 127): it counts as missing.",
-          "type": "boolean"
-        },
-        "version": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "path",
-        "provided_by"
-      ],
-      "type": "object"
-    },
     "RuntimeAvailability": {
       "enum": [
         "available",
@@ -291,39 +90,12 @@
       ],
       "type": "string"
     },
-    "RuntimeBaseline": {
-      "description": "Declared environment baseline of an execution runtime: `standard` has the core Agent tools and BuckyOS access, `extended` adds build tool chains and heavy tools. Declared by whoever registers the runtime, never probed.",
-      "enum": [
-        "standard",
-        "extended"
-      ],
-      "type": "string"
-    },
     "RuntimeCaps": {
-      "description": "What the machine can do: learned when the runtime is checked. `baseline` is what the runtime is declared to provide (a node's policy, a device's profile, the registrar of a hand-registered one).",
+      "description": "What the machine is: learned when the runtime is checked. What it has installed is never recorded: a command is found out when it runs.",
       "properties": {
         "arch": {
           "default": "",
           "type": "string"
-        },
-        "baseline": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/RuntimeBaseline"
-            }
-          ],
-          "default": "standard",
-          "description": "Declared (Q5): decides the sessions' cmd_skills and what their prompts say."
-        },
-        "baseline_check": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/BaselineCheck"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "buckyos_root": {
           "description": "`$BUCKYOS_ROOT` of that machine as its executor reports it; a machine without a managed install has none.",
@@ -357,16 +129,6 @@
         "shell": {
           "default": "",
           "type": "string"
-        },
-        "tools_check": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ToolsCheck"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "type": "object"
@@ -553,48 +315,6 @@
         }
       },
       "type": "object"
-    },
-    "ToolsCheck": {
-      "description": "Commands beyond the standard tools verified to exist on a runtime (`check --commands`).",
-      "properties": {
-        "checked_at_ms": {
-          "format": "uint64",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "missing": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "present": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "resolved": {
-          "additionalProperties": {
-            "$ref": "#/definitions/ResolvedCommand"
-          },
-          "default": {},
-          "description": "Where each command found is.",
-          "type": "object"
-        }
-      },
-      "required": [
-        "checked_at_ms"
-      ],
-      "type": "object"
     }
   },
   "properties": {
@@ -614,7 +334,6 @@
       ],
       "default": {
         "arch": "",
-        "baseline": "standard",
         "desktop": false,
         "os": "",
         "shell": ""

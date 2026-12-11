@@ -92,7 +92,6 @@ async fn builtin_runtimes_are_created_once_and_kept() {
         desc: String::new(),
         enabled: true,
         default: false,
-        baseline: buckyos_api::RuntimeBaseline::Standard,
         grant: RuntimeGrant { roots: vec!["/srv/studio".into()], ..Default::default() },
     };
     // A registration without a root is refused (R-K5).
@@ -138,9 +137,38 @@ async fn a_pre_release_runtime_registration_is_refused() {
     assert_eq!(std::fs::read(&path).unwrap(), old);
 }
 
-/// The private runtime's check: the Agent's own commands come first, a named
-/// command only reports its path until a full check runs it, and the
-/// declaration stays what the host declared.
+/// A record an earlier release wrote, with the declared baseline and the
+/// tool checks it kept: still read, the old fields ignored and not written
+/// again (no version bump, no conversion).
+#[tokio::test]
+async fn a_runtime_record_with_an_old_baseline_and_tool_checks_still_reads() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = state(temp.path());
+    state.runtimes().ensure_builtin(&builtin(temp.path()), "host").await.unwrap();
+    let path = temp.path().join("agent/state/runtimes/private.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old["caps"]["baseline"] = json!("extended");
+    old["caps"]["baseline_check"] = json!({
+        "level": "extended", "ok": false, "checked_at_ms": 1, "missing": ["pandoc"], "unmanaged": [],
+        "resolved": {"ffmpeg": {"path": "/opt/buckyos/tools/bin/ffmpeg", "provided_by": "exttools"}},
+        "ext": {"status": "partial", "missing": ["pandoc"]},
+    });
+    old["caps"]["tools_check"] = json!({"checked_at_ms": 1, "present": ["ffmpeg"], "missing": ["pandoc"], "resolved": {}});
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+
+    let record = state.runtimes().lookup("private").await.unwrap().unwrap();
+    assert_eq!(record.availability, RuntimeAvailability::Available);
+    let checked = state.runtimes().check("private").await.unwrap();
+    assert_eq!(checked.runtime_id, "private");
+    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for field in ["baseline", "baseline_check", "tools_check"] {
+        assert!(written["caps"].get(field).is_none(), "`{field}` is not written again: {written}");
+    }
+}
+
+/// The diagnostic command check of the private runtime: the Agent's own
+/// commands come first, a named command only reports its path until a full
+/// check runs it, and nothing of it is kept in the record.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_private_runtime_says_who_provides_a_command() {
@@ -157,24 +185,22 @@ async fn the_private_runtime_says_who_provides_a_command() {
     }
     let asked: Vec<String> = ["real-tool", "stub-tool", "sh", "no-such-tool-xyz"].iter().map(|c| c.to_string()).collect();
 
-    let quick = state.runtimes().check("private", &asked, false).await.unwrap();
-    let tools = quick.caps.tools_check.unwrap();
+    let before = state.runtimes().lookup("private").await.unwrap().unwrap();
+    let tools = state.runtimes().check_commands("private", &asked, false).await.unwrap();
     assert_eq!(tools.present, ["real-tool", "stub-tool", "sh"], "{:?}", tools.error);
     assert_eq!(tools.missing, ["no-such-tool-xyz"]);
     assert_eq!(tools.resolved["real-tool"].provided_by, ProvidedBy::Agent);
     assert_eq!(tools.resolved["real-tool"].version, None);
     assert_eq!(tools.resolved["sh"].provided_by, ProvidedBy::System);
-    let check = quick.caps.baseline_check.unwrap();
-    assert_eq!(check.level, buckyos_api::RuntimeBaseline::Extended, "the container's private runtime is declared extended");
-    assert!(check.ext.is_some() && check.error.is_none(), "{check:?}");
 
-    let full = state.runtimes().check("private", &asked, true).await.unwrap();
-    let tools = full.caps.tools_check.unwrap();
+    let tools = state.runtimes().check_commands("private", &asked, true).await.unwrap();
     assert_eq!(tools.present, ["real-tool", "sh"], "{:?}", tools.error);
     assert_eq!(tools.missing, ["stub-tool", "no-such-tool-xyz"], "a stub is not the tool");
     assert_eq!(tools.resolved["real-tool"].version.as_deref(), Some("real-tool 9.9"));
     assert!(tools.resolved["stub-tool"].stub);
-    assert_eq!(full.caps.baseline, buckyos_api::RuntimeBaseline::Extended, "a check never changes the declaration");
+    assert_eq!(state.runtimes().lookup("private").await.unwrap().unwrap(), before, "the record keeps nothing of it");
+    let record = serde_json::to_value(&before).unwrap();
+    assert!(record["caps"].get("tools_check").is_none() && record["caps"].get("baseline_check").is_none() && record["caps"].get("baseline").is_none());
 }
 
 struct Loopback(Arc<FsAgentStateClient>);
@@ -199,7 +225,7 @@ async fn runtimes_over_krpc() {
     let all = client.runtimes().list().await.unwrap();
     assert_eq!(all.len(), 2);
     assert_eq!(client.runtimes().lookup("host").await.unwrap().unwrap(), all[1]);
-    let checked = client.runtimes().check("container", &[], false).await.unwrap();
+    let checked = client.runtimes().check("container").await.unwrap();
     assert_eq!((checked.runtime_id.as_str(), checked.availability), ("private", RuntimeAvailability::Available));
     mock_node(&["/lab"], "/lab/home");
     let added = client
@@ -212,8 +238,7 @@ async fn runtimes_over_krpc() {
                 desc: String::new(),
                 enabled: true,
                 default: false,
-                baseline: buckyos_api::RuntimeBaseline::Standard,
-                grant: RuntimeGrant { roots: vec!["/lab".into()], ..Default::default() },
+                        grant: RuntimeGrant { roots: vec!["/lab".into()], ..Default::default() },
             },
             "forged",
         )
@@ -223,10 +248,10 @@ async fn runtimes_over_krpc() {
     assert_eq!(added.availability, RuntimeAvailability::Available, "{:?}", added.last_error);
     assert!(added.grant.ops.contains(&buckyos_api::ExecutorOp::Exec), "ops learned at the check");
     assert_eq!(added.caps.platform.os, "linux");
-    // `check --commands` verifies named commands (`tools_check`); the mock
-    // node runs nothing, so the check says why.
-    let verified = client.runtimes().check("lab", &["ffmpeg".into()], false).await.unwrap();
-    assert!(verified.caps.tools_check.unwrap().error.is_some());
+    // `check --commands` looks for named commands, only in its answer; the
+    // mock node runs nothing, so the check says why.
+    let verified = client.runtimes().check_commands("lab", &["ffmpeg".into()], false).await.unwrap();
+    assert!(verified.error.is_some());
     client
         .runtimes()
         .note_usage("lab", &RuntimeUsageEvent::Session { session_id: "work-1".into() })
@@ -352,6 +377,7 @@ impl agent_tool::runtime::node::NodeExecutorConnector for LateNode {
                     "describe" => json!({"type":"describe_ok", "request_id":id,
                         "target":{"node_did":"did:web:ood1.test.buckyos.io", "profile_id":profile, "uid":65534, "gid":65534,
                             "workdir":request["workdir"], "workdir_roots":["/srv/host-runtime"], "store_id":"late-ledger", "protocol_version":1},
+                        // An executor of an earlier release still reports its baseline: read and ignored.
                         "info":{"os":"linux", "arch":"x86_64", "hostname":"ood1", "shell":"bash", "time_ms":1, "identity_mode":"switch_user",
                             "baseline":"extended", "computer":"observe"}}),
                     other => panic!("unexpected executor operation: {other}"),
@@ -393,7 +419,7 @@ async fn a_node_runtime_refused_at_start_is_used_once_its_executor_answers() {
     settings.default_runtime_id = Some("host".into());
     let registers = builtin_runtimes(&settings, AGENT, &PrivateRuntimeInfo::default());
     agent.runtimes().ensure_builtin(&registers, APP).await.unwrap();
-    let checked = agent.runtimes().check("host", &[], false).await.unwrap();
+    let checked = agent.runtimes().check("host").await.unwrap();
     assert_eq!(checked.availability, RuntimeAvailability::RuntimeUnavailable);
     assert!(checked.last_error.unwrap_or_default().contains("early eof"));
     let tries = connects.load(Ordering::SeqCst);
@@ -422,16 +448,17 @@ async fn a_node_runtime_refused_at_start_is_used_once_its_executor_answers() {
     assert!(connects.load(Ordering::SeqCst) > tries);
     // What the runtime allows is what it says of itself, and a new
     // projection of the same settings keeps it.
-    assert_eq!((record.caps.baseline, record.grant.computer), (buckyos_api::RuntimeBaseline::Extended, buckyos_api::ComputerAccess::Observe));
+    assert_eq!(record.grant.computer, buckyos_api::ComputerAccess::Observe);
+    assert!(serde_json::to_value(&record).unwrap()["caps"].get("baseline").is_none(), "the executor's baseline is not learned");
     assert_eq!(record.grant.roots, vec![std::path::PathBuf::from("/srv/host-runtime")]);
-    assert_eq!((frozen.caps.baseline, frozen.grant.computer), (record.caps.baseline, record.grant.computer));
+    assert_eq!((frozen.caps.platform.os.as_str(), frozen.grant.computer), ("linux", record.grant.computer));
     agent.runtimes().ensure_builtin(&registers, APP).await.unwrap();
     let kept = agent.runtimes().lookup("host").await.unwrap().unwrap();
-    assert_eq!((kept.caps.baseline, kept.grant.computer, kept.grant.ops.len()), (buckyos_api::RuntimeBaseline::Extended, buckyos_api::ComputerAccess::Observe, 4));
+    assert_eq!((kept.grant.computer, kept.grant.ops.len()), (buckyos_api::ComputerAccess::Observe, 4));
 
     // `agent-session run` and `copy` get the same second chance.
     up.store(false, Ordering::SeqCst);
-    let checked = agent.runtimes().check("host", &[], false).await.unwrap();
+    let checked = agent.runtimes().check("host").await.unwrap();
     assert_eq!(checked.availability, RuntimeAvailability::RuntimeUnavailable);
     up.store(true, Ordering::SeqCst);
     let mut cfg = sd.config().unwrap();
@@ -452,7 +479,7 @@ async fn a_node_runtime_refused_at_start_is_used_once_its_executor_answers() {
 /// An Agent Service run natively on its host (Desktop Lite) still has its
 /// private runtime — the process's own environment, always usable — while
 /// `host` stays the owner's default; back in its container nothing changes
-/// for the private runtime but its description and baseline.
+/// for the private runtime but its description.
 #[tokio::test]
 async fn a_natively_run_agent_service_keeps_its_private_runtime() {
     let temp = tempfile::tempdir().unwrap();
@@ -480,14 +507,12 @@ async fn a_natively_run_agent_service_keeps_its_private_runtime() {
     state.runtimes().ensure_builtin(&project(false), "host").await.unwrap();
     let private = state.runtimes().lookup("private").await.unwrap().unwrap();
     assert_eq!(private.availability, RuntimeAvailability::Available);
-    assert_eq!(private.caps.baseline, buckyos_api::RuntimeBaseline::Extended);
     state.runtimes().ensure_builtin(&project(true), "host").await.unwrap();
     let private = state.runtimes().lookup("private").await.unwrap().unwrap();
     assert_eq!(private.availability, RuntimeAvailability::Available, "{:?}", private.last_error);
     assert_eq!(private.exec(), Some(json!({ "kind": "native" })));
     assert!(private.default && private.desc.contains("natively"));
     assert_eq!(state.runtimes().list().await.unwrap().len(), 1);
-    assert_eq!(private.caps.baseline, buckyos_api::RuntimeBaseline::Standard, "the node's declaration is learned from its executor");
     let host = state.runtimes().lookup("host").await.unwrap().unwrap();
     assert!(host.default && host.grant.no_workspace().is_none());
     assert_eq!(host.runtime_id, "private");
@@ -523,11 +548,12 @@ async fn native_alias_checks_and_executes_managed_tools_without_an_executor() {
         }),
     };
     state.runtimes().ensure_builtin(&builtins, "node").await.unwrap();
-    let checked = state.runtimes().check("host", &["native-regression-tool".into()], false).await.unwrap();
+    let checked = state.runtimes().check("host").await.unwrap();
     assert!(checked.usable());
     assert_eq!(checked.runtime_id, "private");
     assert!(checked.caps.desktop_error.is_some());
-    assert_eq!(checked.caps.tools_check.unwrap().resolved["native-regression-tool"].path, tool.display().to_string());
+    let commands = state.runtimes().check_commands("host", &["native-regression-tool".into()], false).await.unwrap();
+    assert_eq!(commands.resolved["native-regression-tool"].path, tool.display().to_string());
     let ran = libopendan::runtime::runtime_exec(&state, "host", "native-regression-tool", None, 10_000, None).await.unwrap();
     assert_eq!(ran.runtime_id, "private");
     assert_eq!((ran.exit_code, ran.stdout.as_str()), (0, "native-managed-tool"));
@@ -554,7 +580,7 @@ async fn a_desktop_found_unavailable_is_probed_again() {
         }),
     };
     state.runtimes().ensure_builtin(&builtins, "node").await.unwrap();
-    let live = state.runtimes().check("private", &[], false).await.unwrap().caps.desktop_error.expect("no executor answers");
+    let live = state.runtimes().check("private").await.unwrap().caps.desktop_error.expect("no executor answers");
 
     let file = state.layout().runtimes_dir().join("private.json");
     let stale = "local computer IPC: the executor has no valid authorization snapshot";

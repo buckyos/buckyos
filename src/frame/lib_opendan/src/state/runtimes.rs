@@ -166,7 +166,7 @@ impl FsRuntimes {
 
     /// Ask a runtime's executor whether it accepts this agent now and what
     /// it allows: login + describe through the host's connector. Its roots,
-    /// operations, ComputerUse, declared baseline, term and platform become
+    /// operations, ComputerUse, term and platform become
     /// the record's. The private runtime of a native service asks the local
     /// executor the same about the owner's desktop.
     async fn probe(&self, record: &mut RuntimeRecord) {
@@ -182,7 +182,6 @@ impl FsRuntimes {
                         let flag = |path| desktop.and_then(|d| d.pointer(path)).and_then(serde_json::Value::as_bool).unwrap_or(false);
                         config.access = described.info.computer;
                         record.grant.computer = described.info.computer;
-                        record.caps.baseline = described.info.baseline.unwrap_or(buckyos_api::RuntimeBaseline::Standard);
                         record.caps.desktop = flag("/ui/supported");
                         let ready = match config.access {
                             buckyos_api::ComputerAccess::None => record.caps.desktop,
@@ -212,9 +211,6 @@ impl FsRuntimes {
                 record.grant.ops = target.caps().to_vec();
                 let info = &target.described().info;
                 record.grant.computer = info.computer;
-                if record.builtin || info.baseline.is_some() {
-                    record.caps.baseline = info.baseline.unwrap_or(buckyos_api::RuntimeBaseline::Standard);
-                }
                 record.caps.platform = RuntimePlatform::reported(&info.os, &info.arch, &info.shell);
                 record.caps.identity_mode = info.identity_mode.clone();
                 record.caps.buckyos_root = info.buckyos_root.clone();
@@ -250,7 +246,6 @@ impl FsRuntimes {
             enabled: req.enabled,
             caps: RuntimeCaps {
                 platform: if req.connector.is_native() { RuntimePlatform::local() } else { RuntimePlatform::default() },
-                baseline: req.baseline,
                 ..Default::default()
             },
             grant: req.grant.clone(),
@@ -270,9 +265,10 @@ impl FsRuntimes {
         record
     }
 
-    /// Reachability, the declared baseline's tools and `commands` of one
-    /// record (`full`: also their versions); writes it when anything changed.
-    async fn check_record(&self, mut record: RuntimeRecord, commands: &[String], full: bool) -> Result<RuntimeRecord> {
+    /// Reachability and what the machine is (platform, desktop, roots) of
+    /// one record; writes it when anything changed. Nothing installed on it
+    /// is looked for.
+    async fn check_record(&self, mut record: RuntimeRecord) -> Result<RuntimeRecord> {
         let identity = |r: &RuntimeRecord| {
             (r.availability, r.last_error.clone(), r.grant.clone(), r.caps.clone(), r.connector.clone())
         };
@@ -280,14 +276,6 @@ impl FsRuntimes {
         self.observe(&mut record);
         if record.availability == RuntimeAvailability::Available {
             self.probe(&mut record).await;
-        }
-        if record.availability == RuntimeAvailability::Available {
-            let ops_dir = self.layout.runtimes_dir().join(".probe");
-            let agent_root = self.layout.root.as_path();
-            record.caps.baseline_check = Some(crate::runtime::check_baseline(&record, &ops_dir, Some(agent_root), full).await);
-            if !commands.is_empty() {
-                record.caps.tools_check = Some(crate::runtime::check_commands(&record, &ops_dir, commands, Some(agent_root), full).await);
-            }
         }
         if before != identity(&record) {
             record.revision += 1;
@@ -304,7 +292,6 @@ fn same_registration(r: &RuntimeRecord, req: &RuntimeRegister) -> bool {
         && r.desc == req.desc
         && r.enabled == req.enabled
         && r.default == req.default
-        && r.caps.baseline == req.baseline
         && r.grant == req.grant
 }
 
@@ -349,7 +336,7 @@ impl RuntimeRegistry for FsRuntimes {
         };
         // Checked at once (R-C2): the record says whether it answers.
         let _lock = self.lock().await?;
-        self.check_record(record, &[], false).await
+        self.check_record(record).await
     }
 
     async fn update(&self, runtime_id: &str, req: &RuntimeUpdate, _who: &str) -> Result<RuntimeRecord> {
@@ -379,15 +366,24 @@ impl RuntimeRegistry for FsRuntimes {
         Ok(record)
     }
 
-    async fn check(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<RuntimeRecord> {
+    async fn check(&self, runtime_id: &str) -> Result<RuntimeRecord> {
         let _lock = self.lock().await?;
         let record = self.require(canonical_runtime(runtime_id))?;
-        self.check_record(record, commands, full).await
+        self.check_record(record).await
     }
 
-    async fn ext_tools(&self, runtime_id: &str, smoke: bool) -> Result<serde_json::Value> {
+    async fn check_commands(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<ToolsCheck> {
         let record = self.require(canonical_runtime(runtime_id))?;
-        crate::runtime::ext_tools_report(&record, &self.layout.runtimes_dir().join(".probe"), smoke).await
+        if !record.usable() {
+            return Err(invalid("runtime_unavailable", format!("runtime `{}` is not available now; `runtime check {}` first", record.runtime_id, record.runtime_id)));
+        }
+        let ops_dir = self.layout.runtimes_dir().join(".probe");
+        Ok(crate::runtime::check_commands(&record, &ops_dir, commands, Some(self.layout.root.as_path()), full).await)
+    }
+
+    async fn ext_tools(&self, runtime_id: &str) -> Result<serde_json::Value> {
+        let record = self.require(canonical_runtime(runtime_id))?;
+        crate::runtime::ext_tools_report(&record, &self.layout.runtimes_dir().join(".probe")).await
     }
 
     async fn unregister(&self, runtime_id: &str, expected_revision: u64, who: &str) -> Result<RuntimeRecord> {
@@ -468,12 +464,10 @@ impl RuntimeRegistry for FsRuntimes {
                     r.lifecycle = RuntimeLifecycle::Active;
                     if r.is_private() {
                         let learned = (!reconnected && matches!(&r.connector, RuntimeConnector::Native { computer: Some(_), .. }))
-                            .then(|| (r.grant.computer, r.caps.baseline));
+                            .then_some(r.grant.computer);
                         r.grant = req.grant.clone();
-                        r.caps.baseline = req.baseline;
-                        if let Some((computer, baseline)) = learned {
+                        if let Some(computer) = learned {
                             r.grant.computer = computer;
-                            r.caps.baseline = baseline;
                         }
                         if matches!(&r.connector, RuntimeConnector::Native { aliases, .. } if !aliases.is_empty()) {
                             r.name = req.name.clone();
@@ -484,7 +478,7 @@ impl RuntimeRegistry for FsRuntimes {
                     } else {
                         if reconnected {
                             r.grant = req.grant.clone();
-                            r.caps = RuntimeCaps { baseline: req.baseline, ..Default::default() };
+                            r.caps = RuntimeCaps::default();
                         }
                         r.name = req.name.clone();
                         r.desc = req.desc.clone();

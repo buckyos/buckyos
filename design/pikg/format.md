@@ -228,9 +228,9 @@ online/<item>/...     # 在线项的 overlay（见下），只能是清单 onlin
 }
 ```
 
-`id`、`version` 必须等于 AppDoc 的 `name`、`version`；`id` 只是显示和命令行里的简写，包的身份是 AppId（[类型登记表 §3](types.md#3-包身份与版本)）。标准层的命令（`baseline::STANDARD_TOOLS`）不能被任何包提供：`tools/bin` 在 PATH 上排在 `bin/agent-tools` 之前，会遮蔽 Agent 的身份与控制命令。`provides` 是系统对“哪个包提供哪个命令”的全部知识；同一命令被两个包提供时，至少一方要在 `conflicts` 里列出另一方，两者不能同时启用。`provides` 只有在包声明了在线项时才可以为空：字体包 `ext-fonts`（[publish/exttool/ext-fonts](../../publish/exttool/ext-fonts)）只有字体在线项、没有命令，也就没有 `bin/`。`ext-core`（[publish/exttool/ext-core](../../publish/exttool/ext-core)）是第一个包，它的 `provides` 由单测与 `baseline::EXTENDED_TOOLS` 绑定。
+`id`、`version` 必须等于 AppDoc 的 `name`、`version`；`id` 只是显示和命令行里的简写，包的身份是 AppId（[类型登记表 §3](types.md#3-包身份与版本)）。标准层的命令（`baseline::STANDARD_TOOLS`）不能被任何包提供：`tools/bin` 在 PATH 上排在 `bin/agent-tools` 之前，会遮蔽 Agent 的身份与控制命令。`provides` 是系统对“哪个包提供哪个命令”的全部知识；同一命令被两个包提供时，至少一方要在 `conflicts` 里列出另一方，两者不能同时启用。`provides` 只有在包声明了在线项时才可以为空：字体包 `ext-fonts`（[publish/exttool/ext-fonts](../../publish/exttool/ext-fonts)）只有字体在线项、没有命令，也就没有 `bin/`。`ext-core`（[publish/exttool/ext-core](../../publish/exttool/ext-core)）是第一个包。2026-12-10 起系统不按 `provides` 检查任何 runtime（没有环境基线），它只用来回答“这条命令来自哪个包”（Skills 页、`skill status`）；命令在不在，用的时候才知道。
 
-**在线项**（可选的 `online`，以及 `provides[].needs`）：包只声明、不携带的东西，节点在包装好以后从上游下载到 `$BUCKYOS_ROOT/tools/online/<id>/`（机制、状态和触发见 [paios 容器需求 §6.4 “在线项”](../app_service/paios容器需求.md)）。
+**在线项**（可选的 `online`，以及 `provides[].needs`）：包只声明、不携带的东西，节点从上游下载到 `$BUCKYOS_ROOT/tools/online/<id>/`：`auto` 的在包装好以后自动下载一次；其它时候都回应请求：用到它的一方发现没下好时请求（第一次用时下载），或者有人手工请求（机制、状态、触发和连续失败的间隔见 [paios 容器需求 §6.4 “在线项”](../app_service/paios容器需求.md)）。
 
 ```json
 {
@@ -274,7 +274,7 @@ online/<item>/...     # 在线项的 overlay（见下），只能是清单 onlin
 | `overlay` | 可选。payload 里的一个目录，必须是 `online/<id>` 或它下面的目录，并且在该平台的 payload 里存在；解完、改完名之后把它的内容盖到在线项目录上 |
 | `provides[].needs` | 可选。这条命令离不开的在线项 id，必须在 `online` 里声明过，不重复 |
 
-`into`、`rename`、`overlay` 都是不含 `..`、不以 `/` 开头的相对路径。`needs` 了在线项的命令在它到 `ready` 之前记为“等在线项”：不算包损坏，版本探测和 smoke 都跳过；在线项到了以后补探测，smoke 由 Agent 一侧的 `xagent runtime ext-tools check <runtime id> --full` 跑（`lib_opendan` `runtime/mod.rs` 的 `ext_tools_report`；`buckyos ext-tools` 没有这个子命令）。在线项已经在的节点上（包升级而在线项的版本没变），安装检查照常跑这类命令的 smoke，这时 payload 还在 `tools/staging/<名字>/` 里。所以这类命令的 launcher 要能从三个位置找到 `tools/online/<item>`：装好以后的 `tools/bin/`（上一层）、检查时的 `tools/staging/<名字>/bin/`（上三层）、版本目录 `tools/versions/<id>/<目录>/bin/`（上四层），找不到时给出明确的话。同一个 `version` 下 `into`、`rename` 不能改（节点只在版本或归档变了时重新下载）；`overlay` 的内容可以随包改，包每次激活都会把它重新盖到已有的在线项上，overlay 里只能有普通文件和目录。
+`into`、`rename`、`overlay` 都是不含 `..`、不以 `/` 开头的相对路径。`needs` 了在线项的命令在它到 `ready` 之前记为“等在线项”：不算包损坏，版本探测和 smoke 都跳过；在线项到了以后补探测；smoke 要在节点上用引擎命令 `opendan ext-tools check --root <工具根> --id <包>` 跑（Agent 一侧原来的 `xagent runtime ext-tools check` 已于 2026-12-10 删去，`buckyos ext-tools` 也没有这个子命令）。在线项已经在的节点上（包升级而在线项的版本没变），安装检查照常跑这类命令的 smoke，这时 payload 还在 `tools/staging/<名字>/` 里。所以这类命令的 launcher 要能从三个位置找到 `tools/online/<item>`：装好以后的 `tools/bin/`（上一层）、检查时的 `tools/staging/<名字>/bin/`（上三层）、版本目录 `tools/versions/<id>/<目录>/bin/`（上四层），找不到时给出明确的话。同一个 `version` 下 `into`、`rename` 不能改（节点只在版本或归档变了时重新下载）；`overlay` 的内容可以随包改，包每次激活都会把它重新盖到已有的在线项上，overlay 里只能有普通文件和目录。
 
 清单和 payload 的校验有两份实现：Rust（`ExtToolsManifest::validate`、`ext_tools_payload_errors`）和 TypeScript（`extToolsManifestErrors`、`extToolsPayloadErrors`）。它们曾有不一致（`object_extensions` 字段、保留命令表、构建机路径的检查），对齐由共用向量守住（§6），不能假定两份一致。
 

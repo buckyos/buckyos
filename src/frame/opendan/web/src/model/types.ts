@@ -299,45 +299,7 @@ export type RuntimeConnector =
   | { type: 'node_executor'; node_did?: string | null; executor_id?: string | null; profile_id: string }
   | { type: 'ssh'; host: string; user?: string | null; port?: number | null; identity_file?: string | null }
 
-/** Where a check found a command and who provides it; `version` comes from a full check only. */
-export interface ResolvedCommand {
-  path: string
-  version?: string | null
-  provided_by: 'buckyos_root' | 'exttools' | 'agent' | 'dev' | 'system'
-  stub?: boolean
-}
-
-/** A check of commands on the runtime (`check --commands`, skill installation). */
-export interface ToolsCheck {
-  checked_at_ms: number
-  present: string[]
-  missing: string[]
-  resolved?: Record<string, ResolvedCommand>
-  error?: string | null
-}
-
-/** The extended layer of a runtime, whatever it declares. */
-export interface ExtCheck {
-  status: 'ok' | 'partial' | 'none' | 'system'
-  missing: string[]
-  system: string[]
-  /** Commands that are there and wait for their online item to be downloaded; not missing. */
-  waiting?: string[]
-}
-
-/** The last check of a runtime's tools against its declaration: a hint, never the declaration. */
-export interface BaselineCheck {
-  checked_at_ms: number
-  level?: RuntimeBaseline
-  missing: string[]
-  unmanaged?: string[]
-  resolved?: Record<string, ResolvedCommand>
-  ext?: ExtCheck | null
-  ok: boolean
-  error?: string | null
-}
-
-/** What the machine can do (learned when it is checked; `baseline` is declared). */
+/** What the machine is (learned when it is checked); what it has installed is never recorded. */
 export interface RuntimeCaps {
   os: string
   arch: string
@@ -345,11 +307,8 @@ export interface RuntimeCaps {
   desktop: boolean
   desktop_error?: string
   identity_mode?: string | null
-  baseline: RuntimeBaseline
   /** `$BUCKYOS_ROOT` of that machine as its executor reports it. */
   buckyos_root?: string | null
-  baseline_check?: BaselineCheck | null
-  tools_check?: ToolsCheck | null
 }
 
 /** What this runtime allows: its own configuration, with the daemon URL's term. */
@@ -438,8 +397,6 @@ export interface RuntimeExtTools {
   managed_by: 'node' | 'node_volume'
   packages: Record<string, { version: string; origin: 'seed' | 'desired'; commands: Record<string, string> }>
 }
-
-export type RuntimeBaseline = 'standard' | 'extended'
 
 export interface RuntimeSettings {
   runtimes: Record<string, { enabled: boolean; target: unknown }>
@@ -1206,7 +1163,6 @@ export interface SkillMeta {
   requires?: string
   origin: SkillOrigin
   install?: SkillInstallRecord | null
-  baseline?: RuntimeBaseline
   platforms?: string[]
   commands?: string[]
   /** Bytes of the manual's body. */
@@ -1246,32 +1202,30 @@ export interface UiSkills {
   available?: string[]
 }
 
-export interface SkillCommandsStatus {
-  /** `ready_system`: complete, some from the owner's own installation. */
-  state: 'ready' | 'ready_system' | 'partial'
-  commands: Record<string, { present: boolean; provided_by?: string | null }>
-  recommended_packages?: { id: string; version: string; requires_chain?: string[]; provides: string[] }[]
-  no_package?: string[]
-  /** Commands whose package is installed while the online item they run is not downloaded to the node yet. */
-  waiting_online?: { package: string; item: string; commands: string[] }[]
+/** A command a manual names: the extension package that provides it and whether the Zone has that package installed.
+ * No `package`: no extension package provides it. Nothing says whether it is on a machine: that shows when it runs. */
+export interface SkillCommandSource {
+  command: string
+  package?: string
+  installed: boolean
 }
 
-/** One work skill on one runtime (`skills.status`). */
-export interface SkillRuntimeStatus {
+/** One work skill as the owner sees it (`skills.status`); nothing is probed. */
+export interface SkillStatus {
   name: string
-  scope?: string
-  enabled?: boolean
-  /** Switched off by the owner. */
-  off?: boolean
-  requires?: string
-  /** Why a session on this runtime does not take it. */
-  unmet?: string | null
-  commands: SkillCommandsStatus
+  scope: 'work' | 'ui' | 'ui,work'
+  enabled: boolean
+  /** Why it is off; `null`: on. */
+  off: string | null
+  requires: string
+  /** Empty: every platform. */
+  platforms: string[]
+  /** The standard commands every runtime has are left out. */
+  commands: SkillCommandSource[]
 }
 
 export interface SkillsStatus {
-  runtime_id: string
-  skills: SkillRuntimeStatus[]
+  skills: SkillStatus[]
 }
 
 /** What this page installs itself: a draft on the AgentRoot. Skill packages (`.pikg`) go through the system installer. */
@@ -1296,9 +1250,8 @@ export interface InstallPlan {
   plan_digest: string
   skills: PlannedSkill[]
   risk: { level: 'low' | 'medium' | 'high'; findings: SkillFinding[] }
-  command_status?: { name: string; commands: string[]; status: SkillCommandsStatus }[]
-  /** The runtime the manuals' commands were checked on. */
-  checked_runtime_id?: string
+  /** Where the commands of each work skill in the package come from. */
+  command_sources: { name: string; commands: SkillCommandSource[] }[]
   /** Skills of the package's earlier version the new one no longer has (`<kind>:<name>`). */
   removes?: string[]
   /** Why it cannot be installed as it is. */

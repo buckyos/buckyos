@@ -163,10 +163,10 @@ export interface OpenDanDataModel {
   skills(): Promise<SkillMeta[]>
   skillsState(): Promise<SkillsState>
   uiSkills(): Promise<UiSkills>
-  /** Probes the runtime (default: the private one): it can take seconds. */
-  skillsStatus(runtimeId?: string): Promise<SkillsStatus>
-  /** What installing would do; nothing is written. `runtimeId`: where the manuals' commands are checked. */
-  skillInstallPlan(source: SkillSource, runtimeId?: string): Promise<InstallPlan>
+  /** Every work skill with the extension package each of its commands comes from; nothing is probed. */
+  skillsStatus(): Promise<SkillsStatus>
+  /** What installing would do; nothing is written. */
+  skillInstallPlan(source: SkillSource): Promise<InstallPlan>
   skillDrafts(): Promise<SkillDraft[]>
   skillDraftFile(slug: string, file: string): Promise<{ text: string }>
   // Owner only.

@@ -6,7 +6,6 @@ import { sessionHref, useAppLink, useQuery, type AppLink } from '../lib'
 import {
   dataModel,
   type ComputerAccess,
-  type ExtCheck,
   type KnownRuntime,
   type RuntimeImpact,
   type RuntimeSettings,
@@ -31,20 +30,6 @@ const roleLabel: Record<RuntimeRole, TextKey> = {
   provider: 'runtimeRoleProvider',
   owner_default: 'runtimeRoleOwnerDefault',
   assigned: 'runtimeRoleAssigned',
-}
-
-function extStatusLine(ext: ExtCheck): string {
-  switch (ext.status) {
-    case 'ok': return t('runtimeExtOk')
-    case 'partial': return t('runtimeExtPartial', { tools: ext.missing.join(', ') })
-    case 'none': return t('runtimeExtNone')
-    case 'system': return t('runtimeExtSystem', { tools: ext.system.join(', ') })
-  }
-}
-
-/** Commands waiting for their online item are there, not missing: said after the status. */
-function extToolsLine(ext: ExtCheck): string {
-  return ext.waiting?.length ? `${extStatusLine(ext)} · ${t('runtimeExtWaiting', { tools: ext.waiting.join(', ') })}` : extStatusLine(ext)
 }
 
 function ImpactSessions({ impact }: { impact: RuntimeImpact }) {
@@ -231,16 +216,6 @@ function RuntimeDetail({ runtime, settings, refresh }: { runtime: KnownRuntime; 
   const [removing, setRemoving] = useState(false)
   const retired = runtime.lifecycle === 'retired'
   const { caps, grant, usage } = runtime
-  const check = caps.baseline_check
-  const devHelpers = Object.entries(check?.resolved ?? {}).filter(([, command]) => command.provided_by === 'dev').map(([name]) => name)
-  const extMissing = check?.ext?.missing ?? []
-  const standardMissing = check?.missing.filter((tool) => !extMissing.includes(tool)) ?? []
-  const toolProblem = check?.error
-    ? t('runtimeToolCheckFailed', { error: check.error })
-    : [
-        standardMissing.length > 0 && t('runtimeToolsMissing', { tools: standardMissing.join(', ') }),
-        check?.unmanaged?.length && t('runtimeToolsUnmanaged', { tools: check.unmanaged.join(', ') }),
-      ].filter(Boolean).join(' · ')
   const askRemove = () => run(async () => {
     setRemoveError(undefined)
     setRemoval(await dataModel.runtimeImpact(runtime.runtime_id))
@@ -278,7 +253,6 @@ function RuntimeDetail({ runtime, settings, refresh }: { runtime: KnownRuntime; 
           {(runtime.default || role === 'owner_default') && <span className="text-accent" data-testid="runtime-default">{t(runtime.default ? 'runtimeDefault' : 'runtimeDefaultOff')}</span>}
           {runtime.builtin && <span>{t('runtimeBuiltin')}</span>}
           <span data-testid="runtime-computer">{t('runtimeComputer')}: {t(computerLabel[grant.computer ?? 'none'])}</span>
-          <span data-testid="runtime-baseline">{t(caps.baseline === 'extended' ? 'runtimeBaselineExtended' : 'runtimeBaselineStandard')}</span>
           {caps.os && <span className="font-mono">{caps.os}{caps.shell ? ` · ${caps.shell}` : ''}{caps.identity_mode ? ` · ${caps.identity_mode}` : ''}</span>}
           {caps.desktop && <span>{t('runtimeDesktop')}</span>}
           {!mayHoldWorkspaces(runtime) && <span>{t('runtimeNoWorkspaces')}</span>}
@@ -297,15 +271,7 @@ function RuntimeDetail({ runtime, settings, refresh }: { runtime: KnownRuntime; 
         {runtime.last_error && runtime.availability !== 'available' &&
           <p className="mt-2 break-words text-xs text-warn">{runtime.last_error}</p>}
         {caps.desktop_error && <p className="mt-2 break-words text-xs text-warn" data-testid="runtime-desktop-error">{caps.desktop_error}</p>}
-        {toolProblem &&
-          <p className="mt-2 break-words text-xs text-warn" data-testid="runtime-tool-check">{toolProblem}</p>}
-        {check?.ext &&
-          <p className={clsx('mt-1 break-words text-xs', check.missing.some((tool) => extMissing.includes(tool)) ? 'text-warn' : 'text-mute')} data-testid="runtime-ext">{extToolsLine(check.ext)}</p>}
         {!retired && runtime.availability === 'available' && <RuntimeExtPackages runtimeId={runtime.runtime_id} />}
-        {devHelpers.length > 0 &&
-          <p className="mt-1 break-words text-xs text-mute" data-testid="runtime-dev-helpers">{t('runtimeDevHelpers', { tools: devHelpers.join(', ') })}</p>}
-        {caps.tools_check && caps.tools_check.present.length > 0 &&
-          <p className="mt-1 break-words text-xs text-mute">{t('runtimeCommandsVerified', { tools: caps.tools_check.present.join(', ') })}</p>}
         <p className="mt-2 text-xs text-mute" data-testid="runtime-config-hint">{t('runtimeConfigHint')}</p>
       </section>
       {!retired && (

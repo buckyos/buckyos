@@ -10,9 +10,10 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { loadPlaywright, readVersions } from '../runtime.mjs';
-import { BROWSER_DIR, close, listen, node, PAGE_RENDER, png, pngSize, tempDir } from './helpers.mjs';
+import { BROWSER_DIR, close, fakeBuckyos, listen, node, PAGE_RENDER, png, pngSize, tempDir } from './helpers.mjs';
 
 let dir;
+let buckyos;
 let server;
 let origin;
 const hits = [];
@@ -40,6 +41,7 @@ function lastLine(text) {
 
 before(async () => {
   dir = tempDir('page-render-test');
+  buckyos = fakeBuckyos();
   server = http.createServer((request, response) => {
     hits.push(`${request.headers.host}${request.url}`);
     if (request.url.endsWith('.png')) {
@@ -77,6 +79,7 @@ before(async () => {
 
 after(async () => {
   await close(server);
+  buckyos?.remove();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -226,12 +229,15 @@ test('a browser that does not start exits with 5 and Chromium\'s reason', { skip
   assert.match(lastLine(result.stderr), /^page-render: the browser did not start: Socket path too long/);
 });
 
+// Not the node's browser (PLAYWRIGHT_BROWSERS_PATH, or a development tree): nothing to download.
 test('a browser that is not on the machine exits with 6 before anything is started', async () => {
-  const nowhere = { PLAYWRIGHT_BROWSERS_PATH: path.join(dir, 'no-browsers') };
+  buckyos.clear();
+  const nowhere = { PLAYWRIGHT_BROWSERS_PATH: path.join(dir, 'no-browsers'), ...buckyos.env('fail') };
   const out = path.join(dir, 'out', 'absent.pdf');
   const result = await pageRender(['--html', 'book', '--pdf', out], nowhere);
   assert.equal(result.code, 6);
-  assert.match(lastLine(result.stderr), /^page-render: Chrome for Testing is not downloaded on this node yet: .*buckyos ext-tools download ext-core chromium/);
+  assert.match(lastLine(result.stderr), /^page-render: Chrome for Testing is not on this machine: there is no .*no-browsers/);
+  assert.deepEqual(buckyos.calls(), []);
   assert.equal(result.stdout, '');
   assert.ok(!fs.existsSync(out));
   assert.equal((await pageRender(['--version'], nowhere)).code, 0);
@@ -240,8 +246,9 @@ test('a browser that is not on the machine exits with 6 before anything is start
 
 // As a node has it: the package unpacked as the tools directory, or in a staging or version directory of it and reached
 // through store/<id>, and the browser in <tools>/online/chromium, which the package's own online/chromium is not. A tools
-// directory may itself be in a directory called staging or versions.
-test('the packaged command finds the node\'s browser from wherever the package is', async () => {
+// directory may itself be in a directory called staging or versions. A browser not there yet is asked for with
+// `buckyos ext-tools ensure`, which downloads it into the tools directory: the fake one links it there.
+test('the packaged command finds the node\'s browser from wherever the package is, and has it downloaded on first use', async () => {
   const executable = loadPlaywright().chromium.executablePath();
   let revision = executable;
   while (!/^chromium-\d+$/.test(path.basename(revision))) {
@@ -272,17 +279,45 @@ test('the packaged command finds the node\'s browser from wherever the package i
       fs.symlinkSync(store, path.join(tools, 'store', 'ext-core'), link);
       packaged = path.join(tools, 'store', 'ext-core', 'browser', 'page-render.mjs');
     }
-    const render = () => node(packaged, ['--html', 'book', '--pdf', path.join(dir, 'out', `layout-${index}.pdf`)], { cwd: dir, env: { PLAYWRIGHT_BROWSERS_PATH: '' } });
+    const render = (mode) =>
+      node(packaged, ['--html', 'book', '--pdf', path.join(dir, 'out', `layout-${index}.pdf`)], {
+        cwd: dir,
+        env: { PLAYWRIGHT_BROWSERS_PATH: '', ...buckyos.env(mode, browsers) },
+      });
+    const where = `${root} ${inside.join('/')}`;
+    buckyos.clear();
 
+    // The overlay without the browser, and a download that fails.
     fs.mkdirSync(path.join(tools, ...inside, 'online', 'chromium', path.basename(revision)), { recursive: true });
-    const before = await render();
-    assert.equal(before.code, 6, `${root} ${inside.join('/')}: ${before.stderr}`);
+    const before = await render('fail');
+    assert.equal(before.code, 6, `${where}: ${before.stderr}`);
+    assert.equal(
+      lastLine(before.stderr),
+      'page-render: Chrome for Testing is not on this node: the download on first use failed: fake buckyos: connection timed out; try again with `buckyos ext-tools ensure ext-core chromium`',
+    );
+    assert.match(before.stderr, /^fake buckyos: stdout\n/m, 'its stdout goes to stderr');
+    assert.match(before.stderr, /^fake buckyos: downloading chromium, 50% of 209 MB$/m);
+    assert.equal(before.stdout, '');
+    const [asked] = buckyos.calls();
+    assert.deepEqual(asked.slice(0, 5), ['ext-tools', 'ensure', 'ext-core', 'chromium', '--root']);
+    // Where the node has its tools; the two directories named staging and versions hide that.
+    if (!root.includes('/')) assert.equal(asked[5], tools, where);
+    if (index === 0 && process.platform !== 'win32') {
+      const without = await node(packaged, ['--html', 'book', '--pdf', path.join(dir, 'out', 'without.pdf')], {
+        cwd: dir,
+        env: { PLAYWRIGHT_BROWSERS_PATH: '', PATH: path.dirname(process.execPath) },
+      });
+      assert.equal(without.code, 6, without.stderr);
+      assert.match(lastLine(without.stderr), /: the download on first use failed: the buckyos command, which downloads it, is not on PATH; try again with/);
+    }
 
-    fs.rmSync(path.join(tools, 'online'), { recursive: true, force: true });
-    fs.mkdirSync(path.join(tools, 'online'));
-    fs.symlinkSync(browsers, path.join(tools, 'online', 'chromium'), link);
-    const after = await render();
-    assert.equal(after.code, 0, `${root} ${inside.join('/')}: ${after.stderr}`);
+    const after = await render('ok');
+    assert.equal(after.code, 0, `${where}: ${after.stderr}`);
     assert.equal(JSON.parse(after.stdout).pages, 3);
+    assert.equal(buckyos.calls().length, 2);
+    const again = await render('ok');
+    assert.equal(again.code, 0, `${where}: ${again.stderr}`);
+    assert.equal(buckyos.calls().length, 2, 'a browser that is there is not asked for');
+    fs.rmSync(path.join(asked[5], 'online', 'chromium'), { recursive: true, force: true });
   }
 });

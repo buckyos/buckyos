@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/xllm-agent-runtime.md blob: 5cb6b84b3da7eaa8220aec3b4e9cb600a2afe3f7 -->
+<!-- source: doc/zh_CN/xllm-agent-runtime.md blob: 0e9f3716f87b0968b51600004a681115a15740b1 -->
 # xllm: Agent Runtime
 
 This article covers how BuckyOS gets an Agent running: where the Agent's process comes from, where its data is kept, how its sessions are driven, how behaviors switch, on which machine commands run, and how the Agent calls the system services of the Zone. It is written for contributors who want to understand or change how Agents run, and for developers who write templates and tools for Agents. The state, turns, input, control and recovery of sessions (Agent Sessions) are covered in [Agent Session: processes in the AI OS](agent-session.md); what happens inside one model call is covered in [xllm: LLM context](xllm-llm-context.md).
@@ -179,29 +179,36 @@ A UI session, which talks with the user, is therefore always in the private exec
 
 A workspace is where the project files are. It has its own execution environment and directory, chosen separately from the session's execution environment. Binding a workspace does not change the session's default working directory: the default working directory is always the session's own working directory.
 
-### Environment baselines
+### Commands are judged when they are used
 
-An execution environment has one of two baselines, which state which commands can be found there:
+The system does not check in advance which commands an execution environment has, and does not choose manuals by it. Commands come from the BuckyOS standard commands (next section, present in every execution environment), from extension tool packages, or from software the owner installed on the node themselves. When a command is used:
 
-- `standard`: all BuckyOS standard commands (next section) are available;
-- `extended`: on top of `standard`, additional third-party tools are prepared (such as ffmpeg, ImageMagick and Python); exactly which ones still needs to be checked.
+- The command is there: it runs as usual.
+- The extension tool package is installed, but an online item the command needs has not been downloaded to this node yet: the command asks the node to download it and waits, printing progress meanwhile, and continues once it is downloaded. For the Agent, this call simply takes longer.
+- The download fails: the command reports plainly which item failed and why.
+- The extension tool package is not installed: the `command not found` the shell returns is the honest result.
 
-The aios container is declared as `extended`; the execution environment on a node takes the owner's declaration and defaults to `standard`. A baseline is only a declaration; the system does not guarantee for you that every development tool is installed. They can be listed and checked from the command line:
+An online item is a large file that an extension tool package declares but does not ship, such as the browser of `ext-core` (about 200 MB). Only the node's node_daemon downloads it, and there is only one download of the same item on the same node at a time, which several sessions wait for together. Whoever uses it first asks for it: any signed-in identity in the Zone (a user, an Agent, a service) may ask through control-panel's `ext_tools.download`, with no owner password; only online items declared by packages installed on the node can be asked for, and no new package can be installed this way. The `agent-browser` of `ext-core` prints a line of progress every 10 seconds while it waits, and on failure ends with exit code 3 and the reason; the `chromium` launcher and `page-render` wait for the browser the same way. To do the same in a script, use `buckyos ext-tools ensure <package> <online item>`.
+
+After a failure, the next use downloads again. After the same item has failed n times in a row (n ≥ 2), a use less than min(2^(n−2) minutes, 30 minutes) after the last failure does not download: it immediately gets the last failure and the time of the next try. The count starts over after a successful download or a restart of node_daemon. Downloads the owner starts ahead of time in Desktop under Settings › Extension Tools or with `buckyos ext-tools download` follow the same rule.
+
+For diagnosis, an execution environment can be checked:
 
 ```bash
-xagent runtime baseline                  # standard command list of the current version
-xagent runtime baseline --check          # check whether these commands are available on the current PATH
-agent-session runtime check <runtime_id> # check an execution environment from within a session
+agent-session runtime check <runtime_id>                    # check from within a session: reachability, platform, desktop
+xagent runtime check <runtime_id> --commands ffmpeg,pandoc  # whether these commands are there right now; add --full for their versions
 ```
 
-A skill manual declares the baseline and platforms it needs in its front matter, and a session only gets the manuals whose conditions its execution environment meets; see [xllm: cmd_skills](xllm-cmd-skills.md).
+The result of `--commands` is only printed: it is not kept, and it does not go into prompts.
+
+The only environment condition a skill manual can declare is its platforms (`platforms`): when the system of the session's execution environment is not among them, the session does not get that manual; see [xllm: cmd_skills](xllm-cmd-skills.md).
 
 ### How the two ways of running differ
 
 | | Container | Host process |
 | --- | --- | --- |
 | When used | By default | The product does not enable containers, and the owner's Agent uses a node's local environment as its default |
-| Private execution environment | The aios container, baseline `extended` | The host itself |
+| Private execution environment | The aios container | The host itself |
 | File access | Only the mounted directories are visible: the AgentRoot and the owner's home (read-write or read-only according to permissions) | Follows the host's file permissions; no isolation by read-only mounts |
 | Programs | The only Rust program in the image is `opendan`; `xagent`, `agent_tool` and `xcall` are links to it. Commands written in TypeScript are run by the Deno in the image | `opendan` and the other programs under `bin/opendan/` on the node |
 
@@ -213,7 +220,7 @@ An Agent uses system capabilities mainly through the command line: the model cal
 
 ### Standard commands
 
-There is only one list of the standard environment's commands, `libopendan::baseline::STANDARD_TOOLS`; image builds, host entry installation and baseline checks all use it. By purpose:
+There is only one list of the standard environment's commands, `libopendan::baseline::STANDARD_TOOLS`: host entry installation uses it, and no extension tool package may provide a command in it. By purpose:
 
 - Agent and sessions: `agent-session` (the entry point for operating on the current session: sessions, Goals, Todos, execution environments, workspaces, skills, tasks, file copying, asking the user questions), `xagent`, `agent_tool` (including `agent_tool xllm`), `xcall`;
 - BuckyOS and AICC: `buckyos` (the unified command line for the system, apps, files, AiWorkspace, skills and more), `aicc-tool`, `ai_provider`, `ai_quota`, `ask_user`, `materialize_resource`, `resume_aicc_task` and others;
@@ -255,13 +262,19 @@ The model does not know by nature how to use these commands. Each session freeze
 - `src/frame/lib_opendan/src/api.rs`: session creation and execution environment freezing (`freeze_runtime`)
 - `src/frame/lib_opendan/src/protocol/runtime.rs`: the execution environment registry (`private`, `host`, connection methods)
 - `src/frame/lib_opendan/src/runtime/`: building a session's execution environment, binding, environment variables and verification
-- `src/frame/lib_opendan/src/baseline.rs`: the standard command list and baseline checks
+- `src/frame/lib_opendan/src/baseline.rs`: the standard command list, and the command probes used for diagnosis (`runtime check --commands`)
 - `src/frame/lib_opendan/src/session_context.rs`: the context of session processes and the session token
 - `src/frame/lib_opendan/src/transfer.rs`: copying files between execution environments
 - `src/frame/lib_opendan/src/bin/`, `xagent_cli.rs`: the `xagent` and `agent-session` commands
 - `src/frame/agent_tool/src/runtime/`: execution environments (native, remote_node, remote_ssh)
 - `src/frame/agent_tool/src/runtime_context.rs`: injection of the session token
 - `src/kernel/node_daemon/src/app_loader.rs`: starting Agent containers and host processes, mounts
+- `src/kernel/node_daemon/src/ext_tools.rs`: installing extension tool packages, downloading online items, and the interval after failures in a row
+- `src/kernel/buckyos-api/src/ext_tools_install/ensure.rs`: asking for an online item when it is used, and waiting for it
+- `src/frame/control_panel/src/ext_tools_mgr.rs`: `ext_tools.download` (asking for an online item to be downloaded)
+- `src/frame/opendan/src/browser/download.rs`: downloading the browser on its first use
+- `publish/exttool/ext-core/`: `agent-browser`, the `chromium` launcher and `page-render` waiting for the browser download
+- `cli/modules/ext_tools.ts` in the `buckyos-websdk` repository: `buckyos ext-tools ensure`, `download`
 - `src/frame/control_panel/src/agent_mgr.rs`, `agent_signing.rs`: creating Agents, Agent records and signing on behalf of Agents
 - `build_aios`: building the aios image, `opendan` and the command links
 - `src/kernel/scheduler/src/app.rs`, `src/kernel/buckyos-api/src/app_schema.rs`: how an Agent runs (`agent_run_mode`, `native_agent_node`)

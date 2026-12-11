@@ -157,7 +157,6 @@ async fn a_remote_report_uploads_the_file_and_the_ui_forwards_its_object_id() {
         runtime_id: "remote-media".into(),
         connector: RuntimeConnector::NodeExecutor { node_did: Some(NODE.into()), executor_id: None, profile_id: "media".into() },
         name: "Remote media".into(), desc: String::new(), enabled: true, default: false,
-        baseline: buckyos_api::RuntimeBaseline::Standard,
         grant: RuntimeGrant { roots: vec![ROOT.into()], ..Default::default() },
     }, APP).await.unwrap();
     let mut spec = SessionTemplate::load("work", None).unwrap().spec("deliver the remote video");

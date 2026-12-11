@@ -23,10 +23,12 @@ import type {
   SessionState,
   PlannedSkill,
   SkillAudit,
+  SkillCommandSource,
   SkillDraft,
   SkillFinding,
   SkillMeta,
   SkillSource,
+  SkillStatus,
   UiSkills,
   WorklogEntry,
 } from './types'
@@ -915,7 +917,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       version: 5, runtime_id: 'private', name: 'Private runtime',
       desc: "Your own environment: the agent's container. Commands run directly; paths here are not the owner's host paths.",
       runtime_host: 'mock-host', connector: { type: 'native' }, enabled: true,
-      caps: { os: 'linux', arch: 'x86_64', shell: 'bash', desktop: false, baseline: 'extended', baseline_check: { checked_at_ms: ago(60), level: 'extended', missing: ['pandoc'], ok: false, ext: { status: 'partial', missing: ['pandoc'], system: ['ffmpeg', 'python3'] } } },
+      caps: { os: 'linux', arch: 'x86_64', shell: 'bash', desktop: false },
       grant: { ops: allOps, roots: [], computer: 'none' },
       availability: 'available', builtin: true, default: false, lifecycle: 'active',
       usage: { sessions_total: 12, last_used_at_ms: ago(300), last_session_id: UI, workspaces: 2 },
@@ -926,8 +928,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       version: 5, runtime_id: 'host', name: "Owner's desktop",
       desc: "The owner's own machine (node `desktop`), shared with the owner: the owner's files and tools are here; commands and files go through its node executor.",
       runtime_host: 'mock-host', connector: { type: 'node_executor', node_did: 'did:dev:mock', profile_id: 'agent-0123456789ab' }, enabled: true,
-      caps: { os: 'macos', arch: 'aarch64', shell: 'zsh', desktop: true, identity_mode: 'current_user', baseline: 'standard',
-        baseline_check: { checked_at_ms: ago(60), level: 'standard', missing: ['aicc-tool', 'gen_image'], ok: false, ext: { status: 'partial', missing: ['pandoc', 'tesseract'], system: ['ffmpeg'] } } },
+      caps: { os: 'macos', arch: 'aarch64', shell: 'zsh', desktop: true, identity_mode: 'current_user' },
       grant: { ops: allOps.filter((op) => op !== 'computer_act'), roots: ['/Users/devtest'], computer: 'observe' },
       availability: 'available', builtin: true, default: true, lifecycle: 'active',
       usage: { sessions_total: 1, last_used_at_ms: ago(370), last_session_id: WORK_RUNNING, workspaces: 1 },
@@ -938,8 +939,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       version: 5, runtime_id: 'build-box', name: 'Build box',
       desc: 'A Linux machine in the closet, assigned to this agent for long builds.',
       runtime_host: 'build-host', connector: { type: 'node_executor', node_did: 'did:dev:build', executor_id: 'exec-build', profile_id: 'agent-0123456789ab' }, enabled: true,
-      caps: { os: 'linux', arch: 'x86_64', shell: 'bash', desktop: false, baseline: 'standard',
-        baseline_check: { checked_at_ms: ago(600), level: 'standard', missing: [], ok: true, ext: { status: 'ok', missing: [], system: [], waiting: ['chromium', 'page-render'] } } },
+      caps: { os: 'linux', arch: 'x86_64', shell: 'bash', desktop: false },
       grant: { ops: allOps, roots: ['/srv/build'], computer: 'none' },
       availability: 'available', builtin: false, default: false, lifecycle: 'active',
       usage: { sessions_total: 4, last_used_at_ms: ago(86400), last_session_id: WORK_PENDING, workspaces: 0 },
@@ -950,7 +950,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       version: 5, runtime_id: 'old-laptop', name: 'Old laptop',
       desc: 'Removed from this agent.',
       runtime_host: 'laptop-host', connector: { type: 'node_executor', node_did: 'did:dev:laptop', profile_id: 'agent-0123456789ab' }, enabled: false,
-      caps: { os: 'windows', arch: 'x86_64', shell: 'powershell', desktop: true, baseline: 'standard' },
+      caps: { os: 'windows', arch: 'x86_64', shell: 'powershell', desktop: true },
       grant: { ops: allOps, roots: ['C:\\Users\\devtest'], computer: 'none' },
       availability: 'runtime_unavailable', builtin: false, default: false, lifecycle: 'retired',
       usage: { sessions_total: 7, last_used_at_ms: ago(86400 * 30), last_session_id: null, workspaces: 0 },
@@ -1006,7 +1006,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
     runtime.name = "Owner's computer"
     runtime.desc = 'Private and owner default share this native runtime. Shell and files execute locally; desktop operations use local IPC.'
     runtime.default = true
-    runtime.caps = { ...runtimes[1].caps, baseline_check: { checked_at_ms: ago(60), level: 'standard', missing: [], ok: true, ext: { status: 'ok', missing: [], system: [] } } }
+    runtime.caps = { ...runtimes[1].caps }
     runtime.grant.computer = 'observe'
     runtimes.splice(1)
     delete runtimeSettings.runtimes['build-box']
@@ -1082,21 +1082,21 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
   }
 
   const skill = (kind: SkillMeta['kind'], name: string, description: string, extra: Partial<SkillMeta> = {}): SkillMeta => ({
-    kind, name, description, origin: 'package', baseline: 'standard', size: 2400, enabled: true, ...extra,
+    kind, name, description, origin: 'package', size: 2400, enabled: true, ...extra,
   })
   const skills: SkillMeta[] = [
     skill('work', 'ui_core', 'What a conversation can do: sessions, reports, notifications.', { scope: 'ui', size: 6700, usage: { frozen: 31, last_ms: ago(400), recent_sessions: [UI] } }),
-    skill('work', 'share', 'Publish a file or a folder and hand out the link.', { scope: 'ui,work', size: 1900, references: ['references/acl.md'], usage: { frozen: 3, last_ms: ago(86400 * 2) } }),
+    skill('work', 'share', 'Publish a file or a folder and hand out the link.', { scope: 'ui,work', commands: ['buckyos'], size: 1900, references: ['references/acl.md'], usage: { frozen: 3, last_ms: ago(86400 * 2) } }),
     skill('work', 'aigc_audio', 'Speech and music: TTS, transcription, cutting and joining audio.', {
       requires: 'an AICC provider with a speech model; ffmpeg only for cutting and joining', commands: ['ffmpeg', 'ffprobe'], size: 4100,
       usage: { frozen: 2, last_ms: ago(86400), recent_sessions: [WORK_RUNNING] },
     }),
     skill('work', 'doc_convert', 'Convert documents between Markdown, DOCX and PDF; OCR for scans.', {
-      requires: 'the extended environment (pandoc, tesseract)', baseline: 'extended', commands: ['pandoc', 'tesseract'], size: 3300,
+      commands: ['pandoc', 'tesseract', 'aicc-tool'], size: 3300,
     }),
-    skill('work', 'win_registry', 'Read and repair Windows registry settings.', { platforms: ['windows'], requires: 'a Windows runtime', size: 1500 }),
+    skill('work', 'win_registry', 'Read and repair Windows registry settings.', { platforms: ['windows'], requires: 'a Windows runtime', commands: ['reg'], size: 1500 }),
     skill('work', 'browser', 'Use this Agent’s own browser: open and read pages, fill in forms, get things done on websites.', {
-      requires: 'the private runtime with the ext-core extension package (agent-browser, chromium)', baseline: 'extended', commands: ['agent-browser', 'chromium'], size: 5200,
+      requires: 'the private runtime with the ext-core extension package (agent-browser, chromium)', commands: ['agent-browser', 'chromium'], size: 5200,
     }),
     skill('work', 'yt_fetch', 'Download a video and its subtitles for offline summarising.', {
       origin: 'installed', commands: ['yt-dlp'], size: 2100,
@@ -1144,17 +1144,29 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
         verified: [{ command: 'pandoc', present: false }, { command: 'ffmpeg', present: true }],
         risk: 'The manual makes the agent transcribe recordings and mail the minutes to every attendee. Sending the mail cannot be undone.',
       },
-      skills: [skill('work', 'meeting_minutes', 'Turn a meeting recording into minutes and send them round.', { origin: 'local', commands: ['ffmpeg', 'pandoc'], baseline: 'extended', platforms: ['linux'], size: 1800 })],
+      skills: [skill('work', 'meeting_minutes', 'Turn a meeting recording into minutes and send them round.', { origin: 'local', commands: ['ffmpeg', 'pandoc', 'yt-dlp', 'sendmail'], platforms: ['linux'], size: 1800 })],
       texts: {
         'draft.json': '{\n  "imported_from": {"digest": "sha256:c41f09", "runtime_id": "private", "platform": "linux"}\n}',
-        'cmd_skills/meeting_minutes/SKILL.md': '---\nname: meeting_minutes\ndescription: Turn a meeting recording into minutes and send them round.\ncommands: ffmpeg, pandoc\n---\n\n1. Transcribe the recording.\n2. Write the minutes.\n3. Mail them to the attendees.\n',
+        'cmd_skills/meeting_minutes/SKILL.md': '---\nname: meeting_minutes\ndescription: Turn a meeting recording into minutes and send them round.\ncommands: ffmpeg, pandoc, yt-dlp, sendmail\nplatforms: linux\n---\n\n1. Transcribe the recording.\n2. Write the minutes.\n3. Mail them to the attendees.\n',
       },
       updated_at_ms: ago(1800),
     },
     { slug: 'broken-notes', draft: null, skills: [], texts: { 'notes.txt': 'unfinished' }, updated_at_ms: ago(86400), error: 'draft.json is missing' },
   ]
+  // The Zone's extension packages: what each provides and whether it is installed. Standard commands are left out.
+  const standardCommands = ['buckyos', 'aicc-tool', 'agent-session', 'xcall']
+  const extPackages = [
+    { id: 'ext-core', provides: ['ffmpeg', 'ffprobe', 'pandoc', 'tesseract', 'python3', 'agent-browser', 'chromium', 'page-render'], installed: true },
+    { id: 'ext-media', provides: ['yt-dlp'], installed: false },
+  ]
+  const commandSources = (commands: string[] = []): SkillCommandSource[] => commands
+    .filter((command) => !standardCommands.includes(command))
+    .map((command) => {
+      const found = extPackages.find((p) => p.provides.includes(command))
+      return { command, ...(found ? { package: found.id } : {}), installed: Boolean(found?.installed) }
+    })
   // What the real service works out from the files: one skill per manual.
-  const planOf = (source: SkillSource, runtimeId?: string): InstallPlan => {
+  const planOf = (source: SkillSource): InstallPlan => {
     const draft = drafts.find((d) => d.slug === source.draft)
     if (!draft) throw new OpenDanError('not_found', `no draft ${source.draft}`)
     const paths = Object.keys(draft.texts)
@@ -1187,16 +1199,7 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       plan_digest: `sha256:plan-${packageName}-${version}-${paths.length}`,
       skills: planned,
       risk: { level: findings.some((f) => f.level === 'high') ? 'high' : findings.some((f) => f.level === 'medium') ? 'medium' : 'low', findings },
-      command_status: planned.filter((s) => s.kind === 'work').map((s) => ({
-        name: s.name,
-        commands: s.commands ?? [],
-        status: {
-          state: s.commands?.includes('pandoc') ? 'partial' as const : 'ready' as const,
-          commands: Object.fromEntries((s.commands ?? []).map((c) => [c, { present: c !== 'pandoc' }])),
-          ...(s.commands?.includes('pandoc') ? { recommended_packages: [{ id: 'ext-docs', version: '0.3.1', provides: ['pandoc'] }] } : {}),
-        },
-      })),
-      checked_runtime_id: findRuntime(runtimeId ?? 'private').runtime_id,
+      command_sources: planned.filter((s) => s.kind === 'work').map((s) => ({ name: s.name, commands: commandSources(s.commands) })),
     }
   }
 
@@ -1386,9 +1389,6 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       await delay()
       const runtime = findRuntime(runtimeId)
       runtime.checked_at_ms = Date.now()
-      if (runtime.runtime_id === 'private') {
-        runtime.caps.baseline_check = { checked_at_ms: Date.now(), level: 'extended', missing: [], ok: true, ext: { status: 'system', missing: [], system: ['ffmpeg', 'python3'] } }
-      }
       return structuredClone(runtime)
     },
 
@@ -1992,43 +1992,24 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
       return uiSkills()
     },
 
-    skillsStatus: async (runtimeId = 'private') => {
-      await new Promise((resolve) => window.setTimeout(resolve, 400))
-      const runtime = findRuntime(runtimeId)
-      const onPrivate = runtime.connector.type === 'native'
+    skillsStatus: async () => {
+      await delay()
       return {
-        runtime_id: runtime.runtime_id,
-        skills: skills.filter((s) => s.kind === 'work').map((s) => {
-          const unmet = s.platforms?.length && !s.platforms.includes(runtime.caps.os)
-            ? `works on ${s.platforms.join(', ')} only (this runtime is ${runtime.caps.os})`
-            : s.baseline === 'extended' && runtime.caps.baseline !== 'extended' ? 'needs the extended environment, and this runtime declares standard' : undefined
-          // chromium: its launcher is there, the browser it runs is not downloaded to the node yet.
-          const commands = Object.fromEntries((s.commands ?? []).map((c) => [c, c === 'pandoc' || c === 'chromium' || (!onPrivate && c === 'tesseract')
-            ? { present: false }
-            : { present: true, provided_by: c === 'ffmpeg' ? 'system' : 'exttools' }]))
-          const missing = Object.entries(commands).filter(([, c]) => !c.present).map(([name]) => name)
-          return {
-            name: s.name,
-            ...(s.scope ? { scope: s.scope } : {}),
-            enabled: s.enabled,
-            off: !s.enabled,
-            ...(s.requires ? { requires: s.requires } : {}),
-            ...(unmet ? { unmet } : {}),
-            commands: {
-              state: missing.length ? 'partial' as const : Object.values(commands).some((c) => c.present && c.provided_by === 'system') ? 'ready_system' as const : 'ready' as const,
-              commands,
-              ...(missing.includes('pandoc') ? { recommended_packages: [{ id: 'ext-docs', version: '0.3.1', requires_chain: ['ext-core'], provides: ['pandoc'] }] } : {}),
-              ...(missing.includes('tesseract') ? { no_package: ['tesseract'] } : {}),
-              ...(missing.includes('chromium') ? { waiting_online: [{ package: 'ext-core', item: 'chromium', commands: ['chromium'] }] } : {}),
-            },
-          }
-        }),
+        skills: skills.filter((s) => s.kind === 'work').map((s): SkillStatus => ({
+          name: s.name,
+          scope: (s.scope ?? 'work') as SkillStatus['scope'],
+          enabled: s.enabled,
+          off: s.enabled ? null : `disabled by owner${s.disabled?.reason ? `: ${s.disabled.reason}` : ''}`,
+          requires: s.requires ?? '',
+          platforms: s.platforms ?? [],
+          commands: commandSources(s.commands),
+        })),
       }
     },
 
-    skillInstallPlan: async (source, runtimeId) => {
+    skillInstallPlan: async (source) => {
       await delay()
-      return planOf(source, runtimeId)
+      return planOf(source)
     },
 
     skillDrafts: async () => {

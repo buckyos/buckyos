@@ -517,10 +517,11 @@ async fn page_to_pdf_hands_the_page_to_page_render_in_isolation() {
     }
 }
 
-/// The browser is no part of ext-core: the node downloads it once the
-/// package is installed. Until then `page-render` is there (probed, with the
-/// fingerprint it will have) and a page fails with `tools_missing`; when the
-/// browser is there the same service renders.
+/// The browser is no part of ext-core: the node downloads it on its first
+/// use. Until then `page-render` is there (probed, with the fingerprint it
+/// will have); a runner that knows no tools root to have it downloaded to
+/// fails the page with `tools_missing`; when the browser is there the same
+/// service renders.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_page_is_not_rendered_until_the_node_downloaded_the_browser() {
@@ -534,7 +535,7 @@ async fn a_page_is_not_rendered_until_the_node_downloaded_the_browser() {
         invoke(&page::PageSnapshot, &e, page_params(PNG_PAGE, &id, json!({}))).await.unwrap_err(),
     ] {
         assert_eq!(err.code, error_codes::TOOLS_MISSING);
-        assert!(err.message.contains("has not downloaded the browser yet") && err.message.contains("Extension tools"), "{}", err.message);
+        assert!(err.message.contains("no browser") && err.message.contains("downloaded on its first use"), "{}", err.message);
         assert_eq!(err.details["tools_missing"], json!(["chromium"]));
         assert_eq!((&err.details["online_item"], &err.details["tool"]), (&json!("chromium"), &json!("page-render")));
         assert!(err.details["stderr_tail"].as_str().unwrap().contains("not downloaded"), "{}", err.details);
@@ -546,6 +547,69 @@ async fn a_page_is_not_rendered_until_the_node_downloaded_the_browser() {
     let out = invoke(&page::PageToPdf, &e, page_params(PDF_PAGE, &id, json!({}))).await.unwrap();
     assert_eq!(out.result["pages"], 3);
     assert_eq!(page::PageToPdf.fingerprint(&e.ctx.env), fingerprint, "the download changes no fingerprint");
+}
+
+/// A node whose browser record answers the step's request the way its reconciler would.
+struct BrowserNode {
+    answer: Option<buckyos_api::ExtToolsOnlineState>,
+    asked: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl buckyos_api::ext_tools_install::OnlineItemNode for BrowserNode {
+    async fn online(&self) -> Result<BTreeMap<String, buckyos_api::ext_tools_install::ExtToolsOnlineEntry>, String> {
+        use buckyos_api::ext_tools_install::ExtToolsOnlineEntry;
+        use buckyos_api::{ExtToolsOnlineSource, ExtToolsOnlineState, ExtToolsOnlineStatus};
+        let asked = !self.asked.lock().unwrap().is_empty();
+        let (state, request_ms) = match (asked, self.answer.clone()) {
+            (false, _) => (ExtToolsOnlineState::Missing, 0),
+            (true, Some(state)) => (state, 7),
+            (true, None) => (ExtToolsOnlineState::Downloading, 0),
+        };
+        let error = (state == ExtToolsOnlineState::Failed).then(|| "no network".to_string());
+        let entry = ExtToolsOnlineEntry {
+            id: "chromium".into(),
+            package: "ext-core".into(),
+            version: "1".into(),
+            auto: false,
+            platform: "linux-x86_64".into(),
+            source: ExtToolsOnlineSource { url: "https://example.org/c.zip".into(), sha256: "00".into(), size_bytes: 100, format: "zip".into(), into: None, rename: Vec::new(), overlay: None },
+            status: ExtToolsOnlineStatus { state, version: "1".into(), size_bytes: 100, downloaded_bytes: 40, error, updated_at_ms: 1 },
+            request_ms,
+        };
+        Ok(BTreeMap::from([("chromium".to_string(), entry)]))
+    }
+
+    async fn request(&self, item: &str, package: &str) -> Result<u64, String> {
+        self.asked.lock().unwrap().push((item.to_string(), package.to_string()));
+        Ok(7)
+    }
+}
+
+/// `page-render` runs without network and cannot ask for the browser: the
+/// step asks once and waits. A failed download fails the step; one still
+/// going when the step's time ran out leaves it retryable.
+#[tokio::test]
+async fn a_step_asks_for_the_browser_once_and_waits_for_it() {
+    use buckyos_api::ExtToolsOnlineState;
+    use std::time::Duration;
+    let node = |answer| BrowserNode { answer, asked: Default::default() };
+    let ready = node(Some(ExtToolsOnlineState::Ready));
+    page::fetch_browser(&ready, Duration::from_secs(30)).await.unwrap();
+    assert_eq!(*ready.asked.lock().unwrap(), vec![("chromium".to_string(), "ext-core".to_string())]);
+
+    let failed = node(Some(ExtToolsOnlineState::Failed));
+    let (why, retryable) = page::fetch_browser(&failed, Duration::from_secs(30)).await.unwrap_err();
+    assert!(why.contains("no network") && !retryable, "{why}");
+
+    let slow = node(None);
+    let (why, retryable) = page::fetch_browser(&slow, Duration::from_millis(300)).await.unwrap_err();
+    assert!(why.contains("still being downloaded") && retryable, "{why}");
+    assert_eq!(slow.asked.lock().unwrap().len(), 1, "asked once");
+
+    let late = node(Some(ExtToolsOnlineState::Ready));
+    let (_, retryable) = page::fetch_browser(&late, Duration::ZERO).await.unwrap_err();
+    assert!(retryable && late.asked.lock().unwrap().is_empty(), "no time left: not even asked");
 }
 
 #[cfg(unix)]

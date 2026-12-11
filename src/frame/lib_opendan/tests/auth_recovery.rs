@@ -86,7 +86,6 @@ async fn authentication_failure_keeps_inputs_and_outbox_until_new_runtime_recove
     let mut spec = SessionTemplate::load("ui", None).unwrap().spec("auth-recovery");
     spec.prompt.llm_context = json!({ "tools": { "enabled": true } });
     spec.workspace = Some(env.workspace(&workspace).await);
-    spec.runtime.requirement.tools = vec!["sh".into()];
     let sd = env.create_work(spec).await;
     let agent = env.agent();
     libopendan::post_input(agent.as_ref(), sd.sid(), &input("first message")).await.unwrap();

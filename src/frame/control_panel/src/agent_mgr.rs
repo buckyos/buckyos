@@ -5056,7 +5056,7 @@ pub(crate) mod tests {
         assert_eq!(offers.len(), 1, "a user who is not the zone owner has devices only");
         let offer = &offers[0];
         assert_eq!((offer.runtime_id.as_str(), offer.read_only, offer.closed), (id.as_str(), true, false));
-        assert_eq!((offer.computer, offer.baseline), (buckyos_api::ComputerAccess::Observe, buckyos_api::RuntimeBaseline::Extended));
+        assert_eq!(offer.computer, buckyos_api::ComputerAccess::Observe, "a device record of an earlier release, with its baseline, still reads");
         assert!(crate::agent_runtimes::runtime_directory(&kv, "bob").await.unwrap().is_empty(), "another user's device");
 
         let jarvis = AgentId::parse("jarvis.test.buckyos.io").unwrap();

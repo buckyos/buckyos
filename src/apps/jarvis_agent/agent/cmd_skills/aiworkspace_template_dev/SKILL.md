@@ -2,7 +2,6 @@
 name: aiworkspace_template_dev
 description: Build and maintain AI Workspaces from the command line — find or create a workspace by name, add folders, canvases, text and picture Blocks (aiws new / add) or tables, documents and Blocks by committing operations, read the comments and sticky notes people leave on canvases, import table files and Word / PowerPoint documents, put mind maps (Block-controls) on a canvas from a Markdown outline, develop controls (component.json in a home folder, build, pull, events and handlers, upgrades with migrations, export to the library or a .pikg, import), save templates and create workspaces or canvases in an existing workspace from them, export and import packages, reference data across workspaces, run wish blocks, publish data by path and insert published links.
 requires: the buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos; host: $BUCKYOS_ROOT/bin/buckyos) signed in; Deno for scripts that use the websdk directly; the workspace must give you the capability each step needs (structure/update to write, manage to share, publish or write HTML control code, update on a wish to analyze, code or run it — a run writes its results as whoever starts it, so `run` alone runs nothing yet); while a workspace names nothing for you as an Agent you act with your owner's rights
-baseline: standard
 commands: deno, node
 ---
 #### Find, write and verify

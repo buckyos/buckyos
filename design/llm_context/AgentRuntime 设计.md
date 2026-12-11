@@ -79,7 +79,7 @@ pub trait Sandbox: ToolManager {
 | --- | --- |
 | `RuntimeConfig` | 用户声明的执行机制与连接配置，以及调用内等待预算 `task_wait_ms`；打开后可得到归一化配置 |
 | `RuntimeDescriptor` | `runtime_id / kind / host / target / workdir / capabilities`；用于记录实际执行目标和恢复核验 |
-| `RuntimeInfo` | `id / kind / os / arch / hostname / shell / cwd / tools / current_time / timezone / target / platform / shell_kind / baseline`；供提示词与状态展示使用（后三项见 §6.2） |
+| `RuntimeInfo` | `id / kind / os / arch / hostname / shell / cwd / tools / current_time / timezone / target / platform / shell_kind`；供提示词与状态展示使用（后两项见 §6.2） |
 | `RuntimeOpenCtx` | 控制侧 `workdir`、`run_id`、`loop_model`、工具 `sources`、宿主 `env`、`path_prefix`、共享 `run` 绑定槽 |
 | `RunBinding` | Run 的 ID 和可选控制侧目录；命令执行目录、Node 操作 locator 由此定位 |
 
@@ -126,7 +126,7 @@ native 的 Windows 实现使用 PowerShell；不能将公共 Runtime 契约限�
 | `env` | 执行环境覆盖，按键合并；不是控制侧凭据存储 |
 | `remote_ssh` | `host` 必填；可选 `user / port / identity_file`，其余遵循本机 OpenSSH 配置 |
 | `remote_node` | `node_did / profile_id` 必填；端点与 session token 来自宿主 connector |
-| `baseline` | 可选 `standard / extended`：登记者声明的环境基线，只传入 `RuntimeInfo.baseline` 供提示词使用，Runtime 层不探测、不据此改变行为 |
+| `baseline` | 旧字段，可选 `standard / extended`：早先版本的 Run 把它写进保存的配置，恢复时还要读得了。照旧接受，读入后忽略，不再写出，也不进 RuntimeInfo 和提示词（2026-12-10 起没有环境基线，见 [OpenDAN Agent-Session-Runtime](<../opendan/OpenDAN Agent-Session-Runtime.md>) §5.3） |
 | `task_wait_ms` | 一次工具调用在调用内等它交出的 task 的预算，缺省 25 秒（25 秒内结束即同步结果），超过 30 分钟按 30 分钟计，0 被拒绝（§7）。是策略，不是身份：不参与 `runtime_id` 派生，也不进 descriptor |
 
 不存在 runtime 级的 `policy / fs_view / path_layers / limits` 字段；未知字段和与最终 kind 不匹配的连接块被拒绝。宿主内部使用的 `runtime_path_prefix` 不是公开的 RuntimeConfig 字段。
@@ -238,7 +238,7 @@ native 保留本机工作目录锁；远端工作目录不取控制侧本地 flo
 
 Node 还过滤控制侧身份变量，包括 `BUCKYOS_ / OPENDAN_ / XLLM_` 前缀以及 `SESSION_TOKEN / APP_TOKEN`，不把控制侧凭据环境直接传给目标命令。
 
-RuntimeInfo 提供的是执行环境事实。`platform` 把探测到的 `os` 归一为 `linux / macos / windows`（本机探测的 `darwin` 记为 `macos`）；`shell_kind` 是 shell 程序名（`bash / sh / zsh / pwsh / powershell` 等），命令示例按它的语法写；`baseline` 是 `RuntimeConfig.baseline` 的声明值，未声明为空。xllm 的运行环境段在 `baseline` 非空时多一行 `Environment baseline: …`。native/SSH 的 `info()` 刷新时间和时区，SSH 同时核验远端身份；其它稳定字段来自打开时的探测。**Node 当前的时间字段是例外**：打开时读取 describe 信息，时区使用 UTC，后续 `info()` 用控制侧 UTC 时间刷新 `current_time`，尚非持续探测远端时钟。`tools` 是有界能力摘要，不是完整权限白名单。
+RuntimeInfo 提供的是执行环境事实。`platform` 把探测到的 `os` 归一为 `linux / macos / windows`（本机探测的 `darwin` 记为 `macos`）；`shell_kind` 是 shell 程序名（`bash / sh / zsh / pwsh / powershell` 等），命令示例按它的语法写。RuntimeInfo 不说明执行端有哪些命令，xllm 的运行环境段也没有环境基线一行。native/SSH 的 `info()` 刷新时间和时区，SSH 同时核验远端身份；其它稳定字段来自打开时的探测。**Node 当前的时间字段是例外**：打开时读取 describe 信息，时区使用 UTC，后续 `info()` 用控制侧 UTC 时间刷新 `current_time`，尚非持续探测远端时钟。`tools` 是有界能力摘要，不是完整权限白名单。
 
 xllm 用 RuntimeInfo 构造 `{{runtime.*}}`。hosted prepare 会移除初始环境中的 `current_time / timezone`；Session 将新鲜时间等动态信息放在输入批次，不应写成永不更新的稳定 system 内容。
 
@@ -256,11 +256,11 @@ Node 后端要求持久 Run 与真实 tool call ID，当前 PromptExec 请求没
 
 agent-runtime 是本层的概念；“session-runtime / workspace”是 libopendan 在它之上的角色（[primary-runtime TODO](../../notepads/opendan-primary-runtime-tools-todo.md) S1–S6）。本层的 runtime 不认识 Session、Workspace 与 cmd_skills。
 
-- **选择**：Session 创建时在 `api::freeze_runtime` 一处解析 session-runtime：显式 `--runtime` > 子 Session 继承父 Session 冻结的 runtime > Agent 登记中 `default` 的 runtime（owner 的 `default_runtime_id`）。Workspace 不参与：它自带 runtime 与目录，与 session-runtime 相同或不同都合法。结果写入 `session_config.runtime.frozen = {runtime_id, kind, exec, revision, selected_by: explicit | inherited | default, computer, baseline, platform}`；`runtime_for_session` 只按冻结的 `exec` 构造 `remote_node`。登记不可用或模板声明的 kind 与之矛盾在创建时拒绝，不静默回退 container；同一 Session 不换 runtime。
+- **选择**：Session 创建时在 `api::freeze_runtime` 一处解析 session-runtime：显式 `--runtime` > 子 Session 继承父 Session 冻结的 runtime > Agent 登记中 `default` 的 runtime（owner 的 `default_runtime_id`）。Workspace 不参与：它自带 runtime 与目录，与 session-runtime 相同或不同都合法。结果写入 `session_config.runtime.frozen = {runtime_id, kind, exec, revision, selected_by: explicit | inherited | default, computer, platform}`；`runtime_for_session` 只按冻结的 `exec` 构造 `remote_node`。登记不可用或模板声明的 kind 与之矛盾在创建时拒绝，不静默回退 container；同一 Session 不换 runtime。
 - **工作目录**：默认 cwd 固定为 Session 工作目录——container 是 Session 目录，节点是首次驱动时在 roots[0] 下创建的 `.opendan/<agent>/sessions/<sid>`。选了 Workspace 不改变默认位置；Workspace 的 `runtime_id / directory / same_runtime` 写进 runtime 状态（提示词），本机 runtime 另有 `OPENDAN_WORKSPACE_ID / _RUNTIME / _DIR` 环境变量。`binding.json` 为 `opendan.binding/5`：`workdir` 是 Session 工作目录，`workspace` 另记。
-- **基线**：`RuntimeConfig.baseline` 由 libopendan 按冻结的 `baseline` 设置（声明值，Q5），`RuntimeInfo.baseline` 只读展示，本层不探测。工具清单与检查见 libopendan `baseline.rs`（`xagent runtime baseline`）。
+- **命令**：本层和 libopendan 都不声明、不预先探测执行端有哪些命令，冻结手册时只看平台；命令在不在，用的时候才知道（2026-12-10 起去掉环境基线，见 [OpenDAN Agent-Session-Runtime](<../opendan/OpenDAN Agent-Session-Runtime.md>) §1）。libopendan 不再设 `RuntimeConfig.baseline`。核心层命令清单是 libopendan `baseline.rs` 的 `STANDARD_TOOLS`。
 - **Session 进程**：节点 Executor 不传 `OPENDAN_* / BUCKYOS_* / XLLM_*` 环境；libopendan 在每次绑定时经本层 `RuntimeFiles` 把 `.opendan/session.json` 与 Session 范围 token 写进节点上的 Session 工作目录，helper 据此经 kRPC 找 AgentService。Executor 为每个 exec 设 `EXECUTOR_CALL_ID / EXECUTOR_RUN_ID`（操作自身的身份），`agent-session` 等 helper 以此对应自己的调用（本机 runtime 上是 `shell` 注入的 `XLLM_CALL_ID`）。
-- **探测命令**：`requirement.tools` 与基线检查经 `Sandbox::exec` 执行，节点要求真实调用身份与持久 run 目录：libopendan 的 `run_probe` 给每次探测一个 `probe-<uuid>` 调用 ID 并绑定 `runtime_ops` 目录。
+- **探测命令**：诊断用的 `runtime check <id> --commands …`（只返回结果，不写记录）经 `Sandbox::exec` 执行，节点要求真实调用身份与持久 run 目录：libopendan 的 `run_probe` 给每次探测一个 `probe-<uuid>` 调用 ID 并绑定 `runtime_ops` 目录。
 - **跨 runtime 复制**：由 libopendan 在控制侧组合两端 `RuntimeFiles`（§6.1）完成，见 [primary-runtime TODO §4](../../notepads/opendan-primary-runtime-tools-todo.md)。
 
 ## 7. 长命令、task 与取消
@@ -373,7 +373,7 @@ Node 服务还会按实际登录主体、profile、节点授权和 OS 权限限�
 
 | 测试入口 | 主要覆盖 |
 | --- | --- |
-| [runtime/tests.rs](../../src/frame/agent_tool/src/runtime/tests.rs) | 配置合并/路径/拒绝项、native shell/文件/显式模板注入、native `RuntimeFiles`、RuntimeInfo 的 platform/shell_kind/baseline、SSH 真实传输用例 |
+| [runtime/tests.rs](../../src/frame/agent_tool/src/runtime/tests.rs) | 配置合并/路径/拒绝项、native shell/文件/显式模板注入、native `RuntimeFiles`、RuntimeInfo 的 platform/shell_kind（旧配置里的 baseline 照旧读得了、不再写出、不进模板值）、SSH 真实传输用例 |
 | [remote_node_runtime.rs](../../src/kernel/node_executor/tests/remote_node_runtime.rs) | Node shell/文件在目标身份执行、持久 locator、按查询恢复、store/身份约束；native 与 Node 之间按 `RuntimeFiles` 双向分块复制 |
 | [runtime/node.rs 内测试](../../src/frame/agent_tool/src/runtime/node.rs) | Node 与在线 Executor 目标的未知结果重试差异 |
 | [runtime_ssh/run.sh](../../test/runtime_ssh/run.sh) | 启动真实 SSH 测试环境并执行被 ignore 的 SSH 用例 |

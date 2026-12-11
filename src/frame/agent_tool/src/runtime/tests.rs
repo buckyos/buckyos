@@ -782,29 +782,26 @@ async fn native_runtime_files_stream_guard_and_commit() {
 }
 
 #[tokio::test]
-async fn runtime_info_carries_platform_shell_kind_and_declared_baseline() {
+async fn runtime_info_carries_platform_and_shell_kind_and_no_baseline() {
     let probe = |os: &str, shell: &str| RuntimeInfo {
         os: os.into(),
         shell: shell.into(),
         ..Default::default()
     };
-    let mac = probe("darwin", "/bin/zsh").with_declared(None);
-    assert_eq!((mac.platform.as_str(), mac.shell_kind.as_str(), mac.baseline.as_str()), ("macos", "zsh", ""));
-    let win = probe("windows", r"C:\Program Files\PowerShell\7\pwsh.exe").with_declared(Some(RuntimeBaseline::Extended));
-    assert_eq!((win.platform.as_str(), win.shell_kind.as_str(), win.baseline.as_str()), ("windows", "pwsh", "extended"));
+    let mac = probe("darwin", "/bin/zsh").with_derived();
+    assert_eq!((mac.platform.as_str(), mac.shell_kind.as_str()), ("macos", "zsh"));
+    let win = probe("windows", r"C:\Program Files\PowerShell\7\pwsh.exe").with_derived();
+    assert_eq!((win.platform.as_str(), win.shell_kind.as_str()), ("windows", "pwsh"));
 
     let dir = tempfile::tempdir().unwrap();
+    // The configuration a Run of an earlier release kept still reads; its baseline is not written again.
     let mut config: RuntimeConfig = serde_json::from_value(json!({"baseline": "standard"})).unwrap();
     config.workdir = Some(dir.path().display().to_string());
-    assert!(serde_json::from_value::<RuntimeConfig>(json!({"baseline": "full"})).is_err());
-    let mut merged = RuntimeConfig::default();
-    merged.merge_over(&config);
-    assert_eq!(merged.baseline, Some(RuntimeBaseline::Standard));
+    assert!(serde_json::to_value(&config).unwrap().get("baseline").is_none());
     let rt = RuntimeRegistry::from_config(&config).unwrap();
     let info = rt.info().await.unwrap();
-    assert_eq!(info.baseline, "standard");
     assert_eq!(info.platform, std::env::consts::OS);
-    assert_eq!(info.template_values()["baseline"], "standard");
+    assert!(!info.template_values().contains_key("baseline"));
     let hosted = crate::xllm::XllmTask::prepare_hosted(
         dir.path(),
         &json!({"runtime": rt.config(), "tools": {"enabled": true}}),
@@ -818,6 +815,5 @@ async fn runtime_info_carries_platform_shell_kind_and_declared_baseline() {
     let contexts = |info: &RuntimeInfo| {
         crate::xllm::build_contexts_system_text(&crate::xllm::TemplateEnv::for_new_run(info), &BTreeMap::new()).unwrap()
     };
-    assert!(contexts(&info).contains("Environment baseline: standard"));
-    assert!(!contexts(&RuntimeInfo { os: "linux".into(), ..Default::default() }).contains("Environment baseline"));
+    assert!(!contexts(&info).contains("Environment baseline"));
 }

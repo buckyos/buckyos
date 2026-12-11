@@ -112,6 +112,7 @@
 | 访客 | guest | invité | 没有本 Zone 账号、经邀请或匿名进入的访问者 |
 | 扩展工具 | extension tools | outils d’extension | 节点上的 ffmpeg、pandoc、python3 等工具，由系统安装 |
 | 扩展工具包 | extension tool package | paquet d’outils d’extension | 交付扩展工具的包，类型是 `ext_tools` |
+| 在线项 | online item | élément en ligne | 扩展工具包声明、但不随包分发的大文件（例如 ext-core 的浏览器），由节点自己从上游下载 |
 | 开发环境 | development environment | environnement de développement | 本机构建、安装并运行 BuckyOS 的环境 |
 | DV 环境 | DV environment | environnement DV | 用于设计验证（Design Verification）的真实 Zone |
 
@@ -138,7 +139,6 @@
 | Goal | Goal | objectif | 长期目标，由检查脚本和作业持续推进 |
 | skill（手册） | skill | compétence | Agent 完成一类事的纯文本手册：`SKILL.md` 加 `references/` |
 | cmd skill | cmd skill | compétence de commande | 一类事的命令手册，位于 `cmd_skills/` |
-| 环境基线 | baseline | niveau de référence (baseline) | 执行环境保证提供的一组标准命令；手册的 `baseline` 字段声明它要求的基线 |
 | xllm | xllm | xllm | BuckyOS 的 LLM 调用与上下文构造层 |
 | LLM Context | LLM context | contexte LLM | 一次有界的模型执行：推理、调用工具、再推理，可以挂起并从快照恢复；输入由宿主用模板和数据构造 |
 | 提示词模板 | prompt template | template de prompt | 宿主用来构造模型输入的模板；法文不用 modèle，避免和模型、Agent 模板混淆 |

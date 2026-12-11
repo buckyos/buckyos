@@ -351,7 +351,7 @@ async fn a_screen_is_admitted_as_the_owner_after_its_hello() {
     client.hello("default", phone()).await;
     let error = client.until("error").await;
     assert_eq!((error["code"].as_str(), error["unavailable_code"].as_str()), (Some("browser_unavailable"), Some("not_downloaded")));
-    assert!(error["message"].as_str().unwrap().contains("not downloaded on this node yet"));
+    assert!(error["message"].as_str().unwrap().contains("downloaded to this node on its first use"));
     assert!(client.closes().await && waiting.fake.pid().is_none());
 
     // The owner: the browser is started for them, and they are told the group's state.

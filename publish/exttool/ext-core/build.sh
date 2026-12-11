@@ -179,7 +179,9 @@ unix_launcher() {
 # Unix launcher of a file of an online item (ext-manifest.json `online`), which a node downloads into <tools>/online/<id>.
 # <tools> is the launcher's own package when that is unpacked as the tools directory, else the directory its staging or
 # version directory is in (the layout of buckyos-api's ext_tools_install.rs). `present` is a file the download brings and
-# the payload's overlay has not: without it the launcher says what is missing, as a command that is not there (127).
+# the payload's overlay has not. Without it the item is downloaded on first use: the launcher asks the node for it and
+# waits (`buckyos ext-tools ensure`, its output on stderr), and only when it is still missing says so, as a command that
+# is not there (127).
 unix_online_launcher() {
   local payload="$1" command="$2" item="$3" present="$4" target="$5" what="$6"
   {
@@ -193,8 +195,15 @@ unix_online_launcher() {
     echo 'fi'
     echo "o=\"\$t/online/$item\""
     echo "if [ ! -e \"\$o/$present\" ]; then"
-    echo "  echo '$command: $what is not downloaded on this node yet: the owner downloads it in Desktop Settings > Extension tools, or with: buckyos ext-tools download ext-core $item' >&2"
-    echo '  exit 127'
+    echo '  if command -v buckyos >/dev/null 2>&1; then'
+    echo "    buckyos ext-tools ensure ext-core $item --root \"\$t\" >&2"
+    echo '  else'
+    echo "    echo '$command: the buckyos command, which downloads $what on first use, is not on PATH' >&2"
+    echo '  fi'
+    echo "  if [ ! -e \"\$o/$present\" ]; then"
+    echo "    echo '$command: $what is not on this node: the download on first use failed; try again with: buckyos ext-tools ensure ext-core $item' >&2"
+    echo '    exit 127'
+    echo '  fi'
     echo 'fi'
     echo "exec \"\$o/$target\" \"\$@\""
   } > "$payload/bin/$command"
@@ -809,11 +818,11 @@ windows_launchers() {
   windows_launcher "$p" tree '"%S%\python\python.exe" "%S%\tree\tree.py"'
   windows_launcher "$p" unzip '"%S%\busybox\busybox.exe" unzip'
   windows_launcher "$p" soffice '"%S%\libreoffice\program\soffice.com"'
-  # The browser is an online item, found as unix_online_launcher finds it. chrome.exe is a GUI program and does not answer
-  # --version on a console: the launcher does.
+  # The browser is an online item, found and downloaded on first use as unix_online_launcher does. chrome.exe is a GUI
+  # program and does not answer --version on a console: the launcher does.
   local chrome_exe
   chrome_exe="$(chromium_binary windows-x86_64 | sed 's|/|\\\\|g')"
-  windows_launcher "$p" chromium '"%B%"' 'set "P=%~dp0.."\r\nset "T=%P%"\r\nset "E=online\\chromium\\'"$chrome_exe"'"\r\nif not exist "%P%\\%E%" for %%I in ("%P%\\..") do if /i "%%~nxI"=="staging" set "T=%P%\\..\\.."\r\nif not exist "%P%\\%E%" if "%T%"=="%P%" for %%I in ("%P%\\..\\..") do if /i "%%~nxI"=="versions" set "T=%P%\\..\\..\\.."\r\nset "B=%T%\\%E%"\r\nif not exist "%B%" (\r\n  >&2 echo chromium: Chrome for Testing is not downloaded on this node yet: the owner downloads it in Desktop Settings, Extension tools, or with: buckyos ext-tools download ext-core chromium\r\n  exit /b 127\r\n)\r\nif "%~1"=="--version" (echo Google Chrome for Testing '"$CHROMIUM_VERSION"'& exit /b 0)\r\n'
+  windows_launcher "$p" chromium '"%B%"' 'set "P=%~dp0.."\r\nset "T=%P%"\r\nset "E=online\\chromium\\'"$chrome_exe"'"\r\nif not exist "%P%\\%E%" for %%I in ("%P%\\..") do if /i "%%~nxI"=="staging" set "T=%P%\\..\\.."\r\nif not exist "%P%\\%E%" if "%T%"=="%P%" for %%I in ("%P%\\..\\..") do if /i "%%~nxI"=="versions" set "T=%P%\\..\\..\\.."\r\nfor %%I in ("%T%") do set "T=%%~fI"\r\nset "B=%T%\\%E%"\r\nif not exist "%B%" (\r\n  where buckyos >nul 2>nul\r\n  if errorlevel 1 (\r\n    >&2 echo chromium: the buckyos command, which downloads Chrome for Testing on first use, is not on PATH\r\n  ) else (\r\n    call buckyos ext-tools ensure ext-core chromium --root "%T%" 1>&2\r\n  )\r\n)\r\nif not exist "%B%" (\r\n  >&2 echo chromium: Chrome for Testing is not on this node: the download on first use failed; try again with: buckyos ext-tools ensure ext-core chromium\r\n  exit /b 127\r\n)\r\nif "%~1"=="--version" (echo Google Chrome for Testing '"$CHROMIUM_VERSION"'& exit /b 0)\r\n'
   for c in agent-browser page-render; do windows_launcher "$p" "$c" "\"%S%\\node\\node.exe\" \"%S%\\browser\\$c.mjs\""; done
 }
 

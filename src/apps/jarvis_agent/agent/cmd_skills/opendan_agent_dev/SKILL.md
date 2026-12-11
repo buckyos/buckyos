@@ -2,7 +2,6 @@
 name: opendan_agent_dev
 description: Develop OpenDAN Agents — AgentRootFS layout, agent.toml, behaviors, work and plan skills and TypeScript CLI tools on the buckyos SDK, sessions and report artifacts, debugging, packaging an Agent template PIKG, registering it and creating an Agent from it, and where skill packages and skill drafts fit.
 requires: an OpenDAN session (agent-session on PATH) and the buckyos command; registering a template is a Zone administrator's (the installer dialog or their command line) or, below high risk, a read-write Agent's of one, and creating an Agent its owner's; host debugging needs the BuckyOS repo
-baseline: standard
 commands: deno, node
 ---
 #### Start from the installed Agent

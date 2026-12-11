@@ -1039,18 +1039,8 @@ async fn create_session_is_idempotent_per_creator_and_key() {
 }
 
 #[tokio::test]
-async fn missing_tool_or_runtime_mismatch_fails_before_inference() {
+async fn a_runtime_mismatch_fails_before_inference() {
     let env = Env::new();
-    let mut spec = work_spec("x");
-    spec.runtime.requirement.tools = vec!["definitely-not-a-tool-xyz".into()];
-    let sd = env.create_work(spec).await;
-    let llm = ScriptedLlm::new(|_, _| text("never"));
-    match drive(&sd, &env.deps(llm.clone()), StopWhen::Finished).await {
-        DriveResult::BindFailed { error } => assert_eq!(error["kind"], json!("bind_failed")),
-        r => panic!("{r:?}"),
-    }
-    assert_eq!(llm.count(), 0);
-    assert!(sd.state().unwrap().last_error.is_some());
     // A bound session refuses another runtime id.
     let sd2 = env.create_work(work_spec("y")).await;
     assert!(drive(

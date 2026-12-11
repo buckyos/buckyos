@@ -2107,15 +2107,19 @@ async fn the_jarvis_package_loads_and_answers() {
     assert!(ui_set["available"].as_array().unwrap().contains(&json!("share")), "{ui_set}");
     let status = rpc(port, "skills.status", json!({})).await.unwrap();
     let status_of = |name: &str| status["skills"].as_array().unwrap().iter().find(|s| s["name"] == name).cloned().unwrap_or_else(|| panic!("{name} in {status}"));
-    assert_eq!(status_of("share")["commands"]["state"], "ready", "a manual without `commands` is listed too");
-    assert!(status_of("aigc_video")["commands"]["commands"].get("ffmpeg").is_some());
+    // Nothing is probed: each command of a manual with the Zone's extension package that brings it (here no
+    // control-panel answers, so none does).
+    assert_eq!(status_of("share")["commands"], json!([]), "a manual without `commands` is listed too");
+    let ffmpeg = status_of("aigc_video")["commands"].as_array().unwrap().iter().find(|c| c["command"] == "ffmpeg").cloned();
+    assert_eq!(ffmpeg, Some(json!({"command": "ffmpeg", "installed": false})), "{status}");
 
     // Install the repository's sample skills as the owner, sent whole like a directory: plan first, then what the
     // plan said. A packed skill PIKG goes through the named store (`skill_packages`).
     use base64::Engine;
     let sample = libopendan::skills::read_package_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/skills"), "hello-skills", "0.1.0").unwrap();
     let planned = rpc(port, "skills.install_plan", json!({ "package": sample })).await.unwrap();
-    assert_eq!((planned["risk"]["level"].clone(), planned["checked_runtime_id"].clone()), (json!("low"), json!("private")), "{planned}");
+    assert_eq!(planned["risk"]["level"], json!("low"), "{planned}");
+    assert!(planned.get("checked_runtime_id").is_none() && planned["command_sources"].is_array(), "no runtime is checked: {planned}");
     assert!(planned.get("runtime_id").is_none() && planned.get("targets").is_none(), "a skill installs nothing on a runtime: {planned}");
     let refused = rpc(port, "skills.install", json!({ "package": sample, "plan_digest": "sha256:other" })).await.unwrap_err();
     assert!(refused.to_string().contains("not the plan of this package"), "{refused}");

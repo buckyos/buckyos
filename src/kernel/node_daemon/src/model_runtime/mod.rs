@@ -120,8 +120,6 @@ pub(crate) struct ModelEnv {
     fixed_hardware: Option<detect::Hardware>,
     hardware: tokio::sync::Mutex<Option<(u64, detect::Hardware)>>,
     pub(crate) last_status: Mutex<Option<ModelRuntimeStatus>>,
-    /// Item → (`request_ms`, `detect_seq`) of this node's last download request.
-    pub(crate) item_requests: Mutex<HashMap<String, (u64, u64)>>,
     pub(crate) detecting: AtomicBool,
     pub(crate) file_lock: Mutex<()>,
     engine_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -141,7 +139,6 @@ impl ModelEnv {
             fixed_hardware,
             hardware: tokio::sync::Mutex::new(None),
             last_status: Mutex::new(None),
-            item_requests: Mutex::new(HashMap::new()),
             detecting: AtomicBool::new(false),
             file_lock: Mutex::new(()),
             engine_locks: Mutex::new(HashMap::new()),

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { CliError, main, number, parse, usage } from './cli.mjs';
-import { BROWSER_NOT_HERE, browserIsHere, loadPlaywright, readVersions } from './runtime.mjs';
+import { browserIsHere, browserNotHere, ensureBrowser, loadPlaywright, readVersions } from './runtime.mjs';
 
 // Part of the fingerprint Workflow caches results under: raise it when the output of the same input changes.
 const VERSION = '1.0.0';
@@ -46,14 +46,16 @@ PNG (--png <out>): the whole page
 Readiness
   --wait-ready <js>     wait until this expression is truthy in the page
   --wait-ms <ms>        then wait this long
-  --timeout <seconds>   for the whole run, default 60
+  --timeout <seconds>   for the whole run, default 60, not counting the browser's download on first use
 
   --version             prints: page-render <version> chromium <version> playwright-core <version>
 
 On success prints one line of JSON: {"pages": n, "bytes": n, "sandbox": bool, "warnings": [text...]}.
 pages is 1 for a PNG. Every request that was blocked is listed in warnings.
+The browser is an online item of the ext-core package: the first use on a node waits while the node downloads it,
+with its progress on stderr.
 Exit codes: 0 ok, 2 usage, 3 timed out, 4 rendering failed, 5 the browser did not start,
-6 the browser is not downloaded on this node yet (it is an online item of the ext-core package).
+6 the browser is not there (on a node: its download on first use failed).
 The last line on stderr is the reason.`;
 
 function firstLine(text) {
@@ -199,8 +201,10 @@ async function render(values) {
   const timeout = number(values.timeout ?? '60', '--timeout', { min: 1 }) * 1000;
   const out = path.resolve(values.pdf ?? values.png);
 
+  const missing = await ensureBrowser();
+  if (missing) throw new CliError(missing, EXIT_NO_BROWSER);
   const playwright = loadPlaywright();
-  if (!browserIsHere(playwright)) throw new CliError(BROWSER_NOT_HERE, EXIT_NO_BROWSER);
+  if (!browserIsHere(playwright)) throw new CliError(browserNotHere(playwright), EXIT_NO_BROWSER);
   const { chromium } = playwright;
   const blocked = new Set();
   // Names outside the allowed hosts do not even resolve, for whatever the request interception does not see.

@@ -1,5 +1,6 @@
-//! A BuckyOS host's tool layers as an Agent's checks and commands see them, through a real executor running as the
-//! current user: `tools/bin` first, `bin/agent-tools` next, the profile's PATH last (ext-tools TODO §3.6, P1-5).
+//! A BuckyOS host's tool layers as a diagnostic (`runtime check --commands`) and an Agent's commands see them, through
+//! a real executor running as the current user: `tools/bin` first, `bin/agent-tools` next, the profile's PATH last
+//! (ext-tools TODO §3.6, P1-5). Nothing of a diagnostic is kept in the runtime's record.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -77,20 +78,14 @@ async fn checks_and_commands_see_the_same_layers_of_a_host() {
     let work = host.join("work");
     std::fs::create_dir_all(&work).unwrap();
 
-    for name in libopendan::baseline::required_commands(RuntimeBaseline::Standard, false) {
-        script(&agent_tools, name, "exit 0");
+    for tool in libopendan::baseline::STANDARD_TOOLS {
+        script(&agent_tools, tool.name, "exit 0");
     }
     // Extension tools come first: this ffmpeg shadows the machine's.
     script(&tools_bin, "ffmpeg", "echo 'ffmpeg version 7.1'");
     script(&system, "ffmpeg", "echo 'ffmpeg version 1.0'");
     script(&tools_bin, "pandoc", "echo 'not bundled' >&2; exit 127");
-    for tool in libopendan::baseline::EXTENDED_TOOLS {
-        for command in tool.commands {
-            if !["ffmpeg", "pandoc"].contains(&command.name) {
-                script(&system, command.name, "echo 1.0");
-            }
-        }
-    }
+    script(&system, "magick", "echo 1.0");
 
     let worker = host.join("node_executor_worker");
     std::fs::copy(env!("CARGO_BIN_EXE_node_executor_worker"), &worker).unwrap();
@@ -148,76 +143,48 @@ async fn checks_and_commands_see_the_same_layers_of_a_host() {
 
     let agent_root = host.join("agent root");
     let agent = libopendan::FsAgentStateClient::open(&agent_root, &agent_did, None, None).unwrap();
-    let register = |runtime_id: &str, baseline| RuntimeRegister {
+    let register = |runtime_id: &str| RuntimeRegister {
         runtime_id: runtime_id.into(),
         connector: RuntimeConnector::NodeExecutor { node_did: Some(NODE_DID.into()), executor_id: None, profile_id: "dev".into() },
         name: "Host".into(),
         desc: String::new(),
         enabled: true,
         default: false,
-        baseline,
         grant: RuntimeGrant { roots: vec![work.clone()], ..Default::default() },
     };
-    agent.runtimes().register(&register("box", RuntimeBaseline::Extended), "owner").await.unwrap();
-    agent.runtimes().register(&register("plain", RuntimeBaseline::Standard), "owner").await.unwrap();
+    agent.runtimes().register(&register("box"), "owner").await.unwrap();
 
-    // A background check only looks at paths: the stub passes for now.
-    let checked = agent.runtimes().check("box", &[], false).await.unwrap();
+    // A check learns what the machine is, nothing of what it has installed.
+    let checked = agent.runtimes().check("box").await.unwrap();
     assert_eq!(checked.availability, RuntimeAvailability::Available, "{:?}", checked.last_error);
     assert_eq!(checked.caps.buckyos_root.as_deref(), Some(root.to_str().unwrap()), "describe reports the root");
-    let check = checked.caps.baseline_check.clone().unwrap();
-    assert!(check.error.is_none(), "{check:?}");
-    assert_eq!((check.level, check.ok), (RuntimeBaseline::Extended, true), "{check:?}");
-    let ffmpeg = check.resolved["ffmpeg"].clone();
+    let kept = serde_json::to_value(&checked).unwrap();
+    assert!(kept["caps"].get("tools_check").is_none() && kept["caps"].get("baseline_check").is_none(), "{kept}");
+
+    // A diagnostic only looks at paths: the layers in their order.
+    let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let paths = agent.runtimes().check_commands("box", &names(&["ffmpeg", "xagent", "magick", "no-such-tool-xyz"]), false).await.unwrap();
+    assert!(paths.error.is_none(), "{paths:?}");
+    let ffmpeg = paths.resolved["ffmpeg"].clone();
     assert_eq!((ffmpeg.path.as_str(), ffmpeg.provided_by), (tools_bin.join("ffmpeg").to_str().unwrap(), ProvidedBy::Exttools));
-    assert_eq!(ffmpeg.version, None, "a background check records paths only");
-    assert_eq!(check.resolved["xagent"].provided_by, ProvidedBy::BuckyosRoot);
-    assert_eq!(check.resolved["python3"].provided_by, ProvidedBy::System);
-    assert_eq!(check.ext.as_ref().unwrap().summary(), "system");
-    assert!(libopendan::runtime::runtime_line(&checked).contains("; ext: system"));
+    assert_eq!(ffmpeg.version, None, "a path check runs nothing");
+    assert_eq!(paths.resolved["xagent"].provided_by, ProvidedBy::BuckyosRoot);
+    assert_eq!(paths.resolved["magick"].provided_by, ProvidedBy::System);
+    assert_eq!(paths.missing, names(&["no-such-tool-xyz"]));
 
     // The session's shell finds the very same ffmpeg (P1-5).
     let op = libopendan::runtime::runtime_exec(&agent, "box", "command -v ffmpeg; ffmpeg", Some(work.to_str().unwrap()), 10_000, None).await.unwrap();
     assert_eq!(op.exit_code, 0, "{op:?}");
     assert_eq!(op.stdout.trim(), format!("{}\nffmpeg version 7.1", ffmpeg.path), "{op:?}");
 
-    // A full check runs the tools: versions are recorded, the stub is found out.
-    let full = agent.runtimes().check("box", &["pandoc".into(), "ffmpeg".into(), "no-such-tool-xyz".into()], true).await.unwrap();
-    let check = full.caps.baseline_check.clone().unwrap();
-    assert!(!check.ok && check.missing == vec!["pandoc".to_string()], "{check:?}");
-    assert_eq!(check.resolved["ffmpeg"].version.as_deref(), Some("ffmpeg version 7.1"));
-    assert!(check.resolved["pandoc"].stub, "{check:?}");
-    assert!(check.ext.as_ref().unwrap().summary().contains("partial(missing pandoc)"));
-    let tools = full.caps.tools_check.clone().unwrap();
-    assert_eq!(tools.present, vec!["ffmpeg".to_string()]);
-    assert_eq!(tools.missing, vec!["pandoc".to_string(), "no-such-tool-xyz".to_string()]);
-    assert_eq!(tools.resolved["ffmpeg"].version.as_deref(), Some("ffmpeg version 7.1"));
-    assert_eq!(full.caps.baseline, RuntimeBaseline::Extended, "a check never changes the declaration");
+    // A full diagnostic runs them: versions are reported, the stub is found out.
+    let full = agent.runtimes().check_commands("box", &names(&["pandoc", "ffmpeg", "no-such-tool-xyz"]), true).await.unwrap();
+    assert_eq!(full.present, names(&["ffmpeg"]));
+    assert_eq!(full.missing, names(&["pandoc", "no-such-tool-xyz"]));
+    assert_eq!(full.resolved["ffmpeg"].version.as_deref(), Some("ffmpeg version 7.1"));
+    assert!(full.resolved["pandoc"].stub, "{full:?}");
 
-    // A later background check keeps what the full one learned of the same file.
-    let again = agent.runtimes().check("box", &[], false).await.unwrap();
-    let check = again.caps.baseline_check.unwrap();
-    assert_eq!(check.resolved["ffmpeg"].version.as_deref(), Some("ffmpeg version 7.1"));
-    assert!(check.resolved["pandoc"].stub && !check.ok, "{check:?}");
-
-    // The extended layer does not bind a runtime declared standard, and is still shown.
-    let plain = agent.runtimes().check("plain", &[], true).await.unwrap();
-    let check = plain.caps.baseline_check.unwrap();
-    assert!(check.ok && check.missing.is_empty(), "{check:?}");
-    assert!(check.ext.unwrap().summary().starts_with("partial"));
-
-    // The user's own `xagent` first on PATH is not the standard one: its dependencies are not the pinned ones.
-    std::fs::remove_file(agent_tools.join("xagent")).unwrap();
-    script(&system, "xagent", "exit 0");
-    let shadowed = agent.runtimes().check("plain", &[], false).await.unwrap();
-    let check = shadowed.caps.baseline_check.unwrap();
-    assert!(!check.ok, "{check:?}");
-    assert_eq!(check.unmanaged, vec!["xagent".to_string()]);
-    assert_eq!(check.resolved["xagent"].provided_by, ProvidedBy::System);
-    assert!(check.problem().unwrap().contains("not from $BUCKYOS_ROOT: xagent"));
-
-    // A missing one is plain missing.
-    std::fs::remove_file(system.join("xagent")).unwrap();
-    let check = agent.runtimes().check("plain", &[], false).await.unwrap().caps.baseline_check.unwrap();
-    assert_eq!(check.missing, vec!["xagent".to_string()]);
+    // None of it is kept: the record is what the check left.
+    let record = agent.runtimes().lookup("box").await.unwrap().unwrap();
+    assert_eq!(record.caps, checked.caps);
 }

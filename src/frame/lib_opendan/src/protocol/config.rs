@@ -836,9 +836,6 @@ pub const TOOL_CALL_BEHAVIOR: &str = "call_behavior";
 pub struct RuntimeRequirement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_id: Option<String>,
-    /// Executables that must be reachable on PATH.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<String>,
     /// Tools that only exist inside the runner process; verified on every
     /// drive (§7.1).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -870,8 +867,8 @@ pub struct FrozenRuntime {
     /// `RuntimeRecord.revision` the selection was read from.
     pub revision: u64,
     pub selected_by: RuntimeSelection,
-    /// What the runtime can do at selection (declared baseline, platform as
-    /// far as learned): decides the session's cmd_skills.
+    /// What the runtime is at selection (its platform as far as learned):
+    /// a manual for other platforms is not frozen.
     #[serde(default)]
     pub caps: super::RuntimeCaps,
     /// What the agent may do there at selection.
@@ -883,10 +880,6 @@ impl FrozenRuntime {
     /// The `agent_tool` RuntimeConfig the session executes through.
     pub fn exec(&self) -> serde_json::Value {
         self.connector.exec()
-    }
-
-    pub fn baseline(&self) -> buckyos_api::RuntimeBaseline {
-        self.caps.baseline
     }
 
     pub fn is_node(&self) -> bool {

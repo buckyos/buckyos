@@ -2,7 +2,6 @@
 name: xllm
 description: Write or debug a model call in a macro or script using `agent_tool xllm`, or have the model search the web. Pass text, files or stdin, return text or structured JSON, and inspect or resume the run.
 requires: `agent_tool` on PATH and the session shell's own token (BUCKYOS_APPCLIENT_SESSION_TOKEN, BUCKYOS_APP_ID); models come from the Zone's AICC routes
-baseline: standard
 ---
 #### Call a model from a macro or script
 

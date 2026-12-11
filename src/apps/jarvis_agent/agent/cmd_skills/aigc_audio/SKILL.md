@@ -2,7 +2,6 @@
 name: aigc_audio
 description: Produce audio through the zone's AI models — read text aloud (text to speech), generate music, clean up a recording — then check that the file plays and hand it over; transcription is a side tool.
 requires: the standard buckyos-agent commands on PATH (text_to_speech, voice, gen_music, enhance_audio, speech_to_text, resume_aicc_task) and an AICC provider that serves the audio method; results are kept in the Agent's `artifacts` bucket, which only read_write Agents may write; local conversion, assembly and media inspection need the tools named in those steps
-baseline: standard
 commands: ffmpeg, ffprobe
 ---
 #### Generate audio

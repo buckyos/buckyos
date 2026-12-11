@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -28,15 +29,20 @@ function playwrightDir() {
 
 // The browser is an online item of the package: the node downloads it into <tools>/online/chromium, a Playwright browser
 // directory. <tools> is the package itself when that is unpacked as the tools directory, else the directory its staging
-// or version directory is in. `binary` is the browser's own executable in there: the payload's overlay does not have it.
-function onlineBrowsers() {
-  const binary = packaged()?.binary;
-  if (!binary) return null;
+// or version directory is in; the last of these is where the node downloads it.
+function toolsDirs() {
   const root = path.resolve(store, '../..');
   const tools = [root];
   if (path.basename(path.dirname(root)) === 'staging') tools.push(path.resolve(root, '../..'));
   else if (path.basename(path.resolve(root, '../..')) === 'versions') tools.push(path.resolve(root, '../../..'));
-  return tools.map((dir) => path.join(dir, 'online', 'chromium')).find((browsers) => fs.existsSync(path.join(browsers, binary))) ?? null;
+  return tools;
+}
+
+// `binary` is the browser's own executable in <tools>/online/chromium: the payload's overlay does not have it.
+function onlineBrowsers() {
+  const binary = packaged()?.binary;
+  if (!binary) return null;
+  return toolsDirs().map((dir) => path.join(dir, 'online', 'chromium')).find((browsers) => fs.existsSync(path.join(browsers, binary))) ?? null;
 }
 
 export function loadPlaywright() {
@@ -56,8 +62,40 @@ export function browserIsHere(playwright) {
   return fs.existsSync(playwright.chromium.executablePath());
 }
 
-export const BROWSER_NOT_HERE =
-  'Chrome for Testing is not downloaded on this node yet: the owner downloads it in Desktop Settings > Extension tools, or with `buckyos ext-tools download ext-core chromium`';
+// The node's browser is downloaded on first use. A packaged command that does not find it asks the node for it and waits,
+// with `buckyos ext-tools ensure`, whose progress goes to stderr. Resolves to null when the browser is there, or when the
+// command does not use the node's (PLAYWRIGHT_BROWSERS_PATH, development); else to why it is not there.
+export function ensureBrowser() {
+  if (!packaged()?.binary || process.env.PLAYWRIGHT_BROWSERS_PATH || onlineBrowsers()) return Promise.resolve(null);
+  const args = ['ext-tools', 'ensure', 'ext-core', 'chromium', '--root', toolsDirs().at(-1)];
+  // Its stdout goes to stderr as well: the command's own stdout is its result.
+  const options = { stdio: ['ignore', 2, 'pipe'] };
+  // On Windows buckyos is a .cmd, which only a shell runs.
+  const child =
+    process.platform === 'win32'
+      ? spawn(['buckyos', ...args].map((arg) => `"${arg}"`).join(' '), { ...options, shell: true })
+      : spawn('buckyos', args, options);
+  const failed = (why) =>
+    `Chrome for Testing is not on this node: the download on first use failed: ${why}; try again with \`buckyos ext-tools ensure ext-core chromium\``;
+  return new Promise((resolve) => {
+    let tail = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (text) => {
+      process.stderr.write(text);
+      tail = (tail + text).slice(-4096);
+    });
+    child.on('error', (e) => resolve(failed(e.code === 'ENOENT' ? 'the buckyos command, which downloads it, is not on PATH' : e.message)));
+    child.on('close', (code) => {
+      if (onlineBrowsers()) return resolve(null);
+      resolve(failed(tail.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean).at(-1) ?? `buckyos ext-tools ensure exited with ${code}`));
+    });
+  });
+}
+
+// When the browser `playwright` is about to start is not there, and this is not about the node's.
+export function browserNotHere(playwright) {
+  return `Chrome for Testing is not on this machine: there is no ${playwright.chromium.executablePath()}`;
+}
 
 // { playwright, chromium, revision }: versions.json written by the build, else read from playwright-core itself.
 export function readVersions() {
