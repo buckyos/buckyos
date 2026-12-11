@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "AICC 事件載入失敗。",
   "aiCenter.events.openRouting": "開啟路由",
   "aiCenter.events.providerFaultCleared": "{{provider}} 已取消故障標記",
+  "aiCenter.events.providerBalanceExhausted": "{{provider}} 餘額已用完，儲值前經它的 AI 呼叫都會失敗",
+  "aiCenter.events.providerBalanceRestored": "{{provider}} 餘額耗盡後已恢復可用",
   "aiCenter.events.providerMarkedFaulty": "{{provider}} 被標記為故障",
   "aiCenter.events.registryBuildFailed": "模型登錄檔重建失敗",
   "aiCenter.events.registryRecovered": "模型登錄檔已重建成功",

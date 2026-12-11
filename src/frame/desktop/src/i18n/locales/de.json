@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "AICC-Ereignisse konnten nicht geladen werden.",
   "aiCenter.events.openRouting": "Routing öffnen",
   "aiCenter.events.providerFaultCleared": "{{provider}} ist nicht mehr als gestört markiert",
+  "aiCenter.events.providerBalanceExhausted": "{{provider}} hat kein Guthaben mehr; KI-Aufrufe darüber schlagen fehl, bis es aufgeladen ist",
+  "aiCenter.events.providerBalanceRestored": "{{provider}} funktioniert wieder, nachdem das Guthaben aufgebraucht war",
   "aiCenter.events.providerMarkedFaulty": "{{provider}} wurde als gestört markiert",
   "aiCenter.events.registryBuildFailed": "Rebuild des Modellregister fehlgeschlagen",
   "aiCenter.events.registryRecovered": "Modellregister erfolgreich重建",

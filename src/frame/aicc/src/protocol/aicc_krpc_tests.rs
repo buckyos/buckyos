@@ -599,6 +599,36 @@ async fn upstream_errors_map_to_provider_failures_of_this_provider() {
     .await
     .unwrap_err();
     assert_eq!(error.provider_code.as_deref(), Some("upstream_credit_insufficient"));
+    // This Zone's Credit at the upstream is this Provider's balance.
+    assert!(error.is_balance_exhausted());
+    assert_eq!(
+        AiccError::from(error).code,
+        AiccErrorCode::ProviderBalanceExhausted
+    );
+
+    // The upstream's own Provider has no balance: not this Zone's to top up.
+    let error = decode(
+        ApiType::Llm,
+        failure(AiccError::new(
+            AiccErrorCode::ProviderBalanceExhausted,
+            "provider sn: Insufficient credit balance.",
+        )),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.provider_code.as_deref(),
+        Some("upstream_provider_balance_exhausted")
+    );
+    assert!(!error.is_balance_exhausted(), "{}", error.message);
+    // Nor when an upstream without the code quotes its Provider's text.
+    let mut quoted = AiccError::new(
+        AiccErrorCode::ProviderError,
+        "provider sn: OpenAI HTTP 429 Too Many Requests insufficient_balance: Insufficient credit balance.",
+    );
+    quoted.provider_code = Some("429".to_owned());
+    let error = decode(ApiType::Llm, failure(quoted)).await.unwrap_err();
+    assert!(!error.is_balance_exhausted(), "{}", error.message);
     assert_eq!(AiccError::from(error).code, AiccErrorCode::ProviderError);
 
     let mut revoked = AiccError::new(AiccErrorCode::ResourceNotPermitted, "not permitted");

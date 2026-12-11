@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "Impossible de charger les événements AICC.",
   "aiCenter.events.openRouting": "Routage ouvert",
   "aiCenter.events.providerFaultCleared": "{{provider}} n’est plus marqué en panne",
+  "aiCenter.events.providerBalanceExhausted": "{{provider}} n’a plus de solde ; ses appels d’IA échouent jusqu’à la recharge",
+  "aiCenter.events.providerBalanceRestored": "{{provider}} fonctionne de nouveau après avoir épuisé son solde",
   "aiCenter.events.providerMarkedFaulty": "{{provider}} a été marqué en panne",
   "aiCenter.events.registryBuildFailed": "La reconstruction du registre modèle a échoué",
   "aiCenter.events.registryRecovered": "Modèle de registre reconstruit avec succès",

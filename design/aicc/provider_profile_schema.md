@@ -200,6 +200,8 @@ Known Provider catalog schema v1 是 Provider Profile 默认静态配置的唯�
 
 `ui_hints.category` 决定向导里的分组：`gateway` 归入“自建与网关”，不写归入“云服务商”；`ui_hints.description` 是卡片上的一句说明。`software_signature` 是 `{url, json_pointer}`：对 `url`（客户端 base 模板）发一个 GET，JSON 应答在 `json_pointer` 处有值，就认为端点是这个软件；只有 `provider.probe` 读它。
 
+`ui_hints.balance_url` 是这个服务商查看余额（通常也是充值入口）的页面，只用于展示：AICC 发现某个实例的账户余额耗尽时，把它作为系统通知的链接发给 Zone owner。值是 URL 模板（`{origin}` 是实例 base URL 的 scheme 加 host，`{base}` 是实例 base URL；SN 写 `{origin}/billing/ai-token`，测试 SN 就链到自己的主机），或按实例 `region` 取值的对象（`default` 给其它区域）；展开后不是 http(s) URL 的不用。不写就没有链接，通知让用户去服务商网站查看。
+
 `ui_hints.setup_group` 可以把同一服务商的多个 Provider Profile 合并成一个向导入口。每个成员声明相同的 `id`/`display_name`，以及自身的 `account_type`、`account_type_label` 和唯一默认项 `default=true`。该字段仅影响展示；运行时 identity、discovery、库存、连接配置和 Provider Rules 始终来自用户最终选择的 profile。
 
 ### 3.1 Model Driver metadata 管理

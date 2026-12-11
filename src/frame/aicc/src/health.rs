@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 const HEALTH_WINDOW_MS: u64 = 5 * 60 * 1_000;
@@ -11,6 +11,9 @@ pub(crate) enum HealthFailureKind {
     Transient,
     ModelUnavailable,
     Permanent,
+    /// The Provider's own account has no balance left: about the Provider,
+    /// not the model, and no sample of the model.
+    BalanceExhausted,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,6 +54,16 @@ pub(crate) enum HealthTransition {
     Recovered {
         exact_model: String,
     },
+    /// A call found the Provider's account without balance; reported once
+    /// until a call of that Provider succeeds again.
+    BalanceExhausted {
+        provider_instance_name: String,
+        exact_model: String,
+    },
+    /// A call of a Provider reported without balance succeeded.
+    BalanceRestored {
+        provider_instance_name: String,
+    },
 }
 
 pub(crate) type HealthObserver = Arc<dyn Fn(HealthTransition) + Send + Sync>;
@@ -60,6 +73,9 @@ pub(crate) type HealthObserver = Arc<dyn Fn(HealthTransition) + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct ModelHealthRegistry {
     entries: Arc<Mutex<BTreeMap<String, HealthEntry>>>,
+    /// Providers whose account was found without balance and none of whose
+    /// calls succeeded since.
+    balance_exhausted: Arc<Mutex<BTreeSet<String>>>,
     observer: Option<HealthObserver>,
 }
 
@@ -73,10 +89,22 @@ impl ModelHealthRegistry {
     pub(crate) fn record_success(
         &self,
         exact_model: &str,
-        _provider_instance_name: &str,
+        provider_instance_name: &str,
         latency_ms: f64,
         at_ms: u64,
     ) {
+        let restored = self
+            .balance_exhausted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(provider_instance_name);
+        if restored {
+            if let Some(observer) = &self.observer {
+                observer(HealthTransition::BalanceRestored {
+                    provider_instance_name: provider_instance_name.to_owned(),
+                });
+            }
+        }
         let mut entries = self
             .entries
             .lock()
@@ -105,11 +133,27 @@ impl ModelHealthRegistry {
     pub(crate) fn record_failure(
         &self,
         exact_model: &str,
-        _provider_instance_name: &str,
+        provider_instance_name: &str,
         latency_ms: f64,
         kind: HealthFailureKind,
         at_ms: u64,
     ) {
+        if kind == HealthFailureKind::BalanceExhausted {
+            let first = self
+                .balance_exhausted
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(provider_instance_name.to_owned());
+            if first {
+                if let Some(observer) = &self.observer {
+                    observer(HealthTransition::BalanceExhausted {
+                        provider_instance_name: provider_instance_name.to_owned(),
+                        exact_model: exact_model.to_owned(),
+                    });
+                }
+            }
+            return;
+        }
         if kind == HealthFailureKind::Permanent {
             return;
         }
@@ -151,6 +195,10 @@ impl ModelHealthRegistry {
     /// Forget what was observed about a Provider's models, after an
     /// administrator changed its configuration.
     pub(crate) fn clear_provider(&self, provider_instance_name: &str) {
+        self.balance_exhausted
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(provider_instance_name);
         let suffix = format!("@{provider_instance_name}");
         self.entries
             .lock()
@@ -310,8 +358,9 @@ mod tests {
     fn a_failing_period_is_reported_once_and_closed_by_a_success() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
-        let health = ModelHealthRegistry::default()
-            .with_observer(Arc::new(move |transition| sink.lock().unwrap().push(transition)));
+        let health = ModelHealthRegistry::default().with_observer(Arc::new(move |transition| {
+            sink.lock().unwrap().push(transition)
+        }));
         for at in 0..6 {
             health.record_failure("m@p", "p", 10.0, HealthFailureKind::Transient, at);
         }
@@ -334,4 +383,41 @@ mod tests {
         assert!(health.snapshot("m@p", "p", 10).model_available);
     }
 
+    #[test]
+    fn a_provider_without_balance_is_reported_once_until_one_of_its_calls_succeeds() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let health = ModelHealthRegistry::default().with_observer(Arc::new(move |transition| {
+            sink.lock().unwrap().push(transition)
+        }));
+        for (at, model) in [(1, "a@sn"), (2, "b@sn"), (3, "a@sn")] {
+            health.record_failure(model, "sn", 10.0, HealthFailureKind::BalanceExhausted, at);
+        }
+        // Not a failure of the model: no circuit, no failing period.
+        assert!(!health.snapshot("a@sn", "sn", 4).circuit_open);
+        assert_eq!(health.snapshot("a@sn", "sn", 4).recent_failures, 0);
+        // Another Provider's success does not restore this one.
+        health.record_success("c@other", "other", 10.0, 5);
+        health.record_success("b@sn", "sn", 10.0, 6);
+        health.record_success("a@sn", "sn", 10.0, 7);
+        health.record_failure("a@sn", "sn", 10.0, HealthFailureKind::BalanceExhausted, 8);
+        // A new configuration of the Provider starts over silently.
+        health.clear_provider("sn");
+        health.record_failure("a@sn", "sn", 10.0, HealthFailureKind::BalanceExhausted, 9);
+        let exhausted = |model: &str| HealthTransition::BalanceExhausted {
+            provider_instance_name: "sn".into(),
+            exact_model: model.into(),
+        };
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                exhausted("a@sn"),
+                HealthTransition::BalanceRestored {
+                    provider_instance_name: "sn".into()
+                },
+                exhausted("a@sn"),
+                exhausted("a@sn"),
+            ]
+        );
+    }
 }

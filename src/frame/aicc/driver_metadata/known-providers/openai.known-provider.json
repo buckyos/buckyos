@@ -24,6 +24,7 @@
         "account": { "mode": "unsupported" }
       },
       "ui_hints": {
+        "balance_url": "https://platform.openai.com/settings/organization/billing/overview",
         "credential": {
           "kind": "bearer",
           "required": true,

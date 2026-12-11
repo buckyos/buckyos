@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "Не удалось загрузить события AICC.",
   "aiCenter.events.openRouting": "Открытая маршрутизация",
   "aiCenter.events.providerFaultCleared": "{{provider}} больше не отмечен как неисправный",
+  "aiCenter.events.providerBalanceExhausted": "У {{provider}} закончился баланс; вызовы ИИ через него не работают до пополнения",
+  "aiCenter.events.providerBalanceRestored": "{{provider}} снова работает после исчерпания баланса",
   "aiCenter.events.providerMarkedFaulty": "{{provider}} отмечен как неисправный",
   "aiCenter.events.registryBuildFailed": "Не удалось восстановить модель реестра",
   "aiCenter.events.registryRecovered": "Реестр моделей успешно восстановлен",

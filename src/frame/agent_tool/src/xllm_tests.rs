@@ -1906,6 +1906,32 @@ async fn aicc_routing_and_access_refusals_keep_distinct_recovery_conditions() {
 }
 
 #[tokio::test]
+async fn a_provider_without_balance_pauses_the_run_until_it_is_topped_up() {
+    let mut error = AiccError::new(
+        AiccErrorCode::ProviderBalanceExhausted,
+        "provider sn-ai-provider-default: OpenAI HTTP 429 Too Many Requests insufficient_balance: Insufficient credit balance.",
+    );
+    // Even a stray `retriable` never makes it retried.
+    error.retriable = true;
+    error.details = Some(json!({"provider_instance_name": "sn-ai-provider-default"}));
+    for error in aicc_error_both_ways(error).await {
+        assert!(
+            matches!(&error, LLMComputeError::Provider {
+                failure: ProviderFailure::Refused { code }, ..
+            } if code == REFUSED_PROVIDER_BALANCE_EXHAUSTED),
+            "{error:?}"
+        );
+        assert!(!error.infra_retry_safe(), "{error:?}");
+        let record = XllmRun::classify_error(&error, &ProviderConfig::default());
+        assert_eq!(record.kind, "provider_balance_exhausted");
+        assert!(record.recoverable, "resumed once topped up");
+        assert!(record.condition.unwrap().contains("top it up"));
+    }
+    // The Provider's account, not the user's AI policy.
+    assert!(!is_user_policy_refusal(REFUSED_PROVIDER_BALANCE_EXHAUSTED));
+}
+
+#[tokio::test]
 async fn aicc_context_refusals_are_context_limits() {
     let context = AiccError::new(AiccErrorCode::ContextLengthExceeded, "context is too long");
     // A Provider that rejects the body size (AICC marks it retriable).

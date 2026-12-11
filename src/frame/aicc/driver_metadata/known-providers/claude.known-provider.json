@@ -18,6 +18,7 @@
         "account": { "mode": "unsupported" }
       },
       "ui_hints": {
+        "balance_url": "https://platform.claude.com/settings/billing",
         "credential": {
           "kind": "named_header",
           "header_name": "x-api-key",

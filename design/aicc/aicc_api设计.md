@@ -2097,6 +2097,7 @@ AICC 错误 payload schema：
 | `no_provider_available` | 无 Provider 支持指定 method / capability；或选中模型的 Provider 被管理员标记为故障且用途没有“不可用时”策略（`details.reason = "marked_faulty"`）。 |
 | `no_candidate_model` | 没有接入满足请求的模型；请求的是用途时 `details.usecase` 给出用途名。不用于表示 Provider 故障，故障应返回 `provider_error` 等真实错误。 |
 | `context_length_exceeded` | 请求放不进模型的上下文窗口：Provider 以结构化码拒绝，或有候选仅因上下文长度不足被过滤。不可原样重试，缩小输入后再发。 |
+| `provider_balance_exhausted` | Provider 自己的账户余额耗尽（`details.provider_instance_name`），充值前一直失败，不可重试；Zone owner 会收到带余额页链接的系统通知。不是调用方的 AI Credit（`credit_insufficient`）。 |
 | `fallback_not_allowed` | 保留的错误码，当前路由不再产生；请求用 `policy.no_fallback` 关闭策略不算错误。 |
 | `provider_start_failed` | Provider 启动或提交失败。 |
 | `provider_error` | Provider 原生错误。 |

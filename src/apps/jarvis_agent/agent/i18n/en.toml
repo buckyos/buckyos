@@ -20,6 +20,7 @@ ai_quota_limited = "I am temporarily limited by my AI usage policy, so I cannot 
 ai_quota_limited_owner = "An AI usage limit of yours is used up, so I stopped. Check AI Center › Policies for the limit and when it resets."
 ai_credit_insufficient_owner = "Your AI Credit balance is used up, so I stopped. Ask an administrator to recharge it (AI Center › Credit), or set me up with a free model."
 ai_resource_not_permitted_owner = "The AI model I am set up to use is not open to you, or has no price yet. Ask an administrator to open or price it under AI Center › Policies."
+ai_provider_balance_exhausted_owner = "The AI provider I use has run out of balance (AI Token), so I stopped. A notification with a link to check the balance and top it up is in your To-do; send this again once it is topped up."
 convert_failed = "I produced a reply but could not turn it into a message. Please ask again."
 accepted = "Got it — working on it…"
 stopped = "Stopped."

@@ -16,8 +16,8 @@
     {
       "kind": "known_provider",
       "id": "claude",
-      "content_obj_id": "cfgcontent:b2249dc03da4c2c464651207e4145d031996d383e84c1e5faa894995cd569579",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:c8d2cc19a66046ca8af8156fdb96faea84a9a57bba4bfeb1addf40833f98a871",
+      "iat": 1796963188
     },
     {
       "kind": "known_provider",
@@ -28,8 +28,8 @@
     {
       "kind": "known_provider",
       "id": "deepseek",
-      "content_obj_id": "cfgcontent:5842069119809c3ef226df93ec609238c809e578c31d574dadab2a92c048de91",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:5aaaa6752ca62f6cf94966e71f539247a2e57ab4df2ec0841dab7191d8b7cddf",
+      "iat": 1796963188
     },
     {
       "kind": "known_provider",
@@ -100,14 +100,14 @@
     {
       "kind": "known_provider",
       "id": "openai",
-      "content_obj_id": "cfgcontent:036eba11d523e2e86cce4893cb0c38bd3bf26cc746ddadfbdd498526bba1a909",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:5ece63645f4f01b306b20a0c77962540130b8cc552ad048ee582ec4715b373ee",
+      "iat": 1796963188
     },
     {
       "kind": "known_provider",
       "id": "openrouter",
-      "content_obj_id": "cfgcontent:5b1060b8e44109a424f3ab20ee6b8449c51c3f45313509e9335b7a11a13429af",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:c1e057badb6268a4c0545c2c508856c89328df1fe2bb5fd5c69d7b5da4106c93",
+      "iat": 1796963188
     },
     {
       "kind": "known_provider",
@@ -118,8 +118,8 @@
     {
       "kind": "known_provider",
       "id": "sn",
-      "content_obj_id": "cfgcontent:964bf0894a28f61a85343191b8e0ada530c6aea164a4d3e2d39087d2d7661451",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:617bee001426ab89755becfd50effdf14b4fcb7f3bf04d426388f1a762c32b0c",
+      "iat": 1796963188
     },
     {
       "kind": "known_provider",

@@ -103,6 +103,10 @@ function eventTitle(event: AiccEvent, t: ReturnType<typeof useI18n>['t']): strin
       return t('aiCenter.events.providerMarkedFaulty', '{{provider}} was marked faulty', { provider: String(event.details.provider_instance_name ?? '') })
     case 'provider_fault_cleared':
       return t('aiCenter.events.providerFaultCleared', '{{provider}} is no longer marked faulty', { provider: String(event.details.provider_instance_name ?? '') })
+    case 'provider_balance_exhausted':
+      return t('aiCenter.events.providerBalanceExhausted', '{{provider}} has no balance left; its AI calls fail until it is topped up', { provider: String(event.details.provider_instance_name ?? '') })
+    case 'provider_balance_restored':
+      return t('aiCenter.events.providerBalanceRestored', '{{provider}} works again after its balance ran out', { provider: String(event.details.provider_instance_name ?? '') })
     case 'usecase_model_missing':
       return t('aiCenter.events.usecaseModelMissing', 'The model chosen for {{usecase}} is no longer offered', { usecase: String(event.details.usecase ?? '') })
     case 'usecase_model_recovered':

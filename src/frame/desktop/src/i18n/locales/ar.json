@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "تعذر تحميل أحداث AICC.",
   "aiCenter.events.openRouting": "افتح التوجيه",
   "aiCenter.events.providerFaultCleared": "لم يعد {{provider}} معلَّمًا كمعطَّل",
+  "aiCenter.events.providerBalanceExhausted": "نفد رصيد {{provider}}؛ ستفشل طلبات الذكاء الاصطناعي عبره حتى تتم إعادة شحنه",
+  "aiCenter.events.providerBalanceRestored": "عاد {{provider}} إلى العمل بعد نفاد رصيده",
   "aiCenter.events.providerMarkedFaulty": "تم تعليم {{provider}} كمعطَّل",
   "aiCenter.events.registryBuildFailed": "فشل في إعادة بناء سجل الـ Model",
   "aiCenter.events.registryRecovered": "إعادة بناء سجل الـ Model نجحت",

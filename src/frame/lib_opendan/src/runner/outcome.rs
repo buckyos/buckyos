@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use agent_tool::xllm::{is_user_policy_refusal, RunStatus};
+use agent_tool::xllm::{is_user_policy_refusal, RunStatus, REFUSED_PROVIDER_BALANCE_EXHAUSTED};
 use buckyos_api::AiUsage;
 use llm_context::error::{ErrorSource, LLMComputeError, ProviderFailure};
 use llm_context::outcome::{ContextOutput, LLMContextOutcome};
@@ -342,6 +342,11 @@ pub const CONTEXT_LIMIT_ERROR_KIND: &str = "context_limit";
 /// `error.kind` of a Turn the AI service refused under the AI policy of the
 /// Agent's owner (a limit, the Credit balance, visibility or price).
 pub const AI_QUOTA_ERROR_KIND: &str = "ai_quota";
+
+/// `error.kind` of a Turn whose AI Provider has no balance left (AICC
+/// `provider_balance_exhausted`): it fails at once instead of being retried.
+pub const PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND: &str =
+    agent_tool::xllm::REFUSED_PROVIDER_BALANCE_EXHAUSTED;
 
 fn is_retryable_error(e: &LLMComputeError) -> bool {
     match e {
@@ -854,6 +859,16 @@ async fn interpret_outcome(
                     "kind": AI_QUOTA_ERROR_KIND,
                     "refusal": code,
                     "message": "the AI service refused the call under the AI policy of the Agent's owner",
+                    "recoverable": false,
+                }),
+                // The AI Provider's own account ran dry: failing at once, not
+                // retried; AICC tells the Zone owner where to top it up.
+                LLMComputeError::Provider {
+                    failure: ProviderFailure::Refused { code },
+                    ..
+                } if code == REFUSED_PROVIDER_BALANCE_EXHAUSTED => json!({
+                    "kind": PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND,
+                    "message": error.to_string(),
                     "recoverable": false,
                 }),
                 _ => json!({

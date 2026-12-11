@@ -316,6 +316,10 @@ pub struct OutboundTexts {
     pub ai_credit_insufficient_owner: Option<String>,
     /// The owner's model is not open to them (`resource_not_permitted`).
     pub ai_resource_not_permitted_owner: Option<String>,
+    /// The AI Provider's own account has no balance left
+    /// (`provider_balance_exhausted`), told to the owner in a direct chat;
+    /// AICC sent the owner a notification with the balance page.
+    pub ai_provider_balance_exhausted_owner: Option<String>,
     /// Sent when the reply could not be converted into a message.
     pub convert_failed: Option<String>,
     /// The placeholder of a Turn that takes long. Without it no placeholder
@@ -360,6 +364,7 @@ impl OutboundTexts {
             ai_quota_limited_owner: get("ai_quota_limited_owner"),
             ai_credit_insufficient_owner: get("ai_credit_insufficient_owner"),
             ai_resource_not_permitted_owner: get("ai_resource_not_permitted_owner"),
+            ai_provider_balance_exhausted_owner: get("ai_provider_balance_exhausted_owner"),
             convert_failed: get("convert_failed"),
             accepted: get("accepted"),
             stopped: get("stopped"),
@@ -447,19 +452,33 @@ impl OutboundSink for MsgCenterSink {
             // Failures of Turns nobody asked for (timers, task events) have
             // nobody to be reported to.
             TurnStatus::Failed | TurnStatus::BudgetExhausted => {
-                let refusal = reply
-                    .error
-                    .as_ref()
-                    .filter(|error| {
-                        error.get("kind").and_then(Value::as_str)
-                            == Some(libopendan::runner::AI_QUOTA_ERROR_KIND)
-                    })
-                    .map(|error| error.get("refusal").and_then(Value::as_str).unwrap_or_default());
+                let refusal = reply.error.as_ref().and_then(|error| {
+                    match error.get("kind").and_then(Value::as_str)? {
+                        libopendan::runner::AI_QUOTA_ERROR_KIND => {
+                            Some(error.get("refusal").and_then(Value::as_str).unwrap_or_default())
+                        }
+                        kind @ libopendan::runner::PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND => {
+                            Some(kind)
+                        }
+                        _ => None,
+                    }
+                });
                 // Only the owner's messages reach a session, but a group reads
                 // the reply too: it learns only that the Agent is limited.
                 let owner_only = base.kind != MsgObjKind::GroupMsg;
                 let candidates = match refusal {
                     None => vec![&self.texts.turn_failed],
+                    // Not the owner's AI policy: a group learns only that it failed.
+                    Some(libopendan::runner::PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND) => {
+                        if owner_only {
+                            vec![
+                                &self.texts.ai_provider_balance_exhausted_owner,
+                                &self.texts.turn_failed,
+                            ]
+                        } else {
+                            vec![&self.texts.turn_failed]
+                        }
+                    }
                     Some("resource_not_permitted") if owner_only => vec![
                         &self.texts.ai_resource_not_permitted_owner,
                         &self.texts.ai_quota_limited,

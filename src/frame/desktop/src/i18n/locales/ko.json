@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "AICC 이벤트 로드 실패",
   "aiCenter.events.openRouting": "라우팅 열기",
   "aiCenter.events.providerFaultCleared": "{{provider}}의 장애 표시가 해제되었습니다",
+  "aiCenter.events.providerBalanceExhausted": "{{provider}}의 잔액이 모두 소진되어 충전할 때까지 AI 호출이 실패합니다",
+  "aiCenter.events.providerBalanceRestored": "잔액이 소진되었던 {{provider}}이(가) 다시 작동합니다",
   "aiCenter.events.providerMarkedFaulty": "{{provider}}이(가) 장애로 표시되었습니다",
   "aiCenter.events.registryBuildFailed": "모델 레지스트리 재구성 실패",
   "aiCenter.events.registryRecovered": "모델 레지스트리 성공적으로 재구축됨",

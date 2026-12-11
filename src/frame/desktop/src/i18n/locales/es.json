@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "No se pudo cargar AICC eventos.",
   "aiCenter.events.openRouting": "Abrir enrutamiento",
   "aiCenter.events.providerFaultCleared": "{{provider}} ya no está marcado como averiado",
+  "aiCenter.events.providerBalanceExhausted": "{{provider}} se quedó sin saldo; sus llamadas de IA fallan hasta que se recargue",
+  "aiCenter.events.providerBalanceRestored": "{{provider}} vuelve a funcionar tras quedarse sin saldo",
   "aiCenter.events.providerMarkedFaulty": "{{provider}} se marcó como averiado",
   "aiCenter.events.registryBuildFailed": "Falló la reconstrucción del registro del modelo",
   "aiCenter.events.registryRecovered": "Modelo de registro reconstruido con éxito",

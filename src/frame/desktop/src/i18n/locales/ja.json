@@ -490,6 +490,8 @@
   "aiCenter.events.loadFailed": "AICCイベントの読み取りができませんでした。",
   "aiCenter.events.openRouting": "オープンルーティング",
   "aiCenter.events.providerFaultCleared": "{{provider}} の故障マークが解除されました",
+  "aiCenter.events.providerBalanceExhausted": "{{provider}} の残高がなくなりました。チャージするまで AI の呼び出しは失敗します",
+  "aiCenter.events.providerBalanceRestored": "残高切れだった {{provider}} が再び使えるようになりました",
   "aiCenter.events.providerMarkedFaulty": "{{provider}} が故障としてマークされました",
   "aiCenter.events.registryBuildFailed": "モデルレジストリの再構築に失敗しました",
   "aiCenter.events.registryRecovered": "モデルレジストリが正常に再構築されました。",

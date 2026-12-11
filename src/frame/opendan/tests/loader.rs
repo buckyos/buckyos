@@ -1556,6 +1556,35 @@ async fn a_credit_refusal_tells_the_owner_to_recharge() {
     loader.shutdown().await;
 }
 
+/// The AI Provider's account has no balance: the Turn fails at once (no
+/// retries) and the owner of a direct chat is told to top it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_without_balance_tells_the_owner_to_top_it_up_at_once() {
+    let w = World::new();
+    std::fs::write(
+        w.root.join("i18n/en.toml"),
+        "[outbound]\nturn_failed = \"(something went wrong)\"\nai_quota_limited = \"(limited)\"\nai_quota_limited_owner = \"(your quota)\"\nai_provider_balance_exhausted_owner = \"(top up)\"\n",
+    )
+    .unwrap();
+    let llm = Llm::new(|_, _| "fine now".to_string());
+    *llm.refusal.lock().unwrap() = Some(agent_tool::xllm::REFUSED_PROVIDER_BALANCE_EXHAUSTED);
+    llm.failures.store(1, Ordering::SeqCst);
+    let loader = w.start(llm.clone()).await;
+    let session = format!("dm:{BOB}");
+    w.mail.deliver(&session, chat(BOB, "hello"));
+    until("balance notice", || w.mail.sent().len() == 1).await;
+    assert_eq!(w.mail.sent().remove(0).1.content.content, "(top up)");
+    assert_eq!(llm.calls.load(Ordering::SeqCst), 0, "a refusal is not retried");
+    let route = MailboxAddress::new(parse_did(AGENT).unwrap(), Some(session))
+        .unwrap()
+        .to_string();
+    let entry = ui_entry(loader.agent.as_ref(), &route).unwrap();
+    let error = SessionDir::open(&entry.location).unwrap().state().unwrap().last_error.unwrap();
+    assert_eq!(error["kind"], "provider_balance_exhausted", "{error}");
+    assert_eq!(error["recoverable"], false);
+    loader.shutdown().await;
+}
+
 /// A refusal that is not under the owner's AI policy (no configured model can
 /// serve the request) is an ordinary failure, not "the Agent is limited".
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
