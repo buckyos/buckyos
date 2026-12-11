@@ -362,8 +362,7 @@ async fn the_analysis_result_is_checked_and_gets_its_questions() {
         let correction = correction.to_string();
         let llm = ScriptedLlm::new(move |req, n| match n {
             0 => tool_call("f1", "call_behavior", json!({ "behavior": "analyze", "task": "do it" })),
-            1 => text("analyzing"),
-            2 => {
+            1 => {
                 // The branch asks; the user answers on the card.
                 let (asker, sid) = (asker.clone(), sid.clone());
                 now_blocking(async move {
@@ -396,7 +395,7 @@ async fn the_analysis_result_is_checked_and_gets_its_questions() {
                 });
                 first.clone()
             }
-            3 => {
+            2 => {
                 let m = last_user_text(req);
                 assert!(m.contains(&correction), "{m}");
                 shell(
@@ -408,21 +407,23 @@ async fn the_analysis_result_is_checked_and_gets_its_questions() {
                     ),
                 )
             }
-            4 => {
+            3 => {
                 let r = has_tool_result(req, "w1").unwrap();
                 let id = r.split("\"session_id\": \"").nth(1).expect(&r).split('"').next().unwrap();
                 text(&json!({"outcome": "work_created", "report": "started", "work": {"session_id": id}, "goal": null, "forwarded": null}).to_string())
             }
-            5 => {
-                let last = last_user_text(req);
+            4 => {
+                // The call's result (tool-triggered sub call TODO V1).
+                let r = has_tool_result(req, "f1").unwrap();
                 for part in ["Which color?", "<answer>Beta one\nbut darker</answer>", "started"] {
-                    assert!(last.contains(part), "{part}: {last}");
+                    assert!(r.contains(part), "{part}: {r}");
                 }
-                assert!(last.contains("clarifications") && !last.contains("Other?"), "{last}");
-                // Beside the result, not in it (prompt review TODO P1-3).
-                let result = last.split("<process_result").nth(1).and_then(|r| r.split("</process_result>").next()).expect(&last);
-                assert!(!result.contains("clarifications") && !result.contains("Which color?"), "{last}");
-                assert!(last.contains("</process_result>\n<clarifications>\n<asked>\n<question>Which color?</question>"), "{last}");
+                assert!(!r.contains("Other?"), "{r}");
+                // After the result, not in it (prompt review TODO P1-3).
+                let (result, asks) = r.split_once("\n<clarifications>\n").expect(&r);
+                assert!(!result.contains("Which color?"), "{r}");
+                assert!(asks.starts_with("<asked>\n<question>Which color?</question>"), "{r}");
+                assert!(!render(&req.messages).contains("<process_result"));
                 text("it is under way")
             }
             _ => panic!("unexpected inference {n}: {}", last_user_text(req)),
@@ -432,6 +433,6 @@ async fn the_analysis_result_is_checked_and_gets_its_questions() {
             .with_session_cli(PathBuf::from(env!("CARGO_BIN_EXE_xagent")));
         deps.notify = Some(local.clone());
         drive(&sd, &deps, StopWhen::TurnClosed).await;
-        assert_eq!(llm.count(), 6);
+        assert_eq!(llm.count(), 5);
     }
 }

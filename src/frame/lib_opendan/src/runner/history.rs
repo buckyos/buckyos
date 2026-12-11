@@ -462,6 +462,7 @@ pub(super) async fn build_chat_history(
                             || !super::budget::is_budget_line(&m.text_content())
                     })
                     .collect();
+                let messages = without_repairs(messages);
                 if estimate(&messages) <= u64::from(fits) {
                     // The same messages: what that run showed in full.
                     let calls: HashSet<&str> = messages
@@ -498,6 +499,25 @@ pub(super) async fn build_chat_history(
         cold,
     )
     .await
+}
+
+/// A reply that failed its format check and the repair message after it
+/// are left out of later runs, as in a rebuilt history: the next try stays.
+fn without_repairs(messages: Vec<AiMessage>) -> Vec<AiMessage> {
+    let mut out: Vec<AiMessage> = Vec::with_capacity(messages.len());
+    for m in messages {
+        if m.role == AiRole::User && llm_context::is_repair_message(&m.text_content()) {
+            if out
+                .last()
+                .is_some_and(|p| p.role == AiRole::Assistant && p.tool_calls().is_empty())
+            {
+                out.pop();
+            }
+            continue;
+        }
+        out.push(m);
+    }
+    out
 }
 
 /// Rough token estimate (bytes / 4), same heuristic as the waist.
@@ -1021,10 +1041,73 @@ fn render(
     tiers: &TierCtx,
 ) -> Rendered {
     let mut r = Render::new(shape, children, tiers);
-    for (offset, e) in entries {
-        r.entry((*offset, e.seq), &e.body);
+    let (skip, answered) = left_out(entries);
+    for (i, (offset, e)) in entries.iter().enumerate() {
+        if skip.contains(&i) {
+            continue;
+        }
+        let body = answered.get(&i).map_or(&e.body, |j| &entries[*j].1.body);
+        r.entry((*offset, e.seq), body);
     }
     r.finish()
+}
+
+/// What a history leaves out of the transcript (the worklog keeps all of
+/// it), by entry index, and the results a later entry answers:
+/// - a later result of the same call shows in place of the first one (the
+///   sub context a tool call ran answers it, or the Turn that ended the
+///   sub context closes it, xAgent §3.6);
+/// - a tool-triggered call's outcome lines: the call's result says it;
+/// - a reply that failed its format check, with the repair message: the
+///   next try stays;
+/// - a reply a hand-over to a sub context dropped: it was never delivered.
+fn left_out(entries: &[(u64, WorklogEntry)]) -> (HashSet<usize>, HashMap<usize, usize>) {
+    let mut skip = HashSet::new();
+    let mut answered = HashMap::new();
+    let mut first: HashMap<(&str, &str), usize> = HashMap::new();
+    let reply_before = |i: usize, run: &str| {
+        i.checked_sub(1).filter(|p| {
+            matches!(&entries[*p].1.body,
+                WorklogBody::AssistantMessage { run_id, tool_calls, .. }
+                    if run_id == run && tool_calls.is_empty())
+        })
+    };
+    for (i, (_, e)) in entries.iter().enumerate() {
+        match &e.body {
+            WorklogBody::ActionResult {
+                run_id, call_id, ..
+            } => match first.get(&(run_id.as_str(), call_id.as_str())) {
+                Some(at) => {
+                    answered.insert(*at, i);
+                    skip.insert(i);
+                }
+                None => {
+                    first.insert((run_id, call_id), i);
+                }
+            },
+            WorklogBody::Outcome {
+                run_id,
+                kind,
+                call_id,
+                ..
+            } => {
+                if call_id.is_some() {
+                    skip.insert(i);
+                }
+                if kind == "suspended" {
+                    skip.extend(reply_before(i, run_id));
+                }
+            }
+            WorklogBody::UserMessage {
+                run_id, content, ..
+            } if llm_context::is_repair_message(content) => {
+                skip.insert(i);
+                skip.extend(reply_before(i, run_id));
+            }
+            _ => {}
+        }
+    }
+    (skip, answered)
 }
 
 /// The command that reads a Turn of `session` again (`None` on a node

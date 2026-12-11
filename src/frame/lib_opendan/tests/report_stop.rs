@@ -43,8 +43,8 @@ async fn report_stop_crash_driver() {
     let session = SessionDir::open(session).unwrap();
     let nested = std::env::var(NESTED).unwrap() == "true";
     let llm = ScriptedLlm::new(move |_, n| {
-        // Nested: the call registers the sub context, which starts once the
-        // parent stops acting.
+        // Nested: the call registers the sub context, which starts right
+        // after the call's batch.
         if nested && n == 0 {
             return batch(&[(
                 "delegate",
@@ -52,10 +52,7 @@ async fn report_stop_crash_driver() {
                 json!({"behavior":"research", "task":"report your result"}),
             )]);
         }
-        if nested && n == 1 {
-            return text("waiting for the research");
-        }
-        assert_eq!(n, if nested { 2 } else { 0 });
+        assert_eq!(n, if nested { 1 } else { 0 });
         batch(&[
             (
                 "before",
@@ -192,7 +189,7 @@ async fn accepted_final_report_is_delivered_and_paired_before_recovered_stop() {
             if nested {
                 assert!(results.iter().any(|(id, status, result)| *id == "delegate"
                     && *status == "ok"
-                    && result.contains("registered")));
+                    && result.contains("runs as sub context")));
                 assert!(state.final_report.is_none());
             } else {
                 assert_eq!(

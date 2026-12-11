@@ -146,7 +146,7 @@ libopendan 的 Session runner 可以为这个基础层增加宿主任务解析�
 |---|---|---|
 | runtime task 查询、等待、取消 | 同一 resolver、task 身份、等待上限、打断与结果读取 | 模型已有工具；缺少等价 CLI 桥 |
 | `report` / `<report end="true">` | 提交报告、固化产物；最终报告还需校验未完成工作、完成当前上下文并停止执行后续调用 | 没有提交当前 run 报告的 CLI；写出 `report.md` 不等于提交 |
-| `call_behavior` | 当前 Session 内的子 context 调用栈、fork 历史、调用身份、登记后在本段结束时交接、结果以 `<process_result>` 输入交回 | 没有等价 CLI；`create-worksession` 创建独立子 Session，不能替代 fork / create_sub_context |
+| `call_behavior` | 当前 Session 内的子 context 调用栈、fork 历史、调用身份、登记后在这批调用之后交接、结果作为这次调用的工具结果交回 | 没有等价 CLI；`create-worksession` 创建独立子 Session，不能替代 fork / create_sub_context |
 | `next_behavior` / `WAIT_USER_MSG` | 在规定的提交点切换、等待或关闭 Turn，遵循当前 Session 策略 | 当前属于回复协议字段，没有等价 CLI |
 | MCP / 自定义 host tool | 后端调用、错误和结果语义；需要时关联当前 run | 默认 CLI 尚无通用动态接入桥 |
 

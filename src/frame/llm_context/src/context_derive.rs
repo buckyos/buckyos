@@ -18,8 +18,12 @@
 //!
 //! Nothing here relaxes [`crate::LLMContext::inject`]: the parent still has
 //! to be resumed through its own fill.
+//!
+//! The way back of a sub context a tool call ran is
+//! [`replace_tool_result`]: its result becomes the result of that call in
+//! the caller's history.
 
-use buckyos_api::{AiMessage, AiRole};
+use buckyos_api::{AiContent, AiMessage, AiRole, AiToolResultContent};
 use serde::{Deserialize, Serialize};
 
 use crate::behavior_loop::StepRecord;
@@ -307,6 +311,70 @@ pub fn fork_snapshot(
     })
 }
 
+/// The return of a sub context a tool call ran (xAgent §3.6, T4): the
+/// caller's result for `call_id` — the placeholder the call answered with
+/// at once — becomes `content`. The caller then reads the sub context's
+/// result as the result of its own call.
+///
+/// Only a result the model has not read: the history is a function call
+/// history, `call_id` is a call of its last tool batch, nothing but that
+/// batch's results follows the batch, and no batch is in progress (the
+/// host stops a run at the inference boundary after the batch that called
+/// a sub context). Replacing it again with the same content changes
+/// nothing, so a return redone after a crash lands the same way.
+pub fn replace_tool_result(
+    snapshot: &mut LLMContextSnapshot,
+    call_id: &str,
+    content: Vec<AiToolResultContent>,
+    is_error: bool,
+) -> Result<(), DeriveError> {
+    if !snapshot.request.behavior_name.is_empty() {
+        return Err(refused(
+            "a call's result is replaced only in a function call history",
+        ));
+    }
+    let state = &mut snapshot.state;
+    if state.has_continuation() || state.suspended.is_some() {
+        return Err(refused(
+            "the context has a tool batch in progress or is suspended",
+        ));
+    }
+    let batch = state
+        .accumulated
+        .iter()
+        .rposition(|m| {
+            m.role == AiRole::Assistant
+                && m.content.iter().any(|c| matches!(c, AiContent::ToolUse { .. }))
+        })
+        .ok_or_else(|| refused("the history has no tool call"))?;
+    let called = state.accumulated[batch]
+        .content
+        .iter()
+        .any(|c| matches!(c, AiContent::ToolUse { call_id: id, .. } if id == call_id));
+    if !called {
+        return Err(refused(format!(
+            "call `{call_id}` is not in the last tool batch"
+        )));
+    }
+    let results = &mut state.accumulated[batch + 1..];
+    if results.iter().any(|m| m.role != AiRole::Tool) {
+        return Err(refused(format!(
+            "the history went on after the batch of call `{call_id}`"
+        )));
+    }
+    let block = results
+        .iter_mut()
+        .flat_map(|m| m.content.iter_mut())
+        .find(|c| matches!(c, AiContent::ToolResult { call_id: id, .. } if id == call_id))
+        .ok_or_else(|| refused(format!("call `{call_id}` has no result to replace")))?;
+    *block = AiContent::ToolResult {
+        call_id: call_id.to_string(),
+        content,
+        is_error,
+    };
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,5 +638,92 @@ mod tests {
         // Function call children cannot take structured steps.
         let fc = request("", vec![msg(AiRole::System, "DO")]);
         assert!(derive_child(&p, fc, InheritHistory::Steps).is_err());
+    }
+
+    fn result_of(s: &LLMContextSnapshot, id: &str) -> (String, bool) {
+        s.state
+            .accumulated
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .find_map(|c| match c {
+                AiContent::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } if call_id == id => Some((
+                    content
+                        .iter()
+                        .filter_map(|b| match b {
+                            buckyos_api::AiToolResultContent::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<String>(),
+                    *is_error,
+                )),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn caller() -> LLMContextSnapshot {
+        snap(
+            "",
+            vec![msg(AiRole::System, "S"), msg(AiRole::User, "task")],
+            vec![
+                tool_use(&["a"]),
+                tool_result("a", "a-result"),
+                tool_use(&["b", "sub"]),
+                tool_result("b", "b-result"),
+                tool_result("sub", "registered"),
+            ],
+        )
+    }
+
+    fn text(t: &str) -> Vec<buckyos_api::AiToolResultContent> {
+        vec![buckyos_api::AiToolResultContent::text(t.to_string())]
+    }
+
+    #[test]
+    fn a_sub_context_result_replaces_the_placeholder_of_its_call() {
+        let mut s = caller();
+        replace_tool_result(&mut s, "sub", text("the analysis"), false).unwrap();
+        assert_eq!(result_of(&s, "sub"), ("the analysis".to_string(), false));
+        // The other results of the batch, and the history, stay.
+        assert_eq!(result_of(&s, "b").0, "b-result");
+        assert_eq!(s.state.accumulated.len(), caller().state.accumulated.len());
+        // Again, with the same result: the same history.
+        let once = serde_json::to_value(&s).unwrap();
+        replace_tool_result(&mut s, "sub", text("the analysis"), false).unwrap();
+        assert_eq!(serde_json::to_value(&s).unwrap(), once);
+        replace_tool_result(&mut s, "sub", text("failed"), true).unwrap();
+        assert_eq!(result_of(&s, "sub"), ("failed".to_string(), true));
+    }
+
+    #[test]
+    fn only_a_result_the_model_has_not_read_is_replaced() {
+        // A call of an earlier batch.
+        let mut s = caller();
+        assert!(replace_tool_result(&mut s, "a", text("x"), false).is_err());
+        // The history went on after the batch.
+        let mut s = caller();
+        s.state.accumulated.push(msg(AiRole::User, "<<budget>>"));
+        assert!(replace_tool_result(&mut s, "sub", text("x"), false).is_err());
+        let mut s = caller();
+        s.state.accumulated.push(msg(AiRole::Assistant, "a reply"));
+        assert!(replace_tool_result(&mut s, "sub", text("x"), false).is_err());
+        // A call without a result, a batch in progress, the behavior loop.
+        let mut s = caller();
+        s.state.accumulated.pop();
+        assert!(replace_tool_result(&mut s, "sub", text("x"), false).is_err());
+        let mut s = caller();
+        s.state.tool_batch = Some(ToolBatch {
+            remaining: vec![call("c")],
+            ..Default::default()
+        });
+        assert!(replace_tool_result(&mut s, "sub", text("x"), false).is_err());
+        let mut s = caller();
+        s.request.behavior_name = "b".into();
+        assert!(replace_tool_result(&mut s, "sub", text("x"), false).is_err());
+        assert_eq!(result_of(&s, "sub").0, "registered");
     }
 }

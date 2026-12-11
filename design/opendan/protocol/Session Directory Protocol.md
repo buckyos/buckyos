@@ -222,7 +222,7 @@ Schema：`schema/session_state.schema.json`。
 - 同一次提交的其它内容（worklog 追加、report.md、run 快照、static）都**先于** state.json 写入；state.json 用原子替换发布。读者看到新的 `rev` 时，它引用的内容一定已存在。
 - `worklog.committed_*` 总是等于提交时 worklog 的末尾；其后的内容是未提交尾部。
 - `process_stack`：`parked` 帧是经 SWITCH_CONTEXT 离开、等待再次进入的 context；`caller` 帧是子 context 的调用方，子 context 返回时出栈。子 context 不做 SWITCH_CONTEXT，所以栈的形状总是若干 `parked` 帧之后跟调用链上的 `caller` 帧；最后一帧是 `caller` 时，`live_run`（或即将新建的 run）就是它的子 context。`caller` 帧最多 4 层。
-- `process_result`：子 context 交回调用方的结果 `{behavior, result, status: ok | failed | needs_user_input, next_action_id, next_step_index}`；工具触发的调用另带 `call_id`（§8）。执行串行 Todo 的调用带 `todo = {todo_id, attempt}`，`result` 只是一句话结果与 `todo show` 指引，不带 `submission`（报告按需读取）。
+- `process_result`：子 context 交回调用方的结果 `{behavior, result, status: ok | failed | needs_user_input, next_action_id, next_step_index}`；工具触发的调用另带 `call_id`（§8）。function call 循环里工具触发的结果不经过它：返回的提交把结果写进调用方的快照，替换这次调用的占位结果，并设 `resume_run`。执行串行 Todo 的调用带 `todo = {todo_id, attempt}`，`result` 只是一句话结果与 `todo show` 指引，不带 `submission`（报告按需读取）。
 - `todos.json`（TodoList，[Agent TodoList](<../Agent TodoList.md>)）：写者是本 Session 的驱动者及其 run 的工具进程（`agent-session todo …`），以 `todos.lock` 排序，整文件原子替换；子 Session 不写父列表。attempt 由宿主在 drive 开头、每个输入批次边界与推理前的背景观察里按登记表回写（同一批次交付某个子 Session 的结束之前再对账一次），回写之后立即调度就绪的 Todo。`todo_view_rev` 随批次 receipt（`extra.todo_rev`）提交。
 - `handover_at_ms`：本 state 已提交的交接记录（run.json `handover.at_ms`）的时间戳；带相同时间戳的记录不是待办的转移（§7、§8）。
 - `live_run` = 未结束的 run；`last_run` = 最后一次结束的 run（保留其 llm context 状态）；`process_stack[].run_id` = 挂起的 process 的 run。三者之外的 run 目录可以删除（§7）。
@@ -238,7 +238,7 @@ Schema：`schema/session_state.schema.json`。
 | 规则 | 行为 |
 |---|---|
 | 打开 | 没有打开的 Turn 时提交的输入批次打开新 Turn（`turn_seq + 1`，receipt `opens_turn = true`）：bootstrap 的 `on_init`、msg / Input event 的 `on_input` |
-| 继续 | SWITCH_CONTEXT、子 context 的调用与返回（交接是 `on_context_switch` 输入批次；子结果以 `<process_result>` 进入调用方的交接批次，behavior 触发与工具触发相同）、半订阅快照（它是受控输入批次的一部分，不独立计 Turn）、可恢复挂起（未要求 stop 的 Interrupted、可重试的 Runtime / 暂时性错误使 run paused 并按退避重试、ContextLimitReached）、run 为它启动的工作保活（见下）、上下文上限的 history epoch 重写、重启与崩溃恢复都不改变 `open_turn`；Turn 打开期间消费的 msg / event 加入它（`open_turn.inputs` 追加） |
+| 继续 | SWITCH_CONTEXT、子 context 的调用与返回（交接是 `on_context_switch` 输入批次；子结果以 `<process_result>` 进入调用方的交接批次，function call 循环里工具触发的结果则是这次调用的工具结果，调用方 run 接着推理）、半订阅快照（它是受控输入批次的一部分，不独立计 Turn）、可恢复挂起（未要求 stop 的 Interrupted、可重试的 Runtime / 暂时性错误使 run paused 并按退避重试、ContextLimitReached）、run 为它启动的工作保活（见下）、上下文上限的 history epoch 重写、重启与崩溃恢复都不改变 `open_turn`；Turn 打开期间消费的 msg / event 加入它（`open_turn.inputs` 追加） |
 | 关闭 | 只由 session 决定（run 结束时的 `finish_run`，或 stop），与 `open_turn = null`、worklog `turn_ended` 同一次提交；run 启动的工作仍在运行时 run 保活、不关闭。`Done` 交付结果 → `completed`（再按 `end_condition` 判定是否 finished）；`WAIT_USER_MSG` 只在本 run 已交付答复（快照 `last_report` 非空）时 `completed`，否则 Turn 保持打开，下一条输入加入它；不可重试错误 → `failed`；预算耗尽 → `budget_exhausted`（这两种情况下，`wait_user_msg = finish_failed` 的 Session 没有下一条输入可以补救，同一次提交里 `finished + failed`，`one_line_status` 带错误信息，父 Session 按结束事件得知）；`control(stop)` → `stopped`。fork 子 process 结束（`process_done`）不关闭 Turn |
 
 - 条目归属的 Turn：有 `open_turn` 时为其 `index`，否则为 `turn_seq`。`turns_completed` 只计 `completed`。
@@ -270,7 +270,7 @@ Schema：`schema/session_state.schema.json`。
 | assistant_message | 同上（只用于 function call run） | run_id, turn, assistant, tool_calls[{call_id, tool, args(键排序), effect}]：一次模型 response（一个 Round）及其原生工具调用；不是 Step |
 | step | 同上（只用于 behavior run） | run_id, turn, step_index, behavior?, assistant, actions[{call_id, tool, args(键排序), effect}], correction?（解析失败 / 策略拒绝产生的合成纠错 Step 为 true，缺省 false） |
 | action_result | 同上 | run_id, turn, call_id, status(ok/error/unresolved/cancelled), result：模型看到的原生工具结果（function call，`[not executed]` / `[unresolved…` 记为 unresolved，`[cancelled]` 记为 cancelled）或 action 结果（behavior）；可选 title、summary、dedup_key、hint_once_keys、dedup_of：结果信封的这些字段（被 dedup 替换的结果记它重复的调用），重建历史时分级与重建 hint 账本用。function call run 的信封 meta 在调用时记进 run.json `host.extra.results`（按 call_id），flush 时写入 |
-| outcome | run 结束 / 挂起 / 保活 / 中途重写 | run_id, turn, kind（run 结束：done/wait/process_done/budget/error/stopped；run 为它启动的工作保活：wait；显式暂停：paused；process 挂起：suspended；中途重写：context_rewritten）, next_behavior?, report?。其它可恢复挂起的快照与恢复规则见 §7、§10；outcome 描述本段执行的结局，不单独决定 Session 是否暂停或 Turn 是否关闭 |
+| outcome | run 结束 / 挂起 / 保活 / 中途重写 | run_id, turn, kind（run 结束：done/wait/process_done/budget/error/stopped；随 Turn 结束、没有返回的子 context：process_ended；run 为它启动的工作保活：wait；显式暂停：paused；process 挂起：suspended；中途重写：context_rewritten）, next_behavior?, report?, error?, call_id?（工具触发的子调用的 suspended / process_done / process_ended：那次调用）。其它可恢复挂起的快照与恢复规则见 §7、§10；outcome 描述本段执行的结局，不单独决定 Session 是否暂停或 Turn 是否关闭 |
 | turn_ended | 关闭 Turn 的同一次提交 | run_id（stop 时没有 run 则为空串）, turn, status(completed/failed/budget_exhausted/stopped), at_ms |
 | compaction | 生成新 summary.json | summary_start_seq, made_by |
 | decide | 应用 decide | decision, by, report |
@@ -297,7 +297,7 @@ Schema：`schema/session_state.schema.json`。
 
 - 缺失时等价于没有 head、没有摘要、`start_seq = start_offset = 0`。
 - 下一次 llm_context（没有 live_run 时）= system（身份 + 不可覆盖约束 + 应用 prompt + context + objective + xllm 能力/协议段）+ 按 `inherit` 装配的历史；本次的输入由 run 的第一个输入批次（`<session_input hook=… time=…>` 消息 + receipt）注入。
-- 历史由 worklog 重建为消息（`libopendan.history/5`）：`user_message` → user 消息（有 `brief` 时用 brief）；`assistant_message` → assistant 消息与原生工具调用，各 `action_result` → 对应的 tool 结果；`step` → assistant 文本 + 一条 `<<last_step_action_results behavior="…" step="N">>` user 消息；`report_delivery` → assistant 文本（交付它的那次 report 调用参数换成交付引用，正文只出现一次）。behavior 上下文没有原生工具：function call 的调用列在 assistant 文本里，结果放进同样的 `<<last_step_action_results>>` 消息。`outcome`（error / budget / stopped / process_done / suspended）与未被 `drop_kinds` 排除的其它条目作为一行说明进 user 消息；`done` / `wait` / `context_rewritten` 不渲染。已返回的子 context 只留它的 `process_done` 结果。缺结果的工具调用补一条 `[no result recorded]`，工具调用等待结果期间到来的输入排在结果之后。工具结果照模型当时看到的文本重建；只有压缩时，或新 run 重建而距上一个 run 已超过 `prompt_cache_idle` 时，才按位置分级：最近 8 轮原样，再往前 16 轮用 `summary`，更早的用 `title`，并附 `agent-session read-session <sid> --turn <n>`；分级后装得下就不调用摘要模型（[AgentToolResult 协议](<../../llm_context/agent_tool/agent_tool_result_protocol.md>)“历史里的分级”）。新 context 的 hint 账本由它完整显示的结果重建，写进新 run 的 `host.extra.results`。
+- 历史由 worklog 重建为消息（`libopendan.history/5`）：`user_message` → user 消息（有 `brief` 时用 brief）；`assistant_message` → assistant 消息与原生工具调用，各 `action_result` → 对应的 tool 结果；`step` → assistant 文本 + 一条 `<<last_step_action_results behavior="…" step="N">>` user 消息；`report_delivery` → assistant 文本（交付它的那次 report 调用参数换成交付引用，正文只出现一次）。behavior 上下文没有原生工具：function call 的调用列在 assistant 文本里，结果放进同样的 `<<last_step_action_results>>` 消息。`outcome`（error / budget / stopped / process_done / suspended）与未被 `drop_kinds` 排除的其它条目作为一行说明进 user 消息；`done` / `wait` / `context_rewritten` 和带 `call_id` 的 outcome 不渲染。已返回的子 context 只留它的 `process_done` 结果。同一 run、同一 `call_id` 后来的 `action_result`（子 context 交回的结果，或随 Turn 结束的收尾结果）替换先前渲染的结果。不渲染的还有：格式纠正消息和它前面被拒的回复（只留最后一次尝试；UI 会话沿用上一个 run 的消息时同样去掉），以及紧挨在同一 run 的 `suspended` 之前、不带工具调用的 assistant 消息（被交接丢弃、没有发出的回复）。缺结果的工具调用补一条 `[no result recorded]`，工具调用等待结果期间到来的输入排在结果之后。工具结果照模型当时看到的文本重建；只有压缩时，或新 run 重建而距上一个 run 已超过 `prompt_cache_idle` 时，才按位置分级：最近 8 轮原样，再往前 16 轮用 `summary`，更早的用 `title`，并附 `agent-session read-session <sid> --turn <n>`；分级后装得下就不调用摘要模型（[AgentToolResult 协议](<../../llm_context/agent_tool/agent_tool_result_protocol.md>)“历史里的分级”）。新 context 的 hint 账本由它完整显示的结果重建，写进新 run 的 `host.extra.results`。
 - 有摘要时历史 = head（`[0, head_end_offset)` 的条目）+ 一条 summary 消息 + 起点之后的原始记录。summary 消息：
 
   ```text
@@ -362,7 +362,9 @@ run.json `host.extra` 中由宿主冻结、恢复与重建工具时沿用的键�
 结束：   ① 结果快照 + run.json（终态 status 与 host.extra.finish 同一次写入）
          → ② 生成 worklog 条目追加（fsync；关闭 Turn 时末尾为 turn_ended）→ ③ state.json（live_run=null、
          last_run=本 run；关闭 Turn 时 open_turn=null 并更新 turns_completed；子 context 结束时
-         同一次提交里调用方的 run 重新成为 live_run）→ ④ 删除不再被引用的旧 run（持其锁、确认无未核对执行）
+         同一次提交里调用方的 run 重新成为 live_run；function call 循环里工具触发的子 context 返回时，
+         ② 之前先把结果写进调用方快照替换占位结果（检查点，幂等），② 追加同一调用的 action_result，
+         ③ 设 resume_run 而不是 internal_continuation）→ ④ 删除不再被引用的旧 run（持其锁、确认无未核对执行）
 交接：   （§8）① 快照 + run.json（status paused，同时写 handover：next_behavior 的目标，或本 run 的
          调用登记的子 context（host.extra.sub_call））→ ② 追加该 run 已产生的历史与 outcome(suspended)
          → ③ state.json（run 入 process_stack、目标成为当前 behavior、internal_continuation）。③ 是
@@ -430,14 +432,14 @@ XML 的 `<report end="true">` 与工具 `is_end=true` 使用相同的宿主校�
 | 触发 | 调用方的停止点 | 子结果返回 |
 |---|---|---|
 | `next_behavior = B` | 完整 Step 的 `Done` | `process_result` 渲染进调用方的下一个 `on_context_switch` 输入批次（`<process_result behavior status>`） |
-| `call_behavior`，或目标 `[tool]` 声明的具名函数 | 调用立即返回“子 context 已登记”的结果，run.json 记 `host.extra.sub_call`（task id `subctx:<call_id>`；一个 run 只能登记一个）；同批其余调用照常派发，模型停止行动（回复不带调用 / actions）后本段以 `Done` 结束，会话随即交接 | 同上：`process_result` 渲染进调用方的下一个 `on_context_switch` 输入批次，带上发起它的调用（`<process_result behavior status call_id>`）；`status` 为 `ok / failed / needs_user_input`，以 `report` 结束时正文是 `submission`（报告、产物与可选 result） |
+| `call_behavior`，或目标 `[tool]` 声明的具名函数 | 调用立即返回占位结果（“子 context 运行这次调用”），run.json 记 `host.extra.sub_call`（task id `subctx:<call_id>`；一个 run 只能登记一个）；同批其余调用照常派发，这批都有结果后、下一次推理之前，检查点钩子中断本段（`a sub context was called`），会话随即交接，调用方不再推理 | function call 循环：返回的提交把结果写进调用方快照，替换这次调用的占位结果（正文是 `submission` 或输出，后面跟 `<clarifications>` 这类问答；`failed` 时是错误结果，`needs_user_input` 时第一行写明 status），worklog 追加同一调用的 `action_result`，`resume_run = true`，调用方 run 不带交接批次接着推理；替换不了时（这批之后已有别的消息）退回交接批次。behavior 循环：同上一行，`process_result` 带上发起它的调用（`<process_result behavior status call_id>`）。`status` 为 `ok / failed / needs_user_input`，以 `report` 结束时正文是 `submission`（报告、产物与可选 result） |
 
 子 context 的规则：
 
 - 子 run 写入 `runs/`，进入时的交接批次（`on_context_switch`）带 `<sub_task mode="…">任务</sub_task>`（具名函数的任务是其 `task` 模板的渲染结果；Goal Session 里附“不要问用户”，其它 Session 附“只在一个回答决定其余时用 `ask_user` 提问，回答以 `<<task_result>>` 回来”）；fork 目标冻结的 `[budget]` 限制子 run；它继承的部分不由它写入 worklog（function call：`request.input` 即继承的前缀；behavior：`HostMeta.inherited_below` 之下的 step），step / action 编号接着调用方的，调用方恢复时编号不小于子 run 的，保证 `(run_id, step_index)` 与 `call_id` 唯一。预算、用量、错误计数与输入 receipt 独立；调用方恢复时不重置自己的预算。
-- fork 的分叉点：交接总在调用方的 run 段结束之后（工具触发的调用也是），调用方没有未完成的批次 / Step，分叉点就是它此时的全部历史，包括触发它的调用与“已登记”结果。
+- fork 的分叉点：交接总在调用方没有未完成的批次 / Step 时（`next_behavior` 在 run 段结束之后，工具触发在这批调用之后的推理边界），分叉点就是它此时的全部历史，包括触发它的调用与占位结果；占位结果只有分支看得到，后面跟交接批次。
 - 子 context 无论以什么结束都返回调用方，**在子 run 结束的同一次提交里**出栈、调用方的 run 成为 `live_run`、写入 `process_result`：`END` / 交付结果 → `ok`；`WAIT_USER_MSG` → `needs_user_input`（子 context 不消费调用方的输入队列，由调用方去问用户）；不可重试错误、预算耗尽、交接到没有进入模式的 behavior → `failed`（不结束 Turn）；交接到 `switch_context` 目标也只是返回。子 context 可以再调用子 context，`caller` 帧最多 4 层，超出时调用失败。
-- 子 run 新增的记录进入 worklog 供审计，但不进入调用方的上下文：为其它 context 重建会话历史（§6）时，已返回的子 run（有 `process_done` outcome）只渲染这条 outcome（即交回的结果），不渲染它的过程。压缩时同样过滤，但压缩只识别被压缩片段内的 `process_done`：切点把子 run 的记录与它的 `process_done` 分开时，切点之前的那部分仍会进入摘要（当前实现的限制）。
+- 子 run 新增的记录进入 worklog 供审计，但不进入调用方的上下文：为其它 context 重建会话历史（§6）时，已返回的子 run（有 `process_done` outcome）只渲染这条 outcome（即交回的结果），不渲染它的过程；工具触发的子 run（outcome 带 `call_id`）连这条也不渲染，结果在调用的工具结果里。压缩时同样过滤，但压缩只识别被压缩片段内的 `process_done`：切点把子 run 的记录与它的 `process_done` 分开时，切点之前的那部分仍会进入摘要（当前实现的限制）。
 
 交接都发生在同一 Turn 内：交接批次（`input_batch`，receipt `opens_turn = false`）加入打开的 Turn，子 context 结束（`process_done`）也不关闭它。
 

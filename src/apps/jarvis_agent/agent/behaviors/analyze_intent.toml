@@ -155,8 +155,8 @@ Request: {{handover.sub_task.task}}
 # The branch's own reply contract: its final reply is this result, checked
 # by the host (the schema, and what each outcome claims) before it returns as
 # the result of the call. The questions it asked with `ask_user` and the
-# user's answers go back beside the result, as `<clarifications>` after its
-# `<process_result>` (`asks_field` names the element), not inside it.
+# user's answers go back after the result, as `<clarifications>` at the end of
+# the call's tool result (`asks_field` names the element), not inside it.
 [reply]
 asks_field = "clarifications"
 contract = "intent_analysis"

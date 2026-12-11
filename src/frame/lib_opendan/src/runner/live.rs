@@ -13,7 +13,7 @@ use agent_tool::xllm::{
     create_run_llm, hosted_waist_deps, rebuild_toolset, EffectiveConfig, LoopModel, RunRecord,
     RunStatus, XllmTask,
 };
-use buckyos_api::{AiContent, AiMessage, AiRole};
+use buckyos_api::{AiContent, AiMessage, AiRole, AiToolResultContent};
 use llm_context::deps::{Injection, LLMContextDeps, LlmClient, ToolManager};
 use llm_context::error::{LLMComputeError, ProviderFailure};
 use llm_context::outcome::{LLMContextOutcome, ResumeFill};
@@ -1336,6 +1336,7 @@ async fn rewrite_for_limit_inner(
                 next_behavior: None,
                 report: None,
                 error: None,
+                call_id: None,
             });
         }
         s.append_worklog(&sh.lease, bodies)?;
@@ -1490,6 +1491,7 @@ pub(super) async fn suspend_run(
         next_behavior: Some(next_behavior.to_string()),
         report: None,
         error: None,
+        call_id: call.as_ref().and_then(ChildCall::tool_call_id).map(str::to_string),
     });
     s.append_worklog(&sh.lease, bodies)?;
     let entry = s
@@ -1539,6 +1541,66 @@ pub(super) async fn suspend_run(
         }
     }
     commit_and_report(sh, &mut s).await
+}
+
+/// The return of a sub context a tool call ran, as the result of that call
+/// (xAgent §3.6, T4): the caller's placeholder result becomes `text` in its
+/// snapshot, and the caller goes on from it like from any other result — no
+/// hand-over batch. `false`: its history cannot take it (a reply after the
+/// call's batch, left by an older runner; the behavior loop): the result
+/// goes back as its hand-over batch then. Redone after a crash it lands the
+/// same way (the replacement is idempotent).
+pub(super) fn answer_call(
+    sh: &Shared,
+    caller_run: &str,
+    call_id: &str,
+    text: &str,
+    is_error: bool,
+) -> Result<bool> {
+    let runs = sh.dir.runs();
+    let lock = runs
+        .try_lock(caller_run)?
+        .ok_or_else(|| OpenDanError::RunBusy {
+            run_id: caller_run.to_string(),
+        })?;
+    let (record, snapshot) = runs.load_checked(caller_run)?;
+    let Some(mut snapshot) = snapshot else {
+        return Ok(false);
+    };
+    let content = vec![AiToolResultContent::text(text)];
+    if let Err(e) = llm_context::replace_tool_result(&mut snapshot, call_id, content, is_error) {
+        log::info!(
+            "session {}: the result of call {call_id} goes back as a hand-over batch: {e}",
+            sh.dir.sid()
+        );
+        return Ok(false);
+    }
+    let run = RunHandle::new(runs.store().clone(), record, lock);
+    run.checkpoint_with_results(&snapshot, None)?;
+    // The call is done (it is normally cleared at the hand-over already).
+    run.set_sub_call(None)?;
+    Ok(true)
+}
+
+/// The text a tool call that ran a sub context gets when the call ends with
+/// its Turn without returning (#828).
+pub(super) const CALL_ENDED_WITH_TURN: &str =
+    "This call's sub context ended with the Turn (stopped, out of budget or failed) without returning: there is no result.";
+
+/// The result of the call the outermost ended caller made, when a tool
+/// made it (#828): the session is back in that context, and its history
+/// pairs the call with this instead of the placeholder it answered with.
+pub(super) fn ended_call_result(ended: &[ProcessFrame], turn: u64) -> Option<WorklogBody> {
+    let outer = ended.last()?;
+    let call_id = outer.call.as_ref()?.tool_call_id()?;
+    Some(WorklogBody::ActionResult {
+        run_id: outer.run_id.clone(),
+        turn,
+        call_id: call_id.to_string(),
+        status: "error".into(),
+        result: CALL_ENDED_WITH_TURN.into(),
+        meta: ResultMeta::default(),
+    })
 }
 
 /// The calls of a Turn end with it (#828): a sub context returns its result
@@ -1594,13 +1656,20 @@ pub(super) fn ended_call_outcomes(
     let inner = ended.len().saturating_sub(1);
     ended[..inner]
         .iter()
-        .map(|f| WorklogBody::Outcome {
+        .enumerate()
+        .map(|(i, f)| WorklogBody::Outcome {
             run_id: f.run_id.clone(),
             turn,
             kind: PROCESS_ENDED.into(),
             next_behavior: None,
             report: None,
             error: error.clone(),
+            // Called by the next caller out.
+            call_id: ended[i + 1]
+                .call
+                .as_ref()
+                .and_then(ChildCall::tool_call_id)
+                .map(str::to_string),
         })
         .collect()
 }

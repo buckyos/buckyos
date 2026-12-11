@@ -1216,21 +1216,21 @@ async fn a_sub_context_out_of_time_returns_its_failure() {
     let sd = s.env.create_work(spec).await;
     let llm = ScriptedLlm::new(|req, n| match n {
         0 => tool_call("d1", "call_behavior", json!({ "behavior": "do", "task": "slow work" })),
-        1 => text("waiting for it"),
         // The sub context: its first inference outlasts its wallclock.
-        2 => shell("c1", "echo child", None),
-        3 => {
-            let last = last_user_text(req);
-            assert!(last.contains("ran out of budget (Wallclock)"), "{last}");
+        1 => shell("c1", "echo child", None),
+        2 => {
+            // The failure is the call's result.
+            let r = has_tool_result(req, "d1").unwrap();
+            assert!(r.starts_with("status: failed") && r.contains("ran out of budget (Wallclock)"), "{r}");
             text("the sub context failed")
         }
         _ => panic!("unexpected inference {n}"),
     });
-    let d = slow_deps(&s, &llm, vec![(2, Duration::from_millis(1500))]);
+    let d = slow_deps(&s, &llm, vec![(1, Duration::from_millis(1500))]);
     let r = drive(&sd, &d, StopWhen::Finished).await;
     assert!(r.is_finished(), "{r:?}");
     assert!(wrap_ups(&sd).is_empty());
-    assert_eq!(llm.count(), 4);
+    assert_eq!(llm.count(), 3);
 }
 
 // ---------------------------------------------------------------------

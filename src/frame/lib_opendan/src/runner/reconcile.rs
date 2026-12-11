@@ -15,7 +15,7 @@ use crate::error::{OpenDanError, Result};
 use crate::protocol::*;
 use crate::session::runs::RunHandle;
 
-use super::live::{remove_if_safe, unwind_calls};
+use super::live::{ended_call_result, remove_if_safe, unwind_calls};
 use super::outcome::{
     apply_ui_reply, call_site_of, classify_done, finish_run, freeze_target, hand_over, has_report,
     hold_for_children, is_ui_reply, CallSite, FinishKind, Next,
@@ -42,6 +42,10 @@ pub(super) async fn reconcile_runs(sh: &Arc<Shared>) -> Result<Reconciled> {
             && s.state.child_call().is_some()
         {
             let ended = unwind_calls(&mut s.state);
+            // The call left without a result gets one.
+            if let Some(body) = ended_call_result(&ended, s.state.current_turn()) {
+                s.append_worklog(&sh.lease, vec![body])?;
+            }
             s.state.run_state = RunState::Waiting;
             s.commit_state(&sh.lease)?;
             log::warn!(

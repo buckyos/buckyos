@@ -644,6 +644,7 @@ async fn a_returned_sub_contexts_result_shows_once() {
         next_behavior: next.map(str::to_string),
         report: report.map(str::to_string),
         error: None,
+        call_id: None,
     };
     let said = |run: &str, text: &str| WorklogBody::AssistantMessage {
         run_id: run.into(),
@@ -674,6 +675,7 @@ async fn a_returned_sub_contexts_result_shows_once() {
                 next_behavior: None,
                 report: None,
                 error: Some("provider_unavailable: 402 Payment Required: credits exhausted".into()),
+                call_id: None,
             },
             user("r4", "继续"),
         ],
@@ -694,6 +696,154 @@ async fn a_returned_sub_contexts_result_shows_once() {
     assert!(all.contains("[outcome process_done] RESULT-TWO"), "no hand-over: the outcome line keeps it\n{all}");
     // An error says why (prompt review TODO P1-8).
     assert!(all.contains("[outcome error: provider_unavailable: 402 Payment Required: credits exhausted]"), "{all}");
+}
+
+/// Worklog entries of a history test (one Turn).
+mod wl {
+    use super::*;
+
+    pub fn user(run: &str, content: &str) -> WorklogBody {
+        WorklogBody::UserMessage { run_id: run.into(), turn: 1, content: content.into(), brief: None }
+    }
+    pub fn said(run: &str, text: &str) -> WorklogBody {
+        WorklogBody::AssistantMessage { run_id: run.into(), turn: 1, assistant: text.into(), tool_calls: Vec::new() }
+    }
+    pub fn calls(run: &str, call_id: &str) -> WorklogBody {
+        WorklogBody::AssistantMessage {
+            run_id: run.into(),
+            turn: 1,
+            assistant: String::new(),
+            tool_calls: vec![ActionEntry {
+                call_id: call_id.into(),
+                tool: "try_analyze_user_intent".into(),
+                args: json!({ "request": "plan the trip" }),
+                effect: "unknown".into(),
+                intent: None,
+            }],
+        }
+    }
+    pub fn result(run: &str, call_id: &str, status: &str, text: &str) -> WorklogBody {
+        WorklogBody::ActionResult {
+            run_id: run.into(),
+            turn: 1,
+            call_id: call_id.into(),
+            status: status.into(),
+            result: text.into(),
+            meta: ResultMeta::default(),
+        }
+    }
+    pub fn outcome(run: &str, kind: &str, next: Option<&str>, report: Option<&str>, call_id: Option<&str>) -> WorklogBody {
+        WorklogBody::Outcome {
+            run_id: run.into(),
+            turn: 1,
+            kind: kind.into(),
+            next_behavior: next.map(str::to_string),
+            report: report.map(str::to_string),
+            error: None,
+            call_id: call_id.map(str::to_string),
+        }
+    }
+    pub const REPAIR: &str = "Your reply does not meet the required format: invalid JSON.\nThe schema: {}";
+
+    /// The session history rebuilt from `entries` (native shape).
+    pub async fn rebuilt(env: &Env, entries: Vec<WorklogBody>) -> Vec<buckyos_api::AiMessage> {
+        use libopendan::runner::history::build_history_for;
+        let sd = env.create_work(work_spec("x")).await;
+        let lease = match sd.acquire(holder("w")).unwrap() {
+            Acquire::Acquired(l) => l,
+            _ => panic!(),
+        };
+        let mut s = sd.load(&lease).unwrap();
+        s.append_worklog(&lease, entries).unwrap();
+        s.commit_state(&lease).unwrap();
+        build_history_for(&mut s, &lease, None, HistoryShape::Native, 1_000_000, false)
+            .await
+            .unwrap()
+            .messages
+    }
+}
+
+/// A sub context a tool call ran is, to its caller, that call and its
+/// result: no placeholder, no outcome lines, no hand-over (tool-triggered
+/// sub call TODO V3).
+#[tokio::test]
+async fn a_tool_triggered_sub_call_rebuilds_as_one_call_and_its_result() {
+    use buckyos_api::{AiContent, AiRole};
+    use wl::*;
+    let env = Env::new();
+    let messages = rebuilt(
+        &env,
+        vec![
+            user("r1", "plan my trip"),
+            calls("r1", "f1"),
+            result("r1", "f1", "ok", "This call runs as sub context `analyze_intent`, from here on; its instructions follow."),
+            outcome("r1", "suspended", Some("analyze_intent"), None, Some("f1")),
+            user("r2", "<intent_analysis>…</intent_analysis>\n<sub_task mode=\"fork\">plan the trip</sub_task>"),
+            said("r2", "CHILD-ONLY"),
+            outcome("r2", "process_done", None, Some("RESULT"), Some("f1")),
+            result("r1", "f1", "ok", "RESULT\n<clarifications>\n</clarifications>"),
+            said("r1", "the reply"),
+        ],
+    )
+    .await;
+    let at = messages.iter().position(|m| m.role == AiRole::Assistant).unwrap();
+    let roles: Vec<AiRole> = messages[at..].iter().map(|m| m.role.clone()).collect();
+    assert_eq!(roles, vec![AiRole::Assistant, AiRole::Tool, AiRole::Assistant], "{messages:?}");
+    let AiContent::ToolResult { call_id, content, is_error } = &messages[at + 1].content[0] else {
+        panic!("{messages:?}");
+    };
+    assert_eq!((call_id.as_str(), *is_error), ("f1", false));
+    assert!(content[0].text_str().unwrap().starts_with("RESULT\n<clarifications>"));
+    assert_eq!(messages[at + 2].text_content(), "the reply");
+    let all: String = messages.iter().map(|m| m.text_content()).collect::<Vec<_>>().join("\n");
+    for gone in ["[outcome", "runs as sub context", "CHILD-ONLY"] {
+        assert!(!all.contains(gone), "{gone}:\n{all}");
+    }
+}
+
+/// A reply a hand-over dropped (never delivered) and replies that failed
+/// their format check do not come back in later runs; a stored record
+/// without `call_id` keeps its outcome lines (tool-triggered sub call TODO
+/// V7, V8, §7 Q1).
+#[tokio::test]
+async fn dropped_and_rejected_replies_stay_out_of_the_rebuilt_history() {
+    use wl::*;
+    let env = Env::new();
+    let mut failed = outcome("r3", "error", None, None, None);
+    if let WorklogBody::Outcome { error, .. } = &mut failed {
+        *error = Some("output_format: invalid JSON".into());
+    }
+    let messages = rebuilt(
+        &env,
+        vec![
+            user("r1", "plan my trip"),
+            calls("r1", "f1"),
+            result("r1", "f1", "ok", "Sub context `analyze_intent` is registered."),
+            said("r1", "PHANTOM reply"),
+            outcome("r1", "suspended", Some("analyze_intent"), None, None),
+            user("r2", "<sub_task mode=\"fork\">plan the trip</sub_task>"),
+            said("r2", "CHILD-ONLY"),
+            outcome("r2", "process_done", None, Some("RESULT"), None),
+            user("r1", "<context_switch to=\"chat_route\"/>\n<process_result behavior=\"analyze_intent\" status=\"ok\" call_id=\"f1\">RESULT</process_result>"),
+            said("r1", "BAD-1 reply"),
+            user("r1", REPAIR),
+            said("r1", "GOOD reply"),
+            user("r3", "and the hotel?"),
+            said("r3", "BAD-2 reply"),
+            user("r3", REPAIR),
+            said("r3", "BAD-3 reply"),
+            failed,
+        ],
+    )
+    .await;
+    let all: String = messages.iter().map(|m| m.text_content()).collect::<Vec<_>>().join("\n---\n");
+    for gone in ["PHANTOM", "BAD-1", "BAD-2", "does not meet", "CHILD-ONLY"] {
+        assert!(!all.contains(gone), "{gone}:\n{all}");
+    }
+    for kept in ["GOOD reply", "BAD-3 reply", "[outcome error: output_format: invalid JSON]", "[outcome suspended → analyze_intent]"] {
+        assert!(all.contains(kept), "{kept}:\n{all}");
+    }
+    assert_eq!(all.matches("RESULT").count(), 1, "{all}");
 }
 
 async fn kmsg_rules(client: Arc<buckyos_api::msg_queue::MsgQueueClient>) {

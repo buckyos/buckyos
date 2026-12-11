@@ -25,10 +25,10 @@ pub use behavior_loop::{
     StepDecision, StepMeta, StepRecord, StepRenderer,
 };
 pub use context_derive::{
-    derive_child, fork_snapshot, DeriveError, DerivedContext, ForkOptions, ForkPoint,
-    InheritBoundary, InheritHistory,
+    derive_child, fork_snapshot, replace_tool_result, DeriveError, DerivedContext, ForkOptions,
+    ForkPoint, InheritBoundary, InheritHistory,
 };
-pub use context_loop::LLMContext;
+pub use context_loop::{is_repair_message, LLMContext};
 pub use context_window::ContextLimits;
 pub use deps::{
     AllowAllPolicy, ByteHeuristicTokenizer, CancelCause, CheckpointHook, Injection,

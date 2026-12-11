@@ -223,7 +223,7 @@
           "type": "object"
         },
         {
-          "description": "A tool call / behavior action (`call_behavior` or a behavior's named function): the call returned at once, the session handed over when the caller's run segment ended; the result returns as `process_result` (naming `call_id`) in the caller's hand-over batch.",
+          "description": "A tool call / behavior action (`call_behavior` or a behavior's named function): the call returned a placeholder at once, the session handed over right after the call's batch. In a function call history the result replaces that placeholder, as the result of the call; otherwise it returns as `process_result` (naming `call_id`) in the caller's hand-over batch.",
           "properties": {
             "call_id": {
               "type": "string"
@@ -3051,7 +3051,7 @@
     },
     "result": true,
     "resume_run": {
-      "description": "A run a pause stopped inside its Turn goes on from its checkpoint (set by `resume`, cleared when it runs again).",
+      "description": "A run a pause stopped inside its Turn goes on from its checkpoint (set by `resume`, and by the return of a sub context whose result became the result of the tool call that ran it; cleared when it runs again).",
       "type": "boolean"
     },
     "retry": {

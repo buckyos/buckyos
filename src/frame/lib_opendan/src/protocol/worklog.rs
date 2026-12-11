@@ -250,6 +250,11 @@ pub enum WorklogBody {
         /// outcome so it can tell the user what happened.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// `suspended`, `process_done`, `process_ended` of a sub context a
+        /// tool call ran: that call. The call's result says what came of it,
+        /// so a rebuilt history shows no outcome line for these.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
     },
     /// The session closed a logical Turn.
     TurnEnded {

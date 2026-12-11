@@ -509,6 +509,28 @@ fn submission_text(cfg: &SessionConfig, state: &SessionState, submission: &Value
     agent_tool::text_budget::clip_to_default_budget(&submission.to_string(), more.as_deref()).0
 }
 
+/// A returned sub context's result as the result of the tool call that ran
+/// it (xAgent §3.6, T4): what `<process_result>` would carry — a status
+/// other than `ok` on a first line — and the questions it asked with their
+/// answers after it. `true`: the call failed.
+pub(super) fn call_result_text(cfg: &SessionConfig, state: &SessionState, r: &Value) -> (String, bool) {
+    let status = r.get("status").and_then(Value::as_str).unwrap_or("ok");
+    let mut text = match status {
+        "ok" => String::new(),
+        s => format!("status: {s}\n"),
+    };
+    match r.get("submission") {
+        Some(v) => text.push_str(&submission_text(cfg, state, v)),
+        None => text.push_str(r.get("result").and_then(Value::as_str).unwrap_or_default()),
+    }
+    let asks = clarifications_text(r.get("asks"));
+    if !asks.is_empty() {
+        text.push('\n');
+        text.push_str(asks.trim_end());
+    }
+    (text, status == "failed")
+}
+
 /// The per-batch material of the built-in templates, block by block (each
 /// is empty or ends with a newline). A custom template may reuse them.
 struct Blocks {

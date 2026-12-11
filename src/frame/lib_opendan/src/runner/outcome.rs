@@ -20,8 +20,8 @@ use super::flush::{run_history_entries, FlushMarks};
 use super::history::{maybe_compact, HistoryLine};
 use super::inputs::side_effects_from_worklog;
 use super::live::{
-    callers, ended_call_outcomes, live_from_frame, remove_if_safe, suspend_run, unwind_calls,
-    PROCESS_ENDED,
+    answer_call, callers, ended_call_outcomes, ended_call_result, live_from_frame, remove_if_safe,
+    suspend_run, unwind_calls, CALL_ENDED_WITH_TURN, PROCESS_ENDED,
 };
 use super::shared::{commit_and_report, report, ClosedTurn, LiveCtx, Shared};
 
@@ -34,6 +34,21 @@ pub(super) const PAUSE_REASON: &str = "session paused";
 pub(super) const MESSAGE_REASON: &str = "a message arrived";
 /// A Work past its lifetime wraps up (`policy.max_life_secs`).
 pub(super) const LIFETIME_REASON: &str = "session lifetime reached";
+/// A call of the last batch asked for a sub context: the run stops at the
+/// inference boundary after that batch and the session hands over to it
+/// (xAgent §3.6).
+pub(super) const SUB_CALL_REASON: &str = "a sub context was called";
+
+/// Hand over to the sub context a call of the run asked for.
+fn call_sub_context(call: ChildCall, usage: Option<AiUsage>) -> Next {
+    Next {
+        kind: FinishKind::Switch,
+        next_behavior: Some(call.behavior.clone()),
+        call: Some(call),
+        usage,
+        ..Default::default()
+    }
+}
 
 /// A yield waits for the sub sessions the session must hear from; with
 /// none, a progress report alone does not finish the session.
@@ -186,6 +201,34 @@ struct StructuredReply {
     reply: String,
     topic: Option<Topic>,
     artifacts: Vec<String>,
+}
+
+/// What a returning sub context hands back to its caller (`process_result`).
+fn returned_result(
+    next: &Next,
+    snapshot: &LLMContextSnapshot,
+    child_behavior: Option<String>,
+    call: Option<&ChildCall>,
+) -> Value {
+    let mut result = json!({
+        "behavior": child_behavior.unwrap_or_default(),
+        "result": next.answer.clone().unwrap_or_default(),
+        "status": next.child_status.clone().unwrap_or_else(|| "ok".into()),
+        // Keep action / step ids unique after the return.
+        "next_action_id": snapshot.state.next_action_id,
+        "next_step_index": snapshot.state.next_step_index,
+    });
+    if let Some(report) = &next.report {
+        result["submission"] = serde_json::to_value(report).unwrap_or(Value::Null);
+    }
+    if let Some((field, asked)) = next.asks.as_ref().filter(|(_, a)| !a.is_empty()) {
+        result["asks"] = json!({ "element": field, "items": asked });
+    }
+    // A tool trigger names its call.
+    if let Some(call_id) = call.and_then(ChildCall::tool_call_id) {
+        result["call_id"] = json!(call_id);
+    }
+    result
 }
 
 /// Most tags a topic keeps (MEM §1120: a title and a few tags).
@@ -750,25 +793,21 @@ async fn interpret_outcome(
             next.usage = Some(usage);
             next.reply_error = reply_error;
             next.asks = asks;
-            if is_ui_reply(&cfg, &snapshot, site.child) {
-                apply_ui_reply(sh, &lc.run, &cfg, &mut next, &output).await;
-            }
-            let yielded = behavior_result.as_ref().and_then(|b| b.decision())
-                == Some(llm_context::StepDecision::Yield);
-            settle_yield(sh, &mut next, &site, yielded).await?;
-            hold_for_children(sh, &mut next).await?;
             if let Some(call) = lc.run.sub_call() {
-                // A sub context a call of this run asked for: the session
-                // hands over to it now; its result comes back as input.
-                let usage = next.usage.take();
-                next = Next {
-                    kind: FinishKind::Switch,
-                    next_behavior: Some(call.behavior.clone()),
-                    call: Some(call),
-                    usage,
-                    ..Default::default()
-                };
+                // A sub context a call of this run asked for, reached by a
+                // reply (an executor without the checkpoint hook, which
+                // stops the run right after the call's batch): the session
+                // hands over to it now. The reply is never delivered, and
+                // nothing of it (artifacts, topic) is kept.
+                next = call_sub_context(call, next.usage.take());
             } else {
+                if is_ui_reply(&cfg, &snapshot, site.child) {
+                    apply_ui_reply(sh, &lc.run, &cfg, &mut next, &output).await;
+                }
+                let yielded = behavior_result.as_ref().and_then(|b| b.decision())
+                    == Some(llm_context::StepDecision::Yield);
+                settle_yield(sh, &mut next, &site, yielded).await?;
+                hold_for_children(sh, &mut next).await?;
                 keep_while_running(sh, lc, &cfg, site.child, &mut next, yielded).await;
             }
             status = match next.kind {
@@ -922,6 +961,11 @@ async fn interpret_outcome(
                 next.turn_end = Some(TurnStatus::Stopped);
                 next.error = Some(json!({ "kind": "stopped", "message": reason, "recoverable": false }));
                 status = RunStatus::Interrupted;
+            } else if let Some(call) = lc.run.sub_call().filter(|_| reason == SUB_CALL_REASON) {
+                // Stopped right after the batch whose call asked for a sub
+                // context: hand over to it, without another inference.
+                next = call_sub_context(call, Some(usage.clone()));
+                status = RunStatus::Paused;
             } else if reason == MESSAGE_REASON || reopened {
                 next.kind = FinishKind::Message;
                 status = RunStatus::Paused;
@@ -975,6 +1019,15 @@ async fn interpret_outcome(
         lc.run.checkpoint_with_results(&snapshot, None)?;
         super::rounds::flush_counts(sh, &lc.run, &lc.rounds).await?;
         crate::fault::point("report:after_paired_checkpoint");
+    }
+    // A call whose sub context never started ends with the run (stopped or
+    // out of budget at the boundary after its batch): its placeholder says
+    // there is no result.
+    if next.run_ended {
+        if let Some(call_id) = lc.run.sub_call().as_ref().and_then(ChildCall::tool_call_id) {
+            let content = vec![buckyos_api::AiToolResultContent::text(CALL_ENDED_WITH_TURN)];
+            let _ = llm_context::replace_tool_result(&mut snapshot, call_id, content, true);
+        }
     }
     // 1. results and snapshot first. A run that ends records the decision in
     //    the same run.json write.
@@ -1054,6 +1107,7 @@ pub(super) async fn commit_kept(
             next_behavior: None,
             report: next.answer.clone(),
             error: next.error.as_ref().and_then(error_line),
+            call_id: None,
         });
         if let Some(l) = s.state.live_run.as_mut() {
             marks.apply(l);
@@ -1456,6 +1510,26 @@ async fn commit_run_end(
     // return (only the outermost caller's context goes on).
     let ends_calls = !next.finished && next.kind != FinishKind::ProcessDone && next.turn_end.is_some();
     let callers = if ends_calls { callers(&s.state) } else { Vec::new() };
+    // A sub context that returns: the caller waiting for it, and what it
+    // hands back.
+    let child_behavior = s.state.current_behavior.clone();
+    let returning = s
+        .state
+        .process_stack
+        .last()
+        .filter(|f| next.kind == FinishKind::ProcessDone && f.role == FrameRole::Caller)
+        .cloned();
+    let returned = returning
+        .as_ref()
+        .map(|f| returned_result(next, snapshot, child_behavior.clone(), f.call.as_ref()));
+    // The tool call that ran this run, when it is a sub context that
+    // returns or ends with its Turn.
+    let call_id = returning
+        .as_ref()
+        .or(callers.first())
+        .and_then(|f| f.call.as_ref())
+        .and_then(ChildCall::tool_call_id)
+        .map(str::to_string);
     // Flush the run's unwritten history into the worklog.
     bodies.push(WorklogBody::Outcome {
         run_id: run_id.clone(),
@@ -1478,8 +1552,28 @@ async fn commit_run_end(
                 .map(|a| a.chars().take(2000).collect())
         },
         error: next.error.as_ref().and_then(error_line),
+        call_id: call_id.clone(),
     });
     bodies.extend(ended_call_outcomes(&callers, turn, next.error.as_ref().and_then(error_line)));
+    // The call a Turn's end leaves without a result gets one (#828).
+    bodies.extend(ended_call_result(&callers, turn));
+    // A sub context a tool call ran answers that call: its result replaces
+    // the placeholder in the caller's history (xAgent §3.6).
+    let mut answered = false;
+    if let (Some(f), Some(r), Some(call_id)) = (&returning, &returned, &call_id) {
+        let (text, is_error) = super::assembler::call_result_text(&s.config, &s.state, r);
+        if answer_call(sh, &f.run_id, call_id, &text, is_error)? {
+            answered = true;
+            bodies.push(WorklogBody::ActionResult {
+                run_id: f.run_id.clone(),
+                turn,
+                call_id: call_id.clone(),
+                status: if is_error { "error" } else { "ok" }.into(),
+                result: text,
+                meta: ResultMeta::default(),
+            });
+        }
+    }
     if let Some(status) = turn_closed {
         bodies.push(WorklogBody::TurnEnded {
             run_id: run_id.clone(),
@@ -1491,7 +1585,6 @@ async fn commit_run_end(
     s.append_worklog(&sh.lease, bodies)?;
     crate::fault::point("finish_run:after_flush");
     let prev = s.state.last_run.clone();
-    let child_behavior = s.state.current_behavior.clone();
     s.state.live_run = None;
     s.state.last_run = Some(run_id.clone());
     s.state.one_line_status = one_line(next);
@@ -1541,40 +1634,25 @@ async fn commit_run_end(
     }
     if next.kind == FinishKind::ProcessDone {
         // A sub context ended: its caller becomes live again in this same
-        // commit (same Turn), with the child's result rendered into the
-        // caller's hand-over batch.
+        // commit (same Turn). A tool call's sub context answered that call
+        // above: the caller goes on from that result. Otherwise the result
+        // is rendered into the caller's hand-over batch.
         if let Some(f) = s
             .state
             .process_stack
             .pop_if(|f| f.role == FrameRole::Caller)
         {
             let entry = f.entry.clone();
-            let trigger = f.call.as_ref().map(|c| c.trigger.clone());
             s.state.live_run = Some(live_from_frame(f));
             let named = Some(entry.clone()).filter(|e| !e.is_empty());
             s.state.process_entry = named.clone();
             s.state.current_behavior = named;
-            let mut result = json!({
-                "behavior": child_behavior.unwrap_or_default(),
-                "result": next.answer.clone().unwrap_or_default(),
-                "status": next.child_status.clone().unwrap_or_else(|| "ok".into()),
-                // Keep action / step ids unique after the return.
-                "next_action_id": snapshot.state.next_action_id,
-                "next_step_index": snapshot.state.next_step_index,
-            });
-            if let Some(report) = &next.report {
-                result["submission"] = serde_json::to_value(report).unwrap_or(Value::Null);
+            if answered {
+                s.state.resume_run = true;
+            } else {
+                s.state.internal_continuation = Some(entry);
+                s.state.process_result = returned;
             }
-            if let Some((field, asked)) = next.asks.as_ref().filter(|(_, a)| !a.is_empty()) {
-                result["asks"] = json!({ "element": field, "items": asked });
-            }
-            // Whatever triggered it, the result reaches the caller as its
-            // hand-over batch (a tool trigger names its call).
-            if let Some(CallTrigger::Tool { call_id, .. }) = trigger {
-                result["call_id"] = json!(call_id);
-            }
-            s.state.internal_continuation = Some(entry);
-            s.state.process_result = Some(result);
         }
     }
     // Background tasks the run started and that are still running (their

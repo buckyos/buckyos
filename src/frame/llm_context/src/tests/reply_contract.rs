@@ -73,6 +73,9 @@ async fn a_mismatch_is_repaired_once() {
     let repair = last_text(&seen[1]);
     assert!(repair.contains("missing required field `reply`"), "{repair}");
     assert!(repair.contains("JSON Schema"), "{repair}");
+    // The host recognizes the correction (a rebuilt history leaves the pair out).
+    assert!(crate::is_repair_message(&repair), "{repair}");
+    assert!(!crate::is_repair_message(r#"{"reply": "hi"}"#));
     assert_eq!(seen[1][seen[1].len() - 2].role, AiRole::Assistant);
     let state = ctx.snapshot().state;
     assert_eq!(state.output_repairs, 0, "the next reply has its own repair");
