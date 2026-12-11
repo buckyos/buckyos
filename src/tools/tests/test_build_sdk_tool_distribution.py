@@ -64,7 +64,7 @@ class PackageFileManifestTests(unittest.TestCase):
             ["LICENSE", "README.md", "cli/main.ts"],
         )
 
-    def _test_build_does_not_modify_committed_launchers(self, *, windows: bool) -> None:
+    def _test_build_does_not_modify_committed_launchers(self, *, windows: bool, posix_allows: str = "HOME,BUCKYOS_ROOT,BUCKYOS_EXTTOOL_DIR") -> None:
         with tempfile.TemporaryDirectory() as temporary:
             temporary_root = Path(temporary)
             package_root = temporary_root / "package"
@@ -77,6 +77,7 @@ class PackageFileManifestTests(unittest.TestCase):
                 "cli/main.ts": "export {};",
                 "cli/system_bootstrap.ts": "export {};",
                 "cli/system_launcher.ts": "export {};",
+                "cli/runtime/host.ts": "export const TOOL_ENVIRONMENT_NAMES = [\n  'HOME',\n  'BUCKYOS_ROOT',\n  // a comment\n  'BUCKYOS_EXTTOOL_DIR',\n] as const\n",
                 "package.json": json.dumps({"name": "buckyos", "version": "1.2.3"}),
             }
             for relative, content in package_files.items():
@@ -122,8 +123,10 @@ class PackageFileManifestTests(unittest.TestCase):
             bin_dir.mkdir(parents=True)
             posix_launcher = bin_dir / "buckyos"
             windows_launcher = bin_dir / "buckyos.cmd"
-            posix_launcher.write_bytes(b"committed posix launcher")
-            windows_launcher.write_bytes(b"committed windows launcher")
+            posix_text = f'#!/bin/sh\nexec "$DENO" run --no-prompt --allow-env="{posix_allows}" "$TOOL/cli/system_bootstrap.ts" "$@"\n'.encode()
+            windows_text = b'@echo off\r\n"%DENO%" run --no-prompt --allow-env="HOME,BUCKYOS_ROOT,BUCKYOS_EXTTOOL_DIR" "%TOOL%\\cli\\system_bootstrap.ts" %*\r\n'
+            posix_launcher.write_bytes(posix_text)
+            windows_launcher.write_bytes(windows_text)
 
             args = SimpleNamespace(
                 artifact=artifact,
@@ -137,8 +140,8 @@ class PackageFileManifestTests(unittest.TestCase):
             with mock.patch.object(MODULE, "verify_artifacts"):
                 MODULE.build(args)
 
-            self.assertEqual(posix_launcher.read_bytes(), b"committed posix launcher")
-            self.assertEqual(windows_launcher.read_bytes(), b"committed windows launcher")
+            self.assertEqual(posix_launcher.read_bytes(), posix_text)
+            self.assertEqual(windows_launcher.read_bytes(), windows_text)
             self.assertTrue((rootfs / "libexec" / "buckyos-tool" / "distribution.json").is_file())
             runtime_name = "deno.exe" if windows else "deno"
             runtime_path = rootfs / "libexec" / "buckyos-tool" / "runtime" / runtime_name
@@ -151,6 +154,21 @@ class PackageFileManifestTests(unittest.TestCase):
 
     def test_posix_build_does_not_modify_committed_launchers(self) -> None:
         self._test_build_does_not_modify_committed_launchers(windows=False)
+
+    def test_a_name_the_tool_reads_and_a_launcher_does_not_allow_stops_the_build(self) -> None:
+        # Deno would stop every command of the tool (NotCapable) at the first read of that name.
+        with self.assertRaisesRegex(ValueError, r"bin/buckyos does not allow BUCKYOS_EXTTOOL_DIR\. Add them"):
+            self._test_build_does_not_modify_committed_launchers(windows=False, posix_allows="HOME,BUCKYOS_ROOT")
+
+    def test_the_committed_launchers_allow_what_the_tool_reads(self) -> None:
+        websdk_host = Path(__file__).resolve().parents[4] / "buckyos-websdk" / "cli" / "runtime" / "host.ts"
+        if not websdk_host.is_file():
+            self.skipTest("no buckyos-websdk checkout next to this repository")
+        with tempfile.TemporaryDirectory() as temporary:
+            staging = Path(temporary)
+            (staging / "cli" / "runtime").mkdir(parents=True)
+            (staging / "cli" / "runtime" / "host.ts").write_text(websdk_host.read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(MODULE.launcher_environment_gaps(staging, SCRIPT_PATH.parents[1] / "rootfs"), [])
 
     @unittest.skipIf(os.name == "nt", "directory symlinks can require privileges on Windows")
     def test_posix_build_with_symlinked_temp_directory(self) -> None:
