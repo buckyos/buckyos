@@ -43,11 +43,13 @@ export async function droppedUploads(data: DataTransfer): Promise<LocalUpload[]>
   if (entries.length === 0) return selectedUploads([...data.files])
   const result: LocalUpload[] = []
   for (const item of entries) {
-    if (item.entry) {
+    // A file comes from getAsFile(): WebKit's entry for image data with no file on disk (a dragged screenshot or
+    // page image) fails with "Path does not exist". Only a folder needs its entry.
+    if (item.file && !item.entry?.isDirectory) result.push({ kind: 'file', file: item.file })
+    else if (item.entry) {
       const node = await readEntry(item.entry)
       result.push(node.kind === 'file' ? node : { kind: 'tree', tree: node })
-    } else if (item.file) result.push({ kind: 'file', file: item.file })
-    else throw new Error('This browser could not enumerate a dropped entry; choose the folder again')
+    } else throw new Error('This browser could not enumerate a dropped entry; choose the folder again')
   }
   return result
 }

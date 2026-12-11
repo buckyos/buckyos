@@ -101,14 +101,20 @@ export async function extractTransferFiles(
         return []
       }
 
+      // Both are read before any await: the DataTransfer is emptied once the event is over.
       const entry = (item as DataTransferItemWithEntry).webkitGetAsEntry?.()
+      const file = item.getAsFile()
 
-      if (entry) {
+      // Only a folder needs its entry. A file comes from getAsFile(): image data on the clipboard (a screenshot,
+      // an image copied from a page) has no file on disk, and WebKit's entry for it fails with
+      // "image.png: Path does not exist".
+      if (entry?.isDirectory) {
         return [await collectEntry(entry)]
       }
-
-      const file = item.getAsFile()
-      return file ? [{ file }] : []
+      if (file) {
+        return [{ file }]
+      }
+      return entry ? [await collectEntry(entry)] : []
     }),
   )
 
