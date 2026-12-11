@@ -10,6 +10,7 @@ import type { AclEntry, AclEntryList, AclGroup, AclMember, ShareEntry } from '..
 import { useAiwsText } from '../../useAiwsText'
 import { useShell } from '../shell/shellContext'
 import { useAcl } from './aclData'
+import { Sheet } from './CapabilityEditor'
 import { MemberIcon, SubjectIcon } from './icons'
 import { useLabels, type Labels } from './labels'
 import { sortEntries } from './logic'
@@ -60,7 +61,7 @@ export function GroupList({ data, selected, onSelect }: { data: GroupsData; sele
         <button type="button" data-testid="aiws-perm-group-new" onClick={() => setCreating(true)}><Plus size={16} aria-hidden="true" />{t('aiworkspace.perm.group.new')}</button>
       </div>
       {creating && <GroupForm onDone={(id) => { setCreating(false); if (id) onSelect(`@${id}`) }} />}
-      {data.groups.length === 0 && !creating && <div className="aiws-muted">{t('aiworkspace.perm.group.none')}</div>}
+      {data.groups.length === 0 && <div className="aiws-muted">{t('aiworkspace.perm.group.none')}</div>}
       {data.groups.map((g) => (
         <div key={g.subject} className={`aiws-perm-group-row${selected === g.subject ? ' is-selected' : ''}`} data-testid="aiws-perm-group" data-subject={g.subject}>
           <button type="button" className="aiws-perm-group-main" aria-current={selected === g.subject ? 'true' : undefined} onClick={() => onSelect(g.subject)}>
@@ -78,7 +79,8 @@ export function GroupList({ data, selected, onSelect }: { data: GroupsData; sele
   )
 }
 
-/** A new group (`group` absent) or a group's title and description. Answers the id saved, or null when cancelled. */
+/** A new group (`group` absent) or a group's title and description, in a dialog (a sheet on a phone). Answers the id
+ * saved, or null when cancelled. */
 function GroupForm({ group, onDone }: { group?: AclGroup; onDone: (id: string | null) => void }) {
   const { t } = useAiwsText()
   const { api, online } = useAcl()
@@ -97,25 +99,57 @@ function GroupForm({ group, onDone }: { group?: AclGroup; onDone: (id: string | 
     } catch (error) { setFailure(t('aiworkspace.perm.group.saveFailed', { error: describeError(error) })) } finally { setBusy(false) }
   }
   return (
-    <form className="aiws-perm-form aiws-perm-group-form" data-testid="aiws-perm-group-form" onSubmit={(event) => { event.preventDefault(); if (idOk && online && !busy) void save() }}>
-      {!group && (
-        <label className="aiws-perm-field"><span>{t('aiworkspace.perm.group.id')}</span>
-          <input data-testid="aiws-perm-group-id" value={id} placeholder="teachers" spellCheck={false} autoCapitalize="off" onChange={(event) => setId(event.target.value.trim())} aria-invalid={id && !idOk ? true : undefined} />
-          <span className="aiws-muted">{id && !idOk ? <span className="aiws-perm-invalid">{t('aiworkspace.perm.group.idInvalid')}</span> : t('aiworkspace.perm.group.idHint')}</span>
+    <Sheet label={group ? t('aiworkspace.perm.group.edit') : t('aiworkspace.perm.group.new')} testId="aiws-perm-group-form" onClose={() => onDone(null)}>
+      <form className="aiws-perm-form" onSubmit={(event) => { event.preventDefault(); if (idOk && online && !busy) void save() }}>
+        {!group && (
+          <label className="aiws-perm-field"><span>{t('aiworkspace.perm.group.id')}</span>
+            <input data-testid="aiws-perm-group-id" autoFocus value={id} placeholder="teachers" spellCheck={false} autoCapitalize="off" onChange={(event) => setId(event.target.value.trim())} aria-invalid={id && !idOk ? true : undefined} />
+            <span className="aiws-muted">{id && !idOk ? <span className="aiws-perm-invalid">{t('aiworkspace.perm.group.idInvalid')}</span> : t('aiworkspace.perm.group.idHint')}</span>
+          </label>
+        )}
+        <label className="aiws-perm-field"><span>{t('aiworkspace.perm.group.title')}</span>
+          <input data-testid="aiws-perm-group-title" autoFocus={Boolean(group)} value={title} maxLength={128} onChange={(event) => setTitle(event.target.value)} />
         </label>
-      )}
-      <label className="aiws-perm-field"><span>{t('aiworkspace.perm.group.title')}</span>
-        <input data-testid="aiws-perm-group-title" value={title} maxLength={128} onChange={(event) => setTitle(event.target.value)} />
-      </label>
-      <label className="aiws-perm-field"><span>{t('aiworkspace.perm.group.description')}</span>
-        <textarea data-testid="aiws-perm-group-description" value={description} maxLength={2000} rows={2} onChange={(event) => setDescription(event.target.value)} />
-      </label>
-      {failure && <div className="aiws-error" role="alert">{failure}</div>}
-      <div className="aiws-dialog-actions">
-        <button type="button" onClick={() => onDone(null)}>{t('aiworkspace.common.cancel')}</button>
-        <button type="submit" className="is-primary" data-testid="aiws-perm-group-save" disabled={!idOk || !online || busy}>{group ? t('aiworkspace.common.save') : t('aiworkspace.perm.group.create')}</button>
+        <label className="aiws-perm-field"><span>{t('aiworkspace.perm.group.description')}</span>
+          <textarea data-testid="aiws-perm-group-description" value={description} maxLength={2000} rows={2} onChange={(event) => setDescription(event.target.value)} />
+        </label>
+        {failure && <div className="aiws-error" role="alert">{failure}</div>}
+        <div className="aiws-dialog-actions">
+          <button type="button" onClick={() => onDone(null)}>{t('aiworkspace.common.cancel')}</button>
+          <button type="submit" className="is-primary" data-testid="aiws-perm-group-save" disabled={!idOk || !online || busy}>{group ? t('aiworkspace.common.save') : t('aiworkspace.perm.group.create')}</button>
+        </div>
+      </form>
+    </Sheet>
+  )
+}
+
+/** "Delete the group?", in a dialog (a sheet on a phone): what goes with it. A failure stays in the dialog. Cancel has
+ * the focus. */
+function GroupDelete({ group, rules, onClose, onDeleted }: { group: AclGroup; rules: number; onClose: () => void; onDeleted: () => void }) {
+  const { t } = useAiwsText()
+  const { api, online } = useAcl()
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const remove = async () => {
+    setBusy(true)
+    setFailure(null)
+    try {
+      await api.deleteGroup(group.group_id)
+      onDeleted()
+    } catch (error) { setFailure(t('aiworkspace.perm.group.deleteFailed', { error: describeError(error) })) } finally { setBusy(false) }
+  }
+  return (
+    <Sheet label={t('aiworkspace.perm.group.deleteTitle')} testId="aiws-perm-group-delete-confirm" onClose={onClose}>
+      <div className="aiws-perm-form">
+        <p>{t('aiworkspace.perm.group.deleteConfirm', { name: group.title || group.group_id, rules, members: group.members?.length ?? 0 })}</p>
+        {!online && <div className="aiws-warning">{t('aiworkspace.perm.offline')}</div>}
+        {failure && <div className="aiws-error" role="alert" data-testid="aiws-perm-group-delete-error">{failure}</div>}
+        <div className="aiws-dialog-actions">
+          <button type="button" autoFocus onClick={onClose}>{t('aiworkspace.common.cancel')}</button>
+          <button type="button" className="is-danger" data-testid="aiws-perm-group-delete-yes" disabled={!online || busy} onClick={() => { void remove() }}>{t('aiworkspace.common.delete')}</button>
+        </div>
       </div>
-    </form>
+    </Sheet>
   )
 }
 
@@ -210,22 +244,14 @@ export function GroupDetail({ subject, data, onDeleted }: { subject: string; dat
         <h3>{labels.subject(subject)}</h3>
         <code className="aiws-muted">{subject}</code>
         <span className="aiws-grow" />
-        {group && !ownerOnly && !editing && <button type="button" data-testid="aiws-perm-group-edit" onClick={() => setEditing(true)}>{t('aiworkspace.common.edit')}</button>}
+        {group && !ownerOnly && <button type="button" data-testid="aiws-perm-group-edit" onClick={() => setEditing(true)}>{t('aiworkspace.common.edit')}</button>}
         {group && !ownerOnly && <button type="button" data-testid="aiws-perm-group-delete" disabled={!online} onClick={() => setConfirmDelete(true)}><Trash2 size={16} aria-hidden="true" />{t('aiworkspace.common.delete')}</button>}
       </div>
-      {fixed ? <p className="aiws-muted">{t(`aiworkspace.perm.fixedDesc.${subject.slice(1)}`)} {t('aiworkspace.perm.fixedStays')}</p> : group?.description && !editing && <p className="aiws-muted">{group.description}</p>}
+      {fixed ? <p className="aiws-muted">{t(`aiworkspace.perm.fixedDesc.${subject.slice(1)}`)} {t('aiworkspace.perm.fixedStays')}</p> : group?.description && <p className="aiws-muted">{group.description}</p>}
       {subject === GUEST && !data.all.anonymous && <div className="aiws-warning">{t('aiworkspace.perm.guestInactiveLong')}</div>}
       {ownerOnly && <div className="aiws-warning" data-testid="aiws-perm-group-owner-only">{t('aiworkspace.perm.group.ownerOnly')}</div>}
       {editing && group && <GroupForm group={group} onDone={() => setEditing(false)} />}
-      {confirmDelete && group && (
-        <div className="aiws-warning" data-testid="aiws-perm-group-delete-confirm">
-          {t('aiworkspace.perm.group.deleteConfirm', { name: group.title || group.group_id, rules: entries.length, members: group.members?.length ?? 0 })}
-          <div className="aiws-dialog-actions">
-            <button type="button" onClick={() => setConfirmDelete(false)}>{t('aiworkspace.common.cancel')}</button>
-            <button type="button" className="is-danger" data-testid="aiws-perm-group-delete-yes" disabled={!online} onClick={() => { void act(async () => { await api.deleteGroup(group.group_id); onDeleted() }, 'aiworkspace.perm.group.deleteFailed') }}>{t('aiworkspace.common.delete')}</button>
-          </div>
-        </div>
-      )}
+      {confirmDelete && group && <GroupDelete group={group} rules={entries.length} onClose={() => setConfirmDelete(false)} onDeleted={onDeleted} />}
       {failure && <div className="aiws-error" role="alert">{failure}</div>}
       {group && (
         <section className="aiws-perm-section" data-testid="aiws-perm-members">

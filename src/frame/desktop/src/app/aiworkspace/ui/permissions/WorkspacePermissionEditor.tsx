@@ -23,6 +23,12 @@ export interface WorkspacePermissionEditorProps {
 
 type Part = 'groups' | 'rules' | 'check' | 'audit'
 
+const NARROW_BELOW = 640
+/** Wide again only this much past the threshold: switching layouts changes the editor's height, which can bring or take
+ * away the scrollbar of the pane it scrolls in, and with it that much of the editor's width. Without the margin the two
+ * layouts take turns every frame. */
+const WIDE_MARGIN = 48
+
 /** Narrow: a phone, or a container below 640 px (the side panel, a drawer). */
 function useNarrow(): [RefObject<HTMLDivElement | null>, boolean] {
   const phone = usePhone()
@@ -31,7 +37,11 @@ function useNarrow(): [RefObject<HTMLDivElement | null>, boolean] {
   useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => setNarrow(el.clientWidth > 0 && el.clientWidth < 640))
+    const observer = new ResizeObserver(() => {
+      const width = el.clientWidth
+      if (width === 0) return
+      setNarrow((was) => width < (was ? NARROW_BELOW + WIDE_MARGIN : NARROW_BELOW))
+    })
     observer.observe(el)
     return () => observer.disconnect()
   }, [])

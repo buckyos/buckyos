@@ -83,6 +83,7 @@ export const en: Record<string, string> = {
   'aiworkspace.perm.guestEnable': 'Turn on anonymous access…',
 
   'aiworkspace.perm.group.new': 'New group',
+  'aiworkspace.perm.group.edit': 'Edit group',
   'aiworkspace.perm.group.none': 'No groups yet. Make one per role (for example teachers, students) and give it rules.',
   'aiworkspace.perm.group.pick': 'Choose a group to see its members and rules.',
   'aiworkspace.perm.group.id': 'ID',
@@ -92,6 +93,7 @@ export const en: Record<string, string> = {
   'aiworkspace.perm.group.description': 'Description',
   'aiworkspace.perm.group.create': 'Create group',
   'aiworkspace.perm.group.saveFailed': 'The group could not be saved: {{error}}',
+  'aiworkspace.perm.group.deleteTitle': 'Delete group',
   'aiworkspace.perm.group.deleteConfirm': 'Delete the group “{{name}}”? Its {{rules}} rules and {{members}} members go too, and share entries leading into it close.',
   'aiworkspace.perm.group.deleteFailed': 'The group could not be deleted: {{error}}',
   'aiworkspace.perm.group.gone': 'This group no longer exists.',
@@ -356,6 +358,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.perm.guestEnable': '打开匿名访问…',
 
   'aiworkspace.perm.group.new': '新建组',
+  'aiworkspace.perm.group.edit': '编辑组',
   'aiworkspace.perm.group.none': '还没有组。按角色建组（例如老师、学生），再给组设规则。',
   'aiworkspace.perm.group.pick': '选择一个组，查看它的成员和规则。',
   'aiworkspace.perm.group.id': 'ID',
@@ -365,6 +368,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.perm.group.description': '说明',
   'aiworkspace.perm.group.create': '创建组',
   'aiworkspace.perm.group.saveFailed': '组没有保存：{{error}}',
+  'aiworkspace.perm.group.deleteTitle': '删除组',
   'aiworkspace.perm.group.deleteConfirm': '删除组“{{name}}”？它的 {{rules}} 条规则和 {{members}} 个成员一并删除，通向它的分享入口会关闭。',
   'aiworkspace.perm.group.deleteFailed': '组没有删除：{{error}}',
   'aiworkspace.perm.group.gone': '这个组已不存在。',
