@@ -114,6 +114,8 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 
 待办、日历和地图有带版本的公开契约（`aiws/contracts/todo.json`、`calendar.json`、`map.json`），用和扩展控件 `component.json` 相同的形状声明属性、绑定、手势和给 Agent 看的说明。`control.describe` 返回这份契约，Agent 据此知道怎样使用控件。
 
+在地图空白处长按，或右键选择“在此添加地点”，就能给该位置命名。确认添加后，地图把名称和经纬度写入绑定的第一张地点表。如果当前只显示某一天，新地点会排在当天行程的末尾。
+
 ### 扩展控件
 
 开发者可以写自己的控件。一个源码目录就是一个控件，有三种：声明式（`declarative`，一份 JSON，宿主解释，不运行代码）、HTML（`html`，在查看者浏览器里运行的 HTML、CSS、JavaScript，通过宿主对象 `window.aiws` 读写数据）、组合（`composite`，只描述布局和槽位，子元素是真实的 Block）。`component.json` 声明控件的身份（作者 DID 加名字）、属性、命名绑定、事件、动作和依赖，`AGENT.md` 写给 Agent 看。

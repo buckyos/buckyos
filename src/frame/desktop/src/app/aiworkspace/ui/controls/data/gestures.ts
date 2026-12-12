@@ -6,7 +6,7 @@
 
 const MOUSE_SLOP = 4
 const TOUCH_SLOP = 8
-const LONG_PRESS_MS = 420
+export const LONG_PRESS_MS = 420
 const DOUBLE_MS = 320
 
 export interface Point { x: number; y: number }

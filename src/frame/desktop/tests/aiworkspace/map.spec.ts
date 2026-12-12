@@ -103,6 +103,16 @@ const pin = (page: Page, record: string) => page.locator(`[data-proj="map~pin~pl
 const num = (page: Page, record: string) => page.locator(`[data-proj="map~num~places/${record}"]`)
 const zoomOf = async (page: Page) => Number(await page.getByTestId('aiws-map-map').getAttribute('data-zoom'))
 const centerOf = async (page: Page) => page.getByTestId('aiws-map-map').getAttribute('data-center')
+async function expectPlaceAt(page: Page, api: Api, workspaceId: string, title: string, point: { x: number; y: number }) {
+  await expect.poll(async () => (await rows(api, workspaceId)).length).toBe(PLACES.length + 1)
+  const added = (await rows(api, workspaceId)).find((r) => r.values.title === title)!
+  const marker = pin(page, added.record_id)
+  await expect(marker).toBeVisible()
+  const box = (await marker.boundingBox())!
+  expect(Math.abs(box.x + box.width / 2 - point.x)).toBeLessThan(2)
+  expect(Math.abs(box.y + box.height - point.y)).toBeLessThan(2)
+  return added.values
+}
 /** The OpenStreetMap credit sits in the bottom-right corner of the map (also after something was scrolled into view). */
 async function expectCreditInCorner(page: Page) {
   const vb = (await page.getByTestId('aiws-map-view-map').boundingBox())!, cb = (await page.getByTestId('aiws-map-credit-map').boundingBox())!
@@ -232,6 +242,34 @@ test('MP01 pins by day, the credit, tiles only in view; a pin opens the place; a
   await page.screenshot({ path: `${SHOTS}/mp01-edit.png` })
 })
 
+test('MP03 right-click adds a place at the chosen point on the selected day', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-menu ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const view = page.getByTestId('aiws-map-view-map')
+  await expect(pin(page, 'hotel')).toBeVisible()
+  const box = (await view.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y - 20)
+  await page.getByTestId('aiws-map-day-day-2').click()
+  await page.getByTestId('aiws-map-zoomout-map').click()
+  const addHere = page.getByTestId('aiws-ctl-menu-add-here')
+  await num(page, 'inari').click({ button: 'right' })
+  await expect(addHere).toHaveCount(0)
+  const point = { x: Math.round(box.x + box.width * 0.3), y: Math.round(box.y + box.height * 0.6) }
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await expect(addHere).toHaveText('在此添加地点')
+  await page.keyboard.press('Escape')
+  await expect(addHere).toHaveCount(0)
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await addHere.click()
+  await expect(page.getByTestId('aiws-map-picking-map')).toHaveCount(0)
+  await page.getByTestId('aiws-map-new-title').fill('Kyoto Tower')
+  await page.getByTestId('aiws-map-new-add').click()
+  const added = await expectPlaceAt(page, api, ws.workspace_id, 'Kyoto Tower', point)
+  expect(added.day).toBe(2)
+  expect(String(added.order) > 'c').toBe(true)
+})
+
 test.describe('on a phone', () => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the browser comes from the project, the rest is the phone
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
@@ -286,5 +324,57 @@ test.describe('on a phone', () => {
     await expect.poll(() => centerOf(page)).not.toBe(c0)
     expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(scroll)
     expect(tiles.urls.every((u) => u.startsWith(TILE_HOST))).toBe(true)
+  })
+
+  test('MP04 only a stationary single touch opens the name sheet and adds at the initial touch', async ({ page, api }) => {
+    await stubTiles(page)
+    const ws = await mapWorkspace(api, `map-hold ${Date.now()}`, 'flow')
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+    const view = page.getByTestId('aiws-map-view-map')
+    await view.scrollIntoViewIfNeeded()
+    await expect(pin(page, 'hotel')).toBeVisible()
+    await page.getByTestId('aiws-map-zoomout-map').tap()
+    const box = (await view.boundingBox())!
+    const point = { x: Math.round(box.x + box.width * 0.3), y: Math.round(box.y + box.height * 0.35) }
+    const other = { x: point.x + 80, y: point.y + 60 }
+    const fingers = await Fingers.of(page)
+    const title = page.getByTestId('aiws-map-new-title')
+    await fingers.down(point)
+    await fingers.move(other)
+    await page.waitForTimeout(600)
+    await fingers.up()
+    await expect(title).toHaveCount(0)
+    await fingers.down(point, other)
+    await page.waitForTimeout(600)
+    await fingers.up()
+    await expect(title).toHaveCount(0)
+    await fingers.down(point)
+    await fingers.move({ x: point.x + 4, y: point.y + 3 })
+    await expect(title).toBeVisible()
+    await fingers.up()
+    await expect(page.getByTestId('aiws-map-picking-map')).toHaveCount(0)
+    await title.fill('Riverside')
+    await page.getByTestId('aiws-map-new-add').tap()
+    await expectPlaceAt(page, api, ws.workspace_id, 'Riverside', point)
+  })
+
+  test('MP05 a read-only map offers neither shortcut', async ({ page, api }) => {
+    await stubTiles(page)
+    const ws = await mapWorkspace(api, `map-read ${Date.now()}`, 'flow')
+    await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+    await openWorkspacePage(page, 'tok-bob', ws.workspace_id, 'page')
+    const view = page.getByTestId('aiws-map-view-map')
+    await view.scrollIntoViewIfNeeded()
+    await expect(pin(page, 'hotel')).toBeVisible()
+    await expect(page.getByTestId('aiws-map-add-map')).toHaveCount(0)
+    const box = (await view.boundingBox())!
+    const point = { x: box.x + 55, y: box.y + 80 }
+    const fingers = await Fingers.of(page)
+    await fingers.down(point)
+    await page.waitForTimeout(600)
+    await fingers.up()
+    await expect(page.getByTestId('aiws-map-popover-map')).toHaveCount(0)
+    await page.mouse.click(point.x, point.y, { button: 'right' })
+    await expect(page.getByTestId('aiws-map-popover-map')).toHaveCount(0)
   })
 })

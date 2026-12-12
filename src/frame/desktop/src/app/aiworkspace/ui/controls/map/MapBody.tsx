@@ -34,10 +34,10 @@ import { PublishActions } from '../../blockui/PublishActions'
 import { UnboundSource } from '../data/BindDialogs'
 import { bindControl } from '../data/binding'
 import { DATA_COLORS } from '../data/colors'
-import { anchorOf, ControlPanel, type AnchorRect, type MenuItem } from '../data/ControlPopover'
+import { anchorOf, ControlMenu, ControlPanel, type AnchorRect, type MenuItem } from '../data/ControlPopover'
 import { bindDialogs } from '../data/dialogBus'
 import { copyRecordLink, openControlPage, recordAnchor, useRecordFocus } from '../data/focus'
-import { localPoint, type Point } from '../data/gestures'
+import { localPoint, LONG_PRESS_MS, type Point } from '../data/gestures'
 import { registerControlKeys } from '../data/keys'
 import { projectedAt, ProjectedView } from '../data/ProjectedView'
 import { useRecordSets } from '../data/records'
@@ -61,11 +61,12 @@ const HEX = /^#[0-9a-fA-F]{6}$/
 const MOUSE_SLOP = 4
 const TOUCH_SLOP = 8
 const DOUBLE_TAP_MS = 320
+const MAP_CONTROLS = 'button, a, input, .aiws-map-credit, .aiws-map-tools, .aiws-map-banner'
 
 type Popover =
   | { kind: 'detail'; key: string; anchor: AnchorRect }
   | { kind: 'edit'; key: string; anchor: AnchorRect }
-  | { kind: 'new'; at: LatLon; anchor: AnchorRect }
+  | { kind: 'menu' | 'new'; at: LatLon; anchor: AnchorRect }
   | { kind: 'legs'; group: string; anchor: AnchorRect }
   | { kind: 'unlocated'; anchor: AnchorRect }
 
@@ -253,14 +254,23 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const pointers = useRef(new Map<number, Point>())
   const gesture = useRef<Gesture | null>(null)
   const lastTap = useRef<{ at: number; p: Point } | null>(null)
+  const holdTimer = useRef<number | undefined>(undefined)
+  const canAddHere = active && canAdd && !picking
+  const cancelHold = () => window.clearTimeout(holdTimer.current)
+  useLayoutEffect(() => cancelHold, [canAddHere, viewEl, mainSource])
+  const openAt = (p: Point, kind: 'new' | 'menu') => {
+    lastTap.current = null
+    setPopover({ kind, at: pointAt(cam, viewSize, p.x, p.y), anchor: anchorOf(viewEl, { ...p, w: 0, h: 0 }) })
+  }
   const twoOf = () => { const [a, b] = [...pointers.current.values()]; return { dist: Math.hypot(b.x - a.x, b.y - a.y) || 1, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } } }
   const onTap = (g: Extract<Gesture, { kind: 'press' }>) => {
     const p = g.hit ? byKey.get(g.hit.item) : undefined
     if (p) { openDetail(p, viewEl?.querySelector(`[data-item="${CSS.escape(p.key)}"][data-node="pin"]`)); lastTap.current = null; return }
     if (picking) {
-      const at = pointAt(cam, viewSize, g.start.x, g.start.y)
-      if (picking.kind === 'locate') { const target = byKey.get(picking.key); if (target) locate(target, at) }
-      else setPopover({ kind: 'new', at, anchor: anchorOf(viewEl, { x: g.start.x, y: g.start.y, w: 0, h: 0 }) })
+      if (picking.kind === 'locate') {
+        const target = byKey.get(picking.key)
+        if (target) locate(target, pointAt(cam, viewSize, g.start.x, g.start.y))
+      } else openAt(g.start, 'new')
       setPicking(null)
       return
     }
@@ -273,7 +283,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!active || !viewEl) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
-    if ((event.target as Element).closest('button, a, input, .aiws-map-credit')) return
+    cancelHold()
+    if ((event.target as Element).closest(MAP_CONTROLS)) return
     rootRef.current?.focus({ preventScroll: true })
     try { viewEl.setPointerCapture(event.pointerId) } catch { /* the pointer may be gone */ }
     const p = localPoint(viewEl, event.clientX, event.clientY)
@@ -281,6 +292,12 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (pointers.current.size === 1) {
       const hit = projectedAt(event.target, viewEl)
       gesture.current = { kind: 'press', start: p, cam: camRef.current, hit: hit ? { item: hit.item } : null, touch: event.pointerType !== 'mouse', panning: false }
+      if (canAddHere && !hit && event.pointerType === 'touch') {
+        holdTimer.current = window.setTimeout(() => {
+          gesture.current = null
+          openAt(p, 'new')
+        }, LONG_PRESS_MS)
+      }
     } else if (pointers.current.size === 2) {
       gesture.current = { kind: 'pinch', ...twoOf(), cam: camRef.current }
       setPanning(true)
@@ -295,6 +312,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (g.kind === 'press') {
       if (!g.panning) {
         if (Math.hypot(p.x - g.start.x, p.y - g.start.y) < (g.touch ? TOUCH_SLOP : MOUSE_SLOP)) return
+        cancelHold()
         g.panning = true
         setPanning(true)
       }
@@ -307,6 +325,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   }
   const onPointerEnd = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
     if (!pointers.current.delete(event.pointerId)) return
+    cancelHold()
     const g = gesture.current
     if (g?.kind === 'press' && !g.panning && !cancelled) onTap(g)
     if (g?.kind === 'pinch' && pointers.current.size === 1) {
@@ -446,7 +465,15 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       {header}
       {errors.length > 0 && <div className="aiws-dc-note aiws-error" role="alert">{t('aiworkspace.datactl.readFailed', { error: errors[0]! })}</div>}
       <div ref={setViewEl} className={`aiws-map-view${panning ? ' is-panning' : ''}${picking ? ' is-picking' : ''}`} data-testid={`aiws-map-view-${containerId}`}
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => onPointerEnd(e, false)} onPointerCancel={(e) => onPointerEnd(e, true)}>
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => onPointerEnd(e, false)}
+        onPointerCancel={(e) => onPointerEnd(e, true)} onLostPointerCapture={(e) => onPointerEnd(e, true)}
+        onContextMenu={(event) => {
+          if (!canAddHere || (event.target as Element).closest(MAP_CONTROLS) || projectedAt(event.target, viewEl)) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (pointers.current.size || (event.nativeEvent as PointerEvent).pointerType === 'touch') return
+          openAt(localPoint(viewEl, event.clientX, event.clientY), 'menu')
+        }}>
         <div className="aiws-map-tiles" aria-hidden="true">
           {tiles.map((tile) => (
             <img key={tile.key} src={tileUrl(template, tile.z, tile.x, tile.y)} alt="" draggable={false} decoding="async" referrerPolicy="strict-origin-when-cross-origin"
@@ -524,6 +551,13 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       {popover?.kind === 'edit' && detail && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.editPlace')} width={380} testId={`aiws-map-popover-${containerId}`}>
           <PlaceEdit place={detail} fields={snapshots.get(detail.sourceId)?.fields ?? []} canWrite={writable(detail.sourceId)} noWrite={noWrite} />
+        </ControlPanel>
+      )}
+      {popover?.kind === 'menu' && canAddHere && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={`${round6(popover.at.lat)}, ${round6(popover.at.lon)}`} width={220} testId={`aiws-map-popover-${containerId}`}>
+          <ControlMenu label={t('aiworkspace.map.title')} onClose={() => setPopover(null)} items={[
+            { id: 'add-here', label: t('aiworkspace.map.addHere'), icon: <MapPin size={14} />, run: () => setPopover({ ...popover, kind: 'new' }) },
+          ]} />
         </ControlPanel>
       )}
       {popover?.kind === 'new' && (

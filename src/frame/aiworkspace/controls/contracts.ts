@@ -145,6 +145,7 @@ export function mapContract(): Record<string, unknown> {
     gestures: [
       { role: 'body', press: 'open the place', writes: 'nothing' },
       { role: 'background', drag: 'pan (one finger or the mouse)', wheel: 'zoom', pinch: 'zoom', writes: 'nothing' },
+      { role: 'background', long_press: 'name a new place here', context_menu: 'add a place here', writes: 'on confirmation, table.insert_records { title, lat, lon, day?, date?, order? }' },
       { role: 'background', press: 'while placing: the point becomes the place\'s location', writes: 'table.set_values lat, lon in one Commit (a new place: table.insert_records { title, lat, lon, day, order })' },
     ],
     events: {},
