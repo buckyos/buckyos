@@ -257,13 +257,20 @@ Control Panel 在校验 App session token 后读取绑定 Agent 的权限模式�
 
 ### 4.7 URL 下载 (`download.create`)
 
-用户在 Task Center 手工新建的下载由 control-panel 自己执行（与 `diagnostic.collect` 同一模式），实现在 `download_mgr.rs`：
+Task Center 和另存为确认页发起的下载由 control-panel 自己执行（与 `diagnostic.collect` 同一模式），实现在 `download_mgr.rs`：
 
-* 请求：`download.create {url, filename?, idempotency_key}`，需登录的 Zone 用户（用户名要能作为 `data/home` 下的目录名）。只接受 `http(s)` URL；`filename` 净化为单个路径段，缺省时依次取响应的 `Content-Disposition`、最终 URL 的最后一段、`download`。返回 `{task_id}`。
-* 任务：以调用者为 creator 调 `create_delegated_task`，schema `download/v1` 的第 2 版（`presentation_schema.system_notify = progress`，见 TaskMgr 2.0 §9.1），`storage_domain = User`，input 是 `DownloadTaskData`（只有 `request`，`options.local_path = /home/<user>/Downloads`）。task-manager 还没种下这一版时，control-panel 作为发布者自己 `register_task_schema` 后重试。
-* 执行：文件先写成 `data/home/<user>/Downloads/.download-<task_id>.part`，完成后改名为最终文件名（重名追加 ` (1)`、` (2)`…）。进度每 0.5 秒以 `TaskDataProgress {bytes: {completed, total}}` 写入，message 为 `已下载 / 总大小`。声明 `cancel = Safe`：收到取消请求后删除临时文件并 `ack_control(applied)`。超过 120 秒收不到数据即失败。结果是 `DownloadTaskResult {state: completed, local_path: /home/<user>/Downloads/<name>, downloaded_bytes, total_bytes, completed_at}`；失败码 `download_failed`。
+* 请求：`download.create {url, filename?, dir?, idempotency_key}`，需登录的 Zone 用户（用户名要能作为 `data/home` 下的目录名）。只接受 `http(s)` URL；`filename` 净化为单个路径段，缺省时依次取响应的 `Content-Disposition`、最终 URL 的最后一段、`download`。返回 `{task_id}`。
+* 任务：以调用者为 creator 调 `create_delegated_task`，schema `download/v1` 的第 2 版（`presentation_schema.system_notify = progress`，见 TaskMgr 2.0 §9.1），`storage_domain = User`，input 是 `DownloadTaskData`（只有 `request`，`options.local_path` 为选中目录）。task-manager 还没种下这一版时，control-panel 作为发布者自己 `register_task_schema` 后重试。
+* 执行：文件先写成目标目录下的 `.download-<task_id>.part`，完成后改名为最终文件名（重名追加 ` (1)`、` (2)`…）。进度每 0.5 秒以 `TaskDataProgress {bytes: {completed, total}}` 写入，message 为 `已下载 / 总大小`。声明 `cancel = Safe`：收到取消请求后删除临时文件并 `ack_control(applied)`。超过 120 秒收不到数据即失败。结果是 `DownloadTaskResult {state: completed, local_path: <dir>/<name>, downloaded_bytes, total_bytes, completed_at, output?: {content_type}}`；失败码 `download_failed`。
 * 重启：不续传。control-panel 启动时把上次遗留的非终态下载以 `download_interrupted` 失败，并删除它们的临时文件。
-* 已知风险：服务端会去访问用户给的任意 URL（包括 Zone 内网地址），目前不做限制。
+* `dir` 为 Zone 绝对路径，默认 `/home/<user>/Downloads`。只能保存到本人 home 下，拒绝目录回退、符号链接和只读目录。自选目录需已存在。任务重启清理从原请求读取目录。
+* HTTP 客户端不使用代理。直接 IP、每一跳重定向、实际 DNS 解析结果均排除环回、未指定、链路本地和本机接口地址。其他私网地址可用。只下载直接响应，不附带用户 Cookie，不提取流媒体。
+
+### 4.8 意图页面
+
+登录后调用 `invoke.resolve {action}`，只允许 `app.install` 和 `file.saveas`。按顺序读取 SystemConfig 的 `users/<user>/invoke/<action>`、`system/invoke/<action>`，未配置返回 `{}`。值示例为 `{"schema_version":1,"app":"notes","path":"/import"}`，响应只含 app 和 path。路径限应用内绝对路径，不能带参数、片段、百分号或回退段。配置不合法时报错。
+
+Desktop 只将登记的业务参数附到该 App 页面。配置的处理页同样需要登录、权限校验和用户确认。固定对话框的 `#direct` 与 Zone 内部的任务、选项入口不做意图解析。
 
 ---
 

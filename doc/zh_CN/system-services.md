@@ -294,6 +294,8 @@ OpenDAN 是 Agent 的运行时，不是一个全局服务。每个 Agent 都是�
 
 每个内置界面也可以作为独立页面打开：`/messagehub`、`/homestation`、`/workspace`、`/taskcenter` 有专门的地址，其他是 `/app/<界面 ID>`（如 `/app/settings`）。桌面还提供登录页 `/login`，以及供其他应用调用的系统对话框 `/sysdlg/*`（选择文件、安装应用、分享、添加好友等）。
 
+从外部链接打开 `/sysdlg/saveas` 后，核对下载主机、文件名和保存位置，再点“保存文件”。默认目录为个人主目录下的 Downloads，可以选择主目录内其他可写文件夹。只支持直链，来源页面由对方提供，尚未验证。安装应用和保存文件都能在确认前换一个 Zone。忘记密码时，Zone 所有者可从登录帮助打开 BuckyOS App，也可用手机扫码进入重设对话框。
+
 ### 预装应用
 
 `system/install_settings` 的 `pre_install_apps` 列出随系统安装的应用。它们的包在 `data/cache/` 下，control-panel 在系统服务就绪后按普通应用的流程安装：

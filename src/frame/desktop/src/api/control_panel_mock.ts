@@ -124,6 +124,7 @@ interface MockExecutorDevice extends ExecutorDevice {
 }
 
 interface MockState {
+  intentHandlers?: Record<string, { app: string, path: string }>
   zone: string
   zone_owner: string
   account: MockAccount
@@ -1388,6 +1389,9 @@ function handleSso(state: MockState, method: string, params: Record<string, unkn
   const sso = ssoOf(state)
   const now = nowSecs()
   switch (method) {
+    case 'invoke.resolve':
+      requireSignedIn(state, method)
+      return state.intentHandlers?.[stringParam(params, 'action')] ?? {}
     case 'auth.describe_target':
       return { target: { kind: 'system', service_id: 'control-panel' }, display_name: 'Desktop' }
     case 'auth.sso_config':
@@ -2051,7 +2055,7 @@ function handle(state: MockState, method: string, params: Record<string, unknown
     }
     default:
       if (method.startsWith('user_group.')) return handleUserGroup(state, method, params)
-      if (method.startsWith('auth.') || method.startsWith('sso.') || method.startsWith('user.exclusive_invite.')) return handleSso(state, method, params)
+      if (method === 'invoke.resolve' || method.startsWith('auth.') || method.startsWith('sso.') || method.startsWith('user.exclusive_invite.')) return handleSso(state, method, params)
       if (method.startsWith('apps.app_login.')) return handleAppLogin(state, method, params)
       if (method.startsWith('apps.availability.')) return handleAppAvailability(state, method, params)
       throw new MockRpcError(`Unknown method: ${method}`)

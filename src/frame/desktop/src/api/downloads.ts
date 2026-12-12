@@ -3,23 +3,25 @@ import { isMockRuntime } from '../runtime.ts'
 
 export interface CreateDownloadInput {
   url: string
+  dir?: string
   /** Name to save as; derived from the response or the URL when absent. */
   filename?: string
 }
 
 /**
  * control-panel `download.create`: downloads the URL into the user's
- * `~/Downloads` as a `download/v1` task that shows in the system
+ * `home (default Downloads)` as a `download/v1` task that shows in the system
  * notifications. Resolves to the task id.
  */
 export async function createDownloadTask(input: CreateDownloadInput): Promise<string> {
   const filename = input.filename?.trim() || undefined
   if (isMockRuntime()) {
     const { createMockDownload } = await import('./downloads_mock.ts')
-    return createMockDownload({ url: input.url.trim(), filename }).taskId
+    return createMockDownload({ url: input.url.trim(), filename, dir: input.dir }).taskId
   }
   const { data, error } = await callRpc<{ task_id?: string }>('download.create', {
     url: input.url.trim(),
+    ...(input.dir ? { dir: input.dir } : {}),
     ...(filename ? { filename } : {}),
     idempotency_key: crypto.randomUUID(),
   })

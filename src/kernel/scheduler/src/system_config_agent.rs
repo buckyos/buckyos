@@ -2149,6 +2149,7 @@ fn validate_beta22_app_state(input: &HashMap<String, String>) -> Result<()> {
         "_".to_string(),
         "www".to_string(),
         "sys".to_string(),
+        "jump".to_string(),
         "homestation".to_string(),
         "messagehub".to_string(),
         "share".to_string(),

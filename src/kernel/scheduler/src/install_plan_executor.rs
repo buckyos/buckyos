@@ -249,6 +249,7 @@ fn default_reserved_hostnames(settings: &ZoneGatewaySettings) -> BTreeSet<String
         "_".to_string(),
         "www".to_string(),
         "sys".to_string(),
+        "jump".to_string(),
         "homestation".to_string(),
         "share".to_string(),
         "s3".to_string(),
@@ -927,8 +928,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hosts_served_by_nfs_server_are_reserved() {
+    fn jump_and_nfs_hosts_are_reserved() {
         let reserved = default_reserved_hostnames(&ZoneGatewaySettings::default());
+        assert!(reserved.contains("jump"));
         for host in crate::system_config_agent::NFS_SERVER_HOSTS {
             assert!(reserved.contains(host), "{host}");
         }
@@ -1256,6 +1258,7 @@ impl SchedulerHandler for SchedulerServer {
                 "_".to_string(),
                 "www".to_string(),
                 "sys".to_string(),
+                "jump".to_string(),
                 "homestation".to_string(),
                 "share".to_string(),
                 "s3".to_string(),

@@ -55,9 +55,7 @@ const StandaloneAppRoute = lazy(() =>
 const UserProfileRoute = lazy(() =>
   import('./userprofile').then((m) => ({ default: m.UserProfileRoute })),
 )
-const AppInstallerRoute = lazy(() =>
-  import('./sysdlg').then((m) => ({ default: m.AppInstallerRoute })),
-)
+const IntentRoute = lazy(() => import('./sysdlg/IntentRoute'))
 const RestrictedHome = lazy(() =>
   import('./sso/RestrictedHome').then((m) => ({ default: m.RestrictedHome })),
 )
@@ -205,10 +203,18 @@ const router = createBrowserRouter([
     ),
   },
   {
+    path: '/sysdlg/saveas',
+    element: (
+      <Suspense fallback={null}>
+        <IntentRoute action="file.saveas" />
+      </Suspense>
+    ),
+  },
+  {
     path: '/sysdlg/app_installer',
     element: (
       <Suspense fallback={null}>
-        <AppInstallerRoute />
+        <IntentRoute action="app.install" />
       </Suspense>
     ),
   },

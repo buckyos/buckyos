@@ -747,7 +747,7 @@ function mockDownloadTaskView(download: MockDownload, now: number): Task {
           : 'running'
   const created = new Date(download.createdAt).toISOString()
   const updated = new Date(state.updatedAt).toISOString()
-  const localPath = state.outcome === 'Succeeded' ? `/home/self/Downloads/${download.filename}` : undefined
+  const localPath = state.outcome === 'Succeeded' ? `${download.dir || '/home/self/Downloads'}/${download.filename}` : undefined
   return {
     rootTaskId: download.taskId,
     taskId: download.taskId,

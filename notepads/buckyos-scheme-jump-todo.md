@@ -1,6 +1,6 @@
 # `buckyos://` 与 jump 设计 TODO
 
-2026-12-09 立项，2026-12-11 按 §9 答复更新。方案尚未实施。§3 的 jump 路径（Q2）和桌面主机名（Q4）仍按建议举例，尚未定稿。当前开发与部署任务见 §6。
+2026-12-09 立项，2026-12-11 按 §9 答复更新。三个仓库已按 §6 实现。Q2、Q4 按建议落地，保留 owner 裁决栏。公共 jump、Android 声明和本机测试 Zone 已部署，详见[发布记录](../src/frame/jump/README.md#首次发布记录)。其余 Zone、正式签名新版客户端和真机验收仍待确认。
 
 来源：BuckyOSApp issue #34「buckyos:// 协议的确定」（06-22 起，7 条评论）；BuckyOSApp《BuckyOS 外部调用协议设计》《第三方签名端到端设计》；buckyos《混合 SSO 技术契约》§11；`src/frame/jump/README.md`。
 
@@ -230,7 +230,7 @@ https://jump.buckyos.org/.well-known/apple-app-site-association   iOS，等 iOS 
 
 ## 4. 登记表（第一期）
 
-所有 `buckyos://` 设计统一维护在 BuckyOSApp 的[《外部调用协议》](../../BuckyOSApp/doc/BuckyOS外部调用协议设计.md)。下表记录本期已命名的 action，§3 中待命名的导航也要在 A4 写入协议文档，再同步登记表和用例。
+所有 `buckyos://` 设计统一维护在 BuckyOSApp 的[《外部调用协议》](../../BuckyOSApp/doc/BuckyOS外部调用协议设计.md)。以下导航名称与参数已同步到 A4 和共享用例。
 
 运行时登记表由 websdk 的 `buckyos/invoke` 维护，App 和 Desktop 直接使用。jump 保持无构建步骤，使用一份拷贝，测试时对照 websdk 的用例文件。
 
@@ -239,6 +239,9 @@ https://jump.buckyos.org/.well-known/apple-app-site-association   iOS，等 iOS 
 | `app.install` | Zone 对话框 | `/sysdlg/app_installer` | `identifier`（必填）、`ref` | 原 jump 的 `app_installer`。`options`（目标节点、安装参数）和 `task_id` 是 Zone 内部用的，不对第三方开放；Zone 内部调用照旧 |
 | `file.saveas` | Zone 对话框 | `/sysdlg/saveas`（新） | `url`（必填，http/https，≤ 4096 字节）、`name`（建议的文件名）、`page_url`（来源页，http/https） | 见 §5.3 |
 | `app.open` | 客户端本地（导航） | 指定 Zone 的 App 页面 | 见 U2 | 可直接调用或经 U1b 拉起，不走 U1a |
+| `dialog.open` | 绑定 Zone 的对话框 | 指定 Zone 的意图入口，`direct=1` 时直接打开系统页 | `zone`、`intent`、相应业务参数、可选 `direct=1` | 对应显式 URL 的回退页带 `#direct` |
+| `share.open` | 绑定 Zone 的分享页 | `https://share.$zonehost/s/<token>` | `zone`、`token` | 保留 NFS 分享校验 |
+| `owner.reset` | 客户端本地（导航） | owner 密码重设对话框 | `zone` | 回退到当前桌面的 `/login#forgot-password` |
 | `sign.payload` | 客户端本地 | — | 见 U2 | 预留，本期不实现 |
 
 action 命名沿用协议文档：点分，只用小写字母、数字和连字符，不能有下划线。所以 `app_installer` 改名为 `app.install`。

@@ -13,7 +13,7 @@
 | 资源服务（msg-center、AI Workspace、HomeStation） | 入口记录、资源 grant、按方法开放受限会话、资源级撤销 | 签发会话 |
 | WebSDK | 当前身份（Account / External / Anonymous）、拒绝原因码解析、jump URL 构造 | 判定授权 |
 | Gateway | 路由与静态页面；`check_oauth` 只认 App target 的普通会话 | 受限会话授权（由服务判定） |
-| jump | 只做“去哪个 Zone”的导航；不持有任何凭据 | 认证、授权 |
+| jump | 选择或绑定目标 Zone 并导航；不持有任何凭据 | 认证、授权 |
 
 Origin / CSRF：浏览器写 Cookie 的接口只有 CP 的 `/sso_callback`、`/sso/did_callback`、`/sso_refresh`、`/sso_logout`，以及返回 token 的 `auth.*` kRPC。它们都是 host-only Cookie + `SameSite=Lax`；`auth.*` 只接受 POST JSON（不接受表单），跨站页面无法发出携带 JSON 的同源请求而不触发 CORS 预检，CP 不返回 CORS 允许头。回调 GET 只消费服务端 pending（一次性 nonce / state），不接受页面提供的 token。
 
@@ -425,11 +425,15 @@ A 托管资源，B 是收件人。原生账号 DID 由归属 Zone 证明。若�
 - 身份冲突：页面先经 `/sso_refresh` 取当前身份；与入口指定身份不同时显示“继续以 X 进入 / 取消”，取消不调用登录方法、不覆写 Cookie。
 - 资源恢复：入口记录的 `return_path`（专属邀请）或页面的原始 URL（分享入口）作为 `redirect_url`；目标失效时页面显示原因码对应提示。
 
-## 11. jump
+## 11. jump 与外部调用
 
-- 有效入口 = `system/sso/settings.jump_base_url`，缺省 `https://jump.buckyos.org`；SDK `buildJumpUrl(action, params, jumpBase)` 拼 `<jumpBase><registered-action-path>#<params>`，参数放 fragment 不进入 jump 的 HTTP 请求；jump 去掉候选参数 `zone` 后把其余参数作为 query 交给目标 Zone 页面。
-- 登记的 action 只含目标 Zone 已有页面的：`app_installer → /sysdlg/app_installer`（jump 与目标 Zone 用同一路径）；`saveas` 等在 Zone 侧对话框实现后再登记，未登记 action 拒绝。目标 Zone 侧 action 地址 = `https://<hostname><registered-action-path>`，hostname 规范化后拒绝 userinfo、端口、path、query、fragment。
-- jump 页面（静态）不在本仓库；本批交付 SDK 的 URL 构造与 hostname 校验、目标 Zone 侧页面的 pending 恢复（`/sysdlg/*` 路由在未登录时经 `/login?redirect_url=` 回到原 action，GET 只展示确认页）。
+网页可以直接使用 `buckyos://`。需要浏览器回退时，WebSDK 的 `buckyos/invoke` 用 `buildJumpUrl(action, params, {targetHost, jumpBase})` 生成 HTTPS 链接。静态页位于 `src/frame/jump`，字段和例子见[客户端外部调用协议](../../../../BuckyOSApp/doc/BuckyOS外部调用协议设计.md)。
+
+- 目标未知时，`https://jump.buckyos.org/go/<action>#v=1&…` 只接受 `app.install` 和 `file.saveas`。只有此入口使用 `system/sso/settings.jump_base_url`。第三方的 `zone` 是候选，`choose=1` 忽略保存的跳转偏好。根页可修改或清空偏好。
+- 目标已知时，`https://jump.<zone>/go/<action>#v=1&…` 从当前域名绑定 Zone，拒绝 `zone` 与 `choose`，唤起客户端后保留同一页面的 HTTPS 入口。用户填写桌面主机，如 `sys.buckyos.ai`，此时用 `jump.buckyos.ai` 加 `desktop=sys`。解析身份时剥离服务前缀。指定 App 页保留应用路径、query 和 fragment。分享凭据仅在分享方的入口使用，继续由 `share.<zone>/s/<token>` 校验。
+- 意图入口分别为 `/sysdlg/app_installer` 和 `/sysdlg/saveas`。query 只含登记的业务参数。Zone 按登录用户的配置或系统配置选处理页，未配置时使用系统确认页。显式指定对话框 URL 的导航以 `#direct` 跳过配置。未登录时先走 `/login?redirect_url=` 回原页。页面拒绝嵌入，打开、刷新和切换 Zone 均不执行安装或下载，用户确认后才提交。只有用户主动选择“换一个 Zone”才回公共入口。
+- 忘记密码的 `owner.reset` 只打开指定 DID 的 owner 对话框，浏览器回退到 `/login#forgot-password`。不携带密码或会话，不自动签名。
+- `alice.web3.buckyos.ai` 和 `bob.web3.buckyos.ai` 分别映射到 `did:bns:alice` 和 `did:bns:bob`。HTTPS 下两者不同源，浏览器仍可能认为同站。Host-only Cookie 只发给对应主机，同站请求仍可能带凭据。每个 Zone 独立检查身份、来源、权限与确认，不依靠 SameSite 防跨 Zone 请求。
 
 ## 12. 持久状态清单
 
@@ -448,7 +452,7 @@ A 托管资源，B 是收件人。原生账号 DID 由归属 Zone 证明。若�
 | AIWS 入口 | AIWS `local.sqlite` | `share_entries.entry_id` | 主键 | 关闭保留 |
 | AIWS grant | AIWS `local.sqlite` | `(subject, scope)` | 主键 | revoke 删除 |
 | Session 成员与邀请 | msg-center 群存储 | 现有 | 现有 epoch | 现有 |
-| jump 偏好 | jump 页面 localStorage | `current_zone_hostname`、`auto_jump` | — | 可丢失 |
+| jump 偏好 | jump 页面 localStorage | `current_zone_hostname`、`then`（ask / browser / client） | — | 可丢失 |
 
 编排：专属邀请创建依次提交“账号”（若新建）→“邀请记录”→“资源邀请”（msg-center），每步幂等（以 `invite_id` 为关联键，重复提交跳过已完成步骤）；资源邀请失败时邀请记录保留 `resource_state:"pending"`，可经 `user.exclusive_invite.retry_resource` 重试；身份创建本身不授予资源权限。
 

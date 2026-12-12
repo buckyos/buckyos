@@ -45,6 +45,9 @@ async function callSession<T>(method: string, params: Record<string, unknown> = 
   return callRpc<T>(method, params)
 }
 
+export const resolveIntent = (action: string) =>
+  callSession<{ app?: string, path?: string }>('invoke.resolve', { action })
+
 type Envelope = Record<string, unknown> & { status?: unknown }
 
 /** Accepts only the listed statuses; a `denied` envelope must carry a valid denial. */
