@@ -2112,14 +2112,9 @@ impl AppLoader {
         }
 
         // Bind mounts (pkg source ro, logs, storage, data, declared mounts).
-        for (container_path, host_path, permission) in mounts {
+        for volume in self.worker_bind_volumes(&mounts, role, host_selinux_enabled())? {
             args.push("-v".to_string());
-            args.push(format!(
-                "{}:{}:{}",
-                bind_mount_source(&host_path)?,
-                container_path,
-                permission
-            ));
+            args.push(volume);
         }
 
         // Port publishing. Agents publish their service_port; scripts
@@ -3033,6 +3028,51 @@ impl AppLoader {
         Ok(result)
     }
 
+    /// The `-v` arguments of the worker's bind mounts. Under SELinux a
+    /// container may only write `container_file_t`, and what BuckyOS creates
+    /// under its root is `usr_t` (#834). So the Agent's own data, log and
+    /// storage directories, and the owner's home when the Agent may write it,
+    /// take Docker's shared label (`z`). Docker relabels them on every start,
+    /// which also covers a retry and a backup restored onto this node. The
+    /// label is shared (not `Z`) because all Agents of an owner mount the
+    /// same home. A read-only home is left as it is: containers can read
+    /// `usr_t`.
+    fn worker_bind_volumes(
+        &self,
+        mounts: &[(String, PathBuf, &'static str)],
+        role: PackageRole,
+        selinux: bool,
+    ) -> Result<Vec<String>> {
+        let mut shared_label_roots = Vec::new();
+        if selinux && role == PackageRole::AgentPkg {
+            for root in [self.app_data_dir(), self.worker_log_dir(), self.worker_storage_dir()] {
+                shared_label_roots.push(resolve_mount_boundary_path(&root)?);
+            }
+            if self.agent_home_access() == Some("rw") {
+                let home = get_buckyos_root_dir()
+                    .join("data/home")
+                    .join(&self.owner_user_id);
+                shared_label_roots.push(resolve_mount_boundary_path(&home)?);
+            }
+        }
+        mounts
+            .iter()
+            .map(|(container_path, host_path, permission)| {
+                let mode = if *permission == "rw" && shared_label_roots.contains(host_path) {
+                    "rw,z"
+                } else {
+                    permission
+                };
+                Ok(format!(
+                    "{}:{}:{}",
+                    bind_mount_source(host_path)?,
+                    container_path,
+                    mode
+                ))
+            })
+            .collect()
+    }
+
     /// Canonical name of the per-app instance volume (§6.1). In safe mode
     /// (§7.5) we use a disposable volume so the real one can be inspected by
     /// the user afterwards.
@@ -3871,6 +3911,14 @@ impl AppLoader {
         self.build_worker_volume_mounts(pkg_root, PackageRole::AgentPkg, None)
     }
 
+    pub(crate) fn test_agent_bind_volumes(
+        &self,
+        mounts: &[(String, PathBuf, &'static str)],
+        selinux: bool,
+    ) -> Result<Vec<String>> {
+        self.worker_bind_volumes(mounts, PackageRole::AgentPkg, selinux)
+    }
+
     pub(crate) fn test_docker_volume_mounts(&self) -> Result<Vec<(String, PathBuf, &'static str)>> {
         self.build_volume_mounts()
     }
@@ -4501,6 +4549,12 @@ fn bind_mount_source(path: &Path) -> Result<String> {
         return Ok(raw.into_owned());
     }
     windows_bind_mount_source(&raw).map_err(ControlRuntItemErrors::ParserConfigError)
+}
+
+/// The same test as the Linux installer's (#808). When dockerd itself runs
+/// without SELinux support, the `z` this enables is a no-op.
+pub(crate) fn host_selinux_enabled() -> bool {
+    cfg!(target_os = "linux") && Path::new("/sys/fs/selinux/enforce").exists()
 }
 
 /// `\\?\D:\x` is `D:\x` and `\\?\UNC\server\share\x` is `\\server\share\x`.

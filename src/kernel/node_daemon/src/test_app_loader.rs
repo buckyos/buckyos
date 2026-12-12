@@ -309,6 +309,7 @@ fn agent_permission_mount_boundaries() {
     let pkg = root.join("test-package");
     fs::create_dir_all(&pkg).unwrap();
     fs::create_dir_all(home.join("Documents")).unwrap();
+    fs::write(home.join("Documents/readable"), "user file").unwrap();
     for (actions, expected_access) in [
         (vec!["read".into()], "ro"),
         (vec!["read".into(), "write".into()], "rw"),
@@ -392,14 +393,43 @@ fn agent_permission_mount_boundaries() {
         assert_eq!(*access, "rw");
         assert!(storage.starts_with(fs::canonicalize(root.join("storage/apps")).unwrap()));
         assert_ne!(storage, &root.join("storage"));
+        // #834: under SELinux the Agent's own directories, and the home when
+        // it may write there, take Docker's shared label; nothing else does.
+        let plain = loader.test_agent_bind_volumes(&mounts, false).unwrap();
+        assert!(plain.iter().all(|volume| !volume.ends_with(",z")), "{plain:?}");
+        let labelled = loader.test_agent_bind_volumes(&mounts, true).unwrap();
+        let mode = |target: &str| {
+            labelled
+                .iter()
+                .find_map(|volume| {
+                    let mut parts = volume.rsplitn(3, ':');
+                    let mode = parts.next()?;
+                    (parts.next()? == target).then(|| mode.to_string())
+                })
+                .unwrap_or_else(|| panic!("{target} not in {labelled:?}"))
+        };
+        for target in [
+            "/opt/buckyos/data/home/alice/agents/jarvis-agent.example",
+            "/opt/buckyos/logs",
+            "/opt/buckyos/storage",
+        ] {
+            assert_eq!(mode(target), "rw,z", "{target}");
+        }
+        let home_mode = if expected_access == "rw" { "rw,z" } else { "ro" };
+        assert_eq!(mode("/opt/buckyos/data/home/alice"), home_mode);
+        for target in ["/home-alias", "/external-home-alias", "/other-agent"] {
+            assert_eq!(mode(target), expected_access, "{target}");
+        }
+        assert_eq!(mode("/mnt/buckyos/pkg"), "ro");
         if let Ok(image) = std::env::var("BUCKYOS_AGENT_MOUNTS_DOCKER_IMAGE") {
             let mut command = std::process::Command::new("docker");
             command.args([
                 "run", "--rm", "--network", "none", "--user", "0", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--entrypoint", "sh",
             ]);
-            for (target, source, access) in &mounts {
-                command.args(["-v", &format!("{}:{target}:{access}", source.display())]);
+            let selinux = crate::app_loader::host_selinux_enabled();
+            for volume in loader.test_agent_bind_volumes(&mounts, selinux).unwrap() {
+                command.args(["-v", &volume]);
             }
             let writes = [
                 "/opt/buckyos/data/home/alice/Documents/agent-permissions-test",
@@ -415,7 +445,7 @@ fn agent_permission_mount_boundaries() {
             })
             .join("\n");
             let script = format!(
-                "set -eu\nmkdir -p /opt/buckyos/data/home/alice/agents/jarvis-agent.example/subdir\nprintf writable > /opt/buckyos/data/home/alice/agents/jarvis-agent.example/subdir/state\n{writes}"
+                "set -eu\nmkdir -p /opt/buckyos/data/home/alice/agents/jarvis-agent.example/subdir\nprintf writable > /opt/buckyos/data/home/alice/agents/jarvis-agent.example/subdir/state\nprintf log > /opt/buckyos/logs/agent-permissions-test\nprintf storage > /opt/buckyos/storage/agent-permissions-test\ncat /opt/buckyos/data/home/alice/Documents/readable >/dev/null\n{writes}"
             );
             let output = command.args([&image, "-c", &script]).output().unwrap();
             assert!(
