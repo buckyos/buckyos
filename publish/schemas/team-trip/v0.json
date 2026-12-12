@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
+  "title": "Team trip",
+  "description": "A trip a group of people take together: where, when, who goes, what the others should know about each of them (diet, mobility) and where they stay. Instances are named objects of type team-trip: { schema: <this URL>, data }.",
+  "x-buckyos:obj-type": "team-trip",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["destination", "dates", "members"],
+  "properties": {
+    "destination": { "$ref": "https://ndn.buckyos.org/schemas/place/v0.json", "title": "Destination" },
+    "dates": { "$ref": "https://ndn.buckyos.org/schemas/date-range/v0.json", "title": "Dates" },
+    "members": {
+      "type": "array",
+      "title": "Who goes",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "https://ndn.buckyos.org/schemas/party/v0.json" }
+    },
+    "notes": {
+      "type": "array",
+      "title": "Team tips",
+      "description": "What the others should know about a member: a diet, getting around, anything else",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["member", "text"],
+        "properties": {
+          "member": { "type": "string", "minLength": 1, "maxLength": 256, "title": "Who", "description": "the name of the member it is about" },
+          "kind": { "enum": ["diet", "mobility", "other"], "title": "About" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 500, "title": "Tip" }
+        }
+      }
+    },
+    "lodging": {
+      "type": "array",
+      "title": "Where we stay",
+      "maxItems": 64,
+      "items": { "$ref": "https://ndn.buckyos.org/schemas/place/v0.json" }
+    }
+  }
+}

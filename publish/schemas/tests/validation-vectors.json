@@ -1,0 +1,1075 @@
+{
+ "description": "Validation vectors for the scene template schemas (aiws-scene-template-schema-todo §5 item 1): the Rust jsonschema (aiworkspace store) and the websdk ajv helper must answer exactly these problems — (JSON Pointer, keyword), sorted — for each data. A missing or an unexpected property is named by its own pointer.",
+ "schema": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
+ "cases": [
+  {
+   "name": "valid: everything",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": []
+  },
+  {
+   "name": "valid: only what is required",
+   "data": {
+    "destination": {
+     "name": "Kyoto"
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-03"
+    },
+    "members": [
+     {
+      "name": "Maya"
+     }
+    ]
+   },
+   "problems": []
+  },
+  {
+   "name": "missing: members",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/members",
+     "keyword": "required"
+    }
+   ]
+  },
+  {
+   "name": "missing: dates and the destination's name",
+   "data": {
+    "destination": {
+     "address": "Kyoto"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/dates",
+     "keyword": "required"
+    },
+    {
+     "pointer": "/destination/name",
+     "keyword": "required"
+    }
+   ]
+  },
+  {
+   "name": "empty: members",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/members",
+     "keyword": "minItems"
+    }
+   ]
+  },
+  {
+   "name": "wrong type: members is a text",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": "maya, tom",
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/members",
+     "keyword": "type"
+    }
+   ]
+  },
+  {
+   "name": "wrong type: latitude is a text",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": "34.98",
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/destination/geo/lat",
+     "keyword": "type"
+    }
+   ]
+  },
+  {
+   "name": "wrong type: the data is a list",
+   "data": [
+    {
+     "destination": {
+      "name": "Kyoto",
+      "address": "Shimogyo-ku, Kyoto",
+      "country": "JP",
+      "geo": {
+       "lat": 34.9858,
+       "lon": 135.7588
+      }
+     },
+     "dates": {
+      "start_date": "2027-04-03",
+      "end_date": "2027-04-07"
+     },
+     "members": [
+      {
+       "name": "Maya",
+       "user_id": "maya"
+      },
+      {
+       "name": "Tom",
+       "did": "did:bns:tom",
+       "email": "tom@example.com"
+      },
+      {
+       "name": "Grandma Sato"
+      }
+     ],
+     "notes": [
+      {
+       "member": "Tom",
+       "kind": "diet",
+       "text": "No shellfish"
+      },
+      {
+       "member": "Grandma Sato",
+       "kind": "mobility",
+       "text": "Avoid long stairs"
+      }
+     ],
+     "lodging": [
+      {
+       "name": "Hotel Granvia Kyoto",
+       "address": "Karasuma-dori, Kyoto",
+       "geo": {
+        "lat": 34.9853,
+        "lon": 135.7588
+       }
+      },
+      {
+       "name": "Ryokan Yoshida-sanso"
+      }
+     ]
+    }
+   ],
+   "problems": [
+    {
+     "pointer": "",
+     "keyword": "type"
+    }
+   ]
+  },
+  {
+   "name": "bad date format",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "04/03/2027",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/dates/start_date",
+     "keyword": "format"
+    }
+   ]
+  },
+  {
+   "name": "bad email format",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom at example"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/members/1/email",
+     "keyword": "format"
+    }
+   ]
+  },
+  {
+   "name": "not in the enum",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "food",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/notes/0/kind",
+     "keyword": "enum"
+    }
+   ]
+  },
+  {
+   "name": "too long",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/notes/1/text",
+     "keyword": "maxLength"
+    }
+   ]
+  },
+  {
+   "name": "extra property",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     },
+     "stars": 5
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/destination/stars",
+     "keyword": "additionalProperties"
+    }
+   ]
+  },
+  {
+   "name": "extra property at the top",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ],
+    "budget": 1000
+   },
+   "problems": [
+    {
+     "pointer": "/budget",
+     "keyword": "additionalProperties"
+    }
+   ]
+  },
+  {
+   "name": "bad user id",
+   "data": {
+    "destination": {
+     "name": "Kyoto",
+     "address": "Shimogyo-ku, Kyoto",
+     "country": "JP",
+     "geo": {
+      "lat": 34.9858,
+      "lon": 135.7588
+     }
+    },
+    "dates": {
+     "start_date": "2027-04-03",
+     "end_date": "2027-04-07"
+    },
+    "members": [
+     {
+      "name": "Maya",
+      "user_id": "maya smith"
+     },
+     {
+      "name": "Tom",
+      "did": "did:bns:tom",
+      "email": "tom@example.com"
+     },
+     {
+      "name": "Grandma Sato"
+     }
+    ],
+    "notes": [
+     {
+      "member": "Tom",
+      "kind": "diet",
+      "text": "No shellfish"
+     },
+     {
+      "member": "Grandma Sato",
+      "kind": "mobility",
+      "text": "Avoid long stairs"
+     }
+    ],
+    "lodging": [
+     {
+      "name": "Hotel Granvia Kyoto",
+      "address": "Karasuma-dori, Kyoto",
+      "geo": {
+       "lat": 34.9853,
+       "lon": 135.7588
+      }
+     },
+     {
+      "name": "Ryokan Yoshida-sanso"
+     }
+    ]
+   },
+   "problems": [
+    {
+     "pointer": "/members/0/user_id",
+     "keyword": "pattern"
+    }
+   ]
+  }
+ ],
+ "documents": {
+  "description": "cases below with their own documents (a third party's schemas): relative $ref, escaped pointers, anyOf, the common keywords",
+  "documents": [
+   {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://example.com/schemas/club/v0.json",
+    "x-buckyos:obj-type": "club",
+    "type": "object",
+    "required": [
+     "name",
+     "founded"
+    ],
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "type": "string",
+      "minLength": 1
+     },
+     "founded": {
+      "type": "string",
+      "format": "date"
+     },
+     "venue": {
+      "$ref": "../venue/v0.json"
+     },
+     "a/b": {
+      "type": "number"
+     },
+     "who": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "object",
+        "required": [
+         "did"
+        ]
+       }
+      ]
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "uniqueItems": true,
+      "maxItems": 2
+     },
+     "size": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "kind": {
+      "const": "club"
+     }
+    }
+   },
+   {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://example.com/schemas/venue/v0.json",
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     }
+    }
+   }
+  ],
+  "schema": "https://example.com/schemas/club/v0.json",
+  "cases": [
+   {
+    "name": "valid",
+    "data": {
+     "name": "Chess",
+     "founded": "2028-02-29",
+     "venue": {
+      "name": "Hall"
+     },
+     "who": "did:bns:a",
+     "tags": [
+      "a",
+      "b"
+     ],
+     "size": 12,
+     "kind": "club"
+    },
+    "problems": []
+   },
+   {
+    "name": "several at once",
+    "data": {
+     "founded": "2027-13-01",
+     "venue": {},
+     "extra": 1,
+     "a/b": "x"
+    },
+    "problems": [
+     {
+      "pointer": "/a~1b",
+      "keyword": "type"
+     },
+     {
+      "pointer": "/extra",
+      "keyword": "additionalProperties"
+     },
+     {
+      "pointer": "/founded",
+      "keyword": "format"
+     },
+     {
+      "pointer": "/name",
+      "keyword": "required"
+     },
+     {
+      "pointer": "/venue/name",
+      "keyword": "required"
+     }
+    ]
+   },
+   {
+    "name": "a failed anyOf is one problem",
+    "data": {
+     "name": "x",
+     "founded": "2027-01-01",
+     "who": 3
+    },
+    "problems": [
+     {
+      "pointer": "/who",
+      "keyword": "anyOf"
+     }
+    ]
+   },
+   {
+    "name": "no day 29 in February 2027",
+    "data": {
+     "name": "x",
+     "founded": "2027-02-29"
+    },
+    "problems": [
+     {
+      "pointer": "/founded",
+      "keyword": "format"
+     }
+    ]
+   },
+   {
+    "name": "array rules",
+    "data": {
+     "name": "x",
+     "founded": "2027-01-01",
+     "tags": [
+      "a",
+      "a",
+      "b"
+     ]
+    },
+    "problems": [
+     {
+      "pointer": "/tags",
+      "keyword": "maxItems"
+     },
+     {
+      "pointer": "/tags",
+      "keyword": "uniqueItems"
+     }
+    ]
+   },
+   {
+    "name": "numbers and const",
+    "data": {
+     "name": "",
+     "founded": "2027-01-01",
+     "size": 0.5,
+     "kind": "team"
+    },
+    "problems": [
+     {
+      "pointer": "/kind",
+      "keyword": "const"
+     },
+     {
+      "pointer": "/name",
+      "keyword": "minLength"
+     },
+     {
+      "pointer": "/size",
+      "keyword": "minimum"
+     },
+     {
+      "pointer": "/size",
+      "keyword": "type"
+     }
+    ]
+   },
+   {
+    "name": "out of range",
+    "data": {
+     "name": "x",
+     "founded": "2027-01-01",
+     "size": 101
+    },
+    "problems": [
+     {
+      "pointer": "/size",
+      "keyword": "maximum"
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -1,0 +1,4 @@
+{
+  "description": "The final versions (v1 on) of the schemas under publish/schemas/: their URL and the ObjId of the document (cyschema: + SHA-256 of its RFC 8785 text). A final version never changes; v0 drafts are not listed.",
+  "items": []
+}
