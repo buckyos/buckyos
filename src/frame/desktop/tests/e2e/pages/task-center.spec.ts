@@ -197,3 +197,56 @@ test('an old active task updates through Waiting and completion and is removed w
   })
   expect(result).toEqual({ states: ['Running', 'Running', 'Waiting', 'Terminal', null], shared: true, sharedReads: 1 })
 })
+
+test('download details survive refresh, zero progress and temporary failure while current controls win', async ({ page }) => {
+  await page.goto('/taskcenter')
+  const result = await page.evaluate(async () => {
+    const path = '/tests/e2e/fixtures/task-center-rpc.ts'
+    const { pollDownloadProgress } = await import(path)
+    return pollDownloadProgress()
+  })
+  const view = (progress: number | null, cancellable = true, pendingControl: string | null = null) =>
+    ({ progress, cancellable, pendingControl, url: 'https://example.com/file.zip' })
+  expect(result).toEqual({
+    initial: { pending: { ...view(null, false), url: null }, settled: view(null) },
+    started: { pending: view(null), settled: view(null) },
+    zero: { pending: view(null), settled: view(0) },
+    stillZero: { pending: view(0), settled: view(0) },
+    updated: { pending: view(0), settled: view(35) },
+    interrupted: { pending: view(35), settled: view(35) },
+    cleared: { pending: view(35), settled: view(null) },
+    unknownTotal: { pending: view(null), settled: view(null) },
+    canceling: { pending: view(70, false, 'Cancel'), settled: view(70, false, 'Cancel') },
+    revoked: { pending: view(70), settled: view(70, false) },
+    completed: { status: 'completed', ...view(null, false), url: null },
+    removed: true,
+  })
+})
+
+test('download layout stays steady from its first summary through zero progress and polling', async ({ page }) => {
+  await page.goto('/taskcenter')
+  const frames = await page.evaluate(async () => {
+    const path = '/tests/e2e/fixtures/task-download-layout.ts'
+    const { measureDownloadLayout } = await import(path)
+    return measureDownloadLayout()
+  })
+  expect(frames.length).toBe(22)
+  for (const frame of frames) {
+    expect(frame.cancelVisible, frame.stage).toBe(true)
+    expect(frame.runTop, frame.stage).toBe(frames[0].runTop)
+    expect(frame.runHeight, frame.stage).toBe(frames[0].runHeight)
+    expect(frame.rowHeight, frame.stage).toBe(frames[0].rowHeight)
+    expect(frame.downloadVisible, frame.stage).toBe(true)
+    expect(frame.downloadTop, frame.stage).toBe(frames[0].downloadTop)
+  }
+  expect(frames.find((frame: { stage: string }) => frame.stage === 'initial.pending')).toMatchObject({
+    progress: null, rowProgress: '—', cancelDisabled: true,
+  })
+  for (const stage of ['zero.settled', 'stillZero.pending', 'stillZero.settled', 'updated.pending']) {
+    expect(frames.find((frame: { stage: string }) => frame.stage === stage)).toMatchObject({
+      progress: '0', rowProgress: '0%', cancelDisabled: false,
+    })
+  }
+  expect(frames.find((frame: { stage: string }) => frame.stage === 'canceling.pending')).toMatchObject({ cancelDisabled: true })
+  expect(frames.find((frame: { stage: string }) => frame.stage === 'revoked.settled')).toMatchObject({ cancelDisabled: true })
+})
