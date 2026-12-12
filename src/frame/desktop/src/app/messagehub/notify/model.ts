@@ -44,6 +44,9 @@ export interface NotifyDelivery {
 
 /** `notify.get` / `notify.list` item: the only source of a card's state. */
 export interface NotifyView {
+  activity_policy?: 'keep' | 'hidden' | 'unread_only'
+  delivery_mode?: 'standard' | 'conversation_only' | 'center_only'
+  question?: NotifyRecordRef
   notify_id: string
   url: string
   to_user: string

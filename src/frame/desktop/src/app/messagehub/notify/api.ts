@@ -20,7 +20,20 @@ export function createApiNotifyBackend(): NotifyBackend {
   let username: Promise<string> | null = null
   return {
     get: notifyId => getNotify(notifyId).then(normalized),
-    list: query => listNotify(query).then(page => page.items.map(normalized)),
+    async list(query) {
+      const views: NotifyView[] = []
+      const visited = new Set<string>()
+      let cursor: string | undefined
+      do {
+        const page = await listNotify({ ...query, cursor })
+        views.push(...page.items.map(normalized))
+        if (!page.next_cursor) break
+        if (visited.has(page.next_cursor)) throw Error('notify.list repeated cursor')
+        visited.add(page.next_cursor)
+        cursor = page.next_cursor
+      } while (cursor)
+      return views
+    },
     ack: notifyId => ackNotify(notifyId).then(normalized),
     dismiss: notifyId => dismissNotify(notifyId).then(normalized),
     async getTask(taskId) {

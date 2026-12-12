@@ -1050,6 +1050,9 @@ impl MessageCenter {
     /// target by every client: it has no row of its own to be read with, so it
     /// is stored READ and never counts towards a session's `unread_count`.
     pub(crate) fn inbound_initial_state(msg: &MsgObject) -> RecipientState {
+        if msg.content.machine.as_ref().and_then(|m| m.intent.as_deref()) == Some("opendan.turn.interrupted") {
+            return RecipientState::Read;
+        }
         match msg.relates_to.as_ref().map(|relation| &relation.rel) {
             Some(MsgRelType::Reaction | MsgRelType::Redact) => RecipientState::Read,
             _ => RecipientState::Unread,
@@ -1630,7 +1633,11 @@ impl MessageCenter {
                             recipient.clone(),
                             box_kind,
                             &stored_msg,
-                            Self::inbound_initial_state(&stored_msg),
+                            if crate::friend_service::is_friend_message(&stored_msg) && self.zone_account_user_id(&recipient).is_some() {
+                                RecipientState::Read
+                            } else {
+                                Self::inbound_initial_state(&stored_msg)
+                            },
                             ingress.clone(),
                             if from_group {
                                 vec![format!("group:{}", sender.to_string())]
@@ -1702,6 +1709,9 @@ impl MessageCenter {
                     }
                 }
                 for record in mailbox_records.iter() {
+                    if let Some(data) = crate::friend_service::friend_data(&stored_msg).filter(|d| d.action == buckyos_api::FRIEND_ACTION_REQUEST) {
+                        self.friend_notice(&record.owner, &record.from, &data.request_id, Some(record)).await;
+                    }
                     Self::publish_box_changed_event(record, "upsert");
                 }
             }

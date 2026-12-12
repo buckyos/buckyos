@@ -4,14 +4,30 @@
 
 ## 1. 概念
 
-一条通知（Notify）就是 msg-center 里一条 `kind = notify` 的消息，结构化内容放在 `content.machine`（intent `buckyos.notify`，数据见 §5）。通知有两类：
+标准投递的通知在 msg-center 里有一条 `kind = notify` 的消息，结构化内容放在 `content.machine`（intent `buckyos.notify`，数据见 §5）。通知有两类：
 
 | `kind` | 用途 | 状态的真相 |
 |---|---|---|
 | `notice` | 告诉用户一件事，不需要回答 | msg-center 中这条消息的记录（已读、归档） |
 | `input` | 向用户提问，需要回答 | 另挂的 TaskMgr 人工任务（HumanSet，schema `human.input/v1`）；回答就是任务结果 |
 
-Desktop 移动端状态栏的铃铛（蓝色计数）列出该用户所有 `open` 的通知（`notify.list {status: [open]}`，计数来自 `notify.summary`），点击打开对应卡片。“设置 → 通知”里按应用开关（§4.1）。用户在 MessageHub 的“系统通知”里看到通知：按对用户的重要程度分为三个会话——**待办**（`todo`）、**Agent**（`agent`）、**应用通知**（`app`），每条通知是其中一张卡片，可以原地回答、确认或忽略。统一链接 `https://<zone host>/messagehub?notify=<notify_id>` 打开这张卡片。
+Desktop 移动端状态栏的铃铛（蓝色计数）列出该用户所有 `open` 的通知（`notify.list {status: [open]}`，计数来自 `notify.summary`），点击后按最新的通知视图打开已核实的业务对象或卡片。“设置 → 通知”里按应用开关（§4.1）。用户在 MessageHub 的“系统通知”里看到通知：按对用户的重要程度分为三个会话——**待办**（`todo`）、**Agent**（`agent`）、**应用通知**（`app`），每条通知是其中一张卡片，可以原地回答、确认或忽略。统一链接 `https://<zone host>/messagehub?notify=<notify_id>` 打开这张卡片。
+
+### 1.1 投递和展示
+
+发送服务把业务事件放在可选的 `source.event_type` 中。msg-center 先验证发送主体、接收人、等级和目标，任务事件还要核对 TaskMgr 中已提交的终态。验证失败不会创建通知或人工任务。发送方无法指定投递模式、展示策略或可信身份。用 `source.subject_task_id` 指向业务任务，保留 `task_id` 给人工答题任务。`group_key` 只供展示分组，`occurred_at_ms` 可表达事件原时间。排序游标仍取 `created_at_ms + notify_id`。
+
+| `delivery_mode` | 来源 | 投递与查询 |
+| --- | --- | --- |
+| `standard` | 未传事件类型，包括历史数据 | 原分类卡片、按等级分配副本，沿用下文规则 |
+| `center_only` | 已验证的任务失败、模型中断、服务商余额、好友、关注、评论、定时发布失败 | 只投分类卡片。接入的下载用 `download/v1` revision 3，终态由服务端接管，revision 2 仍在客户端提示 |
+| `conversation_only` | 绑定用户的 Agent 发送 `agent.question` | 在接收人私聊中写入带 `buckyos.agent.question` 的普通 Chat，可另投已选 Tunnel。无 `home`，`question` 指明接收人的消息和会话。默认列表和摘要均排除，等待者使用 `include_questions: true` 遍历游标 |
+
+`activity_policy` 默认 `keep`，已读和已答可回看。`hidden` 隐藏 IM 提问，`unread_only` 只保留 open，后者预留给单独批准的重要成果。各端排除 dismissed、expired 和 canceled。阅读 IM 不提交答案，查看输入卡片也不结束任务。普通通知显式确认用 `notify.ack`，清理用 `notify.dismiss`。业务页面没有可信到达回执时保留显式确认。客户端不得根据预加载、创建窗口或切到后台确认已读。
+
+`source.link` 是业务页面。`url` 保留原站内详情入口，问题没有主记录时按 `question` 恢复原消息。外部默认输出 HTTPS，部署并验证 Zone 的 Jump 后可在 msg-center 设置 `BUCKYOS_NOTIFY_JUMP_HOST` 为完整桌面主机名。只有和目标主机完全一致时才附加绑定该 Zone 的 Jump。普通主机和 `sys.` 使用同一组 SDK 样例，后者包含 `desktop=sys`。不把 Jump 或 scheme 写回业务字段。
+
+`notifies.row_json` 沿用原有 source 对象和投递进度，新增键均可省略，不增加 SQL 列、必填字段或投递状态值。策略由事件投影，问题锚点由已提交的 native delivery 和收件人推导。无事件的行仍按原规则读取。恢复使用原请求者与幂等键，清理不会删除去重依据。旧版客户端可能把 revision 3 下载的终态再弹一次。先升级读取端和 TaskMgr，再启用发送端，回退时保留支持新问题的读取端。
 
 ## 2. 方法
 

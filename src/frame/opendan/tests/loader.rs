@@ -1531,7 +1531,10 @@ async fn a_quota_refusal_tells_the_owner_where_to_look() {
     let session = format!("dm:{BOB}");
     w.mail.deliver(&session, chat(BOB, "hello"));
     until("refusal notice", || w.mail.sent().len() == 1).await;
-    assert_eq!(w.mail.sent().remove(0).1.content.content, "(your quota)");
+    let status = w.mail.sent().remove(0).1;
+    let machine = status.content.machine.unwrap();
+    assert_eq!(machine.intent.as_deref(), Some("opendan.turn.interrupted"));
+    assert_eq!(serde_json::to_value(machine.data).unwrap()["event"], "ai.quota");
     assert_eq!(llm.calls.load(Ordering::SeqCst), 0, "a refusal is not retried");
     loader.shutdown().await;
 }
@@ -1552,7 +1555,10 @@ async fn a_credit_refusal_tells_the_owner_to_recharge() {
     let loader = w.start(llm.clone()).await;
     w.mail.deliver(&format!("dm:{BOB}"), chat(BOB, "hello"));
     until("refusal notice", || w.mail.sent().len() == 1).await;
-    assert_eq!(w.mail.sent().remove(0).1.content.content, "(recharge)");
+    let status = w.mail.sent().remove(0).1;
+    let machine = status.content.machine.unwrap();
+    assert_eq!(machine.intent.as_deref(), Some("opendan.turn.interrupted"));
+    assert_eq!(serde_json::to_value(machine.data).unwrap()["event"], "ai.credit");
     loader.shutdown().await;
 }
 

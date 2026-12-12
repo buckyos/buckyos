@@ -144,6 +144,8 @@ async fn spider_private_captures_and_share() {
 async fn friend_derived_follows() {
     let net = Net::new(&["alice", "bob", "carol"], &[]).await;
     let (alice, bob, carol) = (net.n("alice"), net.n("bob"), net.n("carol"));
+    let notices = std::sync::Arc::new(homestation::notify::RecordingNotifier::default());
+    alice.station.set_notifier(notices.clone());
     for (a, b) in [(alice, bob), (alice, carol)] {
         a.add_contact(b, true, &[]);
         b.add_contact(a, true, &[]);
@@ -176,6 +178,17 @@ async fn friend_derived_follows() {
     net.rpc("carol", "admin.run", json!({ "task": "friends" })).await;
     net.deliver_all().await;
     assert_eq!(alice.station.active_followers().await.unwrap(), vec![carol.did.clone()], "Carol's active basis keeps the follow");
+    {
+        let sent = notices.1.lock().unwrap();
+        let events = sent.iter().map(|req| {
+            assert_eq!(req.to_user, "alice");
+            assert_eq!(req.level, Some(buckyos_api::NotifyLevel::Quiet));
+            let source = req.source.as_ref().unwrap();
+            assert!(source.link.as_ref().unwrap().starts_with("/app/my-network?entity="));
+            source.event_type.as_deref().unwrap()
+        }).collect::<Vec<_>>();
+        assert_eq!(events, ["home.follow", "home.follow", "home.unfollow"]);
+    }
     let carol_sources = net.rpc("carol", "sources.list", json!({})).await;
     let active = carol_sources["sources"][0]["id"].as_str().unwrap().to_string();
     net.rpc("carol", "sources.unfollow", json!({ "sourceId": active })).await;

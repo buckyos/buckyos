@@ -2,7 +2,7 @@
  * under a parent (a Surface's content folder, the selected data). New annotations are allowed with
  * the `comment` capability in edit and view mode alike (D13). */
 
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { CapturedAnchor } from '../../anchors/registry'
 import { authorLabel, readGuestName } from '../../state/guest'
 import { useStore, useWorkspaceUi } from '../../state/hooks'
@@ -23,6 +23,9 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft }: { 
   const guest = useContext(ShellContext)?.identity.guest ?? false
   const pending = draft ?? uiDraft ?? null
   const done = onDraftDone ?? clearDraft ?? (() => undefined)
+  const selected = useRef<HTMLDivElement>(null)
+  const found = all.some(mark => mark.entityId === activeAnnotation)
+  useEffect(() => { selected.current?.scrollIntoView({ block: 'center' }) }, [activeAnnotation, found])
   const target = parentId ?? 'data'
   // a note's replies (标准对象的交互改进 §7.3): the annotations targeting it, oldest first
   const annotations = annotationFilter ? all.filter((mark) => mark.payload.target?.entity_id === annotationFilter).sort((a, b) => a.envelope.life_rev - b.envelope.life_rev) : all
@@ -65,12 +68,14 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft }: { 
       {annotations.length === 0 && !pending && (
         <div className="aiws-muted">{annotate ? t('aiworkspace.shell.annotations.emptyHint') : t('aiworkspace.shell.annotations.empty')}</div>
       )}
+      {activeAnnotation && !found && <div role="status" className="aiws-muted">{t('aiworkspace.shell.workspace.targetGone')}</div>}
       {annotations.map((mark) => {
         const capabilities = mark.envelope.capabilities
         const quote = mark.payload.context?.quote?.exact
         const free = !mark.payload.target
         return (
           <div
+            ref={mark.entityId === activeAnnotation ? selected : undefined}
             key={mark.entityId}
             className={`aiws-annotation${mark.entityId === activeAnnotation ? ' is-active' : ''}`}
             data-testid="aiws-annotation"

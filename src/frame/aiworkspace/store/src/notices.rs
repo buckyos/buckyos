@@ -42,6 +42,7 @@ pub struct Comment {
     pub title: String,
     pub at_ms: i64,
     /// Principals the comment concerns: who made what it is on, and who commented on that before.
+    pub direct: Option<String>,
     pub concerns: Vec<String>,
     pub place: Place,
 }
@@ -126,6 +127,19 @@ impl Workspace {
             .and_then(|rows| rows.collect())
             .map_err(db_err)?;
         drop(st);
+        let mut participants = std::collections::BTreeSet::new();
+        if !rows.is_empty() {
+            let mut prior = self.doc.prepare_cached(
+                "SELECT DISTINCT c.principal FROM commit_ops o JOIN commits c ON c.seq=o.seq
+                 WHERE o.seq <= ?1 AND c.origin IN ('human','agent')
+                   AND json_extract(o.op_json,'$.op')='entity.create'
+                   AND json_extract(o.op_json,'$.type_id')='buckyos.annotation'
+                   AND json_extract(o.op_json,'$.payload.target.entity_id') IS NOT NULL
+                   AND trim(json_extract(o.op_json,'$.payload.body')) <> ''"
+            ).map_err(db_err)?;
+            participants = prior.query_map([told], |row| row.get::<_, String>(0))
+                .and_then(|rows| rows.collect()).map_err(db_err)?;
+        }
         let now = self.now();
         let ctx = self.ctx(&now);
         let mut out = Vec::new();
@@ -147,25 +161,11 @@ impl Workspace {
                 Some(r) => ctx.record(target_id, r)?.map(|r| self.writer_of(r.created_seq)).transpose()?.flatten().or_else(|| target.created_by.clone()),
                 None => target.created_by.clone(),
             };
-            let mut concerns: Vec<String> = Vec::new();
-            match maker {
-                Some(m) => concerns.push(m),
-                None => concerns.extend(self.owner()?),
-            }
-            for r in ctx.refs_to(target_id)?.into_iter().filter(|r| r.kind == "anchor" && r.src_entity_id != e.entity_id) {
-                let earlier = ctx.entity(&r.src_entity_id)?.filter(|a| a.alive() && a.created_seq < e.created_seq);
-                let Some(earlier) = earlier else { continue };
-                // on a record: those who spoke of that record
-                if earlier.payload.get("target").and_then(|t| t["selector"]["record_id"].as_str()) != record_id {
-                    continue;
-                }
-                if let Some(a) = aiworkspace_core::types::annotation_author(&earlier) {
-                    concerns.push(a.to_string());
-                }
-            }
-            concerns.retain(|p| *p != author);
-            concerns.sort();
-            concerns.dedup();
+            let direct = match maker { Some(m) => Some(m), None => self.owner()? };
+            let mut concerns = participants.clone();
+            concerns.extend(direct.iter().cloned());
+            concerns.remove(&author);
+            participants.insert(author.clone());
             let place = Place { record: record_id.map(str::to_string), ..self.place_of(&ctx, target_id)? };
             out.push(Comment {
                 seq,
@@ -175,7 +175,8 @@ impl Workspace {
                 body,
                 title: title_of(&target),
                 at_ms: parse_datetime_ms(&at).unwrap_or(0),
-                concerns,
+                direct,
+                concerns: concerns.into_iter().collect(),
                 place,
             });
         }

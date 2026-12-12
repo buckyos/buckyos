@@ -1,25 +1,43 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { onZoneRecovered } from '../../../api/zone_link'
 import { foldMessageRelations, messageObjId } from '../../../components/conversation/history/relations'
 import type { ConversationMessageReader } from '../../../components/conversation/history/types'
 import { getMockNotifyBackend } from '../mock/notify'
-import type { NotifyStatus } from 'buckyos'
+import { identityKey, parseCurrentIdentity, type NotifyStatus } from 'buckyos'
 import { messageNotify, type MessageObject } from '../../../components/conversation/model/msgobj'
 import { isMessageHubMock } from '../store'
 import { createApiNotifyBackend } from './api'
 import { notifyFilterMatches, type NotifyFilter } from './model'
 import { NotifyWatch, type NotifyEntry } from './watch'
 
+export const NotificationArrival = createContext<string | undefined>(undefined)
 let instance: NotifyWatch | null = null
+let subject = ''
+let detach: (() => void) | undefined
+function currentSubject() {
+  try {
+    const identity = parseCurrentIdentity(JSON.parse(localStorage.getItem('buckyos.identity') ?? 'null'))
+    return location.host + '/' + (identity ? identityKey(identity) : '')
+  } catch { return '' }
+}
 
 /** One notification cache for every MessageHub view: all cards of a notification read the same entry. */
 export function getNotifyWatch(): NotifyWatch {
-  if (instance) return instance
+  const key = currentSubject()
+  if (instance && key === subject) return instance
+  detach?.()
+  subject = key
   const watch = new NotifyWatch(isMessageHubMock() ? getMockNotifyBackend() : createApiNotifyBackend())
   instance = watch
   if (typeof window !== 'undefined') {
-    onZoneRecovered(() => watch.resync())
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') watch.resync() })
+    const resync = () => { if (key === currentSubject()) watch.resync() }
+    const onVisible = () => { if (document.visibilityState === 'visible') resync() }
+    const stop = onZoneRecovered(resync)
+    document.addEventListener('visibilitychange', onVisible)
+    detach = () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisible)
+    }
     if (import.meta.env.DEV) Object.assign(window, { __messageHubNotifyWatch: watch })
   }
   return watch

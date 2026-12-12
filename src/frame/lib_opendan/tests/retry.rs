@@ -223,13 +223,8 @@ async fn retries_used_up_fail_the_session_as_provider_unavailable() {
     assert_eq!(e["attempts"], 2);
     assert_eq!(e["since_ms"], json!(since.unwrap()));
     assert_eq!(e["recoverable"], false);
-    assert!(
-        e["message"]
-            .as_str()
-            .unwrap()
-            .contains("503 upstream overloaded"),
-        "{e}"
-    );
+    assert_eq!(e["model_unreachable"], true);
+    assert_eq!(e["message"], "AI service temporarily unavailable");
     assert!(st.retry.is_none());
     let ended: Vec<TurnStatus> = read_worklog(&sd)
         .into_iter()
@@ -248,8 +243,9 @@ async fn retries_used_up_fail_the_session_as_provider_unavailable() {
         })
         .collect();
     assert_eq!(why.len(), 3, "each attempt: {why:?}");
-    assert!(why.iter().all(|w| w.contains("503 upstream overloaded")), "{why:?}");
-    assert!(why[2].starts_with(PROVIDER_UNAVAILABLE), "{why:?}");
+    assert!(why.iter().all(|w| !w.contains("503 upstream overloaded")), "{why:?}");
+    assert!(why[2].starts_with("ai.unavailable:"), "{why:?}");
+    assert!(why[2].contains("turn 1") && why[2].contains("before resuming"), "{why:?}");
     // What a plan sees of this Todo's work session.
     let entry = env
         .agent()
@@ -264,7 +260,7 @@ async fn retries_used_up_fail_the_session_as_provider_unavailable() {
     let why = seen.error.unwrap();
     assert!(why.starts_with(PROVIDER_UNAVAILABLE), "{why}");
     assert!(why.contains("gave up after 2 retries"), "{why}");
-    assert!(why.contains("503 upstream overloaded"), "{why}");
+    assert!(!why.contains("503 upstream overloaded"), "{why}");
     assert!(seen.summary.unwrap().contains("gave up after 2 retries"));
 }
 

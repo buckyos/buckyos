@@ -847,6 +847,13 @@ async fn interpret_outcome(
             next.usage = Some(usage);
             next.kind = FinishKind::Error;
             let mut retry = is_retryable_error(&error);
+            let model_unreachable = matches!(&error,
+                LLMComputeError::Timeout | LLMComputeError::Provider { failure: ProviderFailure::Transient, .. });
+            let cause = if model_unreachable {
+                "AI service temporarily unavailable".to_string()
+            } else {
+                error.to_string()
+            };
             next.error = Some(match &error {
                 // design/aicc/aicc_user_policy.md §6: the session learns only
                 // that the Agent is limited; limits and balances stay with its owner.
@@ -868,12 +875,12 @@ async fn interpret_outcome(
                     ..
                 } if code == REFUSED_PROVIDER_BALANCE_EXHAUSTED => json!({
                     "kind": PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND,
-                    "message": error.to_string(),
+                    "message": "AI service interrupted",
                     "recoverable": false,
                 }),
                 _ => json!({
                     "kind": format!("{:?}", error.source()).to_lowercase(),
-                    "message": error.to_string(),
+                    "message": cause,
                     "recoverable": retry,
                 }),
             });
@@ -899,7 +906,7 @@ async fn interpret_outcome(
                     &sh.deps.options,
                     crate::now_ms(),
                     applied,
-                    &error.to_string(),
+                    &cause,
                 ) {
                     super::retry::Retry::Scheduled(r) => {
                         event["attempts"] = json!(r.attempts);
@@ -907,7 +914,8 @@ async fn interpret_outcome(
                         log::warn!("opendan.run.retry_scheduled {event}");
                         next.retry = Some(r);
                     }
-                    super::retry::Retry::Exhausted(e) => {
+                    super::retry::Retry::Exhausted(mut e) => {
+                        e["model_unreachable"] = json!(model_unreachable);
                         event["attempts"] = e["attempts"].clone();
                         event["since_ms"] = e["since_ms"].clone();
                         log::error!("opendan.run.retries_exhausted {event}");
@@ -921,7 +929,8 @@ async fn interpret_outcome(
                 status = RunStatus::Paused;
             } else if site.child {
                 status = RunStatus::Failed;
-                returns(&mut next, "failed", Some(error.to_string()));
+                let detail = next.error.as_ref().and_then(error_line);
+                returns(&mut next, "failed", detail);
             } else {
                 status = RunStatus::Failed;
                 next.run_ended = true;
@@ -1121,7 +1130,7 @@ pub(super) async fn commit_kept(
             kind: next.kind.as_str().into(),
             next_behavior: None,
             report: next.answer.clone(),
-            error: next.error.as_ref().and_then(error_line),
+            error: turn_error_line(&s, turn, next.error.as_ref()),
             call_id: None,
         });
         if let Some(l) = s.state.live_run.as_mut() {
@@ -1322,10 +1331,26 @@ fn nudged(next: &mut Next) {
     };
 }
 
+fn turn_error_line(session: &Session, turn: u64, error: Option<&Value>) -> Option<String> {
+    let error = error?;
+    let line = error_line(error)?;
+    if buckyos_api::turn_interruption(error).is_some() {
+        let task = session.state.turn_tasks.iter().find(|t| t.turn == turn).map(|t| t.task_id.as_str());
+        return Some(format!("{line} (turn {turn}, task {}). Check the current task status before resuming.", task.unwrap_or("local")));
+    }
+    Some(line)
+}
+
 /// What an outcome entry says of the run's error (prompt review TODO P1-8):
 /// its kind and the first line of its message, so a later history tells the
 /// model why the run ended (`[outcome error: …]`), not only that it did.
 pub(super) fn error_line(error: &Value) -> Option<String> {
+    if let Some((event, title, _)) = buckyos_api::turn_interruption(error) {
+        return Some(format!("{event}: {title}"));
+    }
+    if error["kind"] == PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND {
+        return Some("AI service interrupted".into());
+    }
     let kind = error.get("kind").and_then(Value::as_str).unwrap_or_default().trim();
     let message = error
         .get("message")
@@ -1566,7 +1591,7 @@ async fn commit_run_end(
                 })
                 .map(|a| a.chars().take(2000).collect())
         },
-        error: next.error.as_ref().and_then(error_line),
+        error: turn_error_line(&s, turn, next.error.as_ref()),
         call_id: call_id.clone(),
     });
     bodies.extend(ended_call_outcomes(&callers, turn, next.error.as_ref().and_then(error_line)));

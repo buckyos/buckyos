@@ -87,11 +87,16 @@ export class ConversationReader {
   }
 
   /** Marks what the conversation held when it was last read. */
-  async markRead(sessionId: string): Promise<void> {
+  readBoundary(sessionId: string) {
+    return this.summaries.find(summary => summary.session_id === sessionId)?.last_record?.record
+  }
+
+  async markRead(sessionId: string, boundary = this.readBoundary(sessionId)): Promise<void> {
+    if (!boundary) return
     const records: SessionMessageItem[] = []
     await collectUnreadRecords(
       request => this.listSession(request),
-      { owner: this.options.owner, sessionId, boundary: this.summaries.find(summary => summary.session_id === sessionId)?.last_record?.record },
+      { owner: this.options.owner, sessionId, boundary },
       records,
     )
     this.fullReadAt = -Infinity

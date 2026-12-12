@@ -1,3 +1,4 @@
+import { newerStatus } from '../../../shared/activity/model.ts'
 import { isNotifyClosed, notifyTaskResult, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT, validateNotifyAnswer, type NotifyAnswer, type NotifyView } from './model'
 
 /** What answering needs of a notification's TaskMgr task. */
@@ -16,6 +17,7 @@ export type NotifyReadFailure = 'missing' | 'denied' | 'error'
  */
 /** The `notify.list` filters used; newest first. */
 export interface NotifyListQuery {
+  include_questions?: boolean
   status?: NotifyView['status'][]
   kind?: NotifyView['kind']
   agent_did?: string
@@ -124,7 +126,12 @@ export class NotifyWatch {
   version = () => this.changes
   entry(notifyId: string): NotifyEntry | undefined { return this.entries.get(notifyId) }
   /** A fresh `notify.list`, outside the per-notification cache. */
-  list(query: NotifyListQuery): Promise<NotifyView[]> { return this.backend.list(query) }
+  async list(query: NotifyListQuery): Promise<NotifyView[]> {
+    return (await this.backend.list(query)).map(view => {
+      const current = this.entries.get(view.notify_id)?.view
+      return current && !newerStatus(current.status, view.status) ? current : view
+    }).filter(view => !query.status || query.status.includes(view.status))
+  }
 
   private emit() {
     this.changes++
@@ -148,6 +155,7 @@ export class NotifyWatch {
   }
 
   private setView(view: NotifyView) {
+    if (!newerStatus(this.entries.get(view.notify_id)?.view?.status, view.status)) return
     this.set({ notifyId: view.notify_id, status: 'ready', view, stale: false })
     this.afterRead(view.notify_id)
   }
@@ -230,7 +238,7 @@ export class NotifyWatch {
     try {
       const view = await this.slot(() => this.backend.get(notifyId))
       const previous = this.entries.get(notifyId)
-      if (previous?.status === 'ready' && previous.view && JSON.stringify(previous.view) === JSON.stringify(view)) this.afterRead(notifyId)
+      if (previous?.status === 'ready' && !previous.stale && previous.view && JSON.stringify(previous.view) === JSON.stringify(view)) this.afterRead(notifyId)
       else this.setView(view)
     } catch (error) {
       const failure = this.backend.failure(error)

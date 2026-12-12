@@ -72,7 +72,7 @@ export interface AskNotifyRequest {
   kind: "input";
   level: "timely";
   prompt: HumanTaskPrompt;
-  source: { call_id: string; session_id?: string; link?: string };
+  source: { event_type: "agent.question"; call_id: string; session_id?: string; link?: string };
   expires_at_ms: number;
   idempotency_key: string;
 }
@@ -268,7 +268,7 @@ export function askNotifyRequest(
     value: option.id,
     label: option.label,
   }));
-  const source: AskNotifyRequest["source"] = { call_id: call.callId };
+  const source: AskNotifyRequest["source"] = { event_type: "agent.question", call_id: call.callId };
   if (call.sessionId) source.session_id = call.sessionId;
   if (spec.link) source.link = spec.link;
   return {

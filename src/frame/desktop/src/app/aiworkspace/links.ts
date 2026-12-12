@@ -92,7 +92,7 @@ export interface PageSurface { id: string; title: string }
 
 /** What a link may point at inside a Block (控件机制 TODO G12): a record a data control shows (`record`), one occurrence
  * of a repeating event (`occ`: its original start), and the control as a page of its own (`page=control`, G14). */
-export interface RecordTarget { record?: string | null; occurrence?: string | null; page?: 'control' | null }
+export interface RecordTarget { annotation?: string | null; record?: string | null; occurrence?: string | null; page?: 'control' | null }
 
 /** A Workspace's page: `<public_base>/<workspace slug>[/<surface slug>?id=<surface id>[&block=][&record=][&occ=][&page=]]`;
  * null without a public base (then there is no page to link to). */
@@ -108,6 +108,7 @@ export function workspacePageUrl(publicBase: string | null | undefined, workspac
 export function targetQuery(surfaceId: string, blockId?: string | null, inner?: RecordTarget): URLSearchParams {
   const query = new URLSearchParams({ id: surfaceId })
   if (blockId) query.set('block', blockId)
+  if (inner?.annotation) query.set('annotation', inner.annotation)
   if (inner?.record) query.set('record', inner.record)
   if (inner?.occurrence) query.set('occ', inner.occurrence)
   if (inner?.page) query.set('page', inner.page)
@@ -124,8 +125,9 @@ export function workspaceOriginOn(zoneHost: string, workspaceId: string): string
 export function targetOf(search: URLSearchParams): LaunchTarget | null {
   const surfaceId = search.get('id')
   const blockId = search.get('block')
-  if (!surfaceId && !blockId) return null
-  return { surfaceId, blockId, record: search.get('record'), occurrence: search.get('occ'), page: search.get('page') === 'control' ? 'control' : null }
+  const annotation = search.getAll('annotation')
+  if (annotation.length > 1 || (!surfaceId && !blockId && !annotation[0])) return null
+  return { surfaceId, blockId, ...(annotation[0] ? { annotation: annotation[0] } : {}), record: search.get('record'), occurrence: search.get('occ'), page: search.get('page') === 'control' ? 'control' : null }
 }
 
 /** The Desktop login on the Zone host, coming back to the current address afterwards (a guest who wants to sign in, a

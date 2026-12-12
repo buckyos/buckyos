@@ -31,7 +31,6 @@ const REMINDED_SAVE_MS: i64 = 15 * 60_000;
 const REMINDER_OPEN_MS: i64 = 24 * 3_600_000;
 /// The reminders of a date (an all-day event, a to-do's due date) count from this hour of it.
 const DATE_MINUTE: i64 = 9 * 60;
-const MAX_LINES: usize = 5;
 const MAX_TEXT_CHARS: usize = 200;
 
 #[async_trait::async_trait]
@@ -193,41 +192,34 @@ async fn comments(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>) 
         let ids: Vec<String> = list.iter().map(|(c, _)| c.annotation_id.clone()).collect();
         let readable = blocking(move || st.with_ws(&w, |ws| ws.readable_comments(&caller, &ids))).await?;
         let list: Vec<(Comment, bool)> = list.into_iter().filter(|(c, _)| readable.contains(&c.annotation_id)).collect();
-        if list.is_empty() {
-            continue;
+        for (comment, named) in list {
+            let req = comment_notice(state, ws_id, &title, &slug, &user, &comment, named);
+            state.notifier.send(req).await.map_err(|e| WsError::io(format!("notify {user}: {e}")))?;
+            sent = true;
         }
-        let req = comment_notice(state, ws_id, &title, &slug, &user, &list);
-        state.notifier.send(req).await.map_err(|e| WsError::io(format!("notify {user}: {e}")))?;
-        sent = true;
     }
     let (st, w) = (state.clone(), ws_id.to_string());
     blocking(move || st.with_ws(&w, |ws| ws.comments_told(upto, sent.then_some(now)))).await
 }
 
-fn comment_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, list: &[(Comment, bool)]) -> NotifySendReq {
-    let (first, named) = &list[0];
-    // a guest goes by the name it chose, which may be anybody's
-    let who = |c: &Comment| c.author_name.as_ref().map(|n| format!("{n} (guest)")).unwrap_or_else(|| c.author.clone());
-    let any_named = list.iter().any(|(_, named)| *named);
-    let (title, message, place) = if list.len() == 1 {
-        let what = if *named { "mentioned you in a comment on" } else { "commented on" };
-        (format!("{} {what} “{}”", who(first), shorten(&first.title, 60)), shorten(&first.body, MAX_TEXT_CHARS), first.place.clone())
-    } else {
-        let mut lines: Vec<String> =
-            list.iter().take(MAX_LINES).map(|(c, _)| format!("{} on “{}”: {}", who(c), shorten(&c.title, 60), shorten(&c.body, 80))).collect();
-        if list.len() > MAX_LINES {
-            lines.push(format!("and {} more", list.len() - MAX_LINES));
-        }
-        // one place when all are on the same thing
-        let place = if list.iter().all(|(c, _)| c.place == first.place) { first.place.clone() } else { Place { record: None, block: None, ..first.place.clone() } };
-        let place = if list.iter().all(|(c, _)| c.place.surface == first.place.surface) { place } else { Place::default() };
-        (format!("{} new comments in “{}”", list.len(), shorten(ws_title, 60)), lines.join("\n"), place)
-    };
-    let mut req = NotifySendReq::notice(user, title, message, format!("aiws:comments:{ws_id}:{}:{user}", first.annotation_id));
-    req.level = Some(if any_named { NotifyLevel::Timely } else { NotifyLevel::Normal });
+fn comment_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, comment: &Comment, named: bool) -> NotifySendReq {
+    let who = comment.author_name.as_ref().map(|n| format!("{n} (guest)")).unwrap_or_else(|| comment.author.clone());
+    let what = if named { "mentioned you in a comment on" } else { "commented on" };
+    let title = format!("{who} {what} “{}”", shorten(&comment.title, 60));
+    let direct = named || comment.direct.as_deref() == Some(user);
+    let id = &comment.annotation_id;
+    let mut req = NotifySendReq::notice(user, title, shorten(&comment.body, MAX_TEXT_CHARS), format!("aiws:comments:{ws_id}:{id}:{user}"));
+    req.level = Some(if direct { NotifyLevel::Timely } else { NotifyLevel::Quiet });
     req.source = Some(NotifySource {
+        event_type: Some(if direct { "aiws.comment.direct" } else { "aiws.comment.participant" }.into()),
+        occurred_at_ms: u64::try_from(comment.at_ms).ok(),
+        group_key: Some(format!("aiws:{ws_id}")),
         operation: Some(format!("Comments in the workspace “{}”", shorten(ws_title, 60))),
-        link: link(state, ws_id, slug, &place, None),
+        link: link(state, ws_id, slug, &comment.place, None).and_then(|href| {
+            let mut url = url::Url::parse(&href).ok()?;
+            url.query_pairs_mut().append_pair("annotation", id);
+            Some(url.to_string())
+        }),
         ..Default::default()
     });
     req

@@ -27,6 +27,7 @@ export interface ActivityMessageItem {
 
 export interface ActivityNotifyItem {
   notifyId: string
+  activityPolicy?: 'keep' | 'unread_only' | 'hidden'
   title: string
   message?: string
   category: NotifyCategory
@@ -60,6 +61,17 @@ export type ActivityEntry =
   | { kind: 'notify'; key: string; timestamp: number; item: ActivityNotifyItem }
   | { kind: 'task'; key: string; timestamp: number; item: ActivityTaskItem }
 
+export function inActivity(item: ActivityNotifyItem): boolean {
+  if (item.activityPolicy === 'hidden') return false
+  if (item.status === 'open') return true
+  return item.activityPolicy !== 'unread_only' && (item.status === 'read' || item.status === 'answered')
+}
+
+export function newerStatus(previous: NotifyStatus | undefined, next: NotifyStatus): boolean {
+  if (!previous || previous === 'open' || previous === next) return true
+  return previous === 'read' && next !== 'open'
+}
+
 /** One list of the given rows, newest first; rows of the same time keep the order message, notification, task. */
 export function mergeActivity(rows: {
   messages?: readonly ActivityMessageItem[]
@@ -68,7 +80,7 @@ export function mergeActivity(rows: {
 }): ActivityEntry[] {
   return [
     ...(rows.messages ?? []).map((item): ActivityEntry => ({ kind: 'message', key: `message-${item.sessionId}`, timestamp: item.timestamp, item })),
-    ...(rows.notifies ?? []).map((item): ActivityEntry => ({ kind: 'notify', key: `notify-${item.notifyId}`, timestamp: item.timestamp, item })),
+    ...(rows.notifies ?? []).filter(inActivity).map((item): ActivityEntry => ({ kind: 'notify', key: `notify-${item.notifyId}`, timestamp: item.timestamp, item })),
     ...(rows.tasks ?? []).map((item): ActivityEntry => ({ kind: 'task', key: `task-${item.taskId}`, timestamp: item.timestamp, item })),
   ].sort((a, b) => b.timestamp - a.timestamp)
 }
@@ -93,8 +105,9 @@ export function badgeLabel(count: number): string {
 /* ── Where a row leads (pages of the Zone's root) ── */
 
 /** The MessageHub page of one conversation. */
-export function messageSessionPath(item: Pick<ActivityMessageItem, 'entityId' | 'sessionId'>): string {
+export function messageSessionPath(item: Pick<ActivityMessageItem, 'entityId' | 'sessionId'> & { messageId?: string }): string {
   const params = new URLSearchParams({ entityId: item.entityId, sessionId: item.sessionId })
+  if (item.messageId) params.set('messageId', item.messageId)
   return `/messagehub?${params.toString()}`
 }
 

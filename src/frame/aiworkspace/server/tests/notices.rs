@@ -192,8 +192,8 @@ async fn a_comment_tells_whom_it_concerns_and_nobody_else() {
     assert_eq!(people(&sent), ["alice"], "who made it, not who wrote the comment");
     assert_eq!(title(&sent[0]), "bob commented on “Calendar”");
     assert_eq!(message(&sent[0]), "Is Friday fixed?");
-    assert_eq!(sent[0].level, Some(NotifyLevel::Normal));
-    assert_eq!(url(&sent[0]), format!("https://aiws-{}.test.example/team-plan/week?id=s1&block=calendar", env.ws.trim_start_matches("ws_")));
+    assert_eq!(sent[0].level, Some(NotifyLevel::Timely));
+    assert!(url(&sent[0]).starts_with(&format!("https://aiws-{}.test.example/team-plan/week?id=s1&block=calendar&annotation=note-", env.ws.trim_start_matches("ws_"))));
     assert!(env.after(MIN).await.is_empty(), "told once");
 
     // the next ones wait and go out together: the thread, and who is named — never what may not be read
@@ -203,12 +203,19 @@ async fn a_comment_tells_whom_it_concerns_and_nobody_else() {
     env.comment("bob", on("plain"), "noted");
     assert!(env.after(MIN).await.is_empty(), "not more than once in a while");
     let sent = env.after(4 * MIN).await;
-    assert_eq!(people(&sent), ["alice", "bob"], "dave has no access, carol not to the table: {sent:?}");
-    assert_eq!(title(&sent[0]), "2 new comments in “Team plan”");
-    assert_eq!(message(&sent[0]), "carol on “Calendar”: @bob, @dave and @nobody: see you there. mail me@alice\nbob on “plain”: noted");
-    assert_eq!(sent[0].level, Some(NotifyLevel::Normal), "an address is no mention");
-    assert_eq!(title(&sent[1]), "3 new comments in “Team plan”");
-    assert_eq!(sent[1].level, Some(NotifyLevel::Timely), "bob was named");
+    assert_eq!(people(&sent), ["alice", "alice", "bob", "bob", "bob"], "dave has no access, carol not to the table: {sent:?}");
+    assert_eq!(sent.iter().filter(|r| r.level == Some(NotifyLevel::Timely)).count(), 3);
+    for r in &sent {
+        let source = r.source.as_ref().unwrap();
+        let annotation = url(r).split("annotation=").last().unwrap().to_string();
+        assert!(r.idempotency_key.ends_with(&format!(":{annotation}:{}", r.to_user)));
+        if r.to_user == "bob" && !message(r).contains("@bob") {
+            assert_eq!(source.event_type.as_deref(), Some("aiws.comment.participant"));
+            assert_eq!(r.level, Some(NotifyLevel::Quiet));
+        } else {
+            assert_eq!(source.event_type.as_deref(), Some("aiws.comment.direct"));
+        }
+    }
 
     // a note on the canvas and a deleted comment are none
     env.commit("bob", json!([{ "op": "entity.create", "entity_id": "sticky", "type_id": "buckyos.annotation", "parent_id": "data", "order_key": "q", "payload": { "kind": "note", "body": "@alice" } }]));
@@ -239,7 +246,7 @@ async fn a_comment_on_a_record_concerns_who_wrote_it() {
     env.comment("alice", json!({ "entity_id": "plain", "selector": { "kind": "table_record", "record_id": "r1" } }), "Too high?");
     let sent = env.after(MIN).await;
     assert_eq!(people(&sent), ["bob"]);
-    assert_eq!(url(&sent[0]), format!("https://aiws-{}.test.example/team-plan", env.ws.trim_start_matches("ws_")), "the table is on no canvas");
+    assert!(url(&sent[0]).starts_with(&format!("https://aiws-{}.test.example/team-plan?annotation=note-", env.ws.trim_start_matches("ws_"))));
 }
 
 #[tokio::test(flavor = "multi_thread")]

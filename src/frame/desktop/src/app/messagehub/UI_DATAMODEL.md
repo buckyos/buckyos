@@ -685,7 +685,7 @@ export type ConversationStatusType =
 | `BigEmojiMessage` | 文本格式、无 refs，正文只有 1–3 个 emoji（`emojiOnlyCount`，空白忽略；无 U+FE0F 的文本样式符号如 `©` 不算） | `content.content`，无气泡、按个数放大 |
 | `renderTextMessage` | `content.format` ∈ `text/plain` / `text/markdown` / `text/html` | `content.content` |
 | `renderFallbackMessage` | 其余 | `content.format`、`content.content` |
-| 通知卡片 `NotifyCard` | `kind === 'notify'` 且 `content.machine.intent === 'buckyos.notify'`（`messageNotify()` 能读出数据） | `machine.data`（`NotifyMessageData`）+ `notify.get` 的状态，见 §3.5.6 |
+| 通知与答题卡片 `NotifyCard` | 系统通知 `notify + buckyos.notify` 或待答私聊 `chat + buckyos.agent.question`（`messageNotify()` 能读出数据） | `machine.data`（`NotifyMessageData`）+ `notify.get` 的状态，见 §3.5.6 |
 | 兜底提示 `RouteFallbackMessage` | Agent 发来的消息，`content.machine.intent === 'opendan.route_fallback'`（OpenDAN 在会话里第一次遇到某用途由兜底 / 备选模型回答时发一次） | `content.content`（Agent 语言的提示文案，警告色）；`machine.data` 是 `{kind, usecase, model, replaced?, turn?, at_ms}` |
 | 状态 pill | 其余 `kind === 'notify'`，或 `ui_item_kind === 'status'` | 仅保留 status/content |
 
@@ -895,8 +895,9 @@ UI Turn 建出 work session 后，气泡附属 UI 以 work session 为主：`ren
 
 **消息与状态**
 
-- 一条通知（Notify）在 msg-center 里是 `kind = notify` 的消息，`content.machine = {intent: 'buckyos.notify', data: NotifyMessageData}`（`protocol/msgobj.ts` 的 `messageNotify()` 宽松读取：缺 `notify_id`、kind 不是 `notice | input`、category 不是 `todo | agent | app`、edit 上的数据 → 不是通知；不认识的控件与不完整的选项丢弃，未知 level 按 `normal`）。`content.content` 是给不认识这个 intent 的客户端（Telegram）看的纯文本，卡片不用它。
-- 每条通知在用户 INBOX 的分类会话 `sysnotify:todo | agent | app` 里有一条主记录（`home = true`，`from` = 系统通知发送者，即 Zone DID）；Agent 来源的通知还可能按等级另投到用户与该 Agent 的会话里（副本，`home = false`，`from` = Agent DID）。主记录与副本的 `machine.data` 相同。
+- 新版 Ask User 和 Goal 提问使用 `delivery_mode = conversation_only`。消息是 `kind = chat`，带有 `buckyos.agent.question` 和答题引用。沿用普通 IM 已读和既有答题任务，读过仍可回答。问题没有分类主记录，不计入通知列表和角标。旧版 `input` 卡片仍可作答。模型中断的 `opendan.turn.interrupted` 只显示为会话状态行。
+- 常规系统通知（Notify）在 msg-center 里是 `kind = notify` 的消息，`content.machine = {intent: 'buckyos.notify', data: NotifyMessageData}`（`protocol/msgobj.ts` 的 `messageNotify()` 宽松读取：缺 `notify_id`、kind 不是 `notice | input`、category 不是 `todo | agent | app`、edit 上的数据 → 不是通知；不认识的控件与不完整的选项丢弃，未知 level 按 `normal`）。`content.content` 是给不认识这个 intent 的客户端（Telegram）看的纯文本，卡片不用它。
+- 常规系统通知在用户 INBOX 的分类会话 `sysnotify:todo | agent | app` 里有一条主记录（`home = true`，`from` = 系统通知发送者，即 Zone DID）；Agent 来源的通知还可能按等级另投到用户与该 Agent 的会话里（副本，`home = false`，`from` = Agent DID）。主记录与副本的 `machine.data` 相同。
 - **卡片状态不在消息里**：一律读 `notify.get`（`NotifyView`：`status / result / closed_reason / closed_at_ms / acked_by / home / deliveries`）。`notify/watch.ts` 的 `NotifyWatch` 按 `notify_id` 缓存一份状态，主记录与所有副本的卡片读同一份，因此状态一致。被观察（卡片在屏）且未结束时：`input` 订阅 TaskMgr kevent `/obj/taskmgr/<task_id>/changed`（与任务区共用一条 kevent 流，只是“再读一次”的提示），并按 3 s → 30 s 退避轮询（覆盖 `notice` 的已读 / 过期与丢失的事件）；结束（`answered / dismissed / expired / canceled`）后不再订阅、不再轮询。页面重新可见 / 恢复联网时重读。
 - 状态：`open`、`read`（只用于 `notice`）未结束；其余四个是最终状态。`notice` 的 `open` 在卡片上显示为“新通知”，`input` 的 `open` 为“待回答”。
 

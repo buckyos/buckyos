@@ -40,10 +40,12 @@ export function watchSummary(channel: ZoneChannel, onChange: () => void, delayMs
   let summary: NotifySummary | null = null
   let pending: ReturnType<typeof setTimeout> | null = null
   let stopped = false
+  let generation = 0
   const read = async () => {
     pending = null
+    const current = ++generation
     const next = await reader.read().catch(() => summary)
-    if (stopped || JSON.stringify(next) === JSON.stringify(summary)) return
+    if (stopped || current !== generation || JSON.stringify(next) === JSON.stringify(summary)) return
     summary = next
     onChange()
   }

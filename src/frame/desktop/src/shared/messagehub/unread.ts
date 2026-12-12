@@ -21,9 +21,9 @@ export async function collectUnreadRecords(
 ): Promise<void> {
   let cursor: { sortKey: number; recordId: string } | undefined
   do {
-    const page = await list({ owner, session_id: sessionId, limit: PAGE_SIZE, descending: true, with_object: false, cursor_sort_key: cursor?.sortKey, cursor_record_id: cursor?.recordId })
+    const page = await list({ owner, session_id: sessionId, limit: PAGE_SIZE, descending: true, with_object: true, cursor_sort_key: cursor?.sortKey, cursor_record_id: cursor?.recordId })
     check()
-    into.push(...(page.items ?? []).filter(item => item.direction === 'in' && item.recipient_state === 'UNREAD' && (!boundary || item.sort_key < boundary.sort_key || (item.sort_key === boundary.sort_key && item.record_id <= boundary.record_id))))
+    into.push(...(page.items ?? []).filter(item => item.direction === 'in' && item.msg?.kind !== 'notify' && item.recipient_state === 'UNREAD' && (!boundary || item.sort_key < boundary.sort_key || (item.sort_key === boundary.sort_key && item.record_id <= boundary.record_id))))
     cursor = page.next_cursor_sort_key !== undefined && page.next_cursor_record_id !== undefined ? { sortKey: page.next_cursor_sort_key, recordId: page.next_cursor_record_id } : undefined
   } while (cursor)
 }

@@ -165,13 +165,20 @@ impl NotifyHost for ZoneNotify {
         Self::msg_center().await?.notify_get(notify_id).await.map_err(zone_err)
     }
 
-    async fn list(&self, req: NotifyListReq) -> Result<Vec<NotifyView>> {
-        Ok(Self::msg_center()
-            .await?
-            .notify_list(req)
-            .await
-            .map_err(zone_err)?
-            .items)
+    async fn list(&self, mut req: NotifyListReq) -> Result<Vec<NotifyView>> {
+        let client = Self::msg_center().await?;
+        req.include_questions = true;
+        let mut items = Vec::new();
+        loop {
+            let page = client.notify_list(req.clone()).await.map_err(zone_err)?;
+            items.extend(page.items);
+            let Some(next) = page.next_cursor else { break };
+            if req.cursor.as_ref() == Some(&next) {
+                return Err(zone_err("notify.list returned the same cursor"));
+            }
+            req.cursor = Some(next);
+        }
+        Ok(items)
     }
 
     async fn cancel(&self, notify_id: &str, reason: &str) -> Result<NotifyView> {
@@ -593,6 +600,9 @@ impl NotifyHost for LocalNotify {
         source.agent_did = Some(self.agent_did.clone());
         source.app_id = Some(crate::ids::agent_id_from_did(&self.agent_did));
         let view = NotifyView {
+            delivery_mode: source.delivery_mode(),
+            activity_policy: source.activity_policy(),
+            question: None,
             url: notify_url(None, &id),
             task_id: (req.kind == NotifyKind::Input).then(|| format!("local-task-{id}")),
             notify_id: id,

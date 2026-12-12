@@ -321,6 +321,13 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     setAnnotationFilter(targetId)
     if (targetId && store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
   }, [store])
+  useEffect(() => {
+    if (!loaded || !target?.annotation) return
+    setAnnotationFilter(null)
+    setActiveAnnotation(target.annotation)
+    setSide('annotations')
+    if (!target.surfaceId) setTopMode('sources')
+  }, [loaded, target, setSide, setTopMode])
   const renderCell = useCallback((cellId: string, depth: number) => {
     const embedded = store.outline.get(cellId)
     if (!embedded || embedded.deleted) return <div className="aiws-warning">{t('aiworkspace.shell.workspace.embedMissing', { id: cellId })}</div>

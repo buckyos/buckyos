@@ -2,9 +2,11 @@
 
 本文供 CodeAgent 在现有实现上逐步接入系统服务和应用。首批目标是让同一件事只提醒一次，已读状态跨端同步，点击后能直接找到处理位置。
 
-**状态**　产品规则和首轮实施建议，尚未实施或联调。2026-12-11 按本地源码、清单与测试用例静态核对，基线为 `buckyos@1499620ae`、`BuckyOSApp@0253782`、`buckyos-websdk@e6fa2bf`。文中的“已有”指能在该基线找到实现，“建议”“拟增”是待实现方案。未实测的行为不标为已验证。
+**状态（2026-12-11）**　核对基线为 `buckyos@e17a24fe4`、`BuckyOSApp@78b670e`、`buckyos-websdk@48484e3`。三个仓库已实现 `buckyos://app.open`、绑定 Zone 的 Jump 和网页回退。通知的目标选择、到达后已读和跨端清理尚未统一。下文“已有”指源码现状，建议与清单是待交付项，本次验证范围见 §7.2。
 
-**阅读顺序**　§1–4 是产品规则和事件编号，§5 是发送与权限约定，§6 是可直接拆单的改动清单，§7 是验收和测试入口，§8 保留待决项。先用 T1 的一次普通文件下载失败跑通两端，再切 M1 和 A1/A2。每批只改本批依赖的生产端和消费端。
+**本轮交付**　以上为实现前基线。实际接入、回归结果和待联调项见 §6.6.1，§7.2 保留基线与复测入口。
+
+**实施顺序**　先按 §3 复用现有导航，用 T1 的一次普通文件下载失败串起 Web 铃铛、APP Activity、原生提醒和浏览器链接，再接 M1 和 A1/A2。§4 列事件与点击目标，§5 说明数据与权限，§6 按调用点拆任务，§7 给出验收方法，§8 保留待决项。
 
 **路径**　下文 `kernel/`、`frame/`、`tools/`、`apps/` 相对 [buckyos/src](../src/)，`Desktop/` 指 [frame/desktop/src](../src/frame/desktop/src/)，`App/` 指同级 [BuckyOSApp](../../BuckyOSApp/)，`SDK/` 指 [buckyos-websdk](../../buckyos-websdk/)。现有契约见 [System Notify](<../design/message_hub/System Notify.md>) 和 [应用通知 SDK](../sdk/zh_CN/app-notify.md)。系统通知中心沿用 MessageHub 的“系统通知”分类会话和详情卡片。
 
@@ -13,7 +15,8 @@
 | 发生了什么 | 由谁告诉用户 | 用户在哪里接着处理 |
 | --- | --- | --- |
 | Agent 后台工作需要用户回答、确认或作决定 | Agent 通过普通 IM 消息发起 Ask User | 回到原问题，回答后继续任务 |
-| 额度耗尽或 LLM Provider 不可达，Agent 已无法组织回复 | 运行时或相关系统服务产生系统通知 | 在 System Notification Center 查看错误详情和处理入口 |
+| 用户额度耗尽或 LLM Provider 不可达，Agent 已无法组织回复 | 运行时或相关系统服务产生系统通知 | 受影响的用户查看中断原因和处理入口 |
+| Provider 自己的账户余额耗尽 | AICC 已按 Provider 实例通知 Zone owner | owner 查看通知并按需前往服务商余额页 |
 | 应用后台任务失败，或重要的长任务成功 | 负责该任务的服务产生系统通知 | 查看失败原因、重试入口或任务成果 |
 | 好友、关注、评论等社交与协作事件 | 业务应用按事件确定接收人，申请发送系统通知 | 打开对应关系、内容或评论 |
 
@@ -21,7 +24,7 @@
 
 凡是 LLM 已经能够处理并以 Agent 身份告诉用户的内容，原则上都可以走 Message Tunnel。Ask User 即使很紧急，也仍是普通消息。沿用 Default UI Session 和已有消息路由，配置了 Telegram 等 Message Tunnel 的用户可以通过相应渠道收到消息。保留原任务和原会话的关联，用户应能回到需要回答的位置。
 
-**核对结果**　`tools/buckyos-agent/lib/ask.ts` 的 `askUser` 一次调用 `notify.send` 就能产生两处展示。msg-center 写分类会话主记录，又向 Agent 会话投递副本。当前两处都是 `kind=notify`，同一个 `notify_id` 还关联着等待用户回答的任务。先按 ID 区分主记录、副本和额外的业务发送，再按 §6.3 改投递。仅删调用会丢失等待和恢复能力。
+**核对结果**　`tools/buckyos-agent/lib/ask.ts` 的 `askUser` 一次调用 `notify.send` 就能产生两处展示。msg-center 写分类会话主记录，又可向 Agent 会话投递副本。两处都是 `kind=notify`，同一个 `notify_id` 还关联着等待用户回答的任务。问题也可附带 `--link` 或 `--browser`，供用户查看或操作相关页面。改投普通 IM 时要保留这个入口和等待、恢复能力，见 §6.3。
 
 **验收底线**　站内始终有一个可回答的普通 IM 问题。外部 Tunnel 按已有路由和用户选择投递。IM 未读可找回，读过但未答仍能从原会话继续。系统通知中心、通知角标和系统弹窗都不另记这道题。网页关闭且未配 Tunnel 的即时触达见 §8。
 
@@ -48,7 +51,7 @@
 
 “我知道了”一类提示可用“仅未读”。好友、关注、评论等社交动态默认保留。保留时长应能按事件配置，具体期限待定。建议首轮沿用现有历史保留策略，不自行增加自动删除期限。Activity 隐藏、清理提醒、删除业务内容和解决故障是不同动作。
 
-**跨端规则**　同一接收人的同一条提醒在 Web、桌面 APP、移动 APP 上共享已读和清理状态。普通消息提醒也遵循这一原则。一个端点开并成功到达目标，其他端应更新未读数、角标和列表。清理后，其他端不再展示该提醒。其他接收人的状态互不影响。
+**跨端规则（目标）**　同一接收人的同一条提醒在 Web、桌面 APP、移动 APP 上共享已读和清理状态。普通消息提醒也遵循这一原则。一个端显式标记已读或确认到达目标并写回后，其他端应更新未读数、角标和列表。清理后，其他端不再展示该提醒。其他接收人的状态互不影响。
 
 **建议实现**
 
@@ -75,48 +78,65 @@
 - 写成功先合并返回的最新视图，再刷新列表与摘要。事件仅触发重读，轮询、切前台、重连都要能恢复。按 `Zone + 用户 + notify_id` 隔离缓存，连接切换后丢弃旧响应。同一 ID 的终态优先，禁止迟到的 `open` 覆盖 `read` 或终态。失败提示重试并重读，不能把超时当成功或把读失败当空列表。
 - IM 批量已读复用 `Desktop/shared/messagehub/unread.ts` 的 `collectUnreadRecords / markRecordsRead`，以操作时的 `sort_key + record_id` 为上界。侧栏清理一条原生提醒时只处理它指向的记录，不能误读同会话后来收到的新消息。
 
-## 3. 把 BuckyOS APP 专用 URL 接入所有通知
+## 3. 用现有 `app.open` 打开通知目标
 
-每个通知构建方都要能指明用户点击后应落在哪个对象、哪个位置。将专用 URL 与 Jump 作为本轮公共接入工作，先检查现有协议注册、路由解析和打开窗口逻辑。由公共入口处理环境差异，避免应用各自拼接平台链接。
+**投递时已经确定了接收人和所属 Zone。** 先确定用户要看的对象，再按入口选择打开方式。比如同一次下载失败，点任务提醒要看到失败的任务，点“查看通知”要看到通知卡片。两者都可用 `app.open`，无需新增通知专用的 action 或 Jump 页面。
 
-| 点击位置 | 预期行为 |
-| --- | --- |
-| BuckyOS APP 内 | 在当前 APP 内定位目标，优先复用已打开的合适窗口或页面 |
-| 浏览器，已安装 APP | 经 Jump 优先唤起本机 BuckyOS APP，携带完整目标 |
-| 浏览器，未安装或唤起失败 | 建议提供“在网页继续”，保留同一目标，避免循环唤起 |
-| 需要登录或切换 Zone | 建议保留原目标，完成身份确认后继续打开 |
-| 目标已删除或权限已撤销 | 建议明确说明原因，并提供可访问的上级位置或通知详情 |
-
-**构建与解析约定（建议）**　沿用已有 URL 规范表达目标 Zone、应用、对象类型、对象标识和必要的定位信息。通知标识用于回写状态，业务对象标识用于导航。链接不携带登录凭据或完整错误数据。打开时按当前用户重新校验权限。统一测试 APP 内导航、冷启动和浏览器 Jump 三条路径。
-
-例如 AI Workspace 的评论要定位到具体 Workspace、页面和评论。Ask User 要定位到原问题。模型故障应先打开对应通知详情，再由详情进入额度或 Provider 设置。只打开应用首页不能通过验收。
-
-### 3.1 当前可用的地址
-
-| 目标 | Zone 页面 | 客户端 `app` 与应用内 `path` |
+| 点击入口 | 本轮采用的打开方式 | 回退与限制 |
 | --- | --- | --- |
-| 通知详情 | `/messagehub?notify=nt-123` | `messagehub`、`/?notify=nt-123` |
-| 具体消息 | `/messagehub?entityId=…&sessionId=…&messageId=…` | `messagehub`、`/?entityId=…&sessionId=…&messageId=…` |
-| 任务详情 | `/taskcenter?taskid=t-42` | `task-center`、`/?taskid=t-42` |
-| AI 处理入口 | `/app/ai-center/credit`、`/app/ai-center/usage`、`/app/ai-center/providers` | `ai-center`、`/credit`、`/usage`、`/providers`，按登录人可见性展示 |
-| 关系资料 | `/app/my-network?entity=…` | `my-network`、`/?entity=…`。`/requests` 当前只到申请列表 |
+| APP Activity、原生单条提醒、APP 内的 WebView | 按提醒所属 Zone 在宿主内打开，复用合适的窗口并定位对象 | 失败时保留原提醒和重试入口。汇总提醒只打开 Activity |
+| 浏览器中的通知、外部 Tunnel 文本或二维码 | 优先使用目标 Zone 的 HTTPS Jump（U1b）。页面加载时尝试唤起一次，提供“用 BuckyOS 客户端打开”和“在浏览器中前往” | 用户可在同一 Zone 用网页继续，回退页不再自动唤起 |
+| 明确选择客户端，且无需网页回退 | 直接使用 `buckyos://app.open`（U2） | 客户端找不到对应 Zone 时提示用户，禁止改用默认 Zone |
+| 仅需网页、用户选择留在 Web，或该 Zone 尚未部署 Jump | 直接用可访问的 Zone 页面（U3）或已有站内地址 | 保留登录后的原目标。无法确定主机时只保留站内入口 |
 
-`Desktop/app/standalone/address.ts`、`app/launchPath.ts` 负责地址和窗口参数互转。`app/messagehub/MessageHubLink.tsx` 的 `useNotifyLink` 目前通过 `notify.get → home.session_id + home.msg_id` 定位主卡片。普通消息用 `app/messagehub/launch.ts` 的 `messageHubMessagePath`，`messageId` 取锚点消息 ObjId，不能填邮箱 `record_id`、Agent 内部 Session ID 或 `notify_id`。H3、W1/W2 的评论锚点还需补，见 §6.5。
+公共 Jump（U1a，`https://jump.buckyos.org/go/…`）只为未绑定的 `app.install`、`file.saveas` 意图选 Zone。公共入口拒绝 `app.open`。Android App Links 认领的是公共域名的 `/go/`，通知的 U1b 仍由浏览器打开。按 [Jump 部署记录](../src/frame/jump/README.md#首次发布记录)，公共站点和本地测试 Zone 已部署。其他 Zone 要分别确认 DNS、证书、网关和静态资源，不能因公共站点可用就切换外发链接。
 
-**同一目标的两种表示**　以下例子可用 `SDK/src/open_app.ts` 的 `formatAppOpenUrl` 与 `parseAppOpenUrl` 做往返测试。`zone` 传已登记的主机名，客户端再解析为 Zone DID。`path` 从应用根开始编码一次。
+### 3.1 同一目标在各端的地址
 
-```text
-https://alice.example/messagehub?notify=nt-123
-buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-123
+| 用户要看的对象 | Desktop 站内地址 | `app` | 应用内 `path` |
+| --- | --- | --- | --- |
+| 通知详情或旧版待答卡片 | `/messagehub?notify=nt-123` | `messagehub` | `/?notify=nt-123` |
+| 用户会话中的一条消息 | `/messagehub?entityId=…&sessionId=…&messageId=…` | `messagehub` | `/?entityId=…&sessionId=…&messageId=…` |
+| 下载失败的任务 | `/taskcenter?taskid=t-42` | `task-center` | `/?taskid=t-42` |
+| AI 额度、用量或 Provider 设置 | `/app/ai-center/credit`、`/app/ai-center/usage`、`/app/ai-center/providers` | `ai-center` | `/credit`、`/usage`、`/providers`，按登录人权限展示 |
+| 关系资料 | `/app/my-network?entity=…` | `my-network` | `/?entity=…`。`/requests` 只到申请列表 |
+| Agent 浏览器当前页 | `/?agent_browser=…&mode=page` | `agent-browser` | `/?agent=…&mode=page`，注意参数名变化 |
+
+**以通知卡片为例**　用 [WebSDK 的登记表](../../buckyos-websdk/src/invoke.ts) 生成三个入口。传入未做外层编码的 `path`，由 SDK 编码。业务参数用 `URLSearchParams` 组装。
+
+```ts
+import { buildJumpUrl, formatInvokeUrl, invokeToZoneUrl } from 'buckyos/invoke'
+
+const targetHost = 'alice.example'
+const target = { app: 'messagehub', path: '/?' + new URLSearchParams({ notify: 'nt-123' }) }
+const jump = buildJumpUrl('app.open', target, { targetHost })
+const client = formatInvokeUrl('app.open', target, targetHost)
+const web = invokeToZoneUrl(client)
 ```
 
-### 3.2 点击、回退与已读约定（建议）
+| 结果 | 地址 |
+| --- | --- |
+| U1b · `jump` | `https://jump.alice.example/go/app.open#v=1&app=messagehub&path=%2F%3Fnotify%3Dnt-123` |
+| U2 · `client` | `buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-123` |
+| U3 · `web` | `https://alice.example/app/messagehub?notify=nt-123` |
+| Desktop 最终页面 | `https://alice.example/messagehub?notify=nt-123` |
 
-1. **统一解析**。保留 `NotifyView.url` 作为可在 Web 打开的通知详情。`source.link` 表达业务入口，兼容既有站内路径和网页链接。按事件决定先看详情还是直达业务。禁止把所有 `source.link` 改成 scheme，现有 `usableLink`、`NotifyCard.safeLink`、APP `openPage` 均有各自的限制。跨应用定位建议只传 `notify_id` 经受信的通知入口重新取目标，尤其是有独立主机的 Workspace。
-2. **APP 内**。复用 `App/src/features/content/openUrl.ts` 的 `readLink`、`openService.ts` 的 `openLink/openEntry` 和 `resolveOpenApp`。先核对提醒所属账号和 Zone，再查最新记录及目标权限。未知 Zone 不能静默添加或换成当前 Zone。登录或切换后重放一次，取消即停止。冷启动复用 `App/src-tauri/src/deeplink.rs` 的 `PendingLinks/deeplink_ready`，整条 scheme 不超过 4096 字节。
-3. **浏览器**。当前 `frame/jump/jump-core.js` 的 `ACTION_PATHS` 与 `SDK/src/hybrid_sso.ts` 的 `JUMP_ACTION_PATHS` 只登记 `app_installer`。现有 `buildJumpUrl` 不支持打开通知。与 [scheme 与 Jump 规划](buckyos-scheme-jump-todo.md) 共用登记表和静态页，新增通知导航时同时改两端、`jump-page.js`、对应静态入口和测试。建议限定为已知 Zone 的消息或通知定位，参数放 fragment，按用户点击尝试 `app.open`。提供“在网页继续”，沿用同一目标，网页回退不再自动唤起。未部署前保留直接 Web 链接，不把 Jump 当上线前置服务。
-4. **判定到达**。目标页完成登录、授权和定位并显示原对象后，由已登录目标端确认 `notice`。原生启动、`ViewInfo` 返回、窗口聚焦、浏览器失焦、Jump 超时都不算到达。建议业务落地页回传本次打开请求的关联 ID 和目标标识，宿主校验来自所开窗口和正确来源，重读后再 `ack`。无回执能力先保留显式“已读”。若该事件本就以详情为目标，卡片成功定位即可。业务直达失败退回卡片仍显示失败原因和重试，保持未读。
-5. **校验边界**。按注册应用及所属域名、允许路径和字段构造目标，拒绝任意跳转地址、凭据、越权对象、重复关键参数和未知版本。Jump 不读通知正文、不承载 token、不执行审批或重试。使用当前登录态重新读取，已撤权或已删除时仅给出安全的上级入口。旧原生提醒指向已清理项时不复活它。
+- **主机与身份**　`targetHost` 取通知所属 Zone 的桌面主机名，不含协议、端口和路径。U1b 从主机绑定 Zone，fragment 里不得另传 `zone` 或 `choose`。桌面在 `sys.alice.example` 时，SDK 生成 `jump.alice.example`、`desktop=sys`，U2 的 `zone` 和 U3 主机均为 `sys.alice.example`。客户端用已登记主机匹配 Zone DID，`OpenAppRequest.zone` 填 DID。
+- **地址转换**　`jumpToInvoke` 和 `invokeToJump` 在 U1b 与 U2 间转换。`invokeToZoneUrl` 生成 `/app/<app>` 加应用路径，`Desktop/app/standalone/StandaloneAppRoute.tsx` 再按 `address.ts` 转到已有专用路由。例如 `/app/task-center?taskid=t-42` 转到 `/taskcenter?taskid=t-42`。`zoneUrlToInvoke` 不识别 `/messagehub`、`/taskcenter` 等短地址，先按上表还原 `app/path`。不能把整个站内地址当作应用内路径。
+- **对象定位**　`Desktop/app/messagehub/MessageHubLink.tsx` 的 `useNotifyLink` 通过 `notify.get` 取 `home.session_id + home.msg_id`。普通消息用 `app/messagehub/launch.ts` 的 `messageHubMessagePath`，`messageId` 取接收人侧的锚点消息 ObjId。邮箱 `record_id`、Agent 内部 Session ID 和 `notify_id` 都不能替代它。H3、W1/W2 还缺具体评论的定位，见 §6.5。
+- **格式限制**　按 [外部调用协议 §2](../../BuckyOSApp/doc/BuckyOS外部调用协议设计.md) 和 `parseInvokeUrl` 校验。U1b 与 U2 各限 8192 个 UTF-8 字节，`path` 限 4096，`window` 限 512。U1b 的参数全部在 fragment 中。U2 的 `app.open` 只用 `v=1`、`zone`、`app` 和可选的 `path`、`window`，无外层 fragment。`window` 只用于选客户端窗口，网页回退不保留它。对象标识放在 `path` 内，禁止额外拼接回调地址、登录凭据、通知正文或完整报错。
+
+### 3.2 点击、回退与已读
+
+**当前行为**　msg-center 的 `notify_url` 生成 `NotifyView.url`，即上例中的最终页面，缺主机时返回站内路径。`notify_text` 的“处理”链接也用它。Web 铃铛通过 `notifyPath` 打开卡片。APP Activity 和原生通知通过 `openPreferred` 先试 `source.link`，无法打开才退到卡片。Activity 收到 `ViewInfo` 后就确认仍为 `open` 的 `notice`，原生点击处理没有这一步。通用深链接已经可用，这些入口尚未统一。
+
+**本轮接入规则**
+
+1. **先核对接收人。** 站内点击用提醒所属账号、Zone 和 ID 重读记录。外部链接由目标页在登录后按当前身份鉴权。取消切换或登录即停止，成功后只恢复一次原目标。旧提醒已清理、撤销或过期时不恢复待办。
+2. **选定一个目标。** A1/A2/A3 先看通知详情，再去处理额度或 Provider 问题。T1 直达已核实的任务。新 M1 直达可答的 IM 消息，旧 `input` 仍可从卡片作答。站外网页只作为详情或消息中的显式链接。独立域名的 Workspace 保留原主机和对象路径，无法可靠转换时先打开通知详情。
+3. **在打开或外发时生成链接。** 保留 `NotifyView.url` 的详情语义和 `source.link` 的业务语义。共享层 `usableLink` 和卡片 `safeLink` 接受站内路径与 HTTP(S)，APP 的 `openPage` 还要求 HTTPS 且属于该 Zone，页面须能在应用目录中解析。把业务链接改存为 scheme 或 Jump 会导致现有入口过滤或找不到目标。只允许与发送主体、事件和对象相符的目标，拒绝重复或越权参数。打开页面不执行答题、审批、支付、下载或重试。
+4. **由能确认到达的一端写已读。** 详情型通知需实际定位并显示该卡片。业务直达需显示指定对象，并核对接收人和原 `notify_id` 后才可 `notify.ack`。例如 `taskid=t-42` 只标识任务，单凭它不能确认某条通知。当前 `app.open` 没有业务到达回执，无法关联时保留显式“已读”。发起端不根据唤起、失焦、窗口创建、`ViewInfo` 或超时推断成功。M1 用 IM 已读，`input` 的作答独立提交。
+5. **定位失败允许重试。** 目标被删、权限变化或只打开应用首页时说明原因，提供仍有权查看的上级页面或通知卡片。业务跳转失败退到卡片时保持未读，防止卡片可见回调提前确认。网页回退不再次经过 Jump。
 
 ## 4. 首批通知对接表
 
@@ -127,8 +147,9 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 | 编号 | 发送方与事件 | 接收人及触发条件 | 点击目标 |
 | --- | --- | --- | --- |
 | M1 | Agent 请求决策 | 需要作答的用户，产生新的 Ask User | 原会话的待答问题 |
-| A1 | Agent 运行时报告额度耗尽 | 受影响任务的用户，模型调用已无法继续 | 本次错误详情及额度处理入口 |
+| A1 | Agent 运行时报告用户额度或 Credit 不足 | 受影响任务的用户，模型调用已无法继续 | 本次错误详情及用量或余额入口 |
 | A2 | Agent 运行时报告 Provider 不可达 | 受影响任务的用户，任务因此中断 | 本次错误详情及诊断入口 |
+| A3 | AICC 报告 Provider 账户余额耗尽（已有） | Zone owner，该实例首次进入余额耗尽状态 | 通知卡片，可选的服务商余额页 |
 | T1 | 服务或应用后台任务失败 | 任务发起人或负责处理者，任务进入失败状态 | 任务失败详情及可用操作 |
 | T2 | 服务或应用重要长任务成功 | 等待结果的用户，任务被业务认定为重要且耗时较长 | 直接查看成果或结果页 |
 | S1 | 好友关系服务收到好友申请 | 收到新待处理申请的一方 | 对应好友申请 |
@@ -148,6 +169,7 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 | M1 | 随 IM | 会话 | 普通消息 | 随 IM | 沿用 IM，不重复写入 | 消息发送 |
 | A1 | 错误 `timely` | 任务 | 模型额度故障 | 是 | 保留 | 系统故障 |
 | A2 | 错误 `timely` | 任务 | 模型服务故障 | 是 | 保留 | 系统故障 |
+| A3 | 错误 `timely` | Provider 实例与故障周期 | 服务商余额耗尽 | 是 | 保留 | AICC 发给 Zone owner |
 | T1 | 错误 `timely` | 应用与任务 | 任务失败 | 是 | 保留 | 本应用任务通知 |
 | T2 | 信息 `normal` | 应用与任务 | 任务成功 | 是 | 仅未读 | 本应用任务通知 |
 | S1 | 提醒 `timely` | 申请 | 好友申请 | 是 | 保留 | 社交互动 |
@@ -164,7 +186,7 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 
 ### 4.3 容易漏掉或重复的情况
 
-- **同一故障由多层捕获。** A1 或 A2 已经解释了本次任务中断时，T1 不再重复弹一次。建议由最了解原因的一层负责生成通知，其他层补充关联信息。中间重试失败与最终任务失败分开判断。
+- **同一故障由多层捕获。** A1 或 A2 已经解释了本次任务中断时，T1 不再重复弹一次。A3 由 AICC 统一发给 Zone owner，多次调用失败不逐任务再发余额提醒。若任务用户与 owner 不同，任务用户只看自己有权查看的中断信息。
 - **邀请链接访客。** 甲通过链接进入乙的 Workspace，只浏览时不自动接收后续评论。甲发表评论后，丙在该 Workspace 里再评论，甲原则上应知道。首轮建议按整个 Workspace 中甲仍有权查看的内容计算，是否缩小到页面或评论串待定。甲退出或失去权限后停止通知。
 - **命中多个接收条件。** 建议同一评论对同一人只通知一次，直接回复优先使用 W1。排除评论者本人。分组只影响展示，不能吞掉不同评论的独立定位信息。
 - **普通任务成功。** 默认不发系统通知。由业务方明确哪些任务值得等待结果，先列出任务种类，再决定是否需要统一时长阈值。
@@ -218,7 +240,10 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 | `NotifySource`（拟增字段） | `event_type` 表达细分事件，例如 `task.failed`、`aiws.comment.direct`。`subject_task_id` 关联失败任务，`group_key` 只供分组 | 旧请求可缺省。新事件由业务方显式提供，服务端按 §5.2 核实。业务发生时间与投递时间不同时可补 `occurred_at_ms`，不改分页顺序 |
 | 现有 `NotifySendReq.idempotency_key` | 稳定的事件实例和接收人。故障键就是本次中断引用，成功后可用 `notify_id` 查详情 | 不另建去重表。键的各段需无歧义编码。重试时禁止用当前时间、随机数或展示文案重算 |
 | `NotifyRow`（拟增策略），投影到 `NotifyView` | 服务端决定 `activity_policy = hidden / unread_only / keep`。投递模式建议分 `standard / center_only / conversation_only`，后两者分别用于故障和 M1 | 旧记录按 `standard`，缺策略默认保留历史且过滤已清理/撤销/过期。业务方不能直接指定高权限投递模式。旧 `input` 继续在原卡片作答 |
-| `NotifySource.link` 和关联信息 | 业务链接，已有 `session_id/turn/call_id/goal_id/conversation` 按实际语义使用。M1 另保留接收人可用的 IM 锚点，见 §6.3 | 缺业务链接仍能从 `url` 打开旧卡片。服务端校验目标范围，客户端用最新视图覆盖旧消息快照 |
+| 现有 `NotifyView.url` 与 `NotifySource.link` | 前者指向通知详情，后者是可选的业务页面。按 §3 从可信目标派生 U1b、U2、U3，不增加三份 URL 字段 | 旧链接继续可用。服务端校验目标范围，客户端以最新视图为准。缺少有效业务入口时仍能查看详情 |
+| 现有 `session_id/turn/call_id/goal_id/conversation` | 按原语义关联来源，M1 另保留接收人可用的 IM 锚点 | 不依赖可为空的 `home` 或 `source.link` 标识新问题，见 §6.3 |
+
+**本轮字段映射**　`NotifySource` 增加表中的四个可选字段。复用 `row_json.source` 和已有投递记录，`NotifySource::delivery_mode/activity_policy` 按已校验的事件投影到 `NotifyView`，无类型的旧记录为 `standard + keep`。`NotifyView.question` 是收件侧消息锚点，`task_id` 仍指答题任务。普通列表在分页前排除 `conversation_only`，授权等待者用 `include_questions=true` 查询。未改 SQL 列、schema 13 登记和 worklog 必填结构，参与资格由原评论记录推导。
 
 落字段前对照 [仓库约定](../AGENTS.md) 与 [触发规则](../harness/trigger_rules.md)。联动 Rust 类型、服务端编解码、WebSDK、Desktop 的 `shared/messagehub/msgobj.ts` 和 `app/messagehub/notify/model.ts`、App Rust 的 `NotifyItem` 与 TS 模型。协议保持旧请求和旧消息可读，既有字段不换含义。新客户端先能读两种数据，再开生产端。旧服务端未支持新行为时保持原投递，不能同时补发第二条。
 
@@ -226,7 +251,7 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 
 ## 6. CodeAgent 实施清单
 
-按 §6.1 → §6.2 → §6.3/6.4 → §6.5 推进。每节先复现并补失败用例，再改实现。§6.1 的 Web 直达与回写先落地，Jump 可独立联调。下面的方框表示交付项，当前都未验收。
+按 §6.1 → §6.2 → §6.3/6.4 → §6.5 推进。先补通知目标和已读时机的用例，再改入口。现有 SDK、Jump 静态页、网关和客户端已经支持指定页面导航，本轮只接入通知。方框列出尚待验收的工作。
 
 ### 6.1 公共链路与三端状态
 
@@ -239,13 +264,21 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 | 原生提醒和托盘 | `App/src-tauri/src/notify/core.rs` 的 `Reader::poll` 读前 100 条 `open`、会话和任务。`model.rs` 的 `Seen/new_notifies` 首轮只建基线。`mod.rs` 的 recent 会移除已读 IM。`service.rs` 是 Android 后台路径 | 补齐已读/清理后的通知移除。`src/features/content/clientRuntime.ts` 的 `openAlert` 和 `openService.ts` 的 `openPreferred` 与 Activity 共用回写。汇总提醒只打开列表，不批量确认 |
 
 - [ ] **刷新旧页状态**。`NotifyPages.refresh` 只补查旧页中的 `open`，旧页 `read → dismissed` 会漏。重连、重新展开和写后刷新要覆盖已加载的可清理项，可按可见页和游标分批重拉。不要用第一页缺席推断已清理。原生 recent、待弹项和紧急标记同理，超出 100 条要分页或按 ID 复查。避免旧记录滑进第一页后当新事件再弹。
-- [ ] **统一点击**。每次点击先核对最新记录，按 §3.1 构造目的地。原生通知、APP Activity、Web 铃铛和卡片用相同的到达判据。`notify_clear_recent` 只是清本机最近提醒，若作为产品的“清理”入口，须逐条调用相应服务端操作并保留失败项。批量清理跳过待答的 `input`。
+- [ ] **统一目标选择**。在 `Desktop/shared/activity/` 复用 `notifyPath/taskPath`，按 §3.1 提供同一个对象的站内地址与 `app/path`，让 Web 和 APP 共用。以 `notify.get` 的最新记录为准，原生 `AlertTarget::Notify` 的 `link` 只是投递时的快照。校验 `Alert.account/zone` 仍对应当前身份，不能拿另一账号的登录态打开旧提醒。
+- [ ] **站内打开**。沿用 `Desktop/app/openApp.ts` 与 `launchPath.ts`。APP 内的独立页面通过 `app/standalone/host.ts::openInClient` 调 `standaloneFrame.openApp`。Activity 和原生提醒沿用 `openActivity/openAlert`。区分 `openPreferred` 捕获的错误，目标无法解析时可退到卡片，用户取消后应停止。APP 内不要加载 Jump 再唤起自己。
+- [ ] **外部唤起**。U2 沿用 `App/src-tauri/src/deeplink.rs` 的 `PendingLinks/deeplink_ready` 和 `App/src/features/content/openUrl.ts::readLink`。普通桌面主机进入 `openService.ts` 的 `openLink → open → openEntry → resolveOpenApp`，`sys.` 主机走 `registered` 分支，按 U3 打开。两条路径都要核对最终对象。
+- [ ] **外发入口**。浏览器优先唤起时按 §3.1 生成 U1b。核对 `frame/msg_center/src/notify.rs::notify_text` 和新 M1 的 Tunnel 文本出口。只在已知目标主机且该 Zone 支持 Jump 时外发 U1b，保留直达 HTTPS 的方式。Rust 输出与 SDK 共用样例校验，不改历史 `row.url` 和消息快照。
+- [ ] **到达与清理**。按 §3.2 区分目标成功、只打开窗口和业务失败回退。能回报到达时，宿主核验发起请求、窗口来源、目标对象和接收人，重读后再确认。`notify_clear_recent` 只清本机最近提醒，若作为产品的“清理”入口，须逐条调用相应服务端操作并保留失败项。批量清理跳过待答的 `input`。
 - [ ] **定位单条提问**。`App/src-tauri/src/notify/model.rs` 的 `MessageRef.record_id` 只用于本机判断已读，序列化时跳过。`App/src/features/notify/types.ts` 的消息目标、`openService.ts::openAlert` 和 `Desktop/shared/activity/model.ts::messageSessionPath` 目前只定位会话。为单条 M1 在 Rust、TS 和路由间透传或按问题关联查回接收人侧 `msg_id`，以 `messageId` 打开原消息。会话汇总仍可只打开会话，不把最新一条消息当成原问题。
 - [ ] **验证刷新**。同时打开 Web 和 APP，记录同一 ID 的 `get/list/summary`、卡片、Activity、托盘 recent 与原生提醒。断开一端，在另一端依次已读和清理，重连后旧页及未读都要收敛。原生平台不支持撤回时注明局限。Web 页内提示若尚无入口，复用上述增量数据，宿主已承担系统弹窗时不重复弹。
 
 ### 6.2 T1 先跑通，T2 按业务开放
 
-**首条链路（建议）**　普通文件下载已有可精确打开的 Task Center 页面，也能暴露终态重复提醒问题。`kernel/buckyos-api/src/task_mgr.rs` 的 `download/v1` 是 schema ID，通知版 **schema_version 为 2**，`presentation_schema.system_notify=progress`。`Desktop/shared/activity/tasks.ts` 拉取进度和终态，`App/src-tauri/src/notify/core.rs::task_alerts` 与 `model.rs::finished_tasks` 会为标记 `progress/completion` 的任务生成本地成功或失败提醒。这条路径本身没有 `notify_id`。
+**首条链路（建议）**　从 Task Center 新建下载，或通过 `file.saveas` 进入系统“另存为”页面。`Desktop/sysdlg/SaveAs.tsx` 在用户确认后才调用 `download.create`。两条路径创建的普通下载都进入 control-panel 的 `download/v1`。点失败通知应打开已有任务，不能重放保存意图或再次下载。用户取消确认或参数被拒且未建任务时没有 T1。
+
+例如 §5.1 的 `source.link` 是 `/taskcenter?taskid=t-42`。点击时核对任务归属，用 `{ app: 'task-center', path: '/?taskid=t-42' }` 打开。若要从外部优先唤起客户端，按 §3.1 生成 `https://jump.alice.example/go/app.open#v=1&app=task-center&path=%2F%3Ftaskid%3Dt-42`。
+
+**现有提醒**　`kernel/buckyos-api/src/task_mgr.rs` 的 `download/v1` 是 schema ID，通知版 **schema_version 为 2**，`presentation_schema.system_notify=progress`。`Desktop/shared/activity/tasks.ts` 拉取进度和终态，`App/src-tauri/src/notify/core.rs::task_alerts` 与 `model.rs::finished_tasks` 会为标记 `progress/completion` 的任务生成本地成功或失败提醒。这条路径本身没有 `notify_id`。
 
 - [ ] 在 `frame/control_panel/src/download_mgr.rs` 跟踪 `handle_download_create → create_notify_download_task → run_download_task`。普通下载的 `download_failed` 和 `recover_interrupted_downloads` 的 `download_interrupted` 共用一次终态处理。只在 TaskMgr 确认 `Terminal + Failed` 后按 §5.1 发给 `creator.user_id`。请求超时先重读任务，未成功提交、取消、仍将重试都不发。`model_apps.rs::create_download_task` 也用同一 schema，含 `install_task_id` 的权重子任务交给安装流程归并。
 - [ ] **明确哪个入口负责最终提醒**。建议给试点任务单独声明可识别的终态通知策略，若改已发布 schema 用新 revision，同步注册与旧任务读取。Web 和 APP 在运行中继续展示进度，终态只由服务端 `notice` 提醒。切换以任务创建时的策略为准，不能等通知到达才删已经弹过的本地提醒。未迁移任务按旧路径展示。处理好新旧客户端共存并记录尚会重复的版本组合。
@@ -256,19 +289,24 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 
 **现有调用链**
 
-1. `tools/buckyos-agent/commands/ask_user.ts → lib/ask.ts`。`askCall` 读取 `XLLM_RUN_ID/XLLM_CALL_ID` 和可选 `OPENDAN_SESSION_ID`。`askNotifyRequest` 组装 `input + timely`，键为 `ask:<run_id>:<call_id>`，默认 3 小时过期。`askUser` 直接经 WebSDK 发给 msg-center，`askResult` 返回 `pending_reason=user_input` 和 `task_id`。该直连请求只带调用和会话引用，不能假定走过 Rust 的 `complete_notify_source`。
-2. `frame/msg_center/src/notify.rs` 的 `continue_send` 创建任务并授权、写 `home`、调用 `plan_copies/send_copy`，投递成功再 `write_observation`。`timely` 取匹配的来源会话和默认会话，按会话去重。`default_session.rs::default_conversation` 可选中 Tunnel，路由不可用才回退 native。`home` 初始已读也无法关闭一个仍在等待的 `input`。
+1. `tools/buckyos-agent/commands/ask_user.ts → lib/ask.ts`。`askCall` 读取 `XLLM_RUN_ID/XLLM_CALL_ID` 和可选 `OPENDAN_SESSION_ID`。`askNotifyRequest` 组装 `input + timely`，键为 `ask:<run_id>:<call_id>`，默认 3 小时过期。`source` 有 `call_id`、可选 `session_id` 和 `link`。`--link` 接受站内路径或 HTTP(S)，与 `--browser` 互斥，后者用 `OPENDAN_AGENT_DID` 生成 `/?agent_browser=…&mode=page`。`askUser` 经 WebSDK 直连 msg-center，不经 Rust 的 `complete_notify_source`。等待时 `askResult` 返回 `pending_reason=user_input`、`task_id` 和取自 `view.url` 的地址。
+2. `frame/msg_center/src/notify.rs` 的 `continue_send` 创建任务并授权、规划会话副本、写 `home`，再用 `send_copy` 投递，成功后写 `write_observation`。`plan_copies` 对 `timely` 取匹配的 `source.conversation` 和默认会话，按会话去重。直连的 `ask_user` 没有传 `conversation`，单靠 `source.session_id` 选不中来源会话。`default_session.rs::default_conversation` 可选中 Tunnel，路由不可用才回退 native。`home` 初始已读也无法关闭一个仍在等待的 `input`。
 3. `frame/lib_opendan/src/bridge/msg.rs` 收 `buckyos.notify.delivered`，由 `notify.rs::notify_event` 写入会话背景。`frame/opendan/src/notify.rs::watch_answers` 通过列表、TaskMgr 事件和复查唤醒等待者。`frame/agent_tool/src/tasks_zone.rs` 读任务结果。`frame/lib_opendan/src/runner/goal.rs::questions_to_user` 还有独立的 Goal 提问路径，`question_key` 由 Goal ID 与问题文本摘要生成。
 
 **建议改法**
 
 - [ ] 单独标识 Agent 的新提问。保留一份内部 `input` 关联、任务、授权和过期处理，投递设为 `conversation_only`。不写 `sysnotify:*` 的 `home`，不生成 `MsgObjKind::Notify` 会话副本。改由已验证 Agent 身份向一条 native 会话发普通 `Chat`，优先发起问题的可用私聊，找不到则取本地默认会话。若默认或来源是已配置的外部 Tunnel，按 IM 路由另投该端，仍须保证站内可答。不要把私密问题自动广播到所有会话或群。
-- [ ] 固定提问与投递关联。记录 `notify_id ↔ task_id ↔ Agent 会话/turn/call_id ↔ 用户侧 sessionId/messageId`。按问题与目标会话设幂等键。`Conversation.session_id` 属于 Agent 收件箱，不能直接充当用户侧会话 ID。native 正文包含可读问题、选项和可恢复定位信息。外部文本链接以同一问题为目标。`home` 为空时补 `MessageHubLink` 解析，不能继续只取 `home.msg_id`。投递失败可恢复，禁止静默留下无入口的等待任务。
+- [ ] 固定提问与投递关联。记录 `notify_id ↔ task_id ↔ Agent 会话/turn/call_id ↔ 用户侧 sessionId/messageId`。按问题与目标会话设幂等键。`Conversation.session_id` 属于 Agent 收件箱，不能直接充当用户侧会话 ID。native 正文包含可读问题、选项和可恢复定位信息。拿到用户侧锚点后按 §3.1 生成指向同一问题的 Tunnel 链接。兼顾 `askResult` 返回的 `url`，让 `MessageHubLink` 在没有 `home` 时也能查回原问题。投递失败可恢复，禁止静默留下无入口的等待任务。
+- [ ] 把“回答问题”和“查看相关页面”分开。保留 `--link/--browser` 指向的辅助页面，用户返回时仍能回答原问题。卡片已有 `openAgentBrowserLink`，`Desktop/app/agent-browser/home/services.ts` 的 `agentBrowserNotifies` 还按 `/?agent_browser=` 前缀筛选。只在解析目标时转成 `agent-browser` 的 `app/path`，保留存量链接和浏览器接管、归还流程。
 - [ ] 过滤需覆盖服务端列表、摘要、Web、Activity、APP 轮询，不能只藏卡片。建议普通 `notify.list` 在分页前排除新 IM 问题，`notify.summary` 使用相同范围。增设经授权的查询选项供等待者读取，`notify.get` 仍按权限可取。`frame/lib_opendan/src/notify.rs` 的 `ZoneNotify.list` 当前只返回 `items`，需保留游标或在封装内按需翻页。同步修改 `watch_answers`、`lib_opendan/src/runner/reports.rs::questions_of`、`opendan/src/browser/sessions.rs`、`Desktop/app/agent-browser/home/services.ts`、CLI 和相关 Goal 查询，验证分页与重启后仍能发现未答和已关闭的问题。
 - [ ] 复用 `Desktop/shared/messagehub/msgobj.ts` 的 `messageAgentAsk/agent_ask.answer` 和 `components/conversation/history/AgentQuestions.tsx` 做选项、自由文本与历史展示。现有 `messageNotify` 只识别 `kind=notify`，发送一条聊天回复本身并不会提交 TaskMgr。首轮让明确的选项/文本提交复用 `answerNotify`，校验问题归属和选项，CAS 只允许一次成功。聊天或 Tunnel 代答保留 `runner/assembler.rs` 的 `UI_NOTIFY_RULE` 与 `agent-session notify show/answer` 关联，歧义时先确认问题，不把普通聊天自动当答案。
 - [ ] 已读与已答分离。已答、忽略、过期、停止或撤销后所有端关闭作答控件，迟答展示已有结果。保留投递/关闭背景事件供 Agent 识别问题，不重复开启 Turn。并发作答、同 call 重放、进程重启、重复同文新问题都要测。核对 Goal 相同文本是原问题重试还是新实例。Agent Browser 的接管归还、旧版 `input`、普通应用审批和 `owner_host.rs` 的 `ask` 明确回归，不做全量替换。
 
-### 6.4 A1/A2 由运行时报告故障
+### 6.4 A1/A2 接入任务故障，A3 复用 AICC 通知
+
+**A3 已有发送方**　`frame/aicc/src/health.rs` 按 Provider 实例记录 `BalanceExhausted`，该实例下次调用成功或执行 `clear_provider` 后可进入下一周期。`frame/aicc/src/service/balance_notice.rs` 的 `BalanceNotices::observe` 安排向 Zone owner 发送 `todo / timely / notice`，重试沿用 `aicc:provider-balance-exhausted:<实例名>:<since_ms>`。能从 `ui_hints.balance_url` 解析出 HTTP(S) 地址时附服务商余额页。周期状态在内存中，不能据此承诺跨进程重启去重。
+
+OpenDAN 收到 `provider_balance_exhausted` 时立即结束该次失败调用，`ui.rs` 有私聊提示，群里只给通用失败信息。保留这条分支，不按用户额度不足、服务不可达或通用任务失败再发一条。下面只列 A1/A2 待接入的条件。
 
 | 判断位置 | 应发 | 不能据此发 |
 | --- | --- | --- |
@@ -299,7 +337,7 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 - [ ] 保留命中原因。作者、明确回复、@ 优先 W1，其余有效参与者为 W2。若数据无法证明是直接回复，不能把同一目标上所有历史参与者都升为 W1。建议按原设计先覆盖整个 Workspace 中仍可读的新评论。仅在成功发表评论后取得资格，以提交顺序判断，避免同一批里较晚加入的人收到较早评论。重启后仍能恢复资格，退订、退出或撤权立即重算。
 - [ ] 现有 `tick` 只从 `subjects` 中选 `kind=user` 的本地账号。邀请链接只是访问方式。已登录且可解析到本地账号的参与者可以投递。匿名 guest 的昵称、外部 DID 和分享链接都不能冒充本地 `to_user`。没有可靠映射时不发、注明覆盖缺口，跨 Zone 触达另议。每个接收人单独鉴权，禁止用另一人的可读摘要。
 - [ ] 当前按人合并多条，键 `aiws:comments:<ws_id>:<首条 annotation_id>:<user>`，跨页面时可能只剩 Workspace 入口。建议保持扫描节奏，逐评论逐接收人生成可定位记录，用同一个键格式和该条 `annotation_id`。W1/W2 取优先级后再发，类型不入键。旧批次不重放。展示时可合并弹窗，展开仍能选中每条。部分失败不得跳过未发项或重发已成功项，覆盖 `comments_told` 前后崩溃。
-- [ ] `link` 复用 `server/src/pages.rs::page_url`，已有 Surface 的 `id` 及 `block/record/occ`。建议追加 `annotation` 参数，同时修改 `Desktop/app/aiworkspace/links.ts::targetQuery/targetOf`、`standalone/StandalonePage.tsx` 和评论面板 `ui/shell/AnnotationsPanel.tsx`。页面完成加载后展开评论并高亮。窗口复用时也要响应新参数。无公开基址、评论已删或撤权时回到有权查看的位置，明确说明未定位，不能自动确认。
+- [ ] `link` 复用 `server/src/pages.rs::page_url`，已有 Surface 的 `id` 及 `block/record/occ`。建议追加 `annotation` 参数，同时修改 `Desktop/app/aiworkspace/links.ts::targetQuery/targetOf`、`standalone/StandalonePage.tsx` 和评论面板 `ui/shell/AnnotationsPanel.tsx`。APP 内沿用 `App/src/features/apps/catalog.ts::appOfUrl` 对 `aiws-` 独立主机的识别。不要把该主机当成 `app.open` 的 Zone，或把路径直接接到 `/workspace`。外发时若只能定位到通知卡片，保留卡片上的原链接，单列评论直达待验。页面加载或复用窗口后展开评论并高亮。无公开基址、评论已删或撤权时说明未定位，不能自动确认。
 
 ### 6.6 接入台账与扩展顺序
 
@@ -307,9 +345,11 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 
 | 来源 | 事件及当前证据 | 状态与后续核对 |
 | --- | --- | --- |
-| Ask User / Goal | M1　`ask.ts` 的 `ask:<run_id>:<call_id>` 和 `runner/goal.rs` 的 `goal:<id>:q:<摘要>` | 已有答题任务，待切普通 IM。保留 Agent Browser 等等待者 |
+| 通知导航 | `SDK/src/invoke.ts`、`frame/jump/jump-core.js`、APP `readLink`、Desktop `StandaloneAppRoute` | 已有 U1b、U2 和 U3。待统一各通知入口的目标选择、外发和到达确认 |
+| Ask User / Goal | M1　`ask.ts` 的 `ask:<run_id>:<call_id>` 和 `runner/goal.rs` 的 `goal:<id>:q:<摘要>` | 已有答题任务和可选业务链接，待切普通 IM。保留 Agent Browser 等等待者 |
 | OpenDAN | A1/A2　`runner/outcome.rs`、`opendan/src/tasks.rs`、`ui.rs` | 已有失败分类、任务和回复，待补系统单发及会话状态行 |
-| control-panel | T1　普通 `download/v1` 失败和重启中断 | 已有任务投影，按 §6.2 试点 |
+| AICC | A3　`frame/aicc/src/service/balance_notice.rs` | 已发给 Zone owner，按实例和故障周期去重。回归卡片、外部余额页及与 A1/A2 的区分 |
+| control-panel | T1　Task Center 或系统“另存为”创建的普通 `download/v1` 失败和重启中断 | 已有任务投影，按 §6.2 试点 |
 | control-panel | T2　用户等待的重要下载成果 | 资格待定，未列入前普通成功不弹 |
 | msg-center | S1/S2　`friend_service.rs` 收申请与关系确认 | 已有关系协议和申请卡片，待接去重、跳转 |
 | Home Station | H1/H2　`ingress.rs` 的关注状态变化 | 有接收路径，撤回可靠性待双端验证 |
@@ -318,12 +358,50 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 | Home Station | T1　`drafts.rs::publish_due_drafts` 的 `draft-failed:<id>:<scheduled_at>` | 已发，补接收人隔离、草稿定位及失败补偿 |
 | OpenDAN | T1　`frame/lib_opendan/src/sync.rs::tell_owner` 的 `sync:<task_id>:<run_id>` | 已有认证失败、连续失败提示，保留抑制条件，定位数据源 |
 | OpenDAN | `frame/opendan/src/loader.rs::mark_runtime_sessions/tell_interrupted` | 已有运行环境异常和重启中断。与 A2 区分，定位受影响的会话 |
-| Goal | `frame/lib_opendan/src/host/goals.rs::send_notify/session_ended/tell_failing` | 检查脚本产物、Goal 停止和连续失败分开对待。已有 A1/A2 时不再重复报同一故障 |
+| Goal | `frame/lib_opendan/src/host/goals.rs::send_notify/session_ended/tell_failing` | 检查脚本产物、Goal 停止和连续失败分开对待。已有 A1/A2/A3 时不重复报同一故障 |
 | AI Workspace | `server/src/notices.rs::reminder_notice` | 已有待办、日历提醒，保留到期与 `occ` 定位，评论改造做回归 |
 | control-panel | `frame/control_panel/src/exclusive_invite.rs` 的 `exclusive-invite-resend` | 已发给签发人，补申请对应的邀请管理页，禁止在通知中带登录链接 |
 | node-daemon | `kernel/node_daemon/src/domain/runtime.rs::notify_owner` | 已有域名凭据与证书异常，保留故障周期去重，补对应设置入口 |
 | Agent 工具 | `frame/agent-did-object-lib/src/owner_host.rs`、`frame/lib_opendan/src/xagent_cli.rs` | `owner` 动作与显式 `notify send` 另有调用方。保留授权、幂等和旧链接，不能按 Agent 身份全部切换为 M1 |
 | 其余模块 | 从 `src/bucky_project.yaml`、`src/Cargo.toml` 和应用注册清单继续核对 workflow、NFS、local-models、repo-service 等 | 尚未逐项验完。查业务终态、任务 schema、脚本及直接发送点。只需日志或前台临时提示的写“无需系统通知”和理由 |
+
+#### 6.6.1 本轮实现与验证（2026-12-11）
+
+上表保留接入前的核对结果。下表的“已验证”限于本地自动化覆盖到的部分，所有新增来源均待部署联调。除 M1 外已接入的新事件均为 `notice`、`center_only`、`keep`。`user` 指本次接收人，`query` 由 `notify_query` 按列出的字段顺序编码。
+
+| 来源与事件 | 实际调用点、接收人及幂等键 | 展示与已验证的用例 |
+| --- | --- | --- |
+| control-panel · `task.failed` | `download_mgr.rs::run_download_task/recover_interrupted_downloads → report_download_failure`，普通下载创建者，`download:failed:<id>:<user>` | timely，按 taskid 到任务中心。`failed_download_requires_the_terminal_task_and_replays_without_im` 覆盖终态、伪造、回放及清理 |
+| 申请通知权限的普通 App · `task.failed` | `msg_center/src/notify.rs::validate_event` 核对本应用、本人和失败任务，`task:failed:<id>:<user>` | timely，只接受本应用 `/app/<app>?taskid=…`。同上用例覆盖应用身份与目标 |
+| T2 · `task.succeeded` | 仅预留 `unread_only` 映射。普通成功无需通知，重要任务名单待定 | 未启用发送。`download/v1` revision 3 以 `terminal_notify=server` 接管终态，旧版和模型安装子任务保留旧路径 |
+| 绑定 Agent · `agent.question` | `ask.ts::askUser` 给 owner，`ask:<run_id>:<call_id>` | IM、`conversation_only`、`hidden`。`agent_question_is_one_answerable_chat_outside_the_center`、`notifications_follow_the_default_session` 验证站内题目、路由及未读 |
+| Goal · `agent.question` | `runner/goal.rs::question_key` 给 owner，`goal:<id>:q:<epoch>:<activation>:<摘要前16位>` | 同 M1。`goal_session` 覆盖问题生命周期，`ZoneNotify.list` 分页查询，旧卡片按原任务处理 |
+| OpenDAN · `ai.credit` / `ai.quota` | `opendan/src/tasks.rs::fail → turn_notice`，根 Turn 创建者，`turn:<query(agent,session,turn,user)>` | timely，卡片到余额或用量。`a_credit_refusal_tells_the_owner_to_recharge`、`a_quota_refusal_tells_the_owner_where_to_look` |
+| OpenDAN · `ai.unavailable` | 同一 Turn 键。`runner/outcome.rs` 标记不可达且重试耗尽，`ui.rs::MsgCenterSink::compose` 写私聊状态行 | timely，卡片到 Provider 设置。`only_definitive_interruptions_are_reported`、`retries_used_up_fail_the_session_as_provider_unavailable` 检查分类、重试脱敏与历史 |
+| AICC · `ai.provider_balance` | `service/balance_notice.rs::balance_notice` 给 Zone owner，沿用 `aicc:provider-balance-exhausted:<实例>:<since_ms>` | todo、timely，卡片可选余额页。`balance` 与 `a_provider_without_balance_tells_the_owner_to_top_it_up_at_once` 通过，实例故障周期仍在内存中 |
+| msg-center · `friend.request` | `friend_service.rs::friend_notice` 给被申请人，`query(event,user,peer,request)` | timely，定位收件侧申请消息。`a_friend_request_and_its_acceptance_each_notify_only_the_recipient` |
+| msg-center · `friend.added` | 同一函数给原申请人，键中的 event 改为确认事件 | quiet，定位关系资料。同上用例及 `friend_request_and_chat_cross_two_zones`，后者使用本机测试服务 |
+| Home Station · `home.follow` | `ingress.rs::notify_follow` 给被关注的本地用户，`<event>:<entry>:<seq>:<user>` | quiet，关系资料。`friend_derived_follows` |
+| Home Station · `home.unfollow` | 同一函数，仅已观察到的有效撤回，按事件和序列分开 | quiet，关系资料。`sources` 通过，远端撤回传播待验 |
+| Home Station · `home.comment` | `ingress.rs → lib.rs::notify_event` 给内容作者，`comment:<规范化对象ID>:<user>` | timely，按 entry 和 comment 定位。`comments_likes_views_and_stats`，合并作者提及 |
+| Home Station · `home.draft.failed` | `drafts.rs::publish_due_drafts` 给草稿用户，`draft-failed:<id>:<scheduled_at>:<user>` | timely，草稿。`drafts_and_scheduled_publishing`。发送失败最多尝试三次，进程退出后的补发仍待完善 |
+| Workspace · `aiws.comment.direct` | `server/src/notices.rs::comment_notice` 给仍可读的本地作者或被提及者，`aiws:comments:<ws_id>:<annotation_id>:<user>` | timely，保留独立主机和 annotation。`a_comment_on_a_record_concerns_who_wrote_it` |
+| Workspace · `aiws.comment.participant` | 同上键，`store/src/notices.rs` 从较早提交的评论恢复参与资格，逐人核权。与直接命中取高 | quiet，逐条定位。`a_comment_tells_whom_it_concerns_and_nobody_else`。待办、日历仍按原规则，`reminders_come_when_they_are_due` 通过 |
+
+**导航与跨端**　`Desktop/shared/activity/notifies.ts::notificationTarget` 统一 Web 和 APP 的目标选择，业务直达缺少关联回执时保留显式已读。`NotifyCard` 只在指向该详情、当前页可见且卡片实际到达时确认普通通知。`notify_text` 在 `BUCKYOS_NOTIFY_JUMP_HOST` 与已部署的桌面主机匹配时提供绑定 Zone 的 Jump，未配置时保留网页入口。`jump_preserves_recipient_anchors_and_desktop_hosts` 与 SDK 共享样例覆盖普通及 `sys.` 主机。独立 Workspace 缺少可验证主机或对象时回卡片。`exclusive_invite.rs` 保留签发人和原键，增加邀请管理页定位。`domain/runtime.rs::notify_owner` 保留故障周期和 owner，补 Zone 设置入口。
+
+**已核对源码**　`sync.rs::tell_owner` 的任务没有可验证的数据源页面参数，`loader.rs::tell_interrupted` 聚合多个会话，仍保留原提示。`host/goals.rs::tell_failing` 跳过已分类的重复故障。`owner_host.rs` 和显式 `notify send` 保留原授权与卡片。workflow、NFS、local-models、repo-service 未查到直接调用 `notify.send` 的入口，尚未逐一验完业务脚本及终态，无新增发送方。
+
+**本地回归**　以 §7.2 的包和过滤器为准。Rust 使用 `cargo test --offline`，部分测试在 `--no-run` 编译后执行生成的测试程序并传 `--test-threads=1`。前端使用各仓库 `node_modules/.bin` 和本地 SDK。
+
+- `buckyos-api msg_notify` 6，`msg_center test_notify test_contact_network` 43，`control_panel download_mgr exclusive_invite` 16，`task_manager` 44，`aicc balance` 7，`node_daemon domain::` 60 项通过。打包环境下的 owner 扩展和外网 DNS 冒烟各跳过 1 项。
+- `libopendan` 的 `notify/retry/turn_task/goal_session` 分别通过 5、7、13、63 项，`opendan loader` 38 项通过，跳过人工检查 1 项。`homestation compose/sources/interactions` 分别通过 8、4、3 项，`aiworkspace notices` 5 项通过。
+- `node frame/jump/jump-core.test.js` 2，`deno test -A lib/ask_test.ts` 10，SDK `tsc -p tsconfig.build.json` 和 Jest 168，Desktop `tsc -b`、Deno 27、Playwright 模拟服务 43，APP `tsc --noEmit`、Vitest 62、Tauri `--lib -- notify deeplink` 25 项通过。
+- `messagehub-notify.spec.ts` 新增私聊答题与定向已读用例，`messagehub-notify.test.ts` 覆盖断线重读相同内容恢复可用状态。原生 `paging_past_seen_capacity_never_realerts`、`read_elsewhere_means_gone_here`、`a_delayed_read_for_an_old_message_keeps_its_newer_replacement` 通过。
+- 同步 `ask_user`、Jarvis 的 `analyze_intent/work_simple/plan_simple/goal`、`ui_core/owner/browser/goal_delivery` 手册源文件。用 `tomllib` 解析了全部 8 份 behavior TOML。`python3 src/tools/doc_translations.py check` 显示 SDK 英文和法文 `app-notify.md` 待按翻译工作流生成。
+- 初跑遇到回环端口受限、Linux 原生库缺失和旧断言失败。改用本机回环测试和已有 sysroot，修复中断重试原文泄露，更新忽略问题确认及本地化断言后复测。`uv run --offline --no-sync src/check.py` 显示 Zone 已激活、Running With Warnings，端口可达。未替换正在运行的服务。
+- **待联调**　实际下载及重启补偿、LLM 断联后父会话与压缩历史、真实 Tunnel、同账号多端离线恢复、旧库升级回退、外部访客与撤权、Workspace 复用窗口定位、服务提交后进程立即退出的补发。Linux 只跑原生逻辑测试，Linux/macOS/Windows 的系统展示和撤回、Android 后台服务、iOS 应用内同步均未实机验证。iOS 系统弹窗仍为占位实现。
+- **发布顺序**　先部署兼容读取的客户端与 msg-center，再切换各来源。旧客户端可能把 revision 3 的下载终态再弹一次，旧服务端可能按旧 input 投递。回退保留读取和答题能力，停止新来源，保留原状态和业务键，禁止重发历史。
 
 ## 7. 如何验收
 
@@ -333,14 +411,18 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 
 | 用例 | 操作 | 通过标准 |
 | --- | --- | --- |
-| T1 闭环 | 让普通下载失败，重复处理同一失败，重启服务。分别从 Web 铃铛和 APP 原生提醒进入 | 同一接收人只有一个 `notify_id`，`notify.open` 增 1，IM 未读不变。每端最多一次提示，精确到同一 `taskid`。成功打开后恢复基线，保留历史。清理后两端移除，任务仍可查 |
+| T1 闭环 | 分别从 Task Center 和系统“另存为”创建下载，制造失败，重复处理并重启。分别点 Web 铃铛、APP Activity 和原生提醒 | 每次执行、每个接收人只有一个 `notify_id`，`notify.open` 增 1，IM 未读不变。每端最多一次提示，精确到同一 `taskid`，不新增下载。确认到达或显式已读后恢复基线。清理后各端移除，任务仍可查 |
 | T2 与普通任务 | 模拟已纳入的长任务成功、普通成功、取消、失败后新建重试 | 仅合资格的成功产生 `normal`，读后从 Activity 消失。普通成功、取消不弹，新执行有独立 key。进度不会因去重消失 |
 | M1 可达 | 未配 Tunnel、默认 Telegram、Tunnel 不通各试一次。后台 Work 和 Goal 分别提问。在同一会话追加一条新消息，再点原提问的单条提醒 | 定位到原问题。站内一条可答问题，按路由投递外部渠道。初始站内未读按 IM 增加，中心增量为 0。读过未答、重启、再打开仍能回答 |
+| M1 辅助页面 | 分别使用 `--link`、`--browser`，从问题进入业务页面再返回。另测旧版 `input` | 原问题仍可答。Agent 浏览器打开正确 Agent 的页面，操作页面不提交答案。旧卡片和接管归还流程可用 |
 | M1 并发 | 两端同时选不同答案，同一 call 重放，分别测试自由文本、忽略、过期、停止 | 同一问题一个 HumanSet 任务，只有一次结果提交生效，另一端展示真实结果，原等待者正确继续或结束，其他问题不受影响 |
 | A1/A2 | 注入 `credit_insufficient`、`quota_exhausted`、可达性重试耗尽。再跑一次瞬时失败后成功、无权使用模型、主动停止 | 前三项每次中断一条故障详情、一行相关会话灰字、零额外 IM 未读。后三项无误报。LLM 不可用时也可发送，普通用户和群无敏感详情 |
+| A3 服务商余额 | 同一实例的多个模型连续报 `provider_balance_exhausted`，恢复一次成功调用后再次耗尽。分别有、无 `balance_url` | 同一进程内每个周期只给 Zone owner 一条余额通知，无 A1/A2/T1 重报。点击到卡片，站外余额页由用户另行打开。群聊不显示账户详情 |
 | 恢复继续 | 故障后重启，修复后说“继续”，另开无关会话 | 实际送给模型的历史含简短中断原因和关联。先读当前任务状态。无关会话不注入，诊断按权限读取 |
 | 状态与分页 | 造超过 200 条记录，含同毫秒、整页隐藏、旧页已读项。手机离线期间 Web 读后清理，再让旧请求迟到 | 旧页不复活，重新登录/切 Zone 无串号。已读和清理后不补弹。摘要分项与完整分页结果一致。`hidden` 不进 Activity，保留项仍可从中心查 |
-| 定位与回退 | 热启动复用旧窗口、冷启动、Jump 唤起、无客户端、登录中断、无回执、目标被删及越权链接 | 正常路径到同一对象，无重复窗口或循环。失败可重试且不误记已读，过期点击不恢复待办。浏览器和原生入口分别实测 |
+| 指定 Zone 打开 | 用 §3.1 的通知、任务、具体消息分别测 U2 冷启动、热启动、U1b 唤起和“在浏览器中前往”。覆盖普通主机和 `sys.` 桌面 | 同一对象、相同参数。APP 内复用合适窗口，网页保留查询参数，无循环。断开公共 Jump 仍可用。未部署 Zone Jump 时有直达网页入口 |
+| 跨 Zone 和异常链接 | 客户端当前为 Bob，点击 Alice 的通知。再测 Alice 未登记、账号已换、公共 `app.open`、U1b 夹带 `zone/choose`、重复字段、超长链接和非法路径 | 只打开匹配的 Alice 目标。未知 Zone 不代选、不自动添加。非法输入拒绝，账号不匹配不泄露内容、不写已读 |
+| 到达与回退 | 模拟登录取消、无回执、只聚焦窗口、任务被删、撤权和已清理的旧提醒，再显式已读 | 到达前未读不变。业务直达失败退回卡片不误读，清理项不复活。显式已读仅影响原记录，其他端重读后收敛 |
 | S1/S2 | 同 Zone、跨 Zone 申请，重投、交叉申请、接受、撤回、忽略 | 一份申请入口，原操作有效且不会因已读被接受。确认后仅一次关系变更，旧卡片显示终态 |
 | H1–H3 | 关注、Head 乱序和重放、撤回、再关注。同一评论经推拉到达且 @ 作者 | 每次有效变化各一条，无法证明取关时无 H2。评论只提醒一次，点击展开原评论，清理不删内容 |
 | W1/W2 | 邀请进入、只读、首次评论、跨页新评论、直接回复和 @ 同时命中、撤权、匿名同名、批次部分发送失败 | 只读无订阅，参与后只收有权限的后续评论，W1 优先。多接收人各自一份、互不影响。每条能定位，重试不吞新评论，撤权后不再发送 |
@@ -348,7 +430,9 @@ buckyos://app.open?v=1&zone=alice.example&app=messagehub&path=%2F%3Fnotify%3Dnt-
 
 ### 7.2 回归入口
 
-以下为后续实现时的命令，按涉及模块选择。现有测试只覆盖部分行为，先添加上表缺失的断言。更新原本断言“两个卡片”或“单批一条”的测试时，保留旧协议用例，另建新模式用例。
+**本次核对**　Jump 静态页的 Node 测试 2 项、WebSDK Jest 162 项、APP Vitest 56 项、Desktop 数据模型 Deno 23 项、`ask_user` Deno 10 项通过。另用 §3.1 的六种目标分别核对普通主机和 `sys.` 桌面的 SDK 转换、Jump 解析与客户端 `readLink`。Desktop 用 Playwright 和模拟服务抽测 6 项通过，另用 SDK 生成的 U3 路径验证通知卡片和任务详情都能定位。未跑 Rust 回归，未验证真实 Zone 投递、外部 Tunnel、真机唤起或跨端已读。
+
+**后续回归**　按改动选择以下命令。用 [共享样例](../../buckyos-websdk/tests/invoke_vectors.json) 对照 SDK、静态页和客户端，补 §3.1 中通知、任务和消息的往返用例。保留原有双卡片和聚合通知的旧协议用例，另测新模式。
 
 **在 `buckyos/src/` 执行**
 
@@ -357,12 +441,13 @@ cargo test -p buckyos-api msg_notify -- --test-threads=1
 cargo test -p msg_center test_notify -- --test-threads=1
 cargo test -p msg_center test_contact_network -- --test-threads=1
 cargo test -p control_panel download_mgr -- --test-threads=1
+cargo test -p aicc balance -- --test-threads=1
 cargo test -p task_manager -- --test-threads=1
 cargo test -p libopendan --test notify --test retry --test turn_task --test goal_session -- --test-threads=1
 cargo test -p opendan --test loader -- --test-threads=1
 cargo test -p homestation --test compose --test sources --test interactions -- --test-threads=1
 cargo test -p aiworkspace --test notices -- --test-threads=1
-deno test frame/jump/jump-core.test.js
+node --test frame/jump/jump-core.test.js
 (cd tools/buckyos-agent && deno test -A lib/ask_test.ts)
 ```
 
@@ -370,15 +455,16 @@ deno test frame/jump/jump-core.test.js
 
 ```bash
 # buckyos-websdk/
-pnpm exec jest --runInBand tests/msg_center_client.test.ts tests/open_app.test.ts tests/hybrid_sso/fixtures.test.ts
+pnpm exec jest --runInBand tests/msg_center_client.test.ts tests/open_app.test.ts tests/invoke.test.ts tests/hybrid_sso/fixtures.test.ts
 
 # buckyos/src/frame/desktop/
 pnpm check
 deno test -A --no-check --config tests/datamodel/messagehub.deno.json tests/datamodel/activity.test.ts tests/datamodel/messagehub-notify.test.ts
-pnpm exec playwright test pages/messagehub-notify.spec.ts pages/messagehub-deeplink.spec.ts pages/open-app.spec.ts pages/task-center.spec.ts flows/mobile-tray.spec.ts
+VITE_CP_USE_MOCK=true pnpm exec playwright test pages/invoke.spec.ts pages/messagehub-notify.spec.ts pages/messagehub-deeplink.spec.ts pages/open-app.spec.ts pages/task-center.spec.ts flows/mobile-tray.spec.ts
 
 # BuckyOSApp/
-pnpm exec vitest run src/features/activity/view.test.ts src/features/content/openService.test.ts
+pnpm exec vitest run src/features/activity/view.test.ts src/features/content/openUrl.test.ts src/features/content/openService.test.ts src/features/content/clientRuntime.test.ts
+cargo test --manifest-path src-tauri/Cargo.toml --lib deeplink -- --test-threads=1
 cargo test --manifest-path src-tauri/Cargo.toml --lib notify -- --test-threads=1
 ```
 
@@ -388,7 +474,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib notify -- --test-threads=1
 
 - 在 §6.6 回填实际协议、源文件与函数、测试名和证据。列出已运行命令、失败与未测项。按“已核对源码 / 已实现待联调 / 已验证 / 无需通知”更新，逐平台注明。
 - 真实 Zone 联调前在 `buckyos/` 执行 `uv run src/check.py`，确认已激活且相关服务可用。单测、mock UI、真实 Zone、外部 Tunnel 和各宿主系统分别记录。特别注意 `App/src-tauri/src/notify/alerts/ios.rs` 目前 `show` 直接返回成功且未实现权限请求，iOS 应用内同步和系统弹窗必须分开验收。Android 要覆盖后台服务，桌面区分 macOS、Windows 和 Linux。
-- 涉及公开协议时同步设计、SDK 中英文文档和消费端。M1/A1/A2 同步检查 `tools/buckyos-agent/readme.md`、`apps/jarvis_agent/agent/` 下相关 behaviors、`cmd_skills/ui_core`、`cmd_skills/owner` 与 `goal_skills/goal_delivery`。修改生成源，勿只改 `dist/rootfs` 副本。
+- 涉及公开协议时同步设计、SDK 中文稿和消费端，译文按仓库流程生成。M1/A1/A2 同步检查 `tools/buckyos-agent/readme.md`、`apps/jarvis_agent/agent/` 下相关 behaviors、`cmd_skills/ui_core`、`cmd_skills/owner`、`cmd_skills/browser` 与 `goal_skills/goal_delivery`。修改生成源，勿只改 `dist/rootfs` 副本。
 - 灰度先升级读取和展示，再启用新来源。回退时停止新事件切换，保留已有问题及新旧记录的读取和回答能力。不能重置已读、清空库或靠重发历史来修复。
 
 ## 8. 仍需产品决定的事项
@@ -397,7 +483,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib notify -- --test-threads=1
 | --- | --- |
 | 网页已关闭且无外部 Tunnel 的关键提问 | 保证站内未读、可找回、可作答。暂不承诺离线推送 |
 | 主 Agent 主动感知的系统组件范围 | 只自动记录当前任务链的中断，其他故障按授权主动诊断 |
-| Jump 正式路径、部署与外部回执 | 复用 `app.open` 和现有 Web 地址。无法确认到达时不自动标已读 |
+| 哪些外部业务页值得接入到达确认 | 路径按 §3 固定。缺少可信回执或原通知关联时，保留显式“已读”。不向 `app.open` 添加回调参数 |
 | 权限细分、等级上限、保留期、重要长任务名单 | 先用 §4.2 和 §5.2 的建议，不自行增设删除期限或通用时长阈值 |
 | 参与后关注范围、退订和外部访客 | 本地可识别账号按 Workspace 可见范围试验，撤权即停。外部身份无可信映射不投递 |
 | 尚无原生提醒能力的平台 | 先保证 APP 内状态和导航，系统权限、展示及撤回单列交付状态 |

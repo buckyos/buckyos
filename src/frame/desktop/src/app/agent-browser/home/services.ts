@@ -34,13 +34,13 @@ export interface HomeServices {
 
 /** The rows of `notify.list` that are the Agent browser's. */
 export async function agentBrowserNotifies(): Promise<ActivityNotifyItem[]> {
-  const views = await getNotifyWatch().list({ status: ['open', 'read'], limit: NOTIFY_SCAN })
+  const views = await getNotifyWatch().list({ include_questions: true, status: ['open', 'read'], limit: NOTIFY_SCAN })
   return views.map(notifyItem).filter((item) => item.link?.startsWith(AGENT_BROWSER_LINK)).sort((a, b) => b.timestamp - a.timestamp)
 }
 
 /** The questions of a session: asked of the owner, so in their notifications, found by its id. */
 export async function sessionQuestions(sid: string): Promise<string[]> {
-  const views: NotifyView[] = await getNotifyWatch().list({ status: ['open', 'read'], kind: 'input', session_id: sid, limit: 20 })
+  const views: NotifyView[] = await getNotifyWatch().list({ include_questions: true, status: ['open', 'read'], kind: 'input', session_id: sid, limit: 20 })
   return views.filter((view) => view.kind === 'input' && view.source.session_id === sid).sort((a, b) => b.created_at_ms - a.created_at_ms).map((view) => view.notify_id)
 }
 

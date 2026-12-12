@@ -18,7 +18,10 @@ export type HomeStationSource = z.infer<typeof homeStationSourceSchema>
  * share record `shareId`) or by AI Workspace's “发布到 HomeStation” (`work`, no share record); everything one source
  * brought in (`source`, the Agent browser's source list); the AI Thread wizard (`newThread`, with `follow` its
  * “Follow up” part open: the Agent browser's “add a pictorial”). */
-export const homeStationLaunchSchema = z.union([z.object({ newPost: z.literal(true) }), z.object({
+export const homeStationLaunchSchema = z.union([
+  z.object({ entry: z.string().min(1), comment: z.string().min(1) }),
+  z.object({ draft: z.string().min(1) }),
+  z.object({ newPost: z.literal(true) }), z.object({
   compose: z.object({
     shareId: z.string().min(1).optional(),
     attachments: z.array(z.object({ kind: z.enum(['image', 'video', 'audio']), name: z.string().min(1).max(200), object: z.string().min(1), status: z.literal('uploaded') })).max(9).optional(),

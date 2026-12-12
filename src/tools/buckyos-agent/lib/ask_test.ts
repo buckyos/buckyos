@@ -177,7 +177,7 @@ Deno.test("ask_user argv: where the question opens", () => {
     "alice",
     NOW,
   );
-  assertEquals(request.source, { call_id: "call-7", session_id: "ui-1", link: "/?agent_browser=a&mode=page" });
+  assertEquals(request.source, { event_type: "agent.question", call_id: "call-7", session_id: "ui-1", link: "/?agent_browser=a&mode=page" });
 });
 
 Deno.test("ask_user needs the run and call of the shell tool", () => {
@@ -242,7 +242,7 @@ Deno.test("ask_user builds an input notification of the call", () => {
         required: true,
       }],
     },
-    source: { call_id: "call-7", session_id: "ui-1" },
+    source: { event_type: "agent.question", call_id: "call-7", session_id: "ui-1" },
     expires_at_ms: NOW + 600_000,
     idempotency_key: "ask:run-1:call-7",
   });
@@ -268,7 +268,7 @@ Deno.test("ask_user builds an input notification of the call", () => {
       required: true,
     }],
   });
-  assertEquals(choice.source, { call_id: "call-8" });
+  assertEquals(choice.source, { event_type: "agent.question", call_id: "call-8" });
   assertEquals(choice.expires_at_ms, NOW + 10_800_000);
 
   const long = askNotifyRequest(

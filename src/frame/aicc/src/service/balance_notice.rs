@@ -118,6 +118,7 @@ pub(crate) fn balance_notice(
     req.category = Some(NotifyCategory::Todo);
     req.level = Some(NotifyLevel::Timely);
     req.source = Some(NotifySource {
+        event_type: Some("ai.provider_balance".into()),
         operation: Some(format!("AI provider {name}")),
         link: provider.balance_url.clone(),
         ..Default::default()

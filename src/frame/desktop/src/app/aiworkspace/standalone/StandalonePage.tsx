@@ -203,7 +203,12 @@ export function StandalonePage() {
   const text = useAiwsText()
   const workspaceId = useMemo(() => workspaceIdOfHost(), [])
   const joined = useEntryJoin()
-  const [target] = useState(() => targetOf(new URLSearchParams(window.location.search)))
+  const [target, setTarget] = useState(() => targetOf(new URLSearchParams(window.location.search)))
+  useEffect(() => {
+    const navigate = () => setTarget(targetOf(new URLSearchParams(window.location.search)))
+    window.addEventListener('popstate', navigate)
+    return () => window.removeEventListener('popstate', navigate)
+  }, [])
   // files a Preview opened alone in a tab handed over by reference (`?import=`, TODO aiws-import-quick-entry §3.2): for the
   // canvas named, or a new one; taken out of the address at once, so that reloading the page does not import them again
   const offered = useRef(false)

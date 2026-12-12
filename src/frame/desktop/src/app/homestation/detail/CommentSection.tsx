@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ChevronDown, ChevronRight, History, Lock, MessageCircle } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import useSWR from 'swr'
 import { PostText } from '../card/PostText'
@@ -26,7 +26,7 @@ const selectCollector = (store: HomeStationStore) => store.peekCollector()
 const selectOwner = (store: HomeStationStore) => store.peekIdentity(store.owner)
 
 /** `openVersion`: the reader holds the version an old comment was written on, or its author provides it (E4). */
-function CommentRow({ comment, view, openVersion }: { comment: CommentView; view: StatsViewKey; openVersion?: () => void }) {
+function CommentRow({ comment, view, openVersion, selected }: { selected?: boolean; comment: CommentView; view: StatsViewKey; openVersion?: () => void }) {
   const { t } = useI18n()
   const now = useNow()
   const [open, setOpen] = useState(false)
@@ -38,8 +38,10 @@ function CommentRow({ comment, view, openVersion }: { comment: CommentView; view
     push: t('homestation.comments.pathPush', 'Delivered to your HomeStation by {{name}}', { name: label }),
     participant: t('homestation.comments.pathSelf', 'Published by you'),
   })[kind]
+  const row = useRef<HTMLLIElement>(null)
+  useEffect(() => { if (selected) row.current?.scrollIntoView({ block: 'center' }) }, [selected])
   return (
-    <li className="hs-card hs-card-row" data-testid="hs-comment-row" data-old-version={comment.onOldVersion ? 'true' : 'false'}>
+    <li ref={row} style={selected ? { outline: '2px solid var(--cp-accent)', outlineOffset: '-2px' } : undefined} className="hs-card hs-card-row" data-testid="hs-comment-row" data-old-version={comment.onOldVersion ? 'true' : 'false'}>
       <Avatar identity={comment.item.publisher} size={36} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 text-[15px] leading-[22px]">
@@ -164,6 +166,7 @@ export function CommentSection({ view: card }: { view: CardView }) {
   const revalidate = useCallback(() => void mutate(), [mutate])
   useStoreRevalidate(['comments'], revalidate)
   const data = swr.data
+  const target = nav.page.name === 'detail' ? nav.page.comment : undefined
   const current = data?.comments.filter(comment => !comment.onOldVersion) ?? []
   const older = data?.comments.filter(comment => comment.onOldVersion) ?? []
   const versions = useSWR(older.length > 0 ? ['hs-versions', store.id, objId] : null, () => store.listVersions(objId), { revalidateOnFocus: false, shouldRetryOnError: false })
@@ -217,14 +220,15 @@ export function CommentSection({ view: card }: { view: CardView }) {
       {swr.isLoading ? <ListSkeleton rows={2} /> : null}
       {swr.error ? <ErrorState onRetry={revalidate} /> : null}
       {data && data.comments.length === 0 ? <EmptyState icon={<MessageCircle size={28} />} title={t('homestation.comments.empty', 'Nothing in this view yet')} /> : null}
-      {current.length > 0 ? <ul className="mt-2" style={{ borderTop: '1px solid var(--hs-line)' }}>{current.map(comment => <CommentRow key={comment.objId} comment={comment} view={view} />)}</ul> : null}
+      {target && data && !data.comments.some(c => c.objId === target) && <p role="status" className="hs-note">{t('homestation.comments.missing', 'This comment is no longer visible.')}</p>}
+      {current.length > 0 ? <ul className="mt-2" style={{ borderTop: '1px solid var(--hs-line)' }}>{current.map(comment => <CommentRow selected={target === comment.objId} key={comment.objId} comment={comment} view={view} />)}</ul> : null}
       {older.length > 0 ? (
         <div className="mt-6" data-testid="hs-older-comments">
           <p className={nav.isDesktop ? 'flex items-center gap-2 px-6 pb-2 text-[13px] font-medium leading-5' : 'flex items-center gap-2 px-4 pb-2 text-[13px] font-medium leading-5'} style={{ color: 'var(--cp-muted)' }}>
             <History size={14} />
             {t('homestation.comments.olderTitle', 'On earlier versions ({{n}}) — they don’t endorse this version', { n: older.length })}
           </p>
-          <ul style={{ borderTop: '1px solid var(--hs-line)' }}>{older.map(comment => <CommentRow key={comment.objId} comment={comment} view={view} openVersion={known.has(comment.targetObjId) ? () => nav.openDetail(comment.targetObjId) : undefined} />)}</ul>
+          <ul style={{ borderTop: '1px solid var(--hs-line)' }}>{older.map(comment => <CommentRow selected={target === comment.objId} key={comment.objId} comment={comment} view={view} openVersion={known.has(comment.targetObjId) ? () => nav.openDetail(comment.targetObjId) : undefined} />)}</ul>
         </div>
       ) : null}
     </section>

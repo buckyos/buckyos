@@ -1147,11 +1147,16 @@ impl ZoneAccess for RuntimeZone {
             .get_zone_owner_user_id()
             .await
             .map_err(|error| error.to_string())?;
+        let mut notice = NotifySendReq::notice(owner, title, message, key);
+        notice.source = Some(buckyos_api::NotifySource {
+            link: Some("/app/settings/zone".into()),
+            ..Default::default()
+        });
         runtime
             .get_msg_center_client()
             .await
             .map_err(|error| error.to_string())?
-            .notify_send(NotifySendReq::notice(owner, title, message, key))
+            .notify_send(notice)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())

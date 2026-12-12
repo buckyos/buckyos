@@ -5,6 +5,7 @@ import { desktopUIStore } from '../../models/DesktopUIDataModel'
 export const usersAgentsLaunchSchema = z.union([
   z.object({ entityId: z.string().min(1) }),
   z.object({ view: z.literal('self') }),
+  z.object({ view: z.literal('exclusive-invites'), invite: z.string().min(1).optional() }),
 ])
 
 export type UsersAgentsLaunch = z.infer<typeof usersAgentsLaunchSchema>

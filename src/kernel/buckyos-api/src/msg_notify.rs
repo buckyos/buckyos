@@ -179,6 +179,14 @@ pub struct NotifyConversation {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifySource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred_at_ms: Option<u64>,
     /// Filled by msg-center from the caller's identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
@@ -381,8 +389,50 @@ impl NotifyResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityPolicy {
+    #[default]
+    Keep,
+    Hidden,
+    UnreadOnly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyDeliveryMode {
+    #[default]
+    Standard,
+    CenterOnly,
+    ConversationOnly,
+}
+
+impl NotifySource {
+    pub fn delivery_mode(&self) -> NotifyDeliveryMode {
+        match self.event_type.as_deref() {
+            Some("agent.question") => NotifyDeliveryMode::ConversationOnly,
+            Some(_) => NotifyDeliveryMode::CenterOnly,
+            None => NotifyDeliveryMode::Standard,
+        }
+    }
+
+    pub fn activity_policy(&self) -> ActivityPolicy {
+        match self.event_type.as_deref() {
+            Some("agent.question") => ActivityPolicy::Hidden,
+            Some("task.succeeded") => ActivityPolicy::UnreadOnly,
+            _ => ActivityPolicy::Keep,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NotifyView {
+    #[serde(default)]
+    pub activity_policy: ActivityPolicy,
+    #[serde(default)]
+    pub delivery_mode: NotifyDeliveryMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<NotifyRecordRef>,
     pub notify_id: String,
     /// `https://<zone host>/messagehub?notify=<id>`, or the bare path when
     /// the zone host is unknown.
@@ -417,6 +467,8 @@ pub struct NotifyView {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NotifyListReq {
+    #[serde(default)]
+    pub include_questions: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Vec<NotifyStatus>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -714,6 +766,116 @@ pub fn notify_url(zone_host: Option<&str>, notify_id: &str) -> String {
         Some(host) => format!("https://{host}{path}"),
         None => path,
     }
+}
+
+pub fn notify_query(fields: &[(&str, &str)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish()
+}
+
+pub fn notify_jump(host: &str, app: &str, query: &str) -> Option<String> {
+    let root = host.strip_prefix("sys.").unwrap_or(host);
+    if !matches!(app, "messagehub" | "task-center")
+        || !root.contains('.') || root == "buckyos.org"
+        || root.starts_with("jump.") || root.starts_with("sys.") || root.starts_with("share.")
+        || !root.split('.').all(|label| !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')) {
+        return None;
+    }
+    let marker = if root == host { "" } else { "&desktop=sys" };
+    let params = notify_query(&[("app", app), ("path", &format!("/?{query}"))]);
+    let jump = format!("https://jump.{root}/go/app.open#v=1{marker}&{params}");
+    (jump.len() <= 2048).then_some(jump)
+}
+
+pub fn notify_route(link: &str, path: &str, names: &[&str]) -> bool {
+    let Some((base, query)) = link.split_once('?') else { return false; };
+    if base != path || query.contains('#') { return false; }
+    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+    names.iter().all(|name| pairs.next().is_some_and(|(k, v)| {
+        k == *name && !v.trim().is_empty() && !v.chars().any(char::is_control)
+    })) && pairs.next().is_none()
+}
+
+pub fn valid_comment_link(link: &str, host: Option<&str>, key: &str, user: &str) -> bool {
+    if link.is_empty() { return true; }
+    let Ok(url) = url::Url::parse(link) else { return false; };
+    let Some(domain) = url.host_str() else { return false; };
+    let Some(host) = host else { return false; };
+    let zone = host.strip_prefix("sys.").unwrap_or(host);
+    if !domain.starts_with("aiws-") || domain.split_once('.').map(|(_,suffix)| suffix) != Some(zone)
+        || url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some() || url.fragment().is_some() { return false; }
+    let mut fields = std::collections::HashSet::new();
+    for (k,v) in url.query_pairs() {
+        if v.trim().is_empty() || !matches!(k.as_ref(), "annotation" | "id" | "block" | "record" | "occ") || !fields.insert(k.clone()) { return false; }
+        if k == "annotation" && !key.ends_with(&format!(":{v}:{user}")) { return false; }
+    }
+    fields.contains("annotation")
+}
+
+pub fn download_notice(task: &Task) -> Option<NotifySendReq> {
+    if task.schema_id != crate::DOWNLOAD_TASK_SCHEMA_ID
+        || task.schema_version != crate::DOWNLOAD_TASK_SCHEMA_SERVER_VERSION
+        || !matches!(&task.executor, crate::TaskExecutor::App { app_id, .. } if app_id == crate::CONTROL_PANEL_SERVICE_NAME)
+        || !task.phase.is_terminal() || task.outcome != Some(TaskOutcome::Failed)
+        || task.input.get("install_task_id").is_some() || task.parent_id.is_some()
+        || !matches!(task.error.as_ref()?.code.as_str(), "download_failed" | "download_interrupted")
+    {
+        return None;
+    }
+    let user = &task.creator.user_id;
+    let id = &task.task_id;
+    let mut req = NotifySendReq::notice(user, "下载失败", "无法完成文件下载。打开任务查看原因。",
+        format!("download:failed:{id}:{user}"));
+    req.level = Some(NotifyLevel::Timely);
+    req.source = Some(NotifySource {
+        event_type: Some("task.failed".into()),
+        subject_task_id: Some(id.clone()),
+        group_key: Some(format!("download:{id}")),
+        link: Some(format!("/taskcenter?{}", notify_query(&[("taskid", id)]))),
+        ..Default::default()
+    });
+    Some(req)
+}
+
+pub fn turn_interruption(detail: &Value) -> Option<(&'static str, &'static str, &'static str)> {
+    match detail["kind"].as_str()? {
+        "ai_quota" => match detail["refusal"].as_str()? {
+            "credit_insufficient" => Some(("ai.credit", "任务因 AI 余额不足中断", "/app/ai-center/credit")),
+            "quota_exhausted" => Some(("ai.quota", "任务因模型额度不足中断", "/app/ai-center/usage")),
+            _ => None,
+        },
+        "provider_unavailable" if detail["retries_exhausted"] == true && detail["model_unreachable"] == true =>
+            Some(("ai.unavailable", "重试后仍无法连接模型服务，任务已中断", "/app/ai-center/providers")),
+        _ => None,
+    }
+}
+
+pub fn turn_notice(task: &Task, user: &str) -> Option<NotifySendReq> {
+    if task.schema_id != crate::OPENDAN_AGENT_TURN_TASK_SCHEMA_ID
+        || !task.phase.is_terminal() || task.outcome != Some(TaskOutcome::Failed)
+        || task.parent_id.is_some()
+    {
+        return None;
+    }
+    let (event, title, link) = turn_interruption(task.error.as_ref()?.detail.as_ref()?)?;
+    let agent = task.input["agent_did"].as_str()?;
+    let session = task.input["session_id"].as_str()?;
+    let turn = task.input["turn"].as_u64()?;
+    let key = format!("turn:{}", notify_query(&[("agent", agent), ("session", session), ("turn", &turn.to_string()), ("user", user)]));
+    let mut req = NotifySendReq::notice(user, title, "查看 AI 服务状态，处理后可回到原会话继续。", key);
+    req.level = Some(NotifyLevel::Timely);
+    req.source = Some(NotifySource {
+        event_type: Some(event.into()),
+        subject_task_id: Some(task.task_id.clone()),
+        group_key: Some(task.task_id.clone()),
+        session_id: Some(session.to_string()),
+        turn: Some(turn),
+        link: Some(link.into()),
+        ..Default::default()
+    });
+    Some(req)
 }
 
 /// Machine content `{intent, data}` of a message.
@@ -1105,8 +1267,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_definitive_interruptions_are_reported() {
+        for refusal in ["resource_not_permitted", "quota_unavailable", "attribution_unavailable", "provider_balance_exhausted"] {
+            assert!(turn_interruption(&serde_json::json!({"kind":"ai_quota","refusal":refusal})).is_none());
+        }
+        for (retry, unreachable) in [(true,false), (false,true), (true,true)] {
+            let error = serde_json::json!({"kind":"provider_unavailable","retries_exhausted":retry,"model_unreachable":unreachable});
+            assert_eq!(turn_interruption(&error).is_some(), retry && unreachable);
+        }
+        let legacy: NotifySource = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.delivery_mode(), NotifyDeliveryMode::Standard);
+        assert_eq!(legacy.activity_policy(), ActivityPolicy::Keep);
+        assert_eq!(serde_json::to_string(&legacy).unwrap(), "{}");
+    }
+
+    #[test]
+    fn jump_preserves_recipient_anchors_and_desktop_hosts() {
+        let query = notify_query(&[("entityId","did:web:agent"), ("sessionId","dm:chat"), ("messageId","msg-17")]);
+        assert_eq!(notify_jump("sys.alice.web3.buckyos.ai","messagehub",&query).as_deref(),
+            Some("https://jump.alice.web3.buckyos.ai/go/app.open#v=1&desktop=sys&app=messagehub&path=%2F%3FentityId%3Ddid%253Aweb%253Aagent%26sessionId%3Ddm%253Achat%26messageId%3Dmsg-17"));
+        assert_eq!(notify_jump("alice.web3.buckyos.ai", "task-center", "taskid=t-42").unwrap(),
+            "https://jump.alice.web3.buckyos.ai/go/app.open#v=1&app=task-center&path=%2F%3Ftaskid%3Dt-42");
+        assert!(notify_jump("buckyos.org", "messagehub", "notify=nt-123").is_none());
+        assert!(!notify_route("/homestation?draft=a&draft=b", "/homestation", &["draft"]));
+    }
+
     fn view(status: NotifyStatus) -> NotifyView {
         NotifyView {
+            delivery_mode: Default::default(),
+            activity_policy: Default::default(),
+            question: None,
             notify_id: "nt-1".into(),
             url: notify_url(None, "nt-1"),
             to_user: "alice".into(),

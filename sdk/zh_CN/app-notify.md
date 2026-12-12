@@ -31,7 +31,15 @@ MessageHub（消息中心的界面）里的普通消息是人、Agent、群之�
 - 手机布局的主屏顶部有一个铃铛，它的数字包括还没处理（`open`）的通知，点开可以看到列表。
 - “设置 → 通知”里列出声明了要发通知的应用，用户可以逐个关掉。
 
-通知具体投到哪里、算不算未读，由系统决定，可能随版本变化，应用不要依赖。现在应用发的通知只在“应用通知”里放一条记录：`level` 为 `quiet` 时这条记录直接是已读，其他等级是未读。
+应用发的通知在“应用通知”里放一条记录。`quiet` 不弹提示，邮箱记录初始为已读，通知仍可处于 `open`。请用 `notify.get` 查看通知状态，用 `notify.summary` 查看未读计数。
+
+### 事件类型和状态
+
+普通通知沿用原请求即可。`notify.get` 和 `notify.list` 返回的 `delivery_mode` 表示投递范围，缺省为 `standard`。`center_only` 只进入系统通知中心。`conversation_only` 用于智能体的私聊问题，用户在消息中作答。授权等待者可用 `include_questions: true` 查询这些问题，按 `next_cursor` 读完所有页。问题的 `question.session_id` 和 `question.msg_id` 属于接收人。
+
+`activity_policy` 默认是 `keep`，已读通知可回看。`hidden` 在 Activity 中隐藏，`unread_only` 只显示未读项。已清理、过期或撤销的条目不再显示。读消息、打开窗口和回答问题是独立操作。显式标记已读用 `notify.ack`，清理普通通知用 `notify.dismiss`。忽略问题会结束人工任务，应先让用户确认。
+
+已获准发送通知的应用可以报告自己创建并执行的失败任务。发送 `notice`，级别为 `timely`，目标用户为任务创建者，幂等键用 `task:failed:<task_id>:<用户 ID>`。在 `source` 中填写 `event_type: "task.failed"`、`subject_task_id` 和本应用的 `/app/<AppId>?taskid=<编码后的任务 ID>`。服务端核实终态和归属。系统下载、模型故障、社交和协作事件由相应服务发送。业务任务 ID 与答题用的 `task_id` 分开。可选的 `group_key` 用于分组，`occurred_at_ms` 记录业务时间。
 
 ## 发送：`notify.send`
 

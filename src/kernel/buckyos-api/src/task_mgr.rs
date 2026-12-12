@@ -1037,6 +1037,7 @@ pub const DOWNLOAD_TASK_SCHEMA_ID: &str = "download/v1";
 /// The revision of `download/v1` run by control-panel's URL downloader
 /// (`download.create`): user-creatable and shown in system notifications.
 pub const DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION: u32 = 2;
+pub const DOWNLOAD_TASK_SCHEMA_SERVER_VERSION: u32 = 3;
 pub const SCHEDULER_DISPATCH_THUNK_TASK_SCHEMA_ID: &str = "scheduler.dispatch_thunk/v1";
 pub const WORKFLOW_RUN_TREE_TASK_SCHEMA_ID: &str = "workflow.run_tree/v1";
 pub const WORKFLOW_STEP_TASK_SCHEMA_ID: &str = "workflow.step/v1";
@@ -1308,6 +1309,13 @@ pub fn builtin_task_schemas() -> Vec<TaskSchemaDefinition> {
         enabled: true,
         created_at: 0,
     });
+    let mut download = schemas.last().unwrap().clone();
+    download.schema_version = DOWNLOAD_TASK_SCHEMA_SERVER_VERSION;
+    download.presentation_schema = Some(json!({
+        (TASK_PRESENTATION_SYSTEM_NOTIFY): TaskSystemNotify::Progress,
+        "terminal_notify": "server",
+    }));
+    schemas.push(download);
     schemas.push(crate::nfs_copy_task_schema());
     schemas.push(crate::nfs_share_snapshot_task_schema());
     schemas

@@ -228,9 +228,28 @@ impl Station {
     /// Tells the user something through System Notify; without one (standalone) or for an
     /// Agent's home (not a zone user) nothing happens.
     pub async fn notify(&self, title: &str, message: &str, key: &str) {
+        self.notify_event(title, message, key, None, "/homestation".into()).await;
+    }
+
+    async fn notify_event(&self, title: &str, message: &str, key: &str, event: Option<&str>, link: String) {
         let Some(notifier) = self.notifier.get().filter(|_| self.cfg.agent.is_none()) else { return };
-        if let Err(e) = notifier.notify(&self.cfg.user, title, message, key).await {
-            log::warn!("notification {key} for {} not sent: {e}", self.cfg.user);
+        let mut req = buckyos_api::NotifySendReq::notice(&self.cfg.user, title, message, format!("{key}:{}", self.cfg.user));
+        req.level = match event {
+            Some("home.follow" | "home.unfollow") => Some(buckyos_api::NotifyLevel::Quiet),
+            Some(_) => Some(buckyos_api::NotifyLevel::Timely),
+            None => None,
+        };
+        req.source = Some(buckyos_api::NotifySource {
+            event_type: event.map(str::to_string), link: Some(link), ..Default::default()
+        });
+        for attempt in 0..3 {
+            match notifier.notify(req.clone()).await {
+                Ok(()) => return,
+                Err(error) => log::warn!("notification {key} for {} not sent: {error}", self.cfg.user),
+            }
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(200 << attempt)).await;
+            }
         }
     }
 

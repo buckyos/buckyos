@@ -144,6 +144,8 @@ function ProfileHeader() {
 /** The pages a launch opens on, over the feed: the composer (once a work card is ready), a source's items, the wizard. */
 function launchPages(launch: HomeStationLaunch | undefined): HsPage[] {
   if (!launch || awaitsWorkCard(launch)) return [{ name: 'feed' }]
+  if ('draft' in launch) return [{ name: 'feed' }, { name: 'drafts' }, { name: 'publish', draftId: launch.draft }]
+  if ('entry' in launch) return [{ name: 'feed' }, { name: 'detail', objId: launch.entry, comment: launch.comment }]
   if ('source' in launch) return [{ name: 'feed' }, { name: 'source', source: launch.source }]
   if ('newThread' in launch) return [{ name: 'feed' }, { name: 'thread-wizard', follow: !!launch.newThread.follow }]
   return [{ name: 'feed' }, { name: 'publish' }]

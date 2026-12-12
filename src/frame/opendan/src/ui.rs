@@ -452,6 +452,17 @@ impl OutboundSink for MsgCenterSink {
             // Failures of Turns nobody asked for (timers, task events) have
             // nobody to be reported to.
             TurnStatus::Failed | TurnStatus::BudgetExhausted => {
+                if let Some((event, title, _)) = reply.error.as_ref().and_then(buckyos_api::turn_interruption) {
+                    if base.kind == MsgObjKind::GroupMsg || base.to.iter().any(|to| to.method == "msgtunnel") {
+                        return Ok(None);
+                    }
+                    if !reply.answers_a_message() && !reply.has_placeholder { return Ok(None); }
+                    let mut status = base;
+                    status.content.content = title.to_string();
+                    status.content.machine = buckyos_api::machine_content("opendan.turn.interrupted",
+                        &json!({"event": event, "turn": reply.turn})).ok();
+                    return Ok(Some(status));
+                }
                 let refusal = reply.error.as_ref().and_then(|error| {
                     match error.get("kind").and_then(Value::as_str)? {
                         libopendan::runner::AI_QUOTA_ERROR_KIND => {

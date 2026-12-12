@@ -12,7 +12,7 @@ import type { ProjectionLabels } from '../messagehub/projection.ts'
 import { ConversationReader } from './conversations.ts'
 import { loop } from './loop.ts'
 import type { UnreadConversations } from './messages.ts'
-import { dismissTasks, isTaskFinished, mergeActivity, undismissedTasks, type ActivityEntry, type ActivitySource, type ActivityTaskItem, type DismissedTasks } from './model.ts'
+import { dismissTasks, mergeActivity, undismissedTasks, type ActivityEntry, type ActivitySource, type ActivityTaskItem, type DismissedTasks } from './model.ts'
 import { NotifyPages } from './notifies.ts'
 import { SummaryReader, type ActivitySummary } from './summary.ts'
 import { ACTIVITY_TASK_WINDOW, createTaskReader, type TaskReader } from './tasks.ts'
@@ -62,6 +62,8 @@ export class ActivityFeed {
   private conversations: Promise<ConversationReader> | null = null
   private messages: UnreadConversations = { unread: 0, items: [] }
   private tasks: ActivityTaskItem[] = []
+  private summaryEpoch = 0
+  private fallbackCounts: ActivitySummary['notify'] | null = null
   private summary: ActivitySummary | null = null
   private loops: Partial<Record<ActivitySource, ReturnType<typeof loop>>> = {}
   private listeners = new Set<() => void>()
@@ -126,16 +128,21 @@ export class ActivityFeed {
 
   /** Marks a `notice` read. */
   async ackNotify(notifyId: string): Promise<void> {
-    this.notifies.put(await this.msgCenter.notifyAck(notifyId))
-    this.publish()
-    await this.readSummary()
+    await this.updateNotice(() => this.msgCenter.notifyAck(notifyId))
   }
 
   /** Dismisses a notification; an `input` is answered with the dismissal. */
   async dismissNotify(notifyId: string): Promise<void> {
-    this.notifies.put(await answerNotify(this.msgCenter, this.taskManager, notifyId, { dismiss: true }))
-    this.publish()
-    await this.readSummary()
+    await this.updateNotice(() => answerNotify(this.msgCenter, this.taskManager, notifyId, { dismiss: true }))
+  }
+
+  private async updateNotice(write: () => ReturnType<MsgCenterClient['notifyAck']>) {
+    try {
+      this.notifies.put(await write())
+      this.publish()
+    } finally {
+      await this.readNotifies()
+    }
   }
 
   async markSessionRead(sessionId: string): Promise<void> {
@@ -149,7 +156,7 @@ export class ActivityFeed {
   }
 
   /**
-   * Marks every open `notice` and every listed conversation read and dismisses the finished tasks. What waits for an
+   * Marks every open `notice` and every listed conversation read. What waits for an
    * answer stays. Rejects with the first failure after trying everything.
    */
   async markAllRead(): Promise<void> {
@@ -157,19 +164,25 @@ export class ActivityFeed {
     const attempt = async (work: () => Promise<unknown>) => {
       try { await work() } catch (error) { failures.push(error) }
     }
-    this.dismiss(this.tasks.filter(task => isTaskFinished(task.state)).map(task => task.taskId))
-    await attempt(() => this.ackOpenNotices(attempt))
-    await attempt(async () => {
-      const reader = await this.conversationReader()
-      for (const item of this.messages.items) await attempt(() => reader.markRead(item.sessionId))
-    })
+    const sessions = this.messages.items
+    await Promise.all([
+      attempt(() => this.ackOpenNotices(attempt)),
+      attempt(async () => {
+        const reader = await this.conversationReader()
+        const bounds = sessions.map(({ sessionId }) => ({ sessionId, boundary: reader.readBoundary(sessionId) }))
+        for (const { sessionId, boundary } of bounds) if (boundary) await attempt(() => reader.markRead(sessionId, boundary))
+      }),
+    ])
     await this.refresh()
     if (failures.length > 0) throw failures[0]
   }
 
   private async ackOpenNotices(attempt: (work: () => Promise<unknown>) => Promise<void>) {
     let cursor: string | undefined
+    const visited = new Set<string>()
     do {
+      if (cursor && visited.has(cursor)) throw Error('notify.list repeated cursor')
+      if (cursor) visited.add(cursor)
       const page = await this.msgCenter.notifyList({ status: ['open'], kind: 'notice', limit: 200, ...(cursor ? { cursor } : {}) })
       for (let offset = 0; offset < page.items.length; offset += PARALLEL_ACKS) {
         await Promise.all(page.items.slice(offset, offset + PARALLEL_ACKS).map(view => attempt(async () => this.notifies.put(await this.msgCenter.notifyAck(view.notify_id)))))
@@ -214,7 +227,34 @@ export class ActivityFeed {
 
   private async readSummary() {
     // A read that failed for now leaves the counts as they were.
-    this.summary = await this.summaryReader.read().catch(() => this.summary)
+    const epoch = ++this.summaryEpoch
+    const next = await this.summaryReader.read().catch(() => this.summary)
+    if (epoch !== this.summaryEpoch) return
+    if (!next && this.notifies.hasMore) {
+      const counts = { open: 0, todo: 0, agent: 0, app: 0 }
+      const cursors = new Set<string>()
+      const ids = new Set<string>()
+      let cursor: string | undefined
+      try {
+        do {
+          const page = await this.msgCenter.notifyList({ status: ['open'], limit: 200, ...(cursor ? { cursor } : {}) })
+          if (epoch !== this.summaryEpoch) return
+          for (const item of page.items) {
+            if (item.status !== 'open' || ids.has(item.notify_id)) continue
+            ids.add(item.notify_id)
+            counts.open++
+            counts[item.category]++
+          }
+          cursor = page.next_cursor || undefined
+          if (cursor && cursors.has(cursor)) throw Error('notify.list repeated cursor')
+          if (cursor) cursors.add(cursor)
+        } while (cursor)
+        this.fallbackCounts = counts
+      } catch { return }
+    } else {
+      this.fallbackCounts = null
+    }
+    this.summary = next
     this.publish()
   }
 
@@ -222,7 +262,7 @@ export class ActivityFeed {
     const open = this.notifies.list().filter(item => item.status === 'open')
     const ofCategory = (category: string) => open.filter(item => item.category === category).length
     return {
-      notify: { open: open.length, todo: ofCategory('todo'), agent: ofCategory('agent'), app: ofCategory('app') },
+      notify: this.fallbackCounts ?? { open: open.length, todo: ofCategory('todo'), agent: ofCategory('agent'), app: ofCategory('app') },
       messages: { unread: this.messages.unread },
     }
   }

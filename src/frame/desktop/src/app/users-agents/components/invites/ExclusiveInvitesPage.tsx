@@ -276,7 +276,7 @@ function InviteRow({
   )
 }
 
-export function ExclusiveInvitesPage() {
+export function ExclusiveInvitesPage({ inviteId }: { inviteId?: string }) {
   const { t } = useI18n()
   const localUsers = useLocalUsers()
   const [invites, setInvites] = useState<ExclusiveInvite[] | null>(null)
@@ -301,6 +301,14 @@ export function ExclusiveInvitesPage() {
     })
     return () => { live = false }
   }, [seq, t])
+
+  useEffect(() => {
+    if (!inviteId || !invites) return
+    const row = document.querySelector<HTMLElement>(`[data-invite-id="${CSS.escape(inviteId)}"]`)
+    row?.scrollIntoView({ block: 'center' })
+    row?.classList.add('ring-2', 'ring-[var(--cp-accent)]')
+    return () => row?.classList.remove('ring-2', 'ring-[var(--cp-accent)]')
+  }, [inviteId, invites])
 
   const reload = () => setSeq((value) => value + 1)
 

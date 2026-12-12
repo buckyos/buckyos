@@ -341,6 +341,7 @@ export function groupErrorReason(error: unknown): string {
 
 /** `NotifyListReq`; only the caller's own notifications are listed. */
 export interface NotifyListRequest {
+  include_questions?: boolean
   status?: NotifyStatus[]
   kind?: NotifyKind
   category?: NotifyCategory

@@ -1190,6 +1190,33 @@ impl TaskManagerHandler for TaskManagerService {
 
     async fn handle_get_task(&self, req: GetTaskReq, ctx: RPCContext) -> Result<Task> {
         let request_ctx = self.authenticate(&ctx).await?;
+        if request_ctx.zone_trusted && request_ctx.app_id == "system:msg-center" {
+            if let Some(mut task) = self.store.get_task(&req.task_id).await? {
+                let turn = turn_notice(&task, &task.creator.user_id).is_some();
+                let app_failure = task.phase.is_terminal() && task.outcome == Some(TaskOutcome::Failed)
+                    && task.creator.app_id.starts_with("app:") && matches!(task.executor, TaskExecutor::App { .. });
+                let download = download_notice(&task).is_some();
+                if download || turn || app_failure {
+                    let facts = if turn {
+                        serde_json::json!({
+                            "agent_did": task.input["agent_did"], "session_id": task.input["session_id"], "turn": task.input["turn"]
+                        })
+                    } else { serde_json::Value::Null };
+                    let failure = task.error.as_ref().filter(|_| turn).and_then(|e| e.detail.as_ref()).map(|d| serde_json::json!({
+                        "kind": d["kind"], "refusal": d["refusal"], "retries_exhausted": d["retries_exhausted"],
+                        "model_unreachable": d["model_unreachable"],
+                    }));
+                    task = trim_task(task, &TaskPermission::default());
+                    task.input = facts;
+                    task.message = None;
+                    task.name.clear();
+                    task.input_digest.clear();
+                    if !download && !turn { task.error = None; }
+                    if let Some(error) = task.error.as_mut() { error.detail = failure; }
+                    return Ok(task);
+                }
+            }
+        }
         let (task, permission) = self.load_visible(&request_ctx, &req.task_id).await?;
         Ok(trim_task(task, &permission))
     }
@@ -2454,7 +2481,10 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
         }
         // New downloads resolve to the revision shown in system notifications.
         let download = store.get_schema(DOWNLOAD_TASK_SCHEMA_ID, None).await.unwrap();
-        assert_eq!(download.schema_version, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION);
+        assert_eq!(download.schema_version, DOWNLOAD_TASK_SCHEMA_SERVER_VERSION);
+        assert_eq!(download.presentation_schema.as_ref().unwrap()["terminal_notify"], "server");
+        let legacy = store.get_schema(DOWNLOAD_TASK_SCHEMA_ID, Some(DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION)).await.unwrap();
+        assert!(legacy.presentation_schema.unwrap().get("terminal_notify").is_none());
         assert_eq!(download.system_notify(), Some(TaskSystemNotify::Progress));
 
         // Re-running the bootstrap is a no-op, not an idempotency conflict.

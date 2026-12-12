@@ -924,7 +924,7 @@ export class MessageHubApiStore implements MessageHubStore {
     const shown = history.messages.filter(message => wanted.has(recordMeta(message)?.recordId ?? ''))
     const targets = [...shown, ...editsOf(history.messages, shown), ...threadMessagesOf(history.messages, shown)].filter(message => {
       const meta = recordMeta(message)
-      return meta && meta.direction === 'in' && meta.recipientState === 'UNREAD'
+      return message.kind !== 'notify' && meta && meta.direction === 'in' && meta.recipientState === 'UNREAD'
     })
     if (targets.length === 0) return
     // Records are marked in parallel and merged in one revision so the

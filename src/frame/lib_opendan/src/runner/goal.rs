@@ -778,7 +778,7 @@ fn render_builtin(
     if let Some(e) = &st.last_error {
         s.push_str(&format!(
             "<last_error>{}</last_error>\n",
-            escape_xml_text(e.get("message").and_then(Value::as_str).unwrap_or_default())
+            escape_xml_text(&super::outcome::error_line(e).unwrap_or_default())
         ));
     }
     s.push_str("</state>\n");
@@ -1410,10 +1410,10 @@ pub(super) async fn fail_session(sh: &Shared, s: &mut Session, error: &Value) ->
     Ok(())
 }
 
-fn question_key(goal_id: &str, text: &str) -> String {
+fn question_key(goal_id: &str, question: &GoalQuestion) -> String {
     use sha2::{Digest, Sha256};
-    let digest = hex::encode(Sha256::digest(text.as_bytes()));
-    format!("goal:{goal_id}:q:{}", &digest[..16])
+    let digest = hex::encode(Sha256::digest(question.text.as_bytes()));
+    format!("goal:{goal_id}:q:{}:{}:{}", question.epoch, question.activation, &digest[..16])
 }
 
 fn question_status(status: NotifyStatus) -> GoalQuestionStatus {
@@ -1428,7 +1428,7 @@ fn question_status(status: NotifyStatus) -> GoalQuestionStatus {
 
 /// Inside the commit that closes an Activation: questions the Goal no
 /// longer asks are canceled, new ones are sent (one notification per
-/// question text, whatever how often it is asked), answers this Activation
+/// question instance, including retries of the same activation), answers this Activation
 /// took in are recorded. A failure leaves the question unsent: the next
 /// Activation that keeps it tries again.
 #[allow(clippy::too_many_arguments)]
@@ -1469,6 +1469,7 @@ async fn questions_to_user(
         let head = cut(&first, 120);
         let message = if q.text.trim() == head { String::new() } else { q.text.trim().to_string() };
         let mut source = crate::notify::NotifySource {
+            event_type: Some("agent.question".into()),
             session_id: Some(sid.to_string()),
             goal_id: Some(goal_id.to_string()),
             operation: title.map(|t| cut(t, 200)),
@@ -1488,7 +1489,7 @@ async fn questions_to_user(
             ),
             source: Some(source),
             expires_at_ms: None,
-            idempotency_key: question_key(goal_id, &q.text),
+            idempotency_key: question_key(goal_id, q),
         };
         match notify.send(req).await {
             Ok(v) => {

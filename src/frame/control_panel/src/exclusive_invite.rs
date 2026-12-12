@@ -1066,12 +1066,17 @@ impl ControlPanelServer {
             body.push_str(&format!(" Resource: {title}."));
         }
         body.push_str(" Rotate the invite under Users → Exclusive invites and send the new link through the original channel.");
-        let notice = NotifySendReq::notice(
+        let mut notice = NotifySendReq::notice(
             issuer.clone(),
             title,
             body,
             format!("exclusive-invite-resend:{}:{count}", invite.invite_id),
         );
+        let query = buckyos_api::notify_query(&[("invite", &invite.invite_id)]);
+        notice.source = Some(buckyos_api::NotifySource {
+            link: Some(format!("/app/users-agents/exclusive-invites?{query}")),
+            ..Default::default()
+        });
         get_buckyos_api_runtime()?
             .get_msg_center_client()
             .await?

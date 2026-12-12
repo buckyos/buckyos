@@ -28,7 +28,6 @@ import {
   messagePreview,
   messageSessionPath,
   notifyCategoryLabel,
-  notifyPath,
   taskPath,
   taskStateLabel,
   type ActivityLabel,
@@ -36,6 +35,9 @@ import {
   type ActivityNotifyItem,
   type ActivityTaskItem,
 } from '../../shared/activity/model.ts'
+import { standaloneFrame } from '../../app/standalone/frame'
+import { getNotifyWatch } from '../../app/messagehub/notify'
+import { notificationTarget } from '../../shared/activity/notifies.ts'
 import { notificationCount, trayStore, type TraySnapshot } from './trayModel'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -370,12 +372,27 @@ function RowIcon({ children, tone }: { children: ReactNode; tone: string }) {
   )
 }
 
-function NotifyRow({ item, onOpen }: { item: ActivityNotifyItem; onOpen: () => void }) {
+function NotifyRow({ item, onOpen }: { item: ActivityNotifyItem; onOpen: (path: string) => void }) {
+  const [failed, setFailed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const act = async (action: 'ack' | 'dismiss' | 'open') => {
+    const watch = getNotifyWatch()
+    setBusy(true)
+    setFailed(false)
+    try {
+      const entry = await watch.load(item.notifyId)
+      if (watch !== getNotifyWatch() || entry.stale || !entry.view || !['open', 'read'].includes(entry.view.status)) throw Error('Unavailable')
+      if (action === 'open') onOpen(notificationTarget(entry.view).href)
+      else if (entry.view.kind === 'notice') await watch[action](item.notifyId)
+    } catch { setFailed(true) }
+    finally { setBusy(false); trayStore.refresh() }
+  }
   const { t } = useI18n()
   const relative = useRelativeTime()
   const Icon = categoryIcons[item.category]
   return (
-    <button type="button" className={rowClass} onClick={onOpen} data-testid="tray-notify-row" data-notify-id={item.notifyId}>
+    <div>
+    <button type="button" className={rowClass} disabled={busy} onClick={() => void act('open')} data-testid="tray-notify-row" data-notify-id={item.notifyId}>
       <RowIcon tone="var(--cp-accent)"><Icon className="size-4" /></RowIcon>
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
@@ -395,6 +412,12 @@ function NotifyRow({ item, onOpen }: { item: ActivityNotifyItem; onOpen: () => v
         </span>
       </span>
     </button>
+    {item.kind === 'notice' && <div className="flex justify-end gap-4 px-3 pb-2 text-xs text-[color:var(--cp-accent)]">
+      <button disabled={busy} onClick={() => void act('ack')}>{t('messagehub.notify.ack')}</button>
+      <button disabled={busy} onClick={() => void act('dismiss')}>{t('messagehub.notify.dismiss')}</button>
+    </div>}
+    {failed && <p role="alert" className="px-3 text-xs text-[color:var(--cp-danger)]">{t('messagehub.notify.failed')}</p>}
+    </div>
   )
 }
 
@@ -463,6 +486,39 @@ function TaskRow({ item, onDismiss, onOpen }: { item: ActivityTaskItem; onDismis
   )
 }
 
+export function NotificationHint({ snapshot, onNavigate }: { snapshot: TraySnapshot; onNavigate: (path: string) => void }) {
+  const { t } = useI18n()
+  const { status, notifies } = snapshot.notifications
+  const baseline = useRef<{ at: number; ids: Set<string> } | null>(null)
+  const [active, setActive] = useState<string>()
+  useEffect(() => {
+    if (standaloneFrame.inClient || status !== 'ready') return
+    const last = baseline.current
+    const at = Math.max(last?.at ?? 0, notifies[0]?.timestamp ?? 0)
+    const ids = last?.at === at ? new Set(last.ids) : new Set<string>()
+    const fresh = last && notifies.find(item => item.level !== 'quiet' &&
+      (item.timestamp > last.at || (item.timestamp === last.at && !last.ids.has(item.notifyId))))
+    for (const item of notifies) if (item.timestamp === at) ids.add(item.notifyId)
+    baseline.current = { at, ids }
+    if (fresh && document.visibilityState === 'visible') setActive(fresh.notifyId)
+  }, [status, notifies])
+  useEffect(() => {
+    if (!active) return
+    const timeout = setTimeout(() => setActive(undefined), 6500)
+    return () => clearTimeout(timeout)
+  }, [active])
+  const item = active && notifies.find(row => row.notifyId === active)
+  if (!item) return null
+  return createPortal(
+    <aside role="status" className="fixed right-3 top-12 z-[1000] flex w-[min(22rem,94vw)] items-start rounded-2xl border bg-[var(--cp-surface)] p-2 shadow-lg">
+      <div className="min-w-0 flex-1">
+        <NotifyRow item={item} onOpen={path => { setActive(undefined); onNavigate(path) }} />
+      </div>
+      <button className="p-2" aria-label={t('common.close', 'Close')} onClick={() => setActive(undefined)}><X className="size-4" /></button>
+    </aside>, document.body,
+  )
+}
+
 export function NotificationTray({
   onNavigate,
   snapshot,
@@ -520,7 +576,7 @@ export function NotificationTray({
                 <NotifyRow
                   key={entry.key}
                   item={entry.item}
-                  onOpen={() => { close(); onNavigate(notifyPath(entry.item.notifyId)) }}
+                  onOpen={(path) => { close(); onNavigate(path) }}
                 />
               ) : entry.kind === 'task' ? (
                 <TaskRow

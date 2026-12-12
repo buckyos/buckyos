@@ -39,13 +39,15 @@ canvas、不连 LibreOffice：裁剪保留整图、图表 / EMF 等成占位框�
 ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seconds>] [--link <url> | --browser]
 ```
 
-- `--link` 是打开这条问题时去的页面（通知的 `source.link`，本 Zone 的路径 `/…` 或 https 链接）；`--browser` 是
+- `--link` 是问题中可单独打开的辅助页面（通知的 `source.link`，本 Zone 的路径 `/…` 或 https 链接）；`--browser` 是
   `--link "/?agent_browser=$OPENDAN_AGENT_DID&mode=page"` 的简写：在 Agent 浏览器里打开浏览器当前的那一页，给要主人
   在页面上看一眼或亲手做一步（付款）的问题用。
 
 - 不带 `--option` 是文字问题；带 `--option` 是选择题（至少两个，id 与 label 各自不重复、非空），`--allow-text`
   只能和 `--option` 一起用（也可以用文字回答）。`--expires` 默认 10800 秒（3 小时）。
-- 发一条 System Notify 的 `input` 通知（msg-center `notify.send`，`level: timely`）。msg-center 为它建一个 Zone
+- 调用 msg-center `notify.send`，发送 `input`，使用 `source.event_type=agent.question` 与 `level=timely`。
+  站内在用户与 Agent 的私聊中收到一条可答消息，选用的 Tunnel 可另收一份。系统通知中心不另计数。
+  `url` 可找回原消息。已读或查看辅助页面后仍需明确提交答案或忽略。msg-center 为它建一个 Zone
   TaskMgr 任务（`human.input/v1`），回答就是任务结果。stdout 一行 AgentToolResult：`status: "pending"`、`task_id` =
   通知的任务（`t-…`）、`pending_reason: "user_input"`，`detail` 带 `notify_id`、`question`、`options`、
   `expires_at_ms`、`url`。命令不等待；runtime 在预算内等该任务，之后 Agent Session 自己跟进、回答以 `<<task_result>>` 输入回来（xllm 单跑时模型用 `wait_task` / `get_task_state` 跟进）。

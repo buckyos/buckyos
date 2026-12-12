@@ -17,7 +17,7 @@ import {
   type ActivityTaskItem,
   type DismissedTasks,
 } from '../../src/shared/activity/model.ts'
-import { notifyItem } from '../../src/shared/activity/notifies.ts'
+import { notifyItem, notificationTarget } from '../../src/shared/activity/notifies.ts'
 import { SummaryReader, watchSummary } from '../../src/shared/activity/summary.ts'
 import { createTaskReader } from '../../src/shared/activity/tasks.ts'
 import type { ProjectionLabels } from '../../src/shared/messagehub/projection.ts'
@@ -91,7 +91,7 @@ function zone(sessions: FakeSession[], options: { muted?: string[]; titles?: Rec
         const [at, id] = typeof params.cursor === 'string' ? params.cursor.split('|') : []
         const matching = [...notifies.values()]
           .filter((view) => (!wanted || wanted.includes(view.status)) && (!params.kind || view.kind === params.kind))
-          .sort((a, b) => b.created_at_ms - a.created_at_ms)
+          .sort((a, b) => b.created_at_ms - a.created_at_ms || b.notify_id.localeCompare(a.notify_id))
           .filter((view) => at === undefined || view.created_at_ms < Number(at) || (view.created_at_ms === Number(at) && view.notify_id < id))
         const items = matching.slice(0, Number(params.limit ?? 50))
         const last = items[items.length - 1]
@@ -220,6 +220,9 @@ Deno.test('tasks: marked schemas only, completion-only ones once finished, withi
       { ...base, task_id: 'failed', name: 'Broken', phase: TaskPhase.Terminal, outcome: TaskOutcome.Failed, completed_at: now - 100, message: 'no space' },
       { ...base, task_id: 'stale', name: 'Stale', phase: TaskPhase.Terminal, outcome: TaskOutcome.Succeeded, completed_at: now - 4 * 86_400_000 },
       { ...base, task_id: 'v2', schema_version: 2, name: 'Unmarked version', phase: TaskPhase.Running },
+      { ...base, task_id: 'v3', schema_version: 3, name: 'Server', phase: TaskPhase.Running },
+      { ...base, task_id: 'v3-failed', schema_version: 3, phase: TaskPhase.Terminal, outcome: TaskOutcome.Failed },
+      { ...base, task_id: 'v3-done', schema_version: 3, phase: TaskPhase.Terminal, outcome: TaskOutcome.Succeeded },
     ],
     export: [{ ...base, task_id: 'exporting', phase: TaskPhase.Running }],
   }
@@ -228,6 +231,7 @@ Deno.test('tasks: marked schemas only, completion-only ones once finished, withi
     client: {
       listTaskSchemas: async () => [
         { schema_id: 'download', schema_version: 1, presentation_schema: { system_notify: 'progress' } },
+        { schema_id: 'download', schema_version: 3, presentation_schema: { system_notify: 'progress', terminal_notify: 'server' } },
         { schema_id: 'export', schema_version: 1, presentation_schema: { system_notify: 'completion' } },
         { schema_id: 'quiet', schema_version: 1, presentation_schema: {} },
       ] as never,
@@ -240,6 +244,7 @@ Deno.test('tasks: marked schemas only, completion-only ones once finished, withi
   equal(await reader.read(), [
     { taskId: 'running', title: 'Download', message: 'downloading', state: 'running', progress: 25, timestamp: now - 1000 },
     { taskId: 'failed', title: 'Broken', message: 'no space', state: 'failed', progress: null, timestamp: now - 100 },
+    { taskId: 'v3', title: 'Server', message: 'downloading', state: 'running', progress: 25, timestamp: now - 1000 },
   ])
   equal(asked.map((request) => (request as { schema_id: string; creator_user_id: string }).schema_id), ['download', 'export'])
 })
@@ -318,20 +323,18 @@ Deno.test('feed: a refresh adds what is new, keeps the loaded pages and follows 
   backend.notifies.set('new', notice('new', 6))
   backend.notifies.set('d', notice('d', 2, { status: 'dismissed' }))
   await activity.refresh('notify')
-  equal(keys(activity), ['notify-new', 'notify-a', 'notify-b', 'notify-c', 'notify-d'])
-  const last = activity.getSnapshot().entries[4]
-  equal(last.kind === 'notify' && last.item.status, 'dismissed')
+  equal(keys(activity), ['notify-new', 'notify-a', 'notify-b', 'notify-c', 'notify-e'])
   await activity.loadMore()
   equal(keys(activity).slice(-1), ['notify-e'], 'paging goes on where it was')
 
   for (let index = 0; index < 20; index++) backend.notifies.set(`burst-${index}`, notice(`burst-${index}`, 100 + index))
   await activity.refresh('notify')
-  equal([keys(activity).length, keys(activity)[0], activity.getSnapshot().hasMore], [8, 'notify-burst-19', true], 'too much arrived: the list starts over')
+  equal([keys(activity).length, keys(activity)[0], activity.getSnapshot().hasMore], [25, 'notify-burst-19', false], 'a burst does not discard loaded history')
 })
 
-Deno.test('feed: without notify.summary it counts what is loaded', async () => {
+Deno.test('feed: without notify.summary it counts every open notice beyond the loaded page', async () => {
   const backend = zone(CHATS, { summary: 'missing', notifies: [notice('a', 2, { category: 'todo' }), notice('b', 1), notice('c', 3, { status: 'read' })] })
-  const activity = feed(backend)
+  const activity = feed(backend, { pageSize: 1 })
   await activity.refresh()
   equal(activity.getSnapshot().summary, { notify: { open: 2, todo: 1, agent: 0, app: 1 }, messages: { unread: 10 } })
 })
@@ -344,7 +347,7 @@ Deno.test('feed: one row or everything can be marked read; what needs an answer 
   const statusOf = (id: string) => activity.getSnapshot().entries.flatMap((entry) => (entry.kind === 'notify' && entry.item.notifyId === id ? [entry.item.status] : []))[0]
   equal([statusOf('a'), statusOf('b')], ['read', 'open'])
   await activity.dismissNotify('b')
-  equal(statusOf('b'), 'dismissed')
+  equal(statusOf('b'), undefined)
   await activity.markSessionRead('topic-1')
   equal(keys(activity).includes('message-topic-1'), false)
 
@@ -365,4 +368,26 @@ Deno.test('feed: one unreachable source does not hide the others', async () => {
   try { await activity.refresh() } finally { console.warn = warn }
   equal(activity.getSnapshot().status, { message: 'error', notify: 'ready', task: 'ready' })
   equal(keys(activity), ['notify-a'])
+})
+
+Deno.test('an event and its validated task select one target, other links stay on the card', () => {
+  const source = { event_type: 'task.failed', app_id: 'system:control-panel', subject_task_id: 't-42', link: '/taskcenter?taskid=t-42' }
+  equal(notificationTarget(notice('n', 1, { source })), { app: 'task-center', path: '/?taskid=t-42', href: source.link })
+  for (const patch of [{ app_id: 'notes' }, { link: source.link + '&taskid=t-5' }, { event_type: 'ai.credit' }]) {
+    equal(notificationTarget(notice('n', 1, { source: { ...source, ...patch } })).href, '/messagehub?notify=n')
+  }
+})
+
+Deno.test('Activity walks hidden pages, counts hidden open and never resurrects cleared history', async () => {
+  const hidden = Array.from({length: 205}, (_, i) => notice('h' + i, 3, {activity_policy: 'hidden'}))
+  const backend = zone([], { summary: 'missing', notifies: [...hidden, notice('a', 2, {status:'read', activity_policy:'unread_only'}), notice('b', 1, {status:'read'})] })
+  const activity = feed(backend, { pageSize: 20 })
+  await activity.refresh()
+  equal(keys(activity), ['notify-b'])
+  equal(activity.getSnapshot().summary.notify.open, 205)
+  backend.notifies.set('b', notice('b', 1, {status:'dismissed'}))
+  await activity.refresh('notify')
+  backend.notifies.set('b', notice('b', 1))
+  await activity.refresh('notify')
+  equal(keys(activity), [])
 })

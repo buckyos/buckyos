@@ -17,7 +17,7 @@ use buckyos_api::{
     DownloadTaskOptions, DownloadTaskRequest, DownloadTaskResult, ListTasksReq, ReportProgressReq,
     RunnerWriteEnvelope, StorageDomain, Task, TaskControlAction, TaskControlProfile,
     TaskDataProgress, TaskManagerClient, TaskPhase, UpdateControlProfileReq,
-    DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, TASK_ERR_REVISION_CONFLICT,
+    DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_SERVER_VERSION, TASK_ERR_REVISION_CONFLICT,
     TASK_ERR_SCHEMA_NOT_FOUND,
 };
 use buckyos_kit::get_buckyos_root_dir;
@@ -115,7 +115,7 @@ impl ControlPanelServer {
             task_id: None,
             name: format!("Download {}", display_name),
             schema_id: DOWNLOAD_TASK_SCHEMA_ID.to_string(),
-            schema_version: Some(DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION),
+            schema_version: Some(DOWNLOAD_TASK_SCHEMA_SERVER_VERSION),
             input: serde_json::to_value(&input)
                 .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
             creator: ActorRef::new(
@@ -189,6 +189,7 @@ impl ControlPanelServer {
         let client = get_buckyos_api_runtime()?.get_task_mgr_client().await?;
         let mut cursor = None;
         let mut interrupted = Vec::new();
+        let mut failed_ids = Vec::new();
         loop {
             let page = client
                 .list_tasks(ListTasksReq {
@@ -199,6 +200,10 @@ impl ControlPanelServer {
                     ..Default::default()
                 })
                 .await?;
+            failed_ids.extend(page.tasks.iter().filter(|t| {
+                t.schema_version == DOWNLOAD_TASK_SCHEMA_SERVER_VERSION
+                    && t.outcome == Some(buckyos_api::TaskOutcome::Failed)
+            }).map(|t| t.task_id.clone()));
             interrupted.extend(
                 page.tasks
                     .into_iter()
@@ -236,10 +241,21 @@ impl ControlPanelServer {
                     None,
                 )
                 .await;
+            failed_ids.push(task_id.clone());
             match failed {
                 Ok(_) => count += 1,
                 Err(error) => log::warn!("download {} recovery failed: {}", task_id, error),
             }
+        }
+        let mut last_error = None;
+        for id in failed_ids {
+            if let Err(error) = report_download_failure(&client, &id).await {
+                log::warn!("download {} notification deferred", id);
+                last_error = Some(error);
+            }
+        }
+        if let Some(error) = last_error {
+            return Err(error);
         }
         Ok(count)
     }
@@ -292,11 +308,27 @@ impl ControlPanelServer {
                     {
                         log::error!("download {} failure report failed: {}", task_id, error);
                     }
+                    for attempt in 0..5 {
+                        match report_download_failure(&client, &task_id).await {
+                            Ok(()) => break,
+                            Err(e) => log::warn!("download {task_id} notice pending: {e}"),
+                        }
+                        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                    }
                 }
             }
         }
         self.running_download_tasks.lock().await.remove(&task_id);
     }
+}
+
+async fn report_download_failure(client: &TaskManagerClient, id: &str) -> Result<(), RPCErrors> {
+    let task = client.get_task(id).await?;
+    if let Some(req) = buckyos_api::download_notice(&task) {
+        let view = get_buckyos_api_runtime()?.get_msg_center_client().await?.notify_send(req).await?;
+        log::info!("download {id} notice {}", view.notify_id);
+    }
+    Ok(())
 }
 
 /// Creates a `download/v1` task of the revision that asks for system notifications (the tray lists it).
@@ -312,7 +344,7 @@ pub(crate) async fn create_notify_download_task(
                 .into_iter()
                 .find(|schema| {
                     schema.schema_id == DOWNLOAD_TASK_SCHEMA_ID
-                        && schema.schema_version == DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION
+                        && Some(schema.schema_version) == request.schema_version
                 })
                 .ok_or(error)?;
             client.register_task_schema(definition).await?;

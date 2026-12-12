@@ -233,12 +233,14 @@ export function parseHumanTaskPrompt(value: unknown): HumanTaskPrompt {
  * never carries one.
  */
 export function messageNotify(message: MessageObject): NotifyMessageData | undefined {
-  if (message.kind !== 'notify' || message.relates_to?.rel === 'edit') return undefined
+  if (message.relates_to?.rel === 'edit') return undefined
   const machine = message.content?.machine
-  if (machine?.intent !== NOTIFY_INTENT) return undefined
+  const question = message.kind === 'chat' && machine?.intent === 'buckyos.agent.question'
+  if (!machine || (!question && (message.kind !== 'notify' || machine.intent !== NOTIFY_INTENT))) return undefined
   const data = asObject(machine.data)
   if (!data || typeof data.notify_id !== 'string' || !data.notify_id.trim() || !isOneOf(['notice', 'input'] as const, data.kind) || !isOneOf(NOTIFY_CATEGORIES, data.category)) return undefined
   const source = asObject(data.source) ?? {}
+  if (question && (data.kind !== 'input' || data.category !== 'agent' || source.agent_did !== message.from || source.event_type !== 'agent.question')) return undefined
   const text = (key: string) => typeof source[key] === 'string' && (source[key] as string).trim() ? { [key]: source[key] as string } : {}
   const conversation = asObject(source.conversation)
   return {
@@ -249,6 +251,8 @@ export function messageNotify(message: MessageObject): NotifyMessageData | undef
     level: isOneOf(NOTIFY_LEVELS, data.level) ? data.level : 'normal',
     home: data.home === true,
     source: {
+      ...text('event_type'), ...text('subject_task_id'), ...text('group_key'),
+      ...(typeof source.occurred_at_ms === 'number' ? { occurred_at_ms: source.occurred_at_ms } : {}),
       ...text('app_id'), ...text('agent_did'), ...text('session_id'), ...text('call_id'), ...text('goal_id'), ...text('operation'), ...text('link'),
       ...(typeof source.turn === 'number' ? { turn: source.turn } : {}),
       ...(conversation && typeof conversation.to === 'string' ? { conversation: { to: conversation.to, ...(typeof conversation.to_session === 'string' ? { to_session: conversation.to_session } : {}) } } : {}),
@@ -332,6 +336,7 @@ export function getMessageStableId(
 export function isStatusMessageObject(message: MessageObject): boolean {
   return (
     (message.kind === 'notify' && !messageNotify(message))
+    || message.content.machine?.intent === 'opendan.turn.interrupted'
     || getMessageMetaString(message, 'ui_item_kind') === 'status'
   )
 }

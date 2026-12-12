@@ -139,6 +139,8 @@ export class TrayStore {
       if (this.users === 0) {
         this.stopRuntime?.()
         this.stopRuntime = null
+        this.allTasks = []
+        this.patch(emptySnapshot)
       }
     }
   }
@@ -189,8 +191,8 @@ export class TrayStore {
 
 export const trayStore = new TrayStore()
 
-/** The tray snapshot; runs the readers while `enabled` (the mobile status bar is mounted). */
-export function useTray(enabled: boolean): TraySnapshot {
-  useEffect(() => (enabled ? trayStore.retain() : undefined), [enabled])
+/** The tray snapshot; runs the readers while the mobile status bar or browser hints are mounted. */
+export function useTray(enabled: boolean, userId: string | undefined): TraySnapshot {
+  useEffect(() => (enabled ? trayStore.retain() : undefined), [enabled, userId])
   return useSyncExternalStore(trayStore.subscribe, trayStore.getSnapshot)
 }

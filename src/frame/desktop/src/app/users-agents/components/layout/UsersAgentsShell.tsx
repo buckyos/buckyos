@@ -60,7 +60,7 @@ function SelectionRouter({ selection, onRemoved, onNotice }: { selection: Sideba
   if (selection.kind === 'self') return <SelfDetailPage />
   if (selection.kind === 'user-groups') return <UserGroupsPage />
   if (selection.kind === 'invited-identities') return <InvitedIdentities />
-  if (selection.kind === 'exclusive-invites') return <ExclusiveInvitesPage />
+  if (selection.kind === 'exclusive-invites') return <ExclusiveInvitesPage inviteId={selection.invite} />
   if (selection.kind === 'deleted-users') return <DeletedUsersPage onNotice={onNotice} />
   if (selection.kind === 'agent-templates') return <AgentTemplatesPage />
   return <DetailRouter entityId={selection.entityId} onRemoved={onRemoved} onNotice={onNotice} />
@@ -71,7 +71,7 @@ const mobileTop = { paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' }
 
 function initialSelection(launch?: UsersAgentsLaunch): SidebarSelection | null {
   if (!launch) return null
-  if ('view' in launch) return { kind: 'self' }
+  if ('view' in launch) return launch.view === 'exclusive-invites' ? { kind: launch.view, invite: launch.invite } : { kind: 'self' }
   return { kind: 'entity', entityId: launch.entityId }
 }
 
@@ -90,7 +90,7 @@ export function UsersAgentsShell({ launch }: { launch?: UsersAgentsLaunch }) {
   // The phone's main scroller, whichever page shows it.
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
   useAppScrollContainer(isMobile ? scroller : null)
-  useAppPath(selection?.kind === 'self' ? appPath('self') : appPath('', { entity: selection?.kind === 'entity' ? selection.entityId : undefined }))
+  useAppPath(selection?.kind === 'exclusive-invites' ? appPath(selection.kind, { invite: selection.invite }) : selection?.kind === 'self' ? appPath('self') : appPath('', { entity: selection?.kind === 'entity' ? selection.entityId : undefined }))
 
   const handleSelect = (sel: SidebarSelection) => {
     setSelection(sel)

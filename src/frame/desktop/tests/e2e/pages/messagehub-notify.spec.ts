@@ -111,6 +111,7 @@ test('a card answers by option and by text, dismisses an input, and acknowledges
   // An input can be dismissed: the task closes with action `dismiss`.
   await openSession(page, 'sysnotify:todo')
   const todo = card(page, 'nt-todo-budget')
+  page.once('dialog', dialog => void dialog.accept())
   await todo.getByTestId('notify-dismiss').click()
   await expect(todo).toHaveAttribute('data-status', 'dismissed')
   await expect(todo.getByTestId('notify-result')).toContainText('Dismissed')
@@ -165,6 +166,32 @@ test('two cards of one notification submitted at once: one answer wins, the othe
   await expect(card(home, 'nt-agent-reminder')).toHaveAttribute('data-status', 'open')
   await copy.locator('[data-testid="notify-card"][data-notify-id="nt-agent-reminder"]').getByTestId('notify-ack').click()
   await expect(card(home, 'nt-agent-reminder')).toHaveAttribute('data-status', 'read')
+})
+
+test('a question in chat stays answerable after reading and is absent from the notification center', async ({ page }) => {
+  await openSession(page, AGENT_SESSION, CODER)
+  await expect(card(page, 'nt-agent-work')).toBeVisible()
+  const id = await page.evaluate(([owner, session]) => {
+    const { id, chat } = window.__messageHubMockNotify.askInChat('When should the preview be published?')
+    window.__messageHubMock.injectMessage(owner, session, chat)
+    return id
+  }, [SELF, AGENT_SESSION])
+  const question = card(page, id)
+  await expect(question).toHaveAttribute('data-status', 'open')
+  expect(await page.evaluate(async id => (await window.__messageHubMockNotify.list({})).some(item => item.notify_id === id), id)).toBe(false)
+  await question.getByTestId('notify-text').fill('Tomorrow morning')
+  await question.getByTestId('notify-submit').click()
+  await expect(question).toHaveAttribute('data-status', 'answered')
+  expect(await page.evaluate(id => window.__messageHubMockNotify.view(id).result?.values, id)).toEqual({ text: 'Tomorrow morning' })
+})
+
+test('only a visible targeted notice is acknowledged, not adjacent cards or inputs', async ({ page }) => {
+  await openSession(page, 'sysnotify:app')
+  await expect(card(page, 'nt-app-backup')).toHaveAttribute('data-status', 'open')
+  await page.goto('/messagehub?notify=nt-app-backup')
+  await expect(card(page, 'nt-app-backup')).toHaveAttribute('data-status', 'read')
+  await expect(card(page, 'nt-app-sync')).toHaveAttribute('data-status', 'open')
+  expect(await page.evaluate(() => window.__messageHubMockNotify.view('nt-agent-reminder').status)).toBe('open')
 })
 
 test('an Agent conversation with notification copies keeps its composer typeable', async ({ page }) => {
@@ -277,6 +304,6 @@ test('Chinese labels: 系统通知, the category sessions, filters and card acti
   await expect(card(page, 'nt-app-import').getByTestId('notify-result')).toContainText('已过期，未回答')
   await page.getByRole('button', { name: '会话列表', exact: true }).click()
   await expect(page.getByTestId('session-row').locator('button[aria-current]')).toBeVisible()
-  expect(await page.getByTestId('session-row').evaluateAll(rows => rows.map(row => row.querySelector('button span span')?.textContent))).toEqual(['待办', 'Agent', '应用通知'])
+  expect(await page.getByTestId('session-row').evaluateAll(rows => rows.map(row => row.querySelector('button span span')?.textContent))).toEqual(['待办', '智能体', '应用通知'])
   await page.screenshot({ path: `${SHOTS}/app-zh-light.png` })
 })

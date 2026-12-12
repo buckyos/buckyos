@@ -123,16 +123,18 @@ function startMessages(sink: TrayRuntimeSink, summary: SummaryWatch, onNotifySes
 /* ── Notifications ── */
 
 function startNotifies(sink: TrayRuntimeSink, summary: SummaryWatch) {
+  let stopped = false
   const watch = getNotifyWatch()
   let items: ActivityNotifyItem[] = []
   let status: 'loading' | 'ready' | 'error' = 'loading'
   const show = () => {
-    if (status !== 'loading') sink.setNotifies(status, items, summary.current()?.notify.open ?? items.length)
+    if (!stopped && status !== 'loading' && watch === getNotifyWatch()) sink.setNotifies(status, items, summary.current()?.notify.open ?? items.length)
   }
   const reader = loop(async () => {
     summary.kick()
     try {
       const views = await watch.list({ status: ['open'], limit: MAX_NOTIFY_ROWS })
+      if (stopped || watch !== getNotifyWatch()) return
       items = views.map(notifyItem).sort((a, b) => b.timestamp - a.timestamp)
       status = 'ready'
     } catch (error) {
@@ -151,6 +153,7 @@ function startNotifies(sink: TrayRuntimeSink, summary: SummaryWatch) {
     kick: reader.kick,
     show,
     stop: () => {
+      stopped = true
       reader.stop()
       unsubscribe()
       if (pending) clearTimeout(pending)
@@ -183,6 +186,7 @@ async function mockTaskReader(): Promise<TaskReader> {
 }
 
 function startTasks(sink: TrayRuntimeSink) {
+  let stopped = false
   let active = false
   let reader: TaskReader | null = null
   let detachMock: (() => void) | null = null
@@ -192,6 +196,7 @@ function startTasks(sink: TrayRuntimeSink) {
         if (isMockRuntime()) {
           reader = await mockTaskReader()
           const { subscribeMockDownloads } = await import('../../api/downloads_mock')
+          if (stopped) return
           detachMock = subscribeMockDownloads(() => tasks.kick())
         } else {
           reader = createTaskReader({ client: buckyos.getTaskManagerClient(), username: fetchAccountUsername })
@@ -199,7 +204,7 @@ function startTasks(sink: TrayRuntimeSink) {
       }
       const items = orderTasks(await reader.read())
       active = items.some((task) => task.state === 'running')
-      sink.setTasks(items)
+      if (!stopped) sink.setTasks(items)
     } catch (error) {
       console.warn('status tray: task read failed', error)
     }
@@ -207,6 +212,7 @@ function startTasks(sink: TrayRuntimeSink) {
   return {
     kick: tasks.kick,
     stop: () => {
+      stopped = true
       tasks.stop()
       detachMock?.()
     },

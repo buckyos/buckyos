@@ -27,6 +27,17 @@ function notifyMsg(id: string, home: boolean, at = now, extra: Partial<MessageOb
   return { from: home ? ZONE : AGENT, to: [ME], kind: 'notify', created_at_ms: at, ui_message_id: `${id}-${home ? 'home' : 'copy'}`, ui_record: { msgId: `obj-${id}-${home}`, recordId: `${id}-${home}` }, content: { title: 'Which branch?', format: 'text/plain', content: 'Which branch?\nPick one\n处理：https://zone.test/messagehub?notify=' + id, machine: { intent: NOTIFY_INTENT, data: data(id, home) as never } }, ...extra }
 }
 
+Deno.test('a private question is actionable only as the matching Agent and an interruption stays a status line', () => {
+  const message = notifyMsg('question', false, now, { kind: 'chat' })
+  message.content.machine = { intent: 'buckyos.agent.question', data: data('question', false, { source: { agent_did: AGENT, event_type: 'agent.question' } }) as never }
+  equal(messageNotify(message)?.task_id, 'task-question')
+  equal(isStatusMessageObject(message), false)
+  equal(messageNotify({ ...message, from: ZONE }), undefined)
+  message.content.machine = { intent: 'opendan.turn.interrupted', data: {} as never }
+  equal(isStatusMessageObject(message), true)
+  equal(messageNotify(message), undefined)
+})
+
 Deno.test('a buckyos.notify message is a card: parsed, counted as activity, never a status pill', () => {
   const home = notifyMsg('nt-1', true)
   const parsed = messageNotify(home)
@@ -127,6 +138,19 @@ class FakeBackend implements NotifyBackend {
   async submitter() { return 'alice' }
   now() { return now }
 }
+
+Deno.test('reconnecting clears stale even when the notification did not change', async () => {
+  const backend = new FakeBackend()
+  const watch = new NotifyWatch(backend)
+  const original = backend.get.bind(backend)
+  equal((await watch.load('nt-1')).stale, false)
+  backend.get = async () => { throw Error('offline') }
+  const cached = await watch.load('nt-1')
+  equal([cached.stale, cached.view?.status], [true, 'open'])
+  backend.get = original
+  const fresh = await watch.load('nt-1')
+  equal([fresh.stale, fresh.view?.status], [false, 'open'])
+})
 
 Deno.test('every card of one notification reads one entry; a hint brings the final state to all of them', async () => {
   const backend = new FakeBackend()

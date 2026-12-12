@@ -268,11 +268,13 @@ impl TaskService for ZoneTaskService {
     ) -> Result<(), String> {
         let client = Self::client().await?;
         last_message(&client, task_id, message).await;
-        client
-            .runner_fail(task_id, code, message, detail)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let task = client.runner_fail(task_id, code, message, detail).await.map_err(|e| e.to_string())?;
+        if let Some(req) = buckyos_api::turn_notice(&task, &task.creator.user_id) {
+            buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?
+                .get_msg_center_client().await.map_err(|e| e.to_string())?
+                .notify_send(req).await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     async fn canceled(&self, task_id: &str) -> Result<(), String> {

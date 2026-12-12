@@ -78,10 +78,11 @@ const pages: Readonly<Record<string, AppPages>> = {
     },
   },
   'users-agents': {
-    payload: (name, params) => (name === 'self' ? { view: 'self' } : { entityId: params.get('entity') }),
+    payload: (name, params) => (name === 'exclusive-invites' ? { view: name, ...given(params, ['invite']) } : name === 'self' ? { view: 'self' } : { entityId: params.get('entity') }),
     path: (payload) => {
       const launch = usersAgentsLaunchSchema.safeParse(payload)
       if (!launch.success) return undefined
+      if ('view' in launch.data && launch.data.view === 'exclusive-invites') return appPath(launch.data.view, { invite: launch.data.invite })
       return 'view' in launch.data ? appPath('self') : appPath('', { entity: launch.data.entityId })
     },
   },
@@ -129,6 +130,11 @@ const pages: Readonly<Record<string, AppPages>> = {
   },
   homestation: {
     payload: (_name, params) => {
+      if (params.has('entry') || params.has('draft')) {
+        if (params.has('draft') && params.size === 1) return { draft: params.get('draft') }
+        if (params.size === 2 && params.get('entry') && params.get('comment')) return { entry: params.get('entry'), comment: params.get('comment') }
+        return undefined
+      }
       if (params.get('new') === 'post') return { newPost: true }
       if (params.get('new') === 'thread') return { newThread: { follow: params.get('follow') === '1' } }
       if (params.get('source')) return { source: { kind: params.get('source_kind'), id: params.get('source'), ...(params.get('title') ? { title: params.get('title') } : {}) } }
@@ -137,6 +143,7 @@ const pages: Readonly<Record<string, AppPages>> = {
     path: (payload) => {
       const launch = homeStationLaunchSchema.safeParse(payload)
       if (!launch.success) return undefined
+      if ('entry' in launch.data || 'draft' in launch.data) return appPath('', launch.data)
       if ('newPost' in launch.data) return appPath('', { new: 'post' })
       if ('newThread' in launch.data) return appPath('', { new: 'thread', follow: launch.data.newThread.follow ? '1' : undefined })
       if ('source' in launch.data) return appPath('', { source: launch.data.source.id, source_kind: launch.data.source.kind, title: launch.data.source.title })

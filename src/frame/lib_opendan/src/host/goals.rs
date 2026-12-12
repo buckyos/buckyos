@@ -1073,6 +1073,12 @@ impl GoalHost {
         let Some(st) = state else {
             return Ok(());
         };
+        if st.last_error.as_ref().is_some_and(|error| {
+            buckyos_api::turn_interruption(error).is_some()
+                || error["kind"] == crate::runner::PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND
+        }) {
+            return Ok(());
+        }
         if st.activations_failed_in_a_row < crate::goal::FAILING_NOTIFY || st.failing_since_ms == 0 {
             return Ok(());
         }

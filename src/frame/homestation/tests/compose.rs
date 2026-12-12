@@ -212,6 +212,10 @@ async fn drafts_and_scheduled_publishing() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "alice");
     assert!(sent[0].3.starts_with(&format!("draft-failed:{failing_id}:")));
+    let req = notices.1.lock().unwrap()[0].clone();
+    let source = req.source.unwrap();
+    assert_eq!(source.event_type.as_deref(), Some("home.draft.failed"));
+    assert_eq!(source.link.unwrap(), format!("/homestation?draft={failing_id}"));
     net.rpc("alice", "drafts.delete", json!({ "id": failing_id })).await;
     assert!(net.rpc("alice", "drafts.list", json!({})).await.as_array().unwrap().is_empty());
 }

@@ -2,7 +2,7 @@
 
 import type { MsgCenterClient, NotifyView } from 'buckyos'
 import { parseHumanTaskPrompt } from '../messagehub/msgobj.ts'
-import type { ActivityNotifyItem } from './model.ts'
+import { inActivity, newerStatus, messageSessionPath, notifyPath, taskPath, type ActivityNotifyItem } from './model.ts'
 
 /** A page an App may send the user to: an address of its own, or a path of the Zone's root. */
 function usableLink(value: unknown): string | undefined {
@@ -18,6 +18,7 @@ export function notifyItem(view: NotifyView): ActivityNotifyItem {
   const link = usableLink(view.source?.link)
   return {
     notifyId: view.notify_id,
+    ...(view.activity_policy ? { activityPolicy: view.activity_policy } : {}),
     title: title || message || view.notify_id,
     ...(title && message ? { message } : {}),
     category: view.category,
@@ -32,9 +33,41 @@ export function notifyItem(view: NotifyView): ActivityNotifyItem {
   }
 }
 
-const MAX_JOIN_PAGES = 4
-const OPEN_LIMIT = 200
-const MAX_REREADS = 20
+export function notificationTarget(view: NotifyView) {
+  const { event_type: event, app_id: sender, subject_task_id: task, link } = view.source
+  const page = (app: string, href: string) => ({ app, path: '/' + href.slice(href.indexOf('?')), href })
+  const question = view.question
+  if (view.delivery_mode === 'conversation_only' && question) {
+    return page('messagehub', messageSessionPath({ entityId: question.from, sessionId: question.session_id, messageId: question.msg_id }))
+  }
+  if (view.kind === 'notice' && event === 'task.failed' && sender === 'system:control-panel' && task && link === taskPath(task)) {
+    return page('task-center', link)
+  }
+  if (view.kind === 'notice' && event === 'task.failed' && task && sender && /^[a-z0-9][a-z0-9.-]*$/.test(sender)
+      && link === `/app/${sender}?${new URLSearchParams({ taskid: task })}`) return page(sender, link)
+  if (link && sender === 'system:msg-center' && event === 'friend.request' && /^\/messagehub\?entityId=[^&#]+&sessionId=[^&#]+&messageId=[^&#]+$/.test(link)) {
+    return page('messagehub', link)
+  }
+  if (link && ((sender === 'system:homestation' && (event === 'home.follow' || event === 'home.unfollow')) ||
+    (sender === 'system:msg-center' && event === 'friend.added')) && /^\/app\/my-network\?entity=[^&#]+$/.test(link)) {
+    return page('my-network', link)
+  }
+  if (link && sender === 'system:homestation' && ((event === 'home.comment' && /^\/homestation\?entry=[^&#]+&comment=[^&#]+$/.test(link)) ||
+      (event === 'home.draft.failed' && /^\/homestation\?draft=[^&#]+$/.test(link)))) return page('homestation', link)
+  if (link && sender === 'system:aiworkspace' && (event === 'aiws.comment.direct' || event === 'aiws.comment.participant')) {
+    try {
+      const url = new URL(link)
+      const host = new URL(view.url).hostname.replace(/^sys\./, '')
+      if (url.protocol === 'https:' && url.hostname.startsWith('aiws-') && url.hostname.split('.').slice(1).join('.') === host
+        && !url.username && !url.password && !url.port && !url.hash
+        && url.searchParams.get('id') && url.searchParams.get('annotation')
+        && Array.from(url.searchParams.keys()).every(key => ['id', 'annotation', 'block', 'record', 'occ'].includes(key) && url.searchParams.getAll(key).length === 1)) {
+        return { app: 'aiworkspace', path: url.pathname + url.search, href: link }
+      }
+    } catch { /* no public host */ }
+  }
+  return page('messagehub', notifyPath(view.notify_id))
+}
 
 type NotifyClient = Pick<MsgCenterClient, 'notifyList' | 'notifyGet'>
 
@@ -44,7 +77,6 @@ export class NotifyPages {
   private readonly pageSize: number
   private items = new Map<string, ActivityNotifyItem>()
   private cursor: string | undefined
-  private loaded = false
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(client: NotifyClient, pageSize: number) {
@@ -61,54 +93,42 @@ export class NotifyPages {
   }
 
   put(view: NotifyView) {
-    if (this.items.has(view.notify_id)) this.items.set(view.notify_id, notifyItem(view))
+    const previous = this.items.get(view.notify_id)
+    if (previous && newerStatus(previous.status, view.status)) this.items.set(view.notify_id, notifyItem(view))
   }
 
-  /** Reads what is new, and what became of the loaded ones that were still open. */
   refresh(): Promise<void> {
-    return this.enqueue(async () => {
-      const known = this.items
-      const fresh = new Map<string, ActivityNotifyItem>()
-      let cursor: string | undefined
-      let joined = false
-      for (let page = 0; page < (this.loaded ? MAX_JOIN_PAGES : 1); page++) {
-        const result = await this.client.notifyList({ limit: this.pageSize, ...(cursor ? { cursor } : {}) })
-        for (const view of result.items) fresh.set(view.notify_id, notifyItem(view))
-        cursor = result.next_cursor || undefined
-        joined = result.items.some((view) => known.has(view.notify_id))
-        if (joined || !cursor) break
-      }
-      if (joined && cursor) {
-        const older = [...known.values()].filter((item) => !fresh.has(item.notifyId))
-        this.items = new Map([...fresh, ...older.map((item) => [item.notifyId, item] as const)])
-        await this.rereadOpen(older.filter((item) => item.status === 'open'))
-      } else {
-        // The first read, the whole list, or too much arrived since: what was loaded further back is read again by paging.
-        this.items = fresh
-        this.cursor = cursor
-      }
-      this.loaded = true
-    })
+    return this.enqueue(() => this.readPages(false))
   }
 
   loadMore(): Promise<void> {
-    return this.enqueue(async () => {
-      if (!this.cursor) return
-      const result = await this.client.notifyList({ limit: this.pageSize, cursor: this.cursor })
-      for (const view of result.items) this.items.set(view.notify_id, notifyItem(view))
-      this.cursor = result.next_cursor || undefined
-    })
+    return this.enqueue(() => this.cursor ? this.readPages(true) : Promise.resolve())
   }
 
-  private async rereadOpen(items: ActivityNotifyItem[]) {
-    if (items.length === 0) return
-    const open = await this.client.notifyList({ status: ['open'], limit: OPEN_LIMIT })
-    const stillOpen = new Set(open.items.map((view) => view.notify_id))
-    const changed = items.filter((item) => !stillOpen.has(item.notifyId)).slice(0, MAX_REREADS)
-    await Promise.all(changed.map(async (item) => {
-      const view = await this.client.notifyGet(item.notifyId).catch(() => null)
-      if (view) this.put(view)
-    }))
+  private async readPages(more: boolean) {
+    const known = this.list()
+    const boundary = more ? undefined : known.at(-1)?.notifyId
+    const fresh: ActivityNotifyItem[] = []
+    let cursor = more ? this.cursor : undefined
+    let reached = !boundary
+    let visible = false
+    const visited = new Set<string>()
+    do {
+      const result = await this.client.notifyList({ limit: this.pageSize, ...(cursor ? { cursor } : {}) })
+      for (const view of result.items) {
+        const item = notifyItem(view)
+        fresh.push(item)
+        reached ||= item.notifyId === boundary
+        visible ||= inActivity(item)
+      }
+      cursor = result.next_cursor || undefined
+      if (cursor && visited.has(cursor)) throw Error('notify.list repeated cursor')
+      if (cursor) visited.add(cursor)
+    } while (cursor && (!reached || !visible))
+    for (const item of fresh) {
+      if (newerStatus(this.items.get(item.notifyId)?.status, item.status)) this.items.set(item.notifyId, item)
+    }
+    this.cursor = cursor
   }
 
   /** One read at a time, so a page never lands on a list another read has replaced. */

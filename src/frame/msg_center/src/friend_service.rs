@@ -1021,6 +1021,31 @@ impl MessageCenter {
     }
 
     /// A `buckyos.friend` message from `msg.from` reached `recipient`.
+    pub(crate) async fn friend_notice(&self, recipient: &DID, peer: &DID, id: &str, record: Option<&buckyos_api::MailboxRecord>) {
+        let Some(user) = self.zone_account_user_id(recipient) else { return };
+        let peer = peer.to_string();
+        let (event, level, title, target) = if let Some(record) = record {
+            let Some(session) = record.session_id.as_deref() else { return };
+            let query = buckyos_api::notify_query(&[("entityId", &peer), ("sessionId", session), ("messageId", &record.msg_id.to_string())]);
+            ("friend.request", buckyos_api::NotifyLevel::Timely, "新的好友申请", format!("/messagehub?{query}"))
+        } else {
+            let query = buckyos_api::notify_query(&[("entity", &peer)]);
+            ("friend.added", buckyos_api::NotifyLevel::Quiet, "已成为好友", format!("/app/my-network?{query}"))
+        };
+        let key = buckyos_api::notify_query(&[("event", event), ("user", &user), ("peer", &peer), ("request", id)]);
+        let mut req = buckyos_api::NotifySendReq::notice(&user, title, &peer, key);
+        req.level = Some(level);
+        req.source = Some(buckyos_api::NotifySource {
+            event_type: Some(event.into()), link: Some(target), group_key: Some(peer), ..Default::default()
+        });
+        let caller = crate::notify::NotifyCaller {
+            system: true, requester: "system:msg-center".into(), app_id: Some("system:msg-center".into()), ..Default::default()
+        };
+        if let Err(error) = Box::pin(self.notify_send(&caller, req)).await {
+            warn!("friend notice failed: {error}");
+        }
+    }
+
     pub(crate) async fn accept_friend_message(
         &self,
         recipient: &DID,
@@ -1045,6 +1070,7 @@ impl MessageCenter {
         let now = Self::now_ms();
         let request_id = data.request_id.clone();
         let mut outgoing = Vec::new();
+        let mut added = None;
         let ingress = match data.action.as_str() {
             FRIEND_ACTION_REQUEST => {
                 if request_id.is_empty() {
@@ -1076,6 +1102,7 @@ impl MessageCenter {
                     .filter(|r| r.state == FriendRequestState::Pending && r.expires_at_ms > now)
                 {
                     // Both asked: the requests answer each other.
+                    added = Some(mine.request_id.clone());
                     self.become_friends(recipient, &peer).await?;
                     self.set_request_state(recipient, mine, FriendRequestState::Accepted)
                         .await?;
@@ -1171,7 +1198,8 @@ impl MessageCenter {
                             && matches!(r.state, FriendRequestState::Pending | FriendRequestState::Accepted)
                     })
                 {
-                    if mine.state == FriendRequestState::Pending {
+                    if mine.state == FriendRequestState::Pending && mine.expires_at_ms > now {
+                        added = Some(mine.request_id.clone());
                         self.become_friends(recipient, &peer).await?;
                         self.set_request_state(recipient, mine, FriendRequestState::Accepted)
                             .await?;
@@ -1224,6 +1252,9 @@ impl MessageCenter {
         };
         drop(guard);
         self.send_all(recipient, outgoing).await;
+        if let Some(id) = added {
+            self.friend_notice(recipient, &peer, &id, None).await;
+        }
         Ok(ingress)
     }
 }

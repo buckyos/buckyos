@@ -12,7 +12,7 @@ export type HsPage =
   | { name: 'saved'; kind: 'bookmark' | 'read_later' }
   | { name: 'sources' }
   | { name: 'prefs' }
-  | { name: 'detail'; objId: ObjId }
+  | { name: 'detail'; objId: ObjId; comment?: string }
   | { name: 'me' }
   /** The full composer: a new post, a new version of an own post (`edit`, E1) or a saved draft (`draftId`, P4). */
   | { name: 'publish'; edit?: { entry: EntryUrl; objId: ObjId }; draftId?: string; mode?: DraftMode }

@@ -32,7 +32,7 @@ impl Station {
     /// Records an arrived object (pushed or fetched) that mentions the owner. A later version of
     /// the same entry replaces the record without a second notification: an edit notifies only
     /// people it newly mentions.
-    pub(crate) async fn note_mention(&self, obj_id: &str, feed: &FeedObject) -> HsResult<()> {
+    pub(crate) async fn note_mention(&self, obj_id: &str, feed: &FeedObject, already_notified: bool) -> HsResult<()> {
         if feed.publisher == self.cfg.owner || !feed.mentions_did(&self.cfg.owner) {
             return Ok(());
         }
@@ -55,7 +55,7 @@ impl Station {
             .await?;
         let Some(new) = changed else { return Ok(()) };
         self.bump(&["mentions"]);
-        if new {
+        if new && !already_notified {
             let name = self.identity_names().await.get(&feed.publisher).cloned().unwrap_or_else(|| crate::projection::did_display_name(&feed.publisher));
             let text: String = feed.content.as_ref().and_then(|c| c.text.clone().or_else(|| c.title.clone())).unwrap_or_default().chars().take(120).collect();
             self.notify(&format!("{name} mentioned you"), &text, &format!("mention:{}", normalize_obj_id(obj_id))).await;

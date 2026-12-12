@@ -28,6 +28,8 @@ async fn comments_likes_views_and_stats() {
         net.rpc(n, "admin.run", json!({ "task": "pull" })).await;
     }
 
+    let notices = std::sync::Arc::new(homestation::notify::RecordingNotifier::default());
+    alice.station.set_notifier(notices.clone());
     let (comment, _) = {
         let r = net.rpc("bob", "interact.comment", json!({ "objId": p1, "text": "try leafy greens" })).await;
         (r["task"]["objId"].as_str().unwrap().to_string(), r)
@@ -46,6 +48,16 @@ async fn comments_likes_views_and_stats() {
     assert_eq!(at_alice["likes"], 2, "{at_alice}");
     let author_comments = net.rpc("alice", "comments.list", json!({ "objId": p1, "view": "author", "type": "text" })).await;
     assert_eq!(author_comments["comments"].as_array().unwrap().len(), 1);
+    {
+        let requests = notices.1.lock().unwrap();
+        let sent = requests.iter().filter(|req| req.source.as_ref().unwrap().event_type.as_deref() != Some("home.follow")).collect::<Vec<_>>();
+        assert_eq!(sent.len(), 1, "likes do not add a notice");
+        assert_eq!(sent[0].level, Some(buckyos_api::NotifyLevel::Timely));
+        let source = sent[0].source.as_ref().unwrap();
+        assert_eq!(source.event_type.as_deref(), Some("home.comment"));
+        let query = buckyos_api::notify_query(&[("entry", &p1), ("comment", &comment)]);
+        assert_eq!(source.link.as_ref().unwrap(), &format!("/homestation?{query}"));
+    }
     // The collector got the public records too.
     let index = net.n("index");
     let (status, body, _) = net.get(&format!("{}/comments?target={p1}", index.home), None).await;

@@ -160,7 +160,7 @@ export type SidebarSelection =
   | { kind: 'entity'; entityId: string }
   | { kind: 'self' }
   | { kind: 'user-groups' }
-  | { kind: 'exclusive-invites' }
+  | { kind: 'exclusive-invites'; invite?: string }
   | { kind: 'invited-identities' }
   | { kind: 'deleted-users' }
   | { kind: 'agent-templates' }

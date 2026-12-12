@@ -85,6 +85,7 @@ import {
 import { headerMetrics } from '../shared/appframe/metrics'
 import { useSafeAreaInsets } from './safeArea'
 import { useTray } from './tray/trayModel'
+import { NotificationHint } from './tray/TrayButtons'
 import { useHasWallpaperPicture, useWallpaperSnapshot } from './wallpaper/store'
 import { AccountAppearanceSync } from './appearance/AccountAppearanceSync'
 import { useI18n } from '../i18n/provider'
@@ -535,7 +536,8 @@ export function DesktopRoute() {
   )
   // The trays' rows are pages of MessageHub and the Task Center: they open over the home, as the apps do.
   const openAddress = useCallback((address: string) => {
-    if (!openAppAddress(address)) navigate(address)
+    if (address.startsWith('https://')) window.location.assign(address)
+    else if (!openAppAddress(address)) navigate(address)
   }, [navigate])
 
   const describeWindow = useCallback(
@@ -832,9 +834,8 @@ export function DesktopRoute() {
   const desktopFolderPath = status === 'success' ? store.getDesktopFolderPath() : ''
   const canEditDesktop = status === 'success' && store.canEditDesktop()
 
-  // The status bar's message and notification trays read MessageHub,
-  // msg-center and TaskMgr only while the mobile shell is up.
-  const tray = useTray(isMobile && !isLoading && !hasError)
+  const showHints = framePage.container === 'browser'
+  const tray = useTray((isMobile || showHints) && !isLoading && !hasError, currentUser?.userId)
 
   // Background (drawn by DesktopBackgroundSync below)
   const hasWallpaperPicture = useHasWallpaperPicture()
@@ -869,6 +870,7 @@ export function DesktopRoute() {
         <div ref={workspaceRef} className="relative h-dvh min-h-dvh">
           {!isLoading && !hasError && resolvedLayout ? (
             <MobileNavProvider>
+              {showHints && <NotificationHint key={currentUser?.userId} snapshot={tray} onNavigate={openAddress} />}
               {clientTab ? null : isMobile ? (
                 <>
                   <MobileTaskbar

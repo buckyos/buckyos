@@ -382,10 +382,11 @@ impl Station {
         let now = now_ms();
         let owner = self.cfg.owner.clone();
         let withdrawn = (head.state == HeadState::Withdrawn).then(|| head.entry.clone());
-        let result = self
+        let (result, change) = self
             .db
             .call(move |c| {
                 let tx = c.transaction()?;
+                let mut change = None;
                 put_object(&tx, &stored(&v, false), Some("head"), now)?;
                 let applied = merge_head(&tx, &head, &v.obj_id, restricted_hint, now)?;
                 if applied == HeadApply::New {
@@ -405,14 +406,15 @@ impl Station {
                             .and_then(|b| b.pointer("/target/publisher").and_then(Value::as_str).map(str::to_string))
                             .is_some_and(|t| t == owner);
                         if to_me {
-                            set_follower(&tx, &head.publisher, &head.entry, head.state, head.seq, now)?;
+                            change = set_follower(&tx, &head.publisher, &head.entry, head.state, head.seq, now)?;
                         }
                     }
                 }
                 tx.commit()?;
-                Ok(applied)
+                Ok((applied, change))
             })
             .await?;
+        self.notify_follow(change).await;
         if result == HeadApply::New || result == HeadApply::Conflict {
             self.bump(&["reading", "candidates", "comments", "saved", "sources", "profile"]);
         }
@@ -438,12 +440,18 @@ impl Station {
         let now = now_ms();
         let path = candidate_path(&arrival, &relation);
         let arrival2 = arrival.clone();
-        let (candidate, existed) = self
+        let (candidate, existed, comment) = self
             .db
             .call(move |c| {
                 let tx = c.transaction()?;
                 let existed = crate::objects::has_object(&tx, &v.obj_id)?;
                 put_object(&tx, &stored(&v, false), Some(origin_label(&arrival2)), now)?;
+                let previous = match &feed.entry {
+                    Some(entry) => tx.query_row("SELECT EXISTS(SELECT 1 FROM feed_index WHERE owner=?1 AND entry=?2)",
+                        params![tx.owner, entry], |r| r.get::<_, bool>(0))?,
+                    None => false,
+                };
+                let mut comment = None;
                 index_feed(&tx, &v.obj_id, &feed, entry_valid)?;
                 if entry_valid {
                     let entry = feed.entry.clone().unwrap();
@@ -465,6 +473,10 @@ impl Station {
                         params![target, feed.publisher, now, tx.owner],
                     )?;
                     if own_version(&tx, &target)? && settings.comments_open && feed.publisher != owner {
+                        if !relation.blocked && !existed && !previous && matches!(feed.comment_type, Some(FeedCommentType::Text))
+                            && (entry_valid || feed.entry.is_none()) {
+                            comment = Some(target.clone());
+                        }
                         let position: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM author_list WHERE target=?1 AND owner=?2", params![target, tx.owner], |r| r.get(0))?;
                         tx.execute(
                             "INSERT OR IGNORE INTO author_list(owner, target, comment_id, listed, position, updated_at) VALUES (?5, ?1, ?2, 1, ?3, ?4)",
@@ -481,7 +493,7 @@ impl Station {
                     }
                 }
                 tx.commit()?;
-                Ok((is_candidate, existed))
+                Ok((is_candidate, existed, comment))
             })
             .await?;
         if !existed || candidate {
@@ -497,10 +509,25 @@ impl Station {
                 return Ok(());
             }
         }
-        if let Err(e) = self.note_mention(&obj_id, &arrived).await {
+        if let Some(target) = &comment {
+            let query = buckyos_api::notify_query(&[("entry", target), ("comment", &obj_id)]);
+            let name = crate::projection::did_display_name(&arrived.publisher);
+            self.notify_event(&format!("{name} commented on your post"), "Open the comment to read it.",
+                &format!("comment:{}", normalize_obj_id(&obj_id)), Some("home.comment"), format!("/homestation?{query}")).await;
+        }
+        if let Err(e) = self.note_mention(&obj_id, &arrived, comment.is_some()).await {
             log::warn!("mention in {obj_id} not recorded: {e}");
         }
         Ok(())
+    }
+
+    async fn notify_follow(&self, change: Option<FollowerChange>) {
+        let Some(FollowerChange { did, entry, state, seq }) = change else { return };
+        if did == self.cfg.owner || self.relation(&did).await.map_or(true, |r| r.blocked) { return; }
+        let (event, title) = if state == HeadState::Active { ("home.follow", "New follower") } else { ("home.unfollow", "No longer following you") };
+        let query = buckyos_api::notify_query(&[("entity", &did)]);
+        self.notify_event(title, &crate::projection::did_display_name(&did), &format!("{event}:{entry}:{seq}"),
+            Some(event), format!("/app/my-network?{query}")).await;
     }
 
     async fn ingest_follow(&self, v: Verified) -> HsResult<()> {
@@ -514,21 +541,23 @@ impl Station {
         }
         let owner = self.cfg.owner.clone();
         let now = now_ms();
-        self.db
+        let change = self.db
             .call(move |c| {
                 let tx = c.transaction()?;
+                let mut change = None;
                 put_object(&tx, &stored(&v, false), Some("follow"), now)?;
                 if follow.target.publisher == owner {
                     add_version(&tx, &follow.entry, &v.obj_id, now)?;
-                    match get_head(&tx, &follow.entry)? {
+                    change = match get_head(&tx, &follow.entry)? {
                         Some(head) => set_follower(&tx, &follow.publisher, &follow.entry, head.state, head.seq, now)?,
                         None => set_follower(&tx, &follow.publisher, &follow.entry, HeadState::Active, 0, now)?,
-                    }
+                    };
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(change)
             })
             .await?;
+        self.notify_follow(change).await;
         self.bump(&["profile", "sources"]);
         Ok(())
     }
@@ -644,12 +673,24 @@ fn candidate_path(arrival: &Arrival, relation: &Relation) -> Option<Value> {
     }
 }
 
-pub fn set_follower(conn: &Conn, did: &str, entry: &str, state: HeadState, seq: u64, now: i64) -> HsResult<()> {
-    conn.execute(
+struct FollowerChange {
+    did: String,
+    entry: String,
+    state: HeadState,
+    seq: u64,
+}
+
+fn set_follower(conn: &Conn, did: &str, entry: &str, state: HeadState, seq: u64, now: i64) -> HsResult<Option<FollowerChange>> {
+    let old: Option<String> = conn.query_row("SELECT state FROM followers WHERE owner=?1 AND did=?2",
+        params![conn.owner, did], |row| row.get(0)).optional()?;
+    let changed = conn.execute(
         "INSERT INTO followers(owner, did, entry, state, seq, updated_at) VALUES (?6, ?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(owner, did) DO UPDATE SET entry=excluded.entry, state=excluded.state, seq=excluded.seq, updated_at=excluded.updated_at
-         WHERE excluded.seq >= followers.seq",
+         WHERE excluded.seq > followers.seq",
         params![did, entry, state.as_str(), seq as i64, now, conn.owner],
     )?;
-    Ok(())
+    if changed == 0 || old.as_deref() == Some(state.as_str()) || (old.is_none() && state == HeadState::Withdrawn) {
+        return Ok(None);
+    }
+    Ok(Some(FollowerChange { did: did.into(), entry: entry.into(), state, seq }))
 }

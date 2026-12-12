@@ -16,7 +16,7 @@ export const ACTIVITY_TASK_WINDOW: TaskWindow = { lookbackMs: 30 * DAY_MS, finis
 const SYSTEM_NOTIFY_KEY = 'system_notify'
 const MAX_PAGES = 3
 
-type SystemNotifyMode = 'progress' | 'completion'
+type SystemNotifyMode = 'progress' | 'completion' | 'progress_only'
 
 export interface TaskWindow {
   /** Tasks created longer ago are no longer looked at. */
@@ -60,6 +60,7 @@ function systemNotifyMode(schema: TaskSchemaDefinition): SystemNotifyMode | null
   const presentation = schema.presentation_schema
   if (!presentation || typeof presentation !== 'object') return null
   const mode = (presentation as Record<string, unknown>)[SYSTEM_NOTIFY_KEY]
+  if ((presentation as Record<string, unknown>).terminal_notify === 'server') return 'progress_only'
   return mode === 'progress' || mode === 'completion' ? mode : null
 }
 
@@ -118,6 +119,7 @@ export function createTaskReader({ client, username: readUsername, window = TRAY
             const mode = versions.get(summary.schema_version)
             if (!mode) continue
             const terminal = summary.phase === TaskPhase.Terminal
+            if (terminal && mode === 'progress_only') continue
             if (!terminal && mode === 'completion') continue
             const finishedAt = toMillis(summary.completed_at ?? summary.updated_at)
             if (terminal && now - finishedAt > window.finishedTtlMs) continue
