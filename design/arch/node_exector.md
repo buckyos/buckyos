@@ -599,7 +599,7 @@ $BUCKYOS_ROOT/local/node_daemon/executor/        （形态 A；0700，daemon 私
   thunks/<thunk_obj_id>/   后续 Thunk 阶段候选目录，格式待 §6.2 定稿，首期不创建
 ```
 
-- **不放全局 `storage/`**（部分 Worker 仍会获得宿主全局 storage/ 的 rw 映射）。
+- **不放全局 `storage/`**（Worker 只挂自己的 `storage/apps/<runtime_key>/`，看不到它）。
 - 原子替换 + fsync 复用 `lib_opendan/src/fsutil.rs` 的做法（可下沉到 kit）；单写者 flock。内部 key-hash 从规范身份元组生成，不直接用客户端字符串拼目录；检查路径、owner/mode，重建去重索引完成前不开放执行。
 - 形态 B/C 使用平台等价的应用私有目录。
 - 普通关闭、重启、覆盖升级必须保留账本与 store_id。按现有安装配置清理 local/ 的卸载、全新安装/重装视为账本重建；需要延续旧操作的升级不能走该清理路径。显式重置或整个账本丢失后生成新 store_id；meta 缺失但存在其他记录、记录损坏或未知 schema 则拒绝执行并进入 degraded，不能按空库自举。node_did 不符拒绝打开，不能把其他节点的备份当本机账本。

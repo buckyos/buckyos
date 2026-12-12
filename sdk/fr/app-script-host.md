@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-script-host.md blob: df9c6a056785be1e7b0d8cdb7e4e2edaa6fcb12e -->
+<!-- source: sdk/zh_CN/app-script-host.md blob: 4811ca8d2edd0e2f4499cacfa48e34df4cd39753 -->
 # Applications de script
 
 Une application de script est une application exécutée par le runtime de script que fournit le système : vous livrez du code source TypeScript (ou Python), et le système prépare l’environnement d’exécution, démarre le processus et le relance après un plantage, sans que vous ayez à construire vous-même une image de conteneur. Cet article s’adresse aux développeurs qui veulent créer sur BuckyOS des applications dotées d’une logique backend. Après l’avoir lu, vous saurez qui exécute une application de script, dans quel environnement elle tourne, comment son point d’entrée est déterminé, ce que le processus peut voir et atteindre, son cycle de vie et ses journaux, ainsi que toutes les étapes de l’écriture du code jusqu’à l’empaquetage et l’installation.
@@ -150,7 +150,7 @@ Les variables d’identité et d’adresse (`BUCKYOS_APP_ID`, `BUCKYOS_APP_DID`,
 | `BUCKYOS_APP_TYPE` | `script` pour les applications de script |
 | `BUCKYOS_PKG_DIR` | Le répertoire du paquet qui contient le point d’entrée |
 | `BUCKYOS_LOG_DIR` | Le répertoire où l’application écrit ses propres fichiers journaux |
-| `BUCKYOS_STORAGE_DIR` | Le répertoire de stockage du nœud (voir « Répertoires » plus bas) |
+| `BUCKYOS_STORAGE_DIR` | Le répertoire de stockage propre à cette instance (voir « Répertoires » plus bas) |
 | `SCRIPT_APP_ID`, `SCRIPT_PACKAGE_ROOT`, `SCRIPT_DATA_ROOT` | Identifiant de l’application, répertoire du paquet, répertoire de données, pour les anciens scripts |
 
 `BUCKYOS_HOST_GATEWAY` vaut `host.docker.internal` (qui désigne l’hôte) en mode conteneur, et `127.0.0.1` en mode natif.
@@ -176,19 +176,21 @@ Montages en mode conteneur :
 | `/opt/buckyos/instance` | Un volume Docker par instance, `buckyos-instance-<clé d’instance>` | Lecture-écriture | Copie de travail, caches de dépendances (cache Deno, environnement virtuel Python) |
 | La valeur de `BUCKYOS_DATA_DIR` (`$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>`) | Le même chemin | Lecture-écriture | Données persistantes |
 | `/opt/buckyos/logs` | `$BUCKYOS_ROOT/logs/apps/<clé d’instance>` | Lecture-écriture | Les fichiers journaux propres à l’application |
-| `/opt/buckyos/storage` | `$BUCKYOS_ROOT/storage` | Lecture-écriture | Le répertoire de stockage du nœud |
+| `/opt/buckyos/storage` | `$BUCKYOS_ROOT/storage/apps/<clé d’instance>` | Lecture-écriture | Le répertoire de stockage propre à cette instance |
 | `/opt/buckyos/etc` | `$BUCKYOS_ROOT/etc` | Lecture seule | Configuration du système |
 | `/opt/buckyos/tools` | Le volume des outils d’extension | Lecture seule | Outils d’extension comme ffmpeg et pandoc ; `bin/` est ajouté au `PATH` |
 
 À chaque démarrage, le script d’entrée synchronise `/mnt/buckyos/pkg` vers la copie de travail du volume de l’instance (`/opt/buckyos/bin/<app_id>` pointe vers elle), et le processus s’exécute dans la copie de travail.
 
-N’écrivez les données que dans `BUCKYOS_DATA_DIR` : elles y sont conservées lors des mises à niveau et des redémarrages de l’application. Le contenu du volume de l’instance est un cache et peut être reconstruit. `/opt/buckyos/storage` est le stockage de tout le nœud ; le montage est en lecture-écriture, mais les applications ne doivent pas lire ni écrire directement son contenu ; pour enregistrer des objets, utilisez les services système (par exemple les buckets).
+N’écrivez les données que dans `BUCKYOS_DATA_DIR` : elles y sont conservées lors des mises à niveau et des redémarrages de l’application. Le contenu du volume de l’instance est un cache et peut être reconstruit. `/opt/buckyos/storage` est le répertoire de stockage propre à cette instance, et non le `storage/` du nœud : on n’y voit ni le NamedStore du nœud ni les autres instances. Choisir de supprimer les données à la désinstallation le supprime aussi. Pour enregistrer des objets, utilisez les services système (par exemple les buckets).
+
+Quand SELinux est activé sur le nœud (par exemple en mode Enforcing, celui de Fedora et de RHEL par défaut), un conteneur ne peut écrire que dans des fichiers étiquetés `container_file_t`. À chaque démarrage du conteneur, Docker donne cette étiquette aux répertoires de l’hôte montés en lecture-écriture dans le tableau ci-dessus (option de montage `z`) ; les fichiers restaurés depuis une sauvegarde ou déplacés depuis ailleurs sont donc eux aussi réétiquetés au démarrage suivant. Les montages en lecture seule gardent leurs étiquettes.
 
 En mode natif, il n’y a pas de montage : le processus voit directement ces répertoires sur le nœud, et les permissions Deno n’ouvrent que :
 
 - le réseau (`--allow-net`) et les variables d’environnement (`--allow-env`) ;
-- en lecture : le répertoire du paquet, ainsi que les trois répertoires ci-dessous ;
-- en lecture-écriture : le répertoire de données (`BUCKYOS_DATA_DIR`), le répertoire de cache (`$BUCKYOS_ROOT/data/cache/<owner>/<app_id>`, sous lequel se trouve le cache Deno `DENO_DIR`) et le répertoire des journaux (`$BUCKYOS_ROOT/logs/apps/<clé d’instance>`).
+- en lecture : le répertoire du paquet, ainsi que les quatre répertoires ci-dessous ;
+- en lecture-écriture : le répertoire de données (`BUCKYOS_DATA_DIR`), le répertoire de cache (`$BUCKYOS_ROOT/data/cache/<owner>/<app_id>`, sous lequel se trouve le cache Deno `DENO_DIR`) le répertoire des journaux (`$BUCKYOS_ROOT/logs/apps/<clé d’instance>`) et le répertoire de stockage (`BUCKYOS_STORAGE_DIR`, `$BUCKYOS_ROOT/storage/apps/<clé d’instance>`).
 
 Le processus ne peut pas lancer de sous-processus, ni voir les autres fichiers du nœud. Les applications de script préinstallées utilisent les autorisations qui leur sont attribuées dans le manifeste du produit.
 

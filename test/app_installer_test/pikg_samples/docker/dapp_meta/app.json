@@ -12,6 +12,12 @@
   "permissions": [],
   "selector_type": "single",
   "service_config_tips": {
+    "data_mount_points": {
+      "/mnt/shared": null
+    },
+    "external_mount_points": {
+      "/mnt/readonly": null
+    },
     "service_endpoints": {
       "www": {
         "protocol": "http",

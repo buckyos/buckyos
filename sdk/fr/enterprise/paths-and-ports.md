@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/enterprise/paths-and-ports.md blob: 614e39d8ce499ebdb79dd26b9b262cf257ea19b3 -->
+<!-- source: sdk/zh_CN/enterprise/paths-and-ports.md blob: 7f8be26505a9b767abe7a6afa7382d84e0f3b098 -->
 # Chemins et ports
 
 Cet article liste les répertoires et les ports que BuckyOS utilise sur un serveur : ce que contient chaque sous-répertoire du répertoire d’exécution, lesquels sauvegarder et lesquels peuvent être nettoyés, quels répertoires de l’hôte les conteneurs d’applications peuvent voir ; quels ports doivent être ouverts vers l’extérieur, et lesquels ne doivent être accessibles que depuis la machine elle-même. Il s’adresse aux administrateurs qui planifient le déploiement, les pare-feu et les sauvegardes. Pour les chemins que voient les développeurs d’applications, voir [Porter une application existante](../app-port-existing.md).
@@ -66,7 +66,7 @@ La colonne « Sauvegarde » indique ce que couvre `node_updater export` ; voi
 - `var/<service>/` : les données d’exécution d’un service, par exemple les sessions de connexion et l’état de la passerelle.
 - `cache/` : les caches que les services peuvent reconstruire, sous `cache/<service>/` ; les poids des modèles locaux s’y trouvent aussi (`cache/local-models/weights/`). Les fichiers `*.pikg` placés directement sous `cache/` sont les paquets des applications intégrées installées avec le système.
 
-`storage/` : `named_store.json` liste les emplacements de stockage de NamedStore. Par défaut, ce sont les sous-répertoires `named_store1`, `named_store2`, etc. du même répertoire, mais ils peuvent aussi pointer hors du répertoire d’exécution. `apps/<clé d’instance>/` est le stockage privé de chaque Agent.
+`storage/` : `named_store.json` liste les emplacements de stockage de NamedStore. Par défaut, ce sont les sous-répertoires `named_store1`, `named_store2`, etc. du même répertoire, mais ils peuvent aussi pointer hors du répertoire d’exécution. `apps/<clé d’instance>/` est le stockage propre à chaque instance d’application (applications de script, Agents).
 
 En dehors du répertoire d’exécution, BuckyOS utilise aussi :
 
@@ -97,11 +97,13 @@ Les applications et les Agents tournent dans des conteneurs Docker et ne voient 
 | `/opt/buckyos/instance` | Le volume nommé Docker de cette instance d’application, qui contient la copie de travail du paquet et le cache des dépendances | Lecture-écriture |
 | `/opt/buckyos/data/home/<utilisateur>/.local/share/<ID de l’application>` ; pour un Agent, `/opt/buckyos/data/home/<utilisateur>/agents/<ID de l’application>` | Le même chemin sous le répertoire d’exécution, c’est-à-dire `data/home/<utilisateur>/…` | Lecture-écriture |
 | `/opt/buckyos/logs` | `logs/apps/<clé d’instance>/` | Lecture-écriture |
-| `/opt/buckyos/storage` | Tout `storage/` pour une application ordinaire ; `storage/apps/<clé d’instance>/` pour un Agent | Lecture-écriture |
+| `/opt/buckyos/storage` | `storage/apps/<clé d’instance>/` | Lecture-écriture |
 | `/opt/buckyos/tools` | Le volume des outils d’extension `buckyos-tools` | Lecture seule |
 | `/opt/buckyos/etc` | `etc/` | Lecture seule |
 
 `<clé d’instance>` est une valeur de hachage, une par instance d’application. Les conteneurs d’Agent montent en plus, en lecture seule, l’outil en ligne de commande `buckyos` (`/opt/buckyos/libexec/buckyos-tool`) ; les Agents disposant de l’accès au répertoire personnel voient aussi tout le `data/home/<utilisateur>/` du propriétaire. Les applications peuvent aussi déclarer des montages supplémentaires dans leur paquet ; côté hôte, ils sont limités au répertoire d’exécution.
+
+Quand SELinux est activé sur le serveur, un conteneur ne peut écrire que dans des fichiers étiquetés `container_file_t`. À chaque démarrage d’un conteneur, Docker donne cette étiquette (option de montage `z`) aux répertoires du tableau montés en lecture-écriture et aux dossiers qu’une application monte en lecture-écriture et qui se trouvent réellement sous `data/` ; ils sont donc aussi réétiquetés au démarrage suivant après la restauration d’une sauvegarde. Les montages en lecture seule ne sont pas modifiés. Les dossiers qui se trouvent réellement hors de `data/` (par exemple un disque monté dans « Fichiers ») ne sont pas réétiquetés ; quand un conteneur ne peut pas y écrire, le journal de node-daemon contient un avertissement qui désigne ce montage, et c’est à l’administrateur de l’étiqueter pour que le conteneur puisse y écrire.
 
 `security/` n’est jamais monté dans un conteneur. Si `start_config.json` ou `ca_key.pem` apparaît dans `etc/`, ou si `etc/scheduler/boot.template.toml` contient une clé privée, node-daemon refuse de créer des conteneurs et demande de les déplacer d’abord dans `security/`.
 
@@ -114,7 +116,7 @@ Seuls les trois ports ci-dessous peuvent avoir besoin d’être accessibles depu
 | Port | Protocole | Usage |
 | --- | --- | --- |
 | 80 | TCP | Entrée HTTP de ZoneGateway (le point d’entrée externe de la Zone) |
-| 443 | TCP | Entrée HTTPS de ZoneGateway. N’écoute que si la Zone a un compte SN ou a configuré l’hébergement de votre propre domaine ; les Zones activées hors ligne en ligne de commande ne l’ont pas |
+| 443 | TCP | Entrée HTTPS de ZoneGateway. L’ordonnanceur la configure quand la Zone a un compte SN ou a activé l’hébergement de votre propre domaine. Une Zone activée hors ligne en ligne de commande peut configurer un écouteur TLS et un certificat dans `etc/post_gateway.yaml` |
 | 2980 | TCP | Port par défaut du tunnel rtcp, modifiable à l’activation. rtcp est un protocole de tunnel authentifié par les DID des appareils ; les appareils et les clients de la Zone s’en servent pour se connecter directement |
 
 ZoneGateway est fourni par cyfs-gateway. Il assure l’accès public, la terminaison TLS et l’acheminement des requêtes vers chaque service selon le sous-domaine ; voir [Noyau : cyfs-gateway](../../../doc/fr/kernel-gateway.md).

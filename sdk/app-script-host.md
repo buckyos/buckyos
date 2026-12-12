@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-script-host.md blob: df9c6a056785be1e7b0d8cdb7e4e2edaa6fcb12e -->
+<!-- source: sdk/zh_CN/app-script-host.md blob: 4811ca8d2edd0e2f4499cacfa48e34df4cd39753 -->
 # Script host apps
 
 A script host app is an app executed by the script runtime that the system provides: you deliver TypeScript (or Python) source code, and the system prepares the runtime environment, starts the process and restarts it after a crash. You do not need to build a container image yourself. This article is for developers who want to build apps with backend logic on BuckyOS. After reading it you will know who executes a script host app, what environment it runs in, how its entry point is determined, what the process can see and access, its lifecycle and logs, and the complete steps from writing code to packaging and installing.
@@ -150,7 +150,7 @@ The identity and address variables (`BUCKYOS_APP_ID`, `BUCKYOS_APP_DID`, `BUCKYO
 | `BUCKYOS_APP_TYPE` | `script` for script host apps |
 | `BUCKYOS_PKG_DIR` | The package directory containing the entry point |
 | `BUCKYOS_LOG_DIR` | The directory where the app writes its own log files |
-| `BUCKYOS_STORAGE_DIR` | The node's storage directory (see "Directories" below) |
+| `BUCKYOS_STORAGE_DIR` | This instance's own storage directory (see "Directories" below) |
 | `SCRIPT_APP_ID`, `SCRIPT_PACKAGE_ROOT`, `SCRIPT_DATA_ROOT` | App identifier, package directory, data directory, for older scripts |
 
 `BUCKYOS_HOST_GATEWAY` is `host.docker.internal` (pointing to the host) in container mode, and `127.0.0.1` in native mode.
@@ -176,19 +176,21 @@ Mounts in container mode:
 | `/opt/buckyos/instance` | One Docker volume per instance, `buckyos-instance-<instance key>` | Read-write | Working copy, dependency caches (Deno cache, Python virtual environment) |
 | The value of `BUCKYOS_DATA_DIR` (`$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>`) | The same path | Read-write | Persistent data |
 | `/opt/buckyos/logs` | `$BUCKYOS_ROOT/logs/apps/<instance key>` | Read-write | The app's own log files |
-| `/opt/buckyos/storage` | `$BUCKYOS_ROOT/storage` | Read-write | The node's storage directory |
+| `/opt/buckyos/storage` | `$BUCKYOS_ROOT/storage/apps/<instance key>` | Read-write | This instance's own storage directory |
 | `/opt/buckyos/etc` | `$BUCKYOS_ROOT/etc` | Read-only | System configuration |
 | `/opt/buckyos/tools` | The extension tools volume | Read-only | Extension tools such as ffmpeg and pandoc; `bin/` is added to `PATH` |
 
 At each start, the entry script syncs `/mnt/buckyos/pkg` to the working copy in the instance volume (`/opt/buckyos/bin/<app_id>` points to it), and the process runs in the working copy.
 
-Write data only to `BUCKYOS_DATA_DIR`: it is kept across app upgrades and restarts. The content of the instance volume is a cache and can be rebuilt. `/opt/buckyos/storage` is the storage of the whole node; the mount is read-write, but apps should not read or write its content directly. To save objects, use system services (such as buckets).
+Write data only to `BUCKYOS_DATA_DIR`: it is kept across app upgrades and restarts. The content of the instance volume is a cache and can be rebuilt. `/opt/buckyos/storage` is this instance's own storage directory, not the node's `storage/`: it does not show the node's NamedStore or other instances. Choosing to delete data at uninstall deletes it too. To save objects, use system services (such as buckets).
+
+When the node has SELinux enabled (for example in the Enforcing mode that Fedora and RHEL use by default), a container can write only to files labeled `container_file_t`. Each time Docker starts the container, it gives the read-write host directories in the table above this label (mount option `z`), so files restored from a backup or moved in from elsewhere are also relabeled at the next start. Read-only mounts keep their labels.
 
 In native mode there are no mounts: the process sees these directories on the node directly, and Deno permissions only allow:
 
 - the network (`--allow-net`) and environment variables (`--allow-env`);
-- reading: the package directory, and the three directories below;
-- reading and writing: the data directory (`BUCKYOS_DATA_DIR`), the cache directory (`$BUCKYOS_ROOT/data/cache/<owner>/<app_id>`, with the Deno cache `DENO_DIR` under it), and the log directory (`$BUCKYOS_ROOT/logs/apps/<instance key>`).
+- reading: the package directory, and the four directories below;
+- reading and writing: the data directory (`BUCKYOS_DATA_DIR`), the cache directory (`$BUCKYOS_ROOT/data/cache/<owner>/<app_id>`, with the Deno cache `DENO_DIR` under it), the log directory (`$BUCKYOS_ROOT/logs/apps/<instance key>`), and the storage directory (`BUCKYOS_STORAGE_DIR`, `$BUCKYOS_ROOT/storage/apps/<instance key>`).
 
 The process cannot start subprocesses, and cannot see other files on the node. Preinstalled script host apps use the permissions listed for them in the product manifest.
 

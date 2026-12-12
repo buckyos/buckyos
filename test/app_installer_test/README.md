@@ -84,7 +84,7 @@ BUCKYOS_TEST_UNINSTALL_AFTER_INSTALL=1 pnpm test
 - static web case 按 `/opt/buckyos/bin/all.web.<app_id>` friendly alias 是否落地来判断安装成功；实际运行内容仍由已 pin 的 Package Meta ObjectId 严格目录决定，不依赖 ready 状态。
 - 卸载断言以 `Spec.state=deleted`、运行证据消失和 registry allocation 保留为准；PackageEnv 的严格目录/friendly alias 可作为缓存继续存在。
 - 现有 agent runtime case 仍断言 inactive AppSpec/安装记录，属于旧 runtime 安装假设；当前公共 submit 已转为模板注册，该 case 不能作为现有模板流程的验收。需要排除该旧场景时设置 `BUCKYOS_TEST_SKIP_AGENT=1`；模板行为应另看 `agent_mgr.rs` 中注册/更新测试。本次只整理文档，未修测试或运行 DV。
-- docker case 按容器是否已运行来判断安装成功。
+- docker case 装两个实例，都把 `cyfs:///home/<用户>/app-installer-shared` 读写挂到 `/mnt/shared`、把用户 home 只读挂到 `/mnt/readonly`。成功的判据是两个容器都在运行，且日志里有 `write checks passed:`：fixture 的入口脚本先在 `/tmp`、数据目录和 `/mnt/shared` 里建、改名、删文件，确认 `/mnt/readonly` 写不进去，不满足就退出（开启 SELinux 的节点上这正是要验的）。
 - docker case 会先在本地 `docker build`，再由 `npx buckyos pikg build` 固定镜像 ID 并导出 payload。
 - 如果当前机器没有可用的 Docker daemon，只有 docker case 会被跳过；三个 case 也可分别用独立的 skip 开关跳过。
 - 当前默认不会自动卸载已安装 app，也不会清理对应 docker image，方便安装后观察实际落地状态。

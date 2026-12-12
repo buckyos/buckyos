@@ -395,19 +395,10 @@ fn agent_permission_mount_boundaries() {
         assert_ne!(storage, &root.join("storage"));
         // #834: under SELinux the Agent's own directories, and the home when
         // it may write there, take Docker's shared label; nothing else does.
-        let plain = loader.test_agent_bind_volumes(&mounts, false).unwrap();
+        let plain = loader.test_bind_volumes(&mounts, false).unwrap();
         assert!(plain.iter().all(|volume| !volume.ends_with(",z")), "{plain:?}");
-        let labelled = loader.test_agent_bind_volumes(&mounts, true).unwrap();
-        let mode = |target: &str| {
-            labelled
-                .iter()
-                .find_map(|volume| {
-                    let mut parts = volume.rsplitn(3, ':');
-                    let mode = parts.next()?;
-                    (parts.next()? == target).then(|| mode.to_string())
-                })
-                .unwrap_or_else(|| panic!("{target} not in {labelled:?}"))
-        };
+        let labelled = loader.test_bind_volumes(&mounts, true).unwrap();
+        let mode = |target: &str| volume_mode(&labelled, target);
         for target in [
             "/opt/buckyos/data/home/alice/agents/jarvis-agent.example",
             "/opt/buckyos/logs",
@@ -415,10 +406,18 @@ fn agent_permission_mount_boundaries() {
         ] {
             assert_eq!(mode(target), "rw,z", "{target}");
         }
-        let home_mode = if expected_access == "rw" { "rw,z" } else { "ro" };
-        assert_eq!(mode("/opt/buckyos/data/home/alice"), home_mode);
-        for target in ["/home-alias", "/external-home-alias", "/other-agent"] {
-            assert_eq!(mode(target), expected_access, "{target}");
+        let granted = if expected_access == "rw" {
+            "rw,z"
+        } else {
+            "ro"
+        };
+        for target in [
+            "/opt/buckyos/data/home/alice",
+            "/home-alias",
+            "/external-home-alias",
+            "/other-agent",
+        ] {
+            assert_eq!(mode(target), granted, "{target}");
         }
         assert_eq!(mode("/mnt/buckyos/pkg"), "ro");
         if let Ok(image) = std::env::var("BUCKYOS_AGENT_MOUNTS_DOCKER_IMAGE") {
@@ -428,7 +427,7 @@ fn agent_permission_mount_boundaries() {
                 "--security-opt", "no-new-privileges", "--entrypoint", "sh",
             ]);
             let selinux = crate::app_loader::host_selinux_enabled();
-            for volume in loader.test_agent_bind_volumes(&mounts, selinux).unwrap() {
+            for volume in loader.test_bind_volumes(&mounts, selinux).unwrap() {
                 command.args(["-v", &volume]);
             }
             let writes = [
@@ -609,6 +608,126 @@ fn app_mounts_resolve_zone_folders() {
             assert!(!outside.exists());
         }
     }
+}
+
+/// `host:container:mode` -> the mode of the volume mounted at `target`.
+fn volume_mode(volumes: &[String], target: &str) -> String {
+    volumes
+        .iter()
+        .find_map(|volume| {
+            let mut parts = volume.rsplitn(3, ':');
+            let mode = parts.next()?;
+            (parts.next()? == target).then(|| mode.to_string())
+        })
+        .unwrap_or_else(|| panic!("{target} not in {volumes:?}"))
+}
+
+/// #835: under SELinux a Docker App's /tmp and data, a script App's data,
+/// logs and storage, and Zone folders the user let the App write take
+/// Docker's shared label; read-only mounts and folders linked from outside
+/// the Zone's data do not. A script App's storage is its own, not the
+/// node's `storage/` with the named stores.
+#[test]
+fn app_mounts_take_shared_label_under_selinux() {
+    if std::env::var_os("BUCKYOS_APP_LABEL_TEST_CHILD").is_none() {
+        let root = tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_app_loader::app_mounts_take_shared_label_under_selinux",
+                "--nocapture",
+            ])
+            .env("BUCKYOS_ROOT", root.path())
+            .env("BUCKYOS_APP_LABEL_TEST_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let root = buckyos_kit::get_buckyos_root_dir();
+    let home = root.join("data/home/alice");
+    let pkg = root.join("test-package");
+    fs::create_dir_all(home.join("照片")).unwrap();
+    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(root.join("etc")).unwrap();
+    let doc = build_appservice_doc();
+    let mut config = build_spec_config(&doc);
+    let mount = |target_path: &str, access: &str| MountPointConfig {
+        target_path: target_path.into(),
+        access: access.into(),
+    };
+    config.data_mount_point.insert(
+        "/library".into(),
+        mount("cyfs:///home/alice/library", "read_write"),
+    );
+    config.external_mount_point.insert(
+        "/photos".into(),
+        mount("cyfs:///home/alice/%E7%85%A7%E7%89%87", "read_only"),
+    );
+    config
+        .local_cache_mount_point
+        .insert("/var/cache/app".into(), mount("", ""));
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside-nas");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("nas")).unwrap();
+        config
+            .data_mount_point
+            .insert("/nas".into(), mount("cyfs:///home/alice/nas", "read_write"));
+    }
+    let spec = build_test_app_spec(doc, config);
+    let instance = AppServiceInstanceConfig::new("ood1", &spec).unwrap();
+    let loader = AppLoader::new_for_service(&spec.app_instance_id.to_string(), instance);
+
+    let docker = loader.test_docker_volume_mounts().unwrap();
+    let script = loader.test_worker_volume_mounts(&pkg, false).unwrap();
+    for mounts in [&docker, &script] {
+        let plain = loader.test_bind_volumes(mounts, false).unwrap();
+        assert!(
+            plain.iter().all(|volume| !volume.ends_with(",z")),
+            "{plain:?}"
+        );
+    }
+
+    let labelled = loader.test_bind_volumes(&docker, true).unwrap();
+    let mode = |target: &str| volume_mode(&labelled, target);
+    for target in [
+        "/tmp",
+        "/opt/buckyos/data/home/alice/.local/share/demo.example",
+        "/library",
+        "/var/cache/app",
+    ] {
+        assert_eq!(mode(target), "rw,z", "{target}");
+    }
+    assert_eq!(mode("/photos"), "ro");
+    assert_eq!(mode("/opt/buckyos/etc"), "ro");
+    #[cfg(unix)]
+    assert_eq!(mode("/nas"), "rw");
+
+    let (_, storage, _) = script
+        .iter()
+        .find(|(path, _, _)| path == "/opt/buckyos/storage")
+        .unwrap();
+    assert!(storage.starts_with(fs::canonicalize(root.join("storage/apps")).unwrap()));
+    let labelled = loader.test_bind_volumes(&script, true).unwrap();
+    let mode = |target: &str| volume_mode(&labelled, target);
+    for target in [
+        "/opt/buckyos/data/home/alice/.local/share/demo.example",
+        "/opt/buckyos/logs",
+        "/opt/buckyos/storage",
+        "/library",
+    ] {
+        assert_eq!(mode(target), "rw,z", "{target}");
+    }
+    assert_eq!(mode("/mnt/buckyos/pkg"), "ro");
+    assert_eq!(mode("/photos"), "ro");
 }
 
 fn build_web_doc() -> AppDoc {
@@ -2527,7 +2646,13 @@ fn a_script_app_outside_the_product_manifest_runs_natively_only_as_a_users_own_o
     for broad in ["--allow-all", "--allow-run", "--allow-ffi", "--allow-sys"] {
         assert!(!args.iter().any(|a| a.starts_with(broad)), "{args:?}");
     }
-    assert!(!read.split(',').any(|dir| dir.ends_with("storage")), "{read}");
+    for granted in [read, write] {
+        assert!(granted.contains("storage/apps/"), "{granted}");
+        assert!(
+            !granted.split(',').any(|dir| dir.ends_with("storage")),
+            "{granted}"
+        );
+    }
 }
 
 /// The node checks the owner again before it runs a user's script app: the

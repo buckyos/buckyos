@@ -153,6 +153,8 @@ exec /usr/local/bin/myserver --data-dir "$BUCKYOS_DATA_DIR" --listen 0.0.0.0:808
 
 上表里读写挂载的目录本身被设成所有人可写，镜像里用非 root 用户运行程序也能写入。
 
+节点开启了 SELinux 时（例如 Fedora、RHEL 默认的 Enforcing 模式），容器只能写入标签为 `container_file_t` 的文件。上表里读写的宿主目录由 Docker 在每次启动容器时打上这个标签（挂载选项 `z`，几个容器可以共用同一个目录），从备份恢复或从别处移进来的文件也会在下次启动时改过来。只读的挂载不改标签。
+
 缓存目录这样声明，值为 `null` 表示没有额外说明：
 
 ```json
@@ -192,6 +194,7 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 - `target_path` 是 Zone 文件夹的地址，写成 `cyfs:///<路径>`，`<路径>` 是它在 Zone 文件系统里的路径：devtest 个人目录下的 `photos` 文件夹是 `/home/devtest/photos`。它不是节点上的磁盘路径，所以在哪种操作系统的节点上都一样；也因此只能指向本 Zone 的文件，不能指向 `$BUCKYOS_ROOT/etc` 这类系统目录或别的 Zone。写法不对时，计划的 `config` 为 `NOT_READY`。
 - 文件夹不存在时，容器启动时会创建它；读写挂载时，新建的文件夹被设成所有人可写。已有的文件夹不会被改动权限，镜像里用非 root 用户运行的程序要写入它，得它本来就允许。
 - 文件夹位于“文件”里挂载进来的磁盘或网络共享上时，容器挂到的就是那个磁盘或共享；它离线时容器起不来，错误信息会指出这个文件夹当前不可用。
+- 节点开启了 SELinux 时，读写挂载的文件夹和上表里的目录一样会被打上 `container_file_t` 标签，只读的不改。文件夹实际不在 `$BUCKYOS_ROOT/data` 下时（例如在“文件”里挂载进来的磁盘上），它的标签归用户管理，不会被改；这时容器能不能写入取决于它原来的标签，不是 `container_file_t` 时，node-daemon 启动容器时会在日志里给出一条警告，指出这个挂载。
 - `access` 必须写，取 `read_only` 或 `read_write`。
 - 升级沿用上一次的安装参数，挂载保持不变。卸载时，无论 `--data` 选哪种，这些文件夹都不会被删除。
 

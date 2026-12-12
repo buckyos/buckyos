@@ -1097,54 +1097,83 @@ test('app_installer local PIKG lifecycle', async (t) => {
         getEnv('BUCKYOS_TEST_SKIP_DOCKER') === '1' || !(await isDockerAvailable()),
     },
     async () => {
-      const fixture = await stageDockerFixture()
+      // Two instances run at once on the same read-write Zone folder, next to
+      // a read-only one; each fixture checks its mounts before serving (#835).
+      const mountParams = {
+        data_mount_points: {
+          '/mnt/shared': {
+            target_path: `cyfs:///home/${userId}/app-installer-shared`,
+            access: 'read_write',
+          },
+        },
+        external_mount_points: {
+          '/mnt/readonly': { target_path: `cyfs:///home/${userId}`, access: 'read_only' },
+        },
+      }
+      const fixtures = [await stageDockerFixture(), await stageDockerFixture()]
+      const installed = []
 
       try {
-        const published = await buildAndStagePikg(fixture.projectDir)
+        for (const fixture of fixtures) {
+          const published = await buildAndStagePikg(fixture.projectDir)
 
-        await seedResolverCache(published.app_did, published.app_doc)
-        const { plan } = await installPikgToCompletion({
-          stagingHandle: published.pikg_handle,
-        })
-        const installedAppInstanceId = plan.app_instance_id
+          await seedResolverCache(published.app_did, published.app_doc)
+          const { plan } = await installPikgToCompletion({
+            stagingHandle: published.pikg_handle,
+            installParams: mountParams,
+          })
+          const spec = await readConfigJson(fixture.specPath(userId))
+          assert.equal(spec.app_instance_id, plan.app_instance_id)
+          assert.equal(spec.app_doc.version, fixture.version)
+          assert.ok(
+            isInstalledSpecState(spec.state),
+            `docker spec should be in an installed state, got ${spec.state}`,
+          )
+          assert.equal(spec.app_doc.app_type, 'dapp')
+          installed.push({ fixture, spec, appInstanceId: plan.app_instance_id })
+        }
 
-        const spec = await readConfigJson(fixture.specPath(userId))
-        assert.equal(spec.app_instance_id, installedAppInstanceId)
-        assert.equal(spec.app_doc.version, fixture.version)
-        assert.ok(
-          isInstalledSpecState(spec.state),
-          `docker spec should be in an installed state, got ${spec.state}`,
-        )
-        assert.equal(spec.app_doc.app_type, 'dapp')
-        assert.equal(
-          await waitForCondition(
-            () => isContainerRunning(fixture.containerName(spec.app_host_name)),
-            { timeoutMs: INSTALL_EVIDENCE_TIMEOUT_MS },
-          ),
-          true,
-        )
-
-        if (UNINSTALL_AFTER_INSTALL) {
-          await uninstallApp({ appInstanceId: installedAppInstanceId, userId, removeData: false })
-
-          const deletedSpec = await readConfigJson(fixture.specPath(userId))
-          assert.equal(deletedSpec.state, 'deleted')
+        for (const { fixture, spec } of installed) {
+          const containerName = fixture.containerName(spec.app_host_name)
           assert.equal(
-            await waitForCondition(
-              () =>
-                isContainerRunning(fixture.containerName(spec.app_host_name)).then(
-                  (running) => !running,
-                ),
-              { timeoutMs: INSTALL_EVIDENCE_TIMEOUT_MS },
-            ),
+            await waitForCondition(() => isContainerRunning(containerName), {
+              timeoutMs: INSTALL_EVIDENCE_TIMEOUT_MS,
+            }),
             true,
           )
+          const { stdout, stderr } = await execQuiet('docker', ['logs', containerName])
+          assert.match(
+            stdout,
+            /^write checks passed: \/tmp and \S+, \/mnt\/shared, read-only \/mnt\/readonly, /m,
+            `${containerName} did not pass its write checks:\n${stdout}${stderr}`,
+          )
+        }
+
+        if (UNINSTALL_AFTER_INSTALL) {
+          for (const { fixture, spec, appInstanceId } of installed) {
+            await uninstallApp({ appInstanceId, userId, removeData: false })
+
+            const deletedSpec = await readConfigJson(fixture.specPath(userId))
+            assert.equal(deletedSpec.state, 'deleted')
+            assert.equal(
+              await waitForCondition(
+                () =>
+                  isContainerRunning(fixture.containerName(spec.app_host_name)).then(
+                    (running) => !running,
+                  ),
+                { timeoutMs: INSTALL_EVIDENCE_TIMEOUT_MS },
+              ),
+              true,
+            )
+          }
         }
       } finally {
-        if (UNINSTALL_AFTER_INSTALL) {
-          await removeDockerImage(fixture.imageName)
+        for (const fixture of fixtures) {
+          if (UNINSTALL_AFTER_INSTALL) {
+            await removeDockerImage(fixture.imageName)
+          }
+          await cleanupTempDir(fixture.tempRoot)
         }
-        await cleanupTempDir(fixture.tempRoot)
       }
     },
   )

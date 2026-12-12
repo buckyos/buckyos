@@ -137,7 +137,7 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 | 目录 | 放什么 |
 | --- | --- |
 | `data/` | nfs-server 的文件树（`home/`、`srv/`）；RDB `user_data` 分区（`data/<service>/`、`data/<user>/<appid>/`）；`data/cache/`（RDB `cache` 分区和可重建的缓存）；`data/var/`；`data/.fsdb/` |
-| `storage/` | `named_store.json` 和各分片；RDB `storage` 分区；Agent 的私有存储 `storage/apps/<runtime_key>/` |
+| `storage/` | `named_store.json` 和各分片；RDB `storage` 分区；应用实例（脚本应用、Agent）自己的存储 `storage/apps/<runtime_key>/` |
 | `local/` | 本机状态：`system_config/`、`kmsg/`、RDB `local` 分区（如 `local/task-manager/`）、证书公开部分 `identity/`、`node_daemon/` 等 |
 
 整机备份由 `node_updater export` 完成。它包含 `data`、`storage`、`local`、`etc`、`security` 等，跳过 `data/cache`、`local/did_docs` 这类缓存，以及只属于这台机器的文件。所以 RDB 的 `cache` 分区不进备份，`local` 分区（包括 system-config 和 kmsg 的数据）随整机备份走。
@@ -178,7 +178,7 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 - `src/frame/nfs_server/src/ndm/`：上传、代理与持有
 - `src/frame/nfs_server/src/obj_provider.rs`：`obj://dfs` 与 `/kapi/dfs/obj`
 - `src/frame/control_panel/src/app_install_deployer.rs`：安装时把应用声明的 `rdb_instances`、`buckets` 写进规格
-- `src/kernel/node_daemon/src/app_loader.rs`：Agent 的私有存储 `storage/apps/<runtime_key>/`
+- `src/kernel/node_daemon/src/app_loader.rs`：应用实例自己的存储 `storage/apps/<runtime_key>/`
 - `src/kernel/buckyos-api/src/app_lifecycle.rs`：应用数据目录与 Agent 根目录
 - buckyos-base 仓库 `src/buckyos-kit/src/path.rs`：`data/`、`local/`、`storage/` 等目录的约定
 - `src/kernel/sys_config_service/src/sled_provider.rs`：system-config 的 sled 存储

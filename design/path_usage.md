@@ -114,7 +114,7 @@ Agent 创建向导的 `permission_mode` 默认 `read_write`，可选 `read_only`
 | AgentRoot | `/opt/buckyos/data/home/<owner>/agents/<agent_id>/` | `$BUCKYOS_ROOT/data/home/<owner>/agents/<agent_id>/` | 始终读写 |
 | Agent 私有 storage | `/opt/buckyos/storage/` | `$BUCKYOS_ROOT/storage/apps/<runtime_key>/` | 始终读写，`runtime_key` 为 AppInstanceId 派生的目录键 |
 
-Agent 的 storage 不挂载宿主全局 `storage/`；其他 Worker 的既有 storage 映射不变。`BUCKYOS_ROOT` 本身可为符号链接，其下 Agent 使用的 home、App 数据、日志与私有 storage 挂载根不能经符号链接重定向。模板声明不能把只读 Owner home 重新开放为可写目录。API 访问还需经过用户与 runtime App 两侧的授权校验。`debug_jarvis.sh` / `opendan --dev` 直接运行在宿主进程环境中，文件访问受宿主进程权限约束，不提供 Docker 的只读挂载隔离。
+Agent 的 storage 不挂载宿主全局 `storage/`；脚本应用的 Worker 同样只挂 `storage/apps/<runtime_key>/`（#835），原生模式下也只放开这个目录。开启 SELinux 的宿主上，Worker 与 Docker 应用的读写挂载凡是实际位于 `$BUCKYOS_ROOT/data`、实例自己的 logs / storage 或 `/tmp/buckyos/<owner>/<app>` 下的，都以 `rw,z` 挂载（#834、#835）；只读挂载和实际位于 `data` 以外的 Zone 文件夹不改标签，后者读写时若不是 `container_file_t`，启动时打一条 warn 日志。`BUCKYOS_ROOT` 本身可为符号链接，其下 Agent 使用的 home、App 数据、日志与私有 storage 挂载根不能经符号链接重定向。模板声明不能把只读 Owner home 重新开放为可写目录。API 访问还需经过用户与 runtime App 两侧的授权校验。`debug_jarvis.sh` / `opendan --dev` 直接运行在宿主进程环境中，文件访问受宿主进程权限约束，不提供 Docker 的只读挂载隔离。
 
 App 安装时选择的挂载（`ServiceSpecConfig` 的 `data_mount_point` / `external_mount_point`）不写宿主路径：key 是容器里的 Linux 绝对路径，`target_path` 是 `cyfs:///<path>`。node-daemon 启动容器时把它解析到 `$BUCKYOS_ROOT/data/<path>`，并跟随 Files 挂载的链接到外部磁盘或网络共享的真实位置；完整规则见 [App 包配置 §5](sdk/app-package-config.md)。Agent 容器声明的挂载同样写 `cyfs:///`，并继续受上表的 home 边界约束。
 

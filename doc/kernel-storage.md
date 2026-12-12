@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/kernel-storage.md blob: 44607f13c15da3ebe2e0f4989f1bad0033ef4a67 -->
+<!-- source: doc/zh_CN/kernel-storage.md blob: c9d1d7401cf58d0a8fe9cf632021eb5a81d2170c -->
 # Kernel: RDB, DFS and NamedStore
 
 For BuckyOS to be able to back up, restore and migrate between devices, the system must know what each piece of data is, who it belongs to, and whether losing it matters. So BuckyOS does not let services and apps write files into directories at will; instead, it provides several kinds of storage resources: relational database (RDB, Relational Database) instances; NamedStore, accessed by object ID; buckets, which express "what to keep" on top of NamedStore; and a file system for data that really needs folder semantics. This article covers which categories data falls into, which resource each uses, where it lands in the runtime directory, and the differences between a Zone with only one OOD (Owner Online Device, the node that hosts core services such as system-config) and a Zone with several nodes. It is for developers who design persistent data for services or apps, and for operators who need to understand the scope of backups; after reading it, you should be able to choose the right place for a new piece of data and find it under `/opt/buckyos/`.
@@ -138,7 +138,7 @@ When the edition of the installed product is `lite`, nfs-server also shows this 
 | Directory | What it holds |
 | --- | --- |
 | `data/` | nfs-server's file tree (`home/`, `srv/`); the RDB `user_data` partition (`data/<service>/`, `data/<user>/<appid>/`); `data/cache/` (the RDB `cache` partition and rebuildable caches); `data/var/`; `data/.fsdb/` |
-| `storage/` | `named_store.json` and the shards; the RDB `storage` partition; Agents' private storage `storage/apps/<runtime_key>/` |
+| `storage/` | `named_store.json` and the shards; the RDB `storage` partition; the own storage of app instances (script host apps, Agents) `storage/apps/<runtime_key>/` |
 | `local/` | Local machine state: `system_config/`, `kmsg/`, the RDB `local` partition (such as `local/task-manager/`), the public part of certificates `identity/`, `node_daemon/`, etc. |
 
 Whole-machine backup is done by `node_updater export`. It includes `data`, `storage`, `local`, `etc`, `security` and more, and skips caches such as `data/cache` and `local/did_docs`, as well as files that belong only to this machine. So the RDB `cache` partition is not backed up, while the `local` partition (including the data of system-config and kmsg) goes with the whole-machine backup.
@@ -179,7 +179,7 @@ With multiple nodes, each node has its own `data/`, `storage/` and `local/`, and
 - `src/frame/nfs_server/src/ndm/`: uploads, the proxy and holds
 - `src/frame/nfs_server/src/obj_provider.rs`: `obj://dfs` and `/kapi/dfs/obj`
 - `src/frame/control_panel/src/app_install_deployer.rs`: writing the `rdb_instances` and `buckets` declared by an app into its spec at installation
-- `src/kernel/node_daemon/src/app_loader.rs`: Agents' private storage `storage/apps/<runtime_key>/`
+- `src/kernel/node_daemon/src/app_loader.rs`: the own storage of app instances `storage/apps/<runtime_key>/`
 - `src/kernel/buckyos-api/src/app_lifecycle.rs`: app data directories and Agent root directories
 - `src/buckyos-kit/src/path.rs` in the buckyos-base repository: conventions for directories such as `data/`, `local/` and `storage/`
 - `src/kernel/sys_config_service/src/sled_provider.rs`: system-config's sled storage

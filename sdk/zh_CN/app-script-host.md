@@ -149,7 +149,7 @@ BuckyOS 的 TypeScript SDK（npm 包 `buckyos`）可以把它的构建产物复�
 | `BUCKYOS_APP_TYPE` | 脚本应用是 `script` |
 | `BUCKYOS_PKG_DIR` | 入口所在的包目录 |
 | `BUCKYOS_LOG_DIR` | 应用自己写日志文件的目录 |
-| `BUCKYOS_STORAGE_DIR` | 节点的存储目录（见下文“目录”） |
+| `BUCKYOS_STORAGE_DIR` | 这个实例自己的存储目录（见下文“目录”） |
 | `SCRIPT_APP_ID`、`SCRIPT_PACKAGE_ROOT`、`SCRIPT_DATA_ROOT` | 应用标识、包目录、数据目录，供旧的脚本使用 |
 
 `BUCKYOS_HOST_GATEWAY` 在容器模式下是 `host.docker.internal`（指向宿主），原生模式下是 `127.0.0.1`。
@@ -175,19 +175,21 @@ BuckyOS 的 TypeScript SDK（npm 包 `buckyos`）可以把它的构建产物复�
 | `/opt/buckyos/instance` | 每个实例一个 Docker 卷 `buckyos-instance-<实例键>` | 读写 | 工作副本、依赖缓存（Deno 缓存、Python 虚拟环境） |
 | `BUCKYOS_DATA_DIR` 的值（`$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>`） | 同一路径 | 读写 | 持久数据 |
 | `/opt/buckyos/logs` | `$BUCKYOS_ROOT/logs/apps/<实例键>` | 读写 | 应用自己的日志文件 |
-| `/opt/buckyos/storage` | `$BUCKYOS_ROOT/storage` | 读写 | 节点的存储目录 |
+| `/opt/buckyos/storage` | `$BUCKYOS_ROOT/storage/apps/<实例键>` | 读写 | 这个实例自己的存储目录 |
 | `/opt/buckyos/etc` | `$BUCKYOS_ROOT/etc` | 只读 | 系统配置 |
 | `/opt/buckyos/tools` | 扩展工具卷 | 只读 | ffmpeg、pandoc 等扩展工具，`bin/` 已加入 `PATH` |
 
 每次启动时，入口脚本把 `/mnt/buckyos/pkg` 同步到实例卷里的工作副本（`/opt/buckyos/bin/<app_id>` 指向它），进程在工作副本里运行。
 
-数据只往 `BUCKYOS_DATA_DIR` 里写：它在应用升级、重启后都保留。实例卷里的内容是缓存，可以被重建。`/opt/buckyos/storage` 是整个节点的存储，挂载是可读写的，但应用不应直接读写其中的内容，需要保存对象时使用系统服务（例如应用对象桶）。
+数据只往 `BUCKYOS_DATA_DIR` 里写：它在应用升级、重启后都保留。实例卷里的内容是缓存，可以被重建。`/opt/buckyos/storage` 是这个实例自己的存储目录，不是节点的 `storage/`，看不到节点上的 NamedStore 和别的实例；卸载时选择删除数据会把它一起删除。需要保存对象时使用系统服务（例如应用对象桶）。
+
+节点开启了 SELinux 时（例如 Fedora、RHEL 默认的 Enforcing 模式），容器只能写入标签为 `container_file_t` 的文件。上表里读写的宿主目录由 Docker 在每次启动容器时打上这个标签（挂载选项 `z`），从备份恢复或从别处移进来的文件也会在下次启动时改过来。只读的挂载不改标签。
 
 原生模式下没有挂载，进程直接看到节点上的这些目录，Deno 权限只放开：
 
 - 网络（`--allow-net`）和环境变量（`--allow-env`）；
-- 读：包目录，以及下面三个目录；
-- 读写：数据目录（`BUCKYOS_DATA_DIR`）、缓存目录（`$BUCKYOS_ROOT/data/cache/<owner>/<app_id>`，Deno 缓存 `DENO_DIR` 在它下面）、日志目录（`$BUCKYOS_ROOT/logs/apps/<实例键>`）。
+- 读：包目录，以及下面四个目录；
+- 读写：数据目录（`BUCKYOS_DATA_DIR`）、缓存目录（`$BUCKYOS_ROOT/data/cache/<owner>/<app_id>`，Deno 缓存 `DENO_DIR` 在它下面）、日志目录（`$BUCKYOS_ROOT/logs/apps/<实例键>`）、存储目录（`BUCKYOS_STORAGE_DIR`，`$BUCKYOS_ROOT/storage/apps/<实例键>`）。
 
 不能启动子进程，也看不到节点上的其他文件。预装的脚本应用使用产品清单里为它列出的权限。
 
