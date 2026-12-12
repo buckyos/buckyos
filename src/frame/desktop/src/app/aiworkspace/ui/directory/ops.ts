@@ -8,6 +8,7 @@ import { randomId } from '../../api/ids'
 import { aiwsT } from '../../i18n'
 import type { Operation } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
+import { changeMounted } from './listing'
 import { folderExists, keepBothName, keysOf, nameProblem, nameTaken, type DirectoryContent, type DirectoryMember, type Entry, type Place } from './model'
 
 export type Resolution = 'replace' | 'keep' | 'skip'
@@ -169,4 +170,46 @@ export async function commitFile(store: WorkspaceStore, place: Place, name: stri
   const label = aiwsT(mode === 'replace' ? 'aiworkspace.directory.replaceEdit' : 'aiworkspace.directory.addFileEdit', { name: final })
   await submitDirectory(store, `directory:${place.entityId}:m:${key}`, label, [setOp(place.entityId, key, { kind: 'file', object_id: objectId }, revOf(read, key))])
   return final
+}
+
+// ---- a mounted directory (目录控件 TODO §3.5): its folder in Files changes, a row at a time, with `dir.mount_*`; none of
+// it is a Commit, so the Workspace's undo does not bring a removed file back
+
+/** Rename a row of a mounted directory. */
+export async function renameMounted(store: WorkspaceStore, place: Place, entry: Entry, to: string, members: Record<string, DirectoryMember>) {
+  if (to === entry.name) return
+  const problem = nameError(members, place.prefix, to)
+  if (problem) throw new DirectoryError(problem)
+  await changeMounted(store, 'dir.mount_move', place.entityId, { from: `${place.prefix}${entry.name}`, to: `${place.prefix}${to}` })
+}
+
+/** Remove rows of a mounted directory: the files (a folder with what is in it) are deleted from Files. */
+export async function removeMounted(store: WorkspaceStore, place: Place, entries: Entry[]) {
+  for (const entry of entries) await changeMounted(store, 'dir.mount_remove', place.entityId, { name: `${place.prefix}${entry.name}` })
+}
+
+/** Move rows within a mounted directory's folder (out of it, or into it, is not a move: refused). A name taken at the
+ * target keeps both or is skipped; nothing in Files is written over. */
+export async function moveMounted(store: WorkspaceStore, from: Place, entries: Entry[], to: Place, members: Record<string, DirectoryMember>, resolutions: Record<string, Resolution> = {}) {
+  if (to.entityId !== from.entityId) throw new DirectoryError(aiwsT('aiworkspace.directory.move.mounted'))
+  const used = new Set<string>()
+  const takenAt = (name: string) => nameTaken(members, to.prefix, name) || used.has(name)
+  let moved = 0
+  for (const entry of entries) {
+    if (entry.kind === 'folder' && to.prefix.startsWith(entry.prefix)) throw new DirectoryError(aiwsT('aiworkspace.directory.move.inside'))
+    const resolution = takenAt(entry.name) ? resolutions[entry.name] ?? 'skip' : null
+    if (resolution === 'skip' || resolution === 'replace') continue
+    const name = resolution === 'keep' ? keepBothName(entry.name, takenAt) : entry.name
+    used.add(name)
+    await changeMounted(store, 'dir.mount_move', from.entityId, { from: `${from.prefix}${entry.name}`, to: `${to.prefix}${name}` })
+    moved += 1
+  }
+  return moved
+}
+
+/** A new folder in a mounted directory's folder. */
+export async function mkdirMounted(store: WorkspaceStore, place: Place, name: string, members: Record<string, DirectoryMember>) {
+  const problem = nameError(members, place.prefix, name)
+  if (problem) throw new DirectoryError(problem)
+  await changeMounted(store, 'dir.mount_mkdir', place.entityId, { name: `${place.prefix}${name}` })
 }

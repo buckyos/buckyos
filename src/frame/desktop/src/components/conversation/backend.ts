@@ -1,11 +1,14 @@
-/* The one place the conversation component reaches into the apps (C8): the Preview App's windows, and the
- * MessageHub data layer the bound components (`SessionConversation`, `agentSessions`) work on. The data layer is
- * loaded on first use, the way `components/network/backend.ts` loads its backends. */
+/* The one place the conversation component reaches into the apps (C8): the Preview App's windows, App windows and
+ * Workspace pages a link card opens, and the MessageHub data layer the bound components (`SessionConversation`,
+ * `agentSessions`) work on. The data layer is loaded on first use, the way `components/network/backend.ts` loads its
+ * backends. */
 
 import { useEffect, useSyncExternalStore } from 'react'
 import type { ConversationBackend } from './backendTypes'
 
 export { openPreview } from '../../app/preview/launch'
+export { openAppRequest } from '../../app/openApp'
+export { openWorkspacePage } from '../../app/aiworkspace/launch'
 export { classifyFileKind } from '../../app/filebrowser/data/fileKinds'
 export { registerReaderProvider } from '../../app/filebrowser/data/readerRegistry'
 export { sortEntriesForQuery } from '../../app/filebrowser/data/sortEntries'

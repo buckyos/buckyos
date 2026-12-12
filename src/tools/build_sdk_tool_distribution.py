@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -119,6 +120,35 @@ def package_file_manifest(package_root: Path) -> list[dict]:
     return output
 
 
+# The first Deno of the system distribution is started by a committed launcher (rootfs/bin/buckyos, buckyos.cmd, and in
+# an Agent container the aios image's publish/aios/buckyos, which runs the host's distribution) with a fixed --allow-env; cli/system_bootstrap.ts reads every name of TOOL_ENVIRONMENT_NAMES as it starts, and Deno stops it
+# (NotCapable, every command) at a name the launcher does not allow.
+TOOL_ENVIRONMENT = re.compile(r"export const TOOL_ENVIRONMENT_NAMES = \[(.*?)\] as const", re.S)
+ALLOW_ENV = re.compile(r'--allow-env="([^"]*)"')
+LAUNCHERS = ("buckyos", "buckyos.cmd")
+AIOS_LAUNCHER = Path(__file__).resolve().parents[2] / "publish" / "aios" / "buckyos"
+
+
+def launcher_environment_gaps(staging: Path, rootfs: Path) -> list[str]:
+    """For each committed launcher, the names the SDK tool reads at start that it does not allow."""
+    host = staging / "cli" / "runtime" / "host.ts"
+    names = TOOL_ENVIRONMENT.search(host.read_text(encoding="utf-8"))
+    if names is None:
+        raise ValueError(f"{host.relative_to(staging)} has no TOOL_ENVIRONMENT_NAMES")
+    names = re.findall(r"'([A-Za-z0-9_]+)'", names.group(1))
+    gaps = []
+    launchers = [(f"bin/{name}", rootfs / "bin" / name) for name in LAUNCHERS]
+    if AIOS_LAUNCHER.is_file():
+        launchers.append(("publish/aios/buckyos", AIOS_LAUNCHER))
+    for shown, launcher in launchers:
+        allowed = ALLOW_ENV.search(launcher.read_text(encoding="utf-8"))
+        allowed = set(allowed.group(1).split(",")) if allowed else set()
+        missing = [env for env in names if env not in allowed]
+        if missing:
+            gaps.append(f"{shown} does not allow {', '.join(missing)}")
+    return gaps
+
+
 def build(args: argparse.Namespace) -> None:
     tarball = args.artifact.resolve(strict=True)
     deno = args.deno.resolve(strict=True)
@@ -143,10 +173,17 @@ def build(args: argparse.Namespace) -> None:
             staging / "cli" / "main.ts",
             staging / "cli" / "system_bootstrap.ts",
             staging / "cli" / "system_launcher.ts",
+            staging / "cli" / "runtime" / "host.ts",
         ]
         missing = [str(path.relative_to(staging)) for path in required if not path.is_file()]
         if missing:
             raise ValueError(f"npm artifact is missing system files: {', '.join(missing)}")
+        gaps = launcher_environment_gaps(staging, rootfs)
+        if gaps:
+            raise ValueError(
+                f"the SDK tool {version} reads environment variables its launchers do not allow, so every command would "
+                f"stop (Deno NotCapable): {'; '.join(gaps)}. Add them to --allow-env of src/rootfs/bin/buckyos, buckyos.cmd and publish/aios/buckyos"
+            )
         extensions = staging / "dist" / "owner-extensions"
         manifest = tomllib.loads((extensions / "object_extensions.toml").read_text(encoding="utf-8"))
         for obj in manifest["objects"]:

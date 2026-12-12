@@ -534,7 +534,7 @@ pub enum AgentRuntimeTarget {
 
 /// One execution runtime assigned to an Agent: which runtime (`target`) and
 /// whether the Agent uses it now. What the runtime allows (operations,
-/// directories, ComputerUse, declared baseline, term) is the runtime's own
+/// directories, ComputerUse, term) is the runtime's own
 /// configuration (a node's `owner_agents` policy, a device's issued
 /// profile), never set per Agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,29 +544,14 @@ pub struct AgentRuntimeSettings {
     pub target: AgentRuntimeTarget,
 }
 
-/// Declared environment baseline of an execution runtime: `standard` has
-/// the core Agent tools and BuckyOS access, `extended` adds build tool
-/// chains and heavy tools. Declared by whoever registers the runtime, never
-/// probed.
+/// The environment a runtime used to be declared to provide. Only read from
+/// stored node policies, executor profiles and describe answers of earlier
+/// releases; nothing decides by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeBaseline {
     Standard,
     Extended,
-}
-
-impl RuntimeBaseline {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            RuntimeBaseline::Standard => "standard",
-            RuntimeBaseline::Extended => "extended",
-        }
-    }
-
-    /// Whether an environment of this baseline meets `required`.
-    pub fn meets(self, required: RuntimeBaseline) -> bool {
-        self == RuntimeBaseline::Extended || required == RuntimeBaseline::Standard
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

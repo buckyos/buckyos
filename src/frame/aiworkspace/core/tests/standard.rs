@@ -223,6 +223,64 @@ fn todo_records() {
     ws.ok(json!([set(&ws, "todo", "t1", &[("status", json!("done")), ("order", json!("a2")), ("done_at", json!("2026-11-12T08:00:00Z"))])]));
 }
 
+fn place_fields() -> Value {
+    json!([
+        { "field_id": "title", "name": "Name", "type": "text", "required": true },
+        { "field_id": "address", "name": "Address", "type": "text", "nullable": true },
+        { "field_id": "lat", "name": "Latitude", "type": "number", "nullable": true },
+        { "field_id": "lon", "name": "Longitude", "type": "number", "nullable": true },
+        { "field_id": "category", "name": "Category", "type": "select", "nullable": true, "options": [
+            { "option_id": "sight", "label": "Sight" }, { "option_id": "food", "label": "Food" }, { "option_id": "lodging", "label": "Lodging" },
+            { "option_id": "transport", "label": "Transport" }, { "option_id": "shop", "label": "Shop" }, { "option_id": "other", "label": "Other" }] },
+        { "field_id": "day", "name": "Day", "type": "number", "nullable": true },
+        { "field_id": "date", "name": "Date", "type": "date", "nullable": true },
+        { "field_id": "order", "name": "Order", "type": "text", "nullable": true },
+        { "field_id": "note", "name": "Note", "type": "text", "nullable": true },
+        { "field_id": "url", "name": "Link", "type": "text", "nullable": true },
+        { "field_id": "ext", "name": "Ext", "type": "json", "nullable": true }
+    ])
+}
+
+#[test]
+fn place_records() {
+    let mut ws = MemWorkspace::new();
+    // every standard field in its type
+    let mut fields = place_fields();
+    fields[2]["type"] = json!("text");
+    let f = ws.fail(json!([table("places", "buckyos.place@1", fields)]));
+    assert!(detail(&f).contains("lat must be number"), "{f}");
+    ws.ok(json!([table("places", "buckyos.place@1", place_fields())]));
+    ws.ok(json!([insert("places", "p1", json!({ "title": "Fushimi Inari", "address": "68 Fukakusa Yabunouchicho, Kyoto", "lat": 34.9671, "lon": 135.7727,
+        "category": "sight", "day": 3, "date": "2027-04-14", "order": "i", "url": "https://inari.jp/", "ext": { "anything": true } }))]));
+    // a place without coordinates is fine (the Agent or a person sets them later); only the name is required
+    ws.ok(json!([insert("places", "p2", json!({ "title": "Nishiki Market" }))]));
+    let f = ws.fail(json!([insert("places", "p3", json!({ "address": "somewhere" }))]));
+    assert_eq!(f["errors"][0]["data"]["field_id"], "title", "{f}");
+    for (values, field) in [
+        (json!({ "title": "x", "lat": 91 }), "lat"),
+        (json!({ "title": "x", "lon": -180.5 }), "lon"),
+        (json!({ "title": "x", "day": 0 }), "day"),
+        (json!({ "title": "x", "day": 1.5 }), "day"),
+        (json!({ "title": "x", "order": "" }), "order"),
+        (json!({ "title": "x", "url": "javascript:alert(1)" }), "url"),
+    ] {
+        let f = ws.fail(json!([insert("places", "p3", values.clone())]));
+        assert_eq!(code(&f), "INVALID_SCHEMA", "{values}: {f}");
+        assert_eq!(f["errors"][0]["data"]["field_id"], field, "{values}: {f}");
+    }
+    // a person picks a point on the map: both coordinates in one Commit
+    ws.ok(json!([set(&ws, "places", "p2", &[("lat", json!(35.005)), ("lon", json!(135.7649))])]));
+    let f = ws.fail(json!([{ "op": "table.delete_field", "source_id": "places", "field_id": "day", "expect": { "rev": 1 } }]));
+    assert!(detail(&f).contains("cannot be deleted"), "{f}");
+
+    // an event takes place at a place: ext.place names its record
+    let mut ws = calendar();
+    let event = |ext: Value| json!({ "title": "x", "start": "2027-04-14T09:00:00+09:00", "ext": ext });
+    ws.ok(json!([insert("cal", "e1", event(json!({ "place": { "entity_id": "places", "record_id": "p1" } })))]));
+    let f = ws.fail(json!([insert("cal", "e2", event(json!({ "place": "Fushimi Inari" })))]));
+    assert!(detail(&f).contains("ext.place"), "{f}");
+}
+
 #[test]
 fn replay_runs_no_standard_rule() {
     let mut ws = calendar();

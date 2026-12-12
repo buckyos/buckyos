@@ -36,6 +36,7 @@ mod share_session;
 mod oauth;
 mod owner;
 mod image_data_url;
+mod invoke;
 mod ndn_download;
 use buckyos_api::pikg;
 mod pre_install_reconciler;
@@ -215,6 +216,7 @@ impl RpcAuthPrincipal {
                     | "apps.upgrade.check"
                     | "ext_tools.catalog"
                     | "ext_tools.status"
+                    | "ext_tools.download"
                     | "ext_tools.skills"
                     | "ext_tools.plan"
                     | "zone.overview"
@@ -1451,6 +1453,7 @@ impl ControlPanelServer {
             "task.retry" => Box::pin(self.handle_task_retry(req, principal)),
             "diagnostic.collect" => Box::pin(self.handle_diagnostic_collect(req, principal)),
             "diagnostic.export" => Box::pin(self.handle_diagnostic_export(req, principal)),
+            "invoke.resolve" => Box::pin(self.handle_invoke_resolve(req, principal)),
             "download.create" => Box::pin(self.handle_download_create(req, principal)),
             "system.update.check" => Box::pin(self.handle_unimplemented(req, "Check updates")),
             "system.update.apply" => Box::pin(self.handle_unimplemented(req, "Apply update")),
@@ -1529,6 +1532,25 @@ impl HttpServer for ControlPanelServer {
     ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
         let method = req.method().clone();
         let path = req.uri().path().to_string();
+
+        if matches!(method, Method::GET | Method::HEAD)
+            && matches!(path.as_str(), "/sysdlg/saveas" | "/sysdlg/app_installer")
+        {
+            let index = std::env::current_exe()
+                .map_err(|e| server_err!(ServerErrorCode::InvalidData, "{e}"))?
+                .with_file_name("web")
+                .join("index.html");
+            let page = tokio::fs::read(index)
+                .await
+                .map_err(|e| server_err!(ServerErrorCode::InvalidData, "{e}"))?;
+            return http::Response::builder()
+                .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                .header(CACHE_CONTROL, "no-store")
+                .header("content-security-policy", "frame-ancestors 'none'")
+                .header("referrer-policy", "no-referrer")
+                .body(Self::boxed_http_body(if method == Method::HEAD { vec![] } else { page }))
+                .map_err(|e| server_err!(ServerErrorCode::InvalidData, "{e}"));
+        }
 
         if method == Method::GET && path.starts_with("/kapi/control-panel/executor/") {
             return self.serve_agent_daemon_ws(req).await;
@@ -1664,6 +1686,9 @@ pub async fn start_control_panel_service() -> anyhow::Result<()> {
     let _ = runner.add_http_server("/sso/oauth".to_string(), control_panel_server.clone());
     // Control-panel desktop API endpoints.
     let _ = runner.add_http_server("/api".to_string(), control_panel_server.clone());
+    for page in ["/sysdlg/app_installer", "/sysdlg/saveas"] {
+        let _ = runner.add_http_server(page.to_string(), control_panel_server.clone());
+    }
 
     // 添加 web (best-effort, skip if path cannot be resolved)
     let web_dir = std::env::current_exe()

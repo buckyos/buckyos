@@ -271,7 +271,8 @@ fn ui_with_analysis() -> libopendan::api::SessionSpec {
 enum StopAt {
     /// While the analysis runs.
     InAnalysis,
-    /// After the conversation handed over, before the analysis started.
+    /// With the call's batch: the Turn stops before the conversation hands
+    /// over, the analysis never starts.
     BeforeAnalysis,
     /// In an analysis the analysis called (two calls in progress).
     InNestedAnalysis,
@@ -293,22 +294,20 @@ async fn stopping_a_handed_over_message(at: StopAt) {
     let llm = ScriptedLlm::new(move |req, n| {
         let last = last_user_text(req);
         match (at, n) {
-            (_, 0) => tool_call("a1", "call_behavior", json!({ "behavior": "analyze", "task": "build the site" })),
-            (StopAt::BeforeAnalysis, 1) => {
+            (StopAt::BeforeAnalysis, 0) => {
                 stop();
-                text("looking into it")
+                tool_call("a1", "call_behavior", json!({ "behavior": "analyze", "task": "build the site" }))
             }
-            (StopAt::InAnalysis | StopAt::InNestedAnalysis, 1) => text("looking into it"),
-            (StopAt::InAnalysis, 2) => {
+            (_, 0) => tool_call("a1", "call_behavior", json!({ "behavior": "analyze", "task": "build the site" })),
+            (StopAt::InAnalysis, 1) => {
                 assert!(last.contains("<sub_task") && last.contains("build the site"), "{last}");
                 stop();
                 tool_call("s1", "shell", json!({ "command": "echo analysing" }))
             }
-            (StopAt::InNestedAnalysis, 2) => {
+            (StopAt::InNestedAnalysis, 1) => {
                 tool_call("a2", "call_behavior", json!({ "behavior": "analyze", "task": "check the details" }))
             }
-            (StopAt::InNestedAnalysis, 3) => text("waiting for the details"),
-            (StopAt::InNestedAnalysis, 4) => {
+            (StopAt::InNestedAnalysis, 2) => {
                 assert!(last.contains("<sub_task") && last.contains("check the details"), "{last}");
                 stop();
                 tool_call("s1", "shell", json!({ "command": "echo analysing" }))
@@ -319,7 +318,12 @@ async fn stopping_a_handed_over_message(at: StopAt) {
                 // The stopped analysis is not the conversation's own context.
                 let seen = render(&req.messages);
                 assert!(!seen.contains("<sub_task") && !seen.contains("echo analysing"), "{seen}");
-                assert!(!seen.contains("waiting for the details"), "{seen}");
+                // The call has a result: it ended with the Turn
+                // (tool-triggered sub call TODO V6). A stop that comes with
+                // the call's batch may cancel the call itself.
+                let a1 = has_tool_result(req, "a1").expect(&seen);
+                assert!(a1.contains("without returning") || (at == StopAt::BeforeAnalysis && a1.contains("cancelled")), "{a1}");
+                assert!(!seen.contains("runs as sub context"), "{seen}");
                 text("second answer")
             }
         }
@@ -329,9 +333,9 @@ async fn stopping_a_handed_over_message(at: StopAt) {
     agent.sessions().post_input(sd.sid(), &msg("build me a site")).await.unwrap();
     drive(&sd, &deps, StopWhen::Idle).await;
     let calls = match at {
-        StopAt::BeforeAnalysis => 2,
-        StopAt::InAnalysis => 3,
-        StopAt::InNestedAnalysis => 5,
+        StopAt::BeforeAnalysis => 1,
+        StopAt::InAnalysis => 2,
+        StopAt::InNestedAnalysis => 3,
     };
     let st = sd.state().unwrap();
     assert_eq!((llm.count(), st.turn_seq, st.open_turn.is_none(), st.is_finished()), (calls, 1, true, false), "{st:?}");
@@ -349,7 +353,7 @@ async fn stopping_a_handed_over_message(at: StopAt) {
         })
         .collect();
     let expected: &[&str] = match at {
-        StopAt::BeforeAnalysis => &["suspended"],
+        StopAt::BeforeAnalysis => &["stopped"],
         StopAt::InAnalysis => &["suspended", "process_ended"],
         StopAt::InNestedAnalysis => &["suspended", "suspended", "process_ended", "process_ended"],
     };

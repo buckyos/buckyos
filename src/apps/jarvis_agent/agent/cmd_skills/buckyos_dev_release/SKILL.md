@@ -2,7 +2,6 @@
 name: buckyos_dev_release
 description: Shared BuckyOS develop-and-release loop — where to work, system build vs App build, PIKG build/pack/info, test install (first install, local new version, catalog upgrade) with versions/digests/task evidence, what App publish really does, and how system/SDK/image releases are made.
 requires: buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos with the host Tool mounted; host: $BUCKYOS_ROOT/bin/buckyos); installs need a Zone administrator (their command line or the installer dialog) or a read-write Agent of one, which installs for its owner what is not high risk; system builds, Docker images and releases need the host repo and the owner
-baseline: extended
 commands: git, uv, node, npm, npx, deno, python3
 ---
 ## Build a package

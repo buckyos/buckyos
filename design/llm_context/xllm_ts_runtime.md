@@ -114,6 +114,7 @@ const outcome = await run.execute()   // { status, record }
 | 来源 | 分类 | run |
 | --- | --- | --- |
 | `quota_exhausted` / `credit_insufficient` / `resource_not_permitted` / `attribution_unavailable` | `Refused { code }` | failed，`last_error.kind = code` |
+| `provider_balance_exhausted` | `Refused { code }` | paused `provider_balance_exhausted`（充值后 resume；标了 `retriable` 也不重试） |
 | `quota_unavailable` | Transient | paused |
 | `context_length_exceeded`、`details.http_status == 413` | ContextLimit | 压缩后续跑（§8）；每个 run 最多 3 次，之后 failed `context_capacity` |
 | `timeout`、`retriable: true` | Transient | paused |

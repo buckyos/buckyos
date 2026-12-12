@@ -358,6 +358,72 @@ test('New chat filters entities fuzzily as you type, keeps one selected and open
   await expect(page.locator('[data-session-id="session-coder-2"] button').first()).toHaveAttribute('aria-current', 'true')
 })
 
+test('New chat offers “+” next to someone found who is not a friend, and shows a request already sent', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 })
+  await openHub(page, ALICE)
+  await page.getByTestId('hub-create-menu').click()
+  await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'New chat' })
+  const search = dialog.getByRole('combobox', { name: 'Search by name or DID' })
+
+  // A request is already waiting: its state, no “+”.
+  await search.fill('ivan')
+  const ivan = dialog.locator('[data-entity-id="did:bns:ivan"]')
+  await expect(ivan.getByTestId('new-chat-relation')).toHaveText('Waiting for confirmation')
+  await expect(ivan.getByTestId('new-chat-add-friend')).toHaveCount(0)
+
+  await search.fill('nora')
+  const nora = dialog.locator('[data-entity-id="did:bns:nora"]')
+  const add = nora.getByRole('button', { name: 'Add friend', exact: true })
+  await expect(add).toBeVisible()
+  await page.screenshot({ path: 'test-results/messagehub-new-chat-add-friend.png' })
+  await add.click()
+  // The network's own add-friend flow, over New chat.
+  const addDialog = page.getByRole('dialog', { name: 'Add Friend / Contact' })
+  await expect(addDialog.getByTestId('add-friend-profile')).toBeVisible()
+  await addDialog.getByTestId('add-friend-send').click()
+  await expect(addDialog.getByTestId('add-friend-outcome')).toHaveAttribute('data-outcome', 'request_pending')
+  await addDialog.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(addDialog).toHaveCount(0)
+
+  // Back in New chat with Nora picked: the request shows, and Open still starts the conversation.
+  await expect(dialog).toBeVisible()
+  await expect(nora.getByTestId('new-chat-add-friend')).toHaveCount(0)
+  await expect(nora.getByTestId('new-chat-relation')).toHaveText('Waiting for confirmation')
+  await expect(nora).toHaveAttribute('aria-selected', 'true')
+  await page.screenshot({ path: 'test-results/messagehub-new-chat-request-sent.png' })
+  await dialog.getByRole('button', { name: 'Open', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Entity details: Nora' })).toBeVisible()
+})
+
+test('phone: New chat “+” fits a narrow row and adds a person of this Zone right away', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 })
+  await openHub(page, ALICE)
+  await page.getByTestId('mobile-header-back').click()
+  await page.getByTestId('mobile-header-more').click()
+  await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'New chat' })
+  await dialog.getByTestId('new-chat-search').fill('dave')
+  const dave = dialog.locator('[data-entity-id="did:bns:dave"]')
+  const add = dave.getByTestId('new-chat-add-friend')
+  await expect(add).toBeVisible()
+  const box = (await add.boundingBox())!
+  expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  expect(box.x + box.width).toBeLessThanOrEqual(390)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.screenshot({ path: 'test-results/messagehub-new-chat-add-friend-phone.png' })
+  await add.click()
+  const addDialog = page.getByRole('dialog', { name: 'Add Friend / Contact' })
+  await addDialog.getByTestId('add-friend-send').click()
+  await expect(addDialog.getByTestId('add-friend-outcome')).toHaveAttribute('data-outcome', 'friends')
+  await addDialog.getByRole('button', { name: 'Done', exact: true }).click()
+  // Friends now: neither “+” nor a pending state.
+  await expect(dave).toBeVisible()
+  await expect(dave.getByTestId('new-chat-add-friend')).toHaveCount(0)
+  await expect(dave.getByTestId('new-chat-relation')).toHaveCount(0)
+})
+
 test('phone: New chat picks by tap and opens the conversation', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 })
   await openHub(page, ALICE)

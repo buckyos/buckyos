@@ -39,7 +39,7 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://buckyos.ai/schema/appdoc-v1.json",
+  "$id": "https://ndn.buckyos.org/schemas/appdoc/v0.json",
   "title": "BuckyOS AppDoc v1",
   "type": "object",
   "additionalProperties": false,

@@ -583,20 +583,46 @@ async fn an_agent_without_a_browser_says_so() {
     assert_eq!(status["unavailable_code"], Value::Null, "the browser is there: it did not start");
 }
 
+/// The node asked for the browser: what a fake control-panel was asked.
+#[derive(Debug, Default)]
+struct Requests {
+    asked: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl super::download::OnlineRequests for Requests {
+    async fn request(&self, package: &str, item: &str) -> Result<u64, String> {
+        self.asked.lock().unwrap().push((package.to_string(), item.to_string()));
+        Ok(1_000)
+    }
+    async fn progress(&self, _package: &str, _item: &str) -> Option<(u64, u64)> {
+        None
+    }
+}
+
 /// The extension package brings the `chromium` launcher; the browser it
-/// starts is the package's online item, downloaded by the node afterwards.
-/// What the node has is looked at on every call: once the download is
+/// starts is the package's online item, downloaded by the node on its first
+/// use. What the node has is looked at on every call: once the download is
 /// ready the same service has a browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_browser_is_usable_as_soon_as_the_node_downloaded_it() {
     let tools = tempfile::tempdir().unwrap();
     let tools = tools.path();
     let dirs = vec![tools.join("bin"), tools.join("agent-tools")];
-    let b = Bench::new(section(12, 600), |t| (t.chromium, t.tool_dirs) = (None, Some(dirs))).await;
+    let requests = Arc::new(Requests::default());
+    let asked: Arc<dyn super::download::OnlineRequests> = requests.clone();
+    let b = Bench::new(section(12, 600), move |t| (t.chromium, t.tool_dirs, t.online_requests) = (None, Some(dirs), Some(asked))).await;
     let m = &b.module;
-    let record = |record: Value| {
+    let record = |state: &str, downloaded: u64, size: u64, error: Option<&str>, request_ms: u64| {
         std::fs::create_dir_all(tools.join("online")).unwrap();
+        let record = json!({
+            "schema": "buckyos.ext_tools.online/1", "id": "chromium", "version": "159.0.8154.6", "package": "ext-core", "platform": "linux-x86_64",
+            "sha256": "00", "state": state, "size_bytes": size, "downloaded_bytes": downloaded, "error": error, "updated_at_ms": 1, "request_ms": request_ms,
+        });
         std::fs::write(tools.join("online/chromium.json"), record.to_string()).unwrap();
+    };
+    let ensure = |request_ms: Option<u64>| async move {
+        rpc::call(m, OWNER, None, "browser.ensure", &json!({ "request_ms": request_ms })).await
     };
     async fn unavailable(m: &BrowserModule, unavailable_code: &str) -> String {
         let status = m.status().await;
@@ -621,27 +647,44 @@ async fn the_browser_is_usable_as_soon_as_the_node_downloaded_it() {
     std::fs::copy(fake_browser::chromium(), tools.join("bin/chromium")).unwrap();
     std::fs::create_dir_all(tools.join("store/ext-core/browser")).unwrap();
     std::fs::write(tools.join("store/ext-core/browser/versions.json"), json!({ "playwright": "1.65.1", "chromium": "159.0.8154.6", "revision": "1255" }).to_string()).unwrap();
-    assert!(unavailable(m, "not_downloaded").await.contains("not downloaded on this node yet"));
-    assert_eq!(m.status().await["version"], json!({ "browser": "159.0.8154.6", "playwright": "1.65.1" }), "what the package will download");
+    assert!(unavailable(m, "not_downloaded").await.contains("downloaded to this node on its first use"));
+    let status = m.status().await;
+    assert_eq!(status["version"], json!({ "browser": "159.0.8154.6", "playwright": "1.65.1" }), "what the package will download");
+    assert_eq!((status["download"]["item"].clone(), status["download"]["state"].clone()), (json!("chromium"), json!("missing")));
     assert_eq!(m.module_status().1, false);
 
-    // Being downloaded, and a download that failed.
-    record(json!({ "schema": "buckyos.ext_tools.online/1", "id": "chromium", "state": "downloading", "size_bytes": 200u64 << 20, "downloaded_bytes": 50u64 << 20 }));
+    // The first use asks the node for it once and answers at once; asking again with the request only waits.
+    let first = ensure(None).await.unwrap();
+    assert_eq!((first["download"]["state"].clone(), first["download"]["request_ms"].clone()), (json!("downloading"), json!(1_000)));
+    assert_eq!(*requests.asked.lock().unwrap(), vec![("ext-core".to_string(), "chromium".to_string())]);
+    record("downloading", 50 << 20, 200 << 20, None, 1_000);
+    let waiting = ensure(Some(1_000)).await.unwrap();
+    assert_eq!((waiting["download"]["downloaded_bytes"].clone(), waiting["download"]["size_bytes"].clone()), (json!(50u64 << 20), json!(200u64 << 20)));
     assert!(unavailable(m, "not_downloaded").await.contains("being downloaded to this node (25% of 200 MiB)"));
-    record(json!({ "state": "failed", "error": "GET https://storage.googleapis.com/…: connection timed out", "size_bytes": 200u64 << 20, "downloaded_bytes": 0 }));
-    assert!(unavailable(m, "not_downloaded").await.contains("failed: GET https://storage.googleapis.com/…: connection timed out. Start it again"));
+    // The answer to the request is a failure: that use ends with it, nothing is asked again.
+    record("failed", 0, 200 << 20, Some("GET https://storage.googleapis.com/…: connection timed out"), 1_000);
+    let failed = ensure(Some(1_000)).await.unwrap_err();
+    assert_eq!((failed.code, failed.unavailable_code), ("browser_unavailable", Some("not_downloaded")));
+    assert!(failed.message.contains("connection timed out"), "{}", failed.message);
+    assert_eq!(requests.asked.lock().unwrap().len(), 1);
+    assert!(unavailable(m, "not_downloaded").await.contains("last download to this node failed: GET https://storage.googleapis.com/…: connection timed out; its next use asks"));
+    // The next use asks again.
+    assert_eq!(ensure(None).await.unwrap()["download"]["request_ms"], 1_000);
+    assert_eq!(requests.asked.lock().unwrap().len(), 2);
     assert!(b.fake.pid().is_none(), "nothing was started");
 
     // Downloaded: the same service starts it, nothing was remembered.
-    record(json!({ "state": "downloading", "size_bytes": 200u64 << 20, "downloaded_bytes": 199u64 << 20 }));
+    record("downloading", 199 << 20, 200 << 20, None, 1_000);
     std::fs::create_dir_all(tools.join("online/chromium")).unwrap();
     unavailable(m, "not_downloaded").await;
-    record(json!({ "state": "ready", "version": "159.0.8154.6", "size_bytes": 200u64 << 20, "downloaded_bytes": 200u64 << 20 }));
+    record("ready", 200 << 20, 200 << 20, None, 1_000);
+    let ready = ensure(Some(1_000)).await.unwrap();
+    assert_eq!((ready["download"].clone(), ready["running"].clone()), (Value::Null, json!(true)), "the use goes on with the browser started");
     let status = m.status().await;
     assert_eq!((status["available"].clone(), status["unavailable"].clone(), status["unavailable_code"].clone()), (json!(true), Value::Null, Value::Null));
     assert_eq!(m.module_status().1, true);
     let lease = m.acquire("s").await.unwrap();
-    assert!(b.fake.pid().is_some() && m.running(), "acquiring started it");
+    assert!(b.fake.pid().is_some() && m.running());
     let status = m.status().await;
     assert_eq!((status["running"].clone(), status["version"].clone()), (json!(true), json!({ "browser": "1.2.3.4", "playwright": "1.65.1" })));
     assert!(!b.fake.args().contains("--user-agent="), "its pages are told what it is over DevTools");

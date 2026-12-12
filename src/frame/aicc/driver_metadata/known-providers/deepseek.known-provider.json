@@ -19,6 +19,7 @@
         "account": { "mode": "unsupported" }
       },
       "ui_hints": {
+        "balance_url": "https://platform.deepseek.com/top_up",
         "credential_label": "API key",
         "credential_type": "bearer",
         "instance_fields": {

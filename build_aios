@@ -703,10 +703,14 @@ ENV AIOS_TARGET_ARCH="${TARGET_ARCH}" \
     PIP_CACHE_DIR=/opt/buckyos/instance/pip-cache \
     PATH="/opt/buckyos/tools/bin:/opt/buckyos/bin/opendan:${PATH}"
 
-# The standard environment baseline (libopendan `baseline.rs`): every
-# command it lists must be here; session helpers come from the session bin.
+# A packaging check of the image: every standard command (libopendan
+# `baseline::STANDARD_TOOLS`; session helpers come from the session bin, so
+# their providers stand for them) is on the PATH. A libopendan test keeps this
+# list equal to it.
 RUN xagent --help >/dev/null && xcall --help >/dev/null && agent_tool --help >/dev/null && \
-    xagent runtime baseline --check --overlay >/dev/null
+    for c in xcall agent_tool xagent buckyos aicc-tool ai_provider ai_provider_test ai_quota ask_user import_office import_table materialize_resource resume_aicc_task site voice caption_image detect_image edit_image edit_video enhance_audio extend_video gen_image gen_music gen_video inpaint_image ocr_image remove_bg segment_image speech_to_text text_to_speech upscale_image upscale_video; do \
+      command -v "$c" >/dev/null || { echo "aios image: no standard command $c on PATH" >&2; exit 1; }; \
+    done
 
 EXPOSE 3180
 

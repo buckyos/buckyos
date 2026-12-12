@@ -63,6 +63,9 @@ test('T02: seven days by default; choosing no expiry keeps the access type; thre
   await dialog.getByTestId('share-dialog-copy').click()
   await expect(dialog.getByTestId('share-dialog-copy')).toContainText('Copied')
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url)
+  await dialog.getByTestId('share-dialog-copy-jump').click()
+  await expect(dialog.getByTestId('share-dialog-copy-jump')).toContainText('Copied')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('https://jump.example.zone/go/share.open#v=1&token=' + url.split('/').pop())
   await dialog.getByTestId('share-dialog-done').click()
 
   // The new link is listed first in My Content, without expiry.

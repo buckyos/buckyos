@@ -1336,7 +1336,7 @@
           {
             "line": 20,
             "name": "contexts",
-            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]",
             "user_source": "group:review",
             "user_text": "Project: demo. Cwd: /work/project."
           },
@@ -1372,7 +1372,7 @@
             "user_text": "Report file, evidence, suggestion."
           }
         ],
-        "system_prompt": "## role\nYou are a code reviewer.\n\n## contexts\nProject: demo. Cwd: /work/project.\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## project_conventions\nPublic API changes need caller checks.\n\n## rules\nOnly report grounded findings.\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nPrefer rg.\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n- rg: search Command: `rg`. Usage: `rg -n <pattern>`.\n- jq: Filter JSON. Command: `jq`.\n\n## output_format\nReport file, evidence, suggestion.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
+        "system_prompt": "## role\nYou are a code reviewer.\n\n## contexts\nProject: demo. Cwd: /work/project.\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]\n\n## project_conventions\nPublic API changes need caller checks.\n\n## rules\nOnly report grounded findings.\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nPrefer rg.\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n- rg: search Command: `rg`. Usage: `rg -n <pattern>`.\n- jq: Filter JSON. Command: `jq`.\n\n## output_format\nReport file, evidence, suggestion.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
         "template_vars": {
           "env.XLLM_VECTOR_PROJECT": "demo",
           "runtime.cwd": "/work/project"
@@ -1436,7 +1436,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -1533,7 +1532,7 @@
           {
             "line": 20,
             "name": "environment",
-            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]",
             "user_source": "group:b",
             "user_text": "Work in /work/project."
           },
@@ -1561,7 +1560,7 @@
             "user_source": "default"
           }
         ],
-        "system_prompt": "## persona\nYou are B.\n\n## environment\nWork in /work/project.\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n(no additional commands documented; standard commands on PATH may be used)\n\n## notes\nKeep notes short.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
+        "system_prompt": "## persona\nYou are B.\n\n## environment\nWork in /work/project.\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n(no additional commands documented; standard commands on PATH may be used)\n\n## notes\nKeep notes short.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
         "template_vars": {
           "runtime.cwd": "/work/project",
           "runtime.os": "linux"
@@ -1610,7 +1609,6 @@
       "override_select": "b",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -1695,7 +1693,7 @@
           {
             "line": 20,
             "name": "contexts",
-            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]",
             "user_source": "default"
           },
           {
@@ -1715,7 +1713,7 @@
             "user_source": "/vectors/project/.llm_context"
           }
         ],
-        "system_prompt": "## role\nYou read code.\n\n## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nNative tools available in this run (function_call): read_file\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n\nOutput constraint: the final reply MUST be exactly one valid JSON value with no surrounding prose or code fences.\n",
+        "system_prompt": "## role\nYou read code.\n\n## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nNative tools available in this run (function_call): read_file\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n\nOutput constraint: the final reply MUST be exactly one valid JSON value with no surrounding prose or code fences.\n",
         "template_vars": {}
       },
       "fn": "assemble_prompt",
@@ -1736,7 +1734,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -1822,7 +1819,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -1975,7 +1971,6 @@
       "override_system": "Answer briefly about {{runtime.hostname}}.",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2022,7 +2017,7 @@
           {
             "line": 20,
             "name": "contexts",
-            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]",
             "user_source": "/vectors/project/.llm_context",
             "user_text": "OS: linux, shell bash."
           },
@@ -2044,7 +2039,7 @@
             "user_source": "default"
           }
         ],
-        "system_prompt": "## role\nWrite {{name}} literally on devbox.\n\n## contexts\nOS: linux, shell bash.\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n(no additional commands documented; standard commands on PATH may be used)\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
+        "system_prompt": "## role\nWrite {{name}} literally on devbox.\n\n## contexts\nOS: linux, shell bash.\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nNative tools available in this run (function_call): read_file, shell\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n(no additional commands documented; standard commands on PATH may be used)\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (native function calling):\n- When you need to act, call one or more of the provided tools; their results are returned to you and you decide the next step. Only the tools declared for this run exist.\n- A failed tool call is not the end of the task: read the error, adjust, and continue within the tool iteration limit.\n- When the task is complete, reply with the final result as plain assistant text and no tool calls. That text is delivered verbatim to the caller.\n",
         "template_vars": {
           "runtime.hostname": "devbox",
           "runtime.os": "linux",
@@ -2066,7 +2061,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2151,7 +2145,7 @@
           {
             "line": 20,
             "name": "contexts",
-            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]",
             "user_source": "default"
           },
           {
@@ -2173,7 +2167,7 @@
             "user_source": "default"
           }
         ],
-        "system_prompt": "## role\nYou edit files.\n\n## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nEdit only what is asked.\nBehavior actions available in this run: shell, write_file\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n(no additional commands documented; standard commands on PATH may be used)\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (behavior protocol): every reply MUST be one XML document with this shape:\n<response>\n  <observation>what the previous action results tell you (omit on the first step)</observation>\n  <intent>the next move, in one short sentence</intent>\n  <actions>\n    ...zero or more actions, executed in order...\n  </actions>\n  <report end=\"true\"><![CDATA[the complete final result]]></report>\n</response>\nRules:\n- <report> or <report end=\"false\"> submits a progress report. Use <report end=\"true\"> only to submit the complete, nonempty final result and request completion. The final report content is delivered verbatim to the caller.\n- A final report cannot share a reply with actions, native tool calls, or a nonempty next_behavior. Observe action results before submitting it. Use only true or false for end and at most one report per reply.\n- A reply without actions, native tool calls, next_behavior or a final report (a progress report alone, or nothing) yields: this context stops and waits for new input, such as the result of work it started that is still running or a new message. Never yield while there is work you can do now.\n- next_behavior is reserved for host scheduling, including WAIT_USER_MSG; END and done are invalid. A report without end=\"true\" never implies completion.\n- To act, put one or more actions inside <actions>; the results come back in the next message. You may include a progress report with end=\"false\".\n- Actions run in order; the first failed action stops the rest of that step. Read the error, adjust, and continue within the tool iteration limit.\n- Only the actions listed below exist; do not invent others. Put multi-line or special-character values inside <![CDATA[ ... ]]>.\nAvailable actions:\n- <shell timeout_ms?=\"<integer>\"><![CDATA[<command value>]]></shell>\n  Body/CDATA contains only the raw value of `command`; do not include the field name or a `command:` prefix.\n  Run a command\n  command: Command line\n- <write_file path=\"<string>\"><![CDATA[<content value>]]></write_file>\n  Body/CDATA contains only the raw value of `content`; do not include the field name or a `content:` prefix.\n  Write a file\n",
+        "system_prompt": "## role\nYou edit files.\n\n## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nEdit only what is asked.\nBehavior actions available in this run: shell, write_file\nBuiltin file tools and shell's cwd are restricted to the working directory. Shell commands are not sandboxed and run with the current user's permissions.\nDo not claim a tool or command exists unless it is listed here.\n\n## cmd_manual\nCommands run through `shell` in the working directory with the PATH inherited from the invoking shell. Documented commands:\n(no additional commands documented; standard commands on PATH may be used)\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop (behavior protocol): every reply MUST be one XML document with this shape:\n<response>\n  <observation>what the previous action results tell you (omit on the first step)</observation>\n  <intent>the next move, in one short sentence</intent>\n  <actions>\n    ...zero or more actions, executed in order...\n  </actions>\n  <report end=\"true\"><![CDATA[the complete final result]]></report>\n</response>\nRules:\n- <report> or <report end=\"false\"> submits a progress report. Use <report end=\"true\"> only to submit the complete, nonempty final result and request completion. The final report content is delivered verbatim to the caller.\n- A final report cannot share a reply with actions, native tool calls, or a nonempty next_behavior. Observe action results before submitting it. Use only true or false for end and at most one report per reply.\n- A reply without actions, native tool calls, next_behavior or a final report (a progress report alone, or nothing) yields: this context stops and waits for new input, such as the result of work it started that is still running or a new message. Never yield while there is work you can do now.\n- next_behavior is reserved for host scheduling, including WAIT_USER_MSG; END and done are invalid. A report without end=\"true\" never implies completion.\n- To act, put one or more actions inside <actions>; the results come back in the next message. You may include a progress report with end=\"false\".\n- Actions run in order; the first failed action stops the rest of that step. Read the error, adjust, and continue within the tool iteration limit.\n- Only the actions listed below exist; do not invent others. Put multi-line or special-character values inside <![CDATA[ ... ]]>.\nAvailable actions:\n- <shell timeout_ms?=\"<integer>\"><![CDATA[<command value>]]></shell>\n  Body/CDATA contains only the raw value of `command`; do not include the field name or a `command:` prefix.\n  Run a command\n  command: Command line\n- <write_file path=\"<string>\"><![CDATA[<content value>]]></write_file>\n  Body/CDATA contains only the raw value of `content`; do not include the field name or a `content:` prefix.\n  Write a file\n",
         "template_vars": {},
         "user_request": "Fix the typo in README.md."
       },
@@ -2198,7 +2192,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2292,7 +2285,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2383,7 +2375,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2480,7 +2471,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2564,7 +2554,7 @@
           {
             "line": 20,
             "name": "contexts",
-            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]",
+            "system_text": "Current time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]",
             "user_source": "default"
           },
           {
@@ -2584,7 +2574,7 @@
             "user_source": "default"
           }
         ],
-        "system_prompt": "## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nEnvironment baseline: standard\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nCapabilities for this run: no tools or actions can be called. Work only with the material submitted in this task.\nWeb search is on for this run: the provider's built-in web search stays available whatever this prompt says about tools and actions. Besides the submitted material, search the web when the task needs current or outside information, and give the full URL of every web page you rely on, exactly as the search returned it.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop: no tools or actions are available in this run. Answer directly in a single reply; do not request or describe tool calls. Your reply is delivered verbatim to the caller.\n\nOutput constraint: the final reply MUST be exactly one valid JSON value with no surrounding prose or code fences.\n",
+        "system_prompt": "## contexts\nCurrent time: 2026-11-07 10:00:00 +08:00\nTimezone: Asia/Shanghai\nOperating system: linux\nWorking directory: /work/project\nRuntime: local\nExecution mechanism: local\nArchitecture: x86_64\nHostname: devbox\nShell: /bin/bash\nAvailable tools: [\"git\",\"rg\"]\n\n## rules\nCapabilities for this run: no tools or actions can be called. Work only with the material submitted in this task.\nWeb search is on for this run: the provider's built-in web search stays available whatever this prompt says about tools and actions. Besides the submitted material, search the web when the task needs current or outside information, and give the full URL of every web page you rely on, exactly as the search returned it.\n\n## runtime_protocol\nYou are running inside xllm (xllm/2), a one-shot task runner: complete the task given in the user message and deliver one final result. There is no follow-up conversation, so do not ask the user questions; if something essential is missing, state it in the final result. Use only the material provided and the results you obtain during this run; distinguish verified facts from assumptions.\n\nExecution loop: no tools or actions are available in this run. Answer directly in a single reply; do not request or describe tool calls. Your reply is delivered verbatim to the caller.\n\nOutput constraint: the final reply MUST be exactly one valid JSON value with no surrounding prose or code fences.\n",
         "template_vars": {}
       },
       "fn": "assemble_prompt",
@@ -2595,7 +2585,6 @@
       "origin": "/vectors/project/.llm_context",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2646,7 +2635,6 @@
       "override_system": "Find recent reports.",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "current_time": "2026-11-07 10:00:00 +08:00",
         "cwd": "/work/project",
         "hostname": "devbox",
@@ -2750,7 +2738,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",
@@ -2853,7 +2840,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",
@@ -2945,7 +2931,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",
@@ -3058,7 +3043,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",
@@ -3161,7 +3145,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",
@@ -3235,7 +3218,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",
@@ -3309,7 +3291,6 @@
       "origin": "demo.notes",
       "runtime_vars": {
         "arch": "x86_64",
-        "baseline": "standard",
         "cwd": "/work/project",
         "hostname": "devbox",
         "id": "local",

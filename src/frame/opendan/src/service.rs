@@ -600,7 +600,7 @@ impl StateService {
             "memory.read" => self.home.memory_read(self.agent.as_ref(), params).await,
             "memory.forget" => self.home.memory_forget(self.agent.as_ref(), params, who).await,
             "deliveries.recent" => self.home.deliveries_recent(self.agent.as_ref(), params).await,
-            "skills.status" => self.home.skills_status(self.agent.as_ref(), params).await,
+            "skills.status" => self.home.skills_status(self.agent.as_ref()).await,
             "skills.install_plan" | "skills.install" | "skills.remove" => {
                 let caller = self.skill_caller(caller, method, params).await?;
                 match method {
@@ -854,6 +854,7 @@ fn is_read(method: &str) -> bool {
             | "skills.ui_get"
             | "skills.drafts"
             | "skills.draft_file"
+            | "skills.status"
             | "runtimes.ext_tools"
             | "goals.list"
             | "goals.get"
@@ -917,7 +918,6 @@ fn is_operation(method: &str) -> bool {
             | "agent.msg_tunnel_remove"
             | "runtimes.settings_set"
             | "runtimes.remove"
-            | "skills.status"
             | "skills.install"
             | "skills.remove"
             | "skills.set_enabled"
@@ -1109,7 +1109,7 @@ mod permission_tests {
             "artifacts.versions", "artifacts.list", "workspaces.lookup", "workspaces.query",
             "workspaces.list", "workspaces.runtime_impact", "runtimes.list", "runtimes.lookup",
             "behaviors.identity", "behaviors.get", "behaviors.list", "behaviors.revision",
-            "behaviors.cmd_skill", "skills.list", "skills.install_plan", "skills.state", "skills.ui_get", "skills.drafts", "skills.draft_file", "runtimes.ext_tools", "goals.list", "goals.get", "goals.revision",
+            "behaviors.cmd_skill", "skills.list", "skills.install_plan", "skills.state", "skills.ui_get", "skills.drafts", "skills.draft_file", "skills.status", "runtimes.ext_tools", "goals.list", "goals.get", "goals.revision",
             "goals.changes", "goals.state", "goals.epoch_state", "goals.activations",
             "goals.schedule", "goals.stats", "goals.jobs", "goals.job_runs", "goals.job_log", "goals.check_script", "memory.status", "notify.state", "notify.list", "session.read", "session.worklog", "session.work_cards",
             "session.work_tree", "ui.conversation",
@@ -1130,10 +1130,10 @@ mod permission_tests {
             "artifacts.decide", "workspaces.create",
             "workspaces.import", "workspaces.discover", "workspaces.check", "workspaces.update",
             "workspaces.archive", "workspaces.unregister", "workspaces.set_runtime_available",
-            "runtimes.register", "runtimes.update", "runtimes.check", "runtimes.unregister", "runtimes.note_usage",
+            "runtimes.register", "runtimes.update", "runtimes.check", "runtimes.check_commands", "runtimes.unregister", "runtimes.note_usage",
             "goals.create", "goals.revise", "goals.set_status", "goals.reopen", "goals.restart", "goals.set_check",
             "goals.job_put", "goals.job_run", "goals.job_set_enabled", "goals.job_rollback", "goals.job_delete",
-            "notify.send", "notify.cancel", "notify.answer", "skills.note_frozen", "skills.revise", "skills.status", "runtimes.ext_tools_check",
+            "notify.send", "notify.cancel", "notify.answer", "skills.note_frozen", "skills.revise",
             "session.stop", "session.pause", "session.resume", "session.route_group", "ui.rotate", "sessions.delete",
             "session.decide", "session.post", "goals.activate", "goals.post",
             // Using its own browser is the Agent's own ability, whatever it may do to the owner's files.

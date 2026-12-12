@@ -20,12 +20,14 @@ test('home counts the skills and links to the page', async ({ page }) => {
   expect(errors).toEqual([])
 })
 
-test('skills are grouped by kind with the availability of the selected runtime', async ({ page }) => {
+test('skills are grouped by kind with the extension package each command comes from', async ({ page }) => {
   const errors = await open(page)
   await expect(page.getByTestId('skills-work').locator('tbody tr')).toHaveCount(8)
   await expect(page.getByTestId('skills-plan').locator('tbody tr')).toHaveCount(1)
   await expect(page.getByTestId('skills-goal')).toHaveCount(0)
-  await expect(page.getByTestId('skills-runtime-select')).toHaveValue('private')
+  // Nothing is probed: no runtime to pick, nothing to check again.
+  await expect(page.getByTestId('skills-runtime-select')).toHaveCount(0)
+  await expect(page.getByTestId('skills-status-refresh')).toHaveCount(0)
 
   const old = page.getByTestId('skill-work-old_invoice_flow')
   await expect(old).toContainText('Disabled')
@@ -33,41 +35,30 @@ test('skills are grouped by kind with the availability of the selected runtime',
   await expect(page.getByTestId('skill-work-share')).toContainText('ui,work')
   await expect(page.getByTestId('skill-work-share')).toContainText('1 references')
 
-  // The three levels, on the private runtime.
-  await expect(page.getByTestId('skill-availability-win_registry')).toContainText('Not available')
-  await expect(page.getByTestId('skill-availability-win_registry')).toContainText('works on windows only')
-  const convert = page.getByTestId('skill-availability-doc_convert')
-  await expect(convert).toContainText('Some steps lack commands')
-  await expect(convert.getByTestId('skill-missing')).toHaveText('Missing: pandoc')
-  await expect(convert.getByTestId('skill-recommended')).toContainText('ext-docs 0.3.1 (brings pandoc)')
-  await expect(convert).toContainText('Requires: the extended environment')
-  const audio = page.getByTestId('skill-availability-aigc_audio')
-  await expect(audio).toContainText('Commands complete')
-  await expect(audio).toContainText('owner’s own installation')
-  await expect(page.getByTestId('skill-availability-ui_core')).toContainText('The manual names no commands.')
+  // Each command with the package providing it and whether the Zone has it; standard commands (aicc-tool) are left out.
+  const convert = page.getByTestId('skill-commands-doc_convert')
+  await expect(convert.locator('li')).toHaveCount(2)
+  await expect(convert.getByTestId('skill-command-pandoc')).toHaveText('pandoc · ext-core, installed')
+  await expect(convert.getByTestId('skill-command-tesseract')).toHaveText('tesseract · ext-core, installed')
+  await expect(convert.getByTestId('skill-command-aicc-tool')).toHaveCount(0)
+  await expect(convert.getByTestId('skill-platforms')).toHaveCount(0)
+  await expect(page.getByTestId('skill-commands-browser').getByTestId('skill-command-chromium')).toHaveText('chromium · ext-core, installed')
+  await expect(page.getByTestId('skill-commands-yt_fetch').getByTestId('skill-command-yt-dlp')).toHaveText('yt-dlp · ext-media, not installed')
+  await expect(page.getByTestId('skill-commands-aigc_audio')).toContainText('Requires: an AICC provider with a speech model')
+  // Platforms only where the manual declares them.
+  const registry = page.getByTestId('skill-commands-win_registry')
+  await expect(registry.getByTestId('skill-platforms')).toHaveText('Platforms: windows')
+  await expect(registry.getByTestId('skill-command-reg')).toHaveText('reg · no extension package provides it')
+  await expect(page.getByTestId('skill-commands-share')).toHaveText('Only standard commands, which every runtime has.')
+  await expect(page.getByTestId('skill-commands-ui_core')).toHaveText('The manual names no commands.')
+  // No verdict on any runtime.
+  for (const word of ['Not available', 'Some steps lack commands', 'Commands complete', 'Missing']) {
+    await expect(page.getByTestId('skills-work')).not.toContainText(word)
+  }
 
-  // A skill is text: nothing of its own is installed on a runtime, so there is nothing to install or re-check.
-  await expect(page.getByTestId('skill-availability-yt_fetch')).toContainText('Commands complete')
+  // A skill is text: nothing of its own is installed on a runtime.
   await expect(page.getByTestId('skill-install-yt_fetch')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Install commands here' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Re-check' })).toHaveCount(0)
-
-  await page.getByTestId('skills-runtime-select').selectOption('host')
-  await expect(page.getByTestId('skill-availability-doc_convert')).toContainText('needs the extended environment')
-  expect(errors).toEqual([])
-})
-
-test('a command waiting for its online item is not missing: it says what it waits for and where to download it', async ({ page }) => {
-  const errors = await open(page)
-  const browser = page.getByTestId('skill-availability-browser')
-  await expect(browser).toContainText('Some steps lack commands')
-  const waiting = browser.getByTestId('skill-waiting-online')
-  await expect(waiting).toContainText('Waiting for ext-core’s online item chromium to download (chromium)')
-  await expect(waiting).toContainText('Settings > Extension Tools')
-  await expect(waiting.getByTestId('skill-waiting-open')).toHaveAttribute('href', 'https://test.buckyos.io/?settings=ext-tools')
-  // Neither missing nor a package to enable: ext-core is there.
-  await expect(browser.getByTestId('skill-missing')).toHaveCount(0)
-  await expect(browser.getByTestId('skill-recommended')).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
@@ -170,20 +161,22 @@ test('drafts are viewed, installed after the plan, or discarded; an import start
   await minutes.getByRole('button', { name: 'cmd_skills/meeting_minutes/SKILL.md' }).click()
   await expect(minutes).toContainText('Mail them to the attendees')
 
-  // The plan checks the commands on the runtime the page shows.
-  await page.getByTestId('skills-runtime-select').selectOption('host')
+  // The plan lists the commands without an installed package, for reading only: the install goes ahead.
   await minutes.getByRole('button', { name: 'Install' }).click()
   const dialog = page.getByTestId('skill-plan-dialog')
-  await expect(dialog).toContainText('Some steps lack commands · host')
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await page.getByTestId('skills-runtime-select').selectOption('private')
-  await minutes.getByRole('button', { name: 'Install' }).click()
   await expect(dialog.getByTestId('plan-findings')).toContainText('imported_text')
   await expect(dialog.getByTestId('plan-text-only')).toContainText('no script runs and no command is installed')
   await expect(dialog.locator('select')).toHaveCount(0)
-  await expect(dialog).toContainText('Missing: pandoc')
+  const commands = dialog.getByTestId('plan-commands')
+  await expect(dialog).toContainText('Commands without an installed package')
+  await expect(commands).toContainText('meeting_minutes')
+  await expect(commands.getByTestId('skill-command-yt-dlp')).toHaveText('yt-dlp · ext-media, not installed')
+  await expect(commands.getByTestId('skill-command-sendmail')).toHaveText('sendmail · no extension package provides it')
+  await expect(commands.getByTestId('skill-command-ffmpeg')).toHaveCount(0)
+  await expect(dialog.getByTestId('plan-confirm')).toBeEnabled()
   await dialog.getByTestId('plan-confirm').click()
   await expect(page.getByTestId('skill-work-meeting_minutes')).toContainText('Imported')
+  await expect(page.getByTestId('skill-commands-meeting_minutes').getByTestId('skill-platforms')).toHaveText('Platforms: linux')
   await expect(drafts.getByTestId('draft-meeting-minutes')).toHaveCount(0)
 
   await drafts.getByTestId('draft-broken-notes').getByRole('button', { name: 'Discard' }).click()

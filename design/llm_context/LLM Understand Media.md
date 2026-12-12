@@ -420,7 +420,7 @@ struct ObservationItem {
 | `media.page_to_pdf` | `content_id`（一份 HTML，或根目录带 `index.html` 的 zip，按文件头区分）、`paper`（`A3` / `A4` / `A5` / `Letter` / `<宽>x<高>mm`）、`landscape`、`margin_mm`、`background`、`header_html?`、`footer_html?`、`wait_ready?`、`wait_ms?` | `{pdf_content_id, pdf_obj_id, pages}`（和 `to_pdf` 同一个结果类型 `media.derived_pdf`） | page-render（无头 Chromium；Browser lane 并发 1，隔离运行、没有网络）；指纹加 `env/fonts` |
 | `media.page_snapshot` | `content_id`（同上）、`viewport_width`、`viewport_height`、`scale`、`wait_ready?`、`wait_ms?` | `{image_content_id, image_obj_id, width, height}`：整页的 PNG，宽是视口宽乘 `scale` | 同上 |
 
-`page_to_pdf`、`page_snapshot` 属于系统渲染（[Agent 浏览器 TODO §5.7](notepads/agent-runtime-browser-todo.md)），由系统定义 `media.page` 引用，`llm_understand_media` 不使用，列在这里是为了函数清单完整。隔离方式见 [媒体工具基线 §3.1](design/workflow/media%20tool%20baseline.md)。
+`page_to_pdf`、`page_snapshot` 属于系统渲染（[Agent 浏览器 TODO §5.7](notepads/agent-runtime-browser-todo.md)），由系统定义 `media.page` 引用，`llm_understand_media` 不使用，列在这里是为了函数清单完整。隔离方式见 [媒体工具基线 §3.1](design/workflow/media%20tool%20baseline.md)。浏览器是 `ext-core` 的在线项，节点上还没下好时步骤请求下载并在时间内等待，再渲染（[媒体工具基线 §3.2](design/workflow/media%20tool%20baseline.md)）。
 
 共同约定：
 
@@ -928,7 +928,7 @@ D3 的要求是“交付时授予精确产物的读取权”。采用交付时�
 
 - [x] 管线定义与执行（workflow 侧 T1–T3）、T2d：WF-DV-009~016 通过。WF-DV-011 走的是工具齐全的分支，`tools_missing` 由单测覆盖。
 - [x] T4：`llm_understand_media` 接入：代码完成，实测见 §10.1；容器内 Session 未跑。
-- [ ] T4b：paios / agent-runtime 工具基线：`build_aios` 与 paios 文档已改；镜像未重建，amd64 / aarch64 未探测；宿主安装脚本未加 LibreOffice 与字体；`baseline.rs` 未按媒体基线探测。
+- [ ] T4b：paios / agent-runtime 工具基线：`build_aios` 与 paios 文档已改；镜像未重建，amd64 / aarch64 未探测；宿主安装脚本未加 LibreOffice 与字体。原来的“`baseline.rs` 按媒体基线探测”不再做：2026-12-10 起 Agent 的 runtime 不探测任何工具（[用前不检查工具 TODO](notepads/opendan-skill-tools-no-precheck-todo.md)）。
 - [ ] T5：Desktop Workflow WebUI 只读观测：已改接真实 RPC（`app/workflow/api/store.ts`），有只读态；未在 Zone 上验证。
 - [ ] T6b：完整验收（§8），标明实际测试过的 provider / 模型 / 平台。
 

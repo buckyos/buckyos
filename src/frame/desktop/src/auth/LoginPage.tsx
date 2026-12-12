@@ -1,3 +1,5 @@
+import { buildJumpUrl, formatInvokeUrl } from 'buckyos/invoke'
+import { drawQr } from '../../../jump/qr.js'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { accessDenialOf, ANONYMOUS_IDENTITY, DENY_REASONS, type AccessDenial, type DenyReason, type PublicOAuthSource } from 'buckyos'
@@ -28,6 +30,26 @@ import { AuthPageFrame } from './AuthPageFrame'
 import { isSysDesktopPage, sysDesktopOrigin } from './loginTarget'
 import { loginWithPassword } from './passwordLogin'
 import { isMockRuntime } from '../runtime'
+
+function ResetOwnerLinks() {
+  const { t } = useI18n()
+  const targetHost = window.location.hostname
+  let client: string
+  let jump: string
+  try {
+    client = formatInvokeUrl('owner.reset', {}, targetHost)
+    jump = buildJumpUrl('owner.reset', {}, { targetHost })
+  } catch { return null }
+  return <>
+    <Button variant="outlined" href={client}>{t('invoke.openClient')}</Button>
+    <Box sx={{ display: { xs: 'none', sm: 'grid' }, justifyItems: 'center', gap: 1 }}>
+      <Typography variant="body2">{t('invoke.scan')}</Typography>
+      <canvas aria-label={t('invoke.scan')} style={{ width: 164 }} ref={canvas => {
+        if (canvas) drawQr(canvas, jump)
+      }} />
+    </Box>
+  </>
+}
 
 type LoginError =
   | { kind: 'denied'; denial: AccessDenial }
@@ -206,7 +228,7 @@ const LoginPage = () => {
   const [providers,setProviders] = useState<PublicOAuthSource[]>([])
   const [didLoginEnabled, setDidLoginEnabled] = useState(false)
   const [showDidLogin, setShowDidLogin] = useState(false)
-  const [showForgotHelp, setShowForgotHelp] = useState(false)
+  const [showForgotHelp, setShowForgotHelp] = useState(() => window.location.hash === '#forgot-password')
   const [didErrorOpen, setDidErrorOpen] = useState(true)
 
   useDocumentTitle(t('sso.userInvite.signIn'))
@@ -392,7 +414,12 @@ const LoginPage = () => {
       )}
 
       {showDidLogin ? (
-        <DidLoginForm redirectUrl={didRedirectUrl} onCancel={() => setShowDidLogin(false)} />
+        <DidLoginForm
+          redirectUrl={didRedirectUrl}
+          purpose={service === 'aiworkspace' ? 'workspace' : undefined}
+          workspaceUrl={service === 'aiworkspace' ? redirectUrl : undefined}
+          onCancel={() => setShowDidLogin(false)}
+        />
       ) : (
         <Box component="form" onSubmit={handleSubmit} noValidate>
           <TextField
@@ -486,6 +513,7 @@ const LoginPage = () => {
               <Typography variant="body2" data-testid="login-forgot-password-owner">
                 {t('sso.login.forgot.owner')}
               </Typography>
+              <ResetOwnerLinks />
               <Typography variant="body2">{t('sso.login.forgot.wallet')}</Typography>
               <Typography variant="body2" data-testid="login-forgot-password-member">
                 {t('sso.login.forgot.member')}

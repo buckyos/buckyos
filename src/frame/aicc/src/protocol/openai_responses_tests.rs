@@ -868,6 +868,20 @@ async fn maps_openai_http_errors_with_request_id_and_retry_after() {
     );
     assert_eq!(numeric_error.provider_code.as_deref(), Some("502"));
     assert!(numeric_error.message.contains("502"));
+
+    // SN sends the status as a string code; the type says what happened.
+    let sn = openai_http_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        br#"{"error":{"message":"Insufficient credit balance.","type":"insufficient_balance","param":null,"code":"429"}}"#,
+        "request-sn",
+        None,
+    );
+    assert_eq!(sn.provider_code.as_deref(), Some("429"));
+    assert_eq!(
+        sn.message,
+        "OpenAI HTTP 429 Too Many Requests insufficient_balance: Insufficient credit balance."
+    );
+    assert!(sn.is_balance_exhausted());
 }
 
 #[test]

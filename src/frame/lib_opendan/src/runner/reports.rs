@@ -203,6 +203,7 @@ async fn accept_reply(sh: &Arc<Shared>, run: &RunHandle, call: &AiToolCall) -> R
     if let Some(llm_context::OutputSpec::Json { schema: Some(schema), .. }) =
         snapshot.as_ref().map(|s| &s.request.output)
     {
+        llm_context::json_check::fill_absent_nulls(schema, &mut reply);
         llm_context::json_check::validate(schema, &reply).map_err(invalid)?;
     }
     let validator = ReplyValidator {

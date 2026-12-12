@@ -154,6 +154,11 @@ export class PrintSession implements WorkspaceSession {
   uploadAsset() { return this.refuse() }
   uploadTransient() { return this.refuse() }
   contentServer() { return this.refuse() }
+  uploadIntoDirectory() { return this.refuse() }
+  /** A print package carries the originals. */
+  async serviceStill() { return null }
+  async outsider() { return false }
+  fetchMountedFile(): Promise<never> { return this.fetchAsset() }
   importAssets() { return this.refuse() }
   /** The bytes of an asset are not readable here (file:// fetches nothing): pages show assets by their address. */
   fetchAsset(): Promise<never> {

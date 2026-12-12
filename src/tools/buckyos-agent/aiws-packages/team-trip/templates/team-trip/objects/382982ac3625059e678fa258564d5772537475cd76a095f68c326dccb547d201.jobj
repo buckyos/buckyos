@@ -1,0 +1,1 @@
+{"content":{"source_ref":{"entity_id":"trip","version":{"mode":"live_head"}},"title":"{{data:/destination/name}}, {{data:/dates/start_date}} – {{data:/dates/end_date}}","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

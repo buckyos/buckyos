@@ -1,0 +1,85 @@
+{
+  "manifest_version": 7,
+  "purpose": "aiws",
+  "host_api": {},
+  "controls": [],
+  "workspace_templates": [
+    {
+      "category": "workspace",
+      "data": {
+        "bindings": [
+          {
+            "from": "/members",
+            "group": "companions",
+            "to": "group"
+          },
+          {
+            "fields": {
+              "address": "/address",
+              "category": {
+                "const": "lodging"
+              },
+              "lat": "/geo/lat",
+              "lon": "/geo/lon",
+              "title": "/name"
+            },
+            "from": "/lodging",
+            "table": "places",
+            "to": "table"
+          },
+          {
+            "fields": {
+              "kind": "/kind",
+              "text": "/text",
+              "who": "/member"
+            },
+            "from": "/notes",
+            "table": "tips",
+            "to": "table"
+          }
+        ],
+        "schema": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
+        "wizard": {
+          "steps": [
+            {
+              "fields": [
+                "/destination",
+                "/dates"
+              ],
+              "title": "Where and when"
+            },
+            {
+              "description": "People with a BuckyOS account join the companions group; the others are only listed.",
+              "fields": [
+                "/members"
+              ],
+              "title": "Who goes"
+            },
+            {
+              "description": "Diets, mobility and anything else the plans should keep in mind.",
+              "fields": [
+                "/notes"
+              ],
+              "title": "Team tips"
+            },
+            {
+              "fields": [
+                "/lodging"
+              ],
+              "title": "Where we stay"
+            }
+          ]
+        }
+      },
+      "description": "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), and one photo folder per place. The people who go can read and edit all of it; on a photo folder they add photos and remove only their own.",
+      "digest": "sha256:4989fe91ae0d9be7d252fe7ee4b80287a22235ced59728afccdee5ad97262e61",
+      "id": "team-trip",
+      "requires": {
+        "controls": [],
+        "host_api": {}
+      },
+      "snapshot": "templates/team-trip/snapshot.json",
+      "title": "Team trip"
+    }
+  ]
+}

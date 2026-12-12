@@ -74,6 +74,7 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 | 引用绑定 | `bind_ref` / `unlink` | ✅ sidecar merge、同名冲突 `conflicts[]`、unlink 只解引用 |
 | 上传 | `probe` + tus 续传 + `commit_file` | ✅ 内嵌最小 tus(N1 采纳内嵌方案);probe/秒传基于 filedb `content_index` 缓存表 |
 | 元数据 | `get_meta` / `set_meta`(user ns) | ✅ 锚定 `live:n_<id>` + `obj:sha256:*`;写 meta 触发惰性锚定 |
+| 评分 | `rating.set` / `rating.get`(实现扩展) | ✅ 每个评分人一条 0–5,存 `meta_records` 的 `rating` ns(key = 评分人);锚点是文件内容:不超过 32 MiB 的是 cyfile 的 `content`(`mix256:…`,本地文件按整文件 SHA-256 算出,与缩略图共用缓存),更大的本地文件 `obj:sha256:…`;用户只写自己的,服务(Admin)代写必须带 `rater`;见 `design/nfs_server/评分 Rating.md` |
 | 视图 | `open_view` + 通用 `list(view_ref)` | ✅ 只读;base/patch overlay 合并已实现;内容经 debug API / filedb 灌入(v1 无 AI 生成器);内置 `view://recent` 现场计算调用者 home 里最新的 50 个文件(`src/recent.rs`) |
 | 集合 | `create_collection` / `open_collection` / `collection_patch` + 通用 `list` | ✅ add_ref/remove_entry/move_entries/create_group/rename_group;成员只存 Ref,`canonical_path` 读取时批量补全 |
 | 搜索 | `search` | ✅ name mode;响应结构完整(`match_source`/`explain`/`sources[]`);先序遍历 + 路径游标 |
@@ -87,7 +88,7 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 
 | 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录:系统符号链接 + 系统 SMB 客户端(Linux 内核 CIFS 已在真机验证;macOS、Windows 未验证);局域网扫描、列共享;见 `product/bucky_file/nfs_server.md` §15 |
 
-`hello` 广告的 features:`view` `collection` `reference-binding` `watch.sse` `search.name` `acl` `share` `mount`,
+`hello` 广告的 features:`view` `collection` `reference-binding` `watch.sse` `search.name` `acl` `share` `mount` `rating`,
 找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)与
 `archive`(能打开的压缩包格式,见「压缩包浏览」)。
 不广告(未实现):`frozen-subtree` `search.semantic` `get_tree` `publish_dir`。

@@ -52,6 +52,15 @@ pub fn parse_entry_methods(v: &Value) -> WsResult<u8> {
     Ok(bits)
 }
 
+fn member_request_prefix(did: &str) -> String {
+    format!("member:{did}:")
+}
+
+/// The registration request id of a new member invitation for `did`.
+pub fn member_request_id(did: &str) -> String {
+    format!("{}{}", member_request_prefix(did), random_id(""))
+}
+
 /// `<workspace_id>~se_…` → (workspace id, entry id within it).
 pub fn split_entry_id(entry_id: &str) -> Option<(&str, &str)> {
     let (ws, local) = entry_id.split_once(ENTRY_SEPARATOR)?;
@@ -319,6 +328,32 @@ impl Workspace {
             .as_str()
             .ok_or_else(unavailable)?;
         Ok((id.to_owned(), secret, None))
+    }
+
+    /// `share.member_invite` (组里的 DID 直接登录 §3): the first group naming `did` itself as a member (not through a
+    /// contact or system group) that has capabilities and holds neither `manage` nor `run`.
+    pub fn member_invite_group(&self, did: &str) -> WsResult<Option<String>> {
+        let acl = self.acl_data()?;
+        Ok(acl.members.iter().filter(|m| m.member == did).map(|m| m.group_id.clone()).find(|g| {
+            let caps = acl.allowed_anywhere(&format!("@{g}"));
+            acl.groups.contains_key(g) && !caps.is_empty() && !caps.has(Cap::Manage) && !caps.has(Cap::Run)
+        }))
+    }
+
+    /// The share URL of a member invitation `creator` registered for `did` into `group` that it can still accept: active,
+    /// and not revoked for it by a removal from the group.
+    pub fn member_invite_url(&self, creator: &str, did: &str, group: &str) -> WsResult<Option<String>> {
+        self.local
+            .query_row(
+                "SELECT r.share_url FROM registered_entries r JOIN share_entries e ON e.entry_id=r.entry_id \
+                 WHERE r.creator=?1 AND substr(r.request_id,1,length(?2))=?2 AND r.share_url IS NOT NULL AND e.group_id=?3 AND e.state='active' \
+                 AND NOT EXISTS(SELECT 1 FROM entry_acceptances a WHERE a.entry_id=r.entry_id AND a.member=?4 AND a.committed=-1) \
+                 ORDER BY e.created_at DESC, e.entry_id DESC LIMIT 1",
+                params![creator, member_request_prefix(did), group, did],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
     }
 
     pub fn save_share_url(&self, local: &str, url: &str) -> WsResult<()> {

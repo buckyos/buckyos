@@ -4,7 +4,6 @@ description: Add a website to the owner's reading sources — a program that fet
 requires: a work session on the Agent's private runtime in the reading workspace, started by the owner's conversation (it sets up or revises the maintaining goal); read_write Agent permission (a read-only Agent cannot write the owner's Spider library); the ext-core extension package (agent-browser, chromium) to look at pages and for sources that need the browser
 commands: site, agent-browser
 scope: work
-baseline: extended
 ---
 #### What you work on
 

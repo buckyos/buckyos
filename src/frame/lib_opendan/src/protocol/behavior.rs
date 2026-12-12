@@ -230,9 +230,6 @@ pub const MAX_CMD_SKILLS: usize = 8;
 pub struct CmdSkill {
     pub name: String,
     pub text: String,
-    /// Commands the manual relies on that the session's runtime was found without when the session froze.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missing_commands: Vec<String>,
 }
 
 /// Kind of a skill: a manual a work or UI session is given (`cmd_skills/`), a method a plan reads (`plan_skills/`), or
@@ -380,17 +377,14 @@ pub struct SkillMeta {
     /// An installed skill: the package it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<SkillInstallRecord>,
-    /// The environment it works in (front matter `baseline`): a session
-    /// whose session-runtime declares less does not take it.
-    #[serde(default = "standard_baseline")]
-    pub baseline: buckyos_api::RuntimeBaseline,
     /// Platforms it works on (front matter `platforms`, comma separated:
-    /// `linux`, `macos`, `windows`); empty: all.
+    /// `linux`, `macos`, `windows`); empty: all. The only thing a session
+    /// matches a manual against: a session whose runtime is on another
+    /// platform does not take it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub platforms: Vec<String>,
-    /// Commands the manual relies on (front matter `commands`, comma separated). A skill without them still works in
-    /// part, and is never refused for them: they are for telling the owner what is missing and which extension package
-    /// would bring it.
+    /// Commands the manual relies on (front matter `commands`, comma separated). Never checked: they tell the owner
+    /// which extension package each one comes from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
     /// Bytes of the manual's body: what a session that takes it carries in its prompt.
@@ -415,10 +409,6 @@ fn yes() -> bool {
     true
 }
 
-fn standard_baseline() -> buckyos_api::RuntimeBaseline {
-    buckyos_api::RuntimeBaseline::Standard
-}
-
 impl Default for SkillMeta {
     fn default() -> Self {
         Self {
@@ -429,7 +419,6 @@ impl Default for SkillMeta {
             requires: String::new(),
             origin: String::new(),
             install: None,
-            baseline: standard_baseline(),
             platforms: Vec::new(),
             commands: Vec::new(),
             size: 0,
@@ -446,21 +435,11 @@ impl Default for SkillMeta {
 pub const SKILL_PLATFORMS: &[&str] = &["linux", "macos", "windows"];
 
 impl SkillMeta {
-    /// Why this skill does not work on a runtime of `baseline` and
-    /// `platform` (`None`: it does). `platform` empty: unknown, not checked.
-    pub fn unmet_on(&self, baseline: buckyos_api::RuntimeBaseline, platform: &str) -> Option<String> {
-        if !baseline.meets(self.baseline) {
-            return Some(format!(
-                "needs an {} environment; the session-runtime is {}",
-                self.baseline.as_str(),
-                baseline.as_str()
-            ));
-        }
+    /// Why this skill does not work on a runtime of `platform` (`None`: it
+    /// does). `platform` empty: unknown, not checked.
+    pub fn unmet_on(&self, platform: &str) -> Option<String> {
         if !platform.is_empty() && !self.platforms.is_empty() && !self.platforms.iter().any(|p| p == platform) {
-            return Some(format!(
-                "runs on {}; the session-runtime is {platform}",
-                self.platforms.join(", ")
-            ));
+            return Some(format!("runs on {}", self.platforms.join(", ")));
         }
         None
     }
@@ -499,7 +478,7 @@ pub fn skill_scope(fields: &BTreeMap<String, String>) -> std::result::Result<Ski
 
 /// What the front matter of a manual of `kind` must hold: fixed words only, and what only a work skill may declare.
 pub fn check_front_matter(kind: SkillKind, fields: &BTreeMap<String, String>) -> std::result::Result<(), String> {
-    skill_requirements(fields)?;
+    skill_platforms(fields)?;
     skill_scope(fields)?;
     if kind != SkillKind::Work {
         for key in ["scope", "commands"] {
@@ -511,30 +490,28 @@ pub fn check_front_matter(kind: SkillKind, fields: &BTreeMap<String, String>) ->
     Ok(())
 }
 
-/// The `baseline` and `platforms` of a skill's front matter; an error names
-/// the value that is not one of the fixed words.
-pub fn skill_requirements(
-    fields: &BTreeMap<String, String>,
-) -> std::result::Result<(buckyos_api::RuntimeBaseline, Vec<String>), String> {
-    let baseline = match fields.get("baseline").map(|s| s.trim()) {
-        None | Some("") | Some("standard") => buckyos_api::RuntimeBaseline::Standard,
-        Some("extended") => buckyos_api::RuntimeBaseline::Extended,
-        Some(other) => return Err(format!("baseline `{other}` is not standard | extended")),
-    };
-    let mut platforms = Vec::new();
+/// The `platforms` of a skill's front matter as they are written: a value
+/// that is not a platform name matches no platform.
+fn platforms_of(fields: &BTreeMap<String, String>) -> Vec<String> {
+    let mut platforms: Vec<String> = Vec::new();
     for p in fields.get("platforms").map(String::as_str).unwrap_or_default().split(',') {
         let p = p.trim();
-        if p.is_empty() {
-            continue;
-        }
-        if !SKILL_PLATFORMS.contains(&p) {
-            return Err(format!("platform `{p}` is not one of {}", SKILL_PLATFORMS.join(", ")));
-        }
-        if !platforms.iter().any(|x| x == p) {
+        if !p.is_empty() && !platforms.iter().any(|x| x == p) {
             platforms.push(p.to_string());
         }
     }
-    Ok((baseline, platforms))
+    platforms
+}
+
+/// The `platforms` of a skill's front matter; an error names the value that
+/// is not one of [`SKILL_PLATFORMS`]. A `baseline` of earlier manuals is
+/// read and ignored.
+pub fn skill_platforms(fields: &BTreeMap<String, String>) -> std::result::Result<Vec<String>, String> {
+    let platforms = platforms_of(fields);
+    if let Some(p) = platforms.iter().find(|p| !SKILL_PLATFORMS.contains(&p.as_str())) {
+        return Err(format!("platform `{p}` is not one of {}", SKILL_PLATFORMS.join(", ")));
+    }
+    Ok(platforms)
 }
 
 /// Where an installed skill came from (`.meta/skills.json`).
@@ -601,12 +578,6 @@ pub fn split_front_matter(text: &str) -> (BTreeMap<String, String>, &str) {
 /// The metadata of the manual `text` of skill `name`.
 pub fn skill_meta(kind: SkillKind, name: &str, text: &str) -> SkillMeta {
     let (fields, _) = split_front_matter(text);
-    // A value that is not one of the fixed words never widens where the
-    // skill applies: it counts as extended (installation refuses it).
-    let (baseline, platforms) = skill_requirements(&fields).unwrap_or_else(|e| {
-        log::warn!("skill {name}: {e}; taken as baseline extended");
-        (buckyos_api::RuntimeBaseline::Extended, Vec::new())
-    });
     let body = split_front_matter(text).1;
     SkillMeta {
         kind,
@@ -615,8 +586,7 @@ pub fn skill_meta(kind: SkillKind, name: &str, text: &str) -> SkillMeta {
         size: body.len() as u64,
         description: fields.get("description").cloned().unwrap_or_default(),
         requires: fields.get("requires").cloned().unwrap_or_default(),
-        baseline,
-        platforms,
+        platforms: platforms_of(&fields),
         commands: skill_commands_of(&fields),
         ..Default::default()
     }
@@ -894,8 +864,8 @@ pub struct FrozenPrompt {
     /// frozen once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cmd_skills: Vec<CmdSkill>,
-    /// cmd_skills named for the session that its session-runtime does not
-    /// meet (baseline, platform): not frozen, reported with the reason.
+    /// cmd_skills named for the session whose `platforms` do not include its
+    /// session-runtime's: not frozen; a work that names one is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable_cmd_skills: Vec<UnavailableCmdSkill>,
     /// A plan's candidates: manuals its creator suggests for the Todos. Shown in its first input, never frozen into

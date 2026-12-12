@@ -1,0 +1,366 @@
+/* The official map control (官网京都故事 TODO T18–T20): the places of standard place tables (`buckyos.place@1`;
+ * schemas/standard-tables.md) as pins on a slippy map of raster tiles (OpenStreetMap's by default), a day's places joined
+ * in their order, and links that hand a place or a day's route to a navigation app. What every reader shares: the
+ * catalogue entry and the self-description an Agent reads, the Web Mercator arithmetic, the tile addresses, the grouping
+ * of places into days and the navigation links (one small function per provider). The Desktop draws and drives it. */
+
+import type { ControlDescriptor } from './catalog.ts'
+import type { Template } from './projection.ts'
+
+export const MAP_KIND = 'map'
+/** The place tables a map shows (a list binding). */
+export const PLACES_BINDING = 'places'
+export const PLACE_SCHEMA_ID = 'buckyos.place@1'
+export const PLACE_CATEGORIES = ['sight', 'food', 'lodging', 'transport', 'shop', 'other'] as const
+
+// ---- tiles (OpenStreetMap Tile Usage Policy: this address, the attribution always shown, no prefetching)
+
+export const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+export const OSM_ATTRIBUTION = '© OpenStreetMap contributors'
+export const OSM_COPYRIGHT_URL = 'https://www.openstreetmap.org/copyright'
+export const TILE_SIZE = 256
+export const MIN_ZOOM = 1
+export const MAX_ZOOM = 19
+
+/** A tile address template: https, `{z}`, `{x}` and `{y}`, at most 512 characters, no spaces. */
+export function isTileTemplate(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 512 && value.startsWith('https://') && !/\s/.test(value)
+    && value.includes('{z}') && value.includes('{x}') && value.includes('{y}')
+}
+
+/** The template a map's `config.tile_url` names, else OpenStreetMap's. */
+export function tileTemplate(configured: unknown): string {
+  return isTileTemplate(configured) ? configured : OSM_TILE_URL
+}
+
+export function tileUrl(template: string, z: number, x: number, y: number): string {
+  return template.replaceAll('{z}', String(z)).replaceAll('{x}', String(x)).replaceAll('{y}', String(y))
+}
+
+// ---- Web Mercator (EPSG:3857): world pixels at a zoom, 256 px tiles
+
+export interface LatLon { lat: number; lon: number }
+export interface Point { x: number; y: number }
+export interface Size { w: number; h: number }
+/** What a map shows: its centre and a zoom (fractional while pinching). */
+export interface Camera { lat: number; lon: number; zoom: number }
+
+const MAX_LAT = 85.05112878
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+export const worldSize = (zoom: number) => TILE_SIZE * 2 ** zoom
+
+export function toWorld(lat: number, lon: number, zoom: number): Point {
+  const s = worldSize(zoom)
+  const sin = Math.sin((clamp(lat, -MAX_LAT, MAX_LAT) * Math.PI) / 180)
+  return { x: ((lon + 180) / 360) * s, y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * s }
+}
+
+export function fromWorld(x: number, y: number, zoom: number): LatLon {
+  const s = worldSize(zoom)
+  const n = Math.PI - (2 * Math.PI * clamp(y, 0, s)) / s
+  return { lat: (180 / Math.PI) * Math.atan(Math.sinh(n)), lon: ((((x / s) * 360) % 360) + 360) % 360 - 180 }
+}
+
+/** Where a place is drawn in a map of `size` (pixels from its top-left). */
+export function screenPoint(cam: Camera, size: Size, lat: number, lon: number): Point {
+  const c = toWorld(cam.lat, cam.lon, cam.zoom)
+  const p = toWorld(lat, lon, cam.zoom)
+  let dx = p.x - c.x
+  const s = worldSize(cam.zoom)
+  // the nearer copy of the world (a place across the antimeridian)
+  if (dx > s / 2) dx -= s
+  else if (dx < -s / 2) dx += s
+  return { x: dx + size.w / 2, y: p.y - c.y + size.h / 2 }
+}
+
+/** The place under a point of the map. */
+export function pointAt(cam: Camera, size: Size, x: number, y: number): LatLon {
+  const c = toWorld(cam.lat, cam.lon, cam.zoom)
+  return fromWorld(c.x + x - size.w / 2, c.y + y - size.h / 2, cam.zoom)
+}
+
+/** The map dragged by (dx, dy) screen pixels. */
+export function panCamera(cam: Camera, dx: number, dy: number): Camera {
+  const c = toWorld(cam.lat, cam.lon, cam.zoom)
+  const at = fromWorld(c.x - dx, c.y - dy, cam.zoom)
+  return { ...at, zoom: cam.zoom }
+}
+
+/** Another zoom, the place under `anchor` (default: the centre) staying where it is. */
+export function zoomCamera(cam: Camera, size: Size, zoom: number, anchor?: Point): Camera {
+  const z = clamp(zoom, MIN_ZOOM, MAX_ZOOM)
+  if (!anchor) return { ...cam, zoom: z }
+  const under = pointAt(cam, size, anchor.x, anchor.y)
+  const p = toWorld(under.lat, under.lon, z)
+  const centre = fromWorld(p.x - (anchor.x - size.w / 2), p.y - (anchor.y - size.h / 2), z)
+  return { ...centre, zoom: z }
+}
+
+/** The world when there is nothing to show. */
+export const WORLD_CAMERA: Camera = { lat: 20, lon: 0, zoom: 2 }
+
+/** The camera showing every point with `padding` around them (one point: at `single` zoom). */
+export function fitCamera(points: readonly LatLon[], size: Size, opts: { padding?: number; maxZoom?: number; single?: number } = {}): Camera {
+  if (points.length === 0) return { ...WORLD_CAMERA }
+  const padding = opts.padding ?? 48
+  const maxZoom = opts.maxZoom ?? 17
+  if (points.length === 1) return { lat: points[0].lat, lon: points[0].lon, zoom: Math.min(maxZoom, opts.single ?? 15) }
+  const world = points.map((p) => toWorld(p.lat, p.lon, 0))
+  const xs = world.map((p) => p.x), ys = world.map((p) => p.y)
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+  const w = Math.max(1, size.w - 2 * padding), h = Math.max(1, size.h - 2 * padding)
+  const zx = maxX > minX ? Math.log2(w / (maxX - minX)) : maxZoom
+  const zy = maxY > minY ? Math.log2(h / (maxY - minY)) : maxZoom
+  const zoom = clamp(Math.floor(Math.min(zx, zy, maxZoom) * 4) / 4, MIN_ZOOM, MAX_ZOOM)
+  const centre = fromWorld((minX + maxX) / 2, (minY + maxY) / 2, 0)
+  return { ...centre, zoom }
+}
+
+export interface TileSpot { key: string; z: number; x: number; y: number; left: number; top: number; size: number }
+
+/** The tiles that cover the map now, and where each is drawn: whole zoom levels (the nearest one, scaled), only what is
+ * visible — no border of tiles fetched ahead. */
+export function visibleTiles(cam: Camera, size: Size): TileSpot[] {
+  const z = clamp(Math.round(cam.zoom), 0, MAX_ZOOM)
+  const scale = 2 ** (cam.zoom - z)
+  const tile = TILE_SIZE * scale
+  const c = toWorld(cam.lat, cam.lon, z)
+  // the map's top-left in world pixels of level z
+  const x0 = c.x - size.w / 2 / scale, y0 = c.y - size.h / 2 / scale
+  const n = 2 ** z
+  const out: TileSpot[] = []
+  const first = { x: Math.floor(x0 / TILE_SIZE), y: Math.max(0, Math.floor(y0 / TILE_SIZE)) }
+  const last = { x: Math.floor((x0 + size.w / scale - 1e-6) / TILE_SIZE), y: Math.min(n - 1, Math.floor((y0 + size.h / scale - 1e-6) / TILE_SIZE)) }
+  for (let ty = first.y; ty <= last.y; ty++) {
+    for (let tx = first.x; tx <= last.x; tx++) {
+      const wrapped = ((tx % n) + n) % n
+      out.push({ key: `${z}/${tx}/${ty}`, z, x: wrapped, y: ty, left: (tx * TILE_SIZE - x0) * scale, top: (ty * TILE_SIZE - y0) * scale, size: tile })
+    }
+  }
+  return out
+}
+
+// ---- places, by day and order
+
+export interface PlaceItem {
+  id: string
+  title: string
+  address: string | null
+  lat: number | null
+  lon: number | null
+  category: string | null
+  day: number | null
+  date: string | null
+  order: string | null
+  note: string | null
+  url: string | null
+}
+
+const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null)
+const coord = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max ? v : null)
+
+/** A place record's values as the map reads them (out-of-range values count as absent). */
+export function placeItem(recordId: string, values: Record<string, unknown>): PlaceItem {
+  const day = typeof values.day === 'number' && Number.isInteger(values.day) && values.day >= 1 ? values.day : null
+  const url = str(values.url)
+  return {
+    id: recordId, title: str(values.title) ?? '', address: str(values.address), lat: coord(values.lat, 90), lon: coord(values.lon, 180),
+    category: str(values.category), day, date: str(values.date), order: str(values.order), note: str(values.note),
+    url: url && /^https?:\/\//.test(url) ? url : null,
+  }
+}
+
+export const located = (p: PlaceItem): p is PlaceItem & { lat: number; lon: number } => p.lat !== null && p.lon !== null
+
+/** Which day a place belongs to: `day:<n>`, else `date:<YYYY-MM-DD>`, else `''` (not planned). */
+export function dayKey(p: PlaceItem): string {
+  return p.day !== null ? `day:${p.day}` : p.date ? `date:${p.date}` : ''
+}
+
+/** In their order: order keys first (as text, as the core compares them), then the rest by name. */
+export function byOrder(a: PlaceItem, b: PlaceItem): number {
+  if (a.order !== null && b.order !== null && a.order !== b.order) return a.order < b.order ? -1 : 1
+  if ((a.order === null) !== (b.order === null)) return a.order === null ? 1 : -1
+  return a.title.localeCompare(b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+}
+
+export interface DayGroup<T extends PlaceItem = PlaceItem> { key: string; day: number | null; date: string | null; places: T[] }
+
+/** The places by day — day 1, 2, … then dated ones by date, then those not planned — each day in its order. */
+export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T>[] {
+  const groups = new Map<string, DayGroup<T>>()
+  for (const p of places) {
+    const key = dayKey(p)
+    let g = groups.get(key)
+    if (!g) { g = { key, day: p.day, date: p.day === null ? p.date : null, places: [] }; groups.set(key, g) }
+    if (g.date === null && p.date) g.date = p.date
+    g.places.push(p)
+  }
+  const rank = (g: DayGroup<T>) => (g.day !== null ? 0 : g.key ? 1 : 2)
+  return [...groups.values()]
+    .map((g) => ({ ...g, places: g.places.sort(byOrder) }))
+    .sort((a, b) => rank(a) - rank(b) || (a.day ?? 0) - (b.day ?? 0) || (a.date ?? '').localeCompare(b.date ?? ''))
+}
+
+// ---- navigation: a place, or a day in order, handed to a maps app (one small function per provider)
+
+export type TravelMode = 'driving' | 'walking' | 'bicycling' | 'transit'
+export const TRAVEL_MODES: readonly TravelMode[] = ['driving', 'walking', 'bicycling', 'transit']
+/** Where the link opens: a phone's browser or maps app, else a computer's browser. */
+export type NavPlatform = 'mobile' | 'desktop'
+
+export interface NavStop { lat?: number | null; lon?: number | null; address?: string | null; title?: string | null }
+
+/** One link of a route: from a stop (`origin`; absent: where the device is) through `waypoints` to `destination`. */
+export interface NavLegStops { origin?: NavStop; waypoints: NavStop[]; destination: NavStop }
+
+export interface NavigationProvider {
+  id: string
+  title: string
+  /** Intermediate stops one link may carry where it opens. */
+  maxWaypoints(platform: NavPlatform): number
+  /** The longest link it takes (characters). */
+  maxUrlLength: number
+  url(leg: NavLegStops, opts: { mode?: TravelMode }): string
+}
+
+/** How a stop is named in a link: its coordinates (what the map shows), else its address, else its name. */
+export function stopText(stop: NavStop): string {
+  if (typeof stop.lat === 'number' && typeof stop.lon === 'number') return `${+stop.lat.toFixed(6)},${+stop.lon.toFixed(6)}`
+  return (stop.address ?? '').trim() || (stop.title ?? '').trim()
+}
+
+/** Google Maps URLs, the directions action (https://developers.google.com/maps/documentation/urls/get-started):
+ * `origin` omitted starts where the device is; waypoints are separated by `|`; "up to three waypoints supported on
+ * mobile browsers, and a maximum of nine waypoints supported otherwise"; "URLs have a 2,048 character limit". */
+export const GOOGLE_MAPS: NavigationProvider = {
+  id: 'google',
+  title: 'Google Maps',
+  maxWaypoints: (platform) => (platform === 'mobile' ? 3 : 9),
+  maxUrlLength: 2048,
+  url(leg, opts) {
+    const q = new URLSearchParams({ api: '1' })
+    if (leg.origin) q.set('origin', stopText(leg.origin))
+    q.set('destination', stopText(leg.destination))
+    if (leg.waypoints.length) q.set('waypoints', leg.waypoints.map(stopText).join('|'))
+    if (opts.mode) q.set('travelmode', opts.mode)
+    return `https://www.google.com/maps/dir/?${q.toString()}`
+  },
+}
+
+export const NAVIGATION_PROVIDERS: Record<string, NavigationProvider> = { google: GOOGLE_MAPS }
+export const DEFAULT_NAVIGATION = 'google'
+
+export const navigationProvider = (id?: string | null) => NAVIGATION_PROVIDERS[id ?? ''] ?? NAVIGATION_PROVIDERS[DEFAULT_NAVIGATION]
+
+/** A link of a route and the stops it covers: `from` the stop it starts at (null: where the device is), `to` the last
+ * (indices into the stops). */
+export interface NavLeg { url: string; from: number | null; to: number }
+
+/** Links that go through `stops` in order. A route longer than one link carries (its waypoints, its length) is cut into
+ * consecutive links, each starting where the previous ended. The first starts where the device is (`fromHere`, the
+ * default) or at the first stop. Stops without a name, an address or coordinates are left out. */
+export function navigationLegs(stops: readonly NavStop[], opts: { platform: NavPlatform; provider?: string | null; mode?: TravelMode; fromHere?: boolean }): NavLeg[] {
+  const provider = navigationProvider(opts.provider)
+  const usable = stops.map((s, i) => ({ s, i })).filter((x) => stopText(x.s) !== '')
+  if (usable.length === 0) return []
+  const per = Math.max(1, provider.maxWaypoints(opts.platform))
+  const legs: NavLeg[] = []
+  let at = opts.fromHere === false && usable.length > 1 ? 0 : -1
+  while (at < usable.length - 1) {
+    const origin = at >= 0 ? usable[at] : null
+    const link = (n: number) => {
+      const end = Math.min(usable.length - 1, at + n + 1)
+      const url = provider.url({ ...(origin ? { origin: origin.s } : {}), waypoints: usable.slice(at + 1, end).map((x) => x.s), destination: usable[end].s }, { mode: opts.mode })
+      return { url, end }
+    }
+    let n = per
+    let next = link(n)
+    while (n > 0 && next.url.length > provider.maxUrlLength) next = link(--n)
+    legs.push({ url: next.url, from: origin ? origin.i : null, to: usable[next.end].i })
+    at = next.end
+  }
+  return legs
+}
+
+/** "Navigate here": from where the device is to one place. */
+export function navigateHere(stop: NavStop, opts: { provider?: string | null; mode?: TravelMode } = {}): string | null {
+  return stopText(stop) ? navigationProvider(opts.provider).url({ waypoints: [], destination: stop }, { mode: opts.mode }) : null
+}
+
+// ---- the template a pin is projected with (shape + label; Q1) — part of the public contract (contracts.ts)
+
+/** A map pin: a drop whose tip is the place, with its number in the day. */
+const PIN_SVG = { viewBox: '0 0 28 36', body: '<path d="M14 35C14 35 2 21.6 2 13.5a12 12 0 0 1 24 0C26 21.6 14 35 14 35z" style="fill:var(--aiws-shape-fill);stroke:var(--aiws-shape-stroke);stroke-width:2"/>' }
+
+export const PIN_TEMPLATE: Template = {
+  nodes: [
+    { id: 'pin', view: 'shape', role: 'body', config: { shape: 'svg', svg: PIN_SVG, fill: '{{item.color}}', stroke: '{{item.stroke}}' } },
+    { id: 'num', view: 'label', role: 'body', box: { x: 2, y: 4, w: 24, h: 19 }, config: { value: '{{item.number}}', font_size: 12, font_color: '#ffffff', weight: 'bold', align: 'center', valign: 'middle' } },
+  ],
+}
+/** The pin's box around the place (its tip at the bottom centre). */
+export const PIN_SIZE = { w: 28, h: 36 }
+
+const MAP_AGENT = `# map — the map control
+
+A \`buckyos.container\` with \`kind: "map"\`. It shows the place tables (\`schema_id: "buckyos.place@1"\`) listed in
+\`bindings.places\` (a list, \`[{ "entity_id": … }, …]\`) as pins on an OpenStreetMap map: tapping a pin opens the place;
+a day's places are joined by a line in their order; a person can show one day, navigate to a place or go through a day's
+places in order in Google Maps. **The places are the table's records**: write the table, never Blocks.
+
+## The table (fields by id)
+
+| field | type | meaning |
+| --- | --- | --- |
+| \`title\` | text, required | the place's name |
+| \`address\` | text | street address |
+| \`lat\` / \`lon\` | number | WGS 84 decimal degrees (\`lat\` −90…90, \`lon\` −180…180). There is no geocoding service: **look the coordinates up yourself** (a web search, the place's page) and write both in one operation; a place without them is listed under the map, not pinned |
+| \`category\` | select | \`sight\`, \`food\`, \`lodging\`, \`transport\`, \`shop\`, \`other\` |
+| \`day\` | number | the trip day it belongs to: 1, 2, … |
+| \`date\` | date | the day's date (\`YYYY-MM-DD\`), when known |
+| \`order\` | text | an order key (base-36 fractional index, as \`order_key\`): the visiting order within its day |
+| \`note\` | text | |
+| \`url\` | text | an http(s) link (the place's site, a booking page) |
+| \`ext\` | json object | anything else; kept as it is |
+
+An event (\`buckyos.calendar@1\`) or a booking that takes place at a place names it in \`ext.place\`:
+\`{ "entity_id": "<place table>", "record_id": "<place>" }\`.
+
+## The control
+
+\`payload: { kind: "map", layout: { mode: "data" }, title?, bindings: { places: [{ entity_id }, …] }, config? }\` with a numeric
+placement. \`config\`: \`day\` (the day shown first; absent: all days), \`lines\` (join a day's places, default true),
+\`travel_mode\` (\`driving\` | \`walking\` | \`bicycling\` | \`transit\`; absent: the maps app chooses), \`tile_url\` (another
+raster tile address, \`https://…/{z}/{x}/{y}.png\`; absent: OpenStreetMap's), \`tile_attribution\` (its credit, shown next to
+"© OpenStreetMap contributors", which is always shown).
+
+## Place one
+
+\`buckyos aiws place map --workspace <ws> --surface <canvas> [--bind "places=<t1>,<t2>"]\` runs the control's on_bind: no
+place table → one is created on the canvas, otherwise every place table of the workspace is shown unless you give the list.
+
+## By hand (doc.commit)
+
+Only when the command is not at hand: the control and its places in one Commit (the table as \`buckyos aiws\` creates a
+standard table, every field above in its type).
+
+\`\`\`json
+{ "op": "entity.create", "entity_id": "map1", "type_id": "buckyos.container", "parent_id": "<surface>", "order_key": "d",
+  "placement": { "x": 40, "y": 40, "w": 720, "h": 520 }, "payload": { "kind": "map", "layout": { "mode": "data" }, "bindings": { "places": [{ "entity_id": "<place table>" }] } } }
+{ "op": "table.insert_records", "source_id": "<place table>", "records": [
+  { "record_id": "p1", "values": { "title": "Fushimi Inari Taisha", "lat": 34.9671, "lon": 135.7727, "category": "sight", "day": 3, "order": "i" } },
+  { "record_id": "p2", "values": { "title": "Nishiki Market", "lat": 35.005, "lon": 135.7649, "category": "food", "day": 3, "order": "r" } }] }
+\`\`\`
+
+The placement is numbers (never \`"auto"\`): a data control is sized like a Block.
+`
+
+export const MAP_CONTROL: ControlDescriptor = {
+  kind: MAP_KIND,
+  title: 'Map',
+  summary: 'A map of the places in place tables: pins, a day at a time, each day joined in its order, with navigation to a place or through a day.',
+  when: 'To show places of a place table (buckyos.place@1) on a canvas: a trip, visits, a delivery round, venues.',
+  formats: [],
+  agent: MAP_AGENT,
+}

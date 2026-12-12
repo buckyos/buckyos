@@ -61,7 +61,7 @@ workspace     : 任意可用 runtime 上的目录，与以上独立（现有）
 - **M2 chat 的 runtime 知识只有两行**：私有（含 baseline / platform）与 owner 默认（id、os、是否可用、ComputerUse 档位）。不列其它 runtime；要看全表的事交给 plan。R-W3。
 - **M3 analyze_intent 只做二选一**：不写 `--runtime`（= 私有）或用户明确要求时 `--runtime <owner 默认>`；用户点名别的机器、或任务需要多台，建 `--class plan_simple` 让 plan 去选。R-W4。
 - **M4 多 runtime 访问只属于私有 default 的 session**：`agent-session run --runtime <id|workspace> -- <cmd>`（新，走宿主侧 R-U3 的 `runtime_exec`）与现有 `agent-session copy --from <session|workspace|id>:<path>`。单机 session 没有 `agent-session`，节点上不装 helper；它要的材料由创建者（plan / analyze_intent 所在的私有 session）事先放到位，或 workspace 就在那台机器上。R-W5。
-- **M5 cmd_skill 只声明适配平台与基线**（现有 `baseline` / `platforms`，不加字段）；冻结按 session default runtime 过滤（现有）。基线 = 一次装好的 ExtTools 包，全平台同一组命令（§3，R-S1）。
+- **M5 cmd_skill 只声明适配平台与基线**（现有 `baseline` / `platforms`，不加字段）；冻结按 session default runtime 过滤（现有）。基线 = 一次装好的 ExtTools 包，全平台同一组命令（§3，R-S1）。**（2026-12-10 `baseline` 的部分已被取代：cmd_skill 不再声明基线，冻结只按 `platforms` 过滤，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)。）**
 - **M6 plan 看全表并逐 Todo 填位置**：`<runtimes>` 块（R-U2 的表）+ workspace 列表进 plan_simple 首个输入；Todo 的 `--runtime` 缺省私有（即继承 plan 自己的），`--workspace` 缺省 `inherit`。R-W7。
 - **M7 用户给的绝对路径**：chat 里出现的 `/Users/...`、`C:\...` 一类路径，按 owner 默认 runtime 的设备解释为 `file://<device_id>/...`（D1），读取经 read 工具 / `agent-session copy --from <owner 默认>:<path>`；owner 默认 runtime 不可用或路径不存在时再试私有，并把实际解释写进回复。R-W8。
 - **目录约定**（2026-11-04 owner 列出，四条就够，不加字段）：
@@ -203,7 +203,7 @@ runtime 对 Agent 来说分三层，每层的写入方不同：
 
 **原则**（2026-11-04 owner 裁决）：cmd_skill 只声明**适配的平台与基线**，就是现有 front matter 的 `baseline: standard | extended` 与 `platforms`，不发明新字段。基线的本质是**简化 cmd 安装**：在一个 runtime 上装一次 ExtTools，就得到一打命令，而且全平台一致；官方 skill 按基线写手册，不逐个 skill 往 runtime 上装命令。
 
-**2026-11-09 裁决 28（owner，讨论后）：skill 不能带二进制，只是纯文本；这是分发的安全边界。带 bin 的 skill 更接近一个 ext tool 包（包里顺手带了 skill）。** 命令因此只来自两层：`standard` 与扩展包。下表的第三层取消，R-U1 的 `skill` 级、R-U4、R-U9、R-M2、R-M5 随之取消；已经实现的部分（skills S18–S20 里的 cmd 安装，runtime 侧的 `skill_runtime`、`usage.skill_commands`、Session PATH 的 `tools/<skill>/bin` 层）要拆，见 R17 和 skills TODO §0。§7.2 已确认：安装脚本也不保留，安装 skill 就是确定性的复制；skill 包依赖扩展包，两者各发各的 pikg。skill 与 runtime 只剩一处关系：冻结时按 Session runtime 的 `baseline / platforms` 过滤手册。
+**2026-11-09 裁决 28（owner，讨论后）：skill 不能带二进制，只是纯文本；这是分发的安全边界。带 bin 的 skill 更接近一个 ext tool 包（包里顺手带了 skill）。** 命令因此只来自两层：`standard` 与扩展包。下表的第三层取消，R-U1 的 `skill` 级、R-U4、R-U9、R-M2、R-M5 随之取消；已经实现的部分（skills S18–S20 里的 cmd 安装，runtime 侧的 `skill_runtime`、`usage.skill_commands`、Session PATH 的 `tools/<skill>/bin` 层）要拆，见 R17 和 skills TODO §0。§7.2 已确认：安装脚本也不保留，安装 skill 就是确定性的复制；skill 包依赖扩展包，两者各发各的 pikg。skill 与 runtime 只剩一处关系：冻结时按 Session runtime 的 `baseline / platforms` 过滤手册。**（2026-12-10 已被取代：只剩 `platforms`，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)。）**
 
 命令来自三层（裁决 28 之后只剩前两层）：
 
@@ -221,7 +221,7 @@ runtime 对 Agent 来说分三层，每层的写入方不同：
 | R-S2 | 官方 skill 只用 `standard` / `extended` 清单里的命令，手册 `requires` 写具体命令、`platforms` 写适配平台；第三方 skill 自带 `install.toml` 脚本的路径保留为例外（§3.6.1 C），不是主路径 | ✅ 清单已固化（R-S3），官方手册补了 `commands`（扩展包 X5）。“第三方 skill 自带 `install.toml`”这个例外随裁决 28 取消（§7.2 推定 4） |
 | R-S3 | `extended` 清单机器可读（`EXTENDED_TOOLS`，对应 R-S1 的包内容），`check` 用它核验，plan 全表显示 | ✅ `baseline::EXTENDED_TOOLS`（与 `ext-core` 的 `ext-manifest.json` 单测绑定）、`check_baseline` 按声明选集合、`runtime_line` 的 `ext:` 段 |
 
-冻结规则**不变**：按 session default runtime 的 `baseline` / `platforms` 过滤（`unmet_on`），不满足的不注入并说明。`agent-session` 的特殊性（§0 第 2 点：只在私有 session 里使用）不靠 skill 字段表达：用到它的官方手册只有 `ui_core`（`scope: ui`，UI session 恒私有）与 `opendan_agent_dev`；它在 `STANDARD_TOOLS` 里且被布到 host 这件事怎么处理见待裁决 22。
+冻结规则**不变**：按 session default runtime 的 `baseline` / `platforms` 过滤（`unmet_on`），不满足的不注入并说明。**（2026-12-10 已被取代：只按 `platforms` 过滤，不满足的不注入也不在提示词里说明，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)。）**`agent-session` 的特殊性（§0 第 2 点：只在私有 session 里使用）不靠 skill 字段表达：用到它的官方手册只有 `ui_core`（`scope: ui`，UI session 恒私有）与 `opendan_agent_dev`；它在 `STANDARD_TOOLS` 里且被布到 host 这件事怎么处理见待裁决 22。
 
 安装记录永远写实际 runtime_id（§3.6.1 的 `pinned_runtime = null` 约定取消）；`pinned_runtime` 只对带自装命令的 skill 有意义。（2026-11-09：安装记录与 `pinned_runtime` 随裁决 28 取消。）
 
@@ -427,7 +427,7 @@ runtime 对 Agent 来说分三层，每层的写入方不同：
 
    ✅ 已裁决：`host` 只是实现 / 登记上的 id，保留。Agent 视角（提示词、手册、R-W3 的两行）只有两个名字：**你的私有 runtime** 与 **owner 的默认 runtime**（后面括注 id 与 os）；原生运行时两者同机时提示词说明“同一台机器，经不同身份”。
 5. ✅ 已裁决（随第 2 点澄清）：plan 恒私有，因为它靠 `agent-session todo` 工作；只读探索要在目标机上做时，是一个单机 Todo。
-6. ✅ 已裁决（2026-11-04）：**不加 `runs_on`**。cmd_skill 只声明适配平台与基线（现有 `baseline` / `platforms`）；官方 skill 按基线写，基线靠一次性安装 ExtTools 包满足、全平台同一组命令（§3，R-S1 – R-S3）。
+6. ✅ 已裁决（2026-11-04）：**不加 `runs_on`**。cmd_skill 只声明适配平台与基线（现有 `baseline` / `platforms`）；官方 skill 按基线写，基线靠一次性安装 ExtTools 包满足、全平台同一组命令（§3，R-S1 – R-S3）。**（2026-12-10 `baseline` 的部分已被取代：基线声明、按基线过滤和派发拒绝都已去掉，`platforms` 保留，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)。）**
 
 记录模型：
 
@@ -720,7 +720,7 @@ P0 / P1 各项的状态取自 §8.1，这次只抽查了入口是否还在（`ca
 
 ### 10.1 三条原则
 
-1. **skill 是纯文本**（裁决 28、§7.2 推定 4）。安装就是确定性的复制，不带命令，不跑脚本。带命令的东西是扩展包；skill 包依赖扩展包，两者各发各的 pikg。skill 与 runtime 只剩一处关系：冻结时按 Session runtime 的 `baseline / platforms` 过滤手册（M5）。
+1. **skill 是纯文本**（裁决 28、§7.2 推定 4）。安装就是确定性的复制，不带命令，不跑脚本。带命令的东西是扩展包；skill 包依赖扩展包，两者各发各的 pikg。skill 与 runtime 只剩一处关系：冻结时按 Session runtime 的 `baseline / platforms` 过滤手册（M5）。**（2026-12-10 已被取代：只剩 `platforms`，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)。）**
 2. **agent runtime 是一个 sandbox，自己声明能力和权限**（§7.2 推定 2）。要不同的权限就建不同的 runtime，不再按 Agent 加一层 grant。
 3. **一台 runtime 同时只给一个 Agent 用**（§7.2 推定 1）。今天是一对一；规划是可以分配给多个 Agent，但同时只有一个启用。
 

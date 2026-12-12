@@ -45,6 +45,9 @@ async function callSession<T>(method: string, params: Record<string, unknown> = 
   return callRpc<T>(method, params)
 }
 
+export const resolveIntent = (action: string) =>
+  callSession<{ app?: string, path?: string }>('invoke.resolve', { action })
+
 type Envelope = Record<string, unknown> & { status?: unknown }
 
 /** Accepts only the listed statuses; a `denied` envelope must carry a valid denial. */
@@ -84,7 +87,7 @@ export interface OAuthSource extends PublicOAuthSource {
   scopes?: string[]
 }
 
-export type LoginPurpose = 'login' | 'share' | 'user_invite'
+export type LoginPurpose = 'login' | 'share' | 'user_invite' | 'workspace'
 export const beginOAuthLogin = (sourceId: string, redirectUrl: string, purpose: LoginPurpose, inviteId?: string): RpcResult<DidBeginResult> =>
   enveloped(callPublic('auth.oauth.begin', {source_id: sourceId, redirect_url: redirectUrl, purpose, ...(inviteId ? {invite_id: inviteId} : {})}), ['redirect', 'denied'])
 
@@ -187,10 +190,11 @@ export async function joinWorkspaceEntry(entryId: string): RpcResult<Record<stri
 
 export type DidBeginResult = { status: 'redirect'; url: string } | { status: 'canonical_unavailable' } | Denied
 
-/** Starts a DID login on this Zone; the browser then goes to the DID's canonical Zone. */
-export const beginDidLogin = (did: string, redirectUrl: string, purpose?: LoginPurpose, inviteId?: string): RpcResult<DidBeginResult> =>
+/** Starts a DID login on this Zone; the browser then goes to the DID's canonical Zone. With purpose `workspace`,
+ * `workspaceUrl` is the Workspace page the visitor came from: a DID one of its groups names signs in there. */
+export const beginDidLogin = (did: string, redirectUrl: string, purpose?: LoginPurpose, inviteId?: string, workspaceUrl?: string): RpcResult<DidBeginResult> =>
   enveloped<DidBeginResult>(
-    callPublic<Envelope>('auth.did.begin', { did, redirect_url: redirectUrl, purpose, invite_id: inviteId }),
+    callPublic<Envelope>('auth.did.begin', { did, redirect_url: redirectUrl, purpose, invite_id: inviteId, workspace_url: workspaceUrl }),
     ['redirect', 'canonical_unavailable', 'denied'],
   )
 

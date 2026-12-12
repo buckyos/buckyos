@@ -76,7 +76,7 @@ hello-card/
 
 | 键 | 说明 |
 | --- | --- |
-| `manifest_version` | 必填，`1` 到 `6`，见下文 |
+| `manifest_version` | 必填，`1` 到 `7`，见下文 |
 | `ident` | 必填，`{ "author_did", "name" }` |
 | `kind` | 必填，`declarative`、`html` 或 `composite` |
 | `title`、`description` | 标题（必填，最多 256 字符）、说明（最多 4000 字符） |
@@ -104,6 +104,7 @@ hello-card/
 | 4 | `actions`、HTML `host_api: 4`、组合控件的投影、媒体槽、限时可见 |
 | 5 | `on_bind`、`on_init_control`（放置时绑定什么、放好后做什么）、HTML `host_api: 5`、`6` |
 | 6 | 包清单里模板的 `category`；`component.json` 没有新增 |
+| 7 | 包清单里模板的 `data`（场景模板要的数据，见“模板”）和模板带的 schema 文档；`component.json` 没有新增 |
 
 ## 声明式控件
 
@@ -370,6 +371,39 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 每次新建都得到一个独立的工作区，之后控件包升级不会影响它。加进已有工作区时按 `--seed` 重新分配 id，同一个种子再执行一次不会重复添加。
 
+### 场景模板：模板要的数据
+
+`workspace` 类的模板可以声明新建时必须给的数据（`manifest_version` 7 起），比如一次团队旅行的目的地、日期和同行的人。数据的形状是一份 JSON Schema 2020-12 文档，用 URL 指定：官方的在 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`（`v0` 是草案，`v1` 起定稿、内容不再变），你自己的用自己域名下的 URL。业务 schema 在顶层写 `"x-buckyos:obj-type": "<类型名>"`（小写字母、数字和 `-`），新建时的数据按这个类型存成命名对象。
+
+导出时用 `--scene` 给出声明，用 `--schema-docs` 带上系统里没有的 schema 文档（它们放进 `templates/<id>/schemas/`，算在模板摘要里）：
+
+```json
+{
+  "schema": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
+  "wizard": { "steps": [{ "title": "Where and when", "fields": ["/destination", "/dates"] }, { "title": "Who goes", "fields": ["/members"] }] },
+  "bindings": [
+    { "from": "/members", "to": "group", "group": "companions" },
+    { "from": "/lodging", "to": "table", "table": "places", "fields": { "title": "/name", "address": "/address", "category": { "const": "lodging" } } }
+  ]
+}
+```
+
+- `schema_obj_id`：定稿版本（`v1` 起）必须写，装包时按它核对文档；草案不写。
+- `wizard.steps`：Desktop 向导的步骤和每步的字段（JSON Pointer）。不写时每个顶层属性一步。
+- 新建时只做机械绑定，不运行许愿格：
+  - 画布、表格里能写 `{{params.<名字>}}` 的地方，也能写 `{{data:/指针}}`；
+  - `to: "group"`：把人（`user_id` 或 `did`）加进模板权限设计里的组，没有账号的人只记在数据里；
+  - `to: "table"`：数组的每一项写成表里的一行，字段取项里的指针，或者常量 `{ "const": … }`。
+- 新建前在本地和服务端各校验一次，缺什么都报成 JSON Pointer 加原因，什么都不创建。`params` 也按声明的类型校验，不认识的名字会被拒绝。
+
+```bash
+buckyos aiws template list --schema https://ndn.buckyos.org/schemas/team-trip/v*   # 按 schema 找模板，v* 是一个版本族
+buckyos aiws template schema team-kit#team-trip                                     # 要什么数据、向导怎么分步
+buckyos aiws template create team-kit#team-trip --title "京都四月" --data trip.json
+```
+
+Desktop 的“从模板新建”遇到这样的模板会打开向导：人从本 Zone 的账号和联系人里选，也能直接输入 DID 或名字。工作区信息里记着这次的数据（`template_data`，schema 和数据对象的 ObjId）。
+
 ## 给 Agent 写的自述
 
 `AGENT.md` 告诉 Agent 这个控件是做什么的、什么时候用、绑定什么数据、属性和事件的含义。Agent 没有 Desktop，靠 CLI 和这份自述使用控件：从库里找到控件、读自述、引入工作区、放到画布上。HTML 控件如果自己决定绑定（`on_bind: "script"`），要在自述里写清楚 `place` 时该给哪些 `--bind`。写法参照示例里每个控件目录下的 `AGENT.md`。
@@ -378,10 +412,14 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 - `src/frame/aiworkspace/README.md`：“Extension controls”一节，扩展控件的完整契约
 - `src/frame/aiworkspace/schemas/`：`component.schema.json`、`composition.schema.json`、`block-def.schema.json`、`aiws-manifest.schema.json`、`template.schema.json`、`migration.schema.json`
+- `publish/schemas/`：官方的场景数据 schema（`party`、`date-range`、`place`、`team-trip`）和定稿版本的锁文件 `schemas.lock.json`
+- `src/frame/aiworkspace/store/src/scene.rs`：场景模板的 schema 集合、校验、声明的核对和绑定
+- buckyos-websdk `src/aiws_scene.ts`：同一套校验（ajv），Desktop 向导和 CLI 共用
 - `src/frame/aiworkspace/server/src/ext.rs`、`src/frame/aiworkspace/store/src/ext.rs`：`ext.*` 方法：构建、导出、打包、安装、引入、升级、模板
 - `src/frame/aiworkspace/core/src/types.rs`：定义实体的校验、`manifest_version`、HTML 代码的信任标记
 - `src/frame/aiworkspace/server/tests/ext.rs`：构建示例控件的测试
 - `src/frame/aiworkspace/examples/`：示例控件
+- `src/frame/desktop/src/app/aiworkspace/ui/shell/sceneWizard.tsx`：场景模板的向导
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/`：Desktop 一侧：声明式解释器（`declarative.tsx`）、HTML 运行时和宿主接口（`htmlRuntime.ts`、`bridge.ts`）、事件与动作（`events.ts`、`actions.ts`）、“工作区控件”对话框（`ExtensionsDialog.tsx`）、定义为控件（`DefineControlDialog.tsx`）、保存为模板（`SaveTemplateDialog.tsx`）
 - `src/frame/desktop/src/i18n/aiworkspace/ext.ts`：上述界面的文字
 - `../buckyos-websdk/src/aiws_ext.ts`：源码检查、内容摘要、构建文件打包、骨架生成

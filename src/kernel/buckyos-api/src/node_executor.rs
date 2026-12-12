@@ -187,9 +187,8 @@ pub struct ExecutorProfile {
     #[serde(default)]
     pub principals: Vec<String>,
     pub ops: Vec<ExecutorOp>,
-    /// The environment this runtime is declared to provide (absent:
-    /// standard); `describe` reports it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read from earlier releases' records and ignored.
+    #[serde(default, skip_serializing)]
     pub baseline: Option<crate::RuntimeBaseline>,
 }
 
@@ -328,8 +327,8 @@ pub struct OwnerAgentsPolicy {
     /// ComputerUse granted.
     #[serde(default)]
     pub computer: ComputerAccess,
-    /// The environment the node is declared to provide (absent: standard).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read from earlier releases' settings and ignored.
+    #[serde(default, skip_serializing)]
     pub baseline: Option<crate::RuntimeBaseline>,
     /// Form A-system nodes switch to this OS identity; desktop nodes omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,7 +346,7 @@ impl OwnerAgentsPolicy {
             env: self.env.clone(),
             principals: vec!["did:owner-agents".into()],
             ops: self.effective_ops(),
-            baseline: self.baseline,
+            baseline: None,
         };
         probe.validate("owner-agents")
     }
@@ -372,7 +371,7 @@ impl OwnerAgentsPolicy {
             env: self.env.clone(),
             principals: vec![agent_did.to_string()],
             ops: self.effective_ops(),
-            baseline: self.baseline,
+            baseline: None,
         }
     }
 }
@@ -689,7 +688,7 @@ mod tests {
                 env: BTreeMap::new(),
                 ops: Vec::new(),
                 computer: ComputerAccess::Observe,
-                baseline: Some(crate::RuntimeBaseline::Extended),
+                baseline: None,
                 run_as: None,
             }),
             limits: ExecutorLimits::default(),
@@ -702,7 +701,7 @@ mod tests {
             .profile_for("did:web:jarvis.test.buckyos.io");
         assert!(profile.ops.contains(&ExecutorOp::ComputerObserve));
         assert!(!profile.ops.contains(&ExecutorOp::ComputerAct));
-        assert_eq!((profile.computer(), profile.baseline), (ComputerAccess::Observe, Some(crate::RuntimeBaseline::Extended)));
+        assert_eq!(profile.computer(), ComputerAccess::Observe);
         let headless: Vec<ExecutorOp> = profile.ops.iter().copied().filter(|op| !op.is_computer()).collect();
         assert_eq!(ComputerAccess::of_ops(&headless), ComputerAccess::None);
         assert_eq!(ComputerAccess::of_ops(&[ExecutorOp::ComputerAct, ExecutorOp::ComputerInspect]), ComputerAccess::Control);

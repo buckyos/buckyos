@@ -1,4 +1,5 @@
 mod api_tokens;
+mod balance_notice;
 mod contract;
 mod events;
 mod identity;
@@ -739,8 +740,12 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
     let service_runtime: Arc<dyn ServiceRuntime> =
         Arc::new(RuntimeServiceAdapter::new(runtime.clone(), codecs.clone(), storage.clone()));
     let health_events = events.clone();
+    let balance_notices = balance_notice::BalanceNotices::new(Arc::downgrade(&runtime));
     let model_health = Arc::new(ModelHealthRegistry::default().with_observer(Arc::new(
-        move |transition| health_events.observe_model_health(transition),
+        move |transition| {
+            balance_notices.observe(&transition);
+            health_events.observe_model_health(transition);
+        },
     )));
     let provider_execution = Arc::new(RuntimeProviderExecutionPort::new(
         runtime.clone(),

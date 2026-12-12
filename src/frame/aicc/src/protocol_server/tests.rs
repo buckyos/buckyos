@@ -453,6 +453,12 @@ fn every_aicc_error_code_maps_explicitly() {
             "invalid_request_error",
             "context_length_exceeded",
         ),
+        (
+            ProviderBalanceExhausted,
+            503,
+            "server_error",
+            "provider_balance_exhausted",
+        ),
     ];
     assert_eq!(expected.len(), ALL_ERROR_CODES.len());
     for (code, status, error_type, wire_code) in expected {

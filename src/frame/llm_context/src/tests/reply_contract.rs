@@ -54,6 +54,33 @@ async fn a_valid_reply_passes_at_once() {
 }
 
 #[tokio::test]
+async fn an_absent_nullable_field_needs_no_repair() {
+    // Strict-output style: every property required, the optional one nullable.
+    let mut req = base_request();
+    req.output = OutputSpec::Json {
+        schema: Some(json!({
+            "type": "object", "additionalProperties": false, "required": ["reply", "topic"],
+            "properties": {
+                "reply": {"type": "string"},
+                "topic": {"type": ["object", "null"], "properties": {"title": {"type": "string"}}}
+            }
+        })),
+        strict: true,
+        max_repairs: Some(1),
+    };
+    let llm = Arc::new(ScriptedRecordingLlm::new(vec![text_response(r#"{"reply": "hi"}"#)]));
+    let mut ctx = LLMContext::new(req, LLMContextDeps::new(llm.clone(), Arc::new(EchoTools)));
+    let LLMContextOutcome::Done { output, .. } = ctx.run().await else {
+        panic!("expected Done");
+    };
+    assert_eq!(
+        output,
+        ContextOutput::Json { content: json!({"reply": "hi", "topic": null}) }
+    );
+    assert_eq!(llm.seen().len(), 1);
+}
+
+#[tokio::test]
 async fn a_mismatch_is_repaired_once() {
     let llm = Arc::new(ScriptedRecordingLlm::new(vec![
         text_response(r#"{"answer": "hi"}"#),
@@ -73,6 +100,9 @@ async fn a_mismatch_is_repaired_once() {
     let repair = last_text(&seen[1]);
     assert!(repair.contains("missing required field `reply`"), "{repair}");
     assert!(repair.contains("JSON Schema"), "{repair}");
+    // The host recognizes the correction (a rebuilt history leaves the pair out).
+    assert!(crate::is_repair_message(&repair), "{repair}");
+    assert!(!crate::is_repair_message(r#"{"reply": "hi"}"#));
     assert_eq!(seen[1][seen[1].len() - 2].role, AiRole::Assistant);
     let state = ctx.snapshot().state;
     assert_eq!(state.output_repairs, 0, "the next reply has its own repair");

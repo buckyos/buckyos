@@ -66,6 +66,7 @@ Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`�
   "display": "virtual",            // 浏览器怎么跑：virtual（有窗口，在虚拟显示器上）| headless（§1、§6）
   "device_scale_factor": 2,        // virtual 时显示器的设备像素比（§6）；headless 时为 null
   "version": { "browser": "159.0.8154.6", "playwright": "1.65.1" },   // disabled、no_package 时为 null
+  "download": null,                // not_downloaded 时浏览器这个在线项的下载情况：{package, item, state: missing|downloading|failed, downloaded_bytes, size_bytes, error}；其他时候没有这个字段
   "default_session_id": null,      // 浏览器会话（browser.bind_default 绑定的 MessageHub 会话），没绑定时为 null
   "groups": [ /* Group */ ]        // 总是只有一个：default
 }
@@ -77,7 +78,7 @@ Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`�
 | --- | --- |
 | `disabled` | `[loader.browser] enabled = false` |
 | `no_package` | 工具目录里没有 `chromium` 启动器：这个节点没装 ext-core |
-| `not_downloaded` | 启动器在，浏览器本体没到 `ready`。浏览器是 ext-core 的在线项 `chromium`：不随包分发，包装好以后在节点上下载（§6）。还没下载、正在下载、下载失败都是这个值，`unavailable` 按记录文件区分 |
+| `not_downloaded` | 启动器在，浏览器本体没到 `ready`。浏览器是 ext-core 的在线项 `chromium`：不随包分发，第一次用到时在节点上下载（§6）。还没下载、正在下载、下载失败都是这个值，`unavailable` 和 `download` 按记录文件区分 |
 | `no_display` | `display` 是 `virtual`，运行环境里找不到 `Xvnc`（`PATH` 上，或 `OPENDAN_XVNC` 指的文件）：Agent 的容器镜像比浏览器要求的旧 |
 | `null` | 上面都不成立。这时 `unavailable` 也是 `null`，除非浏览器在但最近一次启动失败、现在没在运行：那是失败的原因 |
 
@@ -87,9 +88,9 @@ Agent Service（opendan）的浏览器模块对外的接口：kRPC `browser.*`�
 disabled        the browser is switched off for this agent ([loader.browser] enabled = false)
 no_package      no `chromium` on this node (it comes with the ext-core extension tools)
 no_display      this runtime has no virtual display for the browser (`Xvnc` of TigerVNC is not on PATH; it comes with the Agent's container image)
-not_downloaded  the browser is not downloaded on this node yet (the online item `chromium` of ext-core): download it in Settings › Extension tools, or with `buckyos ext-tools download ext-core chromium`
+not_downloaded  the browser is downloaded to this node on its first use (the online item `chromium` of ext-core)
                 the browser is being downloaded to this node (42% of 171 MiB)
-                the browser's download to this node failed: <记录里的原因>. Start it again in Settings › Extension tools, or with `buckyos ext-tools download ext-core chromium`
+                the browser's last download to this node failed: <记录里的原因>; its next use asks for it again
 ```
 
 正在下载的百分比是记录里的 `downloaded_bytes / size_bytes`，记录没有大小时不带括号里那一段。`not_downloaded` 还有两种少见的说明：记录是 `ready` 而目录不在（`the browser's download is recorded as ready, but <目录> is not there: download it again in …`），记录读不出来或 `state` 不认识（`the record of the browser's download (<文件>) …`）。
@@ -117,7 +118,7 @@ not_downloaded  the browser is not downloaded on this node yet (the online item 
 | 方法 | 参数 | 返回 | 谁能调 |
 | --- | --- | --- | --- |
 | `browser.status` | `{group_id?, session_id?}` | Status。`group_id` 只能是 `default`，别的回 `no_such_group`；`session_id` 照收，结果一样（每个会话都在 `default`） | owner、Agent |
-| `browser.ensure` | `{}` | Status | owner、Agent |
+| `browser.ensure` | `{request_ms?}` | Status；浏览器还没下载好时另带 `download`（见下） | owner、Agent |
 | `browser.acquire` | `{session_id}` | `{lease_id, group_id, ttl_ms, expires_at_ms, cdp_url, tabs, active_tab_id}` | Agent |
 | `browser.renew` | `{lease_id}` | `{expires_at_ms}` | Agent |
 | `browser.release` | `{lease_id, state?, note?}` | `{}`。`state`：`done`、`stuck` | Agent |
@@ -140,7 +141,8 @@ not_downloaded  the browser is not downloaded on this node yet (the online item 
 | `browser.sign_out_site` | `{host}` | `{cookies}`，见 §7.4 | owner、这个 Agent 自己 |
 | `browser.storage` | `{}` | `{profile_bytes, downloads_bytes, measured_at_ms}`，见 §7.5 | owner、这个 Agent 自己 |
 
-- `status` 不启动浏览器。`ensure` 没在运行就启动。`acquire` 也会启动（等于先 `ensure`）；用户接手着的时候先回 `user_in_control`，不为此启动浏览器。
+- `status` 不启动浏览器。`ensure` 没在运行就启动。
+- 浏览器还没下载好时，`ensure` 不启动、也不在这次调用里等下载（kRPC 每次 60 秒内返回）：没有比记录更新的未答请求就经 control-panel `ext_tools.download` 给本节点发一次下载请求（任何已登录的身份都可以发，不要 owner 密码），然后立刻回 Status，带 `download: {package, item, state: "downloading", downloaded_bytes, size_bytes, request_ms}`。调用方下一次带上这个 `request_ms` 再调 `ensure`，直到回的 Status 里没有 `download`（下载好了，浏览器照常启动）。这次请求的下载失败了就回 `browser_unavailable`（`not_downloaded`），`message` 是记录里的原因；节点连续失败后在间隔内答复的请求，原因里带着下次重试的时间。下载中途节点本地记录看不到进度时（Docker 在 VM 里的卷），进度取 control-panel `ext_tools.status` 里节点的上报。`agent-browser` 每 2 秒调一次，每 10 秒往 stderr 打一行进度（ext-core 新版本起）。`acquire` 也会启动（等于先 `ensure`）；用户接手着的时候先回 `user_in_control`，不为此启动浏览器。
 - `cdp_url` 给 `chromium.connectOverCDP` 用，是这个服务上这个租约的入口：`<OPENDAN_BROWSER_RPC>/browser/cdp/<lease_id>`（§2.5）。Playwright 先读它的 `json/version`，再连上它给的 WebSocket（`…/browser/cdp/<lease_id>/devtools/browser`），服务端把消息原样转给浏览器。`json/list` 原样转发浏览器自己的标签页列表（`agent-browser` 连不上时用它找出因为弹框没人回应而卡住的标签页；列表里的地址是浏览器自己的端口，只用于这种诊断）。只收本机回环地址上的连接；租约无效时回 `lease_lost`。租约一结束（`release`、过期、`take_over`、`request_handover`、浏览器停掉），这个租约的连接立刻被服务端关掉：正在执行的命令马上失败，之后的命令到不了浏览器，用户接手时不用等 Agent 停手。服务端没有 `OPENDAN_BROWSER_RPC` 时（测试）`cdp_url` 是浏览器自己的 `http://127.0.0.1:<端口>`。这只是让交接干净，不是安全边界：同一个运行环境里自己去找浏览器端口的进程拦不住。
 - `active_tab_id` 是当前的标签页，没有标签页时为 `null`。`acquire` 不替 Agent 开标签页。
 - 再次 `acquire`（同一个会话或别的会话）得到另一个租约，原来的照旧有效：几个会话同时操作的是同一组标签页。`renew`、`release` 用到已经过期或被作废的租约回 `lease_lost`（`release` 带的 `state` 这时不生效）。浏览器停掉或崩溃时，所有租约作废。
@@ -494,7 +496,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 这个节点上没有浏览器可以启动时，模块报“不可用”（`browser.status` 的 `available: false`，浏览记录的四个方法（§7.3）、`sign_ins`、`sign_in_report`（§7.4）和 `storage`（§7.5）照常，其他方法回 `browser_unavailable`），Agent Service 的其他功能照常。分两种，`unavailable_code` 不同（§2.1）：
 
 - 工具目录里没有 `chromium` 启动器（`no_package`）：这个节点没装 ext-core。
-- 启动器在，浏览器本体不在（`not_downloaded`）。浏览器（Chrome for Testing）是 ext-core 的在线项 `chromium`：不随包分发，包装好以后由节点从官方地址下载到工具目录的 `online/chromium/`，状态记在旁边的 `online/chromium.json`（`state`：`downloading`、`ready`、`failed`；没有这个文件就是还没下载）。记录是 `ready` 并且目录在才算下载好。下载失败后不会自动重试，管理员在“设置 > 扩展工具”里再次触发。
+- 启动器在，浏览器本体不在（`not_downloaded`）。浏览器（Chrome for Testing）是 ext-core 的在线项 `chromium`：不随包分发，包装好以后由节点从官方地址下载到工具目录的 `online/chromium/`，状态记在旁边的 `online/chromium.json`（`state`：`downloading`、`ready`、`failed`；没有这个文件就是还没下载）。记录是 `ready` 并且目录在才算下载好。第一次用到时请求下载（`browser.ensure`，§2.1；`chromium` 启动器和 `page-render` 经 `buckyos ext-tools ensure ext-core chromium`）；失败后下次再用会再请求，连续失败时节点按间隔答复（min(2^(n−2) 分钟, 30 分钟)，见 [paios容器需求.md](../../app_service/paios容器需求.md) §6.4）。管理员也可以在“设置 > 扩展工具”里提前下载。
 
 两种都是每次调用现查，装好、下载好之后不用重启 Agent Service。
 

@@ -16,6 +16,8 @@ pub(crate) const EVENT_UNAVAILABLE_FALLBACK: &str = "unavailable_fallback";
 pub(crate) const EVENT_USECASE_UPDATED: &str = "usecase_updated";
 pub(crate) const EVENT_MODEL_FAILING: &str = "model_failing";
 pub(crate) const EVENT_MODEL_RECOVERED: &str = "model_recovered";
+pub(crate) const EVENT_PROVIDER_BALANCE_EXHAUSTED: &str = "provider_balance_exhausted";
+pub(crate) const EVENT_PROVIDER_BALANCE_RESTORED: &str = "provider_balance_restored";
 pub(crate) const EVENT_PROVIDER_MARKED_FAULTY: &str = "provider_marked_faulty";
 pub(crate) const EVENT_PROVIDER_FAULT_CLEARED: &str = "provider_fault_cleared";
 pub(crate) const EVENT_USECASE_MODEL_MISSING: &str = "usecase_model_missing";
@@ -249,6 +251,30 @@ impl AiccEventLog {
                 EVENT_MODEL_RECOVERED,
                 format!("{exact_model} succeeded again"),
                 json!({ "exact_model": exact_model }),
+            ),
+            crate::health::HealthTransition::BalanceExhausted {
+                provider_instance_name,
+                exact_model,
+            } => push_event(
+                &mut state,
+                AiccEventLevel::Error,
+                EVENT_PROVIDER_BALANCE_EXHAUSTED,
+                format!(
+                    "the account of Provider {provider_instance_name} has no balance left; its calls fail until it is topped up"
+                ),
+                json!({
+                    "provider_instance_name": provider_instance_name,
+                    "exact_model": exact_model,
+                }),
+            ),
+            crate::health::HealthTransition::BalanceRestored {
+                provider_instance_name,
+            } => push_event(
+                &mut state,
+                AiccEventLevel::Info,
+                EVENT_PROVIDER_BALANCE_RESTORED,
+                format!("a call of Provider {provider_instance_name} succeeded again"),
+                json!({ "provider_instance_name": provider_instance_name }),
             ),
         };
     }

@@ -129,8 +129,11 @@ fn health_failure_kind_scopes_account_exhaustion_and_model_capability_errors() {
     );
     assert_eq!(
         health_failure_kind(&exhausted),
-        HealthFailureKind::Permanent
+        HealthFailureKind::BalanceExhausted
     );
+    // A quota of a window is the account's, but no balance to top up.
+    let quota = ProtocolError::new(ProtocolErrorKind::ProviderRejected, "quota exhausted");
+    assert_eq!(health_failure_kind(&quota), HealthFailureKind::Permanent);
 
     let thinking_unsupported = ProtocolError::new(
         ProtocolErrorKind::Transport,

@@ -260,6 +260,8 @@ pub struct Planner<'a> {
     pub standard_records: BTreeMap<(String, String), usize>,
     /// Siblings by parent, for naming: kept across a run of `entity.create`s, dropped by any other operation.
     pub sibling_cache: BTreeMap<String, Vec<crate::naming::Sibling>>,
+    /// Who added the files this Commit took out of a directory, by object: a rename or move puts them back as theirs.
+    pub dir_removed: BTreeMap<String, String>,
 }
 
 pub type OpResult = WsResult<(Value, Option<Vec<Value>>)>;
@@ -304,6 +306,7 @@ impl<'a> Planner<'a> {
             read_denied: BTreeSet::new(),
             standard_records: BTreeMap::new(),
             sibling_cache: BTreeMap::new(),
+            dir_removed: BTreeMap::new(),
         }
     }
 
@@ -766,8 +769,8 @@ pub const OPERATIONS: &[(&str, &str, &str, &str)] = &[
     ("tree.clone", "create", "compensable", "structure"),
     ("entity.clone", "create", "compensable", "structure"),
     ("data.pin", "merge", "compensable", "structure"),
-    ("dir.set_member", "overwrite", "compensable", "update"),
-    ("dir.remove_member", "overwrite", "compensable", "update"),
+    ("dir.set_member", "overwrite", "compensable", "append"),
+    ("dir.remove_member", "overwrite", "compensable", "append"),
     ("dir.replace", "overwrite", "compensable", "update"),
     ("table.insert_records", "append", "compensable", "append"),
     ("table.delete_records", "structural", "compensable", "delete"),
@@ -984,9 +987,10 @@ fn member_sel(name: &str) -> Option<Value> {
     Some(json!({ "kind": "folder_member", "name": name }))
 }
 
-/// The directory an operation writes: alive, a `buckyos.dir`, `update` on it, locked by this session when
-/// its policy asks for it. Returns the row and its member map.
-fn dir_target(p: &mut Planner, id: &str) -> WsResult<(EntityRow, Map<String, Value>)> {
+/// The directory an operation writes: alive, a `buckyos.dir` that is not mounted on a folder, `cap` on it (`append`:
+/// its own members only, see [`dir_may_change`]), locked by this session when its policy asks for it. Returns the row
+/// and its member map.
+fn dir_target(p: &mut Planner, id: &str, cap: Cap) -> WsResult<(EntityRow, Map<String, Value>)> {
     let e = p.entity_alive(id)?;
     if e.type_id != TYPE_DIR {
         return Err(WsError::invalid_op(format!("{id} is not a directory")));
@@ -994,7 +998,15 @@ fn dir_target(p: &mut Planner, id: &str) -> WsResult<(EntityRow, Map<String, Val
     if let Some(d) = e.degraded() {
         return Err(WsError::new(Code::UnsupportedVersion, format!("directory {id} cannot be edited ({d})")));
     }
-    p.require(id, Cap::Update)?;
+    if crate::types::dir_mount(&e).is_some() {
+        return Err(WsError::sub(Code::InvalidOperation, "DIR_MOUNTED", format!("{id} is mounted on a folder: its files change through the workspace's directory routes"))
+            .with_data(json!({ "entity_id": id })));
+    }
+    if cap == Cap::Append && p.can(id, Cap::Update)? {
+        // `update` moves any member
+    } else {
+        p.require(id, cap)?;
+    }
     crate::types::require_source_writable(p, &e)?;
     p.need_lock(&e);
     let members = e.payload.get("members").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -1019,38 +1031,90 @@ fn dir_write(p: &mut Planner, before: &EntityRow, mut e: EntityRow, members: Map
     Ok(())
 }
 
+/// The service fills who added a member (目录控件 C1); undo, import and replay keep what was recorded.
+fn dir_service_fills(p: &Planner) -> bool {
+    !(p.env.internal || p.env.import || p.env.replay)
+}
+
+/// Changing or removing member `name` (`old`): `update` on the directory moves any member, `append` only the caller's
+/// own (§3.1, Q1). A member nobody is recorded for (added before uploaders were recorded) is the owner's.
+fn dir_may_change(p: &Planner, id: &str, name: &str, old: &Value) -> WsResult<()> {
+    if !dir_service_fills(p) || p.can(id, Cap::Update)? || crate::types::member_added_by(old) == Some(p.env.principal.as_str()) {
+        return Ok(());
+    }
+    Err(WsError::denied(format!("{name} was added by someone else: changing it needs update on {id}"))
+        .with_data(json!({ "entity_id": id, "name": name, "added_by": crate::types::member_added_by(old) })))
+}
+
+/// A member as the service records it: a child directory needs `update`; a file or folder is recorded as added by the
+/// writer, unless it is what this Commit took out of a directory (a rename or move: who added it stays) or the member
+/// it replaces holds the same file or is the same folder.
+fn dir_member_in(p: &Planner, id: &str, member: &Value, old: Option<&Value>) -> WsResult<Value> {
+    let mut m = member.clone();
+    if !dir_service_fills(p) {
+        return Ok(m);
+    }
+    let Some(o) = m.as_object_mut() else { return Ok(m) };
+    o.remove("added_by");
+    let by = match o.get("kind").and_then(Value::as_str) {
+        Some("dir") => {
+            p.require(id, Cap::Update)?;
+            return Ok(m);
+        }
+        Some("file") => {
+            let oid = o.get("object_id").and_then(Value::as_str).unwrap_or("");
+            let same = old.filter(|x| x["kind"] == json!("file") && x["object_id"].as_str() == Some(oid));
+            p.dir_removed.get(oid).cloned().or_else(|| same.and_then(crate::types::member_added_by).map(str::to_string))
+        }
+        Some("folder") => old.filter(|x| x["kind"] == json!("folder")).and_then(crate::types::member_added_by).map(str::to_string),
+        _ => return Ok(m),
+    };
+    o.insert("added_by".into(), json!(by.unwrap_or_else(|| p.env.principal.clone())));
+    Ok(m)
+}
+
 /// `dir.set_member { entity_id, name, member, expect }`: add or replace one member; `expect` is the member's
-/// cell (`{ rev: 0 }` for a new name).
+/// cell (`{ rev: 0 }` for a new name). Replacing a member someone else added needs `update`.
 fn dir_set_member(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["entity_id", "name", "member", "expect"])?;
     let id = get_str(op, "entity_id")?;
     let name = get_str(op, "name")?;
     crate::types::check_member_name(name)?;
-    let (before, mut members) = dir_target(p, id)?;
+    let (before, mut members) = dir_target(p, id, Cap::Append)?;
     let old = members.get(name).cloned();
     if !p.check_rev(op.get("expect"), before.key_rev(&format!("m:{name}")), None, id, member_sel(name), || old.clone())? {
         return Ok((op.clone(), None));
     }
+    if let Some(o) = &old {
+        dir_may_change(p, id, name, o)?;
+    }
     let member = op.get("member").cloned().filter(Value::is_object).ok_or_else(|| WsError::invalid_schema("member must be an object").at("/member"))?;
-    members.insert(name.to_string(), member);
+    let member = dir_member_in(p, id, &member, old.as_ref())?;
+    members.insert(name.to_string(), member.clone());
     let seq = p.seq();
     dir_write(p, &before, before.clone(), members, &[name.to_string()])?;
     let inverse = match old {
         Some(m) => json!({ "op": "dir.set_member", "entity_id": id, "name": name, "member": m, "expect": { "rev": seq } }),
         None => json!({ "op": "dir.remove_member", "entity_id": id, "name": name, "expect": { "rev": seq } }),
     };
-    Ok((op.clone(), Some(vec![inverse])))
+    let mut norm = op.clone();
+    norm["member"] = member;
+    Ok((norm, Some(vec![inverse])))
 }
 
-/// `dir.remove_member { entity_id, name, expect }`.
+/// `dir.remove_member { entity_id, name, expect }`. Removing a member someone else added needs `update`.
 fn dir_remove_member(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["entity_id", "name", "expect"])?;
     let id = get_str(op, "entity_id")?;
     let name = get_str(op, "name")?;
-    let (before, mut members) = dir_target(p, id)?;
+    let (before, mut members) = dir_target(p, id, Cap::Append)?;
     let Some(old) = members.remove(name) else { return Err(WsError::not_found(format!("member {name} is not in {id}"))) };
     if !p.check_rev(op.get("expect"), before.key_rev(&format!("m:{name}")), None, id, member_sel(name), || Some(old.clone()))? {
         return Ok((op.clone(), None));
+    }
+    dir_may_change(p, id, name, &old)?;
+    if let (Some(oid), Some(by)) = (old["object_id"].as_str(), crate::types::member_added_by(&old)) {
+        p.dir_removed.insert(oid.to_string(), by.to_string());
     }
     let seq = p.seq();
     dir_write(p, &before, before.clone(), members, &[name.to_string()])?;
@@ -1058,23 +1122,34 @@ fn dir_remove_member(p: &mut Planner, op: &Value) -> OpResult {
     Ok((op.clone(), Some(vec![inverse])))
 }
 
-/// `dir.replace { entity_id, members, expect }`: the whole map at once (a switch to another DirObject);
-/// `expect` is the directory's `content_rev`.
+/// `dir.replace { entity_id, members, expect }`: the whole map at once (a switch to another DirObject), with `update`;
+/// `expect` is the directory's `content_rev`. A file the map held before keeps who added it.
 fn dir_replace(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["entity_id", "members", "expect"])?;
     let id = get_str(op, "entity_id")?;
-    let (before, old) = dir_target(p, id)?;
+    let (before, old) = dir_target(p, id, Cap::Update)?;
     if !p.check_rev(op.get("expect"), before.content_rev, None, id, None, || Some(Value::Object(old.clone())))? {
         return Ok((op.clone(), None));
     }
-    let members = op.get("members").and_then(Value::as_object).cloned().ok_or_else(|| WsError::invalid_schema("members must be an object").at("/members"))?;
+    let given = op.get("members").and_then(Value::as_object).cloned().ok_or_else(|| WsError::invalid_schema("members must be an object").at("/members"))?;
+    for m in old.values() {
+        if let (Some(oid), Some(by)) = (m["object_id"].as_str(), crate::types::member_added_by(m)) {
+            p.dir_removed.entry(oid.to_string()).or_insert_with(|| by.to_string());
+        }
+    }
+    let mut members = Map::new();
+    for (name, m) in &given {
+        members.insert(name.clone(), dir_member_in(p, id, m, old.get(name))?);
+    }
     let mut changed: Vec<String> = old.keys().chain(members.keys()).cloned().collect();
     changed.sort();
     changed.dedup();
     let seq = p.seq();
-    dir_write(p, &before, before.clone(), members, &changed)?;
+    dir_write(p, &before, before.clone(), members.clone(), &changed)?;
     let inverse = json!({ "op": "dir.replace", "entity_id": id, "members": Value::Object(old), "expect": { "rev": seq } });
-    Ok((op.clone(), Some(vec![inverse])))
+    let mut norm = op.clone();
+    norm["members"] = Value::Object(members);
+    Ok((norm, Some(vec![inverse])))
 }
 
 /// `entity.clone { entity_id, new_entity_id, parent_id, order_key, name?, placement? }`: a deep copy of a
@@ -1117,6 +1192,11 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
         }
         TYPE_ANNOTATION => {
             payload.remove("author");
+            Value::Object(payload)
+        }
+        TYPE_DIR => {
+            payload.remove("mount");
+            payload.remove("mount_uploads");
             Value::Object(payload)
         }
         _ => Value::Object(payload),

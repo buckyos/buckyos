@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/xllm-cmd-skills.md blob: b38a079647df1c7cf763c7eb3bb29b5cd95d73a8 -->
+<!-- source: doc/zh_CN/xllm-cmd-skills.md blob: 1beafe3142d469f552f13e885af8d38c6ce5bc4d -->
 # xllm : cmd_skills
 
 Un Agent sait exécuter des commandes, mais il ne sait pas d’emblée quelle commande utiliser pour un type de tâche, avec quels arguments, ni comment confirmer que cela a marché. BuckyOS comble ce manque avec les compétences (manuels) : un manuel en texte brut, écrit pour être lu par le modèle. Cet article décrit le mécanisme des manuels : ce qu’est une compétence, à qui s’adresse chacun des trois types de compétences, comment une session découvre, choisit, fige et assemble les manuels, comment manuels et commandes se répartissent le travail, d’où viennent les manuels, qui peut les installer et ce qu’un Agent peut modifier de lui-même. Il s’adresse aux contributeurs et aux développeurs qui veulent comprendre comment les manuels parviennent au modèle. Pour écrire vous-même un manuel, le vérifier, l’empaqueter et l’installer, voir [Compétences](../../sdk/fr/app-skills.md).
@@ -42,22 +42,22 @@ Le front matter au début de `SKILL.md` s’adresse au système ; le corps s’
 | `description` | Index de découverte : c’est la seule ligne que voit celui qui choisit les manuels |
 | `requires` | Index de découverte : une condition préalable affichée telle quelle, pour les humains et le modèle |
 | `scope` | Choix et figeage : la compétence work va-t-elle aux sessions de travail, aux sessions d’interface ou aux deux |
-| `baseline`, `platforms` | Figeage : un manuel dont l’environnement d’exécution ne remplit pas les conditions n’est pas injecté |
-| `commands` | État et figeage : indique quelles commandes manquent dans un environnement d’exécution, et quel paquet d’outils d’extension peut les fournir |
+| `platforms` | Figeage : un manuel n’est pas injecté quand le système de l’environnement d’exécution n’en fait pas partie |
+| `commands` | État : indique de quel paquet d’outils d’extension vient chaque commande, et si ce paquet est installé ; ne participe pas au figeage et ne vérifie rien |
 
 ## L’index de découverte
 
 Le modèle ne lit pas tous les manuels. Il consulte un index généré à partir des front matters. Lancer `agent-session skill list` dans une session donne une ligne par manuel, par exemple :
 
 ```text
-media_check  [work] Check a delivered audio or video file with ffprobe. … — needs: extended environment — requires: a runtime with ffprobe — references: cmd_skills/media_check/references/ (1) — from media-check 0.1.0 — 518 bytes
+media_check  [work] Check a delivered audio or video file with ffprobe. … — requires: a runtime with ffprobe — references: cmd_skills/media_check/references/ (1) — from media-check 0.1.0 — 518 bytes
 ```
 
-Une ligne contient, dans l’ordre, le nom, le type (`[work]`, `[ui]`, `[ui,work]`, `[plan]`, `[goal]`) et la `description`, puis, selon les cas : le niveau de référence et les plateformes requis, `requires`, le nombre de fichiers de `references/`, le paquet et la version d’origine, et la taille en octets. Les compétences plan et goal indiquent aussi le chemin de lecture, et les manuels désactivés par le propriétaire sont marqués `OFF`.
+Une ligne contient, dans l’ordre, le nom, le type (`[work]`, `[ui]`, `[ui,work]`, `[plan]`, `[goal]`) et la `description`, puis, selon les cas : les plateformes déclarées (comme `platforms: macos`), `requires`, le nombre de fichiers de `references/`, le paquet et la version d’origine, et la taille en octets. Les compétences plan et goal indiquent aussi le chemin de lecture, et les manuels désactivés par le propriétaire sont marqués `OFF`.
 
 Les filtres courants sont `--kind work|plan|goal` et `--scope ui|work`. Les manuels désactivés ne sont pas listés par défaut ; `--all` les liste aussi. `--stats` ajoute le nombre de fois où chaque manuel a été figé par des sessions, et la date de la dernière fois.
 
-`agent-session skill status [--runtime <id>]` donne un autre point de vue : sur un environnement d’exécution donné, chaque compétence work est-elle `ready`, lui manque-t-il des commandes (avec les paquets d’outils d’extension qui peuvent les fournir), ou ne remplit-elle pas du tout le niveau de référence ou la plateforme.
+`agent-session skill status` montre chaque compétence work telle que la voit le propriétaire : son `scope`, si elle est désactivée, les plateformes déclarées et, pour chaque commande de `commands`, le paquet d’outils d’extension dont elle vient et si la Zone a installé ce paquet. Une commande qu’aucun paquet d’outils d’extension ne fournit est marquée « no extension package provides it », et les commandes de la couche standard ne sont pas listées. Il ne vérifie les commandes sur aucune machine : on ne sait si une commande est là qu’au moment où elle s’exécute.
 
 Comme le choix ne repose que sur l’index, `description` est la ligne la plus importante d’un manuel. Elle doit dire clairement « ce qu’il fait » et « quand l’utiliser », pour que celui qui choisit puisse choisir juste.
 
@@ -76,7 +76,7 @@ flowchart LR
 
 Sessions de travail : le créateur désigne les manuels. `agent-session create-worksession` prend `--cmd-skill <name>` (répétable), et un Todo prend `todo add --skill <name>`. Une session prend au plus 8 manuels (`MAX_CMD_SKILLS`). Un manuel désigné doit être une compétence work qui existe, n’est pas désactivée et a `work` dans son `scope`. Désigner une compétence plan ou goal est refusé, avec l’indication qu’elles se lisent à la demande. Quand aucun manuel n’est désigné, une session de travail dérivée d’une session de travail hérite des manuels figés dans sa session parente ; les manuels des sessions d’interface et des objectifs ne sont jamais hérités.
 
-Les règles de désignation sont écrites dans le modèle ; celles de Jarvis sont dans `behaviors/skill_select_rule.inc` : choisir d’après `description` ; chaque manuel entre en entier dans le prompt, donc ne donner que ceux qui serviront, et aucun si aucun ne convient ; un manuel est un raccourci, pas une règle à suivre obligatoirement ; le niveau de référence et les plateformes du manuel doivent correspondre à l’environnement d’exécution où se fait le travail.
+Les règles de désignation sont écrites dans le modèle ; celles de Jarvis sont dans `behaviors/skill_select_rule.inc` : choisir d’après `description` ; chaque manuel entre en entier dans le prompt, donc ne donner que ceux qui serviront, et aucun si aucun ne convient ; un manuel est un raccourci, pas une règle à suivre obligatoirement ; un manuel marqué de plateformes n’est donné qu’à un travail placé sur un environnement d’exécution de l’une de ces plateformes.
 
 Sessions de planification : de simples candidats. Le `plan_simple` de Jarvis déclare `cmd_skills = "candidates"` dans les capacités de son comportement. Les manuels qui lui sont désignés ne sont pas figés ; ils sont listés sous la forme `- name: description` dans `<skill_candidates>` de la première entrée. La session de planification désigne les manuels séparément pour chaque Todo avec `--skill` ; un Todo sans `--skill` ne reçoit aucun manuel.
 
@@ -90,8 +90,9 @@ Sessions d’interface : l’ensemble de manuels d’interface. Les manuels que
 - Un manuel désactivé par le propriétaire : il n’est pas pris, sans avertissement.
 - Une session de planification (mode candidats) : seuls le nom et la `description` sont enregistrés, comme candidat.
 - Dans une session d’interface, un manuel dont le `scope` est seulement `work` : il n’est pas pris.
-- Un manuel dont l’environnement d’exécution ne remplit pas le `baseline` ou les `platforms` : il n’est pas injecté, mais il est noté dans une liste « indisponibles », avec la raison. Si le créateur l’a désigné explicitement, la création échoue directement, avec l’indication de changer d’environnement d’exécution ou de manuel.
-- Un manuel pour lequel une vérification de l’environnement d’exécution a confirmé qu’il manque certaines des commandes de `commands` : il est figé quand même, avec une note sur les commandes manquantes. Une commande qui n’a pas été vérifiée ne compte pas comme manquante.
+- Un manuel qui déclare `platforms` alors que le système de l’environnement d’exécution n’en fait pas partie : il n’est pas injecté, et le prompt ne le mentionne pas. Si le créateur l’a désigné explicitement, la création échoue directement ; la raison ne parle que des plateformes et propose de placer le travail sur un environnement d’exécution de l’une d’elles, ou de ne pas prendre ce manuel.
+
+En dehors des plateformes, le figeage ne confronte pas les manuels à l’environnement d’exécution : on ne sait si les commandes qu’utilise un manuel sont là qu’à l’exécution (voir « Répartition entre manuels et commandes » plus bas).
 
 Ce qui est figé est le corps sans le front matter. Ensuite, quels que soient les manuels installés, révisés ou désactivés, les sessions de travail et les sessions d’objectif continuent d’utiliser la version figée à leur création ; seules les nouvelles sessions voient le changement. Les sessions d’interface font exception : après un changement des prompts ou des manuels de l’Agent, une session d’interface est figée une nouvelle fois, avec l’ensemble de manuels d’interface et le corps des manuels actuels, à la prochaine compression de son historique, ou quand elle reprend après plus d’une heure d’inactivité. Le but est de garder le prompt stable pendant une séquence de travail continue : ce que produit le modèle reste reproductible, et le préfixe stable peut être mis en cache par le service de modèle. Après une compression ou une longue inactivité, le préfixe doit de toute façon être reconstruit : c’est le bon moment pour passer aux nouveaux manuels.
 
@@ -103,8 +104,7 @@ Les manuels figés sont placés par l’assembleur de la session dans la section
 
 - Pour une session de travail, la section commence par une phrase : les manuels qui suivent sont des raccourcis choisis pour cette session ; utilisez-les s’ils conviennent, une meilleure façon de faire est aussi acceptable. Puis chaque manuel a sa sous-section `### <name>`.
 - Quand une session d’interface ne prend qu’un manuel, son corps est placé directement, sans titre de sous-section.
-- Quand un manuel porte une note sur des commandes manquantes, elle le suit immédiatement et indique au modèle que ces étapes ne peuvent pas s’exécuter ici, et que le propriétaire peut activer le paquet d’outils d’extension qui fournit ces commandes (`buckyos ext-tools list`).
-- Vient enfin la liste « indisponibles » : les manuels qui n’ont pas été pris parce que l’environnement d’exécution ne remplit pas leurs conditions. Le travail qui en a besoin doit être confié à une session sur un environnement d’exécution qui les remplit.
+- La section ne contient que les manuels injectés. Les manuels laissés de côté parce que leurs plateformes ne correspondent pas ne sont pas listés, et rien n’est écrit sur les commandes dont dispose l’environnement d’exécution : un manuel que le modèle ne voit pas est un manuel que cette session ne peut pas utiliser.
 
 `references/` n’entre pas dans le prompt. Le corps en donne le chemin (comme `$OPENDAN_AGENT_ROOT/cmd_skills/<name>/references/…`), et le modèle le lit quand il en a besoin. Les documents longs vont là ; le prompt ne porte que la partie utile à chaque fois.
 
@@ -112,13 +112,15 @@ Les manuels figés sont placés par l’assembleur de la session dans la section
 
 Un manuel ne décrit que l’usage des commandes. Les commandes elles-mêmes ont trois origines :
 
-1. La couche standard : les commandes que BuckyOS fournit dans chaque environnement d’exécution, comme `agent-session`, `buckyos` et `aicc-tool`, et les commandes de compréhension et de génération de médias comme `gen_image` et `speech_to_text`. La liste est `STANDARD_TOOLS` dans `src/frame/lib_opendan/src/baseline.rs`, et peut être consultée dans un environnement d’exécution avec `xagent runtime baseline`. Comme les outils shell courants, ces commandes n’ont pas besoin d’être déclarées dans les manuels.
-2. Les paquets d’outils d’extension : des outils comme `ffmpeg`, `pandoc`, `python` et `chromium`, empaquetés en PIKG (le format de paquet de BuckyOS) de type `ext_tools`, installés sur les nœuds par le système, partagés par tous les Agents de la Zone et gérés avec `buckyos ext-tools`. L’ensemble fourni par le paquet d’outils d’extension central `ext-core` (`EXTENDED_TOOLS` dans `baseline.rs`) constitue le niveau de référence `extended`.
+1. La couche standard : les commandes que BuckyOS fournit dans chaque environnement d’exécution, comme `agent-session`, `buckyos` et `aicc-tool`, et les commandes de compréhension et de génération de médias comme `gen_image` et `speech_to_text`. La liste est `STANDARD_TOOLS` dans `src/frame/lib_opendan/src/baseline.rs`. Comme les outils shell courants, ces commandes n’ont pas besoin d’être déclarées dans les manuels, et aucun paquet d’outils d’extension ne peut fournir une commande du même nom.
+2. Les paquets d’outils d’extension : des outils comme `ffmpeg`, `pandoc`, `python` et `chromium`, empaquetés en PIKG (le format de paquet de BuckyOS) de type `ext_tools`, installés sur les nœuds par le système, partagés par tous les Agents de la Zone et gérés avec `buckyos ext-tools`. Certains outils sont volumineux et ne sont pas mis dans le paquet : ce sont des éléments en ligne que le nœud télécharge, comme le navigateur du paquet d’outils d’extension central `ext-core` (environ 200 Mo).
 3. Les commandes que le propriétaire a installées par d’autres moyens sur ses propres nœuds.
 
-Les champs `baseline` et `commands` du front matter relient les deux côtés. `baseline: extended` signifie que le manuel a besoin d’outils du paquet d’outils d’extension central ; l’environnement d’exécution privé, qui tourne dans le conteneur aios, est déclaré `extended`, alors qu’un nœud raccordé peut n’être que `standard`. `commands` liste les commandes hors de la couche standard. Il ne déclenche aucune installation ; il sert seulement à signaler, dans `skill status` et dans les plans d’installation, quelles commandes manquent et quel paquet d’outils d’extension peut les fournir ; à ajouter une note aux manuels dont des commandes manquent lors du figeage ; et à comparer, lors des vérifications, avec les commandes que le corps utilise réellement. Les commandes manquantes ne bloquent ni l’installation ni le figeage.
+Le système ne vérifie pas les commandes avant qu’un manuel soit utilisé. Un manuel que l’Agent peut voir (installé, non désactivé, avec un `scope` adapté et des plateformes qui correspondent) peut être désigné et injecté ; les commandes sont jugées au moment où on les utilise : une commande présente s’exécute normalement ; quand le paquet est installé mais qu’un élément en ligne dont la commande a besoin n’a pas encore été téléchargé sur ce nœud, la commande demande au nœud de le télécharger et attend, en affichant la progression, puis continue une fois le téléchargement terminé ; un téléchargement qui échoue est signalé tel quel, avec la raison ; quand le paquet n’est pas installé, le `command not found` que renvoie le shell est le résultat honnête.
 
-Pour les détails sur les environnements d’exécution et les niveaux de référence, voir [xllm : Agent Runtime](xllm-agent-runtime.md).
+Le champ `commands` du front matter liste les commandes hors de la couche standard. Il ne déclenche aucune installation et n’influe ni sur l’installation ni sur le figeage ; il sert seulement à montrer, dans `skill status`, sur la page Compétences et dans les plans d’installation, de quel paquet d’outils d’extension vient chaque commande et si la Zone a installé ce paquet ; et à comparer, lors des vérifications, avec les commandes que le corps utilise réellement.
+
+Pour les détails sur les environnements d’exécution et sur la façon dont les éléments en ligne sont téléchargés, voir [xllm : Agent Runtime](xllm-agent-runtime.md).
 
 ## Origines et enregistrements
 
@@ -140,7 +142,7 @@ La synchronisation du modèle n’écrase pas les fichiers qui appartiennent à 
 
 ## Installation
 
-L’installation se fait en deux temps. D’abord, l’Agent génère un plan d’installation, sans rien écrire. Après confirmation, l’installation se fait avec l’empreinte du plan (`plan_digest`), et elle est refusée si le plan et l’état réel ne concordent pas. Le plan indique chaque manuel, ce qu’il remplacera, ce qui sera supprimé, l’application des règles de version, les commandes manquantes et les paquets d’outils d’extension qui peuvent les fournir, ainsi que des avertissements de risque à l’intention du propriétaire : remplacement d’un manuel du même nom, `scope` contenant `ui`, téléchargement et exécution de scripts par l’Agent, installation de logiciels avec un gestionnaire de paquets, besoin des droits root, lecture de variables d’environnement qui ressemblent à des secrets, import à partir d’un texte sans signature, etc. L’installation elle-même ne fait que vérifier et copier des fichiers ; rien ne s’exécute.
+L’installation se fait en deux temps. D’abord, l’Agent génère un plan d’installation, sans rien écrire. Après confirmation, l’installation se fait avec l’empreinte du plan (`plan_digest`), et elle est refusée si le plan et l’état réel ne concordent pas. Le plan indique chaque manuel, ce qu’il remplacera, ce qui sera supprimé, l’application des règles de version, le paquet d’outils d’extension dont vient chaque commande et si la Zone a installé ce paquet, ainsi que des avertissements de risque à l’intention du propriétaire : remplacement d’un manuel du même nom, `scope` contenant `ui`, téléchargement et exécution de scripts par l’Agent, installation de logiciels avec un gestionnaire de paquets, besoin des droits root, lecture de variables d’environnement qui ressemblent à des secrets, import à partir d’un texte sans signature, etc. L’installation elle-même ne fait que vérifier et copier des fichiers ; rien ne s’exécute.
 
 Un paquet est identifié par son AppId : une version supérieure est une mise à niveau, tandis qu’une même version au contenu différent ou une version inférieure est refusée. Un manuel qui porte le même nom qu’un manuel d’une autre origine est refusé par défaut et ne le remplace que sur demande explicite ; à la désinstallation, le manuel du modèle qu’il avait remplacé est restauré. Pour les commandes et les règles exactes, voir « Publication et mise à jour » dans [Compétences](../../sdk/fr/app-skills.md).
 
@@ -159,7 +161,7 @@ Le niveau de risque et les avertissements de risque de la section précédente s
 
 Ce qu’un Agent peut modifier est limité. Tout ce qui décide où un manuel est utilisé et de quelles commandes il a besoin est laissé au propriétaire.
 
-Révision : `agent-session skill revise <name> --file <nouveau SKILL.md> --reason <raison>`. Seuls les manuels qui ne viennent pas d’un paquet peuvent être révisés (origine `local` ou `imported`). Un changement de `scope`, `commands`, `baseline` ou `platforms` est refusé ; pour modifier ces champs, il faut écrire un brouillon. L’ancien texte est conservé dans le répertoire du manuel sous `revisions/<horodatage en millisecondes>.md`, et un enregistrement d’audit est écrit.
+Révision : `agent-session skill revise <name> --file <nouveau SKILL.md> --reason <raison>`. Seuls les manuels qui ne viennent pas d’un paquet peuvent être révisés (origine `local` ou `imported`). Un changement de `scope`, `commands` ou `platforms` est refusé ; pour modifier ces champs, il faut écrire un brouillon. L’ancien texte est conservé dans le répertoire du manuel sous `revisions/<horodatage en millisecondes>.md`, et un enregistrement d’audit est écrit.
 
 Ajout : `agent-session skill add <name> --file <SKILL.md> --reason <raison>`. Seules les sessions de l’objectif d’auto-amélioration et les sessions de travail qu’il envoie peuvent l’utiliser, et ce qu’elles ajoutent est une compétence work d’origine `local`. Elle doit passer les mêmes vérifications qu’un paquet installé, doit avoir une `description` et un corps, et son `scope` ne peut pas contenir `ui`.
 
@@ -170,15 +172,15 @@ L’objectif d’auto-amélioration est un objectif intégré au système, activ
 ## Implémentation
 
 - `src/frame/lib_opendan/src/skills.rs` : liste des manuels, vérification des paquets (lint), plans d’installation et avertissements de risque, règles de version, révision, ajout, ensemble de manuels d’interface, statistiques d’utilisation, brouillons, lecture et écriture de `.meta/skills.json` et `.meta/skills_state.json`
-- `src/frame/lib_opendan/src/protocol/behavior.rs` : `SkillKind`, `SkillMeta`, analyse et validation du front matter (`split_front_matter`, `check_front_matter`, `skill_scope`, `skill_requirements`), `MAX_CMD_SKILLS`, la structure figée `FrozenPrompt`
+- `src/frame/lib_opendan/src/protocol/behavior.rs` : `SkillKind`, `SkillMeta`, analyse et validation du front matter (`split_front_matter`, `check_front_matter`, `skill_scope`, `skill_platforms`), `MAX_CMD_SKILLS`, la structure figée `FrozenPrompt`
 - `src/frame/lib_opendan/src/state/behaviors.rs` : le figeage à la création d’une session (`freeze_config`), le nouveau figeage des sessions d’interface (`refrozen`), la vérification des manuels désignés (`check_named_skills`, `check_cmd_skill_names`)
 - `src/frame/lib_opendan/src/runner/drive.rs` : quand les sessions d’interface sont figées de nouveau (`refresh_frozen`)
-- `src/frame/lib_opendan/src/api.rs` : refus de créer une session si un manuel désigné est indisponible, héritage des manuels par les sessions de travail, enregistrement de l’utilisation
+- `src/frame/lib_opendan/src/api.rs` : refus de créer une session si les plateformes d’un manuel désigné ne correspondent pas, héritage des manuels par les sessions de travail, enregistrement de l’utilisation
 - `src/frame/lib_opendan/src/runner/assembler.rs` : la section `## Commands` (`commands_section`) et `<skill_candidates>`
 - `src/frame/lib_opendan/src/runner/goal.rs` : `<current_skills>` dans l’entrée d’un objectif
 - `src/frame/lib_opendan/src/template.rs` : `default_cmd_skills` et l’ensemble de manuels d’interface du propriétaire
 - `src/frame/lib_opendan/src/xagent_cli.rs` : `agent-session skill list|status|revise|add` (ligne d’index `skill_line`), `create-worksession --cmd-skill`, `todo add --skill`
-- `src/frame/lib_opendan/src/baseline.rs` : la liste des commandes de la couche standard `STANDARD_TOOLS` et `EXTENDED_TOOLS` du niveau de référence `extended`
+- `src/frame/lib_opendan/src/baseline.rs` : la liste des commandes de la couche standard `STANDARD_TOOLS`
 - `src/frame/lib_opendan/src/goal.rs` : déterminer si une session appartient à l’objectif d’auto-amélioration
 - `src/frame/opendan/src/skill_packages.rs` : lecture des paquets de compétences depuis la Zone, niveaux de risque, autorisations d’installation (`agent_may`)
 - `src/frame/opendan/src/service.rs` : vérifications « propriétaire uniquement », « Agent en lecture seule » et « administrateur » de l’interface `skills.*`, et répartition des appels

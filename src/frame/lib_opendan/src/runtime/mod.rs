@@ -493,9 +493,8 @@ fn declared_runtime(
 }
 
 /// Session rules laid over a runtime configuration (xAgent §5.2.1): the
-/// working directory is the session's working directory, the baseline the
-/// session-runtime's declared one (a node runtime has both from
-/// [`runtime_for_session`]).
+/// working directory is the session's working directory (a node runtime
+/// has it from [`runtime_for_session`]).
 fn settle_for_session(
     sd: &SessionDir,
     cfg: &SessionConfig,
@@ -515,9 +514,6 @@ fn settle_for_session(
             return Err(OpenDanError::Bind("the node session has no working directory yet".into()));
         }
         return Ok(());
-    }
-    if let Some(frozen) = &cfg.runtime.frozen {
-        config.baseline = Some(frozen.baseline());
     }
     let expected = resolve_workdir(sd)?;
     if let Some(workdir) = &config.workdir {
@@ -559,7 +555,6 @@ pub async fn runtime_for_session(
             }
             config.env.extend(declared.env);
         }
-        config.baseline = Some(frozen.baseline());
         config.workdir = Some(node_workdir(sd, agent, &frozen.runtime_id, &config).await?);
         let mut deps = deps.clone();
         let device = config.remote_node.as_ref().and_then(|n| n.executor_id.as_deref()).is_some_and(|e| !e.is_empty());
@@ -692,7 +687,6 @@ pub fn runtime_entry(r: &RuntimeRecord) -> serde_json::Value {
         "connector": r.connector.as_str(),
         "os": r.caps.platform.os,
         "shell": r.caps.platform.shell,
-        "baseline": r.caps.baseline.as_str(),
         "available": r.usable(),
         "default": r.default,
         "private": r.is_private(),
@@ -704,12 +698,6 @@ pub fn runtime_entry(r: &RuntimeRecord) -> serde_json::Value {
         "desktop_error": r.caps.desktop_error,
         "desc": r.desc,
     });
-    if let Some(t) = &r.caps.tools_check {
-        v["tools"] = serde_json::json!(t.present);
-    }
-    if let Some(ext) = r.caps.baseline_check.as_ref().and_then(|c| c.ext.as_ref()) {
-        v["ext"] = serde_json::json!(ext.summary());
-    }
     if let Some(t) = r.grant.expires_at_ms {
         v["expires_at_ms"] = serde_json::json!(t);
     }
@@ -752,32 +740,22 @@ pub fn runtime_line(r: &RuntimeRecord) -> String {
     if let Some(t) = r.grant.expires_at_ms {
         flags.push(format!("expires {t}"));
     }
-    if r.caps.baseline_check.as_ref().is_some_and(|c| !c.dev_helpers().is_empty()) {
-        flags.push("dev helpers".to_string());
-    }
     let availability = serde_json::to_value(r.availability)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
     let mut line = format!(
-        "- {}: {} — {}; {}; {}; {}; computer: {}{}",
+        "- {}: {} — {}; {}; {}; computer: {}{}",
         r.runtime_id,
         one_line(&r.name),
         r.connector.as_str(),
         if platform.is_empty() { "platform unknown".into() } else { platform.join(" / ") },
-        r.caps.baseline.as_str(),
         availability,
         r.grant.computer.as_str(),
         if flags.is_empty() { String::new() } else { format!(" [{}]", flags.join(", ")) },
     );
     if !r.grant.roots.is_empty() {
         line.push_str(&format!("; roots: {}", r.grant.roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
-    }
-    if let Some(ext) = r.caps.baseline_check.as_ref().and_then(|c| c.ext.as_ref()) {
-        line.push_str(&format!("; ext: {}", ext.summary()));
-    }
-    if let Some(t) = r.caps.tools_check.as_ref().filter(|t| !t.present.is_empty()) {
-        line.push_str(&format!("; commands: {}", t.present.join(", ")));
     }
     if !r.desc.is_empty() {
         line.push_str(&format!(" — {}", one_line(&r.desc)));
@@ -850,7 +828,6 @@ pub async fn bind_or_verify(
     plan: &BinPlan,
     runner_id: &str,
 ) -> Result<Binding> {
-    let agent_root = agent.agent_root();
     if rt.config().kind() == "remote_ssh" {
         return Err(OpenDanError::Bind("Capability: remote Session helpers are not deployed; use SSH runtime with xllm independently".into()));
     }
@@ -930,20 +907,6 @@ pub async fn bind_or_verify(
     }
     bin_overlay::prepare(&sd.runtime_bin_dir(), plan)?;
     bin_overlay::verify(&sd.runtime_bin_dir(), plan)?;
-    let layers = if node { Vec::new() } else { session_layers(sd, agent_root) };
-    let windows_target = node && desc.capabilities.os == "windows";
-    let tools: Vec<&str> = cfg.runtime.requirement.tools.iter().map(String::as_str).collect();
-    if !tools.is_empty() {
-        let probe = crate::baseline::missing_probe(&tools, windows_target);
-        let result = run_probe(rt, &open_workdir, layers, sd.sid(), &sd.state_dir().join("runtime_ops"), probe, 5000).await?;
-        let missing = crate::baseline::parse_missing(&result.stdout, &tools);
-        if result.exit_code != 0 || !missing.is_empty() {
-            return Err(OpenDanError::Bind(format!(
-                "runtime lacks required tool {}",
-                if missing.is_empty() { tools.join(", ") } else { missing.join(", ") }
-            )));
-        }
-    }
     if node && !cfg.runtime.frozen.as_ref().is_some_and(|f| f.grant.read_only()) {
         if let Err(e) = write_session_context(sd, cfg, rt, agent, &binding.workdir).await {
             log::warn!("session {}: no session context on runtime {}: {e}", sd.sid(), binding.runtime_id);
@@ -988,8 +951,8 @@ async fn write_session_context(
     crate::session_context::write_context(&*target, &ctx, &token).await
 }
 
-/// Open `rt` at `workdir` without tools and run one command there (binding
-/// probes, baseline checks).
+/// Open `rt` at `workdir` without tools and run one command there (the
+/// diagnostic command check).
 pub async fn run_probe(
     rt: &dyn AgentRuntime,
     workdir: &Path,
@@ -1063,7 +1026,6 @@ async fn node_runtime_of(record: &RuntimeRecord, workdir: &str) -> Result<Arc<dy
     let mut config = node_config_of(&record.runtime_id, &exec)?;
     config.id = Some(record.runtime_id.clone());
     config.workdir = Some(workdir.to_string());
-    config.baseline = Some(record.caps.baseline);
     let (connector, config, _) = connector_for(&record.runtime_id, &config).await?;
     let deps = XllmDeps {
         node_executor: Some(connector),
@@ -1155,64 +1117,16 @@ async fn resolve_on(record: &RuntimeRecord, ops_dir: &Path, names: &[&str], vers
         .collect())
 }
 
-/// The tools of a runtime against its declared baseline ([`crate::baseline`]):
-/// looked for on this machine for the agent's private runtime (helpers come
-/// from the session bin), through the runtime's executor for a node. A
-/// background check records where they are and keeps what a full one learned
-/// of the same files; `full` also runs the extended ones, for their versions
-/// and to find stubs. A check that cannot run says why; it never changes the
-/// declared baseline.
-pub async fn check_baseline(record: &RuntimeRecord, ops_dir: &Path, agent_root: Option<&Path>, full: bool) -> BaselineCheck {
-    let overlay = record.is_private();
-    let level = record.caps.baseline;
-    let names = crate::baseline::checked_commands(overlay);
-    let versions = if full { crate::baseline::extended_commands() } else { Vec::new() };
-    let checked = resolve_on(record, ops_dir, &names, &versions, agent_root, "baseline-check").await;
-    let checked_at_ms = crate::now_ms();
-    match checked {
-        Ok(mut resolved) => {
-            if let Some(before) = record.caps.baseline_check.as_ref().filter(|_| !full) {
-                crate::baseline::keep_versions(&mut resolved, &before.resolved);
-            }
-            let findings = crate::baseline::evaluate(level, overlay, &resolved);
-            BaselineCheck {
-                checked_at_ms,
-                level,
-                ok: findings.ok(),
-                missing: findings.missing,
-                unmanaged: findings.unmanaged,
-                resolved,
-                ext: Some(findings.ext),
-                error: None,
-            }
-        }
-        Err(e) => BaselineCheck {
-            checked_at_ms,
-            level,
-            ok: false,
-            missing: Vec::new(),
-            unmanaged: Vec::new(),
-            resolved: BTreeMap::new(),
-            ext: None,
-            error: Some(e.to_string()),
-        },
-    }
-}
-
-/// Whether `commands` exist on the runtime (`caps.tools_check`): skill
-/// installation, `check --commands`. `full` also runs them, for their versions
-/// and to find stubs; otherwise what a full check learned of the same files
-/// stays.
+/// Whether `commands` exist on the runtime, for a person diagnosing it
+/// (`runtime check --commands`): the answer is only returned. `full` also
+/// runs them, for their versions and to find stubs.
 pub async fn check_commands(record: &RuntimeRecord, ops_dir: &Path, commands: &[String], agent_root: Option<&Path>, full: bool) -> ToolsCheck {
     let names: Vec<&str> = commands.iter().map(String::as_str).collect();
     let versions = if full { names.clone() } else { Vec::new() };
     let checked = resolve_on(record, ops_dir, &names, &versions, agent_root, "tools-check").await;
     let checked_at_ms = crate::now_ms();
     match checked {
-        Ok(mut resolved) => {
-            if let Some(before) = record.caps.tools_check.as_ref().filter(|_| !full) {
-                crate::baseline::keep_versions(&mut resolved, &before.resolved);
-            }
+        Ok(resolved) => {
             let (present, missing) = commands.iter().cloned().partition(|c| resolved.get(c).is_some_and(|r| !r.stub));
             ToolsCheck { checked_at_ms, present, missing, resolved, error: None }
         }
@@ -1261,23 +1175,14 @@ fn shell_quote(windows: bool, value: &str) -> String {
     }
 }
 
-/// What is installed under a runtime's `tools/`, as the reconciler recorded it (`xagent runtime ext-tools status`), and with
-/// `smoke` what each package's smoke says now (`check --full`). Read-only: nothing an Agent does installs anything.
-pub async fn ext_tools_report(record: &RuntimeRecord, ops_dir: &Path, smoke: bool) -> Result<serde_json::Value> {
+/// What is installed under a runtime's `tools/`, as the reconciler recorded it (`xagent runtime ext-tools status`).
+/// Read-only: nothing an Agent does installs anything.
+pub async fn ext_tools_report(record: &RuntimeRecord, ops_dir: &Path) -> Result<serde_json::Value> {
     use buckyos_api::ext_tools_install::{ExtToolsInstall, ToolsRoot};
-    let mut smoke_results = serde_json::Map::new();
     let (root_text, managed_by, installed): (String, &str, BTreeMap<String, ExtToolsInstall>) = if record.is_private() {
         let root = crate::baseline::buckyos_root().ok_or_else(|| OpenDanError::Bind("cannot tell $BUCKYOS_ROOT".to_string()))?;
         let tools = ToolsRoot::new(root.join("tools"));
         let installed = tools.installed();
-        if smoke {
-            for id in installed.keys() {
-                let root = ToolsRoot::new(tools.path());
-                let package = id.clone();
-                let result = tokio::task::spawn_blocking(move || root.check(&package)).await.map_err(|e| OpenDanError::Other(e.to_string()))?;
-                smoke_results.insert(id.clone(), json_result(result));
-            }
-        }
         let in_container = std::env::var_os("BUCKYOS_EXTTOOL_DIR").is_some();
         (tools.path().display().to_string(), if in_container { "node_volume" } else { "node" }, installed)
     } else {
@@ -1301,40 +1206,9 @@ pub async fn ext_tools_report(record: &RuntimeRecord, ops_dir: &Path, smoke: boo
             .flatten()
             .map(|install| (install.id.clone(), install))
             .collect();
-        if smoke {
-            let program = if windows { format!("{root}\\bin\\opendan\\opendan.exe") } else { format!("{root}/bin/opendan/opendan") };
-            for id in installed.keys() {
-                let command = format!(
-                    "{}{} ext-tools check --root {} --id {}",
-                    if windows { "& " } else { "" },
-                    shell_quote(windows, &program),
-                    shell_quote(windows, &tools),
-                    shell_quote(windows, id)
-                );
-                let out = run_probe(rt.as_ref(), Path::new(&dir), Vec::new(), "ext-tools", ops_dir, command, CHECK_FULL_TIMEOUT_MS).await?;
-                let parsed: Option<serde_json::Value> = out.stdout.lines().rev().find_map(|line| serde_json::from_str(line).ok());
-                let result = match parsed {
-                    Some(v) if v["ok"] == true => Ok(()),
-                    Some(v) => Err(v["error"].as_str().unwrap_or("the check failed").to_string()),
-                    None => Err(format!("exit {}: {}", out.exit_code, out.stderr.trim())),
-                };
-                smoke_results.insert(id.clone(), json_result(result));
-            }
-        }
         (tools, "node", installed)
     };
-    let mut report = serde_json::json!({ "runtime_id": record.runtime_id, "tools_root": root_text, "managed_by": managed_by, "packages": installed });
-    if smoke {
-        report["smoke"] = serde_json::Value::Object(smoke_results);
-    }
-    Ok(report)
-}
-
-fn json_result(result: std::result::Result<(), String>) -> serde_json::Value {
-    match result {
-        Ok(()) => serde_json::json!({ "ok": true }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
+    Ok(serde_json::json!({ "runtime_id": record.runtime_id, "tools_root": root_text, "managed_by": managed_by, "packages": installed }))
 }
 
 /// What one agent-level command on a runtime did (`runtime_exec`), kept
@@ -1398,7 +1272,7 @@ pub async fn lookup_rechecked(agent: &dyn crate::state::AgentStateClient, runtim
     }) else {
         return Ok(record);
     };
-    match agent.runtimes().check(&r.runtime_id, &[], false).await {
+    match agent.runtimes().check(&r.runtime_id).await {
         Ok(checked) => Ok(Some(checked)),
         Err(e) => {
             log::warn!("runtime {runtime_id} not checked again: {e}");
@@ -1629,18 +1503,6 @@ pub async fn open_session_env(binding: &Binding, ctx: &SessionEnvCtx) -> Result<
         path_layers: layers,
         env,
     })
-}
-
-/// PATH layers of a local session: the session bin, the agent's tools.
-fn session_layers(sd: &SessionDir, agent_root: Option<&Path>) -> Vec<PathBuf> {
-    let mut layers = vec![sd.runtime_bin_dir()];
-    if let Some(root) = agent_root {
-        if root.join("tools").is_dir() {
-            layers.push(root.join("tools"));
-        }
-    }
-    layers.extend(crate::baseline::managed_tool_dirs());
-    layers
 }
 
 pub fn bin_plan_for(

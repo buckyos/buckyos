@@ -193,7 +193,7 @@ test.describe('Agent setup wizard', () => {
     test(`host access is unavailable for ${scenario}`, async ({ page }) => {
       await seedMock(page, scenario === 'closed' ? {
         ...NO_AGENTS,
-        runtime_offers: [{ runtime_id: 'host', kind: 'node', node_id: 'desktop', name: 'Closed host', closed: true, computer: 'none', baseline: 'standard' }],
+        runtime_offers: [{ runtime_id: 'host', kind: 'node', node_id: 'desktop', name: 'Closed host', closed: true, computer: 'none' }],
       } : scenario === 'uninitialized' ? { ...NO_AGENTS, runtime_offers: [] } : {
         account: { user_id: 'bob', user_name: 'Bob', user_type: 'user', did: 'did:bns:bob' },
       })
@@ -226,7 +226,7 @@ test.describe('Agent setup wizard', () => {
   test('every open runtime is offered; the Agent page links to Settings and its delete confirmation names the runtimes', async ({ page }) => {
     const device = (id: string, name: string, enabled = true) => ({
       executor_id: id, name, owner_user_id: 'alice', enabled, expires_at_ms: null,
-      profiles: { default: { workdir_roots: [`/work/${id}`], ops: ['open_stream', 'describe', 'read', 'query', 'cancel'], baseline: 'standard' } },
+      profiles: { default: { workdir_roots: [`/work/${id}`], ops: ['open_stream', 'describe', 'read', 'query', 'cancel'] } },
     })
     await seedMock(page, { executor_devices: [device('free', 'Build box'), device('busy', 'Mac mini'), device('gone', 'Old box', false)] })
     await page.goto('/?scenario=normal')
@@ -291,7 +291,7 @@ test.describe('Agent setup wizard', () => {
       ...NO_AGENTS,
       runtime_offers: [{
         runtime_id: 'host', kind: 'node', node_id: 'ood1', node_did: 'did:dev:ood1', device_type: 'ood', name: 'ood1',
-        os: 'linux', workdir_roots: ['/home/alice'], closed: false, computer: 'none', baseline: 'standard',
+        os: 'linux', workdir_roots: ['/home/alice'], closed: false, computer: 'none',
       }],
     })
     await page.goto('/?scenario=normal')

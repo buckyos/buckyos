@@ -15,6 +15,7 @@ import { isMockRuntime } from '../../../runtime'
 import { registerCollectionReader } from '../mock/collections'
 import { registerMockFolderOps } from '../mock/folderOps'
 import { registerMockPermissionSource } from '../mock/permissions'
+import { registerMockRatingSource } from '../mock/ratings'
 import { registerMockMountSource } from '../mock/mounts'
 import { registerMockSearchProvider } from '../mock/search'
 import { registerMockSidebarSources } from '../mock/sidebar'
@@ -52,6 +53,7 @@ function installMockData() {
   registerMockFolderOps()
   registerMockPermissionSource()
   registerMockMountSource()
+  registerMockRatingSource()
   // The mock fixtures treat `/home` itself as the signed-in user's home.
   registerMyHomeProvider(async () => ({ path: '/home', userId: null }))
   // Preview enrichment: simulated latency over the already-projected entry.

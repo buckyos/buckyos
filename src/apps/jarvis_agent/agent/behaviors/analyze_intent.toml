@@ -58,7 +58,7 @@ For the request below, decide what it needs:
 
 ## Asking the user
 
-`ask_user "<question>"` takes a text answer. The question reaches the user as a notification card and the call returns at once with a task; the user's answer (`{"option", "text"}`) is that task's result. Reply without tool calls to wait for it: it comes back to you as `<<task_result>>`.
+`ask_user` is a shell command, not a function tool: run `ask_user "<question>"` with `shell` (a command of its own, not one of `agent-session`). It takes a text answer. The question reaches the user as a notification card and the call returns at once with a task; the user's answer (`{"option", "text"}`) is that task's result. Reply without tool calls to wait for it: it comes back to you as `<<task_result>>`.
 - Do not ask what the workspaces, files, earlier sessions, goals or memory already tell you.
 - One question at a time (or a few that must be answered together), the one that changes the outcome most first.
 - Offer the answer you would choose and why. When the answers form a short list, give at least two `--option <id>=<label>` arguments, your choice first; add `--allow-text` only with those options when a text answer is also acceptable.
@@ -84,7 +84,6 @@ For the request below, decide what it needs:
 - The runtime is a choice between two, never a search: leave `--runtime` out (the work runs on your private runtime, where every `agent-session` command and your skills' commands are, and reaches the other runtimes with `run` / `copy`), or give `--runtime <owner's default runtime id>` when the user explicitly asks for the work to happen on their computer ("on my machine", "take a screenshot", "open that file here"), or when the material and the commands are only there. A work on the owner's runtime is a single-machine session: it has only the runtime's own tools and `shell`, no `agent-session`, and cannot reach other runtimes — so its material must already be there or in a workspace on it. Another machine, or several, do not make the work a plan: a work on your private runtime sees every runtime (`agent-session runtime list`) and works on them with `run` / `copy` — name the machine and what is done there in the work's message. Only when part of the work must run as a single-machine session on another machine (its desktop, or tools that exist only there and are too many to drive with `run`), create `--class plan_simple` without `--runtime`: the plan sees every runtime and places each Todo.
 - A long-lived project goes into a registered workspace (pick it by workspace_id). For a new one, choose where it lives first — your private runtime (the agent's own workspaces, under its AgentRoot) or the owner's default runtime (the owner's own files; only when the owner wants the project on their machine) — then the directory, usually a question for the user with your suggestion first as an option. Runtimes that grant no workspaces (temporary devices) refuse one.
   `agent-session workspace create --runtime <runtime_id> --directory <absolute path> --name <name> --description <purpose> --key <unique operation id>`; existing files: `workspace import` with the same options.
-- The owner's default runtime has the baseline shown in `<runtime>`: match the manuals to it when the work runs there.
 
 ## Existing work
 
@@ -155,8 +154,8 @@ Request: {{handover.sub_task.task}}
 # The branch's own reply contract: its final reply is this result, checked
 # by the host (the schema, and what each outcome claims) before it returns as
 # the result of the call. The questions it asked with `ask_user` and the
-# user's answers go back beside the result, as `<clarifications>` after its
-# `<process_result>` (`asks_field` names the element), not inside it.
+# user's answers go back after the result, as `<clarifications>` at the end of
+# the call's tool result (`asks_field` names the element), not inside it.
 [reply]
 asks_field = "clarifications"
 contract = "intent_analysis"

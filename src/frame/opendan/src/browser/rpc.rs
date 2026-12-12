@@ -16,7 +16,8 @@ pub struct BrowserError {
     pub code: &'static str,
     pub message: String,
     /// Of a `browser_unavailable`: the lasting reason this agent has no
-    /// browser (`disabled`, `no_package`, `not_downloaded`); `None` when it
+    /// browser (`disabled`, `no_package`, `not_downloaded`: not on the node,
+    /// downloaded on first use; as an error, its download failed); `None` when it
     /// is none of them (the browser did not start, or went away).
     pub unavailable_code: Option<&'static str>,
 }
@@ -143,7 +144,14 @@ pub async fn call(browser: &Arc<BrowserModule>, who: &str, token: Option<&str>, 
             param::<Option<String>>(params, "session_id")?;
             Ok(browser.status().await)
         }
+        // The first use on a node asks for the browser and answers at once with how far its download is: the caller
+        // asks again with the `request_ms` it got until `download` is gone (Agent Browser Protocol §2).
         "browser.ensure" => {
+            if let Some(download) = browser.download_step(param::<Option<u64>>(params, "request_ms")?).await? {
+                let mut status = browser.status().await;
+                status["download"] = download;
+                return Ok(status);
+            }
             browser.ensure().await?;
             Ok(browser.status().await)
         }

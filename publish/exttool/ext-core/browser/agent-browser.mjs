@@ -15,6 +15,8 @@ const EXIT_LEASE_LOST = 5;
 const EXIT_INTERRUPTED = 130;
 
 const ACTION_TIMEOUT_MS = 30_000;
+const DOWNLOAD_POLL_MS = 2000;
+const DOWNLOAD_NOTE_MS = 10_000;
 const IMAGE_EDGE = 1280;
 const HANDOVER_REASONS = ['password', 'captcha', 'other'];
 
@@ -39,8 +41,11 @@ const HELP = {
 run, open, snapshot, screenshot and tabs take a lease on the browser, do their work and release it;
 those that touch a page connect to the browser for that time only. While the user has control they fail with exit
 code 4: wait until the user hands the browser back, then read the page again.
+The first of them on a node waits while the node downloads the browser (about 200 MB), with a line of progress on
+stderr every ${DOWNLOAD_NOTE_MS / 1000} seconds, then does its work.
 
-Exit codes: 0 ok, 1 failed, 2 usage, 3 browser unavailable, 4 the user has control, 5 lease lost while working.
+Exit codes: 0 ok, 1 failed, 2 usage, 3 browser unavailable or its download failed, 4 the user has control, 5 lease lost
+while working.
 \`agent-browser <command> --help\` describes one command.`,
 
   status: `agent-browser status [--json]
@@ -48,6 +53,8 @@ Exit codes: 0 ok, 1 failed, 2 usage, 3 browser unavailable, 4 the user has contr
 Whether the browser can be used, who has control (user or agent), the Agent's state, a pending handover, and the
 tabs (* marks the current tab). The Agent has one browser with one set of tabs, the user's and every session's. Takes no lease and works while the user has
 control.
+A browser not on this node yet is downloaded by the first command that uses it: status says so, or how far that
+download is, or why the last one failed.
 --json prints the Status structure of the protocol instead. Exit code 3 when the browser is unavailable.`,
 
   run: `agent-browser run <script.mjs> [--arg k=v]...
@@ -123,7 +130,7 @@ Use it for that project's commands only, for example: ( eval "$(agent-browser en
   version: `agent-browser version
 
 Prints the version of the browser the package drives and of its playwright-core. The browser itself is downloaded
-by the node: \`agent-browser status\` says whether it is there.`,
+to the node the first time a command uses it: \`agent-browser status\` says whether it is there.`,
 
   'background-run': `agent-browser background-run --cdp <cdp_url> --script <file.mjs> --out <file> [--url <url>] [--args <file.json>] [--timeout <seconds>]
 
@@ -190,8 +197,38 @@ function sessionId() {
   return id;
 }
 
+function megabytes(bytes) {
+  return `${Math.round(bytes / 1e6)} MB`;
+}
+
+// How far a download of the browser is: "37% of 182 MB", or "12 MB so far" while its size is not known.
+function progress(download) {
+  const done = download.downloaded_bytes ?? 0;
+  return download.size_bytes > 0 ? `${Math.floor((done * 100) / download.size_bytes)}% of ${megabytes(download.size_bytes)}` : `${megabytes(done)} so far`;
+}
+
+// browser.ensure. While the node downloads the browser on its first use there, the service answers at once with
+// `download`, having asked the node for it; it is asked again every 2 seconds, with the `request_ms` of that request,
+// until the browser is there. A download that failed is the error of browser.ensure (browser_unavailable).
+async function ensure(call) {
+  let status = await call('browser.ensure');
+  let request = null;
+  let noted = -Infinity;
+  while (status?.download) {
+    const { download } = status;
+    request ??= download.request_ms ?? null;
+    if (Date.now() - noted >= DOWNLOAD_NOTE_MS) {
+      noted = Date.now();
+      note(`first use on this node: downloading the browser (${download.package} online item ${download.item}), ${progress(download)}`);
+    }
+    await sleep(DOWNLOAD_POLL_MS);
+    status = await call('browser.ensure', request === null ? {} : { request_ms: request });
+  }
+  return status;
+}
+
 async function acquire(call) {
-  await call('browser.ensure');
+  await ensure(call);
   return call('browser.acquire', { session_id: sessionId() });
 }
 
@@ -400,9 +437,23 @@ function describeTab(tab, index) {
   return `${tab.active ? '*' : ' '} ${index + 1} ${tab.url}${title}${tab.loading ? '  (loading)' : ''}`;
 }
 
+// A browser not downloaded to this node yet (`download` of the status): the next use downloads it.
+function describeDownload(download) {
+  switch (download.state) {
+    case 'downloading':
+      return `downloading on this node, ${progress(download)}`;
+    case 'failed':
+      return `the last download failed: ${download.error ?? 'no reason given'}; the next use tries again`;
+    default:
+      return `downloaded on first use (${download.package} online item ${download.item})`;
+  }
+}
+
 function describeStatus(status) {
   const lines = [];
-  if (!status.enabled || !status.available) {
+  if (status.enabled && status.download) {
+    lines.push(`browser: ${describeDownload(status.download)}`);
+  } else if (!status.enabled || !status.available) {
     lines.push(`browser: unavailable${status.unavailable ? `: ${status.unavailable}` : ''}`);
   } else {
     const version = status.version ? ` (chromium ${status.version.browser}, playwright ${status.version.playwright})` : '';
@@ -426,7 +477,7 @@ async function status(argv) {
   const session = process.env.OPENDAN_SESSION_ID;
   const result = await rpc()('browser.status', session ? { session_id: session } : {});
   print(values.json ? JSON.stringify(result, null, 2) : describeStatus(result));
-  return result.enabled && result.available ? 0 : EXIT_UNAVAILABLE;
+  return result.enabled && (result.available || result.download) ? 0 : EXIT_UNAVAILABLE;
 }
 
 async function run(argv) {

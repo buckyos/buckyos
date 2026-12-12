@@ -187,7 +187,6 @@ async fn an_exploration_reads_on_a_read_only_runtime() {
                 desc: String::new(),
                 enabled: true,
                 default: false,
-                baseline: RuntimeBaseline::Standard,
                 grant: RuntimeGrant { roots: vec![work.clone()], ..Default::default() },
             },
             "owner",

@@ -69,13 +69,16 @@ Chromium 自身的沙箱由 `page-render` 处理：先带沙箱起，宿主不�
 
 ### 3.2 `page-render` 的浏览器是在线项
 
-Chrome for Testing 不随 `ext-core` 分发。包装好以后，节点从官方地址把它下载到 `$BUCKYOS_ROOT/tools/online/chromium/`，状态记在 `$BUCKYOS_ROOT/tools/online/chromium.json`；下载失败不自动重试，管理员在“设置 > 扩展工具”里或用 `buckyos ext-tools download ext-core chromium` 再次触发。`page-render` 的启动器和脚本仍然随包，所以有一段时间命令在、浏览器不在：
+Chrome for Testing 不随 `ext-core` 分发。包装好以后，节点从官方地址把它下载到 `$BUCKYOS_ROOT/tools/online/chromium/`，状态记在 `$BUCKYOS_ROOT/tools/online/chromium.json`。自动的那次失败后不自动重试；2026-12-10 起由第一次用到它的一方请求下载（[paios 容器需求 §6.4“在线项”](../app_service/paios容器需求.md) 的触发，连续失败后有最小间隔）。`page-render` 的启动器和脚本仍然随包，所以有一段时间命令在、浏览器不在：
 
-| 环节 | 浏览器没下载时 |
+| 环节 | 浏览器没下好时 |
 | --- | --- |
 | 探测（服务启动时的 `page-render --version`） | 照常。三个版本取自随包的 `browser/versions.json`，不启动浏览器：`page-render` 不进 `environment.missing`，`cmd/page-render` 指纹和下载之后的一样 |
-| 执行 `media.page_to_pdf`、`media.page_snapshot` | `page-render` 以退出码 6 结束（5 是浏览器在、没起来）。步骤以 `tools_missing` 失败，不重试，不进缓存：`message` 是 `this node has not downloaded the browser yet (the online item chromium of ext-core): download it in Settings › Extension tools`（`chromium` 带反引号），`details` 是 `{tools_missing: ["chromium"], online_item: "chromium", tool: "page-render", stderr_tail}`。和搜索路径上缺命令的 `tools_missing` 的区别：有 `online_item`，没有 `searched` |
+| 执行 `media.page_to_pdf`、`media.page_snapshot` | `page-render` 在没有网络的隔离进程里运行，自己请求不了下载，以退出码 6 结束（5 是浏览器在、没起来）。这时步骤自己请求：经 control-panel 的 `ext_tools.download {id: ext-core, item: chromium, node: 本节点}` 请求一次（服务的身份，不要 owner 密码），按共用原语 `ensure_online_items` 每 2 秒看一次工具根里的记录，最多等到步骤剩余时间减 120 秒（留给渲染），下好后再渲染一次 |
+| 等不到 | 步骤以 `tools_missing` 失败，不进缓存。`message` 是 `this node has no browser for page-render (the online item chromium of ext-core, downloaded on its first use): <原因>`（`chromium` 带反引号），`details` 是 `{tools_missing: ["chromium"], online_item: "chromium", tool: "page-render", stderr_tail}`。下载失败（记录里的原因，连续失败时带着下次重试的时间）、runner 不知道扩展工具根、下好以后仍然找不到浏览器时不重试；时间到了还在下载、或者步骤已经没有时间等时是可重试的错误：下载继续进行，之后的执行会找到它。和搜索路径上缺命令的 `tools_missing` 的区别：有 `online_item`，没有 `searched` |
 | 下载好之后 | 不用重启 workflow：启动器的路径和指纹都没变，下一次执行直接成功 |
+
+实现在 `src/kernel/workflow/src/functions/media/page.rs`（`render`、`fetch_browser`）。
 
 隔离运行降到 `nobody` 时（§3.1），`nobody` 要读得到 `tools/online/chromium/`，和读工具目录的要求相同。
 
@@ -96,7 +99,7 @@ Chrome for Testing 不随 `ext-core` 分发。包装好以后，节点从官方�
 
 - 工作镜像不带媒体工具：`build_aios` 的 `RUNTIME_PACKAGES` 只有 `bash`、`ca-certificates`、`rsync`，`LANG=C.UTF-8`。容器里的 poppler、ffmpeg、`soffice`、字体都来自工具卷上的 `ext-core`（1.2.0 起含 LibreOffice）。
 - [paios 容器需求 §6.4 表 B](../app_service/paios容器需求.md) 列了这几项并指回本文。
-- runtime 的 `tools_check` / baseline 声明（`src/frame/lib_opendan/src/baseline.rs`，Agent 标准命令检查）**未**改为按本表探测媒体工具；标准命令测试通过不等于媒体基线满足。ExtTools / ext-core 的 `provides` 落地时使用同一清单。
+- Agent 的 runtime 不探测任何工具（2026-12-10 起去掉了环境基线、`baseline_check` 和 `tools_check`，[用前不检查工具 TODO](../../notepads/opendan-skill-tools-no-precheck-todo.md)），所以不按本表探测媒体工具；`ext-core` 的 `provides` 包含本表的全部命令。本表由 workflow 自己的探测（§2）检查。
 
 ## 6. 未完成项
 

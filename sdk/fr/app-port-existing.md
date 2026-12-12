@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-port-existing.md blob: 2a463767c500b24332f6888b86d4d719ea451ea6 -->
+<!-- source: sdk/zh_CN/app-port-existing.md blob: 21798a029517ae056c1cfbf0b63bd1d06a03baad -->
 # Porter une application existante
 
 Beaucoup de programmes serveur auto-hébergés sont déjà publiés sous forme d’images Docker. Pour faire entrer un tel programme dans BuckyOS, il n’est pas nécessaire de le réécrire : il suffit d’écrire les métadonnées de l’application, qui indiquent sur quel port le programme écoute et où vont ses données, puis d’empaqueter l’image en paquet PIKG. Cet article s’adresse aux développeurs qui ont un programme serveur tout prêt et veulent le faire tourner dans une Zone. Il présente les choix et les modifications que demande un portage : configuration du paquet, ports et entrées, répertoires de données et persistance, variables d’environnement, connexion unifiée de la Zone, ainsi qu’empaquetage, installation et mise à niveau. Avant de commencer, préparez une Zone et la CLI `buckyos` comme décrit dans [Mettre en place l’environnement de développement](dev-environment.md).
@@ -114,7 +114,7 @@ Les clés de `service_config_tips` utiles pour un portage :
 | --- | --- |
 | `service_endpoints` | Entrées du service : protocole, port dans le conteneur, mode d’exposition |
 | `local_cache_mount_points` | Répertoires de cache qui doivent être accessibles en écriture, mais dont la perte n’a pas d’importance |
-| `data_mount_points`, `external_mount_points` | Répertoires de la Zone à monter dans le conteneur, confirmés par l’utilisateur à l’installation |
+| `data_mount_points`, `external_mount_points` | Dossiers de la Zone à monter dans le conteneur, choisis par l’utilisateur à l’installation |
 | `buckets`, `storage_quota_mib` | Buckets de l’application (espaces de noms où une application conserve ses objets) et limite d’espace |
 | `container_param` | Paramètres ajoutés pour le runtime de conteneurs |
 
@@ -152,7 +152,9 @@ mkdir -p "$BUCKYOS_DATA_DIR"
 exec /usr/local/bin/myserver --data-dir "$BUCKYOS_DATA_DIR" --listen 0.0.0.0:8080
 ```
 
-Les répertoires montés en lecture-écriture sont eux-mêmes rendus accessibles en écriture à tous ; un programme que l’image exécute sous un utilisateur non root peut donc y écrire.
+Les répertoires du tableau ci-dessus montés en lecture-écriture sont eux-mêmes rendus accessibles en écriture à tous ; un programme que l’image exécute sous un utilisateur non root peut donc y écrire.
+
+Quand SELinux est activé sur le nœud (par exemple en mode Enforcing, celui de Fedora et de RHEL par défaut), un conteneur ne peut écrire que dans des fichiers étiquetés `container_file_t`. À chaque démarrage du conteneur, Docker donne cette étiquette aux répertoires de l’hôte montés en lecture-écriture dans le tableau ci-dessus (option de montage `z` ; plusieurs conteneurs peuvent partager un même répertoire) ; les fichiers restaurés depuis une sauvegarde ou déplacés depuis ailleurs sont donc eux aussi réétiquetés au démarrage suivant. Les montages en lecture seule gardent leurs étiquettes.
 
 Un répertoire de cache se déclare ainsi ; la valeur `null` indique qu’il n’y a pas de description supplémentaire :
 
@@ -162,21 +164,21 @@ Un répertoire de cache se déclare ainsi ; la valeur `null` indique qu’il n�
 
 À la désinstallation, `app uninstall --data retain` conserve les données de l’application, et `--data delete` supprime le répertoire correspondant à `$BUCKYOS_DATA_DIR` ainsi que le répertoire temporaire.
 
-### Monter des répertoires existants de la Zone
+### Monter des dossiers existants de la Zone
 
-`data_mount_points` et `external_mount_points` servent à monter dans le conteneur des répertoires qui existent déjà dans la Zone (par exemple la photothèque de l’utilisateur). `app.json` ne déclare que le chemin dans le conteneur :
+`data_mount_points` et `external_mount_points` servent à monter dans le conteneur des dossiers qui existent déjà dans la Zone (par exemple la photothèque de l’utilisateur). Les deux champs sont traités de la même façon ; ils ne diffèrent que par l’accès proposé par défaut dans l’écran d’installation du bureau : quand la déclaration n’indique pas `access`, le premier est en lecture-écriture et le second en lecture seule. `app.json` ne déclare que le chemin dans le conteneur. C’est un chemin Linux : il commence par `/` et ne peut contenir ni `.`, ni `..`, ni `\`, ni `:`. Écrivez-le ainsi aussi quand le nœud tourne sous Windows ou macOS :
 
 ```json
 "data_mount_points": { "/mnt/photos": null }
 ```
 
-Déclarer ne veut pas dire monter. Monter ou non, et quel répertoire, est décidé à l’installation par les paramètres d’installation ; si rien n’est indiqué, rien n’est monté. Pour une installation avec la CLI, écrivez le choix dans un fichier JSON :
+Déclarer ne veut pas dire monter. Monter ou non, et quel dossier, est décidé à l’installation ; si rien n’est indiqué, rien n’est monté. Pour une installation depuis le bureau, l’écran d’installation propose un interrupteur pour chaque chemin déclaré ; l’activer demande à l’utilisateur de choisir un dossier de la Zone. Pour une installation avec la CLI, écrivez le choix dans un fichier JSON :
 
 ```json
 {
   "install_params": {
     "data_mount_points": {
-      "/mnt/photos": { "target_path": "data/home/devtest/photos", "access": "read_only" }
+      "/mnt/photos": { "target_path": "cyfs:///home/devtest/photos", "access": "read_only" }
     }
   }
 }
@@ -190,9 +192,12 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 ```
 
 - Le chemin dans le conteneur indiqué dans les paramètres d’installation doit avoir été déclaré dans `app.json` ; sinon le `config` du plan vaut `NOT_READY`, avec le message `unknown mount point`.
-- `target_path` est un chemin relatif à `$BUCKYOS_ROOT` ; un `/` initial est retiré, de sorte que `/etc` désigne en réalité `$BUCKYOS_ROOT/etc`. Si le chemin contient `..`, le conteneur ne peut pas démarrer. Si le répertoire n’existe pas, il est créé.
+- `target_path` est l’adresse d’un dossier de la Zone, écrite `cyfs:///<chemin>`, où `<chemin>` est le chemin du dossier dans le système de fichiers de la Zone : le dossier `photos` du répertoire personnel de devtest est `/home/devtest/photos`. Ce n’est pas un chemin disque du nœud, il est donc le même quel que soit le système d’exploitation du nœud ; pour la même raison, il ne peut désigner que des fichiers de cette Zone, ni des répertoires système comme `$BUCKYOS_ROOT/etc`, ni une autre Zone. S’il est mal écrit, le `config` du plan vaut `NOT_READY`.
+- Si le dossier n’existe pas, il est créé au démarrage du conteneur ; pour un montage en lecture-écriture, le nouveau dossier est rendu accessible en écriture à tous. Les permissions d’un dossier existant ne sont pas modifiées : pour qu’un programme que l’image exécute sous un utilisateur non root puisse y écrire, il faut que le dossier le permette déjà.
+- Si le dossier se trouve sur un disque ou un partage réseau monté dans « Fichiers », le conteneur monte ce disque ou ce partage ; tant qu’il est hors ligne, le conteneur ne peut pas démarrer, et le message d’erreur indique que ce dossier n’est pas disponible pour le moment.
+- Quand SELinux est activé sur le nœud, les dossiers montés en lecture-écriture reçoivent l’étiquette `container_file_t`, comme les répertoires du tableau ci-dessus ; ceux en lecture seule ne sont pas modifiés. Quand un dossier ne se trouve pas réellement sous `$BUCKYOS_ROOT/data` (par exemple, il est sur un disque monté dans « Fichiers »), son étiquette est gérée par l’utilisateur et n’est pas modifiée. Le conteneur peut alors y écrire ou non selon son étiquette actuelle ; si ce n’est pas `container_file_t`, node-daemon écrit dans son journal, au démarrage du conteneur, un avertissement qui désigne ce montage.
 - `access` est obligatoire et vaut `read_only` ou `read_write`.
-- Les mises à niveau reprennent les paramètres d’installation précédents, et les montages restent les mêmes. À la désinstallation, ces répertoires ne sont pas supprimés, quelle que soit l’option `--data` choisie.
+- Les mises à niveau reprennent les paramètres d’installation précédents, et les montages restent les mêmes. À la désinstallation, ces dossiers ne sont pas supprimés, quelle que soit l’option `--data` choisie.
 
 ## Variables d’environnement
 

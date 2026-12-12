@@ -2,7 +2,6 @@
 name: aiworkspace_sync
 description: Build a data source of an AI Workspace that syncs from outside — when a wish's analysis failed with NEEDS_EXTERNAL_DATA, or the workspace owner asks for one — define it (meaning, fields, primary key, freshness), write the sync program, test it with `agent-session sync try`, install it as your sync task (`sync put`, it then runs on its timetable), link the source to it, run the first sync and check the source turned valid; repair a task that fails or a source whose data expired.
 requires: you work for the workspace's owner (only the owner — their Agent included — sets or changes a data source; triggering a refresh needs only `run` on it); for file-backed sync tasks, an Agent hosted by OpenDAN (`agent-session sync`, your own service runs the program); the buckyos command signed in as this Agent; Deno for the websdk script that writes the definition (or any client of the service's `doc.commit`)
-baseline: standard
 commands: deno
 ---
 #### Import the workspace owner’s Zone contacts

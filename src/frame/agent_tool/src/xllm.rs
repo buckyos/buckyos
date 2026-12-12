@@ -2949,16 +2949,12 @@ pub(crate) fn build_contexts_system_text(
         ("arch", "Architecture"),
         ("hostname", "Hostname"),
         ("shell", "Shell"),
-        ("baseline", "Environment baseline"),
         ("tools", "Available tools"),
     ] {
         if referenced.contains_key(&format!("runtime.{key}")) {
             continue;
         }
         if let Some(v) = env.runtime.get(key) {
-            if key == "baseline" && v.is_empty() {
-                continue;
-            }
             lines.push(format!("{label}: {v}"));
         }
     }
@@ -5712,6 +5708,10 @@ impl AiccLlmClient {
 pub const REFUSED_QUOTA_EXHAUSTED: &str = "quota_exhausted";
 /// The user's AI Credit balance is used up (not a Provider account balance).
 pub const REFUSED_CREDIT_INSUFFICIENT: &str = "credit_insufficient";
+/// The AI Provider's own account has no balance left: every call through it
+/// fails until it is topped up; AICC told the Zone owner with a link to the
+/// balance page.
+pub const REFUSED_PROVIDER_BALANCE_EXHAUSTED: &str = "provider_balance_exhausted";
 pub const REFUSED_RESOURCE_NOT_PERMITTED: &str = "resource_not_permitted";
 pub const REFUSED_ATTRIBUTION_UNAVAILABLE: &str = "attribution_unavailable";
 /// No configured model can serve the request (the Provider model inventory or
@@ -5739,8 +5739,8 @@ pub fn is_user_policy_refusal(code: &str) -> bool {
 }
 
 /// AICC 的拒绝：用户策略（design/aicc/aicc_user_policy.md §6）、没有能服务这个请求的
-/// 模型、模型不支持所请求的操作或参数、调用方被拒绝；原样重试不会成功，即使标了
-/// `retriable`。暂不可用的策略状态可以稍后重试。
+/// 模型、模型不支持所请求的操作或参数、调用方被拒绝、Provider 账户余额耗尽（充值前
+/// 一直失败）；原样重试不会成功，即使标了 `retriable`。暂不可用的策略状态可以稍后重试。
 fn aicc_refusal(code: AiccErrorCode) -> Option<ProviderFailure> {
     let refused = |code: &str| {
         Some(ProviderFailure::Refused {
@@ -5755,6 +5755,7 @@ fn aicc_refusal(code: AiccErrorCode) -> Option<ProviderFailure> {
         AiccErrorCode::NoCandidateModel => refused(REFUSED_NO_CANDIDATE_MODEL),
         AiccErrorCode::UnsupportedOperation => refused(REFUSED_UNSUPPORTED_OPERATION),
         AiccErrorCode::PolicyDenied => refused(REFUSED_POLICY_DENIED),
+        AiccErrorCode::ProviderBalanceExhausted => refused(REFUSED_PROVIDER_BALANCE_EXHAUSTED),
         AiccErrorCode::QuotaUnavailable => Some(ProviderFailure::Transient),
         _ => None,
     }
@@ -9358,6 +9359,11 @@ impl XllmRun {
                 ProviderFailure::Permanent => (false, "provider_permanent", None),
                 ProviderFailure::Unknown => (false, "provider_error", None),
                 ProviderFailure::ContextLimit => (false, "context_capacity", None),
+                ProviderFailure::Refused { code } if code == REFUSED_PROVIDER_BALANCE_EXHAUSTED => (
+                    true,
+                    REFUSED_PROVIDER_BALANCE_EXHAUSTED,
+                    Some("the AI provider's account has no balance left; the Zone owner was notified with a link to top it up; resume after that, do not retry before".into()),
+                ),
                 ProviderFailure::Refused { code } if code == REFUSED_CREDENTIALS => {
                     let src = provider
                         .session_token

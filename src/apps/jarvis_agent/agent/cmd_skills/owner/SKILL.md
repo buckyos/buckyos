@@ -2,7 +2,6 @@
 name: owner
 description: Use the signed-in owner's personal calendar, to-dos, contacts, notifications and answers. Find a person's shared availability and reuse its stable Object URL.
 requires: a verified Zone account or a bound Agent session and installed personal resource aliases
-baseline: standard
 commands: xcall
 scope: ui, work
 ---

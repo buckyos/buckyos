@@ -81,7 +81,7 @@ interface ContentDescriptor {
 | `cyfs:///...` 指向的文件 | `cyfile` | FileObject 元数据中的 `mime`，缺失时由 Sniffer 从内容前缀探测，扩展名只作 fallback hint | 若 `mime` 为 `application/json` 等结构化类型且内容含 `$schema`，可提取 |
 | `cyfs:///...` 指向的目录、ZIP 内目录 | `cydir` / 容器对象类型 | 无 | 无 |
 | `obj://` Named Object | ObjId 前缀 | 对象声明的 `content_type`（若有） | 对象声明的 `schema`（若有） |
-| App 内部结构化值（Canvas 单元格、IM 卡片 payload） | 无 | 通常 `application/json` | **必填**，例如 `https://buckyos.ai/schema/canvas-chart-v1.json` |
+| App 内部结构化值（Canvas 单元格、IM 卡片 payload） | 无 | 通常 `application/json` | **必填**，例如 `https://ndn.buckyos.org/schemas/canvas-chart/v0.json` |
 
 > 规则：**非结构化内容用 MIME 表达，结构化内容用 Named Object Type 或 Schema URL 表达。** 两者可以同时存在（一个 `cyfile` 同时有 `mime`），匹配时都参与。安全敏感格式不得只按扩展名判定（Preview PRD §9.5）。
 
@@ -107,7 +107,7 @@ mime:image/png
 mime:image/*
 obj:cyfile;mime:application/pdf
 obj:cydir
-schema:https://buckyos.ai/schema/canvas-chart-v1.json
+schema:https://ndn.buckyos.org/schemas/canvas-chart/v0.json
 ```
 
 ### 4.3 特异性（Specificity）
@@ -543,7 +543,7 @@ type CellWidgetMessage =
 {
   "handler_id": "chart",
   "version": 3,
-  "selectors": [{ "schema": ["https://buckyos.ai/schema/canvas-chart-v*"] }],
+  "selectors": [{ "schema": ["https://ndn.buckyos.org/schemas/canvas-chart/v*"] }],
   "intents": {
     "cell.view": { "entry": { "type": "embed", "path": "/cell/chart.html" }, "priority": 70 },
     "cell.edit": { "entry": { "type": "embed", "path": "/cell/chart.html?mode=edit" }, "sizing": { "minHeight": 240, "resizable": true }, "priority": 70 },

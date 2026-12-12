@@ -40,7 +40,7 @@ agent_tool::runtime   AgentRuntime(native | remote_ssh | remote_node).open(...) 
 
 ### 1.1 Runtime
 
-- `RuntimeConfig`（`.llm_context` 的 `runtime` 键）：`kind`（缺省 `native`，另有 `remote_ssh`、`remote_node`）、`id`、`workdir`、`env`、`remote_ssh`、`remote_node`、`baseline`，以及调用内等待预算 `task_wait_ms`（4.3）。`RuntimeRegistry::from_config` 构造（`remote_node` 经 `from_config_with`，需要 `XllmDeps.node_executor`）；宿主注入的 runtime 必须与有效配置一致。
+- `RuntimeConfig`（`.llm_context` 的 `runtime` 键）：`kind`（缺省 `native`，另有 `remote_ssh`、`remote_node`）、`id`、`workdir`、`env`、`remote_ssh`、`remote_node`，以及调用内等待预算 `task_wait_ms`（4.3）；旧字段 `baseline` 照旧接受（早先版本的 Run 保存的配置里有它），读入后忽略、不再写出。`RuntimeRegistry::from_config` 构造（`remote_node` 经 `from_config_with`，需要 `XllmDeps.node_executor`）；宿主注入的 runtime 必须与有效配置一致。
 - `AgentRuntime`：
   - `descriptor()`：runtime id、kind、实际 target、workdir、能力
   - `info()` → `RuntimeInfo`：id、kind、os、arch、hostname、shell、cwd、tools、current_time、timezone，供提示词模板 `{{runtime.*}}` 引用

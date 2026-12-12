@@ -66,6 +66,54 @@ pub(crate) fn plan_online(entry: &ExtToolsOnlineEntry, request: Option<&ExtTools
     }
 }
 
+/// Downloads of one online item on one root that failed in a row: how many, when the last one ended and why. Only in
+/// memory: a restart of the node forgets them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OnlineFailures {
+    pub count: u32,
+    pub at_ms: u64,
+    pub error: String,
+}
+
+impl OnlineFailures {
+    /// After the first failure the next request downloads at once; after `n` in a row, not before 2^(n-2) minutes
+    /// went by since the last one, half an hour at most.
+    pub(crate) fn retry_at_ms(&self) -> u64 {
+        if self.count < 2 {
+            return 0;
+        }
+        self.at_ms + (60_000u64 << (self.count - 2).min(5)).min(30 * 60_000)
+    }
+
+    /// The answer to a request that comes too early: the last failure, how often it failed and when it tries again.
+    pub(crate) fn early_answer(&self) -> String {
+        let at = chrono::DateTime::from_timestamp_millis(self.retry_at_ms() as i64).map(|t| t.format("%H:%M UTC").to_string()).unwrap_or_default();
+        format!("{} (failed {} times in a row; the node tries again after {at})", self.error.trim_end_matches('.'), self.count)
+    }
+}
+
+/// Whether a request (`request_ms` > 0; the automatic download is not one) comes before the failures in a row allow
+/// another download: it is answered with the last failure instead.
+pub(crate) fn asked_too_soon(failures: Option<&OnlineFailures>, request_ms: u64, now_ms: u64) -> bool {
+    request_ms > 0 && failures.is_some_and(|f| now_ms < f.retry_at_ms())
+}
+
+/// Count how a download ended: one more failure in a row, or none once it is ready.
+pub(crate) fn count_online_outcome(failures: &mut HashMap<(String, String), OnlineFailures>, key: (String, String), status: &ExtToolsOnlineStatus, now_ms: u64) {
+    match status.state {
+        ExtToolsOnlineState::Ready => {
+            failures.remove(&key);
+        }
+        ExtToolsOnlineState::Failed => {
+            let failed = failures.entry(key).or_default();
+            failed.count += 1;
+            failed.at_ms = now_ms;
+            failed.error = status.error.clone().unwrap_or_else(|| "the download failed".to_string());
+        }
+        ExtToolsOnlineState::Missing | ExtToolsOnlineState::Downloading => {}
+    }
+}
+
 /// A download under way, as the reconciler follows it.
 struct OnlineDownload {
     package: String,
@@ -552,13 +600,18 @@ impl ToolsTarget {
         }
     }
 
-    async fn online_fail(&mut self, item: &str, error: &str) -> Result<ExtToolsOnlineRecord, String> {
+    async fn online_fail(&mut self, item: &str, error: &str, request_ms: u64) -> Result<ExtToolsOnlineRecord, String> {
         match self {
             Self::Native(root) => {
                 let (root, item, error) = (ToolsRoot::new(root.path()), item.to_string(), error.to_string());
-                tokio::task::spawn_blocking(move || root.online_fail(&item, &error, 0)).await.map_err(|e| e.to_string())?
+                tokio::task::spawn_blocking(move || root.online_fail(&item, &error, request_ms)).await.map_err(|e| e.to_string())?
             }
-            Self::Volume(volume) => volume.engine(None, vec!["online-fail".to_string(), "--item".to_string(), item.to_string(), "--error".to_string(), error.to_string()]).await,
+            Self::Volume(volume) => {
+                let args = ["online-fail", "--item", item, "--error", error, "--request-ms", &request_ms.to_string()].map(str::to_string).to_vec();
+                let record = volume.engine(None, args).await;
+                volume.forget();
+                record
+            }
         }
     }
 
@@ -783,11 +836,13 @@ struct Reconciler {
     reported: HashMap<String, ExtToolsNodeStatus>,
     /// By root and online item.
     downloads: HashMap<(String, String), OnlineDownload>,
+    /// By root and online item.
+    failures: HashMap<(String, String), OnlineFailures>,
 }
 
 impl Reconciler {
     fn new(node_id: String) -> Self {
-        Self { node_id, targets: Vec::new(), retry: RetryClock::default(), reported: HashMap::new(), downloads: HashMap::new() }
+        Self { node_id, targets: Vec::new(), retry: RetryClock::default(), reported: HashMap::new(), downloads: HashMap::new(), failures: HashMap::new() }
     }
 
     /// The machine always has its root. The containers need one of their own only when their volume is not that directory.
@@ -1034,8 +1089,8 @@ impl Reconciler {
     ) {
         let name = target.name();
         let ended: Vec<(String, String)> = self.downloads.iter().filter(|((root, _), download)| root == name && download.task.is_finished()).map(|(key, _)| key.clone()).collect();
-        for key in ended {
-            self.downloads.remove(&key);
+        for key in &ended {
+            self.downloads.remove(key);
             target.online_ended();
         }
         let entries = match target.online().await {
@@ -1045,6 +1100,11 @@ impl Reconciler {
                 return;
             }
         };
+        for key in ended {
+            if let Some(entry) = entries.get(&key.1) {
+                count_online_outcome(&mut self.failures, key, &entry.status, now_ms());
+            }
+        }
         for (item, entry) in entries {
             let key = (name.to_string(), item.clone());
             let request = requests.get(&item);
@@ -1056,10 +1116,18 @@ impl Reconciler {
             } else {
                 match plan_online(&entry, request) {
                     OnlineStep::Keep => {}
-                    OnlineStep::Interrupted => match target.online_fail(&item, INTERRUPTED).await {
+                    OnlineStep::Interrupted => match target.online_fail(&item, INTERRUPTED, 0).await {
                         Ok(record) => status = record.status(),
                         Err(error) => warn!("ext_tools {name}: online item {item}: {error}"),
                     },
+                    OnlineStep::Download { request_ms } if asked_too_soon(self.failures.get(&key), request_ms, now_ms()) => {
+                        let answer = self.failures[&key].early_answer();
+                        info!("ext_tools {name}: online item {item} asked for too soon after its failures: {answer}");
+                        match target.online_fail(&item, &answer, request_ms).await {
+                            Ok(record) => status = record.status(),
+                            Err(error) => warn!("ext_tools {name}: online item {item}: {error}"),
+                        }
+                    }
                     OnlineStep::Download { request_ms } => {
                         info!("ext_tools {name}: downloading online item {item} {} of {} from {}", entry.version, entry.package, entry.source.url);
                         status = ExtToolsOnlineStatus { state: ExtToolsOnlineState::Downloading, downloaded_bytes: 0, error: None, updated_at_ms: now_ms(), ..status };
@@ -1399,6 +1467,35 @@ mod tests {
         assert_eq!(plan_online(&online_entry(Downloading, true, 0), None), OnlineStep::Interrupted, "nothing of this process downloads it: the node stopped in the middle");
         assert_eq!(plan_online(&online_entry(Downloading, true, 0), Some(&asked(5))), download(5));
         assert_eq!(plan_online(&online_entry(Missing, true, 9), Some(&asked(5))), download(5), "another version of an item whose request was answered");
+    }
+
+    #[test]
+    fn failures_in_a_row_space_the_downloads_out() {
+        use ExtToolsOnlineState::*;
+        let key = || (NATIVE.to_string(), "chromium".to_string());
+        let ended = |state, error: Option<&str>| ExtToolsOnlineStatus { error: error.map(str::to_string), ..online_status(state) };
+        let mut failures = HashMap::new();
+        const MIN: u64 = 60_000;
+        count_online_outcome(&mut failures, key(), &ended(Failed, Some("connection refused")), 1_000);
+        assert!(!asked_too_soon(failures.get(&key()), 1_001, 1_001), "after the first failure the next request downloads at once");
+        count_online_outcome(&mut failures, key(), &ended(Failed, Some("connection refused")), 2_000);
+        let twice = &failures[&key()];
+        assert_eq!((twice.count, twice.retry_at_ms()), (2, 2_000 + MIN));
+        assert!(asked_too_soon(Some(twice), 2_500, 2_500), "within the minute: answered, not downloaded");
+        assert!(!asked_too_soon(Some(twice), 0, 2_500), "the automatic download is not a request");
+        assert!(twice.early_answer().starts_with("connection refused (failed 2 times in a row; the node tries again after "), "{}", twice.early_answer());
+        assert!(!asked_too_soon(Some(twice), 2_000 + MIN, 2_000 + MIN), "the interval went by: it downloads again");
+        for (n, at) in (3..=8).zip(3_000..) {
+            count_online_outcome(&mut failures, key(), &ended(Failed, None), at);
+            let wait = failures[&key()].retry_at_ms() - at;
+            assert_eq!((failures[&key()].count, wait), (n, ((1u64 << (n - 2)) * MIN).min(30 * MIN)));
+        }
+        assert_eq!(failures[&key()].error, "the download failed");
+        count_online_outcome(&mut failures, key(), &ended(Downloading, None), 9_000);
+        assert_eq!(failures[&key()].count, 8, "only an ending counts");
+        count_online_outcome(&mut failures, key(), &ended(Ready, None), 10_000);
+        assert!(failures.is_empty(), "a download that works starts the count again");
+        assert!(!asked_too_soon(failures.get(&key()), 10_001, 10_001));
     }
 
     #[test]

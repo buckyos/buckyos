@@ -55,9 +55,11 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
   xagent workspace list|get|create|import|discover|check|archive|restore|unregister|set-url|runtime-impact|set-runtime ...
         (list: [--active] [--runtime <id>] [--text <text>] [--json])
         (create/import: --runtime <id> --directory <abs path on that runtime> [--url <https://project>])
-  xagent runtime list [--available] [--json] | get <id> | check <id> [--commands <a,b>] [--full] | baseline [--level standard|extended] [--json] [--check [--overlay]]
+  xagent runtime list [--available] [--json] | get <id> | check <id> [--commands <a,b>] [--full] | ext-tools status <id> [--json]
+                   (check: reachability and platform, written to the record; --commands looks for those commands there now,
+                    --full also runs them for their versions: only printed, never kept)
                  | register <id> --connector ssh --host <h> [--user <u>] [--port <p>] [--identity-file <f>] --name <n> [--desc <t>]
-                   --root <dir>... [--baseline standard|extended] [--expires-at-ms <t>]   (development; owners add runtimes in the directory)
+                   --root <dir>... [--expires-at-ms <t>]   (development; owners add runtimes in the directory)
                  | update <id> --expected-revision <n> [--name <n>] [--desc <t>] [--root <dir>]... | unregister <id> --expected-revision <n>
                  | op <op_id>   (the record of an earlier `run`)
                  | update <id> --expected-revision <n> [--name <n>] [--description <t>] [--root <dir>]...
@@ -109,7 +111,7 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
   skill list [--kind work|plan|goal] [--scope ui|work] [--all] [--stats] [--json]   (a skill package the owner asks for: `buckyos skill install|uninstall`; disabling, drafts, a high-risk package: the owner's — Skills page or `buckyos skill`)
   skill revise <name> --file <new SKILL.md> --reason <why> [--kind work|plan|goal]   rewrite the text of a manual that is not a package's; the old text is kept
   skill add <name> --file <SKILL.md> --reason <why>   a new work manual of the agent's own (the self improvement goal and the work it sends)
-  skill status [--runtime <id>] [--json]   the commands each manual relies on, on that runtime, and the extension package that would bring what is missing
+  skill status [--json]   each work manual: scope, platforms, off, and the extension package each of its commands comes from (installed or not)
   sync list | get <task_id> | enable|disable|delete <task_id>
   sync put <task_id> --title <t> --program <file.ts> --every <secs ≥ 900> [--hosts <h1,h2>] [--inputs <json|@file>] [--secret <NAME>]...
   sync try <task_id> [--program <file.ts>] [--hosts <h1,h2>] [--inputs <json|@file>] [--secret <NAME>]...
@@ -142,7 +144,7 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
         the target's own PATH and shell; output and exit code come back as they are (exit 124: timed out)
   task state|cancel <task_id>   (a task of the run this command runs in, e.g. a shell command that continued as a task;
         its end comes back to the session as input on its own — nothing waits for it; exit 0 running/finished, 1 failed, 2 unknown)
-  runtime list [--available] [--json] | get <id> | check <id> | baseline [--level standard|extended] [--json] | workspace ...
+  runtime list [--available] [--json] | get <id> | check <id> | workspace ...
         (workspace list, runtime list and sessions: readable text by default; --json for structured output)
   goal ... (ui sessions, and the work a ui session started itself: create / revise / check set / show / post / pause / resume /
             archive / reopen / restart / activate; the owner's own conversations revise any goal that is not built in;
@@ -1642,35 +1644,44 @@ fn skill_kind(a: &Args) -> R<Option<SkillKind>> {
 /// `skill revise` / `skill add`: the agent's skills. Installing, removing, disabling and the UI set are the owner's (the Skills page,
 /// `buckyos skill …`). A new session takes the manuals as they are when it is created; running sessions keep theirs.
 async fn cmd_skill_status(c: &Ctx, a: &Args) -> R<i32> {
-    let report = c.agent.behaviors().skills_status(a.get("runtime").as_deref()).await?;
+    let report = c.agent.behaviors().skills_status().await?;
     if a.has("json") {
         print(&report);
         return Ok(0);
     }
-    println!("runtime {}", report["runtime_id"].as_str().unwrap_or(""));
     for skill in report["skills"].as_array().cloned().unwrap_or_default() {
-        let status = &skill["commands"];
-        let state = if let Some(unmet) = skill["unmet"].as_str() {
-            format!("not available here: {unmet}")
-        } else {
-            match status["state"].as_str() {
-                Some("ready") => "ready".to_string(),
-                Some("ready_system") => "ready (system)".to_string(),
-                _ => {
-                    let missing: Vec<String> = status["commands"]
-                        .as_object()
-                        .map(|c| c.iter().filter(|(_, v)| v["present"] == false).map(|(k, _)| k.clone()).collect())
-                        .unwrap_or_default();
-                    let packages: Vec<&str> = status["recommended_packages"].as_array().map(|p| p.iter().filter_map(|x| x["id"].as_str()).collect()).unwrap_or_default();
-                    let advice = if packages.is_empty() { String::new() } else { format!("; extension package: {}", packages.join(", ")) };
-                    format!("partial (missing {}{advice})", missing.join(", "))
-                }
-            }
-        };
-        let off = skill["off"].as_str().map(|why| format!(" — OFF: {why}")).unwrap_or_default();
-        println!("{:<24} {state}{off}", skill["name"].as_str().unwrap_or(""));
+        println!("{}", skill_status_line(&skill));
     }
     Ok(0)
+}
+
+/// One skill of `skill status`: scope, platforms (when declared), off, and where each command comes from.
+fn skill_status_line(skill: &serde_json::Value) -> String {
+    let mut line = format!("{:<24} [{}]", skill["name"].as_str().unwrap_or(""), skill["scope"].as_str().unwrap_or("work"));
+    let platforms: Vec<&str> = skill["platforms"].as_array().map(|p| p.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    if !platforms.is_empty() {
+        line.push_str(&format!(" platforms: {}", platforms.join(", ")));
+    }
+    if let Some(why) = skill["off"].as_str() {
+        line.push_str(&format!(" — OFF: {why}"));
+    }
+    let commands: Vec<String> = skill["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let name = c["command"].as_str().unwrap_or("");
+            match c["package"].as_str() {
+                Some(package) if c["installed"] == true => format!("{name} ({package})"),
+                Some(package) => format!("{name} ({package}, not installed)"),
+                None => format!("{name} (no extension package provides it)"),
+            }
+        })
+        .collect();
+    if !commands.is_empty() {
+        line.push_str(&format!(" — commands: {}", commands.join(", ")));
+    }
+    line
 }
 
 async fn cmd_skill(mut a: Args) -> R<i32> {
@@ -1848,11 +1859,8 @@ fn skill_line(s: &SkillMeta, stats: bool) -> String {
         (kind, _) => kind.as_str().to_string(),
     };
     let mut line = format!("{}  [{kind}] {}", s.name, s.description);
-    if s.baseline != buckyos_api::RuntimeBaseline::Standard || !s.platforms.is_empty() {
-        line.push_str(&format!(" — needs: {} environment", s.baseline.as_str()));
-        if !s.platforms.is_empty() {
-            line.push_str(&format!(" on {}", s.platforms.join(", ")));
-        }
+    if !s.platforms.is_empty() {
+        line.push_str(&format!(" — platforms: {}", s.platforms.join(", ")));
     }
     if !s.requires.is_empty() {
         line.push_str(&format!(" — requires: {}", s.requires));
@@ -2376,75 +2384,8 @@ async fn cmd_workspace(mut a: Args) -> R<i32> {
     Ok(0)
 }
 
-/// `runtime baseline [--level standard|extended] [--json] [--check
-/// [--overlay]]`: the commands of a baseline (default `standard`); `--check`
-/// looks for them on this machine's PATH and says where each is (`--overlay`:
-/// session helpers come from a session bin overlay, so their providing
-/// executables are looked for instead). Exit 1 when one is missing, or a
-/// standard one is not from `$BUCKYOS_ROOT`.
-fn cmd_runtime_baseline(a: &Args) -> R<i32> {
-    use crate::baseline::{beside_current_exe, buckyos_root, checked_commands, evaluate, required_commands, resolve_locally, CommandOrigin, EXTENDED_TOOLS, STANDARD_TOOLS};
-    let level = match a.get("level").as_deref() {
-        None | Some("standard") => buckyos_api::RuntimeBaseline::Standard,
-        Some("extended") => buckyos_api::RuntimeBaseline::Extended,
-        Some(other) => return Err(bad(format!("--level takes standard | extended, not `{other}`"))),
-    };
-    let extended = level == buckyos_api::RuntimeBaseline::Extended;
-    if a.has("check") {
-        let overlay = a.has("overlay");
-        let beside: Vec<PathBuf> = beside_current_exe().into_iter().collect();
-        let origin = CommandOrigin {
-            root: buckyos_root().map(|r| r.display().to_string()),
-            agent_root: None,
-            beside: beside.first().map(|d| d.display().to_string()),
-            windows: cfg!(windows),
-        };
-        let resolved: std::collections::BTreeMap<String, ResolvedCommand> = resolve_locally(&checked_commands(overlay), &[], None, &beside)
-            .into_iter()
-            .map(|(name, path)| {
-                let provided_by = origin.of(&path);
-                (name, ResolvedCommand { path, version: None, provided_by, stub: false })
-            })
-            .collect();
-        let findings = evaluate(level, overlay, &resolved);
-        print(&json!({
-            "baseline": level.as_str(),
-            "checked": required_commands(level, overlay),
-            "missing": findings.missing,
-            "unmanaged": findings.unmanaged,
-            "resolved": resolved,
-            "ext": findings.ext,
-            "ok": findings.ok(),
-        }));
-        return Ok(if findings.ok() { 0 } else { 1 });
-    }
-    if a.has("json") {
-        if extended {
-            print(&json!({ "standard": STANDARD_TOOLS, "extended": EXTENDED_TOOLS }));
-        } else {
-            print(&STANDARD_TOOLS);
-        }
-    } else {
-        let label = |v: serde_json::Result<serde_json::Value>| v.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        for t in STANDARD_TOOLS {
-            println!("{:<22} {:<16} {}", t.name, label(serde_json::to_value(t.category)), t.source);
-        }
-        if extended {
-            for t in EXTENDED_TOOLS {
-                for c in t.commands {
-                    println!("{:<22} {:<16} {} ({})", c.name, label(serde_json::to_value(t.category)), t.id, label(serde_json::to_value(t.tier)));
-                }
-            }
-        }
-    }
-    Ok(0)
-}
-
 async fn cmd_runtime(mut a: Args) -> R<i32> {
     let command = a.next("runtime command")?;
-    if command == "baseline" {
-        return cmd_runtime_baseline(&a);
-    }
     let c = ctx(&a, None, false).await?;
     let registry = c.agent.runtimes();
     match command.as_str() {
@@ -2459,23 +2400,6 @@ async fn cmd_runtime(mut a: Args) -> R<i32> {
                 list_heading("Runtimes", all.len());
                 for r in &all {
                     println!("{}", crate::runtime::runtime_line(r));
-                    match &r.caps.baseline_check {
-                        Some(check) if check.error.is_some() => {
-                            println!("  Tool check: failed");
-                            println!("  Tool check error: {}", inline_text(check.error.as_deref().unwrap_or_default()));
-                        }
-                        Some(check) => {
-                            println!("  Tool check: {}", check.problem().unwrap_or_else(|| "ok".to_string()));
-                            let dev = check.dev_helpers();
-                            if !dev.is_empty() {
-                                println!("  Development helpers: {}", dev.join(", "));
-                            }
-                        }
-                        None => println!("  Tool check: not checked"),
-                    }
-                    if let Some(tools) = &r.caps.tools_check {
-                        println!("  Commands verified: {}{}", tools.present.join(", "), if tools.missing.is_empty() { String::new() } else { format!("; missing {}", tools.missing.join(", ")) });
-                    }
                     if r.usage.sessions_total > 0 || r.usage.workspaces > 0 {
                         println!("  Used by {} sessions, {} workspaces{}", r.usage.sessions_total, r.usage.workspaces, r.usage.last_session_id.as_ref().map(|s| format!("; last {s}")).unwrap_or_default());
                     }
@@ -2502,20 +2426,22 @@ async fn cmd_runtime(mut a: Args) -> R<i32> {
                 .flat_map(|v| v.split(',').map(|x| x.trim().to_string()))
                 .filter(|x| !x.is_empty())
                 .collect();
-            print(&registry.check(&id, &commands, a.has("full")).await?);
+            let record = registry.check(&id).await?;
+            if commands.is_empty() {
+                print(&record);
+            } else {
+                print(&json!({ "runtime": record, "commands": registry.check_commands(&id, &commands, a.has("full")).await? }));
+            }
         }
         "ext-tools" => {
             let verb = a.next("ext-tools command")?;
+            if verb != "status" {
+                return Err(bad(format!("ext-tools takes status, not `{verb}`")));
+            }
             let id = a.next("runtime id")?;
-            let smoke = match verb.as_str() {
-                "status" => false,
-                "check" => a.has("full"),
-                other => return Err(bad(format!("ext-tools takes status | check, not `{other}`"))),
-            };
-            let record = if verb == "check" { Some(registry.check(&id, &[], smoke).await?) } else { None };
-            let report = registry.ext_tools(&id, smoke).await?;
+            let report = registry.ext_tools(&id).await?;
             if a.has("json") {
-                print(&serde_json::json!({ "report": report, "baseline_check": record.and_then(|r| r.caps.baseline_check) }));
+                print(&report);
                 return Ok(0);
             }
             println!("{} ({}, {})", report["runtime_id"].as_str().unwrap_or(&id), report["tools_root"].as_str().unwrap_or(""), report["managed_by"].as_str().unwrap_or(""));
@@ -2526,12 +2452,6 @@ async fn cmd_runtime(mut a: Args) -> R<i32> {
             for (package, install) in &packages {
                 let commands = install["commands"].as_object().map(|c| c.len()).unwrap_or(0);
                 println!("{package} {} ({}): {commands} commands, smoke {}", install["version"].as_str().unwrap_or(""), install["origin"].as_str().unwrap_or(""), install["smoke"].as_str().unwrap_or(""));
-                if let Some(result) = report.get("smoke").and_then(|s| s.get(package)) {
-                    println!("  now: {}", if result["ok"] == true { "passed".to_string() } else { format!("FAILED: {}", result["error"].as_str().unwrap_or("")) });
-                }
-            }
-            if let Some(ext) = record.as_ref().and_then(|r| r.caps.baseline_check.as_ref()).and_then(|b| b.ext.as_ref()) {
-                println!("ext: {}", ext.summary());
             }
         }
         "op" => {
@@ -2563,11 +2483,6 @@ async fn cmd_runtime(mut a: Args) -> R<i32> {
                             desc: a.get("desc").unwrap_or_default(),
                             enabled: true,
                             default: false,
-                            baseline: match a.get("baseline").as_deref() {
-                                None | Some("standard") => buckyos_api::RuntimeBaseline::Standard,
-                                Some("extended") => buckyos_api::RuntimeBaseline::Extended,
-                                Some(b) => return Err(bad(format!("--baseline takes standard | extended, not `{b}`"))),
-                            },
                             grant: RuntimeGrant {
                                 ops: Vec::new(),
                                 roots: a.all("root").into_iter().map(PathBuf::from).collect(),
@@ -3668,22 +3583,15 @@ async fn real_main() -> R<i32> {
         return cmd_runtime_run(argv).await;
     }
     if let Some((path, sc)) = remote_context(&mut argv) {
-        // What only reads this machine runs here; the rest is the session's
-        // business on the control side.
-        match (cmd.as_str(), argv.first().map(String::as_str)) {
-            ("runtime", Some("baseline")) => {}
-            _ => {
-                let client = crate::session_context::SessionClient { path, ctx: sc };
-                return remote_main(client, cmd, argv).await;
-            }
-        }
+        // Inside a session on a node: the session's business is on the control side.
+        let client = crate::session_context::SessionClient { path, ctx: sc };
+        return remote_main(client, cmd, argv).await;
     }
     // `--run` is a flag of `status` and takes a run id for `xllm`.
     let extra: &[&str] = match (cmd.as_str(), argv.first().map(String::as_str)) {
         ("status", _) => &["run"],
         ("todo", _) => &["json", "clear-accept"],
         ("skill", _) => &["json", "all", "stats"],
-        ("runtime", Some("baseline")) => &["json", "check", "overlay"],
         ("runtime", Some("check")) => &["full"],
         ("workspace" | "runtime", Some("list")) | ("sessions", _) | ("recall", _) => &["json"],
         ("copy", _) => &["replace"],

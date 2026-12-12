@@ -1,9 +1,25 @@
-body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; color: #1f2328; background: #fff; }
-main { max-width: 480px; margin: 48px auto; }
-h1 { font-size: 1.4rem; }
-label { display: block; margin: 12px 0; }
-input[name=zone] { display: block; width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; font-size: 1rem; }
-button { margin: 8px 8px 0 0; padding: 8px 16px; }
-.note { color: #59636e; font-size: 0.9rem; margin-top: 24px; }
-[data-role=error] { color: #cf222e; }
-@media (prefers-color-scheme: dark) { body { color: #e6edf3; background: #0d1117; } .note { color: #9198a1; } }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; padding: 6vh 16px; background: #f2f6fa; color: #16243c; font: 16px/1.55 system-ui,sans-serif }
+main { width: min(100%, 460px); margin: auto; padding: clamp(22px, 6vw, 38px); background: white; border-radius: 24px; box-shadow: 0 12px 42px #2a456810 }
+header,footer { display: flex; align-items: center; gap: 10px }
+header { font-weight: 650; letter-spacing: -.02em }
+h1 { font-size: 27px; line-height: 1.2; margin: 26px 0 8px }
+p,small { color: #596a7f; overflow-wrap: anywhere; margin: 0 0 20px }
+p:empty { display: none }
+label,small { display: block; font-size: 14px }
+input,button,.button,select { font: inherit; padding: 12px 14px; border: 1px solid #cbd6e3; border-radius: 12px; width: 100%; margin: 6px 0 }
+input[type=checkbox] { width: 16px; height: 16px; vertical-align: middle; accent-color: #125fc6 }
+a,.text { text-decoration: none; color: #125fc6; cursor: pointer }
+button,.button { display: block; cursor: pointer; font-weight: 600; text-align: center; border-color: transparent; background: #115fc9; color: white }
+.button { background: #edf5ff; color: #1358ab }
+.text { padding: 2px; background: transparent; overflow-wrap: anywhere; font-size: 14px }
+button:hover,.button:hover { filter: brightness(.93) }
+#remember { margin: 5px 0 16px }
+[role=status] { color: #a24623; font-size: 14px }
+#phone { display: grid; grid-template-columns: 122px 1fr; align-items: end; gap: 2px 16px; margin-top: 20px; padding: 18px 0; border-top: 1px solid #e1e9f4 }
+canvas { width: 100%; grid-row: span 2; image-rendering: pixelated }
+small { align-self: start; margin: 0 }
+footer { margin-top: 16px; justify-content: space-between; font-size: 14px }
+#help { font-size: 14px; margin: 8px 0 }
+@media (pointer: coarse) and (max-width: 900px) { #phone { display: none } }

@@ -12,7 +12,7 @@
 
 xagent 的目的是**在一个新产品里验证四层架构、发现设计问题并迭代**。CLI 复用 `libopendan::runner::drive`，在库内补齐模板、冻结、Turn 返回条件与 Sub Session；不在二进制里复制一套 Runner。本文的伪代码（§9）描述阶段和提交边界，实际类型与函数以源码为准，扩展范围列在 §11。凡是实验（§10）暴露出设计问题的，先修订设计与协议，再改代码和 fixtures。
 
-**Agent Session 与 LLMContext 的根本区别是 Context 调度**（§3.2–§3.7）：LLMContext 跑到一个停止点（`next_behavior`、Yield、一次回复）就返回，loop 里从不等待；下一个 context 从哪份快照起、用哪套配置、结果怎么交回，等待中的工作怎么跟进，全部由 Session 决定，进入方式看**目标 behavior** 的进入模式。SWITCH_CONTEXT、create-sub-context、fork、工具触发的子调用、改写、Turn 边界新建 run 是同一张转移表上的几行；“同一 run 换 system”的普通切换已废弃。继承 context 的工具不做成进程内工具，而是由工具调用触发的子调用：调用只登记，调用方本段结束时交接，结果以 `<process_result>` 输入交回。
+**Agent Session 与 LLMContext 的根本区别是 Context 调度**（§3.2–§3.7）：LLMContext 跑到一个停止点（`next_behavior`、Yield、一次回复）就返回，loop 里从不等待；下一个 context 从哪份快照起、用哪套配置、结果怎么交回，等待中的工作怎么跟进，全部由 Session 决定，进入方式看**目标 behavior** 的进入模式。SWITCH_CONTEXT、create-sub-context、fork、工具触发的子调用、改写、Turn 边界新建 run 是同一张转移表上的几行；“同一 run 换 system”的普通切换已废弃。继承 context 的工具不做成进程内工具，而是由工具调用触发的子调用：调用只登记，这批调用之后宿主在下一次推理之前交接，子 context 的结果就是这次调用的工具结果（behavior 循环里以 `<process_result>` 输入交回）。
 
 **Sub Session 是 SDK 化的主要用途之一**（§4.10–§4.16）：创建子 session 是一个层 ② 标准工具；父子各写各的 state，只经登记表、输入通道与控制协议沟通。进展以登记表为真相：父可以随时拉取，也可以按创建时选的汇报方式收到事件（进度更新半订阅状态，需要关注和结束进入受控输入）；子 LLM 也能主动给父发消息。等待不在 loop 里：`wait` 立即回答子 session 的当前状态，子还在运行时父结束回复、run 保活，子的结束作为输入回来；父结束前会等需要汇报的子 session。
 
@@ -159,7 +159,7 @@ LLMContext 的契约只到一个停止点：`run()` 返回一个 Outcome。Behav
 | T1 | ~~普通切换~~（**废弃**） | — | 不再存在：不能在同一 run 里换成另一 behavior 的 system / 配置，也没有 normal 缺省回退；目标未声明进入模式是配置错误（§3.4） | — | — | — | — |
 | T2 | 子 context：**create-sub-context** 或 **fork**（behavior 触发） | `next_behavior = B`，B 的进入模式为 `create_sub_context` / `fork` | create-sub-context：新 run = B 的 system + 任务输入 + 显式选择的父历史（`inherit`：none / recent_dialogue / steps）；fork：新 run = 父的 system + 分叉点的完整有效历史 + 分支任务输入 | create-sub-context：B 自己的；fork：与父相同 | 子独立（budget、usage、错误计数从头）；Step / action 编号接续父 | 新 run；父 run 入栈 `caller`，`call.trigger = behavior` | 子 run 结束 → `process_result` 交接批次注入父 run |
 | T3 | **SWITCH_CONTEXT** | `next_behavior = B`，B 的进入模式为 `switch_context` | 栈里 B 自己 parked 的 run（恢复它自己的快照）；没有就新建：B 的 system + 交接输入，历史按 B 的 `inherit`（none / recent_dialogue） | B 自己的 | B 自己的 | 当前 run 入栈 `parked`；B 有 parked 的 run 就出栈成为 live | 不隐式返回：回 A 要显式切换；显式结束报告按 Session 完成策略收尾 |
-| T4 | **工具触发的子调用** | 调用 `call_behavior({behavior, task})`（或 behavior 的具名函数） | 同 T2：由目标的进入模式决定是 create-sub-context 还是 fork；fork 的分叉点是父本段结束时的全部历史 | 同 T2 | 同 T2 | 调用立即返回“已登记”（run.json `host.extra.sub_call`，task id `subctx:<call_id>`）；父 run 本段结束时入栈 `caller`，`call.trigger = tool{call_id, task_id}`，新建子 run | 子 run 结束 → `process_result`（带 `call_id`）交接批次注入父 run |
+| T4 | **工具触发的子调用** | 调用 `call_behavior({behavior, task})`（或 behavior 的具名函数） | 同 T2：由目标的进入模式决定是 create-sub-context 还是 fork；fork 的分叉点是这批调用和它们的结果为止的全部历史 | 同 T2 | 同 T2 | 调用立即返回占位结果（run.json `host.extra.sub_call`，task id `subctx:<call_id>`）；这批之后的推理边界父 run 入栈 `caller`，`call.trigger = tool{call_id, task_id}`，新建子 run | 子 run 结束 → 结果替换父快照里这次调用的占位结果，父 run 接着推理；behavior 循环（或替换不了时）→ `process_result`（带 `call_id`）交接批次注入父 run |
 | T5 | 改写 | `ContextLimitReached` | 同一 run，历史重写为 system + 重建的历史消息（含 `<history_summary>` 摘要） | 不换 | 保留 | 同一 run，epoch + 1 | — |
 | T6 | Turn 边界 | 上一个 run 已结束，又来了输入 | 新 run：当前 behavior 的 system + 会话历史消息 | 当前 behavior 的 | 新 | 新 run | — |
 
@@ -168,7 +168,7 @@ LLMContext 的契约只到一个停止点：`run()` 返回一个 Outcome。Behav
 - **子 context 的任何结束都返回调用方**，结果带 `status: ok | failed | needs_user_input`：获准的结束报告 → ok；Error / BudgetExhausted → failed（对调用方是一次失败的结果，不是失败的 Turn）；`WAIT_USER_MSG` → needs_user_input（子 context 从不自己等用户，也不消费调用方的输入）；声明切换到一个 `switch_context` 目标也按 ok 返回（子 context 不离开自己的调用）。这由 Session 在 `classify_done` 里处理，不用 `forbid_next_behavior`（原因见 G4）。子 context 可以再调用子 context。
 - **嵌套深度**：栈上的 `caller` frame 不超过 `session.policy.max_process_depth`（默认 4）；`parked` frame 不计入。超限时 T4 的工具直接返回 Error 观察；T2 超限只会发生在子 context 里，按 failed 交回它的调用方。
 - **没有回退**：进入模式缺失或非法在冻结时校验报错（§6.3）；运行中 LLM 跳到这样的目标时，顶层 run 的 Turn 以 `failed{behavior_config}` 结束，子 context 里则按 failed 交回调用方。不会落回“同一 run 换 system”。
-- 返回方向：子 run 结束 → `Return{status, result}`，`caller` frame 出栈，父 run 重新成为 live，不关闭 Turn；结果都经 `process_result` 交接批次交回，`call.trigger` 为 tool 时带上它的 `call_id`。
+- 返回方向：子 run 结束 → `Return{status, result}`，`caller` frame 出栈，父 run 重新成为 live，不关闭 Turn；结果经 `process_result` 交接批次交回。`call.trigger` 为 tool 时，function call 循环里的结果就是这次调用的工具结果（§3.6），behavior 循环里的 `process_result` 带上它的 `call_id`。
 
 ### 3.4 普通切换（T1）：已废弃
 
@@ -208,13 +208,13 @@ LLMContext 的契约只到一个停止点：`run()` 返回一个 Outcome。Behav
 
 即使选了 `steps`，只要 system 换了，就仍是 create-sub-context，不叫 fork。
 
-**fork（T2 / T4）**。子 run 保留父的 system 与分叉点的完整有效历史（已有摘要、多模态内容、成对的工具消息；behavior 模式还包括 request、steps、热 Step、history inputs），再追加分支任务输入，由 `fork_snapshot` 构造。“完整”只到分叉点：交接总在父的 run 段结束之后（工具触发也一样，调用只登记、父停止行动后才交接），父没有未完成的工具批次 / Step，分叉点就是当前历史末尾，由工具触发时包括这次调用与它“已登记”的结果。只取最近几条、换 system 或重渲染成摘要都属于 create-sub-context。目标声明了不同的 system 时配置校验拒绝，不静默换模式。
+**fork（T2 / T4）**。子 run 保留父的 system 与分叉点的完整有效历史（已有摘要、多模态内容、成对的工具消息；behavior 模式还包括 request、steps、热 Step、history inputs），再追加分支任务输入，由 `fork_snapshot` 构造。“完整”只到分叉点：交接总在父没有未完成的工具批次 / Step 时（T2 在父的 run 段结束之后；工具触发在登记调用的那批调用都有了结果之后、父下一次推理之前），分叉点就是当前历史末尾，由工具触发时包括这次调用与它的占位结果，父不会为交接多推理一次。只取最近几条、换 system 或重渲染成摘要都属于 create-sub-context。目标声明了不同的 system 时配置校验拒绝，不静默换模式。
 
 子 run 的共同规则：
 
 - 派生是纯函数，父快照不变；子有独立的 budget、usage、host meta 与输入 receipt，不带父的挂起状态、待派发调用。父恢复时不重置自己的工具额度。
 - 子的 Step / action 编号接续父；`derive_child` / `fork_snapshot` 返回的 `InheritBoundary`（fork 还有 `ForkPoint`）告诉 Session 哪些是继承来的，继承部分不重复写进 worklog（`inherited_below`）。
-- 子新增的 messages / steps 写进共享 worklog 供审计，但不并入父快照；重建会话历史时，已返回的子 context 的 transcript 被排除，只渲染它的结果。压缩一次读入整段未压缩范围，做同样的过滤；压缩发生时仍在运行的子 context，其记录会进入摘要。
+- 子新增的 messages / steps 写进共享 worklog 供审计，但不并入父快照；重建会话历史时，已返回的子 context 的 transcript 被排除，只渲染它的结果。工具触发的子调用（worklog `outcome` 带 `call_id`）不渲染 outcome 行：它的结果在这次调用的工具结果里，同一调用后来的 `action_result` 替换先前的占位结果。压缩一次读入整段未压缩范围，做同样的过滤；压缩发生时仍在运行的子 context，其记录会进入摘要。
 - 返回与嵌套规则见 §3.3。
 
 ### 3.6 工具触发的子调用（T4）
@@ -229,7 +229,7 @@ LLMContext 的契约只到一个停止点：`run()` 返回一个 Outcome。Behav
 2. 子 run 不在 `runs/`、不进 worklog，崩溃后丢失，父 run 只剩一个结果未知的在途调用。
 3. 它要拿 Runner 的内存句柄，只能是层 ③，不经 Runtime 统一入口；父 run 也永远不能被 xllm 接手。
 
-**做法：由工具调用触发的子调用。工具只登记，调用方本段结束时 Session 交接，结果以 `<process_result>` 输入交回。** loop 里不等待：调用不等子 context 跑完，也不挂起在调用上。协议本身不关心子 context 怎么构造：它可以承载 create-sub-context，也可以承载 fork，由目标 behavior 的进入模式决定。
+**做法：由工具调用触发的子调用。工具只登记，这批调用之后宿主在推理边界交接，子 context 的结果就是这次调用的工具结果。** loop 里不等待：调用不等子 context 跑完，也不挂起在调用上。协议本身不关心子 context 怎么构造：它可以承载 create-sub-context，也可以承载 fork，由目标 behavior 的进入模式决定。
 
 ```rust
 /// 宿主工具：Session 里存在子 context 目标（进入模式为 create_sub_context / fork 的 behavior）时才提供。
@@ -240,7 +240,7 @@ impl AgentTool for BehaviorTool {                // call_behavior({behavior, tas
         ensure!(self.targets.contains_key(behavior));                                // switch_context 目标不能被调用
         ensure!(self.depth < self.max_depth);                                        // 超限 → Error 观察
         ensure!(!CURRENT_TOOL_CALL.is_empty());                                      // 只有 Session 自己的 runner 能执行它
-        Ok(success("Sub context `B` is registered. It starts when this context stops acting …"))
+        Ok(success("This call runs as sub context `B`, from here on; its instructions follow."))  // 占位结果：只有分支看得到
     }
 }
 // SessionToolManager：调用成功后把 ChildCall{trigger: tool{call_id, task_id: "subctx:<call_id>"}} 记入
@@ -255,7 +255,7 @@ pub struct ChildCall {
 }
 
 impl AgentSession {
-    /// 进入子 context（T2 / T4 共用 hand_over）：run 段以 Done 结束、有 next_behavior 子 context 目标或登记了 sub_call 时。
+    /// 进入子 context（T2 / T4 共用 hand_over）：run 段以 Done 结束且有 next_behavior 子 context 目标，或登记了 sub_call 的那批之后在推理边界被中断时。
     async fn hand_over(&mut self, run: &RunHandle, call: ChildCall, snap: &LLMContextSnapshot) -> Result<()> {
         run.checkpoint_handover(snap, &call.behavior)?;                               // 快照与 handover 记录同一次 run.json 写入
         self.worklog_append(run_history_entries(..) ++ [Outcome{kind: "suspended", next_behavior: &call.behavior, ..}])?;
@@ -270,16 +270,16 @@ impl AgentSession {
 
 流程：
 
-1. **登记**：`call_behavior` 是宿主工具，不送 Runtime 执行（后续 policy 阶段的执行前检查也要覆盖它，它同样是一次 Do）。它校验目标与深度后立即返回“子 context 已登记，本 context 停止行动后启动，结果以 `<process_result>` 回来”，`SessionToolManager` 把 `ChildCall`（`trigger = tool{call_id, task_id: subctx:<call_id>}`）记入 run.json `host.extra.sub_call`。同批其余调用照常派发。
-2. **交接**：父 context 停止行动（function call 的回复、behavior 不带 action 的 Step），run 段以 `Done` 结束；`handle_context_outcome` 看到 `sub_call`，按交接处理：快照与 `handover` 记录 → flush worklog（`outcome(suspended)`）→ 压栈 `caller` → `commit!` → 清除 `sub_call`。下一圈按目标的进入模式用 `derive_child` 或 `fork_snapshot` 建子 run（§3.5），子 run 成为 live。fork 的分叉点是父此时的全部历史。
+1. **登记**：`call_behavior` 是宿主工具，不送 Runtime 执行（后续 policy 阶段的执行前检查也要覆盖它，它同样是一次 Do）。它校验目标与深度后立即返回占位结果（“子 context `B` 运行这次调用”），`SessionToolManager` 把 `ChildCall`（`trigger = tool{call_id, task_id: subctx:<call_id>}`）记入 run.json `host.extra.sub_call`。同批其余调用照常派发；一批只能登记一个。
+2. **交接**：这批调用都有了结果，下一次推理之前，检查点钩子看到 `sub_call`，以 `SUB_CALL_REASON` 中断这一段（stop、Turn 停止、暂停优先；排在 lifetime 和新消息之前，消息留在队列里，调用返回后照常读）。父不再推理，不会写出一条没人看的回复。`interpret_outcome` 按交接处理：快照与 `handover` 记录 → flush worklog（`outcome(suspended)`，带 `call_id`）→ 压栈 `caller` → `commit!` → 清除 `sub_call`。下一圈按目标的进入模式用 `derive_child` 或 `fork_snapshot` 建子 run（§3.5），子 run 成为 live。fork 的分叉点是父此时的全部历史：到这批调用和它们的结果为止。没装检查点钩子的执行方由模型的回复结束这一段，宿主照样交接，那条回复不发出、不存附件。
 3. **推进**：子 run 就是一个普通的 live run：交接输入前可以装配半订阅快照，也支持 stop、中断、ContextLimit 改写、崩溃恢复、为它启动的 task 保活，也可以再调用子 context（受嵌套深度限制）。它不消费父的输入队列，只收它自己启动的 task 的结果。
-4. **返回**：除 stop（结束整个 session，栈一并清空）外，子 run 的任何结束都不关闭 Turn，而是带着 `status` 出栈（§3.3）：ok → 子的输出或结束报告；failed → 失败说明（子的 Error / Budget 不让父 Turn 失败）；needs_user_input → 带问题的结果，由父 context 决定要不要问用户、拿到答案后再调用一次。父 run 重新成为 live，结果以 `<process_result behavior status call_id>` 进入父的 `on_context_switch` 交接批次，父 context 凭 `call_id` 对上自己的调用。
-5. **恢复**：崩溃发生在 1、2 之间（`sub_call` 已记，交接没提交）→ `reconcile_runs` 由 `handover` 记录与 `sub_call` 重做同一次交接（`redo_transfer`），不重新推理；栈顶是 `caller` 而没有 live run → 建子 run；子 run 已终态而 frame 还在 → 重做“返回”。进入与返回都恰好提交一次，结果只交回一次。
+4. **返回**：除 stop（结束整个 session，栈一并清空）外，子 run 的任何结束都不关闭 Turn，而是带着 `status` 出栈（§3.3）：ok → 子的输出或结束报告；failed → 失败说明（子的 Error / Budget 不让父 Turn 失败）；needs_user_input → 带问题的结果，由父 context 决定要不要问用户、拿到答案后再调用一次。父 run 重新成为 live。function call 循环里，返回的同一次提交把结果（子的提交或输出，后面跟 `<clarifications>` 这类随结果交回的问答；failed 时 `is_error`）写进父快照，替换这次调用的占位结果（`llm_context::replace_tool_result`：调用在最后一批、这批之后没有别的消息时才替换），worklog 追加一条同一调用的 `action_result`，设 `resume_run`；父 run 不带交接批次接着推理，就像一批工具结果刚回来，背景到下一批输入时才刷新。behavior 循环里，或替换不了时（交接前的旧会话），结果以 `<process_result behavior status call_id>` 进入父的 `on_context_switch` 交接批次，父 context 凭 `call_id` 对上自己的调用。子 context 随 Turn 结束、没有返回时（#828），被结束的那次调用得到一条错误的 `action_result`（“随 Turn 结束，没有结果”），下一个 Turn 重建的历史里这次调用有配对的结果。
+5. **恢复**：崩溃发生在 1、2 之间（`sub_call` 已记，交接没提交）→ 重开后的第一个推理边界再次中断并交接；已写 `handover` 记录时由 `reconcile_runs` 用它与 `sub_call` 重做同一次交接（`redo_transfer`），不重新推理；返回的提交之前崩溃，重做时再替换一次占位结果（内容相同，幂等），`action_result` 随提交只写一次；栈顶是 `caller` 而没有 live run → 建子 run；子 run 已终态而 frame 还在 → 重做“返回”。进入与返回都恰好提交一次，结果只交回一次。
 6. **接手**：工具集里有 `call_behavior` 的 run 不让 xllm 接手（宿主工具，同 `app_tools` 规则）；其它执行方调用它得到“只有 Session 自己的 runner 能调用”的错误。不含它的子 run 是普通 run，满足 §3 表“接手”一行的条件就能被 xllm 跑完，之后由 `xagent run` 完成返回。
 
-**与 T2 的关系**：T2 由 `next_behavior` 触发，T4 由工具调用触发、在父本段结束时交接；两者的结果都经 `process_result` 交接批次返回（T4 带 `call_id`）。子 run 的构造（两种方式）、栈、持久化、worklog 完全共用。
+**与 T2 的关系**：T2 由 `next_behavior` 触发、在父的 run 段结束时交接，结果经 `process_result` 交接批次返回；T4 由工具调用触发、在这批调用之后的推理边界交接，function call 循环里结果是这次调用的工具结果，behavior 循环里经带 `call_id` 的 `process_result` 交接批次返回。子 run 的构造（两种方式）、栈、持久化、worklog 完全共用。
 
-于是 `try_create_worksession` 的形态是：ui context 调用一个子 context 函数，结果作为输入交回。**不需要层 ③**：子 context 不是一个进程内工具，而是 Session 的 Context 调度（回答 §12 第 7 项）。已采用的形态（2026-10-11）是 `try_analyze_user_intent`：behavior `analyze_intent`（`fork`）用下面的 `[tool]` 声明暴露给 UI，取代 `task_route`。
+于是 `try_create_worksession` 的形态是：ui context 调用一个子 context 函数，结果就是这次调用的结果。**不需要层 ③**：子 context 不是一个进程内工具，而是 Session 的 Context 调度（回答 §12 第 7 项）。已采用的形态（2026-10-11）是 `try_analyze_user_intent`：behavior `analyze_intent`（`fork`）用下面的 `[tool]` 声明暴露给 UI，取代 `task_route`。
 
 **`[tool]` 声明：LLM 可见的具名函数**（2026-10-11，[意图分析 TODO](../../notepads/done/opendan-analyze-user-intent-todo.md) §3.13）。目标 behavior 可以把自己声明为一个具名函数，调用方的模型看到的是这个函数，而不是通用的 `call_behavior`：
 
@@ -294,7 +294,7 @@ task = "{{args.request}}"           # 子 context 的 task 模板，只能引用
 
 - 只有进入模式为 `create_sub_context` / `fork` 的 behavior 能声明；它随 behavior 冻结（`extensions.opendan.behaviors.<name>.tool`），Session 存续期间定义不变（前缀缓存）。两个 behavior 声明同名函数，冻结时被拒。
 - 调用方在 `tool_whitelist` 里写 `behavior:<name>` 才能看到它（目标须是 `meta.next` 闭包内的已冻结 behavior 且带 `[tool]`，否则冻结时报错）；没有 `[tool]` 的目标仍只能经 `call_behavior` 调用，`call_behavior` 不再缺省进任何白名单。
-- 实现上 `CallBehaviorTool` 泛化为 `BehaviorTool`（通用 `call_behavior` 或某个 behavior 的具名函数）：`call()` 与上面完全一样——校验、深度，立即返回“已登记”；登记（`sub_call_of`）按函数名找回 behavior，`ChildCall.behavior` 是声明它的 behavior，`ChildCall.task` 是模板渲染结果。交接、结果输入、worklog、崩溃恢复不变。宿主不认识任何 behavior 名字。
+- 实现上 `CallBehaviorTool` 泛化为 `BehaviorTool`（通用 `call_behavior` 或某个 behavior 的具名函数）：`call()` 与上面完全一样——校验、深度，立即返回占位结果；登记（`sub_call_of`）按函数名找回 behavior，`ChildCall.behavior` 是声明它的 behavior，`ChildCall.task` 是模板渲染结果。交接、结果输入、worklog、崩溃恢复不变。宿主不认识任何 behavior 名字。
 - behavior（XML）循环里作为 action 暴露（`action_whitelist` 写 `behavior:<name>`）协议上不排除，目前未实现。
 
 子 context 向用户提问不必走 `needs_user_input`：提问是一个普通的 task。子 context 运行 websdk 的 `ask_user`（`src/tools/buckyos-agent`），它发一条 `input` 系统通知（Zone TaskMgr 上的 `human.input/v1` 任务，幂等键 `ask:<run_id>:<call_id>`），返回该 task 的 pending 结果；回答是 task 的结果，以 `<<task_result>>` 输入回来（§4.9.1）。Session 不解析问题，也不把下一条消息当答案。`<sub_task>` 包装写“Ask the user only when one answer decides the rest: `ask_user` reaches the user as a notification and its answer comes back to you as `<<task_result>>`; the user may answer late or not at all.”；Goal Session 写“Do not ask the user.”（Goal 的问题写进结果的 `questions`）。
@@ -520,7 +520,7 @@ Agent Session SDK 化的一个主要目的，是让 Agent（以及应用）方�
 | 上下文 | 由目标的进入模式决定：create-sub-context 按 `inherit` 选父历史，fork 带分叉点的完整有效历史 | 同左 | 不继承；只有创建时给的 objective、首批输入、附件引用（可选附父最近对话摘录） | 只有消息 |
 | 共享什么 | 父的 lease、state、Turn、runs/ | 同左 | 同一个 Agent State（登记表、认知、产物、behavior 目录），可共用 workspace | 不共享 |
 | 生命周期 | 不超过父 Turn | 不超过父 Turn | 独立：可以比父 Turn 长，可以常驻 | 独立、长期 |
-| 结果怎么回来 | `process_result` 交接批次（带 `call_id`） | `process_result` 交接批次 | 登记表状态 + AgentEvent + 子主动发的消息；`wait` 的结果是它当时的状态（§4.14、§4.15） | 消息（msg-center） |
+| 结果怎么回来 | 这次调用的工具结果（behavior 循环：带 `call_id` 的 `process_result` 交接批次） | `process_result` 交接批次 | 登记表状态 + AgentEvent + 子主动发的消息；`wait` 的结果是它当时的状态（§4.14、§4.15） | 消息（msg-center） |
 | 谁看得见 | 父 session 的 runs/ 与 worklog | 同左 | 登记表、`sessions` 列表、自己的目录与报告；可以单独验收 | 对方系统 |
 | 适合 | 需要父上下文的窄意图小决定（路由、分类） | 换个角色做同一主任务的一段 | 一段独立工作：要并行、要长时间、要自己的 workspace / runtime / 产物 / 验收，或要在父结束后继续 | 宽意图、角色级能力域（RFC §12） |
 
@@ -1131,7 +1131,7 @@ serve
 | fork | 先分支，使用父 record.config 与 `fork_snapshot`，不叠加目标 system / 模型 / 工具；分叉点是父交接时的全部历史（交接总在父的 run 段结束之后） |
 | 恢复 parked / 普通 live run | 持 run 锁，检查版本、host_commit_pending 与实际 runtime；最新检查点里第一个没有结果的调用交给工具管理器按 call_id 回答（`set_recovering` + runtime 的 `describe_interrupted`：shell 取 `local:shell:<call_id>` 的结果，幂等工具重跑，其它为结果未知），不盲目重放；使用 record.config 重建依赖，不重装 system 或重复执行输入模板 |
 | 保活的 run | 同上打开；state 尚未接管 `host.extra.kept` 时 reconcile 先重做保活的提交；之后等它的输入批次（task 结果、子 session 的结束、新消息），不重新推理 |
-| 子 context 返回（两种触发） | 调用方 run 重新成为 live，`process_result`（工具触发带 `call_id`）经 on_context_switch 交接批次注入；编号接续子 run |
+| 子 context 返回（两种触发） | 调用方 run 重新成为 live；function call 循环里工具触发的结果替换这次调用的占位结果，run 接着推理（`resume_run`），其余经 on_context_switch 交接批次注入 `process_result`（工具触发带 `call_id`）；编号接续子 run |
 
 新 run 的有效配置、工具广告、Runtime descriptor 与宿主环境核验写进 run.json，使 xllm 接手不依赖冻结目录或 Runner 内存。装配了 `call_behavior` 的 run 不让 xllm 接手（宿主工具）；`session:` task 只有 Session 的 resolver 能回答，xllm 中 `can_resolve = false`。xllm 接手的 run 不承担 Session 对 task 的跟进：仍在运行的 task 由模型自己用 `wait_task` / `get_task_state` 跟。
 
@@ -1189,7 +1189,7 @@ Outcome 提交沿用 `outcome.rs` 与 `reconcile.rs`：
 | Outcome / 调度 | 提交结果 |
 |---|---|
 | SWITCH_CONTEXT | 记录 handover、flush 当前增量、park 当前 run 并选择目标 run；同一 Turn，配置不在 run 中途改变 |
-| 子 context 进入 / 返回 | caller 帧与 live_run / process_result 一起提交；两种触发都经交接批次返回（工具触发带 call_id）；子 transcript 不重复进入 session history |
+| 子 context 进入 / 返回 | caller 帧与 live_run / process_result（或替换占位结果后的 resume_run）一起提交；工具触发在 function call 循环里作为这次调用的结果返回，其余经交接批次返回（工具触发带 call_id）；子 transcript 不重复进入 session history |
 | 保活（回复 / Yield 时本 run 的 task 或子 session 未结束） | `checkpoint_kept`（快照 + `host.extra.kept`）→ flush 历史 + `outcome(wait)` → `commit_kept`（wait_children、watched_tasks）；保持 live_run 与 open_turn；不 finish_run |
 | WAIT_USER_MSG | C5 按模板解释；允许等待且尚未交付回复时 Turn 保持打开；work 的 FinishFailed 产生 needs_user_input |
 | run 正常结束 | checkpoint_finish → flush → `commit_run_end`；Turn 关闭与 run_state、结果、watch 接管同一次 state 提交；`after_run_end` 做后续清理 |
@@ -1261,7 +1261,7 @@ C4 默认无队列 work 用 `run`；如果由父的 ChildDriver 调度，无输�
 | E17 | 已有 Runtime 基线 | native / SSH 的 exec 与文件工具共享目标 cwd；SSH 不改 Runner 本地同名文件。远端 Session helper 未部署时明确拒绝，不因独立 xllm 的 SSH 可用而承诺 Session 可用 |
 | E18 | 后移：policy | guard 拒绝、审批 task / approve、grant 到期撤销；随 ActionGuard / RuntimeGrant 实施，本轮不提供这些 CLI 子命令 |
 | E19 | 验收：SWITCH_CONTEXT | do / check 使用不同模型与工具，往返后只有各自两个 run，配置、历史、编号、预算不串；xllm 到 handover 停为 paused，再次 resume 拒绝，xagent 提交转移一次；转移前后崩溃同样成立；未声明进入模式失败，无同 run 换 system 回退 |
-| E20 | 验收：工具子 context | function_call / behavior 父分别调用 create_sub_context（none/recent_dialogue/steps）与 fork；与 read 同批，进入 / 返回前后崩溃。调用登记为 subctx:<call_id>，同批其余调用照常派发，父本段结束时交接，fork 前缀是父交接时的全部历史；子结果以 `<process_result call_id>` 恰好交回一次，已执行的调用不重放。继承记录不重复 flush，子 transcript 不进重建历史，子 WAIT_USER_MSG / Error 交回 needs_user_input / failed，不关闭父 Turn；嵌套超限及 fork 自带配置被拒，xllm 不接手装配了 call_behavior 的 run |
+| E20 | 验收：工具子 context | function_call / behavior 父分别调用 create_sub_context（none/recent_dialogue/steps）与 fork；与 read 同批，进入 / 返回前后崩溃。调用登记为 subctx:<call_id>，同批其余调用照常派发，这批之后父不再推理就交接，fork 前缀是父交接时的全部历史；子结果恰好交回一次（function call 父：替换这次调用的占位结果；behavior 父：`<process_result call_id>`），已执行的调用不重放。继承记录不重复 flush，子 transcript 不进重建历史，子 WAIT_USER_MSG / Error 交回 needs_user_input / failed，不关闭父 Turn；嵌套超限及 fork 自带配置被拒，xllm 不接手装配了 call_behavior 的 run |
 | E21 | 验收：Sub Session | 无队列父派出 final / progress 两种子；各有 lease / Turn，progress 半订阅，子的结束以输入回到保活的 run；父普通 Done 时仍有需汇报子则 run 保活、Turn 保持打开；结束事件 Input 后汇总（2026-11-02 起 `--wait` 删除、显式结束报告不再等子）。kill 宿主后登记与提交点可恢复、子不重复创建；同进程子协程也会停止，不宣称进程独立存活 |
 | E22 | 回归：父子对话 / stop | interactive 子提问，父收到 needs_input 后 post，子续同一 Turn；子主动 post 要求父有队列。父 stop 级联未结束子，各自驱动者提交 stopped |
 | E23 | 回归：模板 | 三入口分别渲染，Single / Batch 仅消费选中输入；启动 / 交接可合并外部输入；恢复、压缩、续完工具批次不重复触发入口；六个示例模板输出与 fixtures 一致 |
@@ -1360,7 +1360,7 @@ C4 默认无队列 work 用 `run`；如果由父的 ChildDriver 调度，无输�
 
 - **system 段**：`## Identity`（role + 实例补充：名字、account、Agent DID 与 owner 的 account / DID）→ `## Current Session Constraints`（对端或群、身份来源、避让、session 目录、通知处理，按群聊 / 一对一分支）→ `## Objective`（UI Session 的设计意图，模板 `objective` / 内建 `UI_OBJECTIVE`，不再是 `msg.chat <route_key>`）→ 应用提示词原样（自带 `## Replying` / `## Memory`）→ `## Commands`（随 Session 冻结的 cmd_skills，`<agent_root>/cmd_skills/<name>/SKILL.md`，`agent.toml [session.<class>] default_cmd_skills`；Work 的 cmd_skills 由 `create-worksession --cmd-skill` 在创建时选定，放在 `## objective` 之后，段首说明它们是可选捷径）。function call 循环的 UI run 关掉 xllm 追加的 `capabilities` / `cmd_manual` / `runtime_protocol` 三段（behavior 循环保留）。不写 session id。`SessionSection.owner` 记 owner DID。
 - **输入**：chat 格式（Session Input Protocol §6.5），背景行的显示记录 `state.background_shown` 随 receipt（`extra.background`）提交；半订阅版本作为背景行显示，不再单独成快照消息。子 Session 事件对 UI 父只有一行摘要。
-- **回复**：`[reply]` 回复契约（`BehaviorReply { schema, asks_field }` → `.llm_context` `json_schema` → `OutputSpec::Json { max_repairs: Some(1) }`）。UI 的最终回复 `{reply, topic, artifacts}`（schema 按 OpenAI strict 规则写：字段都必填，`topic` 可为 `null`，`artifacts` 可为 `[]`）由宿主解析：`reply` 出站，`artifacts` 经 `store_artifacts` 成附件，`topic` 写入 `state.topic`（与 Turn 关闭同一次提交）并经登记表 `status.topic` 给其它 Session 看；hints 由此开始按 topic 召回。两次不满足契约时本轮失败（`output_format`），原文不发给用户。UI session 另有回复模式（`state.reply_mode`，模型用 `agent-session ctl reply-mode compat|schema` 切换，跨 Turn 保持，新会话回到默认）：纠正消息由宿主附上切换提示；`compat` 下请求不再要求 JSON，最后一段文字原样出站、主题不变、没有附件，要更新主题或发附件时用 `submit_reply({reply, topic, artifacts})` 提交一次（校验同一套，提交后本轮结束，不检查任务）。fork 子 context 可声明自己的 `[reply]`（`ForkOptions.output`）：`asks_field` 是宿主随结果交回的元素名（本 context 用 `ask_user` 问过的问题和用户在通知卡上的回答，以 `<asks_field 的值>` 放在 `<process_result>` 之后，不塞进结果；schema 里不声明），`contract = "intent_analysis"` 是宿主对意图分析结果的跨字段检查（`ReplyValidator`，一次纠正）。UI 不再有 `report` 工具。
+- **回复**：`[reply]` 回复契约（`BehaviorReply { schema, asks_field }` → `.llm_context` `json_schema` → `OutputSpec::Json { max_repairs: Some(1) }`）。UI 的最终回复 `{reply, topic, artifacts}`（schema 按 OpenAI strict 规则写：字段都必填，`topic` 可为 `null`，`artifacts` 可为 `[]`）由宿主解析：`reply` 出站，`artifacts` 经 `store_artifacts` 成附件，`topic` 写入 `state.topic`（与 Turn 关闭同一次提交）并经登记表 `status.topic` 给其它 Session 看；hints 由此开始按 topic 召回。两次不满足契约时本轮失败（`output_format`），原文不发给用户。被拒的回复和纠正消息留在 worklog 里，之后的 run（沿用上一个 run 的消息，或从 worklog 重建）不再带它们，只留下最后一次尝试。UI session 另有回复模式（`state.reply_mode`，模型用 `agent-session ctl reply-mode compat|schema` 切换，跨 Turn 保持，新会话回到默认）：纠正消息由宿主附上切换提示；`compat` 下请求不再要求 JSON，最后一段文字原样出站、主题不变、没有附件，要更新主题或发附件时用 `submit_reply({reply, topic, artifacts})` 提交一次（校验同一套，提交后本轮结束，不检查任务）。fork 子 context 可声明自己的 `[reply]`（`ForkOptions.output`）：`asks_field` 是宿主随结果交回的元素名（本 context 用 `ask_user` 问过的问题和用户在通知卡上的回答，以 `<asks_field 的值>` 放在结果之后，不塞进结果；schema 里不声明），`contract = "intent_analysis"` 是宿主对意图分析结果的跨字段检查（`ReplyValidator`，一次纠正）。UI 不再有 `report` 工具。
 - **工具**：`group:bash_core`（`read` / `write_file` / `edit_file` / `shell`），长命令转成 task 后由 Session 跟进、结束时以 `<<task_result>>` 输入交回（§4.9.1），`agent-session task state|wait|cancel` 经 task CLI 桥随时查看或取消；run 结束时模型已看到结束态的 task（`RunningTaskResolver::result_seen`）不再跟踪。宿主的会话辅助命令（`SessionHelper`，与 `agent-session` 同在 `.runtime/bin`）提供 `llm_understand_media <file | object id | url>`。
 - 待做：UI 的 cmd_skill 运行时调整与延迟暴露（`notepads/opendan-cmd-skill-todo.md`）、function result 里的背景行（先行 TODO“以后”）。
 

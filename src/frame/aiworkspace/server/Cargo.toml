@@ -35,7 +35,7 @@ buckyos-api = { path = "../../../kernel/buckyos-api" }
 named_store = { workspace = true }
 ndn-lib = { workspace = true }
 kRPC = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
 percent-encoding = { workspace = true }
 url = { workspace = true }
 base64 = { workspace = true }

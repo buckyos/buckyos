@@ -89,7 +89,11 @@ downloaded, and its manifest records their SHA256 beside the `tree_sha256`.
 Chrome for Testing is not part of the payload. It is an online item, declared
 in `ext-manifest.json` (`online`) with Google's own address, SHA256 and size
 per platform: a node downloads it into `<tools>/online/chromium/` once the
-package is installed. Nothing we publish carries it, so it has no entry in
+package is installed, and on first use where it is still missing: the
+`chromium` launcher and `page-render` run `buckyos ext-tools ensure ext-core
+chromium` and wait, with its progress on stderr, and `agent-browser` asks the
+Agent Service (`browser.ensure`), which asks the node and reports the progress
+until the browser is there. Nothing we publish carries it, so it has no entry in
 `official-sources.json` and no license material here (see
 `OFFICIAL_SOURCES.md`). The build fetches the archive pinned in
 `sources.sha256`, lays it out as a node would with `place_online.py` and checks

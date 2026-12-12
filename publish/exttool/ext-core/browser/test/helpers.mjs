@@ -202,8 +202,10 @@ async function relay(cdpUrl) {
   };
 }
 
-// The browser.* methods of the protocol, over the real browser's tabs. Tests set `groups`, `sessions`, `ttlMs` and
-// read `calls`.
+// The browser.* methods of the protocol, over the real browser's tabs. Tests set `groups`, `sessions`, `ttlMs`, and
+// read `calls`. A browser not downloaded to the node: `download` is what browser.status says of it, and each call of
+// browser.ensure takes the next of `ensureAnswers`, a download still going ({downloaded_bytes, size_bytes,
+// request_ms}) or one that failed ({fail: reason}); with none left the browser is there.
 export async function startAgentService(chromium) {
   const service = {
     groups: new Map(),
@@ -211,6 +213,8 @@ export async function startAgentService(chromium) {
     ttlMs: 60_000,
     calls: [],
     unavailable: null,
+    download: null,
+    ensureAnswers: [],
     nextLease: 0,
     group(id) {
       if (!this.groups.has(id)) {
@@ -224,6 +228,8 @@ export async function startAgentService(chromium) {
       this.calls.length = 0;
       this.ttlMs = 60_000;
       this.unavailable = null;
+      this.download = null;
+      this.ensureAnswers = [];
     },
     revoke(groupId) {
       this.group(groupId).lease?.relay.cut();
@@ -231,7 +237,7 @@ export async function startAgentService(chromium) {
     },
   };
 
-  const fail = (code, message) => Object.assign(new Error(message), { code });
+  const fail = (code, message, unavailableCode) => Object.assign(new Error(message), { code, unavailableCode });
   const view = async (groupId) => {
     const group = service.group(groupId);
     const live = new Map((await chromium.targets()).map((target) => [target.id, target]));
@@ -248,13 +254,15 @@ export async function startAgentService(chromium) {
       tabs: group.tabs.map((id) => ({ tab_id: id, url: live.get(id).url, title: live.get(id).title, loading: false, active: id === group.active })),
     };
   };
-  const status = async (groupId) => ({
+  const status = async (groupId, download = service.download) => ({
     enabled: true,
-    available: !service.unavailable,
-    running: !service.unavailable,
-    unavailable: service.unavailable,
+    available: !service.unavailable && !download,
+    running: !service.unavailable && !download,
+    unavailable: service.unavailable ?? (download ? 'the browser is not downloaded to this node yet' : null),
+    unavailable_code: download ? 'not_downloaded' : null,
     version: service.unavailable ? null : { browser: '159.0.8154.6', playwright: '1.65.1' },
     groups: await Promise.all((groupId ? [groupId] : [...service.groups.keys()]).map(view)),
+    ...(download ? { download } : {}),
   });
   const groupOf = (sessionId) => service.sessions.get(sessionId) ?? 'default';
   const leased = (leaseId) => {
@@ -266,7 +274,11 @@ export async function startAgentService(chromium) {
 
   const methods = {
     'browser.status': (params) => status(params.group_id ?? (params.session_id && groupOf(params.session_id))),
-    'browser.ensure': () => status(),
+    'browser.ensure'() {
+      const next = service.ensureAnswers.shift();
+      if (next?.fail) throw fail('browser_unavailable', next.fail, 'not_downloaded');
+      return status(undefined, next ? { package: 'ext-core', item: 'chromium', state: 'downloading', ...next } : null);
+    },
     async 'browser.acquire'(params) {
       const groupId = groupOf(params.session_id);
       const group = service.group(groupId);
@@ -336,7 +348,7 @@ export async function startAgentService(chromium) {
       body = { result: await methods[method](params), sys: [sys[0]] };
     } catch (e) {
       // As opendan sends it: RPCErrors::ReasonError(error_to_wire(..)).
-      const wire = { kind: 'other', message: e.message, at_ms: Date.now(), code: e.code };
+      const wire = { kind: 'other', message: e.message, at_ms: Date.now(), code: e.code, unavailable_code: e.unavailableCode };
       body = { error: `Failed due to reason: ${JSON.stringify(wire)}`, sys: [sys[0]] };
     }
     response.setHeader('content-type', 'application/json');
@@ -399,5 +411,45 @@ export async function startSite() {
     send: (name) => signal(name).resolve(),
     clear: () => signals.clear(),
     stop: () => close(server),
+  };
+}
+
+// A `buckyos` command first on PATH, for what a packaged command runs when the node's browser is not there:
+// `buckyos ext-tools ensure ext-core chromium --root <tools>`. It records its arguments (`calls()`), writes a line to
+// stdout and one of progress to stderr; then, with env('ok', browsers), puts the browser where --root says (a link to
+// the Playwright browser directory `browsers`), and with env('fail') fails with a reason as its last line on stderr.
+export function fakeBuckyos() {
+  const bin = tempDir('fake-buckyos');
+  const log = path.join(bin, 'calls.jsonl');
+  const script = path.join(bin, 'buckyos.mjs');
+  fs.writeFileSync(
+    script,
+    `import fs from 'node:fs';
+import path from 'node:path';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+process.stdout.write('fake buckyos: stdout\\n');
+process.stderr.write('fake buckyos: downloading chromium, 50% of 209 MB\\n');
+if (process.env.FAKE_BUCKYOS !== 'ok') {
+  process.stderr.write('fake buckyos: connection timed out\\n');
+  process.exit(1);
+}
+const online = path.join(args[args.indexOf('--root') + 1], 'online');
+fs.rmSync(path.join(online, 'chromium'), { recursive: true, force: true });
+fs.mkdirSync(online, { recursive: true });
+fs.symlinkSync(process.env.FAKE_BUCKYOS_BROWSERS, path.join(online, 'chromium'), process.platform === 'win32' ? 'junction' : 'dir');
+`,
+  );
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(bin, 'buckyos.cmd'), `@"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    fs.writeFileSync(path.join(bin, 'buckyos'), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  }
+  const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+  return {
+    env: (mode, browsers) => ({ [pathKey]: `${bin}${path.delimiter}${process.env[pathKey]}`, FAKE_BUCKYOS: mode, FAKE_BUCKYOS_BROWSERS: browsers ?? '' }),
+    calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []),
+    clear: () => fs.rmSync(log, { force: true }),
+    remove: () => fs.rmSync(bin, { recursive: true, force: true }),
   };
 }

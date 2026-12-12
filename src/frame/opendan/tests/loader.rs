@@ -1556,6 +1556,35 @@ async fn a_credit_refusal_tells_the_owner_to_recharge() {
     loader.shutdown().await;
 }
 
+/// The AI Provider's account has no balance: the Turn fails at once (no
+/// retries) and the owner of a direct chat is told to top it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_without_balance_tells_the_owner_to_top_it_up_at_once() {
+    let w = World::new();
+    std::fs::write(
+        w.root.join("i18n/en.toml"),
+        "[outbound]\nturn_failed = \"(something went wrong)\"\nai_quota_limited = \"(limited)\"\nai_quota_limited_owner = \"(your quota)\"\nai_provider_balance_exhausted_owner = \"(top up)\"\n",
+    )
+    .unwrap();
+    let llm = Llm::new(|_, _| "fine now".to_string());
+    *llm.refusal.lock().unwrap() = Some(agent_tool::xllm::REFUSED_PROVIDER_BALANCE_EXHAUSTED);
+    llm.failures.store(1, Ordering::SeqCst);
+    let loader = w.start(llm.clone()).await;
+    let session = format!("dm:{BOB}");
+    w.mail.deliver(&session, chat(BOB, "hello"));
+    until("balance notice", || w.mail.sent().len() == 1).await;
+    assert_eq!(w.mail.sent().remove(0).1.content.content, "(top up)");
+    assert_eq!(llm.calls.load(Ordering::SeqCst), 0, "a refusal is not retried");
+    let route = MailboxAddress::new(parse_did(AGENT).unwrap(), Some(session))
+        .unwrap()
+        .to_string();
+    let entry = ui_entry(loader.agent.as_ref(), &route).unwrap();
+    let error = SessionDir::open(&entry.location).unwrap().state().unwrap().last_error.unwrap();
+    assert_eq!(error["kind"], "provider_balance_exhausted", "{error}");
+    assert_eq!(error["recoverable"], false);
+    loader.shutdown().await;
+}
+
 /// A refusal that is not under the owner's AI policy (no configured model can
 /// serve the request) is an ordinary failure, not "the Agent is limited".
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2078,15 +2107,19 @@ async fn the_jarvis_package_loads_and_answers() {
     assert!(ui_set["available"].as_array().unwrap().contains(&json!("share")), "{ui_set}");
     let status = rpc(port, "skills.status", json!({})).await.unwrap();
     let status_of = |name: &str| status["skills"].as_array().unwrap().iter().find(|s| s["name"] == name).cloned().unwrap_or_else(|| panic!("{name} in {status}"));
-    assert_eq!(status_of("share")["commands"]["state"], "ready", "a manual without `commands` is listed too");
-    assert!(status_of("aigc_video")["commands"]["commands"].get("ffmpeg").is_some());
+    // Nothing is probed: each command of a manual with the Zone's extension package that brings it (here no
+    // control-panel answers, so none does).
+    assert_eq!(status_of("share")["commands"], json!([]), "a manual without `commands` is listed too");
+    let ffmpeg = status_of("aigc_video")["commands"].as_array().unwrap().iter().find(|c| c["command"] == "ffmpeg").cloned();
+    assert_eq!(ffmpeg, Some(json!({"command": "ffmpeg", "installed": false})), "{status}");
 
     // Install the repository's sample skills as the owner, sent whole like a directory: plan first, then what the
     // plan said. A packed skill PIKG goes through the named store (`skill_packages`).
     use base64::Engine;
     let sample = libopendan::skills::read_package_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test/skills_pikg_sample/skills"), "hello-skills", "0.1.0").unwrap();
     let planned = rpc(port, "skills.install_plan", json!({ "package": sample })).await.unwrap();
-    assert_eq!((planned["risk"]["level"].clone(), planned["checked_runtime_id"].clone()), (json!("low"), json!("private")), "{planned}");
+    assert_eq!(planned["risk"]["level"], json!("low"), "{planned}");
+    assert!(planned.get("checked_runtime_id").is_none() && planned["command_sources"].is_array(), "no runtime is checked: {planned}");
     assert!(planned.get("runtime_id").is_none() && planned.get("targets").is_none(), "a skill installs nothing on a runtime: {planned}");
     let refused = rpc(port, "skills.install", json!({ "package": sample, "plan_digest": "sha256:other" })).await.unwrap_err();
     assert!(refused.to_string().contains("not the plan of this package"), "{refused}");

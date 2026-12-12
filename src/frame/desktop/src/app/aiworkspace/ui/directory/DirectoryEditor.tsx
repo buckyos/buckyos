@@ -8,7 +8,7 @@
  * dragged onto a folder or a breadcrumb step. Writes go through ./ops (existing directory operations). */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { ArrowLeft, ChevronRight, Copy, Download, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, LayoutGrid, Link2, List, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, LayoutGrid, Link2, List, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
 import { canSendCopy, offersDownload, prepareSendCopy, sendPreparedCopy, useSendCopyState } from '../../../../components/delivery'
 import type { ReadOk } from '../../api/session'
 import { describeError } from '../../api/session'
@@ -22,12 +22,17 @@ import { copyRecordLink, useRecordFocus } from '../controls/data/focus'
 import { saveBlob } from '../shell/download'
 import { useDirectorySaveToZone } from './saveToZone'
 import { useFilePicker } from '../shell/filePicker'
-import { usePhone } from '../shell/shellContext'
+import { usePhone, useShell } from '../shell/shellContext'
+import { sessionAssetReader } from '../media/previewGrant'
+import { useSelectContent } from '../../../../sysdlg'
+import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
+import { filesOpenLaunch } from '../../../filebrowser/launch'
+import { mountReader, rateFile, setMount, useDirectoryListing } from './listing'
 import { entityLabel } from '../sources/dataOps'
 import { formatBytes } from './format'
-import { entriesAt, folderExists, keepBothName, nameTaken, pathOf, placeInside, placeOf, removalOf, resolvePath, samePlace, type Crumb, type DirectoryContent, type Entry, type Place } from './model'
-import { addExistingDirectory, createSubdirectory, moveConflicts, moveEntries, nameError, readDirectory, removeEntries, renameEntry, type Resolution } from './ops'
-import { ConfirmDialog, ConflictDialog, DirDialog, DirMenu, ExistingDialog, MoveDialog, NameDialog, PreviewPane, Thumb, UploadList, type DirMenuItem, type PreviewFile } from './parts'
+import { addedBy, contributors, entriesAt, folderExists, keepBothName, nameTaken, pathOf, placeInside, placeOf, removalOf, resolvePath, samePlace, type Crumb, type DirectoryContent, type DirectoryMember, type Entry, type Place } from './model'
+import { addExistingDirectory, createSubdirectory, mkdirMounted, moveConflicts, moveEntries, moveMounted, nameError, readDirectory, removeEntries, removeMounted, renameEntry, renameMounted, type Resolution } from './ops'
+import { ConfirmDialog, ConflictDialog, DirDialog, DirMenu, ExistingDialog, MoveDialog, NameDialog, PreviewPane, Stars, Thumb, UploadList, type DirMenuItem, type PreviewFile } from './parts'
 import { uploadQueue } from './uploads'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, transferTypes } from 'buckyos/transfer'
@@ -63,6 +68,7 @@ type DialogState =
   | { kind: 'move'; entries: Entry[] }
   | { kind: 'conflict'; names: string[]; done: (resolutions: Record<string, Resolution> | null) => void }
   | { kind: 'linkless' }
+  | { kind: 'unmount' }
 
 /** The rows being dragged inside this editor (an App-internal format: no text for other targets). */
 const MOVE_MIME = 'application/vnd.buckyos-aiws.directory-rows+json'
@@ -86,17 +92,50 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const load = useCallback(() => store.session.read<DirectoryContent>(place.entityId), [store, place.entityId])
   const read = useLoad<ReadOk<DirectoryContent>>(load, version)
   const data = read.data?.entity_id === place.entityId ? read.data : undefined
-  const members = useMemo(() => data?.content.payload.members ?? {}, [data])
+  // what the service adds (目录控件 TODO §3): ratings, and a mounted directory's files, which are its folder's in Files
+  const listed = useDirectoryListing(store, place.entityId, version)
+  const listing = listed.data?.entity_id === place.entityId ? listed.data : null
+  const mounted = Boolean(data?.content.payload.mount)
+  const members = useMemo(() => {
+    if (mounted) return listing?.members ?? {}
+    const own = data?.content.payload.members ?? {}
+    if (!listing) return own
+    const out: Record<string, DirectoryMember> = { ...own }
+    for (const [key, member] of Object.entries(out)) {
+      const more = listing.members[key]
+      if (member.kind === 'file' && more?.kind === 'file' && more.object_id === member.object_id) out[key] = { ...member, rating: more.rating, geo: more.geo, captured_at: more.captured_at }
+    }
+    return out
+  }, [data, listing, mounted])
+  // a mounted folder changes in Files too: looked at again when this window comes back
+  const reloadListing = listed.reload
+  useEffect(() => {
+    if (!mounted) return
+    const again = () => { if (document.visibilityState === 'visible') reloadListing() }
+    document.addEventListener('visibilitychange', again)
+    window.addEventListener('focus', again)
+    return () => { document.removeEventListener('visibilitychange', again); window.removeEventListener('focus', again) }
+  }, [mounted, reloadListing])
+  const reader = mounted ? mountReader(store) : sessionAssetReader(store.session)
   const entries = useMemo(() => entriesAt(members, place.prefix, compare), [members, place.prefix, compare])
   const files: PreviewFile[] = useMemo(() => entries.flatMap((entry) => (entry.kind === 'file' ? [{ key: entry.key, name: entry.name, member: entry.member }] : [])), [entries])
   const viewPref = useUserState<string>('ui:directory-view')
   const view: 'list' | 'grid' = viewPref === 'grid' ? 'grid' : 'list'
 
   const windowReadOnly = useReadOnlyReason()
-  const access = useWriteAccess(current)
-  const capable = Boolean(current && !current.source && !current.degraded && current.capabilities.includes('update'))
+  const access = useWriteAccess(current, current?.capabilities.includes('update') ? 'update' : 'append')
+  // `append` adds, and changes only what the caller added (目录控件 TODO §3.1); `update` changes everything
+  const canUpdate = Boolean(current?.capabilities.includes('update'))
+  const capable = Boolean(current && !current.source && !current.degraded && (canUpdate || current.capabilities.includes('append')))
   const mayEdit = variant === 'edit' && !readOnlyReason && !windowReadOnly && capable
-  const canWrite = mayEdit && access.editable && Boolean(data) && !read.error
+  const canWrite = mayEdit && access.editable && Boolean(data) && !read.error && (!mounted || Boolean(listing))
+  const principal = store.session.principal
+  const own = (entry: Entry) => canUpdate || addedBy(members, entry, principal)
+  const allOwn = (chosen: Entry[]) => chosen.every(own)
+  const shell = useShell()
+  const ownerHere = store.session.info()?.owner === true
+  const [outsider, setOutsider] = useState(false)
+  useEffect(() => { void store.session.outsider().then(setOutsider, () => undefined) }, [store])
   const canExport = Boolean(current?.capabilities.includes('export'))
   const readOnlyText = variant !== 'edit' ? null : readOnlyReason ?? windowReadOnly ?? (current?.source ? t('aiworkspace.directory.readOnlySource') : current && !capable ? t('aiworkspace.directory.readOnly') : null)
 
@@ -157,6 +196,11 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     setError(null)
     try { await action() } catch (failure) { setError(describeError(failure)) }
   }
+  // a person rates (a guest does not); the listing tells the new totals
+  const rate = shell.identity.guest ? null : (entry: { key: string; member: { object_id: string } }, value: number | null) => run(async () => {
+    await rateFile(store, mounted ? { entityId: place.entityId, name: entry.key } : { objectId: entry.member.object_id }, value)
+    reloadListing()
+  })
 
   /** "Same name here": the user's choice for each, or null when they cancelled. */
   const askConflicts = (names: string[]) => new Promise<Record<string, Resolution> | null>((resolve) => {
@@ -167,7 +211,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const addFiles = (chosen: File[]) => run(async () => {
     if (!canWrite || chosen.length === 0) return
     const target = place
-    const fresh = (await readDirectory(store, target.entityId)).content.payload.members ?? {}
+    const fresh = mounted ? members : (await readDirectory(store, target.entityId)).content.payload.members ?? {}
     const batch = new Set<string>()
     const conflicts: string[] = []
     for (const file of chosen) {
@@ -186,7 +230,9 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
       const resolution = taken(file.name) ? resolutions[file.name] ?? 'skip' : null
       if (resolution === 'skip') continue
       // a folder or a subdirectory of that name is never written over by a file
-      const replaceable = resolution === 'replace' && fresh[`${target.prefix}${file.name}`]?.kind === 'file' && !used.has(file.name)
+      // nor is what someone else added, by a caller who may only add (目录控件 TODO §3.1)
+      const held = fresh[`${target.prefix}${file.name}`]
+      const replaceable = resolution === 'replace' && held?.kind === 'file' && !used.has(file.name) && (canUpdate || held.added_by === principal)
       const name = resolution === 'keep' || (resolution === 'replace' && !replaceable) ? keepBothName(file.name, taken) : file.name
       used.add(name)
       items.push({ file, name, mode: replaceable ? 'replace' : 'new' })
@@ -208,19 +254,20 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
 
   const doMove = (moving: Entry[], to: Place) => run(async () => {
     if (samePlace(to, place)) return
-    const names = await moveConflicts(store, moving, to)
+    const names = mounted ? moving.filter((entry) => to.entityId === place.entityId && nameTaken(members, to.prefix, entry.name)).map((entry) => entry.name) : await moveConflicts(store, moving, to)
     const resolutions = names.length > 0 ? await askConflicts(names) : {}
     if (!resolutions) return
-    await moveEntries(store, place, moving, to, resolutions)
+    if (mounted) { await moveMounted(store, place, moving, to, members, resolutions); reloadListing() }
+    else await moveEntries(store, place, moving, to, resolutions)
     setSelecting(false)
     setSelected(new Set())
   })
 
   const download = (targets: Entry[]) => run(async () => {
-    for (const entry of targets) if (entry.kind === 'file') saveBlob(await store.session.fetchAsset(entry.member.object_id), entry.name)
+    for (const entry of targets) if (entry.kind === 'file') saveBlob(await reader.read(entry.member.object_id), entry.name)
   })
   // keeping a file is saving it into the Zone (the user's main file system); downloading stays the other entry
-  const saveZone = useDirectorySaveToZone(store)
+  const saveZone = useDirectorySaveToZone(store, reader.read)
   const saveToZone = (targets: Entry[]) => run(async () => {
     const saved = await saveZone(targets.flatMap((entry) => (entry.kind === 'file' ? [{ name: entry.name, objectId: entry.member.object_id }] : [])))
     if (saved.status !== 'saved') return
@@ -237,8 +284,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const sendState = useSendCopyState(menuFileSendable ? sendKey : null)
   useEffect(() => {
     if (!menuFileSendable || !sendKey || menuFile?.kind !== 'file') return
-    void prepareSendCopy(sendKey, { name: menuFile.name, mime: menuFile.member.media_type }, () => store.session.fetchAsset(menuFile.member.object_id))
-  }, [menuFile, menuFileSendable, sendKey, store])
+    void prepareSendCopy(sendKey, { name: menuFile.name, mime: menuFile.member.media_type }, () => reader.read(menuFile.member.object_id))
+  }, [menuFile, menuFileSendable, sendKey, reader])
   const sendOffered = (entry: Entry) => menuFileSendable && menuFile === entry && sendState !== 'failed'
   const sendCopy = () => {
     if (!sendKey) return
@@ -274,31 +321,55 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const chosenEntries = entries.filter((entry) => selected.has(entry.id))
   const startSelecting = (entry?: Entry) => { setSelecting(true); setSelected(new Set(entry ? [entry.id] : [])); setPreview(null) }
 
+  const select = useSelectContent()
+  const mountPath = data?.content.payload.mount?.replace(/^cyfs:\/\//, '') ?? null
+  const mountFolder = () => run(async () => {
+    const result = await select({ mode: 'folder', writable: true, title: t('aiworkspace.directory.mount.title') }, { id: 'aiws-directory-mount' })
+    if (result.action !== 'selected') return
+    const target = result.items[0]
+    if (!target || target.origin !== 'zone' || target.source.kind !== 'cyfs-path') throw new Error(t('aiworkspace.directory.mount.zoneOnly'))
+    const fresh = await readDirectory(store, place.entityId)
+    if (!await setMount(store, place.entityId, target.source.path, fresh.content.key_revs.mount ?? 0, t('aiworkspace.directory.mount.edit', { name: here }))) throw new Error(t('aiworkspace.directory.saveFailed'))
+  })
+  const unmount = async () => {
+    const fresh = await readDirectory(store, place.entityId)
+    if (!await setMount(store, place.entityId, null, fresh.content.key_revs.mount ?? 0, t('aiworkspace.directory.mount.unmountEdit', { name: here }))) throw new Error(t('aiworkspace.directory.saveFailed'))
+  }
+  const openMountInFiles = () => { if (mountPath) desktopUIStore.openAppWindow('files', { launch: filesOpenLaunch(mountPath) }) }
+
   const addItems: DirMenuItem[] = [
     { id: 'zone', label: t('aiworkspace.directory.add.zone'), icon: FolderInput, testId: 'aiws-directory-add-zone', run: pickFromZone },
     { id: 'device', label: t('aiworkspace.directory.add.device'), icon: Upload, testId: 'aiws-directory-add-device', run: pickFromDevice },
     { id: 'mkdir', label: t('aiworkspace.directory.add.folder'), icon: FolderPlus, testId: 'aiws-directory-add-folder', run: () => setDialog({ kind: 'mkdir' }) },
-    { id: 'existing', label: t('aiworkspace.directory.add.existing'), icon: FolderOpen, testId: 'aiws-directory-add-existing', run: () => setDialog({ kind: 'existing' }) },
+    ...(mounted ? [] : [{ id: 'existing', label: t('aiworkspace.directory.add.existing'), icon: FolderOpen, testId: 'aiws-directory-add-existing', run: () => setDialog({ kind: 'existing' }) }]),
   ]
   const rowItems = (entry: Entry): DirMenuItem[] => [
     ...(entry.kind === 'file' ? [{ id: 'preview', label: t('aiworkspace.directory.preview'), icon: Eye, testId: 'aiws-directory-action-preview', run: () => openPreview(entry.key) }]
       : [{ id: 'open', label: t('aiworkspace.directory.open'), icon: FolderOpen, testId: 'aiws-directory-action-open', run: () => enter(entry) }]),
-    ...(mayEdit ? [{ id: 'rename', label: t('aiworkspace.directory.rename'), icon: Pencil, testId: 'aiws-directory-rename', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'rename', entry }) }] : []),
-    ...(mayEdit && entry.kind === 'file' ? [{ id: 'replace', label: t('aiworkspace.directory.replace'), icon: Replace, testId: 'aiws-directory-replace', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => replaceFile(entry) }] : []),
-    ...(mayEdit ? [{ id: 'move', label: t('aiworkspace.directory.moveTo'), icon: FolderInput, testId: 'aiws-directory-move', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'move', entries: [entry] }) }] : []),
+    ...(mayEdit && own(entry) ? [{ id: 'rename', label: t('aiworkspace.directory.rename'), icon: Pencil, testId: 'aiws-directory-rename', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'rename', entry }) }] : []),
+    ...(mayEdit && entry.kind === 'file' && own(entry) ? [{ id: 'replace', label: t('aiworkspace.directory.replace'), icon: Replace, testId: 'aiws-directory-replace', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => replaceFile(entry) }] : []),
+    ...(mayEdit && !mounted && own(entry) ? [{ id: 'move', label: t('aiworkspace.directory.moveTo'), icon: FolderInput, testId: 'aiws-directory-move', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'move', entries: [entry] }) }] : []),
     ...(entry.kind === 'file' ? [
-      { id: 'save-zone', label: t('aiworkspace.directory.saveToZone'), icon: FolderDown, testId: 'aiws-directory-save-zone', disabled: canExport ? false as const : t('aiworkspace.directory.needsExport'), run: () => { void saveToZone([entry]) } },
+      // a guest, a Limited account or an External DID has no "My Files" here: downloading stays
+      ...(outsider ? [] : [{ id: 'save-zone', label: t('aiworkspace.directory.saveToZone'), icon: FolderDown, testId: 'aiws-directory-save-zone', disabled: canExport ? false as const : t('aiworkspace.directory.needsExport'), run: () => { void saveToZone([entry]) } }]),
       ...(offersDownload(sendOffered(entry)) ? [{ id: 'download', label: t('aiworkspace.directory.download'), icon: Download, testId: 'aiws-directory-download', disabled: canExport ? false as const : t('aiworkspace.directory.needsExport'), run: () => { void download([entry]) } }] : []),
       ...(sendOffered(entry) ? [{ id: 'send-copy', label: sendState === 'ready' ? t('aiworkspace.directory.sendCopy') : t('aiworkspace.directory.preparingCopy'), icon: Send, testId: 'aiws-directory-send-copy', disabled: sendState === 'ready' ? false as const : t('aiworkspace.directory.preparingCopy'), run: sendCopy }] : []),
     ] : []),
     { id: 'link', label: t('aiworkspace.directory.copyLink'), icon: Link2, testId: 'aiws-directory-copy-link', run: () => copyLink(entry) },
     ...(variant !== 'static' ? [{ id: 'select', label: t('aiworkspace.directory.select'), icon: ListChecks, testId: 'aiws-directory-select', run: () => startSelecting(entry) }] : []),
-    ...(mayEdit ? [{ id: 'remove', label: t('aiworkspace.directory.remove'), icon: Trash2, danger: true, testId: 'aiws-directory-remove', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'remove', entries: [entry] }) }] : []),
+    ...(mayEdit && own(entry) ? [{ id: 'remove', label: t('aiworkspace.directory.remove'), icon: Trash2, danger: true, testId: 'aiws-directory-remove', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'remove', entries: [entry] }) }] : []),
   ]
   const moreItems: DirMenuItem[] = [
     { id: 'select', label: t('aiworkspace.directory.select'), icon: ListChecks, testId: 'aiws-directory-select-mode', disabled: entries.length ? false : t('aiworkspace.directory.emptyTitle'), run: () => startSelecting() },
     { id: 'view', label: t(view === 'grid' ? 'aiworkspace.directory.viewList' : 'aiworkspace.directory.viewGrid'), icon: view === 'grid' ? List : LayoutGrid, testId: 'aiws-directory-view-toggle', run: () => store.userState.set('ui:directory-view', view === 'grid' ? 'list' : 'grid') },
     ...(cellId || linkCell ? [{ id: 'link', label: t('aiworkspace.directory.copyFolderLink'), icon: Copy, testId: 'aiws-directory-copy-folder-link', run: () => { if (linkCell) copyRecordLink(store, linkCell, crumbs.map((c) => c.name).join('/'), null, t('aiworkspace.directory.linkCopied')) } }] : []),
+    // the owner mounts an empty directory on a folder of their Files, or takes the mount away (目录控件 TODO §3.5)
+    ...(ownerHere && mayEdit && !place.prefix && !current?.source ? (mounted ? [
+      { id: 'open-files', label: t('aiworkspace.directory.mount.open'), icon: ExternalLink, testId: 'aiws-directory-mount-open', run: openMountInFiles },
+      { id: 'unmount', label: t('aiworkspace.directory.mount.unmount'), icon: Unlink, testId: 'aiws-directory-unmount', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'unmount' }) },
+    ] : [
+      { id: 'mount', label: t('aiworkspace.directory.mount.menu'), icon: FolderSync, testId: 'aiws-directory-mount', disabled: !canWrite ? t('aiworkspace.directory.working') : Object.keys(members).length > 0 ? t('aiworkspace.directory.mount.notEmpty') : false as const, run: mountFolder },
+    ]) : []),
   ]
 
   // ---- rows: tap opens (or toggles while selecting), ⋯ has the actions, a long press starts selecting
@@ -413,21 +484,22 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     if (variant === 'static') {
       return (
         <div key={entry.id} className="aiws-dir-row" role="listitem" data-testid="aiws-directory-member" data-name={entry.name} data-kind={entry.kind === 'file' ? 'file' : 'dir'}>
-          <span className="aiws-dir-main"><Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} /><span className="aiws-dir-name">{entry.name}</span><span className="aiws-dir-meta">{metaOf(entry)}</span></span>
+          <span className="aiws-dir-main"><Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} reader={reader} by={entry.kind === 'file' ? entry.member.added_by : undefined} /><span className="aiws-dir-name">{entry.name}</span><span className="aiws-dir-meta">{metaOf(entry)}</span></span>
         </div>
       )
     }
     return (
       <div key={entry.id} className={`aiws-dir-row${isSelected ? ' is-selected' : ''}${shownKey !== null && preview && entry.kind === 'file' && entry.key === shownKey ? ' is-shown' : ''}`} role="listitem"
         data-testid="aiws-directory-member" data-name={entry.name} data-kind={entry.kind === 'file' ? 'file' : 'dir'} data-folder={entry.kind === 'folder' ? 'true' : undefined} data-selected={selecting ? String(isSelected) : undefined}
-        draggable={draggable} onDragStart={draggable ? (event) => dragRows(event, entry) : undefined} {...(entry.kind !== 'file' ? dropTarget(placeInside(place, entry)!) : {})}>
+        draggable={draggable && own(entry)} onDragStart={draggable && own(entry) ? (event) => dragRows(event, entry) : undefined} {...(entry.kind !== 'file' ? dropTarget(placeInside(place, entry)!) : {})}>
         <button type="button" className="aiws-dir-main" data-testid="aiws-directory-open" aria-label={selecting ? t(isSelected ? 'aiworkspace.directory.deselectNamed' : 'aiworkspace.directory.selectNamed', { name: entry.name }) : label}
           aria-pressed={selecting ? isSelected : undefined} onClick={() => activate(entry)} {...rowHandlers(entry)}>
           {selecting && <span className={`aiws-dir-tick${isSelected ? ' is-on' : ''}`} aria-hidden="true" />}
-          <Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} />
+          <Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} reader={reader} by={entry.kind === 'file' ? entry.member.added_by : undefined} />
           <span className="aiws-dir-name">{entry.name}</span>
           <span className="aiws-dir-meta">{metaOf(entry)}</span>
         </button>
+        {view === 'grid' && !selecting && entry.kind === 'file' && entry.member.rating && <Stars compact rating={entry.member.rating} name={entry.name} onRate={rate && ((value) => { void rate(entry, value) })} />}
         {!selecting && (
           <button type="button" className="aiws-dir-icon aiws-dir-row-more" data-testid="aiws-directory-row-menu" aria-label={t('aiworkspace.directory.rowMenu', { name: entry.name })} title={t('aiworkspace.directory.rowMenu', { name: entry.name })}
             aria-haspopup="menu" onClick={(event) => setMenu({ kind: 'row', anchor: anchorOf(event.currentTarget), entry })}><MoreHorizontal size={18} aria-hidden="true" /></button>
@@ -436,6 +508,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     )
   }
 
+  const people = useMemo(() => contributors(members), [members])
   const totalBytes = entries.reduce((sum, entry) => sum + (entry.kind === 'file' ? entry.member.size ?? 0 : entry.kind === 'folder' ? entry.size : 0), 0)
   const unreadable = read.error && !data
   const previewing = preview && variant !== 'static' && files.some((file) => file.key === preview.key)
@@ -491,11 +564,19 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
         )}
         {variant === 'static' && <div className="aiws-dir-head">{breadcrumb}</div>}
         {variant === 'edit' && readOnlyText && <div className="aiws-muted aiws-dir-note" data-testid="aiws-directory-readonly">{readOnlyText}</div>}
+        {mountPath && variant !== 'static' && (
+          <div className="aiws-muted aiws-dir-note aiws-dir-mount" data-testid="aiws-directory-mount-note">
+            <FolderSync size={14} aria-hidden="true" />
+            <span>{listed.error && !listing ? t('aiworkspace.directory.mount.unavailable') : listing?.truncated ? t('aiworkspace.directory.mount.truncated', { path: mountPath }) : t('aiworkspace.directory.mount.at', { path: mountPath })}</span>
+            {ownerHere && <button type="button" className="aiws-dir-link" data-testid="aiws-directory-mount-open-inline" onClick={openMountInFiles}>{t('aiworkspace.directory.mount.open')}</button>}
+          </div>
+        )}
         {error && <div className="aiws-error" role="alert" data-testid="aiws-directory-error">{error} <button type="button" className="aiws-dir-icon" aria-label={t('aiworkspace.common.close')} onClick={() => setError(null)}><X size={14} aria-hidden="true" /></button></div>}
         {variant !== 'static' && <UploadList rootId={rootId} />}
         <div className={`aiws-dir-body${previewing ? ' has-preview' : ''}`}>
           {body}
-          {previewing && preview && <PreviewPane key={`${placeKey}:${preview.key}:${preview.nonce}`} files={files} start={preview.key} allowExport={canExport} onShown={setShownKey} onClose={() => { setPreview(null); setShownKey(null) }} />}
+          {previewing && preview && <PreviewPane key={`${placeKey}:${preview.key}:${preview.nonce}`} files={files} start={preview.key} allowExport={canExport} reader={reader}
+            onRate={rate && ((key, value) => { const file = files.find((item) => item.key === key); if (file) void rate(file, value) })} onShown={setShownKey} onClose={() => { setPreview(null); setShownKey(null) }} />}
         </div>
         {dropping && <div className="aiws-dir-dropping" aria-hidden="true">{t('aiworkspace.directory.dropHere')}</div>}
         {selecting ? (
@@ -504,18 +585,19 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
             <span className="aiws-dir-bar-count">{t('aiworkspace.directory.selected', { count: selected.size })}</span>
             <button type="button" data-testid="aiws-directory-bulk-all" onClick={() => setSelected(selected.size === entries.length ? new Set() : new Set(entries.map((e) => e.id)))}>{t(selected.size === entries.length ? 'aiworkspace.directory.selectNone' : 'aiworkspace.directory.selectAll')}</button>
             <span className="aiws-grow" />
-            {mayEdit && <button type="button" data-testid="aiws-directory-bulk-move" aria-label={t('aiworkspace.directory.move.short')} title={t('aiworkspace.directory.move.short')} disabled={!canWrite || selected.size === 0} onClick={() => setDialog({ kind: 'move', entries: chosenEntries })}><FolderInput size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.move.short')}</span></button>}
-            <button type="button" data-testid="aiws-directory-bulk-save-zone" disabled={selected.size === 0 || !canExport || chosenEntries.some((e) => e.kind !== 'file')}
+            {mayEdit && !mounted && <button type="button" data-testid="aiws-directory-bulk-move" aria-label={t('aiworkspace.directory.move.short')} title={t('aiworkspace.directory.move.short')} disabled={!canWrite || selected.size === 0 || !allOwn(chosenEntries)} onClick={() => setDialog({ kind: 'move', entries: chosenEntries })}><FolderInput size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.move.short')}</span></button>}
+            {!outsider && <button type="button" data-testid="aiws-directory-bulk-save-zone" disabled={selected.size === 0 || !canExport || chosenEntries.some((e) => e.kind !== 'file')}
               aria-label={t('aiworkspace.directory.saveToZone')} title={!canExport ? t('aiworkspace.directory.needsExport') : chosenEntries.some((e) => e.kind !== 'file') ? t('aiworkspace.directory.saveToZone.filesOnly') : t('aiworkspace.directory.saveToZone')}
-              onClick={() => { void saveToZone(chosenEntries) }}><FolderDown size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.saveToZone')}</span></button>
+              onClick={() => { void saveToZone(chosenEntries) }}><FolderDown size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.saveToZone')}</span></button>}
             <button type="button" data-testid="aiws-directory-bulk-download" disabled={selected.size === 0 || !canExport || chosenEntries.some((e) => e.kind !== 'file')}
               aria-label={t('aiworkspace.directory.download')} title={!canExport ? t('aiworkspace.directory.needsExport') : chosenEntries.some((e) => e.kind !== 'file') ? t('aiworkspace.directory.filesOnly') : t('aiworkspace.directory.download')}
               onClick={() => { void download(chosenEntries) }}><Download size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.download')}</span></button>
-            {mayEdit && <button type="button" className="is-danger" data-testid="aiws-directory-bulk-remove" aria-label={t('aiworkspace.directory.remove')} title={t('aiworkspace.directory.remove')} disabled={!canWrite || selected.size === 0} onClick={() => setDialog({ kind: 'remove', entries: chosenEntries })}><Trash2 size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.remove')}</span></button>}
+            {mayEdit && <button type="button" className="is-danger" data-testid="aiws-directory-bulk-remove" aria-label={t('aiworkspace.directory.remove')} title={t('aiworkspace.directory.remove')} disabled={!canWrite || selected.size === 0 || !allOwn(chosenEntries)} onClick={() => setDialog({ kind: 'remove', entries: chosenEntries })}><Trash2 size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.remove')}</span></button>}
           </div>
         ) : data && entries.length > 0 && (
           <div className="aiws-dir-foot" data-testid="aiws-directory-count">
             <span>{t('aiworkspace.directory.items', { count: entries.length })}{totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ''}</span>
+            {people.length > 1 && <span className="aiws-dir-people" data-testid="aiws-directory-contributors" data-count={people.length}>{t('aiworkspace.directory.contributors', { count: people.length })}</span>}
             {size !== 'embedded' && variant === 'edit' && phone && mayEdit && <button type="button" className="aiws-dir-add" data-testid="aiws-directory-foot-add" disabled={!canWrite} onClick={(event) => setMenu({ kind: 'add', anchor: anchorOf(event.currentTarget) })}><Plus size={18} aria-hidden="true" />{t('aiworkspace.directory.add')}</button>}
           </div>
         )}
@@ -530,16 +612,18 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
         {menu?.kind === 'row' && <DirMenu anchor={menu.anchor} label={menu.entry.name} items={rowItems(menu.entry)} onClose={() => setMenu(null)} testId="aiws-directory-row-actions" />}
 
         {dialog?.kind === 'rename' && <NameDialog title={t('aiworkspace.directory.renameTitle', { name: dialog.entry.name })} initial={dialog.entry.name} confirm={t('aiworkspace.common.save')}
-          check={(name) => nameError(members, place.prefix, name, dialog.entry.name)} onSubmit={(name) => renameEntry(store, place, dialog.entry, name)} onClose={() => setDialog(null)} />}
+          check={(name) => nameError(members, place.prefix, name, dialog.entry.name)} onSubmit={async (name) => { if (mounted) { await renameMounted(store, place, dialog.entry, name, members); reloadListing() } else await renameEntry(store, place, dialog.entry, name) }} onClose={() => setDialog(null)} />}
         {dialog?.kind === 'mkdir' && <NameDialog title={t('aiworkspace.directory.newFolderTitle')} initial={freeName(t('aiworkspace.directory.newFolderName'))}
-          confirm={t('aiworkspace.directory.create')} check={(name) => nameError(members, place.prefix, name)} onSubmit={async (name) => { await createSubdirectory(store, place, name) }} onClose={() => setDialog(null)} testId="aiws-directory-mkdir" />}
+          confirm={t('aiworkspace.directory.create')} check={(name) => nameError(members, place.prefix, name)} onSubmit={async (name) => { if (mounted) { await mkdirMounted(store, place, name, members); reloadListing() } else await createSubdirectory(store, place, name) }} onClose={() => setDialog(null)} testId="aiws-directory-mkdir" />}
         {dialog?.kind === 'existing' && <ExistingDialog exclude={new Set([rootId, ...crumbs.flatMap((c) => (c.kind === 'dir' ? [c.entityId] : []))])} check={(name) => nameError(members, place.prefix, name)}
           onAdd={(id, name) => addExistingDirectory(store, place, id, name)} onClose={() => setDialog(null)} />}
         {dialog?.kind === 'remove' && <ConfirmDialog title={dialog.entries.length === 1 ? t('aiworkspace.directory.removeTitle', { name: dialog.entries[0].name }) : t('aiworkspace.directory.removeTitleMany', { count: dialog.entries.length })}
-          body={removeBody(dialog.entries)} confirm={t('aiworkspace.directory.remove')}
-          onConfirm={async () => { await removeEntries(store, place, dialog.entries); setSelecting(false); setSelected(new Set()); if (preview && dialog.entries.some((e) => e.kind === 'file' && e.key === preview.key)) setPreview(null) }} onClose={() => setDialog(null)} />}
+          body={mounted ? `${removeBody(dialog.entries)} ${t('aiworkspace.directory.mount.removeBody')}` : removeBody(dialog.entries)} confirm={t('aiworkspace.directory.remove')}
+          onConfirm={async () => { if (mounted) { await removeMounted(store, place, dialog.entries); reloadListing() } else await removeEntries(store, place, dialog.entries); setSelecting(false); setSelected(new Set()); if (preview && dialog.entries.some((e) => e.kind === 'file' && e.key === preview.key)) setPreview(null) }} onClose={() => setDialog(null)} />}
         {dialog?.kind === 'move' && <MoveDialog rootId={rootId} rootName={rootName} crumbs={crumbs} from={place} moving={dialog.entries} onPick={(to) => doMove(dialog.entries, to)} onClose={() => setDialog(null)} />}
         {dialog?.kind === 'conflict' && <ConflictDialog names={dialog.names} onDone={dialog.done} />}
+        {dialog?.kind === 'unmount' && <ConfirmDialog title={t('aiworkspace.directory.mount.unmountTitle', { name: here })} body={t('aiworkspace.directory.mount.unmountBody', { path: mountPath ?? '' })}
+          confirm={t('aiworkspace.directory.mount.unmount')} onConfirm={unmount} onClose={() => setDialog(null)} />}
         {dialog?.kind === 'linkless' && <DirDialog label={t('aiworkspace.directory.copyLink')} testId="aiws-directory-linkless" onClose={() => setDialog(null)} actions={<button type="button" className="is-primary" onClick={() => setDialog(null)}>{t('aiworkspace.common.ok')}</button>}>
           <p className="aiws-muted">{t('aiworkspace.directory.noLink')}</p>
         </DirDialog>}

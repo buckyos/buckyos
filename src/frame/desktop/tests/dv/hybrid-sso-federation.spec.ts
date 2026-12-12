@@ -311,6 +311,74 @@ test('a DID from another Zone joins an editor group and edits on the workspace o
   expect(await page.evaluate(async () => (await fetch('/sso_refresh', { method: 'POST' })).ok)).toBe(false)
 })
 
+test('a DID a workspace group names signs in from the workspace page without an invitation', async ({ browser }) => {
+  // 组里的 DID 直接登录 (notepads/aiws-group-did-login-todo.md §3): the Workspace issues the invitation itself at sign-in
+  const owner = await ownerToken(resourceZone, resourceUser)
+  const title = `member-${runId}`
+  const ws = await rpc(resourceZone, 'aiworkspace', 'ws.create', { title }, owner)
+  const workspaceId = String(ws.workspace_id)
+  const workspaceHost = `aiws-${workspaceId.replace(/^ws_/, '')}.${resourceZone}`
+  if (workspaceAddress && !addresses.has(workspaceHost)) addresses.set(workspaceHost, workspaceAddress)
+  const at = { workspace_id: workspaceId }
+  const groupId = 'companions'
+  await rpc(resourceZone, 'aiworkspace', 'acl.set_group', { ...at, group_id: groupId, title: 'Companions' }, owner)
+  await rpc(resourceZone, 'aiworkspace', 'acl.set', {
+    ...at,
+    changes: [{ subject: `@${groupId}`, resource: '/', allow: ['read', 'append', 'update', 'comment'] }],
+  }, owner)
+  await rpc(resourceZone, 'aiworkspace', 'acl.members', { ...at, group_id: groupId, add: [homeDid] }, owner)
+  const deepLink = `https://${workspaceHost}/${title}`
+
+  const signIn = async () => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true })
+    const page = await context.newPage()
+    await page.goto(deepLink)
+    await page.waitForURL((url) => url.pathname === '/login')
+    await page.getByTestId('login-use-did').click()
+    await reachConsent(page, workspaceHost)
+    await page.getByTestId('sso-federate-remember').getByRole('checkbox').uncheck()
+    await page.getByTestId('sso-federate-approve').click()
+    return { context, page }
+  }
+  const sessionOf = async (page: Page) => (await page.context().cookies(`https://${workspaceHost}`))
+    .find((cookie) => cookie.domain === workspaceHost && cookie.name === 'buckyos_session_token')?.value
+
+  const first = await signIn()
+  await first.page.waitForURL((url) => url.host === workspaceHost && url.pathname !== '/sso_callback')
+  await expect(first.page.getByTestId('aiws-principal')).toHaveAttribute('data-principal', homeDid)
+  const identity = await first.page.evaluate(async () => (await (await fetch('/sso_refresh', { method: 'POST' })).json()).identity)
+  expect(identity).toMatchObject({ kind: 'external', did: homeDid, auth_method: 'did_federation', restricted: true })
+  const collaborator = (await sessionOf(first.page))!
+  const info = await rpc(workspaceHost, 'aiworkspace', 'ws.get_info', at, collaborator)
+  expect(info.principal).toBe(homeDid)
+  expect((await rpc(resourceZone, 'aiworkspace', 'ws.list_entries', at, owner)).entries).toHaveLength(1)
+  // the Zone root itself still has no session for a DID without an account here
+  expect((await first.page.context().cookies(`https://${resourceZone}`)).some((c) => c.name === 'buckyos_session_token')).toBe(false)
+  await first.context.close()
+
+  // signing in again reuses the invitation it accepted
+  const again = await signIn()
+  await again.page.waitForURL((url) => url.host === workspaceHost && url.pathname !== '/sso_callback')
+  expect((await rpc(resourceZone, 'aiworkspace', 'ws.list_entries', at, owner)).entries).toHaveLength(1)
+  await again.context.close()
+
+  // removed: the session dies at its next check and a new sign-in is refused
+  await rpc(resourceZone, 'aiworkspace', 'acl.members', { ...at, group_id: groupId, remove: [homeDid] }, owner)
+  await expect(rpc(workspaceHost, 'aiworkspace', 'ws.get_info', at, collaborator)).rejects.toThrow()
+  const refused = await signIn()
+  await refused.page.waitForURL((url) => url.host === resourceZone && url.searchParams.get('did_error') === 'resource_grant_missing')
+  await refused.context.close()
+
+  // added back: signing in again gets in through a new invitation; the old session stays dead
+  await rpc(resourceZone, 'aiworkspace', 'acl.members', { ...at, group_id: groupId, add: [homeDid] }, owner)
+  const back = await signIn()
+  await back.page.waitForURL((url) => url.host === workspaceHost && url.pathname !== '/sso_callback')
+  await expect(back.page.getByTestId('aiws-principal')).toHaveAttribute('data-principal', homeDid)
+  await expect(rpc(workspaceHost, 'aiworkspace', 'ws.get_info', at, collaborator)).rejects.toThrow()
+  expect((await rpc(resourceZone, 'aiworkspace', 'ws.list_entries', at, owner)).entries).toHaveLength(2)
+  await back.context.close()
+})
+
 test('an open workspace invitation retains a distinct grant for each native DID', async ({ browser }) => {
   const otherHost = process.env.BUCKYOS_TEST_OTHER_HOME || 'alice.web3.devtests.org'
   const otherUser = process.env.BUCKYOS_TEST_OTHER_USER || 'alice'

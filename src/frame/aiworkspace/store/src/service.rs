@@ -725,8 +725,29 @@ impl Service {
     /// (the path of `ws.import new`: fresh id, rich texts as new lineages), then one internal Commit for its parameters
     /// and the tables it starts empty. Two creations are two independent Workspaces.
     /// `origin` (`{ pkg_id, template_id, version }`, M18) is recorded with the Workspace: it does not follow later versions.
-    pub fn create_from_template(&self, caller: &Caller, title: Option<&str>, tf: &crate::template::TemplateFiles, params: &serde_json::Map<String, Value>, origin: &Value) -> WsResult<Value> {
+    /// A scene template's `data` (场景模板 schema TODO §3.6) is checked against its schema first — nothing is created
+    /// when it does not fit — then bound into the Workspace (placeholders, group members, table rows) and kept as a
+    /// NamedObject of the schema's type, recorded as `template_data`. No wish runs and no model is asked.
+    pub fn create_from_template(&self, caller: &Caller, title: Option<&str>, tf: &crate::template::TemplateFiles, params: &serde_json::Map<String, Value>, data: Option<&Value>, origin: &Value) -> WsResult<Value> {
         require_may_create(caller)?;
+        crate::template::check_given(tf.item.get("params").and_then(Value::as_object).unwrap_or(&serde_json::Map::new()), params)?;
+        let scene = match (tf.item.get("data"), data) {
+            (Some(decl), data) => {
+                let data = data.cloned().unwrap_or_else(|| json!({}));
+                crate::scene::check_size(&data)?;
+                let url = decl["schema"].as_str().unwrap_or("").to_string();
+                let schemas = tf.schemas()?;
+                let problems = schemas.validate(&url, &data)?;
+                if !problems.is_empty() {
+                    return Err(crate::scene::refused(problems));
+                }
+                let obj_type = schemas.obj_type(&url).map_err(WsError::invalid_schema)?;
+                let (obj_id, text) = crate::scene::instance(&obj_type, &url, &data)?;
+                Some((url, data, obj_id, text))
+            }
+            (None, Some(_)) => return Err(WsError::invalid_op(format!("template {} takes no data", tf.item["id"].as_str().unwrap_or("")))),
+            (None, None) => None,
+        };
         let root = tf.content_root()?;
         tf.load_into(&self.objects)?;
         let lease = self.allocate_workspace_id()?;
@@ -742,20 +763,44 @@ impl Service {
             }
         };
         // the template's permission design (R11): groups without members, anonymous access off
-        let design = match tf.permission_design() {
-            Ok(Some(d)) => ws.load_permission_design(caller, &d).map(Some),
-            Ok(None) => Ok(None),
-            Err(e) => Err(e),
-        };
-        let design = match design.and_then(|d| ws.template_finish(caller, &tf.item, params).map(|_| d)).and_then(|d| crate::docdb::meta_set(&ws.doc, "from_template", &origin.to_string()).map(|_| d)) {
-            Ok(d) => d,
+        let made = (|| -> WsResult<(Option<Value>, Vec<Value>, Option<Value>)> {
+            let design = match tf.permission_design()? {
+                Some(d) => Some(ws.load_permission_design(caller, &d)?),
+                None => None,
+            };
+            let bound = ws.template_finish(caller, &tf.item, params, scene.as_ref().map(|(_, d, ..)| d))?;
+            let recorded = match &scene {
+                Some((url, _, obj_id, text)) => {
+                    // kept by a retention set of its own, like a snapshot's objects (a data bucket binds no other type)
+                    self.objects.put_verified(obj_id, text)?;
+                    let members = std::collections::BTreeMap::from([(obj_id.clone(), text.len() as u64)]);
+                    self.objects.retain(&ws.bucket(crate::objects::OBJECTS)?, &crate::workspace::template_data_key(&ws.workspace_id), &members)?;
+                    let recorded = json!({ "schema": url, "obj_id": obj_id });
+                    crate::docdb::meta_set(&ws.doc, "template_data", &recorded.to_string())?;
+                    Some(recorded)
+                }
+                None => None,
+            };
+            crate::docdb::meta_set(&ws.doc, "from_template", &origin.to_string())?;
+            Ok((design, bound, recorded))
+        })();
+        let (design, bound, recorded) = match made {
+            Ok(m) => m,
             Err(e) => {
+                let key = crate::workspace::template_data_key(&ws.workspace_id);
+                if let (Some(_), Ok(bucket)) = (&scene, ws.bucket(crate::objects::OBJECTS)) {
+                    let _ = self.objects.unbind(&bucket, &key);
+                }
                 drop(ws);
                 self.discard(&tmp);
                 return Err(e);
             }
         };
-        let info = json!({ "ok": true, "workspace_id": id, "title": title, "epoch": ws.epoch, "head_seq": ws.head_seq, "template": tf.item["id"], "version": origin["version"], "permission_design": design });
+        let mut info = json!({ "ok": true, "workspace_id": id, "title": title, "epoch": ws.epoch, "head_seq": ws.head_seq, "template": tf.item["id"], "version": origin["version"], "permission_design": design });
+        if let Some(r) = recorded {
+            info["template_data"] = r;
+            info["bindings"] = json!(bound);
+        }
         drop(ws);
         std::fs::rename(&tmp, self.ws_dir(&id)).map_err(io)?;
         Ok(info)

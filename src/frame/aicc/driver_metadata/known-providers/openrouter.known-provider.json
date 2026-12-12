@@ -40,6 +40,7 @@
         }
       },
       "ui_hints": {
+        "balance_url": "https://openrouter.ai/settings/credits",
         "access_endpoints": {
           "global": { "label": "Global" },
           "us": { "label": "United States", "description": "OpenRouter Business or Enterprise plan required." },

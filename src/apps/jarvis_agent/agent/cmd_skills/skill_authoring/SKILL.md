@@ -2,7 +2,6 @@
 name: skill_authoring
 description: Format reference for writing OpenDAN skills and skill drafts — directory layout, front matter fields and their fixed words, mapping from agentskills.io SKILL.md files, size advice, the lint a draft must pass and draft.json. Use it when a text, a tool's own manual or a repeated piece of work is turned into a work, ui or plan skill for the owner to install.
 requires: an OpenDAN work session on the private runtime (agent-session on PATH, $OPENDAN_AGENT_ROOT writable)
-baseline: standard
 scope: work
 ---
 #### Write a draft
@@ -30,13 +29,11 @@ description: Inspect media metadata with ffprobe when checking a deliverable's d
 requires: a runtime with ffprobe
 commands: ffprobe
 scope: work
-baseline: extended
-platforms: linux, macos
 ---
 ```
 
 - Match `name` to the directory and write a one- or two-sentence `description` with both purpose and trigger. This is what the selector sees. `requires` describes prerequisites for a person.
-- Work skills use `scope: work` (default), `ui` or `ui, work`. List external command names comma-separated, excluding shell builtins, common Unix and standard commands. The baseline defaults to `standard`. Set `baseline: extended` for dependencies such as ffmpeg or python3. Platforms are `linux`, `macos`, `windows`; omit for portable skills. Plan and goal skills use only `name`, `description`, `requires`.
+- Work skills use `scope: work` (default), `ui` or `ui, work`. List external command names comma-separated, excluding shell builtins, common Unix and standard commands. Platform-dependent skills are discouraged: add `platforms` (`linux`, `macos`, `windows`, comma-separated) only when the manual truly works on those platforms alone; it is then not given to sessions on other platforms. Plan and goal skills use only `name`, `description`, `requires`.
 - Check each command and option on the target runtime (`command -v <cmd>`, `<cmd> --help`; remotely, `agent-session run --runtime <id> -- command -v <cmd>`). Use `agent-session runtime list` for its OS. Name missing dependencies and the tested runtime in `requires`; mark them false in the draft.
 - Lint shell blocks in both SKILL.md and references, including piped or chained commands. Drop unused command declarations. Label non-shell blocks with their language. Exclude copied secrets, tokens and personal data.
 

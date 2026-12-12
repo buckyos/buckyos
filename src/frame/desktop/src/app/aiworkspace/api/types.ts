@@ -83,6 +83,8 @@ export interface WorkspaceInfo extends WorkspaceSummary {
   cloned_from: ClonedFrom | null
   /** The template of a library package this Workspace was created from (M18; it does not follow later versions). */
   from_template?: { pkg_id: string; template_id: string; version: string } | null
+  /** Made from a scene template: the schema of its data and the ObjId of the instance it keeps. */
+  template_data?: { schema: string; obj_id: string } | null
   /** The show presenting this Workspace (第三期规划 §8.1): document writes are closed until it ends. */
   show_lock?: ShowLockInfo | null
   /** `show` for the temporary clone of a show (§8.3). */
@@ -749,7 +751,19 @@ export const TEMPLATE_CATEGORIES: readonly TemplateCategory[] = ['workspace', 'c
 export interface LibraryTemplate {
   id: string; title: string; description?: string | null; params?: Record<string, TemplateParam>; requires?: { host_api?: Record<string, number>; controls?: string[] }
   meta?: Record<string, Json> | null; category?: TemplateCategory | null
+  /** A scene template (manifest 7): which schema its data is, by URL and title; `null` otherwise. */
+  data?: { schema: string; schema_obj_id?: string | null; title?: string | null } | null
 }
+/** A scene template's wizard step (`data.wizard.steps[]`): fields by JSON Pointer. */
+export interface SceneWizardStep { title: string; description?: string; fields: (string | { field: string; title?: string; description?: string })[] }
+/** `ext.template_schema`: what a scene template's data is (README “Workspace templates”, scene templates). */
+export interface TemplateSchemaInfo {
+  pkg_id: string; template_id: string; version: string; params: Record<string, TemplateParam>
+  data: { schema: string; schema_obj_id?: string; wizard?: { steps: SceneWizardStep[] }; bindings?: Record<string, Json>[] } | null
+  schema?: { url: string; obj_id: string; obj_type: string; title: string | null; final: boolean; dereferenced: Record<string, Json>; documents: Record<string, Record<string, Json>> }
+}
+/** One problem of data against its schema, as the service and `buckyos/aiws_scene` name it. */
+export interface SceneProblem { pointer: string; keyword: string; message: string }
 /** What `ext.export_template` / `ext.pack { templates }` take for one template. */
 export interface TemplateSpec {
   surfaces: string[]; data?: string[]

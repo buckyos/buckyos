@@ -1505,9 +1505,10 @@ impl LLMContext {
     }
 
     fn parse_reply(text: &str, schema: Option<&Value>) -> Result<Value, String> {
-        let value = crate::json_check::parse_reply(text)
+        let mut value = crate::json_check::parse_reply(text)
             .map_err(|e| format!("the reply is not one JSON value ({e})"))?;
         if let Some(schema) = schema {
+            crate::json_check::fill_absent_nulls(schema, &mut value);
             crate::json_check::validate(schema, &value)?;
         }
         Ok(value)
@@ -2599,9 +2600,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// How the correction after a reply that broke the reply contract begins.
+const REPAIR_MESSAGE_START: &str = "Your reply does not meet the required format";
+
+/// The message is the correction a reply that broke the reply contract got
+/// (`max_repairs`). A history rebuilt for a later run leaves such a pair
+/// out: the reply that was corrected and the correction.
+pub fn is_repair_message(text: &str) -> bool {
+    text.starts_with(REPAIR_MESSAGE_START)
+}
+
 /// The correction message after a reply that broke the reply contract.
 fn repair_message(error: &str, schema: Option<&Value>) -> String {
-    let mut m = format!("Your reply does not meet the required format: {error}.\n");
+    let mut m = format!("{REPAIR_MESSAGE_START}: {error}.\n");
     if let Some(schema) = schema {
         m.push_str(&format!("The reply must be exactly one JSON value matching this JSON Schema: {schema}\n"));
     }

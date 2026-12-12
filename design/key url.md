@@ -259,6 +259,14 @@ https://$appid.$zonehost/
 https://$appid-$userid.$zonehost/
 
 
+## 从浏览器打开客户端
+
+`buckyos://<action>?v=1&…` 直接唤起客户端。按意图打开时，目标 Zone 在 `/sysdlg/saveas` 或 `/sysdlg/app_installer` 选择处理页面。指定页面时只接受登记的 App、系统对话框、文件分享和密码帮助，完整字段见[外部调用协议](../../BuckyOSApp/doc/BuckyOS外部调用协议设计.md)。
+
+有浏览器回退需求时，目标已知使用 `https://jump.$zonehost/go/<action>#v=1&…`，包括分享方的 `share.$zonehost/s/<token>`。只有未知目标的安装或保存意图才用 `https://jump.buckyos.org/go/<action>#v=1&…`。参数在 fragment 中，静态页不接收登录凭据。用户填写桌面主机，根域另有用途时填写 `sys.$zonehost`。
+
+客户端从服务地址取 Zone 主机，匹配名单中的 DID。`alice.web3.buckyos.ai` 与 `bob.web3.buckyos.ai` 分别为 `did:bns:alice` 和 `did:bns:bob`。浏览器可能仍判为同站，不能以此授予跨 Zone 权限。会话和确认要求见[混合 SSO 契约 §11](arch/verify-hub/混合SSO技术契约.md#11-jump-与外部调用)。
+
 ## 钱包相关协议
 
 内部 URL `ext-object://<package>/<object>` 指向当前运行时已安装的本地扩展。对外分享使用 Provider 发布的对象 URL。

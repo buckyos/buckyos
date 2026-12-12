@@ -2002,11 +2002,13 @@ pub(super) fn openai_http_error(
         .chars()
         .take(512)
         .collect();
-    // A numeric code (llama.cpp sends the HTTP status) says less than the type.
+    // A numeric code (llama.cpp sends the HTTP status), or the status as a
+    // string (SN), says less than the type.
     let numeric_code = value
         .as_ref()
         .and_then(|value| value.pointer("/error/code").or_else(|| value.get("code")))
-        .is_some_and(Value::is_number);
+        .is_some_and(Value::is_number)
+        || provider_code.as_deref() == Some(status.as_str());
     let label = provider_code
         .as_deref()
         .filter(|_| !numeric_code)

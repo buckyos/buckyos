@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use buckyos_api::ext_tools_install::ToolsRoot;
+use buckyos_api::{ExtToolsOnlineState, ExtToolsOnlineStatus};
+use serde_json::{json, Value};
 
 pub const ENV_CHROMIUM: &str = "OPENDAN_CHROMIUM";
 pub const ENV_BROWSER_DIR: &str = "OPENDAN_BROWSER_DIR";
@@ -38,9 +40,9 @@ const MAX_TMPDIR: usize = 50;
 pub enum Chromium {
     /// The executable to start.
     Ready(PathBuf),
-    /// The extension package's launcher is there, the browser it starts is
-    /// not: why.
-    NotDownloaded { launcher: PathBuf, why: String },
+    /// The extension package's launcher is there, the browser it starts (its
+    /// online item) is not: downloaded on its first use.
+    NotDownloaded { launcher: PathBuf, online: OnlineBrowser },
     /// No `chromium` at all: why.
     NoPackage(String),
 }
@@ -85,56 +87,96 @@ pub fn chromium_in(dirs: &[PathBuf]) -> Chromium {
     let Some(launcher) = launcher else {
         return Chromium::NoPackage("no `chromium` on this node (it comes with the ext-core extension tools)".to_string());
     };
-    match not_downloaded(&launcher) {
-        Some(why) => Chromium::NotDownloaded { launcher, why },
+    match online_browser(&launcher) {
+        Some(online) => Chromium::NotDownloaded { launcher, online },
         None => Chromium::Ready(launcher),
     }
 }
 
-/// Why the browser `launcher` starts is not on this node (`None`: it is).
-/// The browser is an online item of the extension package: not part of it,
-/// downloaded by the node to `online/chromium` beside the launcher's
-/// directory and recorded in `online/chromium.json` (no record: not
-/// downloaded). Read at every call: a download that ends is seen at once.
-fn not_downloaded(launcher: &Path) -> Option<String> {
-    const SETTINGS: &str = "Settings › Extension tools, or with `buckyos ext-tools download ext-core chromium`";
-    let online = launcher.parent()?.parent()?.join("online");
-    let (dir, file) = (online.join("chromium"), online.join("chromium.json"));
+/// The online item the browser is.
+pub const BROWSER_ITEM: &str = "chromium";
+
+/// The browser while it is not on this node: its online item as the tools root has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnlineBrowser {
+    /// The package that declares it.
+    pub package: String,
+    /// Where it stands; `Err`: why its record cannot be read.
+    pub status: Result<ExtToolsOnlineStatus, String>,
+    /// The request the last download answered.
+    pub request_ms: u64,
+}
+
+impl OnlineBrowser {
+    /// Why the browser is not there, for a person.
+    pub fn why(&self) -> String {
+        let status = match &self.status {
+            Ok(status) => status,
+            Err(why) => return why.clone(),
+        };
+        match status.state {
+            ExtToolsOnlineState::Downloading => {
+                let progress = match status.size_bytes {
+                    0 => String::new(),
+                    size => format!(" ({}% of {} MiB)", status.downloaded_bytes.min(size) * 100 / size, size.div_ceil(1024 * 1024)),
+                };
+                format!("the browser is being downloaded to this node{progress}")
+            }
+            ExtToolsOnlineState::Failed => format!(
+                "the browser's last download to this node failed: {}; its next use asks for it again",
+                status.error.as_deref().map(str::trim).filter(|e| !e.is_empty()).unwrap_or("no reason is recorded").trim_end_matches('.')
+            ),
+            _ => format!("the browser is downloaded to this node on its first use (the online item `{BROWSER_ITEM}` of {})", self.package),
+        }
+    }
+
+    /// `download` of `browser.status`.
+    pub fn view(&self) -> Value {
+        match &self.status {
+            Ok(status) => json!({
+                "package": self.package,
+                "item": BROWSER_ITEM,
+                "state": status.state,
+                "downloaded_bytes": status.downloaded_bytes,
+                "size_bytes": status.size_bytes,
+                "error": status.error,
+            }),
+            Err(why) => json!({ "package": self.package, "item": BROWSER_ITEM, "state": "failed", "downloaded_bytes": 0, "size_bytes": 0, "error": why }),
+        }
+    }
+}
+
+/// The browser `launcher` starts, when it is not on this node (`None`: it is). The browser is an online item of the
+/// extension package: not part of it, downloaded by the node to `online/chromium` of the tools root the launcher is in,
+/// recorded in `online/chromium.json`. Read at every call: a download that ends is seen at once.
+fn online_browser(launcher: &Path) -> Option<OnlineBrowser> {
+    let tools = launcher.parent()?.parent()?;
+    if let Some(entry) = ToolsRoot::new(tools).online().remove(BROWSER_ITEM) {
+        return (entry.status.state != ExtToolsOnlineState::Ready).then_some(OnlineBrowser { package: entry.package, status: Ok(entry.status), request_ms: entry.request_ms });
+    }
+    // No install record declares it (a tools directory laid out by hand): its record alone.
+    let (dir, file) = (tools.join("online").join(BROWSER_ITEM), tools.join("online").join(format!("{BROWSER_ITEM}.json")));
+    let package = "ext-core".to_string();
     let unreadable = |why: &dyn std::fmt::Display| format!("the record of the browser's download ({}) is not readable: {why}", file.display());
-    let record: Value = match std::fs::read(&file) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(record) => record,
-            Err(e) => return Some(unreadable(&e)),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Some(format!(
-                "the browser is not downloaded on this node yet (the online item `chromium` of ext-core): download it in {SETTINGS}"
-            ));
-        }
-        Err(e) => return Some(unreadable(&e)),
+    let missing = || ExtToolsOnlineStatus { state: ExtToolsOnlineState::Missing, version: String::new(), size_bytes: 0, downloaded_bytes: 0, error: None, updated_at_ms: 0 };
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(OnlineBrowser { package, status: Ok(missing()), request_ms: 0 }),
+        Err(e) => return Some(OnlineBrowser { package, status: Err(unreadable(&e)), request_ms: 0 }),
     };
-    match record["state"].as_str() {
-        Some("ready") if dir.is_dir() => None,
-        Some("ready") => Some(format!(
-            "the browser's download is recorded as ready, but {} is not there: download it again in {SETTINGS}",
-            dir.display()
-        )),
-        Some("downloading") => {
-            let progress = match (record["downloaded_bytes"].as_u64(), record["size_bytes"].as_u64().filter(|size| *size > 0)) {
-                (Some(done), Some(size)) => format!(" ({}% of {} MiB)", done.min(size) * 100 / size, size.div_ceil(1024 * 1024)),
-                _ => String::new(),
-            };
-            Some(format!("the browser is being downloaded to this node{progress}"))
+    match serde_json::from_slice::<buckyos_api::ext_tools_install::ExtToolsOnlineRecord>(&bytes) {
+        Ok(record) => {
+            let mut status = record.status();
+            if status.state == ExtToolsOnlineState::Ready {
+                if dir.is_dir() {
+                    return None;
+                }
+                // Recorded as ready without what it records: as good as never downloaded.
+                status = ExtToolsOnlineStatus { size_bytes: status.size_bytes, ..missing() };
+            }
+            Some(OnlineBrowser { package: record.package, status: Ok(status), request_ms: record.request_ms })
         }
-        Some("failed") => Some(format!(
-            "the browser's download to this node failed: {}. Start it again in {SETTINGS}",
-            record["error"].as_str().map(str::trim).filter(|e| !e.is_empty()).unwrap_or("no reason is recorded").trim_end_matches('.')
-        )),
-        state => Some(format!(
-            "the record of the browser's download ({}) has a state this service does not know: {}",
-            file.display(),
-            state.unwrap_or("none")
-        )),
+        Err(e) => Some(OnlineBrowser { package, status: Err(unreadable(&e)), request_ms: 0 }),
     }
 }
 
@@ -775,54 +817,59 @@ mod tests {
     }
 
     /// The extension package brings the launcher; the browser itself is
-    /// its online item, there once its record says `ready`.
+    /// its online item, there once its record says `ready`, downloaded on its
+    /// first use until then.
     #[test]
     fn the_browser_of_the_tool_directories_is_there_once_its_download_is_ready() {
-        use serde_json::json;
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let tools = tmp.path().join("tools");
         let dirs = [tools.join("bin"), tmp.path().join("bin/agent-tools")];
         let launcher = tools.join("bin/chromium");
-        let why = |found: Chromium| match found {
-            Chromium::NotDownloaded { launcher: of, why } if of == launcher => why,
+        let online = |found: Chromium| match found {
+            Chromium::NotDownloaded { launcher: of, online } if of == launcher => online,
             other => panic!("not waiting for its download: {other:?}"),
         };
-        let record = |record: Value| std::fs::write(tools.join("online/chromium.json"), record.to_string()).unwrap();
+        let why = |found: Chromium| online(found).why();
+        let record = |state: &str, downloaded: u64, size: u64, error: Option<&str>| {
+            let record = json!({
+                "schema": "buckyos.ext_tools.online/1", "id": "chromium", "version": "159", "package": "ext-core", "platform": "linux-x86_64",
+                "sha256": "00", "state": state, "size_bytes": size, "downloaded_bytes": downloaded, "error": error, "updated_at_ms": 1, "request_ms": 7,
+            });
+            std::fs::write(tools.join("online/chromium.json"), record.to_string()).unwrap();
+        };
 
         // No extension package.
         assert!(matches!(chromium_in(&dirs), Chromium::NoPackage(why) if why.contains("no `chromium` on this node")));
         assert!(matches!(chromium_in(&[]), Chromium::NoPackage(_)));
         assert_eq!(chromium_in(&dirs).launcher(), None);
 
-        // The package, whose online item is not there yet.
+        // The package, whose online item is not there yet: downloaded on its first use.
         std::fs::create_dir_all(tools.join("bin")).unwrap();
         std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(why(chromium_in(&dirs)).contains("not downloaded on this node yet"));
+        let first = online(chromium_in(&dirs));
+        assert_eq!((first.package.as_str(), first.request_ms, first.status.as_ref().unwrap().state), ("ext-core", 0, ExtToolsOnlineState::Missing));
+        assert!(first.why().contains("downloaded to this node on its first use"));
+        assert_eq!(first.view()["state"], "missing");
         assert_eq!(chromium_in(&dirs).launcher(), Some(launcher.as_path()));
         std::fs::create_dir_all(tools.join("online")).unwrap();
-        record(json!({ "state": "downloading", "size_bytes": 200u64 << 20, "downloaded_bytes": 84u64 << 20 }));
+        record("downloading", 84 << 20, 200 << 20, None);
         assert_eq!(why(chromium_in(&dirs)), "the browser is being downloaded to this node (42% of 200 MiB)");
-        record(json!({ "state": "downloading" }));
-        assert_eq!(why(chromium_in(&dirs)), "the browser is being downloaded to this node");
-        record(json!({ "state": "failed", "error": "sha256 mismatch." }));
-        assert!(why(chromium_in(&dirs)).contains("failed: sha256 mismatch. Start it again in Settings"));
-        record(json!({ "state": "failed", "error": null }));
-        assert!(why(chromium_in(&dirs)).contains("failed: no reason is recorded."));
-        record(json!({ "state": "paused" }));
-        assert!(why(chromium_in(&dirs)).contains("does not know: paused"));
+        assert_eq!(online(chromium_in(&dirs)).request_ms, 7, "the request the download answers");
+        record("failed", 0, 200 << 20, Some("sha256 mismatch."));
+        assert_eq!(why(chromium_in(&dirs)), "the browser's last download to this node failed: sha256 mismatch; its next use asks for it again");
+        record("failed", 0, 200 << 20, None);
+        assert!(why(chromium_in(&dirs)).contains("failed: no reason is recorded"));
         std::fs::write(tools.join("online/chromium.json"), "{ \"state\": \"rea").unwrap();
         assert!(why(chromium_in(&dirs)).contains("is not readable"));
-        record(json!({ "state": "ready" }));
-        assert!(why(chromium_in(&dirs)).contains("recorded as ready, but"), "the record without what it records");
+        record("ready", 200 << 20, 200 << 20, None);
+        let gone = online(chromium_in(&dirs));
+        assert_eq!(gone.status.unwrap().state, ExtToolsOnlineState::Missing, "recorded as ready without what it records");
 
         // Downloaded.
         std::fs::create_dir_all(tools.join("online/chromium")).unwrap();
         assert_eq!(chromium_in(&dirs), Chromium::Ready(launcher.clone()));
-        // Downloaded again: not there until that ends.
-        record(json!({ "state": "downloading", "size_bytes": 10, "downloaded_bytes": 0 }));
-        assert!(why(chromium_in(&dirs)).contains("0% of 1 MiB"));
 
         // An executable named outright is started as it is.
         assert_eq!(named_chromium(&launcher), Chromium::Ready(launcher.clone()));

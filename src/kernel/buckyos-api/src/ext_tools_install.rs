@@ -51,6 +51,8 @@ const ONLINE_DIR: &str = "online";
 
 mod online;
 pub use online::*;
+mod ensure;
+pub use ensure::*;
 
 pub type ExtToolsResult<T> = Result<T, String>;
 
@@ -976,8 +978,8 @@ impl ToolsRoot {
         Ok(install)
     }
 
-    /// Run the smoke of what is active, for `ext-tools check --full`: against the launchers in `bin/`, and without the
-    /// commands whose online items are not here.
+    /// Run the smoke of what is active, for the helper's `check --id` (a diagnostic run by hand; nothing checks a package
+    /// before its commands are used): against the launchers in `bin/`, and without the commands whose online items are not here.
     pub fn check(&self, id: &str) -> ExtToolsResult<()> {
         self.health(id)?;
         let install = self.install_record(id).ok_or_else(|| format!("{id} is not installed"))?;
@@ -1190,6 +1192,7 @@ mod tests {
 
     #[cfg(unix)]
     mod online;
+    mod ensure;
 
     struct Scratch(PathBuf);
 

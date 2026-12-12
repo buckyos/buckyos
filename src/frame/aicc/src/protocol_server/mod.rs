@@ -961,6 +961,7 @@ all_error_codes!(
     ResourceNotPermitted,
     AttributionUnavailable,
     ContextLengthExceeded,
+    ProviderBalanceExhausted,
 );
 
 /// 499: the gRPC `CANCELLED` mapping (Google APIs); clients do not retry it.
@@ -1095,6 +1096,12 @@ pub(crate) fn error_class(code: AiccErrorCode) -> ErrorClass {
             INVALID_REQUEST_ERROR,
             "context_length_exceeded",
             "`param` 为 `messages`（Embeddings 为 `input`）",
+        ),
+        ProviderBalanceExhausted => class(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SERVER_ERROR,
+            "provider_balance_exhausted",
+            "这个 AICC 的 Provider 账户余额用完，不是调用方的 Credit；充值前一直失败",
         ),
     }
 }

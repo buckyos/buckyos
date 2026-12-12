@@ -471,6 +471,7 @@ AICC 错误码：
 | `resource_not_permitted` | 404 | `invalid_request_error` | `model_not_found` | 与不存在的模型同一说法（含 `unpriced`）；`details.reason = provider_access_disabled` 和 `/models` 返回 403 `permission_error` |
 | `attribution_unavailable` | 403 | `permission_error` | `attribution_unavailable` |  |
 | `context_length_exceeded` | 400 | `invalid_request_error` | `context_length_exceeded` | `param` 为 `messages`（Embeddings 为 `input`） |
+| `provider_balance_exhausted` | 503 | `server_error` | `provider_balance_exhausted` | 这个 AICC 的 Provider 账户余额用完，不是调用方的 Credit；充值前一直失败 |
 
 Anthropic 族的错误 `type`：
 

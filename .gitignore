@@ -69,6 +69,7 @@ publish/*
 !publish/aios/
 !publish/aios/Dockerfile
 !publish/exttool/
+!publish/schemas/
 src/rootfs/bin/buckyos_systest/
 src/rootfs/bin/aicc/aicc
 src/rootfs/bin/kmsg/kmsg

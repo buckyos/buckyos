@@ -11,6 +11,7 @@
 export interface MockDownload {
   taskId: string
   url: string
+  dir?: string
   filename: string
   createdAt: number
   durationMs: number
@@ -76,10 +77,11 @@ export function filenameFromUrl(url: string): string {
   }
 }
 
-export function createMockDownload(input: { url: string; filename?: string }): MockDownload {
+export function createMockDownload(input: { url: string; dir?: string; filename?: string }): MockDownload {
   const download: MockDownload = {
     taskId: `mock-dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     url: input.url,
+    dir: input.dir,
     filename: input.filename?.trim() || filenameFromUrl(input.url),
     createdAt: Date.now(),
     durationMs: DEFAULT_DURATION_MS,

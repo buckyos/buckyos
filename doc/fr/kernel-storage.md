@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/kernel-storage.md blob: 44607f13c15da3ebe2e0f4989f1bad0033ef4a67 -->
+<!-- source: doc/zh_CN/kernel-storage.md blob: c9d1d7401cf58d0a8fe9cf632021eb5a81d2170c -->
 # Noyau : RDB, DFS et NamedStore
 
 Pour que BuckyOS puisse sauvegarder, restaurer et migrer d’un appareil à l’autre, le système doit savoir, pour chaque donnée, ce qu’elle est, à qui elle appartient et si sa perte est grave. C’est pourquoi BuckyOS ne laisse pas les services et les applications écrire des fichiers où bon leur semble ; il fournit plutôt plusieurs ressources de stockage : des instances de base de données relationnelle (RDB, Relational Database) ; NamedStore, accessible par identifiant d’objet ; les buckets, qui expriment « ce qu’il faut garder » au-dessus de NamedStore ; et un système de fichiers pour les données qui ont vraiment besoin d’une sémantique de dossier. Cet article explique en quelles catégories se répartissent les données, quelle ressource chacune utilise, où elle se trouve dans le répertoire d’exécution, et les différences entre une Zone qui n’a qu’un OOD (Owner Online Device, le nœud qui héberge les services centraux comme system-config) et une Zone à plusieurs nœuds. Il s’adresse aux développeurs qui conçoivent les données persistantes d’un service ou d’une application, et aux exploitants qui doivent comprendre ce que couvre la sauvegarde ; après l’avoir lu, vous devriez pouvoir choisir le bon emplacement pour une nouvelle donnée et la retrouver sous `/opt/buckyos/`.
@@ -138,7 +138,7 @@ Quand l’édition du produit installé est `lite`, nfs-server affiche aussi les
 | Répertoire | Contenu |
 | --- | --- |
 | `data/` | L’arborescence de fichiers de nfs-server (`home/`, `srv/`) ; la partition RDB `user_data` (`data/<service>/`, `data/<user>/<appid>/`) ; `data/cache/` (la partition RDB `cache` et les caches reconstructibles) ; `data/var/` ; `data/.fsdb/` |
-| `storage/` | `named_store.json` et les shards ; la partition RDB `storage` ; le stockage privé des Agents, `storage/apps/<runtime_key>/` |
+| `storage/` | `named_store.json` et les shards ; la partition RDB `storage` ; le stockage propre aux instances d’application (applications de script, Agents), `storage/apps/<runtime_key>/` |
 | `local/` | L’état de la machine locale : `system_config/`, `kmsg/`, la partition RDB `local` (comme `local/task-manager/`), la partie publique des certificats `identity/`, `node_daemon/`, etc. |
 
 La sauvegarde de la machine entière est faite par `node_updater export`. Elle comprend `data`, `storage`, `local`, `etc`, `security`, etc., et ignore les caches comme `data/cache` et `local/did_docs`, ainsi que les fichiers propres à cette machine. La partition RDB `cache` n’est donc pas sauvegardée, tandis que la partition `local` (y compris les données de system-config et de kmsg) fait partie de la sauvegarde de la machine entière.
@@ -179,7 +179,7 @@ Avec plusieurs nœuds, chaque nœud a ses propres `data/`, `storage/` et `local/
 - `src/frame/nfs_server/src/ndm/` : téléversements, proxy et détentions
 - `src/frame/nfs_server/src/obj_provider.rs` : `obj://dfs` et `/kapi/dfs/obj`
 - `src/frame/control_panel/src/app_install_deployer.rs` : à l’installation, écriture dans la spec des `rdb_instances` et `buckets` déclarés par l’application
-- `src/kernel/node_daemon/src/app_loader.rs` : stockage privé des Agents, `storage/apps/<runtime_key>/`
+- `src/kernel/node_daemon/src/app_loader.rs` : stockage propre aux instances d’application, `storage/apps/<runtime_key>/`
 - `src/kernel/buckyos-api/src/app_lifecycle.rs` : répertoires de données des applications et répertoires racines des Agents
 - `src/buckyos-kit/src/path.rs` du dépôt buckyos-base : conventions des répertoires comme `data/`, `local/` et `storage/`
 - `src/kernel/sys_config_service/src/sled_provider.rs` : stockage sled de system-config

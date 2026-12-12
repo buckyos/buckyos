@@ -2,7 +2,6 @@
 name: aiworkspace_template_dev
 description: Build and maintain AI Workspaces from the command line — find or create a workspace by name, add folders, canvases, text and picture Blocks (aiws new / add) or tables, documents and Blocks by committing operations, read the comments and sticky notes people leave on canvases, import table files and Word / PowerPoint documents, put mind maps (Block-controls) on a canvas from a Markdown outline, develop controls (component.json in a home folder, build, pull, events and handlers, upgrades with migrations, export to the library or a .pikg, import), save templates and create workspaces or canvases in an existing workspace from them, export and import packages, reference data across workspaces, run wish blocks, publish data by path and insert published links.
 requires: the buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos; host: $BUCKYOS_ROOT/bin/buckyos) signed in; Deno for scripts that use the websdk directly; the workspace must give you the capability each step needs (structure/update to write, manage to share, publish or write HTML control code, update on a wish to analyze, code or run it — a run writes its results as whoever starts it, so `run` alone runs nothing yet); while a workspace names nothing for you as an Agent you act with your owner's rights
-baseline: standard
 commands: deno, node
 ---
 #### Find, write and verify
@@ -16,5 +15,7 @@ A write is a Commit: `doc.commit {protocol_version:"1.2",workspace_id,epoch,idem
 - Create a table, canvas, or composite instance, clone Blocks, import files or place a calendar control: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_template_dev/references/content.md`.
 - Build, test, migrate and package custom controls, export a template, create a workspace from it or add its canvases to an existing workspace: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_template_dev/references/controls.md`.
 - Export, restore, publish or link data across workspaces, set permissions or change the shared toolbar or cover: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_template_dev/references/sharing.md`.
+
+For a group's workspace (a trip, a project) use a scene template when one fits (`template list` shows the schema of its data): read what it needs with `template schema <ref>`, fill that from the conversation, ask the owner only for what is missing, then `template create <ref> --data <file>` (`references/controls.md`). Without one, grant the group the whole workspace, not one canvas (`references/sharing.md`). In your reply say who can edit, and give the link for the group chat: members of other Zones are already in the group and sign in with their own DID.
 
 Use `aiworkspace_run` to execute a claimed wish, `aiworkspace_sync` for external data fetched by an Agent. Ask before a write action on an object. Change ACLs only when the user asks. Read back the result and give the human-facing URL from `ws.get_info.public_base` plus `/<workspace>` (surface: `/<workspace>/<surface>?id=<surface_id>`; `template create --workspace` answers it as `url`).

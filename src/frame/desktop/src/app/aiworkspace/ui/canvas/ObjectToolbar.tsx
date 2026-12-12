@@ -1,7 +1,7 @@
 /* The tool selection zone (UI 框架 PRD §4.3; UI improvement §7; 工具栏双排, 2026-11-12), from top to bottom: the
  * pointer group — select (with pan), design / run (Q3), pen | the object group — text, rich text, media, table, mind
  * map, shape, connector, frame, wish, sticky note, insert… | undo, redo. A flow page's pointer group is design / run
- * alone. A button with a corner mark opens its second column beside it: select / pan; table, calendar, to-do and the
+ * alone. A button with a corner mark opens its second column beside it: select / pan; table, calendar, to-do, map and the
  * standard tables; the basic shapes merged with the shape library. The others act at once: picking an object on a
  * free Surface starts a one-shot placement, on a flow page it appends. Which objects the group holds comes from the
  * toolbar configuration (built-in list, the canvas's `config.toolbar`). The workspace's extensions are reached through
@@ -22,7 +22,7 @@ import { libraryShapeConfig } from './stencilLibrary'
 import { RunModeToggle } from './tools'
 import { TOOL_OBJECTS } from '../framework/config'
 /** The table group's second column: the views, then the standard tables (系统已知 schema_id). */
-const TABLE_GROUP = ['table', 'calendar', 'todo']
+const TABLE_GROUP = ['table', 'calendar', 'todo', 'map']
 const STANDARD_TABLES = ['table-todo', 'table-calendar']
 
 const iconOf = (entry: CatalogEntry): LucideIcon => ENTRY_ICONS[entryId(entry)] ?? Plus

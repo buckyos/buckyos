@@ -45,7 +45,7 @@ buckyos aiws table field-add "/data/tasks" --name hours --type number --workspac
 buckyos aiws sql 'SELECT "owner", sum("hours") FROM "/data/tasks" GROUP BY 1' --workspace $WS
 ```
 
-字段的类型、必填、唯一、默认值由内核在每次写入时校验，不管写入来自界面、Agent、导入还是控件。货币字段带币种，金额是精确小数；待办和日历有内核登记的标准表 `buckyos.todo@1`、`buckyos.calendar@1`，业务规则（如开始时间不晚于结束时间）由内核检查。Agent 不需要写校验代码，也写不出绕过校验的数据。
+字段的类型、必填、唯一、默认值由内核在每次写入时校验，不管写入来自界面、Agent、导入还是控件。货币字段带币种，金额是精确小数；待办、日历和地点有内核登记的标准表 `buckyos.todo@1`、`buckyos.calendar@1`、`buckyos.place@1`，业务规则（如开始时间不晚于结束时间）由内核检查。Agent 不需要写校验代码，也写不出绕过校验的数据。
 
 改结构不需要迁移脚本：`table.migrate_field` 按规则转换已有的值，并报告哪些值转换不了。每次写入都是一个 Commit，带幂等键；覆盖类的修改要带上读到的版本，别人已经改过就冲突，不会静默覆盖。Agent 写错了，`doc.undo` 可以撤销。
 

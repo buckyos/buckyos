@@ -348,29 +348,24 @@ async fn final_report_from_sub_context_returns_to_its_parent() {
                 json!({ "command": "echo resumed > parent.marker" }),
             ),
         ]),
-        // The call is registered; the sub context starts once the parent
-        // stops acting.
-        1 => {
-            assert!(has_tool_result(req, "child").unwrap().contains("registered"));
-            assert!(has_tool_result(req, "parent-after").is_some());
-            text("waiting for the research")
-        }
-        2 => tool_call(
+        // The sub context starts right after the call's batch.
+        1 => tool_call(
             "child-final",
             "report",
             json!({ "report": "child found 42", "result": { "answer": 42 }, "is_end": true }),
         ),
-        3 => {
+        2 => {
             let state = SessionDir::open(&session_path).unwrap().state().unwrap();
             assert_eq!(
                 state.latest_report.unwrap().report,
                 "parent progress before delegation"
             );
             assert!(state.final_report.is_none());
-            // The child's submission is the parent's input, naming the call.
-            let input = last_user_text(req);
-            assert!(input.contains("<process_result") && input.contains("call_id=\"child\""), "{input}");
-            assert!(input.contains("child found 42") && input.contains("answer"), "{input}");
+            // The child's submission is the result of the call.
+            let result = has_tool_result(req, "child").unwrap();
+            assert!(result.contains("child found 42") && result.contains("answer"), "{result}");
+            assert!(has_tool_result(req, "parent-after").is_some());
+            assert!(!render(&req.messages).contains("<process_result"));
             assert!(has_tool_result(req, "child-final").is_none());
             tool_call(
                 "parent-final",
@@ -388,7 +383,7 @@ async fn final_report_from_sub_context_returns_to_its_parent() {
     );
     assert!(sd.state().unwrap().process_stack.is_empty());
     assert_eq!(sd.statistics().unwrap().runs, 2);
-    assert_one_completion(&sd, "parent approved 42", 4);
+    assert_one_completion(&sd, "parent approved 42", 3);
 }
 
 /// F17: a behavior step with a stage report and no action is a Yield — the

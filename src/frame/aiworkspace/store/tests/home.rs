@@ -457,6 +457,6 @@ fn the_cover_travels_with_packages_and_templates() {
     };
     let tf = aiworkspace_store::template::parse_template(&item, files).unwrap();
     let fourth = common::env();
-    let id = fourth.svc.create_from_template(&alice(), None, &tf, &Default::default(), &serde_json::json!({ "pkg_id": "kit", "template_id": "t", "version": "1.0.0" })).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let id = fourth.svc.create_from_template(&alice(), None, &tf, &Default::default(), None, &serde_json::json!({ "pkg_id": "kit", "template_id": "t", "version": "1.0.0" })).unwrap()["workspace_id"].as_str().unwrap().to_string();
     assert_eq!(carried(&fourth, &id), json!({ "workspace_id": id, "object_id": picture, "media_type": "image/png" }));
 }

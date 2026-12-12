@@ -234,17 +234,13 @@ pub async fn freeze_runtime(agent: &dyn AgentStateClient, spec: &mut SessionSpec
             }
         }
         // A host that registered no runtimes (tests, bare `xagent`): only
-        // the agent's own environment exists, declared as the container is.
+        // the agent's own environment exists.
         None if runtime_id == PRIVATE_RUNTIME => FrozenRuntime {
             runtime_id: PRIVATE_RUNTIME.into(),
             connector: RuntimeConnector::Native { aliases: Vec::new(), computer: None },
             revision: 0,
             selected_by,
-            caps: RuntimeCaps {
-                platform: RuntimePlatform::local(),
-                baseline: buckyos_api::RuntimeBaseline::Extended,
-                ..Default::default()
-            },
+            caps: RuntimeCaps { platform: RuntimePlatform::local(), ..Default::default() },
             grant: RuntimeGrant::private(),
         },
         None => {
@@ -496,12 +492,11 @@ pub async fn create_session(
             .filter(|f| !f.unavailable_cmd_skills.is_empty())
         {
             return Err(OpenDanError::InvalidArgument(format!(
-                "cmd_skills not available on runtime `{}`: {}; choose another runtime for this work or other manuals",
-                config.runtime.runtime_id(),
+                "{}: put this work on a runtime of one of them, or leave the manual out",
                 unmet
                     .unavailable_cmd_skills
                     .iter()
-                    .map(|u| format!("{} ({})", u.name, u.reason))
+                    .map(|u| format!("`{}` {}", u.name, u.reason))
                     .collect::<Vec<_>>()
                     .join("; ")
             )));

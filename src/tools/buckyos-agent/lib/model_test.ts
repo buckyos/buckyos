@@ -75,6 +75,7 @@ Deno.test("failures of the AICC call are told apart by their code", async () => 
   await assertModelError(() => failing(rpc("no_candidate_model", "llm.translate has no model")), "config", "no_candidate_model");
   await assertModelError(() => failing(rpc("quota_exhausted", "the daily limit is used up")), "config");
   await assertModelError(() => failing(rpc("credit_insufficient", "the AI Credit balance is used up")), "config");
+  await assertModelError(() => failing(rpc("provider_balance_exhausted", "provider sn: Insufficient credit balance.")), "config");
   await assertModelError(() => failing(rpc("resource_not_permitted", "not permitted")), "config");
   await assertModelError(() => failing(rpc("fallback_not_allowed", "the model is down and fallback is off")), "config");
   await assertModelError(() => failing(rpc("http_error", "RPC call error: 403", { status: 403 })), "config");

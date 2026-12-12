@@ -30,6 +30,7 @@ pub mod obj_provider;
 pub mod ndm;
 pub mod ndn;
 pub mod preview;
+pub mod rating;
 pub mod reconciler;
 pub mod recent;
 pub mod search;

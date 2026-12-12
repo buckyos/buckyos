@@ -1,11 +1,12 @@
-# Standard business tables: `buckyos.todo@1`, `buckyos.calendar@1`
+# Standard business tables: `buckyos.todo@1`, `buckyos.calendar@1`, `buckyos.place@1`
 
-The official to-do and calendar controls (`notepads/aiworkspace-control-mechanism-todo.md` G8–G10) read and write ordinary
-TableSources marked with a `schema_id`. The core checks the business rules below at admission only (schema class, like the
-other built-in business rules: replay and import never run them). The same definitions live in buckyos-websdk
-`src/aiws_schedule.ts` (`TODO_SCHEMA`, `CALENDAR_SCHEMA`), which creates the tables; keep the two in step.
+The official to-do, calendar and map controls (`notepads/aiworkspace-control-mechanism-todo.md` G8–G10,
+`notepads/site-group-trip-story-todo.md` T18–T20) read and write ordinary TableSources marked with a `schema_id`. The core
+checks the business rules below at admission only (schema class, like the other built-in business rules: replay and
+import never run them). The same definitions live in buckyos-websdk `src/aiws_schedule.ts` (`todoFields`,
+`calendarFields`, `placeFields`), which creates the tables; keep the two in step.
 
-A table is standard when its entity's `schema_id` is one of the two ids. Its **standard fields** keep their ids and types:
+A table is standard when its entity's `schema_id` is one of the three ids. Its **standard fields** keep their ids and types:
 creating such a table needs all of them (with these types; options of `status` may differ), `table.delete_field` refuses
 them, `table.update_field` / `table.migrate_field` cannot change their type. Other fields are free (the user may add
 columns). Rules on a standard field that a table lacks are skipped.
@@ -58,6 +59,7 @@ An event has no default start time. The form asks for a title and the start appr
 | `occurrences` | ≤ 1000 starts (datetime or date) an Agent wrote for a `rule_text` series |
 | `covered_until` | datetime or date: how far `occurrences` (or the reminders an Agent scheduled) reach; the service leaves the reminders of such a record to the Agent |
 | `maintenance` | object ≤ 4 KiB: `{ covered_until?, last_success_at?, last_error?, maintainer? }` (D4 §5.4); as `covered_until` for reminders |
+| `place` | `{ entity_id, record_id }`: the place (a record of a `buckyos.place@1` table) the event happens at; both ids well formed, the record is not looked up |
 
 ### The RRULE subset
 
@@ -74,3 +76,28 @@ Parts separated by `;`, each `NAME=VALUE`, every name at most once, upper case:
 
 Anything else (`BYHOUR`, `BYWEEKNO`, `RDATE`, secondly / minutely / hourly frequencies, lower case) is refused with a
 message naming the part: rules outside the subset go to `rule_text` + `occurrences`, never silently simplified.
+
+## `buckyos.place@1`
+
+A place of a trip, a visit or a round, shown by the map control: where it is, which day and in what order.
+
+| field_id | type | rule |
+| --- | --- | --- |
+| `title` | text, required | the table's `title_field_id` |
+| `address` | text, nullable | |
+| `lat` | number, nullable | WGS 84 latitude in decimal degrees, −90…90 |
+| `lon` | number, nullable | WGS 84 longitude in decimal degrees, −180…180 |
+| `category` | select, nullable | initial options `sight`, `food`, `lodging`, `transport`, `shop`, `other` |
+| `day` | number, nullable | the trip day it belongs to: a whole number 1…366 |
+| `date` | date, nullable | the day's date, when known |
+| `order` | text, nullable | an order key (`order_key::check_order_key`): the visiting order within its day |
+| `note` | text, nullable | |
+| `url` | text, nullable | an `http://` or `https://` link of at most 2048 characters, no whitespace (there is no url type) |
+| `ext` | json, nullable | extension fields, kept as they are |
+
+There is no geocoding service. An Agent looks the coordinates up itself and writes `lat` and `lon` together; a person
+places the point on the map. A place without coordinates is listed under the map, not pinned. A new place needs only
+its title.
+
+Other records refer to a place minimally, by `ext.place` = `{ entity_id: <place table>, record_id: <place> }`: a
+calendar event (checked as above) or a booking in a table of its own.

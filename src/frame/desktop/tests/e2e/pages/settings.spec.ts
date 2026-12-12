@@ -311,7 +311,7 @@ test.describe('settings', () => {
     const host = runtimes.getByTestId('settings-runtime-host')
     await expect(host).toContainText('Alice’s computer')
     await expect(host).toContainText('Open')
-    await expect(host).toContainText('/home/alice · Read and write · ComputerUse: Screenshots and input · Standard environment')
+    await expect(host).toContainText('/home/alice · Read and write · ComputerUse: Screenshots and input')
     await expect(host).toContainText('Runs as the OS account chosen when the node was activated')
 
     // A second Agent of the same owner, to contend for the device.
@@ -329,10 +329,8 @@ test.describe('settings', () => {
     const edit = page.getByTestId('settings-runtime-edit')
     await expect(edit).toContainText('It cannot be changed here')
     await edit.getByLabel('Allowed working directories').fill('/home/alice\n/srv/data')
-    await edit.getByLabel('Declared environment').click()
-    await page.getByRole('option', { name: 'Extended environment' }).click()
     await edit.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(host).toContainText('/home/alice, /srv/data · Read and write · ComputerUse: Screenshots and input · Extended environment')
+    await expect(host).toContainText('/home/alice, /srv/data · Read and write · ComputerUse: Screenshots and input')
 
     await runtimes.getByTestId('settings-add-device').click()
     const addDevice = page.getByRole('dialog', { name: 'Add device' })
@@ -352,10 +350,10 @@ test.describe('settings', () => {
     const devices = runtimes.getByTestId('settings-runtime-devices')
     const device = devices.locator('[data-testid^="settings-runtime-exec-"]')
     await expect(device).toContainText('Agent laptop')
-    await expect(device).toContainText('/home/alice/work · Read only · ComputerUse: Disabled · Standard environment')
+    await expect(device).toContainText('/home/alice/work · Read only · ComputerUse: Disabled')
     await expect(device.getByTestId('settings-runtime-assignment-assistant.alice')).toContainText('On')
     const stored = await page.evaluate(() => JSON.parse(window.localStorage.getItem('buckyos.mock.control-panel.v1') ?? '{}'))
-    expect(stored.executor_devices[0].profiles.default).toEqual({ workdir_roots: ['/home/alice/work'], ops: ['open_stream', 'describe', 'read', 'stat', 'query', 'cancel'], baseline: 'standard' })
+    expect(stored.executor_devices[0].profiles.default).toEqual({ workdir_roots: ['/home/alice/work'], ops: ['open_stream', 'describe', 'read', 'stat', 'query', 'cancel'] })
     const runtimeId = `exec-${stored.executor_devices[0].executor_id}`
     expect(stored.agents[0].settings.runtimes[runtimeId]).toEqual({ enabled: true, target: { kind: 'executor', executor_id: stored.executor_devices[0].executor_id } })
 

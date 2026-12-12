@@ -38,13 +38,6 @@
           "minimum": 0.0,
           "type": "integer"
         },
-        "baseline": {
-          "description": "The declared baseline of that runtime (`standard | extended`).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "behavior": {
           "description": "The behavior its sub session started with.",
           "type": [
@@ -254,6 +247,13 @@
         },
         "mode": {
           "$ref": "#/definitions/TodoMode"
+        },
+        "model": {
+          "description": "The LLM usecase its work session runs on (`None`: the behavior's model); see [`work_model_arg`].",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "retry": {
           "description": "Pending retry: the reason for the next attempt.",

@@ -1,14 +1,13 @@
 //! Session runtime and workspace decoupled (primary-runtime TODO §3–§6):
 //! the session-runtime is chosen without the workspace, the session works
-//! in its own directory, cmd_skills follow the session-runtime's declared
-//! baseline, Session processes reach AgentService with a session token, and
+//! in its own directory, cmd_skills follow the session-runtime's platform
+//! (nothing else), Session processes reach AgentService with a session token, and
 //! files move between the session's runtimes by a verified copy.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
-use buckyos_api::RuntimeBaseline;
 use common::*;
 use libopendan::api::{create_session, create_sub_session, SubSessionSpec, SubWorkspace};
 use libopendan::protocol::*;
@@ -19,7 +18,7 @@ use libopendan::transfer::{copy, request_cancel, status, CopyRequest, Endpoint, 
 use libopendan::OpenDanError;
 use serde_json::json;
 
-fn lab(baseline: RuntimeBaseline, default: bool) -> RuntimeRegister {
+fn lab(default: bool) -> RuntimeRegister {
     RuntimeRegister {
         runtime_id: "lab".into(),
         connector: RuntimeConnector::node("did:dev:lab", AGENT),
@@ -27,7 +26,6 @@ fn lab(baseline: RuntimeBaseline, default: bool) -> RuntimeRegister {
         desc: String::new(),
         enabled: true,
         default,
-        baseline,
         grant: RuntimeGrant { roots: vec!["/lab".into()], ..Default::default() },
     }
 }
@@ -80,7 +78,7 @@ async fn a_node_session_is_placed_where_it_can_be_or_refused_at_creation() {
     let env = Env::new();
     let agent = env.agent();
     mock_node(&["/lab"], "/home/u");
-    agent.runtimes().register(&lab(RuntimeBaseline::Standard, true), APP).await.unwrap();
+    agent.runtimes().register(&lab(true), APP).await.unwrap();
     let mut spec = work_spec("on the lab");
     spec.runtime.requirement.runtime_id = Some("lab".into());
     let sd = env.create_work(spec.clone()).await;
@@ -107,7 +105,7 @@ async fn a_read_only_node_takes_explorations_and_no_work() {
     plan::install_jarvis(&env);
     let agent = env.agent();
     mock_node_with_caps(&["/lab"], "/lab/home", &["open_stream", "describe", "read", "stat", "query", "cancel"]);
-    let record = agent.runtimes().register(&lab(RuntimeBaseline::Standard, true), APP).await.unwrap();
+    let record = agent.runtimes().register(&lab(true), APP).await.unwrap();
     assert!(record.grant.read_only() && record.usable(), "{record:?}");
     let spec = |behavior: &str| {
         let mut s = libopendan::SessionTemplate::load("work", Some(&env.agent_root)).unwrap().spec(format!("{behavior} on the lab"));
@@ -234,7 +232,7 @@ async fn the_workspace_never_chooses_the_session_runtime() {
     let env = Env::new();
     let agent = env.agent();
     mock_node(&["/lab"], "/lab/home");
-    agent.runtimes().register(&lab(RuntimeBaseline::Standard, true), APP).await.unwrap();
+    agent.runtimes().register(&lab(true), APP).await.unwrap();
     let directory = env.root.join("project");
     std::fs::create_dir(&directory).unwrap();
     let workspace = env.workspace(&directory).await;
@@ -247,7 +245,6 @@ async fn the_workspace_never_chooses_the_session_runtime() {
     let cfg = sd.config().unwrap();
     let frozen = cfg.runtime.frozen.clone().unwrap();
     assert_eq!((frozen.runtime_id.as_str(), frozen.selected_by), ("private", RuntimeSelection::Private));
-    assert_eq!(frozen.baseline(), RuntimeBaseline::Extended);
     assert_eq!(cfg.workspace_binding.as_ref().unwrap().location.runtime_id, "container");
     let view = libopendan::runtime::workspace_view(&cfg).unwrap();
     assert_eq!(view["runtime_id"], "private");
@@ -261,7 +258,7 @@ async fn the_workspace_never_chooses_the_session_runtime() {
     let on_lab = env.create_work(spec).await;
     let lcfg = on_lab.config().unwrap();
     assert_eq!(lcfg.runtime.runtime_id(), "lab");
-    assert_eq!(lcfg.runtime.frozen.as_ref().unwrap().baseline(), RuntimeBaseline::Standard);
+    assert_eq!(lcfg.runtime.frozen.as_ref().unwrap().caps.platform.os, "linux");
     assert_eq!(libopendan::runtime::workspace_view(&lcfg).unwrap()["same_runtime"], false);
     // The former name of the private runtime is still understood.
     let mut spec = work_spec("container runtime");
@@ -344,47 +341,54 @@ async fn a_session_works_in_its_own_directory_and_is_told_where_the_workspace_is
     assert!(text.contains(&line), "{text}");
 }
 
+/// A session frozen by an earlier release kept the commands each manual
+/// missed on its runtime: still read, never written again.
+#[test]
+fn a_manual_frozen_with_its_missing_commands_still_reads() {
+    let skill: CmdSkill = serde_json::from_value(serde_json::json!({"name": "media", "text": "# media", "missing_commands": ["magick"]})).unwrap();
+    assert_eq!((skill.name.as_str(), skill.text.as_str()), ("media", "# media"));
+    assert!(serde_json::to_value(&skill).unwrap().get("missing_commands").is_none());
+}
+
 #[tokio::test]
-async fn cmd_skills_follow_the_session_runtimes_declared_baseline() {
+async fn cmd_skills_follow_only_the_session_runtimes_platform() {
     let env = Env::new();
     let agent = env.agent();
     mock_node(&["/lab"], "/lab/home");
-    agent.runtimes().register(&lab(RuntimeBaseline::Standard, false), APP).await.unwrap();
+    agent.runtimes().register(&lab(false), APP).await.unwrap();
     skill(&env, "plain", "");
-    skill(&env, "media", "baseline: extended\n");
-    let other_platform = if cfg!(target_os = "macos") { "linux" } else { "macos" };
-    skill(&env, "other_platform", &format!("platforms: {other_platform}\n"));
-    let mut spec = work_spec("standard runtime");
+    // A manual of an earlier release still says what environment it wanted: read and ignored.
+    skill(&env, "media", "baseline: extended\ncommands: ffmpeg\n");
+    skill(&env, "mac_only", "platforms: macos\n");
+    let mut spec = work_spec("lab runtime");
     spec.runtime.requirement.runtime_id = Some("lab".into());
-    spec.prompt.cmd_skills = vec!["plain".into(), "media".into()];
+    spec.prompt.cmd_skills = vec!["plain".into(), "media".into(), "mac_only".into()];
     spec.freeze = true;
     let sd = env.create_work(spec).await;
     let frozen = sd.config().unwrap().prompt.frozen.unwrap();
-    assert_eq!(frozen.cmd_skills.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["plain"]);
+    assert_eq!(frozen.cmd_skills.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["plain", "media"], "nothing is probed, the commands are not checked");
     assert_eq!(frozen.unavailable_cmd_skills.len(), 1);
-    assert_eq!(frozen.unavailable_cmd_skills[0].name, "media");
-    assert!(frozen.unavailable_cmd_skills[0].reason.contains("extended"));
+    assert_eq!((frozen.unavailable_cmd_skills[0].name.as_str(), frozen.unavailable_cmd_skills[0].reason.as_str()), ("mac_only", "runs on macos; runtime `lab` is linux"));
+    // What the session is told of its manuals: their text, nothing of what is missing or left out.
+    let text = serde_json::to_string(&frozen).unwrap();
+    assert!(!text.contains("missing_commands") && !text.contains("baseline"), "{text}");
 
-    // The local runtime is extended: `media` applies, the other platform does not.
-    let mut spec = work_spec("container");
-    spec.prompt.cmd_skills = vec!["media".into(), "other_platform".into()];
+    // Work that names a manual of another platform is refused, with the way out; inherited manuals are resolved
+    // again for the child's runtime.
+    let mut spec = work_spec("parent on lab");
+    spec.runtime.requirement.runtime_id = Some("lab".into());
+    spec.prompt.cmd_skills = vec!["plain".into()];
     spec.freeze = true;
     let parent = env.create_work(spec).await;
-    let frozen = parent.config().unwrap().prompt.frozen.unwrap();
-    assert_eq!(frozen.cmd_skills.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["media"]);
-    assert!(frozen.unavailable_cmd_skills[0].reason.contains(other_platform));
-
-    // Work that names its manuals is refused on a runtime that cannot use
-    // them; inherited manuals are resolved again for the child's runtime.
     let ch = env.channels();
     let err = create_sub_session(
         agent.as_ref(),
         APP,
         parent.sid(),
         SubSessionSpec {
-            objective: "needs media on lab".into(),
+            objective: "needs the mac manual on lab".into(),
             runtime_id: Some("lab".into()),
-            cmd_skills: Some(vec!["media".into()]),
+            cmd_skills: Some(vec!["mac_only".into()]),
             key: Some("strict".into()),
             ..Default::default()
         },
@@ -393,46 +397,40 @@ async fn cmd_skills_follow_the_session_runtimes_declared_baseline() {
     .await
     .unwrap_err();
     assert!(matches!(err, OpenDanError::InvalidArgument(_)), "{err:?}");
-    assert!(err.to_string().contains("media") && err.to_string().contains("lab"), "{err}");
+    assert_eq!(
+        err.to_string().trim_start_matches("invalid argument: "),
+        "`mac_only` runs on macos; runtime `lab` is linux: put this work on a runtime of one of them, or leave the manual out"
+    );
     let child = create_sub_session(
         agent.as_ref(),
         APP,
         parent.sid(),
-        SubSessionSpec {
-            objective: "inherits media on lab".into(),
-            runtime_id: Some("lab".into()),
-            key: Some("lenient".into()),
-            ..Default::default()
-        },
+        SubSessionSpec { objective: "inherits plain on lab".into(), runtime_id: Some("lab".into()), key: Some("lenient".into()), ..Default::default() },
         ch.as_ref(),
     )
     .await
     .unwrap();
     let frozen = child.config().unwrap().prompt.frozen.unwrap();
-    assert!(frozen.cmd_skills.is_empty());
-    assert_eq!(frozen.unavailable_cmd_skills[0].name, "media");
+    assert_eq!(frozen.cmd_skills.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["plain"]);
 
-    // `skill list` shows what each needs; installing a bad value is refused.
+    // `skill list` shows the platforms; a `baseline` is no reason to refuse a package, a platform that is no platform is.
     let listed = agent.behaviors().skills(Some(SkillKind::Work)).await.unwrap();
-    let media = listed.iter().find(|s| s.name == "media").unwrap();
-    assert_eq!(media.baseline, RuntimeBaseline::Extended);
-    assert_eq!(listed.iter().find(|s| s.name == "other_platform").unwrap().platforms, [other_platform]);
-    let pkg = libopendan::skills::SkillPackage {
-        package: "bad".into(),
+    assert_eq!(listed.iter().find(|s| s.name == "mac_only").unwrap().platforms, ["macos"]);
+    assert!(listed.iter().find(|s| s.name == "media").unwrap().platforms.is_empty());
+    let package = |name: &str, front: &str| libopendan::skills::SkillPackage {
+        package: name.into(),
         files: [(
-            "cmd_skills/bad/SKILL.md".to_string(),
+            format!("cmd_skills/{name}/SKILL.md"),
             libopendan::skills::SkillFile {
-                content: base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    "---\nbaseline: huge\n---\nx",
-                ),
+                content: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("---\ndescription: {name}\n{front}---\nx")),
             },
         )]
         .into(),
         ..Default::default()
     };
-    let err = libopendan::skills::install(&env.agent_root, &pkg, false, APP, None).unwrap_err();
-    assert!(err.to_string().contains("huge"), "{err}");
+    libopendan::skills::install(&env.agent_root, &package("old", "baseline: huge\n"), false, APP, None).unwrap();
+    let err = libopendan::skills::install(&env.agent_root, &package("bad", "platforms: beos\n"), false, APP, None).unwrap_err();
+    assert!(err.to_string().contains("beos"), "{err}");
 }
 
 async fn helper_env() -> (Env, libopendan::SessionDir, SessionService) {
@@ -457,7 +455,7 @@ async fn forwarded_helpers_work_in_a_long_windows_session_directory() {
     let env = Env::at(&root);
     let agent = env.agent();
     mock_node(&["/lab"], "/lab/home");
-    agent.runtimes().register(&lab(RuntimeBaseline::Standard, false), APP).await.unwrap();
+    agent.runtimes().register(&lab(false), APP).await.unwrap();
     let sd = env.create_work(work_spec("long helper directory")).await;
     assert!(sd.path().as_os_str().encode_wide().count() > 260);
     let cli = Path::new(env!("CARGO_BIN_EXE_xagent"));

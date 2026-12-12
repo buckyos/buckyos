@@ -10,12 +10,14 @@ use crate::native::{
     NativeOutcome, ToolEnvironment, ToolIsolation,
 };
 use async_trait::async_trait;
+use buckyos_api::ext_tools_install::{ensure_online_items, ExtToolsOnlineEntry, OnlineItemNode, ToolsRoot};
 use buckyos_api::{error_codes, FunctionObject, ThunkExecutionError};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 /// Bump when what the page functions produce changes on their own.
@@ -33,8 +35,13 @@ const MAX_ZIP_ENTRIES: usize = 10_000;
 const EXIT_TIMED_OUT: i32 = 3;
 /// How `page-render` exits when the node has no browser for it to start: the
 /// browser is the online item `chromium` of ext-core, downloaded by the node
-/// after the package is installed.
+/// on its first use. `page-render` runs without network and cannot ask for it
+/// itself: the step asks, waits, and runs it again.
 const EXIT_NO_BROWSER: i32 = 6;
+/// The online item the browser is.
+const BROWSER_ITEM: &str = "chromium";
+/// What a step keeps of its time for rendering once the browser is there.
+const RENDER_RESERVE: Duration = Duration::from_secs(120);
 
 /// `is_pure` as for `media.to_pdf`: reusable, not byte-identical (Chromium
 /// stamps the creation time into every PDF).
@@ -241,9 +248,35 @@ fn unpack(archive: &Path, site: &Path, max_bytes: u64, cancel: &CancelToken) -> 
 }
 
 /// Runs `page-render` on the prepared page; returns the line it reports
-/// (`{pages, bytes, sandbox, warnings}`).
-async fn render(ctx: &NativeContext, work: &Path, mut args: Vec<String>, output: &Path) -> Result<Value, ThunkExecutionError> {
+/// (`{pages, bytes, sandbox, warnings}`). A node without the browser is asked
+/// for it once, and the page rendered when it is there.
+async fn render(ctx: &NativeContext, work: &Path, args: Vec<String>, output: &Path) -> Result<Value, ThunkExecutionError> {
     let page_render = ctx.tool_path(tools::PAGE_RENDER)?;
+    let out = match render_once(ctx, work, &page_render, args.clone(), output).await? {
+        Rendered::Report(report) => return Ok(report),
+        Rendered::NoBrowser(out) => out,
+    };
+    let Some(tools_root) = ctx.env.ext_tools.clone() else {
+        return Err(no_browser_error(&out, "this runner knows no extension tools root to have it downloaded to"));
+    };
+    let budget = ctx.remaining().unwrap_or(Duration::from_secs(ctx.limits.max_exec_secs)).saturating_sub(RENDER_RESERVE);
+    if let Err((why, retryable)) = fetch_browser(&BrowserNode { tools_root }, budget).await {
+        let error = no_browser_error(&out, &why);
+        return Err(if retryable { error.retryable() } else { error });
+    }
+    log::info!("workflow: the browser was downloaded to this node on its first use execution_id={}", ctx.execution.execution_id);
+    match render_once(ctx, work, &page_render, args, output).await? {
+        Rendered::Report(report) => Ok(report),
+        Rendered::NoBrowser(out) => Err(no_browser_error(&out, "page-render still finds no browser after its download")),
+    }
+}
+
+enum Rendered {
+    Report(Value),
+    NoBrowser(crate::native::ToolOutput),
+}
+
+async fn render_once(ctx: &NativeContext, work: &Path, page_render: &Path, mut args: Vec<String>, output: &Path) -> Result<Rendered, ThunkExecutionError> {
     let secs = ctx
         .remaining()
         .map(|left| left.as_secs())
@@ -252,7 +285,7 @@ async fn render(ctx: &NativeContext, work: &Path, mut args: Vec<String>, output:
         .max(5);
     args.extend(["--timeout".to_string(), secs.to_string()]);
     let out = ctx
-        .run_tool_isolated(&page_render, &args, &ToolIsolation { dir: work, network: false }, 64 * 1024)
+        .run_tool_isolated(page_render, &args, &ToolIsolation { dir: work, network: false }, 64 * 1024)
         .await?;
     // The tool owned the directory: only a plain file is taken from it.
     let produced = tokio::fs::symlink_metadata(output)
@@ -266,16 +299,7 @@ async fn render(ctx: &NativeContext, work: &Path, mut args: Vec<String>, output:
         .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(Value::is_object));
     let (Some(produced), Some(report)) = (produced.filter(|_| out.success), report) else {
         if out.exit_code == Some(EXIT_NO_BROWSER) {
-            return Err(ThunkExecutionError::new(
-                error_codes::TOOLS_MISSING,
-                "this node has not downloaded the browser yet (the online item `chromium` of ext-core): download it in Settings › Extension tools",
-            )
-            .with_details(json!({
-                "tools_missing": ["chromium"],
-                "online_item": "chromium",
-                "tool": out.tool,
-                "stderr_tail": out.stderr_tail,
-            })));
+            return Ok(Rendered::NoBrowser(out));
         }
         if out.exit_code == Some(EXIT_TIMED_OUT) {
             return Err(ThunkExecutionError::new(error_codes::TIMEOUT, "page-render: the page was not ready in time")
@@ -295,7 +319,58 @@ async fn render(ctx: &NativeContext, work: &Path, mut args: Vec<String>, output:
             ctx.execution.execution_id
         );
     }
-    Ok(report)
+    Ok(Rendered::Report(report))
+}
+
+fn no_browser_error(out: &crate::native::ToolOutput, why: &str) -> ThunkExecutionError {
+    ThunkExecutionError::new(
+        error_codes::TOOLS_MISSING,
+        format!("this node has no browser for page-render (the online item `{BROWSER_ITEM}` of ext-core, downloaded on its first use): {why}"),
+    )
+    .with_details(json!({
+        "tools_missing": [BROWSER_ITEM],
+        "online_item": BROWSER_ITEM,
+        "tool": out.tool,
+        "stderr_tail": out.stderr_tail,
+    }))
+}
+
+/// The browser on the node the step runs on: the online item in the runner's extension tools root, asked for
+/// through control-panel (`ext_tools.download` for this node).
+struct BrowserNode {
+    tools_root: PathBuf,
+}
+
+#[async_trait]
+impl OnlineItemNode for BrowserNode {
+    async fn online(&self) -> Result<BTreeMap<String, ExtToolsOnlineEntry>, String> {
+        let root = ToolsRoot::new(self.tools_root.clone());
+        tokio::task::spawn_blocking(move || root.online()).await.map_err(|e| e.to_string())
+    }
+
+    async fn request(&self, item: &str, package: &str) -> Result<u64, String> {
+        let runtime = buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?;
+        let node = runtime.device_config.as_ref().map(|d| d.name.clone());
+        let client = runtime.get_zone_service_krpc_client("control-panel").await.map_err(|e| e.to_string())?;
+        let answer = client
+            .call("ext_tools.download", json!({"id": package, "item": item, "node": node}))
+            .await
+            .map_err(|e| e.to_string())?;
+        answer["request_ms"].as_u64().ok_or_else(|| format!("control-panel answered without request_ms: {answer}"))
+    }
+}
+
+/// The browser on `node` within `budget`: asked for at most once and waited for. `Err((why, retryable))`: retryable
+/// when the time ran out while it was still coming (the download goes on; a later step finds it).
+pub(crate) async fn fetch_browser(node: &dyn OnlineItemNode, budget: Duration) -> Result<(), (String, bool)> {
+    if budget.is_zero() {
+        return Err(("the step has no time left to wait for its download".to_string(), true));
+    }
+    match tokio::time::timeout(budget, ensure_online_items(node, &[BROWSER_ITEM], None)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(why)) => Err((why, false)),
+        Err(_) => Err((format!("it was still being downloaded after {}s", budget.as_secs()), true)),
+    }
 }
 
 fn metrics(report: &Value) -> Value {

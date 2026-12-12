@@ -108,9 +108,8 @@ pub fn local_time(ms: u64, tz: Option<&str>) -> (String, String) {
     }
 }
 
-/// `<head>: commands run here on <host>, cwd …, shell …, <baseline>
-/// environment; <desc>`: the runtime a session's commands run in, from its
-/// status (`RuntimeInfo`).
+/// `<head>: commands run here on <host>, cwd …, shell …; <desc>`: the
+/// runtime a session's commands run in, from its status (`RuntimeInfo`).
 pub fn commands_line(head: &str, status: &Value, desc: Option<&str>) -> String {
     let field = |k: &str| status.get(k).and_then(Value::as_str).unwrap_or_default();
     let mut t = format!("{head}: commands run here");
@@ -125,10 +124,6 @@ pub fn commands_line(head: &str, status: &Value, desc: Option<&str>) -> String {
     let shell = field("shell_kind");
     if !shell.is_empty() {
         t.push_str(&format!(", shell {shell}"));
-    }
-    let baseline = field("baseline");
-    if !baseline.is_empty() {
-        t.push_str(&format!(", {baseline} environment"));
     }
     if let Some(desc) = desc.filter(|s| !s.trim().is_empty()) {
         t.push_str(&format!("; {}", one_line(desc, 800)));

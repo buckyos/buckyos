@@ -68,7 +68,7 @@
 | --- | --- | --- | --- |
 | `web`、`dapp` | `apps.inspect` | `apps.submit` 带 `approved_plan_fingerprint`；`apps.install.confirm` / `retry` | 版本更高，确认页显示旧版本到新版本；`apps.upgrade.check` 后 `apps.upgrade`。app service 的升级会中断服务；数据目录跨版本不变；不提供数据迁移的钩子，应用在启动时自己处理。不自动回滚：升级后保留上一个版本的包，`apps.rollback` 回到上一个版本，这是唯一允许的降级，数据不回退 |
 | `agent` | `apps.inspect`（`landing.kind: agent_template`） | `apps.submit`：先核对指纹，再登记模板 | 再登记同一个 AppId 的更高版本。开了自动更新的 Agent 重建 runtime；钉住版本的 Agent 可以手动“更新到新模板”，更新前列出新增、更新、因为 Agent 自己改过而保留、删除四类。Agent 自己改过的文件不覆盖 |
-| `agent_skills` | 对话框里 `apps.inspect`（`landing.kind: agent_skills`）看包；然后这个 Agent 的 `skills.install_plan`（带要检查的 runtime） | 这个 Agent 的 `skills.install`，带 `plan_digest` | 同一个 AppId 的更高版本；计划列出新增、替换、移除，新版本不再包含的 skill 被移除 |
+| `agent_skills` | 对话框里 `apps.inspect`（`landing.kind: agent_skills`）看包；然后这个 Agent 的 `skills.install_plan`（列出每个命令来自哪个扩展包、是否已装，不检查 runtime） | 这个 Agent 的 `skills.install`，带 `plan_digest` | 同一个 AppId 的更高版本；计划列出新增、替换、移除，新版本不再包含的 skill 被移除 |
 | `aiws` | `apps.inspect`（`landing.kind: aiws`） | `apps.submit`：先核对指纹，再转 aiworkspace 的 `ext.install`（`installer` 模式），装进所选用户的库（缺省是调用者） | 版本更高；库里每个用户每个包只留一个版本。工作区里已经引入的定义另由 `ext.upgrade` 逐个升 |
 | `model` | `apps.inspect`，从标识（App DID）检查；另给 `status.model`（`ModelInspectInfo`：大小、cache 分区剩余空间、估算内存、每个节点的适配判断、许可）；没有节点放得下只是警告 `model_no_fit` | `apps.submit`，和 `web`、`dapp` 一样带指纹；`auto_start` 恒为 false，spec 以 `stopped` 创建 | 版本更高。不保留上一个版本，`apps.rollback` 拒绝；权重没变不重新下载，变了下载新的、删掉旧的；spec 的 `model` 段保留（`served_name`、key、管理员的设置） |
 | `ext_tools` | `apps.inspect`（`landing.kind: ext_tools`）；启用前 `ext_tools.plan` | `ext_tools.import { staging_handle }` 原样存进 Repo（staging handle 绑定那一份字节）；启用是第二步，`ext_tools.set_desired` | 管理员把期望版本改高，只在同一个 AppId 内选版本 |

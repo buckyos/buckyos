@@ -78,5 +78,73 @@
   "f0012302d9cc70955bd55890d3aaccf6c55677c4a6a46e1003f996b1b0dae8e7": {
     "urls": ["https://downloadarchive.documentfoundation.org/libreoffice/old/26.8.2.2/src/libreoffice-26.8.2.2.tar.xz"],
     "reason": "The Document Foundation's own archive (no mirror redirector; a redirected mirror failed TLS verification on GitHub runners); same bytes."
+  },
+  "d15d109f14b597966f278c9fd5c9f27a0b23cc8fdf5822f8ea71e8cdc0495697": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/tools_clang-61150a5f1ddf6460bad3d896c1502c6a56e15311.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "837fb0ccdda3a46bb2af8e3c941b8b1d2a17da0c05d05ea375a5dd772d488428": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_jinja2-c3027d884967773057bf74b957e3fea87e5df4d7.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "b9e771e2814c7f630f0f52f0ba88dd5d7238d08f5ea317ce6b1a4c3f219f6b70": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_markupsafe-4256084ae14175d38a3ff7d739dca83ae49ccec6.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "e9ff5c0065300654812879778756bdfa0acc200d5935b9ef3c1db90a8b4c6ee8": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/buildtools-c9110ba7150d93134b1c85ea392033b4a82d28f7.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "1555d41024617ce3515e0123d032548c0e7b7a626977c72e6878a7233c9859e8": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_icu-ee5f27adc28bd3f15b2c293f726d14d2e336cbd5.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "cc24a43c7b61ef68f5ae4693cee0426a6604dbf066faf0e71a0d3646cde5e257": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_abseil-cpp-5e42a36a85a252d8cdee6c39661d2bfd9883fd5c.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "dea4414880e59fcb57feecd78f00c4fd4bde9820fd73eabb94066e8a87078ed2": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_libcpp_src-99457fa555797f8c5ac3c076ca288d8481d3b23a.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "55bfcd9eae28e0dcf0a74f38053bd13360854fde900f70b25994e338f50e97cd": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_libcppabi_src-8f11bb1d4438d0239d0dfc1bd9456a9f31629dda.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "0375d73cac58005d77569d8c2458dc7fc9e54cd2623e650210905e12ed6aaadb": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_libunwind_src-a2530baf3d11013afd0f1c1941ab6bef5ba71d0a.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "81cd7b020d8d176bc236a4c8a556239e91c801a00a58b0daecdbde74b64e594b": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_fast_float_src-05087a303dad9c98768b33c829d398223a649bc6.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "df1b5b22728ea6b86e37b6e91632220adf34649a1d4a6bd645e22425343a6275": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_llvm-libc_src-cb952785ccee13811f293f3c419958d1e3ddafbf.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "f844a52d591a689c01696dcadf57f6d0b3985c5c9c981efafc4de2a367b50eb1": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_simdutf-f7356eed293f8208c40b3c1b344a50bd70971983.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "f2810cb7d7fd21cb849b304337ac87f66c397a02852781de7fa64b1239115c2d": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_highway_src-2607d3b5b0113992fe84d3848859eae13b3b52c1.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "40de0b4ba8a86444421a779bf37281cfc9c2a7e45ae4b1da483c3801e99ae894": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_partition_alloc-fafdd4c9f559c6d0cfdf2ed3170ce370b59bfdbf.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "4e05d928aec53f2caa053731b84c407088516ef9dd345aa1163b74cadf4ad7ef": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_dragonbox_src-beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "250dbfad98e37046751f0022ea36c395006210266e9c9918565ce21d3515f763": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/third_party_rust-2b055f4ecac78bbf34a0d34217c699b7b09b44dd.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
+  },
+  "bf3a3d1f80cab958ddbf9793884a40047e19ae3b31df6c72f5f1ebc57750ba1c": {
+    "urls": ["https://github.com/buckyos/buckyos/releases/download/ext-tools-upstream-mirror/tools_win-d16e6b55b2bd699735919d8a13a55ff284086603.tar.gz"],
+    "reason": "A gitiles +archive of a Chromium commit, pinned by tree_sha256 (gitiles does not serve stable bytes); chromium.googlesource.com answers GitHub runners with bursts of 503. Copy of an archive the 1.3.6 build downloaded; a build checks its tree_sha256."
   }
 }

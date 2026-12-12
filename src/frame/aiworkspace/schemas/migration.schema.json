@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "migration.schema.json",
+ "$id": "https://ndn.buckyos.org/schemas/aiworkspace/migration/v1.json",
  "title": "A migration of ext.upgrade / ext.build (扩展控件 P2, Q30)",
  "description": "What the service rewrites on every instance of a definition whose new version narrows its contract, in the same Commit as the rebuild: entity.set_props per key and tree.move { slot } per child of a renamed or moved slot. Compatibility is judged per instance afterwards; an instance that still does not fit fails the whole upgrade.",
  "type": "object",

@@ -277,7 +277,6 @@ fn runtime_vars() -> BTreeMap<String, String> {
         target: json!({"kind": "local"}),
         platform: "linux".into(),
         shell_kind: "bash".into(),
-        baseline: "standard".into(),
     }
     .template_values()
 }

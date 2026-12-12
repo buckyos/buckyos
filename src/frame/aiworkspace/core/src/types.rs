@@ -1369,9 +1369,80 @@ fn root_cover(p: &mut Planner, e: &mut EntityRow, before: Option<&EntityRow>) ->
 
 // ---- resource directory (内核架构改进 D01, D25) ----
 
-const DIR_KEYS: &[&str] = &["members", "meta", "source"];
+const DIR_KEYS: &[&str] = &["members", "meta", "source", "mount", "mount_uploads"];
 pub const MAX_DIR_MEMBERS: usize = 10_000;
 pub const MAX_DIR_META_BYTES: usize = 64 * 1024;
+const MAX_ADDED_BY_BYTES: usize = 512;
+
+/// Who added a member (目录控件 C1): the service records the writer; undo, import and replay keep what was recorded.
+pub fn member_added_by(m: &Value) -> Option<&str> {
+    m.get("added_by").and_then(Value::as_str)
+}
+
+fn check_added_by(name: &str, o: &Map<String, Value>, member: &mut Value) -> WsResult<()> {
+    if let Some(v) = o.get("added_by") {
+        let by = v.as_str().filter(|s| !s.is_empty() && s.len() <= MAX_ADDED_BY_BYTES && !s.chars().any(char::is_control)).ok_or_else(|| bad(format!("member {name}: added_by must be an identity")))?;
+        member["added_by"] = json!(by);
+    }
+    Ok(())
+}
+
+/// The folder a mounted directory is (目录控件 §3.5): `cyfs:///home/<owner>/…`; the owner and that it is a folder are
+/// checked when the service reads it.
+pub fn mount_path(mount: &str) -> WsResult<String> {
+    let path = mount.strip_prefix("cyfs://").filter(|p| p.starts_with('/')).ok_or_else(|| bad("mount must be a folder of the owner's Files: cyfs:///home/<owner>/…"))?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    zone_path_segments(path).map_err(|_| bad("mount must be a folder of the owner's Files: cyfs:///home/<owner>/…, without . or .. segments"))?;
+    Ok(path.to_string())
+}
+
+pub fn dir_mount(e: &EntityRow) -> Option<&str> {
+    e.payload.get("mount").and_then(Value::as_str)
+}
+
+/// `mount` is the owner's to set or clear, on a directory without members and without a Source; `mount_uploads` is the
+/// service's (a client's value is ignored) and goes with the mount.
+fn check_dir_mount(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>) -> WsResult<()> {
+    let trusted = p.env.internal || p.env.import || p.env.replay;
+    if !trusted {
+        match before.and_then(|b| b.payload.get("mount_uploads")) {
+            Some(v) => e.payload.insert("mount_uploads".into(), v.clone()),
+            None => e.payload.remove("mount_uploads"),
+        };
+    }
+    let mount = e.payload.get("mount").cloned();
+    if mount.as_ref() != before.and_then(|b| b.payload.get("mount")) {
+        if !trusted && !p.access.is_owner() {
+            return Err(WsError::denied(format!("only the workspace owner mounts {} on a folder", e.entity_id)));
+        }
+        if mount.is_none() {
+            e.payload.remove("mount_uploads");
+        }
+    }
+    let Some(mount) = mount else {
+        if e.payload.contains_key("mount_uploads") {
+            return Err(bad("mount_uploads belongs to a mounted directory"));
+        }
+        return Ok(());
+    };
+    mount_path(mount.as_str().ok_or_else(|| bad("mount must be a string"))?)?;
+    if e.payload.contains_key("source") {
+        return Err(bad("a directory with a Source cannot be mounted"));
+    }
+    if e.payload.get("members").and_then(Value::as_object).is_some_and(|m| !m.is_empty()) {
+        return Err(WsError::sub(Code::InvalidOperation, "DIR_NOT_EMPTY", format!("{} has members: only an empty directory is mounted", e.entity_id)));
+    }
+    if let Some(u) = e.payload.get("mount_uploads") {
+        let o = u.as_object().filter(|o| o.len() <= MAX_DIR_MEMBERS).ok_or_else(|| bad("mount_uploads must be an object of name → identity"))?;
+        for (name, by) in o {
+            check_member_name(name)?;
+            if !by.as_str().is_some_and(|s| !s.is_empty() && s.len() <= MAX_ADDED_BY_BYTES) {
+                return Err(bad(format!("mount_uploads.{name} must be an identity")));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A member name: a relative path of at most 255 bytes whose `/`-separated segments are non-empty and neither `.`
 /// nor `..` (no leading, trailing or doubled `/`, no NUL). A name with `/` encodes a member of a sub-folder of the
@@ -1419,11 +1490,12 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
         let o = v.as_object().ok_or_else(|| bad(format!("member {name} must be an object")))?;
         match o.get("kind").and_then(Value::as_str) {
             Some("file") => {
-                if o.keys().any(|k| !matches!(k.as_str(), "kind" | "object_id" | "media_type" | "size")) {
+                if o.keys().any(|k| !matches!(k.as_str(), "kind" | "object_id" | "media_type" | "size" | "added_by")) {
                     return Err(bad(format!("member {name}: unknown key")));
                 }
                 let object_id = o.get("object_id").and_then(Value::as_str).filter(|s| crate::canonical::is_obj_id(s)).ok_or_else(|| bad(format!("member {name} needs a file object_id")))?.to_string();
                 let mut member = json!({ "kind": "file", "object_id": object_id });
+                check_added_by(name, o, &mut member)?;
                 match p.ov.asset(&object_id)? {
                     Some(info) => {
                         member["media_type"] = json!(info.media_type);
@@ -1461,10 +1533,12 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
                 out.insert(name.clone(), json!({ "kind": "dir", "entity_id": child }));
             }
             Some("folder") => {
-                if o.len() != 1 {
+                if o.keys().any(|k| !matches!(k.as_str(), "kind" | "added_by")) {
                     return Err(bad(format!("member {name}: unknown key")));
                 }
-                out.insert(name.clone(), json!({ "kind": "folder" }));
+                let mut member = json!({ "kind": "folder" });
+                check_added_by(name, o, &mut member)?;
+                out.insert(name.clone(), member);
             }
             _ => return Err(bad(format!("member {name}: kind must be file, dir or folder"))),
         }
@@ -1853,8 +1927,9 @@ fn validate_wish(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>)
 /// `button`, composite `events`, HTML host API 3 and Workspace templates; 4 (控件机制 TODO G13, G17, G19, H2) composite
 /// `projections`, `media`, slot `visible`, events raised by a projection's role, `actions`, HTML host API 4; 5 a
 /// composite's `on_bind` / `on_init_control`; 6 (PIKG freeze N2, M13) a template's `category` and a control's
-/// `migrations` in the AIWS manifest.
-pub const MANIFEST_VERSION: u64 = 6;
+/// `migrations` in the AIWS manifest; 7 (场景模板 schema TODO S6) a workspace template's `data` (its schema, wizard and
+/// bindings) and its `schemas/` documents.
+pub const MANIFEST_VERSION: u64 = 7;
 /// Definitions one definition may depend on (`deps`).
 pub const MAX_DEF_DEPS: usize = 32;
 /// Slots of a composite (`composition.slots`).
@@ -2862,6 +2937,7 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
             if before.is_some() && has("members") {
                 return Err(WsError::invalid_op("directory members change through dir.set_member / dir.remove_member / dir.replace"));
             }
+            check_dir_mount(p, e, before)?;
             validate_dir(p, e)
         }
         TYPE_BLOCK_DEF => block_def_primitive(p, e, changed),
@@ -3090,6 +3166,14 @@ pub fn init_entity(p: &mut Planner, row: &mut EntityRow, mut payload: JsonMap) -
         TYPE_RICHTEXT => return crate::plan_richtext::create(p, row, payload),
         TYPE_DIR => {
             row.payload = payload;
+            if !(p.env.internal || p.env.import || p.env.replay) {
+                // what the writer creates is the writer's (目录控件 C1)
+                for m in row.payload.get_mut("members").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
+                    if let Some(o) = m.as_object_mut().filter(|o| matches!(o.get("kind").and_then(Value::as_str), Some("file" | "folder"))) {
+                        o.insert("added_by".into(), json!(p.env.principal));
+                    }
+                }
+            }
             validate_entity(p, None, row, None)?;
             let seq = p.seq();
             for name in row.payload.get("members").and_then(Value::as_object).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {

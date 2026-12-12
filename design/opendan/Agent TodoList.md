@@ -54,7 +54,7 @@ TodoList 是 plan session 的**持久决策依据**：要做什么、按什么�
     "attempts": [{
       "attempt": 1, "mode": "serial | explore",
       "child_sid": "work-…", "dispatch": "dispatching | dispatched",
-      "runtime_id": "…", "workspace_id": "…", "baseline": "standard | extended", "behavior": "work_simple | explore | …",
+      "runtime_id": "…", "workspace_id": "…", "behavior": "work_simple | explore | …",   // 旧记录里的 baseline 读入后忽略
       "status": "running | completed | failed | timeout | stopped",
       "started_at_ms": 0, "ended_at_ms": 0,
       "paused_at_ms": 0, "resumed_at_ms": 0,  // todo pause / resume
@@ -90,7 +90,7 @@ TodoList 是 plan session 的**持久决策依据**：要做什么、按什么�
 | --- | --- | --- |
 | `dispatched` | work session 已建好并绑定 | attempt `running` |
 | `held` | 未结束的子 session 数达到宿主 `--max-children`（工具进程从 `LIBOPENDAN_MAX_CHILDREN` 读）或 `session.policy.max_sub_sessions` | 不记录，Todo 保持 `pending`，下一个调度点再试 |
-| `blocked` | work session 不能按 Todo 的要求建立（runtime 不满足 cmd_skill、Workspace 不存在、嵌套过深等 `InvalidArgument`） | attempt 撤回，Todo `blocked` 并记 `block_reason`；plan `todo update` / `todo retry` 后重新可派 |
+| `blocked` | work session 不能按 Todo 的要求建立（点名的手册不存在、被 owner 关掉、只用于对话（`todo add --skill` 时先查一次），或声明了 `platforms` 而 runtime 的平台不在其中；Workspace 不存在、嵌套过深等 `InvalidArgument`） | attempt 撤回，Todo `blocked` 并记 `block_reason`；plan `todo update` / `todo retry` 后重新可派 |
 
 ## 5. 派发
 
@@ -100,7 +100,7 @@ TodoList 是 plan session 的**持久决策依据**：要做什么、按什么�
 2. 并发闸（只对尚不存在的 work session）：挡住 → `held`，不写任何东西。
 3. 写 attempt：`dispatching`、`child_sid`（提交点之前先落盘）。
 4. `create_sub_session`：`class = work`、入口 behavior `work_simple`（`todo add`）或 `explore`（`todo explore`，或 Todo 记录的 behavior）、Workspace 按 Todo 的 `workspace`（缺省：`todo add` 继承 plan 的，读写；`todo explore` 无）、runtime 按 Todo 的 `runtime_id`（缺省继承 plan 冻结的 runtime）、`report = final`、**带输入队列**（`SubSessionSpec.queued`：只接收 plan 的 Todo 事件与控制，不是 inbox，等待策略仍是 `finish_failed`）；objective 与首条消息都是 Todo 正文（含所依据的上游结果、报告引用与 artifacts）。它取首个输入批次时，宿主附上当时的整张列表（`<plan_todos>`：每条的编号、类型、状态、依赖、标题，标出它自己；`todos::list_for_worker`），之后的列表变化不主动推给它。
-5. 写回 `dispatched`（解析出的 runtime / workspace / baseline / behavior），解锁。
+5. 写回 `dispatched`（解析出的 runtime / workspace / behavior），解锁。
 
 崩溃恢复：drive 开头与每个批次边界对账——有 sid 对应的 work session → 绑定；没有 → 撤回为 `pending`，下一个调度点用同一个 key 重派，不重复建。
 

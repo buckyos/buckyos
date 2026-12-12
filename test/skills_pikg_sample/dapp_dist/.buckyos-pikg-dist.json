@@ -1,30 +1,30 @@
 {
   "schema_version": 1,
-  "tool_version": "0.7.173",
+  "tool_version": "0.7.227",
   "meta_root_id": "sha256:97a183e3b4849836b87a98ef50ef13e84ed105d362ad8d92e08d39272aebd235",
-  "source_fingerprint": "sha256:ce2a1983567ed972662a31228cb197c69cdcf0e4986ea89a39e6fca80abbbf37",
-  "app_doc_object_id": "appdoc:3d0426b12614bbb9f58012483366ad0dd3f28e621ed93235bbc438cf3a5e3fbf",
+  "source_fingerprint": "sha256:3942f147d3c4dc2ab4390044265a16343446c5fd92ef9404f7e8be1d72dadd1b",
+  "app_doc_object_id": "appdoc:cd90a1a4a1c76ddf272e774761a28a933f1209f9405a665ca4897aca0e744b16",
   "pikg_file": "hello-skills-0.1.0.pikg",
   "generated_files": {
     "APPDOC.json": {
       "size": 711,
-      "digest": "sha256:8ae04eb8ce2211e9f30c2fe04f6a24da42b776de3f54e8aa36e97aa06b4d04cb"
+      "digest": "sha256:2c7e85dc9ce0277f587dac410c60418094ef657c75700d59263c9b0795d2420d"
     },
     "PACKAGE_META.json": {
       "size": 917,
-      "digest": "sha256:489e5b2b03c8bfb26292ae7b18c77dd3ac620aa60e80956af2c49f053de98eeb"
+      "digest": "sha256:5818d062861611cd738ea195179c8b5c625a5cee087a5565f969d833ee375f73"
     },
     "agent_skills.tar.gz": {
-      "size": 998,
-      "digest": "sha256:711f0e4574033e9241258d166a3a2aaa83d32fe73ff2478d4d58291a7f1039c9"
+      "size": 986,
+      "digest": "sha256:ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67"
     }
   },
   "subpackages": {
     "agent_skills": {
       "source_kind": "path",
-      "size": 998,
-      "digest": "sha256:711f0e4574033e9241258d166a3a2aaa83d32fe73ff2478d4d58291a7f1039c9",
-      "pkg_objid": "pkg:7f0cd7625c93ade7e0a321bec0e1088b7c99e590338d624be222711ab63c3bd5"
+      "size": 986,
+      "digest": "sha256:ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67",
+      "pkg_objid": "pkg:6144cc73f3b79bc3e2957dee1c614fc57b56c846264c8e799e9ba968ce9af5cc"
     }
   }
 }

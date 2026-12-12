@@ -18,6 +18,7 @@ import { usePreview } from './data/usePreview'
 import { copyPathText, displayPath } from './data/urls'
 import type { Topic } from './types'
 import { levelLabel } from './dialogs/permissionLabels'
+import { FileRatingControl } from './FileRating'
 
 interface PreviewPanelProps {
   item: FileItem | null
@@ -172,6 +173,8 @@ export function PreviewPanel({
           </IconButton>
         ) : null}
       </div>
+
+      {!item.ref?.broken ? <FileRatingControl entry={entry} className="-mt-1 px-3 pb-3" /> : null}
 
       <Tabs
         value={tab}

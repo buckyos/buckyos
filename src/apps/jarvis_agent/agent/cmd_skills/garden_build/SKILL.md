@@ -4,7 +4,6 @@ description: Build, change or upgrade one of the owner's secret gardens — a re
 requires: a work session on the Agent's private runtime in the reading workspace, started by the owner's conversation; read_write Agent permission (a read-only Agent cannot write the owner's Spider library); buckyos with pikg; an owner who is a Zone administrator (the Agent then installs the package for them), otherwise an administrator to install it; the ext-core extension package (agent-browser, chromium) to look at the pages
 commands: site, agent-browser, npm, npx
 scope: work
-baseline: extended
 ---
 #### What you build
 

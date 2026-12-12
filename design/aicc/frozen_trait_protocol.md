@@ -163,10 +163,12 @@ resource_invalid, no_provider_available, no_candidate_model,
 fallback_not_allowed, provider_start_failed, provider_error,
 unsupported_operation, unsupported_execution_mode, timeout, budget_exceeded,
 policy_denied, idempotency_conflict, settings_revision_conflict, cancelled,
-internal_error, context_length_exceeded
+internal_error, context_length_exceeded, provider_balance_exhausted
 ```
 
 `context_length_exceeded`：请求放不进模型的上下文窗口，来自 Provider 的结构化码（OpenAI 兼容接口的 `error.code = context_length_exceeded`，adapter 归为 `ProtocolErrorKind::ContextLengthExceeded`）或路由层（有候选仅因 `context_length_insufficient` 被过滤）。`retriable = false`，补救是缩小输入；调用方按码分支（xllm 归为 `ProviderFailure::ContextLimit`）。用户策略的拒绝码见 [AICC 用户策略](aicc_user_policy.md) §6。
+
+`provider_balance_exhausted`：Provider 自己的账户没有余额了（HTTP 402、OpenAI `insufficient_quota`、GLM `1113`、SN `type: insufficient_balance`、另一个 AICC 的 `credit_insufficient`，以及只会表示余额不足的文本，见 `ProtocolError::is_balance_exhausted`），充值前经它的调用一直失败。`details.provider_instance_name` 指明是哪个 Provider；`retriable = false`，不论 Provider 用的是哪个 HTTP 状态（SN 是 429，Anthropic 是 400）。不是调用方的 AI Credit（`credit_insufficient`），也不是时间窗口的配额（`quota exceeded` 一类不算）。AICC 发现某个 Provider 余额耗尽时给 Zone owner 发一条系统通知（`todo`、`timely`，链接是 Known Provider 的 `ui_hints.balance_url`），直到这个 Provider 有一次调用成功前不再发；xllm 归为 `Refused { provider_balance_exhausted }`。上游 AICC 回的 `provider_balance_exhausted` 是上游自己的 Provider 没钱了，对下游只是 `provider_error`（`provider_code = upstream_provider_balance_exhausted`）。
 
 所有 `AiccError` 都以 kRPC 的详细错误发出（`AiccError::to_krpc_error` 返回 `RPCErrors::Detailed { code, message, data }`）：wire 上 `error` 是文本，`code` 是错误码，`data` 是序列化后的整个 `AiccError`。调用方用 `AiccError::from_krpc_error`（Rust，只认详细错误）或 `code` / `data`（TypeScript `aiccErrorOf`）解码，不能按 message 文本分支。较早的 AICC 只给用户策略的拒绝码带 `code` / `data`，其它错误的 JSON 在文本里；`aicc-krpc` 调用这样的上游时仍从文本读出（§1 第 7 条的向下兼容）。
 

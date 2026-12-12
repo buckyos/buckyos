@@ -27,6 +27,7 @@
         "account": { "mode": "optional" }
       },
       "ui_hints": {
+        "balance_url": "{origin}/billing/ai-token",
         "credential": {
           "kind": "bearer",
           "required": true,

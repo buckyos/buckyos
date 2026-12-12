@@ -35,6 +35,7 @@ pub fn describe(kind: &str) -> WsResult<Value> {
     let contract = match kind {
         "todo" => Some(include_str!("../../aiws/contracts/todo.json")),
         "calendar" => Some(include_str!("../../aiws/contracts/calendar.json")),
+        "map" => Some(include_str!("../../aiws/contracts/map.json")),
         _ => None,
     };
     if let Some(c) = contract.and_then(|c| serde_json::from_str::<Value>(c).ok()) {

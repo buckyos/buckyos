@@ -30,6 +30,7 @@ const WRITE_METHODS: &[&str] = &[
     "bind_ref",
     "unlink",
     "set_meta",
+    "rating.set",
     "create_collection",
     "collection_patch",
     "grant",
@@ -326,6 +327,9 @@ async fn dispatch(
     }
     if method.starts_with("mount.") {
         return crate::mount::dispatch(state, actor, method, args).await;
+    }
+    if method.starts_with("rating.") {
+        return crate::rating::dispatch(state, actor, method, env, headers).await;
     }
     if let (Some(user), "resolve" | "stat" | "list" | "batch" | "delete") = (actor.user_id(), method) {
         crate::bucket::spec::sync_projection_names(state, user).await;

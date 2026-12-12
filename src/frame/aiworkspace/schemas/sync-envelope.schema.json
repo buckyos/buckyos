@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://buckyos.ai/schemas/aiworkspace/sync-envelope.schema.json",
+  "$id": "https://ndn.buckyos.org/schemas/aiworkspace/sync-envelope/v1.json",
   "title": "aiws.sync.v1",
   "description": "What a sync program leaves in the owner's home for a Zone source (source.kind zone, README “Sources”). status failed fails the refresh with error and keeps the last valid version; fields absent keeps the table's; business_time, produced_at and program go into the table's data_version. Rows are identified by source.def.primary_key and cut to source.def.limit.",
   "type": "object",

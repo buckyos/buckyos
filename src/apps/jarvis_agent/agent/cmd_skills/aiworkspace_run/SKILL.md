@@ -2,7 +2,6 @@
 name: aiworkspace_run
 description: Execute a wish run of an AI Workspace that the user who owns you handed to you (a Goal naming a run and its claim token) — claim it, analyze the task, or write and trial-run the wish's macro, or run the stored macro; hand it in with what your model used, keep the lease alive — take a stage's outcome back (`run-rollback`), start an analysis run yourself when you worked out a wish's task in a conversation (such as one from the workspace's Agent panel, whose messages carry an `[aiworkspace context]` block), start a wish's stages or refresh a sourced table through the workspace's objects (`agent_tool xcall`, after asking the user), and read a workspace's tables and documents.
 requires: buckyos signed in as this Agent (container /opt/buckyos/bin/agent-tools/buckyos, host $BUCKYOS_ROOT/bin/buckyos); the owner's hosted run and claim token, or permission to start a stage. Analysis requires update on the wish. For code and run, the effective macro identity needs update on the wish and write access where results go.
-baseline: standard
 commands: jq
 ---
 #### Claim and keep the lease

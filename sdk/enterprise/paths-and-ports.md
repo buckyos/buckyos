@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/enterprise/paths-and-ports.md blob: 614e39d8ce499ebdb79dd26b9b262cf257ea19b3 -->
+<!-- source: sdk/zh_CN/enterprise/paths-and-ports.md blob: 7f8be26505a9b767abe7a6afa7382d84e0f3b098 -->
 # Paths and ports
 
 This article lists the directories and ports BuckyOS uses on a server: what each subdirectory of the runtime directory holds, which ones to back up and which ones can be cleaned up, which host directories app containers can see; which ports must be open to the outside, and which should only be reached from the machine itself. It is for administrators who plan deployment, firewalls and backups. For the paths that app developers see, see [Porting an existing app](../app-port-existing.md).
@@ -66,7 +66,7 @@ The "Backup" column means what `node_updater export` covers; see [Key data, back
 - `var/<service>/`: a service's runtime data, for example sign-in sessions and gateway state.
 - `cache/`: caches that services can rebuild, under `cache/<service>/`; the weights of local models are also here (`cache/local-models/weights/`). The `*.pikg` files directly under `cache/` are the packages of the built-in apps installed with the system.
 
-`storage/`: `named_store.json` lists the storage locations of NamedStore. By default they are the subdirectories `named_store1`, `named_store2` and so on in the same directory, but they can also point outside the runtime directory. `apps/<instance key>/` is each Agent's private storage.
+`storage/`: `named_store.json` lists the storage locations of NamedStore. By default they are the subdirectories `named_store1`, `named_store2` and so on in the same directory, but they can also point outside the runtime directory. `apps/<instance key>/` is the own storage of each app instance (script host apps, Agents).
 
 Outside the runtime directory, BuckyOS also uses:
 
@@ -97,11 +97,13 @@ Apps and Agents run in Docker containers and can only see the directories mounte
 | `/opt/buckyos/instance` | The Docker named volume of this app instance, holding the working copy of the package and the dependency cache | Read-write |
 | `/opt/buckyos/data/home/<user>/.local/share/<app ID>`; for an Agent, `/opt/buckyos/data/home/<user>/agents/<app ID>` | The same path under the runtime directory, that is `data/home/<user>/…` | Read-write |
 | `/opt/buckyos/logs` | `logs/apps/<instance key>/` | Read-write |
-| `/opt/buckyos/storage` | The whole `storage/` for an ordinary app; `storage/apps/<instance key>/` for an Agent | Read-write |
+| `/opt/buckyos/storage` | `storage/apps/<instance key>/` | Read-write |
 | `/opt/buckyos/tools` | The extension tools volume `buckyos-tools` | Read-only |
 | `/opt/buckyos/etc` | `etc/` | Read-only |
 
 `<instance key>` is a hash value, one per app instance. Agent containers additionally mount the `buckyos` command-line tool read-only (`/opt/buckyos/libexec/buckyos-tool`); Agents with home directory access can also see the owner's whole `data/home/<user>/`. Apps can also declare extra mounts in their package; on the host side, these are limited to the runtime directory.
+
+When the server has SELinux enabled, a container can write only to files labeled `container_file_t`. Each time Docker starts a container, it gives this label (mount option `z`) to the read-write directories in the table and to the read-write folders an app mounts that are actually under `data/`, so they are also relabeled at the next start after a backup is restored; read-only mounts are not changed. Folders actually outside `data/` (for example a disk mounted in Files) are not relabeled. When a container cannot write to one, the node-daemon log has a warning naming the mount; for the container to write to it, the administrator labels it.
 
 `security/` is never mounted into a container. If `start_config.json` or `ca_key.pem` appears in `etc/`, or `etc/scheduler/boot.template.toml` contains a private key, node-daemon refuses to create containers and asks you to move them to `security/` first.
 
@@ -114,7 +116,7 @@ Only the three ports below may need to be reached from the Internet. Which ones 
 | Port | Protocol | Purpose |
 | --- | --- | --- |
 | 80 | TCP | HTTP entry of ZoneGateway (the Zone's external entry point) |
-| 443 | TCP | HTTPS entry of ZoneGateway. It only listens when the Zone has an SN account or has domain hosting configured for your own domain; Zones activated offline from the command line do not have it |
+| 443 | TCP | HTTPS entry of ZoneGateway. The scheduler configures it when the Zone has an SN account or has domain hosting enabled for your own domain. A Zone activated offline from the command line can configure a TLS listener and certificate in `etc/post_gateway.yaml` |
 | 2980 | TCP | Default port of the rtcp tunnel; it can be changed during activation. rtcp is a tunnel protocol authenticated by device DIDs; devices and clients in the Zone use it to connect directly |
 
 ZoneGateway is provided by cyfs-gateway. It handles public access, TLS termination, and routing requests to each service by subdomain; see [Kernel: cyfs-gateway](../../doc/kernel-gateway.md).

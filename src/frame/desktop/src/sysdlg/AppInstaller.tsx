@@ -1501,7 +1501,7 @@ export function AppInstaller(props: AppInstallerProps) {
     </WindowDialogProvider>
   )
 }
-export function AppInstallerRoute() {
+export function AppInstallerRoute({ switchZone }: { switchZone?: ReactNode } = {}) {
   const location = useLocation()
   const navigate = useNavigate()
   const { t } = useI18n()
@@ -1525,6 +1525,7 @@ export function AppInstallerRoute() {
   return (
     <main className="relative z-10 min-h-dvh overflow-x-hidden px-3 py-5 sm:p-6">
       <div className="mx-auto w-full max-w-3xl">
+        {!detailId && switchZone && <div className="mb-3 text-end">{switchZone}</div>}
         {detailId ? (
           <AppServiceStoreProvider>
             <DetailPage

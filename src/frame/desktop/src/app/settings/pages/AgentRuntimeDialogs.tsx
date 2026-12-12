@@ -11,7 +11,6 @@ import {
   type AgentRuntimeCatalogEntry,
   type ComputerAccess,
   type ExecutorDeviceIssued,
-  type RuntimeBaseline,
 } from '../../../api/user_mgr'
 import { isMockRuntime } from '../../../runtime'
 import { useI18n } from '../../../i18n/provider'
@@ -43,22 +42,6 @@ function ComputerSelect({ value, onChange, readOnly, t }: { value: ComputerAcces
   )
 }
 
-function BaselineSelect({ value, onChange, t }: { value: RuntimeBaseline; onChange: (value: RuntimeBaseline) => void; t: Translate }) {
-  return (
-    <TextField
-      select
-      fullWidth
-      label={t('settings.runtimes.baselineLabel', 'Declared environment')}
-      value={value}
-      onChange={(event) => onChange(event.target.value as RuntimeBaseline)}
-      helperText={t('settings.runtimes.baselineHint', 'What you declare this runtime provides. It decides which skills its sessions take; “Extended” means the extension tools are installed there.')}
-    >
-      <MenuItem value="standard">{t('settings.runtimes.baseline.standard', 'Standard environment')}</MenuItem>
-      <MenuItem value="extended">{t('settings.runtimes.baseline.extended', 'Extended environment')}</MenuItem>
-    </TextField>
-  )
-}
-
 export function AddDeviceDialog({ open, agents, onClose, onIssued }: {
   open: boolean
   agents: AgentEntry[]
@@ -73,7 +56,6 @@ export function AddDeviceDialog({ open, agents, onClose, onIssued }: {
   const [hours, setHours] = useState(24)
   const [mode, setMode] = useState<'read_write' | 'read_only'>('read_write')
   const [computer, setComputer] = useState<ComputerAccess>('none')
-  const [baseline, setBaseline] = useState<RuntimeBaseline>('standard')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -89,7 +71,6 @@ export function AddDeviceDialog({ open, agents, onClose, onIssued }: {
       name: name.trim(),
       workdirRoots: splitRoots(roots),
       ops,
-      baseline,
       expiresAtMs: hours ? Date.now() + hours * 3600_000 : null,
     })
     if (!created.data) {
@@ -124,7 +105,6 @@ export function AddDeviceDialog({ open, agents, onClose, onIssued }: {
           <MenuItem value="read_only">{t('settings.runtimes.modeReadOnly', 'Read files only')}</MenuItem>
         </TextField>
         <ComputerSelect value={computer} onChange={setComputer} readOnly={mode === 'read_only'} t={t} />
-        <BaselineSelect value={baseline} onChange={setBaseline} t={t} />
         <TextField select fullWidth label={t('settings.runtimes.validFor', 'URL valid for')} value={hours} onChange={(event) => setHours(Number(event.target.value))}>
           {([['hour', 1, 1], ['hour', 24, 24], ['day', 7, 168]] as const).map(([unit, count, value]) => (
             <MenuItem key={value} value={value}>{new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(count)}</MenuItem>
@@ -167,14 +147,13 @@ export function EditNodeDialog({ runtime, onClose }: { runtime: AgentRuntimeCata
   const [enabled, setEnabled] = useState(!runtime.closed)
   const [roots, setRoots] = useState((runtime.workdir_roots ?? []).join('\n'))
   const [computer, setComputer] = useState<ComputerAccess>(runtime.computer)
-  const [baseline, setBaseline] = useState<RuntimeBaseline>(runtime.baseline)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const save = async () => {
     setBusy(true)
     setError(null)
-    const { data, error: failed } = await setNodeOwnerAgents({ nodeId: runtime.node_id ?? '', enabled, workdirRoots: splitRoots(roots), computer, baseline })
+    const { data, error: failed } = await setNodeOwnerAgents({ nodeId: runtime.node_id ?? '', enabled, workdirRoots: splitRoots(roots), computer })
     setBusy(false)
     if (data) return onClose(true)
     const message = errorMessage(failed)
@@ -195,7 +174,6 @@ export function EditNodeDialog({ runtime, onClose }: { runtime: AgentRuntimeCata
         {runtime.run_as ? <SectionNote>{t('settings.runtimes.runAsFixed', 'Agents run here as the OS account chosen when the node was activated. It cannot be changed here.')}</SectionNote> : null}
         <TextField fullWidth multiline minRows={2} label={t('settings.runtimes.roots', 'Allowed working directories (one absolute path per line)')} value={roots} onChange={(event) => setRoots(event.target.value)} />
         <ComputerSelect value={computer} onChange={setComputer} t={t} />
-        <BaselineSelect value={baseline} onChange={setBaseline} t={t} />
       </DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={() => onClose()}>{t('settings.common.cancel', 'Cancel')}</Button>

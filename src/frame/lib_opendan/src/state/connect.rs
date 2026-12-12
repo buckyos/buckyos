@@ -266,8 +266,8 @@ impl BehaviorCatalog for ForwardingStateClient {
     async fn revise_skill(&self, kind: SkillKind, name: &str, text: &str, reason: &str, who: &str) -> Result<SkillMeta> {
         self.inner.behaviors().revise_skill(kind, name, text, reason, who).await
     }
-    async fn skills_status(&self, runtime_id: Option<&str>) -> Result<serde_json::Value> {
-        self.inner.behaviors().skills_status(runtime_id).await
+    async fn skills_status(&self) -> Result<serde_json::Value> {
+        self.inner.behaviors().skills_status().await
     }
 }
 

@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/glossary.md blob: f7137bc762dc62d5a1b92adf55923283efb5e2d0 -->
+<!-- source: doc/zh_CN/glossary.md blob: 28c04098d0885ae8cf1d8ad73d6fea47ff3473ec -->
 # Glossaire
 
 Ce tableau liste les termes qui reviennent souvent dans la documentation de BuckyOS et la façon dont ils s’écrivent dans les documents anglais et français. Les traductions suivent ce tableau ; un lecteur qui rencontre un terme inconnu peut aussi le chercher ici.
@@ -113,6 +113,7 @@ Conventions d’écriture :
 | invité | 访客 | guest | Visiteur sans compte dans cette Zone, venu sur invitation ou de façon anonyme |
 | outils d’extension | 扩展工具 | extension tools | Les outils d’un nœud comme ffmpeg, pandoc et python3, installés par le système |
 | paquet d’outils d’extension | 扩展工具包 | extension tool package | Paquet qui fournit des outils d’extension ; son type est `ext_tools` |
+| élément en ligne | 在线项 | online item | Gros fichier qu’un paquet d’outils d’extension déclare sans le livrer (par exemple le navigateur d’ext-core) ; le nœud le télécharge lui-même depuis l’amont |
 | environnement de développement | 开发环境 | development environment | Environnement qui compile, installe et exécute BuckyOS sur la machine locale |
 | environnement DV | DV 环境 | DV environment | Une Zone réelle utilisée pour la vérification de conception (Design Verification) |
 
@@ -139,7 +140,6 @@ Conventions d’écriture :
 | objectif | Goal | Goal | Objectif à long terme, que des scripts de vérification et des tâches font avancer en continu |
 | compétence | skill（手册） | skill | Manuel en texte brut qui permet à un Agent de mener un type de tâche : `SKILL.md` et `references/` |
 | compétence de commande | cmd skill | cmd skill | Manuel de commandes pour un type de tâche, situé dans `cmd_skills/` |
-| niveau de référence (baseline) | 环境基线 | baseline | Ensemble de commandes standard qu’un environnement d’exécution garantit de fournir ; le champ `baseline` d’un manuel déclare le niveau de référence qu’il exige |
 | xllm | xllm | xllm | La couche de BuckyOS pour les appels aux LLM et la construction du contexte |
 | contexte LLM | LLM Context | LLM context | Une exécution bornée d’un modèle : raisonner, appeler des outils, raisonner encore ; elle peut être suspendue et reprise à partir d’un instantané. L’hôte construit son entrée à partir de templates et de données |
 | template de prompt | 提示词模板 | prompt template | Template que l’hôte utilise pour construire l’entrée du modèle ; en français, on n’emploie pas « modèle », pour éviter la confusion avec les modèles d’IA et les modèles d’Agent |

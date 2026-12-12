@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-skills.md blob: d9ef1f67b655c9dcdd332ec7e468ae08c2e5ab57 -->
+<!-- source: sdk/zh_CN/app-skills.md blob: 3244e12d04c00f8fa8766e24524675307be61547 -->
 # Skills
 
 A skill (manual) is a plain-text guide written for an Agent: which commands to use for a kind of task, how to check that it worked, and what pitfalls to avoid. This article walks you through making a skill package from scratch: writing `SKILL.md`, checking it locally, packaging it as a `.pikg`, installing it on your own Agent, and publishing a new version. It is written for developers who want to teach an Agent to do a kind of task. For how manuals are selected, frozen and placed in prompts, and who can install them and how risk levels are set, see [xllm: cmd_skills](../doc/xllm-cmd-skills.md).
@@ -49,7 +49,6 @@ description: Check a delivered audio or video file with ffprobe — duration, co
 requires: a runtime with ffprobe (an extension package or the owner's own install)
 commands: ffprobe
 scope: work
-baseline: extended
 ---
 ```
 
@@ -62,12 +61,11 @@ The front matter is not full YAML. The parser reads `key: value` line by line an
 | `requires` | Free text | Not checked | A precondition for people, shown in the manual list |
 | `commands` | Command names, comma-separated | Only work skills can have it; rejected in plan and goal skills | List only commands outside the standard commands |
 | `scope` | `work`, `ui`, `ui, work` | Other values are rejected; only work skills can have it | Defaults to `work` |
-| `baseline` | `standard`, `extended` | Other values are rejected | Write `extended` when core extension tools such as `ffmpeg` or `python` are needed; defaults to `standard` |
-| `platforms` | A combination of `linux`, `macos`, `windows` | Other values are rejected | Write it only when the manual works only on some systems; no restriction by default |
+| `platforms` | A combination of `linux`, `macos`, `windows` | Other values are rejected | No restriction by default. Manuals that work only on some systems are discouraged; write it only when that is really so. When it is declared, a session whose execution environment's system is not among them does not get the manual, and work named for such an execution environment is refused |
 
-Plan and goal skills cannot have `commands` or `scope`; they usually have only `name`, `description` and `requires`.
+Plan and goal skills cannot have `commands` or `scope`; they usually have only `name`, `description` and `requires`. The `baseline` line of earlier manuals is no longer needed: it is read and ignored, and the checks do not look at it.
 
-`commands` need not list the tools that come with the shell or the BuckyOS standard commands (`agent-session`, `buckyos`, `aicc-tool`, the media generation commands and so on; the full list can be viewed in the Agent's execution environment with `xagent runtime baseline`). Whether or not you write `commands` does not affect whether the package can be installed. Its purpose is to let the Agent and the owner see which commands an execution environment lacks, and which extension tool package can supply them.
+`commands` need not list the tools that come with the shell or the BuckyOS standard commands (`agent-session`, `buckyos`, `aicc-tool`, the media generation commands and so on; the full list is `STANDARD_TOOLS` in `src/frame/lib_opendan/src/baseline.rs`). Whether or not you write `commands` affects neither whether the package can be installed nor whether the Agent can use the manual. It is only for display: the Skills page, `skill status` and the install plan show which extension tool package each command comes from, and whether the Zone has that package installed. The system does not check commands before a manual is used; whether a command is there is known only when it runs. Online items of extension tool packages (such as the browser of `ext-core`) are downloaded the first time they are used; see [xllm: Agent Runtime](../doc/xllm-agent-runtime.md).
 
 ### Body
 
@@ -229,11 +227,11 @@ buckyos skill install ./dapp_dist/media-check-0.1.0.pikg --agent <agent_id>
 buckyos skill install https://example.com/media-check-0.1.0.pikg --agent <agent_id>
 ```
 
-Installation has two steps. First, the Agent generates an install plan and writes nothing. The plan lists each manual, what it will replace, what will be removed, the version decision, which commands are missing on which execution environment together with the extension tool packages that can supply them, and the risk notes (the content risks in the table of the previous step, plus replacing a manual of the same name, a directory installation having no package digest, and so on). In a terminal you are asked `[y/N]`. In a non-interactive run, add the global option `--yes` (such as `buckyos --yes skill install …`); otherwise the command exits with `CONFIRMATION_REQUIRED`, and the error details carry the plan. After confirmation, the Agent verifies the plan digest and copies the files; nothing runs.
+Installation has two steps. First, the Agent generates an install plan and writes nothing. The plan lists each manual, what it will replace, what will be removed, the version decision, which extension tool package each command comes from and whether the Zone has that package installed (the terminal lists only the commands no installed package provides), and the risk notes (the content risks in the table of the previous step, plus replacing a manual of the same name, a directory installation having no package digest, and so on). In a terminal you are asked `[y/N]`. In a non-interactive run, add the global option `--yes` (such as `buckyos --yes skill install …`); otherwise the command exits with `CONFIRMATION_REQUIRED`, and the error details carry the plan. After confirmation, the Agent verifies the plan digest and copies the files; nothing runs.
 
 A `.pikg` can be at most 64 MiB. The command line first checks it locally, puts it into the Zone through the control panel, and then the Agent reads it back, checks it again and determines its risk level.
 
-`--runtime <id>` decides on which execution environment the plan checks `commands`. By default, it is the default execution environment the owner set for this Agent (the private execution environment if none is set). Missing commands do not block installation.
+The plan checks commands on no execution environment. An extension tool package that is not installed does not block installation; when it is needed, a Zone administrator enables it with `buckyos ext-tools enable <package>`.
 
 During development, installing from a directory over and over is the most convenient. A package installed from a directory takes the directory name as its identity and has no version rules: change the manual and install again, and its manuals are updated and those no longer in the directory are removed.
 
@@ -248,7 +246,7 @@ buckyos skill list --agent <agent_id>
 buckyos skill status --agent <agent_id>
 ```
 
-`list` lists the Agent's manuals; installed ones show their origin and the package and version they came from. Add `--stats` to see how many times each manual has been used by sessions, and how many work sessions took no manual at all. `status` shows whether each work skill is usable on a given execution environment, and which commands it lacks.
+`list` lists the Agent's manuals; installed ones show their origin and the package and version they came from. Add `--stats` to see how many times each manual has been used by sessions, and how many work sessions took no manual at all. `status` shows, for each work skill, its `scope`, whether it is disabled, its declared platforms, and which extension tool package each command comes from and whether the Zone has that package installed.
 
 An installed manual only applies to work sessions created afterwards; existing work sessions keep using the version frozen when they were created. Work skills are chosen by `description` by the side that creates the work session; you can also ask the Agent in a conversation to use this manual for a task. A manual whose `scope` contains `ui` does not join conversations automatically after installation; the owner must add it to the UI manual set:
 
@@ -297,12 +295,12 @@ buckyos skill install --draft notes-to-slides --agent <agent_id>
 
 ## Implementation
 
-- `src/frame/lib_opendan/src/skills.rs`: package layout checks (`place`), lint rules, install plans and risk notes, applying the version rules, updating directory packages, installation and deletion, drafts
+- `src/frame/lib_opendan/src/skills.rs`: package layout checks (`place`), lint rules, install plans and risk notes, which extension tool package each command comes from (`command_sources`), applying the version rules, updating directory packages, installation and deletion, drafts
 - `src/frame/lib_opendan/src/protocol/behavior.rs`: front matter parsing and validation of fixed values
 - `src/frame/lib_opendan/src/ids.rs`: the character rules for manual names (`validate_session_id`)
-- `src/frame/lib_opendan/src/baseline.rs`: the standard command list `STANDARD_TOOLS` and the tools of the `extended` baseline, `EXTENDED_TOOLS`
+- `src/frame/lib_opendan/src/baseline.rs`: the standard command list `STANDARD_TOOLS`
 - `src/frame/opendan/src/skill_packages.rs`: reading skill packages from the Zone, install permissions
-- `src/frame/opendan/src/service.rs`, `home.rs`: the `skills.*` interface of the Agent service and permission checks; in `home.rs`, the execution environment the install plan checks by default
+- `src/frame/opendan/src/service.rs`, `home.rs`: the `skills.*` interface of the Agent service and permission checks; `home.rs` reads the Zone's extension tool packages and marks where commands come from for the install plan and `skills.status`
 - `src/kernel/buckyos-api/src/pikg_trust.rs`: PIKG security levels, risk levels and version rules (`decide_version`)
 - `src/kernel/buckyos-api/src/app_doc.rs`: the `agent_skills` package type
 - `src/frame/control_panel/src/agent_signing.rs`: `--as-agent` signing

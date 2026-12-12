@@ -262,12 +262,12 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 
 - 每条命令必须写明**支持的场景**（为什么要装、哪些 skill / App 用）。没有场景的命令不进官方清单；去掉一条命令要先列出受影响的场景并更新本表。
 - **机制优先于清单（owner 2026-11-06）**：扩展包体系与 `ext-core` 的发行、钉版、种子流程先建好（ExtTools TODO §3.10）；首版 `ext-core` 的清单可以宽，实现需要的工具都可以先放进 `ext-core`，但**每一条都必须先写进表 B**。后续调整清单走 `ext-core` 升版与 pikg 更新，不走代码特例。
-- 代码与构建脚本必须与本表一致，由测试守：`baseline::STANDARD_TOOLS` ↔ `src/tools/buckyos-agent/commands/*.ts`（已有）；`baseline::EXTENDED_TOOLS` ↔ `ext-core` 的 `ext-manifest.json`（已有）；表 B ↔ `ext-manifest.json` 的 `provides`、表 B 的来源列 ↔ `publish/exttool/ext-core/build.sh` 的锁定清单（ExtTools TODO T2b 加脚本检查）。改任一处先改本表。
+- 代码与构建脚本必须与本表一致，由测试守：`baseline::STANDARD_TOOLS` ↔ `src/tools/buckyos-agent/commands/*.ts`（已有）；表 B ↔ `ext-manifest.json` 的 `provides`、表 B 的来源列 ↔ `publish/exttool/ext-core/build.sh` 的锁定清单（ExtTools TODO T2b 加脚本检查）。改任一处先改本表。
 - 新场景需要的新命令走扩展包（ExtTools TODO §3.9），不往核心层加，也不单独往工作镜像加；工作镜像里的 Agent 可用命令只随 `ext-core` 与表 C 的包变。
 - 版本锁在各自构建脚本顶部：`build_aios` 的 `NODE_VERSION`、`DENO_VERSION`（核心层自己钉死的 Deno）；`publish/exttool/ext-core/build.sh` 顶部的官方归档版本，SHA256 在同目录 `sources.sha256`；conda-forge 那组由同目录 `conda-env.yml` 声明、`conda-lock.yml` 锁定。
-- 非官方来源（Agent 自装、用户在 host 上自备、第三方扩展包）不在本表；它们由 runtime 的 `tools_check` 按实际探测记录（`provided_by: agent | system`）。
+- 非官方来源（Agent 自装、用户在 host 上自备、第三方扩展包）不在本表。系统不登记、不探测任何一层有哪些命令（2026-12-10 起去掉了环境基线和 `tools_check`）：命令在不在，用的时候才知道。要人工确认时用诊断命令 `xagent runtime check <id> --commands …`，结果里的 `provided_by` 区分 `buckyos_root`、`exttools`、`agent`、`system` 等，不存记录（[OpenDAN Agent-Session-Runtime](../opendan/OpenDAN%20Agent-Session-Runtime.md) §5.2）。
 
-**表 A：核心层（standard，`baseline::STANDARD_TOOLS`，33 条）** 随系统发布，三种形态（容器、Desktop Lite、node-daemon host）都必须有；依赖的 Deno、TS 源码与 SDK 由 launcher 钉在 `$BUCKYOS_ROOT` 下的绝对路径，不走 PATH。
+**表 A：核心层（`baseline::STANDARD_TOOLS`，33 条）** 随系统发布，三种形态（容器、Desktop Lite、node-daemon host）都必须有；依赖的 Deno、TS 源码与 SDK 由 launcher 钉在 `$BUCKYOS_ROOT` 下的绝对路径，不走 PATH。
 
 | 命令 | 是什么 | 支持的场景（为什么要装） |
 | --- | --- | --- |
@@ -287,11 +287,11 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 | `gen_video`、`edit_video`、`extend_video`、`upscale_video` | 视频生成与编辑（走 Zone 模型） | `aigc_video`；本地剪辑 / 合成另需表 B 的 ffmpeg |
 | `gen_music`、`text_to_speech`、`speech_to_text`、`enhance_audio` | 音频生成、TTS、ASR、增强（走 Zone 模型） | `aigc_audio`；本地转码 / 拼接另需表 B 的 ffmpeg |
 
-**表 B：`ext-core` 扩展包（`extended` 基线，`baseline::EXTENDED_TOOLS` ↔ `publish/exttool/ext-core/ext-manifest.json`，27 条命令）**
+**表 B：`ext-core` 扩展包（`publish/exttool/ext-core/ext-manifest.json`，27 条命令）**
 
 `ext-core` 是扩展包目录里的第一个包，五个平台（`linux-x86_64`、`linux-aarch64`、`darwin-arm64`、`darwin-x86_64`、`windows-x86_64`）各一个自包含 payload；装到 `$BUCKYOS_ROOT/tools/`，三种形态一套（容器节点是 `buckyos-tools` 卷）。发行、钉版与种子见 ExtTools TODO §3.10。工作镜像不再 apt 装这组命令，容器与原生一样从 `ext-core` payload 得到它们。
 
-来源列的含义（owner 2026-11-06 裁决）：**官方** = 上游官方发布的归档，`build.sh` 逐工具下载并固定版本与 SHA256，落 `store/ext-core/<tool>/`；**conda-forge** = 没有官方二进制（或某个平台没有）的工具，统一装进一个 conda-forge 前缀 `store/ext-core/conda/`，由 `conda-lock.yml` 锁版本与来源；ELF / Mach-O 的 rpath 本来就相对于自身，数据目录由 launcher 用环境变量指过去（T0 实测，不需要 conda-pack 的安装后重写，见 ExtTools TODO §4.2）。`bin/` 里的 launcher 只指向 `store/` 内的文件和包的在线项（`tools/online/<id>/`，见下文“在线项”），**不回退到 PATH**（缺就退 127），这样 `extended` 的检查结果不受机器环境影响。
+来源列的含义（owner 2026-11-06 裁决）：**官方** = 上游官方发布的归档，`build.sh` 逐工具下载并固定版本与 SHA256，落 `store/ext-core/<tool>/`；**conda-forge** = 没有官方二进制（或某个平台没有）的工具，统一装进一个 conda-forge 前缀 `store/ext-core/conda/`，由 `conda-lock.yml` 锁版本与来源；ELF / Mach-O 的 rpath 本来就相对于自身，数据目录由 launcher 用环境变量指过去（T0 实测，不需要 conda-pack 的安装后重写，见 ExtTools TODO §4.2）。`bin/` 里的 launcher 只指向 `store/` 内的文件和包的在线项（`tools/online/<id>/`，见下文“在线项”），**不回退到 PATH**（缺就退 127），这样命令的行为不受机器环境影响。
 
 | 命令 | 工具 / 版本锁 | linux x86_64 / aarch64 | macOS arm64 / x86_64 | windows x86_64 | 支持的场景（为什么要装） |
 | --- | --- | --- | --- | --- | --- |
@@ -305,9 +305,9 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 | `uv` | `build.sh` | 官方 | 官方 | 官方 | Python 项目与解释器管理；`UV_CACHE_DIR` 等指到 Agent 缓存（ExtTools TODO §3.6） |
 | `node`、`npm`、`npx` | Node LTS，`build.sh`（与 `build_aios` 的 `NODE_VERSION` 同一个数） | 官方 | 官方 | 官方 | ScriptHost / aiws 项目构建；`buckyos_app_dev` 的 web 包 |
 | `deno` | `build.sh`（与 `build_aios` 的 `DENO_VERSION` 同一个数） | 官方 | 官方 | 官方 | ScriptHost TS、aiworkspace 程序宿主、`aiworkspace_run` 的 JSON 处理。核心命令用的是自己钉死的那份 Deno，不是它 |
-| `chromium` | Chrome for Testing 159.0.8154.6：`playwright-core` 1.65.1 配的那一版（Playwright 的 revision 1255）。**在线项**（清单的 `online`），不在 payload 里：包装好以后节点联网从 Google 的官方地址下载一次（zip 约 200 MiB），按 Playwright 的浏览器目录布局放在 `$BUCKYOS_ROOT/tools/online/chromium/chromium-1255/`，会话环境里 `PLAYWRIGHT_BROWSERS_PATH` 指到 `tools/online/chromium`。下载好之前 `chromium` 退 127 并说明还没下载；下载失败后在“设置 > 扩展工具”或用 `buckyos ext-tools download ext-core chromium` 再触发。只有完整构建，没有 headless shell，所以 Playwright 测试要写 `channel: 'chromium'`。五个平台都无头运行。版本在 `build.sh` 顶部，各平台的地址、SHA256、大小在清单里；`sources.sha256` 钉的是同一批归档，构建时下来对着包里的库检查一遍，不进包 | 官方 zip，节点下载。官方构建从系统取的库（X11 一族、NSS / NSPR、glib、cairo、pango、cups、dbus、alsa、atk、at-spi、gbm）全部来自包里的 conda-forge 前缀，其中只有 `libgbm` 是为它新加的（`conda-env.yml`）。Playwright 直接执行 `chrome-linux64/chrome`（aarch64 是 `chrome-linux-arm64/chrome`），不经过 `bin/`，所以下载后这个名字换成 payload 的 `online/chromium/` 里带的 sh 脚本，归档里的真二进制改名 `chrome-bin`：脚本按自己的位置找到 `tools/store/ext-core/conda`，把 `LD_LIBRARY_PATH` 设成前缀的 `lib/`，`FONTCONFIG_FILE`、`FONTCONFIG_PATH` 都没设时指向前缀的配置，再执行旁边的 `chrome-bin`。字体是前缀配置看得见的那些（见 `soffice` 一行），包括 LibreOffice 的字体目录（含 Noto CJK）。以 root 运行或在容器里要带 `--no-sandbox` | 官方 zip 里的 `Google Chrome for Testing.app`，节点下载，解包时保留归档里的符号链接和权限位；arm64 和 x86_64 分开；launcher 指向 `Contents/MacOS/Google Chrome for Testing` | 官方 zip，节点下载；launcher 指向 `chrome-win64\chrome.exe`。`chrome.exe` 是 GUI 程序，`--version` 由 launcher 自己回答 | Agent Service 的常驻浏览器（「Agent 浏览器」）；Agent 在私有 runtime 里跑 Playwright 测试，不用自己装浏览器和系统库；系统渲染 |
-| `agent-browser` | 随包脚本 `browser/agent-browser.mjs`（源码在 `publish/exttool/ext-core/browser/`），跑在 ext-core 的 node 上，用随包的 `playwright-core` 1.65.1（npm 发布包，`build.sh`，放在 `store/ext-core/playwright/node_modules/`）。它连的是 Agent Service 的常驻浏览器：浏览器（在线项 `chromium`）还没下载时由服务报不可用（退出码 3），`version`、`env` 不受影响 | 随包脚本 | 随包脚本 | 随包脚本 | Agent 操作自己的常驻浏览器：跑 Playwright 脚本、读页面、截图、请用户接手。`agent-browser env` 给用别的 Playwright 版本的项目打印要设的环境变量 |
-| `page-render` | 随包脚本 `browser/page-render.mjs`，同上。自己起一个浏览器，所以要在线项 `chromium`：还没下载时退出码 6，`--version` 不受影响 | 随包脚本 | 随包脚本 | 随包脚本 | 系统渲染：把一个页面输出成 PDF 或 PNG（workflow 的 `media.page_to_pdf`、`media.page_snapshot`） |
+| `chromium` | Chrome for Testing 159.0.8154.6：`playwright-core` 1.65.1 配的那一版（Playwright 的 revision 1255）。**在线项**（清单的 `online`），不在 payload 里：包装好以后节点联网从 Google 的官方地址下载一次（zip 约 200 MiB），按 Playwright 的浏览器目录布局放在 `$BUCKYOS_ROOT/tools/online/chromium/chromium-1255/`，会话环境里 `PLAYWRIGHT_BROWSERS_PATH` 指到 `tools/online/chromium`。还没下好时，`chromium` 第一次被用到就经 `buckyos ext-tools ensure ext-core chromium` 请求下载并等待（进度在 stderr），仍然没有（下载失败）才退 127 并说明；见下文“在线项”的触发。只有完整构建，没有 headless shell，所以 Playwright 测试要写 `channel: 'chromium'`。五个平台都无头运行。版本在 `build.sh` 顶部，各平台的地址、SHA256、大小在清单里；`sources.sha256` 钉的是同一批归档，构建时下来对着包里的库检查一遍，不进包 | 官方 zip，节点下载。官方构建从系统取的库（X11 一族、NSS / NSPR、glib、cairo、pango、cups、dbus、alsa、atk、at-spi、gbm）全部来自包里的 conda-forge 前缀，其中只有 `libgbm` 是为它新加的（`conda-env.yml`）。Playwright 直接执行 `chrome-linux64/chrome`（aarch64 是 `chrome-linux-arm64/chrome`），不经过 `bin/`，所以下载后这个名字换成 payload 的 `online/chromium/` 里带的 sh 脚本，归档里的真二进制改名 `chrome-bin`：脚本按自己的位置找到 `tools/store/ext-core/conda`，把 `LD_LIBRARY_PATH` 设成前缀的 `lib/`，`FONTCONFIG_FILE`、`FONTCONFIG_PATH` 都没设时指向前缀的配置，再执行旁边的 `chrome-bin`。字体是前缀配置看得见的那些（见 `soffice` 一行），包括 LibreOffice 的字体目录（含 Noto CJK）。以 root 运行或在容器里要带 `--no-sandbox` | 官方 zip 里的 `Google Chrome for Testing.app`，节点下载，解包时保留归档里的符号链接和权限位；arm64 和 x86_64 分开；launcher 指向 `Contents/MacOS/Google Chrome for Testing` | 官方 zip，节点下载；launcher 指向 `chrome-win64\chrome.exe`。`chrome.exe` 是 GUI 程序，`--version` 由 launcher 自己回答 | Agent Service 的常驻浏览器（「Agent 浏览器」）；Agent 在私有 runtime 里跑 Playwright 测试，不用自己装浏览器和系统库；系统渲染 |
+| `agent-browser` | 随包脚本 `browser/agent-browser.mjs`（源码在 `publish/exttool/ext-core/browser/`），跑在 ext-core 的 node 上，用随包的 `playwright-core` 1.65.1（npm 发布包，`build.sh`，放在 `store/ext-core/playwright/node_modules/`）。它连的是 Agent Service 的常驻浏览器：浏览器（在线项 `chromium`）还没下好时，第一个要用浏览器的子命令经服务的 `browser.ensure` 请求下载并等待，每 10 秒在 stderr 打一行进度，下载失败时退出码 3；`version`、`env` 不受影响 | 随包脚本 | 随包脚本 | 随包脚本 | Agent 操作自己的常驻浏览器：跑 Playwright 脚本、读页面、截图、请用户接手。`agent-browser env` 给用别的 Playwright 版本的项目打印要设的环境变量 |
+| `page-render` | 随包脚本 `browser/page-render.mjs`，同上。自己起一个浏览器，所以要在线项 `chromium`：还没下好时先经 `buckyos ext-tools ensure ext-core chromium` 请求并等待，仍然没有时退出码 6；`--version` 不受影响 | 随包脚本 | 随包脚本 | 随包脚本 | 系统渲染：把一个页面输出成 PDF 或 PNG（workflow 的 `media.page_to_pdf`、`media.page_snapshot`） |
 | `git` | `conda-lock.yml`；Windows 用 MinGit | conda-forge | conda-forge（**不回退** `/usr/bin/git`：它是 Xcode CLT 垫片，会弹安装对话框） | 官方 MinGit | `buckyos_app_dev`、`opendan_agent_dev`、`buckyos_dev_release` 的源码操作 |
 | `curl` | `conda-lock.yml` | conda-forge | conda-forge | conda-forge | 下载；Agent 脚本的 HTTP 调用 |
 | `jq` | `build.sh` | 官方 | 官方 | 官方 | JSON 提取（`aiworkspace_run` 示例、skill 脚本） |
@@ -334,11 +334,18 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 - **包怎么找在线项**：launcher 装好以后在 `tools/bin/`，在线项在它上一层的 `online/<id>/`。payload 在安装检查时位于 `tools/staging/<名字>/`（launcher 在 `tools/staging/<名字>/bin/`），激活以后的版本目录是 `tools/versions/<包>/<目录>/`，`tools/store/<包>` 是指向 `tools/versions/<包>/<目录>/store/<包>` 的链接。这些目录名和层数是引擎给包的约定（`ext-core` 的 launcher 和 `browser/runtime.mjs` 按它从 staging 和版本目录里找到 `tools/online/chromium`），改它们要连同各个包一起改。
 - **已经有一份在用时**（包升级后在线项换了版本，或者手工要求重新下载）：新的先完整下到 `tools/staging/`，校验、解包、改名、盖上 overlay 都做完，才和在用的目录换名，旧目录随后删掉。这期间记录一直是 `ready`，正在进行的那次下载记在记录的 `next` 里（`version`、`sha256`、`state`、`size_bytes`、`downloaded_bytes`、`error`、`updated_at_ms`），所以不可用的时间只有换名那一下。下载没成功：在用的就是包要的版本时它继续 `ready`，原因留在 `next.error`；在用的是旧版本时记录变成 `failed`（包要的版本不在这台机器上），旧目录留在原地，等下一次成功的下载换掉。
 - **下载**：HTTPS GET，流式写盘，边下边算 SHA256。连接 30 秒、连续 60 秒收不到数据、总共 2 小时算超时；重定向只跟 https；收到的比清单写的大就中断。SHA256 不对、解包失败、任何一步出错，都不留半截目录，也不留下载的归档。进度每秒写进记录一次，报给 Zone 是每 1% 一次。
-- **触发**：自动只有一次。包在、在线项 `auto`、这个版本从来没有试过（没有记录，或者记录是别的版本）时下载。失败就停在 `failed`，不再自动重试，节点重启也不重试；节点在下载中途停了，重启后记成失败（`the node stopped during the download`）。手工：管理员在 Desktop “设置 > 扩展工具”里点下载 / 重试，或者用 `buckyos ext-tools download <包> <在线项> [--node <节点>]`（control-panel 的 `ext_tools.download {id, item, node?}`，管理员）。它给每个有这个在线项的节点写一条 `nodes/<node>/ext_tools_online/<item>`（`{package, request_ms, by}`）；节点的 reconciler 看到 `request_ms` 比记录里回应过的新，就再下载一次，不管上一次是什么结果，已经 `ready` 的也重新下载并整体换掉。下载在 reconciler 之外进行，不挡包的安装，也不挡节点启动。
-- **包和命令的状态**：在线项没到 `ready` 不算包损坏，不触发修复。`needs` 它的命令记在 `tools/installs/<包>.json` 的 `waiting` 里（命令 → 还缺的在线项），`commands` 里它的版本是空串；在线项 `ready` 以后补探测、补记版本。这些命令的 smoke 在还等着的时候不跑；在线项已经在（比如包升级而在线项版本没变）时，安装检查照常跑它，Agent 一侧的 `xagent runtime ext-tools check <runtime id> --full` 也跑（跑的是 `tools/bin` 里的 launcher；`buckyos ext-tools` 没有这个子命令）。节点上报的 `nodes/<node>/ext_tools/<包>` 里，每个工具根（`targets.native`、`targets.container`）带 `online`（在线项 → `state`、`version`、`size_bytes`、`downloaded_bytes`、`error`、`updated_at_ms`，`state` 多一个 `missing`）和 `waiting`，整个节点另有一份 `online`（各工具根里离 `ready` 最远的那个）；control-panel 的 `ext_tools.status` 在 `packages[].nodes.<node>` 下原样带出。
+- **触发**（2026-12-10 起加上用时请求和连续失败的间隔，[用前不检查工具 TODO](../../notepads/opendan-skill-tools-no-precheck-todo.md) §2.5）：
+  - **自动**只有一次。包在、在线项 `auto`、这个版本从来没有试过（没有记录，或者记录是别的版本）时下载。失败就停在 `failed`，不再自动重试，节点重启也不重试；节点在下载中途停了，重启后记成失败（`the node stopped during the download`）。
+  - **用时请求**：用到在线项的一方发现它没 `ready`，就请求一次并等待。规则是共用原语 `ensure_online_items`（`src/kernel/buckyos-api/src/ext_tools_install/ensure.rs`；websdk 的 `buckyos ext-tools ensure <包> <在线项> [--root <工具根>]` 照同样的规则）：`ready` 就用；`downloading` 就等；`missing` / `failed` 而且没有比记录更新的未答请求时请求一次；每 2 秒看一次记录，进度取 `downloaded_bytes / size_bytes`；请求 300 秒没人应答算失败。一次使用最多请求一次，答复它的那次结果就是这次使用的结果。现在的用方：`ext-core` 的 `chromium` launcher 和 `page-render`、Agent Service 的 `browser.ensure`（`agent-browser`）、workflow 的 `media.page_to_pdf` / `media.page_snapshot`（`page-render` 在没有网络的隔离进程里请求不了，由步骤代为请求，见 [media tool baseline §3.2](../workflow/media%20tool%20baseline.md)）、node_daemon 的本地模型运行时。原语自己不下载。
+  - **手工**：在 Desktop “设置 > 扩展工具”或 Agent 浏览器的下载面板里点下载 / 重试，或者用 `buckyos ext-tools download <包> <在线项> [--node <节点>]`。
+  - **请求怎么发**：都经 control-panel 的 `ext_tools.download {id, item, node?}`。谁先用到谁发起，Zone 里任何已登录的身份（用户、Agent、服务）都可以调，不按包的风险等级要 owner 密码；只能请求节点上已装的包声明过的在线项，请求装不了新包。它给指定的节点、或每个有这个在线项的节点写一条 `nodes/<node>/ext_tools_online/<item>`（`{package, request_ms, by}`）；节点的 reconciler 看到 `request_ms` 比记录里回应过的新，就再下载一次，不管上一次是什么结果，已经 `ready` 的也重新下载并整体换掉。
+  - **连续失败的间隔**：reconciler 在内存里按“工具根 × 在线项”计连续失败的次数。第一次失败后，下一个请求立即重下；连续失败 n 次（n ≥ 2）后，距上次失败不足 min(2^(n−2) 分钟, 30 分钟) 的请求不下载，直接答复：记录的 `request_ms` 更新为这个请求，`state` 仍是 `failed`，`error` 后面加上 `(failed n times in a row; the node tries again after HH:MM UTC)`。下载成功后清零，node_daemon 重启也清零；手工下载同样受这条规则约束，自动的那一次不算请求。计数不进记录，记录格式不变。
+  - 下载在 reconciler 之外进行，不挡包的安装，也不挡节点启动。
+  - `ext-core` 的 launcher、`page-render` 和 `agent-browser` 客户端的用时请求在 `ext-core` 1.3.7 起；更早的版本没下好时只报错（退 127 / 6 / 3）。launcher 和 `page-render` 经 `buckyos ext-tools ensure` 请求，节点上的 `buckyos` CLI 没有这个子命令时照旧报错退出。
+- **包和命令的状态**：在线项没到 `ready` 不算包损坏，不触发修复。`needs` 它的命令记在 `tools/installs/<包>.json` 的 `waiting` 里（命令 → 还缺的在线项），`commands` 里它的版本是空串；在线项 `ready` 以后补探测、补记版本。这些命令的 smoke 在还等着的时候不跑；在线项已经在（比如包升级而在线项版本没变）时，安装检查照常跑它；要在节点上重跑，用引擎命令 `opendan ext-tools check --root <工具根> --id <包>`（跑的是 `tools/bin` 里的 launcher；Agent 一侧原来的 `xagent runtime ext-tools check` 已删，`buckyos ext-tools` 也没有这个子命令）。节点上报的 `nodes/<node>/ext_tools/<包>` 里，每个工具根（`targets.native`、`targets.container`）带 `online`（在线项 → `state`、`version`、`size_bytes`、`downloaded_bytes`、`error`、`updated_at_ms`，`state` 多一个 `missing`）和 `waiting`，整个节点另有一份 `online`（各工具根里离 `ready` 最远的那个）；control-panel 的 `ext_tools.status` 在 `packages[].nodes.<node>` 下原样带出。
 - **移除**：包被移除，或者升级以后不再声明某个在线项，并且没有别的包声明它时，目录和记录一起清掉。
 - **“Docker 在 VM 里”的节点**：容器用的工具卷有自己的一份在线项（Linux 平台的那份）。归档由 node_daemon 在宿主上下载，工作镜像里的引擎只做校验和解包（`opendan ext-tools online-begin | online-apply | online-fail`），那个容器仍然没有网络。`opendan ext-tools online-download --root <工具根> --item <在线项>` 是在一个工具根上手工完成整次下载的入口。
-- **和离线包的关系**：离线包、安装器带的种子只有 payload。在线项要等节点能上网才有；没有网络的环境里 `needs` 它的命令一直是“等在线项”，包的其它命令不受影响。
+- **和离线包的关系**：离线包、安装器带的种子只有 payload。在线项要等节点能上网才有；没有网络的环境里 `needs` 它的命令一直是“等在线项”，用到时的下载请求如实失败（连续失败后按上面的间隔），包的其它命令不受影响。
 
 **字体包 `ext-fonts`（owner 2026-11-16 定，[打印 TODO](../../notepads/aiws-print-pdf-export-todo.md) Q16、Q21、Q22、T11、T12）**
 
@@ -353,11 +360,11 @@ OpenDAN Agent 一开始就存在自改提示词、角色描述、流程规则与
 
 | 包 / 内容 | 命令 | 状态 | 来源 / 版本 | 支持的场景（为什么要装） |
 | --- | --- | --- | --- | --- |
-| `ext-fonts` | 无，只有在线项（每个字体族一个） | 1.0.0。开发环境和 exttool 种子镜像随 `ext-core` 播种，发行构建把它和 `ext-core` 钉进同一个钉版清单；字体都不自动下载，管理员按需下载 | 包里只有清单、`store/ext-fonts/fonts.conf` 和说明；字体来自上游在 GitHub 上的发布（见上文“字体包”） | 打印：工作区把 `sans`、`serif`、`mono` 对应到字体包里的字体，打印对话框缺字体时引导去下载；`soffice` 的文档转换同样用得上 |
+| `ext-fonts` | 无，只有在线项（每个字体族一个） | 1.0.0。开发环境和 exttool 种子镜像随 `ext-core` 播种，发行构建把它和 `ext-core` 钉进同一个钉版清单；字体都不自动下载，要用时手工请求下载（谁可以请求见上文“在线项”的触发） | 包里只有清单、`store/ext-fonts/fonts.conf` 和说明；字体来自上游在 GitHub 上的发布（见上文“字体包”） | 打印：工作区把 `sans`、`serif`、`mono` 对应到字体包里的字体，打印对话框缺字体时引导去下载；`soffice` 的文档转换同样用得上 |
 | `ext-cad`（规划） | `freecadcmd` | 规划中，默认不装。今天是 exttool 镜像的可选项：`FREECAD_APPIMAGE_URL_*` 为空时没有这个命令 | FreeCAD 官方 AppImage（Linux x86_64；aarch64 核）、dmg、7z | CAD 脚本化 |
 | 工具卷的 `uv-cache`、`deno-cache` | 不是命令 | 随 `publish/exttool` seed 镜像预热，卷新建时复制一次；格式不允许包携带缓存（X3 定：留在 seed 镜像） | 随镜像 | ScriptHost 首启离线装依赖 |
 
-**不在官方清单里、手册可能提到的**：`cargo`、`pnpm`、`docker`、`sha256sum`、编译工具链（`buckyos_dev_release`、`buckyos_app_dev` 的 Docker App）——属于工匠层或 Agent 自装，`extended` 不保证。
+**不在官方清单里、手册可能提到的**：`cargo`、`pnpm`、`docker`、`sha256sum`、编译工具链（`buckyos_dev_release`、`buckyos_app_dev` 的 Docker App）——属于工匠层或 Agent 自装，没有扩展包提供。
 
 ## 7. 核心需求
 
@@ -483,7 +490,7 @@ OpenDAN 必须被纳入统一 App 模型，而不是继续维持独立特例：
 2. 本地演化副本必须落在实例卷。
 3. 升级逻辑应采用文件级同步/合并，不再依赖文件系统级 COW。
 4. Agent 默认仍运行在受限容器边界内，其可见目录与宿主机能力继续由挂载策略/桥接工具决定。
-   例外：Agent Service 原生运行（Desktop Lite、或 zone owner 把 Agent 放到某节点的 `host` 上）时不使用工作镜像。2026-11-04 起 Agent 的**私有 runtime 永远存在**：原生运行时它就是 Agent Service 进程自己的环境（`connector: native`），必须拥有 `$BUCKYOS_ROOT` 布局；`host` 只是登记 id，经 Node Executor 以节点 `owner_agents` 的 profile 执行（`notepads/opendan-agent-runtime-lifecycle-todo.md` §0.3、`design/app_service/rust_app_loader.md` §9.3.1）。这种形态下 §6.4 表 B / 表 C 的工具由 `ext-core` 的原生包提供，发布前 `extended` 只是声明。
+   例外：Agent Service 原生运行（Desktop Lite、或 zone owner 把 Agent 放到某节点的 `host` 上）时不使用工作镜像。2026-11-04 起 Agent 的**私有 runtime 永远存在**：原生运行时它就是 Agent Service 进程自己的环境（`connector: native`），必须拥有 `$BUCKYOS_ROOT` 布局；`host` 只是登记 id，经 Node Executor 以节点 `owner_agents` 的 profile 执行（`notepads/opendan-agent-runtime-lifecycle-todo.md` §0.3、`design/app_service/rust_app_loader.md` §9.3.1）。这种形态下 §6.4 表 B / 表 C 的工具由节点上原生安装的扩展包提供。
 5. 删除实例卷后，Agent 应回退到更接近原始发行状态，这应被视为诊断与恢复能力的一部分。
 
 ### 8.3 传统二进制 App
@@ -571,7 +578,7 @@ PATH 顺序:Session Bin、Agent Bin、`/opt/buckyos/tools/bin`、`/opt/buckyos/b
 7. App 间共享数据仅通过显式共享目录完成，不直接共享私有实例卷。
 8. Agent 与普通 App 使用统一的安全模型与容器管理框架。
 9. 系统提供独立的工作镜像与工匠镜像；在默认安装配置下，只有工作镜像被拉取与启动，工匠镜像不被拉取也不被启动。
-10. §6.4 的三张表与 `STANDARD_TOOLS`、`EXTENDED_TOOLS`、`build_aios RUNTIME_PACKAGES`、`publish/exttool/` 一致，有测试或脚本检查守着；表里每条命令都有场景列。
+10. §6.4 的三张表与 `STANDARD_TOOLS`、`build_aios RUNTIME_PACKAGES`、`publish/exttool/` 一致，有测试或脚本检查守着；表里每条命令都有场景列。
 11. 删掉 External Tool Volume 或任何扩展包后，表 A 的核心命令仍全部可用（核心不依赖扩展层）。
 
 

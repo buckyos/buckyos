@@ -65,7 +65,7 @@ BuckyOS 的程序和数据都放在运行时目录里，文档中写作 `$BUCKYO
 - `var/<服务>/`：服务的运行数据，例如登录会话、网关状态。
 - `cache/`：各服务可以重建的缓存，在 `cache/<服务>/` 下，本地模型的权重也在这里（`cache/local-models/weights/`）。直接放在 `cache/` 下的 `*.pikg` 是随系统安装的内置应用包。
 
-`storage/`：`named_store.json` 列出 NamedStore 的各个存储位置，默认是同目录下的 `named_store1`、`named_store2` 等子目录，也可以指到运行时目录以外；`apps/<实例键>/` 是各 Agent 私有的存储。
+`storage/`：`named_store.json` 列出 NamedStore 的各个存储位置，默认是同目录下的 `named_store1`、`named_store2` 等子目录，也可以指到运行时目录以外；`apps/<实例键>/` 是各应用实例（脚本应用、Agent）自己的存储。
 
 运行时目录以外，BuckyOS 还使用：
 
@@ -96,11 +96,13 @@ BuckyOS 的程序和数据都放在运行时目录里，文档中写作 `$BUCKYO
 | `/opt/buckyos/instance` | 这个应用实例的 Docker 命名卷，放程序包工作副本、依赖缓存 | 读写 |
 | `/opt/buckyos/data/home/<用户>/.local/share/<应用 ID>`，Agent 是 `/opt/buckyos/data/home/<用户>/agents/<应用 ID>` | 运行时目录下的同名路径，即 `data/home/<用户>/…` | 读写 |
 | `/opt/buckyos/logs` | `logs/apps/<实例键>/` | 读写 |
-| `/opt/buckyos/storage` | 普通应用是整个 `storage/`，Agent 是 `storage/apps/<实例键>/` | 读写 |
+| `/opt/buckyos/storage` | `storage/apps/<实例键>/` | 读写 |
 | `/opt/buckyos/tools` | 扩展工具卷 `buckyos-tools` | 只读 |
 | `/opt/buckyos/etc` | `etc/` | 只读 |
 
 `<实例键>` 是每个应用实例一个的哈希值。Agent 容器另外只读挂载 `buckyos` 命令行工具（`/opt/buckyos/libexec/buckyos-tool`）；开启了主目录访问的 Agent 还能看到所有者的整个 `data/home/<用户>/`。应用还可以在包里声明额外的挂载，宿主机一侧限制在运行时目录以内。
+
+服务器开启了 SELinux 时，容器只能写入标签为 `container_file_t` 的文件。表里读写的目录，以及应用挂载的、实际位于 `data/` 下的读写文件夹，由 Docker 在每次启动容器时打上这个标签（挂载选项 `z`），恢复备份后也会在下次启动时改过来；只读的挂载不改。实际位于 `data/` 以外的文件夹（例如“文件”里挂载进来的磁盘）不改标签，容器写不进去时 node-daemon 的日志里有一条警告指出这个挂载，要让容器写入，管理员自己给它打标签。
 
 `security/` 永远不挂载进容器。如果 `etc/` 里出现了 `start_config.json`、`ca_key.pem`，或者 `etc/scheduler/boot.template.toml` 里含有私钥，node-daemon 会拒绝创建容器，提示先把它们移到 `security/`。
 

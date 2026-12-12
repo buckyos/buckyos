@@ -48,6 +48,7 @@ export class ModelError extends Error {
 const CONFIG_CODES = [
   "quota_exhausted",
   "credit_insufficient",
+  "provider_balance_exhausted",
   "resource_not_permitted",
   "attribution_unavailable",
   "policy_denied",

@@ -52,7 +52,7 @@ owner 允许 Linux 下不用容器、把自己的 host 完整给自己的 Agent 
 | **三期：standard 分发（= runtime 裁决 22 的“安装包改造”）** | Agent 标准工具的产物、安装、升级、修复三平台统一；host / aios 共用组装器 | 二期的安装器与环境约定 |
 | 分出去 | Zone 共享可选包（v1 §3.6 / E1）→ 新 TODO；macOS VM 由 Agent 自初始化（v1 §3.8 / E3）→ 新 TODO。两者与 R16 没有实现依赖 | — |
 
-保留的约束：`extended ⊇ standard`；owner 的 baseline 声明与实际探测分离，安装成功不自动改声明，不改已冻结 Session；`agent-session` 属于 standard，Desktop Lite 与 bare host 也装（runtime 裁决 22）；form B daemon 设备不支持安装；没有受管 BuckyOS 安装根的 SSH 目标拒绝安装、仍可探测。
+保留的约束：`extended ⊇ standard`；owner 的 baseline 声明与实际探测分离，安装成功不自动改声明，不改已冻结 Session（**2026-12-10 已被取代：baseline 声明和自动探测都已去掉，命令用到时才知道在不在，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)**）；`agent-session` 属于 standard，Desktop Lite 与 bare host 也装（runtime 裁决 22）；form B daemon 设备不支持安装；没有受管 BuckyOS 安装根的 SSH 目标拒绝安装、仍可探测。
 
 与 runtime 裁决 22 的关系：三期就是它说的“安装包改造”，但本文只覆盖 Agent 两层工具的构建 / 安装 / 升级链路，不做其它服务的全面安装包重构；22 里“综合各基础服务需求统一调整”的那部分由安装包 TODO 另起，本文三期作为它的输入之一。
 
@@ -226,6 +226,8 @@ xagent runtime baseline [--level standard|extended] [--json] [--check]
 
 #### 3.9.3 skill 与扩展包：skill 只声明命令，系统反推包
 
+> **2026-12-10 已被取代：** skill 依赖扩展包改为走 PIKG 的包级依赖（另立 TODO），不再用 `commands` → `provides` 反推安装依赖；`commands:` 只用来在 Skills 页显示命令来自哪个扩展包、是否已装，不参与任何检查。见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md) §2.3、§2.6。
+
 - **skill 声明**：front matter 加机器可读的 `commands: ffmpeg, ffprobe, magick`（只写命令名，逗号分隔）；`requires` 继续给人读；`baseline / platforms` 不变。这改掉 skills TODO 待裁决 14 的答案（原建议“只放 `install.toml`”）：owner 明确 skill 应说明自己依赖的命令，而 runtime R-W6 的“不加字段”针对的是运行位置（`runs_on`），不是依赖声明。官方手册 `aigc_*`、`aiworkspace_run`（`jq`）等补上。
 - **系统知识**：Repo 里 `ext_tools` 包的 `provides`（经 control panel 的 Resolve 读取）给出 command → 包 的映射；`tools_check.resolved` 给出本机每个命令的实际来源（`exttools | system | agent | 缺`）。
 - **反推**：`skills.install_plan`（skills S18）对每个 `commands` 条目查目标 runtime 的 `tools_check.resolved`；缺的查目录 `provides` → 得到 `recommended_packages: [{id, version, requires_chain, provides: [缺的命令]}]`；命中多个包时按“已启用的依赖最少”排序；没有任何包提供的命令报“无扩展包提供，需自备”。推荐同时出现在 CLI 的 install plan、WebUI Skills 页与 `skill list --all` 的状态列。
@@ -235,7 +237,7 @@ xagent runtime baseline [--level standard|extended] [--json] [--check]
 #### 3.9.4 不 block
 
 - skill 安装永远不因缺命令失败：无自装命令的 skill 确认后直接 `enabled`，状态里带 `partial` 与推荐；有自装命令的按 skills TODO §3.6.1 C。
-- 冻结仍只按 `baseline / platforms` 过滤（runtime M5）；`partial` 的 skill 照样能被 `--cmd-skill` 点名，手册末尾写“缺 `magick`，建议 owner 安装 ext-image，或在该 runtime 上自备”。
+- 冻结仍只按 `baseline / platforms` 过滤（runtime M5）；`partial` 的 skill 照样能被 `--cmd-skill` 点名，手册末尾写“缺 `magick`，建议 owner 安装 ext-image，或在该 runtime 上自备”。**（2026-12-10 已被取代：冻结只按 `platforms` 过滤；不再有 `partial` 和缺命令的说明，见 [用 skill 前不检查工具 TODO](opendan-skill-tools-no-precheck-todo.md)。）**
 - 用户在自己的 host 上用自己的方法装了 ffmpeg：`check` 命中 `provided_by: system`，skill 变 `ready(system)`，不要求走扩展包；`extended` 声明仍由 owner 决定，不自动改。
 - 扩展包对所有 Agent 生效，首版不做 Agent 级的包绑定；paios 容器需求 §9 的“按授权渲染 `tools/bin`”保留为将来按 Agent 限制的机制，不在本轮。
 

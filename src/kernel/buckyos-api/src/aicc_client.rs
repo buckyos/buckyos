@@ -469,6 +469,11 @@ pub enum AiccErrorCode {
     /// refused it with a structured code, or no candidate's window holds the
     /// estimated request. Shrinking the input is the remedy; never retriable as is.
     ContextLengthExceeded,
+    /// The Provider's own account has no balance left (it answered "insufficient
+    /// balance / credits", HTTP 402, …): every call through that Provider fails
+    /// until its account is topped up. `details.provider_instance_name` names
+    /// it. Not the caller's AICC Credit (`credit_insufficient`); never retriable.
+    ProviderBalanceExhausted,
 }
 
 impl AiccErrorCode {
@@ -510,6 +515,7 @@ impl AiccErrorCode {
             Self::ResourceNotPermitted => "resource_not_permitted",
             Self::AttributionUnavailable => "attribution_unavailable",
             Self::ContextLengthExceeded => "context_length_exceeded",
+            Self::ProviderBalanceExhausted => "provider_balance_exhausted",
         }
     }
 }

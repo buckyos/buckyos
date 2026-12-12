@@ -15,7 +15,7 @@ use crate::error::{OpenDanError, Result};
 use crate::protocol::*;
 use crate::session::runs::RunHandle;
 
-use super::live::{remove_if_safe, unwind_calls};
+use super::live::{ended_call_result, remove_if_safe, unwind_calls};
 use super::outcome::{
     apply_ui_reply, call_site_of, classify_done, finish_run, freeze_target, hand_over, has_report,
     hold_for_children, is_ui_reply, CallSite, FinishKind, Next,
@@ -42,6 +42,10 @@ pub(super) async fn reconcile_runs(sh: &Arc<Shared>) -> Result<Reconciled> {
             && s.state.child_call().is_some()
         {
             let ended = unwind_calls(&mut s.state);
+            // The call left without a result gets one.
+            if let Some(body) = ended_call_result(&ended, s.state.current_turn()) {
+                s.append_worklog(&sh.lease, vec![body])?;
+            }
             s.state.run_state = RunState::Waiting;
             s.commit_state(&sh.lease)?;
             log::warn!(
@@ -305,11 +309,12 @@ async fn derive_next(
                 };
                 let plain = validator.accepts_text().await;
                 let checked = async {
-                    let value = llm_context::json_check::parse_reply(content)
+                    let mut value = llm_context::json_check::parse_reply(content)
                         .map_err(|e| format!("the reply is not one JSON value ({e})"))?;
                     if let llm_context::OutputSpec::Json { schema: Some(schema), .. } =
                         &snapshot.request.output
                     {
+                        llm_context::json_check::fill_absent_nulls(schema, &mut value);
                         llm_context::json_check::validate(schema, &value)?;
                     }
                     validator.validate(&value).await?;

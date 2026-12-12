@@ -59,8 +59,7 @@ test('Desktop Lite shows one native runtime with private and owner roles', async
   await expect(native.getByTestId('runtime-toggle')).toHaveCount(0)
   await expect(native.getByTestId('runtime-make-default')).toHaveCount(0)
   await expect(native.getByTestId('runtime-remove')).toHaveCount(0)
-  // Desktop access and the environment are the runtime's own configuration: shown, not edited here.
-  await expect(native.getByTestId('runtime-baseline')).toHaveText('Standard environment')
+  // Desktop access is the runtime's own configuration: shown, not edited here.
   await expect(native.getByTestId('runtime-computer')).toHaveText('Desktop access: Screenshots')
   await expect(native.locator('select')).toHaveCount(0)
   await expect(native.getByTestId('runtime-config-hint')).toContainText('Settings > Agent Runtimes')
@@ -279,7 +278,7 @@ test('home lists the runtimes of this agent in three roles, with the retired one
   expect(errors).toEqual([])
 })
 
-test('a runtime page shows its declared environment and what its tool check found', async ({ page }) => {
+test('a runtime page shows what the machine is and the packages its node installed, never a tool check', async ({ page }) => {
   const errors = await open(page)
   await page.getByTestId('runtime-private').getByRole('link').click()
   const container = page.getByTestId('runtime-page')
@@ -287,14 +286,16 @@ test('a runtime page shows its declared environment and what its tool check foun
   await expect(container).toContainText('Available')
   await expect(container).toContainText('Built in')
   await expect(container.getByTestId('runtime-computer')).toHaveText('Desktop access: None')
-  await expect(container.getByTestId('runtime-baseline')).toHaveText('Extended environment')
-  // What a declared extended environment lacks is said once, on the extension line.
-  await expect(container.getByTestId('runtime-tool-check')).toHaveCount(0)
-  await expect(container.getByTestId('runtime-ext')).toHaveText('Extension tools: missing pandoc')
-  await expect(container.getByTestId('runtime-ext')).toHaveClass(/text-warn/)
+  // No declared environment and no record of commands: a command is found out when it runs.
+  for (const gone of ['runtime-baseline', 'runtime-tool-check', 'runtime-ext', 'runtime-dev-helpers']) {
+    await expect(container.getByTestId(gone)).toHaveCount(0)
+  }
+  await expect(container).not.toContainText('Commands verified')
+  // Check only probes again whether it can be reached and what it is.
   await container.getByRole('button', { name: 'Check', exact: true }).click()
-  await expect(container.getByTestId('runtime-ext')).toHaveText('Extension tools: complete, some from this machine (ffmpeg, python3)')
-  await expect(container.getByTestId('runtime-ext')).toHaveClass(/text-mute/)
+  await expect(container.getByRole('button', { name: 'Check', exact: true })).toBeEnabled()
+  await expect(container).toContainText('linux · bash')
+  await expect(container.getByTestId('runtime-ext')).toHaveCount(0)
   await expect(container.getByTestId('runtime-ext-packages')).toContainText('ext-core 1.1.0')
   await expect(container.getByTestId('runtime-ext-packages')).toContainText('Extension Tools')
   await expect(container.getByTestId('runtime-usage')).toContainText('12 sessions')
@@ -308,10 +309,8 @@ test('a runtime page shows its declared environment and what its tool check foun
   await expect(host.getByTestId('runtime-default')).toHaveText('Owner’s default')
   await expect(host).toContainText('/Users/devtest')
   await expect(host).toContainText('macos · zsh')
-  await expect(host.getByTestId('runtime-baseline')).toHaveText('Standard environment')
-  await expect(host.getByTestId('runtime-tool-check')).toHaveText('Tools missing: aicc-tool, gen_image')
-  await expect(host.getByTestId('runtime-ext')).toHaveText('Extension tools: missing pandoc, tesseract')
-  await expect(host.getByTestId('runtime-ext')).toHaveClass(/text-mute/)
+  await expect(host.getByTestId('runtime-baseline')).toHaveCount(0)
+  await expect(host.getByTestId('runtime-tool-check')).toHaveCount(0)
   await expect(host.getByTestId('runtime-computer')).toHaveText('Desktop access: Screenshots')
   await expect(host.locator('select')).toHaveCount(0)
   await expect(host.getByTestId('runtime-config-hint')).toContainText('Settings > Agent Runtimes')
@@ -586,13 +585,4 @@ test('home on a wide screen', async ({ page }) => {
   await open(page)
   await expect(page.getByTestId('model-row')).toHaveCount(3)
   await page.screenshot({ path: 'test-results/home-desktop.png', fullPage: true })
-})
-
-test('a runtime whose tool check found commands waiting for their online item says so after the extension line', async ({ page }) => {
-  const errors = await open(page)
-  await page.getByTestId('known-runtimes').getByTestId('runtime-build-box').getByRole('link').click()
-  const detail = page.getByTestId('runtime-page')
-  await expect(detail.getByTestId('runtime-ext')).toHaveText('Extension tools: complete · waiting for download: chromium, page-render')
-  await expect(detail.getByTestId('runtime-ext')).toHaveClass(/text-mute/)
-  expect(errors).toEqual([])
 })

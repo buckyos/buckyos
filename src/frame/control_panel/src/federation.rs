@@ -52,6 +52,9 @@ pub(crate) struct PendingDidLogin {
     target: ResolvedSsoAuthTarget,
     created_at: u64,
     invitation: Option<(String,String)>,
+    /// A login begun on a Workspace's page: its target and id. A DID without an account here signs in through the
+    /// Workspace when one of its groups names it (组里的 DID 直接登录 §3).
+    workspace: Option<(ResolvedSsoAuthTarget, String)>,
     outbound: Option<String>,
     browser: String,
 }
@@ -109,6 +112,17 @@ impl ZoneDirectory for NameServiceDirectory {
     }
 }
 
+/// The host and Workspace id of a Workspace's own origin (`aiws-<code>.<zone>` → `ws_<code>`).
+fn workspace_of(target: &ResolvedSsoAuthTarget) -> Option<(String, String)> {
+    if !matches!(&target.auth_target, AuthTarget::System { service_id } if service_id.as_str() == buckyos_api::AIWORKSPACE_UNIQUE_ID) {
+        return None;
+    }
+    let host = url::Url::parse(&target.canonical_origin).ok()?.host_str()?.to_ascii_lowercase();
+    let code = host.split('.').next()?.strip_prefix("aiws-")?;
+    (!code.is_empty() && code.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .then(|| (host.clone(), format!("ws_{code}")))
+}
+
 fn code_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
@@ -144,7 +158,7 @@ fn plan_did_login(
         nonce,
         redirect_uri,
         target,
-        created_at: now, invitation: None, outbound: None, browser: random_token(32),
+        created_at: now, invitation: None, workspace: None, outbound: None, browser: random_token(32),
     };
     Ok((state, pending, url.to_string()))
 }
@@ -374,6 +388,8 @@ enum FederationResult {
 struct DidBeginParams {
     purpose: Option<String>,
     invite_id: Option<String>,
+    /// With purpose `workspace`: the Workspace page the visitor came from.
+    workspace_url: Option<String>,
     did: String,
     redirect_url: String,
 }
@@ -521,6 +537,22 @@ impl ControlPanelServer {
             {
                 pending.invitation = Some(("user_invite".into(), id.into()));
                 (pending.target.auth_target.clone(), zone_host.clone())
+            }
+            (Some("workspace"), None) => {
+                let page = params.workspace_url.as_deref().ok_or_else(|| {
+                    RPCErrors::ParseRequestError("workspace_url required".into())
+                })?;
+                let resolved = Self::resolve_sso_auth_target(
+                    page,
+                    &zone_host,
+                    !runtime.force_https,
+                    runtime.node_gateway_port,
+                )?;
+                let (host, workspace_id) = workspace_of(&resolved).ok_or_else(|| {
+                    RPCErrors::ParseRequestError("workspace_url is not a Workspace page".into())
+                })?;
+                pending.workspace = Some((resolved.clone(), workspace_id));
+                (resolved.auth_target, host)
             }
             (None | Some("login"), None) => (pending.target.auth_target.clone(), zone_host.clone()),
             _ => {
@@ -681,6 +713,7 @@ impl ControlPanelServer {
         let result = verify_hub
             .login_by_remote_verify_hub(LoginByRemoteVerifyHubRequest {
                 proof_only: pending.invitation.is_some(),
+                proof_if_unknown: pending.workspace.is_some(),
                 did: pending.did.clone(),
                 code,
                 code_verifier: pending.code_verifier.clone(),
@@ -695,6 +728,23 @@ impl ControlPanelServer {
                 user_id,
                 profile,
             }) => {
+                if pending.invitation.is_none() {
+                    let Some((workspace, workspace_id)) = pending.workspace.as_ref() else {
+                        return fail("authorization_unavailable");
+                    };
+                    if did != pending.did || conflicting_subject(&Self::sso_cookie_subjects(&req), &did) {
+                        return fail(IDENTITY_CONFLICT);
+                    }
+                    self.remember_external_profile(&did, profile);
+                    return match self.workspace_member_login(workspace, workspace_id, did).await {
+                        Ok(Some(url)) => Self::did_redirect(&url, Vec::new()),
+                        Ok(None) => fail(DenyReason::ResourceGrantMissing.as_str()),
+                        Err(error) => {
+                            warn!("Workspace DID login of {} failed: {error}", pending.did);
+                            fail(DenyReason::AuthorizationUnavailable.as_str())
+                        }
+                    };
+                }
                 let Some((purpose, id)) = pending.invitation.as_ref() else {
                     return fail("authorization_unavailable");
                 };
@@ -765,6 +815,40 @@ impl ControlPanelServer {
             &token_pair.refresh_token,
         )?;
         Self::did_redirect(&pending.target.canonical_redirect_url, cookies)
+    }
+
+    /// A proven DID without an account here, on a Workspace's page (组里的 DID 直接登录 §3): the Workspace issues
+    /// (or finds) the directed invitation of a group naming the DID, which is accepted at once. The one-time callback
+    /// on the Workspace's host that signs the visitor in there; `None` when no group names the DID.
+    async fn workspace_member_login(
+        &self,
+        workspace: &ResolvedSsoAuthTarget,
+        workspace_id: &str,
+        did: String,
+    ) -> Result<Option<String>, RPCErrors> {
+        let reply = get_buckyos_api_runtime()?
+            .get_zone_service_krpc_client(buckyos_api::AIWORKSPACE_UNIQUE_ID)
+            .await?
+            .call("share.member_invite", json!({"workspace_id": workspace_id, "did": did}))
+            .await?;
+        if reply["ok"] != true {
+            if reply["reason"] == "not_member" {
+                return Ok(None);
+            }
+            return Err(RPCErrors::ReasonError(format!("member invitation refused: {}", reply["error"])));
+        }
+        let id = reply["invite_id"]
+            .as_str()
+            .ok_or_else(|| RPCErrors::ReasonError("member invitation without an id".into()))?;
+        let share = crate::resource_share::load_share(&ZoneKv::connect().await?, id).await?;
+        if share.target != workspace.auth_target
+            || !matches!(&share.audience, buckyos_api::ShareAudience::Directed { did: recipient } if recipient == &did)
+        {
+            return Err(AccessDenial::new(DenyReason::EntryUnavailable).into_rpc_error());
+        }
+        self.accept_and_issue_share(&share, did, buckyos_api::AuthMethod::DidFederation, None, None, None)
+            .await
+            .map(Some)
     }
 
     /// Runs every canonical-side check; a refusal the page shows is `Ok(Err)`.

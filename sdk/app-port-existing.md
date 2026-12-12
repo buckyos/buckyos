@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-port-existing.md blob: 2a463767c500b24332f6888b86d4d719ea451ea6 -->
+<!-- source: sdk/zh_CN/app-port-existing.md blob: 21798a029517ae056c1cfbf0b63bd1d06a03baad -->
 # Porting an existing app
 
 Many self-hosted server programs are already published as Docker images. Bringing such a program into BuckyOS does not require rewriting it: write the app metadata, which says which port the program listens on and where its data goes, then pack the image into a PIKG package. This article is for developers who have a ready-made server program and want it to run in a Zone. It covers the decisions and changes porting involves: package configuration, ports and entries, data directories and persistence, environment variables, Zone unified login, and packing, installing and upgrading. Before you start, prepare a Zone and the `buckyos` CLI as described in [Setting up the development environment](dev-environment.md).
@@ -114,7 +114,7 @@ The keys in `service_config_tips` that matter for porting:
 | --- | --- |
 | `service_endpoints` | Service entries: protocol, port in the container, how they are exposed |
 | `local_cache_mount_points` | Cache directories that must be writable but can be lost |
-| `data_mount_points`, `external_mount_points` | Zone directories to mount into the container, confirmed by the user at installation |
+| `data_mount_points`, `external_mount_points` | Zone folders to mount into the container, chosen by the user at installation |
 | `buckets`, `storage_quota_mib` | App buckets (namespaces where an app stores objects) and their space limit |
 | `container_param` | Parameters appended for the container runtime |
 
@@ -152,7 +152,9 @@ mkdir -p "$BUCKYOS_DATA_DIR"
 exec /usr/local/bin/myserver --data-dir "$BUCKYOS_DATA_DIR" --listen 0.0.0.0:8080
 ```
 
-The read-write mounted directories themselves are made writable by everyone, so a program that the image runs as a non-root user can still write to them.
+The read-write mounted directories in the table above are themselves made writable by everyone, so a program that the image runs as a non-root user can still write to them.
+
+When the node has SELinux enabled (for example in the Enforcing mode that Fedora and RHEL use by default), a container can write only to files labeled `container_file_t`. Each time Docker starts the container, it gives the read-write host directories in the table above this label (mount option `z`; several containers can share the same directory), so files restored from a backup or moved in from elsewhere are also relabeled at the next start. Read-only mounts keep their labels.
 
 Declare a cache directory like this; the value `null` means there is no extra description:
 
@@ -162,21 +164,21 @@ Declare a cache directory like this; the value `null` means there is no extra de
 
 At uninstall, `app uninstall --data retain` keeps the app data, and `--data delete` deletes the directory behind `$BUCKYOS_DATA_DIR` and the temporary directory.
 
-### Mounting existing directories of the Zone
+### Mounting existing folders of the Zone
 
-`data_mount_points` and `external_mount_points` mount existing directories of the Zone (such as the user's photo library) into the container. `app.json` declares only the path in the container:
+`data_mount_points` and `external_mount_points` mount existing folders of the Zone (such as the user's photo library) into the container. The two fields are handled the same way; they differ only in the default access offered by the installation screen on the desktop: when the declaration does not give `access`, the first is read-write and the second read-only. `app.json` declares only the path in the container. It is a Linux path: it starts with `/` and cannot contain `.`, `..`, `\` or `:`. Write it this way also when the node runs Windows or macOS:
 
 ```json
 "data_mount_points": { "/mnt/photos": null }
 ```
 
-Declaring a mount point does not mean it is mounted. Whether to mount it, and which directory, is decided at installation by the install parameters; if nothing is specified, nothing is mounted. When installing with the CLI, write the choice into a JSON file:
+Declaring a mount point does not mean it is mounted. Whether to mount it, and which folder, is decided at installation; if nothing is specified, nothing is mounted. When installing on the desktop, the installation screen gives a switch for each declared path; turning it on asks the user to pick a Zone folder. When installing with the CLI, write the choice into a JSON file:
 
 ```json
 {
   "install_params": {
     "data_mount_points": {
-      "/mnt/photos": { "target_path": "data/home/devtest/photos", "access": "read_only" }
+      "/mnt/photos": { "target_path": "cyfs:///home/devtest/photos", "access": "read_only" }
     }
   }
 }
@@ -190,9 +192,12 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 ```
 
 - The container path in the install parameters must be declared in `app.json`; otherwise the plan's `config` is `NOT_READY`, with the message `unknown mount point`.
-- `target_path` is a path relative to `$BUCKYOS_ROOT`. A leading `/` is removed, so `/etc` actually points to `$BUCKYOS_ROOT/etc`. If the path contains `..`, the container cannot start. If the directory does not exist, it is created.
+- `target_path` is the address of a Zone folder, written `cyfs:///<path>`, where `<path>` is the folder's path in the Zone's file system: the `photos` folder in devtest's home is `/home/devtest/photos`. It is not a disk path on the node, so it is the same whatever the node's operating system; for the same reason it can point only to files of this Zone, not to system directories such as `$BUCKYOS_ROOT/etc` or to another Zone. If it is written wrongly, the plan's `config` is `NOT_READY`.
+- If the folder does not exist, it is created when the container starts; for a read-write mount, the new folder is made writable by everyone. The permissions of an existing folder are not changed: for a program that the image runs as a non-root user to write to it, the folder must already allow that.
+- If the folder is on a disk or network share mounted in Files, the container mounts that disk or share; while it is offline the container cannot start, and the error message says that the folder is not available now.
+- When the node has SELinux enabled, read-write folders are labeled `container_file_t` like the directories in the table above, and read-only ones are not changed. When a folder is not actually under `$BUCKYOS_ROOT/data` (for example, it is on a disk mounted in Files), its label is managed by the user and is not changed. Whether the container can write to it then depends on its existing label; if that is not `container_file_t`, node-daemon logs a warning naming the mount when it starts the container.
 - `access` is required, and is either `read_only` or `read_write`.
-- Upgrades reuse the previous install parameters, so the mounts stay the same. At uninstall, these directories are not deleted, whichever `--data` option is chosen.
+- Upgrades reuse the previous install parameters, so the mounts stay the same. At uninstall, these folders are not deleted, whichever `--data` option is chosen.
 
 ## Environment variables
 

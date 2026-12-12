@@ -2,7 +2,6 @@
 name: ui_core
 description: Commands of a conversation (UI session) — media understanding, work sessions and goals it started, memory, notifications, skills, subscriptions, tasks, a topic the owner wants followed as a paper.
 requires: an OpenDAN UI session (agent-session, llm_understand_media on PATH)
-baseline: standard
 scope: ui
 ---
 #### Files, media and objects

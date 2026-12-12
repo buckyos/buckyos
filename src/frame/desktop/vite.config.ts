@@ -5,6 +5,17 @@ import { join, relative, resolve, sep } from 'node:path'
 import { build, defineConfig, runnerImport, searchForWorkspaceRoot, type Plugin, type Rolldown } from 'vite'
 import react from '@vitejs/plugin-react'
 
+function jumpAssets(): Plugin {
+  return {
+    name: 'zone-jump',
+    generateBundle() {
+      for (const name of ['index.html', 'jump-page.js', 'jump-core.js', 'invoke.js', 'qr.js', 'jump.css', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
+        this.emitFile({ type: 'asset', fileName: 'jump/' + name, source: readFileSync(resolve(import.meta.dirname, '../jump', name)) })
+      }
+    },
+  }
+}
+
 // Desktop service worker (application resources for a cold start without the network): after the
 // bundle is written, list every built file and generate `sw.js` next to index.html from
 // src/service-worker/sw.template.js. The version is a hash of all file contents, so any change of
@@ -25,7 +36,7 @@ function desktopServiceWorker(): Plugin {
         }
       }
       try { walk(outDir) } catch { return } // the build failed before writing anything
-      const precache = files.filter((file) => file !== 'sw.js' && !file.endsWith('.map') && !file.startsWith(PDFJS_PREFIX) && !file.startsWith(PRINT_PREFIX) && !file.startsWith('open-source/') && !file.startsWith('system-apps')).sort()
+      const precache = files.filter((file) => file !== 'sw.js' && !file.endsWith('.map') && !file.startsWith(PDFJS_PREFIX) && !file.startsWith(PRINT_PREFIX) && !file.startsWith('open-source/') && !file.startsWith('jump/') && !file.startsWith('system-apps')).sort()
       if (!precache.includes('index.html')) return
       const hash = createHash('sha256')
       for (const file of precache) hash.update(file).update('\0').update(readFileSync(join(outDir, file)))
@@ -304,7 +315,7 @@ export default defineConfig(() => {
     : {}
   return {
     base: '/',
-    plugins: [react(), systemApps(), pdfjsAssets(), aiwsHostPages(), aiwsProgramRunner(), aiwsPrintRenderer(), desktopServiceWorker()],
+    plugins: [react(), jumpAssets(), systemApps(), pdfjsAssets(), aiwsHostPages(), aiwsProgramRunner(), aiwsPrintRenderer(), desktopServiceWorker()],
     // two pages of one build: the Desktop (index.html) and a Workspace's own page (aiws.html), sharing their chunks
     build: { rollupOptions: { input: { index: resolve(import.meta.dirname, 'index.html'), aiws: resolve(import.meta.dirname, 'aiws.html') } } },
     // The Replica Worker (src/app/aiworkspace/offline/replica.worker.ts) is a module worker.
@@ -320,7 +331,7 @@ export default defineConfig(() => {
       alias: ALIASES,
     },
     server: {
-      fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(import.meta.dirname, '../../apps/shared'), resolve(import.meta.dirname, '../../tools/buckyos-agent/site-sources'), DRAWIO_DIR, PDF_DIR, TABLE_DIR, OFFICE_DIR, CONTROLS_DIR, PRINT_DIR] },
+      fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(import.meta.dirname, '../jump'), resolve(import.meta.dirname, '../../apps/shared'), resolve(import.meta.dirname, '../../tools/buckyos-agent/site-sources'), DRAWIO_DIR, PDF_DIR, TABLE_DIR, OFFICE_DIR, CONTROLS_DIR, PRINT_DIR] },
       host: '0.0.0.0',
       port: 5174,
       proxy: {

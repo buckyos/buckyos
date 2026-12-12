@@ -1,0 +1,31 @@
+/* The scene template wizard (ui/shell/sceneWizard.tsx): steps of fields, people, dates and places. */
+.aiws-scene-head { display: flex; flex-direction: column; gap: 2px; }
+.aiws-scene-head > b { font-size: 15px; font-weight: 600; }
+.aiws-scene-dots { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.aiws-scene-dots > li { flex: 1; height: 3px; border-radius: 2px; background: var(--cp-border); }
+.aiws-scene-dots > li.is-done { background: color-mix(in srgb, var(--cp-accent) 45%, var(--cp-border)); }
+.aiws-scene-dots > li.is-active { background: var(--cp-accent); }
+.aiws-scene-field { min-width: 0; }
+.aiws-scene-field > legend, .aiws-scene-label { font-weight: 500; }
+.aiws-scene-required { color: var(--cp-muted); }
+.aiws-scene-field.is-invalid > input, .aiws-scene-field.is-invalid > select, .aiws-scene-field.is-invalid > textarea { border-color: var(--cp-danger); }
+.aiws-scene-problem { color: var(--cp-danger); font-size: 12px; }
+.aiws-scene-row { display: flex; gap: 8px; align-items: flex-end; }
+.aiws-scene-row > .aiws-field, .aiws-scene-row > input { flex: 1; min-width: 0; }
+.aiws-scene-item { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--cp-border); border-radius: 10px; }
+.aiws-root .aiws-scene-item > .aiws-scene-remove, .aiws-root .aiws-scene-add { align-self: flex-start; }
+.aiws-scene-people { display: flex; flex-direction: column; gap: 6px; }
+.aiws-scene-chosen { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.aiws-scene-chosen > li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--cp-border); border-radius: 10px; }
+.aiws-scene-person { display: flex; flex-direction: column; min-width: 0; }
+.aiws-scene-person > .aiws-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.aiws-scene-suggestions { display: flex; flex-direction: column; border: 1px solid var(--cp-border); border-radius: 10px; overflow: hidden; }
+.aiws-root .aiws-scene-suggestions > button { justify-content: flex-start; text-align: left; border: none; border-radius: 0; padding: 8px 10px; }
+.aiws-scene-actions { justify-content: space-between; }
+.aiws-template-schema-filter { display: flex; align-items: center; gap: 8px; }
+/* a phone: one column, fingers' sizes, the actions at the bottom of the sheet */
+.aiws-scene.is-phone .aiws-scene-row { flex-direction: column; align-items: stretch; }
+.aiws-scene.is-phone input, .aiws-scene.is-phone select, .aiws-scene.is-phone textarea { min-height: 40px; font-size: 16px; }
+.aiws-scene.is-phone .aiws-scene-actions { position: sticky; bottom: -20px; padding: 8px 0 12px; background: var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-scene.is-phone .aiws-scene-actions > button { flex: 1; min-height: 44px; }
+.aiws-root .aiws-scene.is-phone .aiws-scene-chosen > li > button, .aiws-root .aiws-scene.is-phone .aiws-scene-suggestions > button { min-height: 44px; }

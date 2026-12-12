@@ -143,7 +143,7 @@ impl SessionToolManager {
         };
         if let Some(earlier) = self.run.sub_call() {
             return refuse(format!(
-                "sub context `{}` is already called in this run: stop acting (reply without actions or tool calls) to let it run; its result comes back to you as input",
+                "sub context `{}` is already called in this batch: one sub context per batch; it runs right after the batch, call again after its result if you need another",
                 earlier.behavior
             ));
         }
@@ -456,7 +456,7 @@ impl AgentTool for BehaviorTool {
                 ToolSpec {
                     name: TOOL_CALL_BEHAVIOR.into(),
                     description: format!(
-                        "Run a sub task in a sub context. The call registers it; the sub context starts when you stop acting (reply without tool calls) and its result comes back to you as input (`<process_result call_id=…>`). State the goal and the expected output in `task`. Available behaviors: {list}."
+                        "Run a sub task in a sub context. It starts right after this call's batch, and its result is the result of this call (in the behavior loop it comes back as input, `<process_result call_id=…>`). State the goal and the expected output in `task`. Available behaviors: {list}."
                     ),
                     args_schema: json!({
                         "type": "object",
@@ -538,9 +538,9 @@ impl AgentTool for BehaviorTool {
             AgentToolResult::from_details(json!({ "behavior": behavior, "task": task }))
                 .with_tool(&tool_name)
                 .with_status(AgentToolStatus::Success)
-                .with_result(format!("sub context `{behavior}` registered"))
+                .with_result(format!("sub context `{behavior}` runs this call"))
                 .with_output(format!(
-                    "Sub context `{behavior}` is registered. It starts when this context stops acting (reply without actions or tool calls); its result comes back to you as input (`<process_result>`)."
+                    "This call runs as sub context `{behavior}`, from here on; its instructions follow."
                 )),
         )
     }

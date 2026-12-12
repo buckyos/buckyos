@@ -340,19 +340,24 @@ async fn uncompressed_chat_keeps_fork_results_without_the_child_transcript() {
     let sd = env.create_work(spec).await;
     let llm = ScriptedLlm::new(|req, n| match n {
         0 => tool_call("fork-call", "call_behavior", json!({"behavior": "research", "task": "find the answer"})),
-        // The call is registered; the branch starts once the caller stops acting.
-        1 => text(r#"{"reply":"looking into it","topic":null,"artifacts":[]}"#),
-        2 => shell("child-call", "echo CHILD-ONLY-TRANSCRIPT"),
-        3 => text(r#"{"reply":"child result","topic":null,"artifacts":[]}"#),
-        4 | 5 => {
+        // The branch starts right after the call's batch: the caller does
+        // not write a reply nobody gets.
+        1 => shell("child-call", "echo CHILD-ONLY-TRANSCRIPT"),
+        2 => text(r#"{"reply":"child result","topic":null,"artifacts":[]}"#),
+        3 | 4 => {
             let all = render(&req.messages);
             assert!(!all.contains("<history_summary>"), "{all}");
             assert!(!all.contains("CHILD-ONLY-TRANSCRIPT"), "{all}");
             assert!(has_tool_result(req, "child-call").is_none());
-            assert!(has_tool_result(req, "fork-call").unwrap().contains("registered"));
-            // The branch result comes back as the caller's input, naming the call.
-            assert!(all.contains("<process_result") && all.contains("call_id=\"fork-call\""), "{all}");
-            assert!(all.contains("child result"), "{all}");
+            // The branch result is the call's (tool-triggered sub call TODO
+            // V1; V3 for the next Turn).
+            assert!(has_tool_result(req, "fork-call").unwrap().contains("child result"));
+            for gone in ["runs as sub context", "<process_result", "<context_switch", "[outcome"] {
+                assert!(!all.contains(gone), "{gone}:\n{all}");
+            }
+            if n == 3 {
+                assert_eq!(req.messages.last().unwrap().role, AiRole::Tool, "{all}");
+            }
             let uses: Vec<_> = req.messages.iter().filter(|m| {
                 m.role == AiRole::Assistant
                     && m.tool_calls().iter().any(|call| call.call_id == "fork-call")
@@ -372,7 +377,7 @@ async fn uncompressed_chat_keeps_fork_results_without_the_child_transcript() {
         let result = drive(&sd, &env.deps(llm.clone()), StopWhen::TurnClosed).await;
         assert!(matches!(result, DriveResult::TurnClosed { status: TurnStatus::Completed, .. }), "{result:?}");
     }
-    assert_eq!(llm.count(), 6);
+    assert_eq!(llm.count(), 5);
     assert!(sd.summary_opt().unwrap().is_none());
     assert!(read_worklog(&sd).iter().any(|e| {
         matches!(&e.body, WorklogBody::ActionResult { call_id, .. } if call_id == "child-call")
@@ -419,6 +424,16 @@ async fn structured_reply_repair_delivers_only_the_answer() {
             assert!(last_user_text(req).contains("Your reply does not meet the required format"));
             text(r#"{"reply":"你好","topic":{"title":"问候","tags":["chat"]},"artifacts":[]}"#)
         }
+        2 => {
+            // The next Turn: the rejected reply and its correction are left
+            // out (tool-triggered sub call TODO V7).
+            let all = render(&req.messages);
+            for gone in ["plain answer", "does not meet the required format"] {
+                assert!(!all.contains(gone), "{gone}:\n{all}");
+            }
+            assert!(all.contains("你好"), "{all}");
+            text(r#"{"reply":"再见","topic":null,"artifacts":[]}"#)
+        }
         _ => panic!("unexpected inference"),
     });
     let sink = Arc::new(ReplySink::default());
@@ -433,6 +448,13 @@ async fn structured_reply_repair_delivers_only_the_answer() {
     assert_eq!(state.topic.title, "问候");
     assert_eq!(state.topic.tags, ["chat"]);
     assert_eq!(sink.replies.lock().unwrap()[0].answer.as_deref(), Some("你好"));
+    post_blocking(&env.queue_dir, &queue_of(&sd), msg("bye"));
+    let result = drive(&sd, &deps, StopWhen::TurnClosed).await;
+    assert!(matches!(result, DriveResult::TurnClosed { status: TurnStatus::Completed, .. }), "{result:?}");
+    assert_eq!(llm.count(), 3);
+    // The worklog keeps all of it.
+    let k = read_worklog(&sd);
+    assert!(k.iter().any(|e| matches!(&e.body, WorklogBody::AssistantMessage { assistant, .. } if assistant == "plain answer")));
 }
 
 #[tokio::test]
@@ -568,6 +590,56 @@ async fn a_rejected_reply_may_switch_to_the_compatible_mode() {
     }
     assert_eq!(llm.count(), 10);
     assert!(sd.state().unwrap().outbox.iter().all(|o| !o.msg.content.content.contains("visible text")));
+}
+
+/// A sub call and the reply in one batch (compatible mode): the accepted
+/// reply ends the Turn, the sub context never starts, and its call says it
+/// has no result (tool-triggered sub call TODO §2.2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_in_the_batch_of_a_sub_call_ends_the_turn() {
+    let env = Env::new();
+    let mut spec = ui_spec_waiting(1500);
+    spec.prompt.llm_context["tools"]["tools"] =
+        json!([{ "groupname": "bash_core" }, { "name": "submit_reply" }, { "name": "call_behavior" }]);
+    spec.extensions.insert("opendan".into(), json!({"behaviors": {"research": {"mode": "fork"}}}));
+    let sd = env.create_work(spec).await;
+    let queue = env.queue_dir.clone();
+    let llm = ScriptedLlm::new(move |req, n| match n {
+        0 => set_mode(&queue, "m1", "compat"),
+        1 => {
+            let call = |id: &str, name: &str, args: serde_json::Value| {
+                AiContent::tool_use(id, name, args.as_object().unwrap().clone().into_iter().collect())
+            };
+            buckyos_api::AiResponse::new(buckyos_api::AiMessage::new(
+                AiRole::Assistant,
+                vec![
+                    call("f1", "call_behavior", json!({"behavior": "research", "task": "dig"})),
+                    call("r1", "submit_reply", json!({"reply": "answered"})),
+                ],
+            ))
+        }
+        2 => {
+            let r = has_tool_result(req, "f1").unwrap();
+            assert!(r.contains("without returning"), "{r}");
+            text("second")
+        }
+        _ => panic!("unexpected inference {n}: {}", last_user_text(req)),
+    });
+    let sink = Arc::new(ReplySink::default());
+    let mut deps = env
+        .deps(llm.clone())
+        .with_session_cli(PathBuf::from(env!("CARGO_BIN_EXE_xagent")));
+    deps.outbound = Some(sink.clone());
+    for (input, expected) in [("hello", "answered"), ("again", "second")] {
+        post_blocking(&env.queue_dir, &queue_of(&sd), msg(input));
+        let result = drive(&sd, &deps, StopWhen::TurnClosed).await;
+        assert!(matches!(result, DriveResult::TurnClosed { status: TurnStatus::Completed, .. }), "{result:?}");
+        assert_eq!(sink.replies.lock().unwrap().last().unwrap().answer.as_deref(), Some(expected));
+        let st = sd.state().unwrap();
+        assert!(st.process_stack.is_empty() && st.process_result.is_none(), "{st:?}");
+    }
+    assert_eq!(llm.count(), 3);
+    assert!(!read_worklog(&sd).iter().any(|e| matches!(&e.body, WorklogBody::Outcome { kind, .. } if kind == "suspended")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

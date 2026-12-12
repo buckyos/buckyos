@@ -137,9 +137,6 @@ pub struct TodoAttempt {
     pub runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
-    /// The declared baseline of that runtime (`standard | extended`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline: Option<String>,
     /// The behavior its sub session started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<String>,
@@ -433,9 +430,6 @@ impl TodoRecord {
         if let Some(r) = a.and_then(|a| a.runtime_id.as_deref()).or(self.runtime_id.as_deref()) {
             attrs.push_str(&format!(" runtime=\"{}\"", crate::escape_xml_attr(r)));
         }
-        if let Some(b) = a.and_then(|a| a.baseline.as_deref()) {
-            attrs.push_str(&format!(" baseline=\"{}\"", crate::escape_xml_attr(b)));
-        }
         if let Some(w) = a.and_then(|a| a.workspace_id.as_deref()).or(self.workspace.as_deref()) {
             attrs.push_str(&format!(" workspace=\"{}\"", crate::escape_xml_attr(w)));
         }
@@ -551,7 +545,6 @@ pub struct UpdateOutcome {
 pub struct AttemptTarget {
     pub runtime_id: Option<String>,
     pub workspace_id: Option<String>,
-    pub baseline: Option<String>,
     pub behavior: Option<String>,
 }
 
@@ -867,7 +860,6 @@ impl TodoList {
             dispatch: Some(DispatchState::Dispatching),
             runtime_id: t.runtime_id.clone(),
             workspace_id: t.workspace.clone().filter(|w| w.starts_with("ws-")),
-            baseline: None,
             behavior: None,
             status: TodoStatus::Running,
             started_at_ms: now_ms,
@@ -907,9 +899,6 @@ impl TodoList {
         }
         if target.workspace_id.is_some() {
             a.workspace_id = target.workspace_id;
-        }
-        if target.baseline.is_some() {
-            a.baseline = target.baseline;
         }
         if target.behavior.is_some() {
             a.behavior = target.behavior.clone();

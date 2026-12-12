@@ -45,10 +45,10 @@ pub struct RuntimeConfig {
     pub remote_node: Option<RemoteNodeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<computer::NativeComputerConfig>,
-    /// The environment baseline its registrar declares; carried into
-    /// `RuntimeInfo.baseline` for prompts, never probed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline: Option<RuntimeBaseline>,
+    /// Written by sessions of earlier releases into the configuration a Run
+    /// keeps (read again on resume); ignored.
+    #[serde(default, skip_serializing)]
+    pub baseline: Option<buckyos_api::RuntimeBaseline>,
     /// How long a tool call waits for the task its work became before it
     /// returns "still running, task X" (default 25 s, at most 30 min). A
     /// budget at least the `shell` timeout makes `shell` wait for its
@@ -56,8 +56,6 @@ pub struct RuntimeConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_wait_ms: Option<u64>,
 }
-
-pub use buckyos_api::RuntimeBaseline;
 
 /// Target of a `remote_node` runtime: the Node Executor of `node_did`, logged
 /// in under `profile_id`. Endpoint and credentials come from the host.
@@ -262,9 +260,6 @@ impl RuntimeConfig {
         if other.computer.is_some() {
             self.computer = other.computer.clone();
         }
-        if other.baseline.is_some() {
-            self.baseline = other.baseline;
-        }
         if other.task_wait_ms.is_some() {
             self.task_wait_ms = other.task_wait_ms;
         }
@@ -350,14 +345,11 @@ pub struct RuntimeInfo {
     /// syntax commands are written in.
     #[serde(default)]
     pub shell_kind: String,
-    /// The declared baseline (`standard` / `extended`), empty when undeclared.
-    #[serde(default)]
-    pub baseline: String,
 }
 
 impl RuntimeInfo {
-    /// Fill the fields derived from the probe and the configuration.
-    pub fn with_declared(mut self, baseline: Option<RuntimeBaseline>) -> Self {
+    /// Fill the fields derived from the probe.
+    pub fn with_derived(mut self) -> Self {
         self.platform = match self.os.to_ascii_lowercase().as_str() {
             "darwin" | "macos" => "macos".into(),
             os => os.into(),
@@ -370,7 +362,6 @@ impl RuntimeInfo {
             .trim_end_matches(".exe")
             .trim_end_matches(".EXE")
             .to_ascii_lowercase();
-        self.baseline = baseline.map(|b| b.as_str().to_string()).unwrap_or_default();
         self
     }
 
@@ -725,7 +716,7 @@ impl Runtime {
                     )
                 };
                 let id = derive_runtime_id(config.id.as_deref(), &kind, &target);
-                let mut info = info.with_declared(config.baseline);
+                let mut info = info.with_derived();
                 info.id = id.clone();
                 info.kind = kind.clone();
                 info.target = target.clone();

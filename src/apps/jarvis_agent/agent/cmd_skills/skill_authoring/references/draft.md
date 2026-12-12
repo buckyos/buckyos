@@ -29,7 +29,7 @@ Put `draft.json` beside the kind directories under `$OPENDAN_AGENT_ROOT/skills_d
 }
 ```
 
-Use `work`, `plan` or `goal` for each `split[].kind`. A replacement keeps the installed skill's name and explains why in `notes`. Write concrete effects in `risk`, which the owner reads before installing. Verify the source digest and read every output file.
+Use `work`, `plan` or `goal` for each `split[].kind`. `imported_from.runtime_id`/`platform` and `verified` only record where you checked the commands; they do not tie the skill to that platform (front matter `platforms` does, and only when the skill truly works there alone). A replacement keeps the installed skill's name and explains why in `notes`. Write concrete effects in `risk`, which the owner reads before installing. Verify the source digest and read every output file.
 
 ```sh
 mkdir -p "$OPENDAN_AGENT_ROOT/skills_drafts/<slug>/cmd_skills/<name>"

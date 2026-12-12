@@ -273,9 +273,6 @@ export interface AgentSettings {
 
 export type ComputerAccess = 'none' | 'observe' | 'control'
 
-/** What a runtime is declared to provide: decides which cmd_skills its sessions take. */
-export type RuntimeBaseline = 'standard' | 'extended'
-
 /** Which Agent uses a runtime; what the runtime allows is the runtime's own configuration. */
 export interface AgentRuntimeSetting {
   enabled: boolean
@@ -294,7 +291,6 @@ export interface AgentRuntimeInfo {
   computer: ComputerAccess
   workdir_roots?: string[]
   read_only?: boolean
-  baseline: RuntimeBaseline
   expires_at_ms?: number | null
   /** A node that executes as a chosen OS account. */
   run_as?: boolean
@@ -1051,13 +1047,11 @@ export const setNodeOwnerAgents = async (input: {
   enabled?: boolean
   workdirRoots?: string[]
   computer?: ComputerAccess
-  baseline?: RuntimeBaseline | null
 }): Promise<{ data: { runtime: AgentRuntimeInfo | null } | null; error: unknown }> => {
   const params: Record<string, unknown> = { node_id: input.nodeId }
   if (input.enabled !== undefined) params.enabled = input.enabled
   if (input.workdirRoots !== undefined) params.workdir_roots = input.workdirRoots
   if (input.computer !== undefined) params.computer = input.computer
-  if (input.baseline !== undefined) params.baseline = input.baseline
   return callControlPanel<{ runtime: AgentRuntimeInfo | null }>('node.owner_agents_set', params)
 }
 
@@ -1088,12 +1082,11 @@ export const createExecutorDevice = async (input: {
   name: string
   workdirRoots: string[]
   ops: string[]
-  baseline: RuntimeBaseline
   expiresAtMs: number | null
 }): Promise<{ data: ExecutorDeviceIssued | null; error: unknown }> =>
   callControlPanel<ExecutorDeviceIssued>('executor.device.create', {
     name: input.name,
-    profiles: { default: { workdir_roots: input.workdirRoots, ops: input.ops, env: {}, baseline: input.baseline } },
+    profiles: { default: { workdir_roots: input.workdirRoots, ops: input.ops, env: {} } },
     expires_at_ms: input.expiresAtMs,
   })
 

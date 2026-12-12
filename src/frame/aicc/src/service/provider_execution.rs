@@ -2202,7 +2202,9 @@ fn merge_continuation_usage(target: &mut buckyos_api::AiUsage, source: buckyos_a
 }
 
 fn health_failure_kind(error: &ProtocolError) -> HealthFailureKind {
-    if error.is_account_exhausted() {
+    if error.is_balance_exhausted() {
+        HealthFailureKind::BalanceExhausted
+    } else if error.is_account_exhausted() {
         HealthFailureKind::Permanent
     } else if error.is_model_unavailable() {
         HealthFailureKind::ModelUnavailable

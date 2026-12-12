@@ -1,25 +1,25 @@
 {
   "@schema": "buckyos.pikg.package-meta.v1",
-  "app_doc_id": "appdoc:3d0426b12614bbb9f58012483366ad0dd3f28e621ed93235bbc438cf3a5e3fbf",
+  "app_doc_id": "appdoc:cd90a1a4a1c76ddf272e774761a28a933f1209f9405a665ca4897aca0e744b16",
   "package_objects": {
-    "pkg:7f0cd7625c93ade7e0a321bec0e1088b7c99e590338d624be222711ab63c3bd5": {
+    "pkg:6144cc73f3b79bc3e2957dee1c614fc57b56c846264c8e799e9ba968ce9af5cc": {
       "name": "all.agent_skills.hello-skills.devtest.bns.did",
       "author": "did:bns:devtest",
       "owner": "did:bns:devtest",
-      "create_time": 1794290480,
-      "last_update_time": 1794290480,
-      "size": 998,
-      "content": "mix256:e607711f0e4574033e9241258d166a3a2aaa83d32fe73ff2478d4d58291a7f1039c9",
+      "create_time": 1796971278,
+      "last_update_time": 1796971278,
+      "size": 986,
+      "content": "mix256:da07ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67",
       "version": "0.1.0"
     }
   },
   "content_index": {
-    "sha256:711f0e4574033e9241258d166a3a2aaa83d32fe73ff2478d4d58291a7f1039c9": {
+    "sha256:ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67": {
       "sub_pkg_name": "agent_skills",
       "path": "agent_skills.tar.gz",
       "format": "tar.gz",
-      "size": 998,
-      "digest": "sha256:711f0e4574033e9241258d166a3a2aaa83d32fe73ff2478d4d58291a7f1039c9"
+      "size": 986,
+      "digest": "sha256:ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67"
     }
   }
 }

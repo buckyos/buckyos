@@ -543,6 +543,10 @@ pub struct LoginByRemoteVerifyHubRequest {
     /// Verify the assertion without creating any session family.
     #[serde(default)]
     pub proof_only: bool,
+    /// A DID with an account of this Zone is logged in as usual; one without is only proven
+    /// (`Verified`) instead of refused, for a resource the caller grants itself.
+    #[serde(default)]
+    pub proof_if_unknown: bool,
     pub target: AuthTarget,
 }
 

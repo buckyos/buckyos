@@ -2,6 +2,7 @@
 
 pub mod acl;
 pub mod backup_checklist;
+pub mod directory;
 pub mod docdb;
 pub mod entries;
 pub mod export;
@@ -14,6 +15,7 @@ pub mod pack;
 pub mod presence;
 pub mod print;
 pub mod reads;
+pub mod scene;
 pub mod schema;
 pub mod service;
 pub mod session;

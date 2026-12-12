@@ -159,10 +159,22 @@ pub enum CallTrigger {
     /// `process_result` in the caller's hand-over batch.
     Behavior,
     /// A tool call / behavior action (`call_behavior` or a behavior's named
-    /// function): the call returned at once, the session handed over when
-    /// the caller's run segment ended; the result returns as
-    /// `process_result` (naming `call_id`) in the caller's hand-over batch.
+    /// function): the call returned a placeholder at once, the session
+    /// handed over right after the call's batch. In a function call history
+    /// the result replaces that placeholder, as the result of the call;
+    /// otherwise it returns as `process_result` (naming `call_id`) in the
+    /// caller's hand-over batch.
     Tool { call_id: String, task_id: String },
+}
+
+impl ChildCall {
+    /// The tool call that asked for it (`None`: a `next_behavior` hand-over).
+    pub fn tool_call_id(&self) -> Option<&str> {
+        match &self.trigger {
+            CallTrigger::Tool { call_id, .. } => Some(call_id),
+            CallTrigger::Behavior => None,
+        }
+    }
 }
 
 /// The sub context a `Caller` frame waits for.
@@ -756,7 +768,9 @@ pub struct SessionState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
     /// A run a pause stopped inside its Turn goes on from its checkpoint
-    /// (set by `resume`, cleared when it runs again).
+    /// (set by `resume`, and by the return of a sub context whose result
+    /// became the result of the tool call that ran it; cleared when it runs
+    /// again).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_run: bool,
     /// UI sessions: how the final reply is given.

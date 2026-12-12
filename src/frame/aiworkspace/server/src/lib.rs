@@ -9,6 +9,7 @@ pub mod buckets;
 pub mod contacts;
 pub mod control;
 pub mod crop;
+pub mod directory;
 pub mod ext;
 pub mod media;
 pub mod mixer;
@@ -121,6 +122,8 @@ pub struct AppState {
     /// System Notify (`notices`).
     pub notifier: Arc<dyn notices::Notifier>,
     pub reminders: notices::Reminders,
+    /// Uploads under way through the directory control, and the file facts it read (目录控件 TODO §3.2), in memory.
+    pub directory: directory::DirState,
 }
 
 impl AppState {
@@ -171,7 +174,7 @@ impl AppState {
         Arc::new(AppState { svc, auth, contacts: Arc::new(contacts::RuntimeContacts), limits, wish: wish::WishRuntime::new(wish), shows: show::Shows::default(), heads, acls, ndm_gateway: std::sync::OnceLock::new(), library,
                             rooms: session::Rooms::default(), media: media::Media::default(), streams: stream::Streams::default(),
                             presence: presence::Presence::default(),
-                            notifier: Arc::new(notices::RuntimeNotifier), reminders: notices::Reminders::default() })
+                            notifier: Arc::new(notices::RuntimeNotifier), reminders: notices::Reminders::default(), directory: directory::DirState::default() })
     }
 
     pub fn with_ws<T>(&self, id: &str, f: impl FnOnce(&mut Workspace) -> WsResult<T>) -> WsResult<T> {
@@ -233,6 +236,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(&format!("{HTTP_PATH}/"), post(krpc))
         .layer(DefaultBodyLimit::max(krpc_limit))
         .route(&format!("{HTTP_PATH}/asset/{{workspace_id}}/{{object_id}}"), get(asset))
+        // the directory control (目录控件 TODO §3.2–§3.5): uploads, stills and files of a mounted folder through the Workspace
+        .route(&format!("{HTTP_PATH}/upload/{{ticket}}/{{*rest}}"), any(directory::upload_route))
+        .route(&format!("{HTTP_PATH}/repr/{{workspace_id}}/{{object_id}}"), get(directory::repr_route))
+        .route(&format!("{HTTP_PATH}/mount/{{workspace_id}}/{{entity_id}}/{{*name}}"), get(directory::mount_route))
         // presentation sessions (第四期规划): the channel and media by Range
         .route(&format!("{HTTP_PATH}/session/ws"), get(session::ws_route))
         .route(&format!("{HTTP_PATH}/stream/{{token}}"), get(stream::serve))
@@ -493,8 +500,22 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         wait_changes(&state, &params, caller.as_ref().expect("authenticated above")).await
     } else if method == "ws.issue_share" {
         share::issue(&state,&params,caller.as_ref().expect("authenticated above")).await
+    } else if method == "share.member_invite" {
+        share::member_invite(&state, &params, caller.as_ref().expect("authenticated above")).await
     } else if method == "ws.join_entry" {
         join_entry(&state, &params, caller.as_ref().expect("authenticated above")).await
+    } else if matches!(method.as_str(), "asset.begin_upload" | "asset.finish_upload" | "asset.rate" | "dir.list" | "dir.mount_remove" | "dir.mount_move" | "dir.mount_mkdir" | "dir.mount_put") {
+        let c = caller.as_ref().expect("authenticated above");
+        match method.as_str() {
+            "asset.begin_upload" => directory::begin_upload(&state, &params, c).await,
+            "asset.finish_upload" => directory::finish_upload(&state, &params, c).await,
+            "asset.rate" => directory::rate(&state, &params, c).await,
+            "dir.list" => directory::list(&state, &params, c).await,
+            "dir.mount_remove" => directory::mount_remove(&state, &params, c).await,
+            "dir.mount_move" => directory::mount_move(&state, &params, c).await,
+            "dir.mount_mkdir" => directory::mount_mkdir(&state, &params, c).await,
+            _ => directory::mount_put(&state, &params, c).await,
+        }
     } else if method == "asset.import_object" {
         import_asset_object(&state, &params, caller.as_ref().expect("authenticated above"), req["sys"][1].as_str().unwrap_or_default()).await
     } else if method == "ext.build" {
@@ -1179,36 +1200,38 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> WsResult<T> + Send + 's
     tokio::task::spawn_blocking(f).await.map_err(|e| WsError::io(e.to_string()))?
 }
 
+/// What the service serves of user content as it is: pictures, sound, video, PDF and plain text are passive; anything else
+/// (SVG, HTML, …) goes out as bytes to download, never as active content of the service origin.
+pub(crate) fn passive_type(media: &str) -> String {
+    let safe = matches!(media, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "application/pdf" | "text/plain")
+        || (media.starts_with("audio/") || media.starts_with("video/")) && !media.contains(['+', ';']);
+    if safe { media.to_string() } else { "application/octet-stream".to_string() }
+}
+
 /// `GET /kapi/aiworkspace/asset/<workspace_id>/<object_id>`: verified asset
-/// bytes, authorized through an entity that references the asset.
+/// bytes, authorized through an entity that references the asset; by `Range`, streamed (目录控件 TODO C4).
 async fn asset(State(state): State<Arc<AppState>>, Path((workspace_id, object_id)): Path<(String, String)>, headers: HeaderMap) -> Response {
     let caller = match bearer(&state, &headers, "asset", Some(&workspace_id)).await {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let (st, c) = (state.clone(), caller.clone());
+    let (st, c, o) = (state.clone(), caller.clone(), object_id.clone());
     let result = blocking(move || {
-        let caller = c;
-        st.with_ws(&workspace_id, |ws| {
-            if !ws.can_read_asset(&caller, &object_id)? {
+        let info = st.with_ws(&workspace_id, |ws| {
+            if !ws.can_read_asset(&c, &o)? {
                 return Err(WsError::not_found("asset not found"));
             }
-            let media = ws.asset_info(&object_id)?.map(|a| a.media_type).unwrap_or_else(|| "application/octet-stream".into());
-            use aiworkspace_core::materialize::ObjectSource;
-            Ok((media, ws.objects.get_file(&object_id)?))
+            ws.asset_info(&o)
+        })?;
+        Ok(match info {
+            Some(a) => (a.media_type, a.size),
+            // staged, not yet referenced: its uploader reads it back
+            None => ("application/octet-stream".to_string(), st.svc.objects.file_size(&o)?),
         })
     })
     .await;
     match result {
-        Ok((media, data)) => {
-            // user content is never served as active content from the service origin: pictures, sound and video are
-            // passive, SVG and HTML are not
-            let safe = matches!(media.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "application/pdf" | "text/plain")
-                || (media.starts_with("audio/") || media.starts_with("video/")) && !media.contains(['+', ';']);
-            let ctype = if safe { media } else { "application/octet-stream".to_string() };
-            ([(header::CONTENT_TYPE, ctype), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-              (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], data).into_response()
-        }
+        Ok((media, size)) => stream::ranged(&state, &object_id, passive_type(&media), size, &headers, "private, max-age=31536000, immutable").await,
         Err(e) => http_error(e, Some(&caller), "asset"),
     }
 }

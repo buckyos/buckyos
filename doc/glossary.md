@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/glossary.md blob: f7137bc762dc62d5a1b92adf55923283efb5e2d0 -->
+<!-- source: doc/zh_CN/glossary.md blob: 28c04098d0885ae8cf1d8ad73d6fea47ff3473ec -->
 # Glossary
 
 This table lists the terms that recur in the BuckyOS documentation and how they are written in the English and French documents. Translations follow this table; readers who come across an unfamiliar term can also look it up here.
@@ -113,6 +113,7 @@ Writing conventions:
 | guest | 访客 | invité | A visitor with no account in this Zone, who comes in by invitation or anonymously |
 | extension tools | 扩展工具 | outils d’extension | Tools on a node such as ffmpeg, pandoc and python3, installed by the system |
 | extension tool package | 扩展工具包 | paquet d’outils d’extension | A package that delivers extension tools; its type is `ext_tools` |
+| online item | 在线项 | élément en ligne | A large file that an extension tool package declares but does not ship (for example the browser of ext-core); the node downloads it from upstream itself |
 | development environment | 开发环境 | environnement de développement | An environment that builds, installs and runs BuckyOS on the local machine |
 | DV environment | DV 环境 | environnement DV | A real Zone used for Design Verification |
 
@@ -139,7 +140,6 @@ Writing conventions:
 | Goal | Goal | objectif | A long-term goal, pushed forward continuously by check scripts and jobs |
 | skill | skill（手册） | compétence | A plain-text manual for an Agent to do one kind of task: `SKILL.md` plus `references/` |
 | cmd skill | cmd skill | compétence de commande | A command manual for one kind of task, located in `cmd_skills/` |
-| baseline | 环境基线 | niveau de référence (baseline) | A set of standard commands that an execution environment guarantees to provide; a manual's `baseline` field declares the baseline it requires |
 | xllm | xllm | xllm | The BuckyOS layer for LLM calls and context construction |
 | LLM context | LLM Context | contexte LLM | One bounded model execution: reason, call tools, reason again; it can be suspended and resumed from a snapshot. The host builds its input from templates and data |
 | prompt template | 提示词模板 | template de prompt | A template that the host uses to build model input. French does not use modèle for it, to avoid confusion with models and Agent templates |

@@ -236,16 +236,6 @@ impl ControlPanelServer {
                 .with_detail("identity_conflict")
                 .into_rpc_error());
         }
-        let resolved = Self::resolve_sso_auth_target(
-            &share.target_url,
-            &Self::sso_zone_host(runtime)?,
-            !runtime.force_https,
-            runtime.node_gateway_port,
-        )?;
-        if resolved.auth_target != share.target {
-            return Err(AccessDenial::new(DenyReason::EntryUnavailable).into_rpc_error());
-        }
-        let hub = runtime.get_verify_hub_client().await?;
         let parent_session = account
             .filter(|_| !linked_external)
             .and_then(|_| Self::extract_rpc_session_token(&req));
@@ -274,10 +264,42 @@ impl ControlPanelServer {
         {
             return Err(AccessDenial::new(DenyReason::ZoneMethodDisabled).into_rpc_error());
         }
-        crate::resource_share::accept_resource_share(&share, &did, method, upstream).await?;
-        let pair = hub
+        let callback_url = self
+            .accept_and_issue_share(&share, did, method, upstream, oauth_source_id, parent_session)
+            .await?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({"status":"ready","callback_url":callback_url})),
+            req.seq,
+        ))
+    }
+
+    /// Accepts the invitation for a proven `did` and signs the visitor in on its resource: the one-time callback on
+    /// the resource's host. Shared by the invitation page and the Workspace member's DID login.
+    pub(crate) async fn accept_and_issue_share(
+        &self,
+        share: &buckyos_api::ResourceShare,
+        did: String,
+        method: AuthMethod,
+        upstream: Option<&crate::oauth::VerifiedOAuth>,
+        oauth_source_id: Option<String>,
+        parent_session: Option<String>,
+    ) -> Result<String, RPCErrors> {
+        let runtime = get_buckyos_api_runtime()?;
+        let resolved = Self::resolve_sso_auth_target(
+            &share.target_url,
+            &Self::sso_zone_host(runtime)?,
+            !runtime.force_https,
+            runtime.node_gateway_port,
+        )?;
+        if resolved.auth_target != share.target {
+            return Err(AccessDenial::new(DenyReason::EntryUnavailable).into_rpc_error());
+        }
+        crate::resource_share::accept_resource_share(share, &did, method, upstream).await?;
+        let pair = runtime
+            .get_verify_hub_client()
+            .await?
             .issue_resource_share_session(ResourceSessionRequest {
-                invite_id: id,
+                invite_id: share.invite_id.clone(),
                 did,
                 target: share.target.clone(),
                 auth_method: method,
@@ -289,10 +311,6 @@ impl ControlPanelServer {
         let nonce = self
             .store_new_pending_sso_login(pair.session_token, pair.refresh_token, &resolved)
             .await;
-        let callback_url = Self::sso_callback_url(&resolved, nonce)?;
-        Ok(RPCResponse::new(
-            RPCResult::Success(json!({"status":"ready","callback_url":callback_url})),
-            req.seq,
-        ))
+        Self::sso_callback_url(&resolved, nonce)
     }
 }

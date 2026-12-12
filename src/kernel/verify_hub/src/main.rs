@@ -2521,6 +2521,13 @@ impl VerifyHubApiHandler for VerifyHubServer {
             });
         }
         let Some(user) = account else {
+            if request.proof_if_unknown {
+                return Ok(LoginByRemoteVerifyHubResult::Verified {
+                    did: did.to_string(),
+                    user_id: None,
+                    profile: assertion.profile,
+                });
+            }
             return denied(
                 AccessDenial::new(DenyReason::ResourceGrantMissing)
                     .with_detail("system_login_required"),

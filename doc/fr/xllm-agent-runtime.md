@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/xllm-agent-runtime.md blob: 5cb6b84b3da7eaa8220aec3b4e9cb600a2afe3f7 -->
+<!-- source: doc/zh_CN/xllm-agent-runtime.md blob: 0e9f3716f87b0968b51600004a681115a15740b1 -->
 # xllm : Agent Runtime
 
 Cet article explique comment BuckyOS fait tourner un Agent : d’où vient le processus de l’Agent, où sont rangées ses données, comment ses sessions sont pilotées, comment les comportements changent, sur quelle machine s’exécutent les commandes, et comment l’Agent appelle les services système de la Zone. Il s’adresse aux contributeurs qui veulent comprendre ou modifier le fonctionnement des Agents, et aux développeurs qui écrivent des modèles et des outils pour les Agents. L’état, les tours, les entrées, le contrôle et la reprise des sessions (sessions d’Agent) sont décrits dans [Session d’Agent : les processus de l’AI OS](agent-session.md) ; ce qui se passe à l’intérieur d’un appel de modèle est décrit dans [xllm : contexte LLM](xllm-llm-context.md).
@@ -179,29 +179,36 @@ Une session d’interface, qui dialogue avec l’utilisateur, se trouve donc tou
 
 Un espace de travail (workspace) est l’endroit où se trouvent les fichiers d’un projet. Il a son propre environnement d’exécution et son propre répertoire, choisis séparément de l’environnement d’exécution de la session. Lier un espace de travail ne change pas le répertoire de travail par défaut de la session : le répertoire de travail par défaut est toujours celui de la session elle-même.
 
-### Niveaux de référence des environnements
+### Les commandes sont jugées au moment où on les utilise
 
-Un environnement d’exécution a l’un de deux niveaux de référence (baselines), qui indiquent quelles commandes on peut y trouver :
+Le système ne vérifie pas à l’avance quelles commandes a un environnement d’exécution, et ne choisit pas les manuels d’après cela. Les commandes viennent des commandes standard de BuckyOS (section suivante, présentes dans tout environnement d’exécution), des paquets d’outils d’extension, ou de logiciels que le propriétaire a installés lui-même sur le nœud. Quand une commande est utilisée :
 
-- `standard` : toutes les commandes standard de BuckyOS (section suivante) sont disponibles ;
-- `extended` : en plus de `standard`, des outils tiers supplémentaires sont prêts (par exemple ffmpeg, ImageMagick, Python) ; lesquels exactement reste à vérifier.
+- La commande est là : elle s’exécute normalement.
+- Le paquet d’outils d’extension est installé, mais un élément en ligne dont la commande a besoin n’a pas encore été téléchargé sur ce nœud : la commande demande au nœud de le télécharger et attend, en affichant la progression, puis continue une fois le téléchargement terminé. Pour l’Agent, cet appel prend simplement plus de temps.
+- Le téléchargement échoue : la commande indique franchement quel élément a échoué et pourquoi.
+- Le paquet d’outils d’extension n’est pas installé : le `command not found` que renvoie le shell est le résultat honnête.
 
-Le conteneur aios est déclaré `extended` ; l’environnement d’exécution d’un nœud prend la déclaration du propriétaire, `standard` par défaut. Un niveau de référence n’est qu’une déclaration : le système ne vous garantit pas que tous les outils de développement sont installés. On peut les lister et les vérifier en ligne de commande :
+Un élément en ligne est un gros fichier qu’un paquet d’outils d’extension déclare sans le livrer, comme le navigateur d’`ext-core` (environ 200 Mo). Seul le node_daemon du nœud le télécharge, et il n’y a qu’un téléchargement à la fois d’un même élément sur un même nœud, que plusieurs sessions attendent ensemble. Le premier qui l’utilise le demande : toute identité connectée de la Zone (un utilisateur, un Agent, un service) peut le demander par `ext_tools.download` de control-panel, sans mot de passe du propriétaire ; on ne peut demander que les éléments en ligne déclarés par les paquets installés sur le nœud, et aucun nouveau paquet ne peut être installé ainsi. L’`agent-browser` d’`ext-core` affiche une ligne de progression toutes les 10 secondes pendant qu’il attend, et en cas d’échec se termine avec le code de sortie 3 et la raison ; le lanceur `chromium` et `page-render` attendent le navigateur de la même façon. Pour faire de même dans un script, utilisez `buckyos ext-tools ensure <paquet> <élément en ligne>`.
+
+Après un échec, l’utilisation suivante télécharge de nouveau. Quand un même élément a échoué n fois de suite (n ≥ 2), une utilisation moins de min(2^(n−2) minutes, 30 minutes) après le dernier échec ne télécharge pas : elle reçoit aussitôt le dernier échec et l’heure du prochain essai. Le compte repart de zéro après un téléchargement réussi ou un redémarrage de node_daemon. Les téléchargements que le propriétaire lance à l’avance dans Desktop sous Paramètres › Outils d’extension ou avec `buckyos ext-tools download` suivent la même règle.
+
+Pour un diagnostic, on peut vérifier un environnement d’exécution :
 
 ```bash
-xagent runtime baseline                  # liste des commandes standard de la version actuelle
-xagent runtime baseline --check          # vérifie si ces commandes sont disponibles dans le PATH actuel
-agent-session runtime check <runtime_id> # vérifie un environnement d’exécution depuis une session
+agent-session runtime check <runtime_id>                    # vérifie depuis une session l’accessibilité, la plateforme, le bureau
+xagent runtime check <runtime_id> --commands ffmpeg,pandoc  # ces commandes sont-elles là maintenant, --full donne aussi leurs versions
 ```
 
-Un manuel de compétence déclare dans son front matter le niveau de référence et les plateformes dont il a besoin, et une session ne reçoit que les manuels dont son environnement d’exécution remplit les conditions ; voir [xllm : cmd_skills](xllm-cmd-skills.md).
+Le résultat de `--commands` est seulement affiché : il n’est pas conservé et n’entre pas dans les prompts.
+
+La seule condition d’environnement qu’un manuel de compétence peut déclarer, ce sont ses plateformes (`platforms`) : quand le système de l’environnement d’exécution de la session n’en fait pas partie, la session ne reçoit pas ce manuel ; voir [xllm : cmd_skills](xllm-cmd-skills.md).
 
 ### Différences entre les deux façons de s’exécuter
 
 | | Conteneur | Processus hôte |
 | --- | --- | --- |
 | Quand | Par défaut | Le produit n’active pas les conteneurs, et l’Agent du propriétaire a pour défaut l’environnement local d’un nœud |
-| Environnement d’exécution privé | Le conteneur aios, niveau de référence `extended` | L’hôte lui-même |
+| Environnement d’exécution privé | Le conteneur aios | L’hôte lui-même |
 | Accès aux fichiers | Seuls les répertoires montés sont visibles : la racine de l’Agent, le répertoire personnel du propriétaire (en lecture-écriture ou en lecture seule selon les autorisations) | Suit les autorisations de fichiers de l’hôte ; pas d’isolation par des montages en lecture seule |
 | Programmes | Le seul programme Rust de l’image est `opendan` ; `xagent`, `agent_tool` et `xcall` sont des liens vers lui. Les commandes écrites en TypeScript sont exécutées par le Deno de l’image | `opendan` et les autres programmes sous `bin/opendan/` sur le nœud |
 
@@ -213,7 +220,7 @@ Un Agent utilise les capacités du système surtout par la ligne de commande : 
 
 ### Les commandes standard
 
-Il n’existe qu’une seule liste des commandes de l’environnement standard, `libopendan::baseline::STANDARD_TOOLS` ; la construction des images, l’installation des points d’entrée sur l’hôte et la vérification des niveaux de référence l’utilisent toutes. Par usage :
+Il n’existe qu’une seule liste des commandes de l’environnement standard, `libopendan::baseline::STANDARD_TOOLS` : l’installation des points d’entrée sur l’hôte l’utilise, et aucun paquet d’outils d’extension ne peut fournir une de ses commandes. Par usage :
 
 - Agent et sessions : `agent-session` (le point d’entrée des opérations sur la session courante : sessions, objectifs, Todos, environnements d’exécution, espaces de travail, compétences, tâches, copie de fichiers, questions à l’utilisateur), `xagent`, `agent_tool` (y compris `agent_tool xllm`), `xcall` ;
 - BuckyOS et AICC : `buckyos` (la ligne de commande unifiée pour le système, les applications, les fichiers, AiWorkspace, les compétences, etc.), `aicc-tool`, `ai_provider`, `ai_quota`, `ask_user`, `materialize_resource`, `resume_aicc_task`, etc. ;
@@ -255,13 +262,19 @@ Le modèle ne sait pas d’emblée utiliser ces commandes. Chaque session fige q
 - `src/frame/lib_opendan/src/api.rs` : la création des sessions et le figeage de l’environnement d’exécution (`freeze_runtime`)
 - `src/frame/lib_opendan/src/protocol/runtime.rs` : le registre des environnements d’exécution (`private`, `host`, modes de connexion)
 - `src/frame/lib_opendan/src/runtime/` : la construction de l’environnement d’exécution d’une session, la liaison, les variables d’environnement et la vérification
-- `src/frame/lib_opendan/src/baseline.rs` : la liste des commandes standard et la vérification des niveaux de référence
+- `src/frame/lib_opendan/src/baseline.rs` : la liste des commandes standard, et les sondes de commandes utilisées pour le diagnostic (`runtime check --commands`)
 - `src/frame/lib_opendan/src/session_context.rs` : le contexte des processus d’une session et le jeton de session
 - `src/frame/lib_opendan/src/transfer.rs` : la copie de fichiers entre environnements d’exécution
 - `src/frame/lib_opendan/src/bin/`, `xagent_cli.rs` : les commandes `xagent` et `agent-session`
 - `src/frame/agent_tool/src/runtime/` : les environnements d’exécution (native, remote_node, remote_ssh)
 - `src/frame/agent_tool/src/runtime_context.rs` : l’injection du jeton de session
 - `src/kernel/node_daemon/src/app_loader.rs` : le démarrage des conteneurs d’Agent et des processus hôtes, les montages
+- `src/kernel/node_daemon/src/ext_tools.rs` : l’installation des paquets d’outils d’extension, le téléchargement des éléments en ligne et l’intervalle après des échecs successifs
+- `src/kernel/buckyos-api/src/ext_tools_install/ensure.rs` : demander un élément en ligne au moment où on l’utilise, et l’attendre
+- `src/frame/control_panel/src/ext_tools_mgr.rs` : `ext_tools.download` (demander le téléchargement d’un élément en ligne)
+- `src/frame/opendan/src/browser/download.rs` : le téléchargement du navigateur à sa première utilisation
+- `publish/exttool/ext-core/` : `agent-browser`, le lanceur `chromium` et `page-render` qui attendent le téléchargement du navigateur
+- `cli/modules/ext_tools.ts` du dépôt `buckyos-websdk` : `buckyos ext-tools ensure`, `download`
 - `src/frame/control_panel/src/agent_mgr.rs`, `agent_signing.rs` : la création des Agents, les enregistrements des Agents et la signature au nom des Agents
 - `build_aios` : la construction de l’image aios, `opendan` et les liens des commandes
 - `src/kernel/scheduler/src/app.rs`, `src/kernel/buckyos-api/src/app_schema.rs` : le mode d’exécution d’un Agent (`agent_run_mode`, `native_agent_node`)

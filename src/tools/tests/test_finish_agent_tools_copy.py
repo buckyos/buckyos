@@ -12,6 +12,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "finish_agent_tools_copy.py"
 PAPER = Path(__file__).resolve().parents[1] / "buckyos-agent" / "aiws-packages" / "paper"
+TEAM_TRIP = Path(__file__).resolve().parents[1] / "buckyos-agent" / "aiws-packages" / "team-trip"
 
 
 def _load():
@@ -174,6 +175,30 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             self.assertEqual(t["meta"]["kind"], "reading")
             self.assertLessEqual(len(json.dumps(t["meta"], ensure_ascii=False, separators=(",", ":")).encode()), 4096)
             self.assertIn(f"templates/{t['id']}/snapshot.json", files)
+
+    def test_the_team_trip_package_packs(self) -> None:
+        # the scene template of notepads/aiws-scene-template-schema-todo.md §3.10 (S15): manifest 7, its data declared
+        module = _load()
+        app = json.loads((TEAM_TRIP / "app.json").read_text(encoding="utf-8"))
+        pkg_id, pikg = module.pack_aiws(app, module._bundle(TEAM_TRIP), 1796000000)
+        self.assertEqual(pkg_id, "team-trip.buckyos.bns.did")
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "team-trip.pikg"
+            path.write_bytes(pikg)
+            _, _, files = self._read_pikg(path)
+        manifest = json.loads(files["aiws-manifest.json"])
+        self.assertEqual(manifest["manifest_version"], 7)
+        [template] = manifest["workspace_templates"]
+        self.assertEqual((template["id"], template["category"]), ("team-trip", "workspace"))
+        self.assertEqual(template["data"]["schema"], "https://ndn.buckyos.org/schemas/team-trip/v0.json")
+        self.assertEqual({b["to"] for b in template["data"]["bindings"]}, {"group", "table"})
+        permissions = json.loads(files["templates/team-trip/permissions.json"])
+        self.assertIn("companions", json.dumps(permissions))
+        self.assertIn("templates/team-trip/snapshot.json", files)
+        # a template carries no uploader and no mount (directory control TODO §3.1, §3.5)
+        text = "".join(data.decode("utf-8", "replace") for name, data in files.items() if name.startswith("templates/team-trip/"))
+        for key in ('"added_by"', '"mount_uploads"', '"mount"'):
+            self.assertNotIn(key, text)
 
 
 if __name__ == "__main__":

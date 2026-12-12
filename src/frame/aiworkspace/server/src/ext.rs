@@ -440,18 +440,43 @@ fn category(item: &Value) -> Option<&str> {
     item.get("category").and_then(Value::as_str)
 }
 
-/// `ext.create_from_template { pkg_id, template_id, title?, params? }` (P3): a new Workspace from a template of the
-/// caller's library (a `workspace` one, N2), with its permission design; installing a template never creates one. The
-/// Workspace records the package, template and version it came from (M18; it does not follow later versions).
+/// `ext.create_from_template { pkg_id, template_id, title?, params?, data? }` (P3): a new Workspace from a template of
+/// the caller's library (a `workspace` one, N2), with its permission design; installing a template never creates one.
+/// The Workspace records the package, template and version it came from (M18; it does not follow later versions). A
+/// scene template takes `data` fitting its schema (场景模板 schema TODO §3.6): refused with every problem otherwise,
+/// bound mechanically and recorded as `template_data` when it fits.
 pub fn create_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
     let pkg_id = s(p, "pkg_id")?;
     let lt = state.library.template(library_of(caller)?, pkg_id, s(p, "template_id")?)?;
     if let Some(c) = category(&lt.files.item).filter(|c| CANVAS_CATEGORIES.contains(c)) {
         return Err(WsError::invalid_op(format!("{} is a {c} template: add it into a Workspace (ext.add_from_template)", s(p, "template_id")?)));
     }
+    let data = match p.get("data") {
+        None | Some(Value::Null) => None,
+        Some(d) => Some(d),
+    };
     let origin = json!({ "pkg_id": pkg_id, "template_id": lt.files.item["id"], "version": lt.version });
-    let mut out = state.svc.create_from_template(caller, p.get("title").and_then(Value::as_str), &lt.files, &template_params(p)?, &origin)?;
+    let mut out = state.svc.create_from_template(caller, p.get("title").and_then(Value::as_str), &lt.files, &template_params(p)?, data, &origin)?;
     out["pkg_id"] = p["pkg_id"].clone();
+    Ok(out)
+}
+
+/// `ext.template_schema { pkg_id, template_id }` (场景模板 schema TODO S12/S13): what a scene template's data is — its
+/// schema URL and ObjId, the type of its instances, the schema with every `$ref` replaced (for a form), the documents
+/// it uses by URL (for a validator), the wizard and the bindings. A template without data answers `data: null`.
+pub fn template_schema(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
+    let pkg_id = s(p, "pkg_id")?;
+    let lt = state.library.template(library_of(caller)?, pkg_id, s(p, "template_id")?)?;
+    let item = &lt.files.item;
+    let mut out = json!({ "ok": true, "pkg_id": pkg_id, "template_id": item["id"], "version": lt.version, "params": item.get("params").cloned().unwrap_or(json!({})), "data": null });
+    let Some(decl) = item.get("data") else { return Ok(out) };
+    let url = decl["schema"].as_str().unwrap_or("");
+    let schemas = lt.files.schemas()?;
+    let documents = schemas.closure(url).map_err(WsError::invalid_schema)?;
+    let root = aiworkspace_store::scene::schema_obj_id(&documents[url])?;
+    out["data"] = decl.clone();
+    out["schema"] = json!({ "url": url, "obj_id": root, "obj_type": schemas.obj_type(url).map_err(WsError::invalid_schema)?, "title": documents[url].get("title"),
+                            "final": aiworkspace_store::scene::is_final(url), "dereferenced": schemas.dereferenced(url)?, "documents": documents });
     Ok(out)
 }
 
@@ -589,6 +614,7 @@ pub fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller)
         "ext.upgrade" => upgrade(state, p, caller),
         "ext.export_template" => export_template(state, p, caller),
         "ext.create_from_template" => create_from_template(state, p, caller),
+        "ext.template_schema" => template_schema(state, p, caller),
         "ext.add_from_template" => add_from_template(state, p, caller),
         _ => Err(WsError::new(Code::InvalidOperation, crate::UNKNOWN_METHOD)),
     }

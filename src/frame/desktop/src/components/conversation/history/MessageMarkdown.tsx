@@ -1,28 +1,11 @@
-import { buckyos } from 'buckyos'
-import type { MouseEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
+import { FENCE, INLINE, URL_SPLIT, openInAppShell, safeHref } from './messageLinks'
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/
 const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
 const QUOTE = /^\s{0,3}>\s?(.*)$/
 const LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
 const TABLE_DIVIDER = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
-const MARKDOWN_INLINE = /`([^`\n]+)`|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*(?![\s*])(.+?)(?<![\s*])\*|\[([^\]\n]+)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/
-const URL_STOP = String.raw`\s<>"()\u2000-\u206f\u3000-\u9fff\uff00-\uffef`
-const URL_PARENS = String.raw`\([^${URL_STOP}]*\)`
-const URL_CAPTURE = String.raw`(https?:\/\/(?:[^${URL_STOP}]|${URL_PARENS})*(?:[^${URL_STOP}.,;:!?'\]}]|${URL_PARENS}))`
-const INLINE = new RegExp(`${MARKDOWN_INLINE.source}|${URL_CAPTURE}`, 'gi')
-const URL_SPLIT = new RegExp(URL_CAPTURE, 'i')
-
-function safeHref(href: string): string | null {
-  return /^(https?:|mailto:)/i.test(href) ? href : null
-}
-
-function openInAppShell(event: MouseEvent<HTMLAnchorElement>) {
-  if (!('BuckyApi' in window) || !/^https?:$/.test(event.currentTarget.protocol)) return
-  event.preventDefault()
-  void buckyos.openExternalUrl(event.currentTarget.href)
-}
 
 function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
   return <a className="mh-link" href={href} target="_blank" rel="noreferrer noopener" onClick={openInAppShell}>{children}</a>

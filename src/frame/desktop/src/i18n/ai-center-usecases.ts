@@ -59,6 +59,8 @@ const messages: Record<string, [string, string]> = {
   "aiCenter.assignments.removeTitle": ["Remove routing assignment?", "移除路由分配？"],
   "aiCenter.assignments.removeMessage": ["Remove the assignment of {{group}} to {{entity}}?", "移除「{{entity}}」与「{{group}}」的绑定？"],
   "aiCenter.events.providerFaultCleared": ["{{provider}} is no longer marked faulty", "{{provider}} 已取消故障标记"],
+  "aiCenter.events.providerBalanceExhausted": ["{{provider}} has no balance left; its AI calls fail until it is topped up", "{{provider}} 余额已用完，充值前经它的 AI 调用都会失败"],
+  "aiCenter.events.providerBalanceRestored": ["{{provider}} works again after its balance ran out", "{{provider}} 余额耗尽后已恢复可用"],
   "aiCenter.events.providerMarkedFaulty": ["{{provider}} was marked faulty", "{{provider}} 被标记为故障"],
   "aiCenter.events.unavailableFallback": ["{{from}} was unavailable; {{to}} served the request", "{{from}} 不可用，改由 {{to}} 处理请求"],
   "aiCenter.events.usecaseModelMissing": ["The model chosen for {{usecase}} is no longer offered", "为 {{usecase}} 选择的模型已不再提供"],

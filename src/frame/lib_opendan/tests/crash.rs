@@ -100,16 +100,17 @@ fn script(name: &str) -> Arc<ScriptedLlm> {
                 text("<response><next_behavior>research</next_behavior></response>")
             }
         }),
-        // The call registers the branch, which starts once the caller
-        // stops acting; its result is the caller's next input.
+        // The call registers the branch, which starts right after the
+        // call's batch; its result is the result of the call.
         "subcall" => ScriptedLlm::new(|req: &LlmInferenceRequest, _| {
             let last = last_user_text(req);
-            if last.contains("<process_result") {
-                text("final answer")
-            } else if last.contains("<sub_task") {
+            let f1 = has_tool_result(req, "f1");
+            if last.contains("<sub_task") {
                 text("X is 42")
-            } else if has_tool_result(req, "f1").is_some() {
-                text("waiting for the research")
+            } else if f1.as_deref().is_some_and(|r| r.contains("X is 42")) {
+                text("final answer")
+            } else if f1.is_some() {
+                text("the caller inferred on the placeholder")
             } else {
                 tool_call(
                     "f1",
@@ -838,10 +839,14 @@ fn outcome_kinds(sd: &SessionDir) -> Vec<String> {
 #[tokio::test]
 async fn sub_context_call_survives_a_crash_at_every_stage() {
     for (fault, left) in [
+        // After the call's batch, before the stop at the next boundary.
+        ("boundary:after_checkpoint#2", 2),
         ("outcome:after_checkpoint", 2),
         ("input_batch:after_input_checkpoint#2", 2),
+        // The branch returned: the caller's result is replaced and in the
+        // worklog, the state is not committed.
+        ("finish_run:after_flush", 1),
         ("finish_run:after_commit", 1),
-        ("input_batch:after_input_checkpoint#3", 1),
     ] {
         let env = Env::new();
         let sd = env.create_work(subcall_spec()).await;
@@ -867,12 +872,14 @@ async fn sub_context_call_survives_a_crash_at_every_stage() {
                 _ => None,
             })
             .collect();
-        assert_eq!(results.len(), 1, "{fault}: {results:?}");
-        assert_eq!(results[0].0, "f1");
-        assert!(results[0].1.contains("registered"), "{fault}: {results:?}");
+        // The placeholder, then the call's result, once.
+        assert_eq!(results.len(), 2, "{fault}: {results:?}");
+        assert!(results.iter().all(|(c, _)| c == "f1"), "{fault}: {results:?}");
+        assert!(results[0].1.contains("runs as sub context"), "{fault}: {results:?}");
+        assert!(results[1].1.contains("X is 42"), "{fault}: {results:?}");
         let t = llm.transcript(llm.count() - 1);
-        assert_eq!(t.matches("<process_result behavior=").count(), 1, "{fault}: the result is handed back once: {t}");
-        assert!(t.contains("X is 42"), "{fault}: {t}");
+        assert_eq!(t.matches("X is 42").count(), 1, "{fault}: the result is handed back once: {t}");
+        assert!(!t.contains("<process_result") && !t.contains("runs as sub context"), "{fault}: {t}");
         let st = sd.state().unwrap();
         assert!(st.process_stack.is_empty() && st.process_result.is_none(), "{fault}");
         assert_eq!((st.turn_seq, st.turns_completed), (1, 1), "{fault}");

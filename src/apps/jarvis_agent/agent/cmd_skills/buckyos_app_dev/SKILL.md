@@ -2,7 +2,6 @@
 name: buckyos_app_dev
 description: Develop a traditional BuckyOS App — static web page, Python/TypeScript script service or Docker service — with SDK identity, AppDoc permissions/endpoints/data dirs, PIKG metadata, local debugging, page tests with Playwright on the system's Chromium, test install and an upgrade that keeps the App's data.
 requires: buckyos command with pikg (agent container or host); node/deno/python for the App's own build; Docker Apps need a host with Docker; installs need a Zone administrator (their command line or the installer dialog) or a read-write Agent of one, for what is not high risk
-baseline: extended
 commands: node, npm, npx, deno, uv, python3, curl, agent-browser
 ---
 ## Choose the App
@@ -23,4 +22,4 @@ commands: node, npm, npx, deno, uv, python3, curl, agent-browser
 
 ## Page tests
 
-Run `agent-browser version`, match `@playwright/test` to the reported `playwright-core` version and set `use: { channel: 'chromium' }` for Playwright tests on the extended runtime. Read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_app_dev/references/page-tests.md` for the commands, missing browser and pinned-version cases. For a user's live browser session use `browser`.
+Run `agent-browser version`, match `@playwright/test` to the reported `playwright-core` version and set `use: { channel: 'chromium' }` for Playwright tests. Read `$OPENDAN_AGENT_ROOT/cmd_skills/buckyos_app_dev/references/page-tests.md` for the commands, missing browser and pinned-version cases. For a user's live browser session use `browser`.

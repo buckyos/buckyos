@@ -1805,7 +1805,7 @@ impl RemoteNodeRuntime {
                     target: target.clone(),
                     ..Default::default()
                 }
-                .with_declared(self.config.baseline);
+                .with_derived();
                 let mut config = self.config.clone();
                 config.kind = Some(REMOTE_NODE_KIND.into());
                 config.id = Some(id.clone());

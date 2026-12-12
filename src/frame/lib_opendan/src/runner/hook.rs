@@ -9,7 +9,9 @@
 //! A Work that reads messages while it works (`reads_messages`) stops here
 //! for one, the work session of a Todo for an update of that Todo: the run is
 //! kept, it is the next input in the same Turn. A Work past its lifetime stops
-//! here to wrap up.
+//! here to wrap up. A run whose call asked for a sub context stops here, right
+//! after that call's batch: the session hands over to it (xAgent §3.6); the
+//! model is never asked for a reply nobody receives.
 //!
 //! Nothing else is injected here: reaching a checkpoint, finishing a tool
 //! call or receiving an Observe event never puts a message or an event into
@@ -79,12 +81,15 @@ impl SessionCheckpointHook {
         }
     }
 
-    async fn boundary(&self, snapshot: &LLMContextSnapshot) -> Result<()> {
+    /// `true`: the run stops here to hand over to the sub context a call
+    /// of its last batch asked for.
+    async fn boundary(&self, snapshot: &LLMContextSnapshot) -> Result<bool> {
         let sh = &self.shared;
         sh.lease.check()?;
         super::drive::verify_workspace_admission(sh).await?;
         // Tool results first.
         self.run.checkpoint_with_results(snapshot, None)?;
+        crate::fault::point("boundary:after_checkpoint");
         super::rounds::flush_counts(sh, &self.run, &self.rounds).await?;
         super::reports::sync_xml(sh, &self.run, snapshot).await?;
         // Controls, rejected records, Observe events. msg / Input events
@@ -106,7 +111,11 @@ impl SessionCheckpointHook {
                     .any(|m| super::inputs::read_while_working(&s.config, m)),
             )
         };
-        if stop || turn_stop || paused || lifetime || message {
+        // A sub context a call asked for goes before the lifetime and a
+        // message (it returns within this Turn; the message waits as it
+        // would for any call).
+        let sub_call = self.run.sub_call().is_some();
+        if stop || turn_stop || paused || sub_call || lifetime || message {
             if let Some(h) = sh.interrupt.lock().expect("interrupt lock").as_ref() {
                 h.interrupt(if stop {
                     "session stop requested"
@@ -114,20 +123,26 @@ impl SessionCheckpointHook {
                     "turn stop requested"
                 } else if paused {
                     super::outcome::PAUSE_REASON
+                } else if sub_call {
+                    super::outcome::SUB_CALL_REASON
                 } else if lifetime {
                     super::outcome::LIFETIME_REASON
                 } else {
                     super::outcome::MESSAGE_REASON
                 });
             }
-            return Ok(());
+            if !sub_call || stop || turn_stop || paused {
+                return Ok(false);
+            }
         }
         // A Turn that reached a tool call tells the other side it is being
-        // worked on; its task follows what the session does.
+        // worked on (a sub context it called works on): its task follows
+        // what the session does.
         let tool_called = sh.current_tool.lock().expect("current tool").is_some();
         super::outbound::maybe_placeholder(sh, tool_called).await;
         super::turn_task::sync_turn_task(sh).await;
-        self.heartbeat().await
+        self.heartbeat().await?;
+        Ok(sub_call)
     }
 
     /// Merge inferred touching, refresh the heartbeat (throttled commit).
@@ -207,7 +222,12 @@ impl CheckpointHook for SessionCheckpointHook {
         &self,
         snapshot: &LLMContextSnapshot,
     ) -> std::result::Result<Option<Injection>, String> {
-        self.boundary(snapshot).await.map_err(|e| e.to_string())?;
+        if self.boundary(snapshot).await.map_err(|e| e.to_string())? {
+            // Handing over: nothing more goes into this history, so the
+            // call's result stays the last thing in it (it is replaced by the
+            // sub context's result when that returns).
+            return Ok(None);
+        }
         // The TodoList follows its work sessions (what became ready starts).
         if let Err(e) = super::todos::sync(&self.shared).await {
             log::warn!("todo sync of {}: {e}", self.shared.dir.sid());

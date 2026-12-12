@@ -52,6 +52,25 @@ span.aiws-dir-crumb { display: inline-block; }
 .aiws-dir-thumb { flex: none; width: 36px; height: 36px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; background: var(--cp-surface-2); color: var(--cp-muted); }
 .aiws-dir-thumb > img { width: 100%; height: 100%; object-fit: cover; }
 .aiws-dir-thumb.is-folder { color: var(--cp-accent); background: color-mix(in srgb, var(--cp-accent) 12%, transparent); }
+/* who added it (目录控件 TODO §3.1): their initial in the picture's corner */
+.aiws-dir-thumb { position: relative; }
+.aiws-dir-by { position: absolute; right: 2px; bottom: 2px; min-width: 16px; height: 16px; padding: 0 3px; box-sizing: border-box; border-radius: 8px; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
+  background: color-mix(in srgb, hsl(var(--aiws-avatar-hue, 210) 60% 50%) 30%, var(--cp-surface-opaque, var(--cp-surface))); color: hsl(var(--aiws-avatar-hue, 210) 55% 32%); box-shadow: 0 0 0 1px var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-dir-list.is-grid .aiws-dir-by { right: 4px; bottom: 4px; min-width: 20px; height: 20px; line-height: 20px; border-radius: 10px; font-size: 11px; }
+/* a rating (§3.4): the caller's own stars */
+.aiws-dir-stars { display: inline-flex; align-items: center; gap: 0; }
+.aiws-root button.aiws-dir-star { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; padding: 0; border: none; background: none; color: var(--cp-muted); cursor: pointer; }
+.aiws-root button.aiws-dir-star.is-on { color: var(--cp-accent); }
+.aiws-root button.aiws-dir-star.is-on > svg { fill: currentColor; }
+.aiws-root button.aiws-dir-star:disabled { cursor: default; }
+.aiws-dir-stars.is-compact { justify-content: center; padding: 0 4px 4px; }
+.aiws-root .aiws-dir-stars.is-compact button.aiws-dir-star { min-width: 24px; min-height: 28px; }
+.aiws-dir-stars-count { font-size: 12px; margin-left: 6px; }
+.aiws-dir-preview-rating { flex: none; display: flex; justify-content: center; padding: 4px 8px; border-top: 1px solid var(--cp-border); }
+/* a mounted directory says which folder of Files it is (§3.5) */
+.aiws-dir-mount { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.aiws-root button.aiws-dir-link { border: none; background: none; padding: 0; color: var(--cp-accent); font: inherit; cursor: pointer; }
+.aiws-dir-people { margin-left: auto; }
 .aiws-dir-tick { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--cp-border); box-sizing: border-box; }
 .aiws-dir-tick.is-on { border-color: var(--cp-accent); background: var(--cp-accent); box-shadow: inset 0 0 0 3px var(--cp-surface-opaque, var(--cp-surface)); }
 

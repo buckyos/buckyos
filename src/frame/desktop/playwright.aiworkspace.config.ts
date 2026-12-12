@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
 
 /**
@@ -28,6 +29,8 @@ process.env.AIWS_E2E_NDM_PORT ??= freePort()
 process.env.AIWS_E2E_WEB_PORT ??= freePort()
 process.env.AIWS_E2E_PREVIEW_PORT ??= freePort()
 process.env.AIWS_E2E_LLM_PORT ??= freePort()
+// the Zone's files (`<zone>/home/<user>/…`): a spec puts a folder there for a mounted directory
+process.env.AIWS_E2E_ZONE ??= join(tmpdir(), `aiws-e2e-zone-${process.env.AIWS_E2E_BACKEND_PORT}`)
 const backend = `http://127.0.0.1:${process.env.AIWS_E2E_BACKEND_PORT}`
 const ndmBackend = `http://127.0.0.1:${process.env.AIWS_E2E_NDM_PORT}`
 const preview = `http://127.0.0.1:${process.env.AIWS_E2E_PREVIEW_PORT}`

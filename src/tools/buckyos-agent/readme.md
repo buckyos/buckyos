@@ -36,8 +36,12 @@ canvas、不连 LibreOffice：裁剪保留整图、图表 / EMF 等成占位框�
 `commands/ask_user.ts`（逻辑在 `lib/ask.ts`）：向 Agent 所服务的用户提一个问题，是一次标准的异步工具调用。
 
 ```bash
-ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seconds>]
+ask_user "<question>" [--option <id>=<label>]... [--allow-text] [--expires <seconds>] [--link <url> | --browser]
 ```
+
+- `--link` 是打开这条问题时去的页面（通知的 `source.link`，本 Zone 的路径 `/…` 或 https 链接）；`--browser` 是
+  `--link "/?agent_browser=$OPENDAN_AGENT_DID&mode=page"` 的简写：在 Agent 浏览器里打开浏览器当前的那一页，给要主人
+  在页面上看一眼或亲手做一步（付款）的问题用。
 
 - 不带 `--option` 是文字问题；带 `--option` 是选择题（至少两个，id 与 label 各自不重复、非空），`--allow-text`
   只能和 `--option` 一起用（也可以用文字回答）。`--expires` 默认 10800 秒（3 小时）。

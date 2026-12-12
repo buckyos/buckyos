@@ -1438,14 +1438,9 @@ impl AppLoader {
             args.push(format!("{instance_port}:{container_port}"));
         }
 
-        for (container_path, host_path, permission) in self.build_volume_mounts()? {
+        for volume in self.bind_volumes(&self.build_volume_mounts()?, host_selinux_enabled())? {
             args.push("-v".to_string());
-            args.push(format!(
-                "{}:{}:{}",
-                bind_mount_source(&host_path)?,
-                container_path,
-                permission
-            ));
+            args.push(volume);
         }
 
         for (key, value) in env_vars.iter() {
@@ -1912,7 +1907,12 @@ impl AppLoader {
             }
             paths.join(",")
         };
-        let writable = [self.app_data_dir(), self.app_cache_dir(), self.worker_log_dir()];
+        let writable = [
+            self.app_data_dir(),
+            self.app_cache_dir(),
+            self.worker_log_dir(),
+            self.worker_storage_dir(),
+        ];
         let mut readable = vec![package_root.to_path_buf()];
         readable.extend(writable.iter().cloned());
         vec![
@@ -2112,14 +2112,9 @@ impl AppLoader {
         }
 
         // Bind mounts (pkg source ro, logs, storage, data, declared mounts).
-        for (container_path, host_path, permission) in mounts {
+        for volume in self.bind_volumes(&mounts, host_selinux_enabled())? {
             args.push("-v".to_string());
-            args.push(format!(
-                "{}:{}:{}",
-                bind_mount_source(&host_path)?,
-                container_path,
-                permission
-            ));
+            args.push(volume);
         }
 
         // Port publishing. Agents publish their service_port; scripts
@@ -2850,13 +2845,13 @@ impl AppLoader {
             .join(self.runtime_key())
     }
 
+    /// The instance's own storage. A worker never gets the node's `storage/`
+    /// itself: the named stores are there (#835).
     fn worker_storage_dir(&self) -> PathBuf {
-        let storage = get_buckyos_root_dir().join("storage");
-        if self.effective_app_type() == AppType::Agent {
-            storage.join("apps").join(self.runtime_key())
-        } else {
-            storage
-        }
+        get_buckyos_root_dir()
+            .join("storage")
+            .join("apps")
+            .join(self.runtime_key())
     }
 
     fn agent_home_access(&self) -> Option<&'static str> {
@@ -3031,6 +3026,66 @@ impl AppLoader {
         // expose a separate accessor for the instance-volume mount spec.
         let _ = instance_volume_mount;
         Ok(result)
+    }
+
+    /// The `-v` arguments of an app container's bind mounts. Under SELinux a
+    /// container may only write `container_file_t`, and what BuckyOS creates
+    /// is `usr_t` or `tmp_t` (#834, #835). So a writable folder of the Zone's
+    /// data (the app's own data, the Agent's home when it may write it, a
+    /// folder the user let the app write) and the instance's own logs,
+    /// storage and local cache take Docker's shared label (`z`). Docker
+    /// relabels them on every start, which also covers a retry and a backup
+    /// restored onto this node. The label is shared (not `Z`) because several
+    /// apps may mount the same folder. Read-only mounts are left as they are
+    /// (containers can read `usr_t`), and so is a Zone folder linked from
+    /// outside `data`: its labels are the user's, and when the container
+    /// cannot write it the deploy log names the mount.
+    fn bind_volumes(
+        &self,
+        mounts: &[(String, PathBuf, &'static str)],
+        selinux: bool,
+    ) -> Result<Vec<String>> {
+        let mut shared_label_roots = Vec::new();
+        if selinux {
+            for root in [
+                get_buckyos_root_dir().join("data"),
+                self.worker_log_dir(),
+                self.worker_storage_dir(),
+                self.app_local_cache_dir(),
+            ] {
+                shared_label_roots.push(resolve_mount_boundary_path(&root)?);
+            }
+        }
+        mounts
+            .iter()
+            .map(|(container_path, host_path, permission)| {
+                let labelled = shared_label_roots.iter().any(|root| host_path.starts_with(root));
+                if selinux && *permission == "rw" && !labelled {
+                    let current = selinux_type(host_path);
+                    if current.as_deref() != Some(CONTAINER_FILE_TYPE) {
+                        warn!(
+                            "{}: {} is mounted read-write at {}, but under SELinux the container can write it only if it is {}; it is {}. BuckyOS does not relabel folders outside the Zone's data",
+                            self.app_id,
+                            host_path.display(),
+                            container_path,
+                            CONTAINER_FILE_TYPE,
+                            current.as_deref().unwrap_or("unlabelled")
+                        );
+                    }
+                }
+                let mode = if *permission == "rw" && labelled {
+                    "rw,z"
+                } else {
+                    permission
+                };
+                Ok(format!(
+                    "{}:{}:{}",
+                    bind_mount_source(host_path)?,
+                    container_path,
+                    mode
+                ))
+            })
+            .collect()
     }
 
     /// Canonical name of the per-app instance volume (§6.1). In safe mode
@@ -3871,6 +3926,14 @@ impl AppLoader {
         self.build_worker_volume_mounts(pkg_root, PackageRole::AgentPkg, None)
     }
 
+    pub(crate) fn test_bind_volumes(
+        &self,
+        mounts: &[(String, PathBuf, &'static str)],
+        selinux: bool,
+    ) -> Result<Vec<String>> {
+        self.bind_volumes(mounts, selinux)
+    }
+
     pub(crate) fn test_docker_volume_mounts(&self) -> Result<Vec<(String, PathBuf, &'static str)>> {
         self.build_volume_mounts()
     }
@@ -4040,9 +4103,7 @@ impl AppLoader {
             self.effective_app_type(),
         );
         owned.push(format!("logs/apps/{}", self.runtime_key()));
-        if self.effective_app_type() == AppType::Agent {
-            owned.push(format!("storage/apps/{}", self.runtime_key()));
-        }
+        owned.push(format!("storage/apps/{}", self.runtime_key()));
         if request.data_disposition == buckyos_api::AppDataDisposition::Delete {
             for relative in owned {
                 match remove_path(&root.join(&relative)) {
@@ -4501,6 +4562,48 @@ fn bind_mount_source(path: &Path) -> Result<String> {
         return Ok(raw.into_owned());
     }
     windows_bind_mount_source(&raw).map_err(ControlRuntItemErrors::ParserConfigError)
+}
+
+/// The same test as the Linux installer's (#808). When dockerd itself runs
+/// without SELinux support, the `z` this enables is a no-op.
+/// The SELinux type a container may write.
+const CONTAINER_FILE_TYPE: &str = "container_file_t";
+
+/// The SELinux type of `path` (`usr_t`, `container_file_t`, ...), if it has
+/// a label.
+fn selinux_type(path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let name = std::ffi::CString::new("security.selinux").ok()?;
+        let mut label = [0u8; 256];
+        // SAFETY: both names are NUL-terminated and `label` is writable for its length.
+        let len = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                label.as_mut_ptr().cast(),
+                label.len(),
+            )
+        };
+        let label = label.get(..usize::try_from(len).ok()?)?;
+        let label = String::from_utf8_lossy(label);
+        label
+            .trim_end_matches('\0')
+            .split(':')
+            .nth(2)
+            .map(str::to_string)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub(crate) fn host_selinux_enabled() -> bool {
+    cfg!(target_os = "linux") && Path::new("/sys/fs/selinux/enforce").exists()
 }
 
 /// `\\?\D:\x` is `D:\x` and `\\?\UNC\server\share\x` is `\\server\share\x`.

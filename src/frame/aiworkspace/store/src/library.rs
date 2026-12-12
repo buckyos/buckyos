@@ -537,6 +537,21 @@ impl Library {
         Ok(rows)
     }
 
+    /// The title of the schema document `url` a template carries (its `schemas/` files), else the system's.
+    fn schema_title(&self, files: &[Value], url: &str) -> Option<Value> {
+        let named = crate::scene::document_file(url);
+        let mut docs: Vec<&Value> = files.iter().filter(|f| f["name"].as_str().is_some_and(|n| n.starts_with(crate::scene::SCHEMAS_DIR))).collect();
+        docs.sort_by_key(|f| f["name"].as_str() != Some(named.as_str()));
+        for f in docs {
+            let Ok(bytes) = self.objects.get_file(f["obj_id"].as_str().unwrap_or("")) else { continue };
+            let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else { continue };
+            if doc["$id"] == json!(url) {
+                return doc.get("title").cloned();
+            }
+        }
+        crate::scene::system_documents().get(url).and_then(|d| d.get("title")).cloned()
+    }
+
     /// A template of a package with its files read back (`ext.create_from_template`, `ext.add_from_template`), with the
     /// version it is at and whether its package's risk level is low (§3.13: what decides whether the HTML controls
     /// it brings into a Workspace are trusted).
@@ -572,8 +587,12 @@ impl Library {
         for (pkg_id, version, title, author, origin, installed_at, app_doc_object_id, record, manifest) in pkgs {
             let controls: Vec<Value> = self.rows(&conn, owner, &pkg_id)?.into_iter().map(|r| r.summary()).collect();
             let templates: Vec<Value> = self.template_rows(&conn, owner, &pkg_id)?.into_iter()
-                .map(|(t, _)| json!({ "id": t["id"], "title": t["title"], "description": t.get("description"), "params": t.get("params").cloned().unwrap_or(json!({})), "requires": t["requires"],
-                                      "meta": t.get("meta"), "category": t.get("category") }))
+                .map(|(t, files)| {
+                    // a scene template: which schema its data is, by URL and title (场景模板 schema TODO §3.8, S14)
+                    let data = t.get("data").map(|d| json!({ "schema": d["schema"], "schema_obj_id": d.get("schema_obj_id"), "title": self.schema_title(&files, d["schema"].as_str().unwrap_or("")) }));
+                    json!({ "id": t["id"], "title": t["title"], "description": t.get("description"), "params": t.get("params").cloned().unwrap_or(json!({})), "requires": t["requires"],
+                            "meta": t.get("meta"), "category": t.get("category"), "data": data })
+                })
                 .collect();
             let manifest_version = serde_json::from_str::<Value>(&manifest).ok().and_then(|m| m["manifest_version"].as_i64());
             let record: Option<PikgInstallRecord> = record.and_then(|r| serde_json::from_str(&r).ok());

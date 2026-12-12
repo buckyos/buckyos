@@ -7,6 +7,7 @@
  * links are offered: hand-offs and My Content open Desktop windows.
  */
 
+import { invokeToJump, zoneUrlToInvoke } from 'buckyos/invoke'
 import { AlertTriangle, Check, Copy, ExternalLink, FileText, Folder, Globe, Home, Link2, Loader2, MessageSquare, Rocket } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useI18n } from '../i18n/provider'
@@ -98,14 +99,22 @@ function Notice({ tone = 'info', children, testId }: { tone?: 'info' | 'warn' | 
 
 function CopyField({ url, testId }: { url: string; testId: string }) {
   const { t } = useI18n()
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'original' | 'jump'>()
+  let jump = ''
+  if (url.startsWith('https://share.')) {
+    try { jump = invokeToJump(zoneUrlToInvoke(url)) } catch { jump = '' }
+  }
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <input readOnly value={url} aria-label={t('share.dialog.copy')} data-testid={`${testId}-url`} onFocus={(e) => e.currentTarget.select()} className="min-w-0 flex-1 rounded-xl border border-[var(--cp-border)] bg-[var(--cp-surface-2)] px-3 py-2 font-mono text-xs" />
-      <Btn primary testId={testId} onClick={() => void copyToClipboard(url).then(() => setCopied(true))}>
-        {copied ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
-        {copied ? t('share.dialog.copied') : t('share.dialog.copy')}
+      <Btn primary testId={testId} onClick={() => void copyToClipboard(url).then(() => setCopied('original'))}>
+        {copied === 'original' ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
+        {copied === 'original' ? t('share.dialog.copied') : t('share.dialog.copy')}
       </Btn>
+      {jump && <button type="button" data-testid={`${testId}-jump`} className="w-full text-start text-xs text-[var(--cp-accent)]"
+        onClick={() => void copyToClipboard(jump).then(() => setCopied('jump'))}>
+        {t(copied === 'jump' ? 'share.dialog.copied' : 'invoke.copyShare')}
+      </button>}
     </div>
   )
 }

@@ -2,7 +2,6 @@
 name: aigc_video
 description: Make videos with the zone's AI models — one video.generate request takes a prompt plus start/end keyframes or reference images, clips and audio; video edit/extend/upscale as far as the providers support it; and multi-shot films from a storyboard (images, narration, clips, ffmpeg assembly with subtitles), with task ids recorded so long jobs resume instead of being paid twice.
 requires: the standard buckyos-agent commands on PATH (gen_video, edit_video, resume_aicc_task, …) and an AICC provider that serves video.generate; results are kept in the Agent's `artifacts` bucket, which only read_write Agents may write; local editing, assembly and media inspection need the tools named in those steps
-baseline: standard
 commands: ffmpeg, ffprobe, magick
 ---
 #### Generate a clip

@@ -120,10 +120,11 @@ interface MockAgent {
 
 interface MockExecutorDevice extends ExecutorDevice {
   owner_user_id: string
-  profiles: Record<string, { workdir_roots?: string[]; ops?: string[]; baseline?: 'standard' | 'extended' }>
+  profiles: Record<string, { workdir_roots?: string[]; ops?: string[] }>
 }
 
 interface MockState {
+  intentHandlers?: Record<string, { app: string, path: string }>
   zone: string
   zone_owner: string
   account: MockAccount
@@ -243,7 +244,7 @@ function defaultState(): MockState {
     runtime_offers: [{
       runtime_id: 'host', kind: 'node', node_id: 'desktop', node_did: 'did:dev:desktop',
       device_type: 'desktop', executor_id: null, name: 'Alice’s computer', computer: 'control', os: 'windows',
-      workdir_roots: ['/home/alice'], read_only: false, baseline: 'standard', expires_at_ms: null, run_as: true, closed: false,
+      workdir_roots: ['/home/alice'], read_only: false, expires_at_ms: null, run_as: true, closed: false,
     }],
     agents: [
       {
@@ -490,7 +491,6 @@ function runtimeOffers(state: MockState, owner: string): AgentRuntimeInfo[] {
       computer: ops.includes('computer_act') ? 'control' : ops.includes('computer_observe') ? 'observe' : 'none',
       workdir_roots: profile.workdir_roots ?? [],
       read_only: !ops.some((op) => ['exec', 'write', 'edit'].includes(op)),
-      baseline: profile.baseline ?? 'standard',
       expires_at_ms: device.expires_at_ms, run_as: false,
       closed: !device.enabled || (device.expires_at_ms !== null && device.expires_at_ms <= Date.now()),
       os: '',
@@ -577,7 +577,7 @@ function handleExecutorDevice(state: MockState, method: string, params: Record<s
   }
   if (method === 'executor.device.create') {
     const profiles = Object.fromEntries(Object.entries((params.profiles ?? {}) as MockExecutorDevice['profiles']).map(([id, profile]) => [id, {
-      workdir_roots: profile.workdir_roots, ops: profile.ops, baseline: profile.baseline,
+      workdir_roots: profile.workdir_roots, ops: profile.ops,
     }]))
     if (Object.keys(profiles).length === 0) throw new MockRpcError('profiles are required')
     const device: MockExecutorDevice = {
@@ -1389,6 +1389,9 @@ function handleSso(state: MockState, method: string, params: Record<string, unkn
   const sso = ssoOf(state)
   const now = nowSecs()
   switch (method) {
+    case 'invoke.resolve':
+      requireSignedIn(state, method)
+      return state.intentHandlers?.[stringParam(params, 'action')] ?? {}
     case 'auth.describe_target':
       return { target: { kind: 'system', service_id: 'control-panel' }, display_name: 'Desktop' }
     case 'auth.sso_config':
@@ -1789,7 +1792,7 @@ function handle(state: MockState, method: string, params: Record<string, unknown
           }),
           ...Object.entries(settings).filter(([, runtime]) => !offers.some((offer) => isRuntimeTarget(offer, runtime.target))).map(([id, runtime]) => ({
             runtime_id: id, ...runtime.target, closed: true, withdrawn: true, assigned: true, enabled: runtime.enabled,
-            computer: 'none', baseline: 'standard', in_use_by: null,
+            computer: 'none', in_use_by: null,
           })),
         ],
         default_runtime_id: agent ? effectiveDefaultRuntime(agent) : null,
@@ -1829,7 +1832,6 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       }
       if (typeof params.enabled === 'boolean') node.closed = !params.enabled
       if (params.computer === 'none' || params.computer === 'observe' || params.computer === 'control') node.computer = params.computer
-      if ('baseline' in params) node.baseline = params.baseline === 'extended' ? 'extended' : 'standard'
       return { runtime: { ...node } }
     }
     case 'executor.device.list':
@@ -2053,7 +2055,7 @@ function handle(state: MockState, method: string, params: Record<string, unknown
     }
     default:
       if (method.startsWith('user_group.')) return handleUserGroup(state, method, params)
-      if (method.startsWith('auth.') || method.startsWith('sso.') || method.startsWith('user.exclusive_invite.')) return handleSso(state, method, params)
+      if (method === 'invoke.resolve' || method.startsWith('auth.') || method.startsWith('sso.') || method.startsWith('user.exclusive_invite.')) return handleSso(state, method, params)
       if (method.startsWith('apps.app_login.')) return handleAppLogin(state, method, params)
       if (method.startsWith('apps.availability.')) return handleAppAvailability(state, method, params)
       throw new MockRpcError(`Unknown method: ${method}`)

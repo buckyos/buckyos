@@ -1,0 +1,1 @@
+{"record_id":"summary","values":{"destination":"{{data:/destination/name}}","end_date":"{{data:/dates/end_date}}","start_date":"{{data:/dates/start_date}}","title":"Trip to {{data:/destination/name}}"}}

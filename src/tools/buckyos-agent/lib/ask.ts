@@ -35,6 +35,9 @@ export interface AskSpec {
   // A choice that also takes free text.
   allowText: boolean;
   expiresSecs: number;
+  // Where opening the question lands (`source.link`): a page of this Zone
+  // (`/…`) or an https link.
+  link?: string;
 }
 
 // The tool call a question belongs to (set by the `shell` tool).
@@ -69,7 +72,7 @@ export interface AskNotifyRequest {
   kind: "input";
   level: "timely";
   prompt: HumanTaskPrompt;
-  source: { call_id: string; session_id?: string };
+  source: { call_id: string; session_id?: string; link?: string };
   expires_at_ms: number;
   idempotency_key: string;
 }
@@ -100,11 +103,17 @@ function parseOption(value: string): AskOption {
   return { id, label };
 }
 
+// The Agent Browser of this Agent, on the page its browser shows now.
+export function browserPageLink(agentDid: string): string {
+  return `/?agent_browser=${encodeURIComponent(agentDid)}&mode=page`;
+}
+
 export function askSpec(
   question: string,
   optionArgs: string[],
   allowText: boolean,
   expiresSecs: number = DEFAULT_ASK_EXPIRES_SECS,
+  link?: string,
 ): AskSpec {
   const text = question.trim();
   if (!text) throw new ArgError("the question is empty");
@@ -131,18 +140,39 @@ export function askSpec(
       `--expires must be a positive number of seconds, got ${expiresSecs}`,
     );
   }
-  return { question: text, options, allowText, expiresSecs };
+  const spec: AskSpec = { question: text, options, allowText, expiresSecs };
+  if (link !== undefined) {
+    const value = link.trim();
+    if (!/^(https?:\/\/|\/(?!\/))/i.test(value)) {
+      throw new ArgError(
+        `--link ${link}: a page of this Zone (/…) or a link (https://…)`,
+      );
+    }
+    spec.link = value;
+  }
+  return spec;
 }
 
-// `ask_user <question> [--option <id>=<label>]... [--allow-text] [--expires <seconds>]`.
+// `ask_user <question> [--option <id>=<label>]... [--allow-text] [--expires <seconds>] [--link <url> | --browser]`.
+// `agentDid` ($OPENDAN_AGENT_DID) is what --browser links to.
 // Throws ArgError, or HelpRequested for -h / --help.
-export function parseAskArgv(argv: string[]): AskSpec {
+export function parseAskArgv(argv: string[], agentDid?: string): AskSpec {
   const { rest, values } = takeRepeatedFlags(argv, ["option"]);
-  const { positional, flags } = parseArgs(rest, new Set(["allow-text"]));
+  const { positional, flags } = parseArgs(rest, new Set(["allow-text", "browser"]));
   for (const name of flags.keys()) {
-    if (name !== "allow-text" && name !== "expires") {
+    if (!["allow-text", "expires", "link", "browser"].includes(name)) {
       throw new ArgError(`unknown option --${name}`);
     }
+  }
+  let link: string | undefined;
+  if (flags.get("browser") === true) {
+    if (flags.has("link")) throw new ArgError("--browser and --link both say where the question opens: give one");
+    if (!agentDid?.trim()) throw new ArgError("--browser needs $OPENDAN_AGENT_DID (run it as a tool call of this Agent)");
+    link = browserPageLink(agentDid.trim());
+  } else if (flags.has("link")) {
+    const value = flags.get("link");
+    if (typeof value !== "string") throw new ArgError("--link expects a URL");
+    link = value;
   }
   if (positional.length !== 1) {
     throw new ArgError(
@@ -156,6 +186,7 @@ export function parseAskArgv(argv: string[]): AskSpec {
     values.get("option") ?? [],
     flags.get("allow-text") === true,
     flagInt(flags, "expires") ?? DEFAULT_ASK_EXPIRES_SECS,
+    link,
   );
 }
 
@@ -239,6 +270,7 @@ export function askNotifyRequest(
   }));
   const source: AskNotifyRequest["source"] = { call_id: call.callId };
   if (call.sessionId) source.session_id = call.sessionId;
+  if (spec.link) source.link = spec.link;
   return {
     to_user: toUser,
     kind: "input",

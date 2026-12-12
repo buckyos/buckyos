@@ -376,8 +376,8 @@ pub fn note_frozen(root: &Path, names: &[String], session_id: &str) -> Result<()
 }
 
 /// Replace the body (and `description`) of a manual that is not the agent package's, keeping the text it had under
-/// `revisions/`. What decides where and how the skill applies (`scope`, `commands`, `baseline`, `platforms`) and its
-/// commands stay the owner's: a change there goes through a draft.
+/// `revisions/`. What decides where and how the skill applies (`scope`, `commands`, `platforms`) stays the owner's: a
+/// change there goes through a draft.
 pub fn revise(root: &Path, kind: SkillKind, name: &str, text: &str, reason: &str, who: &str) -> Result<SkillMeta> {
     let meta = find(root, kind, name)?;
     if meta.origin == "package" || meta.origin == "installed" {
@@ -395,7 +395,7 @@ pub fn revise(root: &Path, kind: SkillKind, name: &str, text: &str, reason: &str
         return Err(OpenDanError::InvalidArgument("the new manual has no body".into()));
     }
     check_front_matter(kind, &new).map_err(OpenDanError::InvalidArgument)?;
-    for field in ["scope", "commands", "baseline", "platforms"] {
+    for field in ["scope", "commands", "platforms"] {
         let value = |f: &BTreeMap<String, String>| f.get(field).map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(",")).unwrap_or_default();
         if value(&old) != value(&new) {
             return Err(OpenDanError::InvalidArgument(format!(
@@ -446,173 +446,41 @@ pub fn add_local(root: &Path, name: &str, text: &str, reason: &str, who: &str) -
     find(root, kind, name)
 }
 
-/// Of `commands`, the ones a check of this runtime found absent. A command no check has looked at is not known to be
-/// missing, and a manual does not claim it is.
-pub fn known_missing_commands(commands: &[String], caps: &RuntimeCaps) -> Vec<String> {
-    let resolved = |c: &String| -> Option<bool> {
-        let checks = [caps.baseline_check.as_ref().map(|b| &b.resolved), caps.tools_check.as_ref().map(|t| &t.resolved)];
-        let asked = caps.baseline_check.as_ref().is_some_and(|b| b.error.is_none() && crate::baseline::checked_commands(false).contains(&c.as_str()));
-        match checks.iter().flatten().find_map(|r| r.get(c)) {
-            Some(found) => Some(!found.stub),
-            None if asked => Some(false),
-            None => None,
-        }
-    };
-    commands.iter().filter(|c| resolved(c) == Some(false)).cloned().collect()
-}
-
-/// One command of a skill on one runtime.
+/// One command of a manual's `commands`: the extension package it comes from and whether the Zone has that package.
+/// Nothing here says whether the command is on any machine: that is found out when it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillCommandState {
-    pub present: bool,
+pub struct SkillCommandSource {
+    pub command: String,
+    /// The extension package providing it; `None`: no extension package does (the machine has to bring it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provided_by: Option<ProvidedBy>,
+    pub package: Option<String>,
+    /// The package is installed: enabled in the Zone's desired state, or active on a node (a package only the seed
+    /// installed has no desired record).
+    #[serde(default)]
+    pub installed: bool,
 }
 
-/// An extension package that would bring missing commands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecommendedPackage {
-    pub id: String,
-    pub version: String,
-    /// Packages it would bring along that are not enabled yet, dependencies first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub requires_chain: Vec<String>,
-    /// The missing commands it provides.
-    pub provides: Vec<String>,
+/// The Zone's extension packages as `skills.status` needs them: what each provides and which are installed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ZoneExtPackages {
+    /// Package id → the commands it provides.
+    pub provides: BTreeMap<String, BTreeSet<String>>,
+    pub installed: BTreeSet<String>,
 }
 
-/// `ready`: every command is there. `ready_system`: they are, some not from BuckyOS (the owner's own install, which counts).
-/// `partial`: some are missing; the skill still works as far as it can. Nothing here ever blocks a skill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SkillCommandsState {
-    Ready,
-    ReadySystem,
-    Partial,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillCommandsStatus {
-    pub state: SkillCommandsState,
-    pub commands: BTreeMap<String, SkillCommandState>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recommended_packages: Vec<RecommendedPackage>,
-    /// Missing commands no package provides: the owner has to bring them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub no_package: Vec<String>,
-    /// Commands whose package is installed while the online item they run is not downloaded to the node yet: the
-    /// owner downloads it (Settings › Extension tools, `buckyos ext-tools download <package> <item>`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waiting_online: Vec<WaitingOnline>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WaitingOnline {
-    pub package: String,
-    pub item: String,
-    pub commands: Vec<String>,
-}
-
-/// The online item a command runs, when its launcher answers as a stub: from the manifests of the catalog, else from
-/// what `ext-core` is known to provide.
-fn online_item_of(command: &str, catalog: &[buckyos_api::ExtToolsCatalogEntry]) -> Option<(String, String)> {
-    let declared = catalog.iter().find_map(|entry| {
-        let provided = entry.manifest.provides.iter().find(|p| p.command == command)?;
-        provided.needs.first().map(|item| (entry.manifest.id.clone(), item.clone()))
-    });
-    declared.or_else(|| {
-        crate::baseline::EXTENDED_TOOLS
-            .iter()
-            .flat_map(|tool| tool.commands.iter())
-            .find(|c| c.name == command)
-            .and_then(|c| c.online)
-            .map(|item| ("ext-core".to_string(), item.to_string()))
-    })
-}
-
-/// A skill's `commands` against what a runtime has and what the Zone's extension packages provide. A command several
-/// packages provide goes to the one needing the fewest other packages. Pure.
-pub fn commands_status(
-    commands: &[String],
-    resolved: &BTreeMap<String, ResolvedCommand>,
-    catalog: &[buckyos_api::ExtToolsCatalogEntry],
-    desired: &BTreeMap<String, buckyos_api::ExtToolsDesired>,
-) -> SkillCommandsStatus {
-    let mut states = BTreeMap::new();
-    let mut missing = Vec::new();
-    let mut waiting: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    let mut foreign = false;
-    for command in commands {
-        match resolved.get(command).filter(|r| !r.stub) {
-            Some(found) => {
-                foreign |= matches!(found.provided_by, ProvidedBy::System);
-                states.insert(command.clone(), SkillCommandState { present: true, provided_by: Some(found.provided_by) });
-            }
-            None => {
-                states.insert(command.clone(), SkillCommandState { present: false, provided_by: None });
-                match resolved.get(command).filter(|r| r.stub).and_then(|_| online_item_of(command, catalog)) {
-                    Some(key) => waiting.entry(key).or_default().push(command.clone()),
-                    None => missing.push(command.clone()),
-                }
-            }
-        }
-    }
-    let mut packages: BTreeMap<String, RecommendedPackage> = BTreeMap::new();
-    let mut no_package = Vec::new();
-    for command in &missing {
-        let mut best: Option<(&buckyos_api::ExtToolsCatalogEntry, Vec<String>)> = None;
-        let mut candidates: Vec<&buckyos_api::ExtToolsCatalogEntry> = catalog.iter().filter(|e| e.manifest.provides.iter().any(|p| &p.command == command)).collect();
-        // The newest version of each package; packages in name order, so the answer does not depend on the Repo's listing.
-        candidates.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
-        candidates.dedup_by(|b, a| a.manifest.id == b.manifest.id);
-        for candidate in candidates {
-            let newest = {
-                let mut versions: Vec<buckyos_api::ExtToolsCatalogEntry> = catalog.iter().filter(|e| e.manifest.id == candidate.manifest.id).cloned().collect();
-                buckyos_api::ext_tools_sort_versions(&mut versions);
-                versions.into_iter().next()
-            };
-            let Some(newest) = newest else { continue };
-            let request = buckyos_api::ExtToolsEnableRequest {
-                id: newest.manifest.id.clone(),
-                version: Some(newest.manifest.version.clone()),
-                app_id: Some(newest.app_id.clone()).filter(|a| !a.is_empty()),
-                ..Default::default()
-            };
-            let plan = buckyos_api::ext_tools_plan_enable(catalog, desired, &request);
-            if !plan.errors.is_empty() || !newest.manifest.provides.iter().any(|p| &p.command == command) {
-                continue;
-            }
-            let chain: Vec<String> = plan.enable.iter().map(|e| e.manifest.id.clone()).filter(|id| id != &newest.manifest.id).collect();
-            if best.as_ref().is_none_or(|(_, b)| chain.len() < b.len()) {
-                let entry = catalog.iter().find(|e| e.manifest.id == newest.manifest.id && e.manifest.version == newest.manifest.version);
-                if let Some(entry) = entry {
-                    best = Some((entry, chain));
-                }
-            }
-        }
-        match best {
-            Some((entry, chain)) => packages
-                .entry(entry.manifest.id.clone())
-                .or_insert_with(|| RecommendedPackage { id: entry.manifest.id.clone(), version: entry.manifest.version.clone(), requires_chain: chain, provides: Vec::new() })
-                .provides
-                .push(command.clone()),
-            None => no_package.push(command.clone()),
-        }
-    }
-    let state = if !missing.is_empty() || !waiting.is_empty() {
-        SkillCommandsState::Partial
-    } else if foreign {
-        SkillCommandsState::ReadySystem
-    } else {
-        SkillCommandsState::Ready
-    };
-    SkillCommandsStatus {
-        state,
-        commands: states,
-        recommended_packages: packages.into_values().collect(),
-        no_package,
-        waiting_online: waiting.into_iter().map(|((package, item), commands)| WaitingOnline { package, item, commands }).collect(),
-    }
+/// Where each of a manual's `commands` comes from. The standard layer's commands are left out (every install has
+/// them); a command several packages provide goes to an installed one, else the first by id. Pure.
+pub fn command_sources(commands: &[String], zone: &ZoneExtPackages) -> Vec<SkillCommandSource> {
+    commands
+        .iter()
+        .filter(|c| !crate::baseline::STANDARD_TOOLS.iter().any(|t| t.name == c.as_str()))
+        .map(|command| {
+            let providers: Vec<&String> = zone.provides.iter().filter(|(_, provided)| provided.contains(command)).map(|(id, _)| id).collect();
+            let package = providers.iter().find(|id| zone.installed.contains(id.as_str())).or(providers.first()).map(|id| id.to_string());
+            let installed = package.as_ref().is_some_and(|id| zone.installed.contains(id));
+            SkillCommandSource { command: command.clone(), package, installed }
+        })
+        .collect()
 }
 
 /// A skill package, unpacked: `cmd_skills/<name>/…`, `plan_skills/<name>/…`, `goal_skills/<name>/…`, each `SKILL.md`

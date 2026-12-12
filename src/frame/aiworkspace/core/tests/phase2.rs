@@ -320,7 +320,7 @@ fn a_directory_holds_its_own_sub_folders_empty_or_not() {
     // an empty sub-folder is a `folder` member; a folder may hold names below it and other folders (UI 框架 PRD Q25)
     let seq = ws.ok(json!([{ "op": "entity.create", "entity_id": "d", "type_id": TYPE_DIR, "parent_id": DATA_ID, "order_key": "a", "name": "d",
         "payload": { "members": { "empty": { "kind": "folder" }, "docs": { "kind": "folder" }, "docs/a.txt": { "kind": "file", "object_id": fid }, "docs/old": { "kind": "folder" } } } }]));
-    assert_eq!(ws.store.entities["d"].payload["members"]["empty"], json!({ "kind": "folder" }));
+    assert_eq!(ws.store.entities["d"].payload["members"]["empty"], json!({ "kind": "folder", "added_by": "alice" }));
     // one level more inside an empty folder: a change of this directory, nothing else is created
     let entities = ws.store.entities.len();
     let seq2 = ws.ok(json!([{ "op": "dir.set_member", "entity_id": "d", "name": "empty/2026", "member": { "kind": "folder" }, "expect": { "rev": 0 } }]));

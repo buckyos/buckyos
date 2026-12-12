@@ -3,7 +3,7 @@
 //! shows; share entries that lead into a group (guests, joins, closing, expiry, limits).
 
 mod common;
-use aiworkspace_store::entries::{parse_entry_methods, split_entry_id, ENTRY_DID_LOGIN, ENTRY_GUEST, ENTRY_PASSWORD, ENTRY_SELF_REGISTER};
+use aiworkspace_store::entries::{member_request_id, parse_entry_methods, split_entry_id, ENTRY_DID_LOGIN, ENTRY_GUEST, ENTRY_PASSWORD, ENTRY_SELF_REGISTER};
 use aiworkspace_store::workspace::{Caller, CallerClass, Workspace};
 use aiworkspace_core::{Code, Deny, WsError};
 use common::*;
@@ -365,6 +365,62 @@ fn restore_keeps_permissions_and_entries() {
     assert_eq!(ws.entry(&local).unwrap().unwrap().state.as_str(), "active");
     assert_eq!(caps(&ws, &guest), json!(["read"]));
     assert!(ws.acl_audit(&alice(), 0, 100).unwrap()["items"].as_array().unwrap().iter().any(|i| i["action"] == "entry.join"), "the record moves over too");
+}
+
+#[test]
+fn member_invitations_follow_explicit_membership() {
+    let env = env();
+    let id = new_ws(&env, "trip");
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    let (b, c, d) = ("did:web:b.example", "did:web:c.example", "did:web:d.example");
+    group(&mut ws, "companions", &[b], &["read", "update"]);
+    group(&mut ws, "admins", &[c], &["read", "manage"]);
+    group(&mut ws, "empty", &[d], &[]);
+    group(&mut ws, "friends", &["group:customers"], &["read"]);
+    assert_eq!(ws.member_invite_group(b).unwrap().as_deref(), Some("companions"));
+    assert_eq!(ws.member_invite_group(c).unwrap(), None, "a group holding manage leads nobody in");
+    assert_eq!(ws.member_invite_group(d).unwrap(), None, "a group without capabilities leads nobody in");
+    assert_eq!(ws.member_invite_group("did:web:e.example").unwrap(), None, "a system group's members are not explicit");
+
+    let alice = alice();
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap(), None);
+    let request = json!({"audience": {"kind": "directed", "did": b}});
+    let (first, secret, _) = ws.share_request(&alice, &member_request_id(b), &request, "companions", ENTRY_DID_LOGIN, None, None).unwrap();
+    let local = split_entry_id(&first).unwrap().1.to_owned();
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap(), None, "not registered with the Control Panel yet");
+    ws.save_share_url(&local, "https://zone.example/sso/share/inv-first").unwrap();
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap().as_deref(), Some("https://zone.example/sso/share/inv-first"));
+    assert_eq!(ws.member_invite_url("alice", c, "companions").unwrap(), None, "another DID's invitation");
+    assert_eq!(ws.member_invite_url("bob", b, "companions").unwrap(), None, "another creator's invitation");
+    let (other, _, _) = ws.share_request(&alice, "plain", &json!({"request_id": "plain"}), "companions", ENTRY_DID_LOGIN, None, None).unwrap();
+    ws.save_share_url(split_entry_id(&other).unwrap().1, "https://zone.example/sso/share/inv-plain").unwrap();
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap().as_deref(), Some("https://zone.example/sso/share/inv-first"), "only member invitations count");
+
+    let entry = ws.check_share_callback(&local, &secret, true).unwrap();
+    ws.share_grant(&local, &entry, b, false).unwrap();
+    ws.share_grant(&local, &entry, b, true).unwrap();
+    assert!(ws.has_share_grant(&local, &entry, b).unwrap());
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap().as_deref(), Some("https://zone.example/sso/share/inv-first"), "an accepted invitation is reused");
+
+    ws.acl_members(&alice, "companions", &[], &[b.to_string()]).unwrap();
+    assert!(!ws.has_share_grant(&local, &entry, b).unwrap());
+    assert_eq!(ws.member_invite_group(b).unwrap(), None);
+    ws.acl_members(&alice, "companions", &[b.to_string()], &[]).unwrap();
+    assert_eq!(ws.member_invite_group(b).unwrap().as_deref(), Some("companions"));
+    assert!(!ws.has_share_grant(&local, &entry, b).unwrap(), "the old acceptance stays revoked");
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap(), None, "a removal revokes the old invitation for good");
+    let (second, second_secret, _) = ws.share_request(&alice, &member_request_id(b), &request, "companions", ENTRY_DID_LOGIN, None, None).unwrap();
+    let second_local = split_entry_id(&second).unwrap().1.to_owned();
+    ws.save_share_url(&second_local, "https://zone.example/sso/share/inv-second").unwrap();
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap().as_deref(), Some("https://zone.example/sso/share/inv-second"));
+    let again = ws.check_share_callback(&second_local, &second_secret, true).unwrap();
+    ws.share_grant(&second_local, &again, b, false).unwrap();
+    ws.share_grant(&second_local, &again, b, true).unwrap();
+    assert!(ws.has_share_grant(&second_local, &again, b).unwrap(), "added back, a new sign-in gets in");
+
+    ws.close_entry(&alice, &second_local, false).unwrap();
+    assert_eq!(ws.member_invite_url("alice", b, "companions").unwrap(), None, "a closed entry is not reused");
 }
 
 #[test]

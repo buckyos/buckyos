@@ -274,7 +274,7 @@ Rust App Loader 必须显式区分 App Type 和 Runtime Type。
 2. Scheduler 的 `RemoveInstance` 把节点 NodeConfig 里这个实例的 `target_state` 设为 `Stopped`，并把那份请求写进条目的 `removal`。
 3. 跑这个实例的节点（不是 control-panel 所在的节点）在实例停下后执行一次（按任务 ID 记在 `local/node_daemon/app_removals/<runtime_key>.json`）：
    - 停止并删除容器或原生进程。
-   - `delete`：删除 `BUCKYOS_ROOT` 下的 `data/home/<owner>/.local/share/<app_id>`（Agent 为 `data/home/<owner>/agents/<agent_id>`）、`data/cache/<owner>/<app_id>`、`logs/apps/<runtime_key>`、Agent 的 `storage/apps/<runtime_key>`、临时目录 `/tmp/buckyos/<owner>/<app_id>` 和实例卷。`retain`：这些都保留，重装后接着用。
+   - `delete`：删除 `BUCKYOS_ROOT` 下的 `data/home/<owner>/.local/share/<app_id>`（Agent 为 `data/home/<owner>/agents/<agent_id>`）、`data/cache/<owner>/<app_id>`、`logs/apps/<runtime_key>`、`storage/apps/<runtime_key>`、临时目录 `/tmp/buckyos/<owner>/<app_id>` 和实例卷。`retain`：这些都保留，重装后接着用。
    - 安装时选的数据挂载（`data_mount_point`）是用户自己的文件，两种处置都保留。
    - 删除本节点上其它实例都不再用的包（`bin/pkgs/<name>/<meta objid>` 及指向它的友好路径）和应用镜像（`docker image rm`，不加 `-f`，被别的容器用着就不删）；Worker 镜像不动。
    - 结果写到 `services/<app_instance_id>/removal/<node>`（`AppNodeRemovalReport`）。

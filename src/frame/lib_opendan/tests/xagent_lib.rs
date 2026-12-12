@@ -1755,13 +1755,14 @@ async fn the_runtime_block_and_template_objects_read_as_text() {
     let mut state = sd.state().unwrap();
     let status = json!({
         "id": "rt-native", "kind": "native", "os": "linux", "arch": "x86_64", "platform": "linux",
+        // A status of an earlier release still says the declared environment: not shown.
         "hostname": "pve", "cwd": "/s", "shell": "/usr/bin/bash", "shell_kind": "bash", "baseline": "standard",
         "tools": ["bash"], "current_time": "2026-11-26T10:00:00-1000", "timezone": "HST",
         "workspace": { "workspace_id": "ws-1", "runtime_id": "host", "directory": "/w", "access": "read_only", "same_runtime": true },
         "runtimes": {
             "view": "all", "working": "host",
             "private": { "id": "private", "os": "linux", "available": true, "computer": "none", "desc": "the agent's own container" },
-            "lines": ["- host: Owner PC — native; macos; standard; available; computer: none [owner default]"],
+            "lines": ["- host: Owner PC — native; macos; available; computer: none [owner default]"],
         },
     });
     let mut material = InputMaterial { hook: HOOK_ON_INIT.into(), runtime_status: status, ..Default::default() };
@@ -1769,10 +1770,10 @@ async fn the_runtime_block_and_template_objects_read_as_text() {
     let text = assembler.render_input(&cfg, &state, &InputTemplates::default(), &material).await.unwrap().unwrap();
     assert!(text.contains(concat!(
         "<runtime>\n",
-        "- your working runtime `host` (linux): commands run here on pve, cwd /s, shell bash, standard environment\n",
+        "- your working runtime `host` (linux): commands run here on pve, cwd /s, shell bash\n",
         "- your private runtime `private` (linux, available): the agent's own container\n",
         "- workspace ws-1 at /w on runtime host (read only; on this runtime: cd there or use absolute paths)\n",
-        "</runtime>\n<runtimes>\n- host: Owner PC — native; macos; standard; available; computer: none [owner default]\n</runtimes>\n",
+        "</runtime>\n<runtimes>\n- host: Owner PC — native; macos; available; computer: none [owner default]\n</runtimes>\n",
     )), "{text}");
     assert!(!text.contains("current_time") && !text.contains("x86_64") && !text.contains('{'), "{text}");
 

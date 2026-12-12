@@ -8,21 +8,18 @@ import { fmtTokens, goalExtension, goalHref, sessionHref, toText, useQuery } fro
 import {
   dataModel,
   type InstallPlan,
-  type KnownRuntime,
-  type SkillCommandsStatus,
+  type SkillCommandSource,
   type SkillDraft,
   type SkillFinding,
   type SkillKind,
   type SkillMeta,
-  type SkillRuntimeStatus,
   type SkillSource,
+  type SkillStatus,
 } from '../model'
 import { SystemDialogError } from 'buckyos/content'
 import { openInstaller, pickFile } from '../pickFile'
-import { outerTarget } from '../runtimes'
 import { Badge, ConfirmDialog, Empty, ErrorBox, Mono, Note, Panel, Pre, Sid, Time, type ConfirmRequest } from '../ui'
 
-const PRIVATE = 'private'
 const KINDS: SkillKind[] = ['work', 'plan', 'goal']
 const KIND_LABEL: Record<SkillKind, TextKey> = { work: 'skKindWork', plan: 'skKindPlan', goal: 'skKindGoal' }
 const ORIGIN_LABEL: Record<SkillMeta['origin'], TextKey> = {
@@ -38,7 +35,7 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : `${(n / 1024).toF
 const hasUi = (scope?: string) => Boolean(scope?.split(',').some((part) => part.trim() === 'ui'))
 const isSkillsKey = (key: unknown) => Array.isArray(key) && typeof key[0] === 'string' && key[0].startsWith('skills.')
 
-/** Reloads everything this page shows; the runtime probe included. */
+/** Reloads everything this page shows. */
 function useSkillsRefresh() {
   const { mutate } = useSWRConfig()
   return () => void mutate(isSkillsKey)
@@ -69,79 +66,42 @@ export function SkillsCard() {
   )
 }
 
-/** Commands that wait for an online item: the node downloads it, an administrator starts that in Desktop. */
-function WaitingOnline({ waiting }: { waiting: NonNullable<SkillCommandsStatus['waiting_online']> }) {
-  const profile = useQuery(['agent.profile'], () => dataModel.profile())
-  const desktop = profile.data?.desktop_url
+/** Where each command comes from: the extension package and whether the Zone has it installed. Nothing is checked. */
+function CommandSources({ commands }: { commands: SkillCommandSource[] }) {
   return (
-    <div data-testid="skill-waiting-online">
-      {waiting.map((w) => (
-        <div key={`${w.package}/${w.item}`}>{t('skWaitingOnline', { pkg: w.package, item: w.item, commands: w.commands.join(', ') })}</div>
+    <ul>
+      {commands.map((c) => (
+        <li key={c.command} data-testid={`skill-command-${c.command}`}>
+          <Mono>{c.command}</Mono>
+          <span className={clsx(c.installed && 'text-mute')}>
+            {' · '}{c.package ? t(c.installed ? 'skCmdInstalled' : 'skCmdNotInstalled', { pkg: c.package }) : t('skCmdNoPackage')}
+          </span>
+        </li>
       ))}
-      <div className="text-mute">
-        {t('skWaitingOnlineHint')}
-        {desktop && <> <a className="text-accent hover:underline" href={`${desktop}/?settings=ext-tools`} target={outerTarget} data-testid="skill-waiting-open">{t('skWaitingOnlineOpen')}</a></>}
-      </div>
-    </div>
+    </ul>
   )
 }
 
-function CommandsDetail({ status }: { status: SkillCommandsStatus }) {
-  const waiting = new Set(status.waiting_online?.flatMap((w) => w.commands) ?? [])
-  const missing = Object.entries(status.commands).filter(([name, c]) => !c.present && !waiting.has(name)).map(([name]) => name)
-  const fromSystem = Object.entries(status.commands).filter(([, c]) => c.present && c.provided_by === 'system').map(([name]) => name)
+/** A work skill's platforms (when it declares them) and its commands; a missing command shows when it runs. */
+function Commands({ skill, status, loading }: { skill: SkillMeta; status?: SkillStatus; loading: boolean }) {
   return (
-    <>
-      {missing.length > 0 && <div data-testid="skill-missing">{t('skMissingCommands', { commands: missing.join(', ') })}</div>}
-      {status.waiting_online?.length ? <WaitingOnline waiting={status.waiting_online} /> : null}
-      {status.recommended_packages?.map((p) => (
-        <div key={p.id} data-testid="skill-recommended">
-          {t('skRecommendedPackage', { pkg: `${p.id} ${p.version}`.trim(), commands: p.provides.join(', ') })}
-          {p.requires_chain?.length ? ` · ${t('skRequiresChain', { chain: p.requires_chain.join(' → ') })}` : ''}
-        </div>
-      ))}
-      {status.no_package?.length ? <div>{t('skNoPackage', { commands: status.no_package.join(', ') })}</div> : null}
-      {status.state === 'ready_system' && (
-        <div className="text-mute">{t('skReadySystemNote', { commands: fromSystem.join(', ') || '–' })}</div>
-      )}
-    </>
-  )
-}
-
-/** The three levels of §3.6.2: not available / some steps lack commands / commands complete. */
-function Availability({ skill, status, loading }: { skill: SkillMeta; status?: SkillRuntimeStatus; loading: boolean }) {
-  const requires = status?.requires ?? skill.requires
-  const declared = status ? Object.keys(status.commands.commands).length : 0
-  return (
-    <div className="min-w-[16rem] max-w-[28rem] space-y-0.5 text-xs leading-5" data-testid={`skill-availability-${skill.name}`}>
+    <div className="min-w-[14rem] max-w-[28rem] space-y-0.5 text-xs leading-5" data-testid={`skill-commands-${skill.name}`}>
+      {skill.platforms?.length ? <div data-testid="skill-platforms">{t('skPlatforms', { platforms: skill.platforms.join(', ') })}</div> : null}
       {!status ? (
-        <span className="text-mute">{loading ? t('skChecking') : '–'}</span>
-      ) : status.unmet ? (
-        <>
-          <Badge value={t('skUnavailable')} tone="bad" />
-          <div>{status.unmet}</div>
-        </>
-      ) : status.commands.state === 'partial' ? (
-        <>
-          <Badge value={t('skPartial')} tone="waiting" />
-          <div><CommandsDetail status={status.commands} /></div>
-        </>
+        <span className="text-mute">{loading ? t('loading') : '–'}</span>
+      ) : status.commands.length ? (
+        <CommandSources commands={status.commands} />
       ) : (
-        <>
-          <Badge value={t('skReady')} tone="ok" />
-          <div>
-            {declared === 0 ? <span className="text-mute">{t('skNoCommandsDeclared')}</span> : <CommandsDetail status={status.commands} />}
-          </div>
-        </>
+        <span className="text-mute">{t(skill.commands?.length ? 'skStandardOnly' : 'skNoCommandsDeclared')}</span>
       )}
-      {requires && <div className="text-mute">{t('skRequires')}: {requires}</div>}
+      {skill.requires && <div className="text-mute">{t('skRequires')}: {skill.requires}</div>}
     </div>
   )
 }
 
 function SkillRow({ skill, status, statusLoading, busy, run, ask }: {
   skill: SkillMeta
-  status?: SkillRuntimeStatus
+  status?: SkillStatus
   statusLoading: boolean
   busy: boolean
   run: (action: () => Promise<unknown>) => void
@@ -185,7 +145,7 @@ function SkillRow({ skill, status, statusLoading, busy, run, ask }: {
       </td>
       <td>
         {skill.kind === 'work'
-          ? <Availability skill={skill} status={status} loading={statusLoading} />
+          ? <Commands skill={skill} status={status} loading={statusLoading} />
           : <span className="text-xs text-mute">{skill.requires ? `${t('skRequires')}: ${skill.requires}` : '–'}</span>}
       </td>
       <td>
@@ -306,17 +266,19 @@ interface PlanRequest {
   title: string
 }
 
-/** §3.6.1 B: what a draft holds, what it replaces and the risks, its commands on the runtime the page shows; then the
- * owner says yes. */
-function PlanDialog({ request, runtimeId, onClose, onDone }: { request: PlanRequest; runtimeId: string; onClose: () => void; onDone: (plan: InstallPlan) => void }) {
-  const plan = useQuery(['skills.install_plan', request.key, runtimeId], () => dataModel.skillInstallPlan(request.source, runtimeId), false)
+/** §3.6.1 B: what a draft holds, what it replaces and the risks, and which of its commands have no installed package
+ * (only for reading: it never stops the install); then the owner says yes. */
+function PlanDialog({ request, onClose, onDone }: { request: PlanRequest; onClose: () => void; onDone: (plan: InstallPlan) => void }) {
+  const plan = useQuery(['skills.install_plan', request.key], () => dataModel.skillInstallPlan(request.source), false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const data = plan.data
   const stale = plan.isValidating || plan.isLoading
   const replaced = data?.skills.filter((s) => s.replaces) ?? []
   const notInstallable = (data?.risk.findings.some((f) => f.level === 'error') || Boolean(data?.blockers?.length)) ?? false
-  const partial = data?.command_status?.filter((c) => c.status.state === 'partial') ?? []
+  const lacking = (data?.command_sources ?? [])
+    .map((s) => ({ name: s.name, commands: s.commands.filter((c) => !c.installed) }))
+    .filter((s) => s.commands.length > 0)
 
   const install = async () => {
     if (!data) return
@@ -356,14 +318,12 @@ function PlanDialog({ request, runtimeId, onClose, onDone }: { request: PlanRequ
                 </li>
               ))}
             </ul>
-            {partial.length > 0 && (
+            {lacking.length > 0 && (
               <>
-                <h4 className="mb-1 font-medium text-mute">
-                  {t('skPartial')}{data.checked_runtime_id ? ` · ${data.checked_runtime_id}` : ''}
-                </h4>
-                <ul className="mb-4">
-                  {partial.map((c) => (
-                    <li key={c.name} className="mb-1"><Mono>{c.name}</Mono><CommandsDetail status={c.status} /></li>
+                <h4 className="mb-1 font-medium text-mute">{t('skPlanCommands')}</h4>
+                <ul className="mb-4" data-testid="plan-commands">
+                  {lacking.map((s) => (
+                    <li key={s.name} className="mb-1"><Mono>{s.name}</Mono><CommandSources commands={s.commands} /></li>
                   ))}
                 </ul>
               </>
@@ -635,18 +595,11 @@ function AuditPanel() {
   )
 }
 
-const runtimeLabel = (runtime: KnownRuntime) =>
-  `${runtime.name} · ${runtime.runtime_id}${runtime.caps.os ? ` · ${runtime.caps.os}` : ''}${runtime.lifecycle === 'retired' ? ` · ${t('runtimeRetired')}` : ''}`
-
 export default function SkillsPage() {
   const refresh = useSkillsRefresh()
   const skills = useQuery(['skills.list'], () => dataModel.skills())
-  const runtimes = useQuery(['runtimes.list'], () => dataModel.runtimes())
-  const [chosen, setChosen] = useState<string>()
-  // The private runtime is the default; its record may carry another id than the alias.
-  const runtimeId = chosen ?? runtimes.data?.find((r) => r.connector.type === 'native')?.runtime_id ?? PRIVATE
-  // The service checks the commands on the runtime now: seconds, so not polled and never in the way of the list.
-  const status = useQuery(['skills.status', runtimeId], () => dataModel.skillsStatus(runtimeId), false)
+  // Where the commands come from changes only with the Zone's extension packages: not polled.
+  const status = useQuery(['skills.status'], () => dataModel.skillsStatus(), false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [notice, setNotice] = useState<ReactNode>(null)
@@ -669,11 +622,7 @@ export default function SkillsPage() {
     setConfirm({ ...request, run: async (input) => { await request.run(input); refresh() } })
 
   const all = skills.data ?? []
-  const selectable = (runtimes.data ?? []).filter((r) => r.lifecycle === 'active' || r.runtime_id === runtimeId)
-  // A status of another runtime (kept while the new one loads) says nothing about this one.
-  const current = status.data && (status.data.runtime_id === runtimeId || !status.isValidating) ? status.data : undefined
-  const byName = new Map((current?.skills ?? []).map((s) => [s.name, s]))
-  const statusRuntime = current?.runtime_id ?? runtimeId
+  const byName = new Map((status.data?.skills ?? []).map((s) => [s.name, s]))
 
   return (
     <div data-testid="skills-page">
@@ -684,19 +633,9 @@ export default function SkillsPage() {
             {t('skSummary', { available: all.filter((s) => s.enabled).length, disabled: all.filter((s) => !s.enabled).length })}
           </span>
         )}
-        <label className="ml-auto text-xs text-mute">
-          {t('skRuntime')}
-          <select className="input ml-2" value={runtimeId} onChange={(e) => setChosen(e.target.value)} data-testid="skills-runtime-select">
-            {!selectable.some((r) => r.runtime_id === runtimeId) && <option value={runtimeId}>{runtimeId}</option>}
-            {selectable.map((r) => <option key={r.runtime_id} value={r.runtime_id}>{runtimeLabel(r)}</option>)}
-          </select>
-        </label>
-        <button className="btn" disabled={status.isValidating} onClick={() => void status.mutate()} data-testid="skills-status-refresh">
-          {t(status.isValidating ? 'skChecking' : 'skCheckRuntime')}
-        </button>
       </div>
-      <p className="mb-4 max-w-4xl text-xs leading-5 text-mute">{t('skAvailabilityHint')}</p>
-      <ErrorBox error={skills.error ?? runtimes.error ?? error} />
+      <p className="mb-4 max-w-4xl text-xs leading-5 text-mute">{t('skCommandsHint')}</p>
+      <ErrorBox error={skills.error ?? error} />
       {status.error && <ErrorBox error={status.error} />}
       {notice && <Note tone="ok" testId="skills-notice" className="mb-4 rounded-lg border border-line bg-panel px-3 py-2">{notice}</Note>}
 
@@ -714,7 +653,7 @@ export default function SkillsPage() {
                     <th>{t('skOrigin')}</th>
                     <th>{t('skSize')}</th>
                     <th>{t('skUsage')}</th>
-                    <th>{kind === 'work' ? t('skAvailabilityOn', { runtime: statusRuntime }) : t('skRequires')}</th>
+                    <th>{kind === 'work' ? t('skCommands') : t('skRequires')}</th>
                     <th />
                   </tr>
                 </thead>
@@ -744,7 +683,6 @@ export default function SkillsPage() {
         <PlanDialog
           key={plan.key}
           request={plan}
-          runtimeId={runtimeId}
           onClose={() => setPlan(null)}
           onDone={(done) => {
             setNotice(t('skInstalled', { skills: done.skills.map((s) => s.name).join(', ') }))

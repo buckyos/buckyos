@@ -701,9 +701,9 @@ pub async fn project_runtimes(
 }
 
 /// Check every usable runtime once it is projected (start, upgrade,
-/// settings change): whether it answers, and whether its standard tools are
-/// there (`baseline_check`, a hint beside the declared baseline). In the
-/// background: a node that does not answer never holds the loader up.
+/// settings change): whether it answers and what platform it is. Nothing
+/// installed on it is looked for. In the background: a node that does not
+/// answer never holds the loader up.
 pub async fn check_runtimes(agent: Arc<dyn AgentStateClient>) {
     let runtimes = match agent.runtimes().list().await {
         Ok(r) => r,
@@ -713,18 +713,8 @@ pub async fn check_runtimes(agent: Arc<dyn AgentStateClient>) {
         }
     };
     for r in runtimes.into_iter().filter(|r| r.usable()) {
-        match agent.runtimes().check(&r.runtime_id, &[], false).await {
-            Ok(c) => match &c.caps.baseline_check {
-                Some(b) if !b.ok => log::warn!(
-                    "loader: runtime {} ({:?} declared {}): {} (see `xagent runtime baseline --level {}`)",
-                    c.runtime_id,
-                    c.availability,
-                    c.caps.baseline.as_str(),
-                    b.problem().unwrap_or_default(),
-                    c.caps.baseline.as_str(),
-                ),
-                _ => log::info!("loader: runtime {} {:?}, {} tools complete", c.runtime_id, c.availability, c.caps.baseline.as_str()),
-            },
+        match agent.runtimes().check(&r.runtime_id).await {
+            Ok(c) => log::info!("loader: runtime {} {:?} ({})", c.runtime_id, c.availability, c.caps.platform.os),
             Err(e) => log::warn!("loader: runtime {} not checked: {e}", r.runtime_id),
         }
     }

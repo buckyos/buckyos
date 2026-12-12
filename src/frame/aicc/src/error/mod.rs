@@ -534,20 +534,34 @@ impl ProtocolError {
         )
     }
 
+    /// The Provider's own account has no balance left: topping it up is the
+    /// only remedy. Narrower than [`Self::is_account_exhausted`]: a quota of
+    /// a time window ("quota exceeded") is not a balance, so the owner is
+    /// not sent to a top-up page for it.
+    pub(crate) fn is_balance_exhausted(&self) -> bool {
+        if self.kind == ProtocolErrorKind::Cancelled {
+            return false;
+        }
+        // An upstream AICC's error says by its code what it was; its text may
+        // quote the upstream's own Provider, whose balance is not ours.
+        let upstream_coded = self
+            .details
+            .as_ref()
+            .is_some_and(|details| details.get("code").is_some());
+        self.http_status == Some(402)
+            || self
+                .provider_code
+                .as_deref()
+                .is_some_and(|code| BALANCE_EXHAUSTED_CODES.contains(&code))
+            || (!upstream_coded && contains_any(&self.message, BALANCE_EXHAUSTED_PHRASES))
+    }
+
     pub(crate) fn is_account_exhausted(&self) -> bool {
-        contains_any(
-            &self.message,
-            &[
-                "余额不足",
-                "请充值",
-                "insufficient balance",
-                "insufficient credits",
-                "requires more credits",
-                "insufficient quota",
-                "quota exhausted",
-                "quota exceeded",
-            ],
-        )
+        self.is_balance_exhausted()
+            || contains_any(
+                &self.message,
+                &["insufficient quota", "quota exhausted", "quota exceeded"],
+            )
     }
 
     pub(crate) fn retry_same_model(&self) -> bool {
@@ -584,20 +598,36 @@ impl ProtocolError {
         self.http_status == Some(402)
             || self.is_model_unavailable()
             || self.is_account_exhausted()
-            || contains_any(
-                &self.message,
-                &[
-                    "quota exhausted",
-                    "quota exceeded",
-                    "insufficient quota",
-                    "insufficient balance",
-                    "model temporarily unavailable",
-                    "余额不足",
-                    "请充值",
-                ],
-            )
+            || contains_any(&self.message, &["model temporarily unavailable"])
     }
 }
+
+/// Provider codes (`error.code`, or the type when the code only echoes the
+/// HTTP status) of an account without balance.
+const BALANCE_EXHAUSTED_CODES: &[&str] = &[
+    // OpenAI: the prepaid credits are used up ("check your plan and billing details").
+    "insufficient_quota",
+    // GLM: 余额不足或无可用资源包。
+    "1113",
+    // Another AICC: this Zone's Credit there is used up (aicc_krpc).
+    "upstream_credit_insufficient",
+];
+
+/// Texts that only ever mean an account without balance (lowercase).
+const BALANCE_EXHAUSTED_PHRASES: &[&str] = &[
+    "余额不足",
+    "请充值",
+    // SN: `type: insufficient_balance`, "Insufficient credit balance."
+    "insufficient_balance",
+    "insufficient balance",
+    // OpenRouter "Insufficient credits", SN "Insufficient credit balance".
+    "insufficient credit",
+    "requires more credits",
+    // Anthropic: "Your credit balance is too low to access the Anthropic API".
+    "credit balance is too low",
+    // fal: "User is locked. Reason: Exhausted balance".
+    "exhausted balance",
+];
 
 fn contains_any(value: &str, needles: &[&str]) -> bool {
     let value = value.to_ascii_lowercase();
@@ -614,25 +644,33 @@ impl std::error::Error for ProtocolError {}
 
 impl From<ProtocolError> for AiccError {
     fn from(error: ProtocolError) -> Self {
-        let retriable = matches!(
-            error.kind,
-            ProtocolErrorKind::Transport | ProtocolErrorKind::Timeout
-        );
-        let code = match error.kind {
-            ProtocolErrorKind::InvalidConfiguration
-            | ProtocolErrorKind::DuplicateAdapter
-            | ProtocolErrorKind::UnknownAdapter => AiccErrorCode::InternalError,
-            ProtocolErrorKind::InvalidRequest => AiccErrorCode::InvalidRequest,
-            ProtocolErrorKind::ContextLengthExceeded => AiccErrorCode::ContextLengthExceeded,
-            ProtocolErrorKind::UnsupportedOperation => AiccErrorCode::UnsupportedOperation,
-            ProtocolErrorKind::Authentication | ProtocolErrorKind::ProviderRejected => {
-                AiccErrorCode::ProviderError
+        // Whatever the status (SN answers 429, Anthropic 400), an account
+        // without balance stays so until it is topped up.
+        let balance_exhausted = error.is_balance_exhausted();
+        let retriable = !balance_exhausted
+            && matches!(
+                error.kind,
+                ProtocolErrorKind::Transport | ProtocolErrorKind::Timeout
+            );
+        let code = if balance_exhausted {
+            AiccErrorCode::ProviderBalanceExhausted
+        } else {
+            match error.kind {
+                ProtocolErrorKind::InvalidConfiguration
+                | ProtocolErrorKind::DuplicateAdapter
+                | ProtocolErrorKind::UnknownAdapter => AiccErrorCode::InternalError,
+                ProtocolErrorKind::InvalidRequest => AiccErrorCode::InvalidRequest,
+                ProtocolErrorKind::ContextLengthExceeded => AiccErrorCode::ContextLengthExceeded,
+                ProtocolErrorKind::UnsupportedOperation => AiccErrorCode::UnsupportedOperation,
+                ProtocolErrorKind::Authentication | ProtocolErrorKind::ProviderRejected => {
+                    AiccErrorCode::ProviderError
+                }
+                ProtocolErrorKind::Timeout => AiccErrorCode::Timeout,
+                ProtocolErrorKind::Cancelled => AiccErrorCode::Cancelled,
+                ProtocolErrorKind::Transport
+                | ProtocolErrorKind::ResponseTooLarge
+                | ProtocolErrorKind::InvalidResponse => AiccErrorCode::ProviderError,
             }
-            ProtocolErrorKind::Timeout => AiccErrorCode::Timeout,
-            ProtocolErrorKind::Cancelled => AiccErrorCode::Cancelled,
-            ProtocolErrorKind::Transport
-            | ProtocolErrorKind::ResponseTooLarge
-            | ProtocolErrorKind::InvalidResponse => AiccErrorCode::ProviderError,
         };
         let mut mapped = AiccError::new(code, error.message);
         mapped.provider_code = error.provider_code;
@@ -708,12 +746,72 @@ mod tests {
     }
 
     #[test]
-    fn payment_required_is_a_non_retriable_provider_rejection() {
+    fn payment_required_is_a_non_retriable_provider_balance_exhaustion() {
         let kind = protocol_error_kind_from_http_status(reqwest::StatusCode::PAYMENT_REQUIRED);
         assert_eq!(kind, ProtocolErrorKind::ProviderRejected);
-        let error: AiccError = ProtocolError::new(kind, "insufficient balance").into();
-        assert_eq!(error.code, AiccErrorCode::ProviderError);
+        let error: AiccError = ProtocolError::new(kind, "Payment required")
+            .with_http_status(402)
+            .into();
+        assert_eq!(error.code, AiccErrorCode::ProviderBalanceExhausted);
         assert!(!error.retriable);
+    }
+
+    #[test]
+    fn an_account_without_balance_is_told_apart_from_a_quota_of_a_window() {
+        // SN answers a user without AI Token balance with 429 (decoded in
+        // openai_responses_tests).
+        let sn = ProtocolError::new(
+            ProtocolErrorKind::Transport,
+            "OpenAI HTTP 429 Too Many Requests insufficient_balance: Insufficient credit balance.",
+        )
+        .with_http_status(429)
+        .with_provider_code(Some("429".to_owned()));
+        assert!(sn.is_balance_exhausted());
+        assert!(!sn.retry_same_model());
+        let public: AiccError = sn.into();
+        assert_eq!(public.code, AiccErrorCode::ProviderBalanceExhausted);
+        assert!(
+            !public.retriable,
+            "a Transport kind does not make it retriable"
+        );
+
+        for error in [
+            ProtocolError::new(ProtocolErrorKind::ProviderRejected, "You exceeded your current quota, please check your plan and billing details.")
+                .with_http_status(429)
+                .with_provider_code(Some("insufficient_quota".to_owned())),
+            ProtocolError::new(ProtocolErrorKind::InvalidRequest, "Claude HTTP 400 invalid_request_error: Your credit balance is too low to access the Anthropic API.")
+                .with_http_status(400),
+            ProtocolError::new(ProtocolErrorKind::ProviderRejected, "OpenAI 1113: 余额不足或无可用资源包,请充值。")
+                .with_provider_code(Some("1113".to_owned())),
+            ProtocolError::new(ProtocolErrorKind::ProviderRejected, "upstream AICC has insufficient credits for this Provider: balance 0")
+                .with_provider_code(Some("upstream_credit_insufficient".to_owned())),
+        ] {
+            assert!(error.is_balance_exhausted(), "{error:?}");
+            assert!(error.is_account_exhausted(), "{error:?}");
+            assert_eq!(AiccError::from(error).code, AiccErrorCode::ProviderBalanceExhausted);
+        }
+
+        // A quota of a time window is not a balance: no top-up link for it.
+        for error in [
+            ProtocolError::new(
+                ProtocolErrorKind::Transport,
+                "Gemini HTTP 429: Quota exceeded for metric requests per minute",
+            )
+            .with_http_status(429),
+            ProtocolError::new(ProtocolErrorKind::Transport, "rate limited").with_http_status(429),
+            ProtocolError::new(
+                ProtocolErrorKind::ProviderRejected,
+                "upstream AICC quota exhausted: window",
+            )
+            .with_provider_code(Some("upstream_quota_exhausted".to_owned())),
+            ProtocolError::new(ProtocolErrorKind::Cancelled, "insufficient balance"),
+        ] {
+            assert!(!error.is_balance_exhausted(), "{error:?}");
+            assert_ne!(
+                AiccError::from(error).code,
+                AiccErrorCode::ProviderBalanceExhausted
+            );
+        }
     }
 
     #[test]
@@ -814,6 +912,7 @@ mod tests {
             "OpenAI 1113: 余额不足或无可用资源包,请充值。",
         );
         assert!(error.is_account_exhausted());
+        assert!(error.is_balance_exhausted());
         assert!(!error.is_model_unavailable());
         assert!(!error.retry_same_model());
         assert!(error.allows_model_failover());

@@ -4,7 +4,7 @@
 //! - a runtime: a node that opened itself to the owner's Agents
 //!   (`nodes/<node>/settings.executor.owner_agents`) or a device joined by
 //!   daemon URL (`executor.device.*`). What it allows — directories,
-//!   operations, ComputerUse, declared baseline, term — is its own
+//!   operations, ComputerUse, term — is its own
 //!   configuration, changed here for a node (`node.owner_agents_set`) and
 //!   fixed when a device is issued;
 //! - an assignment: `AgentSettings.runtimes[id] = {enabled, target}` plus
@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
     agent_settings_key, is_valid_runtime_id, node_settings_key, AgentId, AgentRuntimeSettings, AgentRuntimeTarget,
-    AgentSettings, AppInstanceId, ComputerAccess, NodeSettings, ProductProfile, RuntimeBaseline, TokenPrincipalKind,
+    AgentSettings, AppInstanceId, ComputerAccess, NodeSettings, ProductProfile, TokenPrincipalKind,
     CONTAINER_RUNTIME_ID, HOST_RUNTIME_ID, PRODUCT_PROFILE_KEY, ZONE_OWNER_USER_ID_KEY,
 };
 use buckyos_kit::KVAction;
@@ -58,8 +58,6 @@ pub(crate) struct NodeRuntimeOffer {
     pub workdir_roots: Vec<String>,
     /// No write operation is allowed.
     pub read_only: bool,
-    /// The environment the runtime is declared to provide.
-    pub baseline: RuntimeBaseline,
     pub expires_at_ms: Option<u64>,
     /// A node that executes as a chosen OS account.
     pub run_as: bool,
@@ -139,7 +137,6 @@ pub(crate) async fn runtime_directory(kv: &dyn AgentKv, owner: &str) -> Result<V
                 computer: policy.computer,
                 workdir_roots: policy.workdir_roots.clone(),
                 read_only: !policy.effective_ops().iter().any(|op| op.is_mutating() && !op.is_computer()),
-                baseline: policy.baseline.unwrap_or(RuntimeBaseline::Standard),
                 expires_at_ms: None,
                 run_as: policy.run_as.is_some(),
                 closed: !executor.enabled || !policy.enabled,
@@ -169,7 +166,6 @@ pub(crate) async fn runtime_directory(kv: &dyn AgentKv, owner: &str) -> Result<V
             computer: profile.computer(),
             workdir_roots: profile.workdir_roots.clone(),
             read_only: !profile.ops.iter().any(|op| op.is_mutating() && !op.is_computer()),
-            baseline: profile.baseline.unwrap_or(RuntimeBaseline::Standard),
             expires_at_ms: device.expires_at_ms,
             run_as: false,
             closed: !active,
@@ -425,7 +421,6 @@ fn offer_view(o: &NodeRuntimeOffer) -> Value {
         "computer": o.computer,
         "workdir_roots": o.workdir_roots,
         "read_only": o.read_only,
-        "baseline": o.baseline,
         "expires_at_ms": o.expires_at_ms,
         "run_as": o.run_as,
         "closed": o.closed,
@@ -469,7 +464,6 @@ pub(crate) fn directory_view(
             let mut entry = json!({
                 "runtime_id": id, "kind": kind, "closed": true, "withdrawn": true,
                 "assigned": true, "enabled": r.enabled, "computer": ComputerAccess::None,
-                "baseline": RuntimeBaseline::Standard,
             });
             if let Some(t) = target.as_object() {
                 entry.as_object_mut().unwrap().extend(t.clone());
@@ -554,7 +548,7 @@ pub(crate) fn settings_view(settings: &AgentSettings) -> BTreeMap<String, Value>
 }
 
 /// `node.owner_agents_set` on the stored node settings: only the policy's
-/// `enabled`, `workdir_roots`, `computer` and `baseline` change; `run_as`,
+/// `enabled`, `workdir_roots` and `computer` change; `run_as`,
 /// `env`, `ops` and everything else of the node's settings stay as they
 /// are. A node without a policy is not given one here: which OS account its
 /// Agents run as is chosen when the node is activated.
@@ -582,21 +576,15 @@ pub(crate) fn patch_owner_agents(raw: &str, params: &Value) -> Result<String, RP
         policy.insert("computer".into(), json!(computer));
         touched = true;
     }
-    if let Some(baseline) = params.get("baseline") {
-        if baseline.is_null() {
-            policy.remove("baseline");
-        } else {
-            let baseline: RuntimeBaseline = serde_json::from_value(baseline.clone())
-                .map_err(|_| RPCErrors::ParseRequestError("baseline takes standard | extended | null".into()))?;
-            policy.insert("baseline".into(), json!(baseline));
-        }
+    if params.get("baseline").is_some() {
         touched = true;
     }
     if !touched {
         return Err(RPCErrors::ParseRequestError(
-            "node.owner_agents_set changes enabled, workdir_roots, computer or baseline".into(),
+            "node.owner_agents_set changes enabled, workdir_roots or computer".into(),
         ));
     }
+    policy.remove("baseline");
     let parsed: NodeSettings = serde_json::from_value(settings.clone()).map_err(|e| reason("invalid_policy", e))?;
     if let Some(executor) = &parsed.executor {
         if let Some(policy) = executor.owner_agents.as_ref().filter(|p| p.enabled) {
@@ -662,9 +650,9 @@ impl ControlPanelServer {
         Ok(RPCResponse::new(RPCResult::Success(json!(settings_view(&settings))), req.seq))
     }
 
-    /// `node.owner_agents_set {node_id, enabled?, workdir_roots?, computer?,
-    /// baseline?}`: the zone owner changes what a node allows the owner's
-    /// Agents — the node as a runtime.
+    /// `node.owner_agents_set {node_id, enabled?, workdir_roots?, computer?}`
+    /// (a `baseline` of earlier clients is ignored): the zone owner changes
+    /// what a node allows the owner's Agents — the node as a runtime.
     pub(crate) async fn handle_node_owner_agents_set(
         &self,
         req: RPCRequest,
@@ -714,7 +702,6 @@ mod tests {
             computer: ComputerAccess::Observe,
             workdir_roots: vec!["/home/friend".into()],
             read_only: false,
-            baseline: RuntimeBaseline::Standard,
             expires_at_ms: Some(42),
             run_as: false,
             closed: false,
@@ -769,6 +756,7 @@ mod tests {
                     "enabled": true,
                     "workdir_roots": ["/home/dev"],
                     "computer": "none",
+                    "baseline": "extended",
                     "run_as": {"uid": 1000, "gid": 1000},
                     "env": {"LANG": "C"},
                 },
@@ -785,7 +773,7 @@ mod tests {
         assert_eq!(policy["run_as"], json!({"uid": 1000, "gid": 1000}));
         assert_eq!(policy["env"], json!({"LANG": "C"}));
         assert_eq!(policy["workdir_roots"], json!(["/home/dev", "/srv/data"]));
-        assert_eq!((policy["baseline"].as_str(), policy["enabled"].as_bool()), (Some("extended"), Some(false)));
+        assert_eq!((policy.get("baseline"), policy["enabled"].as_bool()), (None, Some(false)));
         assert_eq!(next["kept"]["by"], "someone else");
         assert_eq!(next["executor"]["limits"]["max_streams"], 8);
 

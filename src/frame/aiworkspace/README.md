@@ -57,7 +57,7 @@ everything but NDM uploads and bucket downloads works (the Rust tests). The Desk
 
 ## File and folder imports
 
-Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace update/structure access, binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The per-asset limit is `max_asset_bytes` (32 MiB), including each leaf of a directory; an audio or video asset (by the sniffed media type) may be up to `max_media_bytes` (2 GiB, 控件机制 TODO Q16) and is played by Range from `asset.stream_url` (`services/aiworkspace/settings` holds both). Such an upload is the browser's multi-chunk FileObject: a self-contained `doc.export` lists it as missing (packages carry single chunks only).
+Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace update/structure access, binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The per-asset limit is `max_asset_bytes` (32 MiB), including each leaf of a directory; an audio or video asset (by the sniffed media type) may be up to `max_media_bytes` (2 GiB, 控件机制 TODO Q16) and is played by Range from `asset.stream_url` (`services/aiworkspace/settings` holds both). Such an upload is the browser's multi-chunk FileObject: a self-contained `doc.export` lists it as missing (packages carry single chunks only). A file into a directory goes through the Workspace instead, for every caller (an External DID or a Limited account cannot reach the file service): `asset.begin_upload` checks `append` on the directory and the size and answers a ticket and its address `/kapi/aiworkspace/upload/<ticket>`, the browser sends the NDM upload there without a session (the service forwards only the chunks sent with that ticket and looks nothing up), `asset.finish_upload` stages it, and `dir.set_member` adds it with `added_by`. Into a mounted directory the same address takes a tus upload at `<address>/nfs` and the file is written into the folder.
 
 Apart from the viewer (the preview dialog, a video or sound played after an explicit “play”), the Desktop never downloads an asset's original to show it (Preview 用途档 TODO 第二期, `notepads/preview-renditions-todo.md`): it asks `asset.grant_preview` to hand the assets on screen to its own App session at nfs-server and then shows the Preview Pipeline's renditions (`repr` by `obj_id`) — the still for the size shown (ladder 320 / 640 / 1280 / 2048) of a picture Block or a video's / PDF's poster (`ui/media/AssetMedia.tsx`; a presentation stage the largest), of a table cell's or projected node's picture and an HTML Block's snapshot (`ui/extensions/AssetBlobImage.tsx`), of a directory row (`ui/directory/parts.tsx`) and of a home card's cover (`ui/home/CoverPicture.tsx`); the inline rendition (≤720p MP4) of a broadcast video (`ui/media/BroadcastMedia.tsx`: its poster while it is prepared, and where there is none the viewer taps to play the original) and of an animated GIF on screen. The original stands in only where the Pipeline cannot help: an SVG, a picture of at most 256 KiB, a node without a Pipeline, a session that hands nothing over (a guest, offline, a print page, which shows its packaged files). The hooks are `ui/media/rendition.ts` (`useAssetStill`, `useAssetInline`), the reader and grants `ui/media/previewGrant.ts`, the source `ui/media/source.ts`; extensions ask with HTML host API 7 (“Manifest 5 and 6, HTML host API 5 to 7” below).
 
@@ -85,6 +85,11 @@ cargo test -p aiworkspace           # V23 + crash recovery — against the real 
 # store `cargo test -p aiworkspace-store --lib pack` (the ext.pack archive); server tests/ext.rs
 # (build, library, .pikg install, composite_controls_with_dependencies incl. ext.pack → ext.install; templates as new
 # Workspaces and as canvases added to existing ones: templates_added_into_existing_workspaces)
+# scene templates (notepads/aiws-scene-template-schema-todo.md): store tests/scene.rs (publish/schemas compiled in, the
+# lock of final versions, JCS vectors against cyfs-ndn — AIWS_REGEN=1 rewrites publish/schemas/tests/jcs-vectors.json —,
+# validation vectors, data declarations, bindings); server tests/scene.rs (install → ext.template_schema → create with
+# data: group, table rows, placeholders, the instance; refusals; a manifest 6 package); the websdk and the Desktop's
+# datamodel tests answer the same vectors
 # standard tables and Workspace names: core tests/standard.rs (record rules on final values, undo, replay without them),
 # `--lib standard` (the RRULE subset); store tests/names.rs (ws.ensure under concurrency, conflicts, delete, packages)
 ```
@@ -146,7 +151,7 @@ A `multi_select` field may declare `max_items` (1–1000): a value with more dis
 
 **Field defaults** (UI 框架 PRD §7.3; versions unchanged). A field may declare `default`: a value of its type, stored in canonical form (`"9.5"` of a scale-2 decimal is `"9.50"`, a currency amount gets the field's currency) — never `null`, never a `{ "$formula" }`, never on a `submitter`, `unique` or `object_ref` field, nor on a record property (`INVALID_SCHEMA`, the detail says why). `table.insert_records` gives every record the defaults of the fields it does not name, for every writer (the Desktop, an Agent, `buckyos aiws`, an importer, a control's handler); a field it names keeps what it gives — `null` too, where the field is nullable — and internal writes (undo, package import, replay) keep what was recorded. The filled values are in the normalized operation, so the Commit's log and the replicas see them. A required field with a default may be left out. Set or change it with `table.add_field { field: { …, default } }` or `table.update_field { changes: { default } }` (`null` removes it; judged under the definition as changed, so turning `unique` on, or lowering `max_items` below the default, is refused); stored values never change — existing records get a new field's value only from `backfill`. `table.migrate_field` converts the default as it converts a value and reports it (`report.default { value, converted, convertible }`): one that does not convert fails the migration, or is removed with `on_failure: unset`. `table.delete_option` counts the default as a use — `reject_if_used` refuses (“option … is the field's default”, `data { used_by, default: true }`), `unset` removes the option from it (an emptied list is no default), `replace_with` puts the replacement there; undo puts it back.
 
-**Standard business tables** (控件机制 TODO G8–G10, [schemas/standard-tables.md](schemas/standard-tables.md)): a table whose `schema_id` is `buckyos.todo@1` or `buckyos.calendar@1` has standard fields with fixed ids and types and the business rules of that document, checked at admission only ([core/src/standard.rs](core/src/standard.rs), schema class, see “Validator classes”). The record rules judge every record a Commit inserted, changed or restored once, on its **final** values after the whole Commit (moving `start` and `end` together, or turning a timed event into an all-day one over a `table.set_values` and a `table.unset_values`, is one change; its undo replays the inverse operations in another order); a failure is `INVALID_SCHEMA` naming the record and field (`data: { entity_id, record_id, field_id }`) and the last operation that touched the record (`op_index`). `null` counts as absent. Of `ext`, only the keys the document gives a meaning are checked (an RRULE outside the subset is refused with a message naming the part); other keys pass.
+**Standard business tables** (控件机制 TODO G8–G10, [schemas/standard-tables.md](schemas/standard-tables.md)): a table whose `schema_id` is `buckyos.todo@1`, `buckyos.calendar@1` or `buckyos.place@1` has standard fields with fixed ids and types and the business rules of that document, checked at admission only ([core/src/standard.rs](core/src/standard.rs), schema class, see “Validator classes”). The record rules judge every record a Commit inserted, changed or restored once, on its **final** values after the whole Commit (moving `start` and `end` together, or turning a timed event into an all-day one over a `table.set_values` and a `table.unset_values`, is one change; its undo replays the inverse operations in another order); a failure is `INVALID_SCHEMA` naming the record and field (`data: { entity_id, record_id, field_id }`) and the last operation that touched the record (`op_index`). `null` counts as absent. Of `ext`, only the keys the document gives a meaning are checked (an RRULE outside the subset is refused with a message naming the part); other keys pass.
 
 ## Presentation (第三期规划 §4–§6, §8, §11)
 
@@ -486,7 +491,7 @@ It may carry `title` (the label text), `config` (appearance, ≤ 64 KiB, not ins
 
 Design: [脑图对象方案讨论](<../../../design/workspace/脑图对象方案讨论.md>) v0.4. A **control** is a BlockTree container
 whose `kind` is a control id (`mindmap`; `composite` — the host of every composite extension control, see
-“Composite controls” below; the data controls `todo` and `calendar`, see “Data controls” at the end of this
+“Composite controls” below; the data controls `todo`, `calendar` and `map`, see “Data controls” at the end of this
 section; and `pdf-frame`, see “PDF Frame” there; the list is `controls/core.json`, read by the core with `include_str!` and by the
 Desktop): it lays out the Blocks it holds with a named algorithm the clients run (the shared module `controls/`), the
 core only judges shapes. A mind map's nodes are ordinary Cells: `parent_id` is the
@@ -537,7 +542,7 @@ versioned, R18); outline cases shared with the service's parser: `fixtures/mindm
 
 ### Data controls (控件机制 TODO G2–G6, G13, G14)
 
-`todo` and `calendar` (`data_controls` in `controls/core.json`; `types.rs` `is_data_control`) show the records of the
+`todo`, `calendar` and `map` (`data_controls` in `controls/core.json`; `types.rs` `is_data_control`) show the records of the
 tables they bind as **projected Blocks**: a template of `label` / `shape` / `asset` nodes the clients instantiate per
 item, never stored, identity `<control>~<node>~<item>` (`controls/projection.ts`; an occurrence of a repeating event is
 the item `<record>@<original start>`). The container: `layout` implied (`{ mode: "data" }`), a numeric size (never
@@ -545,9 +550,13 @@ the item `<record>@<original start>`). The container: `layout` implied (`{ mode:
 with it in the same Commit under the canvas content folder are owned (`owns`, `plan.rs` `add_owns_edges`). The outline
 projects `bindings` (name → entity id) on data controls and composites. Layouts ship with the host
 (`controls/datalayout.ts`: `list`, `columns`, `month`, `time_grid`, `agenda`); gestures, writes, pop-overs, per-person
-views and the single-control page are the Desktop's (`ui/controls/data/`, `ui/controls/todo/`, `ui/controls/calendar/`).
-Their tables are the standard business tables (“Standard business tables” above). The public contracts are
-`aiws/contracts/todo.json` and `calendar.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
+views and the single-control page are the Desktop's (`ui/controls/data/`, `ui/controls/todo/`, `ui/controls/calendar/`,
+`ui/controls/map/`). Their tables are the standard business tables (“Standard business tables” above). The map draws its
+places over raster tiles itself (`controls/map.ts`: Web Mercator, the tiles in view, Google Maps navigation links cut
+into consecutive legs within the waypoint and URL-length limits); the tile address is the instance's `config.tile_url` (default
+OpenStreetMap's, whose credit is always shown), fetched by the browser straight from the tile server — no proxy, no
+prefetching, nothing cached by the service worker; a printed page lists the places instead. The public contracts are
+`aiws/contracts/todo.json`, `calendar.json` and `map.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
 `user_state`, `bindings` with `schema_id`, `templates`, `layouts`, `gestures`, `actions`, `agent`), generated from
 `controls/contracts.ts` by `deno run -A tools/build_catalog.ts` and returned by `control.describe { kind }` as
 `control.contract`.
@@ -600,11 +609,11 @@ the core's “sibling names are unique” rule deduplicates concurrent builds an
 (one Workspace, one identity, one definition: Q1). The author is part of the identity, not the caller: whoever pulls
 and builds Alice's control keeps `author_did` Alice's. `def_id` stays the short host-local id.
 
-### `component.json` (`manifest_version` up to 6, [schemas/component.schema.json](schemas/component.schema.json))
+### `component.json` (`manifest_version` up to 7, [schemas/component.schema.json](schemas/component.schema.json))
 
 | Key | Shape |
 | --- | --- |
-| `manifest_version` | `1` … `6` (required; `types.rs` `MANIFEST_VERSION`). A build accepts every version up to its own and reads older ones as their newest form; newer versions only add optional keys (Q19). Version 2 adds `kind: composite` and non-empty `deps`, version 3 `events`, HTML `host_api: 3`, the declarative `button` and composite `events` / `grid`, version 4 (控件机制 TODO) `actions`, HTML `host_api: 4` and the composite `projections`, `media`, slot `visible`, events `from { projection }` and `on` (see “Manifest 4” below), version 5 `on_bind` / `on_init_control` and HTML `host_api: 5` and `6` (see “Manifest 5 and 6” below), version 6 the template `category` of the package manifest (nothing new in `component.json`): an older file using one fails the build with a hint to raise it |
+| `manifest_version` | `1` … `7` (required; `types.rs` `MANIFEST_VERSION`). A build accepts every version up to its own and reads older ones as their newest form; newer versions only add optional keys (Q19). Version 2 adds `kind: composite` and non-empty `deps`, version 3 `events`, HTML `host_api: 3`, the declarative `button` and composite `events` / `grid`, version 4 (控件机制 TODO) `actions`, HTML `host_api: 4` and the composite `projections`, `media`, slot `visible`, events `from { projection }` and `on` (see “Manifest 4” below), version 5 `on_bind` / `on_init_control` and HTML `host_api: 5` and `6` (see “Manifest 5 and 6” below), version 6 the template `category` of the package manifest, version 7 the template `data` (scene templates, see “Scene templates” below; neither adds anything to `component.json`): an older file using one fails the build with a hint to raise it |
 | `ident` | `{ author_did, name }` (required) |
 | `kind` | `declarative` \| `html` \| `composite` (required). A composite has no `accepts` / `allow_no_source` (it is a container, not a Cell) and no `host_api` (it runs no code) |
 | `title` / `description` | ≤ 256 / ≤ 4000 characters (`title` required) |
@@ -709,7 +718,7 @@ data. `ws.import` keeps ids and does not use it.
 | `ext.library_bundle` | its own library (an Agent: its owner's) | `pkg_id`, `idents?` → `manifest`, `controls: [{ ident, …, files: [{ name, size, obj_id, base64 }] }]` (the bytes, so a client can build them into a Workspace of another Zone) |
 | `ext.import` | as `ext.build` | `workspace_id`, `folder_id?`, `items: [{ pkg_id, ident }]` → one Commit for all items and what they build on (`status`, `commit_id`, `controls: [{ ident, def_entity_id, action: created \| satisfied }]`, dependencies first) |
 | `ext.pack` | an account (`export` on each definition, through `ext.export`); the package goes into its own `exports` bucket | `workspace_id`, `entity_ids[]` (definitions or instances; what they build on comes along), `package: { name, version?, title? }` (`name` `[a-z0-9-]`, ≤ 63; `version` default `0.1.0`) → `bucket_id`, `key` (`<name>-<version>.pikg`), `obj_id`, `size`, `digest` (`sha256:` of the file), `app_doc_object_id`, `app_did`, `pkg_id`, `version`, `payload_digest`, `tar_digest`, `download` (`{ bucket_id, key, version, obj_id, token }`, as `doc.export`) |
-| `ext.upgrade`, `ext.export_template`, `ext.create_from_template`, `ext.add_from_template` | see the next section | `ext.pack` and `ext.install { from }` also take `templates: [{ surfaces, data?, template }]` (`entity_ids` may then be empty), `ext.list_library` lists each package's `manifest_version` and `templates`, `ext.build` takes `upgrade` and `migration` |
+| `ext.upgrade`, `ext.export_template`, `ext.create_from_template`, `ext.template_schema`, `ext.add_from_template` | see the next section | `ext.pack` and `ext.install { from }` also take `templates: [{ surfaces, data?, template }]` (`entity_ids` may then be empty), `ext.list_library` lists each package's `manifest_version` and `templates`, `ext.build` takes `upgrade` and `migration` |
 
 - **Build.** The service never reads home paths: the client lists the directory over NFSP and passes each file either as
   an `obj_id` — only a named-store FileObject (`cyfile:…`, e.g. a file the file service holds as an object), which the
@@ -1091,9 +1100,9 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   `templates/<id>/chunks/<chunk id>` (the bytes of files and assets; ids in their file-name form, as in a `.bcanvas`
   package). The manifest's `workspace_templates` lists
   `{ id, title, description?, snapshot: "templates/<id>/snapshot.json", digest, requires: { host_api, controls:
-  [idents] }, params?: { <k>: { type: "string" | "number" | "boolean", title?, default? } }, reset?: { tables: [entity ids] }, meta?, category }`
+  [idents] }, params?: { <k>: { type: "string" | "number" | "boolean", title?, default? } }, reset?: { tables: [entity ids] }, meta?, category, data? }`
   ([schemas/template.schema.json](schemas/template.schema.json)); `digest` is the content digest of every file under
-  `templates/<id>/` (names relative to that folder: `snapshot.json`, `objects/<id>`, `chunks/<id>`; as a control's), `requires.controls` are controls of the same manifest.
+  `templates/<id>/` (names relative to that folder: `snapshot.json`, `objects/<id>`, `chunks/<id>`, `schemas/<file>.json`; as a control's), `requires.controls` are controls of the same manifest.
   `meta` is any JSON object of at most 4 KiB (its JSON text) that the template's author keeps with it — a picture
   template's `{ kind, mode, roles }`, say; the service checks its size and never reads it.
 - **Category (manifest 6, N2).** `workspace` (a whole Workspace with its permission design: only
@@ -1106,18 +1115,18 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   resource is not in the template are left out and reported as `dropped_permission_entries`). It is loaded only when a
   Workspace is created from the template (groups without members, anonymous access off); adding canvases never loads it.
 - **`ext.export_template`** (`export` on the chosen Surfaces): `workspace_id`, `surfaces: [ids]`, `data?: [ids]`,
-  `template: { id, title, description?, params?, reset?, meta?, category? }` → `template` (the manifest item), `controls` (the
+  `template: { id, title, description?, params?, reset?, meta?, category?, data?, schemas? }` → `template` (the manifest item), `controls` (the
   definitions it needs: `def_ref`s of the content, with their `deps`), `files: [{ path, base64 }]`. The snapshot holds
   the system nodes, the chosen Surfaces with their subtrees and content folders, what their Blocks reference
   (`source_ref`, `bindings`, `def_ref`, data shown by `on` handlers), the `data/extensions` closure of those
   definitions and the chosen data entities with their parents; never runs, shows, the session folder or personal
-  entities. Strings may hold `{{params.<k>}}`.
+  entities. Strings may hold `{{params.<k>}}` (and `{{data:<JSON Pointer>}}` in a scene template).
 - **Packing and the library.** `ext.pack { …, templates: [ { surfaces, data?, template } ] }` and `ext.install { from:
   { …, templates } }` export the templates with the controls; installing records them in `library_templates` (no
   Workspace is created). `verify_bundle` checks each item, its digest, that every object of the closure is present and
   hashes to its name, and that `requires.controls` are in the package. `ext.list_library` lists `templates: [{ id,
-  title, description, params, requires, meta, category }]` per package (`meta` and `category` as the item carries
-  them, else `null`).
+  title, description, params, requires, meta, category, data }]` per package (`meta` and `category` as the item carries
+  them, else `null`; `data` below).
 - **`ext.create_from_template`** (an account that may own Workspaces, the template from its own library — an Agent's
   owner's): `pkg_id`, `template_id`, `title?`, `params?` → `workspace_id`. The snapshot loads through `load_workspace`
   (new id, the caller as owner, rich texts as new lineages: the path of `ws.import new`), then one `internal` Commit
@@ -1161,6 +1170,42 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
     the ids of the version it was made from, even after the library moved to a newer one — with `created: false` (and
     `deleted: true` when that Surface has been deleted since). Without a record, when the `root_id` the seed gives exists
     already, the same. Without `id_seed` every call adds another copy.
+- **Scene templates: the data a Workspace is made from (manifest 7, `notepads/aiws-scene-template-schema-todo.md`).** A
+  `workspace` template may declare `data: { schema, schema_obj_id?, wizard?, bindings? }`:
+  - `schema` is the `$id` of a JSON Schema 2020-12 document declaring `"x-buckyos:obj-type"` (lowercase letters,
+    digits, `-`: the type of its instances). The template carries that document and every one its `$ref`s reach as
+    `templates/<id>/schemas/<file>.json` (in the digest); the system's own (`https://ndn.buckyos.org/schemas/…`,
+    `publish/schemas/` in this repository: `party`, `date-range`, `place`, `team-trip`) are compiled into the service
+    too. Nothing is fetched over the network. A final version (`…/v<N>.json`, N ≥ 1) is checked by its ObjId
+    (`cyschema:` + SHA-256 of its RFC 8785 text): `schema_obj_id` is required for one and refused for a draft (`v0`),
+    and a final version the system knows must be the system's content (`publish/schemas/schemas.lock.json`).
+  - `wizard: { steps: [{ title, description?, fields: [<JSON Pointer> | { field, title?, description? }] }] }`: how a
+    person fills it in (without it, one step per top-level property). The service only checks its shape.
+  - `bindings` — the only things a creation does with the data, all mechanical: `{ from, to: "group", group }` adds
+    the people at `from` (an array, or one) to a group of the template's permission design as members (a string as it
+    is, else its `user_id`, else its `did`; one with neither is reported in `skipped`, not added), and `{ from, to:
+    "table", table, fields: { <field id>: <JSON Pointer into the item> | { const: <scalar> } } }` inserts one row per
+    item into a table of the template. `{{data:<JSON Pointer>}}` is replaced where `{{params.<k>}}` is (a string
+    that is exactly one placeholder takes the value's type).
+  - `ext.export_template` takes `template.data` and `template.schemas` (documents of the caller's own schemas, which
+    are carried with the system's ones the schema uses); group bindings need the permission design (a manager's
+    export), table bindings a table of the template. Installing checks the declaration, the documents (present,
+    compiling, final versions by ObjId) and that each group binding names a group of `permissions.json`.
+  - `ext.create_from_template { …, data }` validates `data` (at most 64 KiB of JSON) first: when it does not fit,
+    nothing is created and the error is `INVALID_SCHEMA` / `TEMPLATE_DATA_INVALID` with `data.problems: [{ pointer,
+    keyword, message }]` (sorted; a missing or an unexpected property is named by its own pointer). Then the snapshot
+    and permission design load as before, the same internal Commit replaces the placeholders and inserts the table
+    rows, the group members are added, and the data is kept as the NamedObject `{ schema, data }` of the schema's type
+    (`team-trip:<sha256>`), retained by the Workspace (`objects` bucket, `<ws>/template-data`) and recorded as
+    `template_data: { schema, obj_id }` — in the answer (with `bindings`: what each binding did) and in `ws.get_info`.
+    No wish runs and no model is asked. A template without `data` refuses `data`.
+  - `params` are checked against their declaration on both creations: an unknown name or a value of another type is
+    `INVALID_SCHEMA` / `TEMPLATE_PARAMS_INVALID` (`data.problems` as above, pointers `/<name>`).
+  - `ext.template_schema { pkg_id, template_id }` (may own, the caller's library) → `params`, `data` (the declaration,
+    `null` without one) and `schema: { url, obj_id, obj_type, title, final, dereferenced, documents }`: the schema with
+    every `$ref` replaced (to read, or build a form from) and the documents it uses by URL (to validate with: the
+    websdk's `sceneProblems` answers the same problems as the service). `ext.list_library` lists each template's
+    `data: { schema, schema_obj_id, title }` (else `null`).
 - **Upgrades do not follow (M18).** A Workspace or canvas made from a template keeps what it was made from: a newer
   version of the package changes only what is made afterwards, never re-applies or merges into what exists
   ([PIKG 类型登记表 §9.3](../../../design/pikg/types.md#93-aiws-模板分类)). Controls that came with a template carry no package provenance
@@ -1832,7 +1877,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | table-source | `FieldDef::default_value`; `plan_table.rs` `insert_records`, `update_field`, `migrate_field`, `delete_option` | primitive | a default is a canonical value of the field's type, not null or a formula, not on a submitter, unique or object_ref field; filled into the fields an insert does not give (not on internal writes); converted by a migration, kept in step with option deletion |
 | table-source | `plan_table.rs` `check_body` | primitive | a record body is a live rich text under this table and the body of no other record |
 | table-source | `plan_table.rs` `delete_field` / `migrate_field` | primitive | the title field cannot be deleted and stays a text field |
-| table-source (standard) | `standard::check_table` (from `validate_schema`) | schema | `schema_id` `buckyos.todo@1` / `buckyos.calendar@1`: created with every standard field in its type; `title_field_id` is `title`; a user `schema_id` is `<namespace>.<name>@<major>` outside `buckyos.`, a table created with a defined one has its fields; a Zone source names `def.primary_key` |
+| table-source (standard) | `standard::check_table` (from `validate_schema`) | schema | `schema_id` `buckyos.todo@1` / `buckyos.calendar@1` / `buckyos.place@1`: created with every standard field in its type; `title_field_id` is `title`; a user `schema_id` is `<namespace>.<name>@<major>` outside `buckyos.`, a table created with a defined one has its fields; a Zone source names `def.primary_key` |
 | table-source (standard) | `plan_table.rs` `delete_field` / `migrate_field` → `standard::check_field_change` | schema | a standard field — or a field of a user schema in a table that follows it — is never deleted and keeps its type |
 | sourced entities | `check_source`, `check_data_version`, `require_source_owner` | primitive / schema | the Source's shape and `def`; `data_version` only with a Source and only from a refresh; a Source changed by the workspace owner only |
 | table-source (standard) | `standard::check_records` (end of `plan_commit`; records noted by `insert_records`, `set_values`, `unset_values`, `restore_records`) | schema | per record, on the Commit's final values: required fields; a timed event has `start` (and no dates), an all-day one `start_date` (and no times); `end` / `end_date` not before the start; `order` an order key; the `ext` keys with a meaning (RRULE subset, `exdate`, `recurrence_id` never with `rrule`, `tz`, `reminders`, …) |
@@ -1840,7 +1885,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | richtext | `entity_refs` (`richtext_ref_edge`) | reference | `object_embed` / `object_link` targets are indexed as references; existence judged by the planner's `check_ref_target` |
 | asset | `validate_asset` | primitive | `object_id` is a `type:hex` object id; `media_type` / `size` come from the verified content, never the client; `image { width, height }`; `poster` (an uploaded PNG / JPEG / WebP / GIF asset picturing the content: a video frame, a PDF's first page, a cover), `duration_ms`, `page_count` (positive integers); a new `object_id` without new values drops `image`, `poster`, `duration_ms`, `page_count` (`ASSET_CONTENT_KEYS`; design/workspace/BuckyOS AI Workspace 多媒体对象.md) |
 | asset | `validate_asset` (object lookup) | reference | the object was uploaded and verified (`DEPENDENCY_UNAVAILABLE`); import tolerates a listed but missing object |
-| container | `container_primitive` (keys, kind, layout, system nodes) | primitive | tree node kinds `folder` / `surface` / `group` and the control kinds (`mindmap`, `composite`, `todo`, `calendar`, `pdf-frame`; a `pdf-frame`'s `config` keys and values, its bands' `slot`); `root` / `data` / `surfaces` only internal; kind never changes; `layout.mode` (implied by a control's kind; `def` for a composite, `data` for a data control); `system` only on a folder, `surface_id` only on a folder; `def_ref` / `on` only on a composite, `bindings` on a composite or a data control |
+| container | `container_primitive` (keys, kind, layout, system nodes) | primitive | tree node kinds `folder` / `surface` / `group` and the control kinds (`mindmap`, `composite`, `todo`, `calendar`, `map`, `pdf-frame`; a `pdf-frame`'s `config` keys and values, its bands' `slot`); `root` / `data` / `surfaces` only internal; kind never changes; `layout.mode` (implied by a control's kind; `def` for a composite, `data` for a data control); `system` only on a folder, `surface_id` only on a folder; `def_ref` / `on` only on a composite, `bindings` on a composite or a data control |
 | container | `container_primitive` (`content_folder_id`) | reference | a Surface's content folder exists, is a folder and sits under `canvas-content` |
 | container (root) | `root_cover` (`config.cover`, UI 框架 PRD Q37) | primitive, reference | judged when it changes: only `object_id`, `media_type`, `size`; the object is uploaded and a PNG, JPEG, GIF, WebP, AVIF or BMP picture of at most 8 MiB, media type and size from the verified content; a load takes one whose bytes it did not bring when it names `media_type` and `size` |
 | container (composite) | `composite_refs` | reference | `def_ref` is required, local, names a live `kind: composite` definition when created and never changes; `bindings` targets are data entities |
@@ -1962,6 +2007,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `ws.list_subjects` | stable | principals an entry or a group can name (static identities / zone users and `group:` member specs) |
 | `ws.issue_share` | internal | group, explicit audience, request ID and return path → registered entry with share URL |
 | `share.callback` | internal | inspect, prepare, commit or resume a registered resource invitation |
+| `share.member_invite` | internal | the Control Panel's call at a DID sign-in on a Workspace page: the directed invitation through which an explicit group member signs in, issued in the owner's name when needed |
 | `ws.create_entry` | stable | `group_id`, `methods`, `expires_at?`, `max_joins?` → `entry` (`manage`) |
 | `ws.list_entries` | stable | → `entries`, each with how many `joined` (`manage`) |
 | `ws.close_entry` | stable | `entry_id` (`workspace_id` optional, must match), `remove_members?` → `entry`, `removed_members` |
@@ -1997,6 +2043,14 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `doc.wait_changes` | stable | `epoch?`, `after_seq`, `timeout_ms?` (long poll) → `epoch`, `head_seq`, `timed_out`, `show_lock`, `server_ms` (unix ms when answering: clients calibrate against half the round trip, 控件机制 TODO G16) |
 | `doc.checkpoint`, `doc.export` | experimental | `mode: "share" \| "personal_backup"`, `self_contained`, `include_notes?`; `doc.export` → `export_id`, `manifest`, `download: { bucket_id, key, version, obj_id, token }` (the package in the owner's `exports` bucket, 7 days; `GET /bucket/v1/<bucket_id>/<key>?token=`) |
 | `asset.import_object` | stable | `workspace_id` and either `bucket_id` + `key` (the uploader's own binding in `user/aiworkspace/<user>/assets`) or `obj_id` (an unbound, ready NDM FileObject the caller may read), `aspect?` (`W:H`: a PNG / JPEG / WebP more than 5% off it is staged as its centred crop, in its own format — WebP lossless — and answered with `original` `{ object_id, media_type, size, image }`, the picture as it came, staged too; any other picture as it came) → `object_id`, `media_type`, `size`, `image?` `{ width, height }`, `expires_at`, `bucket_id`, `key`, `version` (staged under `<workspace_id>/<object_id>` in the owner's `assets` bucket) |
+| `asset.begin_upload` | experimental | `workspace_id`, `entity_id` (a `buckyos.dir`), `name` (the member, `a/b.jpg` in a folder), `size`, `media_type?` (`audio/*` / `video/*` may be up to `max_media_bytes`) → `ticket`, `endpoint`, `mode` (`ndm`; `nfs` when the directory is mounted), `max_bytes`, `expires_at` (a day). Needs `append` or `update` on the directory; a name someone else added is replaced only with `update`. Upload through `endpoint`: `ndm` as WebSDK `ensureUploaded({ endpoint, sessionToken: null })` (tus per chunk, then finalize: one FileObject of chunks sent with this ticket; no dedupe lookup, no `auto_bind`), `nfs` as tus PATCHes to `<endpoint>/nfs` |
+| `asset.finish_upload` | experimental | `workspace_id`, `ticket` (the caller's own) → `ndm`: the staged asset as `asset.import_object` answers it (add it with `dir.set_member`, which records `added_by`); `nfs`: `name`, `size`, `node_id` of the file written in the mounted folder, its uploader recorded in `mount_uploads` |
+| `asset.rate` | experimental | `workspace_id`, `object_id` (an asset the caller reads) or `entity_id` + `name` (a file of a mounted directory), `value` (0–5, `null` takes it back) → `mine`. A signed-in person only; kept by nfs-server on the file's content, the caller its rater |
+| `dir.list` | experimental | `workspace_id`, `entity_id` → `members` (each file with `added_by?`, `geo?`, `captured_at?`, `width?`, `height?` from its content, `rating?` `{ total, by, mine }`: the current members' ratings, the unrated counting 3), `raters`, `mount`, `truncated`, `can` `{ update, append }`. A mounted directory lists its folder (subfolders as `folder` members, files with `node_id` instead of `object_id`, at most 10 000) |
+| `dir.mount_remove` | experimental | `workspace_id`, `entity_id` (mounted), `name`: deletes the file (a folder with files in it needs `update`) from the owner's Files; `update`, or `append` and the caller added it |
+| `dir.mount_move` | experimental | `workspace_id`, `entity_id` (mounted), `from`, `to`: renames or moves inside the folder, judged as removing `from`; who added it goes with it |
+| `dir.mount_mkdir` | experimental | `workspace_id`, `entity_id` (mounted), `name`: a folder in the mounted folder (`append` or `update`) |
+| `dir.mount_put` | experimental | `workspace_id`, `entity_id` (mounted), `name`, `object_id` (an asset the caller reads here): writes it into the mounted folder → `name` |
 | `replica.bootstrap` | internal | → `replica_id`, `epoch`, `head_seq`, `principal`, `prepared_at`, `download` (as `doc.export`) |
 | `print.package` | experimental | `surface_id`, `path_id?` (a free canvas: a presentation path through it), `paper: { name, width_mm, height_mm }` (as printed), `frame_id?` (a PDF Frame), `date`, `locale` → `obj_id` (the print package, a FileObject the caller's App session holds), `size`, `job`, `issues` — see “Printing” |
 | `source.bind_contacts` | experimental | `workspace_id, epoch, entity_id, idempotency_key, mode?`, with `create {parent_id,order_key,name}` or `expect_content_rev` → refresh run or `configured` |
@@ -2016,7 +2070,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `control.list`, `control.describe` | experimental | `kind` (describe) — the Block-control catalogue (`aiws/controls.json`: kind, summary, when, formats; describe adds the `agent` self-description) |
 | `control.import` | experimental | `parent_id`, `kind?` (`mindmap`), `format?` (`markdown` \| `opml`), `text`, `at? { x, y }`, `title?`, `config?`, `idempotency_key?` — a new control holding the outline, one Commit as the caller (its answer plus `container_id`, `nodes`) |
 | `control.export` | experimental | `entity_id`, `format?` — the control's Blocks as a Markdown outline or OPML (`text`), all expanded |
-| `ext.build`, `ext.export`, `ext.install`, `ext.list_library`, `ext.uninstall`, `ext.library_entry`, `ext.library_bundle`, `ext.import`, `ext.pack`, `ext.upgrade`, `ext.export_template`, `ext.create_from_template`, `ext.add_from_template` | experimental | see “Extension controls” and “Extension controls P2 / P3” |
+| `ext.build`, `ext.export`, `ext.install`, `ext.list_library`, `ext.uninstall`, `ext.library_entry`, `ext.library_bundle`, `ext.import`, `ext.pack`, `ext.upgrade`, `ext.export_template`, `ext.create_from_template`, `ext.template_schema`, `ext.add_from_template` | experimental | see “Extension controls” and “Extension controls P2 / P3” |
 | `lock.acquire` / `lock.renew` / `lock.release` / `lock.break` / `lock.list` | stable | `entity_ids[]`, `session_id`; `lock_ids[]`; `entity_id` |
 | `show.start` / `show.heartbeat` / `show.publish` / `show.command` / `show.watch` / `show.notes` / `show.end` | internal | see “Non-public shows” |
 | `presence.heartbeat` / `presence.leave` / `presence.list` | internal | `conn_id` (heartbeat, leave), `surface_id?`, `name?` (a guest's) — see “Presence and the work log” |
@@ -2058,6 +2112,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `ws.list_subjects` | stable | may own (unrestricted account or service) |
 | `ws.issue_share` | internal | `manage` on `/` |
 | `share.callback` | internal | resource-scoped registration credential and current manage capability |
+| `share.member_invite` | internal | the Control Panel's service session; the DID an explicit member of a group without manage or run |
 | `ws.create_entry` | stable | `manage` on `/` |
 | `ws.list_entries` | stable | `manage` on `/` |
 | `ws.close_entry` | stable | `manage` on `/` |
@@ -2083,6 +2138,14 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `doc.get_changes` | stable | may enter; `read` on each entity |
 | `doc.wait_changes` | stable | may enter |
 | `asset.import_object` | stable | a write right anywhere (the Commit that references it is judged where it writes) |
+| `asset.begin_upload` | experimental | `append` or `update` on `entity_id`; replacing a file someone else added needs `update` |
+| `asset.finish_upload` | experimental | the ticket `asset.begin_upload` gave the caller |
+| `asset.rate` | experimental | a signed-in person who reads the file (the asset, or `entity_id` mounted) |
+| `dir.list` | experimental | `read` on `entity_id` |
+| `dir.mount_remove` | experimental | `update` on `entity_id`, or `append` and the caller added the file |
+| `dir.mount_move` | experimental | `update` on `entity_id`, or `append` and the caller added the file |
+| `dir.mount_mkdir` | experimental | `append` or `update` on `entity_id` |
+| `dir.mount_put` | experimental | `append` or `update` on `entity_id`; `read` on the asset |
 | `lock.acquire` | stable | a write right on each entity |
 | `lock.renew` | stable | may enter |
 | `lock.release` | stable | may enter |
@@ -2149,6 +2212,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `ext.upgrade` | experimental | may own (unrestricted account or service); each operation's capability on its target (`schemas/operations.json`) |
 | `ext.export_template` | experimental | may enter; `export` on each Surface; the permission design with `manage` |
 | `ext.create_from_template` | experimental | may own (unrestricted account or service) |
+| `ext.template_schema` | experimental | may own (unrestricted account or service) |
 | `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`) |
 | `asset.stream_url` | stable | the session's roles and links |
 | `asset.grant_preview` | experimental | read access to each asset as for the asset route; only those are handed to the caller's own App session |

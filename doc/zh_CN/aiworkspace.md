@@ -53,7 +53,7 @@ AiWorkspace 运行在用户自己的 Zone 里，数据保存在 Zone 的存储�
 | 许愿格 | 一个要求及其分析、程序、运行记录（见下文） |
 | 控件定义 | 扩展控件的定义和源码快照 |
 
-表格还可以声明业务 schema。`buckyos.todo@1`（待办）和 `buckyos.calendar@1`（日程）是内核登记的标准表，字段的 ID、类型和业务规则固定，提交时由内核校验，标准的待办、日历控件和 Agent 都读写这同一种表。
+表格还可以声明业务 schema。`buckyos.todo@1`（待办）、`buckyos.calendar@1`（日程）和 `buckyos.place@1`（地点）是内核登记的标准表，字段的 ID、类型和业务规则固定，提交时由内核校验，标准的待办、日历、地图控件和 Agent 都读写这同一种表。
 
 每个实体都有一份纯文本呈现：表格是 CSV，富文本是 Markdown。Agent 读工作区时可以像读文件一样读它（`doc.read`、`buckyos aiws cat`），也可以对表格直接写 SQL 查询（`doc.query`、`buckyos aiws sql`）。
 
@@ -108,11 +108,11 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 | 基础呈现 | 标签 `label`（显示常量或绑定值，支持日期、数字、倒计时等格式）、媒体、便签 |
 | 图形 | 形状、Frame（区域）、连接线、笔迹 |
 | 复杂编辑 | 表格、富文本、记录 |
-| 控件 | 脑图 `mindmap`、组合控件 `composite`、待办 `todo`、日历 `calendar`、PDF Frame（打印用的页眉页脚） |
+| 控件 | 脑图 `mindmap`、组合控件 `composite`、待办 `todo`、日历 `calendar`、地图 `map`、PDF Frame（打印用的页眉页脚） |
 | 扩展宿主 | `declarative`（声明式渲染）、`html`（HTML 渲染） |
 | AI | 许愿格 |
 
-待办和日历有带版本的公开契约（`aiws/contracts/todo.json`、`calendar.json`），用和扩展控件 `component.json` 相同的形状声明属性、绑定、手势和给 Agent 看的说明。`control.describe` 返回这份契约，Agent 据此知道怎样使用控件。
+待办、日历和地图有带版本的公开契约（`aiws/contracts/todo.json`、`calendar.json`、`map.json`），用和扩展控件 `component.json` 相同的形状声明属性、绑定、手势和给 Agent 看的说明。`control.describe` 返回这份契约，Agent 据此知道怎样使用控件。
 
 ### 扩展控件
 
@@ -242,7 +242,8 @@ AiWorkspace 是系统服务 `aiworkspace`，在 `127.0.0.1:4120` 监听，经网
 | `control.*` | 控件目录与契约、脑图等控件的导入导出 |
 | `ext.*` | 扩展控件：构建、导出、打包、安装、引入、升级、模板 |
 | `proc.*` | 运行：许愿格与数据源刷新的启动、领取、心跳、阶段工具、交回、取消、回滚 |
-| `asset.*` | 资源导入、预览授权、媒体流地址 |
+| `asset.*` | 资源导入、预览授权、媒体流地址；经工作区上传（`asset.begin_upload`、`asset.finish_upload`）和评分（`asset.rate`） |
+| `dir.*` | 目录的列表（带上传者、拍摄地点和时间、评分），挂载到 Files 文件夹的目录的增删改 |
 | `show.*`、`session.*`、`print.*` | 演示、公开课会话、打印包 |
 | `presence.*` | 谁正在看这个工作区（只在内存里） |
 | `user.*` | 跨工作区的个人偏好 |

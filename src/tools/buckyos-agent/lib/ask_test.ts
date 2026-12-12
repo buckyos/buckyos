@@ -147,6 +147,39 @@ Deno.test("ask_user argv: refusals", () => {
   assertThrows(() => parseAskArgv(["Q", "--help"]), HelpRequested, "help");
 });
 
+Deno.test("ask_user argv: where the question opens", () => {
+  assertEquals(
+    parseAskArgv(["Pay on this page", "--link", "/?agent_browser=x&mode=page"]).link,
+    "/?agent_browser=x&mode=page",
+  );
+  assertEquals(
+    parseAskArgv(["Pay on this page", "--browser"], "did:bns:jarvis.alice").link,
+    "/?agent_browser=did%3Abns%3Ajarvis.alice&mode=page",
+  );
+  assertEquals(parseAskArgv(["Q"], "did:bns:a").link, undefined);
+  for (
+    const [argv, includes] of [
+      [["Q", "--browser"], "OPENDAN_AGENT_DID"],
+      [["Q", "--link", "//evil.example/x"], "a page of this Zone"],
+      [["Q", "--link", "javascript:alert(1)"], "a page of this Zone"],
+    ] as Array<[string[], string]>
+  ) {
+    assertThrows(() => parseAskArgv(argv), ArgError, includes);
+  }
+  assertThrows(
+    () => parseAskArgv(["Q", "--browser", "--link", "/x"], "did:bns:a"),
+    ArgError,
+    "give one",
+  );
+  const request = askNotifyRequest(
+    askSpec("Pay", ["paid=Paid", "no=Do not book"], false, 600, "/?agent_browser=a&mode=page"),
+    CALL,
+    "alice",
+    NOW,
+  );
+  assertEquals(request.source, { call_id: "call-7", session_id: "ui-1", link: "/?agent_browser=a&mode=page" });
+});
+
 Deno.test("ask_user needs the run and call of the shell tool", () => {
   assertEquals(askCall({ XLLM_CALL_ID: "call-7" }), null);
   assertEquals(askCall({ XLLM_RUN_ID: "run-1", XLLM_CALL_ID: " " }), null);
