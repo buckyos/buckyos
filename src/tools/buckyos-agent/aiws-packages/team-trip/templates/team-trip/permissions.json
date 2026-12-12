@@ -1,0 +1,46 @@
+{
+  "design": {
+    "entries": [
+      {
+        "allow": [
+          "read",
+          "append",
+          "update",
+          "delete",
+          "structure",
+          "comment",
+          "export"
+        ],
+        "deny": [],
+        "entity_id": null,
+        "path": "/",
+        "subject": "@companions"
+      },
+      {
+        "allow": [
+          "read",
+          "append",
+          "comment",
+          "export"
+        ],
+        "deny": [
+          "update",
+          "delete",
+          "structure"
+        ],
+        "entity_id": "photos-other-d",
+        "path": "/data/canvas-content/Photos/Other",
+        "subject": "@companions"
+      }
+    ],
+    "groups": [
+      {
+        "description": "The people who go on the trip",
+        "group_id": "companions",
+        "title": "Companions"
+      }
+    ],
+    "macros": []
+  },
+  "format": "aiws-permissions/1"
+}

@@ -120,7 +120,7 @@ nfs-server 是 Zone 里唯一负责 NamedStore 后台维护的进程，它的维
 
 DFS 这个名字取自分布式文件系统（Distributed File System），在本文里指 BuckyOS 给需要文件夹语义的数据提供的那棵文件树。它由框架服务 nfs-server 提供。
 
-nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个导出根，对外提供 `cyfs:///<root>/...` 这棵文件树。Zone 内的协议路径是 `/nfs/v1`，按路径访问的对象 URL 是 `obj://dfs/<path>`（经 `/kapi/dfs`）。每个请求都用调用方的会话令牌认证，再按路径上的访问控制列表（ACL）授权。文件系统本身就是本机目录；nfs-server 另在 `data/.fsdb/` 里维护 `filedb.sqlite`（虚拟节点、绑定、分享、预览等本机文件系统表达不了的信息）和上传暂存区。
+nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个导出根，对外提供 `cyfs:///<root>/...` 这棵文件树。Zone 内的协议路径是 `/nfs/v1`，按路径访问的对象 URL 是 `obj://dfs/<path>`（经 `/kapi/dfs`）。每个请求都用调用方的会话令牌认证，再按路径上的访问控制列表（ACL）授权。文件系统本身就是本机目录；nfs-server 另在 `data/.fsdb/` 里维护 `filedb.sqlite`（虚拟节点、绑定、分享、预览、评分等本机文件系统表达不了的信息）和上传暂存区。
 
 主要的目录：
 

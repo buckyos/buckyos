@@ -23,6 +23,7 @@ import * as handover from './handover'
 import * as home from './home'
 import * as imports from './import'
 import * as jarvis from './jarvis'
+import * as map from './map'
 import * as members from './members'
 import * as mindmap from './mindmap'
 import * as objecttree from './objecttree'
@@ -38,6 +39,7 @@ import * as printrender from './printrender'
 import * as richtext from './richtext'
 import * as runlog from './runlog'
 import * as samplewish from './samplewish'
+import * as scene from './scene'
 import * as schedule from './schedule'
 import * as session from './session'
 import * as settings from './settings'
@@ -51,7 +53,7 @@ import * as wishlinks from './wishlinks'
 import * as wishcard from './wishcard'
 import * as worklog from './worklog'
 
-const parts = [common, shell, canvas, blocks, wish, data, directory, presentation, richtext, core, demos, mindmap, pdf, ext, imports, session, office, schedule, framework, home, surfaces, settings, activity, table, permissions, blockui, blockprops, customize, members, worklog, datamode, phone, objecttree, fielddefault, tablecurrent, pathnode, cover, runlog, samplewish, wishlinks, wishcard, jarvis, sourcereq, datasource, print, printrender, pdfframe, handover]
+const parts = [common, shell, canvas, blocks, wish, data, directory, presentation, richtext, core, demos, mindmap, pdf, ext, imports, session, office, schedule, framework, home, surfaces, settings, activity, table, permissions, blockui, blockprops, customize, members, worklog, datamode, phone, objecttree, fielddefault, tablecurrent, pathnode, cover, runlog, samplewish, wishlinks, wishcard, jarvis, sourcereq, datasource, print, printrender, pdfframe, map, handover, scene]
 
 export const aiWorkspaceEn: Record<string, string> = Object.assign({}, ...parts.map((part) => part.en))
 export const aiWorkspaceZh: Record<string, string> = Object.assign({}, ...parts.map((part) => part.zh))

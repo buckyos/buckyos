@@ -180,6 +180,7 @@ pub const SERVER_FEATURES: &[&str] = &[
     "acl",
     "share",
     crate::mount::FEATURE,
+    crate::rating::FEATURE,
 ];
 
 pub const PROTOCOL_VERSION: &str = "nfsp/0";

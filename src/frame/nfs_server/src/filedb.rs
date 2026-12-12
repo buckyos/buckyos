@@ -1131,6 +1131,12 @@ impl FileDb {
         Ok(())
     }
 
+    pub fn meta_delete(&self, anchor: &str, ns: &str, key: &str) -> NfsResult<()> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM meta_records WHERE anchor=?1 AND ns=?2 AND key=?3", params![anchor, ns, key])?;
+        Ok(())
+    }
+
     /// ns filter supports exact names and trailing-wildcard patterns like "ai.*".
     pub fn meta_get(&self, anchors: &[String], ns_filter: &[String]) -> NfsResult<Vec<MetaRow>> {
         if anchors.is_empty() {

@@ -732,6 +732,20 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     return asset
   }
 
+  async uploadIntoDirectory(entityId: string, name: string, file: File, control?: UploadControl) {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.upload'))
+    const done = await this.direct.uploadIntoDirectory(entityId, name, file, control)
+    if (done.mode === 'ndm') await this.noteAsset(done.asset)
+    return done
+  }
+  /** Stills from the Zone: only while it is reachable (offline the originals in the replica stand in). */
+  async serviceStill(target: { objectId: string } | { path: string }, edge: number) { return this.isLive() ? this.direct.serviceStill(target, edge) : null }
+  outsider() { return this.direct.outsider() }
+  async fetchMountedFile(path: string): Promise<Blob> {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.assetNotCached'))
+    return this.direct.fetchMountedFile(path)
+  }
+
   contentServer() { return this.direct.contentServer() }
 
   async uploadTransient(file: Blob, fileName: string) {

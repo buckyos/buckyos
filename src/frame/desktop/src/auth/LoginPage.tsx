@@ -392,7 +392,12 @@ const LoginPage = () => {
       )}
 
       {showDidLogin ? (
-        <DidLoginForm redirectUrl={didRedirectUrl} onCancel={() => setShowDidLogin(false)} />
+        <DidLoginForm
+          redirectUrl={didRedirectUrl}
+          purpose={service === 'aiworkspace' ? 'workspace' : undefined}
+          workspaceUrl={service === 'aiworkspace' ? redirectUrl : undefined}
+          onCancel={() => setShowDidLogin(false)}
+        />
       ) : (
         <Box component="form" onSubmit={handleSubmit} noValidate>
           <TextField

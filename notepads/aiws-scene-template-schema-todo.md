@@ -305,40 +305,40 @@ schema 示意（实施时按需求再改，这是 `v0`）：
 ## 4. 实施清单
 
 ### schema 与发布
-- [ ] S1 `publish/schemas/`：`party/v0.json`、`date-range/v0.json`、`place/v0.json`、`team-trip/v0.json`、`schemas.lock.json`（先是空的）。
-- [ ] S2 测试：
+- [x] S1 `publish/schemas/`：`party/v0.json`、`date-range/v0.json`、`place/v0.json`、`team-trip/v0.json`、`schemas.lock.json`（先是空的）。
+- [x] S2 测试：
   - 每份 schema 本身合法；
   - 锁文件里的 ObjId 和 JCS 重算的一致；
   - 同一组 JSON，cyfs-ndn `serde_jcs`、AIWS `canonical.rs`、websdk `canonicalize` 算出同一个 ObjId（共用一组测试向量）。
-- [ ] S3 构建把 `publish/schemas/` 复制进 rootfs，aiworkspace 服务启动时按 `$id` 载入。
-- [ ] S4 发布脚本和 ndn.buckyos.org 的部署（§3.9）：脚本进仓库；线上操作先问 owner。
+- [x] S3 构建把 `publish/schemas/` 复制进 rootfs，aiworkspace 服务启动时按 `$id` 载入。
+- [ ] S4 发布脚本和 ndn.buckyos.org 的部署（§3.9）：脚本进仓库；线上操作先问 owner。（12-11：脚本 `publish/schemas/publish.py` 已写，部署没做。）
 
 ### aiworkspace（Rust）
-- [ ] S5 引入 `jsonschema`（store 或 server，不进 core）。按 `$id` 注册系统自带的和模板包里带的 schema 文档，不联网取 `$ref`。用 `should_validate_formats(true)` 打开 `format` 检查：这个库对 2020-12 默认也不查 `format`。
-- [ ] S6 模板条目加 `data`；改四份字段白名单；清单版本升到 7，版本 6 的包照常能装。
-- [ ] S7 装包时核对：定稿版本的 schema 文档按 ObjId 核对；`data.schema` 引用的文档在包里或系统里都找得到，并且声明了 `x-buckyos:obj-type`。
-- [ ] S8 `ext.create_from_template` 收 `data`：校验，再按 `bindings` 落数据（占位符、组成员、表格行），按声明的类型存数据对象，记 `template_data`。不运行许愿格。`ws.get_info` 返回 `template_data`。
-- [ ] S9 `params` 按声明校验类型，拒绝未知的名字。
+- [x] S5 引入 `jsonschema`（store 或 server，不进 core）。按 `$id` 注册系统自带的和模板包里带的 schema 文档，不联网取 `$ref`。用 `should_validate_formats(true)` 打开 `format` 检查：这个库对 2020-12 默认也不查 `format`。
+- [x] S6 模板条目加 `data`；改四份字段白名单；清单版本升到 7，版本 6 的包照常能装。
+- [x] S7 装包时核对：定稿版本的 schema 文档按 ObjId 核对；`data.schema` 引用的文档在包里或系统里都找得到，并且声明了 `x-buckyos:obj-type`。
+- [x] S8 `ext.create_from_template` 收 `data`：校验，再按 `bindings` 落数据（占位符、组成员、表格行），按声明的类型存数据对象，记 `template_data`。不运行许愿格。`ws.get_info` 返回 `template_data`。
+- [x] S9 `params` 按声明校验类型，拒绝未知的名字。
 - S10 取消（Q2、Q3）：原来是给许愿格的 `inputs` 加“模板数据”来源。许愿格按实体引用数据落进去的记录和表就够了。
 
 ### websdk
-- [ ] S11 引入 `ajv`（`ajv/dist/2020`）和 `ajv-formats`（Q5），登记 `x-buckyos:obj-type` 关键字。提供一个 helper：给 schema 集合和数据，返回 JSON Pointer 加原因的缺项列表。Desktop 和 CLI 共用。
-- [ ] S12 CLI：`template schema`、`template create --data`、`template list --schema`。
+- [x] S11 引入 `ajv`（`ajv/dist/2020`）和 `ajv-formats`（Q5），登记 `x-buckyos:obj-type` 关键字。提供一个 helper：给 schema 集合和数据，返回 JSON Pointer 加原因的缺项列表。Desktop 和 CLI 共用。
+- [x] S12 CLI：`template schema`、`template create --data`、`template list --schema`。
 
 ### Desktop
-- [ ] S13 “从模板新建”的向导：按 schema 和 `wizard` 生成步骤，用标准控件，就地校验，手机上能走完。
-- [ ] S14 列表里显示模板实现的 schema 标题，能按 schema 筛选。
+- [x] S13 “从模板新建”的向导：按 schema 和 `wizard` 生成步骤，用标准控件，就地校验，手机上能走完。
+- [x] S14 列表里显示模板实现的 schema 标题，能按 schema 筛选。
 
 ### 模板与手册
-- [ ] S15 `aiws-packages/team-trip/` 和它的生成脚本（§3.10）。
-- [ ] S16 手册 `aiworkspace_template_dev`：用场景模板建工作区，用 `template schema` / `create --data`；`references/controls.md` 写新字段。
-- [ ] S17 AIWS 现有 schema 文件的 `$id` 统一成 `https://ndn.buckyos.org/schemas/aiworkspace/<名字>/v<主版本>.json`，修好 `aiws-manifest` 对 `template` 的 `$ref`。只改 `$id`，先不发布、不定稿。
+- [x] S15 `aiws-packages/team-trip/` 和它的生成脚本（§3.10）。
+- [x] S16 手册 `aiworkspace_template_dev`：用场景模板建工作区，用 `template schema` / `create --data`；`references/controls.md` 写新字段。
+- [x] S17 AIWS 现有 schema 文件的 `$id` 统一成 `https://ndn.buckyos.org/schemas/aiworkspace/<名字>/v<主版本>.json`，修好 `aiws-manifest` 对 `template` 的 `$ref`。只改 `$id`，先不发布、不定稿。
 
 ### 文档
-- [ ] S18 `design/workspace/kernel/09-扩展包导入与模板.md` 写模板的 `data`、绑定、实例和两种类型名（`cyschema`、`x-buckyos:obj-type`）；`paper-template.md` 不变。对外文档（`sdk/zh_CN/`）是否要写，按 AGENTS.md 的联动规则搜一遍。
+- [x] S18 `design/workspace/kernel/09-扩展包导入与模板.md` 写模板的 `data`、绑定、实例和两种类型名（`cyschema`、`x-buckyos:obj-type`）；`paper-template.md` 不变。对外文档（`sdk/zh_CN/`）是否要写，按 AGENTS.md 的联动规则搜一遍。
 
 ### 旧写法的 schema URL 迁移（Q4）
-- [ ] S19 把旧写法改成 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`。这些 schema 现在都没有文档，按 §1 的定稿节奏先写 `v0`，有了文档、定稿时再升 `v1`。
+- [x] S19 把旧写法改成 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`。这些 schema 现在都没有文档，按 §1 的定稿节奏先写 `v0`，有了文档、定稿时再升 `v1`。
   - buckyos-base：`doc/did-object-protocol.md` 的七处，`name-lib/src/object_profile.rs` 测试和 `buckyos-http-server/src/test_did_obj_server.rs` 里的各一处；
   - buckyos 的设计文档：`design/App 安装协议.md` 的 `appdoc-v1.json`，`design/sdk/context ext.md` 的 `canvas-chart-v1.json`（三处，版本族写成 `…/canvas-chart/v*`）；
   - AIWS 的 `sync-envelope` 在 S17 里改。
@@ -406,3 +406,72 @@ JSON Schema 2020-12 里，`format: date` 默认只是说明，不检查。要让
 答复：按你家的建议
 
 处理：S11 同时引入 `ajv-formats`；验收的测试向量加上日期格式错。更正：上面说“Rust 的 `jsonschema` 能自己检查格式”不对。按 docs.rs 上 0.65.0 的说明，它对 2019-09、2020-12 默认也只当说明，要调 `should_validate_formats(true)`，已写进 S5。
+
+## 8. 实施记录（12-11）
+
+S1–S3、S5–S9、S11–S19 已实施，未提交、未部署。S4 只写了脚本，ndn.buckyos.org 没部署。S15 原本由主 agent 做，后来交给了这边，照片目录部分按目录控件 TODO 的 C16 做。
+
+### 做了什么
+
+- **schema（S1、S2、S4）：** `publish/schemas/` 下有 `party`、`date-range`、`place`、`team-trip` 的 v0 和空的锁文件。
+  - 测试向量有两份：`tests/jcs-vectors.json` 有 7 组，cyfs-ndn、AIWS core、websdk 三边算出同样的 ObjId；`tests/validation-vectors.json` 有 22 例，Rust 和 ajv 报的 pointer 和 keyword 一样。
+  - 发布脚本 `publish.py` 有 check、lock、stage、push 四个子命令。push 不带 `--dry-run` 就是线上操作，没跑过。
+- **Rust（S5–S9）：** 新文件 `store/src/scene.rs`，用 `jsonschema` 0.65（`default-features = false`）。
+  - 系统 schema 用 `include_str!` 编进 store，不复制进 rootfs。
+  - 建工作区的流程：先校验 `params` 和 `data`，再装快照，然后做三种绑定，在同一个内部 Commit 里，再加组成员。
+  - 数据实例的类型是 `team-trip`，记在 `objects` 桶 `<ws>/template-data` 的保留集合里。
+  - 清单版本升到 7。新方法 `ext.template_schema`，`ext.list_library` 的模板带 `data`。
+- **websdk（S11、S12）：** `src/aiws_scene.ts`（导出路径 `buckyos/aiws_scene`）。
+  - CLI 新增 `template list --schema`、`template schema`、`template create --data`、`template export --scene --schema-docs`。
+- **Desktop（S13、S14）：** `ui/shell/sceneWizard.tsx`。“从模板新建”里，场景模板有 schema 标签和按 schema 的筛选，点“继续”进向导。文案写齐 9 种语言（`i18n/aiworkspace/scene.ts` 和各 locale）。
+  - 向导里，人、日期范围、地点这三种有自己的控件，不显示它们 schema 的 description（那是写给开发者的）；对象的字段先按 `required` 的顺序排，再排其余的。
+  - `ui/extensions/controls.ts` 的 `HOST_MANIFEST_VERSION` 改成 7。不改的话，Desktop 会把新导出的包都当成“需要更新的版本”，不让从库里添加。
+- **团队旅游模板包（S15、目录 C16）：** `src/tools/buckyos-agent/aiws-packages/team-trip/`，由 `make.ts` 生成，清单版本 7。
+  - 五页：行程、地点、预订、团队 tips、照片。页的 id 是 `page-<名>`，表沿用 `trip`、`places`、`tips` 这些名字，因为绑定按表 id 找表，两者不能同名。
+  - 绑定三条：members 进“同行者”组，lodging 进地点表（类别 lodging），notes 进 tips 表。
+  - 旅行概要是一条记录，目的地和日期用占位符填。
+  - 同行者对整个工作区有 read、append、update、delete、structure、comment、export；在照片目录上只有 read、append、comment、export，update、delete、structure 是拒绝。
+  - 三个许愿格用 xllm 执行器，不会自动运行。
+- **手册、文档（S16、S18）：** 改了 `references/controls.md`、`design/workspace/kernel/09-扩展包导入与模板.md`、`sdk/zh_CN/app-aiws-extension.md`，还有 AGENTS.md 的 cmd_skills 联动表和 Desktop 的 aiworkspace README。
+- **URL 迁移（S17、S19）：** AIWS 的九份 schema 的 `$id` 改成 `https://ndn.buckyos.org/schemas/aiworkspace/<名字>/v<主版本>.json`。规则是：有版本号的沿用主版本，manifest 用 v7；没有版本号的 template、migration、sync-envelope 用 v1。buckyos-base 改了 9 处，两份设计文档改了 4 处。除 `notepads/` 外已经搜不到旧写法。
+
+### 和方案不一样的地方
+
+- **schema 怎么分发：** 系统自带的编进 aiworkspace（`include_str!`），没有在构建时复制进 rootfs、启动时载入。好处是校验不依赖文件在不在，改了 schema 要重新编译。
+- **实例怎么存：** 数据实例不是直接绑在桶上，而是记在一个保留用的目录对象里。原因是数据桶只能绑 cyfile 和 cydir。
+- **人的 schema：** `party` 加了可选的 `user_id`，表示本 Zone 账号。绑组时 `user_id` 优先于 `did`；两个都没有的人只留在数据里，不进组，建的结果里列在 `skipped`。
+- **ajv 的严格模式：** 两边都忽略未知关键字，所以 ajv 用 `strict: false`。
+- **导出声明的写法：** 导出时声明写在 `template.data` 里。导出参数里原来就有的顶层 `data` 还是实体列表。所以 CLI 里 `create` 的 `--data` 指 JSON，`export` 的 `--data` 指实体 id，场景声明用 `--scene`。
+- **按地点的照片目录：** 模板自己的地点表是空的，所以包里只有“Other”一个照片目录。建工作区时也不按 lodging 生成目录，因为那要加第四种绑定。以后加的地点由 Agent 按手册补目录。
+- **`meta.place` 的写法：** 按手册（references/content.md）写成 `{ entity_id, record_id }`，不是只写 record id。
+- **挂载（C16 的可选项）：** 向导里选 Files 文件夹、按地点挂子文件夹这一步没做，交给主 agent。
+- **许愿格的结果：** 三个许愿格的结果按 xllm 的约定写成各自的输出，不直接写进行程表、地点表、预订表。要写进这些表得换成 Agent 执行器，等 owner 定。
+- **一个副作用：** `jsonschema` 依赖的 serde_json 打开了 `float_roundtrip`。cargo 的特性是合并的，所以整个 workspace 的 serde_json 浮点解析都变成精确往返。
+- **向导的人员选择：** 联系人来自 Desktop 的 `useNetworkResource('contacts')`。在独立的 `/workspace` 页里读不到，就只列本 Zone 账号，也可以直接输入 DID 或名字。
+
+### 测试结果
+
+- **Rust：**
+  - core 和 store 全部测试（`--no-fail-fast`）：380 过，0 失败。
+  - aiworkspace 服务全量：第一次 111 过、9 失败。其中 2 个是 `tests/ext.rs` 把清单版本写死成 6，已改成读 `MANIFEST_VERSION`。另外 7 个是机器忙时“server did not start”和 show.rs 的超时；重跑这几组后 ext 14/14、activity 2/2、home 3/3、show 3/3 都过。
+  - scene 3/3，包括用真包建工作区的 `the_team_trip_package_makes_a_usable_workspace`；contract 3/3；core 的 schemas 5/5、composite 7/7。
+  - buckyos-base：name-lib 92 过。buckyos-http-server 74 过、1 失败：`http_timeout_status_and_diagnostic_reach_krpc_client`，改动之前就失败，这边只改了 `test_did_obj_server.rs` 里的一个 URL 字符串。
+- **跨实现：** JCS 向量 7 组，cyfs-ndn、core、websdk 结果一样。`publish.py` 算对了 6 组，剩下那组是指数写法的数字，脚本按设计拒绝。校验向量 22 例，Rust 和 ajv 结果一样。
+- **websdk：** jest `tests/aiws` 8 个套件 103 个用例过；deno CLI 测试（aiws、aiws_scene、pikg、pikg_vectors）71 过。
+- **打包：** `test_finish_agent_tools_copy.py` 8/8，包括 team-trip 包的检查。
+- **Desktop：**
+  - `tsc -b` 干净。
+  - Playwright `tests/aiworkspace/scene.spec.ts` 2/2：桌面一遍；手机一遍（Pixel 7 视口），检查内容不超出屏幕、日期上下排、输入框和按钮的高度够手指点。截图看过，手机上一列、底部按钮贴底可点。
+  - i18n 测试里 scene 表过。整个文件有 3 项失败（未知键、未用键、后端中文），都不是这边的文件。
+  - WASM 已重建（只有 `.wasm` 变了）。
+
+### 没验证的
+
+- **真实 Zone：** 没部署，没在真实 Zone 跑过向导，也没有 Jarvis 用 CLI 端到端建过场景工作区。
+- **ndn.buckyos.org：** 没部署、没推送，schema 的 URL 现在访问不到。离线没有影响，因为系统 schema 编在程序里，模板也带着自己的 schema 文档。
+- **许愿格：** 三个许愿格没真正运行过，提示词出来的效果没看过。
+- **联系人：** 向导里的联系人建议在独立的 `/workspace` 页读不到，只测了本 Zone 账号和直接输入 DID、名字。
+- **挂载：** 没做，见上面。
+- **跨 Zone 的人：** 绑组时 `did` 是外 Zone 的人只是写进组成员，没有在多 Zone 环境里测过他们能不能进来。
+- **e2e 其他套件：** 只跑了和“新建”对话框、扩展库有关的 extensions、basics、homestation。改 `HOST_MANIFEST_VERSION` 之后 extensions 全过。basics 的 “(b) a table cell edit” 还是失败：表格单元格的 label 匹配到 3 个元素。这边没改表格代码，表格 UI 也没有未提交的改动。其余 aiworkspace e2e 没跑。
+

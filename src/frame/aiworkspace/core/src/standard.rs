@@ -1,5 +1,5 @@
 //! Standard business tables (控件机制 TODO G8–G10, [schemas/standard-tables.md](../../schemas/standard-tables.md)): the
-//! to-do and calendar tables of the official controls are ordinary TableSources marked with a `schema_id`. Every rule
+//! to-do, calendar and place tables of the official controls are ordinary TableSources marked with a `schema_id`. Every rule
 //! here is schema class (README “Validator classes”): admission only, never replay or import.
 
 use crate::error::{WsError, WsResult};
@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 pub const TODO_SCHEMA: &str = "buckyos.todo@1";
 pub const CALENDAR_SCHEMA: &str = "buckyos.calendar@1";
+pub const PLACE_SCHEMA: &str = "buckyos.place@1";
 
 type Fields = &'static [(&'static str, FieldType)];
 
@@ -33,10 +34,23 @@ const CALENDAR_FIELDS: Fields = &[
     ("status", FieldType::Select),
     ("ext", FieldType::Json),
 ];
+const PLACE_FIELDS: Fields = &[
+    ("title", FieldType::Text),
+    ("address", FieldType::Text),
+    ("lat", FieldType::Number),
+    ("lon", FieldType::Number),
+    ("category", FieldType::Select),
+    ("day", FieldType::Number),
+    ("date", FieldType::Date),
+    ("order", FieldType::Text),
+    ("note", FieldType::Text),
+    ("url", FieldType::Text),
+    ("ext", FieldType::Json),
+];
 
 /// A business schema the kernel knows the standard table of (a host can create one).
 pub fn is_standard_schema(id: &str) -> bool {
-    matches!(id, TODO_SCHEMA | CALENDAR_SCHEMA)
+    matches!(id, TODO_SCHEMA | CALENDAR_SCHEMA | PLACE_SCHEMA)
 }
 
 /// The field ids of a built-in schema.
@@ -44,6 +58,7 @@ pub fn schema_field_ids(id: &str) -> Vec<String> {
     match id {
         TODO_SCHEMA => TODO_FIELDS,
         CALENDAR_SCHEMA => CALENDAR_FIELDS,
+        PLACE_SCHEMA => PLACE_FIELDS,
         _ => &[],
     }
     .iter()
@@ -63,6 +78,7 @@ fn schema_fields(schema: Option<&str>) -> Option<Fields> {
     match schema {
         Some(TODO_SCHEMA) => Some(TODO_FIELDS),
         Some(CALENDAR_SCHEMA) => Some(CALENDAR_FIELDS),
+        Some(PLACE_SCHEMA) => Some(PLACE_FIELDS),
         _ => None,
     }
 }
@@ -113,7 +129,7 @@ fn check_user_table(p: &Planner, e: &EntityRow) -> WsResult<()> {
         return Err(bad(format!("schema_id {schema:?} must be <namespace>.<name>@<major>")));
     }
     if schema.starts_with("buckyos.") {
-        return Err(bad(format!("{schema} is not a built-in schema; the buckyos. namespace has {TODO_SCHEMA} and {CALENDAR_SCHEMA} only")));
+        return Err(bad(format!("{schema} is not a built-in schema; the buckyos. namespace has {TODO_SCHEMA}, {CALENDAR_SCHEMA} and {PLACE_SCHEMA} only")));
     }
     // the table being created is not in the tree yet: it defines the schema when nothing did before; a schema nobody
     // registered has no rules (a wish result must name a registered one)
@@ -200,7 +216,11 @@ pub fn check_records(p: &Planner) -> Result<(), (WsError, usize)> {
         let Some(rec) = p.ov.record(sid, rid).map_err(at)?.filter(|r| r.alive()) else { continue };
         let fields = p.ov.fields(sid).map_err(at)?.into_iter().filter(|f| f.alive()).map(|f| (f.field_id, f.def.ty)).collect();
         let r = Rec { values: &rec.values, fields, standard };
-        let verdict = if src.schema_id.as_deref() == Some(TODO_SCHEMA) { todo_rules(&r) } else { calendar_rules(&r) };
+        let verdict = match src.schema_id.as_deref() {
+            Some(TODO_SCHEMA) => todo_rules(&r),
+            Some(PLACE_SCHEMA) => place_rules(&r),
+            _ => calendar_rules(&r),
+        };
         verdict.map_err(|(field, m)| at(bad(format!("record {rid}: {m}")).with_data(json!({ "entity_id": sid, "record_id": rid, "field_id": field }))))?;
     }
     Ok(())
@@ -258,6 +278,7 @@ fn required_inputs(record: &Rec, schema: Option<&str>) -> &'static [(&'static st
         Some(CALENDAR_SCHEMA) if record.get("all_day").and_then(Value::as_bool) == Some(true) =>
             &[("title", ""), ("start_date", " on an all-day event")],
         Some(CALENDAR_SCHEMA) => &[("title", ""), ("start", " on a timed event")],
+        Some(PLACE_SCHEMA) => &[("title", "")],
         _ => &[],
     }
 }
@@ -326,9 +347,48 @@ fn calendar_rules(r: &Rec) -> Rule {
             "occurrences" => list(v, 1000, date_or_datetime),
             "covered_until" => date_or_datetime(v),
             "maintenance" => small_object(v, 4096),
+            "place" => place_ref(v),
             _ => Ok(()),
         }
         .map_err(|m| ("ext", format!("ext.{k}: {m}")))?;
+    }
+    Ok(())
+}
+
+/// A place: coordinates in WGS 84 degrees (the Agent looks them up, a person picks them on the map), the trip day it
+/// belongs to (1, 2, …), its order key within the day and a web link.
+fn place_rules(r: &Rec) -> Rule {
+    for &(id, why) in required_inputs(r, Some(PLACE_SCHEMA)) { r.required(id, why)?; }
+    for (id, max) in [("lat", 90.0), ("lon", 180.0)] {
+        if let Some(v) = r.get(id) {
+            if !v.as_f64().is_some_and(|n| (-max..=max).contains(&n)) {
+                return Err((id, format!("{id} must be degrees in [-{max}, {max}]")));
+            }
+        }
+    }
+    if let Some(v) = r.get("day") {
+        if !v.as_f64().is_some_and(|n| n.fract() == 0.0 && (1.0..=366.0).contains(&n)) {
+            return Err(("day", "day must be a whole number in 1…366 (day 1 is the first day)".into()));
+        }
+    }
+    if let Some(k) = r.get("order") {
+        let k = k.as_str().ok_or(("order", "order must be an order key".to_string()))?;
+        check_order_key(k).map_err(|e| ("order", format!("order: {}", e.detail)))?;
+    }
+    if let Some(v) = r.get("url") {
+        let ok = v.as_str().is_some_and(|s| s.len() <= 2048 && (s.starts_with("https://") || s.starts_with("http://")) && !s.chars().any(char::is_whitespace));
+        if !ok {
+            return Err(("url", "url must be an http(s) address of at most 2048 characters".into()));
+        }
+    }
+    Ok(())
+}
+
+/// `{ entity_id, record_id }`: a record of a place table (`buckyos.place@1`) an event or a booking takes place at.
+fn place_ref(v: &Value) -> Result<(), String> {
+    let ok = |k: &str| v.get(k).and_then(Value::as_str).is_some_and(crate::id::is_valid_id);
+    if !v.is_object() || !ok("entity_id") || !ok("record_id") {
+        return Err("must be { entity_id, record_id } of a place table's record".into());
     }
     Ok(())
 }

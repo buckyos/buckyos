@@ -1,0 +1,124 @@
+import { assert, assertEquals } from './test_assert.ts'
+import {
+  dayGroups, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
+  stopText, tileTemplate, tileUrl, toWorld, visibleTiles, zoomCamera, type NavStop,
+} from './map.ts'
+
+const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps
+
+Deno.test('map: Web Mercator there and back, pan and zoom keep the place under the finger', () => {
+  const kyoto = { lat: 35.0116, lon: 135.7681 }
+  const w = toWorld(kyoto.lat, kyoto.lon, 12)
+  const back = fromWorld(w.x, w.y, 12)
+  assert(near(back.lat, kyoto.lat) && near(back.lon, kyoto.lon), JSON.stringify(back))
+  // zoom 0: the world is one 256 px tile, (0, 0) in its middle
+  assertEquals(toWorld(0, 0, 0), { x: 128, y: 128 })
+  const size = { w: 400, h: 300 }
+  const cam = { ...kyoto, zoom: 13 }
+  assertEquals(screenPoint(cam, size, kyoto.lat, kyoto.lon), { x: 200, y: 150 })
+  const moved = panCamera(cam, 50, -20)
+  const p = screenPoint(moved, size, kyoto.lat, kyoto.lon)
+  assert(near(p.x, 250, 1e-6) && near(p.y, 130, 1e-6), JSON.stringify(p))
+  const anchor = { x: 300, y: 80 }
+  const under = pointAt(cam, size, anchor.x, anchor.y)
+  const zoomed = zoomCamera(cam, size, 15.5, anchor)
+  const q = screenPoint(zoomed, size, under.lat, under.lon)
+  assert(near(q.x, anchor.x, 1e-6) && near(q.y, anchor.y, 1e-6), JSON.stringify(q))
+  assertEquals(zoomCamera(cam, size, 40).zoom, 19)
+})
+
+Deno.test('map: fitting the pins, only the visible tiles', () => {
+  const size = { w: 720, h: 520 }
+  const points = [{ lat: 34.9671, lon: 135.7727 }, { lat: 35.0394, lon: 135.7292 }, { lat: 35.005, lon: 135.7649 }]
+  const cam = fitCamera(points, size, { padding: 48 })
+  for (const pt of points) {
+    const s = screenPoint(cam, size, pt.lat, pt.lon)
+    assert(s.x >= 48 - 1e-6 && s.x <= 672 + 1e-6 && s.y >= 48 - 1e-6 && s.y <= 472 + 1e-6, JSON.stringify(s))
+  }
+  assertEquals(fitCamera([points[0]], size).zoom, 15)
+  assertEquals(fitCamera([], size), { lat: 20, lon: 0, zoom: 2 })
+  // the tiles cover the map exactly, the whole level used is the nearest one
+  const tiles = visibleTiles({ lat: 0, lon: 0, zoom: 2 }, { w: 512, h: 512 })
+  assertEquals(tiles.map((t) => `${t.z}/${t.x}/${t.y}`).sort(), ['2/1/1', '2/1/2', '2/2/1', '2/2/2'])
+  assert(tiles.every((t) => t.size === 256 && t.left >= 0 && t.top >= 0))
+  const scaled = visibleTiles({ lat: 35, lon: 135.7, zoom: 12.4 }, size)
+  assert(scaled.every((t) => t.z === 12 && near(t.size, 256 * 2 ** 0.4)))
+  const covered = scaled.every((t) => t.left < size.w && t.top < size.h && t.left + t.size > 0 && t.top + t.size > 0)
+  assert(covered && scaled.length <= 12, `${scaled.length} tiles`)
+  // across the antimeridian the column numbers wrap; nothing above the pole
+  const wrapped = visibleTiles({ lat: 80, lon: 179.9, zoom: 2 }, { w: 512, h: 512 })
+  assert(wrapped.every((t) => t.x >= 0 && t.x < 4 && t.y >= 0 && t.y < 4))
+})
+
+Deno.test('map: tile addresses are https templates, OpenStreetMap by default', () => {
+  assertEquals(tileTemplate(undefined), OSM_TILE_URL)
+  assertEquals(tileTemplate('http://tiles.example/{z}/{x}/{y}.png'), OSM_TILE_URL)
+  assertEquals(tileTemplate('https://tiles.example/{z}/{x}.png'), OSM_TILE_URL)
+  assert(isTileTemplate('https://tiles.example/styles/{z}/{x}/{y}@2x.png?key=abc'))
+  assertEquals(tileUrl(OSM_TILE_URL, 13, 7284, 3226), 'https://tile.openstreetmap.org/13/7284/3226.png')
+})
+
+Deno.test('map: places by day, each day in its order', () => {
+  const items = [
+    placeItem('a', { title: 'Hotel', day: 1, order: 'a' }),
+    placeItem('b', { title: 'Inari', day: 3, order: 'm', lat: 34.9671, lon: 135.7727, date: '2027-04-14' }),
+    placeItem('c', { title: 'Market', day: 3, order: 'f' }),
+    placeItem('d', { title: 'Someday', date: '2027-05-01' }),
+    placeItem('e', { title: 'Loose' }),
+    placeItem('f', { title: 'Bad', day: 0, lat: 120, url: 'javascript:x' }),
+  ]
+  const groups = dayGroups(items)
+  assertEquals(groups.map((g) => g.key), ['day:1', 'day:3', 'date:2027-05-01', ''])
+  assertEquals(groups[1].places.map((p) => p.id), ['c', 'b'])
+  assertEquals(groups[1].date, '2027-04-14')
+  assertEquals(groups[3].places.map((p) => p.id), ['f', 'e'])
+  assertEquals([items[5].day, items[5].lat, items[5].url], [null, null, null])
+})
+
+Deno.test('navigation: one place; a day cut into links that respect the waypoint limit, each starting where the last ended', () => {
+  assertEquals(navigateHere({ lat: 34.9671, lon: 135.7727, title: 'Inari' }), 'https://www.google.com/maps/dir/?api=1&destination=34.9671%2C135.7727')
+  assertEquals(navigateHere({ title: 'Nishiki Market', address: 'Nakagyo Ward, Kyoto' }, { mode: 'walking' }),
+    'https://www.google.com/maps/dir/?api=1&destination=Nakagyo+Ward%2C+Kyoto&travelmode=walking')
+  assertEquals(navigateHere({ title: ' ' }), null)
+  assertEquals(stopText({ lat: 35.123456789, lon: 135 }), '35.123457,135')
+
+  const stops: NavStop[] = Array.from({ length: 10 }, (_, i) => ({ lat: 35 + i / 100, lon: 135 }))
+  const parse = (url: string) => {
+    const q = new URL(url).searchParams
+    return { origin: q.get('origin'), waypoints: q.get('waypoints')?.split('|') ?? [], destination: q.get('destination'), mode: q.get('travelmode') }
+  }
+  const text = (i: number) => stopText(stops[i])
+  // a phone: at most 3 waypoints a link (Google Maps URLs on mobile browsers); from where the device is
+  const phone = navigationLegs(stops, { platform: 'mobile', mode: 'transit' })
+  assertEquals(phone.map((l) => [l.from, l.to]), [[null, 3], [3, 7], [7, 9]])
+  assertEquals(parse(phone[0].url), { origin: null, waypoints: [0, 1, 2].map(text), destination: text(3), mode: 'transit' })
+  assertEquals(parse(phone[1].url), { origin: text(3), waypoints: [4, 5, 6].map(text), destination: text(7), mode: 'transit' })
+  assertEquals(parse(phone[2].url), { origin: text(7), waypoints: [text(8)], destination: text(9), mode: 'transit' })
+  assert(phone[1].url.includes('waypoints=35.04%2C135%7C35.05%2C135%7C35.06%2C135'), phone[1].url)
+  // a computer: 9 waypoints a link, so ten places from here are one link, eleven are two
+  const desk = navigationLegs(stops, { platform: 'desktop' })
+  assertEquals(desk.map((l) => [l.from, l.to]), [[null, 9]])
+  assertEquals(parse(desk[0].url).waypoints.length, 9)
+  const eleven = navigationLegs([...stops, { title: 'Kyoto Tower' }], { platform: 'desktop' })
+  assertEquals(eleven.map((l) => [l.from, l.to]), [[null, 9], [9, 10]])
+  assertEquals(parse(eleven[1].url), { origin: text(9), waypoints: [], destination: 'Kyoto Tower', mode: null })
+  // starting at the first place instead: it is the origin
+  const fromFirst = navigationLegs(stops, { platform: 'mobile', fromHere: false })
+  assertEquals(fromFirst.map((l) => [l.from, l.to]), [[0, 4], [4, 8], [8, 9]])
+  for (const [legs, platform] of [[phone, 'mobile'], [fromFirst, 'mobile'], [eleven, 'desktop']] as const) {
+    for (const leg of legs) assert(parse(leg.url).waypoints.length <= GOOGLE_MAPS.maxWaypoints(platform))
+    for (let i = 1; i < legs.length; i++) assertEquals(legs[i].from, legs[i - 1].to)
+  }
+  // stops named by long addresses (each Japanese character is 9 in the link): fewer waypoints a link, under 2,048 characters
+  const addresses: NavStop[] = Array.from({ length: 10 }, (_, i) => ({ title: `P${i}`, address: `京都府京都市東山区清水一丁目二百九十四番地${i}号` }))
+  const long = navigationLegs(addresses, { platform: 'desktop' })
+  assert(long.length > 1, String(long.length))
+  assertEquals(long[0].from, null)
+  assertEquals(long[long.length - 1].to, 9)
+  for (const leg of long) assert(leg.url.length <= GOOGLE_MAPS.maxUrlLength, String(leg.url.length))
+  for (let i = 1; i < long.length; i++) assertEquals(long[i].from, long[i - 1].to)
+  // places with nothing to name are left out; one place is one link
+  const sparse = navigationLegs([{ title: '' }, { title: 'Kyoto Station' }, { lat: null, lon: null }], { platform: 'mobile' })
+  assertEquals(sparse.map((l) => [l.from, l.to]), [[null, 1]])
+  assertEquals(navigationLegs([], { platform: 'mobile' }), [])
+})

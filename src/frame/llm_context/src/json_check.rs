@@ -8,6 +8,12 @@
 //! `maximum`, `anyOf` / `oneOf` / `allOf`. Any other keyword is ignored:
 //! the provider enforces the schema natively where it can, this check is the
 //! safety net behind it, never stricter than the schema says.
+//!
+//! Strict structured output (OpenAI `strict`) wants every property in
+//! `required`, so a reply contract says "optional" as "required, may be
+//! `null`". A provider that does not enforce the schema lets the model leave
+//! such a key out, which means the same; `fill_absent_nulls` puts the `null`
+//! in before `validate`.
 
 use serde_json::Value;
 
@@ -15,6 +21,46 @@ use serde_json::Value;
 /// its JSON pointer (`/reply: expected string, got number`).
 pub fn validate(schema: &Value, value: &Value) -> Result<(), String> {
     check(schema, value, "")
+}
+
+/// A required property that is absent and whose schema accepts `null`
+/// becomes `null`, in nested objects and array items too (through
+/// `properties` and `items`). Nothing else changes: a required property
+/// that cannot be `null` stays absent and `validate` names it.
+pub fn fill_absent_nulls(schema: &Value, value: &mut Value) {
+    let Some(s) = schema.as_object() else {
+        return;
+    };
+    match value {
+        Value::Object(map) => {
+            let props = s.get("properties").and_then(Value::as_object);
+            if let Some(Value::Array(required)) = s.get("required") {
+                for key in required.iter().filter_map(Value::as_str) {
+                    let nullable = props
+                        .and_then(|p| p.get(key))
+                        .is_some_and(|sub| check(sub, &Value::Null, "").is_ok());
+                    if nullable && !map.contains_key(key) {
+                        map.insert(key.to_string(), Value::Null);
+                    }
+                }
+            }
+            if let Some(props) = props {
+                for (key, v) in map.iter_mut() {
+                    if let Some(sub) = props.get(key) {
+                        fill_absent_nulls(sub, v);
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(sub) = s.get("items") {
+                for v in items {
+                    fill_absent_nulls(sub, v);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn type_name(v: &Value) -> &'static str {
@@ -253,6 +299,45 @@ mod tests {
             .starts_with("/outcome: must be one of"));
         assert!(validate(&json!({"type": ["string", "null"]}), &Value::Null).is_ok());
         assert!(validate(&json!({"anyOf": [{"type": "string"}, {"type": "integer"}]}), &json!(true)).is_err());
+    }
+
+    #[test]
+    fn an_absent_nullable_field_reads_as_null() {
+        let s = json!({
+            "type": "object", "additionalProperties": false,
+            "required": ["reply", "topic", "artifacts", "work"],
+            "properties": {
+                "reply": {"type": "string"},
+                "topic": {"type": ["object", "null"], "required": ["title"],
+                          "properties": {"title": {"type": "string"}}},
+                "artifacts": {"type": ["array", "null"], "items": {"type": "string"}},
+                "work": {"type": "object", "required": ["id", "note"], "properties": {
+                    "id": {"type": "string"},
+                    "note": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+                }},
+                "steps": {"type": "array", "items": {"type": "object", "required": ["why"],
+                          "properties": {"why": {"type": ["string", "null"]}}}}
+            }
+        });
+        let mut v = json!({"reply": "hi", "work": {"id": "w1"}, "steps": [{}, {"why": "x"}]});
+        fill_absent_nulls(&s, &mut v);
+        assert_eq!(
+            v,
+            json!({"reply": "hi", "topic": null, "artifacts": null,
+                   "work": {"id": "w1", "note": null}, "steps": [{"why": null}, {"why": "x"}]})
+        );
+        assert!(validate(&s, &v).is_ok());
+
+        // A required field that cannot be null is not made up.
+        let mut v = json!({"work": {}});
+        fill_absent_nulls(&s, &mut v);
+        assert_eq!(v["work"], json!({"note": null}));
+        assert_eq!(validate(&s, &v).unwrap_err(), "the reply: missing required field `reply`");
+        // A present value, even a wrong one, is left as it is.
+        let mut v = json!({"reply": "hi", "topic": {}, "work": {"id": "w1", "note": null}});
+        fill_absent_nulls(&s, &mut v);
+        assert_eq!(v["topic"], json!({}));
+        assert_eq!(validate(&s, &v).unwrap_err(), "/topic: missing required field `title`");
     }
 
     #[test]

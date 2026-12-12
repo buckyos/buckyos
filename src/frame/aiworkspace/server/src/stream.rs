@@ -125,12 +125,19 @@ pub async fn serve(State(state): State<Arc<AppState>>, Path(token): Path<String>
         map.get(&token).filter(|g| g.expires_ms > (state.svc.clock)()).map(|g| (g.object_id.clone(), g.media_type.clone(), g.size))
     };
     let Some((object_id, media_type, size)) = grant else { return StatusCode::NOT_FOUND.into_response() };
-    let (start, end, partial) = match range(&headers, size) {
+    let safe = media_type.starts_with("audio/") || media_type.starts_with("video/");
+    let ctype = if safe && !media_type.contains(['+', ';']) { media_type } else { "application/octet-stream".to_string() };
+    ranged(&state, &object_id, ctype, size, &headers, "private, max-age=3600").await
+}
+
+/// A stored file's bytes by `Range`, read forward from the store as they go out (never whole in memory).
+pub(crate) async fn ranged(state: &AppState, object_id: &str, ctype: String, size: u64, headers: &HeaderMap, cache: &str) -> Response {
+    let (start, end, partial) = match range(headers, size) {
         None => (0, size.saturating_sub(1), false),
         Some(Ok((a, b))) => (a, b, true),
         Some(Err(())) => return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response(),
     };
-    let Ok(id) = ndn_lib::ObjId::new(&object_id) else { return StatusCode::NOT_FOUND.into_response() };
+    let Ok(id) = ndn_lib::ObjId::new(object_id) else { return StatusCode::NOT_FOUND.into_response() };
     let ndm = state.svc.objects.named_store();
     let reader = match ndm.open_reader(&id, None).await {
         Ok((r, _)) => r,
@@ -164,14 +171,12 @@ pub async fn serve(State(state): State<Arc<AppState>>, Path(token): Path<String>
             Err(e) => Some((Err(e), (reader, 0, 0))),
         }
     });
-    let safe = media_type.starts_with("audio/") || media_type.starts_with("video/");
-    let ctype = if safe && !media_type.contains(['+', ';']) { media_type } else { "application/octet-stream".to_string() };
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, ctype)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, len.to_string())
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(header::CACHE_CONTROL, "private, max-age=3600");
+        .header(header::CACHE_CONTROL, cache);
     builder = if partial {
         builder.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"))
     } else {

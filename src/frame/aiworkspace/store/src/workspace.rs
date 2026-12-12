@@ -339,6 +339,11 @@ pub fn random_id(prefix: &str) -> String {
     prefixed_id(prefix, &rand::random::<[u8; 17]>())
 }
 
+/// Where a Workspace made from a scene template keeps the instance of its data (`objects` bucket, 场景模板 schema TODO §3.5).
+pub fn template_data_key(workspace_id: &str) -> String {
+    format!("{workspace_id}/template-data")
+}
+
 pub struct Workspace {
     pub dir: PathBuf,
     pub workspace_id: String,
@@ -1146,6 +1151,9 @@ impl Workspace {
         for k in st.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)? {
             out.insert((ASSETS.to_string(), k.map_err(db_err)?));
         }
+        if meta_get(&self.doc, "template_data")?.is_some() {
+            out.insert((OBJECTS.to_string(), template_data_key(&self.workspace_id)));
+        }
         Ok(out)
     }
 
@@ -1158,6 +1166,7 @@ impl Workspace {
                    "capabilities": access.ws_caps.names(), "principal": caller.principal,
                    "cloned_from": meta_get(&self.doc, "cloned_from")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "from_template": meta_get(&self.doc, "from_template")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
+                   "template_data": meta_get(&self.doc, "template_data")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "show_lock": self.show_lock().map(|l| l.to_json()), "purpose": self.purpose(),
                    "acl_rev": self.acl_rev(), "anonymous": self.anonymous()?, "judged_as": access.principal });
         let account = if caller.is_agent() { caller.acting_for.as_deref() } else { Some(caller) };

@@ -1,0 +1,112 @@
+/* eslint-disable react-refresh/only-export-components -- the place's panels and the label of its day */
+/* A place of the map control (官网京都故事 TODO T19, T20): its details (category, day, address, coordinates, note, link)
+ * with "Navigate here" and its actions, its record form to edit every field, and the lists of places (the ones without a
+ * location; a printed page's places by day). */
+
+import { Crosshair, ExternalLink, Link2, MapPin, MessageSquarePlus, Navigation, Pencil, Trash2 } from 'lucide-react'
+import type { DayGroup, PlaceItem } from '@controls/map'
+import type { FieldDef, Json, QueryRow } from '../../../api/types'
+import { useStore } from '../../../state/hooks'
+import { useAiwsText } from '../../../useAiwsText'
+import { RecordForm, type FormField } from '../../table/RecordForm'
+import { cellEditId, writeOperation } from '../../table/model'
+import { UNSET, type Input } from '../../values'
+
+export interface Place extends PlaceItem { key: string; sourceId: string; row: QueryRow }
+
+type T = ReturnType<typeof useAiwsText>['t']
+
+/** A day's name: "Day 3", a date, or "Not planned". */
+export function groupLabel(t: T, g: Pick<DayGroup, 'day' | 'date' | 'key'>, dateFmt: Intl.DateTimeFormat): string {
+  if (g.day !== null) return t('aiworkspace.map.day', { n: g.day })
+  if (g.date) return dateFmt.format(new Date(`${g.date}T00:00:00Z`))
+  return t('aiworkspace.map.unplanned')
+}
+
+export const placeTitle = (t: T, p: PlaceItem) => p.title || t('aiworkspace.map.untitled')
+
+/** A select field's label for an option id (the table's own, in the language it was made in). */
+export function optionLabel(fields: readonly FieldDef[] | undefined, fieldId: string, value: string | null): string | null {
+  if (!value) return null
+  return fields?.find((f) => f.field_id === fieldId)?.options?.find((o) => o.option_id === value)?.label ?? value
+}
+
+export function PlaceDetail({ place, color, number, fields, dateFmt, canWrite, noWrite, navigateUrl, onEdit, onLocate, onDelete, onCopyLink, onAnnotate }: {
+  place: Place; color: string; number: string; fields: readonly FieldDef[] | undefined; dateFmt: Intl.DateTimeFormat
+  canWrite: boolean; noWrite: string; navigateUrl: string | null
+  onEdit: () => void; onLocate: () => void; onDelete: () => void; onCopyLink: () => void; onAnnotate: (() => void) | null
+}) {
+  const { t } = useAiwsText()
+  const category = optionLabel(fields, 'category', place.category)
+  const planned = place.day !== null || place.date !== null
+  const when = [place.day !== null ? t('aiworkspace.map.day', { n: place.day }) : null, place.date ? dateFmt.format(new Date(`${place.date}T00:00:00Z`)) : null].filter(Boolean).join(' · ')
+  const disabled = canWrite ? undefined : noWrite
+  return (
+    <div className="aiws-map-detail" data-testid="aiws-map-detail" data-record-id={place.id}>
+      <div className="aiws-map-detail-title">
+        <span className="aiws-map-num" style={{ background: color }}>{number || <MapPin size={12} aria-hidden="true" />}</span>
+        <span>{placeTitle(t, place)}</span>
+      </div>
+      {(category || planned) && (
+        <div className="aiws-map-detail-meta">
+          {category && <span className="aiws-pill" data-tone="0">{category}</span>}
+          {planned && <span data-testid="aiws-map-detail-when">{when}</span>}
+        </div>
+      )}
+      {place.address && <div className="aiws-map-detail-row"><MapPin size={14} aria-hidden="true" /><span>{place.address}</span></div>}
+      {place.lat !== null && place.lon !== null && (
+        <div className="aiws-map-detail-row" title={t('aiworkspace.map.coordinates')}><Crosshair size={14} aria-hidden="true" /><span className="aiws-muted">{place.lat.toFixed(5)}, {place.lon.toFixed(5)}</span></div>
+      )}
+      {place.note && <div className="aiws-map-detail-note">{place.note}</div>}
+      {place.url && <div className="aiws-map-detail-row"><ExternalLink size={14} aria-hidden="true" /><a className="aiws-link" href={place.url} target="_blank" rel="noopener noreferrer">{t('aiworkspace.map.openLink')}</a></div>}
+      {navigateUrl && (
+        <a className="aiws-map-go" href={navigateUrl} target="_blank" rel="noopener" data-testid="aiws-map-navigate-here"><Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateHere')}</a>
+      )}
+      <div className="aiws-map-actions">
+        <button type="button" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-edit" onClick={onEdit}><Pencil size={14} aria-hidden="true" /> {t('aiworkspace.map.edit')}</button>
+        <button type="button" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-locate" onClick={onLocate}><Crosshair size={14} aria-hidden="true" /> {t('aiworkspace.map.setLocation')}</button>
+        <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.copyLink')} title={t('aiworkspace.datactl.copyLink')} data-testid="aiws-map-detail-link" onClick={onCopyLink}><Link2 size={15} aria-hidden="true" /></button>
+        {onAnnotate && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.annotate')} title={t('aiworkspace.datactl.annotate')} onClick={onAnnotate}><MessageSquarePlus size={15} aria-hidden="true" /></button>}
+        <button type="button" className="aiws-danger-link" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-delete" onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> {t('aiworkspace.common.delete')}</button>
+      </div>
+    </div>
+  )
+}
+
+/** Every field of the place (but `ext`), each written on its own when it is left, as a table's record form. */
+export function PlaceEdit({ place, fields, canWrite, noWrite }: { place: Place; fields: readonly FieldDef[]; canWrite: boolean; noWrite: string }) {
+  const store = useStore()
+  const write = async (field: FormField, input: Input, baseRev: number) => {
+    const def = fields.find((f) => f.field_id === field.id)
+    if (!def) return
+    await store.submit({
+      editId: field.editId, label: `${def.name} · ${place.title || place.id}`, mine: input === UNSET ? null : input, hasMine: true,
+      operations: [writeOperation(place.sourceId, def, place.id, input, baseRev)],
+    })
+  }
+  const formFields: FormField[] = fields.filter((f) => f.field_id !== 'ext').map((f) => ({
+    id: f.field_id, name: f.name, def: f, value: place.row.values[f.field_id] as Json | undefined, rev: place.row.revs[f.field_id] ?? 0,
+    editId: cellEditId(place.sourceId, place.id, f.field_id), testId: `aiws-map-field-${f.field_id}`, locked: canWrite ? null : noWrite,
+  }))
+  return <RecordForm key={place.key} fields={formFields} write={write} testId={`aiws-map-form-${place.id}`} autoFocusFirst />
+}
+
+/** Places in a list, each with its number and colour (a day's, or the ones without a location). */
+export function PlaceRows({ places, colorOf, numberOf, onOpen, onLocate, canLocate }: {
+  places: readonly Place[]; colorOf: (p: Place) => string; numberOf: (p: Place) => string
+  onOpen?: (p: Place, el: HTMLElement) => void; onLocate?: (p: Place) => void; canLocate?: (p: Place) => boolean
+}) {
+  const { t } = useAiwsText()
+  return (
+    <>
+      {places.map((p) => (
+        <div key={p.key} className="aiws-map-list-item" data-testid={`aiws-map-row-${p.id}`}>
+          <span className="aiws-map-num" style={{ background: colorOf(p) }}>{numberOf(p)}</span>
+          {onOpen ? <button type="button" className="aiws-map-name" onClick={(e) => onOpen(p, e.currentTarget)}>{placeTitle(t, p)}</button> : <span className="aiws-map-name">{placeTitle(t, p)}</span>}
+          {p.address && !onLocate && <span className="aiws-map-sub">{p.address}</span>}
+          {onLocate && <button type="button" className="aiws-dc-ghostbtn" disabled={canLocate ? !canLocate(p) : false} data-testid={`aiws-map-locate-${p.id}`} onClick={() => onLocate(p)}><Crosshair size={13} aria-hidden="true" /> {t('aiworkspace.map.setLocation')}</button>}
+        </div>
+      ))}
+    </>
+  )
+}

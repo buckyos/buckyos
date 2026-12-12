@@ -22,10 +22,10 @@ test('B0-3: a data source without data is pending, shows its definition and its 
   await expect(page.getByTestId('aiws-source-pending')).toBeVisible()
   await expect(page.getByTestId('aiws-source-meaning')).toContainText('Daily closing prices')
   await expect(page.locator('[data-testid^="aiws-table-pending-"]').first()).toBeVisible()
-  // this deployment reads no Zone files: the first sync fails, says why, and the source stays pending
+  // the file is not there yet: the first sync fails, says why, and the source stays pending
   await page.getByTestId('aiws-source-refresh').click()
   await expect(page.getByTestId('aiws-source-attempt')).toHaveAttribute('data-status', 'failed', { timeout: 30_000 })
-  await expect(page.getByTestId('aiws-source-attempt')).toContainText('not readable')
+  await expect(page.getByTestId('aiws-source-attempt')).toContainText('cannot be read')
   await expect(panel).toHaveAttribute('data-state', 'pending')
 })
 

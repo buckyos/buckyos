@@ -87,6 +87,59 @@ export async function uploadWorkspaceAsset(client: AiwsClient, workspaceId: stri
   } finally { ndm.releaseImportSession(snapshot.sessionId) }
 }
 
+/** What a file sent into a directory became: a staged asset to add as its member, or a file written into the folder a
+ * mounted directory is (its member name). */
+export type DirectoryUpload = { mode: 'ndm'; asset: StagedAsset } | { mode: 'nfs'; name: string }
+
+/** Bytes of a mounted directory's upload in one PATCH. */
+const MOUNT_PATCH_BYTES = 8 * 1024 * 1024
+
+/** One file into a directory through the Workspace (目录控件 TODO §3.2): every caller the same way — an External DID or a
+ * Limited account included, who cannot reach the file service themselves. The ticket (`asset.begin_upload`) is the
+ * credential of the upload address; the file is the caller's once `asset.finish_upload` answers. */
+export async function uploadIntoDirectory(client: AiwsClient, workspaceId: string, entityId: string, name: string, file: File, control: UploadControl = {}): Promise<DirectoryUpload> {
+  const { signal, onProgress } = control
+  const ws = { workspace_id: workspaceId }
+  const begun = unwrap(await client.assetBeginUpload(ws, { entity_id: entityId, name, size: file.size, ...(file.type ? { media_type: file.type } : {}) }))
+  const endpoint = `${(await client.transport.importOptions()).endpoint}${begun.endpoint}`
+  if (begun.mode === 'nfs') {
+    await sendToFolder(`${endpoint}/nfs`, file, control)
+  } else {
+    const snapshot = await ndm.importFiles([file], { endpoint, sessionToken: null, mode: 'single_file', autoStartUpload: false, signal })
+    try {
+      await ndm.ensureUploaded(snapshot.sessionId, { endpoint, sessionToken: null, signal, onProgress: onProgress && ((p: ndm.UploadProgress) => onProgress(p.uploadedBytes, p.totalBytes)) })
+    } finally { ndm.releaseImportSession(snapshot.sessionId) }
+  }
+  signal?.throwIfAborted()
+  const done = unwrap(await client.assetFinishUpload(ws, begun.ticket))
+  return begun.mode === 'nfs' ? { mode: 'nfs', name: (done as { name: string }).name } : { mode: 'ndm', asset: done as StagedAsset }
+}
+
+/** A tus upload into the mounted folder: from where the file service has it, in parts. */
+async function sendToFolder(url: string, file: File, { signal, onProgress }: UploadControl) {
+  const send = async (init: RequestInit) => {
+    let response: Response
+    try { response = await fetch(url, { ...init, signal }) } catch (error) {
+      signal?.throwIfAborted()
+      throw new TransportError('network', error instanceof Error ? error.message : String(error))
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(() => null) as { error?: unknown } | null
+      throw new TransportError('protocol', typeof body?.error === 'string' ? body.error : `upload answered ${response.status}`, null, response.status)
+    }
+    return Number(response.headers.get('Upload-Offset') ?? 'NaN')
+  }
+  let offset = await send({ method: 'HEAD' })
+  if (!Number.isFinite(offset)) offset = 0
+  onProgress?.(offset, file.size)
+  while (offset < file.size) {
+    const part = file.slice(offset, Math.min(offset + MOUNT_PATCH_BYTES, file.size))
+    const next = await send({ method: 'PATCH', headers: { 'Upload-Offset': String(offset), 'Content-Type': 'application/offset+octet-stream' }, body: part })
+    offset = Number.isFinite(next) ? next : offset + part.size
+    onProgress?.(offset, file.size)
+  }
+}
+
 /** A workspace package into the caller's own `exports` bucket, ready for `ws.import`. */
 export async function uploadWorkspacePackage(client: AiwsClient, file: File, key = `import/${randomId()}.bcanvas`): Promise<BucketBinding> {
   const own = await client.transport.ownBucket('exports')
@@ -245,6 +298,19 @@ export interface WorkspaceSession {
   /** A service method this interface does not wrap (a session's `session.*`, 第四期规划): raw kRPC, needs the backend. */
   call<T>(method: string, params: Record<string, unknown>): Promise<T>
   uploadAsset(file: Blob, fileName?: string, control?: UploadControl): Promise<StagedAsset>
+  /** A file into the directory `entityId` under `name` through the Workspace (目录控件 TODO §3.2): staged for
+   * `dir.set_member`, or written into the folder a mounted directory is. */
+  uploadIntoDirectory(entityId: string, name: string, file: File, control?: UploadControl): Promise<DirectoryUpload>
+  /** A still of an asset made by the file service through this Workspace (`repr`, 目录控件 TODO §3.3), `edge` px on its
+   * long side; `path` instead of an asset: a file of a mounted directory (`<entity>/<name>`). What a session the Preview
+   * Pipeline cannot serve (a guest, a Limited account, an External DID) and a picture this browser cannot decode show.
+   * Null where there is none: offline, a print page, a kind the service does not convert, not yet made. */
+  serviceStill(target: { objectId: string } | { path: string }, edge: number): Promise<Blob | null>
+  /** A guest, a Limited account or an External DID: no content-store session and no Files of its own in this Zone, so
+   * stills come from `serviceStill` and nothing is saved into "My Files". */
+  outsider(): Promise<boolean>
+  /** A file of a mounted directory (`<entity>/<name>`), read through the Workspace. */
+  fetchMountedFile(path: string): Promise<Blob>
   /** A file into the content store only (not a Workspace asset, no bucket binding): the uploader holds it for a day,
    * long enough for a conversion (`repr`) to read it by `object_id`; nothing references it afterwards (Office 导入 Q14). */
   uploadTransient(file: Blob, fileName: string): Promise<{ object_id: string }>
@@ -764,6 +830,32 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
     if (file.size > assetLimitOf(file)) throw new Error(tooLarge(file))
     const source = file instanceof File ? file : new File([file], fileName ?? 'asset', { type: file.type })
     return uploadWorkspaceAsset(this.client, this.workspaceId, source, control)
+  }
+
+  async uploadIntoDirectory(entityId: string, name: string, file: File, control?: UploadControl) {
+    if (file.size > assetLimitOf(file)) throw new Error(tooLarge(file))
+    return uploadIntoDirectory(this.client, this.workspaceId, entityId, name, file, control)
+  }
+
+  async serviceStill(target: { objectId: string } | { path: string }, edge: number): Promise<Blob | null> {
+    const path = 'objectId' in target ? `repr/${this.workspaceId}/${target.objectId}` : `mount/${this.workspaceId}/${target.path.split('/').map(encodeURIComponent).join('/')}`
+    // made while asked (up to 20 seconds); still being made after that: asked again a little later
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let blob: Blob
+      try { blob = await this.client.transport.download(`${path}?edge=${edge}`) } catch { return null }
+      if (blob.size > 0) return blob
+      await new Promise((resolve) => window.setTimeout(resolve, 2000))
+    }
+    return null
+  }
+
+  async outsider() {
+    const transport = this.client.transport
+    return await transport.isGuest() || await transport.restricted()
+  }
+
+  fetchMountedFile(path: string) {
+    return this.client.transport.download(`mount/${this.workspaceId}/${path.split('/').map(encodeURIComponent).join('/')}`)
   }
 
   contentServer() { return this.client.transport.importOptions() }

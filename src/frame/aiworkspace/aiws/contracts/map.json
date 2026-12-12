@@ -1,0 +1,187 @@
+{
+  "manifest_version": 4,
+  "ident": {
+    "author_did": "did:bns:buckyos",
+    "name": "map"
+  },
+  "kind": "builtin",
+  "version": 1,
+  "title": "Map",
+  "description": "A map of the places in place tables: pins, a day at a time, each day joined in its order, with navigation to a place or through a day.",
+  "default_size": {
+    "w": 720,
+    "h": 520
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "day": {
+        "type": "integer",
+        "minimum": 1,
+        "title": "Day shown (absent: all days)"
+      },
+      "lines": {
+        "type": "boolean",
+        "default": true,
+        "title": "Join each day's places in their order"
+      },
+      "travel_mode": {
+        "enum": [
+          "driving",
+          "walking",
+          "bicycling",
+          "transit"
+        ],
+        "title": "Travel mode of navigation links (absent: the maps app chooses)"
+      },
+      "tile_url": {
+        "type": "string",
+        "maxLength": 512,
+        "default": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        "title": "Raster tile address (https, {z} {x} {y})"
+      },
+      "tile_attribution": {
+        "type": "string",
+        "maxLength": 256,
+        "title": "The tiles' credit, shown before \"© OpenStreetMap contributors\""
+      },
+      "colors": {
+        "type": "object",
+        "title": "Colour per day (\"1\", \"2\", …: #rrggbb)"
+      }
+    }
+  },
+  "user_state": [
+    "day",
+    "lines"
+  ],
+  "bindings": {
+    "places": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "schema_id": "buckyos.place@1",
+      "required": true,
+      "many": true,
+      "title": "Places",
+      "owned": "created with the control"
+    }
+  },
+  "categories": [
+    "sight",
+    "food",
+    "lodging",
+    "transport",
+    "shop",
+    "other"
+  ],
+  "templates": {
+    "pin": {
+      "nodes": [
+        {
+          "id": "pin",
+          "view": "shape",
+          "role": "body",
+          "config": {
+            "shape": "svg",
+            "svg": {
+              "viewBox": "0 0 28 36",
+              "body": "<path d=\"M14 35C14 35 2 21.6 2 13.5a12 12 0 0 1 24 0C26 21.6 14 35 14 35z\" style=\"fill:var(--aiws-shape-fill);stroke:var(--aiws-shape-stroke);stroke-width:2\"/>"
+            },
+            "fill": "{{item.color}}",
+            "stroke": "{{item.stroke}}"
+          }
+        },
+        {
+          "id": "num",
+          "view": "label",
+          "role": "body",
+          "box": {
+            "x": 2,
+            "y": 4,
+            "w": 24,
+            "h": 19
+          },
+          "config": {
+            "value": "{{item.number}}",
+            "font_size": 12,
+            "font_color": "#ffffff",
+            "weight": "bold",
+            "align": "center",
+            "valign": "middle"
+          }
+        }
+      ]
+    }
+  },
+  "layouts": {
+    "map": {
+      "algorithm": "web_mercator",
+      "template": "pin",
+      "anchor": "the pin's bottom centre is the place (lat, lon)",
+      "tiles": "config.tile_url, 256 px, only the visible ones",
+      "route": "a line through each day's located places by order",
+      "unlocated": "listed under the map"
+    }
+  },
+  "gestures": [
+    {
+      "role": "body",
+      "press": "open the place",
+      "writes": "nothing"
+    },
+    {
+      "role": "background",
+      "drag": "pan (one finger or the mouse)",
+      "wheel": "zoom",
+      "pinch": "zoom",
+      "writes": "nothing"
+    },
+    {
+      "role": "background",
+      "press": "while placing: the point becomes the place's location",
+      "writes": "table.set_values lat, lon in one Commit (a new place: table.insert_records { title, lat, lon, day, order })"
+    }
+  ],
+  "events": {},
+  "actions": [
+    {
+      "id": "add",
+      "title": "Add a place",
+      "writes": "table.insert_records { title, lat, lon, day?, order }"
+    },
+    {
+      "id": "locate",
+      "title": "Set the location on the map",
+      "writes": "table.set_values lat, lon"
+    },
+    {
+      "id": "navigate_here",
+      "title": "Navigate here",
+      "link": "https://www.google.com/maps/dir/?api=1&destination=<lat,lon>"
+    },
+    {
+      "id": "navigate_day",
+      "title": "Navigate in order",
+      "link": "Google Maps directions through the day's places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links"
+    },
+    {
+      "id": "copy_link",
+      "title": "Copy link",
+      "link": "?block=<control>&record=<record>"
+    },
+    {
+      "id": "annotate",
+      "title": "Annotate",
+      "anchor": {
+        "kind": "table_record"
+      }
+    },
+    {
+      "id": "delete",
+      "title": "Delete",
+      "writes": "table.delete_records"
+    }
+  ],
+  "agent": "# map — the map control\n\nA `buckyos.container` with `kind: \"map\"`. It shows the place tables (`schema_id: \"buckyos.place@1\"`) listed in\n`bindings.places` (a list, `[{ \"entity_id\": … }, …]`) as pins on an OpenStreetMap map: tapping a pin opens the place;\na day's places are joined by a line in their order; a person can show one day, navigate to a place or go through a day's\nplaces in order in Google Maps. **The places are the table's records**: write the table, never Blocks.\n\n## The table (fields by id)\n\n| field | type | meaning |\n| --- | --- | --- |\n| `title` | text, required | the place's name |\n| `address` | text | street address |\n| `lat` / `lon` | number | WGS 84 decimal degrees (`lat` −90…90, `lon` −180…180). There is no geocoding service: **look the coordinates up yourself** (a web search, the place's page) and write both in one operation; a place without them is listed under the map, not pinned |\n| `category` | select | `sight`, `food`, `lodging`, `transport`, `shop`, `other` |\n| `day` | number | the trip day it belongs to: 1, 2, … |\n| `date` | date | the day's date (`YYYY-MM-DD`), when known |\n| `order` | text | an order key (base-36 fractional index, as `order_key`): the visiting order within its day |\n| `note` | text | |\n| `url` | text | an http(s) link (the place's site, a booking page) |\n| `ext` | json object | anything else; kept as it is |\n\nAn event (`buckyos.calendar@1`) or a booking that takes place at a place names it in `ext.place`:\n`{ \"entity_id\": \"<place table>\", \"record_id\": \"<place>\" }`.\n\n## The control\n\n`payload: { kind: \"map\", layout: { mode: \"data\" }, title?, bindings: { places: [{ entity_id }, …] }, config? }` with a numeric\nplacement. `config`: `day` (the day shown first; absent: all days), `lines` (join a day's places, default true),\n`travel_mode` (`driving` | `walking` | `bicycling` | `transit`; absent: the maps app chooses), `tile_url` (another\nraster tile address, `https://…/{z}/{x}/{y}.png`; absent: OpenStreetMap's), `tile_attribution` (its credit, shown next to\n\"© OpenStreetMap contributors\", which is always shown).\n\n## Place one\n\n`buckyos aiws place map --workspace <ws> --surface <canvas> [--bind \"places=<t1>,<t2>\"]` runs the control's on_bind: no\nplace table → one is created on the canvas, otherwise every place table of the workspace is shown unless you give the list.\n\n## By hand (doc.commit)\n\nOnly when the command is not at hand: the control and its places in one Commit (the table as `buckyos aiws` creates a\nstandard table, every field above in its type).\n\n```json\n{ \"op\": \"entity.create\", \"entity_id\": \"map1\", \"type_id\": \"buckyos.container\", \"parent_id\": \"<surface>\", \"order_key\": \"d\",\n  \"placement\": { \"x\": 40, \"y\": 40, \"w\": 720, \"h\": 520 }, \"payload\": { \"kind\": \"map\", \"layout\": { \"mode\": \"data\" }, \"bindings\": { \"places\": [{ \"entity_id\": \"<place table>\" }] } } }\n{ \"op\": \"table.insert_records\", \"source_id\": \"<place table>\", \"records\": [\n  { \"record_id\": \"p1\", \"values\": { \"title\": \"Fushimi Inari Taisha\", \"lat\": 34.9671, \"lon\": 135.7727, \"category\": \"sight\", \"day\": 3, \"order\": \"i\" } },\n  { \"record_id\": \"p2\", \"values\": { \"title\": \"Nishiki Market\", \"lat\": 35.005, \"lon\": 135.7649, \"category\": \"food\", \"day\": 3, \"order\": \"r\" } }] }\n```\n\nThe placement is numbers (never `\"auto\"`): a data control is sized like a Block.\n"
+}

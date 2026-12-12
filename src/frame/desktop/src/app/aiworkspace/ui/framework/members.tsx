@@ -9,7 +9,7 @@
  * in. A manager finds "成员与权限…" there. Without the service (offline, refused) the list is me alone, said so — never
  * the grant list or the authors of Commits standing in for who is online. */
 
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useState } from 'react'
 import { LogIn, LogOut, Users, X } from 'lucide-react'
 import type { PresenceMember } from '../../api/types'
 import { guestLabel, readGuestName, writeGuestName } from '../../state/guest'
@@ -20,6 +20,7 @@ import { PopoverPanel, Sheet, usePopover } from '../shell/popover'
 import { useShell } from '../shell/shellContext'
 import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import { useCurrentUser } from '../../../../presentation/currentUser'
+import { hueStyle, initial } from './faces'
 import './framework.css'
 
 /** Registers this window with the Workspace's presence while mounted (nothing drawn). */
@@ -27,19 +28,6 @@ export function PresenceKeeper() {
   const store = useStore()
   useEffect(() => presenceOf(store).retain(), [store])
   return null
-}
-
-function initial(name: string | null): string {
-  if (!name) return '?'
-  const trimmed = name.replace(/^did:[^:]+:/, '')
-  return (trimmed[0] ?? '?').toUpperCase()
-}
-
-/** A hue from the principal: faces without a picture still tell apart. */
-function hueOf(text: string): number {
-  let h = 2166136261
-  for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) }
-  return (h >>> 0) % 360
 }
 
 /** How many faces the stack shows in each size class (§4.2): 5, 3, 1. */
@@ -65,8 +53,6 @@ function Face({ member }: { member: PresenceMember }) {
   const { t } = useAiwsText()
   return <>{member.guest ? t('aiworkspace.shell.identity.guestInitial') : initial(presenceName(member))}</>
 }
-
-const hueStyle = (principal: string) => ({ '--aiws-avatar-hue': hueOf(principal) } as CSSProperties)
 
 /** The avatar stack of the collaboration zone; a click opens the online members. */
 export function AvatarStack() {

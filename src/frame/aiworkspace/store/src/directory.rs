@@ -1,0 +1,162 @@
+//! The directory control's store side (目录控件 TODO §3.1–§3.5): the key upload tickets are signed with, what a
+//! directory is for a caller (its members, or the folder it is mounted on), and the uploaders of a mounted directory.
+
+use crate::docdb::db_err;
+use crate::workspace::{Caller, CommitOpts, Workspace};
+use aiworkspace_core::access::{Access, Cap};
+use aiworkspace_core::model::*;
+use aiworkspace_core::{read, Code, WsError, WsResult};
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+/// HMAC-SHA256 (RFC 2104).
+fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let pad = |b: u8| k.iter().map(|x| x ^ b).collect::<Vec<u8>>();
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(message).finalize();
+    Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A directory as one caller sees it.
+#[derive(Debug, Clone)]
+pub struct DirView {
+    pub entity_id: String,
+    /// `/home/<owner>/…` when it is mounted on a folder.
+    pub mount: Option<String>,
+    pub members: Map<String, Value>,
+    /// Who added what through the Workspace, of a mounted directory.
+    pub mount_uploads: Map<String, Value>,
+    pub owner: String,
+    pub can_update: bool,
+    pub can_append: bool,
+    /// The people whose ratings count here: the owner and the explicit members of the Workspace's groups (a `group:` or
+    /// `contact:` member cannot be listed).
+    pub people: BTreeSet<String>,
+}
+
+impl DirView {
+    /// Who added `name` (`None`: nobody is recorded — older content, or a file the owner put in the folder in Files).
+    pub fn added_by(&self, name: &str) -> Option<String> {
+        if self.mount.is_some() {
+            return self.mount_uploads.get(name).and_then(Value::as_str).map(str::to_string);
+        }
+        self.members.get(name).and_then(|m| m.get("added_by")).and_then(Value::as_str).map(str::to_string)
+    }
+
+    /// Whether `caller` may replace, rename or remove `name`: `update`, or `append` and it added it (§3.1).
+    pub fn may_change(&self, caller: &Caller, name: &str) -> bool {
+        self.can_update || (self.can_append && self.added_by(name).as_deref() == Some(caller.principal.as_str()))
+    }
+}
+
+impl Workspace {
+    /// The key this Workspace signs its upload tickets with: made on first use and kept in `local_meta`, so a ticket
+    /// outlives a restart of the service.
+    fn upload_key(&mut self) -> WsResult<Vec<u8>> {
+        let found: Option<String> = self.local.query_row("SELECT value FROM local_meta WHERE key = 'upload_key'", [], |r| r.get(0)).optional().map_err(db_err)?;
+        if let Some(k) = found {
+            return Ok(k.into_bytes());
+        }
+        let k = hex(&rand::random::<[u8; 32]>());
+        self.local.execute("INSERT OR REPLACE INTO local_meta (key, value) VALUES ('upload_key', ?1)", params![k]).map_err(db_err)?;
+        Ok(k.into_bytes())
+    }
+
+    /// The signature of `payload` under this Workspace's upload key.
+    pub fn sign_upload(&mut self, payload: &str) -> WsResult<String> {
+        Ok(hex(&hmac(&self.upload_key()?, payload.as_bytes())))
+    }
+
+    pub fn verify_upload(&mut self, payload: &str, signature: &str) -> WsResult<bool> {
+        let want = self.sign_upload(payload)?;
+        Ok(want.len() == signature.len() && want.bytes().zip(signature.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0)
+    }
+
+    /// The directory `entity_id` as `caller` sees it (read access required: otherwise not found).
+    pub fn dir_view(&self, caller: &Caller, entity_id: &str) -> WsResult<DirView> {
+        let access = self.require_ws_any(caller)?;
+        let now = self.now();
+        let ctx = self.ctx(&now);
+        let e = read::readable_entity(&ctx, &access, entity_id)?;
+        if e.type_id != TYPE_DIR || !e.alive() {
+            return Err(WsError::not_found(format!("directory {entity_id} not found")));
+        }
+        let mount = match aiworkspace_core::types::dir_mount(&e) {
+            Some(m) => Some(aiworkspace_core::types::mount_path(m)?),
+            None => None,
+        };
+        let owner = self.owner()?.unwrap_or_default();
+        let mut people: BTreeSet<String> = self.acl_data()?.members.into_iter().map(|m| m.member).filter(|m| !m.starts_with("group:") && !m.starts_with("contact:")).collect();
+        people.insert(owner.clone());
+        Ok(DirView {
+            entity_id: entity_id.to_string(),
+            mount,
+            members: e.payload.get("members").and_then(Value::as_object).cloned().unwrap_or_default(),
+            mount_uploads: e.payload.get("mount_uploads").and_then(Value::as_object).cloned().unwrap_or_default(),
+            owner,
+            can_update: access.can(&ctx, entity_id, Cap::Update)? && !aiworkspace_core::types::has_source(&e),
+            can_append: (access.can(&ctx, entity_id, Cap::Append)? || access.can(&ctx, entity_id, Cap::Update)?) && !aiworkspace_core::types::has_source(&e),
+            people,
+        })
+    }
+
+    /// The directory `caller` adds `name` to: `append` (or `update`) on it, and replacing what holds the name now is the
+    /// caller's to do (§3.1).
+    pub fn dir_for_upload(&self, caller: &Caller, entity_id: &str, name: &str) -> WsResult<DirView> {
+        aiworkspace_core::types::check_member_name(name)?;
+        let view = self.dir_view(caller, entity_id)?;
+        if !view.can_append {
+            return Err(WsError::denied(format!("adding files to {entity_id} needs append")));
+        }
+        let taken = view.members.contains_key(name) || view.mount_uploads.contains_key(name);
+        if taken && !view.may_change(caller, name) {
+            return Err(WsError::denied(format!("{name} was added by someone else: replacing it needs update")).with_data(json!({ "name": name })));
+        }
+        Ok(view)
+    }
+
+    /// Record (or forget, `by: None`) who added `name` to a mounted directory; `rename` moves a record to a new name.
+    /// The service's own Commit, outside anyone's undo.
+    pub fn record_mount_upload(&mut self, caller: &Caller, entity_id: &str, changes: &[(String, Option<String>)]) -> WsResult<()> {
+        let owner = self.owner()?.unwrap_or_default();
+        let (uploads, rev) = {
+            let now = self.now();
+            let ctx = self.ctx(&now);
+            let e = ctx.entity(entity_id)?.filter(|e| e.alive() && e.type_id == TYPE_DIR).ok_or_else(|| WsError::not_found(format!("directory {entity_id} not found")))?;
+            if aiworkspace_core::types::dir_mount(&e).is_none() {
+                return Err(WsError::invalid_op(format!("{entity_id} is not mounted")));
+            }
+            (e.payload.get("mount_uploads").and_then(Value::as_object).cloned().unwrap_or_default(), e.key_rev("mount_uploads"))
+        };
+        let mut next = uploads.clone();
+        for (name, by) in changes {
+            match by {
+                Some(by) => next.insert(name.clone(), json!(by)),
+                None => next.remove(name),
+            };
+        }
+        if next == uploads {
+            return Ok(());
+        }
+        let req = json!({ "protocol_version": aiworkspace_core::model::PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch,
+                          "idempotency_key": format!("mount-uploads/{}", crate::workspace::random_id("")), "message": "who added files to a mounted directory",
+                          "operations": [{ "op": "entity.set_keys", "entity_id": entity_id, "keys": [{ "key": "mount_uploads", "value": next, "expect": { "rev": rev } }] }] });
+        let opts = CommitOpts { internal: true, authorize_as: Some(Access::full(&owner)), ..Default::default() };
+        let r = self.commit(&req, caller, &opts);
+        if r["status"] != json!("accepted") {
+            return Err(WsError::new(Code::InvalidOperation, "the uploaders of the mounted directory were not recorded").with_data(r));
+        }
+        Ok(())
+    }
+}

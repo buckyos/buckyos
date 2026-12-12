@@ -4,21 +4,22 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronRight, File as FileIcon, FileText, Film, Folder, FolderOpen, FolderSymlink, Image as ImageIcon, Music, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronRight, File as FileIcon, FileText, Film, Folder, FolderOpen, FolderSymlink, Image as ImageIcon, Music, Star, X, type LucideIcon } from 'lucide-react'
 import { ContentPreview } from '../../../../components/ContentPreview'
 import type { PreviewSessionContext } from '../../../../components/preview/types'
 import { useLoad, useOutlineVersion, useStore, useVersion } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { ControlPanel, type AnchorRect } from '../controls/data/ControlPopover'
-import { mediaKindOf, type MediaKind } from '../media/kinds'
-import { sessionAssetReader } from '../media/previewGrant'
+import { assetMediaType, mediaKindOf, type MediaKind } from '../media/kinds'
+import { sessionAssetReader, type AssetReader } from '../media/previewGrant'
 import { useAssetStill, useShownBox } from '../media/rendition'
-import { assetSource } from '../media/source'
+import { assetSourceOf } from '../media/source'
+import { hueStyle, initial } from '../framework/faces'
 import { useOverlayMounted } from '../shell/popover'
 import { usePhone } from '../shell/shellContext'
 import { entityLabel } from '../sources/dataOps'
 import { formatBytes } from './format'
-import { entriesAt, placeInside, placeOf, samePlace, type Crumb, type DirectoryContent, type Entry, type FileMember, type Place } from './model'
+import { entriesAt, placeInside, placeOf, samePlace, type Crumb, type DirectoryContent, type Entry, type FileMember, type Place, type Rating } from './model'
 import type { Resolution } from './ops'
 import { uploadQueue, type UploadJob } from './uploads'
 
@@ -287,11 +288,16 @@ const KIND_ICON: Record<MediaKind, LucideIcon> = { image: ImageIcon, video: Film
 /** The picture of a row: once it is on screen, the Pipeline's still of a picture, a video or a PDF for the thumb's box
  * (Preview 用途档 TODO 第二期: the 320 step), cached by the Preview client; its kind's icon until then, or when there is
  * none; a folder icon (a linked directory has its own). */
-export function Thumb({ kind, member, name }: { kind: Entry['kind']; member?: FileMember; name: string }) {
+/** A row's picture: a still of a picture, a video or a PDF (a picture this browser cannot decode, a HEIC photo, too: the
+ * still is the service's), else its kind's icon; `by` (who added it) in its corner. `reader`: how its files are read
+ * (a mounted directory's are not Workspace assets). */
+export function Thumb({ kind, member, name, reader, by }: { kind: Entry['kind']; member?: FileMember; name: string; reader?: AssetReader; by?: string | null }) {
   const store = useStore()
+  const { t } = useAiwsText()
   const ref = useRef<HTMLSpanElement>(null)
   const media = member ? mediaKindOf(member.media_type, name) : 'file'
-  const wanted = kind === 'file' && Boolean(member?.object_id) && (media === 'image' || media === 'video' || media === 'pdf')
+  const picture = Boolean(member) && assetMediaType(member?.media_type, name).startsWith('image/')
+  const wanted = kind === 'file' && Boolean(member?.object_id) && (media === 'image' || picture || media === 'video' || media === 'pdf')
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     const el = ref.current
@@ -307,11 +313,12 @@ export function Thumb({ kind, member, name }: { kind: Entry['kind']; member?: Fi
   const measured = useShownBox(ref)
   const facts = wanted && member ? { object_id: member.object_id, media_type: member.media_type, file_name: name, size: member.size } : null
   // a video's frame drawn here would read the whole file: without the Pipeline's, the icon stays
-  const still = useAssetStill(sessionAssetReader(store.session), facts, name, seen ? measured : null, media === 'image' ? undefined : { allowOriginal: false })
-  const Icon = kind === 'file' ? KIND_ICON[media] : kind === 'dir' ? FolderSymlink : Folder
+  const still = useAssetStill(reader ?? sessionAssetReader(store.session), facts, name, seen ? measured : null, media === 'image' ? undefined : { allowOriginal: false })
+  const Icon = kind === 'file' ? (picture ? ImageIcon : KIND_ICON[media]) : kind === 'dir' ? FolderSymlink : Folder
   return (
-    <span ref={ref} className={`aiws-dir-thumb is-${kind === 'file' ? media : 'folder'}`} aria-hidden="true" data-thumb={wanted ? still.status : undefined}>
-      {still.status === 'ready' ? <img src={still.url} alt="" draggable={false} decoding="async" /> : <Icon size={22} />}
+    <span ref={ref} className={`aiws-dir-thumb is-${kind === 'file' ? (picture ? 'image' : media) : 'folder'}`} aria-hidden="true" data-thumb={wanted ? still.status : undefined} data-via={still.status === 'ready' ? still.via : undefined}>
+      {still.status === 'ready' ? <img src={still.url} alt="" draggable={false} decoding="async" /> : <Icon size={22} aria-hidden="true" />}
+      {by && <span className="aiws-dir-by" style={hueStyle(by)} title={t('aiworkspace.directory.addedBy', { name: by })} data-testid="aiws-directory-added-by" data-by={by}>{initial(by)}</span>}
     </span>
   )
 }
@@ -361,9 +368,30 @@ export function UploadList({ rootId }: { rootId: string }) {
 
 export interface PreviewFile { key: string; name: string; member: FileMember }
 
+/** A file's rating (目录控件 TODO §3.4): the caller's own stars — the same one again takes it back — and how many
+ * people rated it. Without `onRate` (a guest) it is only shown. */
+export function Stars({ rating, name, onRate, compact }: { rating: Rating; name: string; onRate: ((value: number | null) => void) | null; compact?: boolean }) {
+  const { t } = useAiwsText()
+  const mine = rating.mine ?? 0
+  const count = Object.keys(rating.by).length
+  return (
+    <span className={`aiws-dir-stars${compact ? ' is-compact' : ''}`} role="group" aria-label={t('aiworkspace.directory.rating.of', { name })} data-testid="aiws-directory-stars"
+      data-name={name} data-mine={rating.mine ?? ''} data-total={rating.total}>
+      {[1, 2, 3, 4, 5].map((value) => (
+        <button key={value} type="button" className={`aiws-dir-star${value <= mine ? ' is-on' : ''}`} disabled={!onRate} aria-pressed={value <= mine} data-testid="aiws-directory-star" data-value={value}
+          aria-label={t('aiworkspace.directory.rating.give', { count: value })} title={t('aiworkspace.directory.rating.give', { count: value })}
+          onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onRate?.(value === rating.mine ? null : value) }}>
+          <Star size={compact ? 14 : 18} aria-hidden="true" />
+        </button>
+      ))}
+      {!compact && count > 0 && <span className="aiws-muted aiws-dir-stars-count">{t('aiworkspace.directory.rating.count', { count })}</span>}
+    </span>
+  )
+}
+
 /** The preview of the files at a place: beside or under the list on a wide screen, the whole screen on a phone; previous
  * / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
-export function PreviewPane({ files, start, allowExport, onShown, onClose }: { files: PreviewFile[]; start: string; allowExport: boolean; onShown: (key: string) => void; onClose: () => void }) {
+export function PreviewPane({ files, start, allowExport, reader, onRate, onShown, onClose }: { files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   const store = useStore()
   const phone = usePhone()
@@ -372,7 +400,7 @@ export function PreviewPane({ files, start, allowExport, onShown, onClose }: { f
   // the list is fixed while this preview is open (its key remounts it): paging must not reset it
   const [session] = useState<PreviewSessionContext & { kind: 'list' }>(() => ({
     kind: 'list', sessionId: `aiws-dir:${store.session.workspaceId}:${start}`, currentIndex: startIndex,
-    items: files.map((file) => ({ id: file.key, title: file.name, source: assetSource(store, { object_id: file.member.object_id, media_type: file.member.media_type, file_name: file.name }, file.name) })),
+    items: files.map((file) => ({ id: file.key, title: file.name, source: assetSourceOf(reader, { object_id: file.member.object_id, media_type: file.member.media_type, file_name: file.name }, file.name) })),
   }))
   const file = files.find((item) => item.key === shown) ?? files[startIndex]
   if (!file) return null
@@ -382,6 +410,7 @@ export function PreviewPane({ files, start, allowExport, onShown, onClose }: { f
       {/* the preview's own bar names the file, pages and closes (its exit) */}
       <ContentPreview source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
         onItemChanged={(item) => { setShown(item.id); onShown(item.id) }} onRequestExit={onClose} className="aiws-dir-preview-body" />
+      {file.member.rating && <div className="aiws-dir-preview-rating"><Stars rating={file.member.rating} name={file.name} onRate={onRate && ((value) => onRate(file.key, value))} /></div>}
     </div>
   )
   return phone ? createPortal(body, portalRoot()) : body

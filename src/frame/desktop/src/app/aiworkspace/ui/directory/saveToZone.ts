@@ -36,14 +36,14 @@ async function freeName(parent: string, name: string, used: Set<string>): Promis
   return keepBothName(name, (c) => used.has(c))
 }
 
-/** Save `files` (members of a directory) into the Zone. */
-export function useDirectorySaveToZone(store: WorkspaceStore): (files: ZoneFile[]) => Promise<DirectoryZoneSave> {
+/** Save `files` (members of a directory) into the Zone; `read` reads a member (a mounted directory's are no assets). */
+export function useDirectorySaveToZone(store: WorkspaceStore, read?: (objectId: string) => Promise<Blob>): (files: ZoneFile[]) => Promise<DirectoryZoneSave> {
   const { t } = useAiwsText()
   const saveOne = useSaveToZone(t('aiworkspace.home.export.nameTaken'))
   const select = useSelectContent()
   return useCallback(async (files) => {
     if (files.length === 0) return { status: 'cancelled' }
-    const blobOf = (file: ZoneFile) => store.session.fetchAsset(file.objectId)
+    const blobOf = (file: ZoneFile) => (read ?? ((id: string) => store.session.fetchAsset(id)))(file.objectId)
     if (files.length === 1) {
       const [file] = files
       const releases: (() => void)[] = []
@@ -100,5 +100,5 @@ export function useDirectorySaveToZone(store: WorkspaceStore): (files: ZoneFile[
     }
     if (!isMockRuntime()) notifyDfsPath(parent)
     return { status: 'saved', path: parent, count: files.length }
-  }, [store, saveOne, select, t])
+  }, [store, read, saveOne, select, t])
 }

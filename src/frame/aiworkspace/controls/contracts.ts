@@ -1,4 +1,4 @@
-/* The public contracts of the official data controls (控件机制 TODO G13): the to-do control and the calendar declared in
+/* The public contracts of the official data controls (控件机制 TODO G13): the to-do control, the calendar and the map declared in
  * the shape of an extension's `component.json` — identity, version, properties (the instance's defaults; which of them
  * each person keeps for themself, G6), bindings (standard tables), the templates items are projected with, the
  * layouts, what a press or a drag on a template's role writes, the menu actions and the self-description an Agent
@@ -7,10 +7,11 @@
  * a projection's role, `media`, a slot's `visible`); the board's columns, the time grid and pop-overs stay the host's. */
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, LIST_TEMPLATE, TODO_CONTROL } from './schedule.ts'
+import { MAP_CONTROL, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 1, calendar: 2 }
+export const CONTRACT_VERSION = { todo: 1, calendar: 2, map: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -109,7 +110,58 @@ export function calendarContract(): Record<string, unknown> {
   }
 }
 
-export const CONTRACTS: Record<string, () => Record<string, unknown>> = { todo: todoContract, calendar: calendarContract }
+export function mapContract(): Record<string, unknown> {
+  return {
+    manifest_version: 4,
+    ident: { author_did: AUTHOR, name: 'map' },
+    kind: 'builtin',
+    version: CONTRACT_VERSION.map,
+    title: 'Map',
+    description: MAP_CONTROL.summary,
+    default_size: { w: 720, h: 520 },
+    config_schema: {
+      type: 'object',
+      properties: {
+        day: { type: 'integer', minimum: 1, title: 'Day shown (absent: all days)' },
+        lines: { type: 'boolean', default: true, title: "Join each day's places in their order" },
+        travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
+        tile_url: { type: 'string', maxLength: 512, default: OSM_TILE_URL, title: 'Raster tile address (https, {z} {x} {y})' },
+        tile_attribution: { type: 'string', maxLength: 256, title: `The tiles' credit, shown before "${OSM_ATTRIBUTION}"` },
+        colors: { type: 'object', title: 'Colour per day ("1", "2", …: #rrggbb)' },
+      },
+    },
+    user_state: ['day', 'lines'],
+    bindings: {
+      places: { accepts: ['buckyos.table-source'], schema_id: PLACE_SCHEMA_ID, required: true, many: true, title: 'Places', owned: 'created with the control' },
+    },
+    categories: [...PLACE_CATEGORIES],
+    templates: { pin: PIN_TEMPLATE },
+    layouts: {
+      map: {
+        algorithm: 'web_mercator', template: 'pin', anchor: 'the pin\'s bottom centre is the place (lat, lon)', tiles: 'config.tile_url, 256 px, only the visible ones',
+        route: "a line through each day's located places by order", unlocated: 'listed under the map',
+      },
+    },
+    gestures: [
+      { role: 'body', press: 'open the place', writes: 'nothing' },
+      { role: 'background', drag: 'pan (one finger or the mouse)', wheel: 'zoom', pinch: 'zoom', writes: 'nothing' },
+      { role: 'background', press: 'while placing: the point becomes the place\'s location', writes: 'table.set_values lat, lon in one Commit (a new place: table.insert_records { title, lat, lon, day, order })' },
+    ],
+    events: {},
+    actions: [
+      { id: 'add', title: 'Add a place', writes: 'table.insert_records { title, lat, lon, day?, order }' },
+      { id: 'locate', title: 'Set the location on the map', writes: 'table.set_values lat, lon' },
+      { id: 'navigate_here', title: 'Navigate here', link: 'https://www.google.com/maps/dir/?api=1&destination=<lat,lon>' },
+      { id: 'navigate_day', title: 'Navigate in order', link: 'Google Maps directions through the day\'s places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links' },
+      { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>' },
+      { id: 'annotate', title: 'Annotate', anchor: { kind: 'table_record' } },
+      { id: 'delete', title: 'Delete', writes: 'table.delete_records' },
+    ],
+    agent: MAP_CONTROL.agent,
+  }
+}
+
+export const CONTRACTS: Record<string, () => Record<string, unknown>> = { todo: todoContract, calendar: calendarContract, map: mapContract }
 
 export function contractJson(kind: string): string {
   return JSON.stringify(CONTRACTS[kind](), null, 2) + '\n'

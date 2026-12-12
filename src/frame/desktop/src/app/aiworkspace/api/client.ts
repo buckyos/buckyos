@@ -7,7 +7,7 @@ import type {
   UserPrefsRead, WorkspaceListItem,
   DerivedRecord, FreshnessInfo, Operation, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
   ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
-  ExtAddFromTemplateResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSpec,
+  ExtAddFromTemplateResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
   AclAuditItem, AclEntityView, AclExplain, AclSubjectView,
   PresenceList, WorkLogFilter, WorkLogPage,
 } from './types'
@@ -89,10 +89,15 @@ export class AiwsClient {
   extExportTemplate(ws: Ws, spec: TemplateSpec) {
     return this.call<Result<{ template: Json; controls: Json[]; files: { path: string; size: number; base64: string }[] }>>('ext.export_template', { ...ws, ...spec })
   }
-  /** A new Workspace from a template of the caller's library. */
-  extCreateFromTemplate(pkg_id: string, template_id: string, title?: string, params?: Record<string, Json>) {
-    return this.call<Result<{ workspace_id: string; title: string; epoch: string }>>('ext.create_from_template', { pkg_id, template_id, ...(title ? { title } : {}), ...(params ? { params } : {}) })
+  /** A new Workspace from a template of the caller's library; a scene template takes its `data` (refused with every
+   * problem, `INVALID_SCHEMA` / `TEMPLATE_DATA_INVALID`, when it does not fit its schema). */
+  extCreateFromTemplate(pkg_id: string, template_id: string, title?: string, params?: Record<string, Json>, data?: Json) {
+    return this.call<Result<{ workspace_id: string; title: string; epoch: string; template_data?: { schema: string; obj_id: string } }>>('ext.create_from_template', { pkg_id, template_id, ...(title ? { title } : {}), ...(params ? { params } : {}), ...(data !== undefined ? { data } : {}) })
   }
+  /** What a scene template's data is: its schema (expanded, and its documents), the wizard, the bindings. */
+  extTemplateSchema(pkg_id: string, template_id: string) { return this.call<Result<TemplateSchemaInfo>>('ext.template_schema', { pkg_id, template_id }) }
+  /** The Zone's accounts and system groups, without a Workspace (the people a scene template's wizard offers). */
+  zoneSubjects() { return this.call<Result<{ subjects: Subject[] }>>('ws.list_subjects', {}) }
   extListLibrary() { return this.call<Result<{ packages: LibraryPackage[] }>>('ext.list_library', {}) }
   /** P1 (Q20): the service packs the definitions (and what they build on) as an `aiws` .pikg in the caller's `exports` bucket. */
   extPack(ws: Ws, entity_ids: string[], pkg: { name: string; version: string; title?: string }, templates?: TemplateSpec[]) { return this.call<Result<ExtPackResult>>('ext.pack', { ...ws, entity_ids, package: pkg, ...(templates?.length ? { templates } : {}) }) }
@@ -163,6 +168,15 @@ export class AiwsClient {
   /** Assets handed to the caller's App session for their renditions (Preview 用途档 TODO 第二期): `repr` by `obj_id`. */
   assetGrantPreview(ws: Ws, object_ids: string[]) {
     return this.call<Result<{ granted: string[]; refused: string[]; holder: boolean }>>('asset.grant_preview', { ...ws, object_ids })
+  }
+  /** A ticket for one file into a directory (目录控件 TODO §3.2): `endpoint` (below this origin) is where it is sent —
+   * an NDM upload, or for a mounted directory (`mode: 'nfs'`) a tus upload at `<endpoint>/nfs`. */
+  assetBeginUpload(ws: Ws, params: { entity_id: string; name: string; size: number; media_type?: string }) {
+    return this.call<Result<{ ticket: string; endpoint: string; mode: 'ndm' | 'nfs'; max_bytes: number; expires_at: string }>>('asset.begin_upload', { ...ws, ...params })
+  }
+  /** The file a ticket uploaded: staged for `dir.set_member` (`ndm`), or written into the mounted folder (`nfs`). */
+  assetFinishUpload(ws: Ws, ticket: string) {
+    return this.call<Result<StagedAsset | { name: string; size: number; node_id: string }>>('asset.finish_upload', { ...ws, ticket })
   }
   /** The service's clock (控件机制 TODO G16): unix ms when it answered. */
   wsTime() { return this.call<Result<{ server_ms: number }>>('ws.time', {}) }

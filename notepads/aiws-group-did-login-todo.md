@@ -101,19 +101,19 @@ verify-hub 在这条链路上从不直接调 aiws：它只读 system-config，�
 ## 4. 实施清单
 
 ### verify-hub
-- [ ] D1 `LoginByRemoteVerifyHubRequest` 加可选字段 `proof_if_unknown`：有账号照旧签发；没有账号返回 `Verified`。这个请求类型是 `deny_unknown_fields`，同一个 Zone 的 control-panel 和 verify-hub 一起升级。旧调用方不带这个字段，行为不变。
-- [ ] D2 单元测试：带 `proof_if_unknown` 时，没有账号的 DID 也拿不到根会话，只得到 `Verified`。
+- [x] D1 `LoginByRemoteVerifyHubRequest` 加可选字段 `proof_if_unknown`：有账号照旧签发；没有账号返回 `Verified`。这个请求类型是 `deny_unknown_fields`，同一个 Zone 的 control-panel 和 verify-hub 一起升级。旧调用方不带这个字段，行为不变。
+- [x] D2 单元测试：带 `proof_if_unknown` 时，没有账号的 DID 也拿不到根会话，只得到 `Verified`。
 
 ### control-panel
-- [ ] D3 `auth.did.begin` 接受 `purpose: "workspace"` 和工作区页面地址。地址要能解析成 aiworkspace 目标，同意页上显示工作区的主机。
-- [ ] D4 `serve_did_callback`：purpose 是 `workspace` 时带 `proof_if_unknown`。拿到 `Verified` 后，调 aiws 的 `share.member_invite`，再走抽出来的“接受并签发”函数（从 `handle_share_session` 抽出）。返回 `not_member` 时照旧报 `resource_grant_missing`。
+- [x] D3 `auth.did.begin` 接受 `purpose: "workspace"` 和工作区页面地址。地址要能解析成 aiworkspace 目标，同意页上显示工作区的主机。
+- [x] D4 `serve_did_callback`：purpose 是 `workspace` 时带 `proof_if_unknown`。拿到 `Verified` 后，调 aiws 的 `share.member_invite`，再走抽出来的“接受并签发”函数（从 `handle_share_session` 抽出）。返回 `not_member` 时照旧报 `resource_grant_missing`。
 - [ ] D5 测试：成员 DID 的完整流程（用 mock 的 aiws），非成员，有账号的 DID 仍然走根登录。
 
 ### aiws
-- [ ] D6 新的服务方法 `share.member_invite {workspace_id, did}`：只许 control-panel 的服务会话调用，按 §3 第 3 步实现。
+- [x] D6 新的服务方法 `share.member_invite {workspace_id, did}`：只许 control-panel 的服务会话调用，按 §3 第 3 步实现。
   - 调 control-panel 之前放开工作区的锁（`ws.issue_share` 也是这样：`with_ws` → `await` → `with_ws`）。
   - 同一个 DID 在几个组里时，取第一个合格的组。
-- [ ] D7 测试：
+- [x] D7 测试：
   - 显式成员拿到邀请；
   - 非成员和只经联系人组进来的拿不到；
   - 组带 `manage` 的拿不到；
@@ -121,15 +121,15 @@ verify-hub 在这条链路上从不直接调 aiws：它只读 system-config，�
   - 移出组后旧邀请失效，加回来以后再发一个新的。
 
 ### Desktop
-- [ ] D8 `LoginPage` / `DidLoginForm`：在工作区页面上 DID 登录时，带 purpose `workspace` 和工作区地址。成功后直接回到工作区页面，不经 Zone 根。
-- [ ] D9 改 `hybrid-sso-federation.spec.ts` 的预期：
+- [x] D8 `LoginPage` / `DidLoginForm`：在工作区页面上 DID 登录时，带 purpose `workspace` 和工作区地址。成功后直接回到工作区页面，不经 Zone 根。
+- [x] D9 改 `hybrid-sso-federation.spec.ts` 的预期：
   - 不带邀请、DID 是组成员时，能进来；
   - 移出后加回来，重新登录能进来，旧会话仍然失效；
   - Zone 根的 DID 登录（不是从工作区页面来的）仍然拿不到根会话。
 
 ### 文档与手册
-- [ ] D10 `design/control_panel/Control_Panel_Service.md` 的资源分享一节，加上“工作区成员登录”这条路。`doc/zh_CN`、`sdk/zh_CN` 里搜“定向邀请”“DID 登录”，有受影响的一起改。
-- [ ] D11 手册 `aiworkspace_template_dev/references/sharing.md`：其他 Zone 的人进了组，点链接用 DID 登录即可，不用发邀请。顺手删掉会被拒绝的 `entry-add --methods guest,password`（父 TODO 的 W1）。
+- [x] D10 `design/control_panel/Control_Panel_Service.md` 的资源分享一节，加上“工作区成员登录”这条路。`doc/zh_CN`、`sdk/zh_CN` 里搜“定向邀请”“DID 登录”，有受影响的一起改。
+- [x] D11 手册 `aiworkspace_template_dev/references/sharing.md`：其他 Zone 的人进了组，点链接用 DID 登录即可，不用发邀请。顺手删掉会被拒绝的 `entry-add --methods guest,password`（父 TODO 的 W1）。
 
 ## 5. 验收
 
@@ -164,3 +164,19 @@ PVE 三 Zone（ssotest，VM 300–303）：
 现在的规矩是“移出再加回不恢复访问”，DV 里专门测了这一点。Q2 选 e 以后，加回组就等于重新授权，只是旧会话不会复活，要重新登录一次。
 
 答复：可以
+
+## 8. 实施记录（12-11）
+
+**都没提交、没部署。**
+
+- **verify-hub（D1、D2）：** `verify_hub_client.rs` 加了 `proof_if_unknown`；`main.rs` 在没有账号的分支返回 `Verified`。新测试 `workspace_did_login_proves_an_unknown_did_and_still_logs_in_accounts` 覆盖三种情况：没有账号的 DID 只得到 `Verified`，有账号的照旧签发，停用的账号被拒。
+- **control-panel（D3、D4）：** `federation.rs` 加了 purpose `workspace` 和 `workspace_member_login`；`share_session.rs` 抽出了“接受并签发”。原有测试全过，307 个。**D5 没做：** control-panel 里没有单独用 mock aiws 跑完整流程的测试。这条路只靠 D9 的 PVE DV 覆盖，而 DV 还没跑。
+- **aiws（D6、D7）：** `share.member_invite` 在 `server/src/share.rs`，README 方法表和授权表已重新生成。store 测试 `member_invitations_follow_explicit_membership` 和 server 测试 `member_invitations_are_asked_for_by_the_control_panel_only` 都过了（store `sso` 12/12，server `sso` 2/2）。
+- **Desktop（D8）：** `api/sso.ts`、`DidLoginForm.tsx`、`LoginPage.tsx` 都改了：在工作区页面上用 DID 登录时，带 purpose `workspace` 和工作区地址。
+- **DV（D9）：** `tests/dv/hybrid-sso-federation.spec.ts` 新增用例 “a DID a workspace group names signs in from the workspace page without an invitation”。**没跑**，要在 PVE 三 Zone 上跑。
+- **文档（D10、D11）：**
+  - `design/control_panel/Control_Panel_Service.md` 加了“工作区成员的 DID 登录”一段；
+  - `doc/zh_CN/permission-and-privacy.md` 补了一句；
+  - 手册 `references/sharing.md` 改了，`--methods guest,password` 已删掉。
+
+  另外，`sharing.md` 里写了用 `buckyos group members <group_did>` 列群成员（新的 CLI 模块 `cli/modules/group.ts`）。

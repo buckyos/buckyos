@@ -1,6 +1,8 @@
 /* Uploads into directories (框架 PRD §7.4 "上传"): each file is a job with its own progress and cancel; a finished
- * upload becomes a member in its own Commit, so one large video does not hold back the rest. The queue belongs to the
- * workspace store, not to an editor: leaving the editor (a canvas Block deselected, a tab closed) does not stop it. */
+ * upload becomes a member in its own Commit, so one large video does not hold back the rest. Every caller uploads
+ * through the Workspace (目录控件 TODO §3.2), which records who added the file; into a mounted directory the file is
+ * written into its folder, and the listing follows. The queue belongs to the workspace store, not to an editor: leaving
+ * the editor (a canvas Block deselected, a tab closed) does not stop it. */
 
 import { assetLimitOf, describeError, MEDIA_LIMIT_BYTES } from '../../api/session'
 import { randomId } from '../../api/ids'
@@ -100,7 +102,7 @@ export class UploadQueue {
     this.update(job.id, { state: 'sending' })
     try {
       let shown = 0
-      const asset = await this.store.session.uploadAsset(file, job.name, {
+      const done = await this.store.session.uploadIntoDirectory(job.place.entityId, `${job.place.prefix}${job.name}`, file, {
         signal: controller.signal,
         onProgress: (sent, total) => {
           // a few updates a second are enough for a bar
@@ -113,7 +115,7 @@ export class UploadQueue {
       // cancelled as the transfer finished: dropped here, never added
       controller.signal.throwIfAborted()
       this.update(job.id, { state: 'saving', sent: file.size })
-      const added = await commitFile(this.store, job.place, job.name, asset.object_id, job.mode)
+      const added = done.mode === 'ndm' ? await commitFile(this.store, job.place, job.name, done.asset.object_id, job.mode) : done.name.slice(job.place.prefix.length)
       this.update(job.id, { state: 'done', added })
       this.later(job.id)
     } catch (error) {

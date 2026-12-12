@@ -18,7 +18,7 @@ import {
 const TOOL = "ask_user";
 
 export const HELP =
-  `Usage: ask_user <question> [--option <id>=<label>]... [--allow-text] [--expires <seconds>]
+  `Usage: ask_user <question> [--option <id>=<label>]... [--allow-text] [--expires <seconds>] [--link <url> | --browser]
 
 Asks the user this Agent works for (the owner of its App) through a
 notification. Without options it is a text question; with options (at least
@@ -35,6 +35,11 @@ Options:
   --option <id>=<label>   a choice; repeat for each option
   --allow-text            with --option: the user may answer in text instead
   --expires <seconds>     how long the question stays open (default 10800)
+  --link <url>            where opening the question lands: a page of this
+                          Zone (/…) or an https link
+  --browser               link to this Agent's browser on the page it shows
+                          now (Agent Browser, /?agent_browser=<agent>&mode=page):
+                          for a step the user does or checks on that page
 
 Exit codes: 0 asked (pending) or answered, 1 bad arguments / not a tool call
 of a run, 2 sending failed, no recipient, dismissed or canceled, 4 expired.`;
@@ -43,7 +48,7 @@ export async function run(argv: string[]): Promise<never> {
   // ── 1. 解析参数 ────────────────────────────────────────────────────────
   let spec: AskSpec;
   try {
-    spec = parseAskArgv(argv);
+    spec = parseAskArgv(argv, Deno.env.get("OPENDAN_AGENT_DID"));
   } catch (err) {
     if (err instanceof HelpRequested) {
       console.error(HELP);

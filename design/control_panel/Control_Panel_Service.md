@@ -389,6 +389,8 @@ verify-hub 通过 `resource.share.verify_grant {invite_id,did}` 核对已接受�
 
 `/sso/share/<invite_id>` 展示 `auth.share.describe` 的用途，`auth.share.accept` 根据已验证的主体交付指定主机的会话。完整返回路径包含查询和片段。权限关闭后，既有接受者还能否重开由其当前业务授权决定。邀请记录在 `services/control_panel/resource_shares/<invite_id>`，接受记录在 `resource_share_acceptances/<invite_id>/<did_digest>`（同一 CP 前缀），回调凭据与定向邮箱分别保存在受保护的键下。
 
+工作区成员的 DID 登录（`notepads/aiws-group-did-login-todo.md`）：工作区页面把访客送到 Zone 根的登录页，DID 登录时 `auth.did.begin` 带 `purpose: "workspace"` 和 `workspace_url`（工作区页面），同意页上显示工作区的主机。回调时 CP 以 `proof_if_unknown: true` 调 `login_by_remote_verify_hub`：本 Zone 有账号的 DID 照常签发根会话；没有账号的只返回 `Verified`。对后者，CP 用自己的服务会话调 aiworkspace 的 `share.member_invite {workspace_id, did}`：DID 是某个组的显式成员（不经联系人组、系统用户组）、这个组有能力且不带 `manage`、`run` 时，工作区返回一个仍可接受的定向 DID 邀请，没有就以工作区 owner 的名义新发一个（走上面的 `resource.share.issue`）；否则返回 `not_member`，登录页照旧显示 `resource_grant_missing`。拿到邀请后，CP 走和 `auth.share.accept` 相同的“接受并签发”（`accept_and_issue_share`），把浏览器直接送到工作区主机的一次性回调地址。verify-hub 不调 aiworkspace，system-config 也没有新的键；移出组后旧接受记录作废，加回来要重新登录一次，工作区会发新的邀请。
+
 ## 7. 数据存储与配置树 (Storage Layout)
 
 后端真相源是 `system_config`（KV 配置树）。诊断模块另读 `/opt/buckyos/etc/*` 本地文件（只读）。

@@ -1505,9 +1505,10 @@ impl LLMContext {
     }
 
     fn parse_reply(text: &str, schema: Option<&Value>) -> Result<Value, String> {
-        let value = crate::json_check::parse_reply(text)
+        let mut value = crate::json_check::parse_reply(text)
             .map_err(|e| format!("the reply is not one JSON value ({e})"))?;
         if let Some(schema) = schema {
+            crate::json_check::fill_absent_nulls(schema, &mut value);
             crate::json_check::validate(schema, &value)?;
         }
         Ok(value)

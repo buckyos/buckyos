@@ -119,7 +119,9 @@ fn commit_request_schema_speaks_the_current_protocol() {
     let file = load("commit-request.schema.json");
     let versions = file["properties"]["protocol_version"]["enum"].as_array().unwrap();
     assert!(versions.contains(&json!(PROTOCOL_VERSION)), "{versions:?}");
-    assert!(file["$id"].as_str().unwrap().ends_with(PROTOCOL_VERSION));
+    // the $id names the protocol's major version (https://ndn.buckyos.org/schemas/aiworkspace/commit-request/v<major>.json)
+    let major = PROTOCOL_VERSION.split('.').next().unwrap();
+    assert_eq!(file["$id"], json!(format!("https://ndn.buckyos.org/schemas/aiworkspace/commit-request/v{major}.json")));
     let listed: Vec<&str> = file["$defs"]["selector"]["properties"]["kind"]["enum"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
     assert_eq!(listed, SELECTOR_KINDS);
     // every listed kind is one the planner resolves (an unknown one would be MISSING_EXTENSION)

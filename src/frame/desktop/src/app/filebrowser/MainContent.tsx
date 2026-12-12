@@ -20,6 +20,7 @@ import type { FileItemList } from './data/FileItemList'
 import type { FileItem } from './data/FolderReader'
 import { COLLECTION_SCHEME, displayPath } from './data/urls'
 import { entryKindLabel, fileIcon, formatBytes, formatDate } from './fileDisplay'
+import { FileRatingBadge } from './FileRating'
 import { FileThumb } from '../../components/preview/FileThumb'
 import type { ContentRef } from '../../components/preview/types'
 import { ICON_GRID, useIconSize } from './data/iconSize'
@@ -671,6 +672,7 @@ function DesktopListView({
                       {entry.name}
                     </span>
                     {entry.triggersActive ? <AiDot title={t('filebrowser.status.aiActive', 'AI pipeline active')} /> : null}
+                    <FileRatingBadge entry={entry} />
                   </div>
                 </div>
                 <div role="cell" className="fb-column-kind truncate px-2 capitalize text-[color:var(--cp-muted)]">
@@ -918,8 +920,9 @@ function IconGridCell({
           {entry.name}
           {entry.triggersActive ? <span className="ml-1.5 inline-block align-middle"><AiDot title={t('filebrowser.status.aiActive', 'AI pipeline active')} /></span> : null}
         </span>
-        <span className="text-[12px] tabular-nums text-[color:var(--cp-muted)]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] tabular-nums text-[color:var(--cp-muted)]">
           {entry.kind === 'folder' ? '\u00a0' : formatBytes(entry.sizeBytes, locale)}
+          <FileRatingBadge entry={entry} />
         </span>
       </button>
       {selectionMode ? (
@@ -1095,13 +1098,16 @@ function MobileListRow({
           </span>
           {entry.triggersActive ? <AiDot title={t('filebrowser.status.aiActive', 'AI pipeline active')} /> : null}
         </div>
-        <div className="mt-0.5 truncate text-[13px] leading-[18px] tabular-nums text-[color:var(--cp-muted)]">
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] tabular-nums text-[color:var(--cp-muted)]">
+          <span className="min-w-0 truncate">
           {meta}
           {isPublic && entry.publicUrl ? (
             <span className="ml-1 font-[family-name:var(--files-mono)]">
               · {entry.publicUrl}
             </span>
           ) : null}
+          </span>
+          <FileRatingBadge entry={entry} className="text-[13px]" />
         </div>
       </div>
       {selectionMode ? (

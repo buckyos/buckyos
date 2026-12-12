@@ -1,8 +1,8 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "template.schema.json",
+ "$id": "https://ndn.buckyos.org/schemas/aiworkspace/template/v1.json",
  "title": "An entry of aiws-manifest.json workspace_templates (扩展控件 P3, Q32)",
- "description": "A Workspace template is a snapshot: templates/<id>/snapshot.json { format: \"aiws-template/1\", content_root, entities } plus its content closure as templates/<id>/objects/<object id> (canonical JSON NamedObjects) and templates/<id>/chunks/<chunk id> (bytes), and — exported by a manager — templates/<id>/permissions.json { format: \"aiws-permissions/1\", design: { groups, entries, macros } } (权限需求 R11: logical groups, the entries of groups and of @all / @guest / @creator, macro bindings; never members or single callers). `digest` covers every file under templates/<id>/ like a control's digest. Creating a Workspace from it (ext.create_from_template) loads the snapshot as a new Workspace, then loads the permission design (groups without members, anonymous access off), replaces {{params.<k>}} and clears the rows of reset.tables in one internal Commit. Adding it to an existing Workspace (ext.add_from_template) loads its Surfaces under a canvas folder with every id remapped from a seed, in one Commit. Installing never creates a Workspace.",
+ "description": "A Workspace template is a snapshot: templates/<id>/snapshot.json { format: \"aiws-template/1\", content_root, entities } plus its content closure as templates/<id>/objects/<object id> (canonical JSON NamedObjects) and templates/<id>/chunks/<chunk id> (bytes), and — exported by a manager — templates/<id>/permissions.json { format: \"aiws-permissions/1\", design: { groups, entries, macros } } (权限需求 R11: logical groups, the entries of groups and of @all / @guest / @creator, macro bindings; never members or single callers). `digest` covers every file under templates/<id>/ like a control's digest. Creating a Workspace from it (ext.create_from_template) loads the snapshot as a new Workspace, then loads the permission design (groups without members, anonymous access off), replaces {{params.<k>}} and clears the rows of reset.tables in one internal Commit. A scene template (manifest_version 7, category workspace) declares `data`: the JSON Schema its data fits, carried with what it uses as templates/<id>/schemas/<file>.json; a creation hands the data over, is refused with every problem when it does not fit, else replaces {{data:<JSON Pointer>}} where {{params.<k>}} is replaced, inserts the rows of its table bindings in the same Commit, adds the people of its group bindings to their groups, and keeps the data as a NamedObject of the schema's x-buckyos:obj-type, recorded as the Workspace's template_data. No wish runs. Adding it to an existing Workspace (ext.add_from_template) loads its Surfaces under a canvas folder with every id remapped from a seed, in one Commit. Installing never creates a Workspace.",
  "type": "object",
  "additionalProperties": false,
  "required": [
@@ -129,6 +129,191 @@
     "paper"
    ],
    "description": "manifest_version 6 (N2), required there: `workspace` makes a new Workspace (with its permission design) and is never added into one; `canvas` and registered standards built on canvases (`paper`: a Topic's reading paper, goal_skills/topic_desk/references/paper.md) are added into an existing Workspace and never make one"
+  },
+  "data": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "schema"
+   ],
+   "description": "manifest_version 7, category workspace only (场景模板 schema TODO §3.3): the data a Workspace is made from",
+   "properties": {
+    "schema": {
+     "type": "string",
+     "maxLength": 512,
+     "pattern": "^https://[^#\\s]+$",
+     "description": "the $id of a JSON Schema 2020-12 document in templates/<id>/schemas/ or the system's (https://ndn.buckyos.org/schemas/…), declaring \"x-buckyos:obj-type\""
+    },
+    "schema_obj_id": {
+     "type": "string",
+     "pattern": "^cyschema:[0-9a-f]{64}$",
+     "description": "the ObjId of a final version (…/v1.json on), and only of one"
+    },
+    "wizard": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "steps"
+     ],
+     "properties": {
+      "steps": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 32,
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "title",
+         "fields"
+        ],
+        "properties": {
+         "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+         },
+         "description": {
+          "type": "string",
+          "maxLength": 1000
+         },
+         "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+           "anyOf": [
+            {
+             "type": "string",
+             "maxLength": 512,
+             "pattern": "^(/([^~]|~[01])*)*$",
+             "minLength": 1
+            },
+            {
+             "type": "object",
+             "additionalProperties": false,
+             "required": [
+              "field"
+             ],
+             "properties": {
+              "field": {
+               "type": "string",
+               "maxLength": 512,
+               "pattern": "^(/([^~]|~[01])*)*$",
+               "minLength": 1
+              },
+              "title": {
+               "type": "string",
+               "maxLength": 128
+              },
+              "description": {
+               "type": "string",
+               "maxLength": 1000
+              }
+             }
+            }
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "description": "the steps a person fills the data in, each naming fields by JSON Pointer; without it, one step per top-level property"
+    },
+    "bindings": {
+     "type": "array",
+     "maxItems": 32,
+     "items": {
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "from",
+         "to",
+         "group"
+        ],
+        "properties": {
+         "from": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(/([^~]|~[01])*)*$"
+         },
+         "to": {
+          "const": "group"
+         },
+         "group": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "a group of templates/<id>/permissions.json"
+         }
+        },
+        "description": "the people at `from` (an array, or one) join the group as members: a string as it is, else its user_id, else its did; one with neither is reported, not added"
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "from",
+         "to",
+         "table",
+         "fields"
+        ],
+        "properties": {
+         "from": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(/([^~]|~[01])*)*$"
+         },
+         "to": {
+          "const": "table"
+         },
+         "table": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "a table of the template"
+         },
+         "fields": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "additionalProperties": {
+           "anyOf": [
+            {
+             "type": "string",
+             "maxLength": 512,
+             "pattern": "^(/([^~]|~[01])*)*$"
+            },
+            {
+             "type": "object",
+             "additionalProperties": false,
+             "required": [
+              "const"
+             ],
+             "properties": {
+              "const": {
+               "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+               ]
+              }
+             }
+            }
+           ]
+          },
+          "description": "<field id>: a JSON Pointer into the item, or { const } for every row"
+         }
+        },
+        "description": "one row per item at `from` (an array, or one object)"
+       }
+      ]
+     }
+    }
+   }
   }
  }
 }

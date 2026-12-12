@@ -6,12 +6,18 @@
 
 import type { KeyedContent } from '../../api/types'
 
-export type FileMember = { kind: 'file'; object_id: string; media_type?: string; size?: number }
+/** A file's rating (目录控件 TODO §3.4): `total` adds up everyone's (an unrated person counts 3), `by` who gave what,
+ * `mine` the caller's own. */
+export interface Rating { total: number; by: Record<string, number>; mine: number | null }
+/** `added_by`: who added it (the service records it); what the service tells of a file's content: where and when a
+ * photo was taken, its rating. */
+export type FileMember = { kind: 'file'; object_id: string; media_type?: string; size?: number; added_by?: string; rating?: Rating; geo?: { lat: number; lon: number }; captured_at?: string }
 /** A sub-folder of this directory that exists without names under it (an empty one). */
-export type FolderMember = { kind: 'folder' }
-export type DirRefMember = { kind: 'dir'; entity_id: string }
+export type FolderMember = { kind: 'folder'; added_by?: string }
+export type DirRefMember = { kind: 'dir'; entity_id: string; added_by?: string }
 export type DirectoryMember = FileMember | FolderMember | DirRefMember
-export type DirectoryPayload = { members: Record<string, DirectoryMember> }
+/** `mount`: the folder of the owner's Files the directory is (`cyfs:///home/<owner>/…`, 目录控件 TODO §3.5). */
+export type DirectoryPayload = { members: Record<string, DirectoryMember>; mount?: string }
 export type DirectoryContent = KeyedContent<DirectoryPayload>
 
 /** Where the list is: a directory entity and a name prefix inside it (`''`, or `a/b/`). */
@@ -163,4 +169,18 @@ export async function resolvePath(rootId: string, path: string, members: (entity
 /** The path of a member below the root (for its link). */
 export function pathOf(crumbs: readonly Crumb[], name: string): string {
   return [...crumbs.map((crumb) => crumb.name), name].join('/')
+}
+
+/** Is everything a row stands for `principal`'s own (what a caller with `append` alone may rename, move or remove)? */
+export function addedBy(members: Record<string, DirectoryMember>, entry: Entry, principal: string | null): boolean {
+  if (!principal) return false
+  const keys = keysOf(members, entry).filter((key) => Object.hasOwn(members, key))
+  return keys.length > 0 && keys.every((key) => members[key].added_by === principal)
+}
+
+/** The people who added the files of a directory, the most first. */
+export function contributors(members: Record<string, DirectoryMember>): string[] {
+  const count = new Map<string, number>()
+  for (const member of Object.values(members)) if (member.kind === 'file' && member.added_by) count.set(member.added_by, (count.get(member.added_by) ?? 0) + 1)
+  return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([who]) => who)
 }

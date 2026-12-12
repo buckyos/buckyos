@@ -200,39 +200,39 @@ owner 的答复：挂载是可选的。不挂，目录块就是工作区自己�
 ## 4. 实施清单
 
 ### aiworkspace core / store / server
-- [ ] C1 文件成员加 `added_by`，由服务端填写和守护；`append` 只能动自己的，`update` 能动所有的；改 `operations.json`、能力表、`validate_dir`；导出模板时去掉 `added_by`（§3.1）。
-- [ ] C2 `asset.begin_upload` / `asset.finish_upload` 和转发路由 `/kapi/aiworkspace/upload/…`（§3.2）。新路由自己设请求体的上限。挂载的块转发 NFSP 自己的上传（§3.5）。
-- [ ] C3 NFSP 客户端，以及 `/kapi/aiworkspace/repr/…` 路由（§3.3）。挂载的块按目录块加成员名定位（§3.5）。
-- [ ] C4 asset 路由改成流式、支持 Range。挂载的块转发 `/nfs/v1/read/<node>`。
-- [ ] C5 `asset.rate`，读目录时带上评分汇总（§3.4）。
-- [ ] C6 目录块的 `mount`（§3.5）：
+- [x] C1 文件成员加 `added_by`，由服务端填写和守护；`append` 只能动自己的，`update` 能动所有的；改 `operations.json`、能力表、`validate_dir`；导出模板时去掉 `added_by`（§3.1）。
+- [x] C2 `asset.begin_upload` / `asset.finish_upload` 和转发路由 `/kapi/aiworkspace/upload/…`（§3.2）。新路由自己设请求体的上限。挂载的块转发 NFSP 自己的上传（§3.5）。
+- [x] C3 NFSP 客户端，以及 `/kapi/aiworkspace/repr/…` 路由（§3.3）。挂载的块按目录块加成员名定位（§3.5）。
+- [x] C4 asset 路由改成流式、支持 Range。挂载的块转发 `/nfs/v1/read/<node>`。
+- [x] C5 `asset.rate`，读目录时带上评分汇总（§3.4）。
+- [x] C6 目录块的 `mount`（§3.5）：
   - 只有 owner 能设、能取消；只能设在没有成员的块上；不能和 `source` 同时设；路径核对照 `zone` 来源；
   - 读时用服务身份 NFSP `list`；上传、删除、改名、放进已有对象都经 NFSP；
   - `mount_uploads` 由服务端填写和守护；
   - 导出、克隆、导出成模板时去掉 `mount` 和 `mount_uploads`。
-- [ ] C7 读目录时给每个成员带上 `geo` 和 `captured_at`，从文件对象里读出来，不另存（§3.6）；挂载的块用 `probe_local_file_media_meta` 读，内存缓存（§3.5）。
+- [x] C7 读目录时给每个成员带上 `geo` 和 `captured_at`，从文件对象里读出来，不另存（§3.6）；挂载的块用 `probe_local_file_media_meta` 读，内存缓存（§3.5）。
 
 ### nfs_server
-- [ ] C8 `rating.set` / `rating.get`：对象给 `obj`，文件给路径 `at`；命名空间 `rating`，key 是评分人；用户只能写自己的，服务代写要带评分人（§3.4）。
-- [ ] C9 按内容 ID 锚定：不超过 32 MiB 的由大小和 `full_hash` 得出，没有 `full_hash` 的打分时现算；更大的本地文件先锚在 `obj:sha256`，等 [nfs_server 路径对象 ID TODO](nfs-server-file-objid-todo.md)（§3.4）。
+- [x] C8 `rating.set` / `rating.get`：对象给 `obj`，文件给路径 `at`；命名空间 `rating`，key 是评分人；用户只能写自己的，服务代写要带评分人（§3.4）。
+- [x] C9 按内容 ID 锚定：不超过 32 MiB 的由大小和 `full_hash` 得出，没有 `full_hash` 的打分时现算；更大的本地文件先锚在 `obj:sha256`，等 [nfs_server 路径对象 ID TODO](nfs-server-file-objid-todo.md)（§3.4）。
 
 ### websdk
-- [ ] C10 上传 helper 支持“经工作区”的 tus 地址；`nfsp.ts` 加评分的接口。
+- [x] C10 上传 helper 支持“经工作区”的 tus 地址；`nfsp.ts` 加评分的接口。
 
 ### Desktop
-- [ ] C11 `uploads.ts` 改走 C2；目录和资产块的缩略图改走 C3；HEIC 也请求派生图（T14）。
-- [ ] C12 显示上传者；`append` 用户只在自己传的上面看到删除和改名。
-- [ ] C13 评分：目录网格和预览里打分；Files 的预览里也能打分（C8）。
-- [ ] C14 External 和 Limited 不显示“存到我的文件”。
-- [ ] C15 精选墙控件（§3.6），先出交互稿。
-- [ ] C19 挂载：owner 建目录块时可以用系统文件选择器选一个 Files 里的文件夹挂上，也可以给空块挂上、取消；挂载的块在目录头显示挂在哪个文件夹，点一下在 Files 里打开（§3.5）。
+- [x] C11 `uploads.ts` 改走 C2；目录和资产块的缩略图改走 C3；HEIC 也请求派生图（T14）。
+- [x] C12 显示上传者；`append` 用户只在自己传的上面看到删除和改名。
+- [x] C13 评分：目录网格和预览里打分；Files 的预览里也能打分（C8）。
+- [x] C14 External 和 Limited 不显示“存到我的文件”。
+- [ ] C15 精选墙控件（§3.6），先出交互稿。交互稿已出：[aiws-photo-wall-interaction-draft.md](aiws-photo-wall-interaction-draft.md)，等 owner 看过再做控件。
+- [x] C19 挂载：owner 建目录块时可以用系统文件选择器选一个 Files 里的文件夹挂上，也可以给空块挂上、取消；挂载的块在目录头显示挂在哪个文件夹，点一下在 Files 里打开（§3.5）。
 
 ### 模板与手册
 - [ ] C16 团队旅游模板：按地点生成的照片目录块和它们的 `meta.place`；同行者在照片目录上的授权按 §3.1。向导里可以选一个 Files 文件夹，按地点在它下面建子文件夹，各照片目录块挂上去；不选就不挂。和 schema TODO 的 S15 一起做。
-- [ ] C17 手册 `aiworkspace_template_dev/references/content.md`：目录块怎么建、怎么挂载，Agent 怎么读评分挑照片。
+- [x] C17 手册 `aiworkspace_template_dev/references/content.md`：目录块怎么建、怎么挂载，Agent 怎么读评分挑照片。
 
 ### 文档
-- [ ] C18 `design/workspace/` 里目录块的设计文档写 `added_by`、能力、上传和派生图的路由、`mount` 和 `mount_uploads`；nfs_server 的设计文档写评分。按 AGENTS.md 的联动规则，搜一遍 `doc/zh_CN`、`sdk/zh_CN`。
+- [x] C18 `design/workspace/` 里目录块的设计文档写 `added_by`、能力、上传和派生图的路由、`mount` 和 `mount_uploads`；nfs_server 的设计文档写评分。按 AGENTS.md 的联动规则，搜一遍 `doc/zh_CN`、`sdk/zh_CN`。
 
 ## 5. 验收
 
@@ -289,3 +289,59 @@ owner 的答复：挂载是可选的。不挂，目录块就是工作区自己�
 建议第一期：工作区里传的照片同时绑进 owner 选的 Files 目录（不复制字节），工作区里删除也从那里解绑；owner 在 Files 里做的改动，工作区不跟。真正的双向同步以后再做。
 
 答复：mount是可选项，如果不mount，那么就是workspace自己的状态。如果mount了，那么用户通过nfs上传的文件，也会在工作区的目录里看到
+
+## 8. 实施记录（12-11）
+
+**都没提交、没部署。** 没在真实 Zone 上跑过，PVE 三 Zone 的 DV（§5 第 4 步）也没跑。
+
+**做了的：**
+- **core（C1、C6）：** `types.rs` 的 `check_added_by`、`check_dir_mount`、`mount_path`，以及 `plan.rs` 的能力判断：`append` 只能动 `added_by` 是自己的；改名、移动按删除那一侧判；`dir.replace` 要 `update`。`materialize` 导出模板时去掉 `added_by`、`mount`、`mount_uploads`。测试在 `core/tests/directory_control.rs`，5/5。
+- **server（C2–C7）：** 新文件 `server/src/directory.rs`：
+  - NFSP 客户端；
+  - `asset.begin_upload`、`asset.finish_upload` 和 `/kapi/aiworkspace/upload/<票>/…` 转发；
+  - `/kapi/aiworkspace/repr/…`、`/kapi/aiworkspace/mount/…` 两个路由；
+  - `dir.list`，带 `added_by`、`geo`、`captured_at`、`rating`；
+  - `dir.mount_remove`、`dir.mount_move`、`dir.mount_mkdir`、`dir.mount_put`；
+  - `asset.rate`。
+
+  asset 路由改成了流式、支持 Range（`lib.rs`）。测试在 `server/tests/directory.rs`，4/4。
+- **nfs_server（C8、C9，子 agent）：** 新文件 `rating.rs`，实现 `rating.set` / `rating.get`；锚点规则和权限见 [评分 Rating](../design/nfs_server/评分%20Rating.md)。测试在 `tests/rating.rs`，3/3。
+- **websdk（C10）：** 上传不用改，`ensureUploaded` 本来就接受 `endpoint` 和 `sessionToken: null`。`nfsp.ts` 加了 `ratingSet` / `ratingGet`。
+- **Desktop：**
+  - **C11：** `uploads.ts` 改走 `uploadIntoDirectory`，见 `api/session.ts`。访客、受限会话和 HEIC 的缩略图走服务端派生图，代码在 `ui/media/rendition.ts` 的 `useServiceStill`。
+  - **C12：** 上传者角标，底部显示“来自 N 个人”。自己传的才有改名、替换、移动、删除。
+  - **C13：** 目录网格和预览里打分。Files 的详情面板也能打分（`FileRating.tsx`）。
+  - **C14：** 外部访客不显示“存到我的文件”。
+  - **C19：** 目录的“更多”菜单里可以挂上、取消挂载；目录头显示挂在哪个文件夹，可以在 Files 里打开。
+
+  新加的 20 个 i18n 键写了 9 种语言。
+- **手册、文档（C17、C18）：**
+  - `references/content.md` 加了“Photo and file directories”一节；
+  - `design/workspace/…UI 框架PRD.md` 加了 §7.4.1；
+  - `README.md` 加了上传那一段和方法表；
+  - `doc/zh_CN/aiworkspace.md` 的方法前缀表补了一行。
+
+**测试：**
+- e2e 新增 `tests/aiworkspace/directory-companions.spec.ts`，3/3 通过：
+  - DC-01：同伴经工作区上传，有上传者角标，只能删自己的，能打分；
+  - DC-02：External 看不到“存到我的文件”；
+  - DC-03：目录挂到文件夹后，列出的是文件夹的内容，同伴上传的文件落进那个文件夹。
+- 原有的 directory、directory-editor、directory-folders、renditions、datasource 各 spec 都过了。
+  - 其中两处断言改了：文件夹成员现在带 `added_by`。
+  - datasource 的 B0-3 也改了一处：e2e 后端现在给了 `--zone-root`，读不到文件时报“cannot be read”。
+- directory-save 的 §7.4 第一个用例失败在共用 fixture `closeSelect`：它找英文的“Close dialog”，Desktop 是中文。这是既有的问题，fixture 和那个文案在工作区里都没改过。它前面“存到我的文件”的步骤都过了。
+- 第一次整套跑的时候，有一次经工作区的 PATCH 一直没有回应，`directory.spec` 的 Zone 选择器上传卡在 99%。当时另一个 agent 在同一目录并行跑 Playwright，单独重跑没有复现。如果在真实 Zone 上再出现，先查 `upload_route` 的转发。
+
+**和方案不一样的地方（待 owner 过目）：**
+1. “来自 N 个人”放在目录底部的统计行，不在目录头。目录头放挂载的说明。
+2. 挂载的目录里不提供“移动到…”对话框，只能拖动移动和改名。移动时同名选“替换”的，按跳过处理。
+3. 只按传输读取的地方，比如首页卡片的封面，不走服务端派生图，还是走预览管线。
+4. C16：团队旅游模板（S15）建好时只有一个“其他”照片目录。
+   - 同行者在这个目录上是 `read / append / comment / export`，`update / delete / structure` 是 deny。
+   - 建工作区时地点表是空的，所以没有按地点的目录块，`meta.place` 由 Agent 按手册后加，形式是 `{entity_id, record_id}`。
+   - 向导里“选 Files 文件夹挂上去”这一步没做；建好后 owner 在照片目录的“更多”菜单里挂。
+
+**没验证的：**
+- 真实 Zone、PVE 三 Zone 的受限会话，也就是 §5 第 4 步。
+- 手机上的 HEIC。
+- 大文件跨 nfs_server 重启续传：已知做不到，见 §6。

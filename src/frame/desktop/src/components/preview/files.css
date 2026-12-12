@@ -15,6 +15,8 @@
   --files-on-danger: #fff;
   --files-link: color-mix(in oklab, var(--cp-accent) 88%, var(--cp-text));
   --files-warning-ink: color-mix(in srgb, var(--cp-warning) 55%, var(--cp-text));
+  /* The stars of a rating. */
+  --files-rating: var(--cp-app-amber);
   --files-float-shadow: 0 1px 2px color-mix(in srgb, var(--cp-shadow) 10%, transparent), 0 6px 20px color-mix(in srgb, var(--cp-shadow) 12%, transparent);
   --files-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Noto Sans Mono CJK SC', monospace;
   /* File type glyphs: colour says the type, never a status. */
@@ -34,6 +36,7 @@
   --files-danger: var(--cp-danger);
   --files-on-danger: var(--cp-bg);
   --files-link: var(--cp-accent);
+  --files-rating: oklch(0.79 0.11 65);
   --files-type-blue: oklch(0.72 0.12 265);
   --files-type-green: oklch(0.75 0.11 162);
   --files-type-amber: oklch(0.79 0.11 65);

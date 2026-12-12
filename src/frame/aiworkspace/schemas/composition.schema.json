@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "buckyos.ai-workspace/composition/3",
+ "$id": "https://ndn.buckyos.org/schemas/aiworkspace/composition/v3.json",
  "title": "composition.json of a composite control (扩展控件 P1 K3; P2 events, P3 grid; 控件机制 manifest 4: projections, media, visible)",
  "description": "Three things only: the layout its children get (an algorithm the host ships: stack or fixed, K2), the slots user content lives in, and the Chrome drawn around them from config (R23). It never creates or deletes user Blocks: they stay real Blocks of the BlockTree, each carrying `slot`. `ext.build` checks it (store/src/ext.rs), the Desktop draws it (ui/controls/composite/); the core keeps only its shape (an object ≤ 64 KiB, ≤ 16 slots). String values may be `{{config.<key>}}` with the key declared in config_schema.properties. `events` (manifest_version 3) re-raises events of the children in a slot; `grid` (P3) fills cells row by row. Manifest 4 (控件机制 TODO G2, G13, G17, G19, G21) adds `projections` (Blocks projected from bound data, never stored), `media` (a slot's media Block plays from an anchor in the config, by the service's clock) and a slot's `visible` (shown to each viewer for a while from their first opening: a presentation, not access control); an event may come from a press on a projected node (`from { projection, role }`).",
  "type": "object",

@@ -14,6 +14,11 @@ export interface AssetReader {
   read(objectId: string): Promise<Blob>
   /** The ids handed over (`asset.grant_preview`); empty where nothing can be. */
   grant(objectIds: string[]): Promise<string[]>
+  /** A still made by the file service through the Workspace (`WorkspaceSession.serviceStill`): of an asset, or of a
+   * file of a mounted directory (`<entity>/<name>`); null where there is none. */
+  still?(target: { objectId: string } | { path: string }, edge: number): Promise<Blob | null>
+  /** Stills from `still` before the Pipeline (a guest, a restricted session). */
+  stillsFirst?(): Promise<boolean>
 }
 
 const GRANT_BATCH = 64
@@ -63,7 +68,10 @@ const sessionReaders = new WeakMap<WorkspaceSession, AssetReader>()
 export function sessionAssetReader(session: WorkspaceSession): AssetReader {
   let reader = sessionReaders.get(session)
   if (!reader) {
-    reader = { workspaceId: session.workspaceId, read: (objectId) => session.fetchAsset(objectId), grant: (ids) => session.grantPreview(ids) }
+    reader = {
+      workspaceId: session.workspaceId, read: (objectId) => session.fetchAsset(objectId), grant: (ids) => session.grantPreview(ids),
+      still: (target, edge) => session.serviceStill(target, edge), stillsFirst: () => session.outsider(),
+    }
     sessionReaders.set(session, reader)
   }
   return reader

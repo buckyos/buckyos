@@ -55,7 +55,7 @@ schema = '''
       }
     },
     "artifacts": {
-      "type": "array",
+      "type": ["array", "null"],
       "items": {"type": "string"},
       "description": "Files delivered with the reply (paths relative to the working directory, or object ids such as cyfile:...); [] when none."
     }

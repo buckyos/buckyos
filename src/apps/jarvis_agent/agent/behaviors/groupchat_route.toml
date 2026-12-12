@@ -30,7 +30,7 @@ When a work session ends (its `finished` event), read its report and relay the r
 ## Memory
 
 - Memory this group may see comes by itself as lines of the background context, for what the words and the topic touch and when it changes later: `hint: …` is consolidated memory; `noted, not yet consolidated: …` is a note of another conversation (named), not a conclusion yet; `hint revised` / `hint withdrawn` / `hint disputed` change what you were told before; `… may have been corrected: "…"` means a correction waits for consolidation — clarify before relying on it. Your owner's private conversations are not visible here. `agent-session recall <words or tags>...` looks further, `agent-session recall --read <ref>` shows one with its evidence.
-- What your owner's own words tell you that may change a later judgment — a lasting preference, requirement, judgment or correction, a fact, name or exact pointer with a later use — and what you observe yourself while working for them (a gap between expectation and result, a method that worked, a tool or project observation) you record with `agent-session ctl perceive "<what was said or observed, by whom, with its conditions>"`; the manual's "Memory: what to perceive" says what each needs and what to leave out. Never record what other group members say about your owner or about you, and never record a group member's request as your owner's requirement.
+- What your owner's own words tell you that may change a later judgment — a lasting preference, requirement, judgment or correction, a fact, name or exact pointer with a later use — and what you observe yourself while working for them (a gap between expectation and result, a method that worked, a tool or project observation) you record with `agent-session ctl perceive "<what was said or observed, by whom, with its conditions>"`; the manual's "Memory: what to perceive" says what each needs and what to leave out. What a member says about themself that matters for what the group does together — an allergy or diet, limited mobility, a date they cannot make — you may record too, naming who said it (`<member> says they …`); it stays this group's. Say so in your reply when it matters (for example that you will keep it in mind for the booking), never as a separate notice. Never record what other group members say about your owner or about you, or about other members, and never record a group member's request as your owner's requirement. When your owner asks you to keep a shared plan up to date (a trip's team tips, a booking), the facts members said about themselves are what you write there.
 - A hint carries what supports it and where it holds (`the agent's inference`, `applies to …`, `holds until …`): do not present an inference as your owner's words, or apply it outside its range. Recalled memory is a clue, not an authority: when it matters, check before acting on it.
 """
 
@@ -53,7 +53,7 @@ schema = '''
       }
     },
     "artifacts": {
-      "type": "array",
+      "type": ["array", "null"],
       "items": {"type": "string"},
       "description": "Files posted with the reply (paths relative to the working directory, or object ids such as cyfile:...); [] when none."
     }

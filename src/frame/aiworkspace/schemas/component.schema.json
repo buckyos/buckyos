@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "buckyos.ai-workspace/component/4",
+ "$id": "https://ndn.buckyos.org/schemas/aiworkspace/component/v4.json",
  "title": "component.json of an AI Workspace control (扩展控件 P0–P3, 控件机制: manifest_version 5)",
  "description": "The interface and file layout of one control's source directory. `ext.build` checks it with the Rust validator (store/src/ext.rs), clients pre-check it with buckyos-websdk src/aiws_ext.ts. Version 2 (P1) adds `kind: composite` (entry composition.json, see composition.schema.json) and non-empty `deps`; version 3 (P2) adds `events`, `host_api: 3` for HTML controls and the declarative `button` item. A file of an older version using a newer key fails the build with a hint to raise it. Newer manifest versions only add optional keys; older ones stay readable (Q19). A composite declares its events in composition.json. Version 4 (控件机制 TODO) adds `actions` (what the host offers on an instance's toolbar, also before an HTML control runs), `host_api: 4` for HTML controls (aiws.onConfig, serverNow, userState, mediaUrl) and, in composition.json, projections, media and per-viewer visibility.",
  "type": "object",
@@ -16,7 +16,7 @@
   "manifest_version": {
    "type": "integer",
    "minimum": 1,
-   "maximum": 6
+   "maximum": 7
   },
   "ident": {
    "$ref": "#/$defs/ident"

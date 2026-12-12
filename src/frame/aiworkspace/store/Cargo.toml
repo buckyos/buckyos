@@ -29,6 +29,8 @@ named_store = { workspace = true }
 bucket_store = { workspace = true }
 name-lib = { workspace = true }
 buckyos-api = { path = "../../../kernel/buckyos-api" }
+# scene template data: JSON Schema 2020-12, no remote $ref resolution (场景模板 schema TODO S5, owner 2026-12-11)
+jsonschema = { version = "0.65", default-features = false }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -2563,11 +2563,22 @@ impl Federation {
         code: &str,
         verifier: &str,
     ) -> LoginByRemoteVerifyHubResult {
+        self.login_with(did, code, verifier, false).await
+    }
+
+    async fn login_with(
+        &self,
+        did: &str,
+        code: &str,
+        verifier: &str,
+        proof_if_unknown: bool,
+    ) -> LoginByRemoteVerifyHubResult {
         self.target
             .handle_login_by_remote_verify_hub(
                 Some(&self.caller),
                 LoginByRemoteVerifyHubRequest {
                     proof_only: false,
+                    proof_if_unknown,
                     did: did.to_string(),
                     code: code.to_string(),
                     code_verifier: verifier.to_string(),
@@ -2601,7 +2612,7 @@ async fn did_login_proves_external_identity_without_issuing_root_session() {
     assert_eq!(remote_denial(fed.login("did:bns:alice", &issued.code, "v-1").await).0, DenyReason::ResourceGrantMissing);
     assert_eq!(fed.peer.exchanges.lock().unwrap().as_slice(), &[("a.example".into(),false)]);
     let proof = fed.target.handle_login_by_remote_verify_hub(Some(&fed.caller),LoginByRemoteVerifyHubRequest {
-        proof_only:true,did:"did:bns:alice".into(),code:fed.code("v-proof").await,code_verifier:"v-proof".into(),nonce:"n-1".into(),
+        proof_only:true,proof_if_unknown:false,did:"did:bns:alice".into(),code:fed.code("v-proof").await,code_verifier:"v-proof".into(),nonce:"n-1".into(),
         redirect_uri:REDIRECT_URI.into(),target:system_target("control-panel")
     }).await.unwrap();
     assert!(matches!(proof,LoginByRemoteVerifyHubResult::Verified {did,user_id:None,..} if did=="did:bns:alice"));
@@ -2643,6 +2654,7 @@ async fn did_login_proves_external_identity_without_issuing_root_session() {
             Some(&fed.caller),
             LoginByRemoteVerifyHubRequest {
                 proof_only: false,
+                proof_if_unknown: false,
                 did: "did:bns:alice".into(),
                 code,
                 code_verifier: "v-4".into(),
@@ -2685,6 +2697,7 @@ async fn did_login_proves_external_identity_without_issuing_root_session() {
 
     let request = LoginByRemoteVerifyHubRequest {
         proof_only: false,
+        proof_if_unknown: false,
         did: "did:bns:alice".into(),
         code: "fc-x".into(),
         code_verifier: "v".into(),
@@ -2704,6 +2717,37 @@ async fn did_login_proves_external_identity_without_issuing_root_session() {
             .await,
         Err(_)
     ));
+}
+
+#[tokio::test]
+async fn workspace_did_login_proves_an_unknown_did_and_still_logs_in_accounts() {
+    let fed = federation().await;
+    let code = fed.code("v-w1").await;
+    assert!(matches!(
+        fed.login_with("did:bns:alice", &code, "v-w1", true).await,
+        LoginByRemoteVerifyHubResult::Verified { did, user_id: None, .. } if did == "did:bns:alice"
+    ));
+
+    fed.target_zone.add_user("alice-b", UserType::User, Some("pw"));
+    fed.target_zone
+        .set_doc("alice-b", "did:bns:alice", Some("did:bns:zonea"));
+    let code = fed.code("v-w2").await;
+    let LoginByRemoteVerifyHubResult::Issued { user_id, token_pair, .. } =
+        fed.login_with("did:bns:alice", &code, "v-w2", true).await
+    else {
+        panic!("an account is logged in as usual");
+    };
+    assert_eq!(user_id.as_deref(), Some("alice-b"));
+    assert!(!token_is_external(&decoded(&token_pair.session_token)));
+
+    fed.target_zone.update_user("alice-b", |user| {
+        user.state = UserState::Suspended("t".into())
+    });
+    let code = fed.code("v-w3").await;
+    assert_eq!(
+        remote_denial(fed.login_with("did:bns:alice", &code, "v-w3", true).await).0,
+        DenyReason::AccountState
+    );
 }
 
 #[tokio::test]

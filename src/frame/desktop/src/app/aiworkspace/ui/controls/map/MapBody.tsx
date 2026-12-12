@@ -1,0 +1,573 @@
+/* The official map control's body (官网京都故事 TODO T19, T20): the places of the bound place tables (`places`,
+ * `buckyos.place@1`) as pins on a slippy map of raster tiles — OpenStreetMap's unless the instance names others —
+ * drawn by this control alone (no map library; the arithmetic is the shared module's, controls/map.ts).
+ *
+ *   moving      drag (a finger or the mouse) pans; the wheel, a pinch, a double tap and + / − zoom; ⤢ fits the places
+ *   showing     a pin per place with a location, numbered in its day's order and coloured by day, a line joining a
+ *               day's places in that order; all days or one; the places without a location are listed under the map
+ *   a place     tap its pin: its details with "Navigate here", edit, set its location on the map, copy its link, delete
+ *   a day       "Navigate in order" hands the day's places to Google Maps — in consecutive links when there are more
+ *               stops than one link takes, each starting where the last ended
+ *   adding      + then tap the map: name it; it joins the day shown, at the end
+ *
+ * The tiles follow the OpenStreetMap Tile Usage Policy: only those in view are fetched (no prefetching, no bulk or
+ * offline download), as plain images the browser caches as the server says and sends with the page's referrer,
+ * straight from the tile server (no proxy); the credit is always shown at the bottom right. A printed page has no
+ * tiles: it lists the places by day. The day shown and whether lines are drawn are the person's (`block:<id>/view`);
+ * the camera is the session's. */
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { Ellipsis, Expand, Locate, MapPin, Minus, Navigation, Plus, Spline, Table2, Undo2 } from 'lucide-react'
+import { instantiate, type ProjectedNode } from '@controls/projection'
+import {
+  dayGroups, fitCamera, MAX_ZOOM, MIN_ZOOM, navigateHere, navigationLegs, navigationProvider, OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, panCamera, PIN_SIZE, PIN_TEMPLATE,
+  placeItem, PLACES_BINDING, pointAt, screenPoint, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, zoomCamera,
+  type Camera, type DayGroup, type LatLon, type NavPlatform, type NavStop, type TravelMode,
+} from '@controls/map'
+import { boundIds, newRecordId, orderKeyBetween, setValuesOps, type Json as SdkJson } from 'buckyos'
+import type { Json, Operation } from '../../../api/types'
+import { printPackage } from '../../../print/renderer/assets'
+import { useEntity, useReadOnlyReason, useStore, useWorkspaceUi } from '../../../state/hooks'
+import { useAiwsText } from '../../../useAiwsText'
+import { openBlockMenu } from '../../blockui/bus'
+import { PublishActions } from '../../blockui/PublishActions'
+import { UnboundSource } from '../data/BindDialogs'
+import { bindControl } from '../data/binding'
+import { DATA_COLORS } from '../data/colors'
+import { anchorOf, ControlPanel, type AnchorRect, type MenuItem } from '../data/ControlPopover'
+import { bindDialogs } from '../data/dialogBus'
+import { copyRecordLink, openControlPage, recordAnchor, useRecordFocus } from '../data/focus'
+import { localPoint, type Point } from '../data/gestures'
+import { registerControlKeys } from '../data/keys'
+import { projectedAt, ProjectedView } from '../data/ProjectedView'
+import { useRecordSets } from '../data/records'
+import { useControlView } from '../data/viewState'
+import { submitData } from '../data/write'
+import { controlInputProps, type ControlBodyProps } from '../registry'
+import { groupLabel, PlaceDetail, PlaceEdit, PlaceRows, placeTitle, type Place } from './PlaceDetail'
+import './map.css'
+
+interface MapView extends Record<string, Json | undefined> {
+  /** The day shown: `all`, a day number, a date (`YYYY-MM-DD`, places with only a date) or `none` (not planned). */
+  day: Json
+  lines: boolean
+}
+const MAP_VIEW_KEYS: readonly ('day' | 'lines')[] = ['day', 'lines']
+const DEFAULT_VIEW: MapView = { day: 'all', lines: true }
+/** Days take the first seven colours of the host's palette (its eighth is grey: places not planned). */
+const DAY_COLORS = DATA_COLORS.slice(0, 7)
+const UNPLANNED_COLOR = '#6b7280'
+const HEX = /^#[0-9a-fA-F]{6}$/
+const MOUSE_SLOP = 4
+const TOUCH_SLOP = 8
+const DOUBLE_TAP_MS = 320
+
+type Popover =
+  | { kind: 'detail'; key: string; anchor: AnchorRect }
+  | { kind: 'edit'; key: string; anchor: AnchorRect }
+  | { kind: 'new'; at: LatLon; anchor: AnchorRect }
+  | { kind: 'legs'; group: string; anchor: AnchorRect }
+  | { kind: 'unlocated'; anchor: AnchorRect }
+
+type Picking = { kind: 'new' } | { kind: 'locate'; key: string }
+
+type Gesture =
+  | { kind: 'press'; start: Point; cam: Camera; hit: { item: string } | null; touch: boolean; panning: boolean }
+  | { kind: 'pinch'; dist: number; mid: Point; cam: Camera }
+
+let edits = 0
+const nextEdit = () => ++edits
+const round6 = (v: number) => Math.round(v * 1e6) / 1e6
+
+/** The group key a `view.day` names, or null for all days. */
+function filterOf(day: Json | undefined): string | null {
+  if (typeof day === 'number' && Number.isInteger(day) && day >= 1) return `day:${day}`
+  if (day === 'none') return ''
+  if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) return `date:${day}`
+  return null
+}
+const dayValue = (g: DayGroup): Json => (g.day !== null ? g.day : g.date ?? 'none')
+
+/** Where a navigation link opens: the limits of a phone's (or a tablet's) browser, else a computer's. */
+function navPlatform(phone: boolean, pointerType: 'mouse' | 'touch'): NavPlatform {
+  if (phone || pointerType === 'touch') return 'mobile'
+  if (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return 'mobile'
+  if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return 'mobile'
+  return 'desktop'
+}
+
+const stopOf = (p: Place): NavStop => ({ lat: p.lat, lon: p.lon, address: p.address, title: p.title })
+
+export function MapBody({ containerId, mode, active, size, host, pointerType, phone }: ControlBodyProps) {
+  const { t, intl } = useAiwsText()
+  const store = useStore()
+  const ui = useWorkspaceUi()
+  const container = useEntity(containerId)
+  const readOnlyNow = useReadOnlyReason()
+  const ctl = useControlView<MapView>(containerId, DEFAULT_VIEW, MAP_VIEW_KEYS)
+  const view = ctl.view
+  const config = useMemo(() => (container?.config ?? {}) as Record<string, Json>, [container?.config])
+  const printing = printPackage() !== null
+  const template = tileTemplate(config.tile_url)
+  const ownTiles = template !== tileTemplate(undefined)
+  const travelMode = TRAVEL_MODES.includes(config.travel_mode as TravelMode) ? config.travel_mode as TravelMode : undefined
+  const platform = navPlatform(phone, pointerType)
+  const dateFmt = useMemo(() => new Intl.DateTimeFormat(intl, { month: 'short', day: 'numeric', weekday: 'short', timeZone: 'UTC' }), [intl])
+
+  // ---- the places
+  const bindings = useMemo(() => container?.bindings ?? {}, [container?.bindings])
+  const sourceIds = useMemo(() => boundIds(bindings[PLACES_BINDING]), [bindings])
+  const { sets, snapshots } = useRecordSets(sourceIds)
+  const places = useMemo(() => {
+    const out: Place[] = []
+    for (const id of sourceIds) for (const row of snapshots.get(id)?.rows ?? []) out.push({ ...placeItem(row.record_id, row.values), key: `${id}/${row.record_id}`, sourceId: id, row })
+    return out
+  }, [sourceIds, snapshots])
+  const byKey = useMemo(() => new Map(places.map((p) => [p.key, p])), [places])
+  const groups = useMemo(() => dayGroups(places), [places])
+  const colorConfig = config.colors
+  const colors = useMemo(() => {
+    const set = (colorConfig ?? {}) as Record<string, Json>
+    const own = (k: string) => (typeof set[k] === 'string' && HEX.test(set[k] as string) ? set[k] as string : null)
+    const out = new Map<string, string>()
+    let dated = 0
+    for (const g of groups) {
+      if (g.day !== null) out.set(g.key, own(String(g.day)) ?? DAY_COLORS[(g.day - 1) % DAY_COLORS.length])
+      else if (g.date) out.set(g.key, own(g.date) ?? DAY_COLORS[dated++ % DAY_COLORS.length])
+      else out.set(g.key, UNPLANNED_COLOR)
+    }
+    return out
+  }, [groups, colorConfig])
+  /** Each place's day and its number in it (1, 2, … in order; none when not planned). */
+  const placing = useMemo(() => {
+    const out = new Map<string, { group: string; number: string }>()
+    for (const g of groups) g.places.forEach((p, i) => out.set(p.key, { group: g.key, number: g.key ? String(i + 1) : '' }))
+    return out
+  }, [groups])
+  const colorOf = (p: Place) => colors.get(placing.get(p.key)?.group ?? '') ?? UNPLANNED_COLOR
+  const numberOf = (p: Place) => placing.get(p.key)?.number ?? ''
+  const requested = filterOf(view.day)
+  const filter = requested !== null && groups.some((g) => g.key === requested) ? requested : null
+  const shownGroups = useMemo(() => (filter === null ? groups : groups.filter((g) => g.key === filter)), [groups, filter])
+  const shownLocated = useMemo(() => shownGroups.flatMap((g) => g.places.filter((p) => p.lat !== null && p.lon !== null)), [shownGroups])
+  const unlocated = useMemo(() => shownGroups.flatMap((g) => g.places.filter((p) => p.lat === null || p.lon === null)), [shownGroups])
+
+  // ---- what may be written
+  const capsOf = (sourceId: string) => store.outline.get(sourceId)?.capabilities ?? []
+  const writable = (sourceId: string) => !readOnlyNow && mode !== 'presentation_edit' && capsOf(sourceId).includes('update')
+  const noWrite = readOnlyNow ?? (mode === 'presentation_edit' ? t('aiworkspace.datactl.notHere') : t('aiworkspace.datactl.noUpdate'))
+  const mainSource = sourceIds[0] as string | undefined
+  const canAdd = Boolean(mainSource) && !readOnlyNow && mode !== 'presentation_edit' && (capsOf(mainSource!).includes('append') || capsOf(mainSource!).includes('update'))
+  const canBind = !readOnlyNow && mode !== 'presentation_edit' && (container?.capabilities ?? []).includes('update')
+
+  // ---- session state
+  const [selected, setSelected] = useState<string | null>(null)
+  const [popover, setPopover] = useState<Popover | null>(null)
+  const [picking, setPicking] = useState<Picking | null>(null)
+  const [pendingDetail, setPendingDetail] = useState<string | null>(null)
+  const [panning, setPanning] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [viewEl, setViewEl] = useState<HTMLDivElement | null>(null)
+  const [viewSize, setViewSize] = useState(() => ({ w: Math.max(120, size.w - 2), h: Math.max(120, size.h - 48) }))
+  useLayoutEffect(() => {
+    if (!viewEl) return
+    const update = () => setViewSize((s) => (viewEl.clientWidth && viewEl.clientHeight && (s.w !== viewEl.clientWidth || s.h !== viewEl.clientHeight) ? { w: viewEl.clientWidth, h: viewEl.clientHeight } : s))
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(viewEl)
+    return () => observer.disconnect()
+  }, [viewEl])
+
+  // ---- the camera: fitted to the places shown until the person moves it (per day shown)
+  const filterKey = filter ?? '*'
+  const pointsKey = shownLocated.map((p) => `${p.lat},${p.lon}`).join(';')
+  const fitted = useMemo(() => fitCamera(pointsKey ? pointsKey.split(';').map((s) => { const [lat, lon] = s.split(',').map(Number); return { lat, lon } }) : [], viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [pointsKey, viewSize, phone])
+  const [moved, setMoved] = useState<{ filter: string; cam: Camera } | null>(null)
+  const cam = moved && moved.filter === filterKey ? moved.cam : fitted
+  const moveTo = (next: Camera) => setMoved({ filter: filterKey, cam: next })
+  const zoomAt = (delta: number, at?: Point) => moveTo(zoomCamera(cam, viewSize, Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, cam.zoom + delta)), at))
+  const fit = () => setMoved(null)
+  const camRef = useRef(cam)
+  const zoomRef = useRef(zoomAt)
+  useLayoutEffect(() => { camRef.current = cam; zoomRef.current = zoomAt })
+
+  // the wheel zooms the map (the canvas leaves an event the map took)
+  useEffect(() => {
+    if (!viewEl || !active || printing) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const dy = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaMode === 2 ? event.deltaY * 400 : event.deltaY
+      zoomRef.current(-dy * (event.ctrlKey ? 0.01 : 0.0025), localPoint(viewEl, event.clientX, event.clientY))
+    }
+    viewEl.addEventListener('wheel', onWheel, { passive: false })
+    return () => viewEl.removeEventListener('wheel', onWheel)
+  }, [viewEl, active, printing])
+
+  // ---- writes
+  const write = (sourceId: string, label: string, operations: SdkJson[], extra: { overlay?: Record<string, Record<string, Json | undefined>>; created?: Record<string, Record<string, Json>>; removed?: string[] } = {}) =>
+    submitData(store, sets.get(sourceId) ?? null, { editId: `map:${sourceId}:${nextEdit()}`, label, operations: operations as unknown as Operation[], ...extra })
+  const locate = (p: Place, at: LatLon) => {
+    if (!writable(p.sourceId)) { store.notify('info', noWrite); return }
+    const lat = round6(at.lat), lon = round6(at.lon)
+    void write(p.sourceId, t('aiworkspace.map.locateOne', { title: placeTitle(t, p) }), setValuesOps(p.sourceId, p.row as never, { lat, lon }), { overlay: { [p.id]: { lat, lon } } })
+    setSelected(p.key)
+  }
+  const addPlace = (title: string, at: LatLon) => {
+    if (!mainSource || !canAdd) { store.notify('info', noWrite); return }
+    const group = filter !== null && filter !== '' ? groups.find((g) => g.key === filter) : undefined
+    const values: Record<string, Json> = { title, lat: round6(at.lat), lon: round6(at.lon) }
+    if (group) {
+      if (group.day !== null) values.day = group.day
+      else if (group.date) values.date = group.date
+      const last = group.places.map((p) => p.order).filter((o): o is string => o !== null).reduce<string | null>((m, o) => (m === null || o > m ? o : m), null)
+      values.order = orderKeyBetween(last, null)
+    }
+    const record_id = newRecordId('p')
+    void write(mainSource, t('aiworkspace.map.addOne', { title }), [{ op: 'table.insert_records', source_id: mainSource, records: [{ record_id, values: values as SdkJson }] }], { created: { [record_id]: values } })
+    setSelected(`${mainSource}/${record_id}`)
+  }
+  const remove = (p: Place) => {
+    if (!writable(p.sourceId)) { store.notify('info', noWrite); return }
+    void write(p.sourceId, t('aiworkspace.map.deleteOne', { title: placeTitle(t, p) }), [{ op: 'table.delete_records', source_id: p.sourceId, records: [{ record_id: p.id, expect: { rev: p.row.rev } }] }], { removed: [p.id] })
+    setSelected(null)
+  }
+  const chooseTables = async () => {
+    setPopover(null)
+    const result = await bindControl(store, containerId, 'rebind', bindDialogs, t('aiworkspace.datactl.source.bindLabel', { name: container?.title ?? t('aiworkspace.map.title') }))
+    if (result !== 'done' && result !== 'cancelled') store.notify('error', t('aiworkspace.datactl.rejected', { reason: result }))
+  }
+
+  // ---- showing a place and the day's route
+  const openDetail = (p: Place, el?: Element | null) => {
+    setSelected(p.key)
+    const rect = (el as HTMLElement | null | undefined)?.getBoundingClientRect()
+    setPopover({ kind: 'detail', key: p.key, anchor: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : anchorOf(viewEl ?? rootRef.current) })
+  }
+  const legsOf = (g: DayGroup<Place>) => navigationLegs(g.places.map(stopOf), { platform, mode: travelMode })
+  const legLabel = (g: DayGroup<Place>, leg: { from: number | null; to: number }, i: number) => {
+    const to = placeTitle(t, g.places[leg.to])
+    return leg.from === null ? t('aiworkspace.map.legFromHere', { n: i + 1, to }) : t('aiworkspace.map.leg', { n: i + 1, from: placeTitle(t, g.places[leg.from]), to })
+  }
+
+  // ---- the press: a tap opens a pin or places a point, a drag pans, two fingers pinch
+  const pointers = useRef(new Map<number, Point>())
+  const gesture = useRef<Gesture | null>(null)
+  const lastTap = useRef<{ at: number; p: Point } | null>(null)
+  const twoOf = () => { const [a, b] = [...pointers.current.values()]; return { dist: Math.hypot(b.x - a.x, b.y - a.y) || 1, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } } }
+  const onTap = (g: Extract<Gesture, { kind: 'press' }>) => {
+    const p = g.hit ? byKey.get(g.hit.item) : undefined
+    if (p) { openDetail(p, viewEl?.querySelector(`[data-item="${CSS.escape(p.key)}"][data-node="pin"]`)); lastTap.current = null; return }
+    if (picking) {
+      const at = pointAt(cam, viewSize, g.start.x, g.start.y)
+      if (picking.kind === 'locate') { const target = byKey.get(picking.key); if (target) locate(target, at) }
+      else setPopover({ kind: 'new', at, anchor: anchorOf(viewEl, { x: g.start.x, y: g.start.y, w: 0, h: 0 }) })
+      setPicking(null)
+      return
+    }
+    const now = Date.now()
+    const last = lastTap.current
+    if (last && now - last.at < DOUBLE_TAP_MS && Math.hypot(last.p.x - g.start.x, last.p.y - g.start.y) < 24) { lastTap.current = null; zoomAt(1, g.start); return }
+    lastTap.current = { at: now, p: g.start }
+    setSelected(null)
+  }
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!active || !viewEl) return
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    if ((event.target as Element).closest('button, a, input, .aiws-map-credit')) return
+    rootRef.current?.focus({ preventScroll: true })
+    try { viewEl.setPointerCapture(event.pointerId) } catch { /* the pointer may be gone */ }
+    const p = localPoint(viewEl, event.clientX, event.clientY)
+    pointers.current.set(event.pointerId, p)
+    if (pointers.current.size === 1) {
+      const hit = projectedAt(event.target, viewEl)
+      gesture.current = { kind: 'press', start: p, cam: camRef.current, hit: hit ? { item: hit.item } : null, touch: event.pointerType !== 'mouse', panning: false }
+    } else if (pointers.current.size === 2) {
+      gesture.current = { kind: 'pinch', ...twoOf(), cam: camRef.current }
+      setPanning(true)
+    }
+  }
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!viewEl || !pointers.current.has(event.pointerId)) return
+    const p = localPoint(viewEl, event.clientX, event.clientY)
+    pointers.current.set(event.pointerId, p)
+    const g = gesture.current
+    if (!g) return
+    if (g.kind === 'press') {
+      if (!g.panning) {
+        if (Math.hypot(p.x - g.start.x, p.y - g.start.y) < (g.touch ? TOUCH_SLOP : MOUSE_SLOP)) return
+        g.panning = true
+        setPanning(true)
+      }
+      moveTo(panCamera(g.cam, p.x - g.start.x, p.y - g.start.y))
+    } else if (pointers.current.size >= 2) {
+      const now = twoOf()
+      const zoomed = zoomCamera(g.cam, viewSize, Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, g.cam.zoom + Math.log2(now.dist / g.dist))), g.mid)
+      moveTo(panCamera(zoomed, now.mid.x - g.mid.x, now.mid.y - g.mid.y))
+    }
+  }
+  const onPointerEnd = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    if (!pointers.current.delete(event.pointerId)) return
+    const g = gesture.current
+    if (g?.kind === 'press' && !g.panning && !cancelled) onTap(g)
+    if (g?.kind === 'pinch' && pointers.current.size === 1) {
+      // the finger left on the map goes on panning from here
+      const [rest] = [...pointers.current.values()]
+      gesture.current = { kind: 'press', start: rest, cam: camRef.current, hit: null, touch: true, panning: true }
+      return
+    }
+    if (pointers.current.size === 0) { gesture.current = null; setPanning(false) }
+  }
+
+  // ---- keys (while the control is selected, or its body focused)
+  const onKey = (event: KeyboardEvent): boolean => {
+    if (popover) return false
+    if (event.metaKey || event.ctrlKey || event.altKey) return false
+    if (event.key === 'Escape' && picking) { setPicking(null); return true }
+    if (event.key === '+' || event.key === '=') { zoomAt(1); return true }
+    if (event.key === '-' || event.key === '_') { zoomAt(-1); return true }
+    const step = 80
+    if (event.key === 'ArrowLeft') { moveTo(panCamera(cam, step, 0)); return true }
+    if (event.key === 'ArrowRight') { moveTo(panCamera(cam, -step, 0)); return true }
+    if (event.key === 'ArrowUp') { moveTo(panCamera(cam, 0, step)); return true }
+    if (event.key === 'ArrowDown') { moveTo(panCamera(cam, 0, -step)); return true }
+    const p = selected ? byKey.get(selected) : undefined
+    if (event.key === 'Enter' && p) { openDetail(p, viewEl?.querySelector(`[data-item="${CSS.escape(p.key)}"][data-node="pin"]`)); return true }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && p) { remove(p); return true }
+    if (event.key === 'Escape' && selected) { setSelected(null); return true }
+    return false
+  }
+  const keyRef = useRef<(event: KeyboardEvent) => boolean>(() => false)
+  useEffect(() => { keyRef.current = onKey })
+  useEffect(() => registerControlKeys(containerId, (event) => keyRef.current(event)), [containerId])
+
+  // a link to a place (G12): show its day, centre it, open its details
+  useRecordFocus(containerId, (focus) => {
+    const p = places.find((x) => x.id === focus.record)
+    if (!p) return
+    const group = placing.get(p.key)?.group ?? ''
+    if (filter !== null && filter !== group) ctl.set({ day: 'all' })
+    if (p.lat !== null && p.lon !== null) setMoved({ filter: filter !== null && filter !== group ? '*' : filterKey, cam: { lat: p.lat, lon: p.lon, zoom: Math.max(cam.zoom, 15) } })
+    setSelected(p.key)
+    setPendingDetail(p.key)
+  })
+  useEffect(() => {
+    if (!pendingDetail) return
+    const p = byKey.get(pendingDetail)
+    if (!p) return
+    const timer = window.setTimeout(() => {
+      setPendingDetail(null)
+      openDetail(p, viewEl?.querySelector(`[data-item="${CSS.escape(p.key)}"][data-node="pin"]`))
+    }, 60)
+    return () => window.clearTimeout(timer)
+  })
+
+  // the view menu (UI 框架 PRD §10.1): the Block's ⋯, its toolbar's "more", the phone's context window, the page's bar
+  const viewItems: (MenuItem | 'separator')[] = [
+    { id: 'lines', label: t('aiworkspace.map.lines'), checked: view.lines !== false, icon: <Spline size={14} />, run: () => ctl.set({ lines: view.lines === false }) },
+    ...(canBind ? ['separator', { id: 'tables', label: t('aiworkspace.map.chooseTables'), icon: <Table2 size={14} />, run: () => void chooseTables() }] as (MenuItem | 'separator')[] : []),
+    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(containerId) } as MenuItem] : []),
+    'separator',
+    { id: 'set-default', label: t('aiworkspace.datactl.setDefault'), disabled: ctl.setDefault ? false : ctl.canChange ? t('aiworkspace.datactl.alreadyDefault') : t('aiworkspace.datactl.noUpdate'), run: () => ctl.setDefault?.() },
+    { id: 'reset', label: t('aiworkspace.datactl.resetView'), icon: <Undo2 size={14} />, disabled: Object.keys(ctl.personal).length ? false : t('aiworkspace.datactl.alreadyDefault'), run: () => ctl.reset() },
+  ]
+
+  if (!container) return null
+  if (!sourceIds.length) return <div className="aiws-dc aiws-map"><UnboundSource containerId={containerId} /></div>
+  const errors = sourceIds.map((id) => snapshots.get(id)?.error).filter(Boolean)
+  const loading = sourceIds.some((id) => snapshots.get(id)?.loading)
+
+  const header = (
+    <div className="aiws-dc-head" data-testid={`aiws-map-head-${containerId}`}>
+      {host !== 'flow' && <span className="aiws-dc-title">{container.title || t('aiworkspace.map.title')}</span>}
+      {groups.length > 0 && !printing && (
+        <div className="aiws-map-days" role="radiogroup" aria-label={t('aiworkspace.map.days')} data-testid={`aiws-map-days-${containerId}`}>
+          <button type="button" role="radio" aria-checked={filter === null} className={`aiws-map-day${filter === null ? ' is-on' : ''}`} {...controlInputProps(active)} data-testid="aiws-map-day-all"
+            onClick={() => ctl.set({ day: 'all' })}>{t('aiworkspace.map.allDays')}</button>
+          {groups.map((g) => (
+            <button key={g.key || 'none'} type="button" role="radio" aria-checked={filter === g.key} className={`aiws-map-day${filter === g.key ? ' is-on' : ''}`} {...controlInputProps(active)}
+              data-testid={`aiws-map-day-${g.key ? g.key.replace(':', '-') : 'none'}`} title={g.day !== null && g.date ? dateFmt.format(new Date(`${g.date}T00:00:00Z`)) : undefined}
+              onClick={() => ctl.set({ day: dayValue(g) })}>
+              <span className="aiws-map-dot" style={{ background: colors.get(g.key) }} />{groupLabel(t, g, dateFmt)}
+            </button>
+          ))}
+        </div>
+      )}
+      {(groups.length === 0 || printing) && <span className="aiws-dc-spacer" />}
+      {canAdd && !printing && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.map.addPlace')} title={t('aiworkspace.map.addPlace')} data-testid={`aiws-map-add-${containerId}`}
+        onClick={() => { setPopover(null); setPicking(picking?.kind === 'new' ? null : { kind: 'new' }) }}><Plus size={16} aria-hidden="true" /></button>}
+      {host === 'canvas' && !printing && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.blockui.menu')} title={t('aiworkspace.blockui.menu')} data-testid={`aiws-map-menu-${containerId}`}
+        onClick={(e) => openBlockMenu(containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>}
+    </div>
+  )
+
+  // a printed page: the places by day (there are no tiles to print)
+  if (printing) {
+    return (
+      <div className="aiws-dc aiws-map is-print" data-testid={`aiws-map-${containerId}`}>
+        {header}
+        <div className="aiws-map-print aiws-map-list">
+          {groups.map((g) => (
+            <div key={g.key || 'none'}>
+              <div className="aiws-map-list-head">{groupLabel(t, g, dateFmt)}</div>
+              <PlaceRows places={g.places} colorOf={colorOf} numberOf={numberOf} />
+            </div>
+          ))}
+          {groups.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.map.noPlaces')}</div>}
+        </div>
+      </div>
+    )
+  }
+
+  // ---- what is drawn
+  const tiles = visibleTiles(cam, viewSize)
+  const pinNodes: ProjectedNode[] = []
+  const pins = [...shownLocated].sort((a, b) => (b.lat ?? 0) - (a.lat ?? 0))
+  for (const p of pins) {
+    const s = screenPoint(cam, viewSize, p.lat!, p.lon!)
+    if (s.x < -PIN_SIZE.w || s.x > viewSize.w + PIN_SIZE.w || s.y < -8 || s.y > viewSize.h + PIN_SIZE.h) continue
+    const rect = { x: s.x - PIN_SIZE.w / 2, y: s.y - PIN_SIZE.h, w: PIN_SIZE.w, h: PIN_SIZE.h }
+    pinNodes.push(...instantiate(containerId, PIN_TEMPLATE, { key: p.key, scope: { item: { number: numberOf(p), color: colorOf(p), stroke: selected === p.key ? 'text' : '#ffffff' } } }, rect))
+  }
+  const routes = view.lines === false ? [] : shownGroups.filter((g) => g.key !== '').map((g) => ({
+    key: g.key, color: colors.get(g.key) ?? UNPLANNED_COLOR,
+    points: g.places.filter((p) => p.lat !== null && p.lon !== null).map((p) => screenPoint(cam, viewSize, p.lat!, p.lon!)),
+  })).filter((r) => r.points.length > 1)
+  const dayShown = filter !== null ? shownGroups[0] : undefined
+  const dayLegs = dayShown ? legsOf(dayShown) : []
+  const pickingTitle = picking?.kind === 'locate' ? placeTitle(t, byKey.get(picking.key) ?? { title: '' } as Place) : ''
+  const detail = popover && (popover.kind === 'detail' || popover.kind === 'edit') ? byKey.get(popover.key) : undefined
+  const legsGroup = popover?.kind === 'legs' ? groups.find((g) => g.key === popover.group) : undefined
+  const attribution = ownTiles && typeof config.tile_attribution === 'string' && config.tile_attribution.trim() ? config.tile_attribution.trim().slice(0, 256) : null
+
+  return (
+    <div ref={rootRef} className={`aiws-dc aiws-map${active ? ' is-active' : ''}${phone ? ' is-phone' : ''}`} data-testid={`aiws-map-${containerId}`} data-host={host}
+      data-role={active ? 'editor' : undefined} tabIndex={active ? 0 : -1} data-zoom={cam.zoom.toFixed(2)} data-center={`${cam.lat.toFixed(5)},${cam.lon.toFixed(5)}`}
+      onKeyDown={(event) => { if (event.target === rootRef.current && keyRef.current(event.nativeEvent)) { event.preventDefault(); event.stopPropagation() } }}>
+      {header}
+      {errors.length > 0 && <div className="aiws-dc-note aiws-error" role="alert">{t('aiworkspace.datactl.readFailed', { error: errors[0]! })}</div>}
+      <div ref={setViewEl} className={`aiws-map-view${panning ? ' is-panning' : ''}${picking ? ' is-picking' : ''}`} data-testid={`aiws-map-view-${containerId}`}
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => onPointerEnd(e, false)} onPointerCancel={(e) => onPointerEnd(e, true)}>
+        <div className="aiws-map-tiles" aria-hidden="true">
+          {tiles.map((tile) => (
+            <img key={tile.key} src={tileUrl(template, tile.z, tile.x, tile.y)} alt="" draggable={false} decoding="async" referrerPolicy="strict-origin-when-cross-origin"
+              style={{ left: tile.left, top: tile.top, width: tile.size, height: tile.size }} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
+          ))}
+        </div>
+        {routes.length > 0 && (
+          <svg className="aiws-map-routes" aria-hidden="true" data-testid={`aiws-map-routes-${containerId}`}>
+            {routes.map((r) => {
+              const points = r.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+              return (
+                <g key={r.key} data-route={r.key}>
+                  <polyline points={points} style={{ stroke: '#ffffff', strokeWidth: 6, opacity: 0.85 }} />
+                  <polyline points={points} style={{ stroke: r.color, strokeWidth: 3 }} />
+                </g>
+              )
+            })}
+          </svg>
+        )}
+        {pinNodes.map((n) => <ProjectedView key={n.id} node={n} className={selected === n.item ? 'is-selected' : undefined} />)}
+        {!loading && shownLocated.length === 0 && !picking && (
+          <div className="aiws-map-empty" data-testid={`aiws-map-empty-${containerId}`}>{places.length === 0 ? t('aiworkspace.map.noPlaces') : t('aiworkspace.map.noLocations')}</div>
+        )}
+        {picking && (
+          <div className="aiws-map-banner" role="status" data-testid={`aiws-map-picking-${containerId}`}>
+            <Locate size={14} aria-hidden="true" />
+            <span>{picking.kind === 'new' ? t('aiworkspace.map.pickNew') : t('aiworkspace.map.pickLocate', { title: pickingTitle })}</span>
+            <button type="button" onClick={() => setPicking(null)}>{t('aiworkspace.common.cancel')}</button>
+          </div>
+        )}
+        <div className="aiws-map-tools">
+          <div className="aiws-map-zoom">
+            <button type="button" className="aiws-map-btn" {...controlInputProps(active)} aria-label={t('aiworkspace.map.zoomIn')} title={`${t('aiworkspace.map.zoomIn')} (+)`} data-testid={`aiws-map-zoomin-${containerId}`}
+              onClick={() => zoomAt(1)}><Plus size={16} aria-hidden="true" /></button>
+            <button type="button" className="aiws-map-btn" {...controlInputProps(active)} aria-label={t('aiworkspace.map.zoomOut')} title={`${t('aiworkspace.map.zoomOut')} (−)`} data-testid={`aiws-map-zoomout-${containerId}`}
+              onClick={() => zoomAt(-1)}><Minus size={16} aria-hidden="true" /></button>
+          </div>
+          <button type="button" className="aiws-map-btn is-alone" {...controlInputProps(active)} aria-label={t('aiworkspace.map.fit')} title={t('aiworkspace.map.fit')} data-testid={`aiws-map-fit-${containerId}`}
+            onClick={fit}><Expand size={15} aria-hidden="true" /></button>
+        </div>
+        {dayShown && dayLegs.length === 1 && (
+          <a className="aiws-map-go" href={dayLegs[0].url} target="_blank" rel="noopener" data-testid={`aiws-map-navigate-day-${containerId}`}>
+            <Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateDay')}
+          </a>
+        )}
+        {dayShown && dayLegs.length > 1 && (
+          <button type="button" className="aiws-map-go" {...controlInputProps(active)} data-testid={`aiws-map-navigate-day-${containerId}`}
+            onClick={(e) => setPopover({ kind: 'legs', group: dayShown.key, anchor: anchorOf(e.currentTarget) })}>
+            <Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateDay')}
+          </button>
+        )}
+        <div className="aiws-map-credit" data-testid={`aiws-map-credit-${containerId}`} title={t('aiworkspace.map.attributionTitle')}>
+          {attribution && <>{attribution} · </>}
+          <a href={OSM_COPYRIGHT_URL} target="_blank" rel="noopener noreferrer">{OSM_ATTRIBUTION}</a>
+        </div>
+      </div>
+      {unlocated.length > 0 && (
+        <button type="button" className="aiws-map-unlocated" {...controlInputProps(active)} data-testid={`aiws-map-unlocated-${containerId}`}
+          onClick={(e) => setPopover({ kind: 'unlocated', anchor: anchorOf(e.currentTarget) })}>
+          <MapPin size={13} aria-hidden="true" />{t('aiworkspace.map.unlocated', { n: unlocated.length })}
+        </button>
+      )}
+
+      {popover?.kind === 'detail' && detail && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.detail')} testId={`aiws-map-popover-${containerId}`}>
+          <PlaceDetail place={detail} color={colorOf(detail)} number={numberOf(detail)} fields={snapshots.get(detail.sourceId)?.fields} dateFmt={dateFmt}
+            canWrite={writable(detail.sourceId)} noWrite={noWrite} navigateUrl={navigateHere(stopOf(detail), { mode: travelMode })}
+            onEdit={() => setPopover({ kind: 'edit', key: detail.key, anchor: popover.anchor })}
+            onLocate={() => { setPopover(null); setPicking({ kind: 'locate', key: detail.key }) }}
+            onDelete={() => { setPopover(null); remove(detail) }}
+            onCopyLink={() => copyRecordLink(store, containerId, detail.id, null, t('aiworkspace.datactl.linkCopied'))}
+            onAnnotate={ui.annotate ? () => { setPopover(null); ui.annotate?.(recordAnchor(detail.sourceId, detail.id, placeTitle(t, detail))) } : null} />
+        </ControlPanel>
+      )}
+      {popover?.kind === 'edit' && detail && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.editPlace')} width={380} testId={`aiws-map-popover-${containerId}`}>
+          <PlaceEdit place={detail} fields={snapshots.get(detail.sourceId)?.fields ?? []} canWrite={writable(detail.sourceId)} noWrite={noWrite} />
+        </ControlPanel>
+      )}
+      {popover?.kind === 'new' && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.newPlace')} width={300} testId={`aiws-map-popover-${containerId}`}>
+          <NewPlace onAdd={(title) => { addPlace(title, popover.at); setPopover(null) }} />
+        </ControlPanel>
+      )}
+      {popover?.kind === 'legs' && legsGroup && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.legsTitle')} width={320} testId={`aiws-map-popover-${containerId}`}>
+          <div className="aiws-map-list" data-testid="aiws-map-legs">
+            <div className="aiws-map-list-note">{t('aiworkspace.map.legsNote', { max: navigationProvider().maxWaypoints(platform) })}</div>
+            {legsOf(legsGroup).map((leg, i) => (
+              <a key={leg.url} className="aiws-map-leg" href={leg.url} target="_blank" rel="noopener" data-testid={`aiws-map-leg-${i}`}>{legLabel(legsGroup, leg, i)}</a>
+            ))}
+          </div>
+        </ControlPanel>
+      )}
+      {popover?.kind === 'unlocated' && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.unlocatedTitle')} width={340} testId={`aiws-map-popover-${containerId}`}>
+          <div className="aiws-map-list" data-testid="aiws-map-unlocated-list">
+            <PlaceRows places={unlocated} colorOf={colorOf} numberOf={numberOf} canLocate={(p) => writable(p.sourceId)}
+              onOpen={(p, el) => openDetail(p, el)} onLocate={(p) => { setPopover(null); setPicking({ kind: 'locate', key: p.key }) }} />
+          </div>
+        </ControlPanel>
+      )}
+      <PublishActions containerId={containerId} items={viewItems} />
+    </div>
+  )
+}
+
+/** A new place's name (its location is the point tapped). */
+function NewPlace({ onAdd }: { onAdd: (title: string) => void }) {
+  const { t } = useAiwsText()
+  const [title, setTitle] = useState('')
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (title.trim()) onAdd(title.trim())
+  }
+  return (
+    <form className="aiws-map-new" onSubmit={submit}>
+      <input autoFocus value={title} placeholder={t('aiworkspace.map.namePlaceholder')} aria-label={t('aiworkspace.map.namePlaceholder')} data-testid="aiws-map-new-title" onChange={(e) => setTitle(e.target.value)} />
+      <div className="aiws-ctl-form-actions">
+        <button type="submit" className="aiws-primary" disabled={!title.trim()} data-testid="aiws-map-new-add">{t('aiworkspace.map.add')}</button>
+      </div>
+    </form>
+  )
+}

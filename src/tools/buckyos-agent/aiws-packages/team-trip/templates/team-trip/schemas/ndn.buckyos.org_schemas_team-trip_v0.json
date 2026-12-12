@@ -1,0 +1,78 @@
+{
+  "$id": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A trip a group of people take together: where, when, who goes, what the others should know about each of them (diet, mobility) and where they stay. Instances are named objects of type team-trip: { schema: <this URL>, data }.",
+  "properties": {
+    "dates": {
+      "$ref": "https://ndn.buckyos.org/schemas/date-range/v0.json",
+      "title": "Dates"
+    },
+    "destination": {
+      "$ref": "https://ndn.buckyos.org/schemas/place/v0.json",
+      "title": "Destination"
+    },
+    "lodging": {
+      "items": {
+        "$ref": "https://ndn.buckyos.org/schemas/place/v0.json"
+      },
+      "maxItems": 64,
+      "title": "Where we stay",
+      "type": "array"
+    },
+    "members": {
+      "items": {
+        "$ref": "https://ndn.buckyos.org/schemas/party/v0.json"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Who goes",
+      "type": "array"
+    },
+    "notes": {
+      "description": "What the others should know about a member: a diet, getting around, anything else",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "diet",
+              "mobility",
+              "other"
+            ],
+            "title": "About"
+          },
+          "member": {
+            "description": "the name of the member it is about",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Who",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Tip",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member",
+          "text"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "title": "Team tips",
+      "type": "array"
+    }
+  },
+  "required": [
+    "destination",
+    "dates",
+    "members"
+  ],
+  "title": "Team trip",
+  "type": "object",
+  "x-buckyos:obj-type": "team-trip"
+}

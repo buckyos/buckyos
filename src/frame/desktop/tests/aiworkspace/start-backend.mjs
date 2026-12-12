@@ -33,7 +33,10 @@ if (!nfsBinary) {
 }
 const ndmBase = `http://127.0.0.1:${process.env.AIWS_E2E_NDM_PORT}`
 const store = join(root, 'named-store')
-const exported = join(root, 'files')
+// the Zone's files: `/home/<user>/…` of NFSP is `<zone>/home/<user>/…`, which aiworkspace reads as its `--zone-root` (a
+// mounted directory, a Zone Source)
+const zone = process.env.AIWS_E2E_ZONE ?? join(root, 'zone')
+const exported = join(zone, 'home')
 mkdirSync(exported, { recursive: true })
 const storeConfig = join(root, 'named-store.json')
 writeFileSync(storeConfig, JSON.stringify({ stores: [{ path: store }] }))
@@ -84,7 +87,7 @@ const publicBase = process.env.AIWS_E2E_PUBLIC_BASE ? ['--public-base', process.
 // The suite builds its production print renderer while this service starts. It is read when a print package is requested.
 const webDir = process.env.AIWS_E2E_WEB ?? resolve(here, '../../dist')
 const web = ['--web', webDir]
-const child = spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
+const child = spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
 
 let stopping = false
 const stop = () => {
@@ -93,7 +96,7 @@ const stop = () => {
   child.kill('SIGKILL')
   nfs.kill('SIGKILL')
   llm.close()
-  try { rmSync(root, { recursive: true, force: true }) } catch { /* best effort */ }
+  try { rmSync(root, { recursive: true, force: true }); rmSync(zone, { recursive: true, force: true }) } catch { /* best effort */ }
 }
 child.on('exit', (code) => { stop(); process.exit(stopping ? 0 : code ?? 1) })
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { stop(); process.exit(0) })

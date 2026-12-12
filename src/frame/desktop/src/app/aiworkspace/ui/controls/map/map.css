@@ -1,0 +1,78 @@
+/* The map control (ui/controls/map/): the tiles, routes and pins, its buttons over the map, the OpenStreetMap credit. */
+
+.aiws-map .aiws-dc-head { gap: 6px; }
+.aiws-map-days { display: flex; gap: 4px; min-width: 0; flex: 1 1 auto; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; }
+.aiws-map-days::-webkit-scrollbar { display: none; }
+.aiws-root .aiws-map-day { display: inline-flex; align-items: center; gap: 6px; flex: none; border: 1px solid var(--cp-border); background: var(--cp-surface-opaque, var(--cp-surface));
+  color: var(--cp-text); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; min-height: 26px; white-space: nowrap; }
+.aiws-root .aiws-map-day.is-on { background: var(--cp-text); border-color: var(--cp-text); color: var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-map-dot { width: 8px; height: 8px; border-radius: 4px; flex: none; }
+
+.aiws-map-view { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; overflow: clip; background: #e8e4dc; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.aiws-dc:not(.is-active) .aiws-map-view { cursor: default; }
+.aiws-map-view.is-panning { cursor: grabbing; }
+.aiws-map-view.is-picking { cursor: crosshair; }
+.aiws-map-tiles { position: absolute; inset: 0; pointer-events: none; }
+.aiws-map-tiles > img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; image-rendering: auto; }
+.aiws-map-routes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.aiws-map-routes polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.aiws-map-view .aiws-proj { filter: drop-shadow(0 1px 2px rgb(0 0 0 / 35%)); }
+.aiws-dc.is-active .aiws-map-view .aiws-proj[data-proj-role='body'] { cursor: pointer; }
+.aiws-map-view .aiws-proj.is-selected { z-index: 3; }
+
+.aiws-map-tools { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+.aiws-map-zoom { display: flex; flex-direction: column; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
+.aiws-root .aiws-map-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: none; background: var(--cp-surface-opaque, var(--cp-surface));
+  color: var(--cp-text); cursor: pointer; padding: 0; }
+.aiws-root .aiws-map-btn:hover:not(:disabled) { background: var(--cp-surface-2); }
+.aiws-map-zoom > .aiws-map-btn + .aiws-map-btn { border-top: 1px solid var(--cp-border); }
+.aiws-root .aiws-map-btn.is-alone { border-radius: 8px; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
+.aiws-dc.is-phone .aiws-map-btn { width: 40px; height: 40px; }
+
+.aiws-root .aiws-map-go { position: absolute; left: 10px; bottom: 26px; z-index: 4; display: inline-flex; align-items: center; gap: 6px; border: none; border-radius: 999px; padding: 8px 14px;
+  background: var(--aiws-primary-bg, var(--cp-accent)); color: var(--aiws-on-primary, #fff); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 25%); }
+.aiws-dc.is-phone .aiws-map-go { padding: 10px 16px; font-size: 14px; }
+
+/* the credit OpenStreetMap asks for: always shown, bottom right, never covered */
+.aiws-map-credit { position: absolute; right: 0; bottom: 0; z-index: 5; max-width: 100%; padding: 1px 6px; font-size: 11px; line-height: 16px; color: #333;
+  background: rgb(255 255 255 / 80%); border-top-left-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aiws-map-credit a { color: #0b57d0; text-decoration: none; }
+.aiws-map-credit a:hover { text-decoration: underline; }
+
+.aiws-map-banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 4; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 80px);
+  padding: 6px 6px 6px 12px; border-radius: 999px; background: var(--cp-text); color: var(--cp-surface-opaque, var(--cp-surface)); font-size: 13px; box-shadow: 0 2px 6px rgb(0 0 0 / 25%); }
+.aiws-map-banner > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-root .aiws-map-banner > button { border: none; background: rgb(255 255 255 / 16%); color: inherit; border-radius: 999px; padding: 3px 10px; font: inherit; cursor: pointer; flex: none; }
+.aiws-map-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3; padding: 8px 14px; border-radius: 8px; background: rgb(255 255 255 / 88%);
+  color: #333; font-size: 13px; pointer-events: none; text-align: center; }
+
+.aiws-root .aiws-map-unlocated { flex: none; display: flex; align-items: center; gap: 6px; border: none; border-top: 1px solid var(--cp-border); background: none; color: var(--cp-muted);
+  font: inherit; font-size: 12px; padding: 6px 12px; cursor: pointer; text-align: left; }
+.aiws-root .aiws-map-unlocated:hover:not(:disabled) { color: var(--cp-text); }
+
+.aiws-map-detail { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.aiws-map-detail-title { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.aiws-map-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--cp-muted); }
+.aiws-map-detail-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.aiws-map-detail-row > svg { flex: none; margin-top: 2px; color: var(--cp-muted); }
+.aiws-map-detail-note { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.aiws-root .aiws-map-detail .aiws-map-go { position: static; align-self: flex-start; box-shadow: none; }
+.aiws-map-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--cp-border); }
+
+.aiws-map-list { display: flex; flex-direction: column; gap: 2px; }
+.aiws-map-list-head { font-size: 12px; font-weight: 600; color: var(--cp-muted); padding: 8px 2px 2px; }
+.aiws-map-list-note { font-size: 12px; color: var(--cp-muted); padding: 0 2px 6px; }
+.aiws-map-list-item { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: 13px; }
+.aiws-map-num { flex: none; width: 20px; height: 20px; border-radius: 10px; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.aiws-map-detail-title > .aiws-map-num { width: 24px; height: 24px; border-radius: 12px; font-size: 12px; }
+.aiws-map-list-item > .aiws-map-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-root .aiws-map-list-item > button.aiws-map-name { border: none; background: none; padding: 0; font: inherit; color: var(--cp-text); text-align: left; cursor: pointer; }
+.aiws-map-list-item > .aiws-map-sub { flex: none; color: var(--cp-muted); font-size: 12px; }
+.aiws-map-leg { display: block; padding: 8px 10px; border: 1px solid var(--cp-border); border-radius: 8px; color: var(--cp-text); text-decoration: none; font-size: 13px; }
+.aiws-map-leg:hover { border-color: var(--cp-accent); }
+.aiws-map-new { display: flex; flex-direction: column; gap: 8px; }
+.aiws-map-new input { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
+
+/* a printed page (no tiles there): the places by day */
+.aiws-map-print { flex: 1 1 auto; overflow: hidden; padding: 0 12px 12px; }

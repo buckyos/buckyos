@@ -46,6 +46,7 @@ interface DefPayload {
 const BUILTIN_TITLES: Record<string, Record<string, string>> = {
   todo: { items: 'aiworkspace.datactl.binding.todoList' },
   calendar: { events: 'aiworkspace.datactl.binding.calendars', todo: 'aiworkspace.datactl.binding.todoLists' },
+  map: { places: 'aiworkspace.map.binding.places' },
 }
 
 async function declaredOf(store: WorkspaceStore, kind: string | null, defId: string | null): Promise<Declared | null> {

@@ -34,7 +34,8 @@ impl Server {
                 "tok-lim2": { "principal": "acme-c2", "restricted": true, "auth_method": "password", "contacts": ["contact:did:bns:alice#vip"] },
                 "tok-flaky": { "principal": "acme-c3", "restricted": true, "auth_method": "password", "contacts_unavailable": true },
                 "tok-ext": { "principal": "did:bns:carol", "class": "external", "auth_method": "did_federation" },
-                "tok-app": { "principal": "some-app", "class": "service" }
+                "tok-app": { "principal": "some-app", "class": "service" },
+                "tok-cp": { "principal": "ood1", "class": "service", "app_id": "control-panel" }
             },
             "sso": { "self_register_enabled": true, "did_login_enabled": false }
         });
@@ -87,6 +88,28 @@ fn krpc_denial(v: &Value) -> buckyos_api::AccessDenial {
     assert_eq!(v["code"], "access_denied", "{v}");
     assert!(v.get("result").is_none(), "{v}");
     serde_json::from_value(v["data"].clone()).unwrap()
+}
+
+#[tokio::test]
+async fn member_invitations_are_asked_for_by_the_control_panel_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path()).await;
+    let id = srv.rpc("tok-alice", "ws.create", json!({ "title": "trip" })).await["workspace_id"].as_str().unwrap().to_string();
+    for (group, member, allow) in [("companions", "did:bns:maya", json!(["read", "update"])), ("admins", "did:bns:tom", json!(["read", "manage"]))] {
+        srv.rpc("tok-alice", "acl.set_group", json!({ "workspace_id": id, "group_id": group })).await;
+        srv.rpc("tok-alice", "acl.members", json!({ "workspace_id": id, "group_id": group, "add": [member] })).await;
+        srv.rpc("tok-alice", "acl.set", json!({ "workspace_id": id, "changes": [{ "subject": format!("@{group}"), "allow": allow }] })).await;
+    }
+    for tok in ["tok-alice", "tok-app", "tok-ext"] {
+        let r = srv.rpc(tok, "share.member_invite", json!({ "workspace_id": id, "did": "did:bns:maya" })).await;
+        assert_eq!(code(&r), "PERMISSION_DENIED", "{tok}: {r}");
+    }
+    for did in ["did:bns:tom", "did:bns:nobody"] {
+        let r = srv.rpc("tok-cp", "share.member_invite", json!({ "workspace_id": id, "did": did })).await;
+        assert_eq!((r["ok"].clone(), r["reason"].clone()), (json!(false), json!("not_member")), "{did}: {r}");
+    }
+    let r = srv.rpc("tok-cp", "share.member_invite", json!({ "workspace_id": id, "did": "maya" })).await;
+    assert_eq!(code(&r), "INVALID_OPERATION", "{r}");
 }
 
 #[tokio::test]

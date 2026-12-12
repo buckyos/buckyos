@@ -48,6 +48,11 @@ pub fn is_template_id(s: &str) -> bool {
     !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// The group ids of a permission design (`{ groups: [{ group_id, … }], … }`).
+pub fn design_groups(design: &Value) -> BTreeSet<String> {
+    design["groups"].as_array().into_iter().flatten().filter_map(|g| g["group_id"].as_str()).map(str::to_string).collect()
+}
+
 /// `params { <k>: { type, title?, default? } }` of a template.
 pub fn check_params(v: &Value) -> WsResult<()> {
     let o = v.as_object().filter(|o| o.len() <= 32).ok_or_else(|| WsError::invalid_op("params: at most 32 { type, title?, default? }"))?;
@@ -79,37 +84,108 @@ fn param_value(k: &str, given: &Map<String, Value>, declared: &Map<String, Value
     given.get(k).cloned().or_else(|| declared.get(k).and_then(|d| d.get("default")).cloned()).unwrap_or(json!(""))
 }
 
+/// What a template's placeholders are filled from: `{{params.<k>}}` from the given and declared parameters,
+/// `{{data:<JSON Pointer>}}` from the data of a scene template (场景模板 schema TODO §3.4; without data it stays).
+pub struct Fill<'a> {
+    pub given: &'a Map<String, Value>,
+    pub declared: &'a Map<String, Value>,
+    pub data: Option<&'a Value>,
+}
+
+const PARAMS_OPEN: &str = "{{params.";
+const DATA_OPEN: &str = "{{data:";
+
+impl Fill<'_> {
+    /// Does `t` hold a placeholder this fill replaces?
+    pub fn holds(&self, t: &str) -> bool {
+        t.contains(PARAMS_OPEN) || (self.data.is_some() && t.contains(DATA_OPEN))
+    }
+
+    fn value(&self, open: &str, inner: &str) -> Value {
+        if open == PARAMS_OPEN {
+            return param_value(inner.trim(), self.given, self.declared);
+        }
+        self.data.and_then(|d| d.pointer(inner.trim())).cloned().unwrap_or(json!(""))
+    }
+
+    fn next<'t>(&self, t: &'t str) -> Option<(usize, &'static str)> {
+        let p = t.find(PARAMS_OPEN).map(|i| (i, PARAMS_OPEN));
+        let d = self.data.and(t.find(DATA_OPEN)).map(|i| (i, DATA_OPEN));
+        match (p, d) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// `v` with every placeholder replaced; a string that is exactly one placeholder takes the value's type.
+    pub fn apply(&self, v: &Value) -> Value {
+        match v {
+            Value::String(t) if self.holds(t) => {
+                let trimmed = t.trim();
+                for open in [PARAMS_OPEN, DATA_OPEN] {
+                    if open == DATA_OPEN && self.data.is_none() {
+                        continue;
+                    }
+                    if let Some(k) = trimmed.strip_prefix(open).and_then(|r| r.strip_suffix("}}")).filter(|k| !k.contains("}}")) {
+                        return self.value(open, k);
+                    }
+                }
+                let mut out = String::new();
+                let mut rest = t.as_str();
+                while let Some((i, open)) = self.next(rest) {
+                    out.push_str(&rest[..i]);
+                    let tail = &rest[i + open.len()..];
+                    let Some(end) = tail.find("}}") else {
+                        out.push_str(&rest[i..]);
+                        rest = "";
+                        break;
+                    };
+                    match self.value(open, &tail[..end]) {
+                        Value::String(s) => out.push_str(&s),
+                        other => out.push_str(&other.to_string()),
+                    }
+                    rest = &tail[end + 2..];
+                }
+                out.push_str(rest);
+                Value::String(out)
+            }
+            Value::Array(a) => Value::Array(a.iter().map(|x| self.apply(x)).collect()),
+            Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), self.apply(x))).collect()),
+            other => other.clone(),
+        }
+    }
+}
+
 /// `v` with every `{{params.<k>}}` replaced; a string that is exactly one placeholder takes the value's type.
 pub fn substitute(v: &Value, given: &Map<String, Value>, declared: &Map<String, Value>) -> Value {
-    match v {
-        Value::String(t) if t.contains("{{params.") => {
-            let trimmed = t.trim();
-            if let Some(k) = trimmed.strip_prefix("{{params.").and_then(|r| r.strip_suffix("}}")).filter(|k| !k.contains('}')) {
-                return param_value(k.trim(), given, declared);
-            }
-            let mut out = String::new();
-            let mut rest = t.as_str();
-            while let Some(i) = rest.find("{{params.") {
-                out.push_str(&rest[..i]);
-                let tail = &rest[i + 9..];
-                let Some(end) = tail.find("}}") else {
-                    out.push_str(&rest[i..]);
-                    rest = "";
-                    break;
-                };
-                match param_value(tail[..end].trim(), given, declared) {
-                    Value::String(s) => out.push_str(&s),
-                    other => out.push_str(&other.to_string()),
-                }
-                rest = &tail[end + 2..];
-            }
-            out.push_str(rest);
-            Value::String(out)
+    Fill { given, declared, data: None }.apply(v)
+}
+
+/// The parameters a creation hands over, against the template's `params` (场景模板 schema TODO S9): every name declared,
+/// every value of its declared type. Refused with each problem (`/<name>`, `additionalProperties` | `type`).
+pub fn check_given(declared: &Map<String, Value>, given: &Map<String, Value>) -> WsResult<()> {
+    let mut problems = Vec::new();
+    for (k, v) in given {
+        let Some(d) = declared.get(k) else {
+            problems.push(crate::scene::problem(&format!("/{k}"), "additionalProperties", &format!("the template has no parameter {k}")));
+            continue;
+        };
+        let ty = d.get("type").and_then(Value::as_str).unwrap_or("string");
+        let ok = match ty {
+            "number" => v.is_number(),
+            "boolean" => v.is_boolean(),
+            _ => v.is_string(),
+        };
+        if !ok {
+            problems.push(crate::scene::problem(&format!("/{k}"), "type", &format!("{k} is a {ty}")));
         }
-        Value::Array(a) => Value::Array(a.iter().map(|x| substitute(x, given, declared)).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), substitute(x, given, declared))).collect()),
-        other => other.clone(),
     }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = problems.iter().filter_map(|p| p["pointer"].as_str()).collect();
+    let detail = format!("params: {} (declared: {})", names.join(", "), declared.keys().cloned().collect::<Vec<_>>().join(", "));
+    Err(WsError::sub(Code::InvalidSchema, "TEMPLATE_PARAMS_INVALID", detail).with_data(json!({ "problems": problems })))
 }
 
 /// One template of a bundle, checked: its manifest item and its files by name relative to `templates/<id>/`.
@@ -139,6 +215,16 @@ impl TemplateFiles {
         Ok(Some(v["design"].clone()))
     }
 
+    /// The groups of its permission design (what a group binding may name).
+    pub fn design_groups(&self) -> WsResult<BTreeSet<String>> {
+        Ok(self.permission_design()?.map(|d| design_groups(&d)).unwrap_or_default())
+    }
+
+    /// The schema documents it carries over the system's (场景模板 schema TODO §3.1).
+    pub fn schemas(&self) -> WsResult<crate::scene::Schemas> {
+        crate::scene::Schemas::of_template(&self.files).map_err(invalid)
+    }
+
     pub fn load_into(&self, store: &crate::objects::ObjectStore) -> WsResult<()> {
         for (name, bytes) in &self.files {
             if let Some(f) = name.strip_prefix("objects/") {
@@ -161,8 +247,11 @@ pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, cont
     let mut seen = BTreeSet::new();
     for t in items {
         let o = t.as_object().ok_or_else(|| invalid("a workspace_templates entry is an object"))?;
-        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "snapshot" | "digest" | "requires" | "params" | "reset" | "meta" | "category")) {
+        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "snapshot" | "digest" | "requires" | "params" | "reset" | "meta" | "category" | "data")) {
             return Err(invalid(format!("workspace_templates: unknown key {k}")));
+        }
+        if o.contains_key("data") && (manifest_version < 7 || o.get("category").and_then(Value::as_str) != Some("workspace")) {
+            return Err(invalid(format!("template {}: data needs manifest_version 7 and category workspace", o.get("id").and_then(Value::as_str).unwrap_or("?"))));
         }
         match (o.get("category"), manifest_version >= 6) {
             (None, false) => {}
@@ -204,14 +293,20 @@ pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, cont
         if o.get("digest").and_then(Value::as_str) != Some(digest.as_str()) {
             return Err(invalid(format!("{dir}: the files do not match the template digest (tampered or incomplete)")));
         }
-        if let Some(n) = mine.keys().find(|n| *n != "snapshot.json" && *n != "permissions.json" && !n.starts_with("objects/") && !n.starts_with("chunks/")) {
-            return Err(invalid(format!("{dir}{n} is neither the snapshot, the permission design, an object nor a chunk")));
+        if let Some(n) = mine.keys().find(|n| *n != "snapshot.json" && *n != "permissions.json" && !n.starts_with("objects/") && !n.starts_with("chunks/") && !crate::scene::is_document_file(n)) {
+            return Err(invalid(format!("{dir}{n} is neither the snapshot, the permission design, a schema document, an object nor a chunk")));
         }
         let tf = TemplateFiles { item: t.clone(), files: mine };
         let root = tf.content_root()?;
         let root_file = format!("objects/{}", obj_id_to_filename(&root).ok_or_else(|| invalid(format!("template {id}: bad content root")))?);
         if !tf.files.contains_key(&root_file) {
             return Err(invalid(format!("template {id}: its content root is not among its objects")));
+        }
+        // a scene template (manifest 7): its schema and what it uses are here or the system's, final versions by ObjId,
+        // its bindings name groups of its permission design (场景模板 schema TODO S7)
+        if let Some(d) = o.get("data") {
+            let schemas = tf.schemas().map_err(|e| invalid(format!("template {id}: {}", e.detail)))?;
+            crate::scene::check_declaration(d, &schemas, &tf.design_groups()?).map_err(|e| invalid(format!("template {id}: {e}")))?;
         }
         out.push(tf);
     }
@@ -232,7 +327,7 @@ impl Workspace {
         let access = self.require_ws_any(caller)?;
         let id = spec.get("id").and_then(Value::as_str).filter(|i| is_template_id(i)).ok_or_else(|| WsError::invalid_op("template.id: [a-z0-9][a-z0-9-]{0,63}"))?;
         let title = spec.get("title").and_then(Value::as_str).filter(|t| !t.is_empty() && t.chars().count() <= 256).ok_or_else(|| WsError::invalid_op("template.title: 1…256 characters"))?;
-        if let Some(k) = spec.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "params" | "reset" | "meta" | "category")) {
+        if let Some(k) = spec.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "id" | "title" | "description" | "params" | "reset" | "meta" | "category" | "data" | "schemas")) {
             return Err(WsError::invalid_op(format!("template: unknown key {k}")));
         }
         let category = match spec.get("category") {
@@ -384,6 +479,37 @@ impl Workspace {
             }
             item["reset"] = json!({ "tables": tables });
         }
+        // a scene template (场景模板 schema TODO §3.3): its data declaration, and the schema documents it uses — the
+        // caller's (`schemas`) and the system's — carried along so the package stands on its own
+        if let Some(decl) = spec.get("data") {
+            if category != "workspace" {
+                return Err(WsError::invalid_op("template.data: only a workspace template takes data"));
+            }
+            let extra = match spec.get("schemas") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(a)) => a.clone(),
+                Some(_) => return Err(WsError::invalid_op("template.schemas: a list of schema documents")),
+            };
+            let schemas = crate::scene::Schemas::system().with(extra).map_err(|e| WsError::invalid_op(format!("template.schemas: {e}")))?;
+            let groups = rel.get("permissions.json").and_then(|b| serde_json::from_slice::<Value>(b).ok()).map(|p| design_groups(&p["design"])).unwrap_or_default();
+            crate::scene::check_declaration(decl, &schemas, &groups).map_err(|e| WsError::invalid_op(format!("template.{e}")))?;
+            for b in decl.get("bindings").and_then(Value::as_array).into_iter().flatten().filter(|b| b["to"] == "table") {
+                let tid = b["table"].as_str().unwrap_or("");
+                if !set.contains(tid) || ctx.entity(tid)?.is_none_or(|e| e.type_id != TYPE_TABLE) {
+                    return Err(WsError::invalid_op(format!("template.data.bindings: {tid} is not a table of the template")));
+                }
+            }
+            let url = decl["schema"].as_str().unwrap_or("");
+            for (u, doc) in schemas.closure(url).map_err(WsError::invalid_op)? {
+                let mut text = serde_json::to_string_pretty(&doc).map_err(|e| WsError::io(e.to_string()))?;
+                text.push('\n');
+                rel.insert(crate::scene::document_file(&u), text.into_bytes());
+            }
+            item["data"] = decl.clone();
+            item["digest"] = json!(content_digest(rel.iter().map(|(n, b)| (n.as_str(), b.as_slice()))));
+        } else if spec.get("schemas").is_some_and(|v| !v.is_null()) {
+            return Err(WsError::invalid_op("template.schemas go with template.data"));
+        }
         let files = rel.into_iter().map(|(n, b)| (format!("templates/{id}/{n}"), b)).collect();
         Ok((item, controls, files, dropped_entries))
     }
@@ -400,11 +526,16 @@ impl Workspace {
         Ok(false)
     }
 
-    /// The first Commit of a Workspace created from a template (internal): `{{params.<k>}}` replaced in titles, Block
-    /// and container `config`, record properties and table values; the rows of `reset.tables` removed.
-    pub fn template_finish(&mut self, caller: &Caller, item: &Value, given: &Map<String, Value>) -> WsResult<()> {
+    /// The first Commit of a Workspace created from a template (internal): `{{params.<k>}}` and `{{data:<pointer>}}`
+    /// replaced in titles, Block and container `config`, record properties and table values; the rows of `reset.tables`
+    /// removed; the rows of the table bindings inserted. Then the members of the group bindings join their groups
+    /// (场景模板 schema TODO §3.4). Answers what each binding did.
+    pub fn template_finish(&mut self, caller: &Caller, item: &Value, given: &Map<String, Value>, data: Option<&Value>) -> WsResult<Vec<Value>> {
         let declared = item.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+        let fill = Fill { given, declared: &declared, data };
         let reset: Vec<String> = item.get("reset").and_then(|r| r.get("tables")).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let bindings: Vec<Value> = item.get("data").and_then(|d| d.get("bindings")).and_then(Value::as_array).cloned().unwrap_or_default();
+        let bound = data.map(|d| crate::scene::bind(&bindings, d));
         let now = self.now();
         let mut ops = Vec::new();
         {
@@ -418,7 +549,7 @@ impl Workspace {
                     if !substitutable(&e.type_id, k) {
                         continue;
                     }
-                    let next = substitute(v, given, &declared);
+                    let next = fill.apply(v);
                     if &next != v {
                         keys.push(json!({ "key": k, "value": next, "expect": "any" }));
                     }
@@ -440,8 +571,8 @@ impl Workspace {
                         return Ok(true);
                     }
                     for (fid, v) in &r.values {
-                        if v.as_str().is_some_and(|t| t.contains("{{params.")) {
-                            values.push(json!({ "record_id": r.record_id, "field_id": fid, "value": substitute(v, given, &declared), "expect": "any" }));
+                        if v.as_str().is_some_and(|t| fill.holds(t)) {
+                            values.push(json!({ "record_id": r.record_id, "field_id": fid, "value": fill.apply(v), "expect": "any" }));
                         }
                     }
                     Ok(true)
@@ -453,17 +584,30 @@ impl Workspace {
                     ops.push(json!({ "op": "table.set_values", "source_id": e.entity_id, "values": values }));
                 }
             }
+            for insert in bound.iter().flat_map(|b| b.inserts.iter()) {
+                let table = insert["source_id"].as_str().unwrap_or("");
+                if ctx.entity(table)?.is_none_or(|e| !e.alive() || e.type_id != TYPE_TABLE) {
+                    return Err(WsError::invalid_op(format!("the template's data binding names {table}, which is not a table of the template")));
+                }
+                ops.push(insert.clone());
+            }
         }
-        if ops.is_empty() {
-            return Ok(());
+        if !ops.is_empty() {
+            let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch, "idempotency_key": random_id("template/"),
+                              "origin": "system", "message": "create from template", "operations": ops });
+            let r = self.commit(&req, caller, &CommitOpts { internal: true, ..Default::default() });
+            if r["status"] != json!("accepted") {
+                let detail = r["errors"][0]["detail"].as_str().map(|d| format!(": {d}")).unwrap_or_default();
+                return Err(WsError::invalid_op(format!("the template's parameters and data could not be applied{detail}")).with_data(r));
+            }
         }
-        let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch, "idempotency_key": random_id("template/"),
-                          "origin": "system", "message": "create from template", "operations": ops });
-        let r = self.commit(&req, caller, &CommitOpts { internal: true, ..Default::default() });
-        if r["status"] != json!("accepted") {
-            return Err(WsError::invalid_op("the template's parameters could not be applied").with_data(r));
+        let Some(bound) = bound else { return Ok(Vec::new()) };
+        for (group, members, _) in &bound.groups {
+            if !members.is_empty() {
+                self.acl_members(caller, group, members, &[])?;
+            }
         }
-        Ok(())
+        Ok(bound.summary)
     }
 
     /// `ext.add_from_template` (README “Workspace templates”): the template's Surfaces, in the snapshot's tree order, with
@@ -474,6 +618,7 @@ impl Workspace {
     /// it is; a missing one comes along with its source snapshot. `{{params.<k>}}` and `reset.tables` as at creation;
     /// `title` is the first Surface's. When the first Surface's id exists already nothing is written (`created: false`).
     pub fn template_add(&mut self, caller: &Caller, tf: &TemplateFiles, source: &TemplateSource, parent: &str, seed: Option<&str>, title: Option<&str>, given: &Map<String, Value>) -> WsResult<Value> {
+        check_given(tf.item.get("params").and_then(Value::as_object).unwrap_or(&Map::new()), given)?;
         let seed = match seed {
             None => random_id("seed-"),
             Some(s) if !s.is_empty() && s.len() <= 64 => s.to_string(),

@@ -41,6 +41,14 @@ export const fileBrowserFilesEn: Record<string, string> = {
   'filebrowser.transfer.actionLink': 'Add references to {{name}}',
   'filebrowser.transfer.actionUpload': 'Upload to {{name}}',
   'filebrowser.transfer.destinationChanged': 'The destination changed. Try again.',
+  // Ratings: your own 0–5 of a file (nfs-server rating.get / rating.set)
+  'filebrowser.rating.label': 'Your rating',
+  'filebrowser.rating.notRated': 'Not rated',
+  'filebrowser.rating.option': '{{count}} of 5',
+  'filebrowser.rating.clear': 'Clear',
+  'filebrowser.rating.saveFailed': 'Could not save your rating. Try again.',
+  'filebrowser.rating.loadFailed': 'Could not load your rating',
+  'filebrowser.rating.badge': 'Your rating: {{count}} of 5',
 }
 
 export const fileBrowserFilesZh: Record<string, string> = {
@@ -85,4 +93,12 @@ export const fileBrowserFilesZh: Record<string, string> = {
   'filebrowser.transfer.actionLink': '在 {{name}} 中添加引用',
   'filebrowser.transfer.actionUpload': '上传到 {{name}}',
   'filebrowser.transfer.destinationChanged': '目标位置已变化，请重试。',
+  // Ratings: your own 0–5 of a file (nfs-server rating.get / rating.set)
+  'filebrowser.rating.label': '我的评分',
+  'filebrowser.rating.notRated': '未评分',
+  'filebrowser.rating.option': '{{count}} 分（满分 5 分）',
+  'filebrowser.rating.clear': '清除',
+  'filebrowser.rating.saveFailed': '评分没有保存，请再试一次。',
+  'filebrowser.rating.loadFailed': '无法读取评分',
+  'filebrowser.rating.badge': '我的评分：{{count}} 分',
 }

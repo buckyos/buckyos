@@ -167,7 +167,7 @@
    "op": "dir.set_member",
    "class": "overwrite",
    "undo": "compensable",
-   "capability": "update",
+   "capability": "append",
    "types": [
     "buckyos.dir"
    ],
@@ -177,7 +177,7 @@
    "op": "dir.remove_member",
    "class": "overwrite",
    "undo": "compensable",
-   "capability": "update",
+   "capability": "append",
    "types": [
     "buckyos.dir"
    ],

@@ -1,0 +1,266 @@
+//! The directory control through the Workspace (目录控件 TODO §3.1–§3.5): a friend with `append` uploads through the
+//! Workspace's own route (NDM behind it, as the service), only with chunks it sent; who added a file is recorded and
+//! kept; files are read back by Range; ratings are the content's and count the current members; a directory mounted on
+//! a folder of the owner's is that folder.
+
+#[path = "common/wishkit.rs"]
+mod wishkit;
+use base64::Engine;
+use ndn_lib::NamedObject;
+use serde_json::{json, Value};
+use wishkit::*;
+
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+fn tokens() -> Value {
+    json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-carol": { "principal": "carol" } })
+}
+
+/// A FileObject of `data` as a browser import builds it: (chunk id, object id, canonical text).
+fn file_object(name: &str, data: &[u8], meta: Value) -> (String, String, String) {
+    let chunk = ndn_lib::ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(data).unwrap().to_string();
+    let mut f = ndn_lib::FileObject::new(name.to_string(), data.len() as u64, chunk.clone());
+    for (k, v) in meta.as_object().into_iter().flatten() {
+        f.meta.insert(k.clone(), v.clone());
+    }
+    let (id, text) = f.gen_obj_id();
+    (chunk, id.to_string(), text)
+}
+
+fn origin(srv: &Srv) -> String {
+    srv.base.trim_end_matches("/kapi/aiworkspace").to_string()
+}
+
+async fn ok_as(srv: &Srv, token: &str, method: &str, params: Value) -> Value {
+    let v = srv.call_as(token, method, params).await;
+    assert!(v.get("error").is_none(), "{method}: {v}");
+    v["result"].clone()
+}
+
+async fn commit_as(srv: &Srv, token: &str, ops: Value) -> Value {
+    let info = ok_as(srv, token, "ws.get_info", json!({})).await;
+    let key = format!("k-{}", aiworkspace_store::workspace::random_id(""));
+    ok_as(srv, token, "doc.commit", json!({ "protocol_version": "1.0", "epoch": info["epoch"], "idempotency_key": key, "session_id": "s1", "operations": ops })).await
+}
+
+/// The tus create of one chunk under `endpoint`: (status, Location).
+async fn tus_create(srv: &Srv, endpoint: &str, chunk: &str, len: usize) -> (u16, String) {
+    let meta = format!("logical_path {},chunk_hash {},chunk_index {}", B64.encode(chunk), B64.encode(chunk), B64.encode("0"));
+    let r = srv.http.post(format!("{endpoint}/ndm/v1/uploads")).header("tus-resumable", "1.0.0").header("upload-length", len.to_string()).header("upload-metadata", meta).send().await.unwrap();
+    let location = r.headers().get("location").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+    (r.status().as_u16(), location)
+}
+
+/// Everything a browser does for one file: begin, the chunk by tus, finalize, finish. → `asset.finish_upload`'s answer.
+async fn upload(srv: &Srv, token: &str, entity: &str, name: &str, data: &[u8], meta: Value) -> Value {
+    let begun = ok_as(srv, token, "asset.begin_upload", json!({ "entity_id": entity, "name": name, "size": data.len(), "media_type": "image/jpeg" })).await;
+    assert_eq!(begun["ok"], true, "{begun}");
+    assert_eq!(begun["mode"], "ndm");
+    let endpoint = format!("{}{}", origin(srv), begun["endpoint"].as_str().unwrap());
+    let (chunk, fid, text) = file_object(name, data, meta);
+    let (status, location) = tus_create(srv, &endpoint, &chunk, data.len()).await;
+    assert_eq!(status, 201, "tus create");
+    assert!(location.starts_with("/kapi/aiworkspace/upload/"), "{location}");
+    let r = srv.http.patch(format!("{}{location}", origin(srv))).header("tus-resumable", "1.0.0").header("upload-offset", "0").header("content-type", "application/offset+octet-stream").body(data.to_vec()).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 204, "tus patch");
+    assert_eq!(r.headers()["ndm-chunk-status"], "completed");
+    let r = srv.http.post(format!("{endpoint}/ndm/v1/import/finalize")).json(&json!({ "objects": [{ "obj_id": fid, "obj_data": text }], "roots": [fid] })).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200, "finalize: {}", r.text().await.unwrap());
+    let staged = ok_as(srv, token, "asset.finish_upload", json!({ "ticket": begun["ticket"] })).await;
+    assert_eq!(staged["object_id"], fid, "{staged}");
+    staged
+}
+
+async fn add_member(srv: &Srv, token: &str, entity: &str, name: &str, object_id: &str) {
+    let r = commit_as(srv, token, json!([{ "op": "dir.set_member", "entity_id": entity, "name": name, "member": { "kind": "file", "object_id": object_id }, "expect": { "rev": 0 } }])).await;
+    assert_eq!(r["status"], "accepted", "{r}");
+}
+
+/// alice's Workspace with the directory `photos`; bob a companion with `read / append / comment / export` on it.
+async fn trip(srv: &mut Srv, extra: Value) {
+    srv.ws = srv.rpc("ws.create", json!({ "title": "Trip" })).await["workspace_id"].as_str().unwrap().to_string();
+    let mut payload = json!({ "members": {} });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        payload[k] = v.clone();
+    }
+    srv.commit(json!([{ "op": "entity.create", "entity_id": "photos", "type_id": "buckyos.dir", "parent_id": "data", "order_key": "a", "payload": payload }])).await;
+    srv.rpc("acl.set_group", json!({ "group_id": "companions", "title": "Companions" })).await;
+    assert_eq!(srv.rpc("acl.members", json!({ "group_id": "companions", "add": ["bob"] })).await["ok"], true);
+    let r = srv.rpc("acl.set", json!({ "changes": [{ "subject": "@companions", "allow": ["read"] }, { "subject": "@companions", "resource": "photos", "allow": ["read", "append", "comment", "export"] }] })).await;
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+#[test]
+fn a_companion_uploads_through_the_workspace_and_is_recorded() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens()).await;
+        trip(&mut srv, json!({})).await;
+        let photo: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
+        let geo = json!({ "geo": { "lat": 35.0116, "lon": 135.7681 }, "captured_at": "2026-11-02T10:15:00+09:00" });
+        let staged = upload(&srv, "tok-bob", "photos", "kinkaku.jpg", &photo, geo).await;
+        let object_id = staged["object_id"].as_str().unwrap().to_string();
+        add_member(&srv, "tok-bob", "photos", "kinkaku.jpg", &object_id).await;
+
+        // who added it is the service's to say, and what the file tells comes with the listing
+        let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
+        let m = &listed["members"]["kinkaku.jpg"];
+        assert_eq!(m["added_by"], "bob", "{listed}");
+        assert_eq!(m["geo"]["lat"], 35.0116, "{listed}");
+        assert_eq!(m["captured_at"], "2026-11-02T10:15:00+09:00");
+        assert_eq!(listed["can"], json!({ "update": false, "append": true }));
+
+        // bob reads it back by Range through the asset route
+        let url = format!("{}/asset/{}/{object_id}", srv.base, srv.ws);
+        let part = srv.http.get(&url).bearer_auth("tok-bob").header("range", "bytes=1000-1999").send().await.unwrap();
+        assert_eq!(part.status().as_u16(), 206);
+        assert_eq!(part.bytes().await.unwrap().to_vec(), photo[1000..2000].to_vec());
+
+        // replacing or removing what bob added is alice's (the owner) — and bob's own; not carol's, who only reads
+        let begun = srv.call_as("tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "kinkaku.jpg", "size": 10 })).await;
+        assert_eq!(begun["result"]["ok"], true, "the uploader replaces its own: {begun}");
+        assert!(srv.call_as("tok-carol", "asset.begin_upload", json!({ "entity_id": "photos", "name": "x.jpg", "size": 10 })).await["result"]["ok"] == false);
+        let theirs = upload(&srv, "tok-alice", "photos", "ginkaku.jpg", b"silver pavilion", json!({})).await;
+        add_member(&srv, "tok-alice", "photos", "ginkaku.jpg", theirs["object_id"].as_str().unwrap()).await;
+        let r = srv.call_as("tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "ginkaku.jpg", "size": 10 })).await;
+        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
+    })
+}
+
+#[test]
+fn a_ticket_uploads_only_what_it_sent_and_only_for_its_holder() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens()).await;
+        trip(&mut srv, json!({})).await;
+        // alice's private file is in the store; bob knows its content id
+        let secret = b"alice's private photo".to_vec();
+        upload(&srv, "tok-alice", "photos", "private.jpg", &secret, json!({})).await;
+
+        let begun = ok_as(&srv, "tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "mine.jpg", "size": secret.len() })).await;
+        let endpoint = format!("{}{}", origin(&srv), begun["endpoint"].as_str().unwrap());
+        // no dedupe through the service
+        let r = srv.http.get(format!("{endpoint}/ndm/v1/objects/lookup?scope=app&quick_hash=x")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 404);
+        // NDM takes bytes, not a claim of a chunk it already has
+        let (chunk, fid, text) = file_object("mine.jpg", &secret, json!({}));
+        let (status, _) = tus_create(&srv, &endpoint, &chunk, secret.len()).await;
+        assert_eq!(status, 201, "a session to fill, not a skipped one");
+        // a FileObject of a chunk not sent with the ticket is refused
+        let r = srv.http.post(format!("{endpoint}/ndm/v1/import/finalize")).json(&json!({ "objects": [{ "obj_id": fid, "obj_data": text }], "roots": [fid] })).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 409, "{}", r.text().await.unwrap());
+        let r = srv.call_as("tok-bob", "asset.finish_upload", json!({ "ticket": begun["ticket"] })).await;
+        assert_eq!(r["result"]["ok"], false, "{r}");
+
+        // the ticket is bob's, and only as signed
+        let r = srv.call_as("tok-alice", "asset.finish_upload", json!({ "ticket": begun["ticket"] })).await;
+        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
+        let ticket = begun["ticket"].as_str().unwrap();
+        let forged = format!("{}.{}", ticket.split('.').next().unwrap(), "0".repeat(64));
+        let r = srv.http.post(format!("{}/kapi/aiworkspace/upload/{forged}/ndm/v1/uploads", origin(&srv))).header("tus-resumable", "1.0.0").header("upload-length", "5").send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403);
+        // and another ticket's sessions are not its
+        let (_, location) = tus_create(&srv, &endpoint, &chunk, secret.len()).await;
+        let other = ok_as(&srv, "tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "other.jpg", "size": 5 })).await;
+        let id = location.rsplit('/').next().unwrap();
+        let r = srv.http.head(format!("{}{}/ndm/v1/uploads/{id}", origin(&srv), other["endpoint"].as_str().unwrap())).header("tus-resumable", "1.0.0").send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 404);
+    })
+}
+
+#[test]
+fn ratings_follow_the_content_and_count_the_current_members() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens()).await;
+        trip(&mut srv, json!({})).await;
+        let staged = upload(&srv, "tok-bob", "photos", "a.jpg", b"temple at dawn", json!({})).await;
+        let object_id = staged["object_id"].as_str().unwrap().to_string();
+        add_member(&srv, "tok-bob", "photos", "a.jpg", &object_id).await;
+        let r = ok_as(&srv, "tok-bob", "asset.rate", json!({ "object_id": object_id, "value": 5 })).await;
+        assert_eq!(r["mine"], 5, "{r}");
+        assert_eq!(ok_as(&srv, "tok-bob", "asset.rate", json!({ "object_id": object_id, "value": 9 })).await["ok"], false);
+        // carol does not read the Workspace: she cannot rate in it
+        assert_eq!(srv.call_as("tok-carol", "asset.rate", json!({ "object_id": object_id, "value": 1 })).await["result"]["ok"], false);
+        // alice has not rated: she counts 3
+        let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
+        let rating = &listed["members"]["a.jpg"]["rating"];
+        assert_eq!(rating["total"], 8, "{listed}");
+        assert_eq!(rating["by"], json!({ "bob": 5 }));
+        assert_eq!(rating["mine"], Value::Null);
+        assert_eq!(listed["raters"], 2);
+        ok_as(&srv, "tok-alice", "asset.rate", json!({ "object_id": object_id, "value": 1 })).await;
+        let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert_eq!(listed["members"]["a.jpg"]["rating"]["total"], 6, "{listed}");
+        assert_eq!(listed["members"]["a.jpg"]["rating"]["mine"], 5);
+        // bob leaves the group: his rating stays with the content but no longer counts here
+        srv.rpc("acl.members", json!({ "group_id": "companions", "remove": ["bob"] })).await;
+        let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert_eq!(listed["members"]["a.jpg"]["rating"]["total"], 1, "{listed}");
+    })
+}
+
+#[test]
+fn a_mounted_directory_is_the_owners_folder() {
+    run_test(|| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let zone = dir.path().join("nfs");
+        let folder = zone.join("home/alice/Trip");
+        std::fs::create_dir_all(folder.join("day1")).unwrap();
+        std::fs::write(folder.join("day1/from-files.jpg"), b"put there in Files").unwrap();
+        std::fs::create_dir_all(zone.join("home/bob/Private")).unwrap();
+        std::fs::write(zone.join("home/bob/Private/secret.jpg"), b"bob's").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(zone.join("home/bob/Private"), folder.join("away")).unwrap();
+        let limits = aiworkspace_server::Limits { zone_root: Some(zone.clone()), ..Default::default() };
+        let mut srv = Srv::start_with_limits(dir, model(), tokens(), limits).await;
+        trip(&mut srv, json!({ "mount": "cyfs:///home/alice/Trip" })).await;
+
+        // the folder's files are the directory's members; nobody is recorded for what came through Files
+        let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert_eq!(listed["mount"], "/home/alice/Trip", "{listed}");
+        assert_eq!(listed["members"]["day1"]["kind"], "folder", "{listed}");
+        let theirs = &listed["members"]["day1/from-files.jpg"];
+        assert_eq!(theirs["kind"], "file");
+        assert!(theirs["node_id"].is_string() && theirs.get("added_by").is_none(), "{theirs}");
+        assert!(listed["members"].get("away").is_none(), "a link is not followed: {listed}");
+
+        // bob uploads into it: the file is written in alice's folder, and he is recorded
+        let data = b"bob's photo of the garden".to_vec();
+        let begun = ok_as(&srv, "tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "day1/garden.jpg", "size": data.len() })).await;
+        assert_eq!(begun["mode"], "nfs", "{begun}");
+        let url = format!("{}{}/nfs", origin(&srv), begun["endpoint"].as_str().unwrap());
+        let r = srv.http.patch(&url).header("tus-resumable", "1.0.0").header("upload-offset", "0").header("content-type", "application/offset+octet-stream").body(data.clone()).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 204);
+        let done = ok_as(&srv, "tok-bob", "asset.finish_upload", json!({ "ticket": begun["ticket"] })).await;
+        assert_eq!(done["name"], "day1/garden.jpg", "{done}");
+        assert_eq!(std::fs::read(folder.join("day1/garden.jpg")).unwrap(), data);
+        let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert_eq!(listed["members"]["day1/garden.jpg"]["added_by"], "bob", "{listed}");
+
+        // read back by Range, and rated by its path
+        let file = format!("{}/mount/{}/photos/day1/garden.jpg", srv.base, srv.ws);
+        let part = srv.http.get(&file).bearer_auth("tok-bob").header("range", "bytes=0-4").send().await.unwrap();
+        assert_eq!(part.status().as_u16(), 206);
+        assert_eq!(part.bytes().await.unwrap().to_vec(), data[0..5].to_vec());
+        assert_eq!(ok_as(&srv, "tok-bob", "asset.rate", json!({ "entity_id": "photos", "name": "day1/from-files.jpg", "value": 4 })).await["mine"], 4);
+
+        // bob moves and removes what he added, not what alice put there; nothing leaves her home
+        let r = srv.call_as("tok-bob", "dir.mount_remove", json!({ "entity_id": "photos", "name": "day1/from-files.jpg" })).await;
+        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
+        ok_as(&srv, "tok-bob", "dir.mount_move", json!({ "entity_id": "photos", "from": "day1/garden.jpg", "to": "garden.jpg" })).await;
+        let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert_eq!(listed["members"]["garden.jpg"]["added_by"], "bob", "{listed}");
+        let r = srv.http.get(format!("{}/mount/{}/photos/away/secret.jpg", srv.base, srv.ws)).bearer_auth("tok-bob").send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403, "a link out of the folder");
+        ok_as(&srv, "tok-bob", "dir.mount_remove", json!({ "entity_id": "photos", "name": "garden.jpg" })).await;
+        assert!(!folder.join("garden.jpg").exists());
+        ok_as(&srv, "tok-alice", "dir.mount_remove", json!({ "entity_id": "photos", "name": "day1/from-files.jpg" })).await;
+        assert!(!folder.join("day1/from-files.jpg").exists());
+
+        // only alice's own folders can be mounted, and the plain member operations do not touch a mounted directory
+        let r = srv.commit_raw(json!([{ "op": "entity.create", "entity_id": "theirs", "type_id": "buckyos.dir", "parent_id": "data", "order_key": "b", "payload": { "members": {}, "mount": "cyfs:///home/bob/Private" } }])).await;
+        assert_eq!(r["status"], "accepted", "the path's owner is checked on use: {r}");
+        let r = srv.rpc_raw("dir.list", json!({ "entity_id": "theirs" })).await;
+        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
+        let r = srv.commit_raw(json!([{ "op": "dir.set_member", "entity_id": "photos", "name": "x.jpg", "member": { "kind": "folder" }, "expect": { "rev": 0 } }])).await;
+        assert_ne!(r["status"], "accepted", "{r}");
+    })
+}

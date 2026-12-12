@@ -1,6 +1,6 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "buckyos.ai-workspace/reference/1.0",
+ "$id": "https://ndn.buckyos.org/schemas/aiworkspace/reference/v1.json",
  "title": "Reference object (内核架构改进 D10, D03)",
  "description": "The one shape other Workspaces, Apps and Agents keep: where (zone, workspace, entity, selector) and which version. Names, paths and URLs are projections of it (D21). `mode: live` follows the head; `mode: fixed` names a version — `{ epoch, seq }` (same Zone; readable only while a checkpoint or clone retains it, else VERSION_NOT_RETAINED) or `{ content_root, path? }` (content-addressed; valid across Zones). Internal references omit zone and workspace_id. Strong or weak is decided by where the reference lives (inside a Workspace by the reference kind catalogue; across Workspaces always weak, §5.2). Checked by core/tests/schemas.rs; normalized by core/src/value.rs canonical_reference.",
  "type": "object",

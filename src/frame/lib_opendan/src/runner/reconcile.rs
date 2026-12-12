@@ -309,11 +309,12 @@ async fn derive_next(
                 };
                 let plain = validator.accepts_text().await;
                 let checked = async {
-                    let value = llm_context::json_check::parse_reply(content)
+                    let mut value = llm_context::json_check::parse_reply(content)
                         .map_err(|e| format!("the reply is not one JSON value ({e})"))?;
                     if let llm_context::OutputSpec::Json { schema: Some(schema), .. } =
                         &snapshot.request.output
                     {
+                        llm_context::json_check::fill_absent_nulls(schema, &mut value);
                         llm_context::json_check::validate(schema, &value)?;
                     }
                     validator.validate(&value).await?;

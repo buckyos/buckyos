@@ -1,6 +1,6 @@
 use crate::{blocking, entry_admits, prepare_caller, s, AppState};
 use aiworkspace_core::{access::Cap, WsError, WsResult};
-use aiworkspace_store::entries::{parse_entry_methods, split_entry_id, ENTRY_GUEST};
+use aiworkspace_store::entries::{member_request_id, parse_entry_methods, split_entry_id, ENTRY_DID_LOGIN, ENTRY_GUEST};
 use aiworkspace_store::{Caller, CallerClass};
 use buckyos_api::{get_buckyos_api_runtime, AuthMethod};
 use serde_json::{json, Value};
@@ -52,18 +52,7 @@ pub(crate) async fn issue(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
         .1;
     let url = match url {
         Some(url) => url,
-        None => {
-            let client = get_buckyos_api_runtime()
-                .map_err(|_| WsError::io("Zone unavailable"))?
-                .get_zone_service_krpc_client("control-panel")
-                .await
-                .map_err(|_| WsError::io("Control Panel unavailable"))?;
-            let reply = client.call("resource.share.issue",json!({"request_id":id,"resource_id":id,"audience":audience,"callback_secret":secret,"return_path":path,"recipient_email":p.get("recipient_email")})).await
-                .map_err(|e| WsError::invalid_op(format!("share registration: {e}")))?;
-            let url = s(&reply, "url")?.to_owned();
-            state.with_ws(&ws_id, |ws| ws.save_share_url(local, &url))?;
-            url
-        }
+        None => register(state, &ws_id, &id, &secret, audience, &path, p.get("recipient_email")).await?.0,
     };
     let mut entry = state.with_ws(&ws_id, |ws| {
         ws.entry(local)?
@@ -72,6 +61,68 @@ pub(crate) async fn issue(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
     })?;
     entry["share_url"] = json!(url);
     Ok(json!({"ok":true,"entry":entry}))
+}
+
+/// Registers an entry with Control Panel as a system invitation: its share URL (saved on the entry) and invitation id.
+async fn register(
+    state: &Arc<AppState>,
+    ws_id: &str,
+    id: &str,
+    secret: &str,
+    audience: &Value,
+    path: &str,
+    email: Option<&Value>,
+) -> WsResult<(String, String)> {
+    let local = split_entry_id(id).ok_or_else(|| WsError::invalid_op("invalid entry"))?.1;
+    let client = get_buckyos_api_runtime()
+        .map_err(|_| WsError::io("Zone unavailable"))?
+        .get_zone_service_krpc_client("control-panel")
+        .await
+        .map_err(|_| WsError::io("Control Panel unavailable"))?;
+    let reply = client.call("resource.share.issue",json!({"request_id":id,"resource_id":id,"audience":audience,"callback_secret":secret,"return_path":path,"recipient_email":email})).await
+        .map_err(|e| WsError::invalid_op(format!("share registration: {e}")))?;
+    let url = s(&reply, "url")?.to_owned();
+    let invite = s(&reply, "invite_id")?.to_owned();
+    state.with_ws(ws_id, |ws| ws.save_share_url(local, &url))?;
+    Ok((url, invite))
+}
+
+/// `share.member_invite { workspace_id, did }` (组里的 DID 直接登录 §3; the Control Panel's service session only): the
+/// directed DID invitation through which an explicit member of a group signs in, issued in the owner's name when the
+/// member has none it can still accept. `{ok:false, reason:"not_member"}` when no group admits the DID that way.
+pub(crate) async fn member_invite(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
+    if !matches!(caller.class, CallerClass::Service) || caller.app_id.as_deref() != Some("control-panel") {
+        return Err(WsError::denied("only the Control Panel asks for a member's invitation"));
+    }
+    let ws_id = s(p, "workspace_id")?.to_owned();
+    let did = s(p, "did")?.to_owned();
+    if !did.starts_with("did:") {
+        return Err(WsError::invalid_op("did must be a DID"));
+    }
+    let (owner, group, url, path) = state.with_ws(&ws_id, |ws| {
+        let owner = ws.owner()?.ok_or_else(|| WsError::not_found("workspace unavailable"))?;
+        let group = ws.member_invite_group(&did)?;
+        let url = match &group {
+            Some(g) => ws.member_invite_url(&owner, &did, g)?,
+            None => None,
+        };
+        Ok((owner, group, url, format!("/{}", ws.workspace_slug())))
+    })?;
+    let Some(group) = group else {
+        return Ok(json!({"ok": false, "reason": "not_member"}));
+    };
+    if let Some(url) = url {
+        let invite = url.rsplit('/').next().filter(|id| id.starts_with("inv-")).ok_or_else(|| WsError::io("invalid share url"))?;
+        return Ok(json!({"ok": true, "invite_id": invite}));
+    }
+    let mut sharer = state.auth.share_author(&owner).await.map_err(|_| WsError::denied("share author unavailable"))?;
+    prepare_caller(state, &mut sharer, "ws.issue_share", Some(&ws_id)).await;
+    let audience = json!({"kind": "directed", "did": did});
+    let request = json!({"audience": audience, "group_id": group, "methods": {"did_login": true}});
+    let request_id = member_request_id(&did);
+    let (id, secret, _) = state.with_ws(&ws_id, |ws| ws.share_request(&sharer, &request_id, &request, &group, ENTRY_DID_LOGIN, None, None))?;
+    let (_, invite) = register(state, &ws_id, &id, &secret, &audience, &path, None).await?;
+    Ok(json!({"ok": true, "invite_id": invite}))
 }
 
 pub(crate) async fn callback(state: &Arc<AppState>, p: &Value) -> WsResult<Value> {

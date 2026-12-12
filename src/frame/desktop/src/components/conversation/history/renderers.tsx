@@ -34,6 +34,7 @@ import { attachmentImportItems } from '../media/aiwsImport'
 import { bodyTextClass, bubbleStyle, bubbleWidthClass, framelessStyle, rowClass, type MessageRenderContext } from './bubble'
 import { registeredRenderers, type MessageRenderer } from './messageRenderers'
 import { LinkifiedText, MessageMarkdown } from './MessageMarkdown'
+import { LinkCards } from './LinkCards'
 import { getObjectAccess } from './objectAccess'
 import { displayedContent, effectiveContent, mentionsViewer, messageObjId, messageRelations, messageSummaryText, ownReactionId } from './relations'
 import { MessageAgentWork } from '../worksessions/WorkSessionCards'
@@ -200,6 +201,7 @@ function TextMessage({ message, context }: { message: MessageObject; context: Me
             <LinkifiedText text={displayedContent(message)} />
           </p>
         )}
+        <LinkCards text={displayedContent(message)} markdown={asMarkdown} />
         <MessageFooter message={message} isSelf={isSelf} deliveryStatus={deliveryStatus} selfDid={selfDid} />
       </div>
     </MessageRow>

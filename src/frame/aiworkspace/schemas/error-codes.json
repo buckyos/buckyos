@@ -9,7 +9,9 @@
    "meaning": "Input does not match the type's schema.",
    "sub_codes": [
     "PRIMARY_KEY_REQUIRED",
-    "DUPLICATE_KEY"
+    "DUPLICATE_KEY",
+    "TEMPLATE_DATA_INVALID",
+    "TEMPLATE_PARAMS_INVALID"
    ]
   },
   {

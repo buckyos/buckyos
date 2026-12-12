@@ -65,7 +65,7 @@ test('DIR-25 (Q25, §15 #21) a subdirectory is part of its directory: empty, sev
   await newFolder(page, async () => { await editor.getByTestId('aiws-directory-upload').click(); await page.getByTestId('aiws-directory-add-folder').click() }, '归档')
   await expect(member(editor, '归档')).toHaveAttribute('data-folder', 'true')
   await expect(member(editor, '归档')).toContainText('0 项')
-  expect((await membersOf(api, ws.workspace_id))['归档']).toEqual({ kind: 'folder' })
+  expect((await membersOf(api, ws.workspace_id))['归档']).toEqual({ kind: 'folder', added_by: 'alice' })
   expect(await directoriesOf(api, ws.workspace_id)).toEqual(['files'])
   // folders first (归档 and the folder of names notes), then the files
   const rows = await editor.getByTestId('aiws-directory-member').evaluateAll((items) => items.map((row) => row.getAttribute('data-name') ?? ''))

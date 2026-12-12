@@ -273,6 +273,15 @@ pub fn materialize_template(ctx: &dyn ReadCtx, sink: &mut dyn ObjectSink, visibl
         if e.type_id == TYPE_WISH && e.payload.contains_key("history") {
             out.get_or_insert_with(|| e.clone()).payload.remove("history");
         }
+        // a template carries no people: who added a directory's files stays behind (目录控件 C1)
+        if e.type_id == TYPE_DIR && e.payload.get("members").and_then(Value::as_object).is_some_and(|m| m.values().any(|m| m.get("added_by").is_some())) {
+            let row = out.get_or_insert_with(|| e.clone());
+            for m in row.payload.get_mut("members").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
+                if let Some(o) = m.as_object_mut() {
+                    o.remove("added_by");
+                }
+            }
+        }
         out
     }, true)
 }

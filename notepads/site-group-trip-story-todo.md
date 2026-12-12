@@ -259,13 +259,13 @@ Q14 定为上传在工作区里完成，见 T7。
 
 ### 4.1 群聊与记忆
 
-- [ ] **T1 BuckyOS 链接的通用卡片（Q7 已定：websdk 级别的通用 helper）。**
+- [x] **T1 BuckyOS 链接的通用卡片（Q7 已定：websdk 级别的通用 helper）。**
   - websdk 提供一个通用 helper：输入 URL，认出它是不是 BuckyOS 的链接、属于哪一类，给出卡片要用的数据（类别、图标、标题、所在 Zone、怎么打开）。类别包括工作区 `aiws-*.<zone>`、Files 的分享链接、Agent 浏览器的 `/?agent_browser=…`、App 页面等。认不出的返回空，照常显示成普通链接。
   - MessageHub 渲染消息时，对正文里的链接调这个 helper，认出来的显示成卡片。跨 Zone 成员的 MessageHub 用的是同一个 helper，同样能渲染。HomeStation、AIWS 的富文本以后也用它。
   - 第一版只看 URL 本身，标题取链接文字，不取远端数据。以后要显示工作区的真实标题和封面，再按类别加一步取数据；跨 Zone 时要先确认对方能不能读。
   - Agent 的回复格式不改，手册里让它把工作区写成 `[标题](链接)`。
   - 相关：HomeStation 发布时的链接卡片（`homestation/publish/useLinkCardFetch.ts`）是给任意网页取标题和封面的，和这里“认出 BuckyOS 链接”不是一回事。[buckyos:// 与 jump TODO](buckyos-scheme-jump-todo.md) 也在定 BuckyOS 链接的形式，两边的识别规则要对齐。
-- [ ] **T2 群里可以记成员说自己的事（方向 3，已定）。** [groupchat_route.toml](../src/apps/jarvis_agent/agent/behaviors/groupchat_route.toml#L33) 改为：成员说的、关于他自己、对群里共同的事有用的事实（过敏、饮食、行动不便等），可以记，并写明是谁说的；仍然不记成员关于群主或 Agent 的话。记忆的主体仍是这个群。聊天里不加“记下了”的标记（Q8），需要时 Jarvis 在回复里说一句。记下的饮食禁忌这类事实，主人让它更新时，可以写到工作区的团队 tips 上（T17）。
+- [x] **T2 群里可以记成员说自己的事（方向 3，已定）。** [groupchat_route.toml](../src/apps/jarvis_agent/agent/behaviors/groupchat_route.toml#L33) 改为：成员说的、关于他自己、对群里共同的事有用的事实（过敏、饮食、行动不便等），可以记，并写明是谁说的；仍然不记成员关于群主或 Agent 的话。记忆的主体仍是这个群。聊天里不加“记下了”的标记（Q8），需要时 Jarvis 在回复里说一句。记下的饮食禁忌这类事实，主人让它更新时，可以写到工作区的团队 tips 上（T17）。
 - **T3 暂不做（方向 2 之后的建议，Q4）。** 交办都由 Alice 在群里 @Jarvis 发起，群会话读得到这个群的记忆（T2 记下的），把需要的事实写进任务描述就行，§9.2 实测过这条路。M-25 不放宽。要验证的是：Tom 那条已经不在最近 20 条里时，群会话能召回这条记忆（§5 第 5 步）。以后有不经群会话、又要用群记忆的交办，再按原方案做：Work 的 `session_caller` 在 `origin.parent_session` 是群会话时，把这个群加进 grants（[memory/mod.rs](../src/frame/lib_opendan/src/memory/mod.rs#L254-L287)）。
 
 ### 4.2 “团队旅游”模板（方向 1）
@@ -303,12 +303,12 @@ Q14 定为上传在工作区里完成，见 T7。
   - 照片按地点（或按天）放多个目录块（Q25：最常见的做法）。模板按地点表生成目录块，后加的地点也能补一个；目录块加一个可选字段，记它对应地点表的哪一条。大家把照片传到对应的目录里，没有 GPS 的照片就靠这个归到地点。
   - 团队 tips（Q8）：一页大家都能看能改的注意事项，每个人的饮食禁忌、行动不便挂在上面，人多的团队尤其有用。初始内容取自 schema 的可选项；之后 Jarvis 记下的成员事实（T2），主人让它更新时写进来。
   - 用许愿格做个性化的初始化：按目的地和日期排出初版日程，按饮食禁忌列餐厅候选，列出发前的待办。结果写进行程、地点和预订表，地图上随之有图钉。
-- [ ] **T4 手册：用场景模板建工作区。** 改 `aiworkspace_template_dev` 手册：
+- [x] **T4 手册：用场景模板建工作区。** 改 `aiworkspace_template_dev` 手册：
   - 有合适的场景模板时先用模板，从对话里整理出必填数据。
   - 回复里说明谁能编辑，链接发在群里。其他 Zone 的成员已经在组里，点链接、用自己的 DID 登录就能进（T5）。
   - 改掉 `references/sharing.md` 里会被拒绝的 `entry-add --methods guest,password`（W1）。
   - 不用模板、自己建页面时，授权给整个工作区，不要只授权一页（W4）；照片页的目录块用 `doc.commit` 建，手册给出范例（P6）。
-- [ ] **T5 组里的 DID 直接登录（Q2 已定 e）。** Maya、Tom 在“同行者”组里，打开工作区链接、用自己 Zone 的 DID 登录就能进，不用邀请。owner 的约束：由工作区自动完成 verify-hub 那边的操作，verify-hub 不能反向依赖 aiws。
+- [x] **T5 组里的 DID 直接登录（Q2 已定 e）。** Maya、Tom 在“同行者”组里，打开工作区链接、用自己 Zone 的 DID 登录就能进，不用邀请。owner 的约束：由工作区自动完成 verify-hub 那边的操作，verify-hub 不能反向依赖 aiws。
   - 现在的邀请链路已经是这个结构。`auth.share.accept` 把“这个 DID 接受了这条邀请”记在 system-config（`services/control_panel/resource_share_acceptances/<邀请>/<DID 摘要>`，[resource_share.rs](../src/kernel/buckyos-api/src/resource_share.rs#L111)）。verify-hub 签发和刷新会话时读这条记录，再经 control-panel 的 `resource.share.verify_grant` 回调发邀请的服务，核对实时 ACL（[directory.rs](../src/kernel/verify_hub/src/directory.rs#L168-L210)）。verify-hub 不直接调 aiws。
   - 做法改了，见 [aiws-group-did-login-todo.md](aiws-group-did-login-todo.md)。原来写的“verify-hub 在拒绝 DID 登录的那一步查索引”走不通：那一步只处理 Zone 根的登录，拿不到是哪个工作区，签出来的还是根会话。现在改为：登录时由工作区按需发定向邀请，control-panel 当场替她接受；verify-hub 只加一个可选参数。owner 12-11 已同意（子 TODO 的 Q1）。
   - 移出组再加回来的人，重新登录就能进，旧会话不复活（子 TODO 的 Q2，owner 同意）。现在“移出再加回不恢复访问”的 DV 预期跟着改。
@@ -318,8 +318,8 @@ Q14 定为上传在工作区里完成，见 T7。
 
 这三项按标准库控件做，旅游之外的场景（会议、看房、送货路线）也能用。现有标准表只有 `buckyos.todo@1` 和 `buckyos.calendar@1`，日程的 `location` 只是一个字符串（[standard-tables.md](../src/frame/aiworkspace/schemas/standard-tables.md#L53)）。仓库和我的记录里没找到之前关于地图的讨论，下面按 owner 这次的描述写。故事第 2 屏日卡上的“导航”靠这一节。
 
-- [ ] **T18 地点数据。** 新标准表 `buckyos.place@1`：名称、地址、经纬度、类别、日期或第几天、顺序、备注、链接。日程和预订引用地点。地理编码：Q16 说有个大概方位就行，所以先由 Agent 写入地点时自己查好经纬度（它能搜索网页），服务端不接地理编码服务；人在地图上点选地点时，由界面取坐标。
-- [ ] **T19 地图 Block。** 开放地图（OpenStreetMap 的数据），按绑定的地点表画图钉，点图钉打开这条地点；能按天筛选，按顺序连线；手机上能拖动和缩放。
+- [x] **T18 地点数据。** 新标准表 `buckyos.place@1`：名称、地址、经纬度、类别、日期或第几天、顺序、备注、链接。日程和预订引用地点。地理编码：Q16 说有个大概方位就行，所以先由 Agent 写入地点时自己查好经纬度（它能搜索网页），服务端不接地理编码服务；人在地图上点选地点时，由界面取坐标。
+- [x] **T19 地图 Block。** 开放地图（OpenStreetMap 的数据），按绑定的地点表画图钉，点图钉打开这条地点；能按天筛选，按顺序连线；手机上能拖动和缩放。
   - 瓦片（Q16 选 c）：先用 OpenStreetMap 官方瓦片。12-11 读过它的使用政策原文（[Tile Usage Policy](https://operations.osmfoundation.org/policies/tiles/)），要求是：
     - 地址只用 `https://tile.openstreetmap.org/{z}/{x}/{y}.png`。
     - 地图上清楚地显示 “© OpenStreetMap contributors”，通常放在右下角，不能藏起来。
@@ -327,16 +327,16 @@ Q14 定为上传在工作区里完成，见 T7。
     - 遵守缓存头，读不了缓存头的至少缓存 7 天；不许预取、批量下载、离线保存。
     - 没有服务承诺：用量把服务拖慢了会不经通知被封，商业服务也被提醒随时可能停用。
   - 所以瓦片地址做成可配置的；Zone 网关不代理瓦片（政策不建议代理，代理还要另外满足它的要求）。以后用量上来了，换自托管或商业瓦片。
-- [ ] **T20 拉起系统导航。** 一个地点上是“导航到这里”，一组地点（比如某一天的行程）上是“按顺序导航”。Q16 说日常用户多半用 Google 地图，所以默认打开 Google 地图的路线链接，手机上会交给装好的 Google 地图 App；以后可以加一个设置，换别的地图。各家地图支持的途经点数量不同，多站路线放不下时怎么分段，实施前要查。
+- [x] **T20 拉起系统导航。** 一个地点上是“导航到这里”，一组地点（比如某一天的行程）上是“按顺序导航”。Q16 说日常用户多半用 Google 地图，所以默认打开 Google 地图的路线链接，手机上会交给装好的 Google 地图 App；以后可以加一个设置，换别的地图。各家地图支持的途经点数量不同，多站路线放不下时怎么分段，实施前要查。
 
 ### 4.4 照片：素材的挑选和展示（方向 5）
 
-- [ ] **T6 目录成员记上传者，自己传的自己能删（Q9、Q17 已定）。** 成员记录加可选字段 `added_by`；ver0 之后落盘格式只加可选字段，旧数据缺省为空。缩略图网格在每张图角上显示上传者的首字母色块，目录头显示“来自 N 个人”。删除（Q24 已定）：工作区 owner 能删一切；其他用户只能删自己传的（`added_by` 是自己），有 `delete` 也删不了别人传的。现在目录的所有操作都要 `update`；owner 定了按能力分（那份文件的 Q1）：有 `append` 的只能删、改自己传的，有 `update` 的能动所有的，见 [aiws-directory-control-todo.md](aiws-directory-control-todo.md) §3.1。
-- [ ] **T7 在工作区里上传、看缩略图（Q14 已定）。** owner 的答复：其他人只看得到这个工作区，上传就在工作区里完成，工作区的目录组件默认允许有权限的人上传。照这个，Maya、Tom 和 Limited 账号都只和工作区打交道，文件服务不对受限会话开放（原来建议的 a 不做）。owner 的说法是“目录”这个 AIWS 控件本身就该很强大（Q23）：上传、缩略图、下载、评分（T22）、挂载（T23），都由它经工作区完成。
+- [x] **T6 目录成员记上传者，自己传的自己能删（Q9、Q17 已定）。** 成员记录加可选字段 `added_by`；ver0 之后落盘格式只加可选字段，旧数据缺省为空。缩略图网格在每张图角上显示上传者的首字母色块，目录头显示“来自 N 个人”。删除（Q24 已定）：工作区 owner 能删一切；其他用户只能删自己传的（`added_by` 是自己），有 `delete` 也删不了别人传的。现在目录的所有操作都要 `update`；owner 定了按能力分（那份文件的 Q1）：有 `append` 的只能删、改自己传的，有 `update` 的能动所有的，见 [aiws-directory-control-todo.md](aiws-directory-control-todo.md) §3.1。
+- [x] **T7 在工作区里上传、看缩略图（Q14 已定）。** owner 的答复：其他人只看得到这个工作区，上传就在工作区里完成，工作区的目录组件默认允许有权限的人上传。照这个，Maya、Tom 和 Limited 账号都只和工作区打交道，文件服务不对受限会话开放（原来建议的 a 不做）。owner 的说法是“目录”这个 AIWS 控件本身就该很强大（Q23）：上传、缩略图、下载、评分（T22）、挂载（T23），都由它经工作区完成。
   - 上传：工作区服务提供上传入口，像现在的 tus 一样能断点续传。以工作区服务的身份把文件写进目录块的存储：默认是 owner 的 assets 桶（现在 `asset.import_object` 绑进去的地方）；挂了 `cyfs://` 目录的，写进那个目录（T23）。浏览器的上传组件（`ui/directory/uploads.ts`）对所有身份走这一个入口，少一条路径。具体做法（工作区转发 NDM 的 tus）见 [aiws-directory-control-todo.md](aiws-directory-control-todo.md) §3.2。
   - 缩略图：同样经工作区取。原图现在已经能经 `/kapi/aiworkspace/asset/` 读；派生档也由工作区按 `asset.grant_preview` 的范围向 NFSP 取 `repr`，再转给浏览器。Q23 已确认。
   - 这样 `verify_trusted_session_token` 和 nfs_server 都不用改，Limited 账号一起解决。代价是工作区要自己做断点续传和派生档转发（原 Q14 b 的说法）。
-- [ ] **T14 HEIC 在目录网格里也请求派生档（P5，摸底新增，§8 里没有对应的问题）。** 派生档是浏览器能解的格式，所以判断要不要请求缩略图时，不该看浏览器能不能解原图。改动在 `ui/media/kinds.ts` 和目录的 `Thumb`。
+- [x] **T14 HEIC 在目录网格里也请求派生档（P5，摸底新增，§8 里没有对应的问题）。** 派生档是浏览器能解的格式，所以判断要不要请求缩略图时，不该看浏览器能不能解原图。改动在 `ui/media/kinds.ts` 和目录的 `Thumb`。
 - [ ] **T21 挑选和展示（Q9、Q17 已定）。** owner 说工作区里更重要的是原始素材的挑选和展示，挑素材这个功能要好好设计。
   - 评分：每个人给每张照片打 0–5 分，没打过的按 3 分算。分数记在文件上（T22），工作区只负责汇总和展示。
   - 留哪些：按总分决定。某个地点要 n 张时，取这个地点里总分最高的 n 张。
@@ -345,7 +345,7 @@ Q14 定为上传在工作区里完成，见 T7。
   - 展示：选出来的照片“拍立得化”（白边，底下一行手写感的说明，写地点或日期），贴在软木板上，像大家一起贴的照片墙。全部照片另有按天、按上传者分组的网格；手机上看大图可以左右滑动。
   - 许愿格可以用来按地点挑 n 张、写拍立得底下那行字。自动去重、挑清楚的照片留给以后（§4.7 T12 的选片部分）。
   - 界面工作量不小，建议实施前单独出交互稿。
-- [ ] **T22 文件评分（Q17：基础功能，由 nfs-server 实现，和 ObjId 绑定）。** 不只旅游用，一个人整理照片时也要。
+- [x] **T22 文件评分（Q17：基础功能，由 nfs-server 实现，和 ObjId 绑定）。** 不只旅游用，一个人整理照片时也要。
   - 现状：
     - nfs_server 已经有挂在对象上的元数据（filedb 的 `meta_records` 表，NFSP 的 `set_meta` / `get_meta`，ver0 已发布）。
     - 可写的命名空间只有 `user`。写的时候挂在路径节点（`live:n_<id>`）上；有内容哈希的文件另有一个 `obj:sha256:<hash>` 锚点，只用于读（[namespace.rs](../src/frame/nfs_server/src/namespace.rs#L781-L800)）。
@@ -356,20 +356,20 @@ Q14 定为上传在工作区里完成，见 T7。
     - Files 的预览和列表、工作区的目录块都能显示和修改评分。
     - 工作区里的 External 评分人也经工作区写（T7 的道理）：工作区以服务身份代写，记下评分人的 DID。
   - 尽量不改 `meta_records` 的表结构（比如把评分人编进 key）；要改，就按 ver0 的规则走 `readers.toml`。另外，ObjId 现在是整个文件的 sha256，见 [nfs_server 路径对象 ID TODO](nfs-server-file-objid-todo.md)。
-- [ ] **T23 目录块挂到 owner 的 `cyfs://` 目录（Q14）。** owner 建目录块时可以选自己 Files 里的一个目录，大家传的照片直接落在那里，旅行结束后不用再导出。
+- [x] **T23 目录块挂到 owner 的 `cyfs://` 目录（Q14）。** owner 建目录块时可以选自己 Files 里的一个目录，大家传的照片直接落在那里，旅行结束后不用再导出。
   - 现在目录块的 payload 只有成员列表（`members`），文件进的是 owner 的 assets 桶，没有挂载这一说，所以这是新能力。
   - 已定（目录控件 TODO 的 Q4）：挂载是可选的。挂上以后，目录块就是那个目录：owner 在 Files 里放进、删掉的文件，工作区里跟着变。做法见 [aiws-directory-control-todo.md](aiws-directory-control-todo.md) §3.5。
 
 ### 4.5 Agent 浏览器
 
-- [ ] **T8 对外承诺之前先给主人过目（Q5 已定：按建议）。** 改 [browser/SKILL.md](../src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md#L19) 的 Forms 一段：会对第三方产生承诺的提交（预订、下单、付款、对外发消息），填好后先用 `ask_user` 给出摘要（网站、日期、人数、要提交的个人信息）和“确认 / 修改”两个选项，主人确认后再提交；查询类的表单照旧直接提交。不加服务端机制。提交那一步就是付款时，过目和付款合成一次，见 T9。
-- [ ] **T9 付款：让主人打开停在付款的那一页（Q6 已定）。** owner 的答复：Agent 让主人打开 Agent 浏览器的那一页，这时页面已经在等付款。改 [browser/SKILL.md](../src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md#L19) 的同一段：
+- [x] **T8 对外承诺之前先给主人过目（Q5 已定：按建议）。** 改 [browser/SKILL.md](../src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md#L19) 的 Forms 一段：会对第三方产生承诺的提交（预订、下单、付款、对外发消息），填好后先用 `ask_user` 给出摘要（网站、日期、人数、要提交的个人信息）和“确认 / 修改”两个选项，主人确认后再提交；查询类的表单照旧直接提交。不加服务端机制。提交那一步就是付款时，过目和付款合成一次，见 T9。
+- [x] **T9 付款：让主人打开停在付款的那一页（Q6 已定）。** owner 的答复：Agent 让主人打开 Agent 浏览器的那一页，这时页面已经在等付款。改 [browser/SKILL.md](../src/apps/jarvis_agent/agent/cmd_skills/browser/SKILL.md#L19) 的同一段：
   - 前面各步都填好，走到付款页为止；不向主人要卡号，不填付款信息。
   - 到了付款页，用 `handover --reason other --note "付款"` 把页面交给主人，再用 `ask_user` 请主人去付款，选项是“已付款 / 不订了”，通知里带上打开这一页的链接（T10）。
   - 主人在 Agent 浏览器里付完，回答“已付款”；Work 接着读页面确认结果，回写预订表。Work 等的是 `ask_user` 的答复，不靠浏览器里的“让 Jarvis 继续”，所以 B3 不用做。
   - 如果确认页就是付款页（§9.2 的 fixture 就是这样），T8 的过目和付款合成一次：主人打开页面，核对后直接付款。
   - 要核对：`handover` 之后，Work 能不能停在 `ask_user` 上等；主人答复以后，它还能不能接着操作这个浏览器。
-- [ ] **T10 `ask_user` 的通知带上 Agent 浏览器的链接（T9 要用）。** 发问时 Work 正持有浏览器，通知里就带上打开 Agent 浏览器的链接，主人点开看到的就是当前那一页。链接用 `/?agent_browser=<agent>&mode=page`：不带 `url` 时，打开的是浏览器当前的页面（[launch.ts](../src/frame/desktop/src/app/agent-browser/launch.ts#L16-L22)）；通知里以 `/?agent_browser=` 开头的链接，Desktop 已经会处理。T8 的摘要是文字，主人要看页面就靠这个链接。
+- [x] **T10 `ask_user` 的通知带上 Agent 浏览器的链接（T9 要用）。** 发问时 Work 正持有浏览器，通知里就带上打开 Agent 浏览器的链接，主人点开看到的就是当前那一页。链接用 `/?agent_browser=<agent>&mode=page`：不带 `url` 时，打开的是浏览器当前的页面（[launch.ts](../src/frame/desktop/src/app/agent-browser/launch.ts#L16-L22)）；通知里以 `/?agent_browser=` 开头的链接，Desktop 已经会处理。T8 的摘要是文字，主人要看页面就靠这个链接。
 
 ### 4.6 文案
 
@@ -655,3 +655,35 @@ Q17 说自己传的能删。建议照片目录上“同行者”只能删自己�
 - 用 SSIM 比对，确认最后一帧就是那张风景照。
 - 成片 29.5 秒、1280×720 H.264、5.7 MB。用 `bucket put` 上传后，`aiws add --asset` 放在目录块下面，画布上显示“胶片图标 + MP4”（F4、F5）。
 - 群成员看不到照片页，它没有放宽权限，报了 blocked（F9）。
+
+## 10. 实施记录（12-11）
+
+除 T3、T11–T13（本期不做）外，§4 都实施了。**没提交、没部署**，真实 Zone 和 PVE 三 Zone 的 DV（§5）都没跑。细节、测试和偏差记在三份子 TODO 的 §8，这里只记子 TODO 之外的几项和总的状态。
+
+| 项 | 状态 | 落点 |
+| --- | --- | --- |
+| T1 链接卡片 | 已做，websdk 测试 26/26，MessageHub e2e 5/5 | websdk `src/buckyos_link.ts`（`recognizeBuckyosLink`）；Desktop `components/conversation/history/LinkCards.tsx`、`messageLinks.ts` |
+| T2 记成员说自己的事 | 已做 | `behaviors/groupchat_route.toml` 的 Memory 一条 |
+| T4 手册 | 已做 | `aiworkspace_template_dev/SKILL.md`（先用场景模板、回复说明谁能编辑）、`references/sharing.md`（整个工作区授权、DID 登录、`buckyos group members`）、`references/content.md`（照片目录块）、`references/controls.md`（场景模板，S16） |
+| T5 | 已做，见 [aiws-group-did-login-todo.md](aiws-group-did-login-todo.md) §8 | D5 的 control-panel 流程测试没做 |
+| T6、T7、T14、T22、T23 | 已做，见 [aiws-directory-control-todo.md](aiws-directory-control-todo.md) §8 | |
+| T8、T9 | 已做 | `cmd_skills/browser/SKILL.md` 的 “Forms and handover”：对外承诺先 `ask_user` 确认，付款停在付款页、handover 后问“已付 / 不订了” |
+| T10 | 已做，`lib/ask_test.ts` 10/10 | `ask_user --browser`（需要 `$OPENDAN_AGENT_DID`）和 `--link`，写进通知的 `source.link`；`work_simple.toml` 一句 |
+| T15–T17 | 已做，见 [aiws-scene-template-schema-todo.md](aiws-scene-template-schema-todo.md) §8 | S4（推到 ndn.buckyos.org）只写了脚本，没动线上机器 |
+| T16 查群成员 | 已做 | websdk CLI `buckyos group list` / `group members <group_did>`（`cli/modules/group.ts`） |
+| T18–T20 | 已做，`map.spec.ts` 2/2 | 标准表 `buckyos.place@1`、地图控件（`controls/map.ts`、Desktop `ui/controls/map/`）、导航链接 |
+| T21 | 只出了交互稿 | [aiws-photo-wall-interaction-draft.md](aiws-photo-wall-interaction-draft.md)，§7 有 4 个问题等 owner |
+
+**和方案不一样的地方：**
+- 团队旅游模板建好时只有一个“其他”照片目录：建工作区时地点表是空的，按地点建目录块要等有了地点再加（手册写了怎么加）。所以向导里“选一个 Files 文件夹、按地点建子文件夹挂上去”这一步没做；建好后 owner 在照片目录的“更多”菜单里挂上（C19）。
+- websdk 和 buckyos-base 都有改动，要先推，再推 buckyos。
+
+**测试：**
+- Rust：aiworkspace 的 core、store、server 合计 500 个测试都过了。`activity.rs` 在机器负载很高时会因为 5 秒内起不来服务而失败，单独跑能过。
+- Desktop：`tsc -b` 通过，改过的文件 eslint 干净；WASM 已按最新的 core 重建。
+- e2e：directory 各 spec、renditions、datasource、scene、map 都过了。
+- 两个既有失败，都和这次的改动无关：
+  - `directory-save.spec` §7.4：`closeSelect` fixture 找英文的“Close dialog”；
+  - `basics.spec` (b)：表格单元格的按钮和输入框用了同一个 `aria-label`，是 11-28 已提交的表格代码。
+
+**没验证的：** 真实 Zone 上 Jarvis 用模板建工作区、群成员用 DID 登录进来、手机上传 HEIC、打分、地图瓦片（OSM）和系统导航，都没跑。
