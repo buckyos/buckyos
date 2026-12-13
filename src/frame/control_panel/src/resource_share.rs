@@ -5,10 +5,10 @@ use crate::{ControlPanelServer, RpcAuthPrincipal};
 use buckyos_api::{
     get_buckyos_api_runtime, invite_secret_digest, resource_share_acceptance_key,
     resource_share_key, resource_share_pending_key, user_app_spec_key, valid_resource_share_id,
-    AppInstanceId, AppServiceSpec, AuthMethod, AuthTarget, ResourceShare,
-    ResourceShareAcceptance, ResourceShareRecipientEmail, ResourceShareRequestIndex,
-    ShareAudience, ShareLevel, TokenPrincipalKind, RESOURCE_SHARE_CALLBACKS_PREFIX,
-    RESOURCE_SHARE_RECIPIENTS_PREFIX, RESOURCE_SHARE_REQUESTS_PREFIX,
+    AppInstanceId, AppServiceSpec, AuthMethod, AuthTarget, ResourceShare, ResourceShareAcceptance,
+    ResourceShareRecipientEmail, ResourceShareRequestIndex, ShareAudience, ShareLevel,
+    TokenPrincipalKind, RESOURCE_SHARE_CALLBACKS_PREFIX, RESOURCE_SHARE_RECIPIENTS_PREFIX,
+    RESOURCE_SHARE_REQUESTS_PREFIX,
 };
 use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
 use kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
@@ -16,7 +16,10 @@ use name_lib::DID;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 fn denied(reason: &str) -> RPCErrors {
     RPCErrors::NoPermission(reason.into())
@@ -228,6 +231,87 @@ fn target_url(target: &AuthTarget, resource: &str, path: &str) -> Result<String,
     Ok(url)
 }
 
+const CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct LocalGateway(SocketAddr);
+
+impl reqwest::dns::Resolve for LocalGateway {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let addresses: reqwest::dns::Addrs = Box::new(std::iter::once(self.0));
+        Box::pin(std::future::ready(Ok(addresses)))
+    }
+}
+
+fn local_gateway_zone(zone: &name_lib::ZoneDocument, device: &str) -> Option<String> {
+    (zone.get_default_zone_gateway().as_deref() == Some(device))
+        .then(|| buckyos_api::zone_document_hostname(zone))
+        .filter(|host| !host.is_empty())
+}
+
+fn is_zone_app(url: &url::Url, zone: &str) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url
+            .domain()
+            .and_then(|host| host.split_once('.'))
+            .is_some_and(|(app, host)| !app.is_empty() && host.eq_ignore_ascii_case(zone))
+}
+
+struct CallbackClients {
+    standard: reqwest::Client,
+    gateway: Option<(String, reqwest::Client)>,
+}
+
+impl CallbackClients {
+    fn builder(gateway: Option<SocketAddr>) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder()
+            .timeout(CALLBACK_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none());
+        match gateway {
+            Some(address) => builder
+                .https_only(true)
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(1))
+                .dns_resolver(Arc::new(LocalGateway(address))),
+            None => builder,
+        }
+    }
+
+    fn new() -> Result<Self, reqwest::Error> {
+        let local_zone = get_buckyos_api_runtime().ok().and_then(|runtime| {
+            let zone = runtime.get_zone_config()?.zone_document().ok()?;
+            local_gateway_zone(&zone, &runtime.device_config.as_ref()?.name)
+        });
+        let gateway = if let Some(zone) = local_zone {
+            let client = Self::builder(Some((Ipv4Addr::LOCALHOST, 443).into())).build()?;
+            Some((zone, client))
+        } else {
+            None
+        };
+        Ok(Self {
+            standard: Self::builder(None).build()?,
+            gateway,
+        })
+    }
+
+    async fn post(&self, url: url::Url, body: &Value) -> Result<Value, RPCErrors> {
+        let send = |client: &reqwest::Client| client.post(url.clone()).json(body).send();
+        let response = match &self.gateway {
+            Some((zone, local)) if is_zone_app(&url, zone) => match send(local).await {
+                Err(error) if error.is_connect() => send(&self.standard).await,
+                result => result,
+            },
+            _ => send(&self.standard).await,
+        };
+        response
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| RPCErrors::ReasonError("share resource service unavailable".into()))?
+            .json()
+            .await
+            .map_err(|_| RPCErrors::ReasonError("invalid share response".into()))
+    }
+}
+
 async fn callback(
     share: &ResourceShare,
     secret: &str,
@@ -250,25 +334,21 @@ async fn callback(
                 .await?
         }
         AuthTarget::App { .. } => {
+            static CLIENTS: OnceCell<CallbackClients> = OnceCell::const_new();
             let mut url = url::Url::parse(&share.target_url)
                 .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
             url.set_path("/sdk/appservice/resource-share/callback");
             url.set_query(None);
             url.set_fragment(None);
-            let http = reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
+            let clients = CLIENTS
+                .get_or_try_init(|| async { CallbackClients::new() })
+                .await
                 .map_err(|e| RPCErrors::ReasonError(e.to_string()))?;
-            http.post(url)
-                .json(&body)
-                .send()
+            tokio::time::timeout(CALLBACK_TIMEOUT, clients.post(url, &body))
                 .await
-                .and_then(|r| r.error_for_status())
-                .map_err(|_| RPCErrors::ReasonError("share resource service unavailable".into()))?
-                .json()
-                .await
-                .map_err(|_| RPCErrors::ReasonError("invalid share response".into()))?
+                .map_err(|_| {
+                    RPCErrors::ReasonError("share resource service unavailable".into())
+                })??
         }
     };
     if operation == "resume" && result["ok"] == false {
@@ -772,6 +852,10 @@ impl ControlPanelServer {
 }
 
 #[cfg(test)]
+#[path = "resource_share_callback_tests.rs"]
+mod callback_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::PrincipalSession;
@@ -782,7 +866,7 @@ mod tests {
         use crate::exclusive_invite::tests::MemKv;
         use bytes::Bytes;
         use http_body_util::{BodyExt, Full};
-        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Barrier;
 
         const DID: &str = "did:web:visitor.example";
@@ -817,24 +901,43 @@ mod tests {
 
         // The App committed its grant. Its first HTTP response is lost before CP can finalize.
         // Hold both retries at the resource until both have read the same pending record.
+        let (shutdown, mut stop) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let barrier = Arc::new(Barrier::new(2));
+            let requests = Arc::new(AtomicUsize::new(0));
+            let mut connections = 0;
             let mut handlers = tokio::task::JoinSet::new();
-            for i in 0..5 {
-                let (stream, _) = endpoint.accept().await.unwrap();
+            loop {
+                let (stream, _) = tokio::select! {
+                    incoming = endpoint.accept() => incoming.unwrap(),
+                    Some(result) = handlers.join_next() => {
+                        result.unwrap();
+                        continue;
+                    }
+                    _ = &mut stop => break,
+                };
+                connections += 1;
                 let barrier = barrier.clone();
+                let requests = requests.clone();
                 handlers.spawn(async move {
-                    let handle =
-                        hyper::service::service_fn(move |req: http::Request<hyper::body::Incoming>| {
+                    let handle = hyper::service::service_fn(
+                        move |req: http::Request<hyper::body::Incoming>| {
                             let barrier = barrier.clone();
+                            let i = requests.fetch_add(1, Ordering::Relaxed);
                             async move {
-                                assert_eq!(req.uri().path(), "/sdk/appservice/resource-share/callback");
+                                assert_eq!(
+                                    req.uri().path(),
+                                    "/sdk/appservice/resource-share/callback"
+                                );
                                 let bytes = req.into_body().collect().await.unwrap().to_bytes();
                                 let body: Value = serde_json::from_slice(&bytes).unwrap();
                                 assert_eq!(body["resource_id"], "document-42-invite");
                                 assert_eq!(body["callback_secret"], SECRET);
                                 assert_eq!(body["did"], DID);
-                                assert_eq!(body["operation"], if i == 0 { "commit" } else { "resume" });
+                                assert_eq!(
+                                    body["operation"],
+                                    if i == 0 { "commit" } else { "resume" }
+                                );
                                 if i == 1 || i == 2 {
                                     barrier.wait().await;
                                 }
@@ -845,16 +948,15 @@ mod tests {
                                     .unwrap();
                                 Ok::<_, std::convert::Infallible>(response)
                             }
-                        });
+                        },
+                    );
                     hyper::server::conn::http1::Builder::new()
                         .serve_connection(hyper_util::rt::TokioIo::new(stream), handle)
                         .await
                         .unwrap();
                 });
             }
-            while let Some(result) = handlers.join_next().await {
-                result.unwrap();
-            }
+            (connections, requests.load(Ordering::Relaxed))
         });
         let method = AuthMethod::DidFederation;
         assert!(
@@ -874,7 +976,13 @@ mod tests {
         resume().await.unwrap();
         assert_eq!(kv.get(&acceptance_key).await.unwrap(), accepted);
         assert!(matches!(resume().await, Err(RPCErrors::NoPermission(_))));
-        server.await.unwrap();
+        shutdown.send(()).unwrap();
+        let (connections, requests) = server.await.unwrap();
+        assert_eq!(requests, 5);
+        assert!(
+            (2..=3).contains(&connections),
+            "{connections} connections for {requests} requests"
+        );
     }
 
     #[test]
