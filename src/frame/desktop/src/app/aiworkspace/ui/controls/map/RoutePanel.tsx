@@ -1,12 +1,14 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Bike, Bus, Car, Footprints, Navigation, Pencil, Plus } from 'lucide-react'
-import { navigationProvider, segmentPoints, stopText, type LatLon, type MapRoute, type RouteSegment, type RouteStop } from '@controls/map'
+import { mapRoutes, navigationProvider, routeGeometry, segmentPoints, stopText, walkingTotal, type DayGroup, type LatLon, type MapRoute, type RouteSegment, type RouteStop } from '@controls/map'
 import type { Json, KeyedContent } from '../../../api/types'
 import { describeError } from '../../../api/session'
 import { useStore } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
 import { submitProps } from '../../blocks/ops'
 import { RouteEditor, type RouteEditorProps } from './RouteEditor'
+import { walkingSummary } from './walkingText'
+import { groupLabel } from './PlaceDetail'
 
 const icons = { walking: Footprints, transit: Bus, driving: Car, bicycling: Bike }
 
@@ -25,7 +27,8 @@ interface RouteListProps {
 }
 
 export function RouteRows({ routes, colors, onShow, onEdit }: RouteListProps) {
-  const { t } = useAiwsText()
+  const text = useAiwsText()
+  const { t } = text
   const title = (p: RouteStop | null) => p ? p.title || stopText(p) || t('aiworkspace.map.untitled') : t('aiworkspace.map.missingPlace')
   const endpoints = (part: MapRoute | RouteSegment, points: LatLon[], segment = false) => {
     const name = `${title(part.from)} → ${title(part.to)}`
@@ -40,26 +43,30 @@ export function RouteRows({ routes, colors, onShow, onEdit }: RouteListProps) {
   }
   return routes.map((r) => {
     const Icon = icons[r.mode]
-    const paths = r.segments.map(segmentPoints)
+    const paths = r.segments.map(routeGeometry)
+    const stats = walkingTotal(r.segments)
     const single = r.segments.length === 1 && r.segments[0].mode === r.mode
     return (
       <div className="aiws-map-route" key={r.index} data-testid={`aiws-map-route-${r.index}`}>
         <div className="aiws-map-route-head">
           <Icon size={17} color={colors.get(r.group)} aria-hidden="true" />
           {endpoints(r, paths.flat())}
-          {onEdit && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.map.editRoute')} onClick={() => onEdit(r)}><Pencil size={14} /></button>}
+          {onEdit && r.index >= 0 && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.map.editRoute')} onClick={() => onEdit(r)}><Pencil size={14} /></button>}
         </div>
         <div className="aiws-map-route-mode">
           {t(`aiworkspace.map.mode.${r.mode}`)}
           {single && r.segments[0].line && <> · {r.segments[0].line}</>}
-          {paths.some((path) => !path.length) && <> · {t('aiworkspace.map.routeIncomplete')}</>}
+          {stats.total > 0 && <strong className="aiws-map-distance"> · {r.mode !== 'walking' && t('aiworkspace.map.mode.walking') + ' '}{walkingSummary(text, stats)}</strong>}
+          {r.segments.some((s) => s.mode !== 'walking' && !segmentPoints(s).length) && <> · {t('aiworkspace.map.routeIncomplete')}</>}
         </div>
         {!single && (
           <ol className="aiws-map-segments">
             {r.segments.map((s, i) => {
               const PartIcon = icons[s.mode]
               return <li key={i}><PartIcon size={14} aria-hidden="true" /><strong>{s.line || t(`aiworkspace.map.mode.${s.mode}`)}</strong>
-                {endpoints(s, paths[i], true)}</li>
+                {endpoints(s, paths[i], true)}
+                {s.mode === 'walking' && <small className="aiws-map-distance">{walkingSummary(text, walkingTotal([s]))}</small>}
+              </li>
             })}
           </ol>
         )}
@@ -68,14 +75,19 @@ export function RouteRows({ routes, colors, onShow, onEdit }: RouteListProps) {
   })
 }
 
-export function RoutePanel({ containerId, configured, canEdit, routes, colors, onShow, ...editor }: RouteListProps &
-  Pick<RouteEditorProps, 'places' | 'filter' | 'defaultMode'> & { containerId: string; configured?: Json; canEdit: boolean }) {
-  const { t } = useAiwsText()
+export function RoutePanel({ containerId, configured, canEdit, routes, colors, onShow, groups, dateFmt, walkAction, ...editor }: RouteListProps &
+  Pick<RouteEditorProps, 'places' | 'filter' | 'defaultMode'> & { containerId: string; configured?: Json; canEdit: boolean; groups: DayGroup[]; dateFmt: Intl.DateTimeFormat; walkAction: ReactNode }) {
+  const text = useAiwsText()
+  const { t } = text
   const store = useStore()
   const [editing, setEditing] = useState<{ route?: MapRoute; base?: Json } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const edit = (route?: MapRoute) => { setEditing({ route, base: configured }); setError('') }
+  const edit = (route?: MapRoute) => {
+    const original = route && mapRoutes(configured, editor.places).find((r) => r.index === route.index)
+    setEditing({ route: original, base: configured })
+    setError('')
+  }
   const save = async (value: Json) => {
     if (!editing || !canEdit || busy) return
     setBusy(true)
@@ -105,6 +117,14 @@ export function RoutePanel({ containerId, configured, canEdit, routes, colors, o
   )
   return (
     <div className="aiws-map-list" data-testid="aiws-map-route-rows">
+      {walkAction}
+      {groups.map((group) => {
+        const totals = walkingTotal(routes.filter((r) => r.group === group.key).flatMap((r) => r.segments))
+        return totals.total > 0 && <div key={group.key} className="aiws-map-walking-total">
+          <Footprints size={15} color={colors.get(group.key)} aria-hidden="true" />
+          {groupLabel(t, group, dateFmt)} · {t('aiworkspace.map.walkTotal')}<strong>{walkingSummary(text, totals)}</strong>
+        </div>
+      })}
       <RouteRows routes={routes} colors={colors} onShow={onShow} onEdit={canEdit ? edit : undefined} />
       {!routes.length && <div className="aiws-map-list-note">{t(editor.places.length < 2 ? 'aiworkspace.map.needPlaces' : 'aiworkspace.map.noRoutes')}</div>}
       {canEdit && <button type="button" className="aiws-dc-ghostbtn" disabled={editor.places.length < 2}

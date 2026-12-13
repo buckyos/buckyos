@@ -11,7 +11,7 @@ import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMP
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 1, calendar: 2, map: 2 }
+export const CONTRACT_VERSION = { todo: 1, calendar: 2, map: 3 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -140,7 +140,7 @@ export function mapContract(): Record<string, unknown> {
     layouts: {
       map: {
         algorithm: 'web_mercator', template: 'pin', anchor: 'the pin\'s bottom centre is the place (lat, lon)', tiles: 'config.tile_url, 256 px, only the visible ones',
-        route: 'Routes by departure day, or the day in visiting order. Walks are dashed polylines, other modes are arcs.', unlocated: 'listed under the map',
+        route: 'Routes by departure day, or the day in visiting order. Dashed pedestrian paths with walking distance and time per segment and day. Other modes use arcs.', unlocated: 'listed under the map',
       },
     },
     gestures: [
@@ -153,7 +153,10 @@ export function mapContract(): Record<string, unknown> {
     actions: [
       { id: 'add', title: 'Add a place', writes: 'table.insert_records { title, lat, lon, day?, order }' },
       { id: 'locate', title: 'Set the location on the map', writes: 'table.set_values lat, lon' },
+      { id: 'show_current_location', title: 'Show this device’s current location on the map with permission', writes: 'nothing' },
+      { id: 'share_location', title: 'With explicit confirmation, show your last location to all map readers including guests for 24 hours', writes: 'map.set_location { location: { lat, lon, avatar? } or null to withdraw }' },
       { id: 'routes', title: 'List, navigate and edit routes', writes: 'entity.set_props config.routes' },
+      { id: 'plan_walks', title: 'Plan pedestrian paths and estimate walking distance and time', writes: 'nothing' },
       { id: 'navigate_here', title: 'Navigate here', link: 'https://www.google.com/maps/dir/?api=1&destination=<lat,lon>' },
       { id: 'navigate_day', title: 'Navigate in order', link: 'Google Maps directions through the day\'s places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links' },
       { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>' },

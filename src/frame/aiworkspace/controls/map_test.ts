@@ -1,10 +1,43 @@
 import { assert, assertEquals } from './test_assert.ts'
 import {
   dayGroups, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
-  mapRoutes, routeArc, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, zoomCamera, type NavStop,
+  mapRoutes, matchesStops, routeArc, routeGeometry, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, walkingResponse, walkingTotal, withDayWalks, zoomCamera, type NavStop,
 } from './map.ts'
 
 const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps
+
+Deno.test('map: a routed walk follows the full road geometry and uses network distance and time', () => {
+  const a = { ...placeItem('a', { day: 1, lat: 35, lon: 135 }), sourceId: 'places' }
+  const b = { ...placeItem('b', { day: 1, lat: 35.01, lon: 135.01 }), sourceId: 'places' }
+  const points = [{ lat: 35, lon: 135 }, { lat: 35.01, lon: 135 }, { lat: 35.01, lon: 135.01 }]
+  const route = { geometry: { type: 'LineString', coordinates: points.map(({ lat, lon }) => [lon, lat]) }, distance: 2024.3, duration: 1531 }
+  const walk = walkingResponse({ code: 'Ok', routes: [route] })!
+  assertEquals(walk.points.map(({ lat, lon }) => ({ lat, lon })), points)
+  assertEquals([walk.metres, walk.seconds], [2024.3, 1531])
+  assert(matchesStops(walk, points))
+  assert(!matchesStops(walk, [points[0], { lat: 34, lon: 135 }, points[2]]))
+  for (const response of [null, { code: 'NoRoute' }, { code: 'Ok', routes: [] }, ...[
+    { distance: -1 }, { duration: NaN }, { distance: 0 }, { duration: 0 }, { geometry: { type: 'LineString', coordinates: [[135, 35], [135, 91]] } },
+  ].map((patch) => ({ code: 'Ok', routes: [{ ...route, ...patch }] }))]) assertEquals(walkingResponse(response), undefined)
+  const raw = { from: 'a', to: 'b', mode: 'walking' }
+  const routes = mapRoutes([raw, { ...raw, walk }, { ...raw, mode: 'transit', segments: [
+    { mode: 'walking', to: 'b', walk }, { mode: 'transit', to: 'a' }, { mode: 'walking' },
+  ] }], [a, b])
+  assertEquals(routeGeometry(routes[0].segments[0]), [])
+  assertEquals(routeGeometry(routes[1].segments[0]), walk.points)
+  assertEquals(routeGeometry(mapRoutes([{ ...raw, walk }], [a, { ...b, lat: 36 }])[0].segments[0]), [])
+  routes[0].segments[0].walk = 'pending'
+  routes[2].segments[2].walk = 'failed'
+  assertEquals(walkingTotal(routes.flatMap((r) => r.segments)), { metres: 4048.6, seconds: 3062, total: 4, ready: 2, pending: 1, failed: 1, idle: 0 })
+})
+
+Deno.test('map: automatic walks follow visiting order without bridging missing coordinates or overriding explicit routes', () => {
+  const places = ['a', 'b', 'c', 'd', 'e'].map((id, i) => ({ ...placeItem(id, { day: i < 3 ? 1 : 2, order: id, lat: i === 1 ? null : 35, lon: 135 + i }), sourceId: 'places' }))
+  const routes = mapRoutes([{ mode: 'driving', from: 'e', to: 'd' }], places)
+  const all = withDayWalks(routes, dayGroups(places.reverse()))
+  assertEquals(all.map((r) => [r.mode, r.from?.id, r.to?.id]), [['driving', 'e', 'd'], ['walking', 'a', 'b'], ['walking', 'b', 'c']])
+  assertEquals(all.slice(1).map((r) => segmentPoints(r.segments[0])), [[], []])
+})
 
 Deno.test('map: routes keep their order, walks follow intermediate points, transit joins at stops', () => {
   const a = { ...placeItem('a', { title: 'Hotel', day: 1, lat: 35, lon: 135 }), sourceId: 'places' }

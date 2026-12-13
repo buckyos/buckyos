@@ -183,6 +183,8 @@ export class PrintSession implements WorkspaceSession {
   presenceHeartbeat() { return this.refuse() }
   async presenceLeave() { /* never present */ }
   presenceList() { return this.refuse() }
+  mapLocations() { return this.refuse() }
+  setMapLocation() { return this.refuse() }
   workLog() { return this.refuse() }
 
   close() { this.replica.free() }

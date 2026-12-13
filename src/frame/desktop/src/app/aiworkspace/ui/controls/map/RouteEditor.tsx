@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Plus, Trash2, X } from 'lucide-react'
-import { dayKey, TRAVEL_MODES, type MapRoute, type RouteSegment, type RouteStop, type TravelMode } from '@controls/map'
+import { dayKey, mapRoutes, segmentPoints, TRAVEL_MODES, type MapRoute, type RouteSegment, type RouteStop, type TravelMode } from '@controls/map'
 import type { Json } from '../../../api/types'
 import { useAiwsText } from '../../../useAiwsText'
 import { placeTitle, type Place } from './PlaceDetail'
@@ -79,6 +79,19 @@ export function RouteEditor({ places, filter, defaultMode, route, busy, error, o
         segments.push(segment)
       }
       data.segments = segments
+    }
+    if (route?.segments.some((s) => typeof s.walk === 'object')) {
+      const key = (s: RouteSegment) => JSON.stringify(segmentPoints(s).map(({ lat, lon }) => [lat, lon]))
+      const saved = new Map(route.segments.map((s) => [key(s), s.walk]))
+      const parts = Array.isArray(data.segments) ? data.segments : [data]
+      mapRoutes([data], places)[0]?.segments.forEach((s, i) => {
+        const walk = saved.get(key(s))
+        if (s.mode === 'walking' && typeof walk === 'object') {
+          const { points, metres, seconds } = walk
+          const part = parts[i] as Record<string, Json>
+          part.walk = { points: points.map(({ lat, lon }) => ({ lat, lon })), metres, seconds }
+        }
+      })
     }
     onSave(data)
   }

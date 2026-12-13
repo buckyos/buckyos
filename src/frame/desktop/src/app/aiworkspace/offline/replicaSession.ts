@@ -858,6 +858,14 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.activity.offline.presence'))
     return this.direct.presenceList()
   }
+  async mapLocations(entityId: string) {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.activity.offline.presence'))
+    return this.direct.mapLocations(entityId)
+  }
+  async setMapLocation(...args: Parameters<WorkspaceSession['setMapLocation']>) {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.activity.offline.presence'))
+    return this.direct.setMapLocation(...args)
+  }
   async workLog(params?: Parameters<WorkspaceSession['workLog']>[0]) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.activity.offline.workLog'))
     return this.direct.workLog(params)

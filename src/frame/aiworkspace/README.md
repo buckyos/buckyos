@@ -416,6 +416,15 @@ Surface the reader may read, else `null`), `devices`, `since`, `last_seen`, and 
 or about the reader itself (Q6) — `owner` and `groups: [{ group_id, title }]` (the logical groups it belongs to now; the
 client shows `owner` as “所有者” and no group as “访客”).
 
+**Map locations** use a separate, explicit action. Anyone who can read the map, including a guest, can call
+`map.locations { workspace_id, entity_id }`. A signed-in person can call `map.set_location` with the same IDs and
+`location: { lat, lon, avatar? }` to publish a snapshot, or `location: null` to withdraw it. The optional avatar is a
+small inline JPEG. The server supplies the principal and time. Both methods return `{ locations, can_share, server_ms }`.
+Each location carries `principal`, `lat`, `lon`, `avatar`, `shared_ms` and `expires_ms`. Only the last snapshot per
+person and map is visible for 24 hours. It lives in the local block state under a dedicated map subject scoped to
+the workspace epoch and map creation, outside commits, personal preferences, replicas and exports. Reads filter
+expired positions and the retention sweep removes them.
+
 **The work log** `ws.work_log { workspace_id, before?, limit?, filter? }` is one timeline, newest first, read from what is
 recorded anyway — never a copy of its own (`store/src/worklog.rs`):
 
@@ -569,10 +578,21 @@ views and the single-control page are the Desktop's (`ui/controls/data/`, `ui/co
 places over raster tiles itself (`controls/map.ts`: Web Mercator, the tiles in view, Google Maps navigation links cut
 into consecutive legs within the waypoint and URL-length limits); the tile address is the instance's `config.tile_url` (default
 OpenStreetMap's, whose credit is always shown), fetched by the browser straight from the tile server — no proxy, no
-prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v2 adds
+prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v3 supports
 `config.routes`, an ordered list of `{from, to, mode}` trips between place records. Routes replace the automatic
-connections for their departure day. Transit `segments` share transfer stops. Walking segments connect their optional
-`path` points with dashes, other modes use schematic arcs. See `aiws/contracts/map.json` for examples. The public contracts are
+connections for their departure day. Transit `segments` share transfer stops. Walks follow the pedestrian network
+through any `path` waypoints. An optional `walk: {points, metres, seconds}` on each walk supplies the full
+geometry and estimates offline. The map draws dashed walks, totals walking distance and estimated time by day
+and flags omitted legs. Other modes use schematic arcs. See `aiws/contracts/map.json` for examples.
+
+For visible walks without a supplied result Desktop sends stop coordinates to the
+[public FOSSGIS foot router](https://routing.openstreetmap.de/about.html), which logs requests. Requests are
+serialized and limited to one per second per page. Successful results are cached in memory only. For private
+or higher-volume deployments set `VITE_AIWS_WALKING_URL` at Desktop build time to a CORS-enabled OSRM base
+URL serving a **foot** profile, for example `https://routing.example.org/foot`. Desktop appends
+`/route/v1/foot/<coordinates>`. Set the variable to an empty string to disable online routing.
+
+The public contracts are
 `aiws/contracts/todo.json`, `calendar.json` and `map.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
 `user_state`, `bindings` with `schema_id`, `templates`, `layouts`, `gestures`, `actions`, `agent`), generated from
 `controls/contracts.ts` by `deno run -A tools/build_catalog.ts` and returned by `control.describe { kind }` as
@@ -2091,6 +2111,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `lock.acquire` / `lock.renew` / `lock.release` / `lock.break` / `lock.list` | stable | `entity_ids[]`, `session_id`; `lock_ids[]`; `entity_id` |
 | `show.start` / `show.heartbeat` / `show.publish` / `show.command` / `show.watch` / `show.notes` / `show.end` | internal | see “Non-public shows” |
 | `presence.heartbeat` / `presence.leave` / `presence.list` | internal | `conn_id` (heartbeat, leave), `surface_id?`, `name?` (a guest's) — see “Presence and the work log” |
+| `map.locations` / `map.set_location` | internal | `entity_id` of a map, `location` on writes — see “Presence and the work log” |
 | `ws.work_log` | experimental | `before?`, `limit?` (≤ 200, default 50), `filter?: all \| mine \| automation` → `entries`, `next_before`, `more` — see “Presence and the work log” |
 | `session.create`, `session.list`, `session.list_mine`, `session.list_open`, `session.get`, `session.join`, `session.start`, `session.end`, `session.save`, `session.delete`, `session.set_access` | experimental | see “Presentation sessions” |
 | `session.invite`, `session.list_invites`, `session.revoke_invite`, `session.takeover`, `session.command`, `session.sample`, `session.notes`, `session.rtc`, `session.voice` | experimental | see “Presentation sessions” |
@@ -2184,6 +2205,8 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `presence.heartbeat` | internal | may enter |
 | `presence.leave` | internal | a session |
 | `presence.list` | internal | may enter |
+| `map.locations` | internal | `read` on `entity_id` |
+| `map.set_location` | internal | `read` on `entity_id`; a signed-in person, own location only |
 | `ws.work_log` | experimental | may enter; `read` on each entity; runs as `proc.get` shows them, sessions as `session.list`, the permission record to managers |
 | `diag.list_unretained` | internal | `manage` on `/` |
 | `diag.verify_refs` | internal | `manage` on `/` |

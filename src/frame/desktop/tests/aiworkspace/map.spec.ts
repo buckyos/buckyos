@@ -63,8 +63,23 @@ function tilePng(): Buffer {
 const TILE = tilePng()
 
 /** Answer every tile request here (nothing reaches the tile server) and remember what was asked, with its referrer policy. */
-async function stubTiles(page: Page): Promise<{ urls: string[]; referrers: (string | undefined)[] }> {
-  const seen = { urls: [] as string[], referrers: [] as (string | undefined)[] }
+async function stubTiles(page: Page, failFirstWalk = false) {
+  const seen = { urls: [] as string[], referrers: [] as (string | undefined)[], walks: [] as URL[] }
+  await page.context().route('**/route/v1/foot/**', async (route) => {
+    const url = new URL(route.request().url())
+    seen.walks.push(url)
+    if (failFirstWalk && seen.walks.length === 1) {
+      await route.fulfill({ json: { code: 'NoRoute' } })
+      return
+    }
+    const stops = url.pathname.split('/').pop()!.split(';').map((p) => p.split(',').map(Number))
+    const coordinates = [stops[0]]
+    for (let i = 1; i < stops.length; i++) {
+      const [x, y] = stops[i - 1], [lon, lat] = stops[i]
+      coordinates.push([(x + lon) / 2 + 0.0004, (y + lat) / 2 - 0.0004], stops[i])
+    }
+    await route.fulfill({ json: { code: 'Ok', routes: [{ distance: 650, duration: 470, geometry: { type: 'LineString', coordinates } }] } })
+  })
   await page.context().route(/^https:\/\/[^/]*tile\.openstreetmap\.org\//, async (route) => {
     seen.urls.push(route.request().url())
     seen.referrers.push(await route.request().headerValue('referer') ?? undefined)
@@ -74,7 +89,7 @@ async function stubTiles(page: Page): Promise<{ urls: string[]; referrers: (stri
 }
 
 /** A workspace with the place table and a map on a free canvas (`free`), or on a flow page (`page`). */
-async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 'free') {
+async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 'free', places = PLACES) {
   const ws = surface === 'free' ? await api.freeCanvas(ALICE, title) : await api.rpc(ALICE, 'ws.create', { title }) as { workspace_id: string; epoch: string }
   const folder = surface === 'free' ? 'free-content' : 'page-content'
   const ops: Json[] = surface === 'free' ? [] : [
@@ -88,8 +103,8 @@ async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 
         payload: { kind: 'map', layout: { mode: 'data' }, title: 'Kyoto', bindings: { places: [{ entity_id: 'places' }] } } }
       : { op: 'entity.create', entity_id: 'map', type_id: 'buckyos.container', parent_id: 'page', order_key: 'b',
         payload: { kind: 'map', layout: { mode: 'data' }, title: 'Kyoto', bindings: { places: [{ entity_id: 'places' }] } } },
-    { op: 'table.insert_records', source_id: 'places', records: PLACES },
   )
+  if (places.length) ops.push({ op: 'table.insert_records', source_id: 'places', records: places })
   const made = await api.commit(ALICE, ws, ops)
   expect(made.status, JSON.stringify(made)).toBe('accepted')
   return ws
@@ -270,13 +285,17 @@ test('MP03 right-click adds a place at the chosen point on the selected day', as
   expect(String(added.order) > 'c').toBe(true)
 })
 
+const WALK = {
+  points: [{ lat: 34.9949, lon: 135.785 }, { lat: 34.9955, lon: 135.782 }, { lat: 34.9982, lon: 135.7809 }],
+  metres: 800, seconds: 610,
+}
 const ROUTES = [
   { from: 'hotel', to: 'kiyomizu', mode: 'transit', segments: [
     { mode: 'walking', to: { title: 'Central', lat: 34.9902, lon: 135.761 }, path: [{ lat: 34.989, lon: 135.7588 }] },
     { mode: 'transit', line: 'Bus 5', to: { title: 'East Gate', lat: 34.995, lon: 135.778 } },
     { mode: 'walking' },
   ] },
-  { from: 'kiyomizu', to: 'ninenzaka', mode: 'walking' },
+  { from: 'kiyomizu', to: 'ninenzaka', mode: 'walking', walk: WALK },
   { from: 'ninenzaka', to: 'yasaka', mode: 'driving' },
   { from: 'inari', to: 'tea', mode: 'bicycling' },
 ]
@@ -287,7 +306,7 @@ async function setRoutes(api: Api, ws: { workspace_id: string; epoch: string }) 
 }
 
 test('MP06 routes follow day filters, transfers join arcs to dashed walks, navigation starts at the chosen place', async ({ page, api }) => {
-  await stubTiles(page)
+  const { walks } = await stubTiles(page)
   const ws = await mapWorkspace(api, `map-routes ${Date.now()}`)
   await setRoutes(api, ws)
   await openCanvas(page, ALICE, ws.workspace_id)
@@ -305,7 +324,14 @@ test('MP06 routes follow day filters, transfers join arcs to dashed walks, navig
   }
   const walk = lines.locator('[data-route="route:0:0"] polyline').last()
   const before = await walk.getAttribute('points')
-  expect(before!.split(' ')).toHaveLength(3)
+  expect(before!.split(' ')).toHaveLength(5)
+  expect(walks.map((url) => url.pathname.split('/').pop())).toEqual([
+    '135.7588,34.9858;135.7588,34.989;135.761,34.9902', '135.778,34.995;135.785,34.9949',
+  ])
+  const endpoint = (process.env.VITE_AIWS_WALKING_URL ?? 'https://routing.openstreetmap.de/routed-foot').replace(/\/+$/, '')
+  expect(walks.every((url) => url.href.startsWith(`${endpoint}/route/v1/foot/`))).toBe(true)
+  expect(walks.every((url) => url.searchParams.get('overview') === 'full' && url.searchParams.get('geometries') === 'geojson')).toBe(true)
+  await expect(page.getByTestId('aiws-map-walk-total')).toContainText('2.1 公里 · 约 26 分钟')
   await page.getByTestId('aiws-map-zoomin-map').click()
   await expect(walk).not.toHaveAttribute('points', before!)
   await page.getByTestId('aiws-map-fit-map').click()
@@ -316,6 +342,9 @@ test('MP06 routes follow day filters, transfers join arcs to dashed walks, navig
   await expect(row.getByRole('listitem')).toHaveCount(3)
   await expect(row).toContainText('Bus 5')
   await expect(row).toContainText('Central → East Gate')
+  await expect(row).toContainText('1.3 公里 · 约 16 分钟')
+  await expect(row.getByRole('listitem').first()).toContainText('650 米 · 约 8 分钟')
+  await expect(page.getByTestId('aiws-map-route-1')).toContainText('800 米 · 约 11 分钟')
   const link = (await row.getByRole('link', { name: '导航 Hotel Granvia → Kiyomizu-dera' }).getAttribute('href'))!
   expect(params(link)).toEqual({ api: '1', origin: '34.9858,135.7588', waypoints: [], destination: '34.9949,135.785' })
   expect(new URL(link).searchParams.get('travelmode')).toBe('transit')
@@ -326,6 +355,9 @@ test('MP06 routes follow day filters, transfers join arcs to dashed walks, navig
   const zoom = await zoomOf(page)
   await row.getByRole('button', { name: 'Hotel Granvia → Central' }).click()
   await expect.poll(() => zoomOf(page)).toBeGreaterThan(zoom)
+  await expect(page.locator('.aiws-map-walk-label').filter({ hasText: '650 米 · 约 8 分钟' }).first()).toBeVisible()
+  await page.screenshot({ path: `${SHOTS}/mp06-walk.png` })
+  expect(walks).toHaveLength(2)
   await page.getByTestId('aiws-map-day-day-2').click()
   await expect(lines).toHaveCount(0)
   await open.click()
@@ -372,6 +404,75 @@ test('MP07 create a transit route, edit the walk, then delete and return to auto
   await expect(page.locator('[data-route="day:1"] polyline')).toHaveCount(2)
 })
 
+test('MP10 a failed walk has no direct line and retry completes only the missing part of the total', async ({ page, api }) => {
+  const { walks } = await stubTiles(page, true)
+  const ws = await mapWorkspace(api, `map-walk-failure ${Date.now()}`, 'flow')
+  await setRoutes(api, ws)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const total = page.getByTestId('aiws-map-walk-total')
+  await expect(total).toContainText('1.45 公里 · 约 18 分钟 · 另有 1 段未计入')
+  await expect(page.locator('[data-route="route:0:0"]')).toHaveCount(0)
+  await expect(page.locator('[data-mode="walking"][stroke-dasharray]')).toHaveCount(2)
+  await total.getByRole('button', { name: '重新规划步行路线' }).click()
+  await expect(total).toContainText('2.1 公里 · 约 26 分钟')
+  await expect(page.locator('[data-mode="walking"][stroke-dasharray]')).toHaveCount(3)
+  expect(walks).toHaveLength(3)
+  expect(walks[2].href).toEqual(walks[0].href)
+})
+
+test('MP11 keep supplied walking data until a stop changes', async ({ page, api }) => {
+  const { walks } = await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-walk-edit ${Date.now()}`, 'flow')
+  const set = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'map', key: 'config', props: { routes: [ROUTES[1]] }, expect: { routes: 0 } }])
+  expect(set.status).toBe('accepted')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const saved = async () => (await api.read(ALICE, ws.workspace_id, 'map')).content.payload.config?.routes[0]
+  await page.getByTestId('aiws-map-route-list-map').click()
+  const row = page.getByTestId('aiws-map-route-0')
+  await expect(row).toContainText('800 米 · 约 11 分钟')
+  const form = page.getByTestId('aiws-map-route-editor')
+  await row.getByLabel('编辑路线').click()
+  await form.getByRole('button', { name: '保存' }).click()
+  await expect(row).toBeVisible()
+  expect((await saved()).walk).toEqual(WALK)
+  expect(walks).toHaveLength(0)
+  await row.getByLabel('编辑路线').click()
+  await form.getByLabel('终点').selectOption('places/yasaka')
+  await form.getByRole('button', { name: '保存' }).click()
+  await expect(row).toContainText('650 米 · 约 8 分钟')
+  expect((await saved()).walk).toBeUndefined()
+  expect(walks).toHaveLength(1)
+})
+
+test('MP12 daily walking order skips unlocated legs and doesn’t join across days', async ({ page, api }) => {
+  const { walks } = await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-walk-day ${Date.now()}`, 'flow')
+  const set = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'map', key: 'config', props: { travel_mode: 'walking', day: 2 }, expect: { travel_mode: 0, day: 0 } }])
+  expect(set.status).toBe('accepted')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await expect(page.getByTestId('aiws-map-walk-total')).toContainText('650 米 · 约 8 分钟 · 另有 1 段未计入')
+  await expect(page.locator('[data-mode="walking"][stroke-dasharray]')).toHaveCount(1)
+  await page.getByTestId('aiws-map-route-list-map').click()
+  await expect(page.getByTestId('aiws-map-route-rows')).toContainText('部分地点缺少坐标')
+  expect(walks).toHaveLength(1)
+})
+
+test('MP13 repeated walks share a request and each count toward the daily total', async ({ page, api }) => {
+  const { walks } = await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-repeated-walk ${Date.now()}`, 'flow')
+  const route = { from: 'hotel', to: 'kiyomizu', mode: 'walking' }
+  const props = { routes: [route, { from: 'kiyomizu', to: 'hotel', mode: 'transit' }, route], lines: false }
+  const set = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'map', key: 'config', props, expect: { routes: 0, lines: 0 } }])
+  expect(set.status).toBe('accepted')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await expect(page.getByTestId('aiws-map-route-list-map')).toContainText('3')
+  await expect(page.getByTestId('aiws-map-walk-total')).toHaveCount(0)
+  expect(walks).toHaveLength(0)
+  await page.getByTestId('aiws-map-route-list-map').click()
+  await expect(page.getByTestId('aiws-map-route-rows')).toContainText('1.3 公里 · 约 16 分钟')
+  expect(walks).toHaveLength(1)
+})
+
 test('MP09 a stale route edit cannot overwrite a concurrent update', async ({ page, api }) => {
   await stubTiles(page)
   const ws = await mapWorkspace(api, `map-shared-routes ${Date.now()}`, 'flow')
@@ -391,10 +492,208 @@ test('MP09 a stale route edit cannot overwrite a concurrent update', async ({ pa
   expect((await read()).payload.config.routes).toEqual(ROUTES.slice(1))
 })
 
+test('MP14 location is requested on click and can be retried after permission is denied', async ({ page, context, api }) => {
+  await stubTiles(page)
+  await context.grantPermissions([])
+  const ws = await mapWorkspace(api, `map-location ${Date.now()}`, 'flow')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const map = page.getByTestId('aiws-map-map')
+  const button = map.getByRole('button', { name: '显示当前位置' })
+  const marker = map.getByRole('img', { name: '当前位置' })
+  await expect(pin(page, 'hotel')).toBeVisible()
+  const before = await centerOf(page)
+  const records = await rows(api, ws.workspace_id)
+  await expect(map.getByRole('alert')).toHaveCount(0)
+  await button.click()
+  await expect(map.getByRole('alert')).toContainText('请允许此网站使用位置')
+  await expect(marker).toHaveCount(0)
+  expect(await centerOf(page)).toBe(before)
+
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 35.001, longitude: 135.761 })
+  await button.click()
+  await expect(marker).toBeVisible()
+  await page.getByRole('button', { name: '仅自己查看' }).click()
+  await expect(page.getByTestId('aiws-map-person')).toHaveCount(0)
+  await expect(map.getByRole('alert')).toHaveCount(0)
+  await expect(map).toHaveAttribute('data-center', '35.00100,135.76100')
+  expect(await zoomOf(page)).toBeGreaterThanOrEqual(15)
+  const view = page.getByTestId('aiws-map-view-map')
+  const box = (await view.boundingBox())!
+  const dot = (await marker.boundingBox())!
+  expect(Math.abs(dot.x + dot.width / 2 - box.x - box.width / 2)).toBeLessThan(2)
+  expect(Math.abs(dot.y + dot.height / 2 - box.y - box.height / 2)).toBeLessThan(2)
+  await view.screenshot({ path: `${SHOTS}/mp14-location.png` })
+  await context.setGeolocation({ latitude: 35.002, longitude: 135.762 })
+  await page.getByTestId('aiws-map-zoomin-map').click()
+  const zoom = await zoomOf(page)
+  expect(await centerOf(page)).toBe('35.00100,135.76100')
+  await button.click()
+  await expect(map).toHaveAttribute('data-center', '35.00200,135.76200')
+  await expect(page.getByTestId('aiws-map-consent')).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(await zoomOf(page)).toBe(zoom)
+  await expect(marker).toHaveCount(1)
+  await page.getByTestId('aiws-map-fit-map').click()
+  await expect.poll(() => centerOf(page)).toBe(before)
+  expect((await marker.boundingBox())!.x).toBeGreaterThan(dot.x + 5)
+  expect(await rows(api, ws.workspace_id)).toEqual(records)
+  expect((await api.rpc(ALICE, 'map.locations', { workspace_id: ws.workspace_id, entity_id: 'map' })).locations).toEqual([])
+  await page.reload()
+  await expect(pin(page, 'hotel')).toBeVisible()
+  await expect(marker).toHaveCount(0)
+})
+
+test('MP17 a guest sees just the last confirmed pin until its owner withdraws without locating again', async ({ page, browser, context, api }) => {
+  await stubTiles(page)
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 35.001, longitude: 135.761 })
+  const ws = await mapWorkspace(api, `map-public ${Date.now()}`, 'flow', [])
+  const target = { workspace_id: ws.workspace_id, entity_id: 'map' }
+  await page.addInitScript(() => {
+    const canvas = document.createElement('canvas')
+    const brush = canvas.getContext('2d')!
+    brush.fillStyle = '#6479de'
+    brush.fillRect(0, 0, canvas.width, canvas.height)
+    const account = { user_id: 'alice', user_name: 'Alice', user_type: 'admin', profile: { avatar: canvas.toDataURL() } }
+    localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({ account }))
+  })
+  await api.rpc(ALICE, 'acl.set_anonymous', { workspace_id: ws.workspace_id, enabled: true })
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: '@guest', allow: ['read'] }] })
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const locate = page.getByTestId('aiws-map-show-location-map')
+  const consent = page.getByTestId('aiws-map-consent')
+  const publish = consent.getByRole('button', { name: '公开 24 小时' })
+  await locate.click()
+  await expect(consent).toContainText('包括匿名访客')
+  await expect(consent).toContainText('24 小时后自动隐藏')
+  expect((await api.rpc(ALICE, 'map.locations', target)).locations).toEqual([])
+  await publish.click()
+  const own = page.getByTestId('aiws-map-person')
+  await expect(own).toHaveAttribute('data-principal', 'alice')
+  const first = (await api.rpc(ALICE, 'map.locations', target)).locations
+  expect(first).toEqual([expect.objectContaining({ principal: 'alice', lat: 35.001, lon: 135.761 })])
+  await context.setGeolocation({ latitude: 35.002, longitude: 135.762 })
+  await locate.click()
+  await consent.getByRole('button', { name: '保留上次位置' }).click()
+  expect((await api.rpc(ALICE, 'map.locations', target)).locations).toEqual(first)
+  await locate.click()
+  await publish.click()
+  await expect(consent).toHaveCount(0)
+  const next = (await api.rpc(ALICE, 'map.locations', target)).locations
+  expect(next).toEqual([expect.objectContaining({ principal: 'alice', lat: 35.002, lon: 135.762 })])
+  expect(next[0].expires_ms - next[0].shared_ms).toBe(86400000)
+  const guest = await browser.newPage()
+  try {
+    await stubTiles(guest)
+    await openWorkspacePage(guest, { guest: true }, ws.workspace_id, 'page')
+    const pin = guest.getByTestId('aiws-map-person')
+    await expect(pin).toBeInViewport()
+    await expect(pin).toHaveAccessibleName(/alice/)
+    await expect(pin.locator('img')).toHaveJSProperty('naturalWidth', 64)
+    await expect(guest.getByTestId('aiws-map-location-map')).toHaveCount(0)
+    await expect(guest.getByTestId('aiws-map-map')).toHaveAttribute('data-center', '35.00200,135.76200')
+    await pin.click()
+    const list = guest.getByTestId('aiws-map-people-panel')
+    await expect(list.locator('time')).toHaveAttribute('datetime', new Date(next[0].shared_ms).toISOString())
+    await expect(list.getByText('撤回我的位置')).toHaveCount(0)
+    await guest.keyboard.press('Escape')
+    await guest.context().grantPermissions(['geolocation'])
+    await guest.context().setGeolocation({ latitude: 35.003, longitude: 135.763 })
+    await guest.getByTestId('aiws-map-show-location-map').click()
+    await expect(guest.getByTestId('aiws-map-location-map')).toBeVisible()
+    await expect(guest.getByTestId('aiws-map-consent')).toHaveCount(0)
+    await context.grantPermissions([])
+    await page.reload()
+    await page.getByTestId('aiws-map-people').click()
+    await page.getByRole('button', { name: '撤回我的位置' }).click()
+    await expect(own).toHaveCount(0)
+    expect((await api.rpc(ALICE, 'map.locations', target)).locations).toEqual([])
+    await expect(guest.getByTestId('aiws-map-people')).toHaveCount(0, { timeout: 15000 })
+    await expect(guest.getByTestId('aiws-map-location-map')).toBeVisible()
+  } finally {
+    await guest.close()
+  }
+})
+
+test('MP18 overlapping pins are listed separately and expire on the server clock while the list is open', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-expire ${Date.now()}`, 'flow', [])
+  const target = { workspace_id: ws.workspace_id, entity_id: 'map', location: { lat: 35, lon: 135 } }
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+  await api.rpc(ALICE, 'map.set_location', target)
+  await api.rpc('tok-bob', 'map.set_location', target)
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    if (route.request().postDataJSON()?.method !== 'map.locations') return route.continue()
+    const response = await route.fetch()
+    const json = await response.json()
+    json.result.server_ms = json.result.locations[0].expires_ms - 3000
+    await route.fulfill({ response, json })
+  })
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const pins = page.getByTestId('aiws-map-person')
+  await expect(pins).toHaveCount(2)
+  await page.getByTestId('aiws-map-people').click()
+  const list = page.getByTestId('aiws-map-people-panel')
+  await expect(list.locator('time')).toHaveCount(2)
+  await expect(list).toContainText('暂无公开位置', { timeout: 6000 })
+  await expect(pins).toHaveCount(0)
+  await expect(page.getByTestId('aiws-map-empty-map')).toBeVisible()
+})
+
+test('MP16 a pending request disables the button and a timeout leaves the canvas map usable', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-timeout ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const view = page.getByTestId('aiws-map-view-map')
+  const box = (await view.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y - 20)
+  await page.evaluate(() => {
+    navigator.geolocation.getCurrentPosition = (_success, failure) => {
+      window.addEventListener('location-timeout', () => failure?.({ code: 3 } as GeolocationPositionError), { once: true })
+    }
+  })
+  const button = view.getByTestId('aiws-map-show-location-map')
+  await button.click()
+  await expect(button).toBeDisabled()
+  await expect(button).toHaveAccessibleName('正在定位…')
+  await page.getByTestId('aiws-map-day-day-1').click()
+  const before = await centerOf(page)
+  await page.evaluate(() => window.dispatchEvent(new Event('location-timeout')))
+  const error = page.getByTestId('aiws-map-map').getByRole('alert')
+  await expect(error).toContainText('定位超时')
+  await expect(button).toBeEnabled()
+  await error.getByRole('button', { name: '关闭' }).click()
+  await expect(error).toHaveCount(0)
+  expect(await centerOf(page)).toBe(before)
+})
+
 test.describe('on a phone', () => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the browser comes from the project, the rest is the phone
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
   test.use(pixel)
+
+  test('MP15 a reader can locate their device on an empty map', async ({ page, context, api }) => {
+    await stubTiles(page)
+    await context.grantPermissions(['geolocation'])
+    await context.setGeolocation({ latitude: -33.8688, longitude: 151.2093 })
+    const ws = await mapWorkspace(api, `map-location-reader ${Date.now()}`, 'flow', [])
+    await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+    await openWorkspacePage(page, 'tok-bob', ws.workspace_id, 'page')
+    const empty = page.getByTestId('aiws-map-empty-map')
+    await expect(empty).toBeVisible()
+    await page.getByTestId('aiws-map-show-location-map').tap()
+    await expect(page.getByTestId('aiws-map-location-map')).toBeInViewport()
+    await expect(page.getByTestId('aiws-map-consent')).toBeVisible()
+    await page.screenshot({ path: `${SHOTS}/mp15-consent.png` })
+    await page.getByRole('button', { name: '公开 24 小时' }).tap()
+    await expect(page.getByTestId('aiws-map-person')).toHaveAttribute('data-principal', 'bob')
+    await expect(empty).toHaveCount(0)
+    expect(await centerOf(page)).toBe('-33.86880,151.20930')
+    await expectCreditInCorner(page)
+    await page.screenshot({ path: `${SHOTS}/mp15-reader.png` })
+    expect(await rows(api, ws.workspace_id)).toHaveLength(0)
+  })
 
   test('MP08 a reader can view and navigate a route in the sheet without editing it', async ({ page, api }) => {
     await stubTiles(page)
@@ -406,6 +705,7 @@ test.describe('on a phone', () => {
     const list = page.getByTestId('aiws-map-route-rows')
     await expect(list.getByRole('link')).toHaveCount(7)
     await expect(list).toContainText('Bus 5')
+    await expect(list).toContainText('2.1 公里 · 约 26 分钟')
     await expect(list.getByRole('button', { name: /添加路线|编辑路线/ })).toHaveCount(0)
     await page.screenshot({ path: `${SHOTS}/mp08-sheet.png` })
   })

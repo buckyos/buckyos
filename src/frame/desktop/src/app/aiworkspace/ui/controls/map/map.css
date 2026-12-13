@@ -16,11 +16,17 @@
 .aiws-map-tiles > img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; image-rendering: auto; }
 .aiws-map-routes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .aiws-map-routes polyline, .aiws-map-routes path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.aiws-map-walk-label { position: absolute; transform: translate(-50%, -50%); pointer-events: none; display: flex; align-items: center;
+  gap: 4px; padding: 4px 7px; white-space: nowrap; border-radius: 7px; background: #fff; color: #182335; box-shadow: 0 1px 4px rgb(0 0 0 / 24%);
+  font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .aiws-map-view .aiws-proj { filter: drop-shadow(0 1px 2px rgb(0 0 0 / 35%)); }
 .aiws-dc.is-active .aiws-map-view .aiws-proj[data-proj-role='body'] { cursor: pointer; }
 .aiws-map-view .aiws-proj.is-selected { z-index: 3; }
+.aiws-map-location { position: absolute; transform: translate(-50%, -50%); z-index: 3; pointer-events: none; box-sizing: border-box;
+  width: 18px; height: 18px; border: 3px solid white; border-radius: 50%; background: #1769e0; box-shadow: 0 1px 4px rgb(0 0 0 / 40%), 0 0 0 8px rgb(23 105 224 / 18%); }
+.aiws-map-location-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 4px 12px; font-size: 13px; color: var(--cp-danger); }
 
-.aiws-map-tools { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+.aiws-map-tools { position: absolute; top: 10px; right: 10px; max-height: calc(100% - 34px); display: flex; flex-flow: column wrap-reverse; gap: 6px; z-index: 4; }
 .aiws-map-zoom { display: flex; flex-direction: column; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
 .aiws-root .aiws-map-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: none; background: var(--cp-surface-opaque, var(--cp-surface));
   color: var(--cp-text); cursor: pointer; padding: 0; }
@@ -28,6 +34,22 @@
 .aiws-map-zoom > .aiws-map-btn + .aiws-map-btn { border-top: 1px solid var(--cp-border); }
 .aiws-root .aiws-map-btn.is-alone { border-radius: 8px; box-shadow: 0 1px 4px rgb(0 0 0 / 25%); }
 .aiws-dc.is-phone .aiws-map-btn { width: 40px; height: 40px; }
+.aiws-root .aiws-map-btn.aiws-map-people { position: absolute; top: 10px; left: 10px; z-index: 4; width: auto; gap: 6px; padding: 0 10px; font-size: 13px; font-weight: 600; }
+.aiws-root .aiws-map-person { position: absolute; z-index: 2; transform: translate(-50%, -100%); display: flex; border: none; background: transparent;
+  cursor: pointer; padding: 0 3px 7px; filter: drop-shadow(0 2px 3px rgb(0 0 0 / 32%)); }
+.aiws-map-person::after { content: ''; position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); border: 8px solid transparent; border-top: 10px solid white; border-bottom: none; }
+.aiws-map-person .aiws-avatar.is-static { box-sizing: content-box; border: 3px solid white; font-size: 14px; }
+.aiws-root .aiws-map-person:is(:hover, :focus-visible) { z-index: 3; }
+.aiws-root .aiws-map-person-row { display: flex; width: 100%; padding: 9px 6px; align-items: center; gap: 10px; background: transparent; cursor: pointer; color: inherit;
+  font: inherit; border: none; border-radius: 8px; text-align: start; overflow-wrap: anywhere; }
+.aiws-map-person-row .aiws-avatar { flex: none; }
+.aiws-map-person-row time { display: block; color: var(--cp-muted); font-size: 12px; margin-top: 2px; }
+.aiws-root .aiws-map-person-row:hover { background: var(--cp-surface-2); }
+.aiws-map-consent { line-height: 1.6; }
+.aiws-map-consent .aiws-ctl-form-actions { flex-wrap: wrap; padding-top: 10px; }
+@media (pointer: coarse) {
+  .aiws-map-consent button, .aiws-map-withdraw { min-height: 44px; }
+}
 
 .aiws-root .aiws-map-go { position: absolute; left: 10px; bottom: 26px; z-index: 4; display: inline-flex; align-items: center; gap: 6px; border: none; border-radius: 999px; padding: 8px 14px;
   background: var(--aiws-primary-bg, var(--cp-accent)); color: var(--aiws-on-primary, #fff); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
@@ -83,7 +105,13 @@
 .aiws-map-route-go { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; flex: none; color: var(--cp-accent); min-height: 28px; }
 .aiws-map-route-mode { color: var(--cp-muted); margin-left: 25px; font-size: 12px; }
 .aiws-map-segments { list-style: none; margin: 8px 0 0 8px; border-left: 1px solid var(--cp-border); padding: 0 0 0 16px; }
-.aiws-map-segments li { line-height: 1.45; }
+.aiws-map-segments li { line-height: 1.45; flex-wrap: wrap; row-gap: 0; }
+.aiws-map-distance { color: var(--cp-text); font-size: 12px; font-weight: 500; }
+.aiws-map-segments small { flex-basis: 100%; padding: 0 0 4px 22px; }
+.aiws-map-walking-total { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; font-size: 13px; background: var(--cp-surface-2); }
+.aiws-map-walking-total strong { font-variant-numeric: tabular-nums; }
+.aiws-map-walk-credit { margin-left: auto; color: var(--cp-muted); font-size: 11px; }
+.aiws-map-walk-credit a { color: inherit; }
 .aiws-map-segments strong { max-width: 38%; font-weight: 500; }
 .aiws-map-segments span, .aiws-root .aiws-map-segments .aiws-map-route-name { flex: 1; color: var(--cp-muted); font-weight: 400; }
 .aiws-map-segments .aiws-map-route-go { justify-content: center; min-width: 28px; }

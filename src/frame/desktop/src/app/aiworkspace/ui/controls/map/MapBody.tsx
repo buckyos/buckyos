@@ -17,11 +17,11 @@
  * the camera is the session's. */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { Ellipsis, Expand, Locate, MapPin, Minus, Navigation, Plus, Route, Spline, Table2, Undo2 } from 'lucide-react'
+import { Ellipsis, Expand, Footprints, Loader2, Locate, LocateFixed, MapPin, Minus, Navigation, Plus, Route, Spline, Table2, Undo2, X } from 'lucide-react'
 import { instantiate, type ProjectedNode } from '@controls/projection'
 import {
   dayGroups, fitCamera, MAX_ZOOM, MIN_ZOOM, navigateHere, navigationLegs, navigationProvider, OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, panCamera, PIN_SIZE, PIN_TEMPLATE,
-  located, mapRoutes, placeItem, PLACES_BINDING, pointAt, screenPoint, segmentPoints, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, zoomCamera,
+  located, mapRoutes, placeItem, PLACES_BINDING, pointAt, routeGeometry, screenPoint, segmentPoints, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, walkingTotal, withDayWalks, zoomCamera,
   type Camera, type DayGroup, type LatLon, type NavPlatform, type NavStop, type TravelMode,
 } from '@controls/map'
 import { boundIds, newRecordId, orderKeyBetween, setValuesOps, type Json as SdkJson } from 'buckyos'
@@ -47,6 +47,10 @@ import { controlInputProps, type ControlBodyProps } from '../registry'
 import { groupLabel, PlaceDetail, PlaceEdit, PlaceRows, placeTitle, type Place } from './PlaceDetail'
 import { RouteLines } from './RouteLines'
 import { RoutePanel, RouteRows } from './RoutePanel'
+import { LocationPanel, LocationPins, type LocationPanelState } from './SharedLocations'
+import { useMapLocations } from './useMapLocations'
+import { useWalkingRoutes } from './useWalkingRoutes'
+import { walkingSummary } from './walkingText'
 import './map.css'
 
 interface MapView extends Record<string, Json | undefined> {
@@ -66,6 +70,7 @@ const DOUBLE_TAP_MS = 320
 const MAP_CONTROLS = 'button, a, input, .aiws-map-credit, .aiws-map-tools, .aiws-map-banner'
 
 type Popover =
+  | LocationPanelState
   | { kind: 'detail'; key: string; anchor: AnchorRect }
   | { kind: 'edit'; key: string; anchor: AnchorRect }
   | { kind: 'menu' | 'new'; at: LatLon; anchor: AnchorRect }
@@ -103,7 +108,8 @@ function navPlatform(phone: boolean, pointerType: 'mouse' | 'touch'): NavPlatfor
 const stopOf = (p: Place): NavStop => ({ lat: p.lat, lon: p.lon, address: p.address, title: p.title })
 
 export function MapBody({ containerId, mode, active, size, host, pointerType, phone }: ControlBodyProps) {
-  const { t, intl } = useAiwsText()
+  const text = useAiwsText()
+  const { t, intl } = text
   const store = useStore()
   const ui = useWorkspaceUi()
   const container = useEntity(containerId)
@@ -121,6 +127,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   // ---- the places
   const bindings = useMemo(() => container?.bindings ?? {}, [container?.bindings])
   const sourceIds = useMemo(() => boundIds(bindings[PLACES_BINDING]), [bindings])
+  const sharing = useMapLocations(containerId, !printing && sourceIds.length > 0)
+  const { locations } = sharing
   const { sets, snapshots } = useRecordSets(sourceIds)
   const places = useMemo(() => {
     const out: Place[] = []
@@ -153,14 +161,17 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const requested = filterOf(view.day)
   const filter = requested !== null && groups.some((g) => g.key === requested) ? requested : null
   const shownGroups = useMemo(() => (filter === null ? groups : groups.filter((g) => g.key === filter)), [groups, filter])
-  const routes = useMemo(() => mapRoutes(config.routes, places), [config.routes, places])
-  const shownRoutes = useMemo(() => filter === null ? routes : routes.filter((r) => r.group === filter), [routes, filter])
+  const routes = useMemo(() => {
+    const list = mapRoutes(config.routes, places)
+    return travelMode === 'walking' ? withDayWalks(list, groups) : list
+  }, [config.routes, places, groups, travelMode])
+  const visibleRoutes = useMemo(() => filter === null || printing ? routes : routes.filter((r) => r.group === filter), [routes, filter, printing])
   const showLines = view.lines !== false
   const shownPlaces = useMemo(() => {
     if (filter === null) return places
-    const stops = new Set(shownRoutes.flatMap((r) => r.segments.map((s) => s.to)))
+    const stops = new Set(visibleRoutes.flatMap((r) => r.segments.map((s) => s.to)))
     return places.filter((p) => placing.get(p.key)?.group === filter || stops.has(p))
-  }, [filter, places, placing, shownRoutes])
+  }, [filter, places, placing, visibleRoutes])
   const shownLocated = useMemo(() => shownPlaces.filter((p) => located(p)), [shownPlaces])
   const unlocated = useMemo(() => shownPlaces.filter((p) => !located(p)), [shownPlaces])
 
@@ -175,6 +186,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   // ---- session state
   const [selected, setSelected] = useState<string | null>(null)
   const [popover, setPopover] = useState<Popover | null>(null)
+  const { planned: shownRoutes, retry, usesPublicRouting } = useWalkingRoutes(visibleRoutes, !printing && (showLines || popover?.kind === 'routes'))
+  const walks = useMemo(() => walkingTotal(shownRoutes.flatMap((r) => r.segments)), [shownRoutes])
   const [picking, setPicking] = useState<Picking | null>(null)
   const [pendingDetail, setPendingDetail] = useState<string | null>(null)
   const [panning, setPanning] = useState(false)
@@ -192,9 +205,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
 
   // ---- the camera: fitted to the places shown until the person moves it (per day shown)
   const filterKey = filter ?? '*'
+  const mapPins = useMemo(() => [...shownLocated, ...locations], [shownLocated, locations])
   const fitPoints = useMemo(() => showLines && shownRoutes.length
-    ? [...shownLocated, ...shownRoutes.flatMap((r) => r.segments.flatMap(segmentPoints))]
-    : shownLocated, [showLines, shownRoutes, shownLocated])
+    ? [...mapPins, ...shownRoutes.flatMap((r) => r.segments.flatMap((s) => typeof s.walk === 'object' ? routeGeometry(s) : segmentPoints(s)))]
+    : mapPins, [showLines, shownRoutes, mapPins])
   const fitted = useMemo(() => fitCamera(fitPoints, viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [fitPoints, viewSize, phone])
   const [moved, setMoved] = useState<{ filter: string; cam: Camera } | null>(null)
   const cam = moved && moved.filter === filterKey ? moved.cam : fitted
@@ -202,8 +216,41 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const zoomAt = (delta: number, at?: Point) => moveTo(zoomCamera(cam, viewSize, Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, cam.zoom + delta)), at))
   const fit = () => setMoved(null)
   const camRef = useRef(cam)
-  const zoomRef = useRef(zoomAt)
-  useLayoutEffect(() => { camRef.current = cam; zoomRef.current = zoomAt })
+  const cameraActions = useRef({ zoomAt, moveTo })
+  useLayoutEffect(() => { camRef.current = cam; cameraActions.current = { zoomAt, moveTo } })
+
+  const [deviceLocation, setDeviceLocation] = useState<LatLon | 'pending' | null>(null)
+  const [locationError, setLocationError] = useState<string | null>(null)
+  const locating = deviceLocation === 'pending'
+  const locationLabel = locating ? t('aiworkspace.map.locating') : t('aiworkspace.map.showLocation')
+  const showLocation = (anchor: AnchorRect) => {
+    if (locating) return
+    setPicking(null)
+    setPopover(null)
+    const fail = (key: string) => {
+      setDeviceLocation(null)
+      setLocationError(key)
+    }
+    if (!window.isSecureContext) return fail('aiworkspace.map.locationInsecure')
+    try {
+      const geo = navigator.geolocation
+      if (!geo?.getCurrentPosition) return fail('aiworkspace.map.locationUnsupported')
+      setLocationError(null)
+      setDeviceLocation('pending')
+      geo.getCurrentPosition(({ coords }) => {
+        const point = { lat: coords.latitude, lon: coords.longitude }
+        setDeviceLocation(point)
+        cameraActions.current.moveTo({ ...point, zoom: Math.max(camRef.current.zoom, 15) })
+        if (sharing.canShare) setPopover({ kind: 'shareLocation', point, anchor })
+      }, ({ code }) => {
+        if (code === 1) fail('aiworkspace.map.locationDenied')
+        else if (code === 3) fail('aiworkspace.map.locationTimeout')
+        else fail('aiworkspace.map.locationUnavailable')
+      }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 })
+    } catch {
+      fail('aiworkspace.map.locationUnavailable')
+    }
+  }
 
   // the wheel zooms the map (the canvas leaves an event the map took)
   useEffect(() => {
@@ -211,7 +258,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       const dy = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaMode === 2 ? event.deltaY * 400 : event.deltaY
-      zoomRef.current(-dy * (event.ctrlKey ? 0.01 : 0.0025), localPoint(viewEl, event.clientX, event.clientY))
+      cameraActions.current.zoomAt(-dy * (event.ctrlKey ? 0.01 : 0.0025), localPoint(viewEl, event.clientX, event.clientY))
     }
     viewEl.addEventListener('wheel', onWheel, { passive: false })
     return () => viewEl.removeEventListener('wheel', onWheel)
@@ -448,7 +495,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
             <div key={g.key || 'none'}>
               <div className="aiws-map-list-head">{groupLabel(t, g, dateFmt)}</div>
               <PlaceRows places={g.places} colorOf={colorOf} numberOf={numberOf} />
-              <RouteRows routes={routes.filter((r) => r.group === g.key)} colors={colors} />
+              <RouteRows routes={shownRoutes.filter((r) => r.group === g.key)} colors={colors} />
             </div>
           ))}
           {groups.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.map.noPlaces')}</div>}
@@ -459,6 +506,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
 
   // ---- what is drawn
   const tiles = visibleTiles(cam, viewSize)
+  const devicePoint = deviceLocation && !locating ? deviceLocation : null
+  const here = devicePoint && screenPoint(cam, viewSize, devicePoint.lat, devicePoint.lon)
   const pinNodes: ProjectedNode[] = []
   const pins = [...shownLocated].sort((a, b) => (b.lat ?? 0) - (a.lat ?? 0))
   for (const p of pins) {
@@ -468,7 +517,12 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     pinNodes.push(...instantiate(containerId, PIN_TEMPLATE, { key: p.key, scope: { item: { number: numberOf(p), color: colorOf(p), stroke: selected === p.key ? 'text' : '#ffffff' } } }, rect))
   }
   const dayShown = filter !== null ? shownGroups[0] : undefined
-  const dayLegs = dayShown && !shownRoutes.length ? legsOf(dayShown) : []
+  const dayLegs = dayShown && !shownRoutes.some((r) => r.index >= 0) ? legsOf(dayShown) : []
+  const walkAction = walks.failed > 0 ? (
+    <button type="button" className="aiws-dc-ghostbtn" {...controlInputProps(active)} onClick={retry}>
+      {t('aiworkspace.map.walkRetry')}
+    </button>
+  ) : null
   const pickingTitle = picking?.kind === 'locate' ? placeTitle(t, byKey.get(picking.key) ?? { title: '' } as Place) : ''
   const detail = popover && (popover.kind === 'detail' || popover.kind === 'edit') ? byKey.get(popover.key) : undefined
   const legsGroup = popover?.kind === 'legs' ? groups.find((g) => g.key === popover.group) : undefined
@@ -480,6 +534,13 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       onKeyDown={(event) => { if (event.target === rootRef.current && keyRef.current(event.nativeEvent)) { event.preventDefault(); event.stopPropagation() } }}>
       {header}
       {errors.length > 0 && <div className="aiws-dc-note aiws-error" role="alert">{t('aiworkspace.datactl.readFailed', { error: errors[0]! })}</div>}
+      {locationError && (
+        <div className="aiws-map-location-error" role="alert">
+          {t(locationError)}
+          <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.common.close')}
+            onClick={() => setLocationError(null)}><X size={15} aria-hidden="true" /></button>
+        </div>
+      )}
       <div ref={setViewEl} className={`aiws-map-view${panning ? ' is-panning' : ''}${picking ? ' is-picking' : ''}`} data-testid={`aiws-map-view-${containerId}`}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={(e) => onPointerEnd(e, false)}
         onPointerCancel={(e) => onPointerEnd(e, true)} onLostPointerCapture={(e) => onPointerEnd(e, true)}
@@ -496,9 +557,14 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
               style={{ left: tile.left, top: tile.top, width: tile.size, height: tile.size }} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
           ))}
         </div>
-        {showLines && <RouteLines containerId={containerId} cam={cam} size={viewSize} groups={shownGroups} routes={shownRoutes} colors={colors} mode={travelMode} />}
+        {showLines && <RouteLines containerId={containerId} cam={cam} size={viewSize} groups={shownGroups} routes={shownRoutes} colors={colors} mode={travelMode} pins={devicePoint ? [...mapPins, devicePoint] : mapPins} />}
         {pinNodes.map((n) => <ProjectedView key={n.id} node={n} className={selected === n.item ? 'is-selected' : undefined} />)}
-        {!loading && shownLocated.length === 0 && !picking && (
+        {!picking && <LocationPins cam={cam} size={viewSize} locations={locations} active={active} open={setPopover} />}
+        {here && here.x >= 0 && here.x <= viewSize.w && here.y >= 0 && here.y <= viewSize.h && (
+          <span className="aiws-map-location" role="img" aria-label={t('aiworkspace.map.currentLocation')} data-testid={`aiws-map-location-${containerId}`}
+            style={{ left: here.x, top: here.y }} />
+        )}
+        {!loading && mapPins.length === 0 && !picking && !here && (
           <div className="aiws-map-empty" data-testid={`aiws-map-empty-${containerId}`}>{places.length === 0 ? t('aiworkspace.map.noPlaces') : t('aiworkspace.map.noLocations')}</div>
         )}
         {picking && (
@@ -517,6 +583,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           </div>
           <button type="button" className="aiws-map-btn is-alone" {...controlInputProps(active)} aria-label={t('aiworkspace.map.fit')} title={t('aiworkspace.map.fit')} data-testid={`aiws-map-fit-${containerId}`}
             onClick={fit}><Expand size={15} aria-hidden="true" /></button>
+          <button type="button" className="aiws-map-btn is-alone" {...controlInputProps(active, !locating)} aria-label={locationLabel} title={locationLabel}
+            aria-busy={locating} data-testid={`aiws-map-show-location-${containerId}`} onClick={(e) => showLocation(anchorOf(e.currentTarget))}>
+            {locating ? <Loader2 className="motion-safe:animate-spin" size={17} aria-hidden="true" /> : <LocateFixed size={18} aria-hidden="true" />}
+          </button>
         </div>
         {dayShown && dayLegs.length === 1 && (
           <a className="aiws-map-go" href={dayLegs[0].url} target="_blank" rel="noopener" data-testid={`aiws-map-navigate-day-${containerId}`}>
@@ -534,6 +604,17 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           <a href={OSM_COPYRIGHT_URL} target="_blank" rel="noopener noreferrer">{OSM_ATTRIBUTION}</a>
         </div>
       </div>
+      {(showLines || popover?.kind === 'routes') && walks.total > 0 && (
+        <div className="aiws-map-walking-total" data-testid="aiws-map-walk-total" role="status">
+          <Footprints size={15} aria-hidden="true" />{t('aiworkspace.map.walkTotal')}
+          <strong>{walkingSummary(text, walks)}</strong>
+          {walkAction}
+          {usesPublicRouting && <span className="aiws-map-walk-credit" title={t('aiworkspace.map.walkSend')}>
+            <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener noreferrer">OSRM · FOSSGIS</a>
+            {' · '}<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">{t('aiworkspace.map.fixMap')}</a>
+          </span>}
+        </div>
+      )}
       {unlocated.length > 0 && (
         <button type="button" className="aiws-map-unlocated" {...controlInputProps(active)} data-testid={`aiws-map-unlocated-${containerId}`}
           onClick={(e) => setPopover({ kind: 'unlocated', anchor: anchorOf(e.currentTarget) })}>
@@ -541,6 +622,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
         </button>
       )}
 
+      {(popover?.kind === 'shareLocation' || popover?.kind === 'people') && (
+        <LocationPanel panel={popover} sharing={sharing} close={() => setPopover((current) => current === popover ? null : current)}
+          focus={({ lat, lon }) => moveTo({ lat, lon, zoom: Math.max(cam.zoom, 15) })} />
+      )}
       {popover?.kind === 'detail' && detail && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.detail')} testId={`aiws-map-popover-${containerId}`}>
           <PlaceDetail place={detail} color={colorOf(detail)} number={numberOf(detail)} fields={snapshots.get(detail.sourceId)?.fields} dateFmt={dateFmt}
@@ -581,8 +666,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       )}
       {popover?.kind === 'routes' && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.routes')} width={400} testId={`aiws-map-popover-${containerId}`}>
-          <RoutePanel containerId={containerId} routes={shownRoutes} colors={colors} places={places} filter={filter}
-            configured={config.routes} canEdit={canBind} defaultMode={travelMode} onShow={(points) => {
+          <RoutePanel containerId={containerId} routes={shownRoutes} colors={colors} places={places} filter={filter} groups={shownGroups} dateFmt={dateFmt}
+            configured={config.routes} canEdit={canBind} walkAction={walkAction} defaultMode={travelMode} onShow={(points) => {
               if (!showLines) ctl.set({ lines: true })
               moveTo(fitCamera(points, viewSize, { padding: phone ? 40 : 56, maxZoom: 17 }))
               setPopover(null)

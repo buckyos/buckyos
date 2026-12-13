@@ -21,7 +21,7 @@ import {
   type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo,
   type Subject, type VersionInfo, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
   type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type LibraryPackage, type TemplateSpec,
-  type PresenceList, type WorkLogFilter, type WorkLogPage, type ExternalDataWanted,
+  type MapLocation, type MapLocations, type PresenceList, type WorkLogFilter, type WorkLogPage, type ExternalDataWanted,
 } from './types'
 
 export type SessionStatus =
@@ -346,6 +346,8 @@ export interface WorkspaceSession {
   presenceHeartbeat(surfaceId: string | null, name?: string): Promise<PresenceList>
   presenceLeave(): Promise<void>
   presenceList(): Promise<PresenceList>
+  mapLocations(entityId: string): Promise<MapLocations>
+  setMapLocation(entityId: string, location: MapLocation | null): Promise<MapLocations>
   /** The work log (K3): newest first, what this caller may read; `before` is the previous page's `next_before`. Needs the backend. */
   workLog(params?: { before?: string | null; limit?: number; filter?: WorkLogFilter }): Promise<WorkLogPage>
 
@@ -934,6 +936,8 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async presenceHeartbeat(surfaceId: string | null, name?: string) { return unwrap(await this.client.presenceHeartbeat(this.ws, this.sessionId, surfaceId, name)) }
   async presenceLeave() { unwrap(await this.client.presenceLeave(this.ws, this.sessionId)) }
   async presenceList() { return unwrap(await this.client.presenceList(this.ws)) }
+  async mapLocations(entityId: string) { return unwrap(await this.client.mapLocations(this.ws, entityId)) }
+  async setMapLocation(entityId: string, location: MapLocation | null) { return unwrap(await this.client.setMapLocation(this.ws, entityId, location)) }
   async workLog(params: { before?: string | null; limit?: number; filter?: WorkLogFilter } = {}) { return unwrap(await this.client.workLog(this.ws, params)) }
 
   close() {

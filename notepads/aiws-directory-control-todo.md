@@ -224,7 +224,7 @@ owner 的答复：挂载是可选的。不挂，目录块就是工作区自己�
 - [x] C12 显示上传者；`append` 用户只在自己传的上面看到删除和改名。
 - [x] C13 评分：目录网格和预览里打分；Files 的预览里也能打分（C8）。
 - [x] C14 External 和 Limited 不显示“存到我的文件”。
-- [ ] C15 精选墙控件（§3.6），先出交互稿。交互稿已出：[aiws-photo-wall-interaction-draft.md](aiws-photo-wall-interaction-draft.md)，等 owner 看过再做控件。
+- [ ] C15 精选墙控件（§3.6），先出交互稿。交互稿已并入[目录控件第二期 TODO](aiws-directory-photos-todo.md) 的 P14。
 - [x] C19 挂载：owner 建目录块时可以用系统文件选择器选一个 Files 里的文件夹挂上，也可以给空块挂上、取消；挂载的块在目录头显示挂在哪个文件夹，点一下在 Files 里打开（§3.5）。
 
 ### 模板与手册

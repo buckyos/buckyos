@@ -105,9 +105,14 @@ export function fitCamera(points: readonly LatLon[], size: Size, opts: { padding
   const padding = opts.padding ?? 48
   const maxZoom = opts.maxZoom ?? 17
   if (points.length === 1) return { lat: points[0].lat, lon: points[0].lon, zoom: Math.min(maxZoom, opts.single ?? 15) }
-  const world = points.map((p) => toWorld(p.lat, p.lon, 0))
-  const xs = world.map((p) => p.x), ys = world.map((p) => p.y)
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+  for (const p of points) {
+    const { x, y } = toWorld(p.lat, p.lon, 0)
+    minX = Math.min(minX, x)
+    maxX = Math.max(maxX, x)
+    minY = Math.min(minY, y)
+    maxY = Math.max(maxY, y)
+  }
   const w = Math.max(1, size.w - 2 * padding), h = Math.max(1, size.h - 2 * padding)
   const zx = maxX > minX ? Math.log2(w / (maxX - minX)) : maxZoom
   const zy = maxY > minY ? Math.log2(h / (maxY - minY)) : maxZoom
@@ -214,20 +219,27 @@ const coordinate = {
   type: 'object', required: ['lat', 'lon'],
   properties: { lat: { type: 'number', minimum: -90, maximum: 90 }, lon: { type: 'number', minimum: -180, maximum: 180 } },
 }
-const walkingPath = { type: 'array', title: 'Intermediate points of a walk, in order', items: coordinate }
+const walkingPath = { type: 'array', title: 'Intermediate stops for pedestrian routing, in order', items: coordinate }
+const walkResult = {
+  type: 'object', title: 'Precomputed pedestrian route, including both ends', required: ['points', 'metres', 'seconds'],
+  properties: {
+    points: { type: 'array', minItems: 2, items: coordinate },
+    metres: { type: 'number', exclusiveMinimum: 0 }, seconds: { type: 'number', exclusiveMinimum: 0 },
+  },
+}
 const transferStop = { ...coordinate, properties: { ...coordinate.properties, title: { type: 'string' } } }
 export const MAP_ROUTES_SCHEMA = {
   type: 'array', title: 'Point-to-point routes in display order',
   items: {
     type: 'object', required: ['from', 'to', 'mode'],
     properties: {
-      from: placeRef, to: placeRef, mode: { enum: [...TRAVEL_MODES] }, path: walkingPath,
+      from: placeRef, to: placeRef, mode: { enum: [...TRAVEL_MODES] }, path: walkingPath, walk: walkResult,
       segments: {
         type: 'array', title: 'Transit segments, each starting where the previous one ends',
         items: {
           type: 'object', required: ['mode'],
           properties: {
-            mode: { enum: [...TRAVEL_MODES] }, line: { type: 'string' }, path: walkingPath,
+            mode: { enum: [...TRAVEL_MODES] }, line: { type: 'string' }, path: walkingPath, walk: walkResult,
             to: { title: 'Transfer stop (omit on the final segment)', oneOf: [recordId, recordRef, transferStop] },
           },
         },
@@ -238,12 +250,19 @@ export const MAP_ROUTES_SCHEMA = {
 
 type RoutePlace = PlaceItem & { sourceId: string }
 export type RouteStop = RoutePlace | (LatLon & { title: string })
+export interface Walk {
+  points: LatLon[]
+  metres: number
+  seconds: number
+}
+export type WalkState = Walk | 'pending' | 'failed' | 'missing' | 'idle'
 export interface RouteSegment {
   from: RouteStop | null
   to: RouteStop | null
   mode: TravelMode
   line: string
   path: LatLon[]
+  walk?: WalkState
 }
 export interface MapRoute {
   index: number
@@ -257,6 +276,21 @@ export interface MapRoute {
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const validMode = (v: unknown): v is TravelMode => TRAVEL_MODES.includes(v as TravelMode)
 const validPoint = (v: unknown): v is LatLon & { title?: unknown } => object(v) && coord(v.lat, 90) !== null && coord(v.lon, 180) !== null
+const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+
+export function readWalk(value: unknown): Walk | undefined {
+  if (!object(value) || !positive(value.metres) || !positive(value.seconds)) return
+  if (!Array.isArray(value.points) || value.points.length < 2 || !value.points.every(validPoint)) return
+  return { points: value.points, metres: value.metres, seconds: value.seconds }
+}
+
+export function walkingResponse(data: unknown): Walk | undefined {
+  if (!object(data) || data.code !== 'Ok' || !Array.isArray(data.routes)) return
+  const route = data.routes[0]
+  if (!object(route) || !object(route.geometry) || route.geometry.type !== 'LineString' || !Array.isArray(route.geometry.coordinates)) return
+  const points = route.geometry.coordinates.map((p: unknown) => Array.isArray(p) ? { lon: p[0], lat: p[1] } : null)
+  return readWalk({ points, metres: route.distance, seconds: route.duration })
+}
 
 export function mapRoutes(value: unknown, places: readonly RoutePlace[]): MapRoute[] {
   if (!Array.isArray(value) || !value.length) return []
@@ -284,7 +318,12 @@ export function mapRoutes(value: unknown, places: readonly RoutePlace[]): MapRou
       const end = i === parts.length - 1 ? to
         : validPoint(part.to) ? { lat: part.to.lat, lon: part.to.lon, title: str(part.to.title) ?? '' } : resolve(part.to)
       const path = part.mode === 'walking' && Array.isArray(part.path) ? part.path.filter(validPoint) : []
-      segments.push({ from: start, to: end, mode: part.mode, line: str(part.line) ?? '', path })
+      const segment: RouteSegment = { from: start, to: end, mode: part.mode, line: str(part.line) ?? '', path }
+      if (part.mode === 'walking') {
+        const walk = readWalk(part.walk)
+        if (walk && validPoint(start) && validPoint(end) && matchesStops(walk, segmentPoints(segment))) segment.walk = walk
+      }
+      segments.push(segment)
       start = end
     }
     routes.push({ index, group, from, to, mode: route.mode, segments })
@@ -294,6 +333,52 @@ export function mapRoutes(value: unknown, places: readonly RoutePlace[]): MapRou
 
 export function segmentPoints({ from, to, path }: RouteSegment): LatLon[] {
   return validPoint(from) && validPoint(to) ? [from, ...path, to] : []
+}
+
+export function matchesStops(walk: Walk, stops: LatLon[]): boolean {
+  const near = (a: LatLon, b: LatLon) => Math.hypot(a.lat - b.lat, (a.lon - b.lon) * Math.cos(a.lat * Math.PI / 180)) * 111_320 <= 150
+  if (stops.length < 2 || !near(stops[0], walk.points[0]) || !near(stops[stops.length - 1], walk.points[walk.points.length - 1])) return false
+  let index = 0
+  for (const stop of stops.slice(1, -1)) {
+    while (index < walk.points.length && !near(stop, walk.points[index])) index++
+    if (index === walk.points.length) return false
+  }
+  return true
+}
+
+export function routeGeometry(segment: RouteSegment): LatLon[] {
+  if (segment.mode !== 'walking') return segmentPoints(segment)
+  return typeof segment.walk === 'object' ? segment.walk.points : []
+}
+
+export function withDayWalks(routes: MapRoute[], groups: readonly DayGroup<RoutePlace>[]): MapRoute[] {
+  const planned = new Set(routes.map((r) => r.group))
+  const result = [...routes]
+  for (const { key, places } of groups) {
+    if (!key || planned.has(key)) continue
+    for (let i = 1; i < places.length; i++) {
+      const from = places[i - 1], to = places[i]
+      result.push({ index: -result.length - 1, group: key, from, to, mode: 'walking',
+        segments: [{ from, to, mode: 'walking', path: [], line: '' }] })
+    }
+  }
+  return result
+}
+
+export function walkingTotal(segments: readonly RouteSegment[]) {
+  let metres = 0, seconds = 0, total = 0, ready = 0, pending = 0, failed = 0, idle = 0
+  for (const { mode, walk } of segments) {
+    if (mode !== 'walking') continue
+    total++
+    if (typeof walk === 'object') {
+      metres += walk.metres
+      seconds += walk.seconds
+      ready++
+    } else if (walk === 'pending') pending++
+    else if (walk === 'failed') failed++
+    else if (walk === 'idle') idle++
+  }
+  return { metres, seconds, total, ready, pending, failed, idle }
 }
 
 export function routeArc(a: Point, b: Point): string {
@@ -452,8 +537,11 @@ automatic connections in visiting order.
 
 Transit segments start at the departure place, then at the preceding stop. Give each intermediate segment
 a \`to\` place or a stop with coordinates. The last ends at the route destination. Use \`line\` for the service name.
-Walking routes and walking segments follow the supplied intermediate WGS 84 \`path\` points as a dashed line.
-Without points this is a direct sketch. The map does no street routing. Other modes use schematic arcs.
+Walking routes and walking segments use pedestrian routing. Optional WGS 84 \`path\` points are ordered waypoints.
+If you already have a pedestrian routing result, provide \`walk: {points: [{lat, lon}, …], metres, seconds}\`
+on that walk, with the full path including both ends. Omit it when unknown or when changing stops. Never invent
+geometry or estimates. The map draws dashed routed walks and reports walking distance and estimated time,
+including walks during transit. Unrouted walks are flagged and excluded from totals. Other modes use arcs.
 To change an existing map, write \`routes\` with \`entity.set_props\` on \`config\`, guarding \`p:config.routes\`.
 
 ## Place one
@@ -480,7 +568,7 @@ The placement is numbers (never \`"auto"\`): a data control is sized like a Bloc
 export const MAP_CONTROL: ControlDescriptor = {
   kind: MAP_KIND,
   title: 'Map',
-  summary: 'Map of place tables with daily pins, point-to-point routes, transit transfers, dashed walks and navigation.',
+  summary: 'Map of place tables with daily pins, point-to-point routes, transit transfers, dashed pedestrian routes, walking distances, time estimates and navigation.',
   when: 'To show places of a place table (buckyos.place@1) on a canvas: a trip, visits, a delivery round, venues.',
   formats: [],
   agent: MAP_AGENT,

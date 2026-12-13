@@ -9,7 +9,7 @@ import type {
   ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
   ExtAddFromTemplateResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
   AclAuditItem, AclEntityView, AclExplain, AclSubjectView,
-  PresenceList, WorkLogFilter, WorkLogPage,
+  MapLocation, MapLocations, PresenceList, WorkLogFilter, WorkLogPage,
 } from './types'
 import { commitWithParts, parseAccessDenial, type AccessDenial } from 'buckyos'
 import type { PrintPackageParams, PrintPackageResult } from '@print/package'
@@ -212,6 +212,10 @@ export class AiwsClient {
   }
   presenceLeave(ws: Ws, conn_id: string) { return this.call<Result<{ removed: boolean }>>('presence.leave', { ...ws, conn_id }) }
   presenceList(ws: Ws) { return this.call<Result<PresenceList>>('presence.list', ws) }
+  mapLocations(ws: Ws, entity_id: string) { return this.call<Result<MapLocations>>('map.locations', { ...ws, entity_id }) }
+  setMapLocation(ws: Ws, entity_id: string, location: MapLocation | null) {
+    return this.call<Result<MapLocations>>('map.set_location', { ...ws, entity_id, location })
+  }
   /** The timeline, newest first: entries older than `before` (the previous page's `next_before`). */
   workLog(ws: Ws, params: { before?: string | null; limit?: number; filter?: WorkLogFilter } = {}) {
     return this.call<Result<WorkLogPage>>('ws.work_log', { ...ws, ...(params.before ? { before: params.before } : {}), ...(params.limit ? { limit: params.limit } : {}), ...(params.filter ? { filter: params.filter } : {}) })

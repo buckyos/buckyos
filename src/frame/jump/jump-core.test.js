@@ -30,3 +30,40 @@ test('only a previous choice can bind a public link automatically', () => {
   writePreference(storage, '', 'ask')
   assert.equal(plan(base + '/', storage, base).preference, null)
 })
+
+test('public examples preserve the file and installer parameters and ask for a Zone', async () => {
+  const { exampleLinks } = await import('./examples/links.js')
+  const storage = { getItem: () => JSON.stringify({ current_zone_hostname: 'bob.example', then: 'browser' }) }
+  for (const id of ['save', 'install']) {
+    const { scheme, https } = exampleLinks(id)
+    assert.equal(jumpToInvoke(https), scheme)
+    const choice = plan(https, storage, base)
+    assert.equal(choice.then, 'ask')
+    const page = new URL(choice.bind('alice.example').browser)
+    assert.equal(page.host, 'alice.example')
+    assert.equal(page.searchParams.has('choose'), false)
+    if (id === 'save') {
+      assert.equal(page.pathname, '/sysdlg/saveas')
+      assert.equal(page.searchParams.get('url'), base + '/apple-touch-icon.png')
+      assert.equal(page.searchParams.get('page_url'), base + '/examples/')
+      assert.equal(page.searchParams.get('name'), 'BuckyOS.png')
+    } else {
+      assert.equal(page.pathname, '/sysdlg/app_installer')
+      assert.equal(page.searchParams.get('identifier'), 'did:bns:text-editor.buckyos')
+    }
+  }
+})
+
+test('page examples bind the desktop host and never fall back to the public picker', async () => {
+  const { exampleLinks } = await import('./examples/links.js')
+  for (const [id, path] of [['files', '/app/files'], ['privacy', '/app/settings/privacy'], ['reset', '/login#forgot-password']]) {
+    assert.throws(() => exampleLinks(id, 'https://alice.example/'))
+    assert.throws(() => exampleLinks(id))
+    for (const host of ['alice.example', 'sys.alice.example']) {
+      const { scheme, https } = exampleLinks(id, host)
+      assert.equal(new URL(https).host, 'jump.alice.example')
+      assert.equal(jumpToInvoke(https), scheme)
+      assert.equal(invokeToZoneUrl(scheme), 'https://' + host + path)
+    }
+  }
+})

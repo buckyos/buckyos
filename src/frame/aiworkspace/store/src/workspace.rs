@@ -852,6 +852,7 @@ impl Workspace {
     /// The periodic release of what nothing retains any more (the service's sweep): expired staged uploads and
     /// history-only assets past their retention. A show clone holds the source's bindings and releases nothing.
     pub fn release_expired(&mut self) -> WsResult<Value> {
+        self.expire_map_locations()?;
         if self.purpose().is_some() {
             return Ok(json!({ "staged": 0, "history": 0 }));
         }

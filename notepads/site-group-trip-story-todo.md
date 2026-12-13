@@ -672,7 +672,7 @@ Q17 说自己传的能删。建议照片目录上“同行者”只能删自己�
 | T15–T17 | 已做，见 [aiws-scene-template-schema-todo.md](aiws-scene-template-schema-todo.md) §8 | S4（推到 ndn.buckyos.org）只写了脚本，没动线上机器 |
 | T16 查群成员 | 已做 | websdk CLI `buckyos group list` / `group members <group_did>`（`cli/modules/group.ts`） |
 | T18–T20 | 已做，`map.spec.ts` 2/2 | 标准表 `buckyos.place@1`、地图控件（`controls/map.ts`、Desktop `ui/controls/map/`）、导航链接 |
-| T21 | 只出了交互稿 | [aiws-photo-wall-interaction-draft.md](aiws-photo-wall-interaction-draft.md)，§7 有 4 个问题等 owner |
+| T21 | 只出了交互稿 | 已并入[目录控件第二期 TODO](aiws-directory-photos-todo.md) 的 P14，问题在它的 §9 |
 
 **和方案不一样的地方：**
 - 团队旅游模板建好时只有一个“其他”照片目录：建工作区时地点表是空的，按地点建目录块要等有了地点再加（手册写了怎么加）。所以向导里“选一个 Files 文件夹、按地点建子文件夹挂上去”这一步没做；建好后 owner 在照片目录的“更多”菜单里挂上（C19）。

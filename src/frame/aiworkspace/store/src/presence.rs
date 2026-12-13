@@ -5,14 +5,18 @@
 //! memberships a non-manager may not list).
 
 use crate::acl::judge;
-use crate::workspace::{Caller, Workspace};
+use crate::docdb::db_err;
+use crate::workspace::{Caller, CallerClass, Workspace};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::model::{ReadCtx, TYPE_CONTAINER};
-use aiworkspace_core::WsResult;
+use aiworkspace_core::value::{format_utc_ms, parse_datetime_ms};
+use aiworkspace_core::{WsError, WsResult};
+use rusqlite::params;
 use serde_json::{json, Value};
 
 /// Longest entity id a presence report may name.
 const MAX_ID_LEN: usize = 128;
+const LOCATION_TTL_MS: i64 = 86_400_000;
 
 /// One online person as the server knows it: its caller at its latest heartbeat (memberships settled then) and the
 /// Surface its most recently active window reported.
@@ -22,6 +26,68 @@ pub struct PresenceInput<'a> {
 }
 
 impl Workspace {
+    pub fn map_locations(&self, caller: &Caller, id: &str, change: Option<&Value>) -> WsResult<Value> {
+        let access = self.require_ws_any(caller)?;
+        let now_ms = (self.clock)();
+        let now = format_utc_ms(now_ms);
+        let ctx = self.ctx(&now);
+        let missing = || WsError::not_found("map not found");
+        let map = ctx.entity(id)?.ok_or_else(missing)?;
+        if !map.alive() || map.type_id != TYPE_CONTAINER || map.payload.get("kind").and_then(Value::as_str) != Some("map") || !access.can_read(&ctx, &map)? {
+            return Err(missing());
+        }
+        let subject = format!("@map-locations:{}:{id}:{}", self.epoch, map.created_seq);
+        let can_share = matches!(caller.class, CallerClass::Account { .. } | CallerClass::External { .. }) && caller.macro_of.is_none() && self.purpose().is_none();
+        if let Some(point) = change {
+            if !can_share {
+                return Err(WsError::denied("sign in to share your location"));
+            }
+            let key = format!("block:{id}/location/{}", caller.principal);
+            if point.is_null() {
+                self.local.execute("DELETE FROM user_state WHERE subject = ?1 AND key = ?2", params![subject, key]).map_err(db_err)?;
+            } else {
+                let coordinate = |name: &str, max: f64| {
+                    point[name].as_f64().filter(|v| v.abs() <= max).ok_or_else(|| WsError::invalid_op(format!("invalid {name}")))
+                };
+                let lat = coordinate("lat", 90.0)?;
+                let lon = coordinate("lon", 180.0)?;
+                let avatar = point["avatar"].as_str().filter(|url| {
+                    url.len() <= 16_384 && url.strip_prefix("data:image/jpeg;base64,").is_some_and(|data| {
+                        data.starts_with("/9j/") && data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+                    })
+                });
+                let value = json!({ "principal": caller.principal, "lat": lat, "lon": lon, "avatar": avatar });
+                self.local.execute(
+                    "INSERT OR REPLACE INTO user_state (subject, key, value_json, revision, updated_at) VALUES (?1, ?2, ?3, 1, ?4)",
+                    params![subject, key, value.to_string(), now],
+                ).map_err(db_err)?;
+            }
+        }
+        let mut query = self.local.prepare(
+            "SELECT value_json, updated_at FROM user_state WHERE subject = ?1 AND updated_at > ?2 ORDER BY updated_at DESC, key"
+        ).map_err(db_err)?;
+        let mut rows = query.query(params![subject, format_utc_ms(now_ms - LOCATION_TTL_MS)]).map_err(db_err)?;
+        let mut locations = Vec::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let text: String = row.get(0).map_err(db_err)?;
+            let at: String = row.get(1).map_err(db_err)?;
+            let mut location: Value = serde_json::from_str(&text).map_err(|e| WsError::io(e.to_string()))?;
+            let shared_ms = parse_datetime_ms(&at).ok_or_else(|| WsError::io("invalid location time"))?;
+            location["shared_ms"] = json!(shared_ms);
+            location["expires_ms"] = json!(shared_ms + LOCATION_TTL_MS);
+            locations.push(location);
+        }
+        Ok(json!({ "ok": true, "locations": locations, "can_share": can_share, "server_ms": now_ms }))
+    }
+
+    pub(crate) fn expire_map_locations(&self) -> WsResult<()> {
+        self.local.execute(
+            "DELETE FROM user_state WHERE subject GLOB '@map-locations:*' AND updated_at <= ?1",
+            [format_utc_ms((self.clock)() - LOCATION_TTL_MS)],
+        ).map_err(db_err)?;
+        Ok(())
+    }
+
     /// `surface_id` when it names a live Surface `caller` may read; `None` otherwise (a deleted, unreadable or
     /// unknown one is not shown).
     pub fn readable_surface(&self, caller: &Caller, surface_id: &str) -> WsResult<Option<String>> {

@@ -143,6 +143,8 @@ pub const METHODS: &[MethodSpec] = &[
     m("presence.heartbeat", "internal", &[Member]),
     m("presence.leave", "internal", &[Session]),
     m("presence.list", "internal", &[Member]),
+    m("map.locations", "internal", &[Entity(Cap::Read, "entity_id")]),
+    m("map.set_location", "internal", &[Entity(Cap::Read, "entity_id"), Handler("a signed-in person, own location only")]),
     m("ws.work_log", "experimental", &[Reads, Handler("runs as `proc.get` shows them, sessions as `session.list`, the permission record to managers")]),
     m("diag.list_unretained", "internal", &[Ws(Cap::Manage)]),
     m("diag.verify_refs", "internal", &[Ws(Cap::Manage)]),

@@ -54,6 +54,13 @@ function start() {
     label('#note', '设置只保存在此浏览器。', 'These settings apply only to this browser.')
     show('#picker')
     show('#settings')
+    if (location.origin === DEFAULT_JUMP_BASE_URL) {
+      const examples = document.createElement('a')
+      examples.href = '/examples/'
+      examples.className = 'button'
+      examples.textContent = tr('查看 buckyos:// 链接示例', 'Explore buckyos:// links')
+      el('#settings').append(examples)
+    }
     host.value = view.preference?.current_zone_hostname || ''
     pref.value = view.preference?.then || 'ask'
     label('option[value=ask]', '每次询问', 'Always ask')

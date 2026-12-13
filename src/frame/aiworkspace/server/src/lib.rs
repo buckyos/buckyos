@@ -673,6 +673,11 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         "acl.audit" => state.with_ws(ws_id()?, |ws| ws.acl_audit(caller, p.get("after").and_then(Value::as_i64).unwrap_or(0), p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize))?,
         "ws.work_log" => worklog::handle(state, p, caller)?,
         "presence.heartbeat" | "presence.leave" | "presence.list" => presence::handle(state, method, p, caller)?,
+        "map.locations" => state.with_ws(ws_id()?, |ws| ws.map_locations(caller, s(p, "entity_id")?, None))?,
+        "map.set_location" => state.with_ws(ws_id()?, |ws| {
+            let point = p.get("location").ok_or_else(|| WsError::invalid_op("location required, null to withdraw"))?;
+            ws.map_locations(caller, s(p, "entity_id")?, Some(point))
+        })?,
         "ws.get_user_state" => state.with_ws(ws_id()?, |ws| ws.get_user_state(caller))?,
         "ws.set_user_state" => state.with_ws(ws_id()?, |ws| ws.set_user_state(caller, p.get("entries").unwrap_or(&Value::Null), p.get("expect")))?,
         "ws.list_subjects" => {

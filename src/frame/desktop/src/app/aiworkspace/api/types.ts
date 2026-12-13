@@ -1242,6 +1242,10 @@ export interface PresenceMember {
 }
 export interface PresenceList { members: PresenceMember[]; interval_ms: number; ttl_ms: number; server_ms: number }
 
+export interface MapLocation { lat: number; lon: number; avatar?: string | null }
+export interface SharedLocation extends MapLocation { principal: string; shared_ms: number; expires_ms: number }
+export interface MapLocations { locations: SharedLocation[]; can_share: boolean; server_ms: number }
+
 export type WorkLogFilter = 'all' | 'mine' | 'automation'
 export type WorkLogKind = 'commit' | 'import' | 'run' | 'acl' | 'session' | 'show'
 export type WorkLogActorKind = 'person' | 'agent' | 'macro' | 'system'
