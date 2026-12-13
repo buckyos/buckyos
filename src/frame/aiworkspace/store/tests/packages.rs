@@ -786,3 +786,34 @@ fn a_deleted_canvas_link_roundtrips_through_a_workspace_package() {
     assert_eq!(row["content"]["values"]["canvas"]["entity_id"], "s");
     assert_eq!(ws.verify_refs().unwrap()["ok"], true);
 }
+
+#[test]
+fn viewport_content_version_only_changes_on_use() {
+    let env = env();
+    let id = project(&env);
+    let (legacy, before) = export(&env, &id, &alice(), "share", true);
+    assert_eq!(before["format_version"], "1.0");
+    let placement = json!({"viewport":{"anchor":"bottom-left","w":336,"h":56,"role":"toolbar"}});
+    {
+        let h = env.svc.workspace(&id).unwrap();
+        let mut ws = h.lock().unwrap();
+        let mut req = request(&ws, json!([{
+            "op":"entity.create", "entity_id":"bar", "type_id":"buckyos.cell", "parent_id":"surface-main",
+            "order_key":"z", "payload":{"view":{"type":"label"},"title":"Pinned"},"placement":placement
+        }]));
+        req["protocol_version"] = json!("1.3");
+        let r = ws.commit(&req, &alice(), &Default::default());
+        assert_eq!(r["status"], "accepted", "{r}");
+    }
+    let (pkg, after) = export(&env, &id, &alice(), "share", true);
+    assert_eq!(after["format_version"], "1.1");
+    let other = common::env();
+    let read = |svc: &Service, response: Value| {
+        let h = svc.workspace(response["workspace_id"].as_str().unwrap()).unwrap();
+        let ws = h.lock().unwrap();
+        ws.read(&alice(), "bar", None).unwrap()["placement"].clone()
+    };
+    other.svc.import(&alice(), &legacy, "new", false).unwrap();
+    assert_eq!(read(&other.svc, other.svc.import(&alice(), &pkg, "new", false).unwrap()), placement);
+    assert_eq!(read(&env.svc, env.svc.clone_workspace(&alice(), &id).unwrap()), placement);
+}

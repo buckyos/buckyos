@@ -517,6 +517,18 @@ own origin, i.e. its own OPFS, service worker and localStorage.
 - **Exports**: draw.io materialises maps (shapes and real lines, `@controls/drawio`); duplicating a canvas copies
   controls whole.
 
+## Floating Blocks
+
+`ui/canvas/FloatingBlocks.tsx` renders direct Surface children with `placement.viewport` once, next to the free
+or flow host. World layout, its indexes and flow reading order omit these subtrees. Each frame uses the existing
+BlockHost, DataFlow or composite layout at zoom 1. The near toolbar uses a portal within this canvas. The host
+toolbars and modal dialogs remain above both document layers. `@controls/viewport` computes the actual boxes
+from the local safe rectangle and visible controls. A window resize never commits the fitted geometry.
+
+Use the Block menu or properties to pin, adjust or unpin in design mode. View → Floating objects can locate or
+temporarily hide one in the current window. Protocol 1.3 is required on both the service and WASM. See
+`tests/aiworkspace/floating-block.spec.ts` for the sample HTML toolbar, two real cards and touch interaction.
+
 ## Block extension contract
 
 Register a `BlockDefinition` in `ui/blocks/registry.ts`. `useBlockContext` loads the Cell payload and key

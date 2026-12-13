@@ -245,6 +245,7 @@ pub struct CommitPlan<'a> {
 }
 
 pub struct Planner<'a> {
+    viewport_protocol: bool,
     pub ov: Overlay<'a>,
     pub env: &'a PlanEnv,
     pub access: &'a Access,
@@ -294,6 +295,7 @@ pub fn only_keys(op: &Value, allowed: &[&str]) -> WsResult<()> {
 impl<'a> Planner<'a> {
     pub fn new(base: &'a dyn ReadCtx, env: &'a PlanEnv, access: &'a Access) -> Self {
         Planner {
+            viewport_protocol: false,
             ov: Overlay::new(base),
             env,
             access,
@@ -1323,6 +1325,22 @@ fn tree_clone(p: &mut Planner, op: &Value) -> OpResult {
                 }
             }
         }
+        if payload.get("kind").and_then(Value::as_str) == Some("map") {
+            if let Some(routes) = payload.get_mut("config").and_then(|c| c.get_mut("routes")).and_then(Value::as_array_mut) {
+                for route in routes {
+                    for key in ["from", "to"] {
+                        if let Some(place) = route.get_mut(key) {
+                            remap(place, &ids);
+                        }
+                    }
+                    if let Some(parts) = route.get_mut("segments").and_then(Value::as_array_mut) {
+                        for stop in parts.iter_mut().filter_map(|part| part.get_mut("to")) {
+                            remap(stop, &ids);
+                        }
+                    }
+                }
+            }
+        }
         let mut create = json!({ "op": "entity.create", "entity_id": ids[&r.entity_id], "type_id": r.type_id, "schema_version": r.schema_version });
         if i == 0 {
             create["parent_id"] = json!(parent_id);
@@ -1331,6 +1349,12 @@ fn tree_clone(p: &mut Planner, op: &Value) -> OpResult {
                 None => json!(crate::order_key::order_key_between(p.ov.children(parent_id)?.last().map(|e| e.order_key.as_str()), None)?),
             };
             if let Some(pl) = op.get("placement").filter(|v| !v.is_null()).cloned().or(edge.placement.clone()) {
+                let mut pl = pl;
+                if pl.get("viewport").is_some() && parent_id == edge.parent_id && op.get("placement").is_none_or(Value::is_null) {
+                    for k in ["dx", "dy"] {
+                        pl["viewport"][k] = json!(pl["viewport"][k].as_f64().unwrap_or(0.0) + 16.0);
+                    }
+                }
                 create["placement"] = pl;
             }
             match op.get("slot") {
@@ -1387,6 +1411,7 @@ pub fn plan_commit<'a>(
         return Err(reject(WsError::limit(format!("more than {} operations", env.limits.max_ops)), None));
     }
     let mut p = Planner::new(base, env, access);
+    p.viewport_protocol = req.protocol_version == PROTOCOL_VERSION;
     check_preconditions(&mut p, &req.preconditions).map_err(|e| reject(e, None))?;
     let mut ops = Vec::with_capacity(req.operations.len());
     for (i, op) in req.operations.iter().enumerate() {
@@ -1434,6 +1459,7 @@ pub fn plan_commit<'a>(
     if env.schema_checks {
         crate::standard::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
     }
+    check_viewport_edges(&p).map_err(|e| reject(e, None))?;
     add_owns_edges(&mut p).map_err(|e| reject(e, None))?;
     if env.import {
         check_deferred_refs(&p).map_err(|e| reject(e, None))?;
@@ -1604,10 +1630,113 @@ pub fn is_canvas_folder(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
     Ok(e.type_id == TYPE_CONTAINER && container_kind(e) == "folder" && in_surfaces_tree(ctx, &e.entity_id)?)
 }
 
+fn check_viewport(value: &Value) -> WsResult<()> {
+    let valid = value.as_object().is_some_and(|v| {
+        v.keys().all(|k| matches!(k.as_str(), "anchor" | "dx" | "dy" | "w" | "h" | "role"))
+            && matches!(value["anchor"].as_str(), Some("top-left" | "top-right" | "bottom-left" | "bottom-right"))
+            && v.get("role").is_none_or(|r| matches!(r.as_str(), Some("toolbar" | "block")))
+            && ["w", "h"].iter().all(|k| value[*k].as_f64().is_some_and(|n| n.is_finite() && n > 0.0))
+            && ["dx", "dy"].iter().all(|k| v.get(*k).is_none_or(|x| x.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)))
+    });
+    if !valid {
+        return Err(WsError::invalid_schema("invalid viewport anchor, role, size or offset").at("/placement/viewport"));
+    }
+    Ok(())
+}
+
+pub fn floating(edge: &TreeEdge) -> bool {
+    edge.placement.as_ref().is_some_and(|v| v.get("viewport").is_some())
+}
+
+fn viewport_write(p: &Planner, op: &Value, edge: Option<&TreeEdge>) -> WsResult<bool> {
+    if !edge.is_some_and(floating) && op["placement"].get("viewport").is_none() {
+        return Ok(false);
+    }
+    if op["op"] != "tree.place" || op.get("placement").is_some() {
+        if !p.viewport_protocol {
+            return Err(WsError::new(Code::UnsupportedVersion, "placement.viewport requires protocol_version 1.3"));
+        }
+        if op.get("placement").is_none() {
+            return Err(WsError::invalid_op("moving a floating Block requires explicit placement"));
+        }
+        if edge.is_some() && op.get("expect").is_none() && !p.env.internal {
+            return Err(WsError::invalid_op("viewport changes require expect.rev").at("/expect"));
+        }
+    }
+    Ok(true)
+}
+
+fn require_viewport_edit(p: &mut Planner, e: &EntityRow) -> WsResult<()> {
+    p.require(&e.entity_id, Cap::Structure)?;
+    p.need_lock(e);
+    if e.payload.get("locked").and_then(Value::as_bool) == Some(true) {
+        return Err(WsError::invalid_op("unlock the Block before changing viewport placement"));
+    }
+    Ok(())
+}
+
+fn viewport_root(ctx: &dyn ReadCtx, id: &str) -> WsResult<Option<String>> {
+    let mut at = id.to_owned();
+    while let Some(edge) = ctx.edge(&at)? {
+        if floating(&edge) {
+            return Ok(Some(at));
+        }
+        at = edge.parent_id;
+    }
+    Ok(None)
+}
+
+// Check the final candidate, including incoming bindings to descendants of moved subtrees.
+// Never identify the other endpoint in an error (it may be hidden by its ACL).
+fn check_viewport_edges(p: &Planner) -> WsResult<()> {
+    let ctx = &p.ov;
+    let mut changed = BTreeSet::new();
+    let mut bindings = BTreeSet::new();
+    for r in ctx.ref_add.iter().filter(|r| r.kind == "connector_endpoint") {
+        bindings.insert((r.src_entity_id.clone(), r.dst_entity_id.clone()));
+    }
+    for (id, e) in &ctx.entities {
+        if !e.alive() {
+            continue;
+        }
+        if !crate::types::viewport_allowed(&e.type_id, &e.payload) && ctx.edge(id)?.as_ref().is_some_and(floating) {
+            return Err(WsError::invalid_op("unpin before changing the Block type"));
+        }
+        if ctx.base.entity(id)?.is_some_and(|old| !old.alive()) {
+            changed.insert(id.clone());
+        }
+    }
+    for (id, edge) in &ctx.edges {
+        if let Some(old) = ctx.base.edge(id)? {
+            if old.parent_id != edge.parent_id || floating(&old) != floating(edge) {
+                changed.insert(id.clone());
+                let mut children = vec![];
+                alive_descendants(p, id, &mut children)?;
+                changed.extend(children.into_iter().map(|e| e.entity_id));
+            }
+        }
+    }
+    for id in changed {
+        for r in ctx.refs_to(&id)?.into_iter().chain(ctx.refs_from(&id)?) {
+            if r.kind == "connector_endpoint" {
+                bindings.insert((r.src_entity_id, r.dst_entity_id));
+            }
+        }
+    }
+    for (src, dst) in bindings {
+        if ctx.entity(&src)?.is_some_and(|e| e.alive()) && ctx.entity(&dst)?.is_some_and(|e| e.alive())
+            && viewport_root(ctx, &src)? != viewport_root(ctx, &dst)? {
+            return Err(WsError::invalid_op("detach connector endpoint bindings before crossing a viewport boundary"));
+        }
+    }
+    Ok(())
+}
+
 /// What a placement is judged against besides its own shape (脑图方案 §5.1–§5.2): where it sits and what it is.
 #[derive(Clone, Copy, Default)]
 pub struct PlaceRules<'a> {
     /// The connector payload, for a line.
+    pub viewport: bool,
     pub connector: Option<&'a JsonMap>,
     pub internal: bool,
     /// The parent's layout is a control's: `x` / `y` may be `"auto"`.
@@ -1632,7 +1761,9 @@ impl<'a> PlaceRules<'a> {
         let control = type_id == TYPE_CONTAINER
             && payload.get("kind").and_then(Value::as_str).is_some_and(|k| crate::types::is_control_kind(k) && !crate::types::is_data_control(k) && k != crate::types::PDF_FRAME);
         let text = type_id == TYPE_CELL && payload.get("view").and_then(|v| v.get("type")).and_then(Value::as_str).is_some_and(crate::types::is_text_view);
-        Ok(PlaceRules { connector, internal: p.env.internal, laid_out, auto_size: control || (laid_out && text) })
+        let viewport = crate::types::viewport_allowed(type_id, payload)
+            && host.as_ref().is_some_and(|c| c.entity_id == parent_id && container_kind(c) == "surface");
+        Ok(PlaceRules { viewport, connector, internal: p.env.internal, laid_out, auto_size: control || (laid_out && text) })
     }
 }
 
@@ -1667,6 +1798,15 @@ pub fn check_placement(v: &Value, rules: PlaceRules) -> WsResult<()> {
         }
         return Ok(());
     }
+    if let Some(viewport) = o.get("viewport") {
+        if !rules.viewport {
+            return Err(WsError::invalid_schema("viewport requires a supported Block directly under a Surface"));
+        }
+        check_viewport(viewport)?;
+        if o.len() == 1 {
+            return Ok(());
+        }
+    }
     let auto = |k: &str| o.get(k).and_then(Value::as_str) == Some("auto");
     for k in ["x", "y"] {
         if auto(k) && !rules.laid_out {
@@ -1680,7 +1820,7 @@ pub fn check_placement(v: &Value, rules: PlaceRules) -> WsResult<()> {
             )));
         }
     }
-    let ok = o.keys().all(|k| matches!(k.as_str(), "x" | "y" | "w" | "h" | "rotation"))
+    let ok = o.keys().all(|k| matches!(k.as_str(), "x" | "y" | "w" | "h" | "rotation" | "viewport"))
         && (num("x").is_some() || auto("x"))
         && (num("y").is_some() || auto("y"))
         && (num("w").is_some_and(|w| w > 0.0) || auto("w"))
@@ -1790,13 +1930,14 @@ fn entity_create(p: &mut Planner, op: &Value) -> OpResult {
         return Err(WsError::new(code, format!("cannot create {type_id} v{schema_version}")));
     }
     let parent = p.entity_alive(parent_id)?;
+    let floating = viewport_write(p, op, None)?;
     let kind = payload.get("kind").and_then(Value::as_str);
     if !child_allowed_here(p, &parent, type_id, kind, &scope)? && !(p.env.internal && !known) {
         return Err(WsError::sub(Code::InvalidOperation, "CHILD_NOT_ALLOWED", format!("{type_id} cannot be a child of {parent_id}")));
     }
     if type_id == TYPE_ANNOTATION {
         p.require(parent_id, Cap::Comment)?;
-    } else if type_id == TYPE_CELL && !p.can(parent_id, Cap::Structure)? && own_note_payload(&p.ov, &p.env.principal, &payload)? {
+    } else if !floating && type_id == TYPE_CELL && !p.can(parent_id, Cap::Structure)? && own_note_payload(&p.ov, &p.env.principal, &payload)? {
         // the caller's own note Block: `comment` puts it on the canvas (see `own_note_block`)
         p.require(parent_id, Cap::Comment)?;
     } else {
@@ -2457,11 +2598,16 @@ fn tree_move(p: &mut Planner, op: &Value) -> OpResult {
         }
     }
     let mut edge = p.ov.edge(id)?.ok_or_else(|| WsError::invalid_op("entity has no tree edge"))?;
-    let from_by_comment = p.by_comment(&e, id, Cap::Structure, false)?;
+    let floating = viewport_write(p, op, Some(&edge))?;
+    if floating {
+        require_viewport_edit(p, &e)?;
+        p.require(&edge.parent_id, Cap::Structure)?;
+    }
+    let from_by_comment = !floating && p.by_comment(&e, id, Cap::Structure, false)?;
     if !from_by_comment {
         p.require(id, Cap::Structure)?;
     }
-    let to_by_comment = p.by_comment(&e, new_parent_id, Cap::Structure, false)?;
+    let to_by_comment = !floating && p.by_comment(&e, new_parent_id, Cap::Structure, false)?;
     if !to_by_comment {
         p.require(new_parent_id, Cap::Structure)?;
     }
@@ -2551,7 +2697,11 @@ fn tree_place(p: &mut Planner, op: &Value) -> OpResult {
     }
     let mut edge = p.ov.edge(id)?.ok_or_else(|| WsError::invalid_op("the root cannot be placed"))?;
     let rules = PlaceRules::new(p, &edge.parent_id, &e.type_id, &e.payload)?;
-    if !p.by_comment(&e, &edge.parent_id, Cap::Structure, false)? {
+    let viewport = viewport_write(p, op, Some(&edge))?;
+    if viewport {
+        require_viewport_edit(p, &e)?;
+    }
+    if viewport || !p.by_comment(&e, &edge.parent_id, Cap::Structure, false)? {
         p.require(&edge.parent_id, Cap::Structure)?;
         p.need_parent_lock(id)?;
     }

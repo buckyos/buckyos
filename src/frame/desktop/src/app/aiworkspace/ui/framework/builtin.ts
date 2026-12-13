@@ -247,6 +247,8 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
     run: ({ canvas }) => canvas?.view?.fitAll() },
   { id: 'view.fit-selection', label: () => aiwsT('aiworkspace.shell.fitSelection'), menu: { group: 'view', order: 30, id: 'fit-selection', testId: 'aiws-menu-fit-selection' },
     reason: (ctx) => viewReason(ctx) ?? (ctx.canvas?.view?.hasSelection ? null : aiwsT('aiworkspace.shell.noSelection')), run: ({ canvas }) => canvas?.view?.fitSelection() },
+  { id: 'view.floating', label: () => aiwsT('aiworkspace.float.list'), phone: true, visible: ({ canvas }) => Boolean(canvas?.floatingObjects),
+    menu: { group: 'view', order: 35, id: 'floating', testId: 'aiws-menu-floating' }, phoneMenu: { order: 6 }, run: ({ canvas }) => canvas?.floatingObjects?.() },
   { id: 'view.grid', label: () => aiwsT('aiworkspace.shell.menu.grid'), menu: { group: 'view', order: 40, id: 'pref-grid', separator: true },
     checked: ({ shell }) => shell.prefs.grid, run: ({ shell }) => shell.setPref('grid', !shell.prefs.grid) },
   // the person's own switches (across Workspaces, §4.6); a zone a shared layer locked is not theirs to change

@@ -62,7 +62,7 @@ export function worldRectOf(outline: OutlineModel, id: string): { surfaceId: str
   const entity = outline.get(id)
   // a Block laid out by a control has no stored position: its rectangle is the canvas layout's
   const placed = fixed(entity?.placement)
-  if (!entity || !placed) return null
+  if (!entity || entity.placement?.viewport || !placed) return null
   const rect = { x: placed.x, y: placed.y, w: placed.w, h: placed.h }
   let parent = entity.parent_id ? outline.get(entity.parent_id) : undefined
   for (let i = 0; parent && i < 64; i++) {

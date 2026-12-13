@@ -15,6 +15,11 @@ use aiworkspace_core::{read, WsError};
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
+#[wasm_bindgen]
+pub fn protocol_version() -> String {
+    aiworkspace_core::model::PROTOCOL_VERSION.to_owned()
+}
+
 fn fail(e: WsError) -> JsError {
     JsError::new(&e.to_json().to_string())
 }

@@ -368,3 +368,98 @@ fn import_keeps_dangling_endpoints() {
     let bad = MemWorkspace::request(json!([line("l10", "s1", box_(0.0, 0.0, 5.0, 5.0), json!({ "route": "zigzag" }))]));
     assert_eq!(code(&ws.commit_with(&Access::full("alice"), &env, &bad).err().unwrap().to_json()), "INVALID_SCHEMA");
 }
+
+#[test]
+fn viewport_bindings_are_checked_in_both_directions_and_on_import() {
+    let mut ws = setup();
+    let mut label = frame("label", "s1");
+    label["payload"] = json!({"view":{"type":"label"}, "title":"Example"});
+    let rev = ws.ok(json!([label]));
+    let pin = json!({"op":"tree.place","entity_id":"label","placement":{"viewport":{"anchor":"top-right","w":300,"h":120}},"expect":{"rev":rev}});
+    let binding = line("outside", "s1", box_(0.0, 0.0, 5.0, 5.0), json!({"end":bound("label")}));
+    let seq = ws.ok(json!([binding]));
+    assert_eq!(code(&ws.fail(json!([pin]))), "INVALID_OPERATION");
+    ws.undo(seq).unwrap_or_else(|e| panic!("{}", e.to_json()));
+    ws.ok(json!([pin]));
+    let other = line("other", "s1", box_(0.0, 0.0, 5.0, 5.0), json!({"start":bound("label")}));
+    assert_eq!(code(&ws.fail(json!([other]))), "INVALID_OPERATION");
+    let mut env = ws.env("alice", "import", None, true);
+    env.import = true;
+    assert!(ws.commit_with(&Access::full("alice"), &env, &MemWorkspace::request(json!([other]))).is_err());
+    ws.ok(json!([line("loose", "s1", box_(0.0, 0.0, 5.0, 5.0), json!({}))]));
+    assert_eq!(code(&ws.fail(set("loose", "start", bound("label"), &ws))), "INVALID_OPERATION");
+}
+
+#[test]
+fn viewport_versions_permissions_geometry_and_undo() {
+    let mut ws = setup();
+    let mut label = frame("label", "s1");
+    label["payload"] = json!({"view":{"type":"label"}, "title":"Example"});
+    let rev = ws.ok(json!([label]));
+    let v = json!({"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"});
+    let mut pos = label["placement"].clone();
+    pos["viewport"] = v.clone();
+    let pin = json!({"op":"tree.place","entity_id":"label","placement":pos,"expect":{"rev":rev}});
+    let mut old = MemWorkspace::request(json!([pin]));
+    old.protocol_version = "1.2".into();
+    let alice = Access::full("alice");
+    let old_code = |ws: &mut MemWorkspace, req: &aiworkspace_core::plan::CommitRequest| {
+        ws.commit_with(&alice, &ws.env("alice","human",None,false), req).unwrap_err().to_json()["code"].clone()
+    };
+    assert_eq!(old_code(&mut ws, &old), "UNSUPPORTED_VERSION");
+    let reader = Access::uniform("bob", CapSet::parse(&["read".into(), "comment".into()]).unwrap());
+    assert!(ws.commit_with(&reader, &ws.env("bob","human",None,false), &MemWorkspace::request(json!([pin]))).is_err());
+    for (key, val) in [("anchor",json!("left")),("role",json!("root")),("rotation",json!(0)),("z",json!(1)),("css",json!("")),("dx",json!(-1)),("h",json!("auto")),("w",json!(0))] {
+        let mut bad = pin.clone();
+        bad["placement"]["viewport"][key] = val;
+        assert_eq!(code(&ws.fail(json!([bad]))), "INVALID_SCHEMA");
+    }
+    let mut partial = pin.clone();
+    partial["placement"] = json!({"viewport":v,"x":20});
+    assert_eq!(code(&ws.fail(json!([partial]))), "INVALID_SCHEMA");
+    for parent in ["g1","data"] {
+        let mut bad = label.clone();
+        bad["entity_id"] = json!("nested");
+        bad["parent_id"] = json!(parent);
+        bad["placement"] = pos.clone();
+        assert!(ws.commit(json!([bad])).is_err());
+    }
+    ws.ok(set("label", "locked", json!(true), &ws));
+    assert_eq!(code(&ws.fail(json!([pin]))), "INVALID_OPERATION");
+    ws.ok(set("label", "locked", json!(false), &ws));
+    let first = ws.ok(json!([pin]));
+    assert_eq!(outline_of(&ws, "label")["placement"], pos);
+    assert_eq!(ws.fail(json!([pin]))["status"], "conflict");
+    old.operations[0] = json!({"op":"tree.place","entity_id":"label","placement":null});
+    assert_eq!(old_code(&mut ws, &old), "UNSUPPORTED_VERSION");
+    old.operations[0] = json!({"op":"tree.move","entity_id":"label","new_parent_id":"s2","order_key":"a"});
+    assert_eq!(old_code(&mut ws, &old), "UNSUPPORTED_VERSION");
+    assert!(ws.commit(json!(old.operations)).is_err());
+    ws.undo(first).unwrap_or_else(|e| panic!("{}", e.to_json()));
+    assert_eq!(outline_of(&ws, "label")["placement"], label["placement"]);
+    let mut flow = label;
+    flow["entity_id"] = json!("bar");
+    flow["parent_id"] = json!("s3");
+    flow["placement"] = json!({"viewport":v});
+    ws.ok(json!([flow]));
+    old.operations[0] = json!({"op":"tree.place","entity_id":"bar","order_key":"z"});
+    let seq = ws.commit_with(&alice, &ws.env("alice","human",None,false), &old).unwrap_or_else(|e| panic!("{}", e.to_json()));
+    assert_eq!(outline_of(&ws, "bar")["placement"]["viewport"], v);
+    ws.ok(json!([{"op":"tree.clone","source_id":"bar","parent_id":"s3","placement":null}]));
+    assert!(ws.store.edges.values().any(|e| e.placement.as_ref().is_some_and(|p| p["viewport"]["dx"] == 32.0)));
+    let moved = ws.ok(json!([{"op":"tree.move","entity_id":"bar","new_parent_id":"s2","order_key":"q","placement":pos,"expect":{"rev":seq}}]));
+    assert_eq!(outline_of(&ws,"bar")["placement"], pos);
+    ws.undo(moved).unwrap_or_else(|e| panic!("{}", e.to_json()));
+    assert_eq!(outline_of(&ws,"bar")["placement"], json!({"viewport":v}));
+}
+
+#[test]
+fn viewport_supported_roots_match_the_desktop() {
+    let cases: Value = serde_json::from_str(include_str!("../../fixtures/viewport/allowed.json")).unwrap();
+    for (t, values) in cases.as_object().unwrap() {
+        for (kind, allowed) in values.as_object().unwrap() {
+            let payload = json!({"view":{"type":kind}, "kind":kind});
+            assert_eq!(aiworkspace_core::types::viewport_allowed(t, payload.as_object().unwrap()), allowed.as_bool().unwrap(), "{t}/{kind}");
+        }
+    }
+}

@@ -89,7 +89,8 @@ function fallbackSize(e: { view_type?: string | null; kind?: string | null }): {
  * the reader folded in a control). */
 export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (id: string) => TargetForm = () => RECT_FORM,
   folded: (containerId: string) => ReadonlySet<string> | undefined = () => undefined,
-  projectionCount: (containerId: string, projection: string) => number | undefined = () => undefined): Map<string, Laid> {
+  projectionCount: (containerId: string, projection: string) => number | undefined = () => undefined,
+  local?: { root: EntityEnvelope; w: number; h: number }): Map<string, Laid> {
   const out = new Map<string, Laid>()
   let paint = 0
   const add = (entity: EntityEnvelope, rect: Rect, rotation: number, depth: number, parentId: string, lockedAbove: boolean, extra: Partial<Laid> = {}): Laid => {
@@ -127,13 +128,20 @@ export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (
   }
   const walk = (parentId: string, origin: { x: number; y: number }, depth: number, lockedAbove: boolean) => {
     let autoY = origin.y
-    for (const entity of outline.childrenOf(parentId)) {
+    const roots = local && parentId === surfaceId
+      ? [{ ...local.root, placement: { x: 0, y: 0, w: local.w, h: local.h } }]
+      : outline.childrenOf(parentId)
+    for (const entity of roots) {
+      if (entity.placement?.viewport) continue
       if (entity.type_id !== 'buckyos.cell' && !isCanvasContainer(entity)) continue
       const line = isConnector(entity)
       const def = isControlKind(entity.kind) ? controlRegistry.get(entity.kind) : undefined
       if (def) {
         // a control: solved from the outline (nested ones first), placed by its origin
-        const solved = def.layout.solve(outline, entity.entity_id, { measurer: nodeMeasurer, collapsed: folded, fallbackSize, projectionCount })
+        const source = local && entity.entity_id === local.root.entity_id
+          ? { get: (id: string) => id === entity.entity_id ? entity : outline.get(id), childrenOf: (id: string) => outline.childrenOf(id) }
+          : outline
+        const solved = def.layout.solve(source, entity.entity_id, { measurer: nodeMeasurer, collapsed: folded, fallbackSize, projectionCount })
         const at = { x: origin.x + (num(entity.placement?.x) ?? 0), y: entity.placement ? origin.y + (num(entity.placement.y) ?? 0) : autoY - solved.layout.bounds.y }
         control(entity, placeControl(solved, at), depth, parentId, lockedAbove)
         autoY = at.y + solved.layout.bounds.y + solved.layout.bounds.h + 24
@@ -159,7 +167,7 @@ export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (
     }
   }
   walk(surfaceId, { x: 0, y: 0 }, 0, false)
-  resolveConnectors(out, outline, forms)
+  if (!local) resolveConnectors(out, outline, forms)
   return out
 }
 

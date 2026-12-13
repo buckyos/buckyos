@@ -20,6 +20,7 @@ export interface CommentCommand { reason: string | null; active: boolean; run: (
 
 /** What the open canvas offers the menus and tool zones (absent in data mode and without a Surface). */
 export interface CanvasCommands {
+  floatingObjects?: () => void
   isFree: boolean
   /** Why inserting is not possible now, or null. */
   insertReason: string | null

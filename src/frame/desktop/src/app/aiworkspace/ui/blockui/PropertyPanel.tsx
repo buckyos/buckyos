@@ -63,6 +63,7 @@ export interface PropertyPanelProps {
   mode: CanvasMode
   surface: EntityEnvelope
   isFree: boolean
+  viewportFields?: ReactNode
   layout: PanelLayout | null
   /** The Block on screen (canvas area coordinates), for the unpinned placement. */
   anchor: Rect | null
@@ -186,6 +187,7 @@ export function PropertyPanel(props: PropertyPanelProps) {
         <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.blockui.close')} title={t('aiworkspace.blockui.close')} data-testid="aiws-props-close" onClick={props.onClose}><X size={16} /></button>
       </div>
       <div className="aiws-props-body" data-testid="aiws-inspector" data-mode={mode}>
+        {props.viewportFields}
         {reason && <div className="aiws-muted aiws-props-reason" data-testid="aiws-props-readonly">{reason}</div>}
         {subject
           ? <BlockSections {...props} subject={subject} collapsed={collapsed} toggle={toggle} />
@@ -266,7 +268,7 @@ function BlockSections({ subject: cell, count, selected, context, resolved, regi
             : cell.def_id && <button type="button" className="aiws-link" onClick={() => ui.openEntity(cell.def_id!)}>{t('aiworkspace.ext.composite.openDefinition')}</button>}
         </>
       ))}
-      {isFree && layout && section('layout', t('aiworkspace.blockui.section.layout'), (
+      {isFree && layout && !placement?.viewport && section('layout', t('aiworkspace.blockui.section.layout'), (
         <>
           {numeric ? (
             <div className="aiws-props-grid">
@@ -301,7 +303,7 @@ function BlockSections({ subject: cell, count, selected, context, resolved, regi
           <div>{t('aiworkspace.blockui.diag.entity')} <code>{cell.entity_id}</code></div>
           {cell.source_id && <div>{t('aiworkspace.blockui.diag.source')} <code>{cell.source_id}</code></div>}
           <div>{t('aiworkspace.blockui.diag.renderer')} <code>{live.view_type ?? live.kind ?? live.type_id}{live.view_version ? ` v${live.view_version}` : ''}</code></div>
-          {live.placement && <div className="aiws-muted">{t('aiworkspace.canvas.inspector.placement', { x: String(live.placement.x), y: String(live.placement.y), w: String(live.placement.w), h: String(live.placement.h), order: live.order_key ?? '' })}</div>}
+          {live.placement?.x !== undefined && <div className="aiws-muted">{t('aiworkspace.canvas.inspector.placement', { x: String(live.placement.x), y: String(live.placement.y), w: String(live.placement.w), h: String(live.placement.h), order: live.order_key ?? '' })}</div>}
         </div>
       ))}
     </>

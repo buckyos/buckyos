@@ -1,10 +1,53 @@
 import { assert, assertEquals } from './test_assert.ts'
 import {
   dayGroups, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
-  stopText, tileTemplate, tileUrl, toWorld, visibleTiles, zoomCamera, type NavStop,
+  mapRoutes, routeArc, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, zoomCamera, type NavStop,
 } from './map.ts'
 
 const near = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps
+
+Deno.test('map: routes keep their order, walks follow intermediate points, transit joins at stops', () => {
+  const a = { ...placeItem('a', { title: 'Hotel', day: 1, lat: 35, lon: 135 }), sourceId: 'places' }
+  const b = { ...placeItem('b', { title: 'Market', day: 2, lat: 35.2, lon: 135.2 }), sourceId: 'places' }
+  const c = { ...placeItem('c', { title: 'Station', lat: 35.1, lon: 135.1 }), sourceId: 'stations' }
+  const corner = { lat: 35.03, lon: 135.02 }
+  const stop = { lat: 35.17, lon: 135.18, title: 'West' }
+  const routes = mapRoutes([
+    { mode: 'walking', from: 'a', to: 'b', path: [corner, null, { lat: 999, lon: 2 }] },
+    { mode: 'transit', from: 'a', to: 'b', segments: [
+      { mode: 'walking', path: [corner], to: { entity_id: 'stations', record_id: 'c' } },
+      { mode: 'transit', line: 'Bus 5', to: stop, path: [corner] },
+      { mode: 'walking' },
+    ] },
+    { mode: 'driving', from: 'b', to: 'a' },
+  ], [a, b, c])
+  assertEquals(routes.map((r) => [r.group, r.mode]), [['day:1', 'walking'], ['day:1', 'transit'], ['day:2', 'driving']])
+  assertEquals(segmentPoints(routes[0].segments[0]), [a, corner, b])
+  assertEquals(routes[1].segments.map(segmentPoints), [[a, corner, c], [c, stop], [stop, b]])
+  assertEquals(routes[1].segments[1].line, 'Bus 5')
+  assertEquals(segmentPoints(routes[2].segments[0]), [b, a])
+  assertEquals(routeArc({ x: 0, y: 0 }, { x: 100, y: 0 }), 'M0.0,0.0 Q50.0,-30.0 100.0,0.0')
+  assert(!routeArc({ x: 1, y: 1 }, { x: 1, y: 1 }).includes('NaN'))
+})
+
+Deno.test('map: no ambiguous place matches or invented paths across missing stops', () => {
+  const a = { ...placeItem('a', { lat: 0, lon: 0 }), sourceId: 'places' }
+  const b = { ...placeItem('b', { lat: 3, lon: 4 }), sourceId: 'places' }
+  const c = { ...placeItem('c', { title: 'Unlocated' }), sourceId: 'places' }
+  const ref = { entity_id: 'places', record_id: 'a' }
+  const routes = mapRoutes([
+    null, { mode: 'invalid' }, { from: 'a', to: 'b', mode: 'walking' },
+    { from: ref, to: 'b', mode: 'transit', segments: [
+      { mode: 'walking', to: 'gone' }, { mode: 'transit', to: 'c' }, { mode: 'walking' },
+    ] },
+    { from: ref, to: 'b', mode: 'bicycling' },
+  ], [a, b, c, { ...a, sourceId: 'other' }])
+  assertEquals(routes.map((r) => r.index), [2, 3, 4])
+  assertEquals(routes[0].from, null)
+  assertEquals(routes[1].segments.map(segmentPoints), [[], [], []])
+  assertEquals(segmentPoints(routes[2].segments[0]), [a, b])
+  assertEquals(mapRoutes({}, [a]), [])
+})
 
 Deno.test('map: Web Mercator there and back, pan and zoom keep the place under the finger', () => {
   const kyoto = { lat: 35.0116, lon: 135.7681 }

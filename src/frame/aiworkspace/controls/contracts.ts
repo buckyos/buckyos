@@ -7,11 +7,11 @@
  * a projection's role, `media`, a slot's `visible`); the board's columns, the time grid and pop-overs stay the host's. */
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, LIST_TEMPLATE, TODO_CONTROL } from './schedule.ts'
-import { MAP_CONTROL, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
+import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 1, calendar: 2, map: 1 }
+export const CONTRACT_VERSION = { todo: 1, calendar: 2, map: 2 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -123,7 +123,8 @@ export function mapContract(): Record<string, unknown> {
       type: 'object',
       properties: {
         day: { type: 'integer', minimum: 1, title: 'Day shown (absent: all days)' },
-        lines: { type: 'boolean', default: true, title: "Join each day's places in their order" },
+        lines: { type: 'boolean', default: true, title: 'Show route lines' },
+        routes: MAP_ROUTES_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
         tile_url: { type: 'string', maxLength: 512, default: OSM_TILE_URL, title: 'Raster tile address (https, {z} {x} {y})' },
         tile_attribution: { type: 'string', maxLength: 256, title: `The tiles' credit, shown before "${OSM_ATTRIBUTION}"` },
@@ -139,7 +140,7 @@ export function mapContract(): Record<string, unknown> {
     layouts: {
       map: {
         algorithm: 'web_mercator', template: 'pin', anchor: 'the pin\'s bottom centre is the place (lat, lon)', tiles: 'config.tile_url, 256 px, only the visible ones',
-        route: "a line through each day's located places by order", unlocated: 'listed under the map',
+        route: 'Routes by departure day, or the day in visiting order. Walks are dashed polylines, other modes are arcs.', unlocated: 'listed under the map',
       },
     },
     gestures: [
@@ -152,6 +153,7 @@ export function mapContract(): Record<string, unknown> {
     actions: [
       { id: 'add', title: 'Add a place', writes: 'table.insert_records { title, lat, lon, day?, order }' },
       { id: 'locate', title: 'Set the location on the map', writes: 'table.set_values lat, lon' },
+      { id: 'routes', title: 'List, navigate and edit routes', writes: 'entity.set_props config.routes' },
       { id: 'navigate_here', title: 'Navigate here', link: 'https://www.google.com/maps/dir/?api=1&destination=<lat,lon>' },
       { id: 'navigate_day', title: 'Navigate in order', link: 'Google Maps directions through the day\'s places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links' },
       { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>' },

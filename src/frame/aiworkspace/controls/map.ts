@@ -206,6 +206,103 @@ export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T
 
 export type TravelMode = 'driving' | 'walking' | 'bicycling' | 'transit'
 export const TRAVEL_MODES: readonly TravelMode[] = ['driving', 'walking', 'bicycling', 'transit']
+
+const recordId = { type: 'string', minLength: 1, title: 'Unique record id in the bound place tables' }
+const recordRef = { type: 'object', required: ['entity_id', 'record_id'], properties: { entity_id: { type: 'string' }, record_id: { type: 'string' } } }
+const placeRef = { oneOf: [recordId, recordRef] }
+const coordinate = {
+  type: 'object', required: ['lat', 'lon'],
+  properties: { lat: { type: 'number', minimum: -90, maximum: 90 }, lon: { type: 'number', minimum: -180, maximum: 180 } },
+}
+const walkingPath = { type: 'array', title: 'Intermediate points of a walk, in order', items: coordinate }
+const transferStop = { ...coordinate, properties: { ...coordinate.properties, title: { type: 'string' } } }
+export const MAP_ROUTES_SCHEMA = {
+  type: 'array', title: 'Point-to-point routes in display order',
+  items: {
+    type: 'object', required: ['from', 'to', 'mode'],
+    properties: {
+      from: placeRef, to: placeRef, mode: { enum: [...TRAVEL_MODES] }, path: walkingPath,
+      segments: {
+        type: 'array', title: 'Transit segments, each starting where the previous one ends',
+        items: {
+          type: 'object', required: ['mode'],
+          properties: {
+            mode: { enum: [...TRAVEL_MODES] }, line: { type: 'string' }, path: walkingPath,
+            to: { title: 'Transfer stop (omit on the final segment)', oneOf: [recordId, recordRef, transferStop] },
+          },
+        },
+      },
+    },
+  },
+}
+
+type RoutePlace = PlaceItem & { sourceId: string }
+export type RouteStop = RoutePlace | (LatLon & { title: string })
+export interface RouteSegment {
+  from: RouteStop | null
+  to: RouteStop | null
+  mode: TravelMode
+  line: string
+  path: LatLon[]
+}
+export interface MapRoute {
+  index: number
+  group: string
+  from: RoutePlace | null
+  to: RoutePlace | null
+  mode: TravelMode
+  segments: RouteSegment[]
+}
+
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const validMode = (v: unknown): v is TravelMode => TRAVEL_MODES.includes(v as TravelMode)
+const validPoint = (v: unknown): v is LatLon & { title?: unknown } => object(v) && coord(v.lat, 90) !== null && coord(v.lon, 180) !== null
+
+export function mapRoutes(value: unknown, places: readonly RoutePlace[]): MapRoute[] {
+  if (!Array.isArray(value) || !value.length) return []
+  const byId = new Map<string, RoutePlace | null>()
+  const bySource = new Map<string, RoutePlace>()
+  for (const place of places) {
+    byId.set(place.id, byId.has(place.id) ? null : place)
+    bySource.set(`${place.sourceId}/${place.id}`, place)
+  }
+  const resolve = (ref: unknown) => {
+    if (typeof ref === 'string') return byId.get(ref) ?? null
+    if (!object(ref) || !str(ref.entity_id) || !str(ref.record_id)) return null
+    return bySource.get(`${ref.entity_id}/${ref.record_id}`) ?? null
+  }
+  const routes: MapRoute[] = []
+  value.forEach((route: unknown, index) => {
+    if (!object(route) || !validMode(route.mode)) return
+    const from = resolve(route.from), to = resolve(route.to)
+    const group = from ? dayKey(from) : to ? dayKey(to) : ''
+    const parts = route.mode === 'transit' && Array.isArray(route.segments) && route.segments.length ? route.segments : [route]
+    let start: RouteStop | null = from
+    const segments: RouteSegment[] = []
+    for (const [i, part] of parts.entries()) {
+      if (!object(part) || !validMode(part.mode)) return
+      const end = i === parts.length - 1 ? to
+        : validPoint(part.to) ? { lat: part.to.lat, lon: part.to.lon, title: str(part.to.title) ?? '' } : resolve(part.to)
+      const path = part.mode === 'walking' && Array.isArray(part.path) ? part.path.filter(validPoint) : []
+      segments.push({ from: start, to: end, mode: part.mode, line: str(part.line) ?? '', path })
+      start = end
+    }
+    routes.push({ index, group, from, to, mode: route.mode, segments })
+  })
+  return routes
+}
+
+export function segmentPoints({ from, to, path }: RouteSegment): LatLon[] {
+  return validPoint(from) && validPoint(to) ? [from, ...path, to] : []
+}
+
+export function routeArc(a: Point, b: Point): string {
+  const dx = b.x - a.x, dy = b.y - a.y
+  const bend = Math.min(0.3, 64 / Math.max(1, Math.hypot(dx, dy)))
+  const cx = (a.x + b.x) / 2 + dy * bend, cy = (a.y + b.y) / 2 - dx * bend
+  return `M${a.x.toFixed(1)},${a.y.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`
+}
+
 /** Where the link opens: a phone's browser or maps app, else a computer's browser. */
 export type NavPlatform = 'mobile' | 'desktop'
 
@@ -306,7 +403,7 @@ const MAP_AGENT = `# map — the map control
 
 A \`buckyos.container\` with \`kind: "map"\`. It shows the place tables (\`schema_id: "buckyos.place@1"\`) listed in
 \`bindings.places\` (a list, \`[{ "entity_id": … }, …]\`) as pins on an OpenStreetMap map: tapping a pin opens the place;
-a day's places are joined by a line in their order; a person can show one day, navigate to a place or go through a day's
+the route list shows trips and transfers. A person can show one day, navigate a route or go through a day's
 places in order in Google Maps. **The places are the table's records**: write the table, never Blocks.
 
 ## The table (fields by id)
@@ -330,10 +427,34 @@ An event (\`buckyos.calendar@1\`) or a booking that takes place at a place names
 ## The control
 
 \`payload: { kind: "map", layout: { mode: "data" }, title?, bindings: { places: [{ entity_id }, …] }, config? }\` with a numeric
-placement. \`config\`: \`day\` (the day shown first; absent: all days), \`lines\` (join a day's places, default true),
+placement. \`config\`: \`day\` (the day shown first; absent: all days), \`lines\` (show route lines, default true),
 \`travel_mode\` (\`driving\` | \`walking\` | \`bicycling\` | \`transit\`; absent: the maps app chooses), \`tile_url\` (another
 raster tile address, \`https://…/{z}/{x}/{y}.png\`; absent: OpenStreetMap's), \`tile_attribution\` (its credit, shown next to
 "© OpenStreetMap contributors", which is always shown).
+
+## Routes
+
+Set the map's \`config.routes\` to an ordered list. Each route has \`from\` and \`to\` (place record ids, or
+\`{ "entity_id": "<table>", "record_id": "<place>" }\` when an id occurs in several bound tables) and a
+\`mode\` from the travel modes above. Routes belong to the departure day. A day with no routes keeps its
+automatic connections in visiting order.
+
+\`\`\`json
+{ "routes": [
+  { "from": "hotel", "to": "park", "mode": "walking", "path": [{ "lat": 35.002, "lon": 135.764 }] },
+  { "from": "park", "to": "market", "mode": "transit", "segments": [
+    { "mode": "walking", "to": "station" },
+    { "mode": "transit", "line": "Bus 5", "to": { "title": "East gate", "lat": 35.004, "lon": 135.766 } },
+    { "mode": "walking" }
+  ] }
+] }
+\`\`\`
+
+Transit segments start at the departure place, then at the preceding stop. Give each intermediate segment
+a \`to\` place or a stop with coordinates. The last ends at the route destination. Use \`line\` for the service name.
+Walking routes and walking segments follow the supplied intermediate WGS 84 \`path\` points as a dashed line.
+Without points this is a direct sketch. The map does no street routing. Other modes use schematic arcs.
+To change an existing map, write \`routes\` with \`entity.set_props\` on \`config\`, guarding \`p:config.routes\`.
 
 ## Place one
 
@@ -359,7 +480,7 @@ The placement is numbers (never \`"auto"\`): a data control is sized like a Bloc
 export const MAP_CONTROL: ControlDescriptor = {
   kind: MAP_KIND,
   title: 'Map',
-  summary: 'A map of the places in place tables: pins, a day at a time, each day joined in its order, with navigation to a place or through a day.',
+  summary: 'Map of place tables with daily pins, point-to-point routes, transit transfers, dashed walks and navigation.',
   when: 'To show places of a place table (buckyos.place@1) on a canvas: a trip, visits, a delivery round, venues.',
   formats: [],
   agent: MAP_AGENT,

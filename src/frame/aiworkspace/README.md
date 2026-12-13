@@ -114,9 +114,9 @@ carry `config`, its page settings (`background`, `page_size`, `toolbar`; an obje
 `doc.read`, not projected; draw.io 导入 TODO §2.5; changing `config.toolbar` needs `structure` on the Surface, see
 “Workspace settings”). `placement` is `{ x, y, w, h, rotation? }` relative to the parent (`rotation`: degrees clockwise about the centre,
 `[0, 360)`, absent = 0); stacking order is `order_key`. A Cell or a group may carry `locked: true`: a shared flag
-the client honours (no moves, resizing or deletion from the canvas) and the core only checks for being boolean.
-(These two keys raised the format to 0.3 at the time; named connector anchors raised the protocol to 0.4; both are
-1.0 now, see “Format version” below.) Free
+the client honours. The planner also prevents changes to viewport placement while locked.
+(These two keys raised the format to 0.3 at the time; named connector anchors raised the protocol to 0.4; see the current versions
+below.) Free
 notes have no `target`, and their `anchor` resolves at level `none`. On an anchored annotation, readers can see the
 annotation body. Its `context` (quote and label) and resolved `anchor` require read access to the target.
 A Cell's `view.type` is any renderer id (format checked here, support
@@ -138,7 +138,7 @@ and gets an addressable version in `entity_versions` at every application. Fresh
 A result the user keeps against a later run ("保留人工修改") is re-recorded with that run's read set and `kept_manual: true`, so the wish is current again without regenerating it.
 those versions with the cells now: `current | stale | upstream_stale | unavailable | unknown`.
 
-Format version is `1.0` (内核架构改进 FORMAT 1.0: `schema_id`, the resource directory, the reference catalogue with `mode` / `integrity` and `owns`, the pure-application log, `$formula`, the `run` capability, delegation fields, the usage ledger, `user_state.revision`, `base_seq`; protocol `1.0`). Stores and packages of an older format are refused with `UNSUPPORTED_VERSION` (no migration). From 1.0 on, an incompatible change of the format needs an explicit conversion (D07); within 1.0 only additions an older implementation can ignore are allowed. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
+The online format is `1.1`. The node updater validates a copy of both databases before upgrading the 1.0 document marker. Content roots, snapshots and packages use 1.1 when their exported tree has a viewport placement. Otherwise they retain 1.0 and the previous content hashes. Both versions import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
 `composite` (`def_ref`, `bindings`, `slot` on Block containers), the block-def keys `deps` / `composition`, the reference
 kind `def_dep` (live, strong), the error code `REFERENCE_CYCLE`, the operation `tree.clone`, `tree.move { slot }` and
 directory member names holding `/` (see “Extension controls”). 1.1 also added the value type `currency` (表格数据导入 TODO §6, Q2: format and protocol versions unchanged): a field `{ type: "currency", currency: "<ISO 4217>", scale?: 0–18 (default 2) }` stores `{ "amount": "<decimal of that scale>", "currency": "<code>" }` — the code always written out (a bare amount or number takes the field's default; changing the default, `table.update_field { changes: { currency } }`, never changes stored values); symbols and names (`$12`, `USD 12`) are refused. Values order by (code, amount); `lt / lte / gt / gte` only meet amounts of the operand's currency; `eq` / `ne` / `in` need the same code; no `unique`, no grouping. Migrations: `number | decimal → currency` (the target's default), `currency → decimal` (drops the code), `currency → text` (`"USD 12.00"`), `currency → currency` (another scale).
@@ -152,6 +152,20 @@ A `multi_select` field may declare `max_items` (1–1000): a value with more dis
 **Field defaults** (UI 框架 PRD §7.3; versions unchanged). A field may declare `default`: a value of its type, stored in canonical form (`"9.5"` of a scale-2 decimal is `"9.50"`, a currency amount gets the field's currency) — never `null`, never a `{ "$formula" }`, never on a `submitter`, `unique` or `object_ref` field, nor on a record property (`INVALID_SCHEMA`, the detail says why). `table.insert_records` gives every record the defaults of the fields it does not name, for every writer (the Desktop, an Agent, `buckyos aiws`, an importer, a control's handler); a field it names keeps what it gives — `null` too, where the field is nullable — and internal writes (undo, package import, replay) keep what was recorded. The filled values are in the normalized operation, so the Commit's log and the replicas see them. A required field with a default may be left out. Set or change it with `table.add_field { field: { …, default } }` or `table.update_field { changes: { default } }` (`null` removes it; judged under the definition as changed, so turning `unique` on, or lowering `max_items` below the default, is refused); stored values never change — existing records get a new field's value only from `backfill`. `table.migrate_field` converts the default as it converts a value and reports it (`report.default { value, converted, convertible }`): one that does not convert fails the migration, or is removed with `on_failure: unset`. `table.delete_option` counts the default as a use — `reject_if_used` refuses (“option … is the field's default”, `data { used_by, default: true }`), `unset` removes the option from it (an emptied list is no default), `replace_with` puts the replacement there; undo puts it back.
 
 **Standard business tables** (控件机制 TODO G8–G10, [schemas/standard-tables.md](schemas/standard-tables.md)): a table whose `schema_id` is `buckyos.todo@1`, `buckyos.calendar@1` or `buckyos.place@1` has standard fields with fixed ids and types and the business rules of that document, checked at admission only ([core/src/standard.rs](core/src/standard.rs), schema class, see “Validator classes”). The record rules judge every record a Commit inserted, changed or restored once, on its **final** values after the whole Commit (moving `start` and `end` together, or turning a timed event into an all-day one over a `table.set_values` and a `table.unset_values`, is one change; its undo replays the inverse operations in another order); a failure is `INVALID_SCHEMA` naming the record and field (`data: { entity_id, record_id, field_id }`) and the last operation that touched the record (`op_index`). `null` counts as absent. Of `ext`, only the keys the document gives a meaning are checked (an RRULE outside the subset is refused with a message naming the part); other keys pass.
+
+## Floating Blocks
+
+Protocol 1.3 adds an optional `viewport` to a direct Surface child's placement. For example,
+`{"viewport":{"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"}}`.
+Keep the complete original geometry alongside it when present. Use one of the four corners, nonnegative inward
+offsets (default zero), positive CSS pixel sizes and role `block` (default) or `toolbar`. The supported Cell views and
+containers are listed in `controls/core.json`. Connectors cannot cross the floating root's boundary.
+
+Use the last read `struct_rev` as `expect.rev` for a placement change or move. Send explicit geometry on moves.
+To unpin, send the original geometry or null. A clone inherits the placement even on null and offsets it by 16 px on
+the same page. Older protocols can still write ordinary placements and reorder siblings. They cannot replace a
+floating placement. The full tree survives export and clone. Printing skips the subtree.
+See `examples/floating-block/template.ts` and the Desktop suite `floating-block.spec.ts`.
 
 ## Presentation (第三期规划 §4–§6, §8, §11)
 
@@ -555,7 +569,10 @@ views and the single-control page are the Desktop's (`ui/controls/data/`, `ui/co
 places over raster tiles itself (`controls/map.ts`: Web Mercator, the tiles in view, Google Maps navigation links cut
 into consecutive legs within the waypoint and URL-length limits); the tile address is the instance's `config.tile_url` (default
 OpenStreetMap's, whose credit is always shown), fetched by the browser straight from the tile server — no proxy, no
-prefetching, nothing cached by the service worker; a printed page lists the places instead. The public contracts are
+prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v2 adds
+`config.routes`, an ordered list of `{from, to, mode}` trips between place records. Routes replace the automatic
+connections for their departure day. Transit `segments` share transfer stops. Walking segments connect their optional
+`path` points with dashes, other modes use schematic arcs. See `aiws/contracts/map.json` for examples. The public contracts are
 `aiws/contracts/todo.json`, `calendar.json` and `map.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
 `user_state`, `bindings` with `schema_id`, `templates`, `layouts`, `gestures`, `actions`, `agent`), generated from
 `controls/contracts.ts` by `deno run -A tools/build_catalog.ts` and returned by `control.describe { kind }` as
@@ -1488,7 +1505,7 @@ count on the owner's app pool (`storage_quota_mib`).
 (revoking there ends the audience's access here); any write right, a subtree's included, locks the Workspace
 for the show; a Workspace runs at most 4 clones at once and each counts on its quota (`clones`).
 
-This Desktop release uses `workspace_meta.storage_schema_version = 7` and `format_version = 1.0` in
+This Desktop release uses `workspace_meta.storage_schema_version = 7` and `format_version = 1.1` in
 `doc.sqlite`. Its paired `local.sqlite` and the service's sessions, users and library databases each carry
 `PRAGMA user_version = 1`. Opening an existing workspace requires its explicit current versions.
 

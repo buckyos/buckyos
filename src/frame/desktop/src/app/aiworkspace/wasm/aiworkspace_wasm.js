@@ -950,6 +950,26 @@ export function order_key_between(a, b) {
 }
 
 /**
+ * @returns {string}
+ */
+export function protocol_version() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        wasm.protocol_version(retptr);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred1_0 = r0;
+        deferred1_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export5(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Block index (`{ block_id: { parent, node_type, hash, struct_rev } }`) of a canonical AST.
  * @param {string} ast_json
  * @returns {string}

@@ -5,7 +5,7 @@ import type { StoredPlacement } from '@controls/placement'
 import type { OnBindStep, OnInitStep } from 'buckyos'
 import type { Composition } from '@controls/composite'
 
-export const PROTOCOL_VERSION = '1.2'
+export const PROTOCOL_VERSION = '1.3'
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 

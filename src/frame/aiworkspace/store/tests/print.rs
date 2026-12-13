@@ -363,3 +363,25 @@ fn sample_packages() {
         eprintln!("{name}: {} ({} bytes), issues {}", out.join(format!("{name}.zip")).display(), built.size, built.issues);
     }
 }
+
+#[test]
+fn viewport_controls_are_excluded_from_print_rows() {
+    let env = env();
+    let id = env.svc.create_workspace(&alice(), "Print", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    document(&mut ws);
+    let mut req = common::request(&ws, json!([{
+        "op":"entity.create", "entity_id":"toolbar", "type_id":"buckyos.cell", "parent_id":"flow1", "order_key":"z",
+        "placement":{"x":30000,"y":40000,"w":200,"h":60,"viewport":{"anchor":"bottom-left","w":336,"h":56,"role":"toolbar"}},
+        "payload":{"view":{"type":"label"},"title":"Pinned"}
+    }]));
+    req["protocol_version"] = json!("1.3");
+    let r = ws.commit(&req, &alice(), &Default::default());
+    assert_eq!(r["status"], "accepted", "{r}");
+    let printed = ws.print_contents(&alice(), &request("flow1", None)).unwrap();
+    let entities = ids(&printed, "entities", "entity_id");
+    assert!(entities.contains("c-doc1"));
+    assert!(!entities.contains("toolbar"));
+    assert!(!outline_ids(&replica(&printed)).contains("toolbar"));
+}

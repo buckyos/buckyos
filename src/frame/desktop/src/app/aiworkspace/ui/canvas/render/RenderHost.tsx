@@ -1310,6 +1310,7 @@ export function RenderHost(props: RenderHostProps) {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('.aiws-floating-frame, .aiws-floating-list'))) return
       shiftHeld.current = event.shiftKey
       if (event.code === 'Space' && !insideEditor(event.target)) { spaceHeld.current = true }
       if (event.key === 'Escape' && dragRef.current) { event.preventDefault(); finishDrag(true) }

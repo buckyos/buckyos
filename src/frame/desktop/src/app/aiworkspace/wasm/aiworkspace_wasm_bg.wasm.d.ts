@@ -12,6 +12,7 @@ export const missing_record_fields: (a: number, b: number, c: number, d: number,
 export const normalize_value: (a: number, b: number, c: number, d: number, e: number) => void;
 export const object_id: (a: number, b: number, c: number, d: number, e: number) => void;
 export const order_key_between: (a: number, b: number, c: number, d: number, e: number) => void;
+export const protocol_version: (a: number) => void;
 export const replica_apply_remote: (a: number, b: number, c: number, d: number) => void;
 export const replica_collab_snapshot: (a: number, b: number, c: number, d: number) => void;
 export const replica_confirmed_rows: (a: number, b: number) => void;

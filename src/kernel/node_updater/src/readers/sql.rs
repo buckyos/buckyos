@@ -844,6 +844,10 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
             .ok_or_else(|| ctx.unsupported(dir.display(), "workspace document missing"))?;
         let local = Database::copy(ctx, &dir.join("local.sqlite"))?
             .ok_or_else(|| ctx.unsupported(dir.display(), "workspace local DB missing"))?;
+        let upgraded = doc.conn.execute(
+            "UPDATE workspace_meta SET value='1.1' WHERE key='format_version' AND value='1.0'",
+            [],
+        ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
         aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
             .map_err(|e| ctx.unsupported(dir.display(), e))?;
         let stored_id = doc
@@ -864,6 +868,16 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
             &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
         )?;
         check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
+        if upgraded {
+            doc.conn.close().map_err(|(_, e)| ctx.error(dir.display(), e))?;
+            for ext in ["-journal", "-wal", "-shm"] {
+                let target = suffix(&doc.src, ext);
+                if ctx.exists(&target)? {
+                    ctx.changes.push(Change { target, staged: None, permissions_from: None });
+                }
+            }
+            ctx.changes.push(Change { target: doc.src, staged: Some(doc.staged), permissions_from: None });
+        }
     }
     Ok(())
 }

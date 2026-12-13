@@ -149,7 +149,7 @@ impl Workspace {
         };
         let m = materialize_with(&ctx, &mut sink, &visible, &mut cached, !notes)?;
         let cloned: Option<Value> = crate::docdb::meta_get(&self.doc, "cloned_from")?.and_then(|s| serde_json::from_str(&s).ok());
-        let snap = snapshot_root(&self.workspace_id, self.head_seq, &self.head_commit_id, &m.content_root, cloned.as_ref());
+        let snap = snapshot_root(m.format_version, &self.workspace_id, self.head_seq, &self.head_commit_id, &m.content_root, cloned.as_ref());
         let (snapshot_id, text) = named_object(OBJ_TYPE_JSON, &snap)?;
         self.objects.put_verified(&snapshot_id, &text)?;
         // every snapshot is retained (D06) by its retention set until `ws.release_retention` / `ws.delete_checkpoint`
@@ -276,7 +276,7 @@ impl Workspace {
         missing.extend(cp.unresolved.iter().filter(|u| u.get("to").is_some()).map(|u| json!({ "ref": u["to"], "reason": "external" })));
         let (design, _) = self.permission_design(&|id| cp.objects.contains_key(id))?;
         let manifest = json!({
-            "format": PACKAGE_FORMAT, "format_version": FORMAT_VERSION, "export_mode": mode,
+            "format": PACKAGE_FORMAT, "format_version": parse_strict(&self.objects.get_object(&cp.content_root)?)?["format_version"], "export_mode": mode,
             // only true when everything in the declared scope really is inside the package
             "self_contained": self_contained && missing.is_empty() && external.is_empty(),
             "workspace_id": self.workspace_id, "title": self.title(), "snapshot": cp.snapshot_id, "content_root": cp.content_root,
@@ -625,7 +625,7 @@ pub fn open_package(path: &Path, store: &ObjectStore) -> WsResult<OpenedPackage>
     if manifest["format"] != json!(PACKAGE_FORMAT) {
         return Err(WsError::invalid_schema("not an AI Workspace package"));
     }
-    if manifest["format_version"] != json!(FORMAT_VERSION) {
+    if !matches!(manifest["format_version"].as_str(), Some(FORMAT_VERSION | BASE_FORMAT)) {
         return Err(WsError::new(Code::UnsupportedVersion, format!("package format_version {} is not supported", manifest["format_version"])));
     }
     Ok(OpenedPackage { manifest, collab, personal })

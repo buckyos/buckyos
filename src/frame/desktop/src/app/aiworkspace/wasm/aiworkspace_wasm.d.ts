@@ -120,6 +120,8 @@ export function object_id(obj_type: string, json_text: string): string;
 
 export function order_key_between(a?: string | null, b?: string | null): string;
 
+export function protocol_version(): string;
+
 /**
  * Block index (`{ block_id: { parent, node_type, hash, struct_rev } }`) of a canonical AST.
  */
@@ -193,6 +195,7 @@ export interface InitOutput {
     readonly normalize_value: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly object_id: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly order_key_between: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly protocol_version: (a: number) => void;
     readonly replica_apply_remote: (a: number, b: number, c: number, d: number) => void;
     readonly replica_collab_snapshot: (a: number, b: number, c: number, d: number) => void;
     readonly replica_confirmed_rows: (a: number, b: number) => void;

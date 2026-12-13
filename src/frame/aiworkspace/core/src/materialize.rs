@@ -196,6 +196,7 @@ pub fn content_object(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSin
 
 #[derive(Debug, Clone)]
 pub struct Materialized {
+    pub format_version: &'static str,
     pub content_root: ObjId,
     /// `entity_id → content ObjectId` of everything included.
     pub objects: BTreeMap<String, ObjId>,
@@ -358,19 +359,20 @@ fn materialize_stripped(
     lines.sort_by(|a, b| a["entity_id"].as_str().cmp(&b["entity_id"].as_str()));
     unresolved.sort_by_key(|v| v.to_string());
     unresolved.dedup();
+    let format_version = if lines.iter().any(|e| e["placement"].get("viewport").is_some()) { FORMAT_VERSION } else { BASE_FORMAT };
     let root = json!({
         "ws_type": "buckyos.workspace-content",
-        "format_version": FORMAT_VERSION,
+        "format_version": format_version,
         "root_entity_id": ROOT_ID,
         "entities": file_ref(sink, &lines)?,
         "resolved_refs": [],
         "unresolved_refs": unresolved,
     });
-    Ok(Materialized { content_root: put_json(sink, &root)?, objects, excluded, unresolved })
+    Ok(Materialized { format_version, content_root: put_json(sink, &root)?, objects, excluded, unresolved })
 }
 
-pub fn snapshot_root(workspace_id: &str, seq: u64, commit_id: &str, content_root: &str, cloned_from: Option<&Value>) -> Value {
-    let mut v = json!({ "ws_type": "buckyos.workspace-snapshot", "format_version": FORMAT_VERSION,
+pub fn snapshot_root(format_version: &str, workspace_id: &str, seq: u64, commit_id: &str, content_root: &str, cloned_from: Option<&Value>) -> Value {
+    let mut v = json!({ "ws_type": "buckyos.workspace-snapshot", "format_version": format_version,
                         "workspace_id": workspace_id, "seq": seq, "commit_id": commit_id, "content": content_root });
     if let Some(f) = cloned_from {
         v["lineage"] = json!({ "cloned_from": f });
@@ -416,7 +418,7 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
     if root["ws_type"] != json!("buckyos.workspace-content") {
         return Err(WsError::invalid_schema("not a workspace content root"));
     }
-    if root["format_version"] != json!(FORMAT_VERSION) {
+    if !matches!(root["format_version"].as_str(), Some(FORMAT_VERSION | BASE_FORMAT)) {
         return Err(WsError::new(crate::Code::UnsupportedVersion, format!("format_version {} not supported", root["format_version"])));
     }
     let entries = read_file_ref(src, &root["entities"])?;

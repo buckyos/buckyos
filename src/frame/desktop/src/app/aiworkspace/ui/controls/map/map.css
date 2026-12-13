@@ -15,7 +15,7 @@
 .aiws-map-tiles { position: absolute; inset: 0; pointer-events: none; }
 .aiws-map-tiles > img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; image-rendering: auto; }
 .aiws-map-routes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
-.aiws-map-routes polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.aiws-map-routes polyline, .aiws-map-routes path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .aiws-map-view .aiws-proj { filter: drop-shadow(0 1px 2px rgb(0 0 0 / 35%)); }
 .aiws-dc.is-active .aiws-map-view .aiws-proj[data-proj-role='body'] { cursor: pointer; }
 .aiws-map-view .aiws-proj.is-selected { z-index: 3; }
@@ -71,6 +71,36 @@
 .aiws-map-list-item > .aiws-map-sub { flex: none; color: var(--cp-muted); font-size: 12px; }
 .aiws-map-leg { display: block; padding: 8px 10px; border: 1px solid var(--cp-border); border-radius: 8px; color: var(--cp-text); text-decoration: none; font-size: 13px; }
 .aiws-map-leg:hover { border-color: var(--cp-accent); }
+.aiws-root .aiws-map-route-button { border-radius: 7px; padding-inline: 8px; }
+.aiws-root .aiws-map-route-button:hover:not(:disabled) { border-color: var(--cp-accent); }
+.aiws-map-route { font-size: 13px; padding: 6px 0 10px; overflow-wrap: anywhere; }
+.aiws-map-route + .aiws-map-route { border-top: 1px solid var(--cp-border); padding-top: 10px; }
+.aiws-map-route-head, .aiws-map-segments li { display: flex; align-items: center; gap: 8px; }
+.aiws-map-route-head > svg, .aiws-map-segments svg { flex: none; }
+.aiws-root .aiws-map-route-name { display: block; flex: 1; min-width: 0; padding: 0; text-align: left; white-space: normal; font: inherit; font-weight: 600;
+  background: none; border: 0; color: var(--cp-text); cursor: pointer; }
+.aiws-root .aiws-map-route-name:hover:not(:disabled) { color: var(--cp-accent); }
+.aiws-map-route-go { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; flex: none; color: var(--cp-accent); min-height: 28px; }
+.aiws-map-route-mode { color: var(--cp-muted); margin-left: 25px; font-size: 12px; }
+.aiws-map-segments { list-style: none; margin: 8px 0 0 8px; border-left: 1px solid var(--cp-border); padding: 0 0 0 16px; }
+.aiws-map-segments li { line-height: 1.45; }
+.aiws-map-segments strong { max-width: 38%; font-weight: 500; }
+.aiws-map-segments span, .aiws-root .aiws-map-segments .aiws-map-route-name { flex: 1; color: var(--cp-muted); font-weight: 400; }
+.aiws-map-segments .aiws-map-route-go { justify-content: center; min-width: 28px; }
+.aiws-map-route-form { display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.aiws-map-route-form label { display: flex; flex-direction: column; gap: 4px; }
+.aiws-map-route-form fieldset { min-width: 0; margin: 0; padding: 8px 10px 10px; border: 1px solid var(--cp-border); border-radius: 8px; }
+.aiws-map-route-form legend { padding: 0 5px; font-size: 12px; color: var(--cp-muted); }
+.aiws-map-route-form fieldset > :nth-child(n+3), .aiws-map-walk textarea { margin-top: 8px; }
+.aiws-map-route-form .aiws-danger-link { margin-right: auto; }
+.aiws-map-route-pair { display: flex; align-items: center; gap: 8px; }
+.aiws-map-route-pair > :not(button) { flex: 1; min-width: 0; }
+.aiws-map-walk summary { color: var(--cp-muted); cursor: pointer; }
+.aiws-root .aiws-map-route-form :is(input, select, textarea) { width: 100%; box-sizing: border-box; padding: 7px 8px; border: 1px solid var(--cp-border);
+  border-radius: 6px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); font: inherit; }
+.aiws-ctl-sheet .aiws-map-route :is(button, a) { min-height: 40px; }
+.aiws-ctl-sheet .aiws-map-segments .aiws-map-route-go { min-width: 40px; }
+.aiws-root .aiws-ctl-sheet .aiws-map-route-form :is(input, select, textarea) { font-size: 16px; min-height: 40px; }
 .aiws-map-new { display: flex; flex-direction: column; gap: 8px; }
 .aiws-map-new input { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
 

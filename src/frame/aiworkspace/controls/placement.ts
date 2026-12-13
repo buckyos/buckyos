@@ -2,10 +2,34 @@
  * literal "auto" (computed when shown by the control laying the Block out, never stored). */
 
 export type Axis = number | 'auto'
-export interface StoredPlacement { x: Axis; y: Axis; w: Axis; h: Axis; rotation?: number }
+import contract from './core.json' with { type: 'json' }
+
+export interface ViewportPlacement {
+  anchor: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+  dx?: number
+  dy?: number
+  w: number
+  h: number
+  role?: 'block' | 'toolbar'
+}
+export type StoredPlacement =
+  | { x: Axis; y: Axis; w: Axis; h: Axis; rotation?: number; viewport?: ViewportPlacement }
+  | { x?: never; y?: never; w?: never; h?: never; rotation?: never; viewport: ViewportPlacement }
+
+export function viewportAllowed(e: { type_id: string; view_type?: string | null; kind?: string | null }): boolean {
+  return (e.type_id === 'buckyos.cell' && contract.viewport_views.includes(e.view_type ?? ''))
+    || (e.type_id === 'buckyos.container' && contract.viewport_containers.includes(e.kind ?? ''))
+}
+
+export function withViewport(p: StoredPlacement | undefined, viewport: ViewportPlacement | null): StoredPlacement | null {
+  if (viewport) return p ? { ...p, viewport } : { viewport }
+  if (p?.x === undefined) return null
+  const { viewport: _, ...world } = p
+  return world
+}
 
 export const AUTO = 'auto' as const
-export const ALL_AUTO: StoredPlacement = { x: AUTO, y: AUTO, w: AUTO, h: AUTO }
+export const ALL_AUTO = { x: AUTO, y: AUTO, w: AUTO, h: AUTO }
 
 export const isAuto = (v: unknown): v is 'auto' => v === AUTO
 export const num = (v: Axis | undefined): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)

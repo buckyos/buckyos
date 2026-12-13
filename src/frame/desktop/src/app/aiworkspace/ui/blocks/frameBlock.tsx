@@ -152,7 +152,7 @@ function poolRows(store: WorkspaceStore, poolId: string): boolean {
 }
 
 /** A pool inside a control keeps its laid-out position ("auto"): only its size grows. */
-const grow = (p: StoredPlacement, rows: boolean, d: number): StoredPlacement => (rows ? { ...p, h: Math.max(1, (num(p.h) ?? 1) + d) } : { ...p, w: Math.max(1, (num(p.w) ?? 1) + d) })
+const grow = (p: StoredPlacement, rows: boolean, d: number): StoredPlacement => p.x === undefined ? p : (rows ? { ...p, h: Math.max(1, (num(p.h) ?? 1) + d) } : { ...p, w: Math.max(1, (num(p.w) ?? 1) + d) })
 const shift = (p: Placement, rows: boolean, d: number): Placement => (rows ? { ...p, y: p.y + d } : { ...p, x: p.x + d })
 
 async function addLane(store: WorkspaceStore, frameId: string) {

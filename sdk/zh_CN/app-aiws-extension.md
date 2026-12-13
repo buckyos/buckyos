@@ -404,6 +404,18 @@ buckyos aiws template create team-kit#team-trip --title "京都四月" --data tr
 
 Desktop 的“从模板新建”遇到这样的模板会打开向导：人从本 Zone 的账号和联系人里选，也能直接输入 DID 或名字。工作区信息里记着这次的数据（`template_data`，schema 和数据对象的 ObjId）。
 
+### 固定模板中的 Block
+
+服务及本地 WASM 支持协议 1.3 时，可在 `entity.create` 的 placement 中附加 viewport。已有 Block 先用 `doc.read` 读取完整 placement 和 struct_rev，再使用 websdk 的 `placeViewport(entity, viewport)` 生成操作。下例是原来没有几何的流式页控件。
+
+```json
+{"op":"tree.place","entity_id":"trip-days","expect":{"rev":17},"placement":{"viewport":{"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"}}}
+```
+
+自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 toolbar 只决定文档内层级。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。
+
+仅 Surface 直接孩子支持。Cell 可用 html、declarative、label、shape，容器可用 todo、calendar、map、composite。组合面板整体固定，孩子仍在 slot 中。先解除跨边界的端点绑定。HTML 的启动、权限和事件规则不变。示例见 `src/frame/aiworkspace/examples/floating-block/`。
+
 ## 给 Agent 写的自述
 
 `AGENT.md` 告诉 Agent 这个控件是做什么的、什么时候用、绑定什么数据、属性和事件的含义。Agent 没有 Desktop，靠 CLI 和这份自述使用控件：从库里找到控件、读自述、引入工作区、放到画布上。HTML 控件如果自己决定绑定（`on_bind: "script"`），要在自述里写清楚 `place` 时该给哪些 `--bind`。写法参照示例里每个控件目录下的 `AGENT.md`。

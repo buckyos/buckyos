@@ -1067,6 +1067,8 @@ const CONTROLS_JSON: &str = include_str!("../../controls/core.json");
 
 #[derive(serde::Deserialize)]
 struct ControlsContract {
+    viewport_views: Vec<String>,
+    viewport_containers: Vec<String>,
     control_kinds: Vec<String>,
     text_views: Vec<String>,
     data_controls: Vec<String>,
@@ -1076,6 +1078,15 @@ struct ControlsContract {
 fn controls_contract() -> &'static ControlsContract {
     static C: std::sync::OnceLock<ControlsContract> = std::sync::OnceLock::new();
     C.get_or_init(|| serde_json::from_str(CONTROLS_JSON).expect("controls/core.json is valid JSON"))
+}
+
+pub fn viewport_allowed(type_id: &str, payload: &JsonMap) -> bool {
+    let contract = controls_contract();
+    match type_id {
+        TYPE_CELL => payload.get("view").and_then(|v| v["type"].as_str()).is_some_and(|v| contract.viewport_views.iter().any(|s| s == v)),
+        TYPE_CONTAINER => payload.get("kind").and_then(Value::as_str).is_some_and(|k| contract.viewport_containers.iter().any(|s| s == k)),
+        _ => false,
+    }
 }
 
 pub(crate) fn label_appearance_keys() -> &'static [String] {

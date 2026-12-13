@@ -561,6 +561,16 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let probe = || run(root.path(), tempdir().unwrap().path());
     assert!(probe().unwrap_err().unsupported);
     local.pragma_update(None, "user_version", 1).unwrap();
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    let staged = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    let version = |db: &Connection| db.query_row(
+        "SELECT value FROM workspace_meta WHERE key='format_version'", [], |r| r.get::<_, String>(0)
+    ).unwrap();
+    assert_eq!(version(&staged), "1.1");
+    assert_eq!(version(&doc), "1.0");
+    doc.execute("UPDATE workspace_meta SET value='1.1' WHERE key='format_version'", []).unwrap();
     assert!(probe().unwrap().is_empty());
     local
         .execute_batch("INSERT INTO entry_acceptances VALUES ('share', 'member', 0, 1)")

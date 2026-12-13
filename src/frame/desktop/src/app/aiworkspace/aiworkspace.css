@@ -1570,3 +1570,37 @@
 .aiws-directory-name { overflow-wrap: anywhere; text-align: left; }
 .aiws-directory-preview { display: flex; flex-direction: column; gap: 8px; min-height: 320px; height: 480px; max-height: 70vh; }
 .aiws-directory-preview > :last-child { flex: 1; min-height: 0; }
+
+.aiws-floating-safe { position: absolute; inset: var(--aiws-inset-top) env(safe-area-inset-right, 0px) var(--aiws-inset-bottom) env(safe-area-inset-left, 0px); pointer-events: none; }
+.aiws-floating-layer { position: absolute; inset: 0; isolation: isolate; pointer-events: none; z-index: 2; overflow: clip; }
+.aiws-floating-layer[data-layer='toolbar'] { z-index: 3; }
+.aiws-floating-frame { position: absolute; pointer-events: auto; isolation: isolate; overflow: clip; overscroll-behavior: contain; }
+.aiws-floating-frame:focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
+.aiws-floating-frame[data-selected]::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 2px solid var(--cp-accent); }
+.aiws-floating-content, .aiws-floating-select { position: absolute; inset: 0; isolation: isolate; }
+.aiws-floating-content { overflow: auto; overscroll-behavior: contain; }
+.aiws-floating-content .aiws-frame-block { overflow: auto; }
+.aiws-floating-content .aiws-html-untrusted { justify-content: safe center; }
+.aiws-floating-select { cursor: pointer; }
+.aiws-root .aiws-floating-frame > button { position: absolute; display: grid; place-items: center; touch-action: none; padding: 0; border-radius: 6px; background: var(--cp-surface-opaque,var(--cp-surface)); border: 1px solid var(--cp-border); color: var(--cp-fg); min-width: 24px; height: 24px; }
+.aiws-floating-move { left: 50%; top: 0; transform: translateX(-50%); width: 44px; cursor: move; }
+.aiws-floating-more { top: 0; right: 0; }
+.aiws-floating-resize { bottom: 0; right: 0; cursor: nwse-resize; }
+.aiws-floating-frame[data-anchor^='bottom'] .aiws-floating-resize { top: 0; bottom: auto; cursor: nesw-resize; }
+.aiws-floating-frame[data-anchor$='right'] .aiws-floating-resize { left: 0; right: auto; cursor: nesw-resize; }
+.aiws-floating-frame[data-anchor='bottom-right'] .aiws-floating-resize { cursor: nwse-resize; }
+.aiws-floating-frame[data-anchor='bottom-left'] .aiws-floating-more { bottom: 0; top: auto; }
+.aiws-near-host { display: contents; }
+.aiws-flow-host .aiws-cell-body { isolation: isolate; }
+.aiws-flow-host .aiws-blockui-titleline { position: relative; z-index: 5; }
+.aiws-floating-restore { position: absolute; z-index: 25; top: calc(12px + var(--aiws-inset-top)); right: 12px; }
+.aiws-dialog.aiws-floating-list { inset: 0; margin: auto; position: fixed; transform: none; min-width: 0; width: min(440px, 92vw); max-height: 80dvh; overflow: auto; color: inherit; }
+.aiws-floating-list::backdrop { background: rgb(0 0 0 / 24%); }
+.aiws-floating-list > div, .aiws-viewport-fields fieldset { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.aiws-floating-list strong { flex: 1 1 80px; overflow-wrap: anywhere; }
+.aiws-viewport-fields fieldset { min-width: 0; padding: 8px; border: 1px solid var(--cp-border); border-radius: 8px; }
+.aiws-viewport-fields .aiws-props-grid { width: 100%; }
+.aiws-viewport-fields input[type=number] { display: block; width: 100%; box-sizing: border-box; }
+.aiws-viewport-fields input[type=checkbox] { width: auto; margin-right: 6px; }
+@media (pointer: coarse) { .aiws-root .aiws-floating-frame > button { min-width: 38px; height: 38px; } }
+@media print { .aiws-floating-layer, .aiws-floating-list, .aiws-floating-restore { display: none; } }

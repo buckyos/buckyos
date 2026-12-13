@@ -49,6 +49,9 @@ async fn import_and_export_a_mind_map() {
     assert!(srv.rpc("control.describe", json!({ "kind": "calendar" })).await["control"]["contract"]["templates"]["block"]["nodes"].is_array());
     let map = srv.rpc("control.describe", json!({ "kind": "map" })).await;
     assert_eq!(map["control"]["contract"]["bindings"]["places"]["schema_id"].as_str(), Some("buckyos.place@1"), "{map}");
+    let route = &map["control"]["contract"]["config_schema"]["properties"]["routes"]["items"];
+    assert_eq!(route["required"], json!(["from", "to", "mode"]));
+    assert_eq!(route["properties"]["segments"]["items"]["properties"]["path"]["type"], "array");
 
     let ws = srv.rpc("ws.create", json!({ "title": "controls" })).await;
     let id = ws["workspace_id"].as_str().unwrap().to_string();

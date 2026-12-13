@@ -17,11 +17,11 @@
  * the camera is the session's. */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { Ellipsis, Expand, Locate, MapPin, Minus, Navigation, Plus, Spline, Table2, Undo2 } from 'lucide-react'
+import { Ellipsis, Expand, Locate, MapPin, Minus, Navigation, Plus, Route, Spline, Table2, Undo2 } from 'lucide-react'
 import { instantiate, type ProjectedNode } from '@controls/projection'
 import {
   dayGroups, fitCamera, MAX_ZOOM, MIN_ZOOM, navigateHere, navigationLegs, navigationProvider, OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, panCamera, PIN_SIZE, PIN_TEMPLATE,
-  placeItem, PLACES_BINDING, pointAt, screenPoint, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, zoomCamera,
+  located, mapRoutes, placeItem, PLACES_BINDING, pointAt, screenPoint, segmentPoints, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, zoomCamera,
   type Camera, type DayGroup, type LatLon, type NavPlatform, type NavStop, type TravelMode,
 } from '@controls/map'
 import { boundIds, newRecordId, orderKeyBetween, setValuesOps, type Json as SdkJson } from 'buckyos'
@@ -45,6 +45,8 @@ import { useControlView } from '../data/viewState'
 import { submitData } from '../data/write'
 import { controlInputProps, type ControlBodyProps } from '../registry'
 import { groupLabel, PlaceDetail, PlaceEdit, PlaceRows, placeTitle, type Place } from './PlaceDetail'
+import { RouteLines } from './RouteLines'
+import { RoutePanel, RouteRows } from './RoutePanel'
 import './map.css'
 
 interface MapView extends Record<string, Json | undefined> {
@@ -68,6 +70,7 @@ type Popover =
   | { kind: 'edit'; key: string; anchor: AnchorRect }
   | { kind: 'menu' | 'new'; at: LatLon; anchor: AnchorRect }
   | { kind: 'legs'; group: string; anchor: AnchorRect }
+  | { kind: 'routes'; anchor: AnchorRect }
   | { kind: 'unlocated'; anchor: AnchorRect }
 
 type Picking = { kind: 'new' } | { kind: 'locate'; key: string }
@@ -150,8 +153,16 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const requested = filterOf(view.day)
   const filter = requested !== null && groups.some((g) => g.key === requested) ? requested : null
   const shownGroups = useMemo(() => (filter === null ? groups : groups.filter((g) => g.key === filter)), [groups, filter])
-  const shownLocated = useMemo(() => shownGroups.flatMap((g) => g.places.filter((p) => p.lat !== null && p.lon !== null)), [shownGroups])
-  const unlocated = useMemo(() => shownGroups.flatMap((g) => g.places.filter((p) => p.lat === null || p.lon === null)), [shownGroups])
+  const routes = useMemo(() => mapRoutes(config.routes, places), [config.routes, places])
+  const shownRoutes = useMemo(() => filter === null ? routes : routes.filter((r) => r.group === filter), [routes, filter])
+  const showLines = view.lines !== false
+  const shownPlaces = useMemo(() => {
+    if (filter === null) return places
+    const stops = new Set(shownRoutes.flatMap((r) => r.segments.map((s) => s.to)))
+    return places.filter((p) => placing.get(p.key)?.group === filter || stops.has(p))
+  }, [filter, places, placing, shownRoutes])
+  const shownLocated = useMemo(() => shownPlaces.filter((p) => located(p)), [shownPlaces])
+  const unlocated = useMemo(() => shownPlaces.filter((p) => !located(p)), [shownPlaces])
 
   // ---- what may be written
   const capsOf = (sourceId: string) => store.outline.get(sourceId)?.capabilities ?? []
@@ -181,8 +192,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
 
   // ---- the camera: fitted to the places shown until the person moves it (per day shown)
   const filterKey = filter ?? '*'
-  const pointsKey = shownLocated.map((p) => `${p.lat},${p.lon}`).join(';')
-  const fitted = useMemo(() => fitCamera(pointsKey ? pointsKey.split(';').map((s) => { const [lat, lon] = s.split(',').map(Number); return { lat, lon } }) : [], viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [pointsKey, viewSize, phone])
+  const fitPoints = useMemo(() => showLines && shownRoutes.length
+    ? [...shownLocated, ...shownRoutes.flatMap((r) => r.segments.flatMap(segmentPoints))]
+    : shownLocated, [showLines, shownRoutes, shownLocated])
+  const fitted = useMemo(() => fitCamera(fitPoints, viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [fitPoints, viewSize, phone])
   const [moved, setMoved] = useState<{ filter: string; cam: Camera } | null>(null)
   const cam = moved && moved.filter === filterKey ? moved.cam : fitted
   const moveTo = (next: Camera) => setMoved({ filter: filterKey, cam: next })
@@ -412,6 +425,12 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
         </div>
       )}
       {(groups.length === 0 || printing) && <span className="aiws-dc-spacer" />}
+      {!printing && (shownRoutes.length > 0 || canBind) && (
+        <button type="button" className="aiws-map-day aiws-map-route-button" {...controlInputProps(active)} data-testid={`aiws-map-route-list-${containerId}`}
+          onClick={(e) => { setPicking(null); setPopover({ kind: 'routes', anchor: anchorOf(e.currentTarget) }) }}>
+          <Route size={14} aria-hidden="true" />{t('aiworkspace.map.routes')}{shownRoutes.length > 0 && <b>{shownRoutes.length}</b>}
+        </button>
+      )}
       {canAdd && !printing && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.map.addPlace')} title={t('aiworkspace.map.addPlace')} data-testid={`aiws-map-add-${containerId}`}
         onClick={() => { setPopover(null); setPicking(picking?.kind === 'new' ? null : { kind: 'new' }) }}><Plus size={16} aria-hidden="true" /></button>}
       {host === 'canvas' && !printing && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.blockui.menu')} title={t('aiworkspace.blockui.menu')} data-testid={`aiws-map-menu-${containerId}`}
@@ -429,6 +448,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
             <div key={g.key || 'none'}>
               <div className="aiws-map-list-head">{groupLabel(t, g, dateFmt)}</div>
               <PlaceRows places={g.places} colorOf={colorOf} numberOf={numberOf} />
+              <RouteRows routes={routes.filter((r) => r.group === g.key)} colors={colors} />
             </div>
           ))}
           {groups.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.map.noPlaces')}</div>}
@@ -447,12 +467,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     const rect = { x: s.x - PIN_SIZE.w / 2, y: s.y - PIN_SIZE.h, w: PIN_SIZE.w, h: PIN_SIZE.h }
     pinNodes.push(...instantiate(containerId, PIN_TEMPLATE, { key: p.key, scope: { item: { number: numberOf(p), color: colorOf(p), stroke: selected === p.key ? 'text' : '#ffffff' } } }, rect))
   }
-  const routes = view.lines === false ? [] : shownGroups.filter((g) => g.key !== '').map((g) => ({
-    key: g.key, color: colors.get(g.key) ?? UNPLANNED_COLOR,
-    points: g.places.filter((p) => p.lat !== null && p.lon !== null).map((p) => screenPoint(cam, viewSize, p.lat!, p.lon!)),
-  })).filter((r) => r.points.length > 1)
   const dayShown = filter !== null ? shownGroups[0] : undefined
-  const dayLegs = dayShown ? legsOf(dayShown) : []
+  const dayLegs = dayShown && !shownRoutes.length ? legsOf(dayShown) : []
   const pickingTitle = picking?.kind === 'locate' ? placeTitle(t, byKey.get(picking.key) ?? { title: '' } as Place) : ''
   const detail = popover && (popover.kind === 'detail' || popover.kind === 'edit') ? byKey.get(popover.key) : undefined
   const legsGroup = popover?.kind === 'legs' ? groups.find((g) => g.key === popover.group) : undefined
@@ -480,19 +496,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
               style={{ left: tile.left, top: tile.top, width: tile.size, height: tile.size }} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
           ))}
         </div>
-        {routes.length > 0 && (
-          <svg className="aiws-map-routes" aria-hidden="true" data-testid={`aiws-map-routes-${containerId}`}>
-            {routes.map((r) => {
-              const points = r.points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
-              return (
-                <g key={r.key} data-route={r.key}>
-                  <polyline points={points} style={{ stroke: '#ffffff', strokeWidth: 6, opacity: 0.85 }} />
-                  <polyline points={points} style={{ stroke: r.color, strokeWidth: 3 }} />
-                </g>
-              )
-            })}
-          </svg>
-        )}
+        {showLines && <RouteLines containerId={containerId} cam={cam} size={viewSize} groups={shownGroups} routes={shownRoutes} colors={colors} mode={travelMode} />}
         {pinNodes.map((n) => <ProjectedView key={n.id} node={n} className={selected === n.item ? 'is-selected' : undefined} />)}
         {!loading && shownLocated.length === 0 && !picking && (
           <div className="aiws-map-empty" data-testid={`aiws-map-empty-${containerId}`}>{places.length === 0 ? t('aiworkspace.map.noPlaces') : t('aiworkspace.map.noLocations')}</div>
@@ -573,6 +577,16 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
               <a key={leg.url} className="aiws-map-leg" href={leg.url} target="_blank" rel="noopener" data-testid={`aiws-map-leg-${i}`}>{legLabel(legsGroup, leg, i)}</a>
             ))}
           </div>
+        </ControlPanel>
+      )}
+      {popover?.kind === 'routes' && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.routes')} width={400} testId={`aiws-map-popover-${containerId}`}>
+          <RoutePanel containerId={containerId} routes={shownRoutes} colors={colors} places={places} filter={filter}
+            configured={config.routes} canEdit={canBind} defaultMode={travelMode} onShow={(points) => {
+              if (!showLines) ctl.set({ lines: true })
+              moveTo(fitCamera(points, viewSize, { padding: phone ? 40 : 56, maxZoom: 17 }))
+              setPopover(null)
+            }} />
         </ControlPanel>
       )}
       {popover?.kind === 'unlocated' && (

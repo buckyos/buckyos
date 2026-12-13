@@ -16,9 +16,10 @@
    "enum": [
     "1.0",
     "1.1",
-    "1.2"
+    "1.2",
+    "1.3"
    ],
-   "description": "1.1 added Block-controls (\"auto\" placement, Cells holding Cells in a control, slot); 1.2 is the finding / reading / querying API (no change to Commit requests); 1.0 and 1.1 requests are still accepted"
+   "description": "1.1 added Block-controls (\"auto\" placement, Cells holding Cells in a control, slot); 1.2 is the finding / reading / querying API (no change to Commit requests); 1.0 and 1.1 requests are still accepted; 1.3 adds placement.viewport"
   },
   "workspace_id": {
    "type": "string",
@@ -319,15 +320,9 @@
    }
   },
   "placement": {
-   "description": "Free-layout placement of a Block or group (entity.create / tree.move / tree.place), relative to the parent; stacking order is order_key. A connector's placement is the bounding box of its two stored endpoint positions: w and h may be 0, rotation is not allowed, it is required (never null), and with two coordinate ends (start and end absent or null) it must not be a single point (w + h > 0; not re-judged for undo, which may restore a box written while the ends were bound). Each of x, y, w, h may instead be the string \"auto\" (Block-controls, 脑图方案 §5.1): the value is not stored but computed when shown by the control laying the Block out; writing a number pins that component, writing \"auto\" back resets it. x / y may be \"auto\" only on a Block or container laid out by a control (its nearest enclosing container, walking up through Blocks, is a control such as mindmap, or a composite whose definition does not use the fixed layout); w / h only on a control (its box wraps its children) or on a text view (mindnode, shape, richtext; controls/core.json) laid out by one. A connector never has \"auto\".",
+   "description": "Free-layout placement of a Block or group (entity.create / tree.move / tree.place), relative to the parent; stacking order is order_key. A connector's placement is the bounding box of its two stored endpoint positions: w and h may be 0, rotation is not allowed, it is required (never null), and with two coordinate ends (start and end absent or null) it must not be a single point (w + h > 0; not re-judged for undo, which may restore a box written while the ends were bound). Each of x, y, w, h may instead be the string \"auto\" (Block-controls, 脑图方案 §5.1): the value is not stored but computed when shown by the control laying the Block out; writing a number pins that component, writing \"auto\" back resets it. x / y may be \"auto\" only on a Block or container laid out by a control (its nearest enclosing container, walking up through Blocks, is a control such as mindmap, or a composite whose definition does not use the fixed layout); w / h only on a control (its box wraps its children) or on a text view (mindnode, shape, richtext; controls/core.json) laid out by one. A connector never has \"auto\". A supported direct Surface child may carry viewport alone or alongside all its original fields. Dimensions and inward offsets in viewport use CSS pixels.",
    "type": "object",
    "additionalProperties": false,
-   "required": [
-    "x",
-    "y",
-    "w",
-    "h"
-   ],
    "properties": {
     "x": {
      "oneOf": [
@@ -378,8 +373,68 @@
      "minimum": 0,
      "exclusiveMaximum": 360,
      "description": "degrees clockwise about the centre; not on a connector"
+    },
+    "viewport": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "anchor",
+      "w",
+      "h"
+     ],
+     "properties": {
+      "anchor": {
+       "enum": [
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right"
+       ]
+      },
+      "dx": {
+       "type": "number",
+       "minimum": 0,
+       "default": 0
+      },
+      "dy": {
+       "type": "number",
+       "minimum": 0,
+       "default": 0
+      },
+      "w": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "h": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "role": {
+       "enum": [
+        "block",
+        "toolbar"
+       ],
+       "default": "block"
+      }
+     }
     }
-   }
+   },
+   "anyOf": [
+    {
+     "required": [
+      "x",
+      "y",
+      "w",
+      "h"
+     ]
+    },
+    {
+     "required": [
+      "viewport"
+     ],
+     "maxProperties": 1
+    }
+   ]
   },
   "connector_endpoint": {
    "description": "A bound endpoint of a connector. null (or an absent key) is a coordinate endpoint: the corresponding corner of the placement box (start = top-left, end = bottom-right, mirrored by flip). The target is a live, readable Cell (not a connector) or group on the same free-layout Surface; checked when written, not on import. Indexed as a `connector_endpoint` reference (src_selector {kind: connector_end, end: start|end}) that never blocks deleting the target. The anchor names one of the target's anchors; which ids exist is the target renderer's business (by default the 16-point compass n, nne, ne, … nnw of its outline), not checked here.",
@@ -900,7 +955,12 @@
         "$ref": "#/$defs/option"
        }
       },
-      "ref_purpose": {"enum": ["image", "canvas"]},
+      "ref_purpose": {
+       "enum": [
+        "image",
+        "canvas"
+       ]
+      },
       "target_types": {
        "type": "array",
        "items": {
@@ -1265,7 +1325,7 @@
    }
   },
   "tree_move": {
-   "description": "Move an entity under another parent (structural). Built by the websdk's move.",
+   "description": "Move an entity under another parent (structural). Built by the websdk's move. Moving a floating root requires explicit placement, protocol 1.3 and expect.rev.",
    "type": "object",
    "additionalProperties": false,
    "required": [
@@ -1303,6 +1363,51 @@
       "null"
      ],
      "description": "A Block's slot inside a control."
+    },
+    "expect": {
+     "$ref": "#/$defs/expect"
+    }
+   }
+  },
+  "tree_place": {
+   "description": "Replace the complete placement and/or change sibling order. Pinning or changing a floating placement requires protocol 1.3 and expect.rev. Omit placement for order only.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "op",
+    "entity_id"
+   ],
+   "anyOf": [
+    {
+     "required": [
+      "placement"
+     ]
+    },
+    {
+     "required": [
+      "order_key"
+     ]
+    }
+   ],
+   "properties": {
+    "op": {
+     "const": "tree.place"
+    },
+    "entity_id": {
+     "$ref": "#/$defs/id"
+    },
+    "order_key": {
+     "type": "string"
+    },
+    "placement": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/placement"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "expect": {
      "$ref": "#/$defs/expect"

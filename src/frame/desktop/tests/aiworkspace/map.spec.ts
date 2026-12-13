@@ -270,10 +270,145 @@ test('MP03 right-click adds a place at the chosen point on the selected day', as
   expect(String(added.order) > 'c').toBe(true)
 })
 
+const ROUTES = [
+  { from: 'hotel', to: 'kiyomizu', mode: 'transit', segments: [
+    { mode: 'walking', to: { title: 'Central', lat: 34.9902, lon: 135.761 }, path: [{ lat: 34.989, lon: 135.7588 }] },
+    { mode: 'transit', line: 'Bus 5', to: { title: 'East Gate', lat: 34.995, lon: 135.778 } },
+    { mode: 'walking' },
+  ] },
+  { from: 'kiyomizu', to: 'ninenzaka', mode: 'walking' },
+  { from: 'ninenzaka', to: 'yasaka', mode: 'driving' },
+  { from: 'inari', to: 'tea', mode: 'bicycling' },
+]
+
+async function setRoutes(api: Api, ws: { workspace_id: string; epoch: string }) {
+  const result = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'map', key: 'config', props: { routes: ROUTES }, expect: { routes: 0 } }])
+  expect(result.status, JSON.stringify(result)).toBe('accepted')
+}
+
+test('MP06 routes follow day filters, transfers join arcs to dashed walks, navigation starts at the chosen place', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-routes ${Date.now()}`)
+  await setRoutes(api, ws)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const view = page.getByTestId('aiws-map-view-map')
+  const box = (await view.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y - 20)
+  await page.getByTestId('aiws-map-day-day-1').click()
+  const lines = page.getByTestId('aiws-map-routes-map')
+  await expect(lines.locator('[data-mode="walking"][stroke-dasharray]')).toHaveCount(3)
+  await expect(lines.locator('circle')).toHaveCount(2)
+  await expect(lines.locator('[data-route="day:1"]')).toHaveCount(0)
+  for (const mode of ['transit', 'driving']) {
+    await expect(lines.locator(`[data-mode="${mode}"] path`).last()).toHaveAttribute('d', /^M.+ Q/)
+    await expect(lines.locator(`[data-mode="${mode}"]`)).not.toHaveAttribute('stroke-dasharray')
+  }
+  const walk = lines.locator('[data-route="route:0:0"] polyline').last()
+  const before = await walk.getAttribute('points')
+  expect(before!.split(' ')).toHaveLength(3)
+  await page.getByTestId('aiws-map-zoomin-map').click()
+  await expect(walk).not.toHaveAttribute('points', before!)
+  await page.getByTestId('aiws-map-fit-map').click()
+  const open = page.getByTestId('aiws-map-route-list-map')
+  await expect(open).toContainText('3')
+  await open.click()
+  const row = page.getByTestId('aiws-map-route-0')
+  await expect(row.getByRole('listitem')).toHaveCount(3)
+  await expect(row).toContainText('Bus 5')
+  await expect(row).toContainText('Central → East Gate')
+  const link = (await row.getByRole('link', { name: '导航 Hotel Granvia → Kiyomizu-dera' }).getAttribute('href'))!
+  expect(params(link)).toEqual({ api: '1', origin: '34.9858,135.7588', waypoints: [], destination: '34.9949,135.785' })
+  expect(new URL(link).searchParams.get('travelmode')).toBe('transit')
+  const walkLink = new URL((await row.getByRole('link', { name: '导航 Hotel Granvia → Central' }).getAttribute('href'))!)
+  expect(walkLink.searchParams.get('travelmode')).toBe('walking')
+  expect(walkLink.searchParams.get('destination')).toBe('34.9902,135.761')
+  await page.screenshot({ path: `${SHOTS}/mp06-routes.png` })
+  const zoom = await zoomOf(page)
+  await row.getByRole('button', { name: 'Hotel Granvia → Central' }).click()
+  await expect.poll(() => zoomOf(page)).toBeGreaterThan(zoom)
+  await page.getByTestId('aiws-map-day-day-2').click()
+  await expect(lines).toHaveCount(0)
+  await open.click()
+  await expect(page.getByTestId('aiws-map-route-3')).toContainText('部分地点缺少坐标')
+  await expect(page.getByTestId('aiws-map-route-3').getByRole('link')).toHaveAttribute('href', /travelmode=bicycling/)
+})
+
+test('MP07 create a transit route, edit the walk, then delete and return to automatic lines', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-edit-routes ${Date.now()}`, 'flow')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await page.getByTestId('aiws-map-day-day-1').click()
+  await page.getByTestId('aiws-map-route-list-map').click()
+  await page.getByRole('button', { name: '添加路线' }).click()
+  const form = page.getByTestId('aiws-map-route-editor')
+  await form.getByLabel('起点').selectOption('places/hotel')
+  await form.getByLabel('终点').selectOption('places/yasaka')
+  await form.getByLabel('出行方式').selectOption('transit')
+  await form.getByRole('button', { name: '添加换乘点' }).click()
+  await form.getByLabel('第 1 段').selectOption('walking')
+  await form.getByLabel('选择换乘点').selectOption('places/kiyomizu')
+  await form.getByLabel('线路名称或编号').fill('Line 2')
+  await page.screenshot({ path: `${SHOTS}/mp07-editor.png` })
+  await form.getByRole('button', { name: '保存' }).click()
+  const row = page.getByTestId('aiws-map-route-0')
+  await expect(row).toContainText('Line 2')
+  await expect(page.locator('[data-route="day:1"]')).toHaveCount(0)
+  const saved = async () => (await api.read(ALICE, ws.workspace_id, 'map')).content.payload.config?.routes
+  await expect.poll(saved).toEqual([{
+    from: { entity_id: 'places', record_id: 'hotel' }, to: { entity_id: 'places', record_id: 'yasaka' }, mode: 'transit',
+    segments: [{ mode: 'walking', to: { entity_id: 'places', record_id: 'kiyomizu' } }, { mode: 'transit', line: 'Line 2' }],
+  }])
+  await row.getByLabel('编辑路线').click()
+  await form.locator('summary').click()
+  await form.locator('textarea').fill('999, 135')
+  await form.getByRole('button', { name: '保存' }).click()
+  await expect(form.getByRole('alert')).toBeVisible()
+  await form.locator('textarea').fill('34.991, 135.76')
+  await form.getByRole('button', { name: '保存' }).click()
+  await expect.poll(async () => (await saved())[0].segments[0].path).toEqual([{ lat: 34.991, lon: 135.76 }])
+  await row.getByLabel('编辑路线').click()
+  await form.getByRole('button', { name: '删除路线' }).click()
+  await expect.poll(saved).toBeUndefined()
+  await expect(page.locator('[data-route="day:1"] polyline')).toHaveCount(2)
+})
+
+test('MP09 a stale route edit cannot overwrite a concurrent update', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-shared-routes ${Date.now()}`, 'flow')
+  await setRoutes(api, ws)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await page.getByTestId('aiws-map-route-list-map').click()
+  await page.getByTestId('aiws-map-route-0').getByLabel('编辑路线').click()
+  const form = page.getByTestId('aiws-map-route-editor')
+  await form.getByLabel('线路名称或编号').fill('Bus 12')
+  const read = async () => (await api.read(ALICE, ws.workspace_id, 'map')).content
+  const rev = (await read()).key_revs['p:config.routes']
+  const result = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'map', key: 'config', props: { routes: ROUTES.slice(1) }, expect: { routes: rev } }])
+  expect(result.status, JSON.stringify(result)).toBe('accepted')
+  await expect(page.getByTestId('aiws-map-route-list-map')).toContainText('3')
+  await form.getByRole('button', { name: '保存' }).click()
+  await expect(form.getByRole('alert')).toContainText('路线已更新')
+  expect((await read()).payload.config.routes).toEqual(ROUTES.slice(1))
+})
+
 test.describe('on a phone', () => {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the browser comes from the project, the rest is the phone
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
   test.use(pixel)
+
+  test('MP08 a reader can view and navigate a route in the sheet without editing it', async ({ page, api }) => {
+    await stubTiles(page)
+    const ws = await mapWorkspace(api, `map-read-routes ${Date.now()}`, 'flow')
+    await setRoutes(api, ws)
+    await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+    await openWorkspacePage(page, 'tok-bob', ws.workspace_id, 'page')
+    await page.getByTestId('aiws-map-route-list-map').tap()
+    const list = page.getByTestId('aiws-map-route-rows')
+    await expect(list.getByRole('link')).toHaveCount(7)
+    await expect(list).toContainText('Bus 5')
+    await expect(list.getByRole('button', { name: /添加路线|编辑路线/ })).toHaveCount(0)
+    await page.screenshot({ path: `${SHOTS}/mp08-sheet.png` })
+  })
 
   test('MP02 (Pixel 7) a flow page: tap a pin for the place in a sheet; a five-stop day in consecutive links of three stops in between; pinch and drag move the map only', async ({ page, api }) => {
     const tiles = await stubTiles(page)

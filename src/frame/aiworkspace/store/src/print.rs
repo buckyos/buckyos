@@ -312,7 +312,9 @@ impl<'a> Scope<'a> {
             }
             if subtree && self.expanded.insert(id.clone()) {
                 for edge in self.ctx.children(&id)? {
-                    queue.push((edge.child_id, true));
+                    if !aiworkspace_core::plan::floating(&edge) {
+                        queue.push((edge.child_id, true));
+                    }
                 }
             }
         }

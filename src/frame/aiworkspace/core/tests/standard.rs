@@ -242,6 +242,34 @@ fn place_fields() -> Value {
 }
 
 #[test]
+fn map_copy_rebinds_route_places_and_transfer_stops() {
+    let mut ws = MemWorkspace::new();
+    let mut places = table("places", "buckyos.place@1", place_fields());
+    places["parent_id"] = json!("s-content");
+    let place = |id: &str| json!({ "entity_id": "places", "record_id": id });
+    ws.ok(json!([
+        { "op": "entity.create", "entity_id": "s-content", "type_id": TYPE_CONTAINER, "parent_id": CANVAS_CONTENT_ID, "order_key": "a",
+          "payload": { "kind": "folder", "system": "surface_content", "surface_id": "s" } },
+        { "op": "entity.create", "entity_id": "s", "type_id": TYPE_CONTAINER, "parent_id": SURFACES_ID, "order_key": "a",
+          "payload": { "kind": "surface", "layout": { "mode": "free" }, "content_folder_id": "s-content" } },
+        places,
+        { "op": "entity.create", "entity_id": "map", "type_id": TYPE_CONTAINER, "parent_id": "s", "order_key": "a",
+          "placement": { "x": 0, "y": 0, "w": 720, "h": 520 },
+          "payload": { "kind": "map", "layout": { "mode": "data" }, "bindings": { "places": [{ "entity_id": "places" }] },
+            "config": { "routes": [{ "from": place("a"), "to": place("b"), "mode": "transit",
+              "segments": [{ "mode": "walking", "to": place("stop") }, { "mode": "transit" }] }] } } }
+    ]));
+    ws.ok(json!([{ "op": "tree.clone", "source_id": "map", "parent_id": "s", "id_seed": "copy" }]));
+    let copy = ws.store.entity(&aiworkspace_core::plan::clone_id("copy", "map")).unwrap().unwrap();
+    let table = &copy.payload["bindings"]["places"][0]["entity_id"];
+    assert_ne!(table, "places");
+    let route = &copy.payload["config"]["routes"][0];
+    assert_eq!(route["from"]["entity_id"], *table);
+    assert_eq!(route["to"]["entity_id"], *table);
+    assert_eq!(route["segments"][0]["to"], json!({ "entity_id": table, "record_id": "stop" }));
+}
+
+#[test]
 fn place_records() {
     let mut ws = MemWorkspace::new();
     // every standard field in its type

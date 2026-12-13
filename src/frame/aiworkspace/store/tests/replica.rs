@@ -385,3 +385,30 @@ fn sparse_order_pages_over_a_thousand_records_match_the_replica() {
         assert!(spec.cursor.is_none());
     }
 }
+
+#[test]
+fn viewport_offline_roundtrip_preserves_the_full_edge() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    let mut rep = bootstrap(&mut ws, &alice(), 412);
+    let v = json!({"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"});
+    let mut op = local(&rep, "viewport/1", json!([{
+        "op":"entity.create", "entity_id":"bar", "type_id":"buckyos.cell", "parent_id":"surface-main",
+        "order_key":"z", "payload":{"view":{"type":"label"},"title":"Pinned"},"placement":{"viewport":v}
+    }]));
+    op["protocol_version"] = json!("1.3");
+    let saved = rep.submit_local(&op);
+    assert_eq!(saved["status"], "saved_locally", "{saved}");
+    let rev = rep.working.edges["bar"].struct_rev;
+    op["idempotency_key"] = json!("viewport/2");
+    op["operations"] = json!([{"op":"tree.place","entity_id":"bar","expect":{"rev":rev},"placement":{"viewport":v}}]);
+    op["operations"][0]["placement"]["viewport"]["dx"] = json!(30);
+    assert_eq!(rep.submit_local(&op)["status"], "saved_locally");
+    assert_eq!(send_all(&mut ws, &alice(), &mut rep), vec![("viewport/1".into(),"accepted".into()),("viewport/2".into(),"accepted".into())]);
+    let r = ws.read(&alice(), "bar", None).unwrap();
+    assert_eq!(r["placement"]["viewport"]["dx"], 30);
+    assert_eq!(rep.confirmed.edges["bar"].placement.as_ref(), Some(&r["placement"]));
+    assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
+}

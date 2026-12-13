@@ -266,7 +266,7 @@ fn helper_operations_have_parameter_schemas_the_planner_agrees_with() {
     let mut covered: Vec<&str> = params.iter().map(|(o, _)| o.as_str()).collect();
     covered.sort();
     assert_eq!(covered, ["entity.rename", "entity.set_props", "richtext.delete_blocks", "richtext.insert_blocks", "richtext.replace_block",
-        "table.add_field", "table.add_option", "table.delete_records", "table.insert_records", "table.set_values", "table.unset_values", "tree.move"]);
+        "table.add_field", "table.add_option", "table.delete_records", "table.insert_records", "table.set_values", "table.unset_values", "tree.move", "tree.place"]);
 
     let para = |id: &str, text: &str| json!({ "type": "paragraph", "attrs": { "block_id": id }, "content": [{ "type": "text", "text": text }] });
     let setup = || {
@@ -285,6 +285,8 @@ fn helper_operations_have_parameter_schemas_the_planner_agrees_with() {
               "payload": { "kind": "folder", "system": "surface_content", "surface_id": "s" } },
             { "op": "entity.create", "entity_id": "s", "type_id": TYPE_CONTAINER, "parent_id": SURFACES_ID, "order_key": "a",
               "payload": { "kind": "surface", "layout": { "mode": "free" }, "content_folder_id": "s-content" } },
+            { "op": "entity.create", "entity_id": "bar", "type_id": TYPE_CELL, "parent_id": "s", "order_key": "k",
+              "payload": { "view": { "type": "label" }, "title": "Bar" } },
             { "op": "entity.create", "entity_id": "c", "type_id": TYPE_CELL, "parent_id": "s", "order_key": "m", "placement": { "x": 0, "y": 0, "w": 200, "h": 100 },
               "payload": { "view": { "type": "text" }, "config": { "text": "a" } } }
         ]));
@@ -307,6 +309,8 @@ fn helper_operations_have_parameter_schemas_the_planner_agrees_with() {
         json!({ "op": "richtext.replace_block", "entity_id": "d", "block_id": "p1", "expect": { "hash": hash("p1") }, "node": para("p1", "改过") }),
         json!({ "op": "richtext.delete_blocks", "entity_id": "d", "blocks": [{ "block_id": "p2", "expect": { "hash": hash("p2"), "struct_rev": ws.store.richtexts["d"].meta.block_index["p2"].struct_rev } }] }),
         json!({ "op": "entity.rename", "entity_id": "f", "name": "资料", "expect": { "rev": ws.store.entities["f"].meta_rev } }),
+        json!({ "op": "tree.place", "entity_id": "bar", "expect": { "rev": ws.store.edges["bar"].struct_rev },
+                "placement": { "viewport": { "anchor": "bottom-left", "w": 336, "h": 56, "role": "toolbar" } } }),
         json!({ "op": "tree.move", "entity_id": "f", "new_parent_id": "g", "order_key": "m" }),
         json!({ "op": "entity.set_props", "entity_id": "c", "key": "config", "props": { "text": "b" }, "expect": { "text": 0 } }),
     ];

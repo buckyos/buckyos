@@ -11,7 +11,7 @@ import type { WorkspaceStore } from '../../state/store'
 /** The Blocks, groups and controls a flow container shows (connectors keep their data but are not drawn, 连接线实现方案
  * §8.3; a control is one self-contained Block, 脑图方案 §6.3). */
 export function flowChildren(store: WorkspaceStore, containerId: string): EntityEnvelope[] {
-  return store.outline.childrenOf(containerId).filter((entity) => (entity.type_id === 'buckyos.cell' && entity.view_type !== 'connector') || (entity.type_id === 'buckyos.container' && (entity.kind === 'group' || isControlKind(entity.kind))))
+  return store.outline.childrenOf(containerId).filter((entity) => !entity.placement?.viewport && ((entity.type_id === 'buckyos.cell' && entity.view_type !== 'connector') || (entity.type_id === 'buckyos.container' && (entity.kind === 'group' || isControlKind(entity.kind)))))
 }
 
 /** Every Block and group of the page in reading order (keyboard navigation). */
