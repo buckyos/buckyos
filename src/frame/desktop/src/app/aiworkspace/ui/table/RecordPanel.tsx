@@ -2,6 +2,7 @@
  * record form, the previous / next record of the view, and the record's ⋯ — comment, copy its link, materialize a
  * formula, delete (asked first). A new record's empty form adds it in one Commit, or adds it and starts the next. */
 
+import { RecordNotes } from '../notes/Targets'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, ChevronUp, Link2, MessageSquarePlus, MoreHorizontal, Sigma, Trash2, X } from 'lucide-react'
@@ -170,6 +171,7 @@ function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, page
       </PanelHead>
       <div className="aiws-table-record-body">
         {readOnlyReason && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-table-record-readonly">{readOnlyReason}</div>}
+      <RecordNotes table={sourceId} record={recordId} />
         {row ? <RecordForm key={recordId} fields={formFields} write={write} testId={`aiws-record-form-${recordId}`} />
           : alone.error ? <div className="aiws-error" role="alert">{t('aiworkspace.table.record.readFailed', { error: alone.error })}</div>
             : <div className="aiws-muted">{t('aiworkspace.blocks.loading')}</div>}

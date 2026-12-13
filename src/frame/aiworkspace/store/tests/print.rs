@@ -51,7 +51,9 @@ fn document(ws: &mut Workspace) {
         data("t1", "buckyos.table-source", "b", json!({ "title_field_id": "name", "fields": [
             { "field_id": "name", "name": "名称", "type": "text" }, { "field_id": "gone", "name": "旧列", "type": "text" }] })),
         { "op": "table.insert_records", "source_id": "t1", "records": [{ "record_id": "r1", "values": { "name": "甲行", "gone": "旧列的值" } }] },
-        data("sticky1", "buckyos.annotation", "c", json!({ "kind": "note", "body": "便签的话" })),
+        data("sticky1", "buckyos.annotation", "c", json!({ "kind": "note", "body": "便签的话", "resolution": { "text": "最终方案" },
+            "poll": { "options": [{ "id": "a", "text": "甲" }, { "id": "b", "text": "乙" }] } })),
+        data("ballot", "buckyos.annotation", "ca", json!({ "target": { "entity_id": "sticky1" }, "kind": "note", "body": "回复正文", "vote": ["a"] })),
         data("cmt1", "buckyos.annotation", "d", json!({ "target": { "entity_id": "doc1" }, "kind": "note", "body": "批注的话" })),
         data("pic", "buckyos.asset-ref", "e", json!({ "object_id": picture })),
         data("clip", "buckyos.asset-ref", "f", json!({ "object_id": video, "poster": poster })),
@@ -239,7 +241,12 @@ fn a_flow_canvas_carries_its_content_without_comments_and_with_its_assets() {
     }
     let text = c.package.to_string();
     assert!(!text.contains("批注的话") && !text.contains("机密标题") && !text.contains("旧列的值"), "{text}");
-    assert!(text.contains("便签的话") && text.contains("甲行"));
+    assert!(text.contains("便签的话") && text.contains("甲行") && text.contains("最终方案"));
+    assert!(!entities.contains("ballot") && !text.contains("回复正文"));
+    let row = c.package["rows"]["entities"].as_array().unwrap().iter().find(|e| e["entity_id"] == "sticky1").unwrap();
+    let payload: Value = serde_json::from_str(row["payload_json"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["print_counts"], json!({ "a": 1, "b": 0 }));
+    assert_eq!(payload["print_voters"], 1);
     assert_eq!(ids(&c, "table_fields", "field_id"), BTreeSet::from(["name".to_string()]));
     assert_eq!(ids(&c, "richtext_states", "entity_id"), BTreeSet::from(["doc1".to_string()]));
     // the picture and the video's poster travel; the video itself does not

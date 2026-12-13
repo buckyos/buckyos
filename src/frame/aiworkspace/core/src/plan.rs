@@ -910,7 +910,10 @@ fn add_owns_edges(p: &mut Planner) -> WsResult<()> {
         for r in targets {
             let Some(target) = Some(r).filter(|r| crate::value::reference_is_local(r)).and_then(crate::value::reference_entity_id).map(str::to_string) else { continue };
             let Some(data) = p.ov.entity(&target)? else { continue };
-            if data.created_seq != seq || !data.alive() || !under_canvas_content(&p.ov, &target)? {
+            let detached = data.type_id == TYPE_ANNOTATION && data.key_rev("target") == seq && !data.payload.contains_key("target")
+                && block.payload.get("view").is_some_and(|v| v["type"] == "note")
+                && p.ov.base.entity(&target)?.is_some_and(|old| old.payload.contains_key("target"));
+            if (data.created_seq != seq && !detached) || !data.alive() || !under_canvas_content(&p.ov, &target)? {
                 continue;
             }
             p.ov.add_ref(RefEdge::local(&block.entity_id, "", "owns", &target));
@@ -952,6 +955,10 @@ fn orphaned_own_data(p: &Planner, doomed: &BTreeSet<String>) -> WsResult<Vec<Str
                 } else if b.kind == "bind" && !doomed.contains(&b.src_entity_id) && p.ov.entity(&b.src_entity_id)?.is_some_and(|s| s.alive()) {
                     shown = true;
                 }
+            }
+            if data.type_id == TYPE_ANNOTATION && data.payload.get("target").and_then(|t| t["entity_id"].as_str())
+                .map(|id| p.ov.entity(id)).transpose()?.flatten().is_some_and(|t| t.type_id == TYPE_CELL) {
+                continue;
             }
             if owned && !shown {
                 out.push(r.dst_entity_id.clone());
@@ -2265,6 +2272,17 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
             if let Some(inv) = inv {
                 inverse.extend(inv);
                 cascade.push(done);
+                if data.type_id == TYPE_ANNOTATION && data.scope == SCOPE_SHARED {
+                    for edge in p.ov.refs_to(&data_id)?.into_iter().filter(|r| r.kind == "anchor") {
+                        let Some(mut reply) = p.ov.entity(&edge.src_entity_id)?.filter(|r| r.alive() && r.type_id == TYPE_ANNOTATION && r.scope == SCOPE_SHARED) else { continue };
+                        cascade.push(json!({"op":"entity.delete", "entity_id":reply.entity_id, "expect":{"rev":reply.life_rev}}));
+                        inverse.push(json!({"op":"entity.restore", "entity_id":reply.entity_id, "expect":{"rev":seq}}));
+                        reply.deleted_seq = Some(seq);
+                        reply.life_rev = seq;
+                        p.touch(&reply.entity_id, None, "deleted");
+                        p.ov.put_entity(reply);
+                    }
+                }
             }
         }
         if !cascade.is_empty() {
@@ -2288,7 +2306,13 @@ fn entity_restore(p: &mut Planner, op: &Value) -> OpResult {
         return Err(WsError::new(Code::ResourceReclaimed, format!("entity {id} was purged: its content is gone for good")));
     }
     // the author brings back its own annotation or note Block (undoing their deletion) with `comment`
-    let by_comment = p.by_comment(&e, id, Cap::Delete, true)?;
+    let thread = e.payload.get("target").and_then(|t| t["entity_id"].as_str());
+    let restoring_reply = if let Some(root) = thread.filter(|_| e.type_id == TYPE_ANNOTATION && e.scope == SCOPE_SHARED) {
+        p.ov.entities.get(root).is_some_and(|a| a.type_id == TYPE_ANNOTATION && a.alive() && a.life_rev == p.seq()
+            && crate::types::annotation_author(a) == Some(p.env.principal.as_str()))
+            && p.ov.base.entity(root)?.is_some_and(|a| a.deleted_seq == e.deleted_seq)
+    } else { false };
+    let by_comment = restoring_reply || p.by_comment(&e, id, Cap::Delete, true)?;
     if !by_comment {
         p.require(id, Cap::Delete)?;
     }
@@ -2322,7 +2346,7 @@ fn entity_restore(p: &mut Planner, op: &Value) -> OpResult {
     p.ov.put_entity(e);
     p.touch(id, None, "restored");
     let inverse = json!({ "op": "entity.delete", "entity_id": id, "subtree": "reject_if_children", "expect": { "rev": seq } });
-    Ok((op.clone(), Some(vec![inverse])))
+    Ok((op.clone(), Some(if restoring_reply { vec![] } else { vec![inverse] })))
 }
 
 fn entity_rename(p: &mut Planner, op: &Value) -> OpResult {
@@ -2413,7 +2437,14 @@ fn entity_set_keys(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
     let mut by_comment = false;
     if e.type_id == TYPE_ANNOTATION {
         let mine = crate::types::annotation_author(&e) == Some(p.env.principal.as_str());
-        p.require(id, if mine { Cap::Comment } else { Cap::Manage })?;
+        let discussion = get_array(op, "keys")?.iter().all(|item| matches!(item["key"].as_str(), Some("resolution" | "poll")));
+        if mine && p.can(id, Cap::Comment)? {
+            p.require(id, Cap::Comment)?;
+        } else if discussion && p.can(id, Cap::Update)? {
+            p.require(id, Cap::Update)?;
+        } else {
+            p.require(id, Cap::Manage)?;
+        }
     } else if p.by_comment(&e, id, Cap::Update, false)? {
         by_comment = true;
     } else {

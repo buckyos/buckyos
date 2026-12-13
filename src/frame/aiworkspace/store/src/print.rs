@@ -444,6 +444,20 @@ impl Workspace {
         if let Some(f) = &frame {
             scope.walk(f, true, ("entity_id", f))?;
         }
+        let settings = self.settings()?.0;
+        let mut note_styles = json!({});
+        for id in scope.content.clone() {
+            let Some(note) = ctx.entity(&id)?.filter(|e| e.type_id == TYPE_ANNOTATION) else { continue };
+            let Some(look) = note.payload.get("style").and_then(|s| s["look"].as_str()) else { continue };
+            let style = &settings["theme"]["styles"][look];
+            if style["for"] != "note" || note_styles.get(look).is_some() { continue; }
+            note_styles[look] = style.clone();
+            for asset in crate::template::note_assets(style) {
+                if ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) {
+                    scope.walk(asset, false, ("entity_id", &id))?;
+                }
+            }
+        }
         for ((key, id), n) in &scope.unreadable {
             issues.push(issue("content_unreadable", &[(key, id), ("detail", &n.to_string())]));
         }
@@ -498,11 +512,11 @@ impl Workspace {
                 assets.push((obj.to_string(), format!("assets/{file}{ext}")));
             }
         }
-        let rows = self.print_rows(&ctx, &content, &ancestors, &path_only, &objects)?;
-        let fonts = font_settings(&self.settings()?.0);
+        let rows = self.print_rows(&ctx, &access, &content, &ancestors, &path_only, &objects)?;
+        let fonts = font_settings(&settings);
         let title = surface.payload.get("title").and_then(Value::as_str).or(surface.name.as_deref()).unwrap_or("");
         let job = json!({ "surface_id": surface.entity_id, "mode": mode, "path_id": req.path_id, "paper": req.paper, "frame_id": frame,
-                          "fonts": fonts, "title": title, "date": req.date, "locale": req.locale });
+                          "fonts": fonts, "note_styles": note_styles, "title": title, "date": req.date, "locale": req.locale });
         let package = json!({
             "format": PRINT_FORMAT, "format_version": PRINT_FORMAT_VERSION, "workspace_id": self.workspace_id, "title": self.title(),
             "epoch": self.epoch, "head_seq": self.head_seq, "principal": caller.principal, "printed_at": self.changed_at()?.unwrap_or_default(),
@@ -515,7 +529,7 @@ impl Workspace {
 
     /// The Replica rows (`tables_json`) of `content` (notes left out), its readable `ancestors` and the bare
     /// `path_only` ones.
-    fn print_rows(&self, ctx: &SqlCtx, content: &BTreeSet<String>, ancestors: &BTreeSet<String>, path_only: &BTreeSet<String>, objects: &BTreeSet<String>) -> WsResult<Value> {
+    fn print_rows(&self, ctx: &SqlCtx, access: &Access, content: &BTreeSet<String>, ancestors: &BTreeSet<String>, path_only: &BTreeSet<String>, objects: &BTreeSet<String>) -> WsResult<Value> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let one = |sql: &str, id: &str| query_rows(&self.doc, sql, [id]);
         let all: BTreeSet<&String> = content.iter().chain(ancestors).chain(path_only).collect();
@@ -524,6 +538,28 @@ impl Workspace {
             for mut row in one("SELECT * FROM entities WHERE entity_id = ?1", id)? {
                 if let Some(stripped) = ctx.entity(id)?.as_ref().and_then(without_notes) {
                     row["payload_json"] = json!(Value::Object(stripped.payload).to_string());
+                }
+                if row["type_id"] == TYPE_ANNOTATION {
+                    if let Some(note) = ctx.entity(id)?.filter(|e| e.payload.contains_key("poll")) {
+                        let mut payload = Value::Object(note.payload);
+                        let mut votes = BTreeMap::new();
+                        for reply in aiworkspace_core::read::list_annotations(ctx, access, std::slice::from_ref(id), None)? {
+                            if reply["scope"] != SCOPE_SHARED { continue; }
+                            let p = &reply["content"]["payload"];
+                            if let (Some(who), Some(ids)) = (p["author"].as_str(), p["vote"].as_array()) {
+                                votes.insert(who.to_string(), ids.clone());
+                            }
+                        }
+                        let mut counts = json!({});
+                        for option in payload["poll"]["options"].as_array().into_iter().flatten() {
+                            if let Some(key) = option["id"].as_str() {
+                                counts[key] = json!(votes.values().filter(|ids| ids.contains(&option["id"])).count());
+                            }
+                        }
+                        payload["print_counts"] = counts;
+                        payload["print_voters"] = json!(votes.values().filter(|ids| ids.iter().any(|id| payload["print_counts"].get(id.as_str().unwrap_or("")).is_some())).count());
+                        row["payload_json"] = json!(payload.to_string());
+                    }
                 }
                 entities.push(row);
             }

@@ -183,6 +183,27 @@ function readMeta(): ReplicaMeta | null {
   }
 }
 
+function annotationTimes<T extends EntityEnvelope & { content: unknown }>(row: T): T {
+  if (row.type_id !== 'buckyos.annotation') return row
+  const commit = (seq: number) => {
+    if (seq > core().confirmed_seq) {
+      const item = pendingRows().filter((r) => r.applied)[seq - core().confirmed_seq - 1]
+      return item ? [meta?.principal, item.created_at] as const : null
+    }
+    const value = select('SELECT value FROM workspace_meta WHERE key = ?', [`note_commit:${seq}`])[0]?.value
+    return value ? JSON.parse(String(value)) as [string, string] : null
+  }
+  const created = commit(row.created_seq ?? row.life_rev)
+  if (created) row.created_at = Date.parse(created[1])
+  const content = row.content as AnnotationContent
+  const resolution = content.payload?.resolution && commit(content.key_revs.resolution)
+  if (resolution) {
+    row.resolution_by = resolution[0]
+    row.resolution_at = Date.parse(resolution[1])
+  }
+  return row
+}
+
 function confirmedTables(): Record<string, Row[]> {
   const out: Record<string, Row[]> = {}
   for (const table of CONFIRMED_TABLES) {
@@ -375,7 +396,7 @@ const handlers: Handlers = {
   read(entityId: string, selector: Selector | null) {
     const result = JSON.parse(engine(() => core().read(entityId, selector ? JSON.stringify(selector) : undefined))) as EntityEnvelope & { content: unknown; head_seq: number }
     result.head_seq = core().confirmed_seq
-    return result
+    return annotationTimes(result)
   },
 
   readMany(targets): ReadEntry[] {
@@ -391,7 +412,7 @@ const handlers: Handlers = {
 
   listAnnotations(params: ListAnnotationsParams) {
     const { annotations } = JSON.parse(engine(() => core().list_annotations(JSON.stringify(params)))) as { annotations: (EntityEnvelope & { content: AnnotationContent })[] }
-    return annotations.map((entry) => ({ ...entry, head_seq: core().confirmed_seq }))
+    return annotations.map((entry) => ({ ...annotationTimes(entry), head_seq: core().confirmed_seq }))
   },
 
   query(params: QueryParams) {
@@ -497,6 +518,12 @@ const handlers: Handlers = {
           run(`DELETE FROM refs WHERE ${REF_KEY.map((column) => `${column} = ?`).join(' AND ')}`, REF_KEY.map((column) => String(gone[column] ?? '')))
         }
         for (const table of CONFIRMED_TABLES) for (const row of delta[table] ?? []) upsert(table, row)
+        for (const event of events) {
+          const changed = event.rows?.entities as { type_id: string }[] | undefined
+          if (event.author && event.accepted_at && changed?.some((e) => e.type_id === 'buckyos.annotation')) {
+            run('INSERT OR REPLACE INTO workspace_meta(key,value) VALUES (?,?)', ['note_commit:' + event.seq, JSON.stringify([event.author, event.accepted_at])])
+          }
+        }
         setMetaValue('confirmed_seq', String(applied.confirmed_seq))
         writePendingStates(rows)
       })

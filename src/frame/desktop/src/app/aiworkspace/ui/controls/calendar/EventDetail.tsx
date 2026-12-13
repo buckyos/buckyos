@@ -8,6 +8,7 @@
  * not set, `D-3` with what it means, and the date can be set from here. A to-do shows its status, the list it is in, a
  * subtask's parent and who it is assigned to; its due date changes by dragging it to another day. */
 
+import { RecordNotes } from '../../notes/Targets'
 import { useMemo } from 'react'
 import { Bell, CalendarClock, Copy, Link2, MapPin, MessageSquarePlus, Pencil, Repeat, SkipForward, Trash2, TriangleAlert, Wrench } from 'lucide-react'
 import { describeRRule, parseRRule, relativeText, type RelBase } from 'buckyos'
@@ -96,6 +97,7 @@ export function EventDetail({ p, sourceId, canWrite, noWrite, base, onSetBase, o
   }
   return (
     <div className="aiws-cal-detail" data-testid="aiws-cal-detail">
+      <RecordNotes table={sourceId} record={o.row.record_id} />
       <div className="aiws-cal-detail-title"><span className="aiws-cal-dot" style={{ background: p.color }} />{o.title || t('aiworkspace.calendar.untitled')}</div>
       <div className="aiws-cal-detail-row" data-testid="aiws-cal-detail-when"><CalendarClock size={14} aria-hidden="true" />{when}</div>
       {waits}

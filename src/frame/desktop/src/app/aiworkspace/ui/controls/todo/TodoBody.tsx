@@ -19,6 +19,7 @@
  * "Move under…". A table made before subtasks or assignees takes its `parent` field and tree declaration (or its
  * `assignee` field) with the first subtask (or assignment) of someone who may change its structure. */
 
+import { useDiscussionRecords } from '../../notes/scope'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   ArrowDownToLine, ArrowUpToLine, Check, ChevronDown, ChevronRight, Columns3, CornerDownLeft, Ellipsis, Expand, FolderInput, IndentDecrease, IndentIncrease, Link2, List, ListPlus, ListTree,
@@ -127,6 +128,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   // every to-do in tree order (moves are computed in it); `shown` is what the view lists
   const allNodes = useMemo(() => todoTree(items, tree, sourceId ?? ''), [items, tree, sourceId])
   const shown = useMemo(() => (mine ? todoTree(items, tree, sourceId ?? '', (i) => i.assignee.includes(viewer ?? '')) : allNodes), [mine, items, tree, sourceId, viewer, allNodes])
+  useDiscussionRecords(containerId, () => sourceId ? shown.map((n) => [sourceId, n.row.record_id]) : [])
   const nodeOf = useMemo(() => new Map(allNodes.map((n) => [n.row.record_id, n])), [allNodes])
   const sections = useMemo(() => sectionsOf(shown), [shown])
   const closedIds = useMemo(() => new Set(sections.closed.map((n) => n.row.record_id)), [sections])

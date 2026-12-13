@@ -15,7 +15,7 @@ export function createOp(entityId: string, typeId: string, parentId: string, ord
 }
 
 export function cellOp(args: CreateArgs, view: string, sourceId: string | undefined, extra: Record<string, Json> = {}): Operation {
-  const payload: Record<string, Json> = { view: { type: view }, ...(sourceId ? { source_ref: { entity_id: sourceId } } : {}), ...(args.title ? { title: args.title } : {}), ...extra }
+  const payload: Record<string, Json> = { view: { type: view, ...(view === 'note' ? { version: 2 } : {}) }, ...(sourceId ? { source_ref: { entity_id: sourceId } } : {}), ...(args.title ? { title: args.title } : {}), ...extra }
   if (args.config) payload.config = args.config
   return createOp(args.cellId, 'buckyos.cell', args.parentId, args.orderKey, payload, undefined, args.placement)
 }

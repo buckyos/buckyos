@@ -13,6 +13,8 @@ import type { AnnotationContent, AssetContent, EntityEnvelope, RecordContent, Re
 import type { RichTextCollab } from '../../richtext/collab'
 import { RichTextEditor } from '../../richtext/RichTextEditor'
 import { EDIT_STATE_LABEL } from '../../state/edits'
+import { NoteCard } from '../notes/Card'
+import { markOf } from '../notes/model'
 import { authorLabel } from '../../state/guest'
 import { useEdit, useLoad, useLocksVersion, useStore, useVersion, useWorkspaceUi, useWriteAccess } from '../../state/hooks'
 import { RecordForm, type FormField } from '../table/RecordForm'
@@ -233,19 +235,10 @@ export function AssetCell({ entityId, fit, readOnly, bare = false, media }: {
 
 // ---- note (an annotation's body; free notes have no target)
 
-/** The replies of a note: annotations targeting it (标准对象的交互改进 §7.3). */
-export function NoteReplies({ noteId }: { noteId: string }) {
-  const { t } = useAiwsText()
-  const ui = useWorkspaceUi()
-  const count = ui.annotations.filter((mark) => mark.payload.target?.entity_id === noteId).length
-  if (count === 0) return null
-  return <button type="button" className="aiws-note-replies" data-testid={`aiws-note-replies-${noteId}`} onClick={() => ui.showAnnotations(noteId)}>{t('aiworkspace.blocks.note.replies', { count })}</button>
-}
-
 /** `startEditing`: opened by an explicit activation on the canvas (a new note included), so the text box opens at once.
  * `intentKey`: the canvas Block, whose "type this" arrives as the first characters. On a canvas the note stays the same
  * sheet while editing: no frame, no status row; the save state is a dot in the corner (§4.1, §4.4). */
-export function NoteEditor({ entityId, entity, readOnly, startEditing = false, intentKey }: { entityId: string; entity: EntityEnvelope | undefined; readOnly: boolean; startEditing?: boolean; intentKey?: string }) {
+export function NoteEditor({ entityId, entity, readOnly, startEditing = false, intentKey, free, rotated }: { free?: boolean; rotated?: boolean; entityId: string; entity: EntityEnvelope | undefined; readOnly: boolean; startEditing?: boolean; intentKey?: string }) {
   const { t } = useAiwsText()
   const store = useStore()
   const version = useVersion(`e:${entityId}`)
@@ -274,8 +267,8 @@ export function NoteEditor({ entityId, entity, readOnly, startEditing = false, i
   if (intent && intent.seq !== intentSeen) setIntentSeen(intent.seq)
   if (startEditing && editable && !started) {
     setStarted(true)
-    setText(payload.body + typed)
-  } else if (typed && editable) setText((text ?? payload.body) + typed)
+    setText((payload.body ?? '') + typed)
+  } else if (typed && editable) setText((text ?? payload.body ?? '') + typed)
   const save = () => {
     if (text === null || text === payload.body) { setText(null); clearDraft(store, entityId, 'body'); return }
     void submitDraft(store, entityId, 'body', text, {
@@ -285,6 +278,9 @@ export function NoteEditor({ entityId, entity, readOnly, startEditing = false, i
     setText(null)
   }
   const size = typeof payload.style?.size === 'string' ? payload.style.size : 'm'
+  if (intentKey && text === null) return <NoteCard note={markOf(note.data)} free={free} rotated={rotated} onEdit={editable ? () => setText(payload.body ?? '') : undefined}>
+    {entry && entry.state !== 'committed' && <span className="aiws-note-dot" data-testid="aiws-edit-state" data-state={entry.state} title={EDIT_STATE_LABEL[entry.state]} />}
+  </NoteCard>
   const onCanvas = intentKey !== undefined
   return (
     <div className="aiws-note" data-testid={`aiws-note-${entityId}`} data-size={size} style={{ background: typeof payload.style?.color === 'string' ? payload.style.color : undefined }}>
@@ -297,7 +293,6 @@ export function NoteEditor({ entityId, entity, readOnly, startEditing = false, i
       )}
       {onCanvas ? (
         <>
-          <NoteReplies noteId={entityId} />
           {authorLabel(payload) && <span className="aiws-note-author">{authorLabel(payload)}</span>}
           {entry && entry.state !== 'committed' && <span className="aiws-note-dot" data-testid="aiws-edit-state" data-state={entry.state} title={EDIT_STATE_LABEL[entry.state]} />}
         </>

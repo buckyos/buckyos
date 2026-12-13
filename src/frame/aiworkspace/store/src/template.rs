@@ -362,6 +362,19 @@ impl Workspace {
                 queue.push(f.to_string());
             }
         }
+        if let Some(root) = ctx.entity(ROOT_ID)?.filter(|e| access.can_read(&ctx, e).unwrap_or(false)) {
+            if let Some(styles) = root.payload.get("config").and_then(|c| c["theme"]["styles"].as_object()) {
+                for style in styles.values().filter(|v| v["for"] == "note") {
+                    for id in note_assets(style) {
+                        if let Some(asset) = ctx.entity(id)?.filter(|e| e.type_id == TYPE_ASSET && e.alive() && e.scope == SCOPE_SHARED) {
+                            if access.can_read(&ctx, &asset)? && access.can(&ctx, id, Cap::Export)? {
+                                queue.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for d in data {
             if is_system_id(d) {
                 return Err(WsError::invalid_op(format!("{d} is a system folder: choose what is in it")));
@@ -879,4 +892,10 @@ pub fn parse_template(item: &Value, files: BTreeMap<String, Vec<u8>>) -> WsResul
 /// What a content root is made of, read back for `load_workspace`: present in `store`.
 pub fn root_present(store: &dyn ObjectSource, root: &str) -> bool {
     store.get_object(root).ok().and_then(|t| parse_strict(&t).ok()).is_some()
+}
+
+pub(crate) fn note_assets(style: &Value) -> impl Iterator<Item = &str> {
+    [&style["background_image"], &style["fix"]].into_iter()
+        .chain(style["decoration"].as_array().into_iter().flatten())
+        .filter_map(|image| image["asset"].as_str())
 }

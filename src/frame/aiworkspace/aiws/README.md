@@ -52,7 +52,7 @@ const { rows } = await aiws.sql(`
 
 - One SQLite `SELECT` over the declared table inputs. A table is named by its **input name**; its columns are the declared fields under their declared names (display values: a select's label, a reference's path, a currency's amount), `"<field>#raw"` the stored values (option ids, exact decimals), and `_id` (the record id). A view input is the rows its view shows.
 - Filtering, grouping, aggregating, joining, window functions, de-duplicating: SQL. JavaScript arranges the results and does what SQL cannot (parsing free text).
-- Bounds: one statement, no writes, no recursive CTEs, 2 seconds and 5000 rows per query, and a number of queries per run. To join large tables, put the smaller side in `WITH d AS MATERIALIZED (SELECT …)` and join to `d`.
+- Bounds: one statement, no writes, 2 seconds and 5000 rows per query, and a number of queries per run. `WITH RECURSIVE` is allowed within them: it walks a tree table, whose parent column holds the parent's `_id`. To join large tables, put the smaller side in `WITH d AS MATERIALIZED (SELECT …)` and join to `d`.
 - Parameters: `aiws.sql('SELECT … WHERE "Region" = ?', ['East'])`.
 
 ## 4. AI in a macro

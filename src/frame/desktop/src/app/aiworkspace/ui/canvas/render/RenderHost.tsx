@@ -62,6 +62,7 @@ import { aiwsT } from '../../../i18n'
 import { useAiwsText } from '../../../useAiwsText'
 import { testHooks } from '../../../api/testHooks'
 import { useStore } from '../../../state/hooks'
+import { Attached } from '../../notes/Targets'
 import { BlockHost, type Lod } from '../../blocks/BlockHost'
 import { BudgetContext } from '../../blocks/budget'
 import { BlockMetaContext, BlockMetaSink, requestIntent, type BlockMeta, type CanvasCaret } from '../../blocks/editorToolbar'
@@ -1640,6 +1641,7 @@ export function RenderHost(props: RenderHostProps) {
             onActivate={handlersFor(id).onActivate} onDeactivate={handlersFor(id).onDeactivate} size={sizeFor(id, l.rect.w, l.rect.h)} zoom={zoom} lod={lod} />
         )}
         {/* a free topic (placed by hand) is marked in its corner, over the node */}
+        {mode !== 'print' && lod !== 'placeholder' && <Attached block={l.entity} />}
         {l.node?.pinned && <span className="aiws-pin-mark" title={t('aiworkspace.mindmap.pinned')} data-testid={`aiws-pin-${id}`} />}
       </div>,
     )

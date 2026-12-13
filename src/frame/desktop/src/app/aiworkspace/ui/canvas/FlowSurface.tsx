@@ -21,6 +21,7 @@ import { useOutlineVersion, useReadOnlyReason, useStore } from '../../state/hook
 import { RunModeContext } from '../../state/runMode'
 import { useAiwsText } from '../../useAiwsText'
 import { BlockTitle } from '../blocks/BlockTitle'
+import { Attached } from '../notes/Targets'
 import { BlockHost } from '../blocks/BlockHost'
 import { requestIntent } from '../blocks/editorToolbar'
 import { FlowBlockContext, type FlowBlockApi } from '../blocks/flowContext'
@@ -44,6 +45,7 @@ export interface FlowSurfaceProps {
   /** The full insert menu (catalog, group, existing data, paste) for a container, at a point of the canvas area. */
   onInsertMenu: (parentId: string, at: { x: number; y: number }) => void
   /** Insert a Block of `entry` into `parentId` right after `afterId` (first when null). */
+  existingNote: (parent: string, after: string | null) => void
   insertAt: (entry: CatalogEntry, parentId: string, afterId: string | null) => void
   /** Insert a group into `parentId` right after `afterId`. */
   insertGroup: (parentId: string, afterId: string | null) => void
@@ -169,6 +171,8 @@ export function FlowSurface(props: FlowSurfaceProps) {
             {t(top.length === 0 ? 'aiworkspace.canvas.flow.startWriting' : 'aiworkspace.canvas.flow.continueWriting')}
           </button>
         </div>
+      ) : policy.annotate && surface.capabilities.includes('comment') ? (
+        <button type="button" className="aiws-link" onClick={(event) => props.onInsertMenu(surfaceId, menuPoint(event.currentTarget))}>+ {t('aiworkspace.blocks.note.title')}</button>
       ) : top.length === 0 && <div className="aiws-muted aiws-flow-empty">{t('aiworkspace.canvas.flow.empty')}</div>}
       {drag?.target && <div className="aiws-flow-drop" data-testid="aiws-flow-drop" style={{ top: drag.target.line.top - 1, left: drag.target.line.left, width: drag.target.line.width }} />}
     </div>
@@ -265,23 +269,25 @@ function Gutter({ entity, kind, ...props }: ItemProps & { entity: EntityEnvelope
   const parentId = entity.parent_id ?? props.surfaceId
   const parent = store.outline.get(parentId)
   const canInsert = policy.insert && Boolean(parent?.capabilities.includes('structure'))
-  if (!policy.select && !canInsert) return null
+  const canNote = policy.annotate && !!parent?.capabilities.includes('comment')
+  if (!policy.select && !canInsert && !canNote) return null
   const name = entity.title ?? entity.name ?? (kind === 'group' ? t('aiworkspace.canvas.group') : entity.view_type ?? 'Block')
   // before this item: right after the one above it, first when it is the first
   const afterId = props.siblings[props.index - 1]?.entity_id ?? null
   const addItems: MenuItem[] = [
     // a type that is canvas-only says so itself (`traits.flowInsertable`)
-    ...registryEntries().filter((entry) => entry.catalog.standard && entry.definition.traits?.flowInsertable !== false).map((entry): MenuItem => ({
+    ...registryEntries().filter((entry) => entry.catalog.standard && (canInsert || entry.definition.type === 'note') && entry.definition.traits?.flowInsertable !== false).map((entry): MenuItem => ({
       id: `add-${entry.definition.type}`, testId: `aiws-flow-add-${entry.definition.type}`, label: entry.title, run: () => props.insertAt(entry, parentId, afterId),
     })),
-    { id: 'add-group', testId: 'aiws-flow-add-group', label: t('aiworkspace.canvas.group'), run: () => props.insertGroup(parentId, afterId) },
+    { id: 'existing-note', label: t('aiworkspace.blocks.note.existing'), run: () => props.existingNote(parentId, afterId) },
+    ...(canInsert ? [{ id: 'add-group', testId: 'aiws-flow-add-group', label: t('aiworkspace.canvas.group'), run: () => props.insertGroup(parentId, afterId) },
     { id: 'sep-add', separator: true },
-    { id: 'add-more', testId: 'aiws-flow-add-more', label: t('aiworkspace.canvas.flow.more'), run: () => { if (ref.current) props.onInsertMenu(parentId, menuPoint(ref.current)) } },
+    { id: 'add-more', testId: 'aiws-flow-add-more', label: t('aiworkspace.canvas.flow.more'), run: () => { if (ref.current) props.onInsertMenu(parentId, menuPoint(ref.current)) } }] as MenuItem[] : []),
   ]
   const openMenu = (anchor: HTMLElement) => props.onBlockMenu(entity.entity_id, menuPoint(anchor))
   return (
     <div ref={ref} className={`aiws-flow-gutter${open ? ' is-open' : ''}`} onPointerDown={(event) => event.stopPropagation()}>
-      {canInsert && (
+      {(canInsert || canNote) && (
         <button type="button" className="aiws-flow-handle aiws-flow-plus" aria-label={t('aiworkspace.canvas.flow.insertAbove')} title={t('aiworkspace.canvas.flow.insertAbove')} data-testid={`aiws-flow-plus-${entity.entity_id}`} aria-expanded={open}
           onMouseDown={(event) => event.preventDefault()} onClick={() => setOpen(!open)}><Plus size={16} aria-hidden="true" /></button>
       )}
@@ -408,6 +414,7 @@ function FlowBlock({ cell, siblings, index, ...props }: ItemProps & { cell: Enti
         data-mode={mode} data-parent-id={cell.parent_id ?? undefined} data-flow-item="block"
         onKeyDown={onKeyDown} onPointerDown={() => { if (props.selected.size > 0) props.onSelect(new Set()) }}
         onContextMenu={(event) => { if (!policy.select || ownContextMenu(event)) return; event.preventDefault(); props.onBlockMenu(cell.entity_id, contextPoint(event)) }}>
+        {mode !== 'print' && <Attached block={cell} flow />}
         <Gutter entity={cell} siblings={siblings} index={index} kind="block" {...props} />
         {policy.select && (
           <FlowRowTools cellId={cell.entity_id} mode={mode} editorActive={html ? running : policy.editContent} selected={isSelected} untitled={!showTitle} onMore={openMenu}

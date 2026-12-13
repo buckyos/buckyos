@@ -86,6 +86,7 @@ export class UndoCoordinator {
   private problem: string | null = null
   private replaying = false
   private chain: Promise<void> = Promise.resolve()
+  private readonly sending = new Set<Promise<void>>()
   private readonly editors = new Map<string, EditorUndoHandle>()
   private readonly emitter = new Emitter()
   private cached: UndoSnapshot = { undo: [], redo: [], busy: false, problem: null }
@@ -159,11 +160,20 @@ export class UndoCoordinator {
     this.publish()
   }
 
+  /** A submission of this session on its way to the backend: an undo asked for meanwhile waits for its answer, so it
+   * takes back that submission and not the one before it. */
+  hold<T>(submission: Promise<T>): Promise<T> {
+    const answered = submission.then(() => undefined, () => undefined)
+    this.sending.add(answered)
+    void answered.then(() => { this.sending.delete(answered) })
+    return submission
+  }
+
   undo(): Promise<void> { return this.enqueue('undo') }
   redo(): Promise<void> { return this.enqueue('redo') }
 
   private enqueue(direction: Direction): Promise<void> {
-    const run = this.chain.then(() => this.step(direction))
+    const run = this.chain.then(() => Promise.all([...this.sending])).then(() => this.step(direction))
     this.chain = run.catch(() => undefined)
     return run
   }

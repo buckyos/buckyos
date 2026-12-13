@@ -1058,7 +1058,8 @@ impl Stage {
             for n in notes {
                 if let Some(a) = n.source_id.as_ref().and_then(|s| self.snap.entity(s).ok().flatten()) {
                     if let Some(body) = a.payload.get("body").and_then(Value::as_str).filter(|b| !b.is_empty()) {
-                        kn.push(format!("- Nearby sticky note {}: {body}", self.handle_of(&n.entity_id)));
+                        let result = a.payload.get("resolution").map(|r| format!("\n  Resolution: {r}")).unwrap_or_default();
+                        kn.push(format!("- Nearby sticky note {}: {body}{result}", self.handle_of(&n.entity_id)));
                     }
                 }
             }

@@ -24,6 +24,10 @@ import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
 import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
 import { describeError } from '../../api/session'
+import { readGuestName } from '../../state/guest'
+import { useWorkspaceSettings } from '../../state/settings'
+import { atTarget, getNotes, moveNote, type NotePost, type StartNote } from '../notes/model'
+import type { PlaceNote } from '../notes/Discussion'
 import { randomId } from '../../api/ids'
 import type { AssetContent, AssetPayload, CellPayload, EntityEnvelope, Json, KeyedContent, Operation, Placement } from '../../api/types'
 import { aiwsT } from '../../i18n'
@@ -240,6 +244,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const [inkPrefs, setInkPrefs] = useInkPrefs()
   const [inkControl] = useState(() => new InkControl())
   const [placing, setPlacing] = useState<InsertRequest | null>(null)
+  const [attach, setAttach] = useState<EntityEnvelope | null>(null)
   const [annotatePick, setAnnotatePick] = useState(false)
   /** A line just drawn to blank space offers to create the next object at its end (标准对象的交互改进 §6.1, R11). */
   const [nextObject, setNextObject] = useState<{ connectorId: string; at: { x: number; y: number }; from: { x: number; y: number }; end: { x: number; y: number } } | null>(null)
@@ -274,10 +279,20 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const pickForAnnotation = (next: Set<string>) => {
     if (!annotatePick || next.size !== 1) return
     const picked = store.outline.get([...next][0])
-    const source = picked?.source_id ? store.outline.get(picked.source_id) : undefined
-    if (!source) { store.notify('info', t('aiworkspace.canvas.annotate.noData')); return }
+    if (!picked || picked.view_type === 'note' || picked.type_id !== 'buckyos.cell') return
     setAnnotatePick(false)
-    ui.annotate?.({ target: { entity_id: source.entity_id }, label: source.title ?? source.name ?? source.entity_id })
+    if (attach?.source_id) {
+      const cell = attach
+      setAttach(null)
+      void getNotes(store, [attach.source_id]).then(([note]) => {
+        if (!note) return
+        const ops = [moveNote(note, picked.entity_id)]
+        ops.push({ op: 'entity.delete', entity_id: cell.entity_id, expect: { rev: cell.life_rev } })
+        return store.submit({ editId: 'attach:' + note.entityId, label: t('aiworkspace.blocks.note.attach'), operations: ops })
+      })
+      return
+    }
+    ui.annotate?.({ target: { entity_id: picked.entity_id }, label: picked.title ?? picked.name ?? picked.entity_id })
   }
   /** The segments of each long pen stroke (手写笔 TODO D0): selected as one — a part of a stroke is never selected (the
    * canvas takes a whole stroke out of a selection itself). */
@@ -611,26 +626,79 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- centreSpot reads the camera at call time
   }, [store, surface.content_folder_id, surfaceId, laid, isFree, insertReason, noteReason, phone, phoneInkReason, policy.editContent, setEditing, mode, ui.openEntity])
 
-  /** Add a note at `world` (null: the centre of the view) on a free canvas: written in place where content is edited,
-   * else (view mode, a phone) written first in the annotations panel and placed when saved. */
-  const [noteDraft, setNoteDraft] = useState<{ world: { x: number; y: number } } | null>(null)
+  const [noteDraft, setNoteDraft] = useState<{ world?: { x: number; y: number } | null; parent?: string; after?: string | null; start?: StartNote } | null>(null)
+  const [existing, setExisting] = useState<{ parent: string; after?: string | null; world?: { x: number; y: number } | null }>()
+  if ((noteDraft || existing) && (shell.side !== 'annotations' || ui.annotationFilter)) {
+    setNoteDraft(null)
+    setExisting(undefined)
+  }
   const noteEntry = registryEntries().find((entry) => entry.definition.type === 'note' && entry.catalog.standard)
-  const addNote = (world: { x: number; y: number } | null, parentId?: string) => {
-    if (!noteEntry || noteReason) { store.notify('info', noteReason ?? t('aiworkspace.canvas.noNoteEntry')); return }
-    if (policy.editContent || !isFree) { void insert({ entry: noteEntry }, world, parentId); return }
-    setNoteDraft({ world: world ?? centreSpot(noteEntry.definition.defaultSize) })
+  const settings = useWorkspaceSettings()
+  type Quick = { zones?: { quick?: { relation?: string; items?: { action: string; args?: StartNote }[] } } }
+  const quickOf = (v: Json | undefined) => (v as Quick)?.zones?.quick
+  const quick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
+  const quickNote = quick ? quick.items?.find((item) => item.action === 'note') : { action: 'note', args: {} }
+  const openDraft = (draft: NonNullable<typeof noteDraft>) => {
+    setExisting(undefined)
+    setNoteDraft(draft)
+    ui.showAnnotations(null)
     setAnnotatePick(false)
     setSide('annotations')
   }
-  const saveNoteDraft = async (body: string) => {
+  const pickExisting = (parent: string, after?: string | null, world?: { x: number; y: number } | null) => {
+    setNoteDraft(null)
+    setExisting({ parent, after, world })
+    ui.showAnnotations(null)
+    setSide('annotations')
+  }
+  const addNote = (world: { x: number; y: number } | null, parentId?: string) => {
+    if (!noteEntry || noteReason) { store.notify('info', noteReason ?? t('aiworkspace.canvas.noNoteEntry')); return }
+    if (policy.editContent && isFree) { void insert({ entry: noteEntry }, world, parentId); return }
+    const selected = selection.size === 1 ? store.outline.get([...selection][0]) : undefined
+    openDraft({ world, parent: parentId ?? (!isFree ? selected?.parent_id ?? undefined : undefined), after: selected?.entity_id })
+  }
+  const saveNoteDraft = async (post: NotePost) => {
     if (!noteEntry || !noteDraft) return false
-    const saved = await insert({ entry: noteEntry, title: body }, noteDraft.world)
-    if (saved) {
-      setNoteDraft(null)
-      // the drawer covers a phone's canvas: show where the note went
-      if (phone) setSide(null)
+    const { start } = noteDraft
+    const dest = start?.surface ? store.outline.get(start.surface) : surface
+    if (!dest?.content_folder_id || dest.kind !== 'surface') { store.notify('error', t('aiworkspace.shell.workspace.targetGone')); return false }
+    const parent = noteDraft.parent ?? dest.entity_id
+    const folder = dest.content_folder_id
+    const free = dest.layout?.mode === 'free'
+    const size = post.poll ? { w: 290, h: 246 } : noteEntry.definition.defaultSize
+    const center = dest.entity_id === surfaceId ? centreSpot(size) : { x: 80, y: 80 }
+    const spot = { ...(noteDraft.world ?? center) }
+    if (free && start) {
+      const placed = store.outline.childrenOf(parent).filter((x) => x.view_type === 'note')
+      for (let i = 0; i < placed.length && placed.some((b) => Math.abs(Number(b.placement?.x) - spot.x) < 20 && Math.abs(Number(b.placement?.y) - spot.y) < 20); i++) { spot.x += 24; spot.y += 24 }
     }
-    return saved
+    const id = randomId('n')
+    const blockId = randomId('c')
+    const author = shell.identity.guest ? readGuestName() : ''
+    const payload = { kind: 'note', body: post.body, style: { look: post.look }, ...(post.poll ? { poll: post.poll } : {}), ...(post.target ? { target: post.target } : {}), ...(author ? { author_name: author } : {}) }
+    const after = start ? start.at === 'bottom' ? undefined : null : noteDraft.after
+    const operations: Operation[] = [
+      { op: 'entity.create', entity_id: id, type_id: 'buckyos.annotation', parent_id: folder, order_key: siblingKey(store, folder), payload },
+      { op: 'entity.create', entity_id: blockId, type_id: 'buckyos.cell', parent_id: parent, order_key: siblingKey(store, parent, after),
+        ...(free ? { placement: { ...spot, ...size } } : {}), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } },
+    ]
+    const outcome = await store.submit({ editId: 'note:' + id, label: t('aiworkspace.blocks.note.start'), operations })
+    if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') return false
+    setNoteDraft(null)
+    if (free && dest.entity_id === surfaceId) setSelectionState(new Set([blockId]))
+    if (start) ui.showAnnotations(id)
+    else if (phone) setSide(null)
+    return true
+  }
+  const placeNote: PlaceNote = async (note, detach) => {
+    if (!noteEntry) return false
+    const already = store.outline.descendants(surfaceId).some((b) => b.source_id === note.entityId)
+    const unstick = moveNote(note)
+    if (already && detach) {
+      const result = await store.submit({ editId: 'detach:' + note.entityId, label: t('aiworkspace.blocks.note.detach'), operations: [unstick] })
+      return result.status === 'accepted' || result.status === 'saved_locally'
+    }
+    return insert({ entry: noteEntry, sourceId: note.entityId }, null, surfaceId, detach ? async () => [unstick] : undefined)
   }
 
   /** The toolbar's pick: a one-shot placement on a free Surface, an append on a flow page. */
@@ -664,6 +732,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const insertFlow = (entry: CatalogEntry, parent: string, afterId: string | null) => {
     const reason = insertReasonOf(entry.definition.type)
     if (reason) { store.notify('info', reason); return }
+    if (entry.definition.type === 'note') { openDraft({ parent, after: afterId }); return }
     if (entry.catalog.needs === 'file') void pickFile.file().then((file) => { if (file) void insert({ entry, file }, null, parent, undefined, afterId) })
     else if (entry.catalog.needs !== 'none') openCatalog(entry.group === 'extension' ? 'extension' : 'all', entry.key, null, parent, afterId)
     else void insert({ entry }, null, parent, undefined, afterId)
@@ -754,6 +823,17 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (targets.length === 0) return
     for (const id of targets) {
       if (store.outline.get(id)?.capabilities.includes('delete')) for (const e of [id, ...store.outline.descendants(id).map((d) => d.entity_id)]) doomed.add(e)
+    }
+    const lastNotes = new Set([...doomed].flatMap((id) => {
+      const e = store.outline.get(id)
+      return e?.view_type === 'note' && e.source_id ? [e.source_id] : []
+    }))
+    for (const id of lastNotes) {
+      if (ui.entities.some((e) => !doomed.has(e.entity_id) && e.source_id === id)) continue
+      const target = store.outline.get(id)?.target_id
+      if (target && store.outline.get(target)?.type_id === 'buckyos.cell') continue
+      const count = atTarget(ui.annotations, id).length
+      if (count && !window.confirm(t('aiworkspace.blocks.note.deleteThread', { count }))) return
     }
     // the lines of deleted Blocks stay where they are now, still bound (连接线实现方案 §6.2, R3)
     try { ops.push(...await freezeOps(store, laid, doomed)) } catch { /* the lines fall back to their stored spot */ }
@@ -927,10 +1007,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
 
   const annotateSelection = () => {
-    if (!single?.source_id) return
-    const source = store.outline.get(single.source_id)
-    if (!source) return
-    ui.annotate?.({ target: { entity_id: source.entity_id }, label: source.title ?? source.name ?? source.entity_id })
+    if (!single || single.type_id !== 'buckyos.cell' || single.view_type === 'note') return
+    ui.annotate?.({ target: { entity_id: single.entity_id }, label: single.title ?? single.name ?? single.entity_id })
   }
 
   // ---- draw.io import, dropped and pasted files (draw.io 导入 TODO §2.3, §2.4, §3)
@@ -1467,7 +1545,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         return
       }
       // a placement or target pick started from a toolbar button is cancelled by Esc even while that button has the focus
-      if (event.key === 'Escape' && (placing || annotatePick || tool === 'connector') && !target?.closest('.aiws-popover, .aiws-dialog, .aiws-menu')) { setPlacing(null); setAnnotatePick(false); setTool((t) => (t === 'connector' ? 'select' : t)); return }
+      if (event.key === 'Escape' && (placing || annotatePick || tool === 'connector') && !target?.closest('.aiws-popover, .aiws-dialog, .aiws-menu')) { setPlacing(null); setAttach(null); setAnnotatePick(false); setTool((t) => (t === 'connector' ? 'select' : t)); return }
       if (target?.closest('.aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return
       if (!hostRef.current?.contains(target) && target !== document.body) return
       const mod = event.ctrlKey || event.metaKey
@@ -1477,7 +1555,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         if (menu) { setMenu(null); return }
         if (picker) { setPicker(null); return }
         if (placing) { setPlacing(null); return }
-        if (annotatePick) { setAnnotatePick(false); return }
+        if (annotatePick) { setAttach(null); setAnnotatePick(false); return }
         if (editing) { setEditing(null); return }
         if (selection.size > 0) { setSelectionState(new Set()); return }
         if (cutRecord) { desktopTransfers.withdraw(cutRecord.offerId); if (!desktopTransfers.get(cutRecord.offerId)) spendCut(cutRecord.offerId); return }
@@ -1717,8 +1795,10 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const link = typeof selectedBlock.context?.payload.config?.link === 'string' ? selectedBlock.context.payload.config.link : ''
     if (link && selectedBlock.context) { const ctx = selectedBlock.context; entries.push({ id: 'open-link', actionId: 'block.open-link', group: 'open', icon: Link2, label: t('aiworkspace.blockui.openLink'), run: () => openLink(ctx, link) }) }
     // collaborate
-    // a comment anchors to the data a Block shows: a pure UI Block has none to comment on
-    if (policy.annotate && source && ui.annotate) entries.push({ id: 'annotate', actionId: 'block.comment', group: 'collab', common: true, icon: MessageSquarePlus, label: t('aiworkspace.canvas.annotate.label'), run: annotateSelection })
+    if (isFree && policy.annotate && single.view_type === 'note' && source?.created_by === store.session.principal && !source?.target_id) {
+      entries.push({ id: 'attach', actionId: 'block.note.attach', group: 'collab', label: t('aiworkspace.blocks.note.attachTo'), run: () => { setAttach(single); setAnnotatePick(true) } })
+    }
+    if (policy.annotate && single.type_id === 'buckyos.cell' && single.view_type !== 'note' && ui.annotate) entries.push({ id: 'annotate', actionId: 'block.comment', group: 'collab', common: true, icon: MessageSquarePlus, label: t('aiworkspace.blocks.note.attach'), run: annotateSelection })
     // relations: link, data and dependencies, another view, permissions
     entries.push({ id: 'copy-link', actionId: 'block.copy-link', group: 'relate', icon: Link2, label: t('aiworkspace.blockui.copyLink'), run: () => copyBlockLink(store, surface, single.entity_id) })
     if (source) entries.push({ id: 'relations', actionId: 'block.relations', group: 'relate', label: t('aiworkspace.canvas.relations'), run: () => shell.setSide('relations') })
@@ -1784,7 +1864,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const quickEntries = registryEntries().filter((entry) => entry.catalog.standard && entry.catalog.needs === 'none')
   const menuItems: MenuItem[] = menu ? (menu.blockId ? menuItemsOf(entries, 'menu', !phone) : [
     ...(insertReason === null ? quickEntries.map((entry) => ({ id: `insert-${entryId(entry)}`, label: t('aiworkspace.canvas.insertNamed', { name: entry.title }), run: () => { if (entry.definition.type === 'note') addNote(menu.world, menu.parentId); else void insert({ entry }, menu.world, menu.parentId) } })) : []),
-    ...(insertReason !== null && noteReason === null && (isFree || policy.insert) ? [{ id: 'insert-note', label: t(policy.insert ? 'aiworkspace.canvas.menu.insertNote' : 'aiworkspace.canvas.menu.addNote'), run: () => addNote(menu.world, menu.parentId) }] : []),
+    ...(noteReason === null ? [{ id: 'existing-note', label: t('aiworkspace.blocks.note.existing'), run: () => pickExisting(menu.parentId ?? surfaceId, undefined, menu.world) }] : []),
+    ...(insertReason !== null && noteReason === null ? [{ id: 'insert-note', label: t(policy.insert ? 'aiworkspace.canvas.menu.insertNote' : 'aiworkspace.canvas.menu.addNote'), run: () => addNote(menu.world, menu.parentId) }] : []),
     ...(insertReason === null && !isFree ? [{ id: 'insert-group', label: t('aiworkspace.canvas.insertGroup'), run: () => insertGroup(menu.parentId ?? surfaceId) }] : []),
     ...(insertReason === null ? [
       { id: 'catalog', label: t('aiworkspace.canvas.menu.insertObject'), run: () => openCatalog('all', undefined, menu.world, menu.parentId) },
@@ -1871,12 +1952,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     reason: !canComment ? t('aiworkspace.canvas.annotate.noPermission') : !policy.annotate ? t('aiworkspace.canvas.annotate.notInMode') : null,
     active: annotatePick,
     run: () => {
-      if (single?.source_id) { annotateSelection(); return }
+      if (single?.view_type === 'note' && single.source_id) { ui.showAnnotations(single.source_id, undefined, 'reply'); return }
+      if (single && single.view_type !== 'note') { annotateSelection(); return }
+      setAttach(null)
       setAnnotatePick((value) => !value)
       shell.setSide('annotations')
     },
     // a free canvas also takes notes from here (they are annotations)
-    note: isFree ? { reason: noteReason, run: () => addNote(null) } : null,
+    note: { reason: noteReason, run: () => addNote(null) },
   }
   const commands: CanvasCommands = {
     isFree, insertReason, noteReason: toolNoteReason, floatingObjects: floating.roots.length ? () => floating.setList(true) : undefined,
@@ -1902,7 +1985,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       // properties are the floating properties panel now (UI 框架 PRD §10.2)
       case 'inspector': return null
       case 'relations': return single?.source_id ? <RelationsPanel entityId={single.source_id} /> : <div className="aiws-muted">{t('aiworkspace.canvas.side.noDataSelection')}</div>
-      case 'annotations': return <AnnotationsPanel parentId={surface.content_folder_id ?? null} noteDraft={noteDraft ? { save: saveNoteDraft, cancel: () => setNoteDraft(null) } : null} />
+      case 'annotations': return <AnnotationsPanel parentId={surface.content_folder_id ?? null} place={placeNote} noteDraft={noteDraft ? { save: saveNoteDraft, start: noteDraft.start, cancel: () => setNoteDraft(null) } : null}
+        existing={existing && { structure: surface.capabilities.includes('structure'), cancel: () => setExisting(undefined), pick: (sourceId) => {
+          if (noteEntry) void insert({ entry: noteEntry, sourceId }, existing.world ?? null, existing.parent, undefined, existing.after).then((ok) => {
+            if (ok) { setExisting(undefined); ui.showAnnotations(sourceId) }
+          })
+        } }} />
     }
   }
   const sideTabs = CANVAS_SIDE_TABS
@@ -1956,7 +2044,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             ) : (
               <div className="aiws-flow-host" data-testid="aiws-flow-host">
                 <FlowSurface surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
-                  onInsertMenu={(parentId, at) => setMenu({ at, world: null, blockId: null, parentId })} insertAt={insertFlow} insertGroup={insertGroup}
+                  onInsertMenu={(parentId, at) => setMenu({ at, world: null, blockId: null, parentId })} insertAt={insertFlow} existingNote={pickExisting} insertGroup={insertGroup}
                   onBlockMenu={(id, at) => { setSelection(new Set([id])); setMenu({ at, world: null, blockId: id }) }} />
               </div>
             )}
@@ -1965,6 +2053,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
                 selected={single?.entity_id ?? null} editing={editing} edit={setEditing} select={(id) => setSelection(new Set(id ? [id] : []))}
                 menu={(id, el) => menuFrom(el, id)} properties={openProperties} near={near} />
             </EditorToolbarContext.Provider>
+            {quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
+              onClick={() => openDraft({ start: quickNote.args ?? {} })}>+</button>}
             <div className="aiws-near-host" ref={setNearHost} />
             {mode === 'presentation_edit' && (isFree
               ? <PathEditor surface={surface} camera={camera} laid={laid} />

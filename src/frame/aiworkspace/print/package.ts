@@ -27,6 +27,7 @@ export interface PrintJob {
   frame_id: string | null
   /** The Workspace's mapping of `sans` / `serif` / `mono` (root `config.fonts`). */
   fonts: FontSettings
+  note_styles?: Record<string, unknown>
   /** The canvas title: the page context's `title`. */
   title: string
   /** The page context's `date`: the person's own day in their language, as a PDF Frame shows it while edited. */

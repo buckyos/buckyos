@@ -187,15 +187,37 @@ fn a_comment_only_guest_adds_and_handles_its_own_notes() {
     denied(&mut ws, json!([{ "op": "entity.set_keys", "entity_id": "g-cell", "keys": [{ "key": "source_ref", "value": { "entity_id": "alice-note" }, "expect": { "rev": src_rev } }] }]));
     denied(&mut ws, json!([{ "op": "entity.set_keys", "entity_id": "g-cell", "keys": [{ "key": "view", "value": { "type": "frame" }, "expect": { "rev": src_rev } }] }]));
 
-    // delete the Block with its note, then undo it the way the client does (restore both)
+    ok(&mut ws, &alice(), json!([{"op":"entity.create","entity_id":"reply","type_id":"buckyos.annotation","parent_id":"board-content","order_key":"r",
+        "payload":{"kind":"note","body":"Answer","target":{"entity_id":"g-note"}}}]));
+    let mut second = note_ops("g-note", "second-cell", 800, "second")[1].clone();
+    second["payload"]["view"]["version"] = json!(2);
+    let placed = ok(&mut ws, &guest, json!([second]));
+    ok(&mut ws, &guest, json!([{"op":"entity.delete","entity_id":"second-cell","expect":{"rev":placed["seq"]}}]));
+    assert!(ws.read(&guest, "reply", None).is_ok());
     let cell_rev = ws.read(&guest, "g-cell", None).unwrap()["life_rev"].clone();
     let note_rev = ws.read(&guest, "g-note", None).unwrap()["life_rev"].clone();
     let r = ok(&mut ws, &guest, json!([{ "op": "entity.delete", "entity_id": "g-cell", "expect": { "rev": cell_rev } },
                                        { "op": "entity.delete", "entity_id": "g-note", "expect": { "rev": note_rev } }]));
     let seq = r["seq"].clone();
+    assert!(ws.read(&guest, "reply", None).is_err());
     ok(&mut ws, &guest, json!([{ "op": "entity.restore", "entity_id": "g-note", "expect": { "rev": seq } },
+                               { "op": "entity.restore", "entity_id": "reply", "expect": { "rev": seq } },
                                { "op": "entity.restore", "entity_id": "g-cell", "expect": { "rev": seq } }]));
     assert_eq!(ws.read(&guest, "g-cell", None).unwrap()["deleted"], json!(false));
+    assert_eq!(ws.read(&guest, "reply", None).unwrap()["content"]["payload"]["body"], "Answer");
+
+    let ws_cell_rev = ws.read(&guest, "g-cell", None).unwrap()["life_rev"].clone();
+    let attached = ok(&mut ws, &guest, json!([
+        {"op":"entity.set_keys","entity_id":"g-note","keys":[{"key":"target","value":{"entity_id":"alice-cell"},"expect":{"rev":0}}]},
+        {"op":"entity.delete","entity_id":"g-cell","expect":{"rev":ws_cell_rev}}
+    ]));
+    assert_eq!(ws.read(&guest, "g-note", None).unwrap()["content"]["payload"]["target"]["entity_id"], "alice-cell");
+    let again = note_ops("g-note", "detached", 900, "detached")[1].clone();
+    ok(&mut ws, &guest, json!([
+        again,
+        {"op":"entity.set_keys","entity_id":"g-note","keys":[{"key":"target","value":null,"expect":{"rev":attached["seq"]}}]}
+    ]));
+    assert_eq!(ws.read(&guest, "reply", None).unwrap()["content"]["payload"]["body"], "Answer");
 
     // a lock-required canvas does not hold back notes, which never take a lock (like annotations)
     let board_rev = ws.read(&alice(), "board", None).unwrap()["meta_rev"].clone();
@@ -205,8 +227,8 @@ fn a_comment_only_guest_adds_and_handles_its_own_notes() {
 
     // without `comment` (read only) nothing of this is possible
     ws.grant(&alice(), PUBLIC_SUBJECT, None, &["read".into()]).unwrap();
-    assert_eq!(caps_of(&ws, &guest, "g-cell"), vec!["read"]);
-    denied(&mut ws, json!([{ "op": "tree.place", "entity_id": "g-cell", "placement": { "x": 1, "y": 1, "w": 10, "h": 10 } }]));
+    assert_eq!(caps_of(&ws, &guest, "detached"), vec!["read"]);
+    denied(&mut ws, json!([{ "op": "tree.place", "entity_id": "detached", "placement": { "x": 1, "y": 1, "w": 10, "h": 10 } }]));
     denied(&mut ws, note_ops("g-note3", "g-cell3", 500, "x"));
 }
 

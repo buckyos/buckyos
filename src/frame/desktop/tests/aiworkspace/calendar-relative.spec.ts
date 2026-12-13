@@ -335,6 +335,32 @@ test('CR03 a move keeps what is relative relative: a due date dragged a day late
   expect((await rows()).find((r) => r.values.title === 'Pick up yen')!.values.end).toBe('D-2T16:00')
 })
 
+test('CR06 undo asked for while the answer to a move is on its way takes back that move, not the one before it', async ({ page, api }) => {
+  const ws = await tripWorkspace(api, `cal-undo ${Date.now()}`, { departure: DEPARTURE })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await activate(page)
+  const days = await dayWidth(page)
+  const centre = async (item: ReturnType<typeof node>) => { const b = (await item.boundingBox())!; return { x: b.x + Math.min(40, b.width / 2), y: b.y + b.height / 2 } }
+  await drag(page, await centre(todo(page, 'tickets', 'bg')), { x: days.w, y: 0 })
+  await expect.poll(async () => (await values(api, ws, 'todos', 'tickets')).due).toBe('D-2')
+  await expect(todo(page, 'tickets', 'rel')).toHaveText('D-2')
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  // the next move is held back on its way to the service; the undo is pressed meanwhile
+  let sent = () => {}
+  const onItsWay = new Promise<void>((resolve) => { sent = resolve })
+  await page.route('**/kapi/**', async (route) => {
+    if ((route.request().postData() ?? '').includes('"doc.commit"')) { sent(); await new Promise((resolve) => setTimeout(resolve, 800)) }
+    await route.continue()
+  })
+  await drag(page, await centre(todo(page, 'passport', 'bg')), { x: days.w, y: 0 })
+  await onItsWay
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => api.headSeq(ALICE, ws.workspace_id)).toBe(head + 2)
+  await page.unroute('**/kapi/**')
+  expect((await values(api, ws, 'todos', 'passport')).due).toBe('2026-11-18')
+  expect((await values(api, ws, 'todos', 'tickets')).due).toBe('D-2')
+})
+
 test('CR04 a member who may not change the to-do list cannot drag a due date and reads why where they pressed', async ({ page, api }) => {
   const ws = await tripWorkspace(api, `cal-readonly ${Date.now()}`, { departure: DEPARTURE })
   const acl = await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [

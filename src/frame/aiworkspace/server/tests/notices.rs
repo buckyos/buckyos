@@ -217,13 +217,12 @@ async fn a_comment_tells_whom_it_concerns_and_nobody_else() {
         }
     }
 
-    // a note on the canvas and a deleted comment are none
     env.commit("bob", json!([{ "op": "entity.create", "entity_id": "sticky", "type_id": "buckyos.annotation", "parent_id": "data", "order_key": "q", "payload": { "kind": "note", "body": "@alice" } }]));
     env.comment("bob", on("plain"), "gone");
     let id = env.state.with_ws(&env.ws, |ws| ws.list_annotations(&Caller::user("alice"), &["plain".into()], None)).unwrap()["annotations"]
         .as_array().unwrap().last().unwrap().clone();
     env.commit("bob", json!([{ "op": "entity.delete", "entity_id": id["entity_id"], "expect": { "rev": id["life_rev"] } }]));
-    assert!(env.after(10 * MIN).await.is_empty());
+    assert_eq!(people(&env.after(10 * MIN).await), ["alice"]);
 
     // msg-center was away: sent when it is back, also after a restart
     env.comment("bob", on("calendar"), "Moved to Monday");
@@ -366,4 +365,35 @@ async fn a_copy_does_not_remind_until_it_is_worked_on() {
     let sent = env.after(HOUR).await;
     assert_eq!(sent.iter().map(title).collect::<Vec<_>>(), ["Copy's own", "Launch"]);
     assert!(sent[1].idempotency_key.contains(&env.ws));
+}
+
+#[tokio::test]
+async fn discussions_notify_only_their_own_participants() {
+    let env = Env::new();
+    env.after(0).await;
+    env.comment("carol", on("calendar"), "elsewhere");
+    env.after(MIN).await;
+    let note = |id: &str, payload: Value| json!({"op":"entity.create","entity_id":id,"type_id":"buckyos.annotation","parent_id":"s1-content","order_key":"q","payload":payload});
+    env.commit("alice", json!([note("question", json!({"kind":"note","body":"Where?\n@all","poll":{"options":[{"id":"a","text":"A"},{"id":"b","text":"B"}]}}))]));
+    assert_eq!(people(&env.after(6*MIN).await), ["bob","carol"]);
+    env.commit("bob", json!([note("answer", json!({"kind":"note","target":on("question"),"body":"Here"}))]));
+    assert_eq!(people(&env.after(6*MIN).await), ["alice"]);
+    env.commit("carol", json!([note("ballot", json!({"kind":"note","target":on("question"),"vote":["a"]}))]));
+    assert!(env.after(6*MIN).await.is_empty());
+    let resolve = |rev: u64, value: &str| json!([{"op":"entity.set_keys","entity_id":"question","keys":[{"key":"resolution","value":{"text":value},"expect":{"rev":rev}}]}]);
+    let first = env.commit("bob", resolve(0,"First"));
+    env.commit("alice", resolve(first["seq"].as_u64().unwrap(), "Last"));
+    let sent = env.after(6*MIN).await;
+    assert_eq!(people(&sent), ["bob","carol"]);
+    for req in sent {
+        assert_eq!(req.source.unwrap().event_type.as_deref(), Some("aiws.comment.resolved"));
+        assert_eq!(req.level, Some(NotifyLevel::Timely));
+    }
+    let row = env.state.with_ws(&env.ws, |ws| ws.read(&Caller::user("bob"), "question", None)).unwrap();
+    assert_eq!(row["resolution_by"], "alice");
+    assert!(row["resolution_at"].as_i64().unwrap() > row["created_at"].as_i64().unwrap());
+    let blank = env.commit("alice", json!([note("draft", json!({"kind":"note","body":""}))]));
+    assert!(env.after(6 * MIN).await.is_empty());
+    env.commit("alice", json!([{"op":"entity.set_keys","entity_id":"draft","keys":[{"key":"body","value":"Review this @bob","expect":{"rev":blank["seq"]}}]}]));
+    assert_eq!(people(&env.after(MIN).await), ["bob"]);
 }

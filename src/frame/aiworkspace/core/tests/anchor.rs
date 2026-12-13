@@ -334,3 +334,36 @@ fn annotation_reads_follow_target_permissions() {
     ws.store.entities.get_mut("n1").unwrap().schema_version += 1;
     check(&ws);
 }
+
+#[test]
+fn poll_ballots_are_immutable_and_resolution_links_are_weak() {
+    let mut ws = MemWorkspace::new();
+    tasks(&mut ws);
+    let record = json!({"entity_id":"tasks","selector":{"kind":"table_record","record_id":"task-1"}});
+    let mut poll = json!({"options":[{"id":"a","text":"A","ref":record},{"id":"b","text":"B"}]});
+    for invalid in [json!({}), json!({"text":"x".repeat(501)}), json!({"ref":{"entity_id":"tasks","selector":{"kind":"table_record","record_id":"missing"}}})] {
+        ws.fail(json!([note("bad", json!({"resolution":invalid}))]));
+    }
+    for invalid in [json!({"options":[]}), json!({"options":[{"id":"a","text":"A"},{"id":"a","text":"B"}]}), json!({"options":[{"id":"a","text":"A"},{"id":"b","text":"B"}],"closed":0})] {
+        ws.fail(json!([note("bad", json!({"poll":invalid}))]));
+    }
+    let start = ws.ok(json!([note("thread", json!({"resolution":{"ref":record},"poll":poll}))]));
+    let ballot = |id: &str, ids: Value| note(id, json!({"target":{"entity_id":"thread"},"vote":ids}));
+    ws.fail(json!([ballot("bad", json!(["a","b"]))]));
+    ws.fail(json!([ballot("bad", json!(["nonexistent"]))]));
+    let seq = ws.ok(json!([ballot("r1", json!(["a"]))]));
+    let set = |id: &str, key: &str, value: Value, rev: u64| json!([{"op":"entity.set_keys","entity_id":id,"keys":[{"key":key,"value":value,"expect":{"rev":rev}}]}]);
+    ws.fail(set("r1", "vote", json!(["b"]), seq));
+    ws.ok(json!([ballot("r2", json!([]))]));
+    poll["multiple"] = json!(true);
+    let multi = ws.ok(set("thread", "poll", poll.clone(), start));
+    ws.fail(json!([ballot("bad", json!(["a","a"]))]));
+    ws.ok(json!([ballot("r3", json!(["a","b"]))]));
+    poll["closed"] = json!(true);
+    ws.ok(set("thread", "poll", poll, multi));
+    ws.fail(json!([ballot("bad", json!(["a"]))]));
+    assert_eq!(ws.store.refs_to("tasks").unwrap().iter().filter(|r| r.kind == "value_link" && !r.blocks_delete()).count(), 2);
+    ws.ok(json!([{"op":"table.delete_records","source_id":"tasks","records":[{"record_id":"task-1","expect":{"rev":1}}]}]));
+    ws.ok(set("thread", "resolution", json!({"text":"updated","ref":record}), start));
+    ws.fail(set("thread", "resolution", json!({"text":"conflict"}), start));
+}

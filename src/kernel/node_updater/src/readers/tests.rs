@@ -571,11 +571,18 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     assert_eq!(version(&staged), "1.2");
     assert_eq!(version(&doc), "1.0");
     // a 1.1 document converts the same way
+    let note = r##"{"kind":"note","body":"旧便签","style":{"color":"#dbe8ff","size":"l"}}"##;
+    doc.execute(
+        "INSERT INTO entities (entity_id,type_id,schema_version,payload_json,created_seq,meta_rev,content_rev,life_rev) VALUES ('old-note','buckyos.annotation',1,?1,1,1,1,1)",
+        [note],
+    ).unwrap();
     doc.execute("UPDATE workspace_meta SET value='1.1' WHERE key='format_version'", []).unwrap();
     let work = tempdir().unwrap();
     let changes = run(root.path(), work.path()).unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(version(&Connection::open(changes[0].staged.as_ref().unwrap()).unwrap()), "1.2");
+    let upgraded = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    assert_eq!(version(&upgraded), "1.2");
+    assert_eq!(upgraded.query_row("SELECT payload_json FROM entities WHERE entity_id='old-note'", [], |r| r.get::<_, String>(0)).unwrap(), note);
     doc.execute("UPDATE workspace_meta SET value='1.2' WHERE key='format_version'", []).unwrap();
     assert!(probe().unwrap().is_empty());
     local

@@ -20,6 +20,7 @@
  *
  * The person's view and date are theirs (`block:<id>/view`, G6); "Set as default" writes the instance config. */
 
+import { useDiscussionRecords } from '../../notes/scope'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { CalendarCheck2, ChevronLeft, ChevronRight, Ellipsis, Expand, Plus, Table2, Undo2 } from 'lucide-react'
 import { instantiate, type ProjectedNode, type Rect } from '@controls/projection'
@@ -182,6 +183,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   const sourceOf = (id: string) => id
   /** The table an item is a record of. */
   const tableOf = (item: Placed) => item.todo?.sourceId ?? sourceOf(item.calendar)
+  useDiscussionRecords(containerId, () => [...placed, ...waiting].map((p) => [p.todo?.sourceId ?? p.calendar, p.occ.row.record_id]))
   /** What waits, by the base date it waits for (tables that share one wait together). */
   const waitGroups = useMemo((): WaitGroup[] => {
     void t

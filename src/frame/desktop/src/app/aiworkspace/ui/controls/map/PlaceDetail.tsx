@@ -3,6 +3,7 @@
  * with "Navigate here" and its actions, its record form to edit every field, and the lists of places (the ones without a
  * location; a printed page's places by day). */
 
+import { RecordNotes } from '../../notes/Targets'
 import { Crosshair, ExternalLink, Link2, MapPin, MessageSquarePlus, Navigation, Pencil, Trash2 } from 'lucide-react'
 import type { DayGroup, PlaceItem } from '@controls/map'
 import type { FieldDef, Json, QueryRow } from '../../../api/types'
@@ -69,6 +70,7 @@ export function PlaceDetail({ place, color, number, fields, dateFmt, canWrite, n
         {onAnnotate && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.annotate')} title={t('aiworkspace.datactl.annotate')} onClick={onAnnotate}><MessageSquarePlus size={15} aria-hidden="true" /></button>}
         <button type="button" className="aiws-danger-link" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-delete" onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> {t('aiworkspace.common.delete')}</button>
       </div>
+      <RecordNotes table={place.sourceId} record={place.id} />
     </div>
   )
 }

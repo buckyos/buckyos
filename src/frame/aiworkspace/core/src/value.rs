@@ -932,7 +932,7 @@ pub fn record_reference(table: &str, record_id: &str) -> Value {
     json!({ "entity_id": table, "version": { "mode": "live_head" }, "selector": { "kind": "table_record", "record_id": record_id } })
 }
 
-fn normalize_record_reference(table: &str, v: &Value) -> Result<String, String> {
+pub(crate) fn normalize_record_reference(table: &str, v: &Value) -> Result<String, String> {
     let record_id = match v {
         Value::String(s) => s.as_str(),
         Value::Object(o) => {

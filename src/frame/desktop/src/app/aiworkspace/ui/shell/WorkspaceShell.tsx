@@ -68,13 +68,27 @@ function useAnnotations(parentId: string | null, entities: EntityEnvelope[]): An
     for (const e of store.outline.descendants(parentId)) { shown.add(e.entity_id); if (e.source_id) shown.add(e.source_id) }
     // a Surface's content folder: also what its Blocks show from the first-level data
     const surface = entities.find((e) => e.kind === 'surface' && e.content_folder_id === parentId)
-    if (surface) for (const e of store.outline.descendants(surface.entity_id)) if (e.source_id) shown.add(e.source_id)
+    if (surface) for (const e of store.outline.descendants(surface.entity_id)) {
+      shown.add(e.entity_id)
+      if (e.source_id) shown.add(e.source_id)
+      for (const id of Object.values(e.bindings ?? {}).flat()) shown.add(id)
+    }
     return [...shown].sort().join(',')
   }, [parentId, entities, store])
   const load = useCallback(async (): Promise<AnnotationMark[]> => {
     if (!parentId) return []
-    const annotations = await store.session.listAnnotations({ target_ids: key === '' ? [] : key.split(','), parent_id: parentId })
-    return annotations.map((read) => ({ entityId: read.entity_id, payload: read.content.payload, anchor: read.content.anchor, envelope: read }))
+    const ids = key ? key.split(',') : []
+    const seen = new Map<string, AnnotationMark>()
+    const collect = async (targets: string[], parent?: string) => {
+      for (let i = 0; i < targets.length || (i === 0 && parent); i += 1000) {
+        const rows = await store.session.listAnnotations({ target_ids: targets.slice(i, i + 1000), parent_id: i ? undefined : parent })
+        for (const read of rows) seen.set(read.entity_id, { entityId: read.entity_id, payload: read.content.payload, anchor: read.content.anchor, envelope: read })
+      }
+    }
+    await collect(ids, parentId)
+    const targets = new Set(ids)
+    await collect([...seen.keys()].filter((id) => !targets.has(id)))
+    return [...seen.values()]
   }, [store, key, parentId])
   return useLoad(load, any).data ?? []
 }
@@ -127,7 +141,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   // (UI 框架 PRD §5.6: the main menu's "数据模式", a canvas's "展开", data opened from a comment or a property)
   const phone = usePhone()
   const modeState = useUserState<TopMode>('mode')
-  const [phoneMode, setPhoneMode] = useState<TopMode>('canvas')
+  const [phoneMode, setPhoneMode] = useState<TopMode>(target?.annotation && !target.surfaceId ? 'sources' : 'canvas')
   const mode: TopMode = phone ? phoneMode : modeState === 'sources' ? 'sources' : 'canvas'
   const setTopMode = useCallback((next: TopMode) => { if (phone) setPhoneMode(next === 'sources' ? 'sources' : 'canvas'); else store.userState.set('mode', next) }, [store, phone])
   // a phone's title row is the system's (mobile-app-frame TODO T4.2; PhoneShellRow)
@@ -163,7 +177,18 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const linkPage = target?.blockId && (target.page === 'control' || (phone && target.record && isDataControl(store.outline.get(target.blockId)?.kind))) ? target.blockId : null
   const pageControl = pageChoice === undefined ? linkPage : pageChoice
   const [draft, setDraft] = useState<CapturedAnchor | null>(null)
-  const [activeAnnotation, setActiveAnnotation] = useState<string | null>(null)
+  const [activeAnnotation, setActiveAnnotation] = useState<string | null>(target?.annotation ?? null)
+  const [annotationFilter, setAnnotationFilter] = useState<string | null>(target?.annotation ?? null)
+  const [discussion, setDiscussion] = useState<{ record?: string; tool?: string }>({})
+  const [opened, setOpened] = useState(target)
+  if (target !== opened) {
+    setOpened(target)
+    if (target?.annotation && !target.surfaceId) setPhoneMode('sources')
+    setDraft(null)
+    setDiscussion({})
+    setAnnotationFilter(target?.annotation ?? null)
+    setActiveAnnotation(target?.annotation ?? null)
+  }
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
   const [offlineBusy, setOfflineBusy] = useState<string | null>(null)
   const [offlineError, setOfflineError] = useState<string | null>(null)
@@ -313,21 +338,21 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     setTopMode('sources')
   }), [store, setTopMode])
   const annotate = useCallback((anchor: CapturedAnchor) => {
+    setAnnotationFilter(null)
     setDraft(anchor)
     if (store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
   }, [store])
-  const [annotationFilter, setAnnotationFilter] = useState<string | null>(null)
-  const showAnnotations = useCallback((targetId: string | null) => {
+  const showAnnotations = useCallback((targetId: string | null, record?: string, tool?: string) => {
+    setDraft(null)
+    setDiscussion({ record, tool })
     setAnnotationFilter(targetId)
     if (targetId && store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
   }, [store])
   useEffect(() => {
     if (!loaded || !target?.annotation) return
-    setAnnotationFilter(null)
-    setActiveAnnotation(target.annotation)
     setSide('annotations')
-    if (!target.surfaceId) setTopMode('sources')
-  }, [loaded, target, setSide, setTopMode])
+    if (!phone && !target.surfaceId) store.userState.set('mode', 'sources')
+  }, [loaded, target, setSide, phone, store])
   const renderCell = useCallback((cellId: string, depth: number) => {
     const embedded = store.outline.get(cellId)
     if (!embedded || embedded.deleted) return <div className="aiws-warning">{t('aiworkspace.shell.workspace.embedMissing', { id: cellId })}</div>
@@ -342,8 +367,8 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const ui = useMemo<WorkspaceUi & { draft: CapturedAnchor | null; clearDraft: () => void }>(() => ({
     entities, byId: new Map(entities.map((entity) => [entity.entity_id, entity])), annotations, openEntity,
     annotate: canComment ? annotate : null, activeAnnotation, setActiveAnnotation, renderCell, draft, clearDraft: () => setDraft(null),
-    annotationFilter, showAnnotations,
-  }), [entities, annotations, openEntity, annotate, canComment, activeAnnotation, renderCell, draft, annotationFilter, showAnnotations])
+    annotationFilter, showAnnotations, discussion,
+  }), [entities, annotations, openEntity, annotate, canComment, activeAnnotation, renderCell, draft, annotationFilter, showAnnotations, discussion])
 
   const runOffline = useCallback((label: string, work: () => Promise<void>) => {
     setOfflineBusy(label)

@@ -211,6 +211,11 @@ export interface LockHolder {
 }
 
 export interface EntityEnvelope {
+  created_seq?: number
+  created_by?: string
+  created_at?: number | null
+  resolution_by?: string
+  resolution_at?: number
   entity_id: string
   type_id: TypeId | string
   schema_version: number
@@ -931,7 +936,14 @@ export interface AssetContent extends KeyedContent<AssetPayload> { availability:
 export interface AnnotationRange { kind: string; [key: string]: Json }
 export interface AnnotationQuote { exact: string; prefix?: string; suffix?: string }
 export interface AnnotationContext { quote?: AnnotationQuote; label?: string }
+export type NoteRef = { entity_id: string; selector: { kind: 'table_record'; record_id: string } }
+export type NoteResolution = { text?: string; ref?: NoteRef }
+export type NoteOption = { id: string; text: string; ref?: NoteRef }
+export type NotePoll = { options: NoteOption[]; multiple?: boolean; closed?: boolean }
 export interface AnnotationPayload {
+  resolution?: NoteResolution
+  poll?: NotePoll
+  vote?: string[]
   target: Reference
   range?: AnnotationRange
   context?: AnnotationContext

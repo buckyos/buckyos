@@ -203,10 +203,10 @@ test('OX05/OX11 notes: typing starts editing, the colour and size come from the 
   await expect(note.locator('.aiws-note')).toHaveAttribute('data-size', 'l')
   // reply: an annotation whose target is the note; the note counts it and opens the filtered panel
   await page.getByTestId('aiws-near-note-reply').click()
-  await expect(page.getByTestId('aiws-annotation-draft-target')).toContainText('回复便签')
+  await expect(page.getByTestId('aiws-annotations-filter')).toContainText('记得核对华南的成本!')
   await page.getByLabel('评论内容').fill('已核对，没问题')
   await page.getByTestId('aiws-annotation-save').click()
-  await expect(page.getByTestId('aiws-note-replies-note-1')).toHaveText('1 条回复')
+  await expect(page.getByTestId('aiws-note-replies-note-1').locator('.aiws-message-count')).toHaveText('1')
   const reply = (await api.outline(ALICE, ws.workspace_id)).find((e: { type_id: string; target_id?: string }) => e.type_id === 'buckyos.annotation' && e.target_id === 'note-1')
   expect(reply).toBeTruthy()
   await page.getByTestId('aiws-note-replies-note-1').click()
@@ -655,4 +655,48 @@ test('a reader cannot edit a canvas grid; granting only append adds a row withou
   await expect(frame.getByTestId('aiws-edge-column-grid')).toHaveCount(0)
   expect((await api.read(ALICE, ws.workspace_id, 'rows')).content.fields).toHaveLength(2)
   expect((await api.read(ALICE, ws.workspace_id, 'grid')).content.payload.fields).toBeUndefined()
+})
+
+test('sticky notes on a shape stack, expand and detach with their replies', async ({ page, api }) => {
+  const ws = await objectsWorkspace(api, 'Shape notes ' + Date.now())
+  const made = await api.commit(ALICE, ws, [
+    ...Array.from({ length: 5 }, (_, i) => ({
+      op: 'entity.create', entity_id: 'tag-' + i, type_id: 'buckyos.annotation', parent_id: 'sf-analysis-content', order_key: 'y' + (i + 1),
+      payload: { kind: 'note', body: 'Tag ' + i, target: { entity_id: 'blk-shape' } },
+    })),
+    { op: 'entity.create', entity_id: 'response', type_id: 'buckyos.annotation', parent_id: 'sf-analysis-content', order_key: 'z1',
+      payload: { kind: 'note', body: 'Under review', target: { entity_id: 'tag-2' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await fitAll(page)
+  const stack = page.getByTestId('aiws-attached-blk-shape')
+  await expect(stack.locator('.aiws-paper')).toHaveCount(3)
+  await stack.getByText('+2', { exact: true }).click()
+  const list = page.locator('.aiws-thread-list button')
+  await expect(list).toHaveCount(5)
+  await list.filter({ hasText: 'Tag 2' }).click()
+  await expect(page.getByTestId('aiws-annotation')).toContainText('Under review')
+  await page.getByText('取下来', { exact: true }).click()
+  await expect(stack.getByText('+1', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('aiws-note-tag-2').locator('.aiws-message-count')).toHaveText('1')
+  await expect.poll(async () => (await api.read(ALICE, ws.workspace_id, 'tag-2')).content.payload.target).toBeUndefined()
+})
+
+test('deleting the last sticky note asks first and undo restores the discussion', async ({ page, api }) => {
+  const ws = await objectsWorkspace(api, 'Undo discussion ' + Date.now())
+  await api.commit(ALICE, ws, [{ op: 'entity.create', entity_id: 'response', type_id: 'buckyos.annotation', parent_id: 'sf-analysis-content', order_key: 'y1',
+    payload: { kind: 'note', body: 'Keep me', target: { entity_id: 'note-1' } } }])
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await fitAll(page)
+  const paper = page.getByTestId('aiws-note-note-1')
+  await expect(paper.locator('.aiws-message-count')).toHaveText('1')
+  await paper.locator('.aiws-note-body').click()
+  const confirmations: string[] = []
+  page.on('dialog', async (dialog) => { confirmations.push(dialog.message()); await dialog.accept() })
+  await page.keyboard.press('Delete')
+  await expect(paper).toHaveCount(0)
+  expect(confirmations[0]).toContain('1')
+  await page.keyboard.press('Control+z')
+  await expect(paper.locator('.aiws-message-count')).toHaveText('1')
 })

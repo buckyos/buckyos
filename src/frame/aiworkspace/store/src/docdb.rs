@@ -208,6 +208,11 @@ impl SqlCtx<'_> {
 }
 
 impl ReadCtx for SqlCtx<'_> {
+    fn commit_info(&self, seq: u64) -> WsResult<Option<(String, i64)>> {
+        let mut st = self.conn.prepare_cached("SELECT principal, accepted_at FROM commits WHERE seq = ?1").map_err(db_err)?;
+        let row: Option<(String, String)> = st.query_row([seq], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
+        Ok(row.and_then(|(who, time)| aiworkspace_core::value::parse_datetime_ms(&time).map(|ms| (who, ms))))
+    }
     fn entity(&self, id: &str) -> WsResult<Option<EntityRow>> {
         let mut st = self.conn.prepare_cached(&format!("SELECT {ENTITY_COLS} FROM entities WHERE entity_id = ?1")).map_err(db_err)?;
         st.query_row([id], entity_row).optional().map_err(db_err)?.map(finish_entity).transpose()

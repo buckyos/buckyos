@@ -153,12 +153,14 @@ export interface RecordPickerProps {
   /** The field the choice is written to, when `moving` comes from editing a field: it places records only when it is
    * the table's parent field — any other field may name any record but its own. */
   movingField?: string
+  allowed?: ReadonlySet<string>
+  rank?: (row: QueryRow) => number
   onPick: (recordId: string | null) => void
 }
 
 /** The records of a table to choose one from: a search box, and the records in the table's order — indented when the
  * table is a tree. */
-export function RecordPicker({ tableId, value, noneLabel, moving: placed, movingField, onPick }: RecordPickerProps) {
+export function RecordPicker({ tableId, allowed, rank, value, noneLabel, moving: placed, movingField, onPick }: RecordPickerProps) {
   const { t } = useAiwsText()
   const { snapshot } = useRecords(tableId)
   const placing = movingField === undefined || snapshot.tree?.parent_field === movingField
@@ -186,7 +188,8 @@ export function RecordPicker({ tableId, value, noneLabel, moving: placed, moving
     return null
   }
   const q = query.trim().toLowerCase()
-  const listed = q ? nodes.filter((n) => titleOf(n.row).toLowerCase().includes(q)) : nodes
+  const listed = nodes.filter((n) => (!allowed || allowed.has(n.row.record_id)) && (!q || titleOf(n.row).toLowerCase().includes(q)))
+  if (rank) listed.sort((a, b) => rank(a.row) - rank(b.row))
   return (
     <div className="aiws-record-picker" data-testid="aiws-record-picker">
       {nodes.length > 8 && <input type="search" className="aiws-record-search" value={query} placeholder={t('aiworkspace.table.ref.search')} aria-label={t('aiworkspace.table.ref.search')} onChange={(event) => setQuery(event.target.value)} />}

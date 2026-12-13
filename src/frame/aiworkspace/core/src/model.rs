@@ -335,6 +335,7 @@ pub struct RichTextState {
 
 /// Read-only view used while planning. One instance sees one consistent state.
 pub trait ReadCtx {
+    fn commit_info(&self, _seq: u64) -> WsResult<Option<(String, i64)>> { Ok(None) }
     fn entity(&self, id: &str) -> WsResult<Option<EntityRow>>;
     fn edge(&self, child: &str) -> WsResult<Option<TreeEdge>>;
     /// All edges under `parent`, ordered by `(order_key, child_id)`; includes deleted entities.

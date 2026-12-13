@@ -124,6 +124,16 @@ the client honours. The planner also prevents changes to viewport placement whil
 below.) Free
 notes have no `target`, and their `anchor` resolves at level `none`. On an anchored annotation, readers can see the
 annotation body. Its `context` (quote and label) and resolved `anchor` require read access to the target.
+
+A discussion uses a `kind: "note"` annotation. A `note` Cell shows it by `source_ref`. Several Cells can show the
+same discussion. A note anchored to a Cell appears on that Block, a note anchored to a table record follows the
+record, and one targeting a note is a reply. A resolution and every poll option can name a record by
+`{entity_id, selector: {kind: "table_record", record_id}}`. These are weak `value_link` references. Removing the
+record leaves the decision and the link in place. The author with `comment` or an editor with `update` can set
+`resolution` and `poll`. Use the key revision on each write. Unset `resolution` to reopen the discussion.
+`doc.read` and `doc.list_annotations` return `created_seq` and `created_at` and derive `resolution_by` and
+`resolution_at` from the Commit of the current resolution. Times are Unix milliseconds when history is available.
+
 A Cell's `view.type` is any renderer id (format checked here, support
 decided by the front-end registry, D6); it may have no `source_ref`, a `config` (≤ 64 KiB) and a `def_ref` to a
 Block definition entity (blocks its deletion).
@@ -389,7 +399,8 @@ Workspace's writer (one head; nothing is written to the document):
   rich texts with pending updates folded in, records' bodies, Block definitions); then every ancestor, whole when readable,
   else only its id and kind (as the outline's path nodes). Only `shared` scope; speaker notes (`without_notes`) are left
   out, captions stay; comments — an annotation with a `target` and a Block showing one — are left out (Q7), a sticky note
-  (an annotation without one) is content. What the caller may not read is left out and counted per canvas
+  (an annotation without one) is content. It includes its resolution, the current vote totals and the paper artwork.
+  Replies and individual ballots stay out of the print package. What the caller may not read is left out and counted per canvas
   (`content_unreadable`, `detail` = the count).
 - **Assets** (`assets/<obj_id_to_filename>.<ext>`, the extension by media type — svg, png, jpg, gif, webp, avif, bmp, pdf,
   none otherwise — since Chromium types `file://` by it; listed in `assets`): the AssetRefs' files and posters and the Blocks'
@@ -459,13 +470,14 @@ The service tells Zone users of two things through msg-center `notify.send` (`de
 `system:aiworkspace`; `store/src/notices.rs` finds them, `server/src/notices.rs` decides who is told and sends, once a minute
 over every Workspace but the copies shows and sessions run on. Standalone mode has no msg-center: nothing is sent.
 
-**Comments** are annotations with a `target` and a body (a note without one is canvas content), written by a person or an
-Agent (Commit origin `human` / `agent`). One concerns who made the target (who wrote the record, for a comment on a record;
-the Workspace owner when nobody is recorded), who commented on the same target before, and the accounts its body names as
-`@<user id>` (there is no structured mention: the text is what counts). Never its author. After notices went out, what comes
-in the next five minutes of that Workspace goes out together; level `normal`, `timely` when the user is named. How far
-comments were told is kept in the Workspace's local state (`notify.comments_seq`), so a restart or an unreachable msg-center
-loses none (older than a day: dropped), and a Workspace starts from its head when the service first sees it.
+**Discussion notices** come from human and Agent commits. A reply goes to the author of the note and the people
+who participated in that thread. A comment on a Block or record concerns its creator and earlier participants on
+that target. Free notes notify only the people named in the body. `@all` includes every Zone account that can read
+the discussion, its target and its canvas. The service skips the sender and silent votes. A new or changed
+resolution sends `aiws.comment.resolved` at level `timely` to participants, the note author and the accounts named
+in the body or resolution. Only the last resolution in the five-minute window is sent. Clearing it sends nothing.
+Notices link to the first placement and open the discussion. The service tracks `notify.comments_seq` locally,
+starts at the current head for a new workspace and drops pending notices after one day.
 
 **Reminders** are `ext.reminders` of the standard to-do and calendar tables ([schemas/standard-tables.md](schemas/standard-tables.md)),
 repeating events included (`server/src/recurrence.rs`, the Rust side of buckyos-websdk `src/aiws_rrule.ts`). A record reminds
@@ -2038,6 +2050,8 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | show-path | `validate_show_path` (step targets) | reference | a new or retargeted step points at an existing Frame or Viewport; untouched dangling steps stay |
 | show-path | `validate_show_path` (Frame rule) | schema | a Frame target is on a free-layout Surface |
 | annotation | `validate_annotation` (fields) | schema | `kind` note / highlight, body ≤ 4000, `style` object, author fixed by the backend, only the author re-anchors |
+| annotation | `check_discussion` | schema, reference | `resolution` has `text` (≤ 500 characters) or a live record `ref` or both. `poll` has 2–10 options with unique ids, text of 1–100 characters and optional record refs, plus optional `multiple` and `closed` booleans. |
+| annotation | `check_discussion` | schema, reference | A new reply may cast `vote` on an open poll. Use distinct option ids, one for single choice. The last ballot per author wins. An empty list withdraws the vote. |
 | annotation | `validate_annotation` (`target`, `anchor::check`) | reference | the target exists; range / quote anchors resolve on it (strict only outside import) |
 | wish | `validate_wish` (fields) | schema | prompt ≤ 20 000 chars, `executor` (`xllm \| agent-work-session`), `output_mode`, `output { container_id, surface_id, name, type }`, ≤ 200 inputs with unique names, size limits of `analysis` / `last_run` / `executor_config`, `knowledge` / `refinements` / `analysis` (status `ready`, program checks with a `level`) / `history` shapes (`wish.rs`); `history` written by runs only (origin `program`, internal, replay), its objects uploaded |
 | wish | `check_input` (selector shape) | schema | a wish input is `entity`, `table_view { cell_id }` or `table_query { filter?, sorts?, fields? }`; `version { mode: follow \| fixed }` |

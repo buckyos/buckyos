@@ -35,6 +35,9 @@ pub struct Place {
 pub struct Comment {
     pub seq: u64,
     pub annotation_id: String,
+    pub thread_id: String,
+    pub resolved: bool,
+    pub mentions: String,
     pub author: String,
     /// The name a guest gave.
     pub author_name: Option<String>,
@@ -82,7 +85,14 @@ impl Workspace {
     /// The Surface (and Block on it) an entity is shown at: itself, or the first Block bound to it.
     fn place_of(&self, ctx: &dyn ReadCtx, id: &str) -> WsResult<Place> {
         let mut candidates = vec![id.to_string()];
-        candidates.extend(ctx.refs_to(id)?.into_iter().filter(|r| r.kind == "bind").map(|r| r.src_entity_id));
+        let mut bound = Vec::new();
+        for edge in ctx.refs_to(id)?.into_iter().filter(|r| r.kind == "bind") {
+            if let Some(e) = ctx.entity(&edge.src_entity_id)?.filter(|e| e.alive()) {
+                bound.push((e.created_seq, e.entity_id));
+            }
+        }
+        bound.sort();
+        candidates.extend(bound.into_iter().map(|(_, id)| id));
         for block in candidates {
             if !ctx.entity(&block)?.is_some_and(|e| e.alive()) {
                 continue;
@@ -122,7 +132,7 @@ impl Workspace {
             .doc
             .prepare_cached(
                 "SELECT o.seq, o.op_json, c.principal, c.origin, c.accepted_at FROM commit_ops o JOIN commits c ON c.seq = o.seq \
-                 WHERE o.seq > ?1 AND o.op_json LIKE '%buckyos.annotation%' ORDER BY o.seq, o.op_index",
+                 WHERE o.seq > ?1 AND (o.op_json LIKE '%buckyos.annotation%' OR o.op_json LIKE '%resolution%' OR o.op_json LIKE '%@%') ORDER BY o.seq, o.op_index",
             )
             .map_err(db_err)?;
         let rows: Vec<(u64, String, String, String, String)> = st
@@ -130,53 +140,86 @@ impl Workspace {
             .and_then(|rows| rows.collect())
             .map_err(db_err)?;
         drop(st);
-        let mut participants = std::collections::BTreeSet::new();
-        if !rows.is_empty() {
-            let mut prior = self.doc.prepare_cached(
-                "SELECT DISTINCT c.principal FROM commit_ops o JOIN commits c ON c.seq=o.seq
-                 WHERE o.seq <= ?1 AND c.origin IN ('human','agent')
-                   AND json_extract(o.op_json,'$.op')='entity.create'
-                   AND json_extract(o.op_json,'$.type_id')='buckyos.annotation'
-                   AND json_extract(o.op_json,'$.payload.target.entity_id') IS NOT NULL
-                   AND trim(json_extract(o.op_json,'$.payload.body')) <> ''"
-            ).map_err(db_err)?;
-            participants = prior.query_map([told], |row| row.get::<_, String>(0))
-                .and_then(|rows| rows.collect()).map_err(db_err)?;
-        }
         let now = self.now();
         let ctx = self.ctx(&now);
         let mut out = Vec::new();
+        let mut resolved_ids = std::collections::BTreeSet::new();
+        let mut spoken_ids = std::collections::BTreeSet::new();
         for (seq, op, author, origin, at) in rows {
             let Ok(op) = serde_json::from_str::<Value>(&op) else { continue };
-            if op["op"] != json!("entity.create") || op["type_id"] != json!(TYPE_ANNOTATION) || !SPOKEN.contains(&origin.as_str()) {
+            let writes = |key: &str| op["op"] == "entity.set_keys" && op["keys"].as_array().is_some_and(|keys| keys.iter().any(|k| k["key"] == key));
+            let resolved = writes("resolution");
+            let edited = !resolved && writes("body");
+            if !(resolved || edited || (op["op"] == "entity.create" && op["type_id"] == TYPE_ANNOTATION)) || !SPOKEN.contains(&origin.as_str()) {
                 continue;
             }
             let Some(e) = op["entity_id"].as_str().map(|id| ctx.entity(id)).transpose()?.flatten() else { continue };
-            let body = e.payload.get("body").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            // a note without a target is canvas content, not a comment
-            let Some(target_id) = e.payload.get("target").and_then(|t| t["entity_id"].as_str()) else { continue };
-            if !e.alive() || e.scope != SCOPE_SHARED || body.is_empty() {
-                continue;
-            }
-            let Some(target) = ctx.entity(target_id)?.filter(|t| t.alive()) else { continue };
-            let record_id = e.payload.get("target").and_then(|t| t["selector"]["record_id"].as_str());
-            let maker = match record_id {
-                Some(r) => ctx.record(target_id, r)?.map(|r| self.writer_of(r.created_seq)).transpose()?.flatten().or_else(|| target.created_by.clone()),
-                None => target.created_by.clone(),
+            if e.type_id != TYPE_ANNOTATION || !e.alive() || e.scope != SCOPE_SHARED { continue; }
+            let text = e.payload.get("body").and_then(Value::as_str).unwrap_or("").trim();
+            let body = if resolved {
+                let Some(r) = e.payload.get("resolution") else { continue };
+                if e.key_rev("resolution") != seq || !resolved_ids.insert(e.entity_id.clone()) { continue; }
+                r["text"].as_str().unwrap_or("Resolution updated")
+            } else {
+                if edited && (e.payload.contains_key("target") || e.key_rev("body") != seq) { continue; }
+                if text.is_empty() || (!e.payload.contains_key("target") && !text.contains('@')) || !spoken_ids.insert(e.entity_id.clone()) { continue; }
+                text
             };
-            let direct = match maker { Some(m) => Some(m), None => self.owner()? };
-            let mut concerns = participants.clone();
+            let target_id = |row: &EntityRow| row.payload.get("target").and_then(|t| t["entity_id"].as_str()).map(str::to_owned);
+            let target = match target_id(&e) {
+                Some(id) => ctx.entity(&id)?.filter(|t| t.alive()),
+                None => None,
+            };
+            let reply = !resolved && target.as_ref().is_some_and(|t| t.type_id == TYPE_ANNOTATION);
+            let thread = if reply { target.as_ref().unwrap() } else { &e };
+            let anchor = thread.payload.get("target");
+            let record_id = anchor.and_then(|t| t["selector"]["record_id"].as_str());
+            let mut place = self.place_of(&ctx, &thread.entity_id)?;
+            if place.surface.is_none() {
+                if let Some(id) = target_id(thread) {
+                    place = self.place_of(&ctx, &id)?;
+                    place.record = record_id.map(str::to_string);
+                }
+            }
+            let subject = if resolved || reply { Some(thread) } else { target.as_ref() };
+            let direct = match subject {
+                None => None,
+                Some(t) if t.type_id == TYPE_ANNOTATION => t.payload.get("author").and_then(Value::as_str).map(str::to_owned).or_else(|| t.created_by.clone()),
+                Some(t) => {
+                    let writer = match record_id {
+                        Some(r) => ctx.record(&t.entity_id, r)?.map(|r| self.writer_of(r.created_seq)).transpose()?.flatten(),
+                        None => None,
+                    };
+                    writer.or_else(|| t.created_by.clone()).or(self.owner()?)
+                }
+            };
+            let mut concerns = std::collections::BTreeSet::new();
             concerns.extend(direct.iter().cloned());
+            if let Some(t) = subject {
+                for edge in ctx.refs_to(&t.entity_id)?.into_iter().filter(|r| r.kind == "anchor") {
+                    let Some(prior) = ctx.entity(&edge.src_entity_id)? else { continue };
+                    if !prior.alive() || prior.scope != SCOPE_SHARED || prior.created_seq >= seq { continue; }
+                    if !resolved && prior.payload.get("target") != e.payload.get("target") { continue; }
+                    if !prior.payload.get("body").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                        && !(resolved && prior.payload.contains_key("vote")) { continue; }
+                    if let Some(who) = self.writer_of(prior.created_seq)? { concerns.insert(who); }
+                }
+            }
             concerns.remove(&author);
-            participants.insert(author.clone());
-            let place = Place { record: record_id.map(str::to_string), ..self.place_of(&ctx, target_id)? };
+            let title = match subject {
+                Some(t) if t.type_id != TYPE_ANNOTATION => title_of(t),
+                _ => thread.payload.get("body").and_then(Value::as_str).and_then(|s| s.lines().next()).unwrap_or("Note").to_string(),
+            };
             out.push(Comment {
                 seq,
                 annotation_id: e.entity_id.clone(),
-                author_name: e.payload.get("author_name").and_then(Value::as_str).map(str::to_string),
+                thread_id: thread.entity_id.clone(),
+                resolved,
+                mentions: if resolved { format!("{text}\n{body}") } else { body.to_owned() },
+                author_name: if resolved { None } else { e.payload.get("author_name").and_then(Value::as_str).map(str::to_string) },
                 author,
-                body,
-                title: title_of(&target),
+                body: body.to_owned(),
+                title,
                 at_ms: parse_datetime_ms(&at).unwrap_or(0),
                 direct,
                 concerns: concerns.into_iter().collect(),
@@ -212,6 +255,11 @@ impl Workspace {
         for id in ids {
             let Some(e) = ctx.entity(id)?.filter(|e| e.alive()) else { continue };
             if access.can_read(&ctx, &e)? && annotation_target_readable(&ctx, &access, &e.payload)? {
+                if let Some(target) = e.payload.get("target").and_then(|t| t["entity_id"].as_str()) {
+                    if let Some(note) = ctx.entity(target)?.filter(|t| t.type_id == TYPE_ANNOTATION) {
+                        if !annotation_target_readable(&ctx, &access, &note.payload)? { continue; }
+                    }
+                }
                 out.push(id.clone());
             }
         }

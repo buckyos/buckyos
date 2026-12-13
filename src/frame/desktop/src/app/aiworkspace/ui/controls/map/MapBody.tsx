@@ -16,6 +16,7 @@
  * tiles: it lists the places by day. The day shown and whether lines are drawn are the person's (`block:<id>/view`);
  * the camera is the session's. */
 
+import { useDiscussionRecords, rememberPosition } from '../../notes/scope'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Ellipsis, Expand, Footprints, Loader2, Locate, LocateFixed, MapPin, Minus, Navigation, Plus, Route, Spline, Table2, Undo2, X } from 'lucide-react'
 import { instantiate, type ProjectedNode } from '@controls/projection'
@@ -172,6 +173,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     const stops = new Set(visibleRoutes.flatMap((r) => r.segments.map((s) => s.to)))
     return places.filter((p) => placing.get(p.key)?.group === filter || stops.has(p))
   }, [filter, places, placing, visibleRoutes])
+  useDiscussionRecords(containerId, () => shownPlaces.map((p) => [p.sourceId, p.id]))
   const shownLocated = useMemo(() => shownPlaces.filter((p) => located(p)), [shownPlaces])
   const unlocated = useMemo(() => shownPlaces.filter((p) => !located(p)), [shownPlaces])
 
@@ -239,6 +241,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       setDeviceLocation('pending')
       geo.getCurrentPosition(({ coords }) => {
         const point = { lat: coords.latitude, lon: coords.longitude }
+        rememberPosition(store, point)
         setDeviceLocation(point)
         cameraActions.current.moveTo({ ...point, zoom: Math.max(camRef.current.zoom, 15) })
         if (sharing.canShare) setPopover({ kind: 'shareLocation', point, anchor })

@@ -144,6 +144,16 @@ pub fn annotation_target_readable(ctx: &dyn ReadCtx, access: &Access, payload: &
 fn read_row(ctx: &dyn ReadCtx, access: &Access, mut e: EntityRow, selector: Option<&Value>) -> WsResult<Value> {
     let entity_id = &e.entity_id;
     let mut out = envelope(ctx, access, &e)?;
+    if e.type_id == TYPE_ANNOTATION {
+        out["created_seq"] = json!(e.created_seq);
+        out["created_at"] = json!(ctx.commit_info(e.created_seq)?.map(|(_, at)| at));
+        if e.payload.contains_key("resolution") {
+            if let Some((by, at)) = ctx.commit_info(e.key_rev("resolution"))? {
+                out["resolution_by"] = json!(by);
+                out["resolution_at"] = json!(at);
+            }
+        }
+    }
     let show_anchor = e.type_id == TYPE_ANNOTATION && annotation_target_readable(ctx, access, &e.payload)?;
     if e.type_id == TYPE_ANNOTATION && !show_anchor {
         e.payload.remove("context");

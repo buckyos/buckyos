@@ -1685,6 +1685,78 @@ pub fn dir_payload_from_dir_object(v: &Value, dirs: &BTreeMap<String, String>) -
 
 // ---- Annotation ----
 
+fn check_note_ref(p: &Planner, v: &Value, old: Option<&Value>) -> WsResult<()> {
+    let table = v.get("entity_id").and_then(Value::as_str).filter(|id| is_valid_id(id)).ok_or_else(|| bad("note ref needs a table"))?;
+    let record = crate::value::normalize_record_reference(table, v).map_err(bad)?;
+    if old != Some(v) && !p.env.import {
+        p.check_ref_target(v, Some(&[TYPE_TABLE]))?;
+        if !p.ov.record(table, &record)?.is_some_and(|r| r.alive()) {
+            return Err(WsError::new(Code::ReferenceBroken, "note record not found"));
+        }
+    }
+    Ok(())
+}
+
+fn check_discussion(p: &Planner, e: &EntityRow, before: Option<&EntityRow>) -> WsResult<()> {
+    let old = |key: &str| before.and_then(|b| b.payload.get(key));
+    if let Some(r) = e.payload.get("resolution") {
+        let obj = r.as_object().ok_or_else(|| bad("resolution must be an object"))?;
+        check_keys(obj, &["text", "ref"], "resolution")?;
+        opt_text(obj, "text", 500)?;
+        if let Some(v) = obj.get("ref") {
+            check_note_ref(p, v, old("resolution").and_then(|r| r.get("ref")))?;
+        } else if r["text"].as_str().unwrap_or("").trim().is_empty() {
+            return Err(bad("resolution requires text or ref"));
+        }
+    }
+    if let Some(poll) = e.payload.get("poll") {
+        let obj = poll.as_object().ok_or_else(|| bad("poll must be an object"))?;
+        check_keys(obj, &["options", "multiple", "closed"], "poll")?;
+        if ["multiple", "closed"].iter().any(|k| obj.get(*k).is_some_and(|v| !v.is_boolean())) {
+            return Err(bad("multiple and closed must be booleans"));
+        }
+        let options = poll["options"].as_array().filter(|v| (2..=10).contains(&v.len())).ok_or_else(|| bad("poll needs 2 to 10 options"))?;
+        let mut seen = BTreeSet::new();
+        for o in options {
+            let item = o.as_object().ok_or_else(|| bad("poll option must be an object"))?;
+            check_keys(item, &["id", "text", "ref"], "poll option")?;
+            if !o["id"].as_str().is_some_and(|id| is_valid_id(id) && seen.insert(id)) {
+                return Err(bad("poll option ids must be valid and unique"));
+            }
+            opt_text(item, "text", 100)?;
+            if o["text"].as_str().unwrap_or("").trim().is_empty() {
+                return Err(bad("poll option requires text"));
+            }
+            if let Some(v) = item.get("ref") {
+                let prior = old("poll").and_then(|p| p["options"].as_array())
+                    .and_then(|opts| opts.iter().find(|x| x["id"] == o["id"])).and_then(|x| x.get("ref"));
+                check_note_ref(p, v, prior)?;
+            }
+        }
+    }
+    if before.is_some() {
+        if old("vote") != e.payload.get("vote") || (old("vote").is_some() && old("target") != e.payload.get("target")) {
+            return Err(bad("a vote and its target are immutable"));
+        }
+    } else if let Some(vote) = e.payload.get("vote") {
+        let ids = vote.as_array().ok_or_else(|| bad("vote must be a list"))?;
+        let target = e.payload.get("target").filter(|t| t.get("selector").is_none()).and_then(|t| t["entity_id"].as_str())
+            .ok_or_else(|| bad("vote needs a poll target"))?;
+        let parent = p.check_ref_target(&json!({"entity_id":target}), Some(&[TYPE_ANNOTATION]))?.ok_or_else(|| bad("poll missing"))?;
+        let poll = parent.payload.get("poll").ok_or_else(|| bad("vote needs a poll"))?;
+        if poll["closed"] == true || (poll["multiple"] != true && ids.len() > 1) {
+            return Err(bad("poll closed or too many choices"));
+        }
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            if !id.as_str().is_some_and(|s| seen.insert(s)) || !poll["options"].as_array().is_some_and(|opts| opts.iter().any(|o| o["id"] == *id)) {
+                return Err(bad("invalid or duplicate vote choice"));
+            }
+        }
+    }
+    Ok(())
+}
+
 const ANCHOR_KEYS: &[&str] = &["target", "range", "context"];
 
 /// Validator class: schema (kind, body, style, author rules); reference for the target and its anchor.
@@ -1694,7 +1766,11 @@ fn validate_annotation(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
     // replay keeps what a newer backend accepted
     let strict = !p.env.import;
     if strict {
-        check_keys(&e.payload, &["target", "range", "context", "kind", "body", "style", "author", "author_name"], "annotation")?;
+        check_keys(&e.payload, &["target", "range", "context", "kind", "body", "style", "author", "author_name", "resolution", "poll", "vote"], "annotation")?;
+        if before.is_some() && changed.is_some_and(|keys| keys.iter().any(|k| k == "vote")) {
+            return Err(bad("vote can only be set on creation"));
+        }
+        check_discussion(p, e, before)?;
     }
     let anchor_changed = match before {
         None => true,
@@ -3367,6 +3443,14 @@ pub fn entity_refs(e: &EntityRow) -> WsResult<BTreeSet<RefEdge>> {
         TYPE_ANNOTATION => {
             if let Some(t) = e.payload.get("target") {
                 out.insert(ref_edge(&e.entity_id, "", "anchor", t));
+            }
+            if let Some(v) = e.payload.get("resolution").and_then(|r| r.get("ref")) {
+                out.insert(ref_edge(&e.entity_id, "resolution", "value_link", v));
+            }
+            for option in e.payload.get("poll").and_then(|p| p["options"].as_array()).into_iter().flatten() {
+                if let Some(v) = option.get("ref") {
+                    out.insert(ref_edge(&e.entity_id, &format!("poll:{}", option["id"]), "value_link", v));
+                }
             }
         }
         // presentation references never block deletion: a gone target leaves a dangling step (third phase §6.2)

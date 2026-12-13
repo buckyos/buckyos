@@ -4,9 +4,10 @@
  * (树形表格 TODO H4) are one under the other, each indented by its level behind a fold arrow; on a phone the whole
  * tree moves left for the deepest card on screen, and a long press opens the row's menu. */
 
+import { RecordNotes } from '../notes/Targets'
 import { useEffect, useState, type CSSProperties, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ChevronRight, MessageSquare } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import type { FieldDef, QueryRow } from '../../api/types'
 import { useAiwsText } from '../../useAiwsText'
 import { asFormula, formulaResult } from '../formula'
@@ -27,6 +28,7 @@ const LINE_HEIGHT = 24
 const PADDING = 22
 
 export interface TableCardsProps {
+  sourceId: string
   tableId: string
   fields: FieldDef[]
   columns: Column[]
@@ -93,7 +95,7 @@ export function TableCards(props: TableCardsProps) {
   )
 }
 
-function Card({ row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
+function Card({ sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
   const { t } = useAiwsText()
   const selected = Boolean(selection?.has(row.record_id))
   const place = tree ? row.tree : undefined
@@ -118,7 +120,6 @@ function Card({ row, lines, style, fields, titleField, selection, onToggle, onSt
           ) : <span className="aiws-tree-fold" aria-hidden="true" />)}
           {selection && <span className="aiws-table-card-check" aria-hidden="true" data-checked={selected ? 'true' : 'false'} />}
           <span className={title ? '' : 'aiws-muted'}>{title || t('aiworkspace.table.record.untitled')}</span>
-          {annotatedRecords.has(row.record_id) && <MessageSquare size={13} className="aiws-table-card-note" aria-label={t('aiworkspace.table.record.hasComments')} />}
         </span>
         {lines.map(({ field }) => {
           const value = row.values[field.field_id]
@@ -132,6 +133,7 @@ function Card({ row, lines, style, fields, titleField, selection, onToggle, onSt
             </span>
           )
         })}
+        {annotatedRecords.has(row.record_id) && <RecordNotes table={sourceId} record={row.record_id} mode="card" />}
       </div>
     </div>
   )

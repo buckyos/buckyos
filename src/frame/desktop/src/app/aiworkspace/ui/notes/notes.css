@@ -1,0 +1,84 @@
+.aiws-root .aiws-paper {
+  position: relative; isolation: isolate; display: flex; flex-direction: column;
+  width: 100%; box-sizing: border-box; min-height: 0; padding: 10px 14px;
+  font-size: 14px; line-height: 1.38; gap: 6px; overflow: visible;
+  box-shadow: 0 2px 4px #32251220, 0 6px 16px #3225120d;
+  print-color-adjust: exact; -webkit-print-color-adjust: exact;
+}
+.aiws-root .aiws-paper.is-fixed { height: 100%; padding: 9px 11px; gap: 4px }
+.aiws-root .aiws-paper.is-fixed[data-look="magnet"] { border: 3px solid #0002; box-shadow: inset 0 2px #fff9, 1px 4px #16342f60, 1px 6px 10px #1233 }
+.aiws-root .aiws-paper.is-fixed[data-look="bubble"] { background-clip: padding-box; border-radius: 18px; box-shadow: none; background: transparent !important }
+.aiws-paper[data-look="bubble"].is-fixed::before { content: ""; z-index: -2; position: absolute; inset: 2px 2px 18px; border-radius: 18px; background: var(--note-bg) }
+.aiws-paper[data-look="bubble"].is-fixed::after { content: ""; z-index: -2; position: absolute; left: 34px; bottom: 2px; width: 26px; height: 16px; background: var(--note-bg); clip-path: polygon(0 100%, 20% 0, 100% 0) }
+.aiws-note-fix { position: absolute; left: 50%; top: -10px; transform: translateX(-50%) rotate(12deg); filter: drop-shadow(0 2px 1px #24190d33); pointer-events: none }
+.aiws-note-fix.is-tape { top: -8px; width: 42%; height: 22px; background: repeating-linear-gradient(65deg,#efc673ab 0 5px,#f9dba6b0 5px 10px); transform: translateX(-50%) rotate(-4deg); clip-path: polygon(0 0,100% 0,98% 25%,100% 50%,98% 75%,100% 100%,0 100%,2% 75%,0 50%,2% 25%) }
+.aiws-note-surface, .aiws-note-art { position: absolute; pointer-events: none; background: center / contain no-repeat; z-index: -1 }
+.aiws-note-surface { inset: 0; border-style: solid; border-width: 0 }
+.aiws-paper-main { display: flex; flex: 1; flex-direction: column; gap: 5px; overflow: hidden; min-height: 0 }
+.aiws-note-head, .aiws-note-sig, .aiws-participants, .aiws-note-row, .aiws-note-actions { display: flex; align-items: center; gap: 6px; min-width: 0 }
+.aiws-note-row, .aiws-note-head { justify-content: space-between }
+.aiws-note-head { flex: none; font-size: 12px }
+.aiws-note-sig { display: inline-flex; max-width: 100%; font-size: 12px; vertical-align: middle }
+.aiws-note-sig time { opacity: .8; white-space: nowrap }
+.aiws-note-sig > span:last-of-type:not(.aiws-participants), .aiws-note-head button, .aiws-note-results span, .aiws-record-notes > span:first-child:not(.aiws-participants) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.aiws-participants { gap: 0; flex-shrink: 0; font-variant-numeric: tabular-nums }
+.aiws-note-face { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; font-size: 11px; font-weight: 600; color: #fff; background: hsl(var(--aiws-avatar-hue) 39% 37%); box-shadow: 0 0 0 1px #fff; overflow: hidden }
+.aiws-note-face + .aiws-note-face { margin-inline-start: -5px }
+.aiws-message-count { margin-inline-start: 5px }
+.aiws-root .aiws-paper .aiws-note-body { min-height: 1.25em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden }
+.aiws-root .aiws-paper.is-fixed .aiws-note-body { flex: 1 1 auto; -webkit-line-clamp: unset; mask-image: linear-gradient(black 85%, transparent); padding-bottom: 4px }
+.aiws-root button.aiws-note-more, .aiws-root .aiws-paper button.aiws-link { background: transparent; color: inherit; padding: 0; border: 0; font: inherit; min-height: 0; pointer-events: auto }
+.aiws-root button.aiws-note-more { display: flex; justify-content: space-between; align-items: center; font-size: 12px; min-height: 22px; flex: none; border-top: 1px solid #24190d1c; border-radius: 0; padding-top: 4px }
+.aiws-root button.aiws-note-more:hover { text-decoration: underline }
+.aiws-note-result { border-inline-start: 3px solid var(--note-accent, var(--cp-accent)); padding-inline-start: 7px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; overflow-wrap: anywhere; font-size: 13px }
+.aiws-note-result small { width: 100%; opacity: .75 }
+.aiws-paper .aiws-note-result { flex: none; flex-wrap: nowrap; font-size: 12px }
+.aiws-paper .aiws-note-result strong { flex: none }
+.aiws-paper .aiws-note-result > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.aiws-root .aiws-navigate { display: inline-flex; flex: none; color: inherit; font-weight: bold; padding: 3px 6px; border: 1px solid var(--note-accent, currentColor); border-radius: 12px; pointer-events: auto }
+.aiws-note-results { flex: none; display: grid; gap: 2px; font-size: 11px }
+.aiws-note-results > div { position: relative; display: flex; justify-content: space-between; gap: 4px; background: #00000008; padding-inline: 4px }
+.aiws-note-results i { position: absolute; inset: 0 auto 0 0; background: var(--note-accent); opacity: .16 }
+.aiws-root .aiws-frame-block:has(> .aiws-attached) { overflow: visible }
+.aiws-attached { width: 184px; height: 134px; pointer-events: auto; position: absolute; z-index: 4; cursor: pointer }
+.aiws-attached > div { position: absolute; width: 100%; height: 100% }
+.aiws-root .aiws-attached .aiws-paper { font-size: 12px }
+.aiws-root .aiws-attached .aiws-paper .aiws-note-body { -webkit-line-clamp: 3 }
+.aiws-root .aiws-attached > button, .aiws-root .aiws-record-notes { display: flex; align-items: center; gap: 6px; border-radius: 14px; padding: 3px 7px; background: #fff2cc; color: #392f16; font-size: 12px; border: none; white-space: nowrap }
+.aiws-attached > button { position: absolute; right: 0; bottom: 0; box-shadow: 0 2px 6px #0002 }
+.aiws-attached.is-compact { width: auto; height: auto; right: 4px; top: 24px }
+.aiws-root .aiws-record-notes.is-row { position: sticky; right: 0; align-self: center; margin-inline-start: auto; flex-shrink: 0; z-index: 1 }
+.aiws-root .aiws-record-notes.is-card { max-width: 100%; justify-content: space-between; margin-top: 5px }
+.aiws-root .aiws-note-start { position: absolute; z-index: 9; right: 18px; bottom: 54px; width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 24px; line-height: 1; background: var(--cp-accent); color: white; box-shadow: 0 3px 10px #0003 }
+.aiws-side-body:has(.aiws-discussion) { overflow: hidden; padding-bottom: 6px }
+.aiws-discussion, .aiws-note-fields { display: flex; flex-direction: column; gap: 9px; min-width: 0; overflow-wrap: anywhere }
+.aiws-discussion { height: 100%; min-height: 0 }
+.aiws-thread-scroll, .aiws-thread-list, .aiws-ballot { overflow-y: auto; min-height: 0; scrollbar-width: thin; overscroll-behavior: contain }
+.aiws-thread-list { display: grid; gap: 4px; max-height: 36%; flex-shrink: 0 }
+.aiws-thread-scroll { flex: 1; padding: 4px }
+.aiws-thread-scroll article { margin-top: 12px; padding: 10px 0 2px; border-top: 1px solid #85858540 }
+.aiws-thread-scroll article small { margin-inline-start: 5px }
+.aiws-thread-scroll .aiws-note-body { margin-block: 6px 10px; line-height: 1.55 }
+.aiws-note-actions { flex-wrap: wrap; margin-block: 10px }
+.aiws-note-fields input:not([type=checkbox]), .aiws-note-fields textarea, .aiws-note-fields select, .aiws-discussion textarea { min-width: 0; width: 100%; box-sizing: border-box }
+.aiws-note-fields textarea { resize: vertical; font: inherit }
+.aiws-note-picker .aiws-record-picker { max-height: 210px; overflow-y: auto }
+.aiws-note-looks { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; padding-block: 8px }
+.aiws-root .aiws-note-looks button { display: grid; place-items: center; gap: 3px; font-size: 12px }
+.aiws-note-looks button[aria-pressed=true] { outline: 2px solid var(--cp-accent) }
+.aiws-note-looks button > span { position: relative; height: 72px; width: 96px }
+.aiws-root .aiws-note-looks .aiws-paper { width: 240px; height: 174px; transform: scale(.4); transform-origin: 0 0; align-items: center; justify-content: center; font: 50px Georgia }
+.aiws-ballot { border-top: 1px solid #85858540 }
+.aiws-ballot label { display: flex; align-items: center; min-height: 40px; gap: 6px; font-size: 13px }
+.aiws-ballot label > span:first-of-type { flex: 1 }
+.aiws-ballot input { width: 18px; height: 18px; flex-shrink: 0 }
+.aiws-reply { flex: none; position: relative; padding: 5px 0 }
+.aiws-note-mentions { display: flex; flex-wrap: wrap; gap: 3px }
+.aiws-reply .aiws-note-mentions { position: absolute; bottom: 100%; z-index: 1 }
+.aiws-workspace[data-phone=true] .aiws-side[data-tab=annotations] { inset: auto 0 var(--aiws-visible-bottom, 0px); width: 100%; max-width: none; height: min(82dvh, calc(100% - var(--aiws-visible-bottom, 0px))); border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom) }
+.aiws-workspace[data-phone=true] .aiws-ballot label { min-height: 46px }
+.aiws-workspace[data-phone=true] .aiws-note-fields textarea { font-size: 16px }
+@media print {
+  .aiws-root .aiws-paper { box-shadow: none; break-inside: avoid }
+  .aiws-root .aiws-paper .aiws-note-body { -webkit-line-clamp: unset; mask-image: none }
+}

@@ -426,6 +426,14 @@ fn the_cover_travels_with_packages_and_templates() {
         let mut ws = handle.lock().unwrap();
         let picture = ws.stage_asset(&alice(), &png("travels")).unwrap()["object_id"].as_str().unwrap().to_string();
         assert_eq!(set_cover(&mut ws, &alice(), json!({ "object_id": picture }))["status"], "accepted");
+        let art = ws.stage_asset(&alice(), &png("note")).unwrap()["object_id"].clone();
+        let r = commit(&mut ws, &alice(), json!([
+            { "op": "entity.create", "entity_id": "postcard", "parent_id": "data", "order_key": "x", "type_id": "buckyos.asset-ref", "payload": { "object_id": art } },
+            { "op": "entity.set_props", "entity_id": "root", "key": "config", "props": { "theme": { "styles": {
+                "airmail": { "for": "note", "title": "航空", "background": "#fffaf0", "color": "#29200f", "background_image": { "asset": "postcard" }, "inset": [16,16,16,16] }
+            } } } }
+        ]));
+        assert_eq!(r["status"], "accepted", "{r}");
         picture
     };
     let carried = |env: &Env, id: &str| -> Value {
@@ -458,5 +466,12 @@ fn the_cover_travels_with_packages_and_templates() {
     let tf = aiworkspace_store::template::parse_template(&item, files).unwrap();
     let fourth = common::env();
     let id = fourth.svc.create_from_template(&alice(), None, &tf, &Default::default(), None, &serde_json::json!({ "pkg_id": "kit", "template_id": "t", "version": "1.0.0" })).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let handle = fourth.svc.workspace(&id).unwrap();
+    {
+        let ws = handle.lock().unwrap();
+        assert_eq!(ws.settings().unwrap().0["theme"]["styles"]["airmail"]["background_image"]["asset"], "postcard");
+        let asset = ws.read(&alice(), "postcard", None).unwrap();
+        assert!(ws.can_read_asset(&alice(), asset["content"]["payload"]["object_id"].as_str().unwrap()).unwrap());
+    }
     assert_eq!(carried(&fourth, &id), json!({ "workspace_id": id, "object_id": picture, "media_type": "image/png" }));
 }

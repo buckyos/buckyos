@@ -480,6 +480,13 @@ impl Workspace {
                 }
             }
             tx.execute(
+                "INSERT INTO replica.workspace_meta(key,value)
+                 SELECT 'note_commit:' || seq, json_array(principal,accepted_at) FROM main.commits WHERE seq IN (
+                    SELECT created_seq FROM replica.entities WHERE type_id='buckyos.annotation'
+                    UNION SELECT json_extract(key_revs_json,'$.resolution') FROM replica.entities WHERE type_id='buckyos.annotation'
+                 )", [],
+            ).map_err(db_err)?;
+            tx.execute(
                 "INSERT INTO replica.tree_edges SELECT * FROM main.tree_edges WHERE child_id IN (SELECT entity_id FROM replica.entities) \
                  AND parent_id IN (SELECT entity_id FROM replica.entities)",
                 [],

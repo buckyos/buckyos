@@ -108,6 +108,7 @@ fn dir_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> W
 /// reference or person field, an option's colour or icon, a table view shown flat?
 fn uses_format_1_2(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
     Ok(match e.type_id.as_str() {
+        TYPE_ANNOTATION => ["resolution", "poll", "vote"].iter().any(|key| e.payload.contains_key(*key)),
         TYPE_CELL => e.payload.contains_key(crate::tree::TREE_KEY),
         TYPE_TABLE => {
             e.payload.contains_key(crate::tree::TREE_KEY)

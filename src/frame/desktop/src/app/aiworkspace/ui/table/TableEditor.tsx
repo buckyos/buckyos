@@ -10,6 +10,7 @@
  * arrows, what is folded being each person's own; its edits are in `TableTree`. A table with a base date
  * (待办与日历 TODO R4) shows and edits its dates as days counted from it. */
 
+import { useDiscussionRecords } from '../notes/scope'
 import { createPortal } from 'react-dom'
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease, LayoutGrid, ListChecks, ListFilter, ListTree, Lock, MoreHorizontal, Plus, Rows3, X } from 'lucide-react'
@@ -146,6 +147,7 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
   const rows = useSyncExternalStore(pager.subscribe, pager.snapshot)
   const limited = rowLimit !== null && rows.matched > rowLimit
   const shown = limited && !rows.tree ? { ...rows, rows: rows.rows.slice(0, rowLimit), total: rowLimit, done: rows.done || rows.rows.length >= rowLimit } : rows
+  useDiscussionRecords(cellId, () => sourceMode ? [] : shown.rows.flatMap((row): [string, string][] => row ? [[sourceId, row.record_id]] : []))
 
   // ---- what is folded: each person's own (a Block: `block:<id>/view`; without one: this person's preference of the table)
   const foldKey = sourceMode ? prefKey : viewKey(cellId)
@@ -789,7 +791,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           {!brokenFilter && <button type="button" onClick={() => pager.refresh()}>{t('aiworkspace.common.retry')}</button>}
         </div>
       ) : layout === 'cards' ? (
-        <TableCards tableId={tableId} fields={fields} columns={columns} titleField={titleField} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
+        <TableCards sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={titleField} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
           selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
           phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu ?? undefined} />
       ) : (

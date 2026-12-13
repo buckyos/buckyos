@@ -68,7 +68,7 @@ export interface RenderContext {
   pointerType: 'mouse' | 'touch'
   /** Start an annotation (null without the `comment` capability); show the annotations targeting an entity. */
   annotate: ((anchor: CapturedAnchor) => void) | null
-  showAnnotations: (targetId: string) => void
+  showAnnotations: (targetId: string, record?: string, tool?: string) => void
   /** One file from the system file picker (the Zone, or this device), as for `<input accept>`; null when cancelled. */
   pickFile: (accept?: string) => Promise<File | null>
 }
@@ -237,6 +237,7 @@ export interface BlockDefinition {
   /** The outline the hover state follows and connector ends meet (连接线实现方案 §4.3); a function reads the
    * Cell's payload only, so the canvas can resolve a target that is not mounted. */
   shape?: Shape | ((payload: CellPayload) => Shape)
+  noteSpot?: { right: number; top: number } | ((payload: CellPayload) => { right: number; top: number })
   /** The anchors line ends attach to (连接线实现方案 §4.3); without it, the outline's 16 compass anchors. Ids must
    * stay stable: a line stores the id. A function reads the Cell's payload only, like `shape`. */
   anchors?: readonly AnchorDef[] | ((payload: CellPayload) => readonly AnchorDef[])
@@ -343,7 +344,7 @@ export class BlockRegistry {
   get(type: string, version?: number): BlockDefinition | undefined {
     const versions = this.defs.get(type)
     if (!versions) return undefined
-    if (version !== undefined) return versions.get(version)
+    if (version !== undefined) return versions.get(type === 'note' && version === 1 ? 2 : version)
     let best: BlockDefinition | undefined
     for (const def of versions.values()) if (!best || def.version > best.version) best = def
     return best
@@ -365,7 +366,7 @@ export class BlockRegistry {
     const versions = this.defs.get(payload.view.type)
     if (!versions) return { ok: false, reason: 'unknown_renderer', detail: aiwsT('aiworkspace.blocks.resolve.unknownRenderer', { type: payload.view.type }) }
     const wanted = payload.view.version ?? 1
-    let definition = versions.get(wanted)
+    let definition = this.get(payload.view.type, wanted)
     if (!definition) {
       const latest = this.get(payload.view.type)
       const text = aiwsText()

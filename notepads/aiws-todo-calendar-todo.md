@@ -352,3 +352,96 @@ owner 12-12 定的核心：
 - c. 全部写在选项上，包括标题怎样处理：所有控件都一样，但“删除线”这种设置放在 select 选项上，对别的字段没有意义。
 
 答复：按建议
+
+## 10. 实施记录（12-12）
+
+**R1–R5、T1–T4、C1–C3 都实施了，T3 里有两小项没做（见“没做的”）。** owner 已提交：buckyos `b3ec84923`、websdk `1cb9e5f`。提交之后我又改了两处，还没提交（见本节末尾）；本节也还没提交。没部署，没在真实 Zone 上跑过。websdk 要先推。
+
+**做了的：**
+
+- **内核（R1–R3、R5，T1–T3 和 C3 的准入）：**
+  - 新文件 `core/src/reldate.rs`：`D<n>`、`D<n>T<HH:MM>[Z|±HH:MM]` 的解析、计算、比较，`payload.base_date` 的两种写法，`BASE_DATE_IN_USE`。测试数据 `A/fixtures/vectors/reldate.json`，websdk 用同一份。
+  - `store/src/zones.rs`（新）：按 IANA 时区把钟点换成时刻。
+  - `sqlview.rs` / `store/src/sql.rs`：日期列给算出来的值，另有一列 `"<字段>@rel"`；条件的右值可以是相对值；`doc.query` 收 `tz`。
+  - `doc.read` 读表时给 `content.base`：调用者读得到的基准日；读不到时 `date` 是 `null`。
+  - `value.rs`：人员字段 `person`（`multiple`，最多 64 人）；选项的 `color`、`icon`。
+  - `standard.rs`：`todo@1` 的可选字段 `parent`、`assignee`，保留选项 `skipped`；日历事件起止要么都相对、要么都具体，重复事件的起点必须具体。
+  - 提醒（`server/src/notices.rs`、`store/src/notices.rs`）：先找 `assignee` 字段，再找 `ext.assignee`；相对的截止日和事件按算出来的时刻提醒，基准日未知时不提醒；`skipped` 不提醒。
+  - 表的正文文本把相对值写成 `D-3 (2027-03-21)`（`body.rs`）；许愿格的表格输入多一行 `Base date (<名字>): …`。
+- **控件契约（`A/controls/`）：** 待办契约 2、日历契约 3。投影模板读 `item.status_icon`、`item.status_color`、`item.title_style`，加了 `person` 节点；日历的三个模板加了 `rel` 小标。`A/aiws/controls.json` 和 `A/aiws/contracts/*.json` 由 `build_catalog.ts` 生成。
+- **websdk 和 CLI：**
+  - `src/aiws_reldate.ts`（算相对值只此一份，Desktop 和 CLI 共用）、`aiws_schedule.ts`（`todoItem` 的 `closed`、状态外观、`calendarOccurrences` 认相对值）、`aiws_write.ts`（`tableBaseDate`，人员、记录引用的写法）。
+  - CLI：`buckyos aiws table base-date`、`table field-add --type person --multiple`、`--type object_ref --record-of <表|.>`；`--values` 收宽松写法。
+- **Desktop 公共部分：**
+  - `ui/reldates.ts`（显示 `D-3 · 3月21日`，窄处只显示一个）、`ui/RelDateEditor.tsx`（“具体日期 | 相对<基准日名字>”、加减按钮、钟点、旁边的说明、“固定为…”“改成相对…”、就地设置基准日）、`ui/baseDate.ts`（按基准日存放的位置写它）。
+  - `ui/people.tsx`（头像叠放、成员选择器）、`ui/statusLook.tsx`（状态的图标、颜色、标题样式）。
+  - label 格式 `relative_day`（`ui/blocks/labelBlock.tsx`）。
+- **Desktop 表格（R4）：** 格子、卡片、表单、筛选条件、打印、复制都按基准日显示相对值；格子里可以直接打 `-3`、`D-3`、`D0 9:15`，也可以打一个完整的日期。表格菜单里有基准日面板：声明、起名、时区、设置、清空、去掉；去掉时把所有相对值换成具体值，同一次 Commit，基准日未知时不能去掉（`ui/table/TableSetup.tsx`）。
+- **Desktop 待办（T1–T4）：** `ui/controls/todo/` 的 `model.ts`、`TodoBody.tsx`、`TodoDetail.tsx`、`StatusSettings.tsx`（新）、`todo.css`（新）、`definition.tsx`。
+  - T1：列表是缩进的树，折叠是本人的；Tab / Shift+Tab、拖动、菜单（缩进、取消缩进、加子任务、移到…）改层级；看板上子任务是自己的卡片，带父任务标题；详情顶上是父任务的路径，下面是子任务；删除时写明几项，可以只删这一项；快速添加里粘贴带缩进的列表，一次 Commit 建好（最多 500 行）；老表第一次加子任务时，同一次 Commit 加上 `parent` 字段和树的声明，没有 `structure` 的人看到原因。
+  - T2：控件菜单里的“状态设置”可以加、改名、排序、删除状态，改图标（内置的或工作区里的图片）、颜色和标题样式（`config.status_style`）；没有 `structure` 时只读并写明原因。点状态标签或长按图标列出全部状态，手机上是底部面板。表里有 `skipped` 时才有“标为不适用”。看板列头用状态的图标和颜色。
+  - T3：行右侧、卡片、详情里显示负责人的头像（3 个，再多显示“+N”）；鼠标移到没分配的行上，出现虚线的“分配”；第一次分配时给老表加 `assignee` 字段。视图菜单里有“只看我的”。
+  - T4 / R4：截止日显示成 `D-3 · 3月21日`；详情里用相对日期编辑器；过期的颜色按算出来的日期，基准日未知的不算过期。
+- **Desktop 日历（C1–C3）：** `ui/controls/calendar/` 的 `CalendarBody.tsx`、`model.ts`、`EventForm.tsx`、`EventDetail.tsx`、`PendingList.tsx`（新）、`calendar.css`（新）、`definition.tsx`。
+  - C1：基准日已知时放在算出来的那天，标题前有 `D-3`。基准日未知时，议程视图顶上有“<基准日名字>未定”一段；日、周、月视图顶上有一行“还有 N 项等日期确定”，点开是同一份列表，可以就地设置基准日。列表按基准日分组，组内按天、全天在前、钟点、记录 ID 排。
+  - C2：把待办拖到另一天改 `due`，相对的仍是相对的。没有 `update` 权时拖不动，在按下的地方说明原因。
+  - C3：事件表单在表有基准日时多一个切换（具体日期 | 相对<名字>），对整个事件生效；相对模式下重复规则不可用。拖动、拉长相对事件后仍是相对的。
+  - 日历上的待办按状态外观画，带负责人头像；子任务标题前带父任务名，窄的地方省略。
+- **文档、手册：** `A/schemas/standard-tables.md`（“Relative dates”一节、`skipped`、选项外观、`parent` / `assignee`）、`A/README.md`、`doc/zh_CN/aiworkspace.md`、`doc/zh_CN/aiws-for-code-agents.md`、手册 `aiworkspace_template_dev/references/content.md`、`aiworkspace_run/references/stages.md`。
+
+**没做的：**
+
+- T3“按负责人分组”没做。“我负责的”是界面上按当前成员筛的；内核条件里的 `$viewer`（基础 TODO B2）没有实现。
+- T3“头像用成员的照片”：现在仍是首字母加色相，按成员取照片归基础 TODO B6。
+
+**和 TODO 不一样的地方，以及我替 owner 定的：**
+
+1. 待办的写入一张表一次一个：每次写入等上一次的结果，再按那之后的记录来算。不这样做的话，连按两次 Tab，第二次会被当成冲突拒绝；老表里连着加两个子任务，会两次去加 `parent` 字段。代价是连着的快速添加一个接一个发出，不是一起发。详情里各字段自己的保存不在这个队列里。
+2. 数据控件公用的记录集（`ui/controls/data/records.ts`、`write.ts`，待办、日历、地图都用）改了两处行为：
+   - 本地暂存的改动，在读到“不早于那次 Commit”的记录以后就丢掉。原来要等值一致或者过 15 秒，所以刚做的改动马上撤销时，界面还显示旧的。
+   - Commit 被接受后，它改到的格子在本地直接记成新版本。原来要等刷新到了，紧接着的第二次写才不会被拒绝。
+3. 撤销（提交之后改的）：按撤销时，如果本会话有改动还在发往服务的路上，先等它的结果，再撤销。原来这时撤销的是再上一步。见本节末尾。
+4. 状态的标题样式只对设置它的那个待办控件生效（Q9）。日历用默认外观：结束的划掉、变淡，不读某个待办控件的 `status_style`。
+5. 事件表单里相对 / 具体是整个事件一个切换，不是起止各一个：内核要求两头写法一致。
+6. 日、周、月视图顶上的那一行，只有一个基准日在等时才写它的名字并带“设置”；有几个时只写数量，各组的“设置”在列表里。
+7. 删除状态：正在用的状态只在原处提示，不删；`done` 不能删。
+8. 待办里双击标题仍是改名；详情从菜单打开，手机上点一下打开。
+9. 去掉表的基准日时，相对的时刻按操作者自己看到的换算；表没写时区时，用的是操作者的时区。
+10. 基准日写在表上时，设置和清空都要这张表的 `structure`（R2 的规定）；没有时按钮置灰并写明原因。
+11. 相对日期编辑器的数字框不再要求数字键盘：iPhone 的数字键盘没有负号，打不出 `-3`。
+12. 日历里编辑、删除和“显示哪些表”这几处原有的角落提示没有动。
+13. 新依赖：`aiworkspace-store` 加了 `chrono` 和 `chrono-tz = "0.10"`。`chrono-tz` 本来就是 server crate 的依赖。
+14. 投影模板的 `person` 节点只给官方控件用；组合式扩展的模板校验仍只认 `label | shape | asset`。
+15. 新加了两个 i18n 分区 `reldate`、`people`。Playwright 配置认环境变量 `AIWS_E2E_TAG`，几个会话同时跑 e2e 时各用各的输出目录。
+
+**已知的限制：**
+
+- 默认 150 px 的列宽放不下带年份的“D-3 · 2027年3月21日”，要自己拉宽。
+- 同一批格子连续撤销两次，第二次会被内核以 `REVISION_CONFLICT` 拒绝，界面显示原因。这是原有的规则，所有控件都一样。
+
+**验证：**
+
+- `cargo test -p aiworkspace-core`：228 过（`core/tests/reldate.rs`）。`cargo test -p aiworkspace-store`：193 过（`store/tests/reldate_vectors.rs` 等）。
+- `cargo test -p aiworkspace`：通过。`tests/notices.rs` 加了一例：相对的截止日、基准日未设时不提醒、设了以后按算出的时刻提醒负责人、`skipped` 不提醒。`tests/activity.rs` 的两例在磁盘忙时会报“server did not start”（启动时约 55 次 fsync，测试只等 5 秒），磁盘空闲时通过，和这次改动无关。
+- 12-13 在当前工作区（含别的会话没提交的便签改动）重跑：`--test contract` 3 过、`--test control` 1 过、`--test wish_control` 4 过、`--test notices` 7 过。
+- `cargo test -p node_updater`：61 过。`A/controls` 的 `deno test -A`：51 过。
+- websdk：`npx jest tests/aiws` 150 过、1 跳过；CLI 测试 29 过。
+- Desktop：`pnpm check` 过。e2e：`todo-subtasks.spec.ts`（新，TS01–TS16）16/16，`calendar-relative.spec.ts`（新，CR01–CR06）6/6，`table-tree.spec.ts`（新）11/11。
+- 回归 e2e（12-13，当前工作区，里面有别的会话没提交的便签改动）：`todo` 13、`calendar` 8、`schedule` 1、`map` 18、`table` 23、`datamode` 12、`blocks` 14、`clipboard` 7、`print` 8、`i18n` 3、`block-contract` 9、`blockui` 5、`flow-controls` 3 全过。
+  - 第一遍 162 例里有 8 例失败。1 例是上面说的撤销竞态（CR03），已修。5 例（`calendar` 2、`datamode` 3）是 90 秒超时：当时我同时在跑 cargo 测试和另一轮 Playwright。地图的 MP02 是一次拖动没有移动地图。这 7 例在机器空闲时重跑都通过。
+  - 还有 3 例失败，都不是这次改动造成的：
+    - `phone` 的 UI-PH20：目录部分断言 `{ kind: 'folder' }`，现在多了 `added_by`（照片目录那次改动加的）。
+    - `collab` 的 (d)：`getByLabel('任务 task-41')` 匹配到三处。格子按钮的这个 `aria-label` 是 11-21 加的，规格是 11-14 的。
+    - `presentation` 的 P3-13：便签 Block 双击后没有出现输入框。便签由另一个会话在改，还没提交。
+- i18n 守卫 `tests/datamodel/aiworkspace-i18n.test.ts` 整体不通过，但失败的都不是这次的键：`aiworkspace.float.*`、别的语言里缺的 `map` 键、权限和数据模式的未知键、后端 Rust 里的中文字面量。`reldate`、`people`、`todo`、`calendar` 和这次加的 `table` 键没有问题；`aiworkspace.table.grid.column` / `row` 两个键在这次之前就没人用。
+
+**没验的：**
+
+- §7 的验收没有用指南样例 T1 跑，也没有在真实 Zone 上跑。手机视口只有 TS11、CR05、TT11 三例（Pixel 7）。
+- 没有 e2e 的：不写 `tz` 的浮动时间；出发、到达偏移不同的夜间交通（内核测试有）；4 个负责人显示“+1”在日历上的样子；自己加的带图标的状态在日历上的样子；周视图以外拖待办。
+- 提醒只在内核测试里验过，没有连 msg-center 实发。
+
+**提交之后改的，还没提交：**
+
+- 撤销等待在途的改动：`src/frame/desktop/src/app/aiworkspace/state/undo.ts`（`hold`）、`state/store.ts`（`submit` 里包一层）。起因是 e2e 里“改完立刻按 Ctrl+Z”偶尔撤销了上一步；`calendar-relative.spec.ts` 加了 CR06，把 Commit 的请求拖住 800 ms 再按撤销，去掉这处修改它必定失败。
+- `A/aiws/README.md`：宏的 SQL 可以用递归 CTE。

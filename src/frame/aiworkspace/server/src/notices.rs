@@ -146,16 +146,17 @@ fn link(state: &Arc<AppState>, ws_id: &str, slug: &str, place: &Place, occurrenc
 }
 
 /// `@name` in a comment, when `name` is an account (and no mail address).
-fn mentioned<'a>(body: &'a str, users: &BTreeSet<String>) -> BTreeSet<&'a str> {
+fn mentioned<'a>(body: &'a str, users: &'a BTreeSet<String>) -> BTreeSet<&'a str> {
     let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    body.match_indices('@')
+    let names: BTreeSet<_> = body.match_indices('@')
         .filter(|(i, _)| !body[..*i].ends_with(part))
         .filter_map(|(i, _)| {
             let rest = &body[i + 1..];
             let end = rest.find(|c: char| !part(c)).unwrap_or(rest.len());
-            Some(rest[..end].trim_end_matches('.')).filter(|name| users.contains(*name))
+            Some(rest[..end].trim_end_matches('.')).filter(|name| *name == "all" || users.contains(*name))
         })
-        .collect()
+        .collect();
+    if names.contains("all") { users.iter().map(String::as_str).collect() } else { names }
 }
 
 /// The account as the service knows it now, its memberships settled; `None` when it may not act.
@@ -179,7 +180,7 @@ async fn comments(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>) 
     }
     let mut concerned: BTreeMap<String, Vec<(Comment, bool)>> = BTreeMap::new();
     for c in found.into_iter().filter(|c| now - c.at_ms < COMMENT_MAX_AGE_MS) {
-        let named = mentioned(&c.body, users);
+        let named = mentioned(&c.mentions, users);
         let everyone: BTreeSet<&str> = c.concerns.iter().map(String::as_str).filter(|p| users.contains(*p)).chain(named.iter().copied()).collect();
         for user in everyone.into_iter().filter(|u| *u != c.author) {
             concerned.entry(user.to_string()).or_default().push((c.clone(), named.contains(user)));
@@ -189,8 +190,20 @@ async fn comments(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>) 
     for (user, list) in concerned {
         let Some(caller) = account(state, ws_id, &user).await else { continue };
         let (st, w) = (state.clone(), ws_id.to_string());
-        let ids: Vec<String> = list.iter().map(|(c, _)| c.annotation_id.clone()).collect();
-        let readable = blocking(move || st.with_ws(&w, |ws| ws.readable_comments(&caller, &ids))).await?;
+        let places: Vec<_> = list.iter().map(|(c, _)| (c.annotation_id.clone(), c.place.clone())).collect();
+        let readable = blocking(move || st.with_ws(&w, |ws| {
+            let mut ids = Vec::new();
+            for (id, place) in places {
+                if let Some((_, surface)) = place.surface {
+                    if !ws.may_read_entity(&caller, &surface)? { continue; }
+                }
+                if let Some(block) = place.block {
+                    if !ws.may_read_entity(&caller, &block)? { continue; }
+                }
+                ids.push(id);
+            }
+            ws.readable_comments(&caller, &ids)
+        })).await?;
         let list: Vec<(Comment, bool)> = list.into_iter().filter(|(c, _)| readable.contains(&c.annotation_id)).collect();
         for (comment, named) in list {
             let req = comment_notice(state, ws_id, &title, &slug, &user, &comment, named);
@@ -204,20 +217,21 @@ async fn comments(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>) 
 
 fn comment_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, comment: &Comment, named: bool) -> NotifySendReq {
     let who = comment.author_name.as_ref().map(|n| format!("{n} (guest)")).unwrap_or_else(|| comment.author.clone());
-    let what = if named { "mentioned you in a comment on" } else { "commented on" };
+    let what = if comment.resolved { "updated the resolution of" } else if named { "mentioned you in a comment on" } else { "commented on" };
     let title = format!("{who} {what} “{}”", shorten(&comment.title, 60));
-    let direct = named || comment.direct.as_deref() == Some(user);
+    let direct = comment.resolved || named || comment.direct.as_deref() == Some(user);
     let id = &comment.annotation_id;
-    let mut req = NotifySendReq::notice(user, title, shorten(&comment.body, MAX_TEXT_CHARS), format!("aiws:comments:{ws_id}:{id}:{user}"));
+    let event = if comment.resolved { format!("resolved:{}:{id}", comment.seq) } else { id.clone() };
+    let mut req = NotifySendReq::notice(user, title, shorten(&comment.body, MAX_TEXT_CHARS), format!("aiws:comments:{ws_id}:{event}:{user}"));
     req.level = Some(if direct { NotifyLevel::Timely } else { NotifyLevel::Quiet });
     req.source = Some(NotifySource {
-        event_type: Some(if direct { "aiws.comment.direct" } else { "aiws.comment.participant" }.into()),
+        event_type: Some(if comment.resolved { "aiws.comment.resolved" } else if direct { "aiws.comment.direct" } else { "aiws.comment.participant" }.into()),
         occurred_at_ms: u64::try_from(comment.at_ms).ok(),
         group_key: Some(format!("aiws:{ws_id}")),
         operation: Some(format!("Comments in the workspace “{}”", shorten(ws_title, 60))),
         link: link(state, ws_id, slug, &comment.place, None).and_then(|href| {
             let mut url = url::Url::parse(&href).ok()?;
-            url.query_pairs_mut().append_pair("annotation", id);
+            url.query_pairs_mut().append_pair("annotation", &comment.thread_id);
             Some(url.to_string())
         }),
         ..Default::default()

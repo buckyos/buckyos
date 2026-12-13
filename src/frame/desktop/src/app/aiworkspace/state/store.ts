@@ -363,7 +363,7 @@ export class WorkspaceStore {
     const hooks = testHooks()
     if (hooks) hooks.commits = (hooks.commits ?? 0) + 1
     try {
-      outcome = await this.session.commit(options.operations, { message: label, preconditions: options.preconditions, origin: options.origin, idempotencyKey: options.idempotencyKey, onPart: options.onPart, meta: { editId, label, mine, hasMine, undoable: options.undoable !== false } })
+      outcome = await this.undo.hold(this.session.commit(options.operations, { message: label, preconditions: options.preconditions, origin: options.origin, idempotencyKey: options.idempotencyKey, onPart: options.onPart, meta: { editId, label, mine, hasMine, undoable: options.undoable !== false } }))
     } catch (error) {
       outcome = { status: 'unknown', idempotency_key: '', detail: error instanceof Error ? error.message : String(error) }
     }

@@ -33,6 +33,12 @@ test('Block snapshots are cached and displayed after an offline cold start', asy
 
 test('an offline cold start of a workspace address opens the prepared replica in a tab of its own', async ({ page, context, api, net }) => {
   const ws = await api.sample(ALICE, `tab-offline ${Date.now()}`)
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'decision', parent_id: 'surface-main-content', order_key: 'z1', type_id: 'buckyos.annotation',
+      payload: { kind: 'note', body: '离线讨论', resolution: { text: '已确认' } } },
+    { op: 'entity.create', entity_id: 'decision-cell', parent_id: 'surface-main', order_key: 'a1', type_id: 'buckyos.cell', payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'decision' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
   // the page lives on the workspace's own origin (T4-8): prepared there, it starts there without the network
   const port = new URL(net.origin).port
   await openWorkspacePage(page, ALICE, ws.workspace_id, null, port)
@@ -51,6 +57,12 @@ test('an offline cold start of a workspace address opens the prepared replica in
   expect(await cold.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
   await expect(cold.getByTestId('aiws-tab').getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', ws.workspace_id, { timeout: 30_000 })
   await expect(cold.getByTestId('aiws-mode')).toHaveAttribute('data-mode', 'replica')
+  await expect(cold.getByTestId('aiws-note-decision').locator('time')).toHaveCount(1)
+  await cold.getByTestId('aiws-note-replies-decision').click()
+  const result = cold.getByTestId('aiws-annotations-filter').locator('.aiws-note-result')
+  await expect(result).toContainText('已确认')
+  await expect(result).toContainText('alice')
+  await expect(result.locator('time')).toHaveCount(1)
 })
 
 test('V15 prepare offline, cut the network, edit, close, cold start offline, reconnect: accepted exactly once', async ({ page, context, api, net }) => {

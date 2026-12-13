@@ -1,3 +1,4 @@
+import { RecordNotes } from '../notes/Targets'
 import { useMemo, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { GripHorizontal, GripVertical, Menu, Plus } from 'lucide-react'
@@ -734,6 +735,7 @@ export function TableGrid(props: TableGridProps) {
                     width={widthOf(column, col)} sticky={phone && col === 0 && showHandles ? fieldStart : null} onNavigate={navigate} onTab={tab} onExit={exited}
                     annotation={props.annotations.find((mark) => mark.payload.target?.entity_id === props.sourceId && mark.payload.target.selector?.kind === 'table_cell'
                       && mark.payload.target.selector.record_id === id && mark.payload.target.selector.field_id === column.field.field_id)} />)}
+                  {props.annotatedRecords.has(id) && <RecordNotes table={props.sourceId} record={id} mode="row" />}
                   {!touch && props.onResizeRow && <span className="aiws-grid-resize is-row" style={{ left: headWidth }} aria-hidden="true"
                     onPointerDown={(event) => resize(event, { axis: 'row', id }, item.size)} />}
                 </> : <div className="aiws-td aiws-muted" style={{ width: totalWidth }}>…</div>}

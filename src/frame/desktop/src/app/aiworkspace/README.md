@@ -14,6 +14,42 @@ File/folder import is available in the data tree and canvas insert catalog. `Onl
 
 `tests/aiworkspace/features.spec.ts` exercises a real browser, isolated NDM and AIWorkspace processes: nested Chinese/space paths, equal-content files in different folders, zero-byte assets, byte readback, ID deduplication and refresh. The existing image replacement/embed/link regression runs against the same fixture.
 
+## Sticky notes and discussions
+
+A `note` Block (version 2, reads version 1) shows an annotation on a free canvas or a flow page.
+Use **+** to start a discussion. Its notification switch appends `@all` to the body. **Details** opens the
+thread, the ballot and the reply field. The author or a member with update rights can close voting, pick a
+winner and save or reopen a resolution. A place reference opens directions. The same note can appear in several
+places. A commenter may place their own note, while placing another person's note requires `structure`.
+Removing the last placement asks before deleting replies. Undo restores the thread.
+
+**贴便签** 把讨论锚到当前 Block。表格行、卡片和记录详情按记录显示讨论。
+自己发起的独立便签可用“贴到…”移到其他 Block，再用“取下来”恢复为独立便签。
+自由画布显示纸面、固定物和稳定的倾角。流式页保留底色、字色与角落装饰。
+`sticky`、`magnet`、`pin`、`tape`、`postcard`、`bubble` 是内置风格。
+管理员可在工作区根的 `config` 中提供命名风格。`asset` 填工作区内的素材实体 ID，
+支持 SVG、PNG 和 WebP，每张不超过 512 KiB。带纸面图时用 `inset` 指定文字区的上、右、下、左内边距。
+下例把新讨论放在 Tips 页顶部。省略 `surface` 就放在当前页。
+
+```json
+{
+  "theme": {
+    "note_look": "sand",
+    "styles": {
+      "sand": { "for": "note", "title": "沙色", "background": "#fff6d8", "color": "#3a3000" },
+      "letter": {
+        "for": "note", "title": "信纸", "background": "#fffaf0", "color": "#302816",
+        "background_image": { "asset": "paper", "slice": [20, 20, 20, 20] },
+        "inset": [28, 20, 26, 20],
+        "fix": { "asset": "pin", "at": "top", "size": [32, 32] },
+        "decoration": [{ "asset": "stamp", "anchor": "bottom-left", "size": [24, 24] }]
+      }
+    }
+  },
+  "toolbar": { "zones": { "quick": { "items": [{ "action": "note", "args": { "surface": "tips", "at": "top" } }] } } }
+}
+```
+
 ## Structure
 
 ```text
@@ -161,6 +197,7 @@ ink/                      pen handwriting (notepads/aiworkspace-handwriting-todo
   FieldManager.tsx        fields, options, migration pre-check
   annotations.tsx         cards next to a rich text, aligned with their anchors
   annotationInfo.ts       anchor states in words, labels, jump to an annotation
+  notes/                  sticky notes, discussions, poll results, resolutions and Block or record attachments
   ValueEditor.tsx, values.ts, creators.ts
 api/demos.ts              the two phase-two demos as commit sequences (季度经营分析, AI 短片工作流), built in the
                           language of the moment
@@ -723,9 +760,8 @@ sent by reference (`assetUploader`, Q22).
 - TableView: no grouping, no manual order, no column resizing; the filter editor builds one condition
   (saving ANDs it with the saved filter); `object_ref` values are displayed but not editable; URL query
   tables are not treated specially (writes are refused by the backend and shown as such).
-- Record schemas cannot be edited. Annotations cannot be edited after creation (re-anchoring exists in the
-  protocol, not in the UI), are always shared and of kind `note`. Annotation cards are drawn next to rich
-  text only; table cells show a mark. Embedded (read-only, static) rich text shows no annotations.
+- Record schemas cannot be edited. Text selections and individual table cells keep their range annotations.
+  Embedded (read-only, static) rich text shows no annotations.
 - The permission panel and share dialog still work in grants (subject × workspace or canvas → capabilities), mapped onto the
   service's entries and logical groups by `api/legacyGrants.ts` (权限需求 §6 replaces these screens); no UI for checkpoints,
   `diag.*`; no partial undo (`mode: "partial"`):
@@ -737,7 +773,7 @@ sent by reference (`assetUploader`, Q22).
   on the blur itself.
 - UI improvement, not done (doc §13 P2 and the gaps it names): online members / presence, follow, remote
   pointers; starting a presentation, presentation sessions and interaction buttons (the menu entry is disabled and
-  says why); annotation anchors on pure UI Blocks or blank canvas points; cross-workspace paste; image upload as a
+  says why); annotation anchors on blank canvas points; cross-workspace paste; image upload as a
   canvas icon. Browser zoom 200% was not automated.
 - Connectors, not done: named ports, lines between lines, obstacle avoidance and line jumps, lines across
   Surfaces, several or rich labels, touch editing (touch selects lines only), wish-generated lines, explicit

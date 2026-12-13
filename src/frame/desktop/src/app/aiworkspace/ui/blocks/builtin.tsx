@@ -17,7 +17,9 @@ import { isGuestPrincipal } from '../../api/transport'
 import { standardTableOp } from 'buckyos'
 import { aiwsT, sdkLocale } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
-import { authorLabel, readGuestName } from '../../state/guest'
+import { NoteCard } from '../notes/Card'
+import { markOf } from '../notes/model'
+import { readGuestName } from '../../state/guest'
 import { useEdit, useLoad, useStore, useVersion, useWorkspaceUi } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { pdfImports } from '../canvas/pdfImportRequest'
@@ -27,7 +29,7 @@ import { TableBlockContext } from '../table/TableBlockContext'
 import { StandardTableEditor } from '../table/StandardTableEditor'
 import { sourceLabel } from './affordances'
 import { requestIntent, useOnFreeCanvas } from './editorToolbar'
-import { AssetCell, LockScope, NoteEditor, NoteReplies, RecordCell, RichTextCell } from './editors'
+import { AssetCell, LockScope, NoteEditor, RecordCell, RichTextCell } from './editors'
 import { cellOp, createOp, MAX_EMBED_DEPTH, replaceAccept, replaceAsset } from './ops'
 import { assetMediaType, mediaKindOf, playsInPlace } from '../media/kinds'
 import type { StagedPayload } from '../media/stage'
@@ -87,6 +89,7 @@ function TableSimplified(context: RenderContext) {
 const canAppend = (context: RenderContext) => context.readOnlyReason === null && Boolean(context.source?.capabilities.some((c) => c === 'append' || c === 'update'))
 
 const table: BlockDefinition = {
+  noteSpot: { right: -12, top: -143 },
   type: 'table', version: 1, get title() { return aiwsT('aiworkspace.blocks.table.title') }, accepts: ['buckyos.table-source'], allowNoSource: false,
   defaultSize: { w: 640, h: 320 }, cost: { editor: true, html: false }, icon: Table,
   Static: TableBlock, Simplified: TableSimplified, Editor: TableBlock,
@@ -392,21 +395,16 @@ function NoteStatic(context: RenderContext) {
   const load = useCallback(() => store.readBatched<AnnotationContent>(id), [store, id])
   const read = useLoad<ReadOk<AnnotationContent>>(load, version)
   const entry = useEdit(`key:${id}:body`)
-  const payload = read.data?.content.payload
-  const style: CSSProperties = { background: typeof payload?.style?.color === 'string' ? payload.style.color : undefined }
-  return (
-    <div className="aiws-note aiws-block-static" style={style} data-size={typeof payload?.style?.size === 'string' ? payload.style.size : 'm'} data-testid={`aiws-note-${id}`}>
-      <div className="aiws-note-body">{payload?.body ?? '…'}</div>
-      {context.mode !== 'print' && <NoteReplies noteId={id} />}
-      {payload && authorLabel(payload) && <span className="aiws-note-author">{authorLabel(payload)}</span>}
-      {entry && entry.state !== 'committed' && <span className="aiws-note-dot" data-testid="aiws-edit-state" data-state={entry.state} title={entry.detail ?? entry.state} />}
-    </div>
-  )
+  const free = useOnFreeCanvas()
+  if (!read.data) return null
+  return <NoteCard note={markOf(read.data)} free={free || !!context.cell.placement} rotated={!!context.cell.placement?.rotation} print={context.mode === 'print'}>
+    {entry && entry.state !== 'committed' && <span className="aiws-note-dot" data-testid="aiws-edit-state" data-state={entry.state} title={entry.detail ?? entry.state} />}
+  </NoteCard>
 }
 function NoteEditorView(context: RenderContext) {
   const onCanvas = useOnFreeCanvas()
   if (!context.source) return null
-  return <NoteEditor entityId={context.source.entity_id} entity={context.source} readOnly={context.readOnlyReason !== null} startEditing={context.view === 'canvas'} intentKey={onCanvas ? context.cell.entity_id : undefined} />
+  return <NoteEditor entityId={context.source.entity_id} entity={context.source} readOnly={context.readOnlyReason !== null} startEditing={onCanvas} free={onCanvas} rotated={!!context.cell.placement?.rotation} intentKey={context.view === 'canvas' ? context.cell.entity_id : undefined} />
 }
 
 /** A guest signs its notes with the name it chose, as its annotations (the principal stays `author`). */
@@ -429,22 +427,23 @@ async function noteStyleOps(store: WorkspaceStore, context: RenderContext, patch
 function replyTo(context: RenderContext) {
   const id = context.source?.entity_id
   if (!id || !context.annotate) return
-  context.annotate({ target: { entity_id: id }, label: aiwsT('aiworkspace.blocks.note.replyAnchor') })
-  context.showAnnotations(id)
+  context.showAnnotations(id, undefined, 'reply')
 }
 
 /** A note's look is its annotation's `style` (the author's, or anyone's with `manage`), not the Cell's configuration. */
 const noteStyleReason = (context: RenderContext): string | false => (context.mode === 'edit' && context.source?.capabilities.some((c) => c === 'comment' || c === 'manage') ? false : aiwsT('aiworkspace.blocks.note.noPermission'))
 
 const note: BlockDefinition = {
-  type: 'note', version: 1, get title() { return aiwsT('aiworkspace.blocks.note.title') }, accepts: ['buckyos.annotation'], allowNoSource: false,
+  type: 'note', version: 2, get title() { return aiwsT('aiworkspace.blocks.note.title') }, accepts: ['buckyos.annotation'], allowNoSource: false,
   defaultSize: { w: 220, h: 160 }, cost: { editor: false, html: false }, icon: StickyNote,
-  traits: { typeToEdit: true, flowUntitled: true, flowInsertable: false },
+  traits: { typeToEdit: true, flowUntitled: true },
   Static: NoteStatic, Editor: NoteEditorView,
   chrome: 'none', resize: { aspect: 'locked' },
   catalog: { group: 'text', get description() { return aiwsT('aiworkspace.blocks.note.description') }, needs: 'none', editAfterInsert: true, standard: true, toolPicker: 10 },
   actions: [
     { id: 'edit', get label() { return aiwsT('aiworkspace.blocks.note.edit') }, modes: ['edit'], needs: ['comment'], onSource: true, run: (context) => context.activateEditor(), key: 'Enter' },
+    { id: 'note-look', primary: true, get label() { return aiwsT('aiworkspace.blocks.note.look') }, modes: ['edit'], when: (c, s) => !!c.source && (c.source.created_by === s.session.principal || c.source.capabilities.includes('manage')), run: (c) => c.showAnnotations(c.source!.entity_id, undefined, 'look') },
+    { id: 'note-poll', primary: true, get label() { return aiwsT('aiworkspace.blocks.note.poll') }, modes: ['edit', 'view'], when: (c) => !!c.source?.capabilities.includes('update'), run: (c) => c.showAnnotations(c.source!.entity_id, undefined, 'poll') },
     { id: 'note-reply', icon: Reply, primary: true, get label() { return aiwsT('aiworkspace.blocks.note.reply') }, modes: ['edit', 'view'], when: (context) => Boolean(context.annotate), run: replyTo },
   ],
   // the hover button is the "reply" action
@@ -457,7 +456,7 @@ const note: BlockDefinition = {
   ],
   create: (args) => (args.existingSourceId ? [cellOp(args, 'note', args.existingSourceId)] : [
     // a title given at insertion is the note's text (a note written first, then placed): the Block itself has none
-    createOp(args.dataId, 'buckyos.annotation', args.contentFolderId, args.dataOrderKey, { kind: 'note', body: args.title ?? '', style: { color: '#fff2cc' }, ...guestAuthorName(args.store) }),
+    createOp(args.dataId, 'buckyos.annotation', args.contentFolderId, args.dataOrderKey, { kind: 'note', body: args.title ?? '', style: { look: args.store.userState.get<string>('ui:note-look') ?? (args.store.session.info().settings?.theme as { note_look?: string })?.note_look ?? 'sticky' }, ...guestAuthorName(args.store) }),
     cellOp({ ...args, title: undefined }, 'note', args.dataId),
   ]),
 }

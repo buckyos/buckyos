@@ -355,6 +355,10 @@ test('two views of one source print their own titles, columns, row heights, head
     return { op: 'entity.set_keys', entity_id: id, keys: Object.entries(settings).map(([key, value]) => ({ key, value, expect: { rev: content.key_revs[key] ?? 0 } })) }
   }
   const saved = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'delivery', parent_id: 'surface-main-content', order_key: 'z1', type_id: 'buckyos.annotation',
+      payload: { kind: 'note', body: '交付时间', resolution: { text: '周三中午' }, poll: { options: [{ id: 'a', text: '周一' }, { id: 'b', text: '周三' }] } } },
+    { op: 'entity.create', entity_id: 'decision', parent_id: 'surface-main', order_key: 'z1', type_id: 'buckyos.cell', payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'delivery' } } },
+    { op: 'entity.create', entity_id: 'ballot', parent_id: 'surface-main-content', order_key: 'z2', type_id: 'buckyos.annotation', payload: { kind: 'note', target: { entity_id: 'delivery' }, body: '周三方便', vote: ['b'] } },
     await setView(allId, '全表交付清单', 200, { row_heights: { 'task-41': 80 }, grid_style: 'striped', show_header: false }),
     await setView(openId, '待办交付清单', 300, { row_heights: { 'task-41': 45 }, grid_style: 'lines', show_header: true }),
   ])
@@ -388,6 +392,11 @@ test('two views of one source print their own titles, columns, row heights, head
   await printed.emulateMedia({ media: 'print' })
   await printed.goto(pathToFileURL(resolve(folder, 'index.html')).href)
   await printed.waitForFunction(READY)
+  const note = printed.getByTestId('aiws-note-delivery')
+  await expect(note).toContainText('周三中午')
+  await expect(note.locator('.aiws-note-results b')).toHaveText(['0', '1'])
+  await expect(printed.locator('body')).not.toContainText('周三方便')
+  await expect(note.locator('button')).toHaveCount(0)
   const allBlock = printed.locator(`[data-cell-id="${allId}"]`)
   const openBlock = printed.locator(`[data-cell-id="${openId}"]`)
   await expect(allBlock.locator('.aiws-fblock-title')).toHaveText('全表交付清单')

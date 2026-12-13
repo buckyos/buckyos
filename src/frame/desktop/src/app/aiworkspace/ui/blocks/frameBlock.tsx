@@ -231,6 +231,7 @@ function laneReason(context: RenderContext, store: WorkspaceStore): string | fal
 }
 
 export const frameDefinition: BlockDefinition = {
+  noteSpot: { top: 0, right: 10 },
   type: 'frame', version: 1, get title() { return aiwsT('aiworkspace.blocks.frame.title') }, accepts: [], allowNoSource: true, pureUi: true,
   defaultSize: { w: 600, h: 400 }, cost: { editor: false, html: false }, icon: FrameIcon,
   traits: { flowUntitled: true, flowInsertable: false },

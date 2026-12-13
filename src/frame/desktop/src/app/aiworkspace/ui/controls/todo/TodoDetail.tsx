@@ -4,6 +4,7 @@
  * body, created the first time it is written). Each field is saved when it is left, as its own undoable Commit guarded
  * by that cell's version. */
 
+import { RecordNotes } from '../../notes/Targets'
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Trash2 } from 'lucide-react'
 import { todoUpdateOps, treePath, type TodoItem } from 'buckyos'
@@ -191,6 +192,7 @@ export function TodoDetail({ sourceId, item, options, lookOf, base, nodes, peopl
         {bodyId ? <div className="aiws-ctl-form-body"><RichTextCell entity={body} entityId={bodyId} renderEmbed={() => null} /></div>
           : <button type="button" className="aiws-dc-ghostbtn" disabled={disabled} title={disabled ? noWrite : undefined} onClick={() => void addNotes()}>{t('aiworkspace.todo.addNotes')}</button>}
       </div>
+      <RecordNotes table={sourceId} record={item.record_id} />
       {item.done_at && <div className="aiws-dc-note">{t('aiworkspace.todo.doneAt', { at: new Date(item.done_at).toLocaleString() })}</div>}
       <div className="aiws-ctl-form-actions">
         <button type="button" className="aiws-danger-link" disabled={disabled} title={disabled ? noWrite : undefined} onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> {t('aiworkspace.common.delete')}</button>
