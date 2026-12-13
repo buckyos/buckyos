@@ -225,6 +225,12 @@ fn a_mounted_directory_is_the_owners_folder() {
 
         // bob uploads into it: the file is written in alice's folder, and he is recorded
         let data = b"bob's photo of the garden".to_vec();
+        let (chunk, _, _) = file_object("retry.jpg", &data, json!({}));
+        let begin_copy = json!({ "entity_id": "photos", "name": "retry.jpg", "size": data.len(), "content": chunk });
+        let other = ok_as(&srv, "tok-bob", "asset.begin_upload", begin_copy.clone()).await;
+        let endpoint = format!("{}{}/nfs", origin(&srv), other["endpoint"].as_str().unwrap());
+        let sent = srv.http.patch(endpoint).header("tus-resumable", "1.0.0").header("upload-offset", "0").header("content-type", "application/offset+octet-stream").body(data.clone()).send().await.unwrap();
+        assert_eq!(sent.status().as_u16(), 204);
         let begun = ok_as(&srv, "tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "day1/garden.jpg", "size": data.len() })).await;
         assert_eq!(begun["mode"], "nfs", "{begun}");
         let url = format!("{}{}/nfs", origin(&srv), begun["endpoint"].as_str().unwrap());
@@ -233,6 +239,11 @@ fn a_mounted_directory_is_the_owners_folder() {
         let done = ok_as(&srv, "tok-bob", "asset.finish_upload", json!({ "ticket": begun["ticket"] })).await;
         assert_eq!(done["name"], "day1/garden.jpg", "{done}");
         assert_eq!(std::fs::read(folder.join("day1/garden.jpg")).unwrap(), data);
+        let repeated = ok_as(&srv, "tok-bob", "asset.finish_upload", json!({ "ticket": other["ticket"] })).await;
+        assert_eq!(repeated["already"], "day1/garden.jpg", "{repeated}");
+        let skip = ok_as(&srv, "tok-bob", "asset.begin_upload", begin_copy).await;
+        assert_eq!(skip["already"], "day1/garden.jpg", "{skip}");
+        assert!(!folder.join("retry.jpg").exists());
         let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
         assert_eq!(listed["members"]["day1/garden.jpg"]["added_by"], "bob", "{listed}");
 

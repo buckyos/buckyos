@@ -618,19 +618,34 @@ fn file_facts(state: &AppState, id: &str) -> Value {
     facts
 }
 
-fn duplicate(state: &AppState, members: &Map<String,Value>, oid: &str, content: Option<&str>, size: u64) -> Option<Value> {
-    for (name,m) in members {
-        if m["kind"] != "file" { continue; }
-        let id = m["object_id"].as_str().unwrap_or_default();
-        let same = !oid.is_empty() && id == oid || m["size"] == size && content.is_some_and(|hash| {
-            if !id.is_empty() { return file_facts(state,id)["content"] == hash; }
-            let Some(hex) = m["full_hash"].as_str().and_then(|s| s.strip_prefix("sha256:")).filter(|s| s.len()==64 && s.is_ascii()) else {return false};
-            let bytes = (0..64).step_by(2).filter_map(|i| u8::from_str_radix(&hex[i..i+2],16).ok()).collect::<Vec<_>>();
-            size <= MAX_NDM_CHUNK && bytes.len()==32 && ndn_lib::ChunkId::from_mix256_result(size, &bytes).to_string() == hash
-        });
-        if same { return Some(json!({"ok":true,"already":name,"name":name,"object_id":m["object_id"]})); }
+fn duplicate(state: &AppState, members: &Map<String, Value>, oid: &str, content: Option<&str>, size: u64) -> Option<Value> {
+    for (name, member) in members {
+        if member["kind"] != "file" {
+            continue;
+        }
+        let Some(id) = member["object_id"].as_str() else { continue };
+        if id == oid || (member["size"] == size && content.is_some_and(|hash| file_facts(state, id)["content"] == hash)) {
+            return Some(json!({ "ok": true, "already": name, "name": name, "object_id": id }));
+        }
     }
     None
+}
+
+async fn mounted_duplicate(nfs: &Nfs, folder: &str, files: &Map<String, Value>, ticket: &Ticket) -> Option<Value> {
+    let content = ticket.content.as_deref()?;
+    if ticket.size > ndn_lib::CHUNK_DEFAULT_SIZE {
+        return None;
+    }
+    let (names, paths): (Vec<_>, Vec<_>) = files.iter()
+        .filter(|(_, m)| m["kind"] == "file" && m["size"] == ticket.size)
+        .map(|(name, _)| (name, json!({ "path": join(folder, name) })))
+        .unzip();
+    if paths.is_empty() {
+        return None;
+    }
+    let items = ratings(nfs, "ats", paths).await;
+    let (name, _) = names.into_iter().zip(items).find(|(_, item)| item["anchor"] == content)?;
+    Some(json!({ "ok": true, "already": name, "name": name }))
 }
 
 fn free_name(members: &Map<String,Value>, name: &str) -> WsResult<String> {
@@ -680,7 +695,9 @@ pub async fn begin_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
         let nfs = Nfs::open(state).await?;
         let (files, truncated) = list_mounted(&nfs, &folder).await?;
         if truncated { return Err(WsError::limit("mounted directory too large")); }
-        if let Some(existing) = duplicate(state,&files,"",claims.content.as_deref(),size) { return Ok(existing); }
+        if let Some(existing) = mounted_duplicate(&nfs, &folder, &files, &claims).await {
+            return Ok(existing);
+        }
         let name = if replace { name } else { free_name(&files, &name)? };
         claims.name = name.clone();
         inside_home(state, &folder, &name).await?;
@@ -776,9 +793,9 @@ pub async fn finish_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) ->
             inside_home(state,&folder,&claims.name).await?;
             let nfs = Nfs::open(state).await?;
             let session = nfs.resume(&w.session, 1);
-            if let Some(content) = claims.content.as_deref() {
-                let (files,_) = list_mounted(&nfs, &folder).await?;
-                if let Some(existing) = duplicate(state,&files,"",Some(content),claims.size) {
+            if claims.content.is_some() {
+                let (files, _) = list_mounted(&nfs, &folder).await?;
+                if let Some(existing) = mounted_duplicate(&nfs, &folder, &files, &claims).await {
                     let _ = session.write("abort_write",None,json!({"lease_id":w.lease})).await;
                     session.close().await;
                     return Ok(existing);
