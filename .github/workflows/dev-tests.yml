@@ -83,6 +83,12 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --no-fail-fast -- --test-threads=1
 
+      - name: Config feed compatibility gate
+        working-directory: ./src
+        run: |
+          python3 -m unittest discover -s tools/tests -p 'test_feed_compat_gate.py'
+          python3 tools/feed_compat_gate.py
+
       - name: Report Cargo disk usage
         if: ${{ always() }}
         run: |

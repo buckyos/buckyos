@@ -12,8 +12,10 @@ use crate::item::{
     ItemKey,
 };
 use crate::snapshot::{
-    decode_snapshot_unverified, item_path, sign_snapshot, verify_snapshot, SnapshotClaims,
-    SnapshotEntry, UnsignedSnapshot, ITEMS_DIR, SNAPSHOT_FILE, UNSIGNED_SNAPSHOT_FILE,
+    compat_claim, compat_dir_version, decode_snapshot_unverified, default_compat_version,
+    is_base_compat_version, item_path, sign_snapshot, stream_path, verify_snapshot,
+    SnapshotClaims, SnapshotEntry, UnsignedSnapshot, BASE_COMPAT_VERSION, ITEMS_DIR,
+    SNAPSHOT_FILE, UNSIGNED_SNAPSHOT_FILE,
 };
 use crate::store::{atomic_write, write_json};
 use crate::trust::TrustStore;
@@ -49,7 +51,31 @@ pub struct LayoutKind {
 #[serde(deny_unknown_fields)]
 pub struct Layout {
     pub namespace: String,
+    /// Compatibility version of everything this directory publishes; 1 when left out.
+    #[serde(
+        default = "default_compat_version",
+        skip_serializing_if = "is_base_compat_version"
+    )]
+    pub compat_version: u32,
     pub kinds: Vec<LayoutKind>,
+}
+
+/// The compatibility version a layout file declares.
+pub fn layout_compat_version(layout_json: &str) -> Result<u32> {
+    Layout::parse(layout_json).map(|layout| layout.compat_version)
+}
+
+fn validate_channel(channel: &str) -> Result<()> {
+    validate_name("channel", channel)?;
+    if channel == ITEMS_DIR {
+        return Err(invalid(format!("channel cannot be `{ITEMS_DIR}`")));
+    }
+    if compat_dir_version(channel).is_some() {
+        return Err(invalid(format!(
+            "channel cannot be `{channel}`: `v<N>` names a compatibility version"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_layout_dir(dir: &str) -> Result<()> {
@@ -73,6 +99,11 @@ impl Layout {
         let layout: Layout =
             serde_json::from_str(text).map_err(|e| invalid(format!("{LAYOUT_FILE}: {e}")))?;
         validate_name("namespace", &layout.namespace)?;
+        if layout.compat_version < BASE_COMPAT_VERSION {
+            return Err(invalid(format!(
+                "{LAYOUT_FILE}: compat_version must be at least {BASE_COMPAT_VERSION}"
+            )));
+        }
         let mut kinds = BTreeSet::new();
         let mut dirs = BTreeSet::new();
         for kind in &layout.kinds {
@@ -478,6 +509,7 @@ pub fn items_from_dir(dir: &Path) -> Result<(Layout, Vec<FeedItem>)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildReport {
     pub namespace: String,
+    pub compat_version: u32,
     pub channel: String,
     pub items: usize,
     pub written: usize,
@@ -485,12 +517,11 @@ pub struct BuildReport {
 }
 
 /// `config-feed build`: writes `<feed_root>/<namespace>/items/<hash>.json`
-/// and an unsigned `<feed_root>/<namespace>/<channel>/snapshot.unsigned.json`.
+/// and an unsigned `snapshot.unsigned.json` in the stream's directory
+/// (`<namespace>/<channel>/`, or `<namespace>/v<N>/<channel>/` above
+/// compatibility version 1).
 pub fn build_folder(dir: &Path, channel: &str, feed_root: &Path) -> Result<BuildReport> {
-    validate_name("channel", channel)?;
-    if channel == ITEMS_DIR {
-        return Err(invalid(format!("channel cannot be `{ITEMS_DIR}`")));
-    }
+    validate_channel(channel)?;
     let (layout, items) = items_from_dir(dir)?;
     let ns_root = feed_root.join(&layout.namespace);
     let mut written = 0;
@@ -517,11 +548,15 @@ pub fn build_folder(dir: &Path, channel: &str, feed_root: &Path) -> Result<Build
         namespace: layout.namespace.clone(),
         channel: channel.to_string(),
         items: entries,
+        compat: compat_claim(layout.compat_version),
     };
-    let unsigned_path = ns_root.join(channel).join(UNSIGNED_SNAPSHOT_FILE);
+    let unsigned_path = ns_root
+        .join(stream_path(layout.compat_version, channel))
+        .join(UNSIGNED_SNAPSHOT_FILE);
     write_json(&unsigned_path, &unsigned)?;
     Ok(BuildReport {
         namespace: layout.namespace,
+        compat_version: layout.compat_version,
         channel: channel.to_string(),
         items: items.len(),
         written,
@@ -562,13 +597,14 @@ fn check_folder_item(
     Ok(())
 }
 
-/// `config-feed sign`: signs the unsigned snapshot, replaces `snapshot.jwt`
-/// by rename and removes the unsigned file.
+/// `config-feed sign`: signs the unsigned snapshot of one stream, replaces
+/// its `snapshot.jwt` by rename and removes the unsigned file.
 #[allow(clippy::too_many_arguments)]
 pub fn sign_folder(
     feed_root: &Path,
     namespace: &str,
     channel: &str,
+    compat_version: u32,
     key: &EncodingKey,
     kid: &str,
     publisher: &str,
@@ -576,20 +612,32 @@ pub fn sign_folder(
     now: u64,
 ) -> Result<SignReport> {
     validate_name("namespace", namespace)?;
-    validate_name("channel", channel)?;
+    validate_channel(channel)?;
+    if compat_version < BASE_COMPAT_VERSION {
+        return Err(invalid(format!(
+            "compat version must be at least {BASE_COMPAT_VERSION}"
+        )));
+    }
     let ns_root = feed_root.join(namespace);
-    let channel_dir = ns_root.join(channel);
+    let channel_dir = ns_root.join(stream_path(compat_version, channel));
     let unsigned_path = channel_dir.join(UNSIGNED_SNAPSHOT_FILE);
     let text = std::fs::read_to_string(&unsigned_path)
         .map_err(|e| FeedError::Io(format!("read {}: {e}", unsigned_path.display())))?;
     let unsigned: UnsignedSnapshot = serde_json::from_str(&text)
         .map_err(|e| invalid(format!("{}: {e}", unsigned_path.display())))?;
-    if unsigned.namespace != namespace || unsigned.channel != channel {
+    unsigned
+        .validate_compat()
+        .map_err(|e| invalid(format!("{}: {e}", unsigned_path.display())))?;
+    if unsigned.namespace != namespace
+        || unsigned.channel != channel
+        || unsigned.compat_version() != compat_version
+    {
         return Err(invalid(format!(
-            "{} is for {}/{}",
+            "{} is for {}/{} (compat version {})",
             unsigned_path.display(),
             unsigned.namespace,
-            unsigned.channel
+            unsigned.channel,
+            unsigned.compat_version()
         )));
     }
     for entry in &unsigned.items {
@@ -618,6 +666,7 @@ pub fn sign_folder(
         iat,
         exp,
         items: unsigned.items,
+        compat: compat_claim(compat_version),
     };
     let jwt = sign_snapshot(&claims, key, kid)?;
     atomic_write(&snapshot_path, jwt.as_bytes())?;
@@ -633,6 +682,7 @@ pub fn sign_folder(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FolderSnapshotReport {
     pub namespace: String,
+    pub compat_version: u32,
     pub channel: String,
     pub publisher: String,
     pub iat: u64,
@@ -668,58 +718,111 @@ fn sorted_dirs(path: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+fn verify_stream(
+    report: &mut FolderReport,
+    ns_root: &Path,
+    namespace: &str,
+    compat_version: u32,
+    channel: String,
+    channel_dir: &Path,
+    trust: &dyn TrustStore,
+    now: u64,
+) {
+    let where_ = format!("{namespace}/{}", stream_path(compat_version, &channel));
+    if channel_dir.join(UNSIGNED_SNAPSHOT_FILE).exists() {
+        report.warnings.push(format!(
+            "{where_}: {UNSIGNED_SNAPSHOT_FILE} is not signed yet"
+        ));
+    }
+    let Ok(jwt) = std::fs::read_to_string(channel_dir.join(SNAPSHOT_FILE)) else {
+        return;
+    };
+    let verified = match verify_snapshot(
+        &jwt,
+        trust,
+        namespace,
+        Some(&channel),
+        compat_version,
+        now,
+    ) {
+        Ok(v) => v,
+        Err(rejection) => {
+            report.errors.push(format!("{where_}: {rejection}"));
+            return;
+        }
+    };
+    let mut ok = true;
+    for entry in &verified.claims.items {
+        if let Err(e) = check_folder_item(ns_root, namespace, entry) {
+            report.errors.push(format!("{where_}: {} {e}", entry.key()));
+            ok = false;
+        }
+    }
+    let expired = verified.claims.is_expired(now);
+    if expired {
+        report.warnings.push(format!(
+            "{where_}: snapshot expired at {}",
+            verified.claims.exp
+        ));
+    }
+    if ok {
+        report.snapshots.push(FolderSnapshotReport {
+            namespace: namespace.to_string(),
+            compat_version,
+            channel,
+            publisher: verified.claims.publisher.clone(),
+            iat: verified.claims.iat,
+            exp: verified.claims.exp,
+            expired,
+            items: verified.claims.items.len(),
+        });
+    }
+}
+
 /// `config-feed verify`: applies the client rules to every
-/// `<namespace>/<channel>/snapshot.jwt` under `feed_root`.
+/// `<namespace>/<channel>/snapshot.jwt` (compatibility version 1) and
+/// `<namespace>/v<N>/<channel>/snapshot.jwt` under `feed_root`.
 pub fn verify_folder(feed_root: &Path, trust: &dyn TrustStore, now: u64) -> FolderReport {
     let mut report = FolderReport::default();
     for (namespace, ns_root) in sorted_dirs(feed_root) {
         if validate_name("namespace", &namespace).is_err() {
             continue;
         }
-        for (channel, channel_dir) in sorted_dirs(&ns_root) {
-            if channel == ITEMS_DIR || validate_name("channel", &channel).is_err() {
+        for (name, dir) in sorted_dirs(&ns_root) {
+            if name == ITEMS_DIR {
                 continue;
             }
-            let where_ = format!("{namespace}/{channel}");
-            if channel_dir.join(UNSIGNED_SNAPSHOT_FILE).exists() {
-                report.warnings.push(format!(
-                    "{where_}: {UNSIGNED_SNAPSHOT_FILE} is not signed yet"
-                ));
-            }
-            let Ok(jwt) = std::fs::read_to_string(channel_dir.join(SNAPSHOT_FILE)) else {
-                continue;
-            };
-            let verified = match verify_snapshot(&jwt, trust, &namespace, Some(&channel), now) {
-                Ok(v) => v,
-                Err(rejection) => {
-                    report.errors.push(format!("{where_}: {rejection}"));
-                    continue;
+            match compat_dir_version(&name) {
+                Some(version) if version > BASE_COMPAT_VERSION => {
+                    for (channel, channel_dir) in sorted_dirs(&dir) {
+                        if validate_channel(&channel).is_ok() {
+                            verify_stream(
+                                &mut report,
+                                &ns_root,
+                                &namespace,
+                                version,
+                                channel,
+                                &channel_dir,
+                                trust,
+                                now,
+                            );
+                        }
+                    }
                 }
-            };
-            let mut ok = true;
-            for entry in &verified.claims.items {
-                if let Err(e) = check_folder_item(&ns_root, &namespace, entry) {
-                    report.errors.push(format!("{where_}: {} {e}", entry.key()));
-                    ok = false;
-                }
-            }
-            let expired = verified.claims.is_expired(now);
-            if expired {
-                report.warnings.push(format!(
-                    "{where_}: snapshot expired at {}",
-                    verified.claims.exp
-                ));
-            }
-            if ok {
-                report.snapshots.push(FolderSnapshotReport {
-                    namespace: namespace.clone(),
-                    channel,
-                    publisher: verified.claims.publisher.clone(),
-                    iat: verified.claims.iat,
-                    exp: verified.claims.exp,
-                    expired,
-                    items: verified.claims.items.len(),
-                });
+                Some(_) => report.errors.push(format!(
+                    "{namespace}/{name}: compatibility version {BASE_COMPAT_VERSION} is published at {namespace}/<channel>/"
+                )),
+                None if validate_name("channel", &name).is_ok() => verify_stream(
+                    &mut report,
+                    &ns_root,
+                    &namespace,
+                    BASE_COMPAT_VERSION,
+                    name,
+                    &dir,
+                    trust,
+                    now,
+                ),
+                None => {}
             }
         }
     }

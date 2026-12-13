@@ -60,7 +60,7 @@ cargo run -p config_feed --bin config-feed -- sign <feed_root> --namespace aicc 
 cargo run -p config_feed --bin config-feed -- verify <feed_root> --trust <信用表文件>
 ```
 
-签名前跑一次 `cargo test -p aicc`（含三组快照测试）。文件夹结构和 `cyfs-dir` 配置见 [config_feed.md](../arch/config_feed.md) §8，本机测试方法见 §9。
+签名前跑一次 `cargo test -p aicc`（含三组快照测试）和兼容检查 `python3 tools/feed_compat_gate.py --candidate <feed_root> --live`（基线客户端能否接受这份候选、当前 AICC 能否接受已发布的配置，见 [config_feed.md](../arch/config_feed.md) §8.7）。AICC 订阅哪条流由 `driver_metadata/feed.layout.json` 的 `compat_version` 决定（不写是 1，即不带版本的原地址）。文件夹结构和 `cyfs-dir` 配置见 [config_feed.md](../arch/config_feed.md) §8，本机测试方法见 §9。
 
 ## 6. `generation` 与 Provider 库存收敛
 

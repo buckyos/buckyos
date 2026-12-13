@@ -243,6 +243,17 @@ LLM 通过 `规格 -> 家族预设 -> exact model` 动态挂载，原始 `logica
 
 同一实例凭据是单数的，所以不同的鉴权体系（如 ARK API key 与豆包语音控制台签发的 key）必须拆成不同 Profile 而不是同一 Profile 的不同模型。豆包因此有 `doubao`（标准 ARK）、`doubao-speech`（语音，`audio.tts`/`audio.asr`）、`doubao-agent-plan` 三个 Profile，共用同一个 setup group；`doubao` 与 `doubao-agent-plan` 的默认客户端是 `openai-responses`（extra 为 `doubao-media`、`doubao-speech`），`doubao-speech` 的默认客户端是 `doubao-speech`。
 
+### 3.5 格式变更与兼容版本
+
+Model Driver、Provider Rules、价格项、Known Provider 和逻辑树随配置订阅发布，同一条流要同时被几个版本的 AICC 读。改这些文件的格式或改它们的校验代码时，按 [config_feed.md §8.7、§13](../arch/config_feed.md#87-发布前的兼容检查) 守住两个方向：
+
+- **旧客户端能接受新配置。** 发布的每份候选要通过该兼容版本的基线检查器（`driver_metadata/feed.checker.json` 钉住的 `aicc` 二进制）。提高 `schema_revision`、加基线不认识的字段、换已有 kind 的 `schema_version`，基线都会拒收或丢项，不能发到这个兼容版本的流上。
+- **新客户端能接受已发布配置。** 当前 AICC 必须继续接受它所订阅的兼容版本已经发布的配置。收紧校验规则（把原来允许的写法变成错误）即使没改任何 metadata 文件也会被拦住。
+
+两条都由 `src/tools/feed_compat_gate.py` 检查，`dev-tests.yml` 在 `cargo test` 之后运行它；本机在 `src/` 下运行 `python3 tools/feed_compat_gate.py`。
+
+新二进制可以先认识新字段（放宽校验、提高 `*_SUPPORTED_SCHEMA_REVISION`），但官方配置在这个兼容版本内不能用上它们。一个改动无法同时通过两个方向时，要么改成兼容的做法（新增 kind、可选且旧客户端已接受的位置，例如 `ui_hints` 里的键），要么提高兼容版本：把 `driver_metadata/feed.layout.json` 的 `compat_version` 加 1，旧版本的内容冻结到 `driver_metadata_compat/v<N>/` 继续维护一段时间，步骤和维护期见 config_feed.md §13.3、§13.4。提高兼容版本意味着多维护一条发布流，只有现有版本确实容纳不了所需的变化时才做。
+
 ## 4. Custom Provider 的最小规则
 
 省略厂商规则时仍可使用通用身份匹配。人工修正使用实例：

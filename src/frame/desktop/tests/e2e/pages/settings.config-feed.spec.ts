@@ -141,6 +141,17 @@ test('AI Center status card fits the phone and names the shadowed official relea
   await noHorizontalScroll(card)
 })
 
+test('AI Center status card names the format version of a node past version 1', async ({ page }) => {
+  await page.goto('/?scenario=normal&aiccScenario=populated&feedCompat=2')
+  await openFromAllApps(page, 'ai-center')
+  await page.getByRole('tab', { name: 'Providers', exact: true }).tap()
+  const card = page.getByTestId('aicenter-config-feed')
+  await card.scrollIntoViewIfNeeded()
+  await card.getByTestId('aicenter-config-feed-details').tap()
+  await expect(card.getByTestId('aicenter-config-feed-stream')).toHaveText('Channel stable · format version 2')
+  await noHorizontalScroll(card)
+})
+
 test('a default-layer usecase card says where the default tree came from', async ({ page }) => {
   await page.goto('/?scenario=normal&aiccScenario=populated')
   await openFromAllApps(page, 'ai-center')

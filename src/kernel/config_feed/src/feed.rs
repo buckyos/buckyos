@@ -20,7 +20,8 @@ use crate::settings::{
     read_settings, EffectiveSettings, SettingOrigin, SourceConfig, SystemSettingsSource,
 };
 use crate::snapshot::{
-    decode_snapshot_unverified, verify_snapshot, SnapshotClaims, SnapshotRejection, SNAPSHOT_FILE,
+    decode_snapshot_unverified, default_compat_version, stream_path, verify_snapshot,
+    SnapshotClaims, SnapshotRejection, BASE_COMPAT_VERSION, SNAPSHOT_FILE,
 };
 use crate::store::{
     atomic_write, did_file_name, read_json, FeedPaths, Rejection, StoredItem, StoredPublisherState,
@@ -47,7 +48,11 @@ pub const SETTINGS_POLL_SECS: u64 = 15 * 60;
 
 pub struct FeedOptions {
     pub namespace: String,
-    /// The consumer's data directory; the crate uses `<data_dir>/config_feed/<namespace>/`.
+    /// The compatibility version of the stream this binary reads
+    /// (`compat_version` of its `feed.layout.json`).
+    pub compat_version: u32,
+    /// The consumer's data directory; the crate uses `<data_dir>/config_feed/<namespace>/`
+    /// (`<namespace>.v<N>/` above compatibility version 1).
     pub data_dir: PathBuf,
     pub preinstalled: Vec<FeedItem>,
     pub local_layers: Vec<Arc<dyn LocalLayer>>,
@@ -137,6 +142,8 @@ pub struct UnselectedStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedStatus {
     pub namespace: String,
+    #[serde(default = "default_compat_version")]
+    pub compat_version: u32,
     pub generation: u64,
     pub digest: String,
     pub item_count: usize,
@@ -295,6 +302,7 @@ type SchedulerHandle = (watch::Sender<bool>, tokio::task::JoinHandle<()>);
 
 pub struct ConfigFeed {
     namespace: String,
+    compat_version: u32,
     paths: FeedPaths,
     preinstalled: Vec<Arc<FeedItem>>,
     preinstalled_fingerprint: String,
@@ -361,6 +369,12 @@ impl ConfigFeed {
     pub async fn open(opts: FeedOptions) -> Result<Arc<Self>> {
         let namespace = opts.namespace.clone();
         validate_name("namespace", &namespace)?;
+        let compat_version = opts.compat_version;
+        if compat_version < BASE_COMPAT_VERSION {
+            return Err(invalid(format!(
+                "compat version {compat_version} is below {BASE_COMPAT_VERSION}"
+            )));
+        }
         let now = (opts.clock)();
 
         let mut keys = BTreeSet::new();
@@ -383,7 +397,7 @@ impl ConfigFeed {
         }
         let preinstalled_fingerprint = items_digest(&preinstalled);
 
-        let paths = FeedPaths::new(&opts.data_dir, &namespace);
+        let paths = FeedPaths::new(&opts.data_dir, &namespace, compat_version);
         std::fs::create_dir_all(paths.objects_dir())?;
         std::fs::create_dir_all(paths.publishers_dir())?;
 
@@ -399,7 +413,7 @@ impl ConfigFeed {
             local.push(load_layer(&namespace, layer).await?);
         }
 
-        let snapshots = load_cached_snapshots(&paths, &namespace);
+        let snapshots = load_cached_snapshots(&paths, &namespace, compat_version);
         let mut referenced: std::collections::HashSet<ObjId> = snapshots
             .values()
             .flat_map(|s| s.claims.items.iter().map(|e| e.obj_id.clone()))
@@ -571,6 +585,7 @@ impl ConfigFeed {
         let (generation_tx, _) = watch::channel(merged.generation);
         let feed = Arc::new(ConfigFeed {
             namespace,
+            compat_version,
             paths,
             preinstalled,
             preinstalled_fingerprint,
@@ -748,6 +763,7 @@ impl ConfigFeed {
 
         FeedStatus {
             namespace: self.namespace.clone(),
+            compat_version: self.compat_version,
             generation: current.generation,
             digest: current.digest.clone(),
             item_count: current.items.len(),
@@ -1005,7 +1021,13 @@ impl ConfigFeed {
         now: u64,
     ) -> SourceOutcome {
         let ns = self.namespace.clone();
-        let snapshot_url = format!("{}/{}/{}/{}", source.url, ns, source.channel, SNAPSHOT_FILE);
+        let snapshot_url = format!(
+            "{}/{}/{}/{}",
+            source.url,
+            ns,
+            stream_path(self.compat_version, &source.channel),
+            SNAPSHOT_FILE
+        );
         let response = match self.fetcher.get(&snapshot_url).await {
             Ok(r) => r,
             Err(error) => return SourceOutcome::FetchFailed { error },
@@ -1026,7 +1048,14 @@ impl ConfigFeed {
                 reason: "snapshot is not UTF-8".to_string(),
             };
         };
-        let verified = match verify_snapshot(&jwt, table, &ns, Some(&source.channel), now) {
+        let verified = match verify_snapshot(
+            &jwt,
+            table,
+            &ns,
+            Some(&source.channel),
+            self.compat_version,
+            now,
+        ) {
             Ok(v) => v,
             Err(rejection) => return self.rejected(rejection, &source.url, now),
         };
@@ -1461,7 +1490,11 @@ fn initial_generation(stored: Option<&StoredState>, digest: &str, floor: u64) ->
     }
 }
 
-fn load_cached_snapshots(paths: &FeedPaths, namespace: &str) -> BTreeMap<String, CachedSnapshot> {
+fn load_cached_snapshots(
+    paths: &FeedPaths,
+    namespace: &str,
+    compat_version: u32,
+) -> BTreeMap<String, CachedSnapshot> {
     let mut out = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(paths.publishers_dir()) else {
         return out;
@@ -1475,6 +1508,7 @@ fn load_cached_snapshots(paths: &FeedPaths, namespace: &str) -> BTreeMap<String,
         match decode_snapshot_unverified(&jwt) {
             Ok((claims, obj_id))
                 if claims.namespace == namespace
+                    && claims.compat_version() == compat_version
                     && did_file_name(&claims.publisher) == dir_name =>
             {
                 out.insert(claims.publisher.clone(), CachedSnapshot { claims, obj_id });

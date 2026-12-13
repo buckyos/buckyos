@@ -36,8 +36,8 @@ pub use merge::{
     SelectedItem, ShadowReason, ShadowedCandidate, PREINSTALLED_TRUST,
 };
 pub use publish::{
-    build_folder, build_preinstalled, check_lock, sign_folder, update_lock, verify_folder,
-    FolderReport, Layout, LayoutKind, LockEntry, LockFile, LAYOUT_FILE, LOCK_FILE,
+    build_folder, build_preinstalled, check_lock, layout_compat_version, sign_folder, update_lock,
+    verify_folder, FolderReport, Layout, LayoutKind, LockEntry, LockFile, LAYOUT_FILE, LOCK_FILE,
 };
 pub use settings::{
     default_local_test_file, default_sources, normalize_source_url, parse_local_test_document,
@@ -48,11 +48,12 @@ pub use settings::{
     SOURCES_KEY,
 };
 pub use snapshot::{
-    build_snapshot, decode_snapshot_unverified, item_file_name, item_path, sign_snapshot,
-    verify_snapshot, SnapshotClaims, SnapshotEntry, SnapshotRejection, UnsignedSnapshot,
-    VerifiedSnapshot, ITEMS_DIR, MAX_FUTURE_SKEW_SECS, SNAPSHOT_FILE, UNSIGNED_SNAPSHOT_FILE,
+    build_snapshot, compat_dir_version, decode_snapshot_unverified, item_file_name, item_path,
+    sign_snapshot, stream_path, verify_snapshot, SnapshotClaims, SnapshotEntry, SnapshotRejection,
+    UnsignedSnapshot, VerifiedSnapshot, BASE_COMPAT_VERSION, ITEMS_DIR, MAX_FUTURE_SKEW_SECS,
+    SNAPSHOT_FILE, UNSIGNED_SNAPSHOT_FILE,
 };
-pub use store::{check_store, did_file_name, Rejection};
+pub use store::{check_store, did_file_name, store_dir_compat_version, store_dir_name, Rejection};
 pub use trust::{
     default_publishers, PublisherKey, PublisherTrust, TrustStore, TrustTable, ANY_DOMAIN,
     MAX_PUBLISHER_TRUST, OFFICIAL_PUBLISHERS, OFFICIAL_PUBLISHER_TRUST, UNKNOWN_PUBLISHER_TRUST,

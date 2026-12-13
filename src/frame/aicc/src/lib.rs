@@ -25,6 +25,12 @@ pub async fn run_service() -> anyhow::Result<()> {
     service::run_service().await
 }
 
+/// `aicc check-feed <snapshot> <namespace dir>`: whether this build accepts a
+/// snapshot of its metadata namespace. Returns the process exit code.
+pub fn check_feed_command(args: &[String]) -> i32 {
+    settings::check_feed_command(args)
+}
+
 /// Validate just the owned System Config value, without booting AICC or making RPCs.
 pub fn validate_persisted_settings(key: &str, contents: &str) -> Result<(), String> {
     settings::validate_persisted(key, contents).map_err(|e| e.to_string())

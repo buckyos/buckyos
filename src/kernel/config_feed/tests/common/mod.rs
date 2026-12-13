@@ -97,6 +97,27 @@ impl MapFetcher {
         format!("{base}/{NS}/{channel}/snapshot.jwt")
     }
 
+    pub fn stream_url(base: &str, compat_version: u32, channel: &str) -> String {
+        format!("{base}/{NS}/{}/snapshot.jwt", stream_path(compat_version, channel))
+    }
+
+    pub fn publish_stream(
+        &self,
+        base: &str,
+        compat_version: u32,
+        channel: &str,
+        jwt: &str,
+        items: &[FeedItem],
+    ) {
+        for item in items {
+            self.put(
+                &Self::item_url(base, item),
+                item.canonical_json().unwrap().as_bytes(),
+            );
+        }
+        self.put(&Self::stream_url(base, compat_version, channel), jwt.as_bytes());
+    }
+
     pub fn item_url(base: &str, item: &FeedItem) -> String {
         format!("{base}/{NS}/{}", item_path(&item.obj_id))
     }
@@ -270,6 +291,7 @@ pub struct Env {
     pub preinstalled: Vec<FeedItem>,
     pub floor: u64,
     pub local_test_file: Option<PathBuf>,
+    pub compat_version: u32,
 }
 
 impl Env {
@@ -286,6 +308,7 @@ impl Env {
             preinstalled,
             floor: 0,
             local_test_file: None,
+            compat_version: BASE_COMPAT_VERSION,
         }
     }
 
@@ -297,6 +320,7 @@ impl Env {
         let now = self.now.clone();
         FeedOptions {
             namespace: NS.to_string(),
+            compat_version: self.compat_version,
             data_dir: self.dir.path().to_path_buf(),
             preinstalled: self.preinstalled.clone(),
             local_layers: self
@@ -318,7 +342,10 @@ impl Env {
     }
 
     pub fn feed_root(&self) -> PathBuf {
-        self.dir.path().join("config_feed").join(NS)
+        self.dir
+            .path()
+            .join("config_feed")
+            .join(store_dir_name(NS, self.compat_version))
     }
 }
 

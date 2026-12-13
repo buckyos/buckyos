@@ -7405,6 +7405,7 @@
   "aiCenter.configFeed.sourceNever": "まだ確認していません",
   "aiCenter.configFeed.sourceOff": "オフ",
   "aiCenter.configFeed.localTest": "ローカルテスト",
+  "aiCenter.configFeed.stream": "チャンネル {{channel}} · フォーマットバージョン {{version}}",
   "aiCenter.configFeed.notPublished": "このアドレスは AI センター向けに何も公開していません。",
   "aiCenter.configFeed.publishers": "発行者",
   "aiCenter.configFeed.snapshot": "{{date}} 公開 · {{count}} 項目",

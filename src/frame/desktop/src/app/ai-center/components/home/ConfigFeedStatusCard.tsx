@@ -256,6 +256,11 @@ function Details({ status, checkResult, relative }: {
                     ? t('aiCenter.configFeed.notPublished', 'This address publishes nothing for AI Center.')
                     : t('aiCenter.configFeed.sourceOk', 'Succeeded {{when}}', { when: relative(source.last_success_at) })}</Line>
                 ) : <Line>{t('aiCenter.configFeed.sourceNever', 'Not checked yet')}</Line>}
+              {feed.compat_version >= 2 && (
+                <Line testId="aicenter-config-feed-stream">
+                  {t('aiCenter.configFeed.stream', 'Channel {{channel}} · format version {{version}}', { channel: source.channel, version: feed.compat_version })}
+                </Line>
+              )}
               {source.origin === 'local_test' && <Line tone="warning">{t('aiCenter.configFeed.localTest', 'Local test')}</Line>}
             </div>
           </div>

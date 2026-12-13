@@ -36,6 +36,13 @@ pub(crate) const FEED_LOCK_JSON: &str = include_str!(concat!(
     "/driver_metadata/feed.lock.json"
 ));
 
+/// The compatibility version of the stream this binary subscribes to: the
+/// one its embedded layout file declares.
+pub(crate) fn feed_compat_version() -> Result<u32, SettingsError> {
+    config_feed::layout_compat_version(FEED_LAYOUT_JSON)
+        .map_err(|error| SettingsError::Feed(error.to_string()))
+}
+
 /// The preinstalled configuration: the embedded files with the `iat` the
 /// lock file gives them. Price items are never preinstalled.
 pub(crate) fn preinstalled_items() -> Result<Vec<FeedItem>, SettingsError> {
@@ -337,14 +344,52 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("driver_metadata")
     }
 
+    /// `driver_metadata_compat/v<N>`: the frozen source directories of the
+    /// older compatibility versions that are still published.
+    fn frozen_metadata_dirs() -> Vec<(u32, PathBuf)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("driver_metadata_compat");
+        let mut dirs: Vec<(u32, PathBuf)> = std::fs::read_dir(&root)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.path().is_dir())
+                    .map(|entry| {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let version = config_feed::compat_dir_version(&name)
+                            .unwrap_or_else(|| panic!("driver_metadata_compat/{name} is not named v<N>"));
+                        (version, entry.path())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.sort();
+        dirs
+    }
+
     #[test]
     fn the_lock_file_matches_the_metadata_directory() {
-        if let Err(problems) = config_feed::check_lock(&metadata_dir()) {
-            panic!(
-                "driver metadata changed without `config-feed lock` \
-                 (cargo run -p config_feed --bin config-feed -- lock frame/aicc/driver_metadata):\n{}",
-                problems.join("\n")
-            );
+        let mut dirs = vec![metadata_dir()];
+        dirs.extend(frozen_metadata_dirs().into_iter().map(|(_, dir)| dir));
+        for dir in dirs {
+            if let Err(problems) = config_feed::check_lock(&dir) {
+                panic!(
+                    "{} changed without `config-feed lock` \
+                     (cargo run -p config_feed --bin config-feed -- lock <that directory>):\n{}",
+                    dir.display(),
+                    problems.join("\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_metadata_directories_are_older_compat_versions_of_this_namespace() {
+        let current = feed_compat_version().unwrap();
+        for (version, dir) in frozen_metadata_dirs() {
+            let layout = config_feed::Layout::load(&dir).unwrap();
+            assert_eq!(layout.namespace, FEED_NAMESPACE, "{}", dir.display());
+            assert_eq!(layout.compat_version, version, "{}", dir.display());
+            assert!(version < current, "{} is not older than compat version {current}", dir.display());
         }
     }
 
@@ -446,6 +491,7 @@ mod tests {
         let consumer = Arc::new(AiccFeedConsumer::default());
         let feed = ConfigFeed::open(FeedOptions {
             namespace: FEED_NAMESPACE.into(),
+            compat_version: feed_compat_version().unwrap(),
             data_dir: data_dir.to_path_buf(),
             preinstalled: builtin_items(),
             local_layers: vec![layer],

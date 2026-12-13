@@ -498,6 +498,7 @@ AICC 的 Model Driver metadata、官方 Provider Rules、价格项、Known Provi
   "generation": 42,
   "feed": {
     "namespace": "aicc",
+    "compat_version": 1,
     "generation": 42,
     "sources": [
       { "url": "https://buckyos.org/config_feed", "origin": "default", "enabled": true,
@@ -522,7 +523,7 @@ AICC 的 Model Driver metadata、官方 Provider Rules、价格项、Known Provi
 ```
 
 - `generation` 是当前生效配置的代数，只在合成结果的内容摘要变化时加 1；Provider 收敛只看它，`metadata_applied_seq` 小于它的 Provider 就是还没跟上（`last_error` 是最近一次收敛失败的原因）。没跟上的 Provider 保留旧库存，继续可路由。
-- `feed` 是 `config_feed::FeedStatus` 的 JSON，字段见组件文档 §7：每个订阅地址的来源（`default` / `system` / `local_test`）、最近成功和失败时间与原因、下次检查时间；每个发布者的信用（`trust` 按最近读到的信用表，`trust_in_effect` 是生效配置合成时用的）、已接受快照的 `iat` / `exp`、是否过期、最近一次拒收；冲突、合成失败、信用表读取错误和启动方式。
+- `feed` 是 `config_feed::FeedStatus` 的 JSON，字段见组件文档 §7：`compat_version` 是这个 AICC 所订阅的兼容版本，取自编进二进制的布局文件（[config_feed.md §13](../arch/config_feed.md#13-兼容版本)；1 是不带版本的原地址，N ≥ 2 取 `/aicc/v<N>/<channel>/snapshot.jwt`，Desktop 的订阅卡在不小于 2 时显示它）；每个订阅地址的来源（`default` / `system` / `local_test`）、最近成功和失败时间与原因、下次检查时间；每个发布者的信用（`trust` 按最近读到的信用表，`trust_in_effect` 是生效配置合成时用的）、已接受快照的 `iat` / `exp`、是否过期、最近一次拒收；冲突、合成失败、信用表读取错误和启动方式。
 
 `metadata_feed.check_now` 立即拉取所有启用的地址并合成一次，也用来让信用表或订阅地址的修改立刻生效（否则等下一次定时拉取）。Response：`{ "report": <config_feed::CheckReport>, "status": <MetadataFeedStatus> }`，`report` 给出逐个地址的结果（`not_published` / `unchanged` / `accepted` / `rejected` / `merge_rejected` / `fetch_failed` / `store_failed`）、前后 `generation` 和 `compose_error`。
 

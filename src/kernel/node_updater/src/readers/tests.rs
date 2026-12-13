@@ -2019,9 +2019,12 @@ fn local_driver_metadata_is_read_as_aicc_loads_it() {
 }
 
 #[test]
-fn local_models_feed_stores_are_read_as_config_feed_keeps_them() {
+fn feed_stores_are_read_as_config_feed_keeps_them() {
     for store in [
+        "data/aicc/config_feed/aicc",
+        "data/aicc/config_feed/aicc.v2",
         "data/var/local-models/config_feed/local-models",
+        "data/var/local-models/config_feed/local-models.v3",
         "data/var/control-panel/config_feed/local-models",
     ] {
         let root = tempdir().unwrap();

@@ -7404,6 +7404,7 @@
   "aiCenter.configFeed.sourceNever": "Ещё не проверялся",
   "aiCenter.configFeed.sourceOff": "Выключен",
   "aiCenter.configFeed.localTest": "Локальный тест",
+  "aiCenter.configFeed.stream": "Канал {{channel}} · версия формата {{version}}",
   "aiCenter.configFeed.notPublished": "По этому адресу ничего не публикуется для Центра ИИ.",
   "aiCenter.configFeed.publishers": "Издатели",
   "aiCenter.configFeed.snapshot": "Выпущено {{date}} · элементов: {{count}}",

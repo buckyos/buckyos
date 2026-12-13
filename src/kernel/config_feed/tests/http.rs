@@ -116,6 +116,7 @@ async fn end_to_end_build_sign_serve_pull() {
         feed_root.path(),
         "aicc",
         "stable",
+        1,
         &key.enc,
         &key.kid,
         &key.did,
@@ -164,4 +165,76 @@ async fn end_to_end_build_sign_serve_pull() {
         outcome(&report, 0),
         SourceOutcome::Unchanged { .. }
     ));
+}
+
+fn write_source(dir: &std::path::Path, compat_version: Option<u32>, model: &str) {
+    let mut layout = json!({
+        "namespace": "aicc",
+        "kinds": [{"kind": "model_driver", "dir": "models", "id_field": "model_driver_id", "suffix": ".model.json"}]
+    });
+    if let Some(version) = compat_version {
+        layout["compat_version"] = json!(version);
+    }
+    std::fs::write(dir.join(LAYOUT_FILE), layout.to_string()).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(
+        dir.join("models/openai.model.json"),
+        json!({"schema_version": 1, "model_driver_id": "openai", "models": [model]}).to_string(),
+    )
+    .unwrap();
+    update_lock(dir, T0 - 3600).unwrap();
+}
+
+#[tokio::test]
+async fn two_compat_versions_are_served_side_by_side() {
+    let v1_source = tempfile::tempdir().unwrap();
+    let v2_source = tempfile::tempdir().unwrap();
+    write_source(v1_source.path(), None, "gpt-for-v1");
+    write_source(v2_source.path(), Some(2), "gpt-for-v2");
+    let feed_root = tempfile::tempdir().unwrap();
+    let key = TestKey::new("did:web:test.example");
+    // Version 2 is signed first and carries the lower iat.
+    for (source, compat, now) in [(&v2_source, 2, T0 - 600), (&v1_source, 1, T0 - 60)] {
+        build_folder(source.path(), "stable", feed_root.path()).unwrap();
+        sign_folder(
+            feed_root.path(),
+            "aicc",
+            "stable",
+            compat,
+            &key.enc,
+            &key.kid,
+            &key.did,
+            30,
+            now,
+        )
+        .unwrap();
+    }
+    let (base, _) = start_server(feed_root.path().to_path_buf(), "/config_feed").await;
+
+    for (compat, model) in [(1, "gpt-for-v1"), (2, "gpt-for-v2")] {
+        let mut env = Env::new(Vec::new());
+        env.compat_version = compat;
+        let local = env.dir.path().join("etc/config_feed/local.json");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(
+            &local,
+            json!({"publishers": [key.entry(50)], "sources": [{"url": base}]}).to_string(),
+        )
+        .unwrap();
+        env.local_test_file = Some(local);
+        let mut options = env.options();
+        options.fetcher = Arc::new(HttpFetcher::new().unwrap());
+        let feed = ConfigFeed::open(options).await.unwrap();
+        let report = feed.check_now().await.unwrap();
+        assert!(
+            matches!(outcome(&report, 0), SourceOutcome::Accepted { new_items: 1, .. }),
+            "compat {compat}: {report:?}"
+        );
+        let merged = feed.current();
+        assert_eq!(
+            merged.get("model_driver", "openai").unwrap().item.content["models"],
+            json!([model])
+        );
+        assert_eq!(feed.status().await.compat_version, compat);
+    }
 }

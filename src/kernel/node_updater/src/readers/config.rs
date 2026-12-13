@@ -228,14 +228,19 @@ pub(super) fn config_feed(ctx: &mut Context) -> Result<(), Failure> {
         let raw = std::fs::read_to_string(&local).map_err(|e| ctx.error(local.display(), e))?;
         config_feed::parse_local_test_document(&raw).map_err(|e| ctx.unsupported(local.display(), e))?;
     }
-    for store in [
-        "data/aicc/config_feed/aicc",
-        "data/var/local-models/config_feed/local-models",
-        "data/var/control-panel/config_feed/local-models",
+    for (dir, namespace) in [
+        ("data/aicc/config_feed", "aicc"),
+        ("data/var/local-models/config_feed", "local-models"),
+        ("data/var/control-panel/config_feed", "local-models"),
     ] {
-        let store = ctx.root.join(store);
-        if ctx.exists(&store)? {
-            config_feed::check_store(&store).map_err(|e| ctx.unsupported(store.display(), e))?;
+        for store in ctx.entries(&ctx.root.join(dir))? {
+            let versioned = store
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| config_feed::store_dir_compat_version(name, namespace).is_some());
+            if versioned && ctx.exists(&store)? {
+                config_feed::check_store(&store).map_err(|e| ctx.unsupported(store.display(), e))?;
+            }
         }
     }
     Ok(())

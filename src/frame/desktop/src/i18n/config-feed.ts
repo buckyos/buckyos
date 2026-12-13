@@ -113,6 +113,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.configFeed.sourceNever': ['Not checked yet', '尚未检查'],
   'aiCenter.configFeed.sourceOff': ['Off', '已停用'],
   'aiCenter.configFeed.localTest': ['Local test', '本机测试'],
+  'aiCenter.configFeed.stream': ['Channel {{channel}} · format version {{version}}', '通道 {{channel}} · 配置格式版本 {{version}}'],
   'aiCenter.configFeed.notPublished': ['This address publishes nothing for AI Center.', '这个地址没有发布 AI 中心的配置。'],
   'aiCenter.configFeed.publishers': ['Publishers', '发布者'],
   'aiCenter.configFeed.snapshot': ['Released {{date}} · {{count}} items', '{{date}} 发布 · {{count}} 项'],

@@ -24,7 +24,8 @@ enum Command {
     Lock { dir: PathBuf },
     /// Check feed.lock.json against the directory without changing it.
     CheckLock { dir: PathBuf },
-    /// Write items/ and an unsigned snapshot under <out>/<namespace>/.
+    /// Write items/ and an unsigned snapshot under <out>/<namespace>/; the layout's
+    /// compat_version N above 1 puts the snapshot under v<N>/<channel>/.
     Build {
         dir: PathBuf,
         #[arg(long, default_value = DEFAULT_CHANNEL)]
@@ -32,13 +33,17 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Sign <feed_root>/<namespace>/<channel>/snapshot.unsigned.json into snapshot.jwt.
+    /// Sign the unsigned snapshot of <namespace>/<channel> (compat version 1) or
+    /// <namespace>/v<N>/<channel> into snapshot.jwt.
     Sign {
         feed_root: PathBuf,
         #[arg(long)]
         namespace: String,
         #[arg(long, default_value = DEFAULT_CHANNEL)]
         channel: String,
+        /// Compatibility version of the stream.
+        #[arg(long, default_value_t = config_feed::BASE_COMPAT_VERSION)]
+        compat: u32,
         #[arg(long)]
         key: PathBuf,
         #[arg(long)]
@@ -101,9 +106,10 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Build { dir, channel, out } => {
             let report = build_folder(&dir, &channel, &out).map_err(|e| e.to_string())?;
             println!(
-                "{}/{}: {} items ({} new files), unsigned snapshot at {}",
+                "{}/{} (compat version {}): {} items ({} new files), unsigned snapshot at {}",
                 report.namespace,
                 report.channel,
+                report.compat_version,
                 report.items,
                 report.written,
                 report.unsigned_snapshot.display()
@@ -114,6 +120,7 @@ fn run(cli: Cli) -> Result<(), String> {
             feed_root,
             namespace,
             channel,
+            compat,
             key,
             kid,
             publisher,
@@ -121,7 +128,7 @@ fn run(cli: Cli) -> Result<(), String> {
         } => {
             let key = name_lib::load_private_key(&key).map_err(|e| e.to_string())?;
             let report = sign_folder(
-                &feed_root, &namespace, &channel, &key, &kid, &publisher, exp_days, now,
+                &feed_root, &namespace, &channel, compat, &key, &kid, &publisher, exp_days, now,
             )
             .map_err(|e| e.to_string())?;
             println!(
@@ -146,7 +153,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!(
                     "ok {}/{} publisher {} iat {} exp {}{} ({} items)",
                     snapshot.namespace,
-                    snapshot.channel,
+                    config_feed::stream_path(snapshot.compat_version, &snapshot.channel),
                     snapshot.publisher,
                     snapshot.iat,
                     snapshot.exp,

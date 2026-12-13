@@ -7404,6 +7404,7 @@
   "aiCenter.configFeed.sourceNever": "Noch nicht geprüft",
   "aiCenter.configFeed.sourceOff": "Aus",
   "aiCenter.configFeed.localTest": "Lokaler Test",
+  "aiCenter.configFeed.stream": "Kanal {{channel}} · Formatversion {{version}}",
   "aiCenter.configFeed.notPublished": "Diese Adresse veröffentlicht nichts für die KI-Zentrale.",
   "aiCenter.configFeed.publishers": "Herausgeber",
   "aiCenter.configFeed.snapshot": "Veröffentlicht am {{date}} · {{count}} Einträge",

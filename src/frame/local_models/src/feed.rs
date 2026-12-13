@@ -268,6 +268,7 @@ pub async fn open_model_app_feed(
 ) -> anyhow::Result<Arc<ConfigFeed>> {
     let feed = ConfigFeed::open(FeedOptions {
         namespace: LOCAL_MODELS_FEED_NAMESPACE.to_string(),
+        compat_version: config_feed::layout_compat_version(FEED_LAYOUT_JSON)?,
         data_dir,
         preinstalled: preinstalled_items().map_err(anyhow::Error::msg)?,
         local_layers: Vec::new(),

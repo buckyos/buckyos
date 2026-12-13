@@ -7404,6 +7404,7 @@
   "aiCenter.configFeed.sourceNever": "Aún sin comprobar",
   "aiCenter.configFeed.sourceOff": "Desactivada",
   "aiCenter.configFeed.localTest": "Prueba local",
+  "aiCenter.configFeed.stream": "Canal {{channel}} · versión de formato {{version}}",
   "aiCenter.configFeed.notPublished": "Esta dirección no publica nada para el Centro de IA.",
   "aiCenter.configFeed.publishers": "Editores",
   "aiCenter.configFeed.snapshot": "Publicado el {{date}} · {{count}} elementos",

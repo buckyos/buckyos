@@ -18,6 +18,55 @@ pub const MAX_FUTURE_SKEW_SECS: u64 = 24 * 3600;
 pub const SNAPSHOT_FILE: &str = "snapshot.jwt";
 pub const UNSIGNED_SNAPSHOT_FILE: &str = "snapshot.unsigned.json";
 pub const ITEMS_DIR: &str = "items";
+/// The compatibility version of a stream that does not name one.
+pub const BASE_COMPAT_VERSION: u32 = 1;
+
+pub(crate) fn default_compat_version() -> u32 {
+    BASE_COMPAT_VERSION
+}
+
+pub(crate) fn is_base_compat_version(version: &u32) -> bool {
+    *version == BASE_COMPAT_VERSION
+}
+
+/// The `compat` claim for a compatibility version: version 1 is never written.
+pub(crate) fn compat_claim(compat_version: u32) -> Option<u32> {
+    (compat_version != BASE_COMPAT_VERSION).then_some(compat_version)
+}
+
+fn present_compat<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    u32::deserialize(deserializer).map(Some)
+}
+
+fn validate_compat_claim(compat: Option<u32>) -> Result<()> {
+    match compat {
+        Some(version) if version <= BASE_COMPAT_VERSION => Err(invalid(format!(
+            "compat {version} must be left out: only versions above {BASE_COMPAT_VERSION} are written"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// `v<N>` names the directory of compatibility version N under a namespace.
+pub fn compat_dir_version(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix('v')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse().unwrap_or(u32::MAX))
+}
+
+/// Where a stream's snapshot lives under `<namespace>/`: `<channel>` for
+/// compatibility version 1, `v<N>/<channel>` above it.
+pub fn stream_path(compat_version: u32, channel: &str) -> String {
+    if compat_version == BASE_COMPAT_VERSION {
+        channel.to_string()
+    } else {
+        format!("v{compat_version}/{channel}")
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,9 +114,25 @@ pub struct SnapshotClaims {
     pub iat: u64,
     pub exp: u64,
     pub items: Vec<SnapshotEntry>,
+    /// Compatibility version of the stream, left out for version 1.
+    #[serde(
+        default,
+        deserialize_with = "present_compat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compat: Option<u32>,
 }
 
 impl SnapshotClaims {
+    pub fn compat_version(&self) -> u32 {
+        self.compat.unwrap_or(BASE_COMPAT_VERSION)
+    }
+
+    pub fn with_compat_version(mut self, compat_version: u32) -> Self {
+        self.compat = compat_claim(compat_version);
+        self
+    }
+
     pub fn obj_id(&self) -> Result<ObjId> {
         let value = serde_json::to_value(self).map_err(|e| invalid(e.to_string()))?;
         let (obj_id, _) = try_build_named_object_by_json(OBJ_TYPE_SNAPSHOT, &value)
@@ -88,6 +153,7 @@ impl SnapshotClaims {
         }
         validate_name("namespace", &self.namespace)?;
         validate_name("channel", &self.channel)?;
+        validate_compat_claim(self.compat)?;
         let mut keys = BTreeSet::new();
         for entry in &self.items {
             validate_kind(&entry.kind)?;
@@ -114,6 +180,22 @@ pub struct UnsignedSnapshot {
     pub namespace: String,
     pub channel: String,
     pub items: Vec<SnapshotEntry>,
+    #[serde(
+        default,
+        deserialize_with = "present_compat",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compat: Option<u32>,
+}
+
+impl UnsignedSnapshot {
+    pub fn compat_version(&self) -> u32 {
+        self.compat.unwrap_or(BASE_COMPAT_VERSION)
+    }
+
+    pub fn validate_compat(&self) -> Result<()> {
+        validate_compat_claim(self.compat)
+    }
 }
 
 pub fn item_file_name(obj_id: &ObjId) -> String {
@@ -171,6 +253,7 @@ pub fn build_snapshot(
         iat,
         exp,
         items: entries,
+        compat: None,
     };
     claims.validate_shape()?;
     Ok(claims)
@@ -233,6 +316,7 @@ pub fn verify_snapshot(
     trust: &dyn TrustStore,
     namespace: &str,
     channel: Option<&str>,
+    compat_version: u32,
     now: u64,
 ) -> std::result::Result<VerifiedSnapshot, SnapshotRejection> {
     let jwt = jwt.trim();
@@ -292,6 +376,16 @@ pub fn verify_snapshot(
             format!(
                 "snapshot is for namespace `{}`, expected `{namespace}`",
                 claims.namespace
+            ),
+        ));
+    }
+    if claims.compat_version() != compat_version {
+        return Err(reject(
+            Some(&key_did),
+            iat,
+            format!(
+                "snapshot is for compat version {}, expected {compat_version}",
+                claims.compat_version()
             ),
         ));
     }

@@ -61,10 +61,35 @@ pub struct FeedPaths {
     pub root: PathBuf,
 }
 
+/// Directory name of a namespace's state: `<namespace>` for compatibility
+/// version 1, `<namespace>.v<N>` above it.
+pub fn store_dir_name(namespace: &str, compat_version: u32) -> String {
+    if compat_version == crate::snapshot::BASE_COMPAT_VERSION {
+        namespace.to_string()
+    } else {
+        format!("{namespace}.v{compat_version}")
+    }
+}
+
+/// The compatibility version whose state of `namespace` a directory named
+/// `dir_name` under `<data_dir>/config_feed` holds.
+pub fn store_dir_compat_version(dir_name: &str, namespace: &str) -> Option<u32> {
+    if dir_name == namespace {
+        return Some(crate::snapshot::BASE_COMPAT_VERSION);
+    }
+    let suffix = dir_name.strip_prefix(namespace)?.strip_prefix('.')?;
+    let version = crate::snapshot::compat_dir_version(suffix)?;
+    (version > crate::snapshot::BASE_COMPAT_VERSION
+        && store_dir_name(namespace, version) == dir_name)
+        .then_some(version)
+}
+
 impl FeedPaths {
-    pub fn new(data_dir: &Path, namespace: &str) -> Self {
+    pub fn new(data_dir: &Path, namespace: &str, compat_version: u32) -> Self {
         Self {
-            root: data_dir.join("config_feed").join(namespace),
+            root: data_dir
+                .join("config_feed")
+                .join(store_dir_name(namespace, compat_version)),
         }
     }
 
@@ -195,8 +220,9 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     atomic_write(path, text.as_bytes())
 }
 
-/// Checks that a namespace directory (`<data_dir>/config_feed/<namespace>`)
-/// holds state this binary can read (node_updater's format check).
+/// Checks that a namespace directory (`<data_dir>/config_feed/<namespace>`,
+/// or `<namespace>.v<N>` above compatibility version 1) holds state this
+/// binary can read (node_updater's format check).
 pub fn check_store(namespace_dir: &Path) -> std::result::Result<(), String> {
     let state = namespace_dir.join("merged").join("state.json");
     if state.is_file() {

@@ -150,7 +150,8 @@ use crate::runtime::{
 };
 use crate::runtime::{PreparedRuntimeMutation, RuntimeState};
 use crate::settings::{
-    preinstalled_items, AiccFeedConsumer, AiccSettings, FeedRuntimeInputs, LocalDirectoryLayer,
+    feed_compat_version, preinstalled_items, AiccFeedConsumer, AiccSettings, FeedRuntimeInputs,
+    LocalDirectoryLayer,
     ProviderLifecyclePolicy, ProviderSettings, RegistryCheck, SettingsDocument,
     SystemConfigFeedSettings, SystemConfigLayer, FEED_NAMESPACE,
 };
@@ -710,6 +711,7 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
     let consumer = Arc::new(AiccFeedConsumer::default());
     let feed = config_feed::ConfigFeed::open(config_feed::FeedOptions {
         namespace: FEED_NAMESPACE.to_string(),
+        compat_version: feed_compat_version().context("read the metadata compat version")?,
         data_dir: data_dir.clone(),
         preinstalled: preinstalled_items().context("load preinstalled metadata")?,
         local_layers: vec![

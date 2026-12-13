@@ -302,6 +302,7 @@ test('AI Center opens its panel content from All apps', async ({
 
   await feed.getByTestId('aicenter-config-feed-details').click()
   await expect(feed.getByTestId('aicenter-config-feed-source')).toContainText('https://buckyos.org/config_feed')
+  await expect(feed.getByTestId('aicenter-config-feed-stream')).toHaveCount(0)
   await expect(feed.getByTestId('aicenter-config-feed-detail')).toContainText('did:web:buckyos.org')
   await expect(feed.getByTestId('aicenter-config-feed-detail')).toContainText('All Providers use config revision 27.')
 

@@ -7405,6 +7405,7 @@
   "aiCenter.configFeed.sourceNever": "尚未檢查",
   "aiCenter.configFeed.sourceOff": "已停用",
   "aiCenter.configFeed.localTest": "本機測試",
+  "aiCenter.configFeed.stream": "通道 {{channel}} · 組態格式版本 {{version}}",
   "aiCenter.configFeed.notPublished": "這個位址沒有發布 AI 中心的組態。",
   "aiCenter.configFeed.publishers": "發布者",
   "aiCenter.configFeed.snapshot": "{{date}} 發布 · {{count}} 項",

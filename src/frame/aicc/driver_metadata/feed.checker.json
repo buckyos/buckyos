@@ -1,0 +1,13 @@
+{
+  "namespace": "aicc",
+  "compat_version": 1,
+  "status": "provisional",
+  "baseline": "e331d8d18593412ac0c66f327c549959d550ea37",
+  "built_from": "877697bd72ae9ba9730dd60dd8cc5c0d6b86cac6",
+  "binaries": {
+    "linux-x86_64": {
+      "url": "https://github.com/buckyos/buckyos/releases/download/feed-compat-aicc-v1/aicc-e331d8d18-linux-x86_64",
+      "sha256": "2514ab2adf878f1a4466d96c8e06d80c2330e33a4f9a0e8b029478054294540c"
+    }
+  }
+}

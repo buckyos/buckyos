@@ -7404,6 +7404,7 @@
   "aiCenter.configFeed.sourceNever": "아직 확인하지 않음",
   "aiCenter.configFeed.sourceOff": "꺼짐",
   "aiCenter.configFeed.localTest": "로컬 테스트",
+  "aiCenter.configFeed.stream": "채널 {{channel}} · 형식 버전 {{version}}",
   "aiCenter.configFeed.notPublished": "이 주소는 AI 센터용으로 게시한 내용이 없습니다.",
   "aiCenter.configFeed.publishers": "게시자",
   "aiCenter.configFeed.snapshot": "{{date}} 게시 · {{count}}개 항목",

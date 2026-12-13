@@ -56,6 +56,8 @@ export interface FeedComposeFailure {
 
 export interface FeedStatus {
   namespace: string
+  /** The compatibility version of the namespace this node follows; 1 is the unversioned address. */
+  compat_version: number
   generation: number
   digest: string
   item_count: number
@@ -161,6 +163,7 @@ function toFeedStatus(value: unknown): FeedStatus {
   const compose = record(raw.last_compose_error)
   return {
     namespace: strOrNull(raw.namespace) ?? 'aicc',
+    compat_version: Math.max(1, Math.trunc(num(raw.compat_version, 1))),
     generation: num(raw.generation),
     digest: strOrNull(raw.digest) ?? '',
     item_count: num(raw.item_count),
@@ -319,6 +322,8 @@ export class MockMetadataFeed {
   private generation = 27
   private lastSuccessAt = Math.floor(Date.now() / 1000) - 3 * 3600
   private readonly publishedAt = Math.floor(Date.UTC(2026, 11, 3) / 1000)
+  /** `?feedCompat=2` shows the card of a node on a later compatibility version. */
+  private readonly compatVersion = Math.max(1, Math.trunc(Number(new URLSearchParams(globalThis.location?.search ?? '').get('feedCompat')) || 1))
 
   status(providerNames: readonly string[]): MetadataFeedStatus {
     const now = Math.floor(Date.now() / 1000)
@@ -327,6 +332,7 @@ export class MockMetadataFeed {
       providers: providerNames.map((name) => ({ provider_instance_name: name, metadata_applied_seq: this.generation, routable: true })),
       feed: {
         namespace: 'aicc',
+        compat_version: this.compatVersion,
         generation: this.generation,
         digest: 'mock',
         item_count: 42,

@@ -12,9 +12,12 @@ use buckyos_api::{
     ProviderProtocolAdapter,
 };
 
+mod feed_check;
+pub(crate) use feed_check::check_feed_command;
 mod metadata_feed;
 pub(crate) use metadata_feed::{
-    preinstalled_items, validate_local_metadata_dir, AiccFeedConsumer, FeedRuntimeInputs,
+    feed_compat_version, preinstalled_items, validate_local_metadata_dir, AiccFeedConsumer,
+    FeedRuntimeInputs,
     LocalDirectoryLayer, RegistryCheck, SystemConfigFeedSettings, SystemConfigLayer,
     FEED_NAMESPACE,
 };

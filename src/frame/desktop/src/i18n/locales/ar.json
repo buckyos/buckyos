@@ -7404,6 +7404,7 @@
   "aiCenter.configFeed.sourceNever": "لم يُتحقق منه بعد",
   "aiCenter.configFeed.sourceOff": "معطّل",
   "aiCenter.configFeed.localTest": "اختبار محلي",
+  "aiCenter.configFeed.stream": "القناة {{channel}} · إصدار التنسيق {{version}}",
   "aiCenter.configFeed.notPublished": "لا ينشر هذا العنوان شيئًا لمركز الذكاء الاصطناعي.",
   "aiCenter.configFeed.publishers": "الناشرون",
   "aiCenter.configFeed.snapshot": "نُشر في {{date}} · عدد العناصر {{count}}",
