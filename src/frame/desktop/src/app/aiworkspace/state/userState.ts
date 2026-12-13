@@ -121,7 +121,7 @@ export class UserWorkState {
     this.db = await openDb()
     if (this.db) {
       const local = await idbGetAll(this.db, this.prefix)
-      for (const [key, value] of Object.entries(local)) this.entries.set(key, value)
+      for (const [key, value] of Object.entries(local)) if (!this.written.has(key)) this.entries.set(key, value)
       this.bump(Object.keys(local))
     }
     if (this.session.status().kind === 'live') await this.pull()
@@ -135,11 +135,11 @@ export class UserWorkState {
     const changed: string[] = []
     for (const [key, value] of Object.entries(server)) {
       this.onServer.add(key)
-      if (this.dirty.has(key) || (this.written.get(key) ?? 0) > asked) continue
+      if ((key === 'surface:active' && this.written.has(key)) || this.dirty.has(key) || (this.written.get(key) ?? 0) > asked) continue
       if (JSON.stringify(this.entries.get(key)) !== JSON.stringify(value)) { this.entries.set(key, value); changed.push(key) }
     }
     for (const key of [...this.entries.keys()]) {
-      if (key in server || this.dirty.has(key) || (this.written.get(key) ?? 0) > asked) continue
+      if (key in server || (key === 'surface:active' && this.written.has(key)) || this.dirty.has(key) || (this.written.get(key) ?? 0) > asked) continue
       // removed by another device: dropped here too; never seen by the server: sent to it
       if (this.onServer.has(key)) { this.onServer.delete(key); this.entries.delete(key); changed.push(key) } else this.dirty.set(key, this.entries.get(key) ?? null)
     }

@@ -122,9 +122,15 @@ is \`D-2\`).
 
 ## The control
 
-\`payload: { kind: "calendar", layout: { mode: "data" }, title?, bindings: { events: [{ entity_id }, …], todo?: [{ entity_id }, …] }, config? }\`
+\`payload: { kind: "calendar", layout: { mode: "data" }, title?, bindings: { events: [{ entity_id }, …], todo?: [{ entity_id }, …], plans?: [{ entity_id }, …], choices?: [{ entity_id }, …] }, config? }\`
 with a numeric placement. \`config\`: \`view\` (\`day\` | \`week\` | \`month\` | \`agenda\`), \`week_start\` (0 Monday … 6 Sunday),
 \`day_start\` (first hour shown), \`colors\` (\`{ <table entity id>: "#rrggbb" }\`; otherwise each table gets the next colour).
+
+Use an explicit \`plans\` binding to show table rows without writing events; press one to edit the original record.
+\`config.plan_fields\` maps roles to field ids (defaults: title, date, time, period, duration_min, timezone,
+choice, selected). A date can be D<n> against the table's base date, or a calendar date. Time is HH:MM in the row's
+zone or the table's zone. A period without a clock is listed for that day; no date goes in Unscheduled. Bind
+\`choices\` to include only the selected row of each group. An unbound or undecided group reserves no time.
 
 ## Place one
 

@@ -5,6 +5,7 @@
  * base date, and due dates that move by dragging. */
 
 import { CalendarDays } from 'lucide-react'
+import { STOP_FIELDS_SCHEMA } from '@controls/stops'
 import { CALENDAR_CONTROL } from '@controls/schedule'
 import { solveBox } from '@controls/solve'
 import { aiwsT } from '../../../i18n'
@@ -15,12 +16,12 @@ import { CalendarBody } from './CalendarBody'
 import { CALENDAR_KIND, EVENTS_BINDING } from './model'
 
 export const calendarControl: ContainerDefinition = {
-  kind: CALENDAR_KIND, version: 3, get title() { return aiwsT('aiworkspace.calendar.title') }, icon: CalendarDays,
+  kind: CALENDAR_KIND, version: 4, get title() { return aiwsT('aiworkspace.calendar.title') }, icon: CalendarDays,
   configSchema: {
     type: 'object',
     properties: {
       view: { enum: ['day', 'week', 'month', 'agenda'] }, week_start: { type: 'integer', minimum: 0, maximum: 6 }, day_start: { type: 'integer', minimum: 0, maximum: 23 },
-      show_todo: { type: 'boolean' }, colors: { type: 'object' }, hidden: { type: 'array', items: { type: 'string' } },
+      plan_fields: STOP_FIELDS_SCHEMA, show_todo: { type: 'boolean' }, colors: { type: 'object' }, hidden: { type: 'array', items: { type: 'string' } },
     },
   },
   children: { accepts: [], containers: false },

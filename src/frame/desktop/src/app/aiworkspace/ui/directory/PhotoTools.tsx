@@ -77,8 +77,8 @@ export function PhotoLinks({ entries, all, places, items, tables, id, close, tim
   </DirDialog>
 }
 
-export function Highlights({config,groups,reader,raters,edit,upload,onOpen,change,pin,remove,title,empty}:{
-  config: PhotoConfig; groups:[string,Photo[]][]; reader:AssetReader;raters:number;edit:boolean;upload:(group:string)=>ReactNode
+export function Highlights({missing,config,groups,reader,raters,edit,upload,onOpen,change,pin,remove,title,empty}:{
+  missing: Picked[]; config: PhotoConfig; groups:[string,Photo[]][]; reader:AssetReader;raters:number;edit:boolean;upload:(group:string)=>ReactNode
   onOpen:(photo:Photo)=>void;change:(patch:Partial<PhotoConfig>)=>void;pin:(photo:Photo,patch?:Partial<Picked>)=>void;remove:(id:string)=>void
   title:(key:string,first:Photo)=>string;empty:ReactNode
 }) {
@@ -101,6 +101,8 @@ export function Highlights({config,groups,reader,raters,edit,upload,onOpen,chang
       <label>{label('background')} <select value={config.background ?? 'cork'} onChange={(e) => change({background:e.target.value})}>{options(['cork','linen','slate'])}</select></label>
       <label>{label('frame')} <select value={config.frame ?? 'instant'} onChange={(e) => change({frame:e.target.value})}>{options(frames)}</select></label>
     </div>}
+    {missing.map(p => <div key={p.object_id}>{t('aiworkspace.directory.photo.noMatch')} · {p.note || p.group}
+      {edit && <button onClick={() => remove(p.object_id)}>{label('unpin')}</button>}</div>)}
     {!groups.length && empty}
     {groups.map(([key,photos]) => {
       const byId = new Map(photos.map((e) => [e.member.object_id,e]))

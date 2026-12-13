@@ -29,7 +29,7 @@
           "export"
         ],
         "entity_id": "footprints",
-        "path": "/data/canvas-content/Photos/Footprints",
+        "path": "/data/canvas-content/照片 · Photos/Footprints",
         "subject": "@companions"
       },
       {
@@ -45,7 +45,7 @@
           "structure"
         ],
         "entity_id": "photos-d",
-        "path": "/data/canvas-content/Photos/Photos",
+        "path": "/data/canvas-content/照片 · Photos/Photos",
         "subject": "@companions"
       },
       {
@@ -60,7 +60,7 @@
           "structure"
         ],
         "entity_id": "stamps-d",
-        "path": "/data/canvas-content/Photos/Trip stamps",
+        "path": "/data/canvas-content/照片 · Photos/Trip stamps",
         "subject": "@companions"
       }
     ],

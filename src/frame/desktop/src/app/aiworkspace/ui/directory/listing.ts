@@ -52,21 +52,30 @@ export function useDirectoryListing(store: WorkspaceStore, entityId: string, opt
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick((v) => v + 1), [])
   const key = JSON.stringify(options)
+  const [displayed, setDisplayed] = useState(key)
+  if (key !== displayed) {
+    setDisplayed(key)
+    setData(null)
+    setError(null)
+  }
   useEffect(() => {
+    if (!entityId) return
     let live = true
     let running = false
     let full = true
+    let generation = 0
     const pending = new Set<string>()
     let timer = 0
     const fetch = async () => {
       if (running || !live) return
       running = true
+      const snapshot = generation
       const names = full ? undefined : [...pending]
       pending.clear()
       full = false
       try {
         const result = await listDirectory(store,entityId,JSON.parse(key),names)
-        if (!live || !result) return
+        if (!live || !result || generation !== snapshot) return
         setError(null)
         setData((prev) => {
           if (!prev || !names) return result
@@ -77,7 +86,7 @@ export function useDirectoryListing(store: WorkspaceStore, entityId: string, opt
           return { ...result, matches, members: { ...members, ...result.members } }
         })
       } catch (e) {
-        if (live) { full = false; setError(describeError(e)); if (!names) setData(null) }
+        if (live && generation === snapshot) { full = false; setError(describeError(e)); if (!names) setData(null) }
       } finally {
         running = false
         if (live && (full || pending.size)) schedule()
@@ -106,7 +115,7 @@ export function useDirectoryListing(store: WorkspaceStore, entityId: string, opt
     const visible = () => { if (document.visibilityState === 'visible') { full = true; schedule() } }
     window.addEventListener('aiws-dir-rated',rated)
     document.addEventListener('visibilitychange',visible)
-    const acl = store.session.subscribeAcl(() => { setData(null); full = true; schedule() })
+    const acl = store.session.subscribeAcl(() => { generation += 1; setData(null); full = true; schedule() })
     return () => {
       live = false
       window.clearTimeout(timer)

@@ -44,6 +44,11 @@ export function setAt(data: Json | undefined, pointer: string, value: Json | und
   return obj
 }
 
+export function setObjectField(data: JsonObject, key: string, value: string): JsonObject | undefined {
+  const next = setAt(data, `/${escapeToken(key)}`, value) as JsonObject
+  return Object.keys(next).length ? next : undefined
+}
+
 /** `{ allOf: [one], title }` (a `$ref` with annotations beside it) read as `one` with the annotations over it; the
  * service answers it folded already. */
 export function norm(s: Schema): Schema {

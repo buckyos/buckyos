@@ -382,6 +382,10 @@ fn viewport_controls_are_excluded_from_print_rows() {
         "op":"entity.create", "entity_id":"toolbar", "type_id":"buckyos.cell", "parent_id":"flow1", "order_key":"z",
         "placement":{"x":30000,"y":40000,"w":200,"h":60,"viewport":{"anchor":"bottom-left","w":336,"h":56,"role":"toolbar"}},
         "payload":{"view":{"type":"label"},"title":"Pinned"}
+    }, {
+        "op":"entity.create", "entity_id":"responsive", "type_id":"buckyos.cell", "parent_id":"flow1", "order_key":"za",
+        "placement":{"x":100,"y":200,"w":600,"h":420,"viewport":{"anchor":"top-left","w":600,"h":420,"device":"phone","fill":"primary"}},
+        "payload":{"view":{"type":"table"},"source_ref":{"entity_id":"t1"}}
     }]));
     req["protocol_version"] = json!("1.3");
     let r = ws.commit(&req, &alice(), &Default::default());
@@ -389,6 +393,8 @@ fn viewport_controls_are_excluded_from_print_rows() {
     let printed = ws.print_contents(&alice(), &request("flow1", None)).unwrap();
     let entities = ids(&printed, "entities", "entity_id");
     assert!(entities.contains("c-doc1"));
+    assert!(entities.contains("responsive"));
+    assert!(outline_ids(&replica(&printed)).contains("responsive"));
     assert!(!entities.contains("toolbar"));
     assert!(!outline_ids(&replica(&printed)).contains("toolbar"));
 }

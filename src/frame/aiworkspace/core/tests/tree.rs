@@ -437,3 +437,49 @@ fn the_text_of_a_tree_table_is_indented_in_tree_order() {
     ws.ok(json!([{ "op": "entity.unset_keys", "entity_id": "t", "keys": [{ "key": "tree", "expect": { "rev": rev } }] }]));
     assert_eq!(body_of(&ws, "t", None), "_id,Title,Parent,Order,N\ncompare,比较航班,fly,a1,\nfly,买机票,,a1,\nhotel,订酒店,,a0,\npay,付款,,,\nseats,选座,fly,a0,");
 }
+
+#[test]
+fn explicit_record_selection_validates_membership_and_clears_in_the_same_commit() {
+    let mut ws = ws();
+    ws.ok(json!([
+        table("groups", None),
+        { "op": "table.add_field", "source_id": "groups", "field": {
+            "field_id": "pick", "name": "Pick", "type": "object_ref", "ref_purpose": "record", "ref_table": "t", "nullable": true
+        } },
+        { "op": "table.add_field", "source_id": "t", "field": {
+            "field_id": "group", "name": "Group", "type": "object_ref", "ref_purpose": "record", "ref_table": "groups", "nullable": true
+        } },
+        { "op": "entity.set_props", "entity_id": "root", "key": "config", "props": {
+            "record_selection": { "members": {"entity_id":"t"}, "groups": {"entity_id":"groups"}, "group_field": "group", "selected_field": "pick" }
+        }, "expect": {"record_selection":0} },
+    ]));
+    let rev = ws.ok(json!([
+        { "op":"table.insert_records", "source_id":"groups", "records":[
+            {"record_id":"a","values":{"title":"A","pick":"one"}},
+            {"record_id":"b","values":{"title":"B"}}
+        ] },
+        { "op":"table.insert_records", "source_id":"t", "records":[
+            {"record_id":"one","values":{"title":"1","group":"a"}},
+            {"record_id":"two","values":{"title":"2","group":"b"}}
+        ] },
+    ]));
+    let pick = |id: &str, version: u64| json!({ "op":"table.set_values", "source_id":"groups",
+        "values":[{"record_id":"a","field_id":"pick","value":id,"expect":{"rev":version}}] });
+    let has_pick = |ws: &MemWorkspace| ws.store.records[&("groups".into(), "a".into())].values.contains_key("pick");
+    let wrong = ws.fail(json!([pick("two", rev)]));
+    assert_eq!(code(&wrong), "INVALID_SCHEMA", "{wrong}");
+    let remove = json!([{ "op":"table.delete_records","source_id":"t","records":[{"record_id":"one","expect":{"rev":rev}}] }]);
+    let limited = Access::granted("bob", CapSet(Cap::Read as u16 | Cap::Delete as u16), []);
+    let denied = ws.commit_with(&limited, &ws.env("bob","human",None,false), &MemWorkspace::request(remove.clone())).unwrap_err().to_json();
+    assert_eq!(code(&denied), "PERMISSION_DENIED", "{denied}");
+    assert!(has_pick(&ws));
+    let deleted = ws.ok(remove);
+    assert!(!has_pick(&ws));
+    assert_eq!(ws.history.last().unwrap()[1].op["op"], "table.unset_values");
+    ws.undo(deleted).unwrap_or_else(|e| panic!("{}", e.to_json()));
+    assert!(has_pick(&ws));
+    ws.ok(json!([{ "op":"table.set_values", "source_id":"t",
+        "values":[{"record_id":"one","field_id":"group","value":"b","expect":{"rev":rev}}] }]));
+    assert!(!has_pick(&ws));
+    assert_eq!(code(&ws.fail(json!([pick("one",rev)]))), "REVISION_CONFLICT");
+}

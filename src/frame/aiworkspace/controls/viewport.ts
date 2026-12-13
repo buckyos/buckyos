@@ -61,9 +61,12 @@ function fit(p: ViewportPlacement, safe: Rect, obstacles: Rect[]): Rect | null {
 export interface FloatingItem { id: string; viewport: ViewportPlacement }
 
 /** Input is in stable tree order. The returned list is painted back to front. */
-export function arrangeViewport(items: FloatingItem[], safe: Rect, obstacles: Rect[]) {
+export function arrangeViewport(items: FloatingItem[], safe: Rect, obstacles: Rect[], fullscreen?: string | null) {
   const placed = new Map<string, Rect>()
   const blocked = [...obstacles]
+  const bodies = items.filter((i) => i.viewport.fill)
+  const body = fullscreen === undefined ? bodies.find((i) => i.viewport.fill === 'primary') : bodies.find((i) => i.id === fullscreen)
+  items = items.filter((i) => !i.viewport.fill)
   const layers = [items.filter((i) => i.viewport.role === 'toolbar'), items.filter((i) => i.viewport.role !== 'toolbar')]
   for (const layer of layers) {
     const higher = [...blocked]
@@ -77,6 +80,15 @@ export function arrangeViewport(items: FloatingItem[], safe: Rect, obstacles: Re
       }
       if (r) { placed.set(id, r); blocked.push(r) }
     }
+  }
+  if (body && safe.w && safe.h) {
+    let top = safe.y, end = bottom(safe)
+    for (const r of [...obstacles, ...items.filter((i) => i.viewport.role === 'toolbar').flatMap((i) => placed.get(i.id) ?? [])]) {
+      if (r.h > safe.h / 2) continue
+      if (r.y < safe.y + safe.h / 2) top = Math.max(top, bottom(r) + GAP)
+      else end = Math.min(end, r.y - GAP)
+    }
+    placed.set(body.id, end - top >= Math.min(120, safe.h / 2) ? { ...safe, y: top, h: end - top } : safe)
   }
   return placed
 }

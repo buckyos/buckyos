@@ -1,3 +1,4 @@
+import { footprintActionKey } from './appearance'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { addFootprint, footprintRecordId, footprintTimeChoices, ndn, recordRef, recordRefId, zonedParts } from 'buckyos'
@@ -7,7 +8,7 @@ import type { QueryRow } from '../../api/types'
 import type { WorkspaceSession } from '../../api/session'
 import type { TableRecordPanelProps } from './RecordPanel'
 import { outcomeReason } from './TableTree'
-import { FootprintMedia } from './TableItem'
+import { FootprintMedia } from './FootprintMedia'
 import { listDirectory } from '../directory/listing'
 
 type Draft = {
@@ -70,8 +71,12 @@ async function read(session: WorkspaceSession, source: string, id: string) {
   return { row, object }
 }
 
-export function FootprintPanel({ sourceId, state, onClose, fields, bindings, canAppend, canDelete, pager }: TableRecordPanelProps) {
+export function FootprintPanel({ sourceId, state, onClose, fields, bindings, canAppend, canDelete, pager, preset }: Pick<TableRecordPanelProps,
+  'sourceId' | 'state' | 'onClose' | 'fields' | 'bindings' | 'canAppend' | 'canDelete'> & {
+    pager?: TableRecordPanelProps['pager']; preset?: Pick<Draft, 'itemId' | 'placeId' | 'place'>
+  }) {
   const store = useStore()
+  const initialPreset = useRef(preset)
   const { session } = store
   const { t } = useAiwsText()
   const info = session.info()
@@ -105,7 +110,7 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
       setOriginal(data)
       const fresh = initial(data?.row,data?.object)
       if (saved && !saved.pair && saved.expect !== fresh.expect) setError(t('aiworkspace.foot.conflict'))
-      setDraft(saved ?? fresh)
+      setDraft(saved ?? { ...fresh, ...initialPreset.current })
     }
     void load().catch(e => setError(String(e)))
     const loadChoices = (source: string | undefined, set: (rows: QueryRow[]) => void, did?: string) => {
@@ -203,7 +208,7 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
         return
       }
       await persist(null)
-      pager.refresh()
+      pager?.refresh()
       if (result.status === 'saved_locally') store.notify('info',t('aiworkspace.foot.pending'))
       onClose()
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
@@ -213,7 +218,7 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
     const result = await store.submit({ editId: 'footprint/' + id, label: t('aiworkspace.common.delete'), operations: [
       { op: 'table.delete_records', source_id: sourceId, records: [{ record_id: id, expect: { rev: original.row.rev } }], owned_bodies: 'detach' },
     ] })
-    if (result.status === 'accepted' || result.status === 'saved_locally') { await persist(null); pager.refresh(); onClose() }
+    if (result.status === 'accepted' || result.status === 'saved_locally') { await persist(null); pager?.refresh(); onClose() }
     else setError(outcomeReason(result))
   }
   const selected = places.find(p => p.record_id === d.placeId)?.values
@@ -227,10 +232,10 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
     {original?.row.values.attribution === 'unverified' && <strong>{t('aiworkspace.foot.unverified')}</strong>}
     {!fresh && writable && d.kind !== 'checkin' &&
       !mine.some(r => r.values.kind === other && r.values.visit_id === d.visit && r.values.attribution === 'self') &&
-      <button type="button" className="aiws-table-btn" onClick={() => void pair(id,other)}>{t('aiworkspace.foot.' + other)}</button>}
+      <button type="button" className="aiws-table-btn" onClick={() => void pair(id,other)}>{t(footprintActionKey(other))}</button>}
     <fieldset disabled={!writable || busy}>
       <label>{t('aiworkspace.foot.kind')}<select disabled={!fresh} value={d.kind} onChange={e => change({ kind: e.target.value as ndn.FootprintKind, pair: undefined, visit: ndn.newFootprintVisitId() })}>
-        {['arrive','leave','checkin'].map(k => <option key={k} value={k}>{t('aiworkspace.foot.' + k)}</option>)}</select></label>
+        {['arrive','leave','checkin'].map(k => <option key={k} value={k}>{t(footprintActionKey(k))}</option>)}</select></label>
       {fresh && d.kind !== 'checkin' && <label>{t('aiworkspace.foot.visit')}<select value={d.pair ?? ''} onChange={e => void pair(e.target.value,d.kind)}>
         <option value="">{t('aiworkspace.foot.standalone')}</option>
         {candidates.map(r => <option key={r.record_id} value={r.record_id}>{String(r.values.place_name)} · {String(r.values.occurred_at)}</option>)}</select></label>}
@@ -251,7 +256,7 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
         <input placeholder={t('aiworkspace.foot.companion')} value={c.name} onChange={e => change({ companions: d.companions.map((p,j) => i === j ? { ...p, name: e.target.value } : p) })} />
         <input placeholder="DID" value={c.did ?? ''} onChange={e => change({ companions: d.companions.map((p,j) => i === j ? { ...p, did: e.target.value || undefined } : p) })} />
         <button type="button" onClick={() => change({ companions: d.companions.filter((_,j) => i !== j) })}>×</button></div>)}
-      {writable && <button type="button" disabled={d.companions.length >= 20} onClick={() => change({ companions: [...d.companions,{ name: '' }] })}>＋ {t('aiworkspace.foot.companion')}</button>}
+      {writable && <button type="button" disabled={d.companions.length >= 20} onClick={() => change({ companions: [...d.companions,{ name: '' }] })}>+ {t('aiworkspace.foot.companion')}</button>}
       <label>{t('aiworkspace.foot.title')}<input value={d.title} onChange={e => change({ title: e.target.value })} /></label>
       <label>{t('aiworkspace.foot.note')}<textarea value={d.note} onChange={e => change({ note: e.target.value })} /></label>
       {writable && <>

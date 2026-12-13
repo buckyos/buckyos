@@ -1575,6 +1575,13 @@
 .aiws-floating-layer { position: absolute; inset: 0; isolation: isolate; pointer-events: none; z-index: 2; overflow: clip; }
 .aiws-floating-layer[data-layer='toolbar'] { z-index: 3; }
 .aiws-floating-frame { position: absolute; pointer-events: auto; isolation: isolate; overflow: clip; overscroll-behavior: contain; }
+.aiws-canvas-main[data-fullscreen] > :is(.aiws-canvas, .aiws-flow-host, .aiws-near-host) { visibility: hidden; pointer-events: none; }
+.aiws-floating-frame[data-fill] { background: var(--cp-surface-opaque, var(--cp-surface)); }
+@media (max-height: 500px) {
+  .aiws-floating-frame[data-fill] .aiws-table[data-phone][data-size='fullscreen'] { position: relative; }
+  .aiws-floating-frame[data-fill] .aiws-table[data-phone] > .aiws-table-heading:has(~ .aiws-table-bar) { max-width: calc(100% - 96px); }
+  .aiws-floating-frame[data-fill] .aiws-table[data-phone] > .aiws-table-bar { position: absolute; top: 2px; right: 0; }
+}
 .aiws-floating-frame:focus-visible { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
 .aiws-floating-frame[data-selected]::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 2px solid var(--cp-accent); }
 .aiws-floating-content, .aiws-floating-select { position: absolute; inset: 0; isolation: isolate; }

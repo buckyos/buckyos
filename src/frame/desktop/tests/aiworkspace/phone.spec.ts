@@ -359,7 +359,7 @@ test('UI-PH20 §15 #20 through "expand": the table — a new record, a field\'s 
   await page.getByTestId('aiws-directory-save').tap()
   // a subdirectory is a folder of this directory (Q25)
   await expect(member(editor, '票据')).toHaveAttribute('data-folder', 'true')
-  expect((await membersOf(api, ws.workspace_id, 'phone-dir'))['票据']).toEqual({ kind: 'folder' })
+  expect((await membersOf(api, ws.workspace_id, 'phone-dir'))['票据']).toEqual({ kind: 'folder', added_by: 'alice' })
   await member(editor, '发票.png').getByTestId('aiws-directory-row-menu').tap()
   await actions.getByTestId('aiws-directory-move').tap()
   const move = page.getByTestId('aiws-directory-move-dialog')

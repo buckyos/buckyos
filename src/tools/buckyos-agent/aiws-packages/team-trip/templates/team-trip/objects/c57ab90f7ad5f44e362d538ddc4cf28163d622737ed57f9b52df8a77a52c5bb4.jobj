@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"title","name":"Title","required":true,"type":"text"},{"field_id":"user_id","name":"user id","nullable":true,"type":"text"},{"field_id":"did","name":"did","nullable":true,"type":"text"}],"records":{"count":0,"encoding":"jsonl+jcs"},"title_field_id":"title"},"schema_version":1,"ws_type":"buckyos.table-source"}

@@ -5,6 +5,7 @@
  * of places into days and the navigation links (one small function per provider). The Desktop draws and drives it. */
 
 import type { ControlDescriptor } from './catalog.ts'
+import { recordAt, selectedStops, stopOrder, textOf, type StopFields, type StopRow } from './stops.ts'
 import type { Template } from './projection.ts'
 
 export const MAP_KIND = 'map'
@@ -178,7 +179,7 @@ export function placeItem(recordId: string, values: Record<string, unknown>): Pl
 export const located = (p: PlaceItem): p is PlaceItem & { lat: number; lon: number } => p.lat !== null && p.lon !== null
 
 /** Which day a place belongs to: `day:<n>`, else `date:<YYYY-MM-DD>`, else `''` (not planned). */
-export function dayKey(p: PlaceItem): string {
+export function dayKey(p: Pick<PlaceItem, 'day' | 'date'>): string {
   return p.day !== null ? `day:${p.day}` : p.date ? `date:${p.date}` : ''
 }
 
@@ -189,7 +190,7 @@ export function byOrder(a: PlaceItem, b: PlaceItem): number {
   return a.title.localeCompare(b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 }
 
-export interface DayGroup<T extends PlaceItem = PlaceItem> { key: string; day: number | null; date: string | null; places: T[] }
+export interface DayGroup<T extends PlaceItem = PlaceItem> { key: string; day: number | null; date: string | null; places: T[]; navigation?: NavStop[] }
 
 /** The places by day — day 1, 2, … then dated ones by date, then those not planned — each day in its order. */
 export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T>[] {
@@ -207,9 +208,56 @@ export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T
     .sort((a, b) => rank(a) - rank(b) || (a.day ?? 0) - (b.day ?? 0) || (a.date ?? '').localeCompare(b.date ?? ''))
 }
 
+export function projectStops<P extends PlaceItem & { sourceId: string; key: string }, R extends StopRow>(
+  places: readonly P[], rows: readonly R[], groups: readonly StopRow[], source: string, choices: string, fields: StopFields,
+  day: (s: string) => number | null, date: (s: string) => string | null,
+) {
+  const byKey = new Map(places.map(p => [p.key, p]))
+  const confirmed = new Set(selectedStops(rows, groups, source, choices, fields.choice, fields.selected))
+  const pins = new Map<string, P>()
+  const visits = new Map<string, R[]>()
+  const targets = new Map<string, P>()
+  const missing: R[] = []
+  const byDay = new Map<string, { day: number | null; date: string | null; visits: { place: P | null; stop: NavStop; route: string }[] }>()
+  for (const row of [...rows].sort(stopOrder(fields, day))) {
+    const value = row.values[fields.place]
+    const sourceId = textOf((value as { entity_id?: string } | null)?.entity_id)
+    const p = byKey.get(sourceId + '/' + recordAt(value, sourceId))
+    const when = textOf(row.values[fields.date])
+    const dateInfo = { day: day(when), date: date(when) }
+    const placed = p ? { ...p, ...dateInfo } : null
+    if (placed) {
+      if (!pins.has(placed.key)) pins.set(placed.key, placed)
+      const list = visits.get(placed.key) ?? []
+      list.push(row)
+      visits.set(placed.key, list)
+      targets.set(row.record_id, placed)
+    } else missing.push(row)
+    const key = dayKey(dateInfo)
+    const address = textOf(row.values[fields.location_text])
+    if (!confirmed.has(row) || !key || (!placed && !address)) continue
+    const group = byDay.get(key) ?? { ...dateInfo, visits: [] }
+    group.visits.push({ place: placed, stop: placed ?? { address, title: address }, route: textOf(row.values[fields.route]) })
+    byDay.set(key, group)
+  }
+  const routes: (DayGroup<P> & { route: string; navigation: NavStop[] })[] = []
+  for (const [key, group] of byDay) {
+    const names = new Set(group.visits.map(v => v.route).filter(Boolean))
+    if (!names.size) names.add('')
+    for (const route of names) {
+      const sequence = group.visits.filter(v => !v.route || v.route === route)
+      routes.push({
+        key: route ? key + '/' + route : key, route, day: group.day, date: group.date,
+        places: sequence.flatMap(v => v.place ? [v.place] : []), navigation: sequence.map(v => v.stop),
+      })
+    }
+  }
+  return { places: [...pins.values()], visits, confirmed, targets, missing, routes }
+}
+
 // ---- navigation: a place, or a day in order, handed to a maps app (one small function per provider)
 
-import type { TravelMode } from './navigation.ts'
+import type { NavStop, TravelMode } from './navigation.ts'
 export * from './navigation.ts'
 export const TRAVEL_MODES: readonly TravelMode[] = ['driving', 'walking', 'bicycling', 'transit']
 
@@ -435,6 +483,15 @@ placement. \`config\`: \`day\` (the day shown first; absent: all days), \`lines\
 \`travel_mode\` (\`driving\` | \`walking\` | \`bicycling\` | \`transit\`; absent: the maps app chooses), \`tile_url\` (another
 raster tile address, \`https://…/{z}/{x}/{y}.png\`; absent: OpenStreetMap's), \`tile_attribution\` (its credit, shown next to
 "© OpenStreetMap contributors", which is always shown).
+
+## Visits
+
+With optional \`bindings.stops\` the dates, times, order and routes are taken from visits. Each visit's
+\`place\` is a record reference to a bound place. A single pin lists every visit to that place. Visits with a
+\`choice\` are alternatives. Only the one referenced by \`selected\` in the corresponding row of
+\`bindings.choices\` joins the route. Map column names with \`config.stop_fields\` (e.g. { "date": "when" }).
+A canvas may declare \`config.params.schedule\` with references to its places, stops, choices, summary and
+map and table Blocks. The map then follows that reader's canvas filters instead of the map's day setting.
 
 ## Routes
 

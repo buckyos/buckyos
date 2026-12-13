@@ -116,3 +116,60 @@ test('A companion can upload on a phone without permission to edit the album or 
   await expect(editor.locator('[data-testid="aiws-directory-member"][data-name="carol.png"]')).toBeVisible()
   await expect(editor.locator('[data-testid="aiws-directory-member"]')).toHaveCount(2)
 })
+
+test('C01 a lost upload receipt, a missing member and a denied original stay retryable until both reads succeed', async ({ page, api }) => {
+  const ws = await album(api)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const editor = page.getByTestId('aiws-cell-frame-album')
+  const job = editor.getByTestId('aiws-directory-upload-job').first()
+  const name = 'recheck.png'
+  const content = Buffer.concat([PNG, Buffer.alloc(70 * 1024, 7)])
+  let commits = 0
+  let missing = true
+  let checks = 0
+  await page.route('**/kapi/aiworkspace', async route => {
+    const request = route.request()
+    if (request.method() !== 'POST') return route.continue()
+    const { method, params } = request.postDataJSON()
+    if (method === 'asset.finish_upload') {
+      const result = await (await route.fetch()).json()
+      expect(result.result.name).toBe(name)
+      commits++
+      return route.abort('connectionreset')
+    }
+    if (missing && method === 'dir.list' && params.names?.includes(name)) {
+      return route.fulfill({ json: { result: { ok: true, members: {} } } })
+    }
+    return route.continue()
+  })
+  await page.route(`**/kapi/aiworkspace/asset/${ws.workspace_id}/*`, async route => {
+    const range = route.request().headers().range
+    if (!range) return route.continue()
+    expect(range).toBe('bytes=0-65535')
+    if (++checks === 1) return route.fulfill({ status: 403 })
+    return route.continue()
+  })
+  const chooser = page.waitForEvent('filechooser')
+  await editor.locator('.aiws-dir-head').getByTestId('aiws-directory-device').click()
+  await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: content })
+  await expect(job).toHaveAttribute('data-state', 'failed')
+  expect(commits).toBe(1)
+  const members = async () => (await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })).members
+  const before = await members()
+  expect(before[name].size).toBe(content.length)
+  await editor.locator('.aiws-photo-jobs summary').click()
+  const retry = job.locator('button').first()
+  await retry.click()
+  await expect(job.getByRole('alert')).toContainText('未能确认目录成员和原件')
+  expect(checks).toBe(0)
+  missing = false
+  await retry.click()
+  await expect(job.getByRole('alert')).toContainText('403')
+  await retry.click()
+  await expect(job).toHaveAttribute('data-state', 'done')
+  expect(checks).toBe(2)
+  expect(commits).toBe(1)
+  const after = await members()
+  expect(Object.keys(after).sort()).toEqual(['a.png', name])
+  expect(after[name].object_id).toBe(before[name].object_id)
+})

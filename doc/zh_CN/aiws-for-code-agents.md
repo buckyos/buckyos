@@ -54,6 +54,30 @@ buckyos aiws table base-date "/data/tasks" --date 2027-03-24 --name 出发日 --
 
 这意味着 Agent 在数据层的产出只剩字段定义，而“数据是否一致”由平台保证。
 
+### 出发日待定的团队旅行
+
+拿到目的地和同行人名单就可以用预装的 `team-trip` 场景创建工作区。旅期未定时省略整个 `dates`。若已确定，提供 `start_date`、`end_date` 两个 ISO 日期，结束日不得早于出发日。只提供名字的人列入名册，提供已核实的 `user_id` 或 `did` 的人还会加入同行者权限组。
+
+```bash
+buckyos aiws template schema team-trip.buckyos.bns.did#team-trip
+printf '%s' '{"destination":{"name":"京都"},"members":[{"name":"小林"}]}' |
+  buckyos aiws template create team-trip.buckyos.bns.did#team-trip --title "京都之行" --data -
+```
+
+把返回的 `workspace_id` 赋给 `WS`。先从 Overview 的 `config.trip` 确认本实例的源表和摘要记录，读取已有计划，再按确认的范围写入。下面在新实例中增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
+
+```bash
+buckyos aiws read page-itinerary --workspace "$WS"
+buckyos aiws cat plan --workspace "$WS"
+buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"沿河散步","Day":"D1","period":"Morning","location text":"河边"},{"_id":"meal","Title":"午餐"}]'
+buckyos aiws table set plan meal --workspace "$WS" --values '{"Day":"D1","period":"Noon"}'
+buckyos aiws read plan --selector '{"kind":"table_record","record_id":"meal"}' --workspace "$WS"
+```
+
+D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也能按相对日安排行程。筹备、Overview、地图、日历和当天页面共用 Plan 记录。改期前在筹备页核对受影响的订单、日页和相对期限，保留订单票面日期、现场留言与已拍照片。
+
+在筹备页选择日序和“创建或打开”，也可以按[手册中的 SDK 示例](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/content.md#create-or-reuse-a-day)一次提交日页及其视图。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对日序、画布和内容目录，复用原页，保留手工调整。地图和预订用跳转链接，讨论和照片引用原来源。同行者在根上有导出权，公开表里只记办理进度。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
+
 ## 界面：多数时候不用写
 
 很多场景下标准控件就够了。待办和日历是带公开契约的官方控件，Agent 一条命令就能把它放到画布上：

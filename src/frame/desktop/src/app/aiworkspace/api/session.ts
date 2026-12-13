@@ -17,7 +17,7 @@ import type { LocalExport, PendingMeta, PendingRow, PendingState, RichTextDraftR
 import {
   PROTOCOL_VERSION,
   type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json,
-  type LockInfo, type Operation, type PrepareResult, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
+  type LockInfo, type Operation, type PrepareResult, type Result, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
   type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo,
   type Subject, type VersionInfo, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
   type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type LibraryPackage, type TemplateSpec,
@@ -87,7 +87,28 @@ export async function uploadWorkspaceAsset(client: AiwsClient, workspaceId: stri
   } finally { ndm.releaseImportSession(snapshot.sessionId) }
 }
 
-export type DirectoryUpload = { name: string; already?: string; object_id?: string }
+export type DirectoryUpload = { name: string; already?: string; object_id?: string; node_id?: string; etag?: string }
+
+async function confirmDirectoryUpload(client: AiwsClient, workspaceId: string, entityId: string, done: DirectoryUpload, file: File, signal?: AbortSignal): Promise<DirectoryUpload> {
+  type Member = { kind: string; object_id?: string; node_id?: string; etag?: string; size?: number }
+  const listed = unwrap(await client.transport.call<Result<{ mount?: string; members: Record<string, Member> }>>('dir.list', {
+    workspace_id: workspaceId, entity_id: entityId, names: [done.name],
+  }, signal))
+  const member = listed.members[done.name]
+  const failed = () => new Error(aiwsT('aiworkspace.directory.upload.unconfirmed'))
+  if (member?.kind !== 'file' || (member.size !== undefined && member.size !== file.size)) throw failed()
+  if (listed.mount ? done.object_id || (done.node_id && done.node_id !== member.node_id) : !done.object_id || done.object_id !== member.object_id) throw failed()
+  const path = listed.mount
+    ? `mount/${workspaceId}/${[entityId, ...done.name.split('/')].map(encodeURIComponent).join('/')}`
+    : `asset/${workspaceId}/${done.object_id}`
+  const length = Math.min(file.size, 64 * 1024)
+  const original = await client.transport.download(path, { length, size: file.size, signal })
+  const actual = new Uint8Array(await original.arrayBuffer())
+  const local = new Uint8Array(await file.slice(0, length).arrayBuffer())
+  if (actual.length !== length || actual.some((byte, i) => byte !== local[i])) throw failed()
+  signal?.throwIfAborted()
+  return { ...done, etag: member.etag }
+}
 
 function captureLocation(): Promise<Json> {
   return new Promise((resolve) => {
@@ -110,7 +131,10 @@ export async function uploadIntoDirectory(client: AiwsClient, workspaceId: strin
     const meta = snapshot.selection._ndnFileObject
     const begun = unwrap(await client.assetBeginUpload(ws, { entity_id: entityId, name, size: file.size, media_type: file.type,
       object_id: snapshot.selection.objectId, content: typeof meta?.content === 'string' ? meta.content : undefined, replace: control.replace }))
-    if ('already' in begun) return { ...begun, name: begun.already }
+    if ('already' in begun) {
+      control.saving?.()
+      return await confirmDirectoryUpload(client, workspaceId, entityId, { ...begun, name: begun.already }, file, signal)
+    }
     const geo = control.capture && !meta?.geo ? captureLocation().catch(() => null) : null
     const endpoint = (await client.transport.importOptions()).endpoint + begun.endpoint
     if (begun.mode === 'nfs') await sendToFolder(endpoint + '/nfs', file, control)
@@ -118,7 +142,8 @@ export async function uploadIntoDirectory(client: AiwsClient, workspaceId: strin
     const position = await geo
     signal?.throwIfAborted()
     control.saving?.()
-    return unwrap(await client.assetFinishUpload(ws, begun.ticket, position ? { ...control.link as Record<string, Json>, geo: position } : control.link))
+    const done = unwrap(await client.assetFinishUpload(ws, begun.ticket, position ? { ...control.link as Record<string, Json>, geo: position } : control.link))
+    return await confirmDirectoryUpload(client, workspaceId, entityId, done, file, signal)
   } finally { ndm.releaseImportSession(snapshot.sessionId) }
 }
 

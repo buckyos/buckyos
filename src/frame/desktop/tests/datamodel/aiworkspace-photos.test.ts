@@ -1,4 +1,4 @@
-import { fill, keep, summary, tilt, type Picked } from '../../src/app/aiworkspace/ui/directory/photos.ts'
+import { fill, linkedPhotos, photoFilter, keep, summary, tilt, type Picked } from '../../src/app/aiworkspace/ui/directory/photos.ts'
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(JSON.stringify({ actual, expected }))
@@ -37,4 +37,30 @@ Deno.test('Replacing and removing an individual rating adjusts actual counts and
   equal([changed.total,changed.avg,changed.count], [4,2,2])
   const empty = summary(summary(changed,'b',null),'a',null)
   equal([empty.total,empty.avg,empty.count],[6,null,0])
+})
+
+Deno.test('A02/C01. Fixed and personal days intersect the preset, use assigned visits first and a numeric capture day including zero', () => {
+  const preset = { op: 'cmp', field_id: 'added_by', operator: 'eq', value: { $viewer: true } }
+  equal(photoFilter(preset, {}), preset)
+  equal(photoFilter(preset, { 'rating.avg': '4' }, 0, ['I0']), { op: 'and', args: [
+    preset, { op: 'cmp', field_id: 'rating.avg', operator: 'gt', value: 4 },
+    { op: 'or', args: [
+      { op: 'cmp', field_id: 'item', operator: 'in', value: ['I0'] },
+      { op: 'and', args: [{ op: 'cmp', field_id: 'item', operator: 'is_empty' },
+        { op: 'cmp', field_id: 'day', operator: 'eq', value: { $param: 'day' } }] },
+    ] },
+  ] })
+  equal(photoFilter(undefined, {}, null), { op: 'cmp', field_id: 'day', operator: 'is_empty' })
+})
+
+Deno.test('A08/C01. Map previews follow each visible visit and never infer a different visit at the same place', () => {
+  const file = (id: string, item?: string, day = 0, total = 0) => ({
+    kind: 'file' as const, object_id: id, item, day, place: 'p1', rating: { total, by: {}, mine: null },
+  })
+  const members = { later: file('a', 'i7', 1), today: file('b', 'i2', 0), elsewhere: file('c', 'i8'), unassigned: file('d', undefined, 0, 5) }
+  const pin = 'places/p1'
+  const targets = new Map([['i2', pin], ['i7', pin]])
+  equal(linkedPhotos(members, targets, 'places', 2, 'D0').get(pin)?.map(f => f.key), ['unassigned', 'later'])
+  equal(linkedPhotos(members, new Map([['i2', 'i2']]), null, 3).get('i2')?.map(f => f.key), ['today'])
+  equal(linkedPhotos(members, new Map(), 'places', 2, 'D1').size, 0)
 })

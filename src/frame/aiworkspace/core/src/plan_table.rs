@@ -588,6 +588,54 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
     Ok((norm, Some(inverse)))
 }
 
+pub(crate) fn selection_update(p: &Planner) -> WsResult<Option<Value>> {
+    if p.ov.records.is_empty() { return Ok(None); }
+    let Some(config) = p.ov.entity(ROOT_ID)?.and_then(|r| r.payload.get("config").cloned()) else { return Ok(None) };
+    let decl = &config["record_selection"];
+    let (Some(members), Some(groups), Some(group_field), Some(selected_field)) = (
+        decl["members"]["entity_id"].as_str(), decl["groups"]["entity_id"].as_str(),
+        decl["group_field"].as_str(), decl["selected_field"].as_str(),
+    ) else { return Ok(None) };
+    if members == groups { return Ok(None); }
+    let referenced = |row: &RecordRow, field: &str| row.values.get(field).and_then(value::reference_record_id).map(str::to_owned);
+    let mut check = BTreeSet::new();
+    for ((table, id), row) in &p.ov.records {
+        if table == groups && row.alive() && row.value_rev(selected_field) == p.seq() {
+            check.insert(id.clone());
+        }
+        if table == members && (!row.alive() || row.value_rev(group_field) == p.seq()) {
+            let Some(old) = p.ov.base.record(members, id)?.filter(RecordRow::alive) else { continue };
+            if let Some(group) = referenced(&old, group_field) {
+                if !row.alive() || referenced(row, group_field).as_deref() != Some(&group) {
+                    check.insert(group);
+                }
+            }
+        }
+    }
+    if check.is_empty() { return Ok(None); }
+    p.require(members, Cap::Read)?;
+    p.require(groups, Cap::Read)?;
+    for (table, field, target) in [(members, group_field, groups), (groups, selected_field, members)] {
+        let def = live_field(p, table, field)?.def;
+        if def.ref_table.as_deref() != Some(target) || def.ref_purpose != Some(value::ReferencePurpose::Record) {
+            return Err(WsError::invalid_schema("record_selection requires reciprocal table record fields"));
+        }
+    }
+    let mut clear = vec![];
+    for id in check {
+        let Some(group) = p.ov.record(groups, &id)?.filter(RecordRow::alive) else { continue };
+        let Some(member) = referenced(&group, selected_field) else { continue };
+        let belongs = p.ov.record(members, &member)?.filter(RecordRow::alive).and_then(|r| referenced(&r, group_field));
+        if belongs.as_deref() == Some(&id) { continue; }
+        let rev = group.value_rev(selected_field);
+        if rev == p.seq() {
+            return Err(WsError::invalid_schema("the selected record does not belong to this group"));
+        }
+        clear.push(json!({ "record_id": id, "field_id": selected_field, "expect": { "rev": rev } }));
+    }
+    Ok((!clear.is_empty()).then(|| json!({ "op": "table.unset_values", "source_id": groups, "values": clear })))
+}
+
 fn record_refs(p: &Planner, rec: &RecordRow) -> WsResult<Vec<RefEdge>> {
     let mut out = Vec::new();
     if p.ov.entity(&rec.source_id)?.and_then(|e| e.schema_id).as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {

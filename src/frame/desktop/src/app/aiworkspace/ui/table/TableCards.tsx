@@ -8,7 +8,7 @@ import { footprintDurations } from 'buckyos'
 import type { ItemStyle } from './appearance'
 import { styledItem } from './TableItem'
 import { RecordNotes } from '../notes/Targets'
-import { useEffect, useMemo, useState, type CSSProperties, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronRight } from 'lucide-react'
 import type { FieldDef, QueryRow } from '../../api/types'
@@ -31,6 +31,7 @@ const LINE_HEIGHT = 24
 const PADDING = 22
 
 export interface TableCardsProps {
+  highlight?: string
   itemStyle?: ItemStyle
   sourceId: string
   tableId: string
@@ -74,6 +75,13 @@ export function TableCards(props: TableCardsProps) {
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design; nothing here is memoised on them.
   const virtualizer = useVirtualizer({ count: rows.total, getScrollElement: () => scrollRef.current, estimateSize: () => cardHeight + GAP, overscan: 6, lanes, paddingStart: GAP, paddingEnd: GAP })
   const items = virtualizer.getVirtualItems()
+  const highlighted = props.highlight ? rows.rows.findIndex(row => row?.record_id === props.highlight) : -1
+  const revealed = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (props.highlight && highlighted < 0) return
+    if (revealed.current !== props.highlight && highlighted >= 0) virtualizer.scrollToIndex(highlighted, { align: 'auto' })
+    revealed.current = props.highlight
+  }, [highlighted, props.highlight, virtualizer])
   const lastIndex = items.length > 0 ? items[items.length - 1].index : 0
   useEffect(() => { pager.ensure(lastIndex) }, [pager, lastIndex])
   const laneWidth = lanes > 1 ? (width - GAP * (lanes + 1)) / lanes : null
@@ -101,7 +109,7 @@ export function TableCards(props: TableCardsProps) {
   )
 }
 
-function Card({ itemStyle, columns, duration, sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { duration?: number; row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
+function Card({ highlight, itemStyle, columns, duration, sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { duration?: number; row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
   const text = useAiwsText()
   const { t } = text
   const custom = itemStyle && styledItem(itemStyle, row, columns, duration, text)
@@ -118,7 +126,7 @@ function Card({ itemStyle, columns, duration, sourceId, row, lines, style, field
   return (
     <div role="listitem" className="aiws-table-card-item" style={place ? { ...style, '--aiws-tree-depth': place.depth } as CSSProperties : style}
       data-tree-depth={place ? place.depth : undefined} aria-level={place ? place.depth + 1 : undefined}>
-      <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-testid="aiws-table-card" data-record-id={row.record_id}
+      <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected || highlight === row.record_id ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-current-stop={highlight === row.record_id || undefined} data-testid="aiws-table-card" data-record-id={row.record_id}
         data-context={place?.context ? 'true' : undefined} aria-pressed={selection ? selected : undefined} {...press}>
         {custom ? <>{selection && <span className="aiws-table-card-check" data-checked={selected} />}{custom}</> : <>
         <span className="aiws-table-card-title">

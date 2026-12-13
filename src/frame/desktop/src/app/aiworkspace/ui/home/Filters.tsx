@@ -8,7 +8,7 @@ import { useAiwsText } from '../../useAiwsText'
 import { PopoverPanel, useOverlayMounted, usePopover } from '../shell/popover'
 import { clearedFilters, filtersActive, type HomeCategory, type HomePrefs, type OwnerFilter, type PermissionFilter, type SessionStateFilter, type WorkspaceSort } from './prefs'
 
-function FilterFields({ category, prefs, onChange }: { category: HomeCategory; prefs: HomePrefs; onChange: (prefs: HomePrefs) => void }) {
+function FilterFields({ category, prefs, tags, onChange }: { category: HomeCategory; prefs: HomePrefs; tags?: string[]; onChange: (prefs: HomePrefs) => void }) {
   const { t } = useAiwsText()
   const w = prefs.workspaces
   const s = prefs.sessions
@@ -19,6 +19,12 @@ function FilterFields({ category, prefs, onChange }: { category: HomeCategory; p
       {category !== 'sessions' && (
         <fieldset className="aiws-field">
           <legend>{t('aiworkspace.home.filter.workspaces')}</legend>
+          {(w.tag || !!tags?.length) && <label className="aiws-home-filter-row">{t('aiworkspace.scene.trip.tag')}
+            <select data-testid="aiws-home-filter-tag" value={w.tag ?? ''} onChange={e => setW({ tag: e.target.value })}>
+              <option value="">{t('aiworkspace.home.filter.owner.all')}</option>
+              {[...new Set([...(tags ?? []), ...(w.tag ? [w.tag] : [])])].sort().map(tag => <option key={tag} value={tag}>{tag}</option>)}
+            </select>
+          </label>}
           <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.owner')}
             <select data-testid="aiws-home-filter-owner" value={w.owner} onChange={(event) => setW({ owner: event.target.value as OwnerFilter })}>
               <option value="all">{t('aiworkspace.home.filter.owner.all')}</option>
@@ -69,7 +75,7 @@ function FilterFields({ category, prefs, onChange }: { category: HomeCategory; p
 }
 
 /** The filter button and its popover (a computer). */
-export function FilterButton({ category, prefs, onChange }: { category: HomeCategory; prefs: HomePrefs; onChange: (prefs: HomePrefs) => void }) {
+export function FilterButton({ category, prefs, tags, onChange }: { category: HomeCategory; prefs: HomePrefs; tags?: string[]; onChange: (prefs: HomePrefs) => void }) {
   const { t } = useAiwsText()
   const { open, toggle, bindAnchor, bindTrigger } = usePopover()
   const active = filtersActive(category, prefs)
@@ -78,13 +84,13 @@ export function FilterButton({ category, prefs, onChange }: { category: HomeCate
       <button ref={bindTrigger} type="button" className="aiws-home-icon" data-testid="aiws-home-filter" data-active={active || undefined} aria-expanded={open} aria-label={t('aiworkspace.home.filter')} title={t('aiworkspace.home.filter')} onClick={toggle}>
         <SlidersHorizontal size={18} />
       </button>
-      {open && <PopoverPanel align="end" label={t('aiworkspace.home.filter')} testId="aiws-home-filter-panel" className="aiws-home-filter-popover"><FilterFields category={category} prefs={prefs} onChange={onChange} /></PopoverPanel>}
+      {open && <PopoverPanel align="end" label={t('aiworkspace.home.filter')} testId="aiws-home-filter-panel" className="aiws-home-filter-popover"><FilterFields category={category} prefs={prefs} tags={tags} onChange={onChange} /></PopoverPanel>}
     </span>
   )
 }
 
 /** The same settings in a panel from the bottom (a phone). */
-export function FilterSheet({ category, prefs, onChange, onClose }: { category: HomeCategory; prefs: HomePrefs; onChange: (prefs: HomePrefs) => void; onClose: () => void }) {
+export function FilterSheet({ category, prefs, tags, onChange, onClose }: { category: HomeCategory; prefs: HomePrefs; tags?: string[]; onChange: (prefs: HomePrefs) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   useOverlayMounted()
   useEffect(() => {
@@ -97,7 +103,7 @@ export function FilterSheet({ category, prefs, onChange, onClose }: { category: 
       <div className="aiws-home-sheet" role="dialog" aria-modal="true" aria-label={t('aiworkspace.home.filter')} data-testid="aiws-home-filter-sheet">
         <div className="aiws-home-sheet-grip" aria-hidden="true" />
         <div className="aiws-dialog-head"><b>{t('aiworkspace.home.filter')}</b><span className="aiws-grow" /><button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.common.close')} data-testid="aiws-home-filter-close" onClick={onClose}><X size={18} /></button></div>
-        <FilterFields category={category} prefs={prefs} onChange={onChange} />
+        <FilterFields category={category} prefs={prefs} tags={tags} onChange={onChange} />
       </div>
     </div>
   )

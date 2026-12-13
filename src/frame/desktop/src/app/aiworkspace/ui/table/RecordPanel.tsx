@@ -2,6 +2,9 @@
  * record form, the previous / next record of the view, and the record's ⋯ — comment, copy its link, materialize a
  * formula, delete (asked first). A new record's empty form adds it in one Commit, or adds it and starts the next. */
 
+import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
+import { VisitPhotos } from '../controls/schedule/LinkedPhotos'
+import { LinkedFootprints } from '../controls/data/LinkedFootprints'
 import { FootprintPanel } from './FootprintPanel'
 import { RecordNotes } from '../notes/Targets'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -63,6 +66,7 @@ export function TableRecordPanel(props: TableRecordPanelProps) {
   const phone = usePhone()
   useOverlayMounted(phone)
   const { onClose } = props
+  useMobileBackHandler(phone ? onClose : null)
   const host = props.host ?? (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
   const body = props.schemaId === 'buckyos.footprint@1' ? <FootprintPanel key={props.state.kind === 'edit' ? props.state.recordId : 'new'} {...props} /> : props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
   return createPortal(
@@ -89,7 +93,7 @@ function PanelHead({ title, onClose, children }: { title: string; onClose: () =>
   )
 }
 
-function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
+function EditRecord({ recordId, sourceId, cellId, bindings, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
   const { t } = useAiwsText()
   const store = useStore()
   const ui = useWorkspaceUi()
@@ -173,7 +177,9 @@ function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, page
       </PanelHead>
       <div className="aiws-table-record-body">
         {readOnlyReason && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-table-record-readonly">{readOnlyReason}</div>}
-      <RecordNotes table={sourceId} record={recordId} />
+        <RecordNotes table={sourceId} record={recordId} />
+        {row && cellId && bindings?.footprints?.entity_id && <VisitPhotos cellId={cellId} recordId={recordId} />}
+        {row && bindings?.footprints?.entity_id && <LinkedFootprints source={bindings.footprints.entity_id} field="item" target={sourceId} id={recordId} />}
         {row ? <RecordForm key={recordId} fields={formFields} write={write} testId={`aiws-record-form-${recordId}`} />
           : alone.error ? <div className="aiws-error" role="alert">{t('aiworkspace.table.record.readFailed', { error: alone.error })}</div>
             : <div className="aiws-muted">{t('aiworkspace.blocks.loading')}</div>}

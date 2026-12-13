@@ -1588,6 +1588,17 @@ pub fn plan_commit<'a>(
     if !p.conflicts.is_empty() {
         return Err(CommitFailure::Conflict(p.conflicts));
     }
+    if env.schema_checks && !env.replay {
+        if let Some(clear) = crate::plan_table::selection_update(&p).map_err(|e| reject(e, None))? {
+            if ops.len() >= env.limits.max_ops {
+                return Err(reject(WsError::limit("no room to clear the selection"), None));
+            }
+            p.op_index = ops.len();
+            let (op, inverse) = dispatch(&mut p, "table.unset_values", &clear).map_err(|e| reject(e, None))?;
+            if !p.conflicts.is_empty() { return Err(CommitFailure::Conflict(p.conflicts)); }
+            ops.push(PlannedOp { op, inverse, touched: std::mem::take(&mut p.touched) });
+        }
+    }
     crate::standard::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
     if env.schema_checks {
         crate::tree::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
@@ -1766,15 +1777,24 @@ pub fn is_canvas_folder(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
 }
 
 fn check_viewport(value: &Value) -> WsResult<()> {
+    let geometry = |v: &JsonMap, partial: bool| {
+        v.iter().all(|(k, x)| match k.as_str() {
+            "anchor" => matches!(x.as_str(), Some("top-left" | "top-right" | "bottom-left" | "bottom-right")),
+            "w" | "h" => x.as_f64().is_some_and(|n| n.is_finite() && n > 0.0),
+            "dx" | "dy" => x.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0),
+            "device" | "role" | "fill" | "phone" => !partial,
+            _ => false,
+        }) && (partial || ["anchor", "w", "h"].iter().all(|k| v.contains_key(*k)))
+    };
     let valid = value.as_object().is_some_and(|v| {
-        v.keys().all(|k| matches!(k.as_str(), "anchor" | "dx" | "dy" | "w" | "h" | "role"))
-            && matches!(value["anchor"].as_str(), Some("top-left" | "top-right" | "bottom-left" | "bottom-right"))
+        geometry(v, false)
             && v.get("role").is_none_or(|r| matches!(r.as_str(), Some("toolbar" | "block")))
-            && ["w", "h"].iter().all(|k| value[*k].as_f64().is_some_and(|n| n.is_finite() && n > 0.0))
-            && ["dx", "dy"].iter().all(|k| v.get(*k).is_none_or(|x| x.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)))
+            && v.get("device").is_none_or(|d| matches!(d.as_str(), Some("desktop" | "phone")))
+            && v.get("fill").is_none_or(|f| value["role"] != "toolbar" && matches!(f.as_str(), Some("primary" | "alternate")))
+            && v.get("phone").is_none_or(|p| p.as_object().is_some_and(|phone| geometry(phone, true)))
     });
     if !valid {
-        return Err(WsError::invalid_schema("invalid viewport anchor, role, size or offset").at("/placement/viewport"));
+        return Err(WsError::invalid_schema("invalid viewport geometry, role, device or fill").at("/placement/viewport"));
     }
     Ok(())
 }

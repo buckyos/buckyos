@@ -99,6 +99,18 @@ Parts separated by `;`, each `NAME=VALUE`, every name at most once, upper case:
 Anything else (`BYHOUR`, `BYWEEKNO`, `RDATE`, secondly / minutely / hourly frequencies, lower case) is refused with a
 message naming the part: rules outside the subset go to `rule_text` + `occurrences`, never silently simplified.
 
+### Projecting an ordinary schedule table
+
+Calendar control version 4 accepts explicit `plans` and `choices` bindings alongside `events` and `todo`. Each
+plan row is displayed from its original table. A row may have a title alone, a date with just a period, or a clock
+time. The table may declare the same base date as the calendar and to-do tables. Date changes recompute the view
+without changing recorded dates. A choice reserves time only when its group selects that row.
+
+Use `config.plan_fields` to map field roles to column IDs. The default roles are `title`, `date`, `time` (HH:MM),
+`period`, `duration_min`, `timezone` (row time zone, falling back to the table’s base zone), `choice` (group record)
+and `selected` (the group's single selected record). Calendar projections open the source record for editing.
+They do not add event records or register a new standard table.
+
 ## Relative dates
 
 A date or datetime field of a table that declares a **base date** (`payload.base_date`, README “Base dates and relative

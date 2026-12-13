@@ -7,7 +7,8 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { ServiceFailure } from '../../../api/client'
 import { describeError } from '../../../api/session'
-import type { CommitEvent, FieldDef, Json, QueryRow, TableBase, TableSourceContent, Touched, TreeDecl } from '../../../api/types'
+import type { CommitEvent, FieldDef, FilterNode, Json, QueryRow, TableBase, TableSourceContent, Touched, TreeDecl } from '../../../api/types'
+import { aiwsT } from '../../../i18n'
 import { Emitter } from '../../../state/emitter'
 import { useStore } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
@@ -68,7 +69,10 @@ export class RecordSet {
   private readonly store: WorkspaceStore
   readonly sourceId: string
 
-  constructor(store: WorkspaceStore, sourceId: string) {
+  private readonly projection?: { viewId?: string; filter?: FilterNode | null }
+
+  constructor(store: WorkspaceStore, sourceId: string, projection?: { viewId?: string; filter?: FilterNode | null }) {
+    this.projection = projection
     this.store = store
     this.sourceId = sourceId
     this.cached = this.build()
@@ -108,7 +112,15 @@ export class RecordSet {
   }
 
   private start() {
-    this.off = this.store.session.subscribeChanges((event) => this.onChange(event))
+    const changes = this.store.session.subscribeChanges((event) => this.onChange(event))
+    const acl = this.store.session.subscribeAcl(() => {
+      this.rows.clear()
+      this.overlays.clear()
+      this.loading = true
+      this.publish()
+      void this.reload()
+    })
+    this.off = () => { changes(); acl() }
     void this.reload()
   }
 
@@ -127,10 +139,18 @@ export class RecordSet {
       const rows: QueryRow[] = []
       let cursor: string | null = null
       for (;;) {
-        const page = await this.store.session.query({ source_id: this.sourceId, limit: PAGE, consistency: 'best_effort', ...(cursor ? { cursor } : {}) })
+        const view = this.projection?.viewId
+        const page = await this.store.session.query({
+          source_id: this.sourceId, limit: PAGE, consistency: 'best_effort', ...(cursor ? { cursor } : {}),
+          ...(view ? { view_id: view, fields: source.content.fields.map(f => f.field_id) } : {}),
+          ...(this.projection?.filter ? { filter: this.projection.filter } : {}),
+        })
+        if (generation !== this.generation) return
+        if (view && page.source_id !== this.sourceId) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
         rows.push(...page.rows)
         cursor = page.next_cursor ?? null
-        if (!cursor || page.rows.length === 0 || (rows.length >= MAX_ROWS && source.schema_id !== 'buckyos.footprint@1')) break
+        if (!cursor) break
+        if (!page.rows.length || (rows.length >= MAX_ROWS && source.schema_id !== 'buckyos.footprint@1')) throw new Error(aiwsT('aiworkspace.map.incomplete'))
       }
       if (generation !== this.generation) return
       this.fields = source.content.fields
@@ -149,6 +169,7 @@ export class RecordSet {
       this.error = null
     } catch (error) {
       if (generation !== this.generation) return
+      this.rows.clear()
       this.error = error instanceof ServiceFailure ? error.message : describeError(error)
     }
     this.loading = false
@@ -161,6 +182,10 @@ export class RecordSet {
   }
 
   private onChange(event: CommitEvent) {
+    if (this.projection && (event.touched ?? []).some(item => item.entity_id === this.sourceId || item.entity_id === this.projection?.viewId)) {
+      this.scheduleReload()
+      return
+    }
     if (this.baseAt && this.baseAt !== this.sourceId && (event.touched ?? []).some((item) => item.entity_id === this.baseAt)) this.scheduleReload()
     const touched = (event.touched ?? []).filter((item) => item.entity_id === this.sourceId)
     if (touched.length === 0) return
@@ -172,8 +197,9 @@ export class RecordSet {
     void this.store.session.readMany(ids.map((record_id) => ({ entity_id: this.sourceId, selector: { kind: 'table_record', record_id } }))).then((results) => {
       if (generation !== this.generation) return
       results.forEach((result, i) => {
-        if ('error' in result) return
+        if ('error' in result) { this.scheduleReload(); return }
         const row = result.content as QueryRow
+        if ((this.served.get(ids[i]) ?? 0) > row.rev) return
         this.rows.set(ids[i], { record_id: ids[i], rev: row.rev, revs: row.revs, values: row.values, meta: row.meta, body_ref: row.body_ref })
         this.served.set(ids[i], row.rev)
       })
@@ -270,6 +296,13 @@ export function useRecords(sourceId: string | null | undefined): { set: RecordSe
   const snapshot = useSyncExternalStore(set?.subscribe ?? noopSubscribe, set?.snapshot ?? emptySnapshot)
   const rows = useMemo(() => snapshot.rows.filter((r) => r.values.__hidden === undefined), [snapshot.rows])
   return { set, snapshot: rows === snapshot.rows ? snapshot : { ...snapshot, rows } }
+}
+
+export function useProjectedRecords(sourceId?: string, viewId?: string, filter?: FilterNode | null) {
+  const store = useStore()
+  const key = JSON.stringify(filter ?? null)
+  const set = useMemo(() => sourceId ? new RecordSet(store, sourceId, { viewId, filter: JSON.parse(key) }) : null, [store, sourceId, viewId, key])
+  return useSyncExternalStore(set?.subscribe ?? noopSubscribe, set?.snapshot ?? emptySnapshot)
 }
 
 const noopSubscribe = () => () => {}

@@ -19,6 +19,9 @@ import { LockScope } from '../blocks/editors'
 import { consumeIntent, useIntent } from '../blocks/editorToolbar'
 import { anchorOf, type AnchorRect } from '../controls/data/ControlPopover'
 import { copyRecordLink, requestRecordFocus, useRecordFocus } from '../controls/data/focus'
+import { useTableBase } from '../baseDate'
+import { useSchedule } from '../controls/schedule/state'
+import { useProjectedRecords } from '../controls/data/records'
 import { useDirectorySaveToZone } from './saveToZone'
 import { useFilePicker } from '../shell/filePicker'
 import { usePhone, useShell } from '../shell/shellContext'
@@ -42,7 +45,7 @@ import { unwrap } from '../../api/client'
 import { usePresence, presenceName } from '../../state/presence'
 import { useCurrentUser } from '../../../../presentation/currentUser'
 import { Badge, PhotoLinks, Highlights } from './PhotoTools'
-import { photoLabels, album, fill, keep, groupOf, targetOf, summary, type Photo, type PhotoConfig, type Picked, type Preset } from './photos'
+import { photoLabels, album, fill, keep, groupOf, targetOf, summary, photoFilter, type PhotoFilters, type Photo, type PhotoConfig, type Picked, type Preset } from './photos'
 import type { PhotoLink, FileMember, Rating } from './model'
 import { changeWall } from './wall'
 import { placePhoto, transferPhoto } from './transfer'
@@ -118,7 +121,20 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const wall = wallEnabled && (printing || !!standalone || settings.mode === 'wall')
   const media = config.accept === 'media'
   const tables = Object.fromEntries(Object.entries(payload?.bindings ?? {}).filter(([k]) => ['places','items','footprints'].includes(k)).map(([k,v]) => [k,v.entity_id]))
-  const options = { ...tables, ...(config.base_date ? {base_date:config.base_date} : {}), ...(preset.filter ? {filter:preset.filter} : {}), ...(config.params ? {params:config.params} : {}) }
+  const schedule = useSchedule(config.surface_day ? cellId : undefined, 'photos')
+  const day = Number.isInteger(config.fixed_day) ? config.fixed_day : !schedule.enabled || schedule.params.day === 'all' ? undefined
+    : schedule.params.day === 'none' ? null : Number(schedule.params.day.slice(1))
+  const dateField = schedule.fields.date
+  const daily = useProjectedRecords(day === undefined ? undefined : tables.items, undefined, day == null ?
+    { op: 'cmp', field_id: dateField, operator: 'is_empty' } : { op: 'cmp', field_id: dateField, operator: 'eq', value: 'D' + day })
+  const issue = schedule.error || daily.error || (schedule.enabled && tables.items !== schedule.stopsId ? t('aiworkspace.map.invalidBindings') : null)
+  const [filtering, setFiltering] = useState(false)
+  const [filters, setFilters] = useState<PhotoFilters>({})
+  const filter = photoFilter(preset.filter, filters, day, tables.items ? daily.rows.map(row => row.record_id) : undefined)
+  const params = typeof day === 'number' ? { ...(config.params as Record<string, Json>), day } : config.params
+  const base = useTableBase(config.tz || config.base_date ? tables.items : null).base
+  const timezone = base?.tz ?? config.tz
+  const options = { ...tables, ...(config.base_date ? {base_date:config.base_date} : {}), ...(filter ? {filter} : {}), ...(params ? {params} : {}), ...(timezone ? {timezone} : {}) }
   const [version,invalidate] = useState(0)
   const refresh = useCallback(() => invalidate((v) => v+1),[])
   const load = useCallback(() => store.session.read<DirectoryContent>(place.entityId), [store, place.entityId])
@@ -138,7 +154,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   },[listing,data,optimistic])
   const reloadListing = listed.reload
   const reader = mounted ? mountReader(store) : sessionAssetReader(store.session)
-  const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || !preset.filter || listing?.matches?.has(e.key))
+  const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || (!issue && !schedule.loading && !daily.loading && (!filter || listing?.matches?.has(e.key))))
   const photos = entries.filter((entry):entry is Photo => entry.kind === 'file')
   const byId = new Map(Object.values(members).flatMap((m) => m.kind === 'file' ? [[m.object_id,m] as const] : []))
   const picks = (Array.isArray(config.picks) ? config.picks : []).filter((p) => typeof p?.object_id === 'string').map((p) => {
@@ -147,6 +163,11 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   })
   const chosen = new Map(picks.map((p) => [p.object_id,p]))
   const groups = album(entries,settings,wall,listing?.places ?? [])
+  const missingPicks = config.curated && listing && !listing.truncated ? picks.filter(p => !byId.has(p.object_id)) : []
+  if (config.curated && wall) {
+    const rank = (key: string) => picks.findIndex(p => p.group === key)
+    groups.sort(([a],[b]) => (rank(a) < 0 ? Infinity : rank(a)) - (rank(b) < 0 ? Infinity : rank(b)))
+  }
   const [previewGroup,setPreviewGroup] = useState<string|null>(null)
   const files = wall ? picks.flatMap((p) => photos.filter((e) => e.member.object_id === p.object_id && groupOf(e.member,config) === previewGroup)) : groups.flatMap(([,items]) => items)
   const person = useCurrentUser()
@@ -268,7 +289,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const remove = (id:string) => void updateWall((c) => ({...c,picks:c.picks?.filter((p) => p.object_id !== id) ?? []}))
   const autoFill = () => run(async () => {
     if (!cellId || !canCurate) return
-    const conditions = [preset.filter,config.wall_filter,{op:'cmp',field_id:'media',operator:'in',value:['image','video']}].filter(Boolean)
+    const conditions = [filter,config.wall_filter,{op:'cmp',field_id:'media',operator:'in',value:['image','video']}].filter(Boolean)
     const result = unwrap(await store.session.call<Result<{items:(FileMember & {name:string;etag?:string})[]}>>('dir.query',{
       workspace_id:store.session.workspaceId,entity_ids:[rootId],...options, filter:conditions.length === 1 ? conditions[0] : {op:'and',args:conditions} as Json,
       sort:{field_id:'rating.'+(config.wall_sort ?? 'total'),desc:true},
@@ -607,11 +628,13 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     </div>
   )
   else if (!data) body = <div className="aiws-muted aiws-dir-loading">{t('aiworkspace.directory.loading')}</div>
-  else if (wall) body = <Highlights config={{...config,picks}} groups={groups} reader={reader} raters={listing?.raters ?? 0}
+  else if (issue) body = <div className="aiws-error" role="alert">{issue}</div>
+  else if (daily.loading || schedule.loading || filter && !listing && !listed.error) body = <div role="status">{t('aiworkspace.blocks.loading')}</div>
+  else if (wall) body = <Highlights missing={missingPicks} config={{...config,picks}} groups={groups} reader={reader} raters={listing?.raters ?? 0}
     edit={canCurate} upload={uploadButtons} title={titleFor} change={change} pin={pin} remove={remove}
     onOpen={(photo) => { setPreviewGroup(groupOf(photo.member,config));openPreview(photo.key) }}
     empty={<div className="aiws-dir-empty">{Object.keys(members).length ? label('noMatch') : <>{t('aiworkspace.directory.emptyTitle')}{uploadButtons('')}</>}</div>}/>
-  else if (entries.length === 0 && Object.keys(members).length && preset.filter) body = <div className="aiws-dir-empty">{label('noMatch')}</div>
+  else if (entries.length === 0 && Object.keys(members).length && filter) body = <div className="aiws-dir-empty">{label('noMatch')}</div>
   else if (entries.length === 0) body = (
     <div className="aiws-dir-empty" data-testid="aiws-directory-empty">
       <FolderOpen size={32} aria-hidden="true" />
@@ -661,11 +684,33 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
         )}
         {variant === 'static' && <div className="aiws-dir-head">{breadcrumb}</div>}
         <div className="aiws-photo-bar">
+          {media && variant !== 'static' && <button type="button" aria-pressed={filtering} data-testid="aiws-photo-filters" onClick={() => setFiltering(v => !v)}>
+            {t('aiworkspace.map.filters')}{Object.values(filters).some(Boolean) && ' •'}
+          </button>}
           {wallEnabled && !standalone && controls(['wall','all'],wall?'wall':'all',(mode) => setView({mode:mode as 'wall'|'all'}))}
           {wall && canCurate && <button type="button" className="is-primary" onClick={() => void autoFill()}>{label('fill')}</button>}
           <div className="aiws-photo-switch">{presets.filter((p) => !standalone || p.filter || p.layout!=='list' && p.layout!=='grid').map((p) =>
             <button key={p.id} type="button" aria-pressed={preset.id === p.id} onClick={() => store.userState.set(viewKey,{mode:settings.mode ?? 'all',preset:p.id})}>{p.name}</button>)}</div>
         </div>
+        {filtering && <div className="aiws-photo-fields">
+          {(['place', 'camera', 'added_by', 'captured_date', 'rating.mine', 'rating.avg'] as const).map((key) => {
+            const heading = label(({ place: 'place', camera: 'sameCamera', added_by: 'added_by', captured_date: 'date', 'rating.mine': 'personal', 'rating.avg': 'avg' })[key])
+            const choices = new Map<string, string>()
+            if (key === 'rating.mine' || key === 'rating.avg') for (const score of [0, 1, 2, 3, 4]) choices.set(String(score), '> ' + score)
+            else for (const m of Object.values(members)) {
+              if (m.kind !== 'file') continue
+              const value = key === 'camera' ? m.camera?.model || m.camera?.make : m[key]
+              if (value) choices.set(value, key === 'place' ? m.place_title ?? value : key === 'added_by' ? displayName(value) : value)
+            }
+            return <label key={key}>{heading}
+              <select data-testid={'aiws-photo-filter-' + key} value={filters[key] ?? ''} onChange={e => setFilters({ ...filters, [key]: e.target.value })}>
+                <option value="">{t('aiworkspace.map.allDays')}</option>
+                {[...choices].map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+              </select>
+            </label>
+          })}
+          <button type="button" className="aiws-link" onClick={() => setFilters({})}>{t('aiworkspace.map.clearFilters')}</button>
+        </div>}
         {adjusting && <div className="aiws-photo-fields">
           {controls(['list','grid','photos'],view,(layout)=>setView({layout:layout as Preset['layout']}))}
           {controls(['name','captured','added','rating'],settings.sort ?? (view==='photos'?'captured':'name'),(sort)=>setView({sort:sort as Preset['sort']}))}

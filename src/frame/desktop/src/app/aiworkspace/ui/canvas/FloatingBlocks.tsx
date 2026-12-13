@@ -1,14 +1,17 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react'
+import { Activity, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react'
 import { Ellipsis, GripHorizontal, Maximize2 } from 'lucide-react'
 import { adjustViewport } from '@controls/viewport'
-import { num, type ViewportPlacement } from '@controls/placement'
+import { num, viewportFor, type ViewportPlacement } from '@controls/placement'
 import type { EntityEnvelope } from '../../api/types'
 import type { Floating, Root } from './useFloating'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { EditorToolbarContext } from '../blocks/editorToolbar'
 import { BlockBoundary, BlockHost } from '../blocks/BlockHost'
 import type { CanvasMode } from '../blocks/registry'
 import { controlRegistry } from '../controls/registry'
+import { FullscreenData } from '../phone/ExpandView'
+import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { DataFlow } from '../controls/data/DataFlow'
 import { projectionCounts } from '../controls/composite/counts'
 import { useTimedHidden } from '../controls/composite/visibility'
@@ -16,6 +19,15 @@ import { foldBook } from '../controls/folds'
 import { useOverlayMounted } from '../shell/popover'
 import { layoutSurface } from './layout'
 import type { Rect } from './render/camera'
+
+const anchors = [
+  ['top-left', 'aiworkspace.float.top-left'], ['top-right', 'aiworkspace.float.top-right'],
+  ['bottom-left', 'aiworkspace.float.bottom-left'], ['bottom-right', 'aiworkspace.float.bottom-right'],
+] as const
+const dimensions = [
+  ['dx', 'aiworkspace.float.dx'], ['dy', 'aiworkspace.float.dy'],
+  ['w', 'aiworkspace.float.w'], ['h', 'aiworkspace.float.h'],
+] as const
 
 export function ViewportFields({ root, floating, initialOpen }: { root: EntityEnvelope; floating: Floating; initialOpen: boolean }) {
   const { t } = useAiwsText()
@@ -29,12 +41,37 @@ export function ViewportFields({ root, floating, initialOpen }: { root: EntityEn
     <fieldset disabled={!floating.editable(root)}>
       <legend>{t('aiworkspace.float.position')}</legend>
       <select aria-label={t('aiworkspace.float.position')} value={draft.anchor} onChange={(e) => setDraft({ ...draft, anchor: e.target.value as ViewportPlacement['anchor'] })}>
-        {(['top-left','top-right','bottom-left','bottom-right'] as const).map((k) => <option key={k} value={k}>{t(`aiworkspace.float.${k}`)}</option>)}
+        {anchors.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
       </select>
-      <div className="aiws-props-grid">{(['dx','dy','w','h'] as const).map((k) => <label key={k}>{t(`aiworkspace.float.${k}`)}
+      <div className="aiws-props-grid">{dimensions.map(([k, label]) => <label key={k}>{t(label)}
         <input required type="number" min={k === 'dx' || k === 'dy' ? 0 : 0.001} step="any" data-testid={`aiws-viewport-${k}`} defaultValue={draft[k] ?? 0}
           onChange={(e) => setDraft({ ...draft, [k]: e.target.valueAsNumber })} /></label>)}</div>
-      <label><input type="checkbox" checked={draft.role === 'toolbar'} onChange={(e) => setDraft({ ...draft, role: e.target.checked ? 'toolbar' : 'block' })} />{t('aiworkspace.float.toolbar')}</label>
+      <label>{t('aiworkspace.float.device')}
+        <select data-testid="aiws-viewport-device" value={draft.device ?? ''} onChange={(e) => setDraft({ ...draft, device: (e.target.value || undefined) as ViewportPlacement['device'] })}>
+          <option value="">{t('aiworkspace.float.all')}</option>
+          <option value="desktop">{t('aiworkspace.float.desktop')}</option>
+          <option value="phone">{t('aiworkspace.float.phone')}</option>
+        </select>
+      </label>
+      <label>{t('aiworkspace.float.fill')}
+        <select data-testid="aiws-viewport-fill" value={draft.fill ?? ''} disabled={draft.role === 'toolbar'} onChange={(e) => setDraft({ ...draft, fill: (e.target.value || undefined) as ViewportPlacement['fill'] })}>
+          <option value="">{t('aiworkspace.float.corner')}</option>
+          <option value="primary">{t('aiworkspace.float.primary')}</option>
+          <option value="alternate">{t('aiworkspace.float.alternate')}</option>
+        </select>
+      </label>
+      {!draft.device && !draft.fill && <>
+        <label><input type="checkbox" checked={!!draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.checked ? { anchor: 'bottom-left' } : undefined })} />{t('aiworkspace.float.override')}</label>
+        {draft.phone && <>
+          <select aria-label={t('aiworkspace.float.override')} value={draft.phone.anchor ?? draft.anchor} onChange={(e) => setDraft({ ...draft, phone: { ...draft.phone, anchor: e.target.value as ViewportPlacement['anchor'] } })}>
+            {anchors.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
+          </select>
+          <div className="aiws-props-grid">{dimensions.map(([k, label]) => <label key={k}>{t(label)}
+            <input type="number" min={k === 'dx' || k === 'dy' ? 0 : 0.001} step="any" data-testid={`aiws-viewport-phone-${k}`} defaultValue={draft.phone?.[k]} placeholder={String(draft[k] ?? 0)}
+              onChange={(e) => setDraft({ ...draft, phone: { ...draft.phone, [k]: e.target.value ? e.target.valueAsNumber : undefined } })} /></label>)}</div>
+        </>}
+      </>}
+      <label><input type="checkbox" disabled={!!draft.fill} checked={draft.role === 'toolbar'} onChange={(e) => setDraft({ ...draft, role: e.target.checked ? 'toolbar' : 'block' })} />{t('aiworkspace.float.toolbar')}</label>
       <div><button type="submit" data-testid="aiws-viewport-apply">{t('aiworkspace.float.apply')}</button>
         {v && <button type="button" onClick={() => floating.save(root, null)}>{t('aiworkspace.float.unpin')}</button>}</div>
     </fieldset>
@@ -71,7 +108,9 @@ function FloatingContent({ root, mode, rect, selected, editing, onEdit }: {
     return <div key={id} data-block-id={id} data-view={l.entity.view_type} className={`aiws-frame-block${l.control ? ' is-control' : ''}${l.node ? ' is-node' : ''}`}
       style={{ left: box.x, top: box.y, width: box.w, height: box.h, rotate: l.rotation ? `${l.rotation}deg` : undefined }}
       onDoubleClick={() => { if (!l.locked && mode === 'edit' && !l.isGroup && l.entity.view_type !== 'html') setActive(id) }}>
-      {def?.Body ? <DataFlow containerId={id} mode={mode} height={box.h} />
+      {primary && root.placement.viewport.fill && root.source_id && (root.view_type === 'table' || root.view_type === 'directory')
+        ? <FullscreenData target={{ cellId: id, sourceId: root.source_id }} />
+        : def?.Body ? <DataFlow containerId={id} mode={mode} height={box.h} host={primary && root.placement.viewport.fill ? 'page' : 'flow'} />
         : Chrome ? <Chrome container={l} laid={laid} mode={mode} zoom={1} />
         : !l.isGroup && <BlockHost cellId={id} mode={mode} view="canvas" lod="full" size={{ w: box.w, h: box.h }} zoom={1}
           selected={primary && selected} editorActive={isActive} onActivate={() => setActive(id)}
@@ -101,10 +140,11 @@ interface Gesture {
 function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: Rect }) {
   const { t } = useAiwsText()
   const { floating, mode, design, edit, select, menu } = props
-  const id = root.entity_id, v = root.placement.viewport
+  const id = root.entity_id, v = viewportFor(root.placement.viewport, floating.device)!
   const selected = props.selected === id
   const editing = props.editing === id
-  const enabled = design && selected && floating.editable(root)
+  const capture = design && !selected && !v.fill
+  const enabled = design && selected && !v.fill && floating.editable(root)
   const frame = useRef<HTMLDivElement>(null)
   const drag = useRef<Gesture | null>(null)
   const [preview, setPreview] = useState<Rect | null>(null)
@@ -160,7 +200,7 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
   }
   const rect = preview ?? box
   const choose = () => { frame.current?.focus({ preventScroll: true }); select(id) }
-  return <div className="aiws-floating-frame" tabIndex={0} ref={frame} data-floating-id={id} data-anchor={v.anchor} data-selected={design && selected || undefined}
+  return <div className="aiws-floating-frame" tabIndex={0} ref={frame} data-floating-id={id} data-anchor={v.anchor} data-fill={v.fill} data-selected={design && selected || undefined}
     data-testid={`aiws-floating-${id}`} aria-label={root.title ?? root.name ?? id}
     style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
     onDragOver={(e) => e.stopPropagation()} onDrop={(e) => e.stopPropagation()}
@@ -172,6 +212,12 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
     }}
     onKeyDown={(e) => {
       if (e.defaultPrevented || e.nativeEvent.isComposing) return
+      if (v.fill && e.key === 'Escape' && !editing && !(e.target as HTMLElement).closest('input, textarea, [contenteditable=true], [role=dialog]')) {
+        e.preventDefault()
+        e.stopPropagation()
+        floating.back()
+        return
+      }
       if (e.key === 'Escape' && e.target !== e.currentTarget && !(e.target as HTMLElement).closest('.aiws-popover, .aiws-dialog, .aiws-menu')) {
         if (editing) edit(null)
         frame.current?.focus({ preventScroll: true })
@@ -186,12 +232,12 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
       const d = e.shiftKey ? 10 : 1
       floating.save(root, adjustViewport(v, e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0, e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0))
     }}>
-    <div className="aiws-floating-content" inert={design && !selected}>
+    <div className="aiws-floating-content" inert={capture}>
       <BlockBoundary resetKey={`${id}:${root.content_rev}`} fallback={(error, reset) => <button type="button" onClick={reset}>{error.message} · {t('aiworkspace.common.retry')}</button>}>
         <FloatingContent root={root} rect={rect} mode={mode} selected={selected} editing={editing} onEdit={(active) => edit(active ? id : null)} />
       </BlockBoundary>
     </div>
-    {design && !selected && <div className="aiws-floating-select" onPointerDown={choose} />}
+    {capture && <div className="aiws-floating-select" onPointerDown={choose} />}
     {design && selected && <>
       {enabled && handle(false)}
       {enabled && handle(true)}
@@ -229,6 +275,7 @@ function ObjectList({ floating, properties, select, selected }: LayerProps) {
 export function FloatingBlocks(props: LayerProps) {
   const { t } = useAiwsText()
   const { floating: f, app, design, selected } = props
+  useMobileBackHandler(f.fullscreen && f.device === 'phone' ? f.back : null)
   if (!f.roots.length) return null
   const selectedBox = selected && f.boxes.get(selected)
   return <>
@@ -237,11 +284,20 @@ export function FloatingBlocks(props: LayerProps) {
       {f.roots.map((root) => {
         if ((root.placement.viewport.role ?? 'block') !== role) return null
         const box = f.boxes.get(root.entity_id)
+        if (f.fullscreen && root.placement.viewport.fill) {
+          const active = f.boxes.get(f.fullscreen)
+          return active && <Activity key={root.entity_id} mode={box ? 'visible' : 'hidden'}>
+            <EditorToolbarContext.Provider value={null}>
+              <FloatingFrame {...props} root={root} box={active} />
+            </EditorToolbarContext.Provider>
+          </Activity>
+        }
         return box && <FloatingFrame key={root.entity_id} {...props} root={root} box={box} />
       })}
     </div>)}
+    {f.fullscreen && f.device === 'desktop' && <button type="button" className="aiws-floating-restore aiws-panel" data-testid="aiws-viewport-exit" onClick={f.back}>{t('aiworkspace.float.exit')}</button>}
     {design && selectedBox && props.near(selectedBox)}
-    {app && f.boxes.size < f.roots.length && <button type="button" className="aiws-floating-restore aiws-panel" onClick={() => f.setList(true)}>{t('aiworkspace.float.list')}</button>}
+    {app && f.roots.some((r) => !f.boxes.has(r.entity_id) && (!f.fullscreen || !r.placement.viewport.fill)) && <button type="button" className="aiws-floating-restore aiws-panel" onClick={() => f.setList(true)}>{t('aiworkspace.float.list')}</button>}
     {f.list && <ObjectList {...props} />}
   </>
 }

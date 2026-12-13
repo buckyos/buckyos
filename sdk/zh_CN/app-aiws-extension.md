@@ -373,7 +373,7 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 ### 场景模板：模板要的数据
 
-`workspace` 类的模板可以声明新建时必须给的数据（`manifest_version` 7 起），比如一次团队旅行的目的地、日期和同行的人。数据的形状是一份 JSON Schema 2020-12 文档，用 URL 指定：官方的在 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`（`v0` 是草案，`v1` 起定稿、内容不再变），你自己的用自己域名下的 URL。业务 schema 在顶层写 `"x-buckyos:obj-type": "<类型名>"`（小写字母、数字和 `-`），新建时的数据按这个类型存成命名对象。
+`workspace` 类的模板可以声明新建时必须给的数据（`manifest_version` 7 起），比如一次团队旅行的目的地和同行的人。数据的形状是一份 JSON Schema 2020-12 文档，用 URL 指定：官方的在 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`（`v0` 是草案，`v1` 起定稿、内容不再变），你自己的用自己域名下的 URL。业务 schema 在顶层写 `"x-buckyos:obj-type": "<类型名>"`（小写字母、数字和 `-`），新建时的数据按这个类型存成命名对象。
 
 导出时用 `--scene` 给出声明，用 `--schema-docs` 带上系统里没有的 schema 文档（它们放进 `templates/<id>/schemas/`，算在模板摘要里）：
 
@@ -404,6 +404,33 @@ buckyos aiws template create team-kit#team-trip --title "京都四月" --data tr
 
 Desktop 的“从模板新建”遇到这样的模板会打开向导：人从本 Zone 的账号和联系人里选，也能直接输入 DID 或名字。工作区信息里记着这次的数据（`template_data`，schema 和数据对象的 ObjId）。
 
+### 旅期未定的场景
+
+`team-trip/v0` 可以先提交 `{"destination":{"name":"京都"},"members":[{"name":"甲"}]}`。确定日期后再修改实例摘要的出发日。创建时若提供 `dates`，其中的 `start_date` 与 `end_date` 都要填 ISO 日期。结束日早于起始日时，SDK 和服务均在 `/dates/end_date` 返回 `dateOrder`。工作区的 `template_data` 始终保留创建时的输入。
+
+用普通表的一行表达一次到访，让行程、日历和待办表共用同一个 `base_date.ref`。日历控件第 4 版可通过 `bindings.plans` 读取普通表，通过 `bindings.choices` 读取候选组。这两项都要显式指定。例如，在已有日历和行程表的画布中放置日历控件时，可以传入以下参数。
+
+```sh
+buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events=itinerary-events;todo=todos;plans=plan;choices=choices"
+```
+
+有时刻的安排进入时间网格，只有时段的安排按日列出，日期未知时保留相对日序，未安排的行单列。配置 `config.plan_fields` 可将字段角色映射到实际字段 ID，例如 `{"timezone":"start_tz"}`。日历将行程视为投影，点击后定位到源记录。独立事件仍写入 `events` 绑定的表。
+
+可在工作区根设置中用以下声明约束候选。只有管理员可以改动这个设置。
+
+```json
+{
+  "record_selection": {
+    "members": { "entity_id": "plan" },
+    "groups": { "entity_id": "choices" },
+    "group_field": "choice",
+    "selected_field": "selected"
+  }
+}
+```
+
+两个字段都用指向对方表的记录引用。用 `table.set_values` 和读到的格版本 `expect.rev` 更新候选组的选择。提交后的选中行必须属于该组。移走或删除选中行时，服务在同一次提交中清掉原选择。调用方也要有清除该格的权限，缺少权限会拒绝整次提交。并发改选发生冲突时，重读该格再确认。
+
 ### 固定模板中的 Block
 
 服务及本地 WASM 支持协议 1.3 时，可在 `entity.create` 的 placement 中附加 viewport。已有 Block 先用 `doc.read` 读取完整 placement 和 struct_rev，再使用 websdk 的 `placeViewport(entity, viewport)` 生成操作。下例是原来没有几何的流式页控件。
@@ -412,9 +439,26 @@ Desktop 的“从模板新建”遇到这样的模板会打开向导：人从本
 {"op":"tree.place","entity_id":"trip-days","expect":{"rev":17},"placement":{"viewport":{"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"}}}
 ```
 
+将 Surface 的 `config.interactive` 设为 `true` 可让编辑者打开画布时直接使用控件。用户手动切换设计或运行状态时，以当前窗口的选择为准。写操作仍按目标权限校验。
+
+可选的 `viewport.device` 为 `phone` 或 `desktop`，省略时适用所有设备。可选的 `viewport.phone` 仅覆盖手机的 `anchor`、`dx`、`dy`、`w`、`h`，其他值继承外层。工具栏可在电脑顶部、手机左下角显示。
+
+```json
+{"anchor":"top-left","w":640,"h":64,"role":"toolbar","phone":{"anchor":"bottom-left","w":260,"dx":8,"dy":8}}
+```
+
+普通 Block 的 `viewport.fill` 可设为 `primary`（默认全屏）或 `alternate`（切换时全屏）。单页只显示一个全屏主体。多个默认主体按画布顺序选择首个可读项。为地图和表格同时保存原位与手机全屏设置时，可分别写入以下 placement。
+
+```json
+[
+  {"x":32,"y":84,"w":800,"h":640,"viewport":{"anchor":"top-left","w":800,"h":640,"device":"phone","fill":"primary"}},
+  {"x":864,"y":84,"w":480,"h":640,"viewport":{"anchor":"top-left","w":480,"h":640,"device":"phone","fill":"alternate"}}
+]
+```
+
 自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 toolbar 只决定文档内层级。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。
 
-仅 Surface 直接孩子支持。Cell 可用 html、declarative、label、shape，容器可用 todo、calendar、map、composite。组合面板整体固定，孩子仍在 slot 中。先解除跨边界的端点绑定。HTML 的启动、权限和事件规则不变。示例见 `src/frame/aiworkspace/examples/floating-block/`。
+仅 Surface 直接孩子支持。Cell 可用 html、declarative、label、shape、richtext、table、directory，容器可用 todo、calendar、map、composite。组合面板整体固定，孩子仍在 slot 中。先解除跨边界的端点绑定。HTML 的启动、权限和事件规则不变。示例见 `src/frame/aiworkspace/examples/floating-block/`。
 
 ## 给 Agent 写的自述
 

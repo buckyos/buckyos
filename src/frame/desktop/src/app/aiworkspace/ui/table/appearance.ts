@@ -42,3 +42,9 @@ export function itemStyles(schema: string | null | undefined, columns: readonly 
   const visible = new Map(columns.map(c => [c.field.field_id, c.field.type]))
   return styles.filter(s => s.schema === schema && Object.entries(s.required).every(([key, type]) => visible.get(key) === type))
 }
+
+export function footprintActionKey(kind: unknown) {
+  if (kind === 'arrive') return 'aiworkspace.foot.arrive'
+  if (kind === 'leave') return 'aiworkspace.foot.leave'
+  return 'aiworkspace.foot.checkin'
+}

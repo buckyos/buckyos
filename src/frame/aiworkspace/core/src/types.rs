@@ -924,11 +924,11 @@ fn container_primitive(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
     // `manage` on `/`, a Surface's toolbar `structure` on that Surface; a load (package, clone, template) and a replay
     // carry them as they are
     if let Some(b) = before.filter(|_| !p.env.import && !p.env.replay) {
-        let toolbar = |m: &JsonMap| m.get("config").and_then(|c| c.get("toolbar")).cloned();
+        let property = |m: &JsonMap, key: &str| m.get("config").and_then(|c| c.get(key)).cloned();
         if kind == "root" && b.payload.get("config") != e.payload.get("config") {
             p.require(ROOT_ID, Cap::Manage)?;
         }
-        if kind == "surface" && toolbar(&b.payload) != toolbar(&e.payload) {
+        if kind == "surface" && ["toolbar", "params", "trip", "trip_day", "interactive"].iter().any(|key| property(&b.payload, key) != property(&e.payload, key)) {
             p.require(&e.entity_id, Cap::Structure)?;
         }
     }

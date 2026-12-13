@@ -17,7 +17,7 @@ export interface WaitGroup {
   name: string
   /** A table with this base date (the date is set through it). */
   sourceId: string
-  base: RelBase
+  base: RelBase | null
   /** The tables' names, shown when two base dates are called the same. */
   tables: string | null
   items: Placed[]
@@ -55,14 +55,14 @@ export function PendingList({ containerId, groups, width, selected, active, sett
     <div ref={ref} className="aiws-cal-wait" data-testid={`aiws-cal-wait-${containerId}`}
       onClick={(event) => { const hit = active ? projectedAt(event.target, ref.current) : null; if (hit) onOpen(hit.item, (event.target as HTMLElement).closest('.aiws-proj')) }}>
       {groups.map((g) => (
-        <section key={g.key} className="aiws-cal-wait-group" data-testid="aiws-cal-wait-group" data-base={g.name} aria-label={t('aiworkspace.reldate.notSet', { name: g.name })}>
+        <section key={g.key} className="aiws-cal-wait-group" data-testid="aiws-cal-wait-group" data-base={g.name} aria-label={g.base ? t('aiworkspace.reldate.notSet', { name: g.name }) : g.name}>
           <div className="aiws-cal-wait-head">
-            <b>{t('aiworkspace.reldate.notSet', { name: g.name })}</b>
+            <b>{g.base ? t('aiworkspace.reldate.notSet', { name: g.name }) : g.name}</b>
             {g.tables && <span className="aiws-dc-note">{g.tables}</span>}
             <span className="aiws-dc-spacer" />
-            {setting !== g.key && <button type="button" className="aiws-link" disabled={!active} data-testid="aiws-cal-wait-set" onClick={() => setSetting(g.key)}>{t('aiworkspace.reldate.setBase', { name: g.name })}</button>}
+            {g.base && setting !== g.key && <button type="button" className="aiws-link" disabled={!active} data-testid="aiws-cal-wait-set" onClick={() => setSetting(g.key)}>{t('aiworkspace.reldate.setBase', { name: g.name })}</button>}
           </div>
-          {setting === g.key && <div className="aiws-reldate"><BaseDateForm sourceId={g.sourceId} base={g.base} onDone={() => { setSetting(null); onSet?.() }} onCancel={() => setSetting(null)} /></div>}
+          {g.base && setting === g.key && <div className="aiws-reldate"><BaseDateForm sourceId={g.sourceId} base={g.base} onDone={() => { setSetting(null); onSet?.() }} onCancel={() => setSetting(null)} /></div>}
           <div className="aiws-cal-wait-rows" style={{ height: g.items.length * (ROW + GAP) }}>
             {w > 0 && g.items.flatMap((p, i) => instantiate(containerId, AGENDA_TEMPLATE, {
               key: `${p.occ.id}@wait`,

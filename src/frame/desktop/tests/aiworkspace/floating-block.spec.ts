@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { floatingPage, viewport } from '../../../aiworkspace/examples/floating-block/template'
 import { devices } from '@playwright/test'
-import { expect, fitAll, openPhoneMenu, openWorkspacePage, mainMenu, openCanvas, setCanvasMode, test, type Api } from './fixtures'
+import { expect, fitAll, openPhoneMenu, openWorkspacePage, phoneRow, mainMenu, openCanvas, setCanvasMode, test, type Api } from './fixtures'
 import type { Locator, Page } from '@playwright/test'
 
 const user = 'tok-alice'
@@ -438,4 +438,86 @@ test('presentation editor and show skip the floating subtree even inside the fir
   await expect(page.getByTestId('aiws-show')).toHaveCount(0)
   await setCanvasMode(page, 'edit')
   await expect(page.getByTestId('aiws-floating-days')).toBeVisible()
+})
+
+
+test('M01–M03 phone primary, alternate, record detail, rotate and return without a placement write', async ({ page, browser, api }) => {
+  const ws = await sample(api, 'flow')
+  await commit(api, ws, [{ op: 'entity.set_keys', entity_id: 'page', keys: [{ key: 'config', value: { interactive: true }, expect: { rev: 0 } }] }])
+  const geometry = { x: 86, y: 120, w: 720, h: 460 }
+  const placements = [
+    ['days', { viewport: { ...viewport, anchor: 'top-left', phone: { anchor: 'bottom-left', w: 208 } } }],
+    ['places-map', { ...geometry, viewport: { anchor: 'top-left', w: 720, h: 460, device: 'phone', fill: 'primary' } }],
+    ['places-table', { ...geometry, y: 620, rotation: 5, viewport: { anchor: 'top-left', w: 720, h: 460, device: 'phone', fill: 'alternate' } }],
+  ] as const
+  for (const [id, placement] of placements) {
+    const before = await api.read(user, ws.workspace_id, id)
+    await commit(api, ws, [{ op: 'tree.place', entity_id: id, placement, expect: { rev: before.struct_rev } }])
+  }
+  const head = async () => (await api.rpc(user, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq
+  const seq = await head()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('https://tile.openstreetmap.org/**', (route) => route.abort())
+  await openCanvas(page, user, ws.workspace_id)
+  const desktopBar = page.getByTestId('aiws-floating-days')
+  await expect(desktopBar).toHaveAttribute('data-anchor', 'top-left')
+  await expect(desktopBar.locator('.aiws-floating-select')).toHaveCount(0)
+  await page.getByTestId('aiws-run-toggle').click()
+  await expect(desktopBar.locator('.aiws-floating-select')).toHaveCount(1)
+  await expect(page.getByTestId('aiws-map-places-map')).toBeVisible()
+  await expect(page.getByTestId('aiws-cell-frame-places-table')).toBeVisible()
+  const phone = await browser.newPage({ ...devices['Pixel 7'], viewport: { width: 390, height: 844 } })
+  try {
+    await phone.route('https://tile.openstreetmap.org/**', (route) => route.abort())
+    await openWorkspacePage(phone, user, ws.workspace_id, 'page')
+    const bar = phone.getByTestId('aiws-floating-days')
+    const map = phone.getByTestId('aiws-floating-places-map')
+    const table = phone.getByTestId('aiws-floating-places-table')
+    await expect(bar).toHaveAttribute('data-anchor','bottom-left')
+    await expect(map).toBeVisible()
+    await expect(phone.getByTestId('aiws-map-places-map')).toHaveCount(1)
+    await expect(phone.getByTestId('aiws-cell-frame-places-table')).toHaveCount(0)
+    expect((await map.boundingBox())!.height).toBeGreaterThan(500)
+    await openPhoneMenu(phone, ['aiws-menu-view', 'aiws-menu-floating'])
+    await phone.getByTestId('aiws-locate-places-table').tap()
+    await expect(map).not.toBeVisible()
+    await expect(table.getByTestId('aiws-table-places-table')).toHaveAttribute('data-layout','cards')
+    await table.getByTestId('aiws-table-card').first().tap()
+    await expect(phone.getByTestId('aiws-table-record-panel')).toBeVisible()
+    await phone.getByTestId('aiws-table-record-close').tap()
+    await expect(phone.getByTestId('aiws-table-record-panel')).not.toBeVisible()
+    await expect(table).toBeVisible()
+    for (const [width,height] of [[320,620],[620,320]]) {
+      await phone.setViewportSize({ width, height })
+      await expect(bar).toBeVisible()
+      await expect(table).toBeVisible()
+      await expect(phone.locator('[data-block-id=places-table]')).toHaveCount(1)
+      await expect.poll(async () => (await table.boundingBox())!.width).toBeGreaterThan(width - 20)
+    }
+    const last = table.locator('[data-testid="aiws-table-card"][data-record-id="place-9"]')
+    await table.getByTestId('aiws-table-scroll-places-table').evaluate((el) => { el.scrollTop = el.scrollHeight })
+    await expect(last).toBeInViewport()
+    await last.tap()
+    await expect(phone.getByTestId('aiws-table-record-panel')).toHaveAttribute('data-record-id', 'place-9')
+    await phone.getByTestId('aiws-table-record-close').tap()
+    await phoneRow(phone).getByTestId('mobile-header-back').tap()
+    await expect(map).toBeVisible()
+    await phoneRow(phone).getByTestId('mobile-header-back').tap()
+    await expect(map).not.toBeVisible()
+    await expect(phone.getByTestId('aiws-cell-frame-places-table')).toBeVisible()
+    for (const [id, placement] of placements) expect((await api.read(user, ws.workspace_id, id)).placement).toEqual(placement)
+    expect(await head()).toBe(seq)
+    for (const id of ['places-map', 'places-table']) {
+      await openPhoneMenu(phone, ['aiws-menu-view', 'aiws-menu-floating'])
+      await phone.getByTestId(`aiws-locate-${id}`).tap()
+      await expect(phone.getByTestId(`aiws-floating-${id}`)).toBeVisible()
+    }
+    const removed = await api.read(user, ws.workspace_id, 'places-table')
+    await commit(api, ws, [{ op: 'entity.delete', entity_id: 'places-table', expect: { rev: removed.life_rev } }])
+    await expect(map).toBeVisible()
+    await phoneRow(phone).getByTestId('mobile-header-back').tap()
+    await expect(map).not.toBeVisible()
+  } finally {
+    await phone.close()
+  }
 })

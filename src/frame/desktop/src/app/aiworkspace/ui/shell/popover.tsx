@@ -11,6 +11,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, 
 import { createPortal } from 'react-dom'
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useAiwsText } from '../../useAiwsText'
+import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { ShellContext } from './shellContext'
 import '../phone/sheets.css'
 
@@ -277,6 +278,7 @@ export function Sheet({ label, testId, className = '', onClose, title, children,
   // over the workspace window the sheet's place is in (its phone styles apply)
   const host = place ? place.closest<HTMLElement>('.aiws-workspace') ?? place.closest<HTMLElement>('.aiws-root') ?? document.body : null
   const close = () => { if (onClose) onClose(); else place?.dispatchEvent(new Event(SHEET_CLOSE, { bubbles: true })) }
+  useMobileBackHandler(close)
   return (
     <>
       <span ref={setPlace} hidden />

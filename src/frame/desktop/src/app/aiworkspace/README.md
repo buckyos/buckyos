@@ -337,6 +337,11 @@ account (a workspace's page never requires one) it sends a guest token instead �
 random bytes (the zone's bearer token form, `name_lib::bearer_token`) kept in `localStorage['aiworkspace.guest']` — which reaches a workspace's `public` grant only (the
 "一键公开分享" of the share panel); a guest whose link is not public is sent to `/login` and comes back.
 
+The directory upload queue retains its file until the authenticated session has re-read the named member
+and the original through the asset or mounted-file route. The response must identify the same file and total
+length. The client compares the first 64 KiB with the local file, or the whole file when smaller. A deduplication
+hit takes the same path after a lost receipt. Permission or network failures leave a retryable job.
+
 ## Tests
 
 ```bash
@@ -557,7 +562,10 @@ own origin, i.e. its own OPFS, service worker and localStorage.
 ## Floating Blocks
 
 `ui/canvas/FloatingBlocks.tsx` renders direct Surface children with `placement.viewport` once, next to the free
-or flow host. World layout, its indexes and flow reading order omit these subtrees. Each frame uses the existing
+or flow host. World layout, its indexes and flow reading order omit the currently floating subtrees.
+`viewportFor` resolves device settings. A phone can switch between a primary and alternate full-screen Block
+via `showFullscreen` without changing its placement. The table and directory editors keep the Cell's configuration.
+Print and presentation include the original position of device-specific and full-screen bodies, excluding toolbars. Each frame uses the existing
 BlockHost, DataFlow or composite layout at zoom 1. The near toolbar uses a portal within this canvas. The host
 toolbars and modal dialogs remain above both document layers. `@controls/viewport` computes the actual boxes
 from the local safe rectangle and visible controls. A window resize never commits the fitted geometry.
@@ -661,7 +669,8 @@ sent by reference (`assetUploader`, Q22).
   submission replayed) says “the control was updated…” and re-reads the form (`state/store.ts` `definitionChanged`).
   The outline mirrors `set_props`, `def_events` and `on_events`.
 - **Design / run mode** (Q27, `state/runMode.ts`, `ui/canvas/tools.tsx` `RunModeToggle` on the view toolbar): a local
-  ▶ / ✎ switch per canvas sub-mode (edit designs, view runs; path editing, guests and phones off and locked), handed to
+  ▶ / ✎ switch per canvas sub-mode. Edit starts in design mode unless the Surface has `config.interactive: true`.
+  A manual choice in this window takes precedence. View mode runs, path editing stays locked. The mode is handed to
   Blocks through `RunModeContext` → `RenderContext.interactive`. A non-public show runs the Blocks marked operable on
   stage (`StageView`); a public session and its replay provide nothing, so nothing runs (HTML Blocks show their
   snapshot). In run mode a click on an HTML Block mounts it (view mode too, within the `html` budget), a declarative

@@ -14,7 +14,7 @@ import { fetchUserList } from '../../../../api/user_mgr'
 import { useNetworkResource } from '../../../../components/network/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { usePhone } from './shellContext'
-import { escapeToken, isObject, kindOf, norm, orderedProperties, schemaAt, setAt, getAt, stepsOf, tokens, type JsonObject, type Schema } from './sceneData'
+import { escapeToken, isObject, kindOf, norm, orderedProperties, schemaAt, setAt, setObjectField, getAt, stepsOf, tokens, type JsonObject, type Schema } from './sceneData'
 import './sceneWizard.css'
 
 const fieldPointer = (f: SceneWizardStep['fields'][number]) => (typeof f === 'string' ? f : f.field)
@@ -140,7 +140,7 @@ export function SceneWizard({ client, pkgId, template, onBack, onOpen }: {
   const current = steps[step]
   return (
     <form className={`aiws-form aiws-scene${phone ? ' is-phone' : ''}`} data-testid="aiws-scene-wizard" data-step={step} data-state="ready"
-      onSubmit={(event) => { event.preventDefault(); if (last) void create(); else next() }}>
+      noValidate onSubmit={(event) => { event.preventDefault(); if (last) void create(); else next() }}>
       <div className="aiws-scene-head">
         <span className="aiws-muted" data-testid="aiws-scene-progress">{progress}</span>
         <b>{last ? t('aiworkspace.scene.finishStep') : current.title}</b>
@@ -220,7 +220,8 @@ function ProblemText({ problems, pointer }: { problems: SceneProblem[]; pointer:
   const mine = problems.filter((p) => within(p, pointer))
   if (mine.length === 0) return null
   const p = mine[0]
-  const text = p.keyword === 'required' ? t('aiworkspace.scene.problem.required')
+  const text = p.keyword === 'dateOrder' ? t('aiworkspace.scene.problem.dateOrder')
+    : p.keyword === 'required' ? t('aiworkspace.scene.problem.required')
     : p.keyword === 'minItems' ? t('aiworkspace.scene.problem.minItems')
       : p.keyword === 'format' ? t('aiworkspace.scene.problem.format')
         : p.keyword === 'maxLength' || p.keyword === 'maxItems' ? t('aiworkspace.scene.problem.tooLong')
@@ -260,7 +261,7 @@ function Field(props: FieldProps) {
       return <Labelled {...common} group><PeoplePicker pointer={pointer} value={isObject(value) ? [value] : []} single people={people} onChange={(list) => onChange(list[0])} /></Labelled>
     case 'date-range': {
       const v = isObject(value) ? value : {}
-      const set = (key: string, d: string) => onChange(setAt(v, `/${key}`, d) as JsonObject)
+      const set = (key: string, d: string) => onChange(setObjectField(v, key, d))
       return (
         <Labelled {...common} group>
           <div className="aiws-scene-row">
@@ -272,7 +273,7 @@ function Field(props: FieldProps) {
     }
     case 'place': {
       const v = isObject(value) ? value : {}
-      const set = (key: string, text: string) => { const next = setAt(v, `/${key}`, text) as JsonObject; onChange(Object.keys(next).length ? next : undefined) }
+      const set = (key: string, text: string) => onChange(setObjectField(v, key, text))
       return (
         <Labelled {...common} group>
           <input aria-label={t('aiworkspace.scene.place.name')} placeholder={t('aiworkspace.scene.place.name')} data-testid={`aiws-scene-place-name-${id}`} value={typeof v.name === 'string' ? v.name : ''} onChange={(e) => set('name', e.target.value)} />

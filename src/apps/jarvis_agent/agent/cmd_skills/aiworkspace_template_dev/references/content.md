@@ -102,6 +102,96 @@ The map's device location and avatar pins are separate from place records and ro
 
 Give walking endpoints and transfer stops accurate coordinates. The map plans dashed pedestrian paths with distance and time, including transfer walks in the daily totals. Only use `path` for required intermediate stops as ordered `{lat,lon}` points. Supply `walk: {points,metres,seconds}` on a walking route or segment only when a pedestrian router has provided the full geometry including both ends, distance and duration. Omit stale or unknown results. Other modes use arcs.
 
+#### Write a team trip's Plan
+Set `WS` to the workspace ID from `controls.md`. Read the Overview surface's `content.payload.config.trip` for this instance's IDs. In this example `stops` points to `plan`, `summary` to `trip/summary`, and `orders` to `bookings-1`. Check capabilities and existing rows first. Run the inserts once in a new instance, after the organizer approves the additions.
+
+```bash
+buckyos aiws read page-itinerary --workspace "$WS"
+buckyos aiws read trip --selector '{"kind":"table_record","record_id":"summary"}' --workspace "$WS"
+buckyos aiws cat plan --workspace "$WS"
+buckyos aiws table add places --workspace "$WS" --values '{"_id":"river","Name":"Riverbank"}'
+buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"River walk","Day":"D1","period":"Morning","Place":"river","route":"East","order":1},{"_id":"meet","Title":"Regroup","Day":"D1","time":"15:00","Place":"river"},{"_id":"lunch","Title":"Find lunch"}]'
+buckyos aiws table set plan lunch --workspace "$WS" --values '{"Day":"D1","period":"Noon","location text":"Near the bridge"}'
+buckyos aiws read plan --workspace "$WS" --selector '{"kind":"table_record","record_id":"lunch"}'
+```
+
+An omitted Day stays unscheduled. D1 is one day after D0, even while D0 is unknown. Store times as local `HH:MM`. Reuse a place ID for repeat visits. Use `location text` until the location is known, and add verified latitude and longitude together. Separate routes may run in parallel. For mutually exclusive alternatives create a `choices` row, set each candidate's `Alternatives` to that ID and set the group's `Selected plan` to one candidate's ID only after agreement. On a conflict reread before proposing an update. Retain the record IDs, bookings, discussions, original media and footprints when rescheduling.
+
+#### Create or reuse a Day
+In Prepare choose a Day or range and **Create or open**. To automate the same operation, use the following JavaScript in an authenticated WebSDK application. Call `await ensureTripDay(buckyos.getAiWorkspaceClient(), WS, "page-itinerary", 1)` once per requested day. Supply only verified, readable annotation IDs in `notes` for discussions to place on a new page. Verify the audience before linking, as described in `sharing.md`.
+
+```js
+import { REL_MAX, aiwsPageUrl, blockCreate, canvasCreate, commitOps } from "buckyos"
+
+export async function ensureTripDay(aiws, ws, overview, day, notes = []) {
+  if (!Number.isInteger(day) || day < 0 || day > REL_MAX) throw Error("Invalid day")
+  const payload = async id => (await aiws.read(ws, id)).content.payload
+  const { trip, toolbar } = (await payload(overview)).config
+  if (trip.overview.entity_id !== overview || !trip.day_prefix) throw Error("Check Overview")
+  const id = trip.day_prefix + day
+  const folder = id + "-content"
+  const title = "Day " + day
+  const info = await aiws.info(ws)
+  const existing = async () => {
+    const { entities } = await aiws.outline(ws)
+    const page = entities.find(e => e.entity_id === id)
+    const data = entities.find(e => e.entity_id === folder)
+    if (!page && !data) return null
+    const config = (await payload(id)).config
+    if (page?.deleted || page?.kind !== "surface" || page.layout?.mode !== "flow" ||
+        page.content_folder_id !== folder || data?.surface_id !== id || data.deleted ||
+        config?.trip_day !== day || config.trip?.stops?.entity_id !== trip.stops.entity_id)
+      throw Error("Day identity conflict: " + id)
+    return { id, url: aiwsPageUrl(info.public_base, info.title, { id, title: page.title }) }
+  }
+  const found = await existing()
+  if (found) return found
+  const [data, page] = canvasCreate("surfaces", title, { id })
+  page.payload.config = { trip, trip_day: day, toolbar }
+  const block = (name, key, type, ref, extra) => ({
+    op: "entity.create", entity_id: id + "-" + name, type_id: "buckyos.cell",
+    parent_id: id, order_key: key, payload: { view: { type, ...(type === "note" ? {version: 2} : {}) },
+      source_ref: ref, ...extra }
+  })
+  const [links, nav] = blockCreate(id, folder, {
+    markdown: "[Overview](entity:" + overview + ") [Bookings](entity:" + trip.orders.entity_id +
+      ") [Notes](entity:" + trip.notes.entity_id + ") [Photos](entity:" + trip.album.entity_id + ")"
+  }, { id: id + "-nav" })
+  nav.payload.config = { trip_panel: "day" }
+  nav.order_key = "a"
+  const [text, updates] = blockCreate(id, folder, { markdown: "Updates" },
+    { id: id + "-updates", dataAfter: links.order_key })
+  updates.order_key = "d"
+  const ops = [data, page, links, nav,
+    block("plan", "b", "table", trip.stops, {
+      bindings: { footprints: trip.footprints }, config: { layout: "cards", stop_order: true },
+      fields: ["title", "time", "period", "route", "place", "location_text", "members", "choice", "note"]
+        .map(field_id => ({ field_id })),
+      filter: { op: "cmp", field_id: "date", operator: "eq", value: "D" + day }
+    }),
+    ...[...new Set(notes)].map((entity_id, i) =>
+      block("note-" + i, "c" + String(i).padStart(5, "0") + "a", "note", { entity_id }, {})),
+    text, updates,
+    block("photos", "e", "directory", trip.photos, {
+      bindings: { places: trip.places, items: trip.stops, footprints: trip.footprints },
+      config: { layout: "photos", group: "day", accept: "media", fixed_day: day,
+        base_date: { ...trip.summary, field_id: "start_date" } }
+    })]
+  try {
+    await commitOps(aiws, ws, ops, { epoch: info.epoch })
+  } catch (error) {
+    const concurrent = await existing()
+    if (concurrent) return concurrent
+    throw error
+  }
+  const created = await existing()
+  if (!created) throw Error("Cannot verify " + id)
+  return created
+}
+```
+
+Return each successful page URL or its ID if there is no public origin. Retry failed days individually. Stop on an inaccessible, deleted or conflicting ID. Keep the same page after a date or title change. On reuse preserve manual blocks, discussion placements, edits and intentional deletions. Report differences before applying any new text.
+
 #### Composite instances and wish Blocks
 A composite's `def_ref` is immutable. Child Blocks carry their `slot`; layout is automatic except in fixed layouts.
 ```json
@@ -115,8 +205,10 @@ Create a `buckyos.wish` with `prompt`, `executor:"xllm"` and `output:{container_
 ### Pin a Block to a canvas corner
 
 Check that the workspace reports protocol 1.3. For a new control use `aiws place <control> --workspace <ws> --surface <id> --viewport '{"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"}'`.
-Only direct Surface children qualify (html, declarative, label, shape, todo, calendar, map or composite). Pin the composite root. Detach external connector bindings first.
-For an existing Block read its full placement and struct_rev. Use the SDK's `placeViewport(entity, viewport)` or send tree.place with the complete original geometry plus viewport and expect.rev equal to struct_rev. To unpin remove only viewport and send null if empty. Include the full placement on tree.move. On conflict inspect the change before retrying. Verify with doc.read. Offsets are CSS pixels inward from a corner. The optional toolbar role changes stacking only.
+Only direct Surface children qualify (html, declarative, label, shape, richtext, table, directory, todo, calendar, map or composite). Pin the composite root. Detach external connector bindings first.
+For an existing Block read its full placement and struct_rev. Use the SDK's `placeViewport(entity, viewport)` or send tree.place with the complete original geometry plus viewport and expect.rev equal to struct_rev. To unpin remove only viewport and send null if empty. Include the full placement on tree.move. On conflict inspect the change before retrying. Verify with doc.read. Offsets are CSS pixels inward from a corner. Use the toolbar role to stack above the content and reserve space for a full-screen body. Set `config.interactive` to true on a Surface when editors should start in run mode. An explicit design choice in the current window takes precedence.
+
+Use `device:"phone"` or `device:"desktop"` inside viewport to keep the original location on other devices. A toolbar can override any of anchor, dx, dy, w and h in `phone`. For a full-screen body, set `fill:"primary"` on one Block and `fill:"alternate"` on others. Use the default block role. For example, keep both map and table on the desktop and add `"viewport":{"anchor":"top-left","w":720,"h":480,"device":"phone","fill":"primary"}` on the map and the same with `"fill":"alternate"` on the table. Keep the Cell's existing fields and filters.
 
 #### Create an empty footprint table
-Create places and itinerary events first. Use `buckyos.footprint@1` with the definitions returned by `footprintFields("en", {place:"places", item:"itinerary-events"})`. Keep `added_by` as a submitter with `once: false`. Use absolute occurrence times. Only the person's own session may submit `table.put_footprint` with the complete object and an expected version. Never synthesize visits from a schedule or a companion list. Use `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` as the working example.
+Create the referenced tables first. In team-trip use `buckyos.footprint@1` with the definitions returned by `footprintFields("en", {place:"places", item:"plan"})`. Keep `added_by` as a submitter with `once: false`. Use absolute occurrence times. Only the person's own session may submit `table.put_footprint` with the complete object and an expected version. Never synthesize visits from a schedule or a companion list. Use `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` as the working example.

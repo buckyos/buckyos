@@ -3,7 +3,7 @@
  * path's stage size takes when fitted ("contain") into a window; the camera is the one that makes R fill S. Window
  * sizes change S only, never R, so every window shows the same content with more or less letterboxing. */
 
-import { fixed, num } from '@controls/placement'
+import { fixed, num, floatingOn } from '@controls/placement'
 import type { EntityEnvelope, ShowPathPayload, ShowStep, StageSize, StepTransition } from '../api/types'
 import { aiwsT, localizedLabels } from '../i18n'
 import type { OutlineModel } from '../state/outline'
@@ -62,7 +62,7 @@ export function worldRectOf(outline: OutlineModel, id: string): { surfaceId: str
   const entity = outline.get(id)
   // a Block laid out by a control has no stored position: its rectangle is the canvas layout's
   const placed = fixed(entity?.placement)
-  if (!entity || entity.placement?.viewport || !placed) return null
+  if (!entity || floatingOn(entity.placement?.viewport, 'print', false) || !placed) return null
   const rect = { x: placed.x, y: placed.y, w: placed.w, h: placed.h }
   let parent = entity.parent_id ? outline.get(entity.parent_id) : undefined
   for (let i = 0; parent && i < 64; i++) {

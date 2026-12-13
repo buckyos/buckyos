@@ -10,12 +10,16 @@
 import { ServiceFailure } from '../api/client'
 import { describeError, type WorkspaceSession } from '../api/session'
 import type { CommitEvent, Diagnostic, FilterNode, Json, QueryParams, QueryRow, RowOrder, SortSpec } from '../api/types'
+import { aiwsT } from '../i18n'
 import { Emitter } from '../state/emitter'
 
 const PAGE = 200
 const MAX_PAGE = 1000
 
 export interface PagerQuery {
+  paused?: boolean
+  compare?: (a: QueryRow, b: QueryRow) => number
+  fields?: string[]
   viewId?: string; rowOrder?: RowOrder; sourceId: string; filter: FilterNode | null; sorts: SortSpec[] | null; orderDependsOnData: boolean
   /** Read a tree table as its tree or flat (a table without a Block; a Block's view says so itself). */
   tree?: boolean
@@ -93,6 +97,7 @@ export class TablePager {
   }
 
   private start() {
+    if (this.query.paused) return
     this.disposed = false
     this.off = this.session.subscribeChanges((event) => this.onChange(event))
     // After a pause the stream may have moved on without us: start from a fresh read.
@@ -152,6 +157,7 @@ export class TablePager {
   private params(limit: number, cursor: string | null): QueryParams {
     return {
       ...(this.query.viewId ? { view_id: this.query.viewId } : { source_id: this.query.sourceId }),
+      ...(this.query.fields ? { fields: this.query.fields } : {}),
       ...(this.query.filter ? { filter: this.query.filter } : {}),
       ...(this.query.rowOrder ? { row_order: this.query.rowOrder } : {}),
       ...(this.query.sorts ? { sorts: this.query.sorts } : {}),
@@ -187,6 +193,17 @@ export class TablePager {
     this.publish()
     try {
       while (!this.disposed && generation === this.generation) {
+        if (this.query.compare && (!this.done || this.stale)) {
+          this.stale = false
+          const result = await this.fetchAll(20_000)
+          if (generation !== this.generation) return
+          if (result.total !== result.rows.length) throw new Error(aiwsT('aiworkspace.map.incomplete'))
+          this.rows = result.rows
+          this.total = result.total
+          this.done = true
+          this.error = null
+          continue
+        }
         if (this.stale) {
           this.stale = false
           await this.reload(generation)
@@ -208,6 +225,7 @@ export class TablePager {
       }
     } catch (error) {
       if (generation !== this.generation) return
+      if (this.query.compare) { this.rows = []; this.total = 0; this.done = true }
       this.error = error instanceof ServiceFailure
         ? { code: error.code, subCode: error.subCode, text: error.message, data: error.data }
         : { code: 'UNAVAILABLE', text: describeError(error) }
@@ -249,15 +267,21 @@ export class TablePager {
 
   /** Every row of the query in its order, up to `limit` (a fresh pass, apart from what is shown): "copy as table". */
   async fetchAll(limit: number): Promise<{ rows: QueryRow[]; total: number }> {
+    if (this.query.paused) return { rows: [], total: 0 }
     const rows: QueryRow[] = []
     let cursor: string | null = null
     let total = 0
+    const target = this.query.compare ? 20_000 : limit
     for (;;) {
-      const page = await this.session.query(this.params(Math.min(MAX_PAGE, limit - rows.length), cursor))
+      const page = await this.session.query(this.params(Math.min(MAX_PAGE, target - rows.length), cursor))
       rows.push(...page.rows)
       total = page.total
       cursor = page.next_cursor ?? null
-      if (!cursor || page.rows.length === 0 || rows.length >= limit) break
+      if (!cursor || page.rows.length === 0 || rows.length >= target) break
+    }
+    if (this.query.compare) {
+      if (rows.length !== total) throw new Error(aiwsT('aiworkspace.map.incomplete'))
+      rows.sort(this.query.compare)
     }
     return { rows: rows.slice(0, limit), total }
   }

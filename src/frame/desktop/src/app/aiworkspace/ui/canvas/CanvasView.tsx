@@ -13,12 +13,13 @@
 import { createPortal } from 'react-dom'
 import { FloatingBlocks, ViewportFields } from './FloatingBlocks'
 import { useFloating } from './useFloating'
+import { exitFullscreen } from './fullscreen'
 import { onInsertDefinition } from '../extensions/extEvents'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { looksLikeDrawio } from '@drawio/file'
 import { svgShapeFromDocument } from '@drawio/svg'
 import { isControlKind, isDataControl } from '@controls/contract'
-import { ALL_AUTO, fixed, viewportAllowed } from '@controls/placement'
+import { ALL_AUTO, fixed, viewportAllowed, floatingOn } from '@controls/placement'
 import { Expand, Group, Link2, Lock, LockOpen, MessageSquarePlus, Shield, SlidersHorizontal, Sparkles, Square, Ungroup } from 'lucide-react'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
@@ -118,6 +119,8 @@ import { iconByName } from '../blockui/icons'
 import { onOpenBlockMenu, openPermissions } from '../blockui/bus'
 import { PROPS_PANEL_KEY, PropertyPanel, type PanelLayout } from '../blockui/PropertyPanel'
 import { useUserPrefs } from '../../state/prefs'
+import { TripQuick, type QuickItem } from '../trip/TripQuick'
+import { samePage, tripOf } from '../trip/pages'
 import { quickItems } from '../blockui/properties'
 import type { MenuItem } from '../shell/popover'
 
@@ -252,16 +255,20 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const collapsed = collapsedChoice ?? shell.size === 'narrow'
   const [camera] = useState(() => new Camera())
   const [budget] = useState(() => createBudget(surface.layout?.mode === 'free' ? undefined : { editors: 200, html: 8 }))
-  // design / run mode (Q27): this window's switch; view mode runs, for guests too (owner 11-12)
-  // composites and data controls take touches on phones too (控件机制 TODO G22: the target user has only a phone)
-  const runMode = useRunMode(store.runMode, mode)
-  const runContext = useMemo(() => ({ interactive: runMode.interactive }), [runMode.interactive])
-  const isFree = surface.layout?.mode === 'free'
-  const { laid, index, shapeBook } = useSurfaceLayout(surfaceId)
-  // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
-  const timedHidden = useTimedHidden(laid, mode)
   /** The page settings of the Surface (draw.io 导入 TODO §2.5): its background colour. */
   const surfaceLook = useSurfaceConfig(surfaceId)
+  // design / run mode (Q27): this window's switch; view mode runs, for guests too (owner 11-12)
+  // composites and data controls take touches on phones too (控件机制 TODO G22: the target user has only a phone)
+  const runMode = useRunMode(store.runMode, mode, surfaceLook.config.interactive === true)
+  const runContext = useMemo(() => ({ interactive: runMode.interactive }), [runMode.interactive])
+  const isFree = surface.layout?.mode === 'free'
+  const mainRef = useRef<HTMLDivElement>(null)
+  const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
+  const floating = useFloating(mainRef, surfaceId, (mode === 'edit' || mode === 'view') && !expanded && !shell.guide && shell.topMode === 'canvas', canLayout && !surface.locked)
+  const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
+  const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
+  // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
+  const timedHidden = useTimedHidden(laid, mode)
   // the Editor of the Block being edited hands its tools to the near toolbar (标准对象的交互改进 §5.4)
   const [toolbarSink] = useState(() => new ToolbarSink())
   useSyncExternalStore(toolbarSink.subscribe, toolbarSink.snapshot)
@@ -269,10 +276,19 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   // the tool zones as the toolbar configuration resolves them (UI 框架 PRD §4.6): built-in, this canvas, personal
   const toolbar = useToolbarLayout(surfaceLook.config.toolbar)
   const showObjectToolbar = !toolbar.tools.hidden && mode !== 'presentation_edit' && !phone
-  const topInset = shell.size === 'narrow' && !phone ? TOP_INSET_NARROW : TOP_INSET
+  let topInset = shell.size === 'narrow' && !phone ? TOP_INSET_NARROW : TOP_INSET
+  let bottomInset = BOTTOM_INSET
+  for (const r of floating.roots) {
+    const box = floating.boxes.get(r.entity_id)
+    const v = r.placement.viewport
+    if (box && v.role === 'toolbar' && (v.phone || v.device) && box.h < floating.safe.h / 3) {
+      if (box.y < floating.safe.y + floating.safe.h / 2) topInset = Math.max(topInset, box.y + box.h + 8)
+      else bottomInset = Math.max(bottomInset, floating.safe.y + floating.safe.h - box.y + 8)
+    }
+  }
   const leftInset = mode === 'presentation_edit' && isFree && !phone ? PATH_EDITOR_INSET : showObjectToolbar && !collapsed ? LEFT_INSET : 12
-  const insets = { top: topInset, right: 12, bottom: BOTTOM_INSET, left: leftInset }
-  useEffect(() => { camera.setInsets({ top: topInset, right: 12, bottom: BOTTOM_INSET, left: leftInset }) }, [camera, topInset, leftInset])
+  const insets = { top: topInset, right: 12, bottom: bottomInset, left: leftInset }
+  useEffect(() => { camera.setInsets({ top: topInset, right: 12, bottom: bottomInset, left: leftInset }) }, [camera, topInset, bottomInset, leftInset])
 
   const canComment = commentsIn(store, surface.content_folder_id ?? null)
   /** One block picked while "add annotation" waits for a target. */
@@ -351,29 +367,34 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const [laidSeen, setLaidSeen] = useState(laid)
   if (laidSeen !== laid) {
     setLaidSeen(laid)
-    const visible = (id: string) => laid.has(id) || Boolean(store.outline.get(id)?.placement?.viewport && store.outline.get(id)?.parent_id === surfaceId)
+    const visible = (id: string) => laid.has(id) || floating.roots.some((r) => r.entity_id === id)
     const kept = [...selection].filter(visible)
     if (kept.length !== selection.size) setSelectionState(new Set(kept))
     if (editing && !visible(editing)) setEditingState(null)
   }
+  const focusId = focus?.surfaceId === surfaceId && focus.blockId ? store.outline.ancestors(focus.blockId).find((id) => floating.roots.some((r) => r.entity_id === id)) : undefined
   const [blockFocusSeen, setBlockFocusSeen] = useState(0)
   if (focus && focus.surfaceId === surfaceId && focus.nonce !== blockFocusSeen) {
-    setBlockFocusSeen(focus.nonce)
-    if (focus.blockId && laid.has(focus.blockId)) setSelectionState(new Set([focus.blockId]))
+    const target = focusId ?? focus.blockId
+    if (target && (focusId || laid.has(target))) {
+      setBlockFocusSeen(focus.nonce)
+      setSelectionState(new Set([target]))
+    }
   }
   // per-Surface viewport in the user work state (§4.4); a first visit puts the world origin at the top left of the clear area.
   // A phone keeps its own viewport (a phone's zoom would be odd on the desktop and back) and first sees the whole canvas.
   const viewportKey = `${phone ? 'phone-viewport' : 'viewport'}:${surfaceId}`
   const savedViewport = useUserState<Json>(viewportKey) as Viewport | undefined
-  const restored = useRef(false)
+  const restored = useRef<string | null>(null)
+  const responsive = isFree && [...laid.values()].some((l) => l.entity.placement?.viewport?.fill)
+  const waitingForBars = responsive && !!floating.roots.length && !floating.safe.w
   useEffect(() => {
-    if (restored.current) return
-    const bounds = phone && !savedViewport ? surfaceBounds(laid) : null
-    if (bounds) { camera.fit(bounds); if (camera.zoom > 1) camera.zoomTo(1) } else camera.set(savedViewport ?? { x: -camera.clearArea.x, y: -camera.clearArea.y, zoom: 1 })
-    restored.current = true
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedViewport])
-  useEffect(() => camera.onSettle(() => { if (restored.current) store.userState.set(viewportKey, { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Number(camera.zoom.toFixed(3)) }) }), [camera, store, viewportKey])
+    if (restored.current === viewportKey || floating.fullscreen || waitingForBars) return
+    const bounds = (phone || responsive) && !savedViewport ? surfaceBounds(laid) : null
+    if (bounds) { camera.fit(bounds, responsive ? 12 : 40); if (camera.zoom > 1) camera.zoomTo(1) } else camera.set(savedViewport ?? { x: -camera.clearArea.x, y: -camera.clearArea.y, zoom: 1 })
+    restored.current = viewportKey
+  }, [camera, viewportKey, floating.fullscreen, waitingForBars, phone, responsive, savedViewport, laid])
+  useEffect(() => camera.onSettle(() => { if (!floating.fullscreen && restored.current === viewportKey) store.userState.set(viewportKey, { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Number(camera.zoom.toFixed(3)) }) }), [camera, store, viewportKey, floating.fullscreen])
   // the task location of a wish run (许愿格 §5.2): this Surface, the last selection that was not only a wish, the viewport
   useEffect(() => {
     const ids = [...selection]
@@ -384,15 +405,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     store.setCanvasFocus({ viewport: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) } })
   }), [camera, store])
   useEffect(() => {
-    if (!focus || focus.surfaceId !== surfaceId || !focus.blockId) return
+    if (!focus || focus.surfaceId !== surfaceId || !focus.blockId || floating.fullscreen || waitingForBars) return
     const rect = laid.get(focus.blockId)?.bounds
     if (rect) camera.fit({ x: rect.x - 80, y: rect.y - 80, w: rect.w + 160, h: rect.h + 160 })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the camera moves once per focus request, not per layout change
-  }, [focus?.nonce, surfaceId, camera])
+  }, [focus?.nonce, surfaceId, camera, !!floating.fullscreen, waitingForBars])
 
   const [viewportSize, setViewportSize] = useState({ w: 800, h: 600 })
   const hostRef = useRef<HTMLDivElement>(null)
-  const mainRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = mainRef.current
     if (!el) return
@@ -405,18 +425,27 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   // ---- layout commits: one gesture, one commit (§8.2)
   const commitLayout = useCallback((changes: LayoutChange[]) => {
     if (!policy.layout) return
+    if (changes.some((c) => c.parentId && c.parentId !== surfaceId && store.outline.get(c.id)?.placement?.viewport)) {
+      store.notify('info', aiwsT('aiworkspace.float.detach'))
+      return
+    }
+    changes = changes.map((c) => {
+      const viewport = store.outline.get(c.id)?.placement?.viewport
+      return viewport ? { ...c, placement: { ...c.placement, viewport } } : c
+    })
     // a Block moved into another parent goes on top of its new siblings
     const lastKey = new Map<string, string | undefined>()
     const ops: Operation[] = changes.map((change) => {
+      const expect = change.placement.viewport ? { expect: { rev: store.outline.get(change.id)?.struct_rev } } : {}
       if (!change.parentId) {
         store.noteLayoutIntent(change.id, change.placement)
-        return { op: 'tree.place', entity_id: change.id, placement: change.placement }
+        return { op: 'tree.place', ...expect, entity_id: change.id, placement: change.placement }
       }
       const parent = change.parentId
       const key = store.core.order_key_between(lastKey.has(parent) ? lastKey.get(parent) : store.outline.childrenOf(parent).at(-1)?.order_key ?? undefined, undefined)
       lastKey.set(parent, key)
       store.noteLayoutIntent(change.id, change.placement, key, parent)
-      return { op: 'tree.move', entity_id: change.id, new_parent_id: parent, order_key: key, placement: change.placement }
+      return { op: 'tree.move', ...expect, entity_id: change.id, new_parent_id: parent, order_key: key, placement: change.placement }
     })
     // a group's backing (its frame or shape) keeps covering it (draw.io 导入 TODO §2.2)
     for (const change of changes) {
@@ -466,17 +495,20 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     void store.submit({ editId: `layout:${surfaceId}:${randomId().slice(0, 8)}`, label: t('aiworkspace.mindmap.moveNodes', { count: moves.length }), operations: ops })
   }, [store, policy.layout, surfaceId, t])
 
-  const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
-  const floating = useFloating(mainRef, surfaceId, (mode === 'edit' || mode === 'view') && !expanded && !shell.guide && shell.topMode === 'canvas', canLayout && !surface.locked)
   const [nearHost, setNearHost] = useState<HTMLDivElement | null>(null)
   const [pinForm, setPinForm] = useState<string | null>(null)
-  const focusId = focus?.surfaceId === surfaceId && focus.blockId ? store.outline.ancestors(focus.blockId).find((id) => floating.roots.some((r) => r.entity_id === id)) : undefined
-  const [located, setLocated] = useState<number>()
-  if (focusId && focus && focus.nonce !== located) {
-    setLocated(focus.nonce)
-    setSelectionState(new Set([focusId]))
-    floating.locate(focusId)
-  }
+  const located = useRef<number>(undefined)
+  const locateFloating = floating.locate
+  useLayoutEffect(() => {
+    if (!focus?.blockId || focus.surfaceId !== surfaceId || focus.nonce === located.current) return
+    if (focusId) {
+      located.current = focus.nonce
+      locateFloating(focusId)
+    } else if (laid.has(focus.blockId)) {
+      located.current = focus.nonce
+      if (floating.fullscreen) exitFullscreen(store, surfaceId)
+    }
+  }, [focusId, focus, locateFloating, surfaceId, laid, store, floating.fullscreen])
   /** A Block this user may move, resize and remove: anything on a canvas it may restructure, and — with `comment`
    * alone (a public link) — the notes it wrote, whose envelopes carry `structure` (公开链接便签). */
   const canLayoutBlock = useCallback((id: string) => canLayout || (policy.layout && !readOnlyNow && Boolean(store.outline.get(id)?.capabilities.includes('structure'))),
@@ -634,9 +666,10 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   const noteEntry = registryEntries().find((entry) => entry.definition.type === 'note' && entry.catalog.standard)
   const settings = useWorkspaceSettings()
-  type Quick = { zones?: { quick?: { relation?: string; items?: { action: string; args?: StartNote }[] } } }
+  type Quick = { zones?: { quick?: { relation?: string; items?: QuickItem[] } } }
   const quickOf = (v: Json | undefined) => (v as Quick)?.zones?.quick
   const quick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
+  const trip = tripOf(surfaceLook.config.trip)
   const quickNote = quick ? quick.items?.find((item) => item.action === 'note') : { action: 'note', args: {} }
   const openDraft = (draft: NonNullable<typeof noteDraft>) => {
     setExisting(undefined)
@@ -682,6 +715,19 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       { op: 'entity.create', entity_id: blockId, type_id: 'buckyos.cell', parent_id: parent, order_key: siblingKey(store, parent, after),
         ...(free ? { placement: { ...spot, ...size } } : {}), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } },
     ]
+    if (trip && start?.surface === trip.notes.entity_id) {
+      const related = post.target?.entity_id === trip.stops.entity_id && post.target.selector?.record_id === start.about?.selector?.record_id
+      const other = related && start.dayPage ? store.outline.get(start.dayPage) : undefined
+      const destDay = typeof surfaceLook.config.trip_day === 'number' ? surface : other
+      if (destDay?.kind === 'surface' && destDay.capabilities.includes('comment')) {
+        const dayId = destDay.entity_id
+        const day = Number(dayId.slice(trip.day_prefix.length))
+        if (Number.isInteger(day) && dayId === trip.day_prefix + day && await samePage(store, trip, day).catch(() => false)) {
+          operations.push({ op: 'entity.create', entity_id: randomId('c'), type_id: 'buckyos.cell', parent_id: dayId,
+            order_key: siblingKey(store, dayId, dayId + '-plan'), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } })
+        }
+      }
+    }
     const outcome = await store.submit({ editId: 'note:' + id, label: t('aiworkspace.blocks.note.start'), operations })
     if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') return false
     setNoteDraft(null)
@@ -749,7 +795,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const layoutable = topLevel(laid, selection).filter(canLayoutBlock)
   const selectedBlock = useBlockContext({
     cellId: subject?.type_id === 'buckyos.cell' ? subject.entity_id : single?.entity_id ?? null, mode, view: 'canvas', selected: true,
-    editorActive: Boolean(subject && editing === subject.entity_id), zoom: subject?.placement?.viewport ? 1 : camera.zoom,
+    editorActive: Boolean(subject && editing === subject.entity_id), zoom: isFloating(subject) ? 1 : camera.zoom,
     onActivate: () => { if (subject) setEditing(subject.entity_id) }, onDeactivate: () => setEditing(null),
   })
   // a selected wish's actions follow its freshness and its runs (its macro arrives, a run starts or ends): its toolbar,
@@ -1529,7 +1575,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       // a guide owns the keys while it runs (第三期规划 §10.4)
-      if (shell.guide || event.defaultPrevented || floating.list || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
+      if (shell.guide || event.defaultPrevented || floating.list || floating.fullscreen || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
       // F2 is "properties" (UI 框架 PRD §10.2): also from inside a flow Block's editor (it types nothing), for that Block
       if (event.key === 'F2' && !event.isComposing && policy.select && (hostRef.current?.contains(target) || target === document.body) && !target?.closest('.aiws-dialog, .aiws-menu, .aiws-popover, .aiws-props-panel')) {
         event.preventDefault()
@@ -1606,11 +1652,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       if ((event.key === 'Delete' || event.key === 'Backspace') && remove.reason === null) { event.preventDefault(); remove.run(); return }
       if (event.key === 'Enter' && subject && policy.editContent && !editing) { event.preventDefault(); requestIntent(subject.entity_id, 'end'); setEditing(subject.entity_id); return }
       // a flow page (流式页交互改进 §2.4): ↑ ↓ walk the Blocks, Ctrl+Shift+↑ ↓ move the selected one
-      if (!isFree && !single?.placement?.viewport && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && single) {
+      if (!isFree && !isFloating(single) && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && single) {
         event.preventDefault()
         const direction = event.key === 'ArrowUp' ? -1 : 1
-        if (mod && event.shiftKey) { if (canLayoutBlock(single.entity_id)) moveInFlow(store, single, direction); return }
-        const order = flowOrder(store, surfaceId)
+        if (mod && event.shiftKey) { if (canLayoutBlock(single.entity_id)) moveInFlow(store, single, direction, floating.device); return }
+        const order = flowOrder(store, surfaceId, floating.device)
         const next = order[order.indexOf(single.entity_id) + direction]
         if (next) setSelectionState(new Set([next]))
         return
@@ -1777,7 +1823,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // open: expand (the data's own editor, a control's page, an asset's preview), properties
     // a phone opens the data's standard editor full screen (§6.4); a data control's page and an asset's preview as anywhere
     const fullScreen = phone && source && !source.deleted && single.type_id === 'buckyos.cell' && PHONE_EDITORS.has(source.type_id)
-    const expand = fullScreen ? () => setExpanded({ cellId: single.entity_id, sourceId: source.entity_id }) : expandOf(single, source, ui.openEntity)
+    const expand = floating.roots.some((r) => r.entity_id === single.entity_id && r.placement.viewport.fill) ? () => floating.locate(single.entity_id) : fullScreen ? () => setExpanded({ cellId: single.entity_id, sourceId: source.entity_id }) : expandOf(single, source, ui.openEntity)
     if (expand) entries.push({ id: 'expand', actionId: 'block.expand', group: 'open', icon: Expand, label: t('aiworkspace.blockui.expand'), run: expand })
     if (single.parent_id === surfaceId && viewportAllowed(single)) {
       const pinned = Boolean(single.placement?.viewport)
@@ -1788,7 +1834,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
           if (pinned) floating.save(single, null)
           else { setPinForm(single.entity_id); openProperties(single.entity_id) }
         } })
-      if (pinned) entries.push({ id: 'hide-floating', actionId: 'block.hide-floating', group: 'open', label: t('aiworkspace.float.hide'),
+      if (isFloating(single)) entries.push({ id: 'hide-floating', actionId: 'block.hide-floating', group: 'open', label: t('aiworkspace.float.hide'),
         run: () => { floating.hide(single.entity_id); setSelectionState(new Set()); setEditingState(null) } })
     }
     entries.push({ id: 'inspector', actionId: 'block.properties', group: 'open', icon: SlidersHorizontal, label: t('aiworkspace.canvas.inspector.title'), key: 'F2', testId: flowId ? `aiws-inspect-${flowId}` : undefined, run: () => openProperties(single.entity_id) })
@@ -1809,7 +1855,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   if (selection.size > 1 && canLayout) entries.push({ id: 'group', actionId: 'block.group', group: 'arrange', icon: Group, label: t('aiworkspace.canvas.group'), key: 'Ctrl+G', primary: mode === 'edit', run: group })
   // the selection as a composite control: its definition in the user's home, built, and an instance in its place
-  if (selection.size > 0 && !single?.placement?.viewport && isFree && canLayout && mode === 'edit' && !phone && !nodesSelected && insertReason === null && store.session.status().kind === 'live') {
+  if (selection.size > 0 && !isFloating(single) && isFree && canLayout && mode === 'edit' && !phone && !nodesSelected && insertReason === null && store.session.status().kind === 'live') {
     entries.push({ id: 'define-control', actionId: 'block.define-control', group: 'arrange', label: t('aiworkspace.ext.define.action'), run: () => setDefining(topLevel(laid, selection).filter((id) => !isConnector(laid.get(id)?.entity))) })
   }
   if (selection.size > 0 && policy.layout && mode === 'edit') {
@@ -1831,14 +1877,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       : { id: 'duplicate', actionId: 'block.duplicate', group: 'clipboard', label: t('aiworkspace.blockui.duplicate'), disabled: reason, run: () => { void duplicateSelection() } })
   }
   if (layoutable.length > 0 && !allLocked) {
-    if (!nodesSelected && (isFree || single?.placement?.viewport)) entries.push({ id: 'front', actionId: 'block.front', group: 'arrange', label: t('aiworkspace.canvas.order.front'), key: 'Ctrl+]', run: () => reorder('front') }, { id: 'back', actionId: 'block.back', group: 'arrange', label: t('aiworkspace.canvas.order.back'), key: 'Ctrl+[', run: () => reorder('back') })
+    if (!nodesSelected && (isFree || isFloating(single))) entries.push({ id: 'front', actionId: 'block.front', group: 'arrange', label: t('aiworkspace.canvas.order.front'), key: 'Ctrl+]', run: () => reorder('front') }, { id: 'back', actionId: 'block.back', group: 'arrange', label: t('aiworkspace.canvas.order.back'), key: 'Ctrl+[', run: () => reorder('back') })
     // a flow page moves a Block up and down among its siblings (流式页交互改进 §2.4)
-    if (flowId && single && !single.placement?.viewport) {
-      const siblings = flowChildren(store, single.parent_id ?? surfaceId)
+    if (flowId && single && !isFloating(single)) {
+      const siblings = flowChildren(store, single.parent_id ?? surfaceId, floating.device)
       const at = siblings.findIndex((e) => e.entity_id === single.entity_id)
       entries.push(
-        { id: 'up', actionId: 'block.move-up', group: 'arrange', label: t('aiworkspace.canvas.flow.moveUp'), key: 'Ctrl+Shift+↑', testId: `aiws-up-${flowId}`, disabled: at <= 0 ? t('aiworkspace.blockui.atTop') : false, run: () => moveInFlow(store, single, -1) },
-        { id: 'down', actionId: 'block.move-down', group: 'arrange', label: t('aiworkspace.canvas.flow.moveDown'), key: 'Ctrl+Shift+↓', testId: `aiws-down-${flowId}`, disabled: at < 0 || at >= siblings.length - 1 ? t('aiworkspace.blockui.atBottom') : false, run: () => moveInFlow(store, single, 1) },
+        { id: 'up', actionId: 'block.move-up', group: 'arrange', label: t('aiworkspace.canvas.flow.moveUp'), key: 'Ctrl+Shift+↑', testId: `aiws-up-${flowId}`, disabled: at <= 0 ? t('aiworkspace.blockui.atTop') : false, run: () => moveInFlow(store, single, -1, floating.device) },
+        { id: 'down', actionId: 'block.move-down', group: 'arrange', label: t('aiworkspace.canvas.flow.moveDown'), key: 'Ctrl+Shift+↓', testId: `aiws-down-${flowId}`, disabled: at < 0 || at >= siblings.length - 1 ? t('aiworkspace.blockui.atBottom') : false, run: () => moveInFlow(store, single, 1, floating.device) },
       )
     }
     if (canLayout && surfacesOf(store).length > 1 && !nodesSelected) entries.push({ id: 'move-surface', actionId: 'block.move-to-canvas', group: 'arrange', label: t('aiworkspace.canvas.moveToCanvasMenu'), run: () => setPicker({ kind: 'move-surface' }) })
@@ -1915,7 +1961,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const clip = await makeClip(store, surfaceId, laid, selection, 'copy')
     if (!clip) return
     const c = camera.center
-    const into = !isFree && single?.parent_id && !single.placement?.viewport ? { parentId: single.parent_id, after: single.entity_id } : undefined
+    const into = !isFree && single?.parent_id && !isFloating(single) ? { parentId: single.parent_id, after: single.entity_id } : undefined
     const { operations, newIds, refused } = pasteOperations(store, clip, { surfaceId, isFree, at: isFree ? { x: clip.bounds.x + 24, y: clip.bounds.y + 24 } : null, center: camera.toWorld(c.x, c.y), into })
     if (refused) { store.notify('info', refused); return }
     if (into) for (const op of operations) delete (op as { placement?: unknown }).placement
@@ -2003,7 +2049,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     <RunModeContext.Provider value={runContext}>
       <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
-          <div ref={mainRef} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
+          <div ref={mainRef} data-fullscreen={floating.fullscreen || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
             // a drop takes what a paste takes, at the drop point (剪贴板规范 §4): dragover looks at the types only; a drop an
             // inner target claimed (a text editor, a directory editor) is not taken again
             onDragOver={(event) => {
@@ -2043,7 +2089,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
               </EditorToolbarContext.Provider>
             ) : (
               <div className="aiws-flow-host" data-testid="aiws-flow-host">
-                <FlowSurface surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
+                <FlowSurface device={floating.device} fullscreen={!!floating.fullscreen} surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
                   onInsertMenu={(parentId, at) => setMenu({ at, world: null, blockId: null, parentId })} insertAt={insertFlow} existingNote={pickExisting} insertGroup={insertGroup}
                   onBlockMenu={(id, at) => { setSelection(new Set([id])); setMenu({ at, world: null, blockId: id }) }} />
               </div>
@@ -2053,7 +2099,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
                 selected={single?.entity_id ?? null} editing={editing} edit={setEditing} select={(id) => setSelection(new Set(id ? [id] : []))}
                 menu={(id, el) => menuFrom(el, id)} properties={openProperties} near={near} />
             </EditorToolbarContext.Provider>
-            {quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
+            {trip && quick?.items && quick.relation !== 'hide' && policy.annotate ?
+              <TripQuick trip={trip} surfaceId={surfaceId} items={quick.items} day={typeof surfaceLook.config.trip_day === 'number' ? surfaceLook.config.trip_day : undefined} onNote={start => openDraft({ start })}/> :
+              quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
               onClick={() => openDraft({ start: quickNote.args ?? {} })}>+</button>}
             <div className="aiws-near-host" ref={setNearHost} />
             {mode === 'presentation_edit' && (isFree

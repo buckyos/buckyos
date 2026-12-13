@@ -268,7 +268,7 @@ function BlockSections({ subject: cell, count, selected, context, resolved, regi
             : cell.def_id && <button type="button" className="aiws-link" onClick={() => ui.openEntity(cell.def_id!)}>{t('aiworkspace.ext.composite.openDefinition')}</button>}
         </>
       ))}
-      {isFree && layout && !placement?.viewport && section('layout', t('aiworkspace.blockui.section.layout'), (
+      {isFree && layout && (!placement?.viewport || layout.laid) && section('layout', t('aiworkspace.blockui.section.layout'), (
         <>
           {numeric ? (
             <div className="aiws-props-grid">

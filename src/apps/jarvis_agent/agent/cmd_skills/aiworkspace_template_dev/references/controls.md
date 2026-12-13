@@ -26,12 +26,23 @@ buckyos aiws template export --workspace "$WS" --surfaces "$SURFACE" --id weekly
 buckyos aiws template list
 buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --title "Red team" --param team_name=Red
 buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --workspace "$WS" --parent /surfaces --seed red-2611 --title "Red team" --param team_name=Red
-# a scene template: find it by its data schema, read what it needs, create it with that data
-buckyos aiws template list --schema "https://ndn.buckyos.org/schemas/team-trip/v*"
-buckyos aiws template schema team-trip.buckyos.bns.did#team-trip
-buckyos aiws template create team-trip.buckyos.bns.did#team-trip --title "Kyoto in April" --data trip.json
 ```
 
+#### Start a team trip with dates pending
+Find the installed scene and inspect its schema. This creates one workspace with five canvases and no Day pages.
+
+```bash
+buckyos aiws template list --schema "https://ndn.buckyos.org/schemas/team-trip/v*"
+buckyos aiws template schema team-trip.buckyos.bns.did#team-trip
+printf '%s' '{"destination":{"name":"Kyoto"},"members":[{"name":"Aki"}]}' |
+  buckyos aiws template create team-trip.buckyos.bns.did#team-trip --title "Kyoto" --data -
+```
+
+Save the returned `workspace_id` as `WS`. A name alone goes on the roster. Only supply a verified `user_id` or `did` when the person should join `companions`. Inspect the returned group bindings, including skipped entries. When known at creation add `"dates":{"start_date":"2027-04-03","end_date":"2027-04-07"}`. Both fields are required together and the end must be on or after departure.
+
+Use the live `trip/summary` row for subsequent changes. Review orders, published days and relative deadlines with the organizer in Prepare before changing D0 or the reference time zone. Plan, events and to-dos share that base. The original scene data remains a snapshot. See `content.md` for an on-demand Day. The workspace template creates another independent trip each time.
+
+#### Build and pull changes
 `build --watch` rebuilds a Zone folder on save. One build can send up to 4 MiB total inline. If its source exceeds that, the client uploads the largest files first and sends references. Zone files already stored as objects go by reference. `pull` retrieves source from a workspace definition, including wish-made HTML. `.aiws-build.json` tracks the base. On `REVISION_CONFLICT`, `BUILD_BASE_STALE` or `BUILD_BASE_REQUIRED` pull, merge and build. `build --force` applies the supplied source over the workspace version. `BUILD_FAILED` lists `data.diagnostics` with file, line, code, instances and dependents; it commits nothing. `DEP_MISSING` requires building/importing the dependency first.
 
 #### Define and place

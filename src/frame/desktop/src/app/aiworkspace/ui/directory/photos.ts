@@ -10,8 +10,9 @@ export type Preset = {
 export type Picked = { object_id: string; group: string; manual: boolean; note?: string; frame?: string }
 export type PhotoConfig = Partial<Preset> & {
   accept?: 'media' | 'any'; mode?: 'wall' | 'all'; preset?: string; presets?: Preset[]
-  wall?: boolean; wall_group?: 'day' | 'place'; target?: number; wall_sort?: 'total' | 'avg' | 'mine'; wall_filter?: Json
+  wall?: boolean; curated?: boolean; wall_group?: 'day' | 'place'; target?: number; wall_sort?: 'total' | 'avg' | 'mine'; wall_filter?: Json
   caption?: 'day_place' | 'place' | 'date' | 'none'; background?: string; frame?: string; picks?: Picked[]
+  tz?: string; surface_day?: boolean; fixed_day?: number
   base_date?: Json; params?: Json; source?: { cell_id: string }; titles?: Record<string,string>
 }
 export function targetOf(config: PhotoConfig) {
@@ -171,4 +172,43 @@ export const photoLabels: Record<string, string> = {
   confirm: 'aiworkspace.directory.photo.confirm',
   places: 'aiworkspace.directory.photo.places',
   items: 'aiworkspace.directory.photo.items',
+}
+
+export type PhotoFilters = Partial<Record<'place' | 'camera' | 'added_by' | 'captured_date' | 'rating.mine' | 'rating.avg', string>>
+
+export function photoFilter(preset: Json | undefined, values: PhotoFilters, day?: number | null, items?: string[]) {
+  const terms: Json[] = preset ? [preset] : []
+  for (const [field_id, value] of Object.entries(values)) {
+    if (!value) continue
+    const rating = field_id === 'rating.mine' || field_id === 'rating.avg'
+    terms.push({ op: 'cmp', field_id, operator: rating ? 'gt' : 'eq', value: rating ? Number(value) : value })
+  }
+  if (day !== undefined) {
+    const capture = day === null ? { op: 'cmp', field_id: 'day', operator: 'is_empty' }
+      : { op: 'cmp', field_id: 'day', operator: 'eq', value: { $param: 'day' } }
+    terms.push(items ? { op: 'or', args: [
+      { op: 'cmp', field_id: 'item', operator: 'in', value: items },
+      { op: 'and', args: [{ op: 'cmp', field_id: 'item', operator: 'is_empty' }, capture] },
+    ] } as Json : capture as Json)
+  }
+  return terms.length > 1 ? { op: 'and', args: terms } : terms[0]
+}
+
+/** Explicit visits win over inferred places and capture dates. */
+export function linkedPhotos(members: Record<string, import('./model').DirectoryMember>, targets: ReadonlyMap<string, string>,
+  places: string | null, limit: number, day = 'all') {
+  type File = { key: string; name: string; member: FileMember }
+  const groups = new Map<string, File[]>()
+  for (const [key, member] of Object.entries(members)) {
+    if (member.kind !== 'file') continue
+    const byDate = day === 'all' || (day === 'none' ? member.day == null : day === 'D' + member.day)
+    const group = member.item ? targets.get(member.item) : byDate && places && member.place ? places + '/' + member.place : null
+    if (!group) continue
+    const list = groups.get(group) ?? []
+    list.push({ key, name: key.split('/').at(-1) ?? key, member })
+    list.sort((a, b) => (b.member.rating?.total ?? 0) - (a.member.rating?.total ?? 0) || a.key.localeCompare(b.key))
+    if (list.length > limit) list.pop()
+    groups.set(group, list)
+  }
+  return groups
 }

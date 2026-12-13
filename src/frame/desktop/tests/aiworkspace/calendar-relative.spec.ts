@@ -48,7 +48,7 @@ const DEPARTURE_REF = { entity_id: 'plan', version: { mode: 'live_head' }, selec
 
 /** A trip: a plan (its departure date), a calendar and a to-do list counting from the departure, and a second to-do
  * list with a base date of its own ("Move-in day", not set) — all on one calendar control `cal`. */
-async function tripWorkspace(api: Api, title: string, opts: { departure?: string; surface?: 'free' | 'flow'; view?: Json } = {}): Promise<Ws> {
+async function tripWorkspace(api: Api, title: string, opts: { departure?: string; surface?: 'free' | 'flow'; view?: Json; plans?: boolean } = {}): Promise<Ws> {
   const flow = opts.surface === 'flow'
   const ws = flow ? await api.rpc(ALICE, 'ws.create', { title }) as Ws : await api.freeCanvas(ALICE, title)
   const folder = flow ? 'page-content' : 'free-content'
@@ -56,7 +56,7 @@ async function tripWorkspace(api: Api, title: string, opts: { departure?: string
     { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'a', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page', title: 'Trip' } },
     { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'a', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Trip', content_folder_id: 'page-content' } },
   ] : []
-  const bindings = { events: [{ entity_id: 'events' }], todo: [{ entity_id: 'todos' }, { entity_id: 'errands' }] }
+  const bindings: Json = { events: [{ entity_id: 'events' }], todo: [{ entity_id: 'todos' }, { entity_id: 'errands' }] }
   ops.push(
     { op: 'entity.create', entity_id: 'plan', type_id: 'buckyos.table-source', parent_id: folder, order_key: 'a', name: 'Plan', payload: { title_field_id: 'title', fields: [
       { field_id: 'title', name: 'Title', type: 'text', required: true }, { field_id: 'departure', name: 'Departure', type: 'date', nullable: true },
@@ -68,9 +68,37 @@ async function tripWorkspace(api: Api, title: string, opts: { departure?: string
       payload: { title_field_id: 'title', fields: todoFields('todos'), tree: { parent_field: 'parent', order_field: 'order' }, base_date: { ref: DEPARTURE_REF, name: 'Departure' } } },
     { op: 'entity.create', entity_id: 'errands', type_id: 'buckyos.table-source', schema_id: 'buckyos.todo@1', parent_id: folder, order_key: 'd', name: 'Errands',
       payload: { title_field_id: 'title', fields: todoFields('errands'), tree: { parent_field: 'parent', order_field: 'order' }, base_date: { name: 'Move-in day' } } },
+  )
+  if (opts.plans) {
+    bindings.plans = [{ entity_id: 'stops' }]
+    bindings.choices = [{ entity_id: 'options' }]
+    ops.push(
+      { op: 'entity.create', entity_id: 'options', type_id: 'buckyos.table-source', parent_id: folder, order_key: 'f', name: 'Choices',
+        payload: { title_field_id: 'title', fields: [EVENT_FIELDS[0]] } },
+      { op: 'entity.create', entity_id: 'stops', type_id: 'buckyos.table-source', parent_id: folder, order_key: 'g', name: 'Stops',
+        payload: { title_field_id: 'title', base_date: { ref: DEPARTURE_REF, name: 'Departure', tz: 'Asia/Tokyo' }, fields: [
+          EVENT_FIELDS[0],
+          { field_id: 'when', name: 'When', type: 'date', nullable: true },
+          { field_id: 'time', name: 'Local time', type: 'text', nullable: true },
+          { field_id: 'period', name: 'Period', type: 'text', nullable: true },
+          { field_id: 'duration_min', name: 'Length', type: 'number', nullable: true },
+          { field_id: 'choice', name: 'Choice', type: 'object_ref', ref_purpose: 'record', ref_table: 'options', nullable: true },
+        ] } },
+      { op: 'table.add_field', source_id: 'options', field: { field_id: 'selected', name: 'Selected', type: 'object_ref', ref_purpose: 'record', ref_table: 'stops', nullable: true } },
+      { op: 'table.insert_records', source_id: 'options', records: [{ record_id: 'lunch', values: { title: 'Lunch', selected: 'a' } }] },
+      { op: 'table.insert_records', source_id: 'stops', records: [
+        { record_id: 'a', values: { title: 'Noodles', when: 'D1', time: '13:00', duration_min: 90, choice: 'lunch' } },
+        { record_id: 'b', values: { title: 'Sushi', when: 'D1', time: '12:30', choice: 'lunch' } },
+        { record_id: 'p', values: { title: 'Park', when: 'D0', period: 'Morning' } },
+        { record_id: 'u', values: { title: 'Museum' } },
+      ] },
+    )
+  }
+  const config = opts.plans ? { plan_fields: { date: 'when' } } : {}
+  ops.push(
     flow
-      ? { op: 'entity.create', entity_id: 'cal', type_id: 'buckyos.container', parent_id: 'page', order_key: 'e', payload: { kind: 'calendar', layout: { mode: 'data' }, title: 'Trip', bindings } }
-      : { op: 'entity.create', entity_id: 'cal', type_id: 'buckyos.container', parent_id: 'free', order_key: 'e', placement: { x: 20, y: 20, w: 1200, h: 720 }, payload: { kind: 'calendar', layout: { mode: 'data' }, title: 'Trip', bindings } },
+      ? { op: 'entity.create', entity_id: 'cal', type_id: 'buckyos.container', parent_id: 'page', order_key: 'e', payload: { kind: 'calendar', layout: { mode: 'data' }, title: 'Trip', bindings, config } }
+      : { op: 'entity.create', entity_id: 'cal', type_id: 'buckyos.container', parent_id: 'free', order_key: 'e', placement: { x: 20, y: 20, w: 1200, h: 720 }, payload: { kind: 'calendar', layout: { mode: 'data' }, title: 'Trip', bindings, config } },
     { op: 'table.insert_records', source_id: 'events', records: [
       { record_id: 'flight', values: { title: 'Flight', start: 'D0T09:15', end: 'D0T11:15' } },
       { record_id: 'onsen', values: { title: 'Onsen', all_day: true, start_date: 'D1', end_date: 'D3' } },
@@ -129,6 +157,33 @@ async function drag(page: Page, from: { x: number; y: number }, by: { x: number;
   await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 8 })
   await page.mouse.up()
 }
+
+test('TR07 calendar projects the selected plan without making calendar records', async ({ page, api }) => {
+  const ws = await tripWorkspace(api, `plan calendar ${Date.now()}`, { plans: true, view: { view: 'agenda', date: '2026-11-16', week_start: 0 } })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await activate(page)
+  await expect(waiting(page, 'plan:a@stops', 'time')).toHaveText('D1 13:00')
+  await expect(waiting(page, 'plan:b@stops')).toHaveCount(0)
+  await expect(waiting(page, 'plan:p@stops')).toContainText('Morning')
+  await expect(waiting(page, 'plan:u@stops')).toContainText('Museum')
+  const departure = page.locator('[data-testid="aiws-cal-wait-group"][data-base="Departure"]')
+  await departure.getByTestId('aiws-cal-wait-set').click()
+  await departure.getByTestId('aiws-basedate-input').fill(DEPARTURE)
+  await departure.getByTestId('aiws-basedate-save').click()
+  await expect(waiting(page, 'plan:a@stops')).toHaveCount(0)
+  await expect(waiting(page, 'plan:u@stops')).toBeVisible()
+  await expect(bar(page, 'plan:a@stops')).toContainText('Noodles')
+  await page.getByTestId('aiws-cal-view-week').click()
+  await expect(node(page, 'plan:a@stops', 'time')).toContainText('12:00')
+  await expect(node(page, 'plan:b@stops')).toHaveCount(0)
+  await expect(bar(page, 'plan:p@stops')).toContainText('Morning')
+  await expect(node(page, 'plan:a@stops', 'resize')).toHaveCount(0)
+  await node(page, 'plan:a@stops').click()
+  await expect(page.getByTestId('aiws-table-record-panel')).toHaveAttribute('data-record-id', 'a')
+  const events = await api.rpc(ALICE, 'doc.read', { workspace_id: ws.workspace_id, entity_id: 'events' }) as { content: { record_count: number } }
+  expect(events.content.record_count).toBe(2)
+  expect((await values(api, ws, 'stops', 'a')).when).toBe('D1')
+})
 
 test('CR01 with the base date set, relative events and due dates sit on their days, tagged D-3 / D0; a time is the trip zone\'s; a to-do by its status, people and parent', async ({ page, api }) => {
   const ws = await tripWorkspace(api, `cal-rel ${Date.now()}`, { departure: DEPARTURE })

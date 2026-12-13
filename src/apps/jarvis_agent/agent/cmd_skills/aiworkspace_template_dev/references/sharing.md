@@ -19,5 +19,29 @@ Set shared settings using `entity.set_props` on `root`, `key:"config"` and `prop
 
 Import a PNG/JPEG/GIF/WebP/AVIF/BMP ≤8 MiB with `asset.import_object`, then set `config.cover:{object_id}` on root (manage), or `null` to remove it. `ws.list.cover` identifies the image at `/kapi/aiworkspace/asset/<workspace_id>/<object_id>`. Templates, clones and self-contained exports carry bytes. Exports omitting assets list missing covers. Shared settings travel with content and support undo; personal `user.get_prefs`/`user.set_prefs` stay with the person.
 
+#### Safe links on a trip
+The team-trip `companions` group has broad rights, including export, from the root. Member filters, hidden columns, alternate phone views and a collapsed Block do not restrict access. Keep shared orders to status, dates, coverage and the person responsible. Keep passports, tickets, confirmation codes, payment details, thumbnails and direct file URLs out of shared data, links, prompts and exports. If receipts are necessary, use a separately restricted source and check inherited rights, handover and revocation. If the source cannot be isolated, record verification status only.
+
+For a Day created with `content.md`, check the Overview bindings against the current workspace. Set `READER` to an actual companion's principal ID. Check each intended reader and both the Block and its underlying source. A manager runs the ACL checks. Only add the public map link once the checks pass.
+
+```bash
+buckyos aiws stat trip-day-1 --workspace "$WS"
+buckyos aiws read places-map --workspace "$WS"
+buckyos aiws acl explain places-map --principal "$READER" --workspace "$WS"
+buckyos aiws acl explain places --principal "$READER" --workspace "$WS"
+buckyos aiws acl explain plan --principal "$READER" --workspace "$WS"
+buckyos aiws acl explain choices --principal "$READER" --workspace "$WS"
+buckyos aiws acl explain footprints --principal "$READER" --workspace "$WS"
+```
+
+```bash
+buckyos aiws add trip-day-1 --text "[Open map](entity:places-map)" --id trip-day-1-map-link --workspace "$WS"
+buckyos aiws read trip-day-1-map-link --workspace "$WS"
+```
+
+An `entity:` Markdown link becomes an `object_link`. It navigates to the original object with the reader's rights. Use `object_embed` only for an authorized Cell that must appear inline. It creates a strong reference. Map containers take links. For a discussion place another note Cell on the same annotation. For photos bind the existing directory and filter its view. If access disappears or the target is deleted, show that it is unavailable and omit cached content.
+
+Keep Overview as the shared start page during the trip. The final to-do opens or creates the memories canvas. Only after approval should a manager select a shareable cover and make it the home page. Verify `ws.get_info.settings`, the selected cover and the to-do state after publication.
+
 #### Footprint audiences
 Give companions read, append and comment rights on the footprint table. Deny update, delete, structure and export there so they can maintain only their own statements. Keep the organizer's designated stamp directory read-only for members, allow export of approved images and mark its metadata with `footprint_stamps: true`. Public templates carry an empty footprint table. Check directories separately for private files. For an external copy strip names, coordinates and original files as needed, and compute a new object ID. Obtain separate consent before aggregating a person's travel history.

@@ -312,7 +312,8 @@ impl<'a> Scope<'a> {
             }
             if subtree && self.expanded.insert(id.clone()) {
                 for edge in self.ctx.children(&id)? {
-                    if !aiworkspace_core::plan::floating(&edge) {
+                    let viewport = edge.placement.as_ref().and_then(|p| p.get("viewport"));
+                    if viewport.is_none_or(|v| v["role"] != "toolbar" && (v.get("device").is_some() || v.get("fill").is_some())) {
                         queue.push((edge.child_id, true));
                     }
                 }

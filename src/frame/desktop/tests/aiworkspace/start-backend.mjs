@@ -88,7 +88,9 @@ const publicBase = process.env.AIWS_E2E_PUBLIC_BASE ? ['--public-base', process.
 // The suite builds its production print renderer while this service starts. It is read when a print package is requested.
 const webDir = process.env.AIWS_E2E_WEB ?? resolve(here, '../../dist')
 const web = ['--web', webDir]
-const child = spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
+const preinstalled = join(root, 'preinstalled')
+execFileSync('python3', [join(here, 'pack-trip.py'), preinstalled])
+const child = spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
 
 let stopping = false
 const stop = () => {

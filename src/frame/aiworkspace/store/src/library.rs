@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 /// The bucket of a user's library.
 pub const LIBRARY: &str = "library";
@@ -301,7 +301,7 @@ pub struct Library {
     objects: Arc<ObjectStore>,
     /// What the product preinstalls into every user's library (M14), and the owners seeded since this process began.
     preinstalled: Mutex<Vec<Package>>,
-    seeded: Mutex<HashSet<String>>,
+    seeded: Mutex<BTreeMap<String, Arc<Once>>>,
     clock: crate::workspace::Clock,
 }
 
@@ -336,7 +336,7 @@ impl Library {
         buckyos_sqlite_schema::initialize(&conn, SCHEMA_VERSION, &[DDL]).map_err(db_err)?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(db_err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
-        Ok(Library { conn: Mutex::new(conn), objects, preinstalled: Mutex::new(Vec::new()), seeded: Mutex::new(HashSet::new()), clock })
+        Ok(Library { conn: Mutex::new(conn), objects, preinstalled: Mutex::new(Vec::new()), seeded: Mutex::new(BTreeMap::new()), clock })
     }
 
     /// The packages the product preinstalls (M14, security level `system`): each user's library gets them the first
@@ -353,10 +353,11 @@ impl Library {
     }
 
     fn seed(&self, owner: &str) {
-        let first = self.seeded.lock().map(|mut s| s.insert(owner.to_string())).unwrap_or(false);
-        if !first {
-            return;
-        }
+        let Ok(once) = self.seeded.lock().map(|mut owners| owners.entry(owner.to_string()).or_insert_with(|| Arc::new(Once::new())).clone()) else { return };
+        once.call_once(|| self.seed_owner(owner));
+    }
+
+    fn seed_owner(&self, owner: &str) {
         let packages = self.preinstalled.lock().map(|p| p.clone()).unwrap_or_default();
         for pkg in packages {
             let seeded: Option<String> = self.conn.lock().ok().and_then(|c| c.query_row("SELECT version FROM library_seeded WHERE owner = ?1 AND pkg_id = ?2", params![owner, pkg.pkg_id], |r| r.get(0)).optional().ok().flatten());

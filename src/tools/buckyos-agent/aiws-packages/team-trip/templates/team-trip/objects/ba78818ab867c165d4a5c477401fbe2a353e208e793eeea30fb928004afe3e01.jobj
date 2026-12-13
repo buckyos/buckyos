@@ -1,0 +1,1 @@
+{"content":{"bindings":{"choices":{"entity_id":"choices"},"places":{"entity_id":"places"},"stops":{"entity_id":"plan"},"trip":{"entity_id":"trip"}},"config":{"trip_bar":true},"source_ref":{"entity_id":"trip-bar-d","version":{"mode":"live_head"}},"title":"行程查看条","view":{"type":"richtext"}},"schema_version":1,"ws_type":"buckyos.cell"}

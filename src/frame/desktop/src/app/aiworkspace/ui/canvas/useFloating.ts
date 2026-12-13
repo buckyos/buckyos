@@ -1,15 +1,17 @@
 import { useCallback, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import { arrangeViewport } from '@controls/viewport'
-import { viewportAllowed, withViewport, type ViewportPlacement } from '@controls/placement'
+import { viewportFor, viewportAllowed, type ViewportDevice, withViewport, type ViewportPlacement } from '@controls/placement'
 import { PROTOCOL_VERSION, type EntityEnvelope } from '../../api/types'
 import { randomId } from '../../api/ids'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { canFill, useFullscreen, exitFullscreen, showFullscreen } from './fullscreen'
+import { useShell } from '../shell/shellContext'
 import type { Rect } from './render/camera'
 
 export type Root = EntityEnvelope & { placement: { viewport: ViewportPlacement } }
 type Save = (root: EntityEnvelope, viewport: ViewportPlacement | null) => void
-const obstacles = '.aiws-chrome-top [role=toolbar], .aiws-chrome-left > .aiws-panel, .aiws-status-row > *, .aiws-app-mode-button, .aiws-chrome-top > .aiws-panel, .aiws-phone-title, .aiws-floating-restore'
+const obstacles = '.aiws-chrome-top [role=toolbar], .aiws-chrome-left > .aiws-panel, .aiws-status-row > *, .aiws-status-dock .aiws-alert, .aiws-app-mode-button, .aiws-chrome-top > .aiws-panel, .aiws-phone-title, .aiws-floating-restore, .aiws-note-start'
 
 function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
   const [area, setArea] = useState<{ safe: Rect; bars: Rect[] }>({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] })
@@ -65,11 +67,20 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
   const [hidden, setHidden] = useState(new Set<string>())
   const [list, setList] = useState(false)
   const [wanted, setWanted] = useState<string | null>(null)
-  const roots = useMemo(() => enabled ? store.outline.childrenOf(surfaceId).filter((e): e is Root => !e.deleted && !e.path_only && Boolean(e.placement?.viewport)) : [],
+  const { phone } = useShell()
+  const device: ViewportDevice = !enabled ? 'print' : phone ? 'phone' : 'desktop'
+  const requested = useFullscreen(store, surfaceId)
+  const fullscreen = enabled ? requested : null
+  const roots = useMemo(() => enabled ? store.outline.childrenOf(surfaceId).filter((e): e is Root => {
+    const v = viewportFor(e.placement?.viewport, device)
+    return !e.deleted && !e.path_only && !!v && (!v.fill || canFill(store, e, device))
+  }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the outline is mutable and publishes a revision
-    [enabled, store, surfaceId, version])
+    [enabled, store, surfaceId, version, device])
   const { safe, bars } = useSafeArea(main, roots.length > 0)
-  const boxes = useMemo(() => arrangeViewport(roots.filter((r) => !hidden.has(r.entity_id)).map((r) => ({ id: r.entity_id, viewport: r.placement.viewport })), safe, bars), [roots, hidden, safe, bars])
+  const boxes = useMemo(() => arrangeViewport(roots.filter((r) => !hidden.has(r.entity_id)).map((r) =>
+    ({ id: r.entity_id, viewport: viewportFor(r.placement.viewport, device)! })), safe, bars, fullscreen), [roots, hidden, safe, bars, device, fullscreen])
+  const back = useCallback(() => exitFullscreen(store, surfaceId, fullscreen), [store, surfaceId, fullscreen])
   const supported = store.session.info().protocol_version === PROTOCOL_VERSION && store.core.protocol_version?.() === PROTOCOL_VERSION
   const editable = (e: EntityEnvelope) => canLayout && supported && e.capabilities.includes('structure') && !e.locked && e.struct_rev !== undefined
     && e.parent_id === surfaceId && viewportAllowed(e)
@@ -85,11 +96,15 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
     }).then((result) => { if (result.status === 'conflict') conflict() })
   }
   const locate = useCallback((id: string) => {
+    if (roots.some((r) => r.entity_id === id && r.placement.viewport.fill)) showFullscreen(store, id, device)
     setHidden((prev) => { const next = new Set(prev); next.delete(id); return next })
     setWanted(id)
     setList(false)
-  }, [])
-  const hide = (id: string) => setHidden((prev) => new Set(prev).add(id))
+  }, [store, roots, device])
+  const hide = (id: string) => {
+    if (id === fullscreen) exitFullscreen(store, surfaceId)
+    else setHidden((prev) => new Set(prev).add(id))
+  }
   useLayoutEffect(() => {
     if (!wanted || !safe.w) return
     const next = requestAnimationFrame(() => {
@@ -100,7 +115,7 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
     })
     return () => cancelAnimationFrame(next)
   }, [wanted, safe, main, store, t])
-  return { roots, boxes, safe, supported, hidden, hide, list, setList, locate, save, editable, conflict }
+  return { roots, boxes, safe, fullscreen, device, back, supported, hidden, hide, list, setList, locate, save, editable, conflict }
 }
 
 export type Floating = ReturnType<typeof useFloating>

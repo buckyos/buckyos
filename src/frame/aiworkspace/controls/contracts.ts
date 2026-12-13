@@ -7,11 +7,12 @@
  * a projection's role, `media`, a slot's `visible`); the board's columns, the time grid and pop-overs stay the host's. */
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
+import { STOP_FIELDS_SCHEMA } from './stops.ts'
 import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 2, calendar: 3, map: 3 }
+export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 4 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -113,12 +114,16 @@ export function calendarContract(): Record<string, unknown> {
         week_start: { type: 'integer', minimum: 0, maximum: 6, title: 'First day of the week (0 = Monday … 6 = Sunday; default by language)' },
         day_start: { type: 'integer', minimum: 0, maximum: 23, default: 8, title: 'First hour shown' },
         show_todo: { type: 'boolean', default: true, title: 'Show due to-dos' },
+        plan_fields: STOP_FIELDS_SCHEMA,
         colors: { type: 'object', title: 'Colour per bound table, by its entity id (#rrggbb)' },
         hidden: { type: 'array', items: { type: 'string' }, title: 'Tables not shown (entity ids)' },
       },
     },
     user_state: ['view', 'date', 'week_start', 'day_start', 'show_todo', 'hidden'],
     bindings: {
+      plans: { accepts: ['buckyos.table-source'], many: true, explicit: true, title: 'Read-only schedule projections' },
+      choices: { accepts: ['buckyos.table-source'], many: true, explicit: true, title: 'Selections for the bound schedules' },
+      footprints: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.footprint@1', explicit: true, title: 'Footprints' },
       events: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.calendar@1', required: true, many: true, title: 'Calendars', owned: 'created with the control' },
       todo: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.todo@1', many: true, title: 'To-do lists whose due dates are shown (a due date is moved by dragging; everything else is read only)' },
     },
@@ -135,7 +140,7 @@ export function calendarContract(): Record<string, unknown> {
     recurrence_scopes: ['one', 'following', 'all'],
     gestures: [
       {
-        role: 'body', press: 'select; a second press opens the details', drag: 'move (15 minutes, across days; Alt copies); a due to-do moves to another day',
+        role: 'body', press: 'open the source record of a plan, or select an event and press it again to open details', drag: 'move events in 15-minute steps across days. Alt copies an event. A due to-do moves to another day. A projected plan cannot be dragged',
         writes: 'table.set_values start, end (or start_date, end_date) in one Commit; a recurring event asks the scope. A to-do: table.set_values due (needs update on the to-do table). A relative value stays relative (D-3 a day later is D-2), a concrete one concrete',
       },
       { role: 'resize-end', drag: 'change the end', writes: 'table.set_values end' },
@@ -169,6 +174,7 @@ export function mapContract(): Record<string, unknown> {
         day: { type: 'integer', minimum: 1, title: 'Day shown (absent: all days)' },
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
+        stop_fields: STOP_FIELDS_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
         tile_url: { type: 'string', maxLength: 512, default: OSM_TILE_URL, title: 'Raster tile address (https, {z} {x} {y})' },
         tile_attribution: { type: 'string', maxLength: 256, title: `The tiles' credit, shown before "${OSM_ATTRIBUTION}"` },
@@ -177,6 +183,9 @@ export function mapContract(): Record<string, unknown> {
     },
     user_state: ['day', 'lines'],
     bindings: {
+      stops: { accepts: ['buckyos.table-source'], explicit: true, title: 'Visits' },
+      choices: { accepts: ['buckyos.table-source'], explicit: true, title: 'Choices' },
+      footprints: { accepts: ['buckyos.table-source'], explicit: true, schema_id: 'buckyos.footprint@1', title: 'Footprints' },
       places: { accepts: ['buckyos.table-source'], schema_id: PLACE_SCHEMA_ID, required: true, many: true, title: 'Places', owned: 'created with the control' },
     },
     categories: [...PLACE_CATEGORIES],

@@ -42,6 +42,7 @@ export interface SubmitOptions {
   origin?: 'human' | 'agent' | 'program'
   /** The key the submission uses (a form Block's draft protocol, D13). */
   idempotencyKey?: string
+  verifyExisting?: () => Promise<boolean>
   /** A large Commit goes out in several requests: told before request `part` of `total` (the last one writes). */
   onPart?: (part: number, total: number) => void
 }
@@ -333,6 +334,10 @@ export class WorkspaceStore {
         const operations: Operation[] = [current && intent.parentId && current.parent_id !== intent.parentId
           ? { op: 'tree.move', entity_id: entityId, new_parent_id: intent.parentId, order_key: intent.orderKey ?? current.order_key, placement: intent.placement }
           : { op: 'tree.place', entity_id: entityId, placement: intent.placement, ...(intent.orderKey ? { order_key: intent.orderKey } : {}) }]
+        if (intent.placement.viewport || current?.placement?.viewport) {
+          if (!current?.struct_rev) return
+          operations[0] = { ...operations[0], expect: { rev: current.struct_rev } }
+        }
         this.noteLayoutIntent(entityId, intent.placement, intent.orderKey, intent.parentId)
         void this.submit({ editId: `layout:${entityId}`, label: aiwsT('aiworkspace.core.store.reapplyPositionEdit', { label }), operations })
       },
@@ -402,6 +407,10 @@ export class WorkspaceStore {
         theirs: first?.current_value, hasTheirs: first !== undefined && 'current_value' in first, currentRev: first?.current_rev,
       })
     } else if (outcome.status === 'rejected') {
+      if (outcome.sub_code === 'ID_CONFLICT' && options.verifyExisting && await options.verifyExisting().catch(() => false)) {
+        this.edits.remove(editId)
+        return outcome
+      }
       const first = outcome.errors?.[0]
       if (outcome.code.startsWith('LOCK_')) {
         const locks = (first?.data?.locks ?? []) as { entity_id?: string; holder?: string }[]

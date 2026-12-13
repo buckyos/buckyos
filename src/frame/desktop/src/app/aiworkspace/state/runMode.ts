@@ -25,11 +25,11 @@ export class RunModeState {
 export interface RunMode { interactive: boolean; locked: boolean; set: (on: boolean) => void }
 
 /** The run mode of `mode` for this window: what was switched, else the mode's default. */
-export function useRunMode(state: RunModeState, mode: CanvasMode): RunMode {
+export function useRunMode(state: RunModeState, mode: CanvasMode, runInEdit = false): RunMode {
   useSyncExternalStore(state.subscribe, state.snapshot)
   const events = modePolicy(mode).events
   const locked = events === 'off' || events === 'live'
-  const interactive = events === 'off' ? false : events === 'live' ? true : state.chosen(mode) ?? events === 'run'
+  const interactive = events === 'off' ? false : events === 'live' ? true : state.chosen(mode) ?? (events === 'run' || mode === 'edit' && runInEdit)
   return { interactive, locked, set: (on) => { if (!locked) state.set(mode, on) } }
 }
 

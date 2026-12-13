@@ -25,6 +25,11 @@ Read `task.md` for snapshot inputs, output contract, checks and fixed parameters
 
 End with `run-report --finished`, or `--error "<reason>"` if the work cannot be done. A refusal of the AI service (`AI_*` codes, see the stage reference) ends the stage: report it, never retry it in a loop or switch to another model on your own. Report the last turn's model (`--model`), totals over the stage (`--input-tokens`, `--output-tokens`) and number of model turns (`--calls`). Omit unknown values. Omit them for a stored-macro run. Verify `buckyos aiws run-get --workspace "$WS" --run "$RUN"` reaches `succeeded` with `applied.commit` and `record`. The service commits automatically.
 
+#### Team trip wishes
+The itinerary, restaurant and booking checks in Prepare produce drafts in their own output areas. Work only from the authorized snapshot. Keep unknown dates relative, use text for unverified places and keep tickets, identity documents, private links and payment details out of prompts, logs and results. Report uncovered bookings by task or assignee and count. Never infer a paid order or a visit from a plan.
+
+If the owner requests a separate edit to Plan or a Day page, use `aiworkspace_template_dev/references/content.md` and `sharing.md` outside the wish run. Read the current rows and permissions again, present the proposed changes, then apply only the confirmed scope. Report conflicts and preserve manual edits.
+
 #### Read for the task
 - Analysis blockers, macro APIs, controls, checks and failures: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_run/references/stages.md`.
 - Panel context, object actions and rollback: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_run/references/actions.md`. Ask before calling a write action. Roll back only on request and obtain agreement before `--confirm`.

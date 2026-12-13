@@ -269,12 +269,37 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         let r = srv.rpc("ext.create_from_template", json!({ "pkg_id": pkg, "template_id": "team-trip", "data": short })).await;
         assert_eq!(r["error"]["data"]["problems"][0]["pointer"], "/members", "{r}");
 
+        let blank = srv.rpc("ext.create_from_template", json!({ "pkg_id": pkg, "template_id": "team-trip",
+            "data": { "destination": { "name": "Kyoto" }, "members": [{ "name": "Friend" }] } })).await;
+        let second = blank["workspace_id"].as_str().unwrap_or_else(|| panic!("{blank}")).to_string();
+        srv.ws = second.clone();
+        assert_eq!(srv.records("trip").await[0]["values"]["start_date"], "");
+        assert_eq!(srv.records("roster").await[0]["values"]["title"], "Friend");
+        srv.commit(json!([{ "op": "table.insert_records", "source_id": "plan", "records": [
+            { "record_id": "lunch", "values": { "title": "Lunch", "date": "D1", "period": "noon" } },
+            { "record_id": "unscheduled", "values": { "title": "Dinner" } }
+        ] }])).await;
+        assert_eq!(srv.records("plan").await.len(), 2);
+        srv.ws.clear();
         let made = srv.rpc("ext.create_from_template", json!({ "pkg_id": pkg, "template_id": "team-trip", "title": "Kyoto in April", "data": trip() })).await;
         let ws = made["workspace_id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
         srv.ws = ws.clone();
         let outline = srv.rpc("doc.outline", json!({})).await;
         let surfaces: Vec<&str> = outline["entities"].as_array().unwrap().iter().filter(|e| e["kind"] == "surface").map(|e| e["entity_id"].as_str().unwrap()).collect();
-        assert_eq!(surfaces, vec!["page-itinerary", "page-places", "page-bookings", "page-tips", "page-photos"], "{outline}");
+        assert_eq!(surfaces, vec!["page-prep", "page-itinerary", "page-bookings", "page-tips", "page-photos"], "{outline}");
+        assert_ne!(ws, second);
+        let info = srv.rpc("ws.get_info", json!({})).await;
+        assert_eq!(info["settings"]["default_surface"], "page-itinerary", "{info}");
+        assert_eq!(info["settings"]["tags"], json!(["旅游"]));
+        assert_eq!(srv.records("roster").await.len(), 3);
+        assert_eq!(srv.records("todos").await.len(), 15);
+        for source in ["plan", "itinerary-events", "footprints", "bookings", "expenses", "choices", "booking-links"] {
+            assert!(srv.records(source).await.is_empty(), "{source}");
+        }
+        for cell in ["plan-1", "overview-table"] {
+            assert_eq!(srv.rpc("doc.read", json!({ "entity_id": cell })).await["content"]["payload"]["source_ref"]["entity_id"], "plan");
+        }
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "photos" })).await["content"]["payload"]["bindings"]["items"]["entity_id"], "plan");
         let groups = srv.rpc("acl.groups", json!({})).await;
         let companions = groups["groups"].as_array().unwrap().iter().find(|g| g["group_id"] == "companions").unwrap_or_else(|| panic!("{groups}")).clone();
         assert_eq!(companions["members"].as_array().map(Vec::len), Some(2), "{companions}");
@@ -283,8 +308,8 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert_eq!((places[0]["category"].as_str(), places[0]["lat"].as_f64()), (Some("lodging"), Some(34.9853)), "{places:?}");
         assert_eq!(srv.records("tips").await.len(), 2);
         let summary = srv.records("trip").await;
-        assert_eq!(summary[0]["values"], json!({ "title": "Trip to Kyoto", "destination": "Kyoto", "start_date": "2027-04-03", "end_date": "2027-04-07" }));
-        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "trip-1" })).await["content"]["payload"]["title"], "Kyoto, 2027-04-03 – 2027-04-07");
+        assert_eq!(summary[0]["values"], json!({ "title": "Trip to Kyoto", "destination": "Kyoto", "start_date": "2027-04-03", "end_date": "2027-04-07", "timezone": "Asia/Tokyo" }));
+        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "trip-1" })).await["content"]["payload"]["title"], "Kyoto");
         assert!(made["template_data"]["obj_id"].as_str().is_some_and(|o| o.starts_with("team-trip:")), "{made}");
         let album = srv.rpc("doc.read",json!({"entity_id":"photos"})).await;
         assert_eq!(album["content"]["payload"]["config"]["target"],8);

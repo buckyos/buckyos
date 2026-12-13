@@ -1,0 +1,17 @@
+.aiws-trip-panel, .aiws-trip-menu {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; align-content: flex-start; padding: 14px;
+  box-sizing: border-box; width: 100%; max-height: 100%; overflow: auto; background: var(--cp-surface);
+  color: var(--cp-text); border-radius: 12px; font-size: 14px; line-height: 1.5; pointer-events: auto;
+}
+.aiws-trip-panel strong { font-size: 18px; }
+.aiws-trip-panel :is(button, input, select, textarea), .aiws-trip-menu :is(button, select) {
+  font: inherit; color: inherit; border-radius: 8px; border: 1px solid var(--cp-border); padding: 5px 8px;
+  background: var(--cp-surface-2); max-width: 100%; margin: 2px;
+}
+.aiws-trip-panel button:enabled, .aiws-trip-menu button { cursor: pointer; color: var(--cp-accent); }
+.aiws-trip-panel button:disabled { opacity: .6; }
+.aiws-trip-panel input[type=number] { width: 64px; }
+.aiws-trip-panel textarea, .aiws-trip-need { flex-basis: 100%; }
+.aiws-trip-panel p { margin: 0; }
+.aiws-trip-need { padding-top: 8px; border-top: 1px solid var(--cp-border); }
+.aiws-trip-menu { width: min(340px, 90%); position: absolute; right: 12px; bottom: 84px; z-index: 120; box-shadow: 0 5px 28px #0003; }

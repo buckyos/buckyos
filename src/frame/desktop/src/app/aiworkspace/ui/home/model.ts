@@ -75,6 +75,7 @@ export interface WorkspaceFacts {
 export function filterWorkspaces(list: readonly WorkspaceListItem[], prefs: HomePrefs, query: string, facts: WorkspaceFacts): WorkspaceListItem[] {
   const { owner, permission, offline } = prefs.workspaces
   return list.filter((ws) => {
+    if (prefs.workspaces.tag && !ws.tags?.includes(prefs.workspaces.tag)) return false
     if (offline && !facts.prepared.has(ws.workspace_id)) return false
     if (permission !== 'all') {
       const role = roleOf(ws, facts.me)
@@ -82,7 +83,7 @@ export function filterWorkspaces(list: readonly WorkspaceListItem[], prefs: Home
       if (permission === 'edit' ? !editable : editable) return false
     }
     if (owner !== 'all' && (owner === 'mine') !== isMine(ws, facts.me)) return false
-    return matches(query, [ws.title, isMine(ws, facts.me) ? null : ws.owner_principal])
+    return matches(query, [ws.title, ...(ws.tags ?? []), isMine(ws, facts.me) ? null : ws.owner_principal])
   })
 }
 

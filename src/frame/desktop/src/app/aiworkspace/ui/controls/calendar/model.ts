@@ -8,7 +8,9 @@
 
 import { AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE } from '@controls/schedule'
 import { personStackWidth } from '@controls/projection'
-import { parseRelDate, parseRelTime, relativeText, type EventOccurrence } from 'buckyos'
+import { selectedStops, stopFields, stopMinute, textOf } from '@controls/stops'
+import type { RecordSnapshot } from '../data/records'
+import { isTimeZone, resolveRelDate, resolveRelTimeMs, parseRelDate, parseRelTime, relativeText, type EventOccurrence } from 'buckyos'
 import type { Json } from '../../../api/types'
 import type { StatusScope } from '../../statusLook'
 
@@ -18,6 +20,7 @@ export const CALENDAR_KIND = 'calendar'
 /** The calendar tables it shows (a list binding), and the to-do tables whose due dates it shows (a list binding). */
 export const EVENTS_BINDING = 'events'
 export const TODO_BINDING = 'todo'
+export const PLANS_BINDING = 'plans'
 
 export type CalView = 'day' | 'week' | 'month' | 'agenda'
 export const CAL_VIEWS: CalView[] = ['day', 'week', 'month', 'agenda']
@@ -131,6 +134,7 @@ export interface Placed {
   endMin: number
   /** A to-do shown on its due date. */
   todo?: PlacedTodo
+  plan?: { period: string; unscheduled: boolean }
   /** Placed by a value counted from its table's base date: the day as written (`D-3`). */
   rel?: string
   /** Not placed — its base date is not known: the day and the clock it is written for (all-day: −1), and the base
@@ -174,6 +178,7 @@ export function comparePending(a: Placed, b: Placed): number {
 /** When a waiting item is, as written: `D-3`, `D3 – D5`, `D0 09:15 – D0 10:15` (`short`, a list's time column: a
  * timed one by its start only). */
 export function pendingWhen(p: Placed, short = false): string {
+  if (p.plan?.unscheduled) return ''
   const start = relativeText(p.occ.relStart ?? '')
   const end = p.occ.relEnd && p.occ.relEnd !== p.occ.relStart ? relativeText(p.occ.relEnd) : null
   return end && (p.allDay || !short) ? `${start} – ${end}` : start
@@ -226,7 +231,7 @@ export function eventScope(p: Placed, opts: { selected: boolean; dragging: boole
   const under = todo?.parentTitle && w >= (bar ? BAR_ROOMY : ROW_ROOMY) ? `${todo.parentTitle} › ` : ''
   return {
     item: {
-      color: p.color, title: p.occ.title ? `${under}${p.occ.title}` : null, text: `${under}${opts.text}`, time: opts.time,
+      color: p.color, title: p.occ.title ? `${under}${p.occ.title}` : null, text: `${under}${opts.text}`, time: (p.allDay && !p.pending && p.plan?.period) || opts.time,
       fill: todo ? `${todo.closed ? 'muted' : p.color}/0.14`
         : solid ? `${p.color}/${tentative ? '0.45' : '0.88'}` : opts.mode === 'block' ? `${p.color}/${tentative ? '0.10' : '0.16'}` : opts.selected ? `${p.color}/0.16` : 'none',
       stroke: opts.selected ? p.color : opts.mode === 'block' && tentative ? `${p.color}/0.5` : 'none',
@@ -235,7 +240,7 @@ export function eventScope(p: Placed, opts: { selected: boolean; dragging: boole
       dot: !solid && bar && !todo ? true : null, pad: lead + (rel ? relW + 4 : 0),
       cancelled: struck,
       wrap: h > 34, title_h: h > 34 ? Math.max(16, h - 20) : h - 2, show_time: h > 34 ? true : null, time_y: Math.max(18, h - 18),
-      resizable: opts.mode === 'block' && !todo ? true : null,
+      resizable: opts.mode === 'block' && !todo && !p.plan ? true : null,
       row_fill: opts.selected ? 'selected' : 'none', title_ink: quiet ? 'muted' : 'text',
       rel, rel_w: relW, rel_x: lead, rel_y: Math.round((h - 16) / 2), rel_ink: solid ? '#ffffff' : p.color, rel_fill: solid ? '#ffffff/0.24' : `${p.color}/0.14`,
       title_x: (opts.mode === 'agenda' ? 126 : 8) + (rel ? relW + (opts.mode === 'agenda' ? 6 : 4) : 0),
@@ -244,4 +249,52 @@ export function eventScope(p: Placed, opts: { selected: boolean; dragging: boole
       icon_y: Math.round((h - 16) / 2), who_y: Math.round((h - 20) / 2), who_w: whoW, assignee: faces,
     },
   }
+}
+
+export function projectPlans(
+  source: string, snap: RecordSnapshot, choices: readonly string[], snapshots: ReadonlyMap<string, RecordSnapshot>,
+  config: Json | undefined, color: string, viewerTz: string,
+): Placed[] {
+  if (snap.loading || snap.error) return []
+  const f = stopFields(config)
+  const field = (id: string) => snap.fields.find(x => x.field_id === id)
+  const choiceId = field(f.choice)?.ref_table
+  const groups = choiceId && choices.includes(choiceId) ? snapshots.get(choiceId) : undefined
+  const entries = selectedStops(snap.rows, groups && !groups.error && !groups.loading ? groups.rows : [], source, choiceId ?? '', f.choice, f.selected)
+  const periods = new Map(field(f.period)?.options?.map(o => [o.option_id, o.label]))
+  const result: Placed[] = []
+  for (const row of entries) {
+    const v = row.values
+    const date = textOf(v[f.date])
+    const periodId = textOf(v[f.period])
+    const period = periods.get(periodId) ?? periodId
+    const clock = stopMinute(row, f) === null ? '' : textOf(v[f.time])
+    const title = textOf(v[f.title]) || row.record_id
+    const resolved = resolveRelDate(date, { base: snap.base, viewerTz })
+    const rel = relDayTag(date)
+    const occ: EventOccurrence = {
+      id: `plan:${row.record_id}@${source}`, row, title: !clock && period ? `${period} · ${title}` : title,
+      status: null, allDay: !clock, ext: {}, recurring: false, override: false, agentWritten: false,
+      relStart: rel && clock ? `${rel}T${clock}` : rel,
+    }
+    const plan = { period, unscheduled: !resolved && !rel }
+    if (!resolved) {
+      result.push({ ...placePending(occ, source, color, plan.unscheduled ? 'unscheduled' : snap.baseKey ?? source), plan })
+      continue
+    }
+    if (clock) {
+      const zone = textOf(v[f.timezone])
+      const tz = zone && isTimeZone(zone) ? zone : snap.base?.tz
+      const start = resolveRelTimeMs(`D0T${clock}`, { base: { date: resolved, tz }, viewerTz })
+      if (start === null) continue
+      const duration = v[f.duration_min]
+      occ.startMs = start
+      occ.endMs = start + (typeof duration === 'number' && duration > 0 && duration <= 525600 ? duration * 60_000 : 0)
+      if (tz && tz !== viewerTz) occ.title = `${title} · ${clock} ${tz}`
+    } else {
+      occ.startDate = occ.endDate = resolved
+    }
+    result.push({ ...place(occ, source, color), plan, rel })
+  }
+  return result
 }

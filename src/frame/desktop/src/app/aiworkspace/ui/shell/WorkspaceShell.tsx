@@ -10,7 +10,7 @@ import { outdatedDefinitions } from '../extensions/outdated'
 import { SaveTemplateDialog } from '../extensions/SaveTemplateDialog'
 import { isCanvasContainer } from '../controls/registry'
 import { commentsIn } from '../annotationInfo'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import type { CapturedAnchor } from '../../anchors/registry'
@@ -149,7 +149,19 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   useEffect(() => { closeRef.current = onClose })
   const back = useCallback(() => closeRef.current(), [])
   const remembered = useUserState<string>('surface:active')
-  const activeSurface = surfaces.find((s) => s.entity_id === remembered) ?? surfaces[0] ?? null
+  const entered = useRef(false)
+  const home = store.session.info().settings?.default_surface
+  const [refresh] = useState(() => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload')
+  const lastSurface = surfaces.find(s => s.entity_id === remembered)
+  const activeSurface = lastSurface ?? surfaces[0] ?? null
+  useLayoutEffect(() => {
+    if (!loaded || entered.current) return
+    entered.current = true
+    if (target || !home || refresh) return
+    const entry = surfaces.find(s => s.entity_id === home)
+    if (entry) store.userState.set('surface:active', entry.entity_id)
+    if (!phone) store.userState.set('mode', 'canvas')
+  }, [loaded, store, target, home, refresh, surfaces, phone])
   const selectSurface = useCallback((surfaceId: string) => store.userState.set('surface:active', surfaceId), [store])
 
   // ---- right panel and layout preferences (user work state, `ui:*`)
@@ -285,13 +297,15 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     }
     // a canvas just made for a handover may not be in `surfaces` of this render yet: the outline has it
     const known = target.surfaceId ? surfaces.find((s) => s.entity_id === target.surfaceId) ?? store.outline.get(target.surfaceId) : undefined
-    const surface = known && !known.deleted ? known : undefined
+    const surface = known && !known.deleted && !known.path_only && known.kind === 'surface' && known.capabilities.includes('read') ? known : undefined
     if (surface) show(surface.entity_id)
     else if (target.surfaceId) {
+      const fallback = surfaces.find(s => s.entity_id === home)
+      if (fallback) show(fallback.entity_id)
       if (handover) externalImports.retarget(handover.id, null, t('aiworkspace.handover.canvasGone'))
       else store.notify('info', surfaces.length > 0 ? t('aiworkspace.shell.workspace.targetGoneFallback') : t('aiworkspace.shell.workspace.targetGone'))
     }
-  }, [loaded, target, surfaces, store, t, setTopMode, phone])
+  }, [loaded, target, surfaces, store, t, setTopMode, phone, home])
 
   // a new problem that needs a decision opens the status panel (UI 框架 PRD §4.5): problems stay visible (§10)
   const edits = useEdits()

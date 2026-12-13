@@ -16,6 +16,7 @@ import { linkAffordance, shapeOf, sourceLabel } from './affordances'
 import { useBudgetSlot, type MountBudget } from './budget'
 import { BlockMetaContext } from './editorToolbar'
 import type { CanvasMode, RenderContext } from './registry'
+import { TripPanel } from '../trip/TripPanel'
 import { useBlockContext } from './useBlockContext'
 
 export type Lod = 'full' | 'simplified' | 'placeholder'
@@ -135,7 +136,9 @@ function ResolvedBlock({ context: base, lod, registryVersion }: { context: Rende
           <button type="button" className="aiws-link" onClick={reset}>{t('aiworkspace.common.retry')}</button>
         </div>
       )}>
-        <Impl {...context} />
+        {def.type === 'richtext' && !depth && mode !== 'print' && cell.parent_id && (base.payload.config?.trip_bar || base.payload.config?.trip_panel)
+          ? <TripPanel surfaceId={cell.parent_id} kind={base.payload.config.trip_bar ? 'bar' : String(base.payload.config.trip_panel)} />
+          : <Impl {...context} />}
       </BlockBoundary>
     </div>
   )

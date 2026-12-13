@@ -10,6 +10,9 @@ export interface ViewportPlacement {
   dy?: number
   w: number
   h: number
+  device?: 'desktop' | 'phone'
+  fill?: 'primary' | 'alternate'
+  phone?: Partial<Pick<ViewportPlacement, 'anchor' | 'dx' | 'dy' | 'w' | 'h'>>
   role?: 'block' | 'toolbar'
 }
 export type StoredPlacement =
@@ -19,6 +22,20 @@ export type StoredPlacement =
 export function viewportAllowed(e: { type_id: string; view_type?: string | null; kind?: string | null }): boolean {
   return (e.type_id === 'buckyos.cell' && contract.viewport_views.includes(e.view_type ?? ''))
     || (e.type_id === 'buckyos.container' && contract.viewport_containers.includes(e.kind ?? ''))
+}
+
+export type ViewportDevice = 'desktop' | 'phone' | 'print'
+
+export function viewportFor(v: ViewportPlacement | undefined, device: ViewportDevice) {
+  if (!v) return
+  if (device === 'print') return v.role === 'toolbar' || (!v.device && !v.fill) ? v : undefined
+  if (v.device && v.device !== device) return
+  return device === 'phone' && v.phone ? { ...v, ...v.phone } : v
+}
+
+export function floatingOn(v: ViewportPlacement | undefined, device: ViewportDevice, fullscreen: boolean) {
+  const mode = viewportFor(v, device)
+  return Boolean(mode && (!mode.fill || fullscreen))
 }
 
 export function withViewport(p: StoredPlacement | undefined, viewport: ViewportPlacement | null): StoredPlacement | null {

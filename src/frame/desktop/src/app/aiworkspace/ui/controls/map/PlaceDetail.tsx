@@ -4,7 +4,7 @@
  * location; a printed page's places by day). */
 
 import { RecordNotes } from '../../notes/Targets'
-import { Crosshair, ExternalLink, Link2, MapPin, MessageSquarePlus, Navigation, Pencil, Trash2 } from 'lucide-react'
+import { BedDouble, Camera, ShoppingBag, TramFront, Utensils, Crosshair, ExternalLink, Link2, MapPin, MessageSquarePlus, Navigation, Pencil, Trash2 } from 'lucide-react'
 import type { DayGroup, PlaceItem } from '@controls/map'
 import type { FieldDef, Json, QueryRow } from '../../../api/types'
 import { useStore } from '../../../state/hooks'
@@ -39,6 +39,7 @@ export function PlaceDetail({ place, color, number, fields, dateFmt, canWrite, n
 }) {
   const { t } = useAiwsText()
   const category = optionLabel(fields, 'category', place.category)
+  const Category = ({ food: Utensils, transport: TramFront, sight: Camera, lodging: BedDouble, shop: ShoppingBag } as Record<string, typeof MapPin>)[place.category ?? ''] ?? MapPin
   const planned = place.day !== null || place.date !== null
   const when = [place.day !== null ? t('aiworkspace.map.day', { n: place.day }) : null, place.date ? dateFmt.format(new Date(`${place.date}T00:00:00Z`)) : null].filter(Boolean).join(' · ')
   const disabled = canWrite ? undefined : noWrite
@@ -50,7 +51,7 @@ export function PlaceDetail({ place, color, number, fields, dateFmt, canWrite, n
       </div>
       {(category || planned) && (
         <div className="aiws-map-detail-meta">
-          {category && <span className="aiws-pill" data-tone="0">{category}</span>}
+          {category && <span className="aiws-pill" data-tone="0"><Category size={13} aria-hidden="true" />{category}</span>}
           {planned && <span data-testid="aiws-map-detail-when">{when}</span>}
         </div>
       )}
@@ -101,8 +102,8 @@ export function PlaceRows({ places, colorOf, numberOf, onOpen, onLocate, canLoca
   const { t } = useAiwsText()
   return (
     <>
-      {places.map((p) => (
-        <div key={p.key} className="aiws-map-list-item" data-testid={`aiws-map-row-${p.id}`}>
+      {places.map((p, index) => (
+        <div key={p.key + index} className="aiws-map-list-item" data-testid={`aiws-map-row-${p.id}`}>
           <span className="aiws-map-num" style={{ background: colorOf(p) }}>{numberOf(p)}</span>
           {onOpen ? <button type="button" className="aiws-map-name" onClick={(e) => onOpen(p, e.currentTarget)}>{placeTitle(t, p)}</button> : <span className="aiws-map-name">{placeTitle(t, p)}</span>}
           {p.address && !onLocate && <span className="aiws-map-sub">{p.address}</span>}

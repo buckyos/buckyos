@@ -489,6 +489,10 @@ impl Service {
                 item["live_sessions"] = json!(live.get(&name).copied().unwrap_or(0));
                 // the picture its managers chose (Q37, `Workspace::cover`): whoever is listed reads the settings
                 item["cover"] = ws.cover().unwrap_or(Value::Null);
+                let (settings, _) = ws.settings().unwrap_or_default();
+                if let Some(tags) = settings["tags"].as_array() {
+                    item["tags"] = json!(tags.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+                }
                 out.push(item);
             }
         }

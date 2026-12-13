@@ -13,8 +13,6 @@ import { formatBytes } from './format'
 import type { PhotoLink, Place } from './model'
 import { pinUpload } from './wall'
 import { mountedId } from './listing'
-import { unwrap } from '../../api/client'
-import type { Result } from '../../api/types'
 
 export type UploadState = 'paused' | 'persisting' | 'waiting' | 'sending' | 'saving' | 'done' | 'failed' | 'cancelled'
 
@@ -184,15 +182,9 @@ export class UploadQueue {
           this.update(job.id, { sent, total: total || file.size })
         },
       })
-      const added = done.name.slice(job.place.prefix.length)
+      const added = done.name.startsWith(job.place.prefix) ? done.name.slice(job.place.prefix.length) : done.name
       if (job.wall) {
-        let objectId = done.object_id
-        if (!objectId) {
-          const answer = unwrap(await this.store.session.call<Result<{members: Record<string,{etag?: string}>}>>('dir.list', {
-            workspace_id: this.store.session.workspaceId, entity_id: job.place.entityId, names: [done.name],
-          }))
-          if (answer.members[done.name]) objectId = mountedId(job.place.entityId,done.name,answer.members[done.name].etag)
-        }
+        const objectId = done.object_id ?? mountedId(job.place.entityId, done.name, done.etag)
         const pending = this.pinning.then(() => pinUpload(this.store, job.wall!, job.place.entityId, objectId))
         this.pinning = pending.catch(() => undefined)
         await pending

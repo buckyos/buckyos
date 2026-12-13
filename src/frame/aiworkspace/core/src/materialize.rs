@@ -389,7 +389,11 @@ fn materialize_stripped(
             continue;
         }
         included.insert(e.entity_id.clone());
-        newest = newest || uses_format_1_2(ctx, &e)?;
+        newest = newest || uses_format_1_2(ctx, &e)? || edge.as_ref().and_then(|x| x.placement.as_ref())
+            .and_then(|p| p.get("viewport")).is_some_and(|v| {
+                ["device", "phone", "fill"].iter().any(|k| v.get(*k).is_some())
+                    || matches!(e.payload.get("view").and_then(|x| x["type"].as_str()), Some("table" | "directory" | "richtext"))
+            });
         let mut stripped = strip(&e);
         if redact_context && e.type_id == TYPE_ANNOTATION && e.payload.contains_key("context")
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {

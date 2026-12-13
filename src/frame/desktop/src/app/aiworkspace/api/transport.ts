@@ -90,7 +90,7 @@ export interface Transport {
   /** kRPC call; resolves with `result` (business results live there), rejects with TransportError. */
   call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T>
   /** Authenticated `GET <base>/<path>` (the asset route). */
-  download(path: string): Promise<Blob>
+  download(path: string, range?: AssetPrefix): Promise<Blob>
   /** The caller's own bucket `name` of this service (`user/aiworkspace/<user>/<name>`); null for a guest. */
   ownBucket(name: string): Promise<string | null>
   /** A file the service left in a bucket (an export, a replica), read with its token. */
@@ -152,6 +152,30 @@ async function httpError(response: Response): Promise<TransportError> {
   return new TransportError('protocol', `HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ''}`, denial, response.status)
 }
 
+type AssetPrefix = { size: number; length: number; signal?: AbortSignal }
+
+async function downloadAsset(base: string, path: string, token: string, range?: AssetPrefix): Promise<Blob> {
+  const headers = new Headers({ Authorization: `Bearer ${token}` })
+  if (range?.length) headers.set('Range', `bytes=0-${range.length - 1}`)
+  let response: Response
+  try {
+    response = await fetch(`${base}/${path}`, { headers, ...(range && { signal: range.signal, cache: 'no-store' }) })
+  } catch (error) {
+    range?.signal?.throwIfAborted()
+    throw new TransportError('network', error instanceof Error ? error.message : String(error))
+  }
+  if (!response.ok) throw await httpError(response)
+  if (range) {
+    const prefix = response.status === 206 && response.headers.get('Content-Range') === `bytes 0-${range.length - 1}/${range.size}`
+    const full = response.status === 200 && range.size === range.length
+    if (!prefix && !full) {
+      await response.body?.cancel()
+      throw new TransportError('protocol', 'Unexpected original file range')
+    }
+  } else if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
+  return response.blob()
+}
+
 class DevOverrideTransport implements Transport {
   readonly mode = 'dev-override' as const
   principalHint: string | null
@@ -180,16 +204,8 @@ class DevOverrideTransport implements Transport {
     return guestCall<T>(this.base, method, params, this.token, this.seq++, signal)
   }
 
-  async download(path: string): Promise<Blob> {
-    let response: Response
-    try {
-      response = await fetch(`${this.base}/${path}`, { headers: { Authorization: `Bearer ${this.token}` } })
-    } catch (error) {
-      throw new TransportError('network', error instanceof Error ? error.message : String(error))
-    }
-    if (!response.ok) throw await httpError(response)
-    if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
-    return response.blob()
+  async download(path: string, range?: AssetPrefix): Promise<Blob> {
+    return downloadAsset(this.base, path, this.token, range)
   }
 
   async ownBucket(name: string): Promise<string | null> { return this.guest ? null : userBucket(this.principalHint, name) }
@@ -265,17 +281,8 @@ class ZoneTransport implements Transport {
     return buckyos.getZoneServiceURL(SERVICE_NAME).replace(/\/+$/, '')
   }
 
-  async download(path: string): Promise<Blob> {
-    const token = await this.bearer()
-    let response: Response
-    try {
-      response = await fetch(`${this.base()}/${path}`, { headers: { Authorization: `Bearer ${token}` } })
-    } catch (error) {
-      throw new TransportError('network', error instanceof Error ? error.message : String(error))
-    }
-    if (!response.ok) throw await httpError(response)
-    if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
-    return response.blob()
+  async download(path: string, range?: AssetPrefix): Promise<Blob> {
+    return downloadAsset(this.base(), path, await this.bearer(), range)
   }
 
   async ownBucket(name: string): Promise<string | null> {
@@ -314,16 +321,8 @@ export class LinkTransport implements Transport {
   call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     return guestCall<T>(this.base, method, params, this.token, this.seq++, signal)
   }
-  async download(path: string): Promise<Blob> {
-    let response: Response
-    try {
-      response = await fetch(`${this.base}/${path}`, { headers: { Authorization: `Bearer ${this.token}` } })
-    } catch (error) {
-      throw new TransportError('network', error instanceof Error ? error.message : String(error))
-    }
-    if (!response.ok) throw await httpError(response)
-    if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
-    return response.blob()
+  async download(path: string, range?: AssetPrefix): Promise<Blob> {
+    return downloadAsset(this.base, path, this.token, range)
   }
   async ownBucket(): Promise<string | null> { return null }
   fetchDownload(download: BucketDownload): Promise<Blob> {

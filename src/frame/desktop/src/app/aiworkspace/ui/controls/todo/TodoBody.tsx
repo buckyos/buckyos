@@ -36,9 +36,12 @@ import { randomId } from '../../../api/ids'
 import { sdkLocale } from '../../../i18n'
 import { useEntity, useReadOnlyReason, useStore, useWorkspaceUi } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
+import { useSurfaceConfig } from '../../canvas/surfaceManage'
 import { PeoplePicker, usePeople } from '../../people'
 import { optionColor, StatusIcon, statusScope, useOptionImages, type StatusScope } from '../../statusLook'
 import { RecordPicker } from '../../table/recordRefs'
+import { tripOf } from '../../trip/pages'
+import { TripPanel } from '../../trip/TripPanel'
 import { ControlMenu, ControlPanel, anchorOf, type AnchorRect, type MenuItem } from '../data/ControlPopover'
 import { openBlockMenu } from '../../blockui/bus'
 import { PublishActions } from '../../blockui/PublishActions'
@@ -88,6 +91,13 @@ const multiline = (text: string) => /\n/.test(text.trim())
  * as it left them: a second Tab at once would expect the versions from before the first, and a second subtask typed
  * into a table made before subtasks would add the `parent` field again. */
 const writing = new WeakMap<RecordSet, Promise<unknown>>()
+
+function TripFinish({ surfaceId, sourceId, recordId }: { surfaceId: string; sourceId: string; recordId: string }) {
+  const { config } = useSurfaceConfig(surfaceId)
+  const trip = tripOf(config.trip)
+  if (!trip || trip.todos.entity_id !== sourceId || trip.finish.entity_id !== sourceId || trip.finish.record_id !== recordId) return null
+  return <TripPanel surfaceId={surfaceId} kind="finish" />
+}
 
 export function TodoBody({ containerId, mode, active, size, phone, host }: ControlBodyProps) {
   const { t } = useAiwsText()
@@ -862,6 +872,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const quickAdd = adding && adding.column === null && !adding.parent ? adding.text : ''
   const addRect = addParent ? list.rects.get(ADD_ROW) : undefined
   const detail = popover?.kind === 'detail' ? byId.get(popover.id) : undefined
+  const detailSurface = detail && store.outline.ancestors(containerId).find(id => ui.byId.get(id)?.kind === 'surface')
   const deleting = popover?.kind === 'delete' ? topmostOf(allNodes, popover.ids) : []
   const deletingRows = subtreeRows(allNodes, deleting)
 
@@ -1029,6 +1040,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
       )}
       {popover?.kind === 'detail' && detail && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.todo.detail')} testId={`aiws-todo-detail-${containerId}`}>
+          {detailSurface && <TripFinish surfaceId={detailSurface} sourceId={sourceId} recordId={detail.record_id} />}
           <TodoDetail key={detail.record_id} sourceId={sourceId} item={detail} options={options} lookOf={lookOf} base={base} nodes={allNodes} people={people} canWrite={canWrite} noWrite={noWrite}
             subtaskWhy={subtaskWhy} assignWhy={assignWhy} focusSubtask={popover.subtask}
             onOpen={(id) => setPopover({ kind: 'detail', id, anchor: popover.anchor })}

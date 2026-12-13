@@ -36,7 +36,7 @@ async function newLineAtEnd(page: Page) {
 
 const text = (node: Json): string => (node?.text ?? '') + ((node?.content ?? []) as Json[]).map(text).join('')
 
-test('FP01 the page is a document: no frames, handles on hover, title renamed in place, view mode without handles', async ({ page, api }) => {
+test('FP01 the page is a document: no frames, handles on hover, title renamed in place, view mode offers notes only', async ({ page, api }) => {
   const ws = await api.sample(ALICE, `fp01 ${Date.now()}`)
   await openWorkspace(page, ALICE, ws.workspace_id)
   const notesFrame = frame(page, 'cell-notes')
@@ -64,14 +64,23 @@ test('FP01 the page is a document: no frames, handles on hover, title renamed in
   await expect(page.getByTestId('aiws-page-title')).toHaveText('项目周报')
   await expect.poll(async () => (await api.read(ALICE, ws.workspace_id, 'surface-main')).content.payload.title).toBe('项目周报')
   await expectAllCommitted(page)
-  // view mode reads: no ＋, no "continue writing", no input mode switch, the title is not editable
   await setCanvasMode(page, 'view')
   await notesFrame.hover()
-  await expect(page.locator('[data-testid^="aiws-flow-plus-"]')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-add-open-surface-main')).toHaveCount(0)
   await expect(page.getByTestId('aiws-flow-continue')).toHaveCount(0)
   await expect(page.getByTestId('aiws-md-toggle')).toHaveCount(0)
   await page.getByTestId('aiws-page-title').click()
   await expect(page.getByTestId('aiws-page-title-input')).toHaveCount(0)
+  await notesFrame.hover()
+  await page.getByTestId('aiws-flow-plus-cell-notes').click()
+  const menu = page.getByTestId('aiws-flow-add-menu')
+  await expect(menu.getByRole('menuitem')).toHaveCount(2)
+  await expect(menu.getByTestId('aiws-menu-existing-note')).toBeVisible()
+  await menu.getByTestId('aiws-flow-add-note').click()
+  await page.getByTestId('aiws-note-draft').locator('textarea').fill('查看时留下的讨论')
+  await page.getByTestId('aiws-note-draft-save').click()
+  await expect(page.getByTestId('aiws-flow')).toContainText('查看时留下的讨论')
+  await expectAllCommitted(page)
 })
 
 test('FP02 Markdown shortcuts while typing, Backspace undoes one, Markdown pasted as text becomes formatted', async ({ page, api }) => {

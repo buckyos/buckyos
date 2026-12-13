@@ -1,5 +1,5 @@
 use crate::{blocking, directory, s, strings, AppState};
-use aiworkspace_core::{filter, value::FieldDef, Code, WsError, WsResult};
+use aiworkspace_core::{filter, reldate, value::FieldDef, Code, WsError, WsResult};
 use aiworkspace_store::{directory::DirView, Caller};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone};
 use serde_json::{json, Map, Value};
@@ -38,6 +38,7 @@ pub struct Context {
     pub items: Vec<Value>,
     footprints: Footprints,
     timezone: chrono_tz::Tz,
+    localize: bool,
     base: Option<NaiveDate>,
     fallback: Value,
 }
@@ -102,14 +103,54 @@ impl Context {
             places,
             items,
             footprints,
-            timezone: view.timezone.parse().unwrap_or(chrono_tz::UTC),
+            timezone: match p["timezone"].as_str() {
+                Some(zone) => zone.parse().map_err(|_| WsError::invalid_op("unknown photo timezone"))?,
+                None => view.timezone.parse().unwrap_or(chrono_tz::UTC),
+            },
+            localize: p["timezone"].is_string(),
             base: base.as_str().and_then(|d| d.parse().ok()),
             fallback: view.meta["place"].clone(),
         })
     }
 
+    fn visit(&self, place: &str, photo: &Value) -> Option<&str> {
+        let date = photo["captured_date"].as_str()?;
+        let base = self.base.map(|d| reldate::Base::known(&d.to_string())).unwrap_or_default();
+        let capture = photo["captured_local"].as_str().and_then(|v| DateTime::parse_from_rfc3339(v).ok());
+        let mut matches = self.items.iter().filter_map(|r| {
+            let v = &r["values"];
+            if record(&v["place"]).or_else(|| record(&v["ext"]["place"])) != Some(place) { return None; }
+            let raw = v["date"].as_str().or(v["start_date"].as_str())
+                .or_else(|| v["start"].as_str()?.split('T').next())?;
+            let day = reldate::resolve_date(raw, &base)?;
+            if day != date { return None; }
+            let mut timed = false;
+            if let (Some(t), Some(clock)) = (capture, v["time"].as_str()) {
+                let local = NaiveDateTime::parse_from_str(&format!("{day}T{clock}"), "%Y-%m-%dT%H:%M").ok()?;
+                let tz = v["start_tz"].as_str().and_then(|zone| zone.parse().ok()).unwrap_or(self.timezone);
+                let start = tz.from_local_datetime(&local).earliest()?;
+                let duration = v["duration_min"].as_i64().filter(|n| *n > 0);
+                let elapsed = t.signed_duration_since(start).num_seconds();
+                timed = elapsed >= 0 && elapsed / 60 < duration.unwrap_or(1);
+                if !timed && duration.is_some() { return None; }
+            }
+            Some((r["record_id"].as_str()?, timed))
+        });
+        let (first, timed) = matches.next()?;
+        let Some((second, second_timed)) = matches.next() else { return Some(first) };
+        let mut at = [timed.then_some(first), second_timed.then_some(second)].into_iter().flatten()
+            .chain(matches.filter_map(|(id, timed)| timed.then_some(id)));
+        let only = at.next()?;
+        at.next().is_none().then_some(only)
+    }
+
     pub fn enrich(&self, m: &mut Value) {
         let link = m["link"].clone();
+        if let Some(file) = m.as_object_mut() {
+            for key in ["item", "place", "place_title", "captured_date", "captured_local", "day"] {
+                file.remove(key);
+            }
+        }
         if let Some(t) = m["captured_at"].as_str() {
             let explicit = DateTime::parse_from_rfc3339(t).ok();
             let local = explicit.or_else(|| {
@@ -117,7 +158,9 @@ impl Context {
                 self.timezone.from_local_datetime(&naive).earliest().map(|d| d.fixed_offset())
             });
             if let Some(local) = local {
-                let corrected = local + chrono::Duration::seconds(link["shift_s"].as_i64().unwrap_or(0));
+                let corrected = chrono::Duration::try_seconds(link["shift_s"].as_i64().unwrap_or(0))
+                    .and_then(|shift| local.checked_add_signed(shift)).unwrap_or(local);
+                let corrected = if self.localize { corrected.with_timezone(&self.timezone).fixed_offset() } else { corrected };
                 m["captured_local"] = json!(corrected.to_rfc3339());
                 m["timezone_inferred"] = json!(explicit.is_none());
                 m["captured_date"] = json!(corrected.date_naive().to_string());
@@ -146,7 +189,11 @@ impl Context {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| x.1);
-        let place = record(&link["place"])
+        let item_place = |id: &str| {
+            let row = self.items.iter().find(|r| r["record_id"] == id)?;
+            record(&row["values"]["place"]).or_else(|| record(&row["values"]["ext"]["place"]))
+        };
+        let place = record(&link["place"]).or_else(|| record(&link["item"]).and_then(item_place))
             .or_else(|| if links(0).is_some() { unique(0) } else { gps.or_else(|| record(&self.fallback)) });
         if let Some(id) = place {
             m["place"] = json!(id);
@@ -158,20 +205,11 @@ impl Context {
             }
         }
         let item = record(&link["item"]).or_else(|| {
-            if links(1).is_some() { return unique(1); }
-            let place = place?;
-            let date = m["captured_date"].as_str()?;
-            let mut matches = self.items.iter().filter(|r| {
-                let v = &r["values"];
-                let target = record(&v["place"]).or_else(|| record(&v["ext"]["place"]));
-                let when = v["date"]
-                    .as_str()
-                    .or(v["start_date"].as_str())
-                    .or_else(|| v["start"].as_str()?.get(..10));
-                target == Some(place) && when == Some(date)
-            });
-            let first = matches.next()?;
-            matches.next().is_none().then(|| first["record_id"].as_str()).flatten()
+            if links(1).is_some() {
+                let id = unique(1)?;
+                if record(&link["place"]).zip(item_place(id)).is_none_or(|(a,b)| a == b) { return Some(id); }
+            }
+            self.visit(place?, m)
         });
         if let Some(id) = item {
             m["item"] = json!(id);
@@ -349,7 +387,7 @@ mod tests {
             json!({"values":{"added_by":"a","attribution":"signed","attachments":["y"],"place":"q","item":"i"}}),
             json!({"values":{"added_by":"a","attribution":"unverified","attachments":["x"],"place":"q"}}),
         ];
-        let c = Context { places:vec![],items:vec![],footprints:index_footprints(rows,true),base:None,timezone:chrono_tz::UTC,fallback:json!("fallback") };
+        let c = Context { places:vec![],items:vec![],footprints:index_footprints(rows,true),base:None,timezone:chrono_tz::UTC,localize:false,fallback:json!("fallback") };
         let mut y = json!({"added_by":"a","object_id":"y"});
         c.enrich(&mut y);
         assert!(y["place"].is_null());
@@ -366,6 +404,42 @@ mod tests {
     }
 
     #[test]
+    fn relative_visits_follow_local_capture_and_manual_corrections() {
+        let mut context = Context {
+            places: vec![],
+            items: vec![
+                json!({"record_id":"i2","values":{"date":"D1","period":"morning","place":{"selector":{"record_id":"p1"}}}}),
+                json!({"record_id":"i7","values":{"date":"D1","time":"15:00","duration_min":90,"place":"p1"}}),
+            ],
+            footprints: Footprints::new(),
+            base: Some("2027-03-24".parse().unwrap()),
+            timezone: chrono_tz::Asia::Tokyo,
+            localize: true,
+            fallback: Value::Null,
+        };
+        let mut file = json!({"link":{"place":"p1","date":"2027-03-25"}});
+        context.enrich(&mut file);
+        assert!(file["item"].is_null());
+        file["captured_at"] = json!("2027-03-25T06:30:00Z");
+        context.enrich(&mut file);
+        assert_eq!(file["item"], "i7");
+        file["captured_at"] = json!("2027-03-24T23:30:00Z");
+        context.enrich(&mut file);
+        assert_eq!(file["item"], "i2");
+        assert_eq!(file["day"], 1);
+        file["link"]["item"] = json!("i7");
+        context.base = Some("2027-03-26".parse().unwrap());
+        context.enrich(&mut file);
+        assert_eq!(file["item"], "i7");
+        assert_eq!(file["captured_date"], "2027-03-25");
+        assert_eq!(file["captured_at"], "2027-03-24T23:30:00Z");
+        file["link"]["item"] = Value::Null;
+        context.base = None;
+        context.enrich(&mut file);
+        assert!(file["day"].is_null() && file["item"].is_null());
+    }
+
+    #[test]
     fn place_radius_and_unique_local_itinerary_respect_manual_links() {
         let mut context = Context {
             places: vec![
@@ -376,6 +450,7 @@ mod tests {
             footprints: Footprints::new(),
             base: Some("2026-12-23".parse().unwrap()),
             timezone: chrono_tz::Asia::Tokyo,
+            localize: false,
             fallback: Value::Null,
         };
         let mut file = json!({"geo":{"lat":0.03,"lon":0.0}});

@@ -43,8 +43,8 @@ function compile(deps: TableQueryDeps, run: () => string): Compiled {
   }
 }
 
-function and(a: FilterNode | null | undefined, b: FilterNode | null | undefined): FilterNode | null {
-  if (a && b) return { op: 'and', args: [a, b] } as unknown as FilterNode
+export function intersectFilters(a: FilterNode | null | undefined, b: FilterNode | null | undefined): FilterNode | null {
+  if (a && b) return { op: 'and', args: [a, b] }
   return a ?? b ?? null
 }
 
@@ -75,7 +75,7 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
   }
   if (table.type_id !== 'buckyos.table-source') throw deps.fail({ code: 'INVALID_OPERATION', detail: `${sourceId} is not a table source` })
   const saved = cell?.content.payload ?? {}
-  const filter = and((saved.filter ?? null) as FilterNode | null, params.filter ?? null)
+  const filter = intersectFilters((saved.filter ?? null) as FilterNode | null, params.filter ?? null)
   const sorts = (params.sorts ?? (saved.sorts as unknown as SortSpec[] | undefined) ?? []) as SortSpec[]
   const group = params.group ?? ((saved.group as { field_id?: string } | undefined)?.field_id ?? undefined)
   if (table.content.payload.data_mode === 'url_query') {

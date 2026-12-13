@@ -1,3 +1,4 @@
+import { footprintActionKey } from '../../table/appearance'
 import { FOOTPRINT_SCHEMA_ID, isTimeZone, recordRefId } from 'buckyos'
 import { useAiwsText } from '../../../useAiwsText'
 import { useRecords } from './records'
@@ -19,7 +20,7 @@ export function LinkedFootprints({ source, field, target, id }: {
       const timeZone = typeof values.tz === 'string' && isTimeZone(values.tz) ? values.tz : 'UTC'
       const time = new Date(String(values.occurred_at)).toLocaleString(intl, { timeZone, dateStyle: 'medium', timeStyle: 'short' })
       return <div key={record_id}><time>{time} {timeZone}</time> · {t('aiworkspace.foot.event', {
-        people: String(values.attribution === 'signed' ? values.actor : values.added_by), action: t('aiworkspace.foot.' + values.kind), place: String(values.place_name),
+        people: String(values.attribution === 'signed' ? values.actor : values.added_by), action: t(footprintActionKey(values.kind)), place: String(values.place_name),
       })}</div>
     })}
   </div>

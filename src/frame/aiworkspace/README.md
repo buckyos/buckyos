@@ -615,13 +615,14 @@ The public contracts are
 `aiws/contracts/todo.json`, `calendar.json` and `map.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
 `user_state`, `bindings` with `schema_id`, `templates`, `layouts`, `gestures`, `actions`, `agent`), generated from
 `controls/contracts.ts` by `deno run -A tools/build_catalog.ts` and returned by `control.describe { kind }` as
-`control.contract`. To-do contract 2 and calendar contract 3 (`notepads/aiws-todo-calendar-todo.md`): the to-do is a
+`control.contract`. To-do contract 2 and calendar contract 4 (`notepads/aiws-todo-calendar-todo.md`): the to-do is a
 tree when its table declares one (subtasks: `parent`, rows indented, the fold arrow a template node with role `fold`,
 what is folded in the reader's `folded`), draws a status by its look (`status_looks`: an option's `icon` and `color`,
 the title style of `config.status_style`; closed is `done` or `skipped`), shows the people of `assignee` and takes
 relative due dates (label format `relative_day` with `config.base`); the calendar computes relative events and due
 dates from each table's base date, lists what has no known base date in its `pending` layout and has the action
-`set_base_date`. The item scope a template reads is documented in the to-do contract's `item`.
+`set_base_date`. Explicit `plans` and `choices` bindings show live rows as described in [standard tables](schemas/standard-tables.md).
+The item scope a template reads is documented in the to-do contract's `item`.
 
 ### PDF Frame (打印 TODO §3.3, T3)
 
@@ -1503,13 +1504,20 @@ Shared configuration is content. The **Workspace's settings** are the root's `co
 client owns the keys, `toolbar` first): written with `entity.set_keys` / `entity.unset_keys` / `entity.set_props { key:
 config }` on `root`, which needs `manage` on `/` besides the usual `update`; committed, undoable, carried by clones,
 packages and templates like the root's title. Every member reads them in `ws.get_info` (`settings`, `settings_rev`: the
-`config` key's version for `expect`), whatever it may read of the tree. `cover` is the one key the service checks
+`config` key's version for `expect`), whatever it may read of the tree. The service checks the cover on write
 (`root_cover`, UI 框架 PRD Q37): `{ object_id }` of an uploaded PNG, JPEG, GIF, WebP, AVIF or BMP picture of at most
 8 MiB, stored as `{ object_id, media_type, size }` from the verified content. It is an asset of the root (retained like
 any), so it travels with the settings: a self-contained package, a clone and a template carry its bytes; a package
 without assets lists it as missing, and where its bytes are absent `ws.list` has no cover. A **Surface's** toolbar is `config.toolbar` on the
 Surface; changing it needs `structure` on that Surface. A load (package, clone, template) and a replay take both as they
 are.
+
+The optional root setting `record_selection` connects a group table to its members using reciprocal record references.
+For example, `{"groups":{"entity_id":"choices"},"members":{"entity_id":"plan"},"group_field":"choice","selected_field":"selected"}`
+lets a group select one member. The planner checks the final rows of a Commit. A new selection must point to a member of
+the same group. Moving or deleting the selected member clears the group's selection in that Commit unless a replacement
+has already been selected. Affected references need read access to both tables. An implicit clear needs update access to
+the group and carries the current cell revision. The resulting `table.unset_values` participates in undo and replay.
 
 **Personal preferences** are not: `user.get_prefs` / `user.set_prefs` keep one JSON object per principal in the service's
 `users.sqlite` (each Workspace has its own origin, so browser storage cannot carry a preference from one to another, nor
@@ -2186,8 +2194,8 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `asset.begin_upload` | experimental | `workspace_id`, `entity_id` (a `buckyos.dir`), `name` (the member, `a/b.jpg` in a folder), `size`, `object_id?`, `content?` (mix256), `replace?` (otherwise keep both names), `media_type?` (`audio/*` / `video/*` may be up to `max_media_bytes`) → `already` (member name for identical content) or `ticket`, `endpoint`, `mode` (`ndm`; `nfs` when the directory is mounted), `max_bytes`, `expires_at` (a day). Needs `append` or `update` on the directory; a name someone else added is replaced only with `update`. Upload through `endpoint`: `ndm` as WebSDK `ensureUploaded({ endpoint, sessionToken: null })` (tus per chunk, then finalize: one FileObject of chunks sent with this ticket; no dedupe lookup, no `auto_bind`), `nfs` as tus PATCHes to `<endpoint>/nfs` |
 | `asset.finish_upload` | experimental | `workspace_id`, `ticket`, `link?` → `name`, `object_id?`, `already?`. Adds the member, numbering a conflicting name and rechecking content on commit. Reopen an interrupted upload with `asset.begin_upload`. A new ticket can require resending unfinished chunks. For mounted files up to 32 MiB, pass `content` to compare the file service’s content IDs for matching sizes at both steps. |
 | `asset.rate` | experimental | `workspace_id`, `object_id` (an asset the caller reads) or `entity_id` + `name` (a file of a mounted directory), `value` (0–5, `null` takes it back) → `mine`. A signed-in person only; kept by nfs-server on the file's content, the caller its rater |
-| `dir.list` | experimental | `workspace_id`, `entity_id`, `names?` → `members`, `can`, `raters`, `mount`, `truncated`. Files include `rev`, `added_by`, `added_at`, `camera`, `geo`, `captured_at`, `captured_local`, `timezone_inferred`, `captured_date`, `link`, `place`, `item` when available, and `rating {total,by,mine,count,avg}`. Send `after_rating` with `doc.wait_changes` for `rating_seq` and `dir.rated` events naming affected members. |
-| `dir.query` | experimental | `workspace_id`, `entity_ids`, `filter?` (table AST, `$viewer`, `$param`), `params?`, `sort?`, `group_by?`, `top_per_group?`, `limit?`, `places?`, `items?`, `footprints?`, `base_date?` → `items` from readable directories, each with `entity_id`, `name` and file details. Top per group counts distinct files. |
+| `dir.list` | experimental | `workspace_id`, `entity_id`, `names?`, `timezone?` → `members`, `can`, `raters`, `mount`, `truncated`. Files include `rev`, `added_by`, `added_at`, `camera`, `geo`, `captured_at`, `captured_local`, `timezone_inferred`, `captured_date`, `link`, `place`, `item` when available, and `rating {total,by,mine,count,avg}`. Send `after_rating` with `doc.wait_changes` for `rating_seq` and `dir.rated` events naming affected members. |
+| `dir.query` | experimental | `workspace_id`, `entity_ids`, `filter?` (table AST, `$viewer`, `$param`), `params?`, `sort?`, `group_by?`, `top_per_group?`, `limit?`, `places?`, `items?`, `footprints?`, `base_date?`, `timezone?` (IANA zone for local capture dates) → `items` from readable directories, each with `entity_id`, `name` and file details. Top per group counts distinct files. |
 | `dir.mount_remove` | experimental | `workspace_id`, `entity_id` (mounted), `name`: deletes the file (a folder with files in it needs `update`) from the owner's Files; `update`, or `append` and the caller added it |
 | `dir.mount_move` | experimental | `workspace_id`, `entity_id` (mounted), `from`, `to`: renames or moves inside the folder, judged as removing `from`; who added it goes with it |
 | `dir.mount_mkdir` | experimental | `workspace_id`, `entity_id` (mounted), `name`: a folder in the mounted folder (`append` or `update`) |

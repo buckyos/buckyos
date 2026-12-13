@@ -92,6 +92,7 @@ function positionRowMenu(button: HTMLButtonElement | null) {
 }
 
 export interface TableGridProps {
+  highlight?: string
   tableId: string
   sourceId: string
   fields: FieldDef[]
@@ -227,6 +228,13 @@ export function TableGrid(props: TableGridProps) {
     return () => { viewportRef.current = { left: root.scrollLeft, top: root.scrollTop } }
   }, [scrollRef, viewportRef])
   const items = virtualizer.getVirtualItems()
+  const highlighted = props.highlight ? rows.rows.findIndex(row => row?.record_id === props.highlight) : -1
+  const revealed = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (props.highlight && highlighted < 0) return
+    if (revealed.current !== props.highlight && highlighted >= 0) virtualizer.scrollToIndex(highlighted, { align: 'auto' })
+    revealed.current = props.highlight
+  }, [highlighted, props.highlight, virtualizer])
   const lastIndex = items.at(-1)?.index ?? 0
   useEffect(() => { pager.ensure(lastIndex) }, [pager, lastIndex])
   const loaded = rows.rows
@@ -712,8 +720,8 @@ export function TableGrid(props: TableGridProps) {
             const focus = active && track?.id === id
             const title = row && props.titleField ? formatValue(props.titleField, row.values[props.titleField.field_id]) || id : id
             return (
-              <div key={item.key} className={`aiws-tr${checked || active ? ' is-selected' : ''}${tree && row?.tree?.context ? ' is-context' : ''}`} role="row" aria-rowindex={item.index + (props.showHeader === false ? 1 : 2)}
-                data-row-index={item.index} data-last-row={item.index === rows.total - 1 || undefined} data-stripe={item.index % 2} data-drop={drop?.axis === 'row' && drop.id === id ? drop.side : undefined}
+              <div key={item.key} className={`aiws-tr${checked || active || id === props.highlight ? ' is-selected' : ''}${tree && row?.tree?.context ? ' is-context' : ''}`} role="row" aria-rowindex={item.index + (props.showHeader === false ? 1 : 2)}
+                data-current-stop={id === props.highlight || undefined} data-row-index={item.index} data-last-row={item.index === rows.total - 1 || undefined} data-stripe={item.index % 2} data-drop={drop?.axis === 'row' && drop.id === id ? drop.side : undefined}
                 data-testid="aiws-row" data-record-id={id || undefined} data-row-selected={active || undefined} aria-selected={selection ? checked : showHandles ? active : undefined}
                 data-tree-depth={tree && row?.tree ? row.tree.depth : undefined} aria-level={tree && row?.tree ? row.tree.depth + 1 : undefined} data-context={tree && row?.tree?.context ? 'true' : undefined}
                 // a tap on a row whose start is moved out brings the tree back for it first

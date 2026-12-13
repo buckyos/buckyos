@@ -7,10 +7,10 @@
 
 import { useCallback, useEffect } from 'react'
 import type { Reference } from '../../api/types'
-import { useDirectReadOnly, useOutlineVersion, useReadOnlyReason, useStore, useWorkspaceUi } from '../../state/hooks'
+import { useDirectReadOnly, useOutlineVersion, useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { useBlockContext } from '../blocks/useBlockContext'
 import { RecordCell, RichTextCell } from '../blocks/editors'
-import { readOnlyReason } from '../datamode/model'
 import { DirectoryEditor } from '../directory/DirectoryEditor'
 import { useOverlayMounted, type MenuItem } from '../shell/popover'
 import { useShell } from '../shell/shellContext'
@@ -22,6 +22,18 @@ import './phone.css'
 
 export interface ExpandTarget { cellId: string; sourceId: string }
 
+export function FullscreenData({ target }: { target: ExpandTarget }) {
+  const { context, resolution, error } = useBlockContext({ cellId: target.cellId, mode: 'edit', view: 'canvas' })
+  const { t } = useAiwsText()
+  if (error) return <div className="aiws-error">{error}</div>
+  if (!context) return null
+  const { source, payload, readOnlyReason } = context
+  if (!resolution?.ok || !source || source.entity_id !== target.sourceId) return <div className="aiws-muted">{t('aiworkspace.blocks.readOnly.dataUnavailable')}</div>
+  if (source.type_id === 'buckyos.dir') return <DirectoryEditor key={source.entity_id} entityId={source.entity_id} size="full" readOnlyReason={readOnlyReason} cellId={target.cellId} payload={payload} />
+  const saved = context.cell.placement?.viewport || payload.filter || payload.fields || payload.sorts || payload.config || payload.bindings || payload.tree !== undefined || payload.row_order || payload.group
+  return <StandardTableEditor cellId={saved ? target.cellId : undefined} sourceId={source.entity_id} source={source} size="fullscreen" readOnly={!!readOnlyReason || Boolean(source.source)} readOnlyReason={readOnlyReason} />
+}
+
 export function ExpandView({ target, onClose, menu }: { target: ExpandTarget; onClose: () => void; menu: () => MenuItem[] }) {
   const store = useStore()
   const ui = useWorkspaceUi()
@@ -29,12 +41,10 @@ export function ExpandView({ target, onClose, menu }: { target: ExpandTarget; on
   const { t } = useAiwsText()
   useOutlineVersion()
   useOverlayMounted(true)
-  const windowReason = useReadOnlyReason()
   const readOnly = useDirectReadOnly()
   const source = store.outline.get(target.sourceId)
   const cell = store.outline.get(target.cellId)
   const name = source?.title ?? source?.name ?? cell?.title ?? t('aiworkspace.phone.untitled')
-  const reason = readOnlyReason(store, source, windowReason)
   const renderEmbed = useCallback((reference: Reference) => ui.renderCell(reference.entity_id, 1), [ui])
   // the data went away (deleted elsewhere): back to the canvas
   const gone = !source || source.deleted
@@ -44,8 +54,7 @@ export function ExpandView({ target, onClose, menu }: { target: ExpandTarget; on
   if (gone) return null
   let editor
   switch (source.type_id) {
-    case 'buckyos.table-source': editor = <StandardTableEditor sourceId={source.entity_id} source={source} size="fullscreen" readOnly={readOnly || Boolean(source.source)} readOnlyReason={reason} />; break
-    case 'buckyos.dir': editor = <DirectoryEditor key={source.entity_id} entityId={source.entity_id} size="full" readOnlyReason={readOnly ? reason : null} cellId={target.cellId} />; break
+    case 'buckyos.table-source': case 'buckyos.dir': editor = <FullscreenData target={target} />; break
     case 'buckyos.richtext': editor = <FormatScope id={`expand:${source.entity_id}`}><div className="aiws-phone-expand-text"><RichTextCell entity={source} entityId={source.entity_id} renderEmbed={renderEmbed} /></div></FormatScope>; break
     case 'buckyos.record': editor = <div className="aiws-phone-expand-text"><RecordCell entityId={source.entity_id} entity={source} readOnly={readOnly} /></div>; break
     default: editor = <div className="aiws-muted aiws-phone-expand-none">{t('aiworkspace.phone.noEditor')}</div>

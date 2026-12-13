@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"title","name":"Title","required":true,"type":"text"},{"field_id":"selected","name":"Selected plan","nullable":true,"ref_purpose":"record","ref_table":"plan","type":"object_ref"}],"records":{"count":0,"encoding":"jsonl+jcs"},"title_field_id":"title"},"schema_version":1,"ws_type":"buckyos.table-source"}

@@ -393,7 +393,8 @@ fn viewport_offline_roundtrip_preserves_the_full_edge() {
     let h = env.svc.workspace(&id).unwrap();
     let mut ws = h.lock().unwrap();
     let mut rep = bootstrap(&mut ws, &alice(), 412);
-    let v = json!({"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar"});
+    let v = json!({"anchor":"bottom-left","dx":16,"dy":12,"w":336,"h":56,"role":"toolbar",
+        "phone":{"anchor":"top-right","dy":10,"w":280}});
     let mut op = local(&rep, "viewport/1", json!([{
         "op":"entity.create", "entity_id":"bar", "type_id":"buckyos.cell", "parent_id":"surface-main",
         "order_key":"z", "payload":{"view":{"type":"label"},"title":"Pinned"},"placement":{"viewport":v}
@@ -409,6 +410,7 @@ fn viewport_offline_roundtrip_preserves_the_full_edge() {
     assert_eq!(send_all(&mut ws, &alice(), &mut rep), vec![("viewport/1".into(),"accepted".into()),("viewport/2".into(),"accepted".into())]);
     let r = ws.read(&alice(), "bar", None).unwrap();
     assert_eq!(r["placement"]["viewport"]["dx"], 30);
+    assert_eq!(r["placement"]["viewport"]["phone"], v["phone"]);
     assert_eq!(rep.confirmed.edges["bar"].placement.as_ref(), Some(&r["placement"]));
     assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
 }

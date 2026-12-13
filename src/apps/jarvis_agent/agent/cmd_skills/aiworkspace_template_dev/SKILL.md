@@ -11,6 +11,9 @@ Use `table add|set|rm|field-add|option-add`, `text append|replace|rm`, `mv`, `re
 
 A write is a Commit: `doc.commit {protocol_version:"1.3",workspace_id,epoch,idempotency_key,session_id,operations}`. Use the current epoch and one `aiws.commit` per atomic change. The client chunks requests over 8 MiB. Split only when exceeding 32 MiB or 50,000 operations per Commit. On timeout use `doc.get_submission {epoch,idempotency_key}` and reuse the same key for retry. Read `errors[].code`, `sub_code` and `conflicts[]` on rejection. Refresh revisions before retrying conflicts and refresh the epoch after restore.
 
+#### Plan a team trip
+Use the installed team-trip scene in `references/controls.md`. A destination and one or more members suffice. Omit unknown dates. In an existing workspace, inspect Overview's `config.trip`, the live summary and the selected records before proposing changes. Confirm the scope, then follow `references/content.md` to write Plan rows by ID and create or reuse each requested Day. Check links and access with `references/sharing.md`. Return the page links, changes and unresolved items. Creating the workspace runs no wish.
+
 #### Travel footprints
 Use the footprint table and views described in `references/content.md` and `references/controls.md`. Leave the table empty in a template. An Agent may prepare a draft. The person named by the actor DID confirms it in their own authenticated session. Check the audience and media rules in `references/sharing.md` before sharing.
 

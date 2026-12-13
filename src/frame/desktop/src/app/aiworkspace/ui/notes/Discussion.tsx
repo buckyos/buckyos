@@ -1,3 +1,4 @@
+import { AdoptChoice } from '../trip/AdoptChoice'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { NotePoll, NoteResolution, Operation } from '../../api/types'
 import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
@@ -110,6 +111,7 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
         {canReply && !poll.closed && selected.length > 0 && <button type="button" className="aiws-link" onClick={() => change(last.length ? [] : undefined)}>{t('aiworkspace.blocks.note.withdraw')}</button>}
       </div>}
       <Result note={note} full />
+      <AdoptChoice note={note}/>
       <div className="aiws-note-actions">
         {update && <>
           <button type="button" onClick={() => resolve()}>{t(resolution ? 'aiworkspace.blocks.note.editResult' : 'aiworkspace.blocks.note.resolve')}</button>

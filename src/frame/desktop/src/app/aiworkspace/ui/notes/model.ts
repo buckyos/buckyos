@@ -58,6 +58,6 @@ export function newPoll(): NotePoll {
   return { options: Array.from({ length: 2 }, () => ({ id: randomId('o'), text: '' })) }
 }
 
-export type StartNote = { surface?: string; at?: 'top' | 'bottom'; about?: NoteRef }
+export type StartNote = { surface?: string; dayPage?: string; at?: 'top' | 'bottom'; about?: NoteRef }
 export type NotePost = { body: string; poll?: NotePoll; look: string; target?: NoteRef }
 

@@ -7,8 +7,9 @@
     "frame": false,
     "ink": false,
     "connector": false,
-    "table": false,
-    "richtext": false,
+    "table": true,
+    "directory": true,
+    "richtext": true,
     "pdf": false,
     "projection": false
   },

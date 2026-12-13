@@ -816,6 +816,22 @@ fn viewport_content_version_only_changes_on_use() {
     other.svc.import(&alice(), &legacy, "new", false).unwrap();
     assert_eq!(read(&other.svc, other.svc.import(&alice(), &pkg, "new", false).unwrap()), placement);
     assert_eq!(read(&env.svc, env.svc.clone_workspace(&alice(), &id).unwrap()), placement);
+    let mut placement = placement;
+    placement["viewport"]["phone"] = json!({"anchor":"bottom-right","dx":12});
+    {
+        let h = env.svc.workspace(&id).unwrap();
+        let mut ws = h.lock().unwrap();
+        let rev = ws.read(&alice(), "bar", None).unwrap()["struct_rev"].clone();
+        let mut req = request(&ws, json!([{
+            "op":"tree.place","entity_id":"bar","placement":placement,"expect":{"rev":rev}
+        }]));
+        req["protocol_version"] = json!("1.3");
+        assert_eq!(ws.commit(&req, &alice(), &Default::default())["status"], "accepted");
+    }
+    let (pkg, after) = export(&env, &id, &alice(), "share", true);
+    assert_eq!(after["format_version"], "1.2");
+    assert_eq!(read(&other.svc, other.svc.import(&alice(), &pkg, "new", false).unwrap()), placement);
+    assert_eq!(read(&env.svc, env.svc.clone_workspace(&alice(), &id).unwrap()), placement);
 }
 
 /// Format 1.2 (record references, people, option looks, trees, base dates) is named only by content that uses it, and

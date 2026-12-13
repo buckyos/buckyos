@@ -56,6 +56,7 @@ export interface WorkspaceListItem extends WorkspaceSummary {
   /** Live presentation sessions of it as courseware. */
   live_sessions?: number
   /** The card's cover (the Workspace's settings, Q37), or null: the card draws its placeholder. */
+  tags?: string[]
   cover?: HomeCover | null
 }
 
@@ -71,7 +72,7 @@ export type WorkspaceCover = { object_id: string; media_type: string; size: numb
  * `manage`. The keys are the client's — `toolbar` is the shared toolbar layer of the Workspace, `fonts` the families a
  * print maps `sans` / `serif` / `mono` to (打印 TODO Q17, read through `@print/fonts` `readFontSettings`) — but
  * `cover`, which the service checks (an uploaded picture, Q37). */
-export interface WorkspaceSettings { toolbar?: Json; cover?: WorkspaceCover; fonts?: Record<string, string>; [key: string]: Json | undefined }
+export interface WorkspaceSettings { tags?: string[]; default_surface?: string; toolbar?: Json; cover?: WorkspaceCover; fonts?: Record<string, string>; [key: string]: Json | undefined }
 
 /** The caller's own preferences across Workspaces (`user.get_prefs` / `user.set_prefs`, K4): top-level keys merge. */
 export interface UserPrefsRead { prefs: Record<string, Json>; revision: number; updated_at: string | null }

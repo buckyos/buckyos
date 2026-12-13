@@ -414,6 +414,24 @@ fn viewport_versions_permissions_geometry_and_undo() {
         bad["placement"]["viewport"][key] = val;
         assert_eq!(code(&ws.fail(json!([bad]))), "INVALID_SCHEMA");
     }
+    for (key, val) in [("device",json!("touch")), ("fill", json!("primary")), ("phone", json!({"dy":-1})),
+        ("phone", json!({"anchor":"center"})), ("phone", json!({"role":"toolbar"})), ("phone", json!(true))] {
+        let mut bad = pin.clone();
+        bad["placement"]["viewport"][key] = val;
+        assert_eq!(code(&ws.fail(json!([bad]))), "INVALID_SCHEMA");
+    }
+    let mut responsive = pin.clone();
+    responsive["placement"]["viewport"]["phone"] = json!({"anchor":"bottom-right","w":240});
+    let changed = ws.ok(json!([responsive]));
+    assert_eq!(outline_of(&ws, "label")["placement"], responsive["placement"]);
+    let mut body = responsive;
+    body["expect"]["rev"] = json!(changed);
+    body["placement"]["viewport"] = json!({"anchor":"top-left","w":360,"h":420,"device":"phone","fill":"primary"});
+    let changed = ws.ok(json!([body]));
+    assert_eq!(outline_of(&ws, "label")["placement"], body["placement"]);
+    ws.ok(json!([{"op":"tree.place","entity_id":"label","placement":label["placement"],"expect":{"rev":changed}}]));
+    let mut pin = pin;
+    pin["expect"]["rev"] = outline_of(&ws, "label")["struct_rev"].clone();
     let mut partial = pin.clone();
     partial["placement"] = json!({"viewport":v,"x":20});
     assert_eq!(code(&ws.fail(json!([partial]))), "INVALID_SCHEMA");

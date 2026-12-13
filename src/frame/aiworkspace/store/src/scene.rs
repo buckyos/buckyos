@@ -254,6 +254,17 @@ impl Schemas {
                 }
             }
         }
+        if let Some(fields) = self.docs[url]["properties"].as_object() {
+            for (key, field) in fields {
+                if field["$ref"] != "https://ndn.buckyos.org/schemas/date-range/v0.json" { continue; }
+                let range = &data[key];
+                let (Some(from), Some(to)) = (range["start_date"].as_str(), range["end_date"].as_str()) else { continue };
+                let prefix = format!("/{}/", escape(key));
+                if to < from && !found.keys().any(|(p, _)| p.starts_with(&prefix)) {
+                    found.insert((format!("{prefix}end_date"), "dateOrder".into()), "End date cannot precede start date".into());
+                }
+            }
+        }
         Ok(found.into_iter().map(|((pointer, keyword), message)| problem(&pointer, &keyword, &message)).collect())
     }
 

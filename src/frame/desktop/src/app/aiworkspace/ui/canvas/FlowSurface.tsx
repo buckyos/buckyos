@@ -12,6 +12,7 @@
  * type's own declaration (`traits`). */
 
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import type { ViewportDevice } from '@controls/placement'
 import { GripVertical, Plus } from 'lucide-react'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope } from '../../api/types'
@@ -38,6 +39,8 @@ import { FormatScope } from '../phone/FormatBar'
 interface DropTarget { parentId: string; refId: string | null; before: boolean; line: { top: number; left: number; width: number } }
 
 export interface FlowSurfaceProps {
+  device: ViewportDevice
+  fullscreen: boolean
   surfaceId: string
   mode: CanvasMode
   selected: ReadonlySet<string>
@@ -64,7 +67,7 @@ export function FlowSurface(props: FlowSurfaceProps) {
   const [drag, setDrag] = useState<{ id: string; target: DropTarget | null } | null>(null)
   if (!surface) return null
   const canStructure = policy.insert && surface.capabilities.includes('structure')
-  const top = flowChildren(store, surfaceId)
+  const top = flowChildren(store, surfaceId, props.device, props.fullscreen)
   const last = top.at(-1)
 
   // a click below the last Block continues writing: in the last text, or in a new one
@@ -98,6 +101,7 @@ export function FlowSurface(props: FlowSurfaceProps) {
   const drop = (id: string, target: DropTarget) => {
     const entity = store.outline.get(id)
     if (!entity) return
+    if (entity.placement?.viewport && entity.parent_id !== target.parentId) { store.notify('info', t('aiworkspace.float.detach')); return }
     const siblings = store.outline.childrenOf(target.parentId).filter((item) => item.entity_id !== id)
     let beforeKey: string | undefined
     let afterKey: string | undefined
@@ -233,7 +237,7 @@ interface ItemProps extends FlowSurfaceProps {
 
 function ContainerFlow({ container, ...props }: ItemProps & { container: EntityEnvelope }) {
   const store = useStore()
-  const shown = flowChildren(store, container.entity_id)
+  const shown = flowChildren(store, container.entity_id, props.device, props.fullscreen)
   return (
     <>
       {shown.map((entity, index) => (
@@ -316,7 +320,7 @@ function FlowGroup({ group, siblings, index, ...props }: ItemProps & { group: En
   const isSelected = props.selected.has(group.entity_id)
   // a composite's Blocks fill its slots: they are added on the canvas, where the slots show
   const canInsert = policy.insert && group.kind !== 'composite' && group.capabilities.includes('structure')
-  const children = flowChildren(store, group.entity_id)
+  const children = flowChildren(store, group.entity_id, props.device, props.fullscreen)
   // an extension's composite is a control (§6.2): its title row has the actions it declares and ⋯, as a titled Block's
   const composite = group.kind === 'composite'
   const name = group.title ?? group.name ?? (composite ? store.outline.get(group.def_id ?? '')?.title : null) ?? t('aiworkspace.canvas.group')

@@ -15,6 +15,16 @@
           },
           {
             "fields": {
+              "did": "/did",
+              "title": "/name",
+              "user_id": "/user_id"
+            },
+            "from": "/members",
+            "table": "roster",
+            "to": "table"
+          },
+          {
+            "fields": {
               "address": "/address",
               "category": {
                 "const": "lodging"
@@ -42,11 +52,12 @@
         "wizard": {
           "steps": [
             {
+              "description": "You can set Day 0 later in Prepare.",
               "fields": [
                 "/destination",
                 "/dates"
               ],
-              "title": "Where and when"
+              "title": "Destination and optional dates"
             },
             {
               "description": "People with a BuckyOS account join the companions group; the others are only listed.",
@@ -71,8 +82,8 @@
           ]
         }
       },
-      "description": "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), a travel passport and a shared photo collection with a highlights wall. The people who go edit the plan, add their own footprints and share photos.",
-      "digest": "sha256:7f78ee0636735e036a737e3c9a56d9b16d89666d6dddebbcd8a15611c12ca3fb",
+      "description": "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
+      "digest": "sha256:0c8212ab9fbfbc4a18057501cf09e5fab5ba0d80c0f1b99e0a05a623d55a8d31",
       "id": "team-trip",
       "requires": {
         "controls": [],

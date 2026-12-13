@@ -6,7 +6,7 @@
   "x-buckyos:obj-type": "team-trip",
   "type": "object",
   "additionalProperties": false,
-  "required": ["destination", "dates", "members"],
+  "required": ["destination", "members"],
   "properties": {
     "destination": { "$ref": "https://ndn.buckyos.org/schemas/place/v0.json", "title": "Destination" },
     "dates": { "$ref": "https://ndn.buckyos.org/schemas/date-range/v0.json", "title": "Dates" },

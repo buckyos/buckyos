@@ -79,8 +79,9 @@ export function WorkspaceCard({ workspace, transport, me, openedAt, prepared, op
             <span data-testid="aiws-home-role">{t(ROLE_KEY[role])}</span>
             {opening && <span role="status">{t('aiworkspace.core.list.opening')}</span>}
           </span>
-          {(prepared || live || published) && (
+          {(prepared || live || published || !!workspace.tags?.length) && (
             <span className="aiws-home-card-marks">
+              {workspace.tags?.map(tag => <span key={tag} className="aiws-chip">{tag}</span>)}
               {prepared && <span className="aiws-chip" data-testid="aiws-prepared-chip" title={t('aiworkspace.core.list.preparedChipTitle')}>{t('aiworkspace.core.list.preparedChip')}</span>}
               {published && <span className="aiws-chip" data-testid="aiws-home-public-chip" title={t('aiworkspace.home.publicChipTitle')}>{t('aiworkspace.home.publicChip')}</span>}
               {live && <span className="aiws-chip aiws-chip-ok" data-testid="aiws-home-live-chip" title={t('aiworkspace.home.liveChipTitle', { count: workspace.live_sessions ?? 0 })}>{t('aiworkspace.home.liveChip')}</span>}

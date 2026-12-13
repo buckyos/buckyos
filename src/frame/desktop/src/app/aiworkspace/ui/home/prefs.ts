@@ -23,7 +23,7 @@ export type SessionStateFilter = 'all' | 'live' | 'upcoming' | 'replay' | 'expir
 export interface HomePrefs {
   /** The category last picked; null: the default (§9.1). */
   category: HomeCategory | null
-  workspaces: { owner: OwnerFilter; permission: PermissionFilter; offline: boolean; sort: WorkspaceSort }
+  workspaces: { tag?: string; owner: OwnerFilter; permission: PermissionFilter; offline: boolean; sort: WorkspaceSort }
   sessions: { state: SessionStateFilter; mine: boolean }
 }
 
@@ -43,6 +43,7 @@ function parse(raw: unknown): HomePrefs {
   return {
     category: (['recent', 'all', 'sessions'] as const).includes(p.category as HomeCategory) ? p.category as HomeCategory : null,
     workspaces: {
+      ...(typeof w.tag === 'string' && w.tag ? { tag: w.tag } : {}),
       owner: pick(w.owner, ['all', 'mine', 'shared'], DEFAULT_PREFS.workspaces.owner),
       permission: pick(w.permission, ['all', 'edit', 'read'], DEFAULT_PREFS.workspaces.permission),
       offline: w.offline === true,
@@ -99,7 +100,7 @@ export function useHomePrefs(transport: Transport): { prefs: HomePrefs; ready: b
 
 export function isDefaultWorkspaceFilter(prefs: HomePrefs): boolean {
   const w = prefs.workspaces
-  return w.owner === 'all' && w.permission === 'all' && !w.offline
+  return !w.tag && w.owner === 'all' && w.permission === 'all' && !w.offline
 }
 
 export function isDefaultSessionFilter(prefs: HomePrefs): boolean {
