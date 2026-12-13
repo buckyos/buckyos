@@ -1243,27 +1243,64 @@ pub async fn mount_route(State(state): State<Arc<AppState>>, Path((ws, entity, n
         let r = rendition(&nfs, Some(&path), None, edge_of(&q)).await;
         return rendition_response(&nfs, r).await;
     }
-    let info = match nfs.session().await {
-        Ok(session) => {
-            let info = session.read("stat", Some(&path), &["base", "ident"], json!({})).await;
-            session.close().await;
-            info
-        }
-        Err(e) => Err(e),
-    };
-    let info = match info {
-        Ok(i) if i["kind"] == json!("file") => i,
-        Ok(_) => return http_error(WsError::not_found(format!("{name} is not a file")), Some(&caller), "mount"),
+    let file = match stat_file(&nfs, &path).await {
+        Ok(file) => file,
         Err(e) => return http_error(e, Some(&caller), "mount"),
     };
-    let node_id = info["node_id"].as_str().or_else(|| info["ref"]["node_id"].as_str()).unwrap_or_default();
+    stream_file(&nfs, &file.node_id, &name, &headers, &caller).await
+}
+
+#[derive(PartialEq)]
+pub(crate) struct MountedFile {
+    node_id: String,
+    etag: String,
+    pub size: u64,
+}
+
+async fn stat_file(nfs: &Nfs, path: &str) -> WsResult<MountedFile> {
+    let session = nfs.session().await?;
+    let info = session.read("stat", Some(path), &["base", "ident"], json!({})).await;
+    session.close().await;
+    let info = info?;
+    if info["kind"] != "file" {
+        return Err(WsError::not_found("not a file"));
+    }
+    let node_id = info["node_id"].as_str().or_else(|| info["ref"]["node_id"].as_str()).ok_or_else(|| unavailable("missing node id"))?;
+    Ok(MountedFile {
+        node_id: node_id.to_owned(),
+        etag: info["etag"].as_str().unwrap_or_default().to_owned(),
+        size: info["size"].as_u64().ok_or_else(|| unavailable("missing file size"))?,
+    })
+}
+
+pub(crate) async fn mounted_export(state: &Arc<AppState>, caller: &Caller, p: &Value) -> WsResult<(Nfs, MountedFile)> {
+    let (view, folder) = mounted(state, p, caller).await?;
+    if !view.can_export {
+        return Err(WsError::denied("downloading requires export"));
+    }
+    let name = s(p, "name")?;
+    inside_home(state, &folder, name).await?;
+    let nfs = Nfs::open(state).await?;
+    let file = stat_file(&nfs, &join(&folder, name)).await?;
+    Ok((nfs, file))
+}
+
+pub(crate) async fn download_mounted(state: &Arc<AppState>, caller: &Caller, p: &Value, granted: &MountedFile, headers: &HeaderMap) -> Response {
+    match mounted_export(state, caller, p).await {
+        Ok((nfs, file)) if file == *granted => stream_file(&nfs, &file.node_id, p["name"].as_str().unwrap_or_default(), headers, caller).await,
+        Ok(_) => StatusCode::GONE.into_response(),
+        Err(e) => http_error(e, Some(caller), "mount"),
+    }
+}
+
+async fn stream_file(nfs: &Nfs, node_id: &str, name: &str, headers: &HeaderMap, caller: &Caller) -> Response {
     let mut req = nfs.request(Method::GET, &format!("/nfs/v1/read/{node_id}"));
     if let Some(r) = headers.get(header::RANGE) {
         req = req.header(header::RANGE, r.clone());
     }
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(e) => return http_error(unavailable(e), Some(&caller), "mount"),
+        Err(e) => return http_error(unavailable(e), Some(caller), "mount"),
     };
     let media = name.rsplit_once('.').and_then(|(_, ext)| ndn_lib::media_type_from_extension(&ext.to_ascii_lowercase())).unwrap_or_else(|| "application/octet-stream".into());
     let mut out = Response::builder()

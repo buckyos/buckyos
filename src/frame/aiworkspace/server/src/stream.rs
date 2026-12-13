@@ -2,7 +2,7 @@
 //! `GET /kapi/aiworkspace/stream/<token>` a `<video>` / `<audio>` element plays from directly (it cannot send a bearer
 //! header), with `Range` support so a follower seeks into a long video without fetching all of it.
 
-use crate::{blocking, AppState, HTTP_PATH};
+use crate::{blocking, directory, s, AppState, HTTP_PATH};
 use aiworkspace_core::value::format_utc_ms;
 use aiworkspace_core::{WsError, WsResult};
 use aiworkspace_store::workspace::random_id;
@@ -19,8 +19,13 @@ use tokio::io::AsyncReadExt;
 /// A stream address lives this long; a player asks again when it expired.
 const STREAM_TTL_MS: i64 = 6 * 3_600_000;
 
+enum Source {
+    Asset(String),
+    Mounted { caller: Caller, params: Value, file: directory::MountedFile },
+}
+
 struct Grant {
-    object_id: String,
+    source: Source,
     media_type: String,
     size: u64,
     expires_ms: i64,
@@ -28,16 +33,32 @@ struct Grant {
 
 #[derive(Default)]
 pub struct Streams {
-    map: Mutex<HashMap<String, Grant>>,
+    map: Mutex<HashMap<String, Arc<Grant>>>,
 }
 
 /// `asset.stream_url`: read access to the asset as for `GET …/asset/…`, then a token for its bytes.
 pub async fn stream_url(state: &Arc<AppState>, caller: &Caller, p: &Value) -> WsResult<Value> {
-    let ws = p.get("workspace_id").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("workspace_id required"))?.to_string();
-    let object_id = p.get("object_id").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("object_id required"))?.to_string();
+    let ws = s(p, "workspace_id")?.to_string();
+    let directory = p.get("entity_id").map(|_| s(p, "entity_id").map(str::to_owned)).transpose()?;
+    if let Some(entity_id) = &directory {
+        if p.get("object_id").is_none() {
+            let params = json!({ "workspace_id": ws, "entity_id": entity_id, "name": s(p, "name")? });
+            let (_, file) = directory::mounted_export(state, caller, &params).await?;
+            let size = file.size;
+            let source = Source::Mounted { caller: caller.clone(), params, file };
+            return issue(state, source, "application/octet-stream".into(), size);
+        }
+    }
+    let object_id = s(p, "object_id")?.to_string();
     let (st, c, o) = (state.clone(), caller.clone(), object_id.clone());
     let (media_type, size) = blocking(move || {
         st.with_ws(&ws, |w| {
+            if let Some(entity_id) = directory {
+                let view = w.dir_view(&c, &entity_id)?;
+                if !view.can_export || !view.members.values().any(|m| m["object_id"] == o) {
+                    return Err(WsError::denied("downloading a directory member requires export"));
+                }
+            }
             if !w.can_read_asset(&c, &o)? {
                 return Err(WsError::not_found("asset not found"));
             }
@@ -46,11 +67,15 @@ pub async fn stream_url(state: &Arc<AppState>, caller: &Caller, p: &Value) -> Ws
         })
     })
     .await?;
+    issue(state, Source::Asset(object_id), media_type, size)
+}
+
+fn issue(state: &AppState, source: Source, media_type: String, size: u64) -> WsResult<Value> {
     let now = (state.svc.clock)();
     let token = random_id("st_");
     let mut map = state.streams.map.lock().unwrap();
     map.retain(|_, g| g.expires_ms > now);
-    map.insert(token.clone(), Grant { object_id, media_type: media_type.clone(), size, expires_ms: now + STREAM_TTL_MS });
+    map.insert(token.clone(), Arc::new(Grant { source, media_type: media_type.clone(), size, expires_ms: now + STREAM_TTL_MS }));
     Ok(json!({ "ok": true, "url": format!("{HTTP_PATH}/stream/{token}"), "media_type": media_type, "size": size, "expires_at": format_utc_ms(now + STREAM_TTL_MS) }))
 }
 
@@ -122,12 +147,17 @@ fn range(headers: &HeaderMap, size: u64) -> Option<Result<(u64, u64), ()>> {
 pub async fn serve(State(state): State<Arc<AppState>>, Path(token): Path<String>, headers: HeaderMap) -> Response {
     let grant = {
         let map = state.streams.map.lock().unwrap();
-        map.get(&token).filter(|g| g.expires_ms > (state.svc.clock)()).map(|g| (g.object_id.clone(), g.media_type.clone(), g.size))
+        map.get(&token).filter(|g| g.expires_ms > (state.svc.clock)()).cloned()
     };
-    let Some((object_id, media_type, size)) = grant else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(grant) = grant else { return StatusCode::NOT_FOUND.into_response() };
+    let object_id = match &grant.source {
+        Source::Mounted { caller, params, file } => return directory::download_mounted(&state, caller, params, file, &headers).await,
+        Source::Asset(id) => id,
+    };
+    let media_type = grant.media_type.clone();
     let safe = media_type.starts_with("audio/") || media_type.starts_with("video/");
     let ctype = if safe && !media_type.contains(['+', ';']) { media_type } else { "application/octet-stream".to_string() };
-    ranged(&state, &object_id, ctype, size, &headers, "private, max-age=3600").await
+    ranged(&state, object_id, ctype, grant.size, &headers, "private, max-age=3600").await
 }
 
 /// A stored file's bytes by `Range`, read forward from the store as they go out (never whole in memory).

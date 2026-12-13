@@ -19,7 +19,6 @@ import { LockScope } from '../blocks/editors'
 import { consumeIntent, useIntent } from '../blocks/editorToolbar'
 import { anchorOf, type AnchorRect } from '../controls/data/ControlPopover'
 import { copyRecordLink, requestRecordFocus, useRecordFocus } from '../controls/data/focus'
-import { saveBlob } from '../shell/download'
 import { useDirectorySaveToZone } from './saveToZone'
 import { useFilePicker } from '../shell/filePicker'
 import { usePhone, useShell } from '../shell/shellContext'
@@ -326,13 +325,14 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
 
   const download = (targets: Entry[]) => run(async () => {
     for (const entry of targets) if (entry.kind === 'file' && canExport) {
-      const url = !mounted && await store.session.assetStreamUrl(entry.member.object_id)
-      if (url) {
-        const a = document.createElement('a')
-        a.href = url
-        a.download = entry.name
-        a.click()
-      } else saveBlob(await reader.read(entry.member.object_id), entry.name)
+      const target = mounted ? { name: entry.key } : { object_id: entry.member.object_id }
+      const { url } = unwrap(await store.session.call<Result<{ url: string }>>('asset.stream_url', {
+        workspace_id: store.session.workspaceId, entity_id: place.entityId, ...target,
+      }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = entry.name
+      a.click()
     }
   })
   // keeping a file is saving it into the Zone (the user's main file system); downloading stays the other entry

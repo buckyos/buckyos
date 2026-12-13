@@ -243,11 +243,23 @@ fn a_mounted_directory_is_the_owners_folder() {
         assert_eq!(part.bytes().await.unwrap().to_vec(), data[0..5].to_vec());
         assert_eq!(ok_as(&srv, "tok-bob", "asset.rate", json!({ "entity_id": "photos", "name": "day1/from-files.jpg", "value": 4 })).await["mine"], 4);
 
+        let restricted = srv.rpc("acl.set", json!({ "changes": [{ "subject": "carol", "resource": "photos", "allow": ["read"] }] })).await;
+        assert_eq!(restricted["ok"], true);
+        let denied = srv.call_as("tok-carol", "asset.stream_url", json!({ "entity_id": "photos", "name": "day1/garden.jpg" })).await;
+        assert_eq!(denied["result"]["error"]["code"], "PERMISSION_DENIED", "{denied}");
+        let grant = ok_as(&srv, "tok-bob", "asset.stream_url", json!({ "entity_id": "photos", "name": "day1/garden.jpg" })).await;
+        assert_eq!(grant["size"], data.len(), "{grant}");
+        let url = format!("{}{}", origin(&srv), grant["url"].as_str().unwrap());
+        let range = srv.http.get(&url).header("range", "bytes=3-6").send().await.unwrap();
+        assert_eq!(range.status().as_u16(), 206);
+        assert_eq!(range.bytes().await.unwrap().to_vec(), data[3..7]);
+
         // bob moves and removes what he added, not what alice put there; nothing leaves her home
         let r = srv.call_as("tok-bob", "dir.mount_remove", json!({ "entity_id": "photos", "name": "day1/from-files.jpg" })).await;
         assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
         ok_as(&srv, "tok-bob", "dir.mount_move", json!({ "entity_id": "photos", "from": "day1/garden.jpg", "to": "garden.jpg" })).await;
         let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert!(!srv.http.get(&url).send().await.unwrap().status().is_success());
         assert_eq!(listed["members"]["garden.jpg"]["added_by"], "bob", "{listed}");
         let r = srv.http.get(format!("{}/mount/{}/photos/away/secret.jpg", srv.base, srv.ws)).bearer_auth("tok-bob").send().await.unwrap();
         assert_eq!(r.status().as_u16(), 403, "a link out of the folder");

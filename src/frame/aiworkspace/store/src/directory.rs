@@ -44,6 +44,7 @@ pub struct DirView {
     pub owner: String,
     pub can_update: bool,
     pub can_append: bool,
+    pub can_export: bool,
     /// The people whose ratings count here: the owner and the explicit members of the Workspace's groups (a `group:` or
     /// `contact:` member cannot be listed).
     pub people: BTreeSet<String>,
@@ -114,6 +115,7 @@ impl Workspace {
             mount_uploads: e.payload.get("mount_uploads").and_then(Value::as_object).cloned().unwrap_or_default(),
             owner,
             can_update: access.can(&ctx, entity_id, Cap::Update)? && !aiworkspace_core::types::has_source(&e),
+            can_export: access.can(&ctx, entity_id, Cap::Export)?,
             can_append: (access.can(&ctx, entity_id, Cap::Append)? || access.can(&ctx, entity_id, Cap::Update)?) && !aiworkspace_core::types::has_source(&e),
             people,
         })
