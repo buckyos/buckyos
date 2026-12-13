@@ -625,7 +625,7 @@ pub fn open_package(path: &Path, store: &ObjectStore) -> WsResult<OpenedPackage>
     if manifest["format"] != json!(PACKAGE_FORMAT) {
         return Err(WsError::invalid_schema("not an AI Workspace package"));
     }
-    if !matches!(manifest["format_version"].as_str(), Some(FORMAT_VERSION | BASE_FORMAT)) {
+    if !manifest["format_version"].as_str().is_some_and(aiworkspace_core::model::format_supported) {
         return Err(WsError::new(Code::UnsupportedVersion, format!("package format_version {} is not supported", manifest["format_version"])));
     }
     Ok(OpenedPackage { manifest, collab, personal })

@@ -3,7 +3,9 @@
  * to SQL here by the core's one compiler (WASM `view_sql`, the same the service and the stages use) and run with
  * `doc.query { sql }`. A tab holding the replica evaluates the same definition locally with the core's evaluator; the
  * two give the same rows in the same order (aiworkspace store tests/sql.rs). URL tables keep their remote query
- * (`doc.source_query`). Paging is by offset (`best_effort`, as the scrolling views always read).
+ * (`doc.source_query`). Paging is by offset (`best_effort`, as the scrolling views always read). A tree table is read
+ * as its tree (the compiler's recursive query: `_depth`, `_has_children`, `_context` after the record) unless the view
+ * is flat or grouped; a table with a base date is compiled with the date this session read.
  *
  * No imports but types: the session passes its client and the WASM compiler, tests their own. */
 
@@ -18,11 +20,13 @@ export interface TableQueryDeps {
   sourceQuery(params: QueryParams): Promise<QueryPage>
   /** The core's `view_sql` (WASM). */
   viewSql(table: string, fieldsJson: string, viewJson: string, projection: 'records' | 'display'): string
+  /** The reader's IANA zone: relative times without an offset or a zone of their own are this zone's wall clock. */
+  tz?: string
   /** The error to throw for a refusal of this module or of the compiler. */
   fail(error: ServiceError): Error
 }
 
-interface TableRead { content_rev: number; type_id: string; content: { payload: Record<string, Json>; fields: Json[] } }
+interface TableRead { content_rev: number; type_id: string; content: { payload: Record<string, Json>; fields: Json[]; base?: { date: string | null; tz?: string } } }
 interface CellRead { type_id: string; content: { payload: Record<string, Json> } }
 interface Compiled { sql: string; params?: Json[]; count_sql: string; group_sql?: string | null; diagnostics: QueryPage['diagnostics'] }
 
@@ -83,23 +87,37 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
   // the fields a row carries: the caller's, else the view's (values, revs and meta of the others are left out)
   const shownFields = params.fields ?? (saved.fields as { field_id?: string }[] | undefined)?.map((f) => f.field_id).filter((f): f is string => typeof f === 'string')
   const rowOrder = cell ? saved.row_order : params.row_order
-  const view = { ...(filter ? { filter } : {}), sorts, ...(shownFields ? { fields: shownFields } : {}), ...(group ? { group } : {}), ...(rowOrder ? { row_order: rowOrder } : {}) }
+  // a tree table is shown as its tree unless the Block (or the caller) says flat; a grouped view is flat (the compiler says so)
+  const decl = table.content.payload.tree
+  const asTree = Boolean(decl) && (params.tree ?? (cell ? saved.tree !== false : false))
+  const base = table.content.base
+  const view = {
+    ...(filter ? { filter } : {}), sorts, ...(shownFields ? { fields: shownFields } : {}), ...(group ? { group } : {}), ...(rowOrder ? { row_order: rowOrder } : {}),
+    ...(asTree ? { tree: decl } : {}), ...(base ? { base: { date: base.date, ...(base.tz ? { tz: base.tz } : {}), ...(deps.tz ? { viewer_tz: deps.tz } : {}) } } : {}),
+  }
   const fields = table.content.fields
   const c = compile(deps, () => deps.viewSql(ALIAS, JSON.stringify(fields), JSON.stringify(view), 'records'))
   const limit = Math.max(1, Math.min(params.limit ?? 100, 1000))
   const offset = params.cursor ? Number.parseInt(params.cursor, 10) || 0 : 0
   const tables = { [ALIAS]: sourceId }
+  const zone = deps.tz ? { tz: deps.tz } : {}
   const [page, count, groups] = await Promise.all([
-    deps.sql({ sql: `${c.sql} LIMIT ? OFFSET ?`, params: [...(c.params ?? []), limit, offset], tables, max_rows: limit }),
-    deps.sql({ sql: c.count_sql, tables }),
-    c.group_sql ? deps.sql({ sql: c.group_sql, tables, max_rows: 5000 }) : Promise.resolve(null),
+    deps.sql({ sql: `${c.sql} LIMIT ? OFFSET ?`, params: [...(c.params ?? []), limit, offset], tables, max_rows: limit, ...zone }),
+    deps.sql({ sql: c.count_sql, tables, ...zone }),
+    c.group_sql ? deps.sql({ sql: c.group_sql, tables, max_rows: 5000, ...zone }) : Promise.resolve(null),
   ])
-  const rows = page.rows.map((r) => JSON.parse(String(r[0])) as QueryRow)
+  // a tree view's three columns follow the record
+  const rows = page.rows.map((r) => {
+    const row = JSON.parse(String(r[0])) as QueryRow
+    if (r.length >= 4) row.tree = { depth: Number(r[1] ?? 0), has_children: Boolean(r[2]), ...(r[3] ? { context: true } : {}) }
+    return row
+  })
   const total = Number(count.rows[0]?.[0] ?? 0)
   const out: QueryPage = {
     rows,
     total,
-    next_cursor: offset + rows.length < total ? String(offset + rows.length) : null,
+    // a tree's page also carries context rows, which `total` does not count: it goes on while pages come back full
+    next_cursor: (asTree ? rows.length === limit : offset + rows.length < total) ? String(offset + rows.length) : null,
     consistency: 'best_effort',
     content_rev: table.content_rev,
     source_id: sourceId,

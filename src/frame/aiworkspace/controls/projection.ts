@@ -1,5 +1,5 @@
-/* Projected Blocks (控件机制 TODO G2, Q19): a data control declares a template — a small tree of label, shape (svg)
- * and asset (media) nodes whose values are `{{item.<field>}}` placeholders — and the host instantiates it once per
+/* Projected Blocks (控件机制 TODO G2, Q19): a data control declares a template — a small tree of label, shape (svg),
+ * asset (media) and person (the faces of members) nodes whose values are `{{item.<field>}}` placeholders — and the host instantiates it once per
  * data item (a record, an occurrence, a directory member, a day). Projected Blocks are never stored: their identity
  * is derived from the control, the template node and the item, so it survives refreshes and re-layouts, and
  * selection, annotations, links and Agents address the record behind them. Shared by the Desktop, Deno and the
@@ -7,7 +7,20 @@
 
 export interface Rect { x: number; y: number; w: number; h: number }
 
-export type ProjectedView = 'label' | 'shape' | 'asset'
+/** `person` (待办与日历 TODO T3): the faces of the people a record names — `config: { people: <principal ids>, max?: 3,
+ * size?: 20, names?: false }`. Each face is the member's photo, else their initial on their own hue; they overlap from
+ * the right edge of the node, at most `max`, then `+N`. With `names` one person's name follows the face. */
+export type ProjectedView = 'label' | 'shape' | 'asset' | 'person'
+
+/** How much each face of a `person` node covers of the one before it. */
+export const PERSON_OVERLAP = 6
+
+/** The width a `person` node needs for `count` people: the faces overlapping, and `+N` past `max`. */
+export function personStackWidth(count: number, size = 20, max = 3): number {
+  if (count <= 0) return 0
+  const shown = Math.min(count, max)
+  return size + (shown - 1) * (size - PERSON_OVERLAP) + (count > max ? Math.round(size * 0.9) + String(count - max).length * 6 : 0)
+}
 
 /** A length inside the item's box: pixels, or `"<n>%"` of the box. */
 export type Dim = number | string

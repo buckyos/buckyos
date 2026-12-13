@@ -21,6 +21,8 @@ pub fn plain_value(def: &FieldDef, v: &Value) -> Value {
         (FieldType::Decimal, Value::String(s)) => s.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).unwrap_or_else(|| v.clone()),
         (FieldType::Select, Value::String(s)) => json!(label(s)),
         (FieldType::MultiSelect, Value::Array(a)) => Value::Array(a.iter().map(|x| x.as_str().map(|s| json!(label(s))).unwrap_or_else(|| x.clone())).collect()),
+        // a reference to a record is that record's id (what SQL gives, and what a write takes)
+        (FieldType::ObjectRef, _) if def.ref_table.is_some() => aiworkspace_core::value::reference_record_id(v).map(|id| json!(id)).unwrap_or_else(|| v.clone()),
         _ => v.clone(),
     }
 }

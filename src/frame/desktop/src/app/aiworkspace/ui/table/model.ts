@@ -2,10 +2,12 @@
  * personal presentation, the conditions of a filter and the shape a value takes in an input control. Shared by the
  * grid, the cards, the record form and the field manager. */
 
+import { isRelative } from 'buckyos'
 import type { CapturedAnchor } from '../../anchors/registry'
 import type { FieldDef, FilterNode, Json, Operation, QueryRow, SortSpec } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
 import type { TablePager } from '../tablePager'
+import { relativeShown, type RelBase } from '../reldates'
 import { UNSET, editText, emptyInput, formatValue, operatorsFor, parseInput, type Input, type ValueDef } from '../values'
 
 export type TableLayout = 'grid' | 'cards'
@@ -45,7 +47,12 @@ export function recordTitle(titleField: FieldDef | undefined, row: QueryRow | un
   return text || fallback
 }
 
-/** What commenting on one cell anchors to. */
+/** A value as a cell shows it. `base`: the table's base date as this reader has it. `short` (a phone's cell, a card):
+ * a relative date shows one of its two halves, the day it computes to when there is one. */
+export function shownValue(def: ValueDef, value: Json | undefined, base?: RelBase | null, short = false): string {
+  return (short ? relativeShown(def.type, value, base, true) : null) ?? formatValue(def, value, base)
+}
+
 /** One value written (or cleared with `UNSET`) from the grid; the loaded row shows it once the service accepts it. */
 export async function writeCell(store: WorkspaceStore, pager: TablePager, sourceId: string, field: FieldDef, recordId: string, input: Input, baseRev: number) {
   const outcome = await store.submit({
@@ -56,6 +63,15 @@ export async function writeCell(store: WorkspaceStore, pager: TablePager, source
   return outcome.status === 'accepted' || outcome.status === 'saved_locally'
 }
 
+/** The same day or instant (a concrete instant may be spelled in several ways). */
+export function sameDateValue(a: Json | undefined | null, b: Json | undefined | null): boolean {
+  if ((a ?? null) === (b ?? null)) return true
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const instant = (text: string) => (text.includes('T') && !isRelative(text) ? new Date(text).getTime() : Number.NaN)
+  return instant(a) === instant(b)
+}
+
+/** What commenting on one cell anchors to. */
 export function cellAnchor(sourceId: string, field: FieldDef, row: QueryRow): CapturedAnchor {
   const label = `${field.name} · ${row.record_id}`
   const exact = Array.from(formatValue(field, row.values[field.field_id])).slice(0, 200).join('')
@@ -178,11 +194,11 @@ export function isEmptyRaw(raw: Raw): boolean {
 }
 
 /** One condition in words: `负责人 等于 林`, `预算 为空`. */
-export function conditionText(fields: readonly FieldDef[], condition: Condition): string {
+export function conditionText(fields: readonly FieldDef[], condition: Condition, base?: RelBase | null): string {
   const field = fields.find((item) => item.field_id === condition.field_id)
   const operator = field ? operatorsFor(field.type).find((item) => item.id === condition.operator) : undefined
   const value = condition.value === undefined ? '' : field
-    ? (formatValue(field, condition.value))
+    ? (formatValue(field, condition.value, base))
     : JSON.stringify(condition.value)
   return [field?.name ?? condition.field_id, operator?.label ?? condition.operator, value].filter(Boolean).join(' ')
 }

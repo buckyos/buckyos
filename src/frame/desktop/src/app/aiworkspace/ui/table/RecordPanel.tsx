@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, ChevronUp, Link2, MessageSquarePlus, MoreHorizontal, Sigma, Trash2, X } from 'lucide-react'
+import type { TreeDecl } from 'buckyos'
 import { randomId } from '../../api/ids'
 import { describeError, type ReadOk } from '../../api/session'
 import type { CommitOutcome, FieldDef, Json, QueryRow } from '../../api/types'
@@ -15,14 +16,17 @@ import { copyRecordLink, recordAnchor } from '../controls/data/focus'
 import { asFormula, formulaResult } from '../formula'
 import { useOverlayMounted } from '../shell/popover'
 import { usePhone } from '../shell/shellContext'
+import type { RelBase } from '../reldates'
 import type { TablePager } from '../tablePager'
 import { UNSET, type Input } from '../values'
 import { missingRecordFields } from './insert'
 import { cellEditId, recordTitle, writeOperation } from './model'
 import { DraftRecordForm, RecordForm, useDraftRecord, type DraftFieldDef, type FormField } from './RecordForm'
-import { ConfirmPop, TableMenu, usePop, type MenuItem } from './TablePop'
+import { ConfirmPop, TableMenu, usePop, type AnchorRect, type MenuItem } from './TablePop'
+import { ParentPath } from './TableTree'
 
-export type RecordPanelState = { kind: 'edit'; recordId: string } | { kind: 'new' }
+/** `preset`: values a new record starts with that its form does not ask for (a sub-item's parent and place). */
+export type RecordPanelState = { kind: 'edit'; recordId: string } | { kind: 'new'; preset?: Record<string, Json> }
 
 export interface TableRecordPanelProps {
   /** The workspace root the panel is placed in. */
@@ -42,6 +46,12 @@ export interface TableRecordPanelProps {
   canDelete: boolean
   /** Why nothing can be edited here (shown in the panel), or null. */
   readOnlyReason: string | null
+  /** The table's base date as this reader has it; null when it declares none. */
+  base?: RelBase | null
+  /** A tree table: its declaration, and placing this record under another (absent: not allowed here). */
+  tree?: { decl: TreeDecl; onMove?: (recordId: string, parent: string | null) => void } | null
+  /** The host asks before the record is deleted (a tree table says what goes along) and closes the panel itself. */
+  onAskDelete?: (recordId: string, anchor: AnchorRect) => void
   onOpen: (recordId: string) => void
   onClose: () => void
 }
@@ -76,7 +86,7 @@ function PanelHead({ title, onClose, children }: { title: string; onClose: () =>
   )
 }
 
-function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
+function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
   const { t } = useAiwsText()
   const store = useStore()
   const ui = useWorkspaceUi()
@@ -101,14 +111,18 @@ function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, page
     if (outcome.status === 'accepted') pager.patchLocal(recordId, def.field_id, input === UNSET ? undefined : input, outcome.seq)
   }
   const formulas = row ? fields.flatMap((field) => { const formula = asFormula(row.values[field.field_id]); return formula ? [{ field, formula, value: formulaResult(formula, row.values, fields) }] : [] }) : []
-  const formFields: FormField[] = row ? fields.map((field) => {
+  // the keys that order a tree's siblings are not for people
+  const formFields: FormField[] = row ? fields.filter((field) => field.field_id !== tree?.decl.order_field).map((field) => {
     const value = row.values[field.field_id]
     const href = canUpdate ? null : contactRecordHref(field.field_id, value)
     const formula = formulas.find((item) => item.field.field_id === field.field_id)
     return {
       id: field.field_id, name: field.name, def: field, value, rev: row.revs[field.field_id] ?? 0,
-      editId: cellEditId(sourceId, recordId, field.field_id), testId: `aiws-record-field-${field.field_id}`,
+      editId: cellEditId(sourceId, recordId, field.field_id), testId: `aiws-record-field-${field.field_id}`, base, sourceId, recordId,
       locked: !canUpdate ? (readOnlyReason ?? '') : field.submitter ? '' : null,
+      // a tree's parent: the path down to this record, and the tree to choose another place from
+      ...(field.field_id === tree?.decl.parent_field ? { control: <ParentPath sourceId={sourceId} recordId={recordId} ariaLabel={field.name}
+        disabled={!canUpdate || !tree.onMove ? (readOnlyReason ?? t('aiworkspace.table.readOnly.noUpdate')) : null} onMove={(parent) => tree.onMove?.(recordId, parent)} /> } : {}),
       ...(href ? { display: <a href={href} target="_blank" rel="noreferrer">{String(value)}</a> } : {}),
       ...(formula ? { display: <span title={t('aiworkspace.data.cell.formulaTitle', { formula: formula.formula.$formula.expr })}>{formula.value === null ? `= ${formula.formula.$formula.expr}` : String(formula.value)} <span className="aiws-chip">{t('aiworkspace.table.record.formula')}</span></span> } : {}),
     }
@@ -138,7 +152,11 @@ function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, page
       run: () => { if (cellId) copyRecordLink(store, cellId, recordId, null, t('aiworkspace.datactl.linkCopied')) } },
     ...formulas.map((item): MenuItem => ({ id: `record-materialize-${item.field.field_id}`, label: t('aiworkspace.table.record.materialize', { field: item.field.name }), icon: <Sigma size={14} />,
       disabled: !canUpdate ? (readOnlyReason ?? t('aiworkspace.table.readOnly.noUpdate')) : item.value === null ? t('aiworkspace.table.record.formulaInvalid') : false, run: () => materialize(item) })),
-    ...(canDelete ? ['separator' as const, { id: 'record-delete', label: t('aiworkspace.data.record.delete'), icon: <Trash2 size={14} />, danger: true, run: () => pops.openAt('delete', pops.pop?.anchor ?? { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 }) }] : []),
+    ...(canDelete ? ['separator' as const, { id: 'record-delete', label: t('aiworkspace.data.record.delete'), icon: <Trash2 size={14} />, danger: true, run: () => {
+      const anchor = pops.pop?.anchor ?? { left: window.innerWidth / 2, top: window.innerHeight / 2, width: 0, height: 0 }
+      if (onAskDelete) onAskDelete(recordId, anchor)
+      else pops.openAt('delete', anchor)
+    } }] : []),
   ]
   const prev = index > 0 ? rows[index - 1] : undefined
   const next = index >= 0 ? rows[index + 1] : undefined
@@ -165,13 +183,15 @@ function EditRecord({ recordId, sourceId, cellId, fields, titleField, rows, page
   )
 }
 
-function NewRecord({ fields, schemaId, canAppend, readOnlyReason, onInsert, onClose }: TableRecordPanelProps) {
+function NewRecord({ state, sourceId, fields, schemaId, canAppend, readOnlyReason, base, tree, onInsert, onClose }: TableRecordPanelProps) {
   const { t } = useAiwsText()
   const store = useStore()
-  const asked: DraftFieldDef[] = fields.filter((field) => !field.submitter)
-    .map((field) => ({ id: field.field_id, name: field.name, def: field, testId: `aiws-record-field-${field.field_id}`, fallback: field.default }))
+  const preset = state.kind === 'new' ? state.preset : undefined
+  // what the preset already says (where a sub-item goes) is not asked again
+  const asked: DraftFieldDef[] = fields.filter((field) => !field.submitter && field.field_id !== tree?.decl.order_field && !(preset && field.field_id in preset))
+    .map((field) => ({ id: field.field_id, name: field.name, def: field, testId: `aiws-record-field-${field.field_id}`, fallback: field.default, base, sourceId }))
   const draft = useDraftRecord(asked)
-  const missing = missingRecordFields(store.core, fields, schemaId, draft.values)
+  const missing = missingRecordFields(store.core, fields, schemaId, { ...preset, ...draft.values })
   const [expanded, setExpanded] = useState(false)
   const visible = asked.filter((field) => expanded || missing.includes(field.id) || field.id in draft.drafts || field.id in draft.errors)
   const [status, setStatus] = useState<{ kind: 'error' | 'info'; text: string } | null>(null)
@@ -188,7 +208,7 @@ function NewRecord({ fields, schemaId, canAppend, readOnlyReason, onInsert, onCl
     submitting.current = true
     setPending(true)
     try {
-      const outcome = await onInsert(recordId, draft.values)
+      const outcome = await onInsert(recordId, { ...preset, ...draft.values })
       if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') {
         let message = t('aiworkspace.data.record.addFailed')
         if (outcome.status === 'rejected') {

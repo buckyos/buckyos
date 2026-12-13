@@ -1,17 +1,23 @@
 /* The cards of the table editor (UI 框架 PRD §7.3): one card per record — the first field as its title and at most
  * three more fields — virtualised like the grid and loaded page by page as it scrolls. A tap opens the record's form;
- * a long press starts selecting (then taps add and remove). Side by side when the editor is wide. */
+ * a long press starts selecting (then taps add and remove). Side by side when the editor is wide. A tree's cards
+ * (树形表格 TODO H4) are one under the other, each indented by its level behind a fold arrow; on a phone the whole
+ * tree moves left for the deepest card on screen, and a long press opens the row's menu. */
 
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useState, type CSSProperties, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { MessageSquare } from 'lucide-react'
+import { ChevronRight, MessageSquare } from 'lucide-react'
 import type { FieldDef, QueryRow } from '../../api/types'
 import { useAiwsText } from '../../useAiwsText'
 import { asFormula, formulaResult } from '../formula'
 import type { PagerSnapshot, TablePager } from '../tablePager'
+import type { RelBase } from '../reldates'
 import { formatValue } from '../values'
-import type { Column } from './model'
+import { shownValue, type Column } from './model'
 import { CellDisplay } from './RecordForm'
+import { anchorOf, type AnchorRect } from './TablePop'
+import type { GridTree } from './TableGrid'
+import { TreeEdge, useTreeShift, type TreeShift } from './treeShift'
 import { usePress } from './usePress'
 
 const CARD_MIN_WIDTH = 260
@@ -34,6 +40,12 @@ export interface TableCardsProps {
   onStartSelect: (recordId: string) => void
   onOpen: (recordId: string) => void
   annotatedRecords: ReadonlySet<string>
+  phone?: boolean
+  /** The table's base date as this reader has it; null when it declares none. */
+  base?: RelBase | null
+  tree?: Pick<GridTree, 'folded' | 'onFold'> | null
+  /** A long press opens the row's menu instead of starting a selection (a tree's rows). */
+  onMenu?: (recordId: string, anchor: AnchorRect) => void
 }
 
 export function TableCards(props: TableCardsProps) {
@@ -49,15 +61,23 @@ export function TableCards(props: TableCardsProps) {
     observer.observe(el)
     return () => observer.disconnect()
   }, [scrollRef])
-  const lanes = Math.max(1, Math.floor(width / (CARD_MIN_WIDTH + GAP)))
+  const tree = props.tree ?? null
+  const lanes = tree ? 1 : Math.max(1, Math.floor(width / (CARD_MIN_WIDTH + GAP)))
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design; nothing here is memoised on them.
   const virtualizer = useVirtualizer({ count: rows.total, getScrollElement: () => scrollRef.current, estimateSize: () => cardHeight + GAP, overscan: 6, lanes, paddingStart: GAP, paddingEnd: GAP })
   const items = virtualizer.getVirtualItems()
   const lastIndex = items.length > 0 ? items[items.length - 1].index : 0
   useEffect(() => { pager.ensure(lastIndex) }, [pager, lastIndex])
   const laneWidth = lanes > 1 ? (width - GAP * (lanes + 1)) / lanes : null
+  // a phone's tree moves left for the deepest card on screen
+  const inView = virtualizer.range
+  let deepest = 0
+  if (tree && props.phone && inView) for (let i = inView.startIndex; i <= inView.endIndex; i++) deepest = Math.max(deepest, rows.rows[i]?.tree?.depth ?? 0)
+  const treeShift = useTreeShift(Boolean(tree && props.phone), deepest, width - GAP * 2)
   return (
-    <div ref={scrollRef} className="aiws-table-scroll aiws-table-cards" style={props.maxHeight === null ? undefined : { maxHeight: props.maxHeight }} data-testid={`aiws-table-scroll-${tableId}`} role="list" aria-label={t('aiworkspace.table.layout.cards')}>
+    <div ref={scrollRef} className="aiws-table-scroll aiws-table-cards" data-tree={tree ? '' : undefined} data-tree-shifted={treeShift.shift > 0 ? treeShift.shift : undefined} {...(tree && props.phone ? treeShift.swipe : {})}
+      style={{ ...(props.maxHeight === null ? {} : { maxHeight: props.maxHeight }), ...treeShift.style }} data-testid={`aiws-table-scroll-${tableId}`} role="list" aria-label={t('aiworkspace.table.layout.cards')}>
+      <TreeEdge levels={treeShift.shift} />
       <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
         {items.map((item) => {
           const row = rows.rows[item.index]
@@ -65,7 +85,7 @@ export function TableCards(props: TableCardsProps) {
             ? { transform: `translateY(${item.start}px)`, height: cardHeight, left: GAP, right: GAP }
             : { transform: `translateY(${item.start}px)`, height: cardHeight, left: GAP + item.lane * (laneWidth + GAP), width: laneWidth }
           return row
-            ? <Card key={item.key} {...props} row={row} lines={lines} style={style} />
+            ? <Card key={item.key} {...props} row={row} lines={lines} style={style} shift={tree ? treeShift : null} />
             : <div key={item.key} className="aiws-table-card is-loading" style={style} aria-hidden="true">…</div>
         })}
       </div>
@@ -73,16 +93,29 @@ export function TableCards(props: TableCardsProps) {
   )
 }
 
-function Card({ row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords }: TableCardsProps & { row: QueryRow; lines: Column[]; style: React.CSSProperties }) {
+function Card({ row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
   const { t } = useAiwsText()
   const selected = Boolean(selection?.has(row.record_id))
-  const press = usePress({ onTap: () => (selection ? onToggle(row.record_id, !selected) : onOpen(row.record_id)), onLong: () => onStartSelect(row.record_id) })
-  const title = titleField ? formatValue(titleField, row.values[titleField.field_id]) : ''
+  const place = tree ? row.tree : undefined
+  const [card, bindCard] = useState<HTMLDivElement | null>(null)
+  const press = usePress({
+    // a card whose start is moved out comes back into view first
+    onTap: () => { if (place && shift?.reveal(place.depth)) return; if (selection) onToggle(row.record_id, !selected); else onOpen(row.record_id) },
+    onLong: () => { if (onMenu && !selection) onMenu(row.record_id, anchorOf(card)); else onStartSelect(row.record_id) },
+  })
+  const title = titleField ? formatValue(titleField, row.values[titleField.field_id], base) : ''
+  const folded = Boolean(place?.has_children && tree?.folded(row))
   return (
-    <div role="listitem" className="aiws-table-card-item" style={style}>
-      <div role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected ? ' is-selected' : ''}`} data-testid="aiws-table-card" data-record-id={row.record_id}
-        aria-pressed={selection ? selected : undefined} {...press}>
+    <div role="listitem" className="aiws-table-card-item" style={place ? { ...style, '--aiws-tree-depth': place.depth } as CSSProperties : style}
+      data-tree-depth={place ? place.depth : undefined} aria-level={place ? place.depth + 1 : undefined}>
+      <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-testid="aiws-table-card" data-record-id={row.record_id}
+        data-context={place?.context ? 'true' : undefined} aria-pressed={selection ? selected : undefined} {...press}>
         <span className="aiws-table-card-title">
+          {place && (place.has_children ? (
+            <button type="button" className="aiws-tree-fold" aria-expanded={!folded} data-testid={`aiws-tree-fold-${row.record_id}`}
+              aria-label={t(folded ? 'aiworkspace.table.tree.unfold' : 'aiworkspace.table.tree.fold', { name: title || row.record_id })}
+              onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); tree?.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
+          ) : <span className="aiws-tree-fold" aria-hidden="true" />)}
           {selection && <span className="aiws-table-card-check" aria-hidden="true" data-checked={selected ? 'true' : 'false'} />}
           <span className={title ? '' : 'aiws-muted'}>{title || t('aiworkspace.table.record.untitled')}</span>
           {annotatedRecords.has(row.record_id) && <MessageSquare size={13} className="aiws-table-card-note" aria-label={t('aiworkspace.table.record.hasComments')} />}
@@ -91,7 +124,7 @@ function Card({ row, lines, style, fields, titleField, selection, onToggle, onSt
           const value = row.values[field.field_id]
           const formula = asFormula(value)
           const result = formula ? formulaResult(formula, row.values, fields) : null
-          const shown = formula ? (result === null ? `= ${formula.$formula.expr}` : String(result)) : formatValue(field, value)
+          const shown = formula ? (result === null ? `= ${formula.$formula.expr}` : String(result)) : shownValue(field, value, base, phone)
           return (
             <span key={field.field_id} className="aiws-table-card-line" data-field-id={field.field_id}>
               <span className="aiws-table-card-label">{field.name}</span>

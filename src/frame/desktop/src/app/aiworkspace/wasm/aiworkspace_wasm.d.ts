@@ -55,7 +55,10 @@ export class Replica {
      */
     pending_richtext_updates(entity_id: string): string;
     /**
-     * `doc.query` on the working view (embedded tables only; URL tables need the network).
+     * `doc.query` on the working view (embedded tables only; URL tables need the network). A table view Block of a
+     * tree table (`view_id`, unless the Block says `tree: false`) and a request with `tree: true` read the tree: the
+     * rows in tree order, each with `tree: { depth, has_children, context? }`. Relative dates are computed from the
+     * table's base date as the replica has it, in the browser's zones.
      */
     query(params_json: string): string;
     read(entity_id: string, selector_json?: string | null): string;
@@ -114,6 +117,12 @@ export function missing_record_fields(fields_json: string, schema_id: string | n
 export function normalize_value(field_def_json: string, value_json: string): string;
 
 /**
+ * [`normalize_value`] for a field of a table with a base date when `relative`: its dates and times also take `D<n>` and
+ * `D<n>T<HH:MM>`.
+ */
+export function normalize_value_in(field_def_json: string, value_json: string, relative: boolean): string;
+
+/**
  * `type:hex` ObjectId of a JSON NamedObject.
  */
 export function object_id(obj_type: string, json_text: string): string;
@@ -161,8 +170,12 @@ export function verify_object(id: string, canonical_text: string): void;
  * A table view compiled to SQL over the logical table named `table` (a path or an alias, quoted here) — core
  * `sqlview::compile_view`, the one compiler the service uses too (核心 API 调整 §3.5). For sessions without a replica,
  * which read a view with `doc.query { sql }`. `fields_json`: the table's live fields as `doc.read` gives them;
- * `view_json`: `{ filter?, sorts?, fields?, group?, row_order? }`; `projection`: `records` (`_record`, the native
- * rows) or `display` (`_id` and the display columns). → `{ sql, count_sql, group_sql?, diagnostics }`.
+ * `view_json`: `{ filter?, sorts?, fields?, group?, row_order?, tree?, base? }`; `projection`: `records` (`_record`,
+ * the native rows) or `display` (`_id` and the display columns). → `{ sql, count_sql, group_sql?, diagnostics }`.
+ * `tree` (`{ parent_field, order_field? }`, the table's declaration): compile the tree view — the rows in tree order
+ * with `_depth`, `_has_children`, `_context` after the projection's columns. `base` (`{ date | null, tz?, viewer_tz?
+ * }`, the table's base date as the caller read it): the table holds relative dates; conditions and sorts on dates
+ * follow them.
  */
 export function view_sql(table: string, fields_json: string, view_json: string, projection: string): string;
 
@@ -193,6 +206,7 @@ export interface InitOutput {
     readonly markdown_to_richtext: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly missing_record_fields: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly normalize_value: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly normalize_value_in: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly object_id: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly order_key_between: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly protocol_version: (a: number) => void;
@@ -230,13 +244,13 @@ export interface InitOutput {
     readonly wish_config_digest: (a: number, b: number, c: number) => void;
     readonly wish_main_status: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wish_needs_analysis: (a: number, b: number, c: number) => void;
-    readonly __wbindgen_export: (a: number) => void;
-    readonly __wbindgen_export2: () => number;
+    readonly __wbindgen_export: (a: number, b: number) => number;
+    readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_export4: (a: number) => void;
+    readonly __wbindgen_export5: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
-    readonly __wbindgen_export3: (a: number, b: number) => number;
-    readonly __wbindgen_export4: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_export5: (a: number, b: number, c: number) => void;
     readonly __wbindgen_export6: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }

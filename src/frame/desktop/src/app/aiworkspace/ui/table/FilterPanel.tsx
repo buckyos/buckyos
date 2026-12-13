@@ -1,11 +1,14 @@
 /* Filter and sort of the table editor (UI 框架 PRD §7.3): any number of conditions, all of which must hold, and a
  * sort, for this window only until "save view" writes them into the Block's view. The conditions in force show as
- * chips under the title row, each one removable on its own. */
+ * chips under the title row, each one removable on its own. In a table with a base date a date is compared with a
+ * concrete day or one counted from it (`D-3`, 待办与日历 TODO R5): the same control the cells have. */
 
 import { useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import type { FieldDef, FilterNode, Json } from '../../api/types'
 import { useAiwsText } from '../../useAiwsText'
+import { RelDateEditor } from '../RelDateEditor'
+import type { RelBase } from '../reldates'
 import { UNSET, editText, operatorsFor, parseInput, SORTABLE } from '../values'
 import { conditionsOf, type Condition, type SessionView } from './model'
 
@@ -38,9 +41,12 @@ function conditionOf(fields: readonly FieldDef[], row: Row): Condition | null {
   return { op: 'cmp', field_id: field.field_id, operator: operator.id, ...(value !== undefined ? { value } : {}) }
 }
 
-export function FilterSortPanel({ fields, session, hasSavedFilter, hasSavedSorts, canSave, onApply, onSave, onClearSaved }: {
+export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilter, hasSavedSorts, canSave, onApply, onSave, onClearSaved }: {
   fields: FieldDef[]
   session: SessionView
+  /** The table's base date as this reader has it (null: it declares none), and the table. */
+  base?: RelBase | null
+  sourceId?: string
   hasSavedFilter: boolean
   hasSavedSorts: boolean
   canSave: boolean
@@ -89,6 +95,9 @@ export function FilterSortPanel({ fields, session, hasSavedFilter, hasSavedSorts
                   ? [<option key="t" value="true">{t('aiworkspace.common.yes')}</option>, <option key="f" value="false">{t('aiworkspace.common.no')}</option>]
                   : (field.options ?? []).map((option) => <option key={option.option_id} value={option.option_id}>{option.label}</option>)}
               </select>
+            ) : base && sourceId && (field?.type === 'date' || field?.type === 'datetime') ? (
+              <RelDateEditor key={field.field_id} type={field.type} value={row.text || null} base={base} sourceId={sourceId} ariaLabel={t('aiworkspace.data.filter.value')}
+                onCommit={(value) => update(row.key, { text: value ?? '' })} />
             ) : (
               <input aria-label={t('aiworkspace.data.filter.value')} type={field?.type === 'date' ? 'date' : 'text'} inputMode={field?.type === 'number' || field?.type === 'decimal' ? 'decimal' : undefined}
                 value={row.text} onChange={(event) => update(row.key, { text: event.target.value })}

@@ -21,13 +21,14 @@ import { useAiwsText } from '../../useAiwsText'
 import { PAGE_VALUES, PageContextValue, samplePageContext } from '../controls/pdfframe/context'
 import { frameOfBlock, surfaceOf } from '../controls/pdfframe/model'
 import { PAGE_VALUE_LABEL } from '../controls/pdfframe/labels'
+import { relativeShown, type RelBase } from '../reldates'
 import { consumeIntent, useIntent } from './editorToolbar'
 import { labelAppearanceFields } from './labelFields'
 import type { BlockDefinition, ConfigField, RenderContext } from './registry'
 
 export const LABEL_VIEW = 'label'
 
-export type LabelFormat = 'text' | 'date' | 'date_short' | 'weekday' | 'weekday_short' | 'day' | 'month' | 'time' | 'datetime' | 'relative' | 'number' | 'percent' | 'duration' | 'countdown'
+export type LabelFormat = 'text' | 'date' | 'date_short' | 'weekday' | 'weekday_short' | 'day' | 'month' | 'time' | 'datetime' | 'relative' | 'relative_day' | 'number' | 'percent' | 'duration' | 'countdown'
 
 export type { LabelLook } from '@controls/label'
 
@@ -54,11 +55,19 @@ function toDate(value: Json | undefined): { date: Date; dayOnly: boolean } | nul
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
 /** A value as the reader reads it, in the app's language and the device's time zone. */
-export function formatLabelValue(value: Json | undefined, format: LabelFormat | string | undefined, now: number = Date.now()): string {
+/** `relative_day` (a projected label of a data control): a day counted from a table's base date reads `D-3 · Mar 21`
+ * with `opts.base` known and `D-3` without; `opts.short` shows one of the two. A concrete value reads as `relative`. */
+export function formatLabelValue(value: Json | undefined, format: LabelFormat | string | undefined, now: number = Date.now(), opts?: { base?: RelBase | null; short?: boolean }): string {
   if (value === undefined || value === null) return ''
   const text = aiwsText()
   const locale = text.intl
-  const f = (format ?? 'text') as LabelFormat
+  let f = (format ?? 'text') as LabelFormat
+  if (f === 'relative_day') {
+    const type = typeof value === 'string' && /T/.test(value.replace(/^D[+-]?\d+/, '')) ? 'datetime' : 'date'
+    const shown = relativeShown(type, value, opts?.base, opts?.short)
+    if (shown !== null) return shown
+    f = 'relative'
+  }
   if (f === 'number' || f === 'percent') {
     const n = typeof value === 'number' ? value : Number(value)
     if (!Number.isFinite(n)) return String(value)

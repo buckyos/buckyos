@@ -10,6 +10,7 @@ import type { FieldDef, QueryRow } from '../../api/types'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import type { TablePager } from '../tablePager'
+import type { RelBase } from '../reldates'
 import { UNSET, type Input } from '../values'
 import { cellAnchor, cellEditId, writeOperation } from './model'
 import { EditState, ValueControl, useLiveValue, type FormField } from './RecordForm'
@@ -28,9 +29,11 @@ function useKeyboardInset(): number {
   return inset
 }
 
-export function PhoneEditBar({ host, sourceId, field, row, pager, onClose, onAnnotate }: {
+export function PhoneEditBar({ host, sourceId, field, row, pager, base, onClose, onAnnotate }: {
   host: HTMLElement | null
   sourceId: string
+  /** The table's base date as this reader has it; null when it declares none. */
+  base?: RelBase | null
   field: FieldDef
   row: QueryRow
   pager: TablePager
@@ -42,7 +45,7 @@ export function PhoneEditBar({ host, sourceId, field, row, pager, onClose, onAnn
   const inset = useKeyboardInset()
   const form: FormField = {
     id: field.field_id, name: field.name, def: field, value: row.values[field.field_id], rev: row.revs[field.field_id] ?? 0,
-    editId: cellEditId(sourceId, row.record_id, field.field_id), locked: null, testId: 'aiws-table-edit-bar-field',
+    editId: cellEditId(sourceId, row.record_id, field.field_id), locked: null, testId: 'aiws-table-edit-bar-field', base, sourceId, recordId: row.record_id,
   }
   const write = async (_: FormField, input: Input, baseRev: number) => {
     const outcome = await store.submit({
@@ -72,7 +75,7 @@ export function PhoneEditBar({ host, sourceId, field, row, pager, onClose, onAnn
           onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()} onClick={done}><Check size={18} aria-hidden="true" /></button>
       </div>
       <div className="aiws-table-edit-bar-control">
-        <ValueControl def={field} raw={live.raw} ariaLabel={`${field.name} ${row.record_id}`} autoFocus onFocus={live.begin} onChange={live.change}
+        <ValueControl def={field} raw={live.raw} ariaLabel={`${field.name} ${row.record_id}`} autoFocus onFocus={live.begin} onChange={live.change} base={base} sourceId={sourceId} recordId={row.record_id}
           onCommit={(raw) => { if (live.commit(raw) && (field.type === 'select' || field.type === 'boolean')) onClose() }} onCancel={() => { live.cancel(); onClose(); return true }} />
       </div>
       {live.error && <div className="aiws-error" role="alert">{live.error}</div>}

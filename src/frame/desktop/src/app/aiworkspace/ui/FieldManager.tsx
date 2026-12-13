@@ -91,6 +91,9 @@ function FieldList({ source, cell, entries, columnsReason, onColumns, structureR
   const [newType, setNewType] = useState<CreatableField>('text')
   const [newScale, setNewScale] = useState('2')
   const [newCurrency, setNewCurrency] = useState(() => languageCurrency(locale))
+  const [newMultiple, setNewMultiple] = useState(false)
+  const [newRefTable, setNewRefTable] = useState(sourceId)
+  const [addError, setAddError] = useState<string | null>(null)
   const [drag, setDrag] = useState<{ id: string; to: number } | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
 
@@ -98,9 +101,14 @@ function FieldList({ source, cell, entries, columnsReason, onColumns, structureR
     const name = newName.trim()
     if (!name || structureReason) return
     if (newType === 'currency' && !CURRENCY_CODE.test(newCurrency)) { store.notify('info', t('aiworkspace.data.field.currencyInvalid')); return }
-    void store.submit({ editId: `schema:${sourceId}:${randomId()}`, label: t('aiworkspace.data.field.addEdit', { name }), operations: addFieldOps(sourceId, cell, name, newType, Number(newScale) || 0, newCurrency) })
-      .then((outcome) => { if (outcome.status === 'accepted') setNewName('') })
+    void store.submit({ editId: `schema:${sourceId}:${randomId()}`, label: t('aiworkspace.data.field.addEdit', { name }), operations: addFieldOps(sourceId, cell, name, newType, Number(newScale) || 0, newCurrency, { multiple: newMultiple, refTable: newRefTable }) })
+      .then((outcome) => {
+        if (outcome.status === 'accepted') setNewName('')
+        setAddError(outcome.status === 'rejected' ? outcome.errors?.[0]?.detail ?? outcome.detail ?? outcome.code : null)
+      })
   }
+  // the tables a record field may refer to: this one first (a tree's parent refers to its own table)
+  const tables = newType === 'record' ? store.outline.all().filter((entity) => !entity.deleted && entity.type_id === 'buckyos.table-source' && entity.entity_id !== sourceId) : []
   /** The handle drags a row up or down (touch or mouse); the order is written when it is let go. */
   const startDrag = (event: ReactPointerEvent<HTMLElement>, id: string) => {
     if (columnsReason) return
@@ -159,11 +167,19 @@ function FieldList({ source, cell, entries, columnsReason, onColumns, structureR
         <form className="aiws-inline-form aiws-field-add" onSubmit={(event) => { event.preventDefault(); addField() }}>
           <input aria-label={t('aiworkspace.data.field.newName')} placeholder={t('aiworkspace.data.field.newName')} value={newName} onChange={(event) => setNewName(event.target.value)} />
           <select aria-label={t('aiworkspace.data.field.newType')} value={newType} onChange={(event) => setNewType(event.target.value as CreatableField)}>
-            {CREATABLE_FIELD_TYPES.map((type) => <option key={type} value={type}>{type === 'image' || type === 'canvas' ? t(referenceTypeLabels[type]) : FIELD_TYPE_LABEL[type]}</option>)}
+            {CREATABLE_FIELD_TYPES.map((type) => <option key={type} value={type}>{type === 'image' || type === 'canvas' || type === 'record' ? t(referenceTypeLabels[type]) : FIELD_TYPE_LABEL[type]}</option>)}
           </select>
+          {newType === 'person' && <label className="aiws-field-pick"><input type="checkbox" checked={newMultiple} data-testid="aiws-field-new-multiple" onChange={(event) => setNewMultiple(event.target.checked)} />{t('aiworkspace.table.fields.severalPeople')}</label>}
+          {newType === 'record' && (
+            <select aria-label={t('aiworkspace.table.fields.refTable')} title={t('aiworkspace.table.fields.refTable')} value={newRefTable} data-testid="aiws-field-new-ref-table" onChange={(event) => setNewRefTable(event.target.value)}>
+              <option value={sourceId}>{t('aiworkspace.table.fields.refThisTable')}</option>
+              {tables.map((entity) => <option key={entity.entity_id} value={entity.entity_id}>{entity.title ?? entity.name ?? entity.entity_id}</option>)}
+            </select>
+          )}
           {newType === 'decimal' && <input aria-label={t('aiworkspace.data.field.scale')} inputMode="numeric" style={{ width: 56 }} value={newScale} onChange={(event) => setNewScale(event.target.value)} />}
           {newType === 'currency' && <CurrencyInput label={t('aiworkspace.data.field.currency')} value={newCurrency} onChange={setNewCurrency} />}
           <button type="submit" data-testid="aiws-add-field" disabled={!newName.trim()}><Plus size={14} aria-hidden="true" />{t('aiworkspace.data.field.add')}</button>
+          {addError && <div className="aiws-error" role="alert" data-testid="aiws-add-field-error">{addError}</div>}
         </form>
       )}
     </>

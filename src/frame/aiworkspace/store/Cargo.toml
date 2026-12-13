@@ -31,6 +31,9 @@ name-lib = { workspace = true }
 buckyos-api = { path = "../../../kernel/buckyos-api" }
 # scene template data: JSON Schema 2020-12, no remote $ref resolution (场景模板 schema TODO S5, owner 2026-12-11)
 jsonschema = { version = "0.65", default-features = false }
+# relative times (待办与日历 TODO R3): the wall clock of an IANA zone as an instant
+chrono = { workspace = true }
+chrono-tz = "0.10"
 
 [dev-dependencies]
 tempfile = { workspace = true }

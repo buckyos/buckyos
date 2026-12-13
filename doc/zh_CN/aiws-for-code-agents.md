@@ -43,6 +43,9 @@ AiWorkspace 的做法是改变 code agent 的产出物：不是一个应用，�
 ```bash
 buckyos aiws table field-add "/data/tasks" --name hours --type number --workspace $WS
 buckyos aiws sql 'SELECT "owner", sum("hours") FROM "/data/tasks" GROUP BY 1' --workspace $WS
+buckyos aiws table field-add "/data/tasks" --name parent --type object_ref --record-of . --workspace $WS   # 指向本表记录的引用
+buckyos aiws table tree "/data/tasks" --parent parent --workspace $WS                   # 任务有了子任务
+buckyos aiws table base-date "/data/tasks" --date 2027-03-24 --name 出发日 --workspace $WS  # 日期可以写成 D-3
 ```
 
 字段的类型、必填、唯一、默认值由内核在每次写入时校验，不管写入来自界面、Agent、导入还是控件。货币字段带币种，金额是精确小数；待办、日历和地点有内核登记的标准表 `buckyos.todo@1`、`buckyos.calendar@1`、`buckyos.place@1`，业务规则（如开始时间不晚于结束时间）由内核检查。Agent 不需要写校验代码，也写不出绕过校验的数据。

@@ -269,9 +269,16 @@ async fn reminders(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>)
 /// that is an account and may read the table — in the time zone they chose. `None` when nothing is due.
 async fn reminded(state: &Arc<AppState>, ws_id: &str, record: &ReminderRecord, owner: &str, users: &BTreeSet<String>, since: i64, now: i64)
                   -> WsResult<Option<(String, Tz, Vec<Due>)>> {
-    let assignee = (record.schema_id == TODO_SCHEMA).then(|| record.values["ext"]["assignee"].as_str()).flatten();
+    // the people the to-do is given to (the `assignee` field, 待办与日历 TODO T3), then the older `ext.assignee`
+    let todo = record.schema_id == TODO_SCHEMA;
+    let assigned: Vec<&str> = match &record.values["assignee"] {
+        Value::String(s) if todo => vec![s.as_str()],
+        Value::Array(a) if todo => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let named = todo.then(|| record.values["ext"]["assignee"].as_str()).flatten();
     let mut candidates: Vec<(String, Tz, Vec<Due>)> = Vec::new();
-    for user in [assignee, record.created_by.as_deref(), Some(owner)].into_iter().flatten().filter(|u| users.contains(*u)) {
+    for user in assigned.into_iter().map(Some).chain([named, record.created_by.as_deref(), Some(owner)]).flatten().filter(|u| users.contains(*u)) {
         if candidates.iter().any(|(u, ..)| u == user) {
             continue;
         }
@@ -311,10 +318,15 @@ fn due_reminders(record: &ReminderRecord, tz: Tz, since: i64, now: i64) -> Vec<D
     let (Some(first), Some(last)) = (before.first().copied(), before.last().copied()) else { return Vec::new() };
     let dated = record.schema_id == TODO_SCHEMA || v["all_day"] == Value::Bool(true);
     let date = if record.schema_id == TODO_SCHEMA { v["due"].as_str() } else { v["start_date"].as_str() };
+    // a relative date or time counts from the table's base date; while that is unknown there is nothing to remind of
+    // (待办与日历 TODO R5). A relative time without an offset is the wall clock of the base date's zone, else the reader's
+    let unknown = aiworkspace_core::reldate::Base::default();
+    let zones = aiworkspace_store::zones::TzZones { viewer: Some(tz) };
+    let rel = aiworkspace_core::reldate::RelCtx { base: record.base.as_ref().unwrap_or(&unknown), zones: &zones };
     let start = match dated {
-        true => date.and_then(day_of).map(|day| Start::Date { day, minute: DATE_MINUTE, tz }),
+        true => date.and_then(|d| aiworkspace_core::reldate::resolve_date(d, rel.base)).as_deref().and_then(day_of).map(|day| Start::Date { day, minute: DATE_MINUTE, tz }),
         // a series repeats in its own zone
-        false => v["start"].as_str().and_then(parse_datetime_ms).map(|ms| Start::Time { ms, tz: ext["tz"].as_str().and_then(|z| z.parse().ok()).unwrap_or(tz) }),
+        false => v["start"].as_str().and_then(|s| aiworkspace_core::reldate::resolve_time_ms(s, &rel)).map(|ms| Start::Time { ms, tz: ext["tz"].as_str().and_then(|z| z.parse().ok()).unwrap_or(tz) }),
     };
     let Some(start) = start else { return Vec::new() };
     let own = match start {

@@ -259,6 +259,11 @@ pub struct Planner<'a> {
     pub read_denied: BTreeSet<String>,
     /// Records of standard tables this Commit wrote, with the last operation that did (`standard::check_records`).
     pub standard_records: BTreeMap<(String, String), usize>,
+    /// Record references this Commit wrote, `(table, record, field)` with the last operation that did and whether the
+    /// target must exist (`tree::check_records`).
+    pub record_refs: BTreeMap<(String, String, String), (usize, bool)>,
+    /// Tables whose `base_date` this Commit took away (`standard::check_base_dates`).
+    pub base_dropped: BTreeMap<String, usize>,
     /// Siblings by parent, for naming: kept across a run of `entity.create`s, dropped by any other operation.
     pub sibling_cache: BTreeMap<String, Vec<crate::naming::Sibling>>,
     /// Who added the files this Commit took out of a directory, by object: a rename or move puts them back as theirs.
@@ -307,6 +312,8 @@ impl<'a> Planner<'a> {
             warnings: vec![],
             read_denied: BTreeSet::new(),
             standard_records: BTreeMap::new(),
+            record_refs: BTreeMap::new(),
+            base_dropped: BTreeMap::new(),
             sibling_cache: BTreeMap::new(),
             dir_removed: BTreeMap::new(),
         }
@@ -1267,9 +1274,17 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
         }
         TYPE_TABLE => {
             payload.remove("source_ref");
+            // what points into the table itself follows the copy (树形表格 TODO H1): a parent field, a base date kept in
+            // one of its own records
+            if payload.get("base_date").and_then(|b| b["ref"]["entity_id"].as_str()) == Some(id) {
+                payload["base_date"]["ref"]["entity_id"] = json!(new_id);
+            }
             let fields: Vec<Value> = p.ov.fields(id)?.into_iter().filter(|f| f.alive()).map(|f| {
                 let mut v = f.def.to_value();
                 v["order_key"] = json!(f.order_key);
+                if f.def.ref_table.as_deref() == Some(id) {
+                    v["ref_table"] = json!(new_id);
+                }
                 v
             }).collect();
             payload.insert("fields".into(), Value::Array(fields));
@@ -1301,10 +1316,17 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
     }
     let (_, inverse) = entity_create(p, &create)?;
     if src.type_id == TYPE_TABLE {
+        let own: Vec<String> = p.ov.fields(id)?.into_iter().filter(|f| f.alive() && f.def.ref_table.as_deref() == Some(id)).map(|f| f.field_id).collect();
         let mut records = Vec::new();
         p.ov.scan_records(id, &mut |r| {
             if r.alive() {
-                let mut rec = json!({ "record_id": r.record_id, "values": r.values });
+                let mut values = r.values.clone();
+                for f in &own {
+                    if let Some(v) = values.get_mut(f).filter(|v| v["entity_id"] == json!(id)) {
+                        v["entity_id"] = json!(new_id);
+                    }
+                }
+                let mut rec = json!({ "record_id": r.record_id, "values": values });
                 if !r.meta.is_empty() {
                     rec["meta"] = Value::Object(r.meta.clone());
                 }
@@ -1557,6 +1579,8 @@ pub fn plan_commit<'a>(
     }
     if env.schema_checks {
         crate::standard::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
+        crate::tree::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
+        crate::standard::check_base_dates(&p).map_err(|(e, i)| reject(e, Some(i)))?;
     }
     check_viewport_edges(&p).map_err(|e| reject(e, None))?;
     add_owns_edges(&mut p).map_err(|e| reject(e, None))?;

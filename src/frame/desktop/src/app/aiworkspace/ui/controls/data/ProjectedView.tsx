@@ -10,7 +10,10 @@ import { readLabelLook } from '@controls/label'
 import type { ProjectedNode } from '@controls/projection'
 import type { Json } from '../../../api/types'
 import { AssetBlobImage } from '../../extensions/AssetBlobImage'
+import { peopleOf } from 'buckyos'
 import { formatLabelValue, LabelArt, type LabelLook } from '../../blocks/labelBlock'
+import { Faces, usePeople } from '../../people'
+import type { RelBase } from '../../reldates'
 import { ShapeArt } from '../../blocks/shapeBlock'
 
 const TOKENS: Record<string, string> = {
@@ -34,7 +37,14 @@ export function paint(value: unknown): string | undefined {
 /** The text a projected label shows: its value, formatted. */
 export function labelText(config: Record<string, unknown>): string {
   if (config.text !== undefined && config.value === undefined) return String(config.text ?? '')
-  return formatLabelValue(config.value as Json | undefined, config.format as string | undefined)
+  return formatLabelValue(config.value as Json | undefined, config.format as string | undefined, Date.now(), { base: config.base as RelBase | null | undefined, short: config.short === true })
+}
+
+/** The people of a `person` node as faces (`config: { people, max, size, names }`). */
+function ProjectedPeople({ config }: { config: Record<string, unknown> }) {
+  const people = usePeople()
+  const num = (v: unknown, fallback: number) => (typeof v === 'number' && v > 0 ? v : Number(v) > 0 ? Number(v) : fallback)
+  return <Faces ids={peopleOf(config.people)} people={people} max={num(config.max, 3)} size={num(config.size, 20)} names={config.names === true} />
 }
 
 function ProjectedShape({ config, w, h }: { config: Record<string, unknown>; w: number; h: number }) {
@@ -69,6 +79,7 @@ export const ProjectedView = memo(function ProjectedView({ node, className, styl
   let body: ReactNode = null
   if (node.view === 'label') body = <LabelArt text={labelText(config)} look={lookOf(config)} title={typeof config.tooltip === 'string' ? config.tooltip : undefined} />
   else if (node.view === 'shape') body = <ProjectedShape config={config} w={rect.w} h={rect.h} />
+  else if (node.view === 'person') body = <ProjectedPeople config={config} />
   else if (node.view === 'asset' && typeof config.object_id === 'string') {
     body = <AssetBlobImage objectId={config.object_id} mediaType={typeof config.media_type === 'string' ? config.media_type : 'image/png'} alt={typeof config.alt === 'string' ? config.alt : ''} fit={config.fit === 'contain' ? 'contain' : 'cover'} />
   }

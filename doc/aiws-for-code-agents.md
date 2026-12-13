@@ -44,6 +44,9 @@ In a workspace, the table is the database. An Agent creates a table by committin
 ```bash
 buckyos aiws table field-add "/data/tasks" --name hours --type number --workspace $WS
 buckyos aiws sql 'SELECT "owner", sum("hours") FROM "/data/tasks" GROUP BY 1' --workspace $WS
+buckyos aiws table field-add "/data/tasks" --name parent --type object_ref --record-of . --workspace $WS   # a reference to a record of the same table
+buckyos aiws table tree "/data/tasks" --parent parent --workspace $WS                   # tasks now have subtasks
+buckyos aiws table base-date "/data/tasks" --date 2027-03-24 --name departure --workspace $WS  # dates can be written D-3
 ```
 
 Field type, required, unique and default value are checked by the kernel on every write, whether the write comes from the UI, an Agent, an import or a control. Currency fields carry a currency code, and amounts are exact decimals; to-dos and calendars have the standard tables `buckyos.todo@1` and `buckyos.calendar@1` registered by the kernel, whose business rules (such as a start time no later than the end time) the kernel checks. An Agent does not have to write validation code, and cannot write data that bypasses validation either.

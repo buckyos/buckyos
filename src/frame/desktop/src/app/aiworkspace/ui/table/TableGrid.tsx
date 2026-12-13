@@ -2,12 +2,13 @@ import { useMemo, useEffect, useId, useLayoutEffect, useRef, useState, type Keyb
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { GripHorizontal, GripVertical, Menu, Plus } from 'lucide-react'
 import type { CapturedAnchor } from '../../anchors/registry'
-import type { FieldDef } from '../../api/types'
+import type { FieldDef, QueryRow } from '../../api/types'
 import { useStore, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useCoarse } from '../datamode/hooks'
 import type { PagerSnapshot, TablePager } from '../tablePager'
 import { asFormula } from '../formula'
+import type { RelBase } from '../reldates'
 import { FIELD_TYPE_LABEL, SORTABLE, emptyInput, formatValue } from '../values'
 import { MAX_ROW_HEIGHT, MIN_ROW_HEIGHT, ROW_HEIGHT } from './appearance'
 import { fieldIcon } from './fieldIcons'
@@ -16,6 +17,8 @@ import { trackGridDrag } from './gridDrag'
 import { MAX_WIDTH, MIN_WIDTH, WIDTHS, cellAnchor, writeCell, type Column } from './model'
 import { TableCell } from './TableCell'
 import { anchorOf, ConfirmPop, TableMenu, type AnchorRect, type MenuItem } from './TablePop'
+import { TREE_INDENT, dropDepths, type TreeDrop } from './tree'
+import { TreeEdge, useTreeShift } from './treeShift'
 
 const PHONE_ROW_HEIGHT = 44
 const TRACK_MENU_GAP = 8
@@ -36,6 +39,17 @@ function gripTrack(target: EventTarget | null, axis: Axis) {
 const isDeleteKey = (event: ReactKeyboardEvent) => (event.key === 'Delete' || event.key === 'Backspace') && !event.altKey && !event.ctrlKey && !event.metaKey
 
 export interface CellRef { recordId: string; fieldId: string }
+
+/** The rows are a tree (树形表格 TODO H4, H5): what is folded, and the edits this person may make (absent: not here). */
+export interface GridTree {
+  folded: (row: QueryRow) => boolean
+  onFold: (row: QueryRow) => void
+  onAddChild?: (recordId: string) => void
+  onIndent?: (recordIds: string[]) => void
+  onOutdent?: (recordIds: string[]) => void
+  onMoveTo?: (recordIds: string[], anchor: AnchorRect) => void
+  onDrop?: (recordIds: string[], drop: TreeDrop) => void
+}
 
 // Keep the button in the row's tab order, but paint it outside the grid's scroll clip.
 function positionRowMenu(button: HTMLButtonElement | null) {
@@ -128,6 +142,11 @@ export interface TableGridProps {
   /** Copy as a table: the given records (all of the view when null) and the given fields (all shown when absent). */
   onCopy?: (recordIds: string[] | null, fieldIds?: string[]) => void
   focusRequest?: { recordId: string; fieldId?: string; action: 'edit' | 'focus' | 'rename'; seq: number } | null
+  /** The table's base date as this reader has it; null when it declares none (待办与日历 TODO R4). */
+  base?: RelBase | null
+  tree?: GridTree | null
+  /** The host asks before records are deleted (a tree table says what goes along); `done` when it goes ahead. */
+  onAskDeleteRows?: (recordIds: string[], anchor: AnchorRect, done: () => void) => void
 }
 
 export function TableGrid(props: TableGridProps) {
@@ -146,7 +165,8 @@ export function TableGrid(props: TableGridProps) {
   const [menu, setMenu] = useState<{ track: Track; cell?: CellRef; anchor: AnchorRect; back: HTMLElement | null } | null>(null)
   const [confirm, setConfirm] = useState<{ axis: Axis; ids: string[]; anchor: AnchorRect; back: HTMLElement | null } | null>(null)
   const [preview, setPreview] = useState<(Track & { size: number }) | null>(null)
-  const [drop, setDrop] = useState<(Track & { side: Side }) | null>(null)
+  const [drop, setDrop] = useState<(Track & { side: Side | 'child'; depth?: number }) | null>(null)
+  const tree = props.tree ?? null
   const [destination, setDestination] = useState<{ row: number; col: number } | null>(null)
   const handled = useRef<number | null>(null)
   const inserting = useRef(false)
@@ -182,7 +202,7 @@ export function TableGrid(props: TableGridProps) {
   const frameStyle = {
     maxWidth: gridInset + totalWidth + (props.onInsertColumn ? 20 : 0),
     '--grid-inset': `${gridInset}px`, '--row-grip-inset': `${gripInset}px`,
-    '--row-control-size': `${controlSize}px`, '--track-menu-gap': `${TRACK_MENU_GAP}px`,
+    '--row-control-size': `${controlSize}px`, '--track-menu-gap': `${TRACK_MENU_GAP}px`, '--aiws-tree-origin': `${fieldStart}px`,
   }
   const rowPreview = preview?.axis === 'row' ? preview : null
   const geometry = useMemo(() => ({
@@ -208,6 +228,11 @@ export function TableGrid(props: TableGridProps) {
   const lastIndex = items.at(-1)?.index ?? 0
   useEffect(() => { pager.ensure(lastIndex) }, [pager, lastIndex])
   const loaded = rows.rows
+  // a phone's tree moves left for the deepest row on screen
+  const inView = virtualizer.range
+  let deepest = 0
+  if (tree && phone && inView) for (let i = inView.startIndex; i <= inView.endIndex; i++) deepest = Math.max(deepest, loaded[i]?.tree?.depth ?? 0)
+  const treeShift = useTreeShift(Boolean(tree && phone), deepest, columns[0] ? widthOf(columns[0], 0) : 0)
   const allSelected = Boolean(selection && loaded.length && loaded.every((row) => selection.has(row.record_id)))
   const selectedColumn = picked?.axis === 'column' ? picked.id : null
 
@@ -344,12 +369,15 @@ export function TableGrid(props: TableGridProps) {
     const handle = event.currentTarget
     const extend = extendOf(event)
     const column = target.axis === 'column'
-    const movable = column ? props.columnsEditable : props.onMoveRow && !props.sorted
     const start = column ? event.clientX : event.clientY
+    const treeDrop = !column && tree?.onDrop ? tree.onDrop : null
+    const movable = column ? props.columnsEditable : treeDrop ? true : props.onMoveRow && !props.sorted
     let moved = false
     let position = start
+    let across = event.clientX
     let frame = 0
     let result: { id: string; side: Side } | undefined
+    let landing: TreeDrop | undefined
     const update = () => {
       const box = root.getBoundingClientRect()
       const scale = column ? box.width / root.offsetWidth : box.height / root.offsetHeight
@@ -365,6 +393,25 @@ export function TableGrid(props: TableGridProps) {
       if (!found) return
       const r = found.getBoundingClientRect()
       const id = column ? found.dataset.colTrack! : found.dataset.recordId!
+      if (treeDrop) {
+        // the middle of a row: its last sub-item; its edges: between two rows, at the level the pointer is over
+        const part = (position - r.top) / (r.height || 1)
+        if (part > 0.3 && part < 0.7) {
+          landing = { kind: 'child', id }
+          setDrop((current) => current?.axis === 'row' && current.id === id && current.side === 'child' ? current : { axis: 'row', id, side: 'child' })
+        } else {
+          const side: Side = part <= 0.3 ? 'before' : 'after'
+          const index = Number(found.dataset.rowIndex) - (side === 'before' ? 1 : 0)
+          const { min, max } = dropDepths(loaded[index], loaded[index + 1])
+          const cell = found.querySelector<HTMLElement>('[role="gridcell"]')?.getBoundingClientRect()
+          const over = cell ? Math.floor((across - cell.left) / (TREE_INDENT * (box.width / root.offsetWidth || 1))) + treeShift.shift : min
+          const depth = Math.max(min, Math.min(max, over))
+          landing = { kind: 'between', above: loaded[index]?.record_id ?? null, depth }
+          setDrop((current) => current?.axis === 'row' && current.id === id && current.side === side && current.depth === depth ? current : { axis: 'row', id, side, depth })
+        }
+        if (scrolled) frame = requestAnimationFrame(update)
+        return
+      }
       const side = position < (column ? r.left + r.width / 2 : r.top + r.height / 2) ? 'before' : 'after'
       result = { id, side }
       setDrop((current) => current?.axis === target.axis && current.id === id && current.side === side ? current : { axis: target.axis, id, side })
@@ -372,6 +419,7 @@ export function TableGrid(props: TableGridProps) {
     }
     trackGridDrag(event, (next) => {
       position = column ? next.clientX : next.clientY
+      across = next.clientX
       if (!movable || (!moved && Math.abs(position - start) < 6)) return
       moved = true
       cancelAnimationFrame(frame)
@@ -382,6 +430,7 @@ export function TableGrid(props: TableGridProps) {
       suppressGripClick.current = true
       if (cancelled) return
       if (!moved) { select(target, handle, extend); return }
+      if (treeDrop) { if (landing) treeDrop(rowsFor(target.id), landing); return }
       if (!result || result.id === target.id) return
       if (!column) { moveRow.current?.(target.id, result.id, result.side); return }
       const from = columns.findIndex((c) => c.field.field_id === target.id)
@@ -416,6 +465,10 @@ export function TableGrid(props: TableGridProps) {
     const blocked = axis === 'column' ? columnDeleteBlocked(ids) : null
     if (blocked) { store.notify('info', blocked); return }
     setMenu(null)
+    if (axis === 'row' && props.onAskDeleteRows) {
+      props.onAskDeleteRows(ids, anchorOf(from), () => { setPicked(null); exitRef.current?.focus({ preventScroll: true }) })
+      return
+    }
     setConfirm({ axis, ids, anchor: anchorOf(from), back: from })
   }
   const closeConfirm = () => {
@@ -428,7 +481,19 @@ export function TableGrid(props: TableGridProps) {
     exitRef.current?.focus({ preventScroll: true })
     void Promise.resolve(axis === 'row' ? props.onDeleteRows?.(ids) : props.onDeleteColumns?.(ids)).catch((error) => store.notify('error', String(error)))
   }
+  /** Alt+Shift+→ / ←: indent, outdent (Tab moves between cells here). */
+  const treeKey = (recordId: string, action: 'indent' | 'outdent') => {
+    const ids = rowsFor(recordId)
+    if (action === 'indent') tree?.onIndent?.(ids)
+    else tree?.onOutdent?.(ids)
+  }
   const onDeleteKey = (event: ReactKeyboardEvent<HTMLElement>, axis: Axis) => {
+    if (axis === 'row' && tree?.onIndent && picked?.axis === 'row' && event.altKey && event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) treeKey(picked.id, event.key === 'ArrowRight' ? 'indent' : 'outdent')
+      return
+    }
     if (!isDeleteKey(event) || picked?.axis !== axis) return
     event.preventDefault()
     event.stopPropagation()
@@ -467,12 +532,31 @@ export function TableGrid(props: TableGridProps) {
     return [{ id: 'delete-columns', label: ids.length === 1 ? t('aiworkspace.table.grid.deleteColumn') : t('aiworkspace.table.grid.deleteColumns', { count: ids.length }), danger: true, disabled: columnDeleteBlocked(ids) ?? false, run: () => askDelete('column', ids, menuOrigin()) }]
   }
   const openRecordItem = (id: string): MenuItem => ({ id: 'open-record', label: t('aiworkspace.table.openRecord', { name: rowTitle(id) }), run: () => props.onOpen(id) })
+  /** A tree's row: a sub-item, a level in or out, another place. */
+  const treeItems = (id: string): MenuItem[] => {
+    if (!tree) return []
+    const ids = rowsFor(id)
+    const at = loaded.findIndex((r) => r?.record_id === id)
+    const depth = loaded[at]?.tree?.depth ?? 0
+    // one row: is there a row above it at its level to go under, a level to leave
+    let above = false
+    for (let k = at - 1; k >= 0 && (loaded[k].tree?.depth ?? 0) >= depth; k--) if ((loaded[k].tree?.depth ?? 0) === depth) { above = true; break }
+    const single = ids.length === 1
+    const origin = menu?.anchor
+    return [
+      ...(tree.onAddChild && single ? [{ id: 'tree-add-child', label: t('aiworkspace.table.tree.addChild'), run: () => tree.onAddChild?.(id) }] : []),
+      ...(tree.onIndent ? [{ id: 'tree-indent', label: t('aiworkspace.table.tree.indent'), disabled: single && !above ? t('aiworkspace.table.tree.noIndent') : false as const, run: () => tree.onIndent?.(ids) }] : []),
+      ...(tree.onOutdent ? [{ id: 'tree-outdent', label: t('aiworkspace.table.tree.outdent'), disabled: single && depth === 0 ? t('aiworkspace.table.tree.noOutdent') : false as const, run: () => tree.onOutdent?.(ids) }] : []),
+      ...(tree.onMoveTo ? [{ id: 'tree-move-to', label: t('aiworkspace.table.tree.moveTo'), run: () => tree.onMoveTo?.(ids, origin ?? anchorOf(menuOrigin())) }] : []),
+    ]
+  }
   const rowMenu = (id: string): (MenuItem | 'separator')[] => {
     const ids = rowsFor(id)
     return [
       ...insertItems('row', id),
+      ...treeItems(id),
       ...(ids.length === 1 ? [openRecordItem(id)] : []),
-      ...(props.sorted ? [{ id: 'move-sorted', label: t('aiworkspace.table.grid.sorted'), disabled: t('aiworkspace.table.grid.sorted'), run: () => {} }] : []),
+      ...(props.sorted && !tree ? [{ id: 'move-sorted', label: t('aiworkspace.table.grid.sorted'), disabled: t('aiworkspace.table.grid.sorted'), run: () => {} }] : []),
       ...(props.onCopy ? [{ id: 'copy-rows', label: ids.length === 1 ? t('aiworkspace.table.grid.copyRow') : t('aiworkspace.table.grid.copyRows', { count: ids.length }), run: () => props.onCopy?.(ids) }] : []),
       'separator', ...deleteRowsItem(id),
     ]
@@ -505,6 +589,7 @@ export function TableGrid(props: TableGridProps) {
       ...(clearable ? [{ id: 'clear-cell', label: t('aiworkspace.table.grid.clearCell'), run: () => { void writeCell(store, pager, props.sourceId, field, recordId, emptyInput(field), row.revs[fieldId] ?? 0) } }] : []),
       ...(props.onAnnotate && !commented && !phone ? [{ id: 'comment-cell', label: t('aiworkspace.table.cell.comment'), run: () => props.onAnnotate?.(cellAnchor(props.sourceId, field, row)) }] : []),
       openRecordItem(recordId),
+      'separator', ...treeItems(recordId),
       'separator', ...insertItems('row', recordId), ...insertItems('column', fieldId),
       'separator', ...deleteRowsItem(recordId), ...deleteColumnsItem(fieldId),
     ]
@@ -517,7 +602,8 @@ export function TableGrid(props: TableGridProps) {
   /** Right click (or the menu key) on a header, a grip or a cell: the menu of that column, row or cell. */
   const openContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
-    if (touch || !showHandles || target.closest('input:not([type=checkbox]), textarea, select, [contenteditable="true"], a[href]')) return
+    // a finger held on a tree's row opens its menu (add a sub-item, a level in or out, move); elsewhere touch has the grips
+    if ((touch && !tree) || !showHandles || target.closest('input:not([type=checkbox]), textarea, select, [contenteditable="true"], a[href]')) return
     const cell = target.closest<HTMLElement>('[role="gridcell"]')
     const columnId = target.closest<HTMLElement>('[role="columnheader"]')?.dataset.fieldId ?? target.closest<HTMLElement>('[data-col-track]')?.dataset.colTrack
     const rowId = !cell && target.closest('.aiws-row-tools') ? target.closest<HTMLElement>('[data-record-id]')?.dataset.recordId : undefined
@@ -547,7 +633,7 @@ export function TableGrid(props: TableGridProps) {
     else exitRef.current?.focus({ preventScroll: true })
   }
   return (
-    <div className="aiws-grid-frame" data-pointer={touch ? 'touch' : 'mouse'} data-column-selected={selectedColumn || undefined}
+    <div className="aiws-grid-frame" data-pointer={touch ? 'touch' : 'mouse'} data-column-selected={selectedColumn || undefined} data-tree={tree ? '' : undefined}
       data-heading-rail={showHandles && !selection ? '' : undefined} style={frameStyle} onContextMenu={openContextMenu}
       onPointerDownCapture={() => { suppressGripClick.current = false }}
       onClickCapture={(e) => {
@@ -568,7 +654,8 @@ export function TableGrid(props: TableGridProps) {
         if (cell?.dataset.fieldId) setHoveredField(cell.dataset.fieldId)
       }} onPointerLeave={(e) => { delete e.currentTarget.dataset.near; setHoveredField(null) }}>
       <span className="aiws-grid-help" id={helpId}>{t('aiworkspace.table.grid.keys')}</span>
-      <div ref={scrollRef} className="aiws-table-scroll" style={{ maxHeight: props.maxHeight ?? undefined, scrollPaddingInlineStart: phone && columns[0] ? fieldStart + widthOf(columns[0], 0) : checkWidth }}
+      <div ref={scrollRef} className="aiws-table-scroll" data-tree-shifted={treeShift.shift > 0 ? treeShift.shift : undefined} {...(tree && phone ? treeShift.swipe : {})}
+        style={{ maxHeight: props.maxHeight ?? undefined, scrollPaddingInlineStart: phone && columns[0] ? fieldStart + widthOf(columns[0], 0) : checkWidth, ...treeShift.style }}
         onScroll={({ currentTarget }) => {
           const { scrollLeft, scrollTop } = currentTarget
           if (viewportRef) viewportRef.current = { left: scrollLeft, top: scrollTop }
@@ -576,6 +663,7 @@ export function TableGrid(props: TableGridProps) {
         }}
         data-testid={`aiws-table-scroll-${tableId}`} role="grid" aria-describedby={helpId}
         aria-rowcount={rows.total + (props.showHeader === false ? 0 : 1)} aria-colcount={columns.length} data-phone={phone ? 'true' : undefined}>
+        <TreeEdge levels={treeShift.shift} />
         <div className="aiws-grid-top" style={{ width: totalWidth }}>
           {(showHandles || selection) && (
             <div className="aiws-track-header" style={{ height: railHeight }}>
@@ -622,10 +710,13 @@ export function TableGrid(props: TableGridProps) {
             const focus = active && track?.id === id
             const title = row && props.titleField ? formatValue(props.titleField, row.values[props.titleField.field_id]) || id : id
             return (
-              <div key={item.key} className={`aiws-tr${checked || active ? ' is-selected' : ''}`} role="row" aria-rowindex={item.index + (props.showHeader === false ? 1 : 2)}
+              <div key={item.key} className={`aiws-tr${checked || active ? ' is-selected' : ''}${tree && row?.tree?.context ? ' is-context' : ''}`} role="row" aria-rowindex={item.index + (props.showHeader === false ? 1 : 2)}
                 data-row-index={item.index} data-last-row={item.index === rows.total - 1 || undefined} data-stripe={item.index % 2} data-drop={drop?.axis === 'row' && drop.id === id ? drop.side : undefined}
                 data-testid="aiws-row" data-record-id={id || undefined} data-row-selected={active || undefined} aria-selected={selection ? checked : showHandles ? active : undefined}
-                style={{ transform: `translateY(${item.start - headerHeight}px)`, height: item.size, width: totalWidth }}>
+                data-tree-depth={tree && row?.tree ? row.tree.depth : undefined} aria-level={tree && row?.tree ? row.tree.depth + 1 : undefined} data-context={tree && row?.tree?.context ? 'true' : undefined}
+                // a tap on a row whose start is moved out brings the tree back for it first
+                onClickCapture={row?.tree && row.tree.depth < treeShift.shift ? (event) => { if (treeShift.reveal(row.tree!.depth)) { event.preventDefault(); event.stopPropagation() } } : undefined}
+                style={{ transform: `translateY(${item.start - headerHeight}px)`, height: item.size, width: totalWidth, ...(drop?.axis === 'row' && drop.id === id && drop.depth !== undefined ? { '--aiws-drop-depth': Math.max(0, drop.depth - treeShift.shift) } : {}) }}>
                 {row ? <>
                   {selection && <div className="aiws-td aiws-td-rowhead" style={{ width: headWidth }}>
                     <label className="aiws-row-check-hit"><input type="checkbox" className="aiws-row-check"
@@ -639,7 +730,7 @@ export function TableGrid(props: TableGridProps) {
                   </div>}
                   {columns.map((column, col) => <TableCell key={column.field.field_id} {...props} field={column.field} row={row} rowIndex={item.index} colIndex={col}
                     resizeColumn={!touch && props.columnsEditable ? (event) => resize(event, { axis: 'column', id: column.field.field_id }, widthOf(column, col)) : undefined}
-                    activeColumn={isPicked('column', column.field.field_id)}
+                    activeColumn={isPicked('column', column.field.field_id)} onTreeKey={tree?.onIndent ? treeKey : undefined}
                     width={widthOf(column, col)} sticky={phone && col === 0 && showHandles ? fieldStart : null} onNavigate={navigate} onTab={tab} onExit={exited}
                     annotation={props.annotations.find((mark) => mark.payload.target?.entity_id === props.sourceId && mark.payload.target.selector?.kind === 'table_cell'
                       && mark.payload.target.selector.record_id === id && mark.payload.target.selector.field_id === column.field.field_id)} />)}

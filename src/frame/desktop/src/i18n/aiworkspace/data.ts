@@ -405,6 +405,7 @@ export const en: Record<string, string> = {
 
   // data-source view (ui/sources/DataSourceView.tsx)
   'aiworkspace.data.relations.kind.defDep': 'Built on',
+  'aiworkspace.data.fieldType.person': 'Person',
 }
 
 export const zh: Record<string, string> = {
@@ -792,4 +793,5 @@ export const zh: Record<string, string> = {
   'aiworkspace.data.freshness.model': '含模型判断',
 
   'aiworkspace.data.relations.kind.defDep': '依赖于',
+  'aiworkspace.data.fieldType.person': '人员',
 }

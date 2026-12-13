@@ -65,7 +65,7 @@ fn logical_tables_and_the_authorizer() {
     // params, joins, CTEs and window functions work
     let q = ws.query(&alice(), &json!({ "sql": "WITH x AS (SELECT _id, row_number() OVER (ORDER BY _id) AS k FROM orders) SELECT a._id FROM x a JOIN orders b ON a._id = b._id WHERE a.k <= ?", "params": [3] })).unwrap();
     assert_eq!(ids_of(&q), vec!["o00", "o01", "o02"]);
-    // kernel tables, writes, ATTACH, PRAGMA, recursive CTEs and the raw record table are refused
+    // kernel tables, writes, ATTACH, PRAGMA and the raw record table are refused
     for bad in [
         "SELECT * FROM entities",
         "SELECT * FROM table_records",
@@ -74,7 +74,6 @@ fn logical_tables_and_the_authorizer() {
         "DELETE FROM orders",
         "PRAGMA table_info(entities)",
         "ATTACH DATABASE 'x.db' AS x",
-        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r",
         "SELECT load_extension('x')",
         "SELECT 1; SELECT 2",
     ] {
@@ -82,6 +81,25 @@ fn logical_tables_and_the_authorizer() {
         assert!(matches!(e.code.as_str(), "INVALID_OPERATION" | "NOT_FOUND"), "{bad}: {e}");
     }
     assert_eq!(sql(&ws, &alice(), "SELECT * FROM entities").unwrap_err().sub, Some("SQL_NOT_ALLOWED"));
+    // recursive CTEs run (树形表格 TODO H7) under the same budgets: rows truncate, an endless one that returns nothing
+    // runs out of time; what the recursion reads is authorized like any read
+    let q = sql(&ws, &alice(), "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT sum(n) FROM r").unwrap();
+    assert_eq!(q["rows"][0][0], 15);
+    let q = ws.query(&alice(), &json!({ "sql": "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r", "max_rows": 7 })).unwrap();
+    assert_eq!((q["rows"].as_array().unwrap().len(), q["truncated"].as_bool()), (7, Some(true)));
+    let e = sql(&ws, &alice(), "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT count(*) FROM r").unwrap_err();
+    assert_eq!((e.code.as_str(), e.data.as_ref().map(|d| d["limit"].clone())), ("LIMIT_EXCEEDED", Some(json!("time"))), "{e}");
+    // counting the rows of the query's own CTE reads no column of it; a table the database has is still not one
+    let q = sql(&ws, &alice(), "WITH x AS MATERIALIZED (SELECT _id FROM orders) SELECT count(*) FROM x").unwrap();
+    assert_eq!(q["rows"][0][0], 40);
+    let q = sql(&ws, &alice(), "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT count(*) FROM r").unwrap();
+    assert_eq!(q["rows"][0][0], 5);
+    for bad in ["SELECT count(*) FROM entities", "SELECT count(*) FROM main.entities", "SELECT count(*) FROM Table_Records", "SELECT count(*) FROM sqlite_master",
+                "WITH entities AS (SELECT 1) SELECT count(*) FROM entities"] {
+        assert_eq!(sql(&ws, &alice(), bad).unwrap_err().sub, Some("SQL_NOT_ALLOWED"), "{bad}");
+    }
+    let e = sql(&ws, &alice(), "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r, entities) SELECT n FROM r").unwrap_err();
+    assert_eq!(e.sub, Some("SQL_NOT_ALLOWED"), "{e}");
     assert_eq!(sql(&ws, &alice(), "SELEC 1").unwrap_err().sub, Some("SQL_ERROR"));
     // a table the caller cannot read does not exist
     ws.grant(&alice(), "bob", Some("data"), &["read".into()]).unwrap();

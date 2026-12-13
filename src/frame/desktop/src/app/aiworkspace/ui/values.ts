@@ -1,10 +1,17 @@
 /* Display and input conversion of the value types of design §3.4.2 (table fields and record properties share them). */
 
 import { parseNumber, resolveAmbiguous, resolveMark, splitMoney } from '@table/mod'
+import { isRelative, parseRelativeInput, peopleOf, recordRefId, relativeText } from 'buckyos'
 import type { FieldType, Json, OptionDef, ReferencePurpose } from '../api/types'
 import { aiwsT, aiwsText, localizedLabels } from '../i18n'
+import { relativeShown, type RelBase } from './reldates'
 
-export interface ValueDef { ref_purpose?: ReferencePurpose; target_types?: string[]; type: FieldType; scale?: number; options?: OptionDef[]; required?: boolean; nullable?: boolean; currency?: string }
+export interface ValueDef { ref_purpose?: ReferencePurpose; ref_table?: string; multiple?: boolean; target_types?: string[]; type: FieldType; scale?: number; options?: OptionDef[]; required?: boolean; nullable?: boolean; currency?: string }
+
+/** A principal as a short name: its DID without the method. */
+export function personName(principal: string): string {
+  return principal.replace(/^did:[^:]+:/, '')
+}
 
 /** A stored currency value (`{ amount, currency }`, 表格数据导入 TODO §6.1). */
 export function moneyParts(value: Json | undefined): { amount: string; currency: string } | null {
@@ -36,12 +43,17 @@ export function emptyInput(def: ValueDef): null | typeof UNSET {
   return def.required && def.nullable ? null : UNSET
 }
 
-export const referenceTypeLabels = { image: 'aiworkspace.table.ref.image', canvas: 'aiworkspace.table.ref.canvas' } as const
+export const referenceTypeLabels = { image: 'aiworkspace.table.ref.image', canvas: 'aiworkspace.table.ref.canvas', record: 'aiworkspace.table.ref.record' } as const
 
-export function formatValue(def: ValueDef, value: Json | undefined): string {
+/** `base`: the base date of the value's table as this reader has it — a relative date (`D-3`) then shows with the day
+ * it computes to; without one it shows as written. */
+export function formatValue(def: ValueDef, value: Json | undefined, base?: RelBase | null): string {
   if (value === undefined) return ''
   if (value === null) return aiwsT('aiworkspace.data.value.empty')
+  const relative = relativeShown(def.type, value, base)
+  if (relative !== null) return relative
   switch (def.type) {
+    case 'person': return aiwsText().list(peopleOf(value).map(personName))
     case 'boolean': return value === true ? aiwsT('aiworkspace.common.yes') : aiwsT('aiworkspace.common.no')
     case 'select': return def.options?.find((option) => option.option_id === value)?.label ?? aiwsT('aiworkspace.data.value.unknownOption', { id: String(value) })
     case 'multi_select': {
@@ -55,7 +67,10 @@ export function formatValue(def: ValueDef, value: Json | undefined): string {
       const date = new Date(String(value))
       return Number.isNaN(date.getTime()) ? String(value) : aiwsText().dateTime(date)
     }
-    case 'object_ref': return typeof value === 'object' && value && 'entity_id' in value ? `→ ${String((value as { entity_id: Json }).entity_id)}` : JSON.stringify(value)
+    case 'object_ref': {
+      if (def.ref_purpose === 'record') return recordRefId(value) ?? JSON.stringify(value)
+      return typeof value === 'object' && value && 'entity_id' in value ? `→ ${String((value as { entity_id: Json }).entity_id)}` : JSON.stringify(value)
+    }
     case 'currency': {
       const money = moneyParts(value)
       return money ? formatMoney(money.amount, money.currency) : typeof value === 'string' || typeof value === 'number' ? String(value) : JSON.stringify(value)
@@ -74,6 +89,8 @@ export function formatValue(def: ValueDef, value: Json | undefined): string {
 /** Text the inline editor starts with. */
 export function editText(def: ValueDef, value: Json | undefined): string {
   if (value === undefined || value === null) return ''
+  if ((def.type === 'date' || def.type === 'datetime') && isRelative(value)) return relativeText(value)
+  if (def.type === 'person') return peopleOf(value).join('; ')
   if (def.type === 'datetime') {
     const date = new Date(String(value))
     if (Number.isNaN(date.getTime())) return ''
@@ -112,9 +129,20 @@ export function parseInput(def: ValueDef, text: string): { ok: true; value: Inpu
       const currency = 'code' in mark ? mark.code : resolveAmbiguous(mark.ambiguous, def.currency ?? null, locale)
       return { ok: true, value: { amount: number.digits, currency } }
     }
+    case 'date': {
+      // a day counted from the table's base date, written loosely (`-3`, `D-3`); the kernel refuses it on a table without one
+      const relative = parseRelativeInput('date', text)
+      return { ok: true, value: relative ?? text }
+    }
     case 'datetime': {
+      const relative = parseRelativeInput('datetime', text)
+      if (relative) return { ok: true, value: relative }
       const date = new Date(text)
       return Number.isNaN(date.getTime()) ? { ok: false, error: aiwsT('aiworkspace.data.value.invalidDateTime') } : { ok: true, value: date.toISOString() }
+    }
+    case 'person': {
+      const people = [...new Set(text.split(/[;；,，]/).map((s) => s.trim()).filter(Boolean))]
+      return { ok: true, value: people.length === 0 ? UNSET : def.multiple ? people : people[0] }
     }
     case 'json': {
       try {
@@ -132,7 +160,7 @@ export const FIELD_TYPE_LABEL: Readonly<Record<FieldType, string>> = localizedLa
   text: 'aiworkspace.data.fieldType.text', number: 'aiworkspace.data.fieldType.number', decimal: 'aiworkspace.data.fieldType.decimal',
   date: 'aiworkspace.data.fieldType.date', datetime: 'aiworkspace.data.fieldType.datetime', boolean: 'aiworkspace.data.fieldType.boolean',
   select: 'aiworkspace.data.fieldType.select', multi_select: 'aiworkspace.data.fieldType.multiSelect', object_ref: 'aiworkspace.data.fieldType.objectRef',
-  currency: 'aiworkspace.data.fieldType.currency', json: 'aiworkspace.data.fieldType.json',
+  currency: 'aiworkspace.data.fieldType.currency', json: 'aiworkspace.data.fieldType.json', person: 'aiworkspace.data.fieldType.person',
 })
 
 /** Filter operators per type (design §3.5.3 matrix). */
@@ -148,6 +176,7 @@ export function operatorsFor(type: FieldType): { id: string; label: string; need
     case 'number': case 'decimal': case 'currency': case 'date': case 'datetime': return [...eq, ...order, ...empty]
     case 'boolean': case 'select': case 'object_ref': return [...eq, ...empty]
     case 'multi_select': return [{ id: 'has_any', label: aiwsT('aiworkspace.data.operator.hasAny'), needsValue: true }, { id: 'has_all', label: aiwsT('aiworkspace.data.operator.hasAll'), needsValue: true }, ...empty]
+    case 'person': return [{ id: 'has_any', label: aiwsT('aiworkspace.data.operator.hasAny'), needsValue: true }, { id: 'has_all', label: aiwsT('aiworkspace.data.operator.hasAll'), needsValue: true }, ...empty]
     case 'json': return empty
   }
 }

@@ -923,7 +923,8 @@
         "multi_select",
         "object_ref",
         "currency",
-        "json"
+        "json",
+        "person"
        ]
       },
       "required": {
@@ -958,14 +959,24 @@
       "ref_purpose": {
        "enum": [
         "image",
-        "canvas"
-       ]
+        "canvas",
+        "record"
+       ],
+       "description": "What an object_ref field points at: an image asset, a canvas, or one record of the table `ref_table` names."
+      },
+      "ref_table": {
+       "$ref": "#/$defs/id",
+       "description": "With ref_purpose record: the table whose records the field names (the table itself for the parent field of a tree)."
       },
       "target_types": {
        "type": "array",
        "items": {
         "type": "string"
        }
+      },
+      "multiple": {
+       "type": "boolean",
+       "description": "A person field holding several people (a list of principal ids, at most 64) instead of one."
       },
       "currency": {
        "type": "string",
@@ -1007,6 +1018,32 @@
     "label": {
      "type": "string",
      "minLength": 1
+    },
+    "color": {
+     "type": "string",
+     "pattern": "^(#[0-9a-fA-F]{6}|[a-z][a-z0-9_-]{0,31})$",
+     "description": "`#rrggbb` or a theme colour name (accent, green, amber, red, blue, purple, gray)."
+    },
+    "icon": {
+     "description": "A built-in icon name (circle, half, check, dash, star, flag, clock, pause, question) or an image of the Workspace.",
+     "oneOf": [
+      {
+       "type": "string",
+       "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "entity_id"
+       ],
+       "properties": {
+        "entity_id": {
+         "$ref": "#/$defs/id"
+        }
+       }
+      }
+     ]
     }
    }
   },

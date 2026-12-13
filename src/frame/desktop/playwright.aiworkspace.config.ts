@@ -17,6 +17,8 @@ import { defineConfig, devices } from '@playwright/test'
  *
  * Environment: AIWS_BIN=<path> skips the cargo build and uses that binary;
  * cargo must be on PATH otherwise (e.g. PATH=/tmp/dev-cache-root/cargo/bin:$PATH).
+ * AIWS_E2E_TAG=<name> gives the run its own production build and results folder (`test-results/aiworkspace-<name>`),
+ * so two runs at the same time do not clear each other's.
  */
 
 function freePort(): string {
@@ -34,7 +36,8 @@ process.env.AIWS_E2E_ZONE ??= join(tmpdir(), `aiws-e2e-zone-${process.env.AIWS_E
 const backend = `http://127.0.0.1:${process.env.AIWS_E2E_BACKEND_PORT}`
 const ndmBackend = `http://127.0.0.1:${process.env.AIWS_E2E_NDM_PORT}`
 const preview = `http://127.0.0.1:${process.env.AIWS_E2E_PREVIEW_PORT}`
-const previewDir = 'test-results/aiworkspace-dist'
+const tag = process.env.AIWS_E2E_TAG ? `-${process.env.AIWS_E2E_TAG.replace(/[^\w-]/g, '')}` : ''
+const previewDir = `test-results/aiworkspace-dist${tag}`
 // the Zone host of the specs is `localhost`: a workspace's own origin `aiws-<label>.localhost:<port>` (its page, T4-8)
 // then has it as parent, as `aiws-<id>.<zone>` has the Zone host (Chromium resolves `*.localhost` to loopback)
 const web = `http://localhost:${process.env.AIWS_E2E_WEB_PORT}`
@@ -47,7 +50,7 @@ export default defineConfig({
   testDir: './tests/aiworkspace',
   // app modules the tests import resolve the shared draw.io module through its `@drawio/*` path mapping
   tsconfig: './tsconfig.node.json',
-  outputDir: './test-results/aiworkspace',
+  outputDir: `./test-results/aiworkspace${tag}`,
   fullyParallel: false,
   workers: 1,
   retries: 0,

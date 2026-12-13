@@ -69,6 +69,8 @@ import * as settings from '../../src/i18n/aiworkspace/settings.ts'
 import * as surfaces from '../../src/i18n/aiworkspace/surfaces.ts'
 import * as tablecurrent from '../../src/i18n/aiworkspace/tablecurrent.ts'
 import * as worklog from '../../src/i18n/aiworkspace/worklog.ts'
+import * as people from '../../src/i18n/aiworkspace/people.ts'
+import * as reldate from '../../src/i18n/aiworkspace/reldate.ts'
 
 type Table = Record<string, string>
 interface Part { name: string; prefixes: string[]; en: Table; zh: Table }
@@ -125,6 +127,8 @@ const PARTS: Part[] = [
   { name: 'surfaces', prefixes: ['surfaces'], ...surfaces },
   { name: 'tablecurrent', prefixes: ['tablecurrent'], ...tablecurrent },
   { name: 'worklog', prefixes: ['worklog'], ...worklog },
+  { name: 'people', prefixes: ['people'], ...people },
+  { name: 'reldate', prefixes: ['reldate'], ...reldate },
 ]
 
 /** The languages with a table of their own besides English and Simplified Chinese (src/app/aiworkspace/i18n.ts). */

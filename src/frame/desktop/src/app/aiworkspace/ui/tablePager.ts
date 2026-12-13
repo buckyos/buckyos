@@ -1,7 +1,11 @@
 /* Rows of one table view, loaded page by page through `session.query` (the replica's evaluator, or the view compiled to
  * SQL and run by the service when this tab holds no replica; best_effort consistency for scrolling, design §2.5.4) and
  * kept fresh from the change stream. Rows are loaded in order: page N
- * needs the cursor of page N-1. Only loading is done here; the DOM side is virtualised by the view. */
+ * needs the cursor of page N-1. Only loading is done here; the DOM side is virtualised by the view.
+ *
+ * A tree table read as its tree (树形表格 TODO H4) comes in tree order, each row with its depth; what is under a folded
+ * row is loaded and left out of the rows the view gets. A filter's context rows (ancestors of a match) are rows of the
+ * view that no count includes. */
 
 import { ServiceFailure } from '../api/client'
 import { describeError, type WorkspaceSession } from '../api/session'
@@ -11,11 +15,35 @@ import { Emitter } from '../state/emitter'
 const PAGE = 200
 const MAX_PAGE = 1000
 
-export interface PagerQuery { viewId?: string; rowOrder?: RowOrder; sourceId: string; filter: FilterNode | null; sorts: SortSpec[] | null; orderDependsOnData: boolean }
+export interface PagerQuery {
+  viewId?: string; rowOrder?: RowOrder; sourceId: string; filter: FilterNode | null; sorts: SortSpec[] | null; orderDependsOnData: boolean
+  /** Read a tree table as its tree or flat (a table without a Block; a Block's view says so itself). */
+  tree?: boolean
+  /** The fields a tree is made of (parent, order): a change of one moves rows. */
+  treeFields?: readonly string[]
+  /** A tree view shows the first so many matching records, in tree order, with the path to each. */
+  matchLimit?: number | null
+}
+
+/** What is folded in a tree view: rows from the level `expandDepth` down (1: only the top level shows), but for the
+ * ones this person unfolded; and the ones this person folded. */
+export interface Folding { expandDepth: number | null; folded: ReadonlySet<string>; unfolded: ReadonlySet<string> }
+
+export function isFolded(folding: Folding | null, row: QueryRow): boolean {
+  if (!folding || !row.tree?.has_children) return false
+  if (folding.folded.has(row.record_id)) return true
+  return folding.expandDepth !== null && row.tree.depth >= folding.expandDepth - 1 && !folding.unfolded.has(row.record_id)
+}
 
 export interface PagerSnapshot {
+  /** The rows the view shows, in order (a tree view: without what is under a folded row). */
   rows: readonly QueryRow[]
+  /** How many row places the view has (the loaded ones and what is still to load). */
   total: number
+  /** The records the view's filter keeps (a tree's context rows are not among them). */
+  matched: number
+  /** The rows come as a tree: each carries its depth. */
+  tree: boolean
   done: boolean
   loading: boolean
   /** A query that failed (e.g. VIEW_BROKEN): shown instead of rows, never as an empty table. */
@@ -24,7 +52,10 @@ export interface PagerSnapshot {
 }
 
 export class TablePager {
+  /** Every loaded row, folded or not. */
   private rows: QueryRow[] = []
+  private shown: QueryRow[] = []
+  private folding: Folding | null = null
   private total = 0
   private cursor: string | null = null
   private done = false
@@ -82,7 +113,35 @@ export class TablePager {
   snapshot = (): PagerSnapshot => this.cached
 
   private build(): PagerSnapshot {
-    return { rows: this.rows, total: this.total, done: this.done, loading: this.loading, error: this.error, diagnostics: this.diagnostics }
+    const tree = this.rows[0]?.tree !== undefined
+    if (!tree) {
+      this.shown = this.rows
+      return { rows: this.rows, total: this.total, matched: this.total, tree, done: this.done, loading: this.loading, error: this.error, diagnostics: this.diagnostics }
+    }
+    const shown: QueryRow[] = []
+    let hidden: number | null = null
+    let matches = 0
+    for (const row of this.rows) {
+      const depth = row.tree?.depth ?? 0
+      if (!row.tree?.context) matches += 1
+      if (hidden !== null && depth > hidden) continue
+      hidden = isFolded(this.folding, row) ? depth : null
+      shown.push(row)
+    }
+    this.shown = shown
+    const limit = this.query.matchLimit ?? null
+    const ahead = Math.max(0, (limit === null ? this.total : Math.min(limit, this.total)) - matches)
+    return { rows: shown, total: this.done ? shown.length : shown.length + Math.max(1, ahead), matched: this.total, tree, done: this.done, loading: this.loading, error: this.error, diagnostics: this.diagnostics }
+  }
+
+  /** Every loaded row of the view, whatever is folded. */
+  loaded(): readonly QueryRow[] { return this.rows }
+
+  /** What is folded (null: nothing). The loaded rows stay; the view gets them without what is folded away. */
+  setFolding(folding: Folding | null) {
+    this.folding = folding
+    this.publish()
+    if (!this.loading && !this.disposed) void this.run()
   }
 
   private publish() {
@@ -96,10 +155,24 @@ export class TablePager {
       ...(this.query.filter ? { filter: this.query.filter } : {}),
       ...(this.query.rowOrder ? { row_order: this.query.rowOrder } : {}),
       ...(this.query.sorts ? { sorts: this.query.sorts } : {}),
+      ...(this.query.tree !== undefined ? { tree: this.query.tree } : {}),
       limit,
       ...(cursor ? { cursor } : {}),
       consistency: 'best_effort',
     }
+  }
+
+  /** The rows up to the last match the limit allows; true when the limit ends them here. */
+  private limited(rows: QueryRow[]): boolean {
+    const limit = this.query.matchLimit ?? null
+    if (limit === null || rows[0]?.tree === undefined) return false
+    let matches = 0
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].tree?.context) continue
+      matches += 1
+      if (matches === limit) { rows.length = i + 1; return true }
+    }
+    return false
   }
 
   /** Make sure the row at `index` is loaded (or the end is reached). */
@@ -119,14 +192,16 @@ export class TablePager {
           await this.reload(generation)
           continue
         }
-        if (this.done || this.rows.length >= this.wanted) break
-        const limit = Math.min(MAX_PAGE, Math.max(PAGE, this.wanted - this.rows.length))
+        if (this.done || this.shown.length >= this.wanted) break
+        const limit = Math.min(MAX_PAGE, Math.max(PAGE, this.wanted - this.shown.length))
         const page = await this.session.query(this.params(limit, this.cursor))
         if (generation !== this.generation) return
-        this.rows = [...this.rows, ...page.rows]
+        const rows = [...this.rows, ...page.rows]
+        const cut = this.limited(rows)
+        this.rows = rows
         this.total = page.total
         this.cursor = page.next_cursor ?? null
-        this.done = !page.next_cursor || page.rows.length === 0
+        this.done = cut || !page.next_cursor || page.rows.length === 0
         this.diagnostics = page.diagnostics ?? []
         this.error = null
         this.publish()
@@ -146,7 +221,8 @@ export class TablePager {
 
   /** Load the currently shown range again into a fresh buffer, then swap (no flicker, no empty state). */
   private async reload(generation: number) {
-    const target = Math.max(PAGE, Math.min(this.rows.length, this.wanted))
+    // a tree view: what is folded away was loaded too
+    const target = Math.max(PAGE, this.shown.length < this.rows.length ? this.rows.length : Math.min(this.rows.length, this.wanted))
     const rows: QueryRow[] = []
     let cursor: string | null = null
     let done = false
@@ -156,9 +232,10 @@ export class TablePager {
       const page = await this.session.query(this.params(Math.min(MAX_PAGE, Math.max(PAGE, target - rows.length)), cursor))
       if (generation !== this.generation) return
       rows.push(...page.rows)
+      const cut = this.limited(rows)
       total = page.total
       cursor = page.next_cursor ?? null
-      done = !page.next_cursor || page.rows.length === 0
+      done = cut || !page.next_cursor || page.rows.length === 0
       diagnostics = page.diagnostics ?? []
     }
     this.rows = rows
@@ -208,7 +285,9 @@ export class TablePager {
     const touched = (event.touched ?? []).filter((item) => item.entity_id === this.query.sourceId)
     if (touched.length === 0) return
     const cellsOnly = touched.every((item) => item.selector?.kind === 'table_cell' && item.change === 'value')
-    if (!cellsOnly || this.query.orderDependsOnData || touched.length > 200) { this.refresh(); return }
+    const shape = this.query.treeFields
+    const reshaped = Boolean(shape?.length) && touched.some((item) => shape!.includes(String((item.selector as { field_id?: unknown } | undefined)?.field_id)))
+    if (!cellsOnly || reshaped || this.query.orderDependsOnData || touched.length > 200) { this.refresh(); return }
     // Plain cell edits in a view whose membership and order cannot depend on them: re-read just those records.
     const loaded = new Set(this.rows.map((row) => row.record_id))
     const ids = [...new Set(touched.map((item) => item.selector?.record_id).filter((id): id is string => typeof id === 'string' && loaded.has(id)))]

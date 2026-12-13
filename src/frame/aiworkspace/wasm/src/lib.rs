@@ -50,8 +50,12 @@ pub fn missing_record_fields(fields_json: &str, schema_id: Option<String>, draft
 /// A table view compiled to SQL over the logical table named `table` (a path or an alias, quoted here) — core
 /// `sqlview::compile_view`, the one compiler the service uses too (核心 API 调整 §3.5). For sessions without a replica,
 /// which read a view with `doc.query { sql }`. `fields_json`: the table's live fields as `doc.read` gives them;
-/// `view_json`: `{ filter?, sorts?, fields?, group?, row_order? }`; `projection`: `records` (`_record`, the native
-/// rows) or `display` (`_id` and the display columns). → `{ sql, count_sql, group_sql?, diagnostics }`.
+/// `view_json`: `{ filter?, sorts?, fields?, group?, row_order?, tree?, base? }`; `projection`: `records` (`_record`,
+/// the native rows) or `display` (`_id` and the display columns). → `{ sql, count_sql, group_sql?, diagnostics }`.
+/// `tree` (`{ parent_field, order_field? }`, the table's declaration): compile the tree view — the rows in tree order
+/// with `_depth`, `_has_children`, `_context` after the projection's columns. `base` (`{ date | null, tz?, viewer_tz?
+/// }`, the table's base date as the caller read it): the table holds relative dates; conditions and sorts on dates
+/// follow them.
 #[wasm_bindgen]
 pub fn view_sql(table: &str, fields_json: &str, view_json: &str, projection: &str) -> Result<String, JsError> {
     use aiworkspace_core::model::FieldRow;
@@ -118,6 +122,73 @@ pub fn clone_id(seed: &str, old: &str) -> String {
 pub fn normalize_value(field_def_json: &str, value_json: &str) -> Result<String, JsError> {
     let def = FieldDef::from_value(&parse(field_def_json)?).map_err(fail)?;
     def.normalize(&parse(value_json)?).map(|v| v.to_string()).map_err(fail)
+}
+
+/// [`normalize_value`] for a field of a table with a base date when `relative`: its dates and times also take `D<n>` and
+/// `D<n>T<HH:MM>`.
+#[wasm_bindgen]
+pub fn normalize_value_in(field_def_json: &str, value_json: &str, relative: bool) -> Result<String, JsError> {
+    let def = FieldDef::from_value(&parse(field_def_json)?).map_err(fail)?;
+    def.normalize_in(&parse(value_json)?, relative).map(|v| v.to_string()).map_err(fail)
+}
+
+/// Wall clocks to instants in the browser: the reader's own zone by `Date`, a named zone by `Intl` (a name the browser
+/// does not know is the reader's own zone). Natively (tests) every zone is UTC.
+struct JsZones;
+
+#[cfg(target_arch = "wasm32")]
+impl JsZones {
+    /// What the clocks of `tz` show at `ms`, as if that reading were UTC.
+    fn wall(tz: &str, ms: f64) -> Option<f64> {
+        use js_sys::{Array, Function, Object, Reflect};
+        use wasm_bindgen::JsCast;
+        let get = |o: &JsValue, k: &str| Reflect::get(o, &JsValue::from_str(k)).ok();
+        let ctor: Function = get(&get(&js_sys::global(), "Intl")?, "DateTimeFormat")?.dyn_into().ok()?;
+        let options = Object::new();
+        for (k, v) in [("timeZone", tz), ("hourCycle", "h23"), ("year", "numeric"), ("month", "numeric"), ("day", "numeric"), ("hour", "numeric"), ("minute", "numeric"), ("second", "numeric")] {
+            Reflect::set(&options, &JsValue::from_str(k), &JsValue::from_str(v)).ok()?;
+        }
+        let format = Reflect::construct(&ctor, &Array::of2(&JsValue::from_str("en-US"), &options)).ok()?;
+        let parts: Function = get(&format, "formatToParts")?.dyn_into().ok()?;
+        let parts: Array = parts.call1(&format, &js_sys::Date::new(&JsValue::from_f64(ms))).ok()?.dyn_into().ok()?;
+        let mut n = [0f64; 6];
+        for p in parts.iter() {
+            let (kind, value) = (get(&p, "type")?.as_string()?, get(&p, "value")?.as_string()?);
+            if let Some(i) = ["year", "month", "day", "hour", "minute", "second"].iter().position(|k| *k == kind) {
+                n[i] = value.parse().ok()?;
+            }
+        }
+        Some(js_sys::Date::utc(n[0], n[1] - 1.0).max(f64::MIN) + (n[2] - 1.0) * 86_400_000.0 + n[3] * 3_600_000.0 + n[4] * 60_000.0 + n[5] * 1000.0)
+    }
+}
+
+impl aiworkspace_core::reldate::Zones for JsZones {
+    #[cfg(target_arch = "wasm32")]
+    fn instant_ms(&self, tz: Option<&str>, day: i64, minute: i64) -> i64 {
+        let wall = (day * 86_400_000 + minute * 60_000) as f64;
+        if let Some(tz) = tz {
+            // the zone's offset a day before and a day after bracket any clock change near the wall clock; an offset
+            // that holds at the instant it gives is the answer. Of two (the clocks went back) the first; when neither
+            // holds (the clocks skipped it) the time moves forward by the change — the service's rule (`zones.rs`) and
+            // the websdk's (`aiws_reldate.ts`)
+            let offset = |at: f64| Self::wall(tz, at).map(|w| w - at);
+            if let (Some(before), Some(after)) = (offset(wall - 86_400_000.0), offset(wall + 86_400_000.0)) {
+                let holds = |o: f64| offset(wall - o) == Some(o);
+                return match (holds(before), holds(after)) {
+                    (true, true) => (wall - before).min(wall - after),
+                    (false, true) => wall - after,
+                    _ => wall - before,
+                } as i64;
+            }
+        }
+        let (y, m, d) = aiworkspace_core::value::civil_from_days(day);
+        js_sys::Date::new_with_year_month_day_hr_min(y as u32, m as i32 - 1, d as i32, (minute / 60) as i32, (minute % 60) as i32).get_time() as i64
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn instant_ms(&self, tz: Option<&str>, day: i64, minute: i64) -> i64 {
+        aiworkspace_core::reldate::UtcZones.instant_ms(tz, day, minute)
+    }
 }
 
 /// The rich text schema definition both sides are generated from.
@@ -360,9 +431,12 @@ impl Replica {
         Ok(json!({ "ok": true, "annotations": annotations, "head_seq": self.inner.confirmed_seq }).to_string())
     }
 
-    /// `doc.query` on the working view (embedded tables only; URL tables need the network).
+    /// `doc.query` on the working view (embedded tables only; URL tables need the network). A table view Block of a
+    /// tree table (`view_id`, unless the Block says `tree: false`) and a request with `tree: true` read the tree: the
+    /// rows in tree order, each with `tree: { depth, has_children, context? }`. Relative dates are computed from the
+    /// table's base date as the replica has it, in the browser's zones.
     pub fn query(&self, params_json: &str) -> Result<String, JsError> {
-        use aiworkspace_core::filter::{run_query, QuerySpec};
+        use aiworkspace_core::filter::{run_query_in, QuerySpec};
         use aiworkspace_core::model::ReadCtx;
         let p = parse(params_json)?;
         let m = &self.inner.working;
@@ -382,6 +456,10 @@ impl Replica {
             spec.sorts = cell.payload.get("sorts").and_then(Value::as_array).cloned().unwrap_or_default();
             spec.group = cell.payload.get("group").and_then(|g| g["field_id"].as_str()).map(str::to_string);
             spec.row_order = cell.payload.get("row_order").and_then(Value::as_object).cloned();
+            spec.tree = cell.payload.get("tree") != Some(&Value::Bool(false));
+        }
+        if let Some(t) = p.get("tree").and_then(Value::as_bool) {
+            spec.tree = t;
         }
         if let Some(extra) = p.get("filter").filter(|f| !f.is_null()) {
             spec.filter = Some(match spec.filter.take() {
@@ -401,7 +479,7 @@ impl Replica {
         if aiworkspace_core::types::is_url_table(&source) {
             return Err(fail(WsError::new(aiworkspace_core::Code::DependencyUnavailable, "URL query tables are not available offline")));
         }
-        let mut out = run_query(m, &source, &spec).map_err(fail)?;
+        let mut out = run_query_in(m, &source, &spec, &JsZones).map_err(fail)?;
         out["ok"] = json!(true);
         out["source_id"] = json!(source_id);
         Ok(out.to_string())

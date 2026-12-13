@@ -28,6 +28,7 @@ pub mod users;
 pub mod wish;
 pub mod worklog;
 pub mod workspace;
+pub mod zones;
 
 pub use service::{Service, WsHandle};
 pub use workspace::{Caller, CallerClass, CommitOpts, FailAt, FailPoint, Workspace};

@@ -4,11 +4,15 @@
  * with the grid, the choice is each person's); the footer counts the loaded records. A
  * record opens in its form (a side panel, or the whole phone screen); records are selected by ticking (computer) or
  * a long press (phone) and the bar at the bottom deletes or copies them. Every write keeps the rules of the grid:
- * capability, the read-only reason, undo, the save state. */
+ * capability, the read-only reason, undo, the save state.
+ *
+ * A tree table (树形表格 TODO H4–H6) shows as its tree unless the view says flat: the first column indented behind fold
+ * arrows, what is folded being each person's own; its edits are in `TableTree`. A table with a base date
+ * (待办与日历 TODO R4) shows and edits its dates as days counted from it. */
 
 import { createPortal } from 'react-dom'
-import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ClipboardCopy, Columns3, LayoutGrid, ListChecks, ListFilter, Lock, MoreHorizontal, Plus, Rows3, X } from 'lucide-react'
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease, LayoutGrid, ListChecks, ListFilter, ListTree, Lock, MoreHorizontal, Plus, Rows3, X } from 'lucide-react'
 import { LockScope } from '../blocks/editors'
 import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
@@ -18,7 +22,7 @@ import { tableAppearance, cleanRowHeights } from './appearance'
 import { placeRow, rowOrderOp } from './rowOrder'
 import { insertRecordOp, missingRecordFields } from './insert'
 import { randomId } from '../../api/ids'
-import type { ReadOk } from '../../api/session'
+import { describeError, type ReadOk } from '../../api/session'
 import type { CellPayload, CommitOutcome, EntityEnvelope, RowOrder, FilterNode, Json, KeyedContent, Operation, QueryRow, SortSpec, TableSourceContent } from '../../api/types'
 import type { SubmitOptions } from '../../state/store'
 import type { CapturedAnchor } from '../../anchors/registry'
@@ -27,12 +31,14 @@ import { useAiwsText } from '../../useAiwsText'
 import { consumeIntent, requestIntent, useEditorToolbar, useIntent, type TableIntent } from '../blocks/editorToolbar'
 import type { ToolbarItem } from '../blocks/registry'
 import { annotatedRecords, useRecordFocus } from '../controls/data/focus'
+import { viewKey } from '../controls/data/viewState'
+import { useTableBase } from '../baseDate'
 import { FieldManager } from '../FieldManager'
 import { quickColumnOps, insertColumnId } from '../fieldOps'
 import { copyDeferredWithCommand } from '../canvas/transfer'
 import { COPY_LIMIT, tableClipboard } from '../import/copyTable'
 import { usePhone } from '../shell/shellContext'
-import { TablePager, type PagerQuery } from '../tablePager'
+import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePager'
 import { PhoneEditBar } from './EditBar'
 import { FilterSortPanel } from './FilterPanel'
 import {
@@ -44,7 +50,11 @@ import { TableRecordPanel, type RecordPanelState } from './RecordPanel'
 import { TableCards } from './TableCards'
 import { TableGrid, type CellRef, type TableGridProps } from './TableGrid'
 import { ConfirmPop, TableMenu, TablePop, anchorOf, usePop, type MenuItem } from './TablePop'
+import { BaseDatePanel, treeOffOp, treeOnOps } from './TableSetup'
+import { outcomeReason, useTableTree } from './TableTree'
+import { rowsOutline } from './tree'
 import './table.css'
+import './tree.css'
 
 export type CellRead = ReadOk<KeyedContent<CellPayload>>
 type SourceRead = ReadOk<TableSourceContent>
@@ -76,6 +86,11 @@ interface TablePref extends PersonalColumns {
   layout?: { phone?: TableLayout; desktop?: TableLayout }
   filter?: FilterNode | null
   sorts?: SortSpec[] | null
+  /** `false`: this person lists a tree table flat (a table without a Block). */
+  tree?: boolean
+  /** The rows this person folded, and the ones unfolded against `expand_depth` (a table without a Block). */
+  folded?: string[]
+  unfolded?: string[]
 }
 
 type Panel = 'none' | 'filter' | 'fields'
@@ -105,7 +120,16 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
 
   // ---- rows
   const rowOrder = sourceMode ? pref?.row_order : payload.row_order
-  const savedKey = JSON.stringify([payload.filter ?? null, payload.sorts ?? null, payload.fields ?? null, rowOrder ?? null])
+  // a tree table shows as its tree unless the view says flat (a Block's `tree: false`; without a Block this person's
+  // choice); a grouped view is flat
+  const decl = source.data?.content.payload.tree ?? null
+  const flat = sourceMode ? pref?.tree === false : payload.tree === false
+  const asTree = Boolean(decl) && !flat && !payload.group
+  const treeKey = decl ? `${decl.parent_field}/${decl.order_field ?? ''}` : ''
+  // a Block may show only the first rows of its view (B7-3): a display limit, the data keeps every row
+  const savedLimit = (payload as { row_limit?: unknown }).row_limit
+  const rowLimit = !sourceMode && typeof savedLimit === 'number' ? savedLimit : null
+  const savedKey = JSON.stringify([payload.filter ?? null, payload.sorts ?? null, payload.fields ?? null, rowOrder ?? null, payload.tree ?? null, payload.group ?? null])
   const sessionKey = JSON.stringify(sessionView)
   const { pager, viewportRef } = useMemo(() => {
     const saved = JSON.parse(savedKey) as [FilterNode | null, SortSpec[] | null, unknown, RowOrder | null]
@@ -113,15 +137,46 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
     const query: PagerQuery = {
       viewId: sourceMode ? undefined : cellId, sourceId, rowOrder: sourceMode ? saved[3] ?? undefined : undefined, filter: session.filter, sorts: session.sorts,
       orderDependsOnData: Boolean(saved[0] || (saved[1] && saved[1].length > 0) || session.filter || (session.sorts && session.sorts.length > 0)),
+      ...(sourceMode && treeKey ? { tree: !flat } : {}),
+      // a tree's rows move when a parent or an order key changes; its limit counts the matches, not the path to them
+      ...(asTree ? { treeFields: treeKey.split('/').filter(Boolean), matchLimit: rowLimit } : {}),
     }
     return { pager: new TablePager(store.session, query), viewportRef: { current: { left: 0, top: 0 } } }
-  }, [store, cellId, sourceId, savedKey, sessionKey, sourceMode])
+  }, [store, cellId, sourceId, savedKey, sessionKey, sourceMode, treeKey, flat, asTree, rowLimit])
   const rows = useSyncExternalStore(pager.subscribe, pager.snapshot)
-  // a Block may show only the first rows of its view (B7-3): a display limit, the data keeps every row
-  const savedLimit = (payload as { row_limit?: unknown }).row_limit
-  const rowLimit = !sourceMode && typeof savedLimit === 'number' ? savedLimit : null
-  const limited = rowLimit !== null && rows.total > rowLimit
-  const shown = limited ? { ...rows, rows: rows.rows.slice(0, rowLimit), total: rowLimit, done: rows.done || rows.rows.length >= rowLimit } : rows
+  const limited = rowLimit !== null && rows.matched > rowLimit
+  const shown = limited && !rows.tree ? { ...rows, rows: rows.rows.slice(0, rowLimit), total: rowLimit, done: rows.done || rows.rows.length >= rowLimit } : rows
+
+  // ---- what is folded: each person's own (a Block: `block:<id>/view`; without one: this person's preference of the table)
+  const foldKey = sourceMode ? prefKey : viewKey(cellId)
+  const foldState = useUserState<Json>(foldKey) as { folded?: string[]; unfolded?: string[] } | undefined
+  const savedDepth = (sourceMode ? pref?.config : payload.config)?.expand_depth
+  const expandDepth = typeof savedDepth === 'number' && savedDepth >= 1 ? Math.floor(savedDepth) : null
+  const foldedKey = JSON.stringify([foldState?.folded ?? [], foldState?.unfolded ?? []])
+  const folding = useMemo<Folding | null>(() => {
+    if (!asTree) return null
+    const [folded, unfolded] = JSON.parse(foldedKey) as [string[], string[]]
+    return { expandDepth, folded: new Set(folded), unfolded: new Set(unfolded) }
+  }, [asTree, foldedKey, expandDepth])
+  useLayoutEffect(() => { pager.setFolding(folding) }, [pager, folding])
+  /** Fold or unfold rows for this person; only what differs from the view's own depth is kept. */
+  const setFolded = (changes: readonly { id: string; depth: number; fold: boolean }[]) => {
+    if (changes.length === 0) return
+    const current = (store.userState.get<Json>(foldKey) as Record<string, Json> | undefined) ?? {}
+    const folded = new Set((current.folded as string[] | undefined) ?? [])
+    const unfolded = new Set((current.unfolded as string[] | undefined) ?? [])
+    for (const { id, depth, fold } of changes) {
+      const byDefault = expandDepth !== null && depth >= expandDepth - 1
+      folded.delete(id)
+      unfolded.delete(id)
+      if (fold && !byDefault) folded.add(id)
+      if (!fold && byDefault) unfolded.add(id)
+    }
+    const next: Record<string, Json> = { ...current, folded: [...folded], unfolded: [...unfolded] }
+    if (folded.size === 0) delete next.folded
+    if (unfolded.size === 0) delete next.unfolded
+    store.userState.set(foldKey, Object.keys(next).length > 0 ? next : null)
+  }
   // A schema change (field added, renamed, deleted, migrated) changes what a row means: read again.
   const schemaKey = (source.data?.content.fields ?? []).map((field) => `${field.field_id}:${field.def_rev}`).join(',')
   const lastSchema = useRef<string | null>(null)
@@ -132,7 +187,7 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
 
   return {
     cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
-    rowOrder, pager, viewportRef, rows, rowLimit, limited, shown,
+    rowOrder, pager, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
   }
 }
 
@@ -158,21 +213,30 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   }
   const {
     cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
-    rowOrder, pager, viewportRef, rows, rowLimit, limited, shown,
+    rowOrder, pager, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
   } = data
   const entity = useEntity(sourceId)
+  // the table's base date as this reader has it (null: it declares none); a change of it moves what dates compute to
+  const base = useTableBase(sourceId).base
+  const baseKey = base ? `${base.date ?? ''}/${base.tz ?? ''}` : null
+  const lastBase = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (lastBase.current !== undefined && lastBase.current !== baseKey) pager.refresh()
+    lastBase.current = baseKey
+  }, [baseKey, pager])
   const directReason = useReadOnlyReason()
   const device = phone ? 'phone' : 'desktop'
   const layout: TableLayout = pref?.layout?.[device] ?? (phone ? 'cards' : 'grid')
   const setLayout = (next: TableLayout) => writePref({ layout: { ...(pref?.layout ?? {}), [device]: next } })
 
   // ---- what is open
+  const [root, bindRoot] = useState<HTMLDivElement | null>(null)
   const [panel, setPanel] = useState<Panel>('none')
   const [record, setRecord] = useState<RecordPanelState | null>(null)
   const [selection, setSelection] = useState<Set<string> | null>(null)
   const [phoneCell, setPhoneCell] = useState<CellRef | null>(null)
   const [editBar, setEditBar] = useState<CellRef | null>(null)
-  const pops = usePop<'menu' | 'delete-selected'>()
+  const pops = usePop<'menu' | 'delete-selected' | 'base-date'>()
   // a toolbar button pressed while the Block was only selected names what to open (标准对象的交互改进 §5.2)
   const intentKey = compact ? '' : cellId
   const intent = useIntent(intentKey)
@@ -239,9 +303,15 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
    * order (≤ 20 000), or the selected rows. The clipboard item is written at once (the click's user activation) with its data still being read. */
   const copyRows = (only: ReadonlySet<string> | null, fieldIds?: readonly string[]) => {
     const shown = columns.map((column) => column.field).filter((field) => !fieldIds || fieldIds.includes(field.field_id))
+    // whole rows of a tree view: the text is the indented list of their titles (树形表格 TODO H5); the typed table stays
+    const copied = (picked: QueryRow[]) => {
+      const typed = tableClipboard(shown, picked, base)
+      return asTree && !fieldIds && titleField ? { ...typed, text: rowsOutline(picked, (row) => recordTitle(titleField, row, '')) } : typed
+    }
     const data = only
-      ? Promise.resolve(rows.rows.filter((row) => row && only.has(row.record_id))).then((picked) => ({ ...tableClipboard(shown, picked), count: picked.length, total: picked.length }))
-      : pager.fetchAll(COPY_LIMIT).then(({ rows: all, total }) => ({ ...tableClipboard(shown, all), count: all.length, total }))
+      ? Promise.resolve(rows.rows.filter((row) => row && only.has(row.record_id))).then((picked) => ({ ...copied(picked), count: picked.length, total: picked.length }))
+      // the path to a match is not what was asked for
+      : pager.fetchAll(COPY_LIMIT).then(({ rows: all, total }) => { const picked = all.filter((row) => !row.tree?.context); return { ...copied(picked), count: picked.length, total } })
     // the BuckyOS typed table (HTML) and its TSV, one clipboard item (剪贴板规范 §2.2, §3.1)
     void copyDeferredWithCommand(['text/plain', 'text/html'], data.then((d) => ({ 'text/plain': d.text, 'text/html': d.html })))
       .then((written) => (written.ok ? data : Promise.reject(new Error(t('aiworkspace.data.table.clipboardRefused')))))
@@ -334,14 +404,62 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     } else if (outcome.status === 'conflict') store.versions.bump([`e:${cellId}`])
     return outcome
   }
+  // ---- the record this editor is on (§5.5): the one open in the form, else the row of the current cell
+  const [focusedRecord, setFocusedRecord] = useState<string | null>(null)
+  // the form's record stays current once the form is closed (its previous / next move the table along)
+  const openRecord = record?.kind === 'edit' ? record.recordId : null
+  if (openRecord && openRecord !== focusedRecord) setFocusedRecord(openRecord)
+  const rowOf = (id: string | null | undefined) => (id ? rows.rows.findIndex((row) => row?.record_id === id) : -1)
+  const currentId = [openRecord, phoneCell?.recordId, focusedRecord].find((id) => rowOf(id) >= 0) ?? null
+  const currentIndex = rowOf(currentId)
+  const currentTitle = currentIndex >= 0 ? recordTitle(titleField, rows.rows[currentIndex], '') || null : null
+
+  // ---- the tree (树形表格 TODO H5, H6)
+  const unfold = (ids: readonly string[]) => {
+    const loaded = pager.loaded()
+    setFolded(ids.flatMap((id) => {
+      const row = loaded.find((r) => r.record_id === id)
+      // a row that gets its first sub-item folds by the view's depth like any other
+      return row?.tree && isFolded(folding, { ...row, tree: { ...row.tree, has_children: true } }) ? [{ id, depth: row.tree.depth, fold: false }] : []
+    }))
+  }
+  /** A sub-item with the values that put it under its parent; why it was not added, or null. */
+  const insertChild = async (values: Record<string, Json>, parentId: string): Promise<string | null> => {
+    if (!canAppend || !fields || inserting.current || record?.kind === 'new') return null
+    anchor.current = null
+    unfold([parentId])
+    if (missingRecordFields(store.core, fields, schemaId, values).length) { setRecord({ kind: 'new', preset: values }); return null }
+    inserting.current = true
+    const failed = await insert(unresolved.current?.id ?? randomId('r'), values).then((outcome) => (accepted(outcome) ? null : outcomeReason(outcome)), describeError)
+    inserting.current = false
+    return failed
+  }
+  const tree = useTableTree({
+    pager, cell, sourceId, sourceMode: Boolean(sourceMode), decl, shown: asTree, fields, titleField, rowOrder, sorted,
+    canUpdate, canAppend, canDelete, canEditView, currentId,
+    folded: (row) => isFolded(folding, row),
+    onFold: (row) => setFolded([{ id: row.record_id, depth: row.tree?.depth ?? 0, fold: !isFolded(folding, row) }]),
+    onUnfold: unfold,
+    writeRowOrder: (order) => writePref({ row_order: order }),
+    onInsertChild: insertChild,
+    onStartSelect: (id) => setSelection(new Set([id])),
+    onDeleted: (ids) => {
+      setSelection((current) => (current && ids.some((id) => current.has(id)) ? null : current))
+      setRecord((current) => (current?.kind === 'edit' && ids.includes(current.recordId) ? null : current))
+    },
+  })
   const insertRow = async (anchorId?: string, side: Side = 'after', rowIndex?: number) => {
     const index = rowIndex ?? (anchorId ? rows.rows.findIndex((r) => r.record_id === anchorId) : undefined)
     if (interactiveStatic) { activeBlock({ action: 'insertRow', recordId: anchorId, side, rowIndex: index }); return }
     if (!canAppend || !fields || inserting.current || record?.kind === 'new') return
-    anchor.current = anchorId ? { id: anchorId, side, index } : null
-    if (missingRecordFields(store.core, fields, schemaId).length) { setRecord({ kind: 'new' }); return }
     inserting.current = true
-    try { await insert(unresolved.current?.id ?? randomId('r'), {}) }
+    try {
+      // next to a row of a tree: its sibling, by the table's own order where it has one
+      const beside = anchorId && asTree ? await tree.siblingValues(anchorId, side) : {}
+      anchor.current = anchorId && !(asTree && decl?.order_field) ? { id: anchorId, side, index } : null
+      if (missingRecordFields(store.core, fields, schemaId, beside).length) { setRecord({ kind: 'new', preset: beside }); return }
+      await insert(unresolved.current?.id ?? randomId('r'), beside)
+    }
     catch (e) { store.notify('error', String(e)) }
     finally { inserting.current = false }
   }
@@ -420,11 +538,46 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     // eslint-disable-next-line react-hooks/set-state-in-effect -- deliver the pending canvas click once the editor holds its lock
     if (task && WRITE_INTENTS.has(task.action)) void writeByIntent(task).catch((e) => store.notify('error', String(e)))
   }, [readyIntent, intentKey, pager, store])
+  /** This view lists the tree table flat, or as its tree again. */
+  const setFlat = async (next: boolean) => {
+    if (sourceMode) { writePref({ tree: next ? false : undefined }); return }
+    const expect = { rev: cell.content.key_revs.tree ?? 0 }
+    const outcome = await store.submit({
+      editId: `view:${cellId}:tree`, label: next ? t('aiworkspace.table.tree.showFlat') : t('aiworkspace.table.tree.showTree'),
+      operations: [next ? { op: 'entity.set_keys', entity_id: cellId, keys: [{ key: 'tree', value: false, expect }] } : { op: 'entity.unset_keys', entity_id: cellId, keys: [{ key: 'tree', expect }] }],
+    })
+    if (outcome.status === 'conflict') store.versions.bump([`e:${cellId}`])
+    tree.say(accepted(outcome) ? null : outcomeReason(outcome))
+  }
+  /** The table's records form a tree from now on (a parent field and an order field are added), or no longer. */
+  const declareTree = async (on: boolean) => {
+    if (!source.data || !canStructure) return
+    const made = on ? treeOnOps(source.data, !sourceMode && canEditView ? cell : null, { parent: t('aiworkspace.table.tree.parentField'), order: t('aiworkspace.table.tree.orderField') }) : null
+    const outcome = await store.submit({
+      editId: `schema:${sourceId}:tree`, label: on ? t('aiworkspace.table.tree.turnOn') : t('aiworkspace.table.tree.turnOff'),
+      operations: made ? made.operations : [treeOffOp(source.data)],
+    })
+    if (outcome.status === 'conflict') store.versions.bump([`e:${cellId}`, `e:${sourceId}`])
+    // without a Block the columns are this person's: the two new fields stay out of them
+    if (made && accepted(outcome) && sourceMode) writePref({ hidden: [...new Set([...(pref?.hidden ?? []), ...made.added])] })
+    tree.say(accepted(outcome) ? null : outcomeReason(outcome))
+  }
   // ---- the title row's tools: in the near toolbar on a free canvas, drawn here elsewhere
   const togglePanel = (next: Panel) => setPanel(panel === next ? 'none' : next)
   const filtered = Boolean(sessionView.filter || sessionView.sorts)
   const canFields = canStructure || columnsReason === null
   const filterLabel = filtered ? t('aiworkspace.data.table.filterSortSession') : payload.filter || payload.sorts?.length ? t('aiworkspace.data.table.filterSortSaved') : t('aiworkspace.data.table.filterSort')
+  // what the table is: a tree, a table whose dates count from a base date
+  const setupItems: (MenuItem | 'separator')[] = compact || !source.data ? [] : [
+    'separator',
+    ...(decl && (sourceMode || canEditView) ? [flat
+      ? { id: 'table-tree-show', label: t('aiworkspace.table.tree.showTree'), icon: <ListTree size={14} />, run: () => { void setFlat(false) } }
+      : { id: 'table-tree-flat', label: t('aiworkspace.table.tree.showFlat'), icon: <Rows3 size={14} />, run: () => { void setFlat(true) } }] : []),
+    decl
+      ? { id: 'table-tree-off', label: t('aiworkspace.table.tree.turnOff'), icon: <ListTree size={14} />, disabled: structureReason ?? false, run: () => { void declareTree(false) } }
+      : { id: 'table-tree-on', label: t('aiworkspace.table.tree.turnOn'), icon: <ListTree size={14} />, disabled: structureReason ?? false, run: () => { void declareTree(true) } },
+    { id: 'table-base-date', label: t('aiworkspace.table.base.menu'), icon: <CalendarClock size={14} />, run: () => pops.openAt('base-date', pops.pop?.anchor ?? anchorOf(root)) },
+  ]
   const menuItems: (MenuItem | 'separator')[] = [
     layout === 'grid'
       ? { id: 'table-layout-cards', label: t('aiworkspace.table.layout.showCards'), icon: <LayoutGrid size={14} />, run: () => setLayout('cards') }
@@ -434,6 +587,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     { id: 'table-select', label: t('aiworkspace.table.selection.start'), icon: <ListChecks size={14} />, run: () => setSelection(new Set()) },
     { id: 'table-copy', label: t('aiworkspace.data.table.copyAsTable'), icon: <ClipboardCopy size={14} />, run: () => copyRows(null) },
     ...(canEditView ? [{ id: 'table-rows', label: rowLimit ? t('aiworkspace.datasource.rows.all') : t('aiworkspace.datasource.rows.first', { count: DEFAULT_ROW_LIMIT }), icon: <Rows3 size={14} />, run: () => { void setRowLimit(rowLimit ? null : DEFAULT_ROW_LIMIT) } }] : []),
+    ...setupItems,
   ]
   const tools: ToolbarItem[] | null = compact || !source.data ? null : [
     { kind: 'button', id: 'table-filter', icon: ListFilter, label: filterLabel, active: panel === 'filter' || filtered, run: () => togglePanel('filter') },
@@ -441,28 +595,17 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     ...(canAppend ? [{ kind: 'button' as const, id: 'table-add', icon: Plus, label: t('aiworkspace.data.record.add'), active: record?.kind === 'new', run: () => { void insertRow() } }] : []),
     { kind: 'button', id: 'table-copy', icon: ClipboardCopy, label: t('aiworkspace.data.table.copyAsTable'), run: () => copyRows(null) },
     { kind: 'menu', id: 'table-more', icon: MoreHorizontal, label: t('aiworkspace.table.more'), onPick: (value) => (menuItems.find((item) => item !== 'separator' && item.id === value) as MenuItem | undefined)?.run(),
-      // eslint-disable-next-line react-hooks/refs -- only labels and IDs are read here; commands run on activation
       items: menuItems.flatMap((item) => (item === 'separator' || item.id === 'table-copy' || item.id === 'table-fields' || item.disabled ? [] : [{ value: item.id, label: item.label }])) },
   ]
   const inNearToolbar = useEditorToolbar('table', tools)
 
   const scrollRef = useRef<HTMLDivElement>(null)
-  const [root, bindRoot] = useState<HTMLDivElement | null>(null)
   const host = (root?.closest('.aiws-root') as HTMLElement | null) ?? null
   const annotatedSet = useMemo(() => annotatedRecords(annotations, sourceId), [annotations, sourceId])
   // an open record follows its row (a refused write keeps it; a deleted record closes it once it is gone from the view)
   const editBarRow = editBar ? rows.rows.find((row) => row?.record_id === editBar.recordId) : undefined
   const editBarField = editBar ? fields?.find((field) => field.field_id === editBar.fieldId) : undefined
 
-  // ---- the record this editor is on (§5.5): the one open in the form, else the row of the current cell
-  const [focusedRecord, setFocusedRecord] = useState<string | null>(null)
-  // the form's record stays current once the form is closed (its previous / next move the table along)
-  const openRecord = record?.kind === 'edit' ? record.recordId : null
-  if (openRecord && openRecord !== focusedRecord) setFocusedRecord(openRecord)
-  const rowOf = (id: string | null | undefined) => (id ? rows.rows.findIndex((row) => row?.record_id === id) : -1)
-  const currentId = [openRecord, phoneCell?.recordId, focusedRecord].find((id) => rowOf(id) >= 0) ?? null
-  const currentIndex = rowOf(currentId)
-  const currentTitle = currentIndex >= 0 ? recordTitle(titleField, rows.rows[currentIndex], '') || null : null
   const publishes = size === 'tab' && !compact
   useEffect(() => {
     if (!publishes) return
@@ -503,9 +646,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   }
 
   const chips: { key: string; text: string; kind: 'saved' | 'session'; remove: (() => void) | null }[] = []
-  conditionsOf(payload.filter).forEach((condition, index) => chips.push({ key: `sf${index}`, kind: 'saved', text: condition ? conditionText(fields, condition) : t('aiworkspace.data.table.savedFilter'), remove: canEditView ? () => removeSavedCondition(index) : null }))
+  conditionsOf(payload.filter).forEach((condition, index) => chips.push({ key: `sf${index}`, kind: 'saved', text: condition ? conditionText(fields, condition, base) : t('aiworkspace.data.table.savedFilter'), remove: canEditView ? () => removeSavedCondition(index) : null }))
   for (const [index, sort] of (payload.sorts ?? []).entries()) chips.push({ key: `ss${index}`, kind: 'saved', text: sortText(fields, sort, t), remove: canEditView ? () => { void clearSaved('sorts') } : null })
-  conditionsOf(sessionView.filter).forEach((condition, index) => chips.push({ key: `tf${index}`, kind: 'session', text: condition ? conditionText(fields, condition) : t('aiworkspace.data.table.sessionConditions'),
+  conditionsOf(sessionView.filter).forEach((condition, index) => chips.push({ key: `tf${index}`, kind: 'session', text: condition ? conditionText(fields, condition, base) : t('aiworkspace.data.table.sessionConditions'),
     remove: () => setSessionView({ filter: sessionView.filter && sessionView.filter.op === 'and' ? withoutCondition(sessionView.filter, index) : null, sorts: sessionView.sorts }) }))
   for (const [index, sort] of (sessionView.sorts ?? []).entries()) chips.push({ key: `ts${index}`, kind: 'session', text: sortText(fields, sort, t), remove: () => setSessionView({ filter: sessionView.filter, sorts: null }) })
   const noEditing = !canUpdate && !canAppend
@@ -518,6 +661,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       key={sessionKey}
       fields={fields}
       session={sessionView}
+      base={base}
+      sourceId={sourceId}
       hasSavedFilter={Boolean(payload.filter)}
       hasSavedSorts={Boolean(payload.sorts && payload.sorts.length > 0)}
       canSave={canEditView}
@@ -579,7 +724,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       onPointerDownCapture={(e) => { window.clearTimeout(titleRelease.current); e.currentTarget.dataset.pointer = e.pointerType }}
       onClickCapture={interactiveStatic || awaitingLock ? (e) => {
         const target = e.target as HTMLElement
-        if (target.closest('a[href], .aiws-cell-reference button')) return
+        if (target.closest('a[href], .aiws-cell-reference button, .aiws-tree-fold')) return
         const td = target.closest<HTMLElement>('[role="gridcell"], [role="columnheader"]')
         if (!td?.dataset.fieldId) return
         e.stopPropagation()
@@ -588,6 +733,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         dispatch({ action: td.getAttribute('role') === 'columnheader' ? 'rename' : 'edit', fieldId: td.dataset.fieldId,
           recordId: td.dataset.recordId ?? row?.dataset.recordId, rowIndex: row ? Number(row.dataset.rowIndex) : undefined })
       } : undefined} className="aiws-table" data-testid={`aiws-table-${tableId}`} data-total={rows.total} data-loaded={rows.rows.length} data-compact={compact ? 'true' : 'false'}
+      data-tree={asTree ? 'true' : decl ? 'flat' : undefined} data-matched={rows.matched} onPaste={compact ? undefined : tree.onPaste}
       data-layout={layout} data-size={canvasGrid ? 'canvas' : size} data-phone={phone ? 'true' : undefined} data-selecting={selection ? 'true' : undefined}
       onFocusCapture={publishes ? (event) => { const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId; if (id) setFocusedRecord(id) } : undefined}>
       {flow ? flow.tableHeading && createPortal(heading, flow.tableHeading) : heading}
@@ -617,6 +763,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         <div className="aiws-warning" role="status" data-testid={`aiws-diagnostics-${tableId}`}>
           {diagnostics.map((item, index) => (
             <div key={index}>{(() => {
+              if (item.code === 'TREE_WITH_GROUP') return t('aiworkspace.table.tree.groupedFlat')
               const part = item.key === 'filter' ? t('aiworkspace.data.table.diagnosticFilter') : item.key === 'sorts' ? t('aiworkspace.data.table.diagnosticSorts')
                 : item.key === 'group' ? t('aiworkspace.data.table.diagnosticGroup') : t('aiworkspace.data.table.diagnosticColumns')
               const what = item.code === 'FIELD_DELETED' ? t('aiworkspace.data.table.diagnosticFieldDeleted') : item.code === 'OPTION_DELETED' ? t('aiworkspace.data.table.diagnosticOptionDeleted') : item.code
@@ -625,6 +772,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           ))}
         </div>
       )}
+      {tree.note}
       {panel === 'filter' && !inSheet && filterPanel}
       {panel === 'fields' && !inSheet && fieldManager}
       {panel !== 'none' && inSheet && (
@@ -642,7 +790,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         </div>
       ) : layout === 'cards' ? (
         <TableCards tableId={tableId} fields={fields} columns={columns} titleField={titleField} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
-          selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet} />
+          selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
+          phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu ?? undefined} />
       ) : (
         <TableGrid tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
           editable={canUpdate} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
@@ -670,25 +819,31 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onDeleteRows={canDelete || (staticWrite && caps.includes('delete')) ? deleteRecords : undefined} onDeleteColumns={canChangeFields ? deleteFields : undefined}
           onHideColumns={(!compact || interactiveStatic) && columnsReason === null ? (ids) => saveColumns(entries.map((entry) => (ids.includes(entry.field.field_id) ? { ...entry, shown: false } : entry))) : undefined}
           onSortColumn={compact ? undefined : (fieldId, direction) => setSessionView({ filter: sessionView.filter, sorts: [{ field_id: fieldId, direction }] })}
-          onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)} />
+          onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)}
+          base={base} tree={tree.grid} onAskDeleteRows={!interactiveStatic && tree.askDelete ? tree.askDelete : undefined} />
       )}
       {!compact && !rows.error && !pending && rows.done && rows.total === 0 && <div className="aiws-muted aiws-table-empty" data-testid={`aiws-table-empty-${tableId}`}>{canAppend ? t('aiworkspace.table.emptyAdd') : t('aiworkspace.table.empty')}</div>}
       {selection ? (
         <div className="aiws-table-foot aiws-table-selection" role="toolbar" aria-label={t('aiworkspace.table.selection.label')} data-testid={`aiws-table-selection-${tableId}`}>
           <span data-testid="aiws-table-selection-count">{t('aiworkspace.table.selection.count', { count: selection.size })}</span>
           <span className="aiws-grow" />
+          {tree.indent && <button type="button" className="aiws-table-foot-btn" data-testid="aiws-table-selection-outdent" disabled={selection.size === 0} aria-label={t('aiworkspace.table.tree.outdent')} title={t('aiworkspace.table.tree.outdent')} onClick={() => tree.outdent?.([...selection])}><IndentDecrease size={15} aria-hidden="true" /></button>}
+          {tree.indent && <button type="button" className="aiws-table-foot-btn" data-testid="aiws-table-selection-indent" disabled={selection.size === 0} aria-label={t('aiworkspace.table.tree.indent')} title={t('aiworkspace.table.tree.indent')} onClick={() => tree.indent?.([...selection])}><IndentIncrease size={15} aria-hidden="true" /></button>}
+          {tree.moveTo && <button type="button" className="aiws-table-foot-btn" data-testid="aiws-table-selection-move" disabled={selection.size === 0} onClick={(event) => tree.moveTo?.([...selection], anchorOf(event.currentTarget))}>{t('aiworkspace.table.tree.moveTo')}</button>}
           <button type="button" className="aiws-table-foot-btn" data-testid="aiws-table-selection-copy" disabled={selection.size === 0} onClick={() => copyRows(selection)}><ClipboardCopy size={15} aria-hidden="true" />{t('aiworkspace.data.table.copyAsTable')}</button>
-          {canDelete && <button type="button" className="aiws-table-foot-btn is-danger" data-testid="aiws-table-selection-delete" disabled={selection.size === 0} onClick={(event) => pops.open('delete-selected', event.currentTarget)}>{t('aiworkspace.common.delete')}</button>}
+          {canDelete && <button type="button" className="aiws-table-foot-btn is-danger" data-testid="aiws-table-selection-delete" disabled={selection.size === 0}
+            onClick={(event) => { if (tree.askDelete) tree.askDelete([...selection], anchorOf(event.currentTarget)); else pops.open('delete-selected', event.currentTarget) }}>{t('aiworkspace.common.delete')}</button>}
           <button type="button" className="aiws-table-foot-btn" data-testid="aiws-table-selection-cancel" aria-label={t('aiworkspace.table.selection.cancel')} onClick={() => setSelection(null)}><X size={15} aria-hidden="true" />{t('aiworkspace.table.selection.cancel')}</button>
         </div>
       ) : (!compact || (canvasGrid && interactiveStatic)) && (
         <div className="aiws-table-foot">
           <span className="aiws-grow" />
           <span className="aiws-table-count" data-testid={`aiws-table-count-${tableId}`} data-limited={limited ? 'true' : undefined}>{pending ? '' : limited
-            ? t('aiworkspace.datasource.rows.limited', { count: rowLimit ?? 0, total: rows.total })
-            : rows.rows.length < rows.total
+            ? t('aiworkspace.datasource.rows.limited', { count: rowLimit ?? 0, total: rows.matched })
+            // a tree's rows are not its records: the path to a match is a row, what is folded away is none
+            : !rows.tree && rows.rows.length < rows.total
             ? t('aiworkspace.table.countLoaded', { loaded: rows.rows.length, count: rows.total })
-            : rows.loading ? t('aiworkspace.data.table.countLoading', { count: rows.total }) : t('aiworkspace.data.table.count', { count: rows.total })}</span>
+            : rows.loading ? t('aiworkspace.data.table.countLoading', { count: rows.matched }) : t('aiworkspace.data.table.count', { count: rows.matched })}</span>
         </div>
       )}
       {pops.pop?.kind === 'menu' && <TableMenu anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.more')} items={menuItems} testId={`aiws-table-menu-pop-${tableId}`} />}
@@ -696,13 +851,21 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         <ConfirmPop anchor={pops.pop.anchor} title={t('aiworkspace.table.selection.deleteAsk', { count: selection.size })} detail={t('aiworkspace.table.undoHint')} confirm={t('aiworkspace.common.delete')}
           onConfirm={() => { void deleteSelected() }} onClose={pops.close} />
       )}
+      {pops.pop?.kind === 'base-date' && (
+        <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.base.title')} testId={`aiws-table-base-${tableId}`} width={340}>
+          <BaseDatePanel key={source.data.content.key_revs.base_date ?? 0} source={source.data} base={base} structureReason={structureReason} onClose={pops.close} />
+        </TablePop>
+      )}
+      {tree.overlays}
       {record && (
         <TableRecordPanel host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
-          canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null}
+          canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base}
+          tree={decl ? { decl, onMove: tree.place ? (recordId, parent) => tree.place?.([recordId], { parent }) : undefined } : null}
+          onAskDelete={tree.askDelete ? (recordId, at) => tree.askDelete?.([recordId], at) : undefined}
           onOpen={(recordId) => setRecord({ kind: 'edit', recordId })} onClose={() => setRecord(null)} />
       )}
       {editBar && editBarRow && editBarField && (
-        <PhoneEditBar key={`${editBar.recordId}/${editBar.fieldId}`} host={host} sourceId={sourceId} field={editBarField} row={editBarRow} pager={pager} onClose={() => setEditBar(null)} onAnnotate={onAnnotate} />
+        <PhoneEditBar key={`${editBar.recordId}/${editBar.fieldId}`} host={host} sourceId={sourceId} field={editBarField} row={editBarRow} pager={pager} base={base} onClose={() => setEditBar(null)} onAnnotate={onAnnotate} />
       )}
     </div>
   )

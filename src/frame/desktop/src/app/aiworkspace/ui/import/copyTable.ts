@@ -2,11 +2,15 @@
  * 20 000 — as the BuckyOS typed table: an HTML table carrying the field definitions (`data-buckyos-table`: names,
  * types, scales, currencies, option labels) and each cell's wire value (`data-buckyos-value`: option labels instead of
  * ids), with the tab-separated text spreadsheets read. A reference means nothing outside its workspace (its text is
- * copied as a text field); a formula is the reader's to evaluate (its cell stays empty). Pasting it into a workspace
- * prefills the wizard with exactly those types and options. */
+ * copied as a text field); a formula is the reader's to evaluate (its cell stays empty). A date counted from the
+ * table's base date means nothing without that table either: its value is the day it computes to (none while the base
+ * date is unknown), its text what the table shows. Pasting it into a workspace prefills the wizard with exactly those
+ * types and options. */
 
+import { isRelative, toConcrete } from 'buckyos'
 import { typedTableRepresentations, type TableFieldType, type TypedTableCell, type TypedTableField } from 'buckyos/transfer'
 import type { FieldDef, Json, QueryRow } from '../../api/types'
+import type { RelBase } from '../reldates'
 import { formatValue, moneyParts } from '../values'
 
 export const COPY_LIMIT = 20_000
@@ -14,7 +18,7 @@ export const COPY_LIMIT = 20_000
 const isFormula = (v: Json | undefined) => typeof v === 'object' && v !== null && !Array.isArray(v) && '$formula' in v
 
 function typedField(field: FieldDef): TypedTableField {
-  const type: TableFieldType = field.type === 'object_ref' ? 'text' : field.type
+  const type: TableFieldType = field.type === 'object_ref' || field.type === 'person' ? 'text' : field.type
   return {
     name: field.name, type,
     ...(field.scale !== undefined && (type === 'decimal' || type === 'currency') ? { scale: field.scale } : {}),
@@ -34,13 +38,17 @@ function wireValue(field: FieldDef, value: Json): unknown {
   }
 }
 
-function typedCell(field: FieldDef, value: Json | undefined): TypedTableCell {
+function typedCell(field: FieldDef, value: Json | undefined, base: RelBase | null | undefined): TypedTableCell {
   if (value === undefined || value === null || isFormula(value)) return {}
+  if ((field.type === 'date' || field.type === 'datetime') && isRelative(value)) {
+    const concrete = toConcrete(field.type, value, { base })
+    return { ...(concrete !== null ? { value: concrete } : {}), text: formatValue(field, value, base) }
+  }
   const wire = wireValue(field, value)
   return { ...(wire !== undefined ? { value: wire } : {}), text: formatValue(field, value) }
 }
 
-export function tableClipboard(fields: FieldDef[], rows: QueryRow[]): { text: string; html: string } {
-  const typed = typedTableRepresentations({ fields: fields.map(typedField), rows: rows.map((row) => fields.map((f) => typedCell(f, row.values[f.field_id]))) })
+export function tableClipboard(fields: FieldDef[], rows: QueryRow[], base?: RelBase | null): { text: string; html: string } {
+  const typed = typedTableRepresentations({ fields: fields.map(typedField), rows: rows.map((row) => fields.map((f) => typedCell(f, row.values[f.field_id], base))) })
   return { text: typed['text/plain'], html: typed['text/html'] }
 }

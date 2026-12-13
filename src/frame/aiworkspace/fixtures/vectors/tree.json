@@ -1,0 +1,1074 @@
+{
+  "cases": [
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "a",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "b",
+          "parent": null
+        }
+      ],
+      "matched": null,
+      "name": "a flat table",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "a",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": null
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "a",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": true,
+          "id": "a1",
+          "parent": "a"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": false,
+          "id": "a11",
+          "parent": "a1"
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "a2",
+          "parent": "a"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "b",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "b1",
+          "parent": "b"
+        }
+      ],
+      "matched": null,
+      "name": "children follow their parent",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "a",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "a1",
+          "order": null,
+          "parent": "a"
+        },
+        {
+          "id": "b1",
+          "order": null,
+          "parent": "b"
+        },
+        {
+          "id": "a2",
+          "order": null,
+          "parent": "a"
+        },
+        {
+          "id": "a11",
+          "order": null,
+          "parent": "a1"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "d",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "b",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "b2",
+          "parent": "b"
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "b1",
+          "parent": "b"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "a",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "c",
+          "parent": null
+        }
+      ],
+      "matched": null,
+      "name": "the order field orders siblings, records without one last",
+      "order_field": true,
+      "rows": [
+        {
+          "id": "a",
+          "order": "a2",
+          "parent": null
+        },
+        {
+          "id": "b",
+          "order": "a1",
+          "parent": null
+        },
+        {
+          "id": "c",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "d",
+          "order": "a0",
+          "parent": null
+        },
+        {
+          "id": "b1",
+          "order": null,
+          "parent": "b"
+        },
+        {
+          "id": "b2",
+          "order": "a0",
+          "parent": "b"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "a",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "b",
+          "parent": "a"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "c",
+          "parent": null
+        }
+      ],
+      "matched": null,
+      "name": "a parent that is gone, in another table or empty is a root",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "a",
+          "order": null,
+          "parent": "gone"
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": "a"
+        },
+        {
+          "id": "c",
+          "order": null,
+          "parent": ""
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "s",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "t",
+          "parent": "s"
+        }
+      ],
+      "matched": null,
+      "name": "a self parent is a root",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "s",
+          "order": null,
+          "parent": "s"
+        },
+        {
+          "id": "t",
+          "order": null,
+          "parent": "s"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "b",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": true,
+          "id": "c",
+          "parent": "b"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": true,
+          "id": "d",
+          "parent": "c"
+        },
+        {
+          "context": false,
+          "depth": 3,
+          "has_children": false,
+          "id": "e",
+          "parent": "d"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "z",
+          "parent": null
+        }
+      ],
+      "matched": null,
+      "name": "a cycle is cut at its smallest id",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "d",
+          "order": null,
+          "parent": "c"
+        },
+        {
+          "id": "c",
+          "order": null,
+          "parent": "b"
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": "d"
+        },
+        {
+          "id": "e",
+          "order": null,
+          "parent": "d"
+        },
+        {
+          "id": "z",
+          "order": null,
+          "parent": null
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "x",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": false,
+          "id": "y",
+          "parent": "x"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "p",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": true,
+          "id": "q",
+          "parent": "p"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": false,
+          "id": "tail",
+          "parent": "q"
+        }
+      ],
+      "matched": null,
+      "name": "two cycles and a tail into one",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "y",
+          "order": null,
+          "parent": "x"
+        },
+        {
+          "id": "x",
+          "order": null,
+          "parent": "y"
+        },
+        {
+          "id": "q",
+          "order": null,
+          "parent": "p"
+        },
+        {
+          "id": "p",
+          "order": null,
+          "parent": "q"
+        },
+        {
+          "id": "tail",
+          "order": null,
+          "parent": "q"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "n00",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": true,
+          "id": "n01",
+          "parent": "n00"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": true,
+          "id": "n02",
+          "parent": "n01"
+        },
+        {
+          "context": false,
+          "depth": 3,
+          "has_children": true,
+          "id": "n03",
+          "parent": "n02"
+        },
+        {
+          "context": false,
+          "depth": 4,
+          "has_children": true,
+          "id": "n04",
+          "parent": "n03"
+        },
+        {
+          "context": false,
+          "depth": 5,
+          "has_children": true,
+          "id": "n05",
+          "parent": "n04"
+        },
+        {
+          "context": false,
+          "depth": 6,
+          "has_children": true,
+          "id": "n06",
+          "parent": "n05"
+        },
+        {
+          "context": false,
+          "depth": 7,
+          "has_children": true,
+          "id": "n07",
+          "parent": "n06"
+        },
+        {
+          "context": false,
+          "depth": 8,
+          "has_children": true,
+          "id": "n08",
+          "parent": "n07"
+        },
+        {
+          "context": false,
+          "depth": 9,
+          "has_children": true,
+          "id": "n09",
+          "parent": "n08"
+        },
+        {
+          "context": false,
+          "depth": 10,
+          "has_children": true,
+          "id": "n10",
+          "parent": "n09"
+        },
+        {
+          "context": false,
+          "depth": 11,
+          "has_children": true,
+          "id": "n11",
+          "parent": "n10"
+        },
+        {
+          "context": false,
+          "depth": 12,
+          "has_children": true,
+          "id": "n12",
+          "parent": "n11"
+        },
+        {
+          "context": false,
+          "depth": 13,
+          "has_children": true,
+          "id": "n13",
+          "parent": "n12"
+        },
+        {
+          "context": false,
+          "depth": 14,
+          "has_children": true,
+          "id": "n14",
+          "parent": "n13"
+        },
+        {
+          "context": false,
+          "depth": 15,
+          "has_children": true,
+          "id": "n15",
+          "parent": "n14"
+        },
+        {
+          "context": false,
+          "depth": 16,
+          "has_children": true,
+          "id": "n16",
+          "parent": "n15"
+        },
+        {
+          "context": false,
+          "depth": 17,
+          "has_children": true,
+          "id": "n17",
+          "parent": "n16"
+        },
+        {
+          "context": false,
+          "depth": 18,
+          "has_children": true,
+          "id": "n18",
+          "parent": "n17"
+        },
+        {
+          "context": false,
+          "depth": 19,
+          "has_children": true,
+          "id": "n19",
+          "parent": "n18"
+        },
+        {
+          "context": false,
+          "depth": 20,
+          "has_children": true,
+          "id": "n20",
+          "parent": "n19"
+        },
+        {
+          "context": false,
+          "depth": 21,
+          "has_children": true,
+          "id": "n21",
+          "parent": "n20"
+        },
+        {
+          "context": false,
+          "depth": 22,
+          "has_children": true,
+          "id": "n22",
+          "parent": "n21"
+        },
+        {
+          "context": false,
+          "depth": 23,
+          "has_children": true,
+          "id": "n23",
+          "parent": "n22"
+        },
+        {
+          "context": false,
+          "depth": 24,
+          "has_children": true,
+          "id": "n24",
+          "parent": "n23"
+        },
+        {
+          "context": false,
+          "depth": 25,
+          "has_children": true,
+          "id": "n25",
+          "parent": "n24"
+        },
+        {
+          "context": false,
+          "depth": 26,
+          "has_children": true,
+          "id": "n26",
+          "parent": "n25"
+        },
+        {
+          "context": false,
+          "depth": 27,
+          "has_children": true,
+          "id": "n27",
+          "parent": "n26"
+        },
+        {
+          "context": false,
+          "depth": 28,
+          "has_children": true,
+          "id": "n28",
+          "parent": "n27"
+        },
+        {
+          "context": false,
+          "depth": 29,
+          "has_children": true,
+          "id": "n29",
+          "parent": "n28"
+        },
+        {
+          "context": false,
+          "depth": 30,
+          "has_children": true,
+          "id": "n30",
+          "parent": "n29"
+        },
+        {
+          "context": false,
+          "depth": 31,
+          "has_children": false,
+          "id": "n31",
+          "parent": "n30"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": true,
+          "id": "n32",
+          "parent": null
+        },
+        {
+          "context": false,
+          "depth": 1,
+          "has_children": true,
+          "id": "n33",
+          "parent": "n32"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": true,
+          "id": "n34",
+          "parent": "n33"
+        },
+        {
+          "context": false,
+          "depth": 3,
+          "has_children": true,
+          "id": "n35",
+          "parent": "n34"
+        },
+        {
+          "context": false,
+          "depth": 4,
+          "has_children": true,
+          "id": "n36",
+          "parent": "n35"
+        },
+        {
+          "context": false,
+          "depth": 5,
+          "has_children": true,
+          "id": "n37",
+          "parent": "n36"
+        },
+        {
+          "context": false,
+          "depth": 6,
+          "has_children": true,
+          "id": "n38",
+          "parent": "n37"
+        },
+        {
+          "context": false,
+          "depth": 7,
+          "has_children": false,
+          "id": "n39",
+          "parent": "n38"
+        }
+      ],
+      "matched": null,
+      "name": "the 33rd level starts over",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "n00",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "n01",
+          "order": null,
+          "parent": "n00"
+        },
+        {
+          "id": "n02",
+          "order": null,
+          "parent": "n01"
+        },
+        {
+          "id": "n03",
+          "order": null,
+          "parent": "n02"
+        },
+        {
+          "id": "n04",
+          "order": null,
+          "parent": "n03"
+        },
+        {
+          "id": "n05",
+          "order": null,
+          "parent": "n04"
+        },
+        {
+          "id": "n06",
+          "order": null,
+          "parent": "n05"
+        },
+        {
+          "id": "n07",
+          "order": null,
+          "parent": "n06"
+        },
+        {
+          "id": "n08",
+          "order": null,
+          "parent": "n07"
+        },
+        {
+          "id": "n09",
+          "order": null,
+          "parent": "n08"
+        },
+        {
+          "id": "n10",
+          "order": null,
+          "parent": "n09"
+        },
+        {
+          "id": "n11",
+          "order": null,
+          "parent": "n10"
+        },
+        {
+          "id": "n12",
+          "order": null,
+          "parent": "n11"
+        },
+        {
+          "id": "n13",
+          "order": null,
+          "parent": "n12"
+        },
+        {
+          "id": "n14",
+          "order": null,
+          "parent": "n13"
+        },
+        {
+          "id": "n15",
+          "order": null,
+          "parent": "n14"
+        },
+        {
+          "id": "n16",
+          "order": null,
+          "parent": "n15"
+        },
+        {
+          "id": "n17",
+          "order": null,
+          "parent": "n16"
+        },
+        {
+          "id": "n18",
+          "order": null,
+          "parent": "n17"
+        },
+        {
+          "id": "n19",
+          "order": null,
+          "parent": "n18"
+        },
+        {
+          "id": "n20",
+          "order": null,
+          "parent": "n19"
+        },
+        {
+          "id": "n21",
+          "order": null,
+          "parent": "n20"
+        },
+        {
+          "id": "n22",
+          "order": null,
+          "parent": "n21"
+        },
+        {
+          "id": "n23",
+          "order": null,
+          "parent": "n22"
+        },
+        {
+          "id": "n24",
+          "order": null,
+          "parent": "n23"
+        },
+        {
+          "id": "n25",
+          "order": null,
+          "parent": "n24"
+        },
+        {
+          "id": "n26",
+          "order": null,
+          "parent": "n25"
+        },
+        {
+          "id": "n27",
+          "order": null,
+          "parent": "n26"
+        },
+        {
+          "id": "n28",
+          "order": null,
+          "parent": "n27"
+        },
+        {
+          "id": "n29",
+          "order": null,
+          "parent": "n28"
+        },
+        {
+          "id": "n30",
+          "order": null,
+          "parent": "n29"
+        },
+        {
+          "id": "n31",
+          "order": null,
+          "parent": "n30"
+        },
+        {
+          "id": "n32",
+          "order": null,
+          "parent": "n31"
+        },
+        {
+          "id": "n33",
+          "order": null,
+          "parent": "n32"
+        },
+        {
+          "id": "n34",
+          "order": null,
+          "parent": "n33"
+        },
+        {
+          "id": "n35",
+          "order": null,
+          "parent": "n34"
+        },
+        {
+          "id": "n36",
+          "order": null,
+          "parent": "n35"
+        },
+        {
+          "id": "n37",
+          "order": null,
+          "parent": "n36"
+        },
+        {
+          "id": "n38",
+          "order": null,
+          "parent": "n37"
+        },
+        {
+          "id": "n39",
+          "order": null,
+          "parent": "n38"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": true,
+          "depth": 0,
+          "has_children": true,
+          "id": "a",
+          "parent": null
+        },
+        {
+          "context": true,
+          "depth": 1,
+          "has_children": true,
+          "id": "a1",
+          "parent": "a"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": false,
+          "id": "a11",
+          "parent": "a1"
+        },
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "b",
+          "parent": null
+        }
+      ],
+      "matched": [
+        "a11",
+        "b"
+      ],
+      "name": "a filter keeps the path",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "a",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "a1",
+          "order": null,
+          "parent": "a"
+        },
+        {
+          "id": "a11",
+          "order": null,
+          "parent": "a1"
+        },
+        {
+          "id": "a2",
+          "order": null,
+          "parent": "a"
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "b1",
+          "order": null,
+          "parent": "b"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": false,
+          "depth": 0,
+          "has_children": false,
+          "id": "a",
+          "parent": null
+        }
+      ],
+      "matched": [
+        "a"
+      ],
+      "name": "a filter that matches a parent brings no children",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "a",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "a1",
+          "order": null,
+          "parent": "a"
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": null
+        }
+      ]
+    },
+    {
+      "expect": [],
+      "matched": [],
+      "name": "a filter that matches nothing",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "a",
+          "order": null,
+          "parent": null
+        },
+        {
+          "id": "a1",
+          "order": null,
+          "parent": "a"
+        }
+      ]
+    },
+    {
+      "expect": [
+        {
+          "context": true,
+          "depth": 0,
+          "has_children": true,
+          "id": "b",
+          "parent": null
+        },
+        {
+          "context": true,
+          "depth": 1,
+          "has_children": true,
+          "id": "c",
+          "parent": "b"
+        },
+        {
+          "context": false,
+          "depth": 2,
+          "has_children": false,
+          "id": "leaf",
+          "parent": "c"
+        }
+      ],
+      "matched": [
+        "leaf"
+      ],
+      "name": "matches inside a cycle keep the cut",
+      "order_field": false,
+      "rows": [
+        {
+          "id": "c",
+          "order": null,
+          "parent": "b"
+        },
+        {
+          "id": "b",
+          "order": null,
+          "parent": "c"
+        },
+        {
+          "id": "leaf",
+          "order": null,
+          "parent": "c"
+        }
+      ]
+    }
+  ],
+  "description": "Tree table read rules (树形表格 TODO H3). rows: the records in creation order, each with its parent's id (a parent that is not a row, or empty, is none) and, with order_field, its order key. Siblings go by the order key (records without one last), then by creation order. matched: the rows a filter keeps (null: all). expect: the rows as a tree view shows them. Checked by the kernel (core/tests/tree.rs, which writes this file) and by the websdk (treeOf).",
+  "max_levels": 32
+}

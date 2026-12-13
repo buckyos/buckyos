@@ -6,12 +6,12 @@
  * composite extension can declare of the same mechanisms is composition.json's manifest 4 (`projections`, events from
  * a projection's role, `media`, a slot's `visible`); the board's columns, the time grid and pop-overs stay the host's. */
 
-import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, LIST_TEMPLATE, TODO_CONTROL } from './schedule.ts'
+import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
 import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 1, calendar: 2, map: 3 }
+export const CONTRACT_VERSION = { todo: 2, calendar: 3, map: 3 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -29,31 +29,69 @@ export function todoContract(): Record<string, unknown> {
         mode: { enum: ['list', 'board'], default: 'list', title: 'View' },
         hide_done: { type: 'boolean', default: false, title: 'Hide completed' },
         collapsed: { type: 'array', items: { type: 'string' }, title: 'Folded columns (status options)' },
+        folded: { type: 'array', maxItems: 2000, items: { type: 'string' }, title: 'Folded parent items (record ids): their subtasks are not listed' },
+        mine: { type: 'boolean', default: false, title: 'Only the items assigned to the reader (their parents stay, dimmed)' },
+        status_style: {
+          type: 'object', title: 'How the title of an item in a status is written, by status option id (absent: done is struck, skipped is dimmed, the others plain)',
+          additionalProperties: { enum: ['plain', 'dim', 'strike'] },
+        },
       },
     },
     /** The properties each person keeps as their own (user state `block:<id>/view`); the instance's are the default. */
-    user_state: ['mode', 'hide_done', 'collapsed'],
+    user_state: ['mode', 'hide_done', 'collapsed', 'folded', 'mine'],
     bindings: {
-      items: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.todo@1', required: true, title: 'To-do table', owned: 'created with the control' },
+      items: {
+        accepts: ['buckyos.table-source'], schema_id: 'buckyos.todo@1', required: true, title: 'To-do table', owned: 'created with the control',
+        optional_fields: { parent: 'subtasks: a record reference to the table itself, declared as the table\'s tree { parent_field: "parent", order_field: "order" }', assignee: 'the people an item is assigned to (person, several)' },
+      },
     },
     templates: { list_row: LIST_TEMPLATE, card: CARD_TEMPLATE },
+    /** What `{{item.…}}` reads in the templates. */
+    item: TODO_ITEM_SCOPE,
+    /** How a status looks: `icon` and `color` are the status option's (shared by every reader of the table: the table
+     * editor, the board, the calendar, an Agent), the title's style is this control's `config.status_style`. */
+    status_looks: {
+      icons: STATUS_ICON_SVG, fold: FOLD_SVG,
+      icon: 'a name of icons, or { entity_id } of an image of the Workspace', color: '#rrggbb or accent | green | amber | red | blue | purple | gray',
+      defaults: { todo: { icon: 'circle', title: 'plain' }, doing: { icon: 'half', color: 'accent', title: 'plain' }, done: { icon: 'check', title: 'strike' }, skipped: { icon: 'dash', title: 'dim' }, other: { icon: 'circle', title: 'plain' } },
+      closed: ['done', 'skipped'],
+    },
     layouts: {
-      list: { algorithm: 'list', template: 'list_row', item: { h: 38 }, gap: 2, order: 'order', groups: 'open, then completed (folded)' },
-      board: { algorithm: 'columns', template: 'card', by: 'status', column: { w: 260 }, gap: 8, order: 'order' },
+      list: {
+        algorithm: 'list', template: 'list_row', item: { h: 38 }, gap: 2, order: 'order', indent: 20,
+        tree: 'subtasks under their parent in tree order (the websdk\'s treeOf), each level indented; a folded parent hides its subtree',
+        groups: 'open, then completed (folded): a top-level item moves to completed with its subtree once all of it is closed; a closed subtask stays under its open parent',
+      },
+      board: { algorithm: 'columns', template: 'card', by: 'status', column: { w: 260 }, gap: 8, order: 'order', tree: 'a subtask is a card of its own, in the column of its status, with its parent\'s title' },
     },
     gestures: [
-      { role: 'check', press: 'complete or reopen', writes: 'table.set_values status (done / the first other option), done_at' },
+      { role: 'check', press: 'complete or reopen: an open item becomes done, a closed one (done, skipped) goes back to the first status', long_press: 'choose among all statuses', writes: 'table.set_values status, done_at (the item only: a parent and its subtasks do not follow each other)' },
+      { role: 'status', press: 'choose among all statuses', writes: 'table.set_values status, done_at' },
       { role: 'title', edit: 'title', writes: 'table.set_values title' },
-      { role: 'body', press: 'select; a second press opens the details', drag: 'reorder (list, column) or move to another column', writes: 'table.set_values order (an order key between the neighbours), status' },
+      { role: 'fold', press: 'fold or unfold its subtasks', writes: 'nothing (the person\'s own view: folded)' },
+      { role: 'assignee', press: 'choose the people it is assigned to', writes: 'table.set_values assignee' },
+      {
+        role: 'body', press: 'select; a second press opens the details',
+        drag: 'reorder (list, column) or move to another column; in the list the pointer\'s horizontal place chooses the level, and a drop on the middle of a row makes it that item\'s last subtask',
+        keys: 'Tab / Shift+Tab: indent (the last subtask of the item above) / outdent (the next sibling of its parent)',
+        writes: 'table.set_values order (an order key between the neighbours), status, parent — one Commit',
+      },
     ],
     events: {},
     actions: [
-      { id: 'add', title: 'Add a to-do', writes: 'table.insert_records { title, status, order }' },
+      { id: 'add', title: 'Add a to-do', writes: 'table.insert_records { title, status, order }; pasted text with indented lines becomes items and their subtasks' },
+      { id: 'add_subtask', title: 'Add a subtask', writes: 'table.insert_records { title, status, order, parent }; the first one on a table without subtasks adds the parent field and the tree declaration (needs structure)' },
+      { id: 'indent', title: 'Indent', writes: 'table.set_values parent, order' },
+      { id: 'outdent', title: 'Outdent', writes: 'table.set_values parent, order' },
+      { id: 'move_to', title: 'Move to…', writes: 'table.set_values parent, order (not under itself or its own subtasks)' },
+      { id: 'skip', title: 'Mark not applicable', when: 'the status field has the option skipped', writes: 'table.set_values status: skipped' },
+      { id: 'assign', title: 'Assign', writes: 'table.set_values assignee; the first one on a table without the field adds it (needs structure)' },
+      { id: 'status_settings', title: 'Status settings', needs: ['structure'], writes: 'table.add_option / update_option / delete_option on status (label, index, icon, color); entity.set_props config.status_style' },
       { id: 'add_column', title: 'Add a column', needs: ['structure'], writes: 'table.add_option on status' },
       { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>' },
       { id: 'annotate', title: 'Annotate', anchor: { kind: 'table_record' } },
       { id: 'open_page', title: 'Open as a page', link: '?block=<control>&page=control' },
-      { id: 'delete', title: 'Delete', writes: 'table.delete_records' },
+      { id: 'delete', title: 'Delete', writes: 'table.delete_records: an item with subtasks goes with all of them (the count is shown first); "only this one" moves its subtasks up a level' },
     ],
     agent: TODO_CONTROL.agent,
   }
@@ -82,11 +120,13 @@ export function calendarContract(): Record<string, unknown> {
     user_state: ['view', 'date', 'week_start', 'day_start', 'show_todo', 'hidden'],
     bindings: {
       events: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.calendar@1', required: true, many: true, title: 'Calendars', owned: 'created with the control' },
-      todo: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.todo@1', many: true, title: 'To-do lists whose due dates are shown (read only)' },
+      todo: { accepts: ['buckyos.table-source'], schema_id: 'buckyos.todo@1', many: true, title: 'To-do lists whose due dates are shown (a due date is moved by dragging; everything else is read only)' },
     },
     templates: { bar: BAR_TEMPLATE, block: BLOCK_TEMPLATE, agenda_row: AGENDA_TEMPLATE },
     layouts: {
       month: { algorithm: 'month', template: 'bar', lanes: 'per week, "+N more" beyond the cell', order: 'all-day and long first, then by start' },
+      /** Items placed by a relative value (`D-3`, `D0T09:15`) of a table whose base date is not known. */
+      pending: { algorithm: 'list', template: 'agenda_row', group: 'by base date (its name)', order: 'by day, all-day first, then by the clock as written', where: 'the top of the agenda; a line above the other views opens it' },
       week: { algorithm: 'time_grid', template: 'block', days: 7, all_day_row: 'bar', overlap: 'side by side, widening to the right' },
       day: { algorithm: 'time_grid', template: 'block', days: 1, all_day_row: 'bar' },
       agenda: { algorithm: 'agenda', template: 'agenda_row', group: 'by day' },
@@ -94,13 +134,17 @@ export function calendarContract(): Record<string, unknown> {
     /** What a recurring event's write asks first: this occurrence, this and the following, or all (RFC 5545 semantics). */
     recurrence_scopes: ['one', 'following', 'all'],
     gestures: [
-      { role: 'body', press: 'select; a second press opens the details', drag: 'move (15 minutes, across days; Alt copies)', writes: 'table.set_values start, end (or start_date, end_date) in one Commit; a recurring event asks the scope' },
+      {
+        role: 'body', press: 'select; a second press opens the details', drag: 'move (15 minutes, across days; Alt copies); a due to-do moves to another day',
+        writes: 'table.set_values start, end (or start_date, end_date) in one Commit; a recurring event asks the scope. A to-do: table.set_values due (needs update on the to-do table). A relative value stays relative (D-3 a day later is D-2), a concrete one concrete',
+      },
       { role: 'resize-end', drag: 'change the end', writes: 'table.set_values end' },
       { role: 'background', press: 'create in place', drag: 'create over the dragged time', writes: 'table.insert_records { title, start, end }' },
     ],
     events: {},
     actions: [
       { id: 'skip', title: 'Skip this occurrence', writes: 'table.set_values ext.exdate (or a cancelled override)' },
+      { id: 'set_base_date', title: 'Set the base date', when: 'a bound table has a base date that is not decided', writes: 'where the base date is kept: entity.set_keys base_date on the table (needs structure), table.set_values of the cell a { ref } names, or entity.set_props of the config property it names' },
       { id: 'duplicate', title: 'Duplicate', writes: 'table.insert_records' },
       { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>&occ=<original start>' },
       { id: 'annotate', title: 'Annotate', anchor: { kind: 'table_record' } },

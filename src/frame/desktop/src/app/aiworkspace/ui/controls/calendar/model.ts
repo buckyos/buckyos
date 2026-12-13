@@ -2,11 +2,15 @@
  * the instance's default and each person's own choice and date), the reader's calendar arithmetic (days on the
  * device's calendar, minutes of the day), the colours of the bound calendars and the templates events are projected
  * with (shape + label; Q1). Occurrences come from buckyos-websdk `calendarOccurrences` (one expansion for the control
- * and the Agent commands). */
+ * and the Agent commands). An item written relative to its table's base date (`D-3`, `D0T09:15`; 待办与日历 TODO C1)
+ * is placed where it computes to and carries the day as a tag; while the base date is unknown it is not placed but
+ * listed apart (`Placed.pending`). */
 
 import { AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE } from '@controls/schedule'
-import type { EventOccurrence } from 'buckyos'
+import { personStackWidth } from '@controls/projection'
+import { parseRelDate, parseRelTime, relativeText, type EventOccurrence } from 'buckyos'
 import type { Json } from '../../../api/types'
+import type { StatusScope } from '../../statusLook'
 
 export { AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE }
 
@@ -125,8 +129,54 @@ export interface Placed {
   allDay: boolean
   startMin: number
   endMin: number
-  /** A to-do's due date shown read-only. */
-  todo?: { recordId: string; done: boolean; sourceId: string }
+  /** A to-do shown on its due date. */
+  todo?: PlacedTodo
+  /** Placed by a value counted from its table's base date: the day as written (`D-3`). */
+  rel?: string
+  /** Not placed — its base date is not known: the day and the clock it is written for (all-day: −1), and the base
+   * date it waits for (`RecordSnapshot.baseKey`). */
+  pending?: { n: number; minute: number; base: string }
+}
+
+export interface PlacedTodo {
+  recordId: string
+  sourceId: string
+  status: string
+  statusLabel: string
+  /** Done or not applicable: over. */
+  closed: boolean
+  /** The due date as stored (`2027-03-21`, `D-3`). */
+  due: string
+  assignee: string[]
+  /** A subtask: its parent's title. */
+  parentTitle: string | null
+  look: StatusScope
+}
+
+/** `D<n>` of a relative date or time value (`D-3`, `D0T09:15+09:00`), or undefined. */
+export function relDayTag(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const n = parseRelDate(value)?.n ?? parseRelTime(value)?.n
+  return n === undefined ? undefined : `D${n}`
+}
+
+/** An event that waits for its base date, as the list shows it: where it would sit is unknown. */
+export function placePending(occ: EventOccurrence, calendar: string, color: string, base: string): Placed {
+  const day = parseRelDate(occ.relStart!)?.n ?? parseRelTime(occ.relStart!)?.n ?? 0
+  return { occ, calendar, color, startDay: 0, endDay: 0, allDay: occ.allDay, startMin: 0, endMin: 0, pending: { n: day, minute: occ.allDay ? -1 : parseRelTime(occ.relStart!)?.minute ?? 0, base } }
+}
+
+/** The waiting items in the order they are listed: by day, all-day first, then the clock as written. */
+export function comparePending(a: Placed, b: Placed): number {
+  return a.pending!.n - b.pending!.n || a.pending!.minute - b.pending!.minute || a.occ.id.localeCompare(b.occ.id)
+}
+
+/** When a waiting item is, as written: `D-3`, `D3 – D5`, `D0 09:15 – D0 10:15` (`short`, a list's time column: a
+ * timed one by its start only). */
+export function pendingWhen(p: Placed, short = false): string {
+  const start = relativeText(p.occ.relStart ?? '')
+  const end = p.occ.relEnd && p.occ.relEnd !== p.occ.relStart ? relativeText(p.occ.relEnd) : null
+  return end && (p.allDay || !short) ? `${start} – ${end}` : start
 }
 
 /** Timed events of a day or longer are drawn as bars with the all-day ones (as mainstream calendars do). */
@@ -148,25 +198,50 @@ export const isLong = (p: Placed) => p.allDay || p.endDay > p.startDay
 
 export const CALENDAR_COLORS = ['#2563eb', '#16a34a', '#d97706', '#db2777', '#7c3aed', '#0891b2', '#dc2626', '#4b5563']
 
-/** How an event is painted: tentative ones paler, cancelled ones struck, a selected one outlined. */
-export function eventScope(p: Placed, opts: { selected: boolean; dragging: boolean; text: string; time: string; mode: 'bar' | 'block' | 'agenda'; height?: number; continues?: boolean }) {
+/** Below these widths a bar keeps to the title (no faces, no parent's title) and a list row drops the parent's title. */
+export const BAR_ROOMY = 132
+const ROW_ROOMY = 420
+
+/** How an item is painted: tentative events paler, cancelled ones struck, a selected one outlined. A due to-do is a
+ * pale strip of its list's colour with its status icon (the status's own colour), its title as the status has it
+ * (struck when done, dimmed when not applicable) and the people it is assigned to. `width` / `height`: of the box it
+ * is drawn in (what fits depends on them). */
+export function eventScope(p: Placed, opts: { selected: boolean; dragging: boolean; text: string; time: string; mode: 'bar' | 'block' | 'agenda'; height?: number; width?: number }) {
   const tentative = p.occ.status === 'tentative'
   const cancelled = p.occ.status === 'cancelled'
-  const solid = opts.mode === 'bar' && (p.allDay || p.endDay > p.startDay)
-  const color = p.todo ? (p.todo.done ? 'muted' : p.color) : p.color
+  const todo = p.todo
+  const solid = !todo && opts.mode === 'bar' && (p.allDay || p.endDay > p.startDay)
   const h = opts.height ?? 0
+  const w = opts.width ?? 0
+  const bar = opts.mode === 'bar'
+  // the day tag of a relative item, before the title
+  const rel = p.rel ?? null
+  const relW = rel ? Math.round(rel.length * (opts.mode === 'agenda' ? 6.6 : 6)) + 8 : 0
+  const lead = todo ? 19 : !solid && bar ? 16 : bar ? 5 : 8
+  const faces = todo && todo.assignee.length > 0 && (!bar || w >= BAR_ROOMY) ? todo.assignee : null
+  const whoW = faces ? personStackWidth(faces.length, bar ? 16 : 20, 3) : 0
+  const struck = todo ? todo.look.title_strike : cancelled
+  const quiet = todo ? todo.look.title_color !== 'text' : cancelled
+  // a subtask is named after its parent where there is room
+  const under = todo?.parentTitle && w >= (bar ? BAR_ROOMY : ROW_ROOMY) ? `${todo.parentTitle} › ` : ''
   return {
     item: {
-      color, title: p.occ.title || null, text: opts.text, time: opts.time,
-      fill: solid ? `${color}/${tentative ? '0.45' : '0.88'}` : opts.mode === 'block' ? `${p.color}/${tentative ? '0.10' : '0.16'}` : opts.selected ? `${p.color}/0.16` : 'none',
+      color: p.color, title: p.occ.title ? `${under}${p.occ.title}` : null, text: `${under}${opts.text}`, time: opts.time,
+      fill: todo ? `${todo.closed ? 'muted' : p.color}/0.14`
+        : solid ? `${p.color}/${tentative ? '0.45' : '0.88'}` : opts.mode === 'block' ? `${p.color}/${tentative ? '0.10' : '0.16'}` : opts.selected ? `${p.color}/0.16` : 'none',
       stroke: opts.selected ? p.color : opts.mode === 'block' && tentative ? `${p.color}/0.5` : 'none',
-      ink: solid ? '#ffffff' : 'text', ink2: 'muted',
+      ink: solid ? '#ffffff' : quiet ? 'muted' : 'text', ink2: 'muted',
       opacity: opts.dragging ? 0.4 : cancelled ? 0.55 : 1,
-      dot: !solid && opts.mode === 'bar' ? true : null, pad: !solid && opts.mode === 'bar' ? 16 : 6,
-      cancelled: cancelled || Boolean(p.todo?.done),
+      dot: !solid && bar && !todo ? true : null, pad: lead + (rel ? relW + 4 : 0),
+      cancelled: struck,
       wrap: h > 34, title_h: h > 34 ? Math.max(16, h - 20) : h - 2, show_time: h > 34 ? true : null, time_y: Math.max(18, h - 18),
-      resizable: opts.mode === 'block' && !p.todo ? true : null,
-      row_fill: opts.selected ? 'selected' : 'none', title_ink: cancelled ? 'muted' : 'text',
+      resizable: opts.mode === 'block' && !todo ? true : null,
+      row_fill: opts.selected ? 'selected' : 'none', title_ink: quiet ? 'muted' : 'text',
+      rel, rel_w: relW, rel_x: lead, rel_y: Math.round((h - 16) / 2), rel_ink: solid ? '#ffffff' : p.color, rel_fill: solid ? '#ffffff/0.24' : `${p.color}/0.14`,
+      title_x: (opts.mode === 'agenda' ? 126 : 8) + (rel ? relW + (opts.mode === 'agenda' ? 6 : 4) : 0),
+      title_r: faces ? whoW + (bar ? 6 : 14) : bar ? 4 : 8,
+      todo: todo ? true : null, status_svg: todo?.look.status_svg ?? null, status_image: todo?.look.status_image ?? null, status_color: todo?.look.status_color ?? null,
+      icon_y: Math.round((h - 16) / 2), who_y: Math.round((h - 20) / 2), who_w: whoW, assignee: faces,
     },
   }
 }

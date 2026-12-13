@@ -1,0 +1,25 @@
+/* The date editor of a table with a base date (RelDateEditor) and the base-date panel. */
+.aiws-reldate { display: flex; flex-direction: column; gap: 6px; min-width: 220px; align-items: stretch; }
+.aiws-reldate-modes { display: inline-flex; align-self: flex-start; border: 1px solid var(--cp-border); border-radius: 8px; overflow: hidden; }
+.aiws-reldate-modes button { border: none; background: none; padding: 4px 10px; font-size: 12px; color: var(--cp-muted); cursor: pointer; min-height: 28px; }
+.aiws-reldate-modes button + button { border-left: 1px solid var(--cp-border); }
+.aiws-reldate-modes button.is-on { background: var(--cp-accent-soft); color: var(--cp-text); font-weight: 500; }
+.aiws-reldate-row { display: flex; align-items: center; gap: 6px; }
+.aiws-reldate-days { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 84px; min-width: 0; font-variant-numeric: tabular-nums; color: var(--cp-muted); }
+.aiws-reldate-days input { width: 56px; min-width: 0; flex: 1 1 auto; text-align: center; }
+.aiws-root button.aiws-reldate-ok { flex: 0 0 auto; height: 30px; padding: 0 12px; border: 1px solid var(--cp-border); border-radius: 6px; background: var(--cp-accent); color: var(--cp-accent-contrast, #fff); cursor: pointer; }
+.aiws-root button.aiws-reldate-ok:disabled { opacity: 0.5; cursor: default; }
+.aiws-basedate-form { display: flex; flex-direction: column; gap: 4px; }
+.aiws-reldate-row input[type='time'] { flex: 0 0 auto; width: auto; }
+.aiws-reldate input { height: 30px; border: 1px solid var(--cp-border); border-radius: 6px; padding-inline: 8px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
+.aiws-reldate-step { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 1px solid var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text); cursor: pointer; }
+.aiws-reldate-step:hover:not(:disabled) { background: var(--cp-surface-2); }
+.aiws-reldate-hint { font-size: 12px; color: var(--cp-muted); }
+.aiws-reldate .aiws-link { align-self: flex-start; font-size: 12px; }
+/* in a grid cell the editor floats over the cells under it */
+.aiws-td .aiws-reldate { position: absolute; z-index: 6; left: 0; top: 0; padding: 8px; border: 1px solid var(--cp-border); border-radius: 8px; background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: 0 6px 20px rgb(0 0 0 / 0.14); }
+@media (pointer: coarse) {
+  .aiws-reldate-modes button { min-height: 36px; padding-inline: 12px; }
+  .aiws-reldate-step, .aiws-reldate input { height: 36px; }
+  .aiws-reldate-step { width: 36px; }
+}

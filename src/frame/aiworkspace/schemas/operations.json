@@ -308,7 +308,7 @@
    "types": [
     "buckyos.table-source"
    ],
-   "note": "Label/position; business values unchanged."
+   "note": "Label, position, colour and icon (`label`, `index`, `color`, `icon`; a `null` colour or icon removes it); business values unchanged."
   },
   {
    "op": "table.delete_option",

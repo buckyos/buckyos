@@ -4,12 +4,18 @@
  *
  *   views       day, week, month, agenda; today, back / forward, a small month to jump (T / D / W / M / A, ← →)
  *   showing     the all-day row, spans as bars, overlapping events side by side, "+N more", the current time,
- *               each calendar's colour, the due dates of a bound to-do table (read only)
+ *               each calendar's colour, the due dates of the bound to-do tables (by status: icon, struck or dimmed
+ *               title; who it is assigned to; a subtask after its parent's title)
+ *   relative    an event or a due date counted from its table's base date (待办与日历 TODO C1–C3) sits where it
+ *               computes to, with `D-3` before its title; while the base date is not set it waits in a list — the top
+ *               of the agenda, a line above the other views — where the date can be set
  *   creating    click an empty slot, or drag out a time range / a run of days: type the title in place; "More options"
  *               opens the whole form (repeat, location, reminders, colour)
  *   changing    drag to reschedule (15-minute steps, across days), drag the bottom edge to change the end; the preview
  *               moves while dragging, the drop is one Commit with start and end together, undoable; a repeating
- *               event asks "only this one / this and following / all" first
+ *               event asks "only this one / this and following / all" first. A relative event stays relative. A
+ *               to-do dragged to another day gets that due date (`D-3` → `D-2`); what may not be changed says why
+ *               where it was pressed
  *   touch       hold, then drag; or open the event and edit its time
  *
  * The person's view and date are theirs (`block:<id>/view`, G6); "Set as default" writes the instance config. */
@@ -18,7 +24,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { CalendarCheck2, ChevronLeft, ChevronRight, Ellipsis, Expand, Plus, Table2, Undo2 } from 'lucide-react'
 import { instantiate, type ProjectedNode, type Rect } from '@controls/projection'
 import { layoutAgenda, layoutMonth, layoutTimeGrid, minuteY, monthCell, monthDayAt, type MonthOptions, type TimedPiece } from '@controls/datalayout'
-import { boundIds, calendarOccurrences, canonicalOriginal, eventAddOps, eventDeleteOps, eventEditOps, eventSkipOps, todoItem, viewerTimeZone, type EventChange, type EventTimes, type Json as SdkJson, type RecurrenceScope } from 'buckyos'
+import {
+  boundIds, calendarOccurrences, canonicalOriginal, eventAddOps, eventDeleteOps, eventEditOps, eventIsRelative, eventMoveTimes, eventSkipOps, isRelative, parseRelDate, pendingEvents,
+  resolveRelDate, resolveRelTimeMs, setValuesOps, shiftDateValue, todoDueDate, todoItem, viewerTimeZone,
+  type EventChange, type EventTimes, type Json as SdkJson, type RecurrenceScope,
+} from 'buckyos'
 import type { Json, Operation } from '../../../api/types'
 import { useReadOnlyReason, useStore, useEntity, useWorkspaceUi } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
@@ -38,12 +48,16 @@ import { bindControl } from '../data/binding'
 import { dataColors } from '../data/colors'
 import { bindDialogs } from '../data/dialogBus'
 import { controlInputProps, type ControlBodyProps } from '../registry'
+import { baseName } from '../../reldates'
+import { statusScope, useOptionImages } from '../../statusLook'
 import { EventDetail } from './EventDetail'
 import { draftOf, draftTimes, EventForm, hhmm, locale, MiniMonth, QuickCreate, ScopeAsk, type EventDraft } from './EventForm'
 import {
-  AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CAL_VIEW_KEYS, CAL_VIEWS, calendarDefaults, dateOfDay, dayOfDate, DAY_MS, eventScope, isLong, localDayOf,
-  localInstant, localMidnight, minuteOf, place, rangeOf, stepAnchor, TODO_BINDING, EVENTS_BINDING, weekdayOf, type CalendarView, type CalView, type Placed,
+  AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CAL_VIEW_KEYS, CAL_VIEWS, calendarDefaults, comparePending, dateOfDay, dayOfDate, DAY_MS, eventScope, isLong, localDayOf,
+  localMidnight, minuteOf, place, placePending, rangeOf, relDayTag, stepAnchor, TODO_BINDING, EVENTS_BINDING, weekdayOf, type CalendarView, type CalView, type Placed, type PlacedTodo,
 } from './model'
+import { PendingList, type WaitGroup } from './PendingList'
+import './calendar.css'
 
 const SNAP = 15
 const BAR_H = 20
@@ -64,6 +78,8 @@ type Popover =
   | { kind: 'scope'; verb: 'edit' | 'delete'; p: Placed; change: EventChange | null; anchor: AnchorRect }
   | { kind: 'more'; day: number; anchor: AnchorRect }
   | { kind: 'jump'; anchor: AnchorRect }
+  /** What waits for a base date; `setting`: the group whose date form is open. */
+  | { kind: 'waiting'; setting: string | null; anchor: AnchorRect }
 
 const snap = (min: number, step = SNAP) => Math.round(min / step) * step
 let edits = 0
@@ -109,36 +125,83 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   const mainCalendar = calendars[0]
   const canCreate = Boolean(mainCalendar) && !readOnlyNow && mode !== 'presentation_edit' && (capsOf(mainCalendar.sourceId).includes('append') || capsOf(mainCalendar.sourceId).includes('update'))
 
-  // ---- what is shown
-  const placed = useMemo(() => {
+  // ---- what is shown: `placed` on its days, `waiting` what cannot be placed while its base date is not set (C1)
+  const statusOptions = useMemo(() => todos.flatMap((list) => snapshots.get(list.sourceId)?.fields.find((f) => f.name === 'status')?.options ?? []), [todos, snapshots])
+  const optionImages = useOptionImages(statusOptions)
+  const { placed, waiting } = useMemo(() => {
     const window = { fromMs: localMidnight(range.first), toMs: localMidnight(range.last + 1) }
-    const out: Placed[] = []
+    const placed: Placed[] = []
+    const waiting: Placed[] = []
     const hidden = new Set(view.hidden ?? [])
     for (const c of calendars) {
       if (hidden.has(c.binding)) continue
-      const rows = snapshots.get(c.sourceId)?.rows ?? []
-      for (const occ of calendarOccurrences(rows as never, window, { viewerTz })) {
-        const own = typeof occ.ext.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(occ.ext.color) ? occ.ext.color : c.color
-        out.push(place(occ, c.binding, own))
+      const snap = snapshots.get(c.sourceId)
+      const rows = (snap?.rows ?? []) as never[]
+      const base = snap?.base ?? null
+      const colorOf = (ext: Record<string, unknown>) => (typeof ext.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(ext.color) ? ext.color : c.color)
+      for (const occ of calendarOccurrences(rows, window, { viewerTz, base })) placed.push({ ...place(occ, c.binding, colorOf(occ.ext)), rel: relDayTag(occ.relStart) })
+      if (!base) continue
+      for (const e of pendingEvents(rows, base)) {
+        const ext = (e.row.values.ext && typeof e.row.values.ext === 'object' && !Array.isArray(e.row.values.ext) ? e.row.values.ext : {}) as Record<string, SdkJson>
+        const occ = { id: e.row.record_id, row: e.row, title: e.title, allDay: e.allDay, status: e.status, ext, recurring: false, override: false, agentWritten: false, relStart: e.relStart, relEnd: e.relEnd }
+        waiting.push(placePending(occ, c.binding, colorOf(ext), snap?.baseKey ?? c.sourceId))
       }
     }
     for (const list of view.show_todo ? todos : []) {
       if (hidden.has(list.binding)) continue
-      for (const row of snapshots.get(list.sourceId)?.rows ?? []) {
+      const snap = snapshots.get(list.sourceId)
+      const rows = snap?.rows ?? []
+      const reader = { base: snap?.base ?? null, viewerTz }
+      const options = snap?.fields.find((f) => f.name === 'status')?.options
+      const titles = new Map(rows.map((r) => [r.record_id, typeof r.values.title === 'string' ? r.values.title : '']))
+      for (const row of rows) {
         const item = todoItem(row as never)
         if (!item.due) continue
-        const day = dayOfDate(item.due)
+        const option = options?.find((o) => o.option_id === item.status)
+        const todo: PlacedTodo = {
+          recordId: item.record_id, sourceId: list.sourceId, status: item.status, closed: item.closed, due: item.due, assignee: item.assignee,
+          statusLabel: option?.label ?? (item.done ? t('aiworkspace.todo.status.done') : item.status === 'todo' ? t('aiworkspace.todo.status.todo') : item.status),
+          parentTitle: item.parent ? titles.get(item.parent) || null : null, look: statusScope(item.status, option, undefined, optionImages),
+        }
+        const occ = { id: `todo:${item.record_id}@${list.sourceId}`, row: row as never, title: item.title, allDay: true, status: null, ext: {}, recurring: false, override: false, agentWritten: false }
+        const shown = { calendar: list.binding, color: list.color, allDay: true, startMin: 0, endMin: 1440, todo }
+        const date = todoDueDate(item, reader)
+        if (date === null) {
+          const n = parseRelDate(item.due)?.n
+          if (n !== undefined && reader.base) waiting.push({ ...shown, occ: { ...occ, relStart: item.due }, startDay: 0, endDay: 0, pending: { n, minute: -1, base: snap?.baseKey ?? list.sourceId } })
+          continue
+        }
+        const day = dayOfDate(date)
         if (day < range.first || day > range.last) continue
-        out.push({
-          occ: { id: `todo:${item.record_id}@${list.sourceId}`, row: row as never, title: item.title, allDay: true, startDate: item.due, endDate: item.due, status: null, ext: {}, recurring: false, override: false, agentWritten: false },
-          calendar: list.binding, color: list.color, startDay: day, endDay: day, allDay: true, startMin: 0, endMin: 1440, todo: { recordId: item.record_id, done: item.done, sourceId: list.sourceId },
-        })
+        placed.push({ ...shown, occ: { ...occ, startDate: date, endDate: date }, startDay: day, endDay: day, rel: relDayTag(item.due) })
       }
     }
-    return out
-  }, [snapshots, calendars, todos, view.show_todo, view.hidden, range.first, range.last, viewerTz])
-  const byId = useMemo(() => new Map(placed.map((p) => [p.occ.id, p])), [placed])
+    return { placed, waiting }
+  }, [snapshots, calendars, todos, view.show_todo, view.hidden, range.first, range.last, viewerTz, optionImages, t])
+  const byId = useMemo(() => new Map([...placed, ...waiting].map((p) => [p.occ.id, p])), [placed, waiting])
   const sourceOf = (id: string) => id
+  /** The table an item is a record of. */
+  const tableOf = (item: Placed) => item.todo?.sourceId ?? sourceOf(item.calendar)
+  /** What waits, by the base date it waits for (tables that share one wait together). */
+  const waitGroups = useMemo((): WaitGroup[] => {
+    void t
+    const groups = new Map<string, WaitGroup & { sources: string[] }>()
+    for (const item of waiting) {
+      const sourceId = item.todo?.sourceId ?? item.calendar
+      const base = snapshots.get(sourceId)?.base
+      if (!base) continue
+      let g = groups.get(item.pending!.base)
+      if (!g) { g = { key: item.pending!.base, name: baseName(base), sourceId, base, tables: null, items: [], sources: [] }; groups.set(g.key, g) }
+      if (!g.sources.includes(sourceId)) g.sources.push(sourceId)
+      g.items.push(item)
+    }
+    const list = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key))
+    return list.map(({ sources, ...g }) => ({
+      ...g, items: g.items.sort(comparePending),
+      tables: list.filter((x) => x.name === g.name).length > 1 ? sources.map((id) => store.outline.get(id)?.name ?? id).join(', ') : null,
+    }))
+  }, [waiting, snapshots, store, t])
+  const waitCount = waitGroups.reduce((n, g) => n + g.items.length, 0)
   // ---- which tables it shows (a document change): the generic re-bind of its contract's lists (控件 on_bind TODO Q1)
   const canBind = !readOnlyNow && mode !== 'presentation_edit' && (container?.capabilities ?? []).includes('update')
   const chooseTables = async () => {
@@ -157,9 +220,18 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   const dragRef = useRef<Drag | null>(null)
   useEffect(() => { dragRef.current = drag }, [drag])
   const [popover, setPopover] = useState<Popover | null>(null)
+  // the list of what waits closes when nothing waits any more (the date was set, here or by someone else)
+  if (popover?.kind === 'waiting' && waitGroups.length === 0) setPopover(null)
   /** A drop being written: its preview stays until the records show the result. */
   const [settling, setSettling] = useState<{ drag: Drag; version: number | null } | null>(null)
   const settled = settling !== null && settling.version !== null && version !== settling.version
+  /** Why what was just pressed may not be changed, said where it is. */
+  const [why, setWhy] = useState<{ text: string; left: number; top: number } | null>(null)
+  useEffect(() => {
+    if (!why) return
+    const timer = window.setTimeout(() => setWhy(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [why])
   const rootRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const alldayRef = useRef<HTMLDivElement>(null)
@@ -220,6 +292,30 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     const d = draftOf(p.occ, p.calendar)
     createEvent({ ...d, rrule: null, calendar: calendars.some((c) => c.binding === p.calendar) ? p.calendar : mainCalendar?.binding ?? '' })
   }
+  /** An event's times after a move by `startMinutes` (its end by `endMinutes`: a resize moves one of the two). One
+   * written relative to its base date stays relative (C3); null when that would leave the days it can count. */
+  const movedTimes = (p: Placed, startMinutes: number, endMinutes = startMinutes): EventTimes | null => {
+    const o = p.occ
+    if (!o.master && eventIsRelative(o.row)) return eventMoveTimes(o.row, startMinutes, endMinutes)
+    if (o.allDay) return { allDay: true, startDate: dateOfDay(dayOfDate(o.startDate!) + Math.round(startMinutes / 1440)), endDate: dateOfDay(dayOfDate(o.endDate!) + Math.round(endMinutes / 1440)) }
+    return { allDay: false, start: new Date(o.startMs! + startMinutes * 60_000).toISOString(), end: new Date(o.endMs! + endMinutes * 60_000).toISOString() }
+  }
+  /** A copy of an event at other times, as a draft. */
+  const copyAt = (p: Placed, times: EventTimes): EventDraft => {
+    const o = p.occ
+    const start = times.allDay ? times.startDate : times.start, end = times.allDay ? times.endDate : times.end
+    if (isRelative(start)) return { ...draftOf({ ...o, relStart: start, relEnd: end }, p.calendar), rrule: null }
+    return { ...draftOf(times.allDay ? { ...o, startDate: start, endDate: end } : { ...o, startMs: Date.parse(start), endMs: Date.parse(end) }, p.calendar), rrule: null }
+  }
+  /** A to-do dropped on another day: its due date moves by those days and stays what it is — `D-3` becomes `D-2` (C2). */
+  const moveTodo = async (p: Placed, days: number, dropped: Drag) => {
+    const todo = p.todo!
+    const due = shiftDateValue(todo.due, days)
+    if (due === null || due === todo.due) return
+    setSettling({ drag: dropped, version: null })
+    const ok = await write(todo.sourceId, t('aiworkspace.calendar.todoMove', { title: p.occ.title }), setValuesOps(todo.sourceId, p.occ.row, { due }) as SdkJson[], { [todo.recordId]: { due } })
+    setSettling((s) => (s && s.drag === dropped ? (ok ? { ...s, version } : null) : s))
+  }
 
   // ---- geometry
   const contentW = Math.max(200, size.w - 2)
@@ -264,7 +360,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     for (const bar of month.bars) {
       const p = byId.get(bar.key)
       if (!p) continue
-      out.push(...instantiate(containerId, BAR_TEMPLATE, { key: `${bar.key}#${bar.week}.${bar.startDay}`, scope: eventScope(p, { selected: selected === p.occ.id, dragging: dragKey === p.occ.id, text: barText(p), time: '', mode: 'bar' }) }, bar.rect).map((n) => ({ ...n, item: p.occ.id })))
+      out.push(...instantiate(containerId, BAR_TEMPLATE, { key: `${bar.key}#${bar.week}.${bar.startDay}`, scope: eventScope(p, { selected: selected === p.occ.id, dragging: dragKey === p.occ.id, text: barText(p), time: '', mode: 'bar', width: bar.rect.w }) }, bar.rect).map((n) => ({ ...n, item: p.occ.id })))
     }
     return out
   })()
@@ -284,7 +380,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     for (const bar of alldayLayout.bars) {
       const p = byId.get(bar.key)
       if (!p) continue
-      out.push(...instantiate(containerId, BAR_TEMPLATE, { key: `${bar.key}#${bar.startDay}`, scope: eventScope(p, { selected: selected === p.occ.id, dragging: dragKey === p.occ.id, text: barText(p), time: '', mode: 'bar' }) }, bar.rect).map((n) => ({ ...n, item: p.occ.id })))
+      out.push(...instantiate(containerId, BAR_TEMPLATE, { key: `${bar.key}#${bar.startDay}`, scope: eventScope(p, { selected: selected === p.occ.id, dragging: dragKey === p.occ.id, text: barText(p), time: '', mode: 'bar', width: bar.rect.w }) }, bar.rect).map((n) => ({ ...n, item: p.occ.id })))
     }
     return out
   })()
@@ -298,7 +394,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     for (const g of sorted) for (const p of g.list) {
       const r = laid.rects.get(`${p.occ.id}@${g.day}`)!
       const time = p.allDay ? t('aiworkspace.calendar.allDay') : p.startDay === p.endDay ? `${timeFmt.format(new Date(p.occ.startMs!))}–${timeFmt.format(new Date(p.occ.endMs!))}` : g.day === p.startDay ? timeFmt.format(new Date(p.occ.startMs!)) : t('aiworkspace.calendar.allDay')
-      nodes.push(...instantiate(containerId, AGENDA_TEMPLATE, { key: `${p.occ.id}@${g.day}`, scope: eventScope(p, { selected: selected === p.occ.id, dragging: false, text: '', time, mode: 'agenda' }) }, r).map((n) => ({ ...n, item: p.occ.id })))
+      nodes.push(...instantiate(containerId, AGENDA_TEMPLATE, { key: `${p.occ.id}@${g.day}`, scope: eventScope(p, { selected: selected === p.occ.id, dragging: false, text: '', time, mode: 'agenda', height: r.h, width: r.w }) }, r).map((n) => ({ ...n, item: p.occ.id })))
     }
     return { laid, nodes, groups: sorted }
   })()
@@ -313,7 +409,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   const step = (dir: -1 | 1) => go(stepAnchor(view.view, anchor, dir))
   const newEventDraft = (day: number, startMin: number | null, endDay = day, endMin?: number): EventDraft => ({
     title: '', allDay: startMin === null, startDate: dateOfDay(day), endDate: dateOfDay(endDay),
-    startMin: startMin ?? 9 * 60, endMin: endMin ?? Math.min(24 * 60 - 1, (startMin ?? 9 * 60) + 60), rrule: null, location: '', color: null, reminders: [], calendar: mainCalendar?.binding ?? '',
+    startMin: startMin ?? 9 * 60, endMin: endMin ?? Math.min(24 * 60 - 1, (startMin ?? 9 * 60) + 60), rrule: null, location: '', color: null, reminders: [], calendar: mainCalendar?.binding ?? '', rel: null,
   })
   const onKey = (event: KeyboardEvent): boolean => {
     if (popover || drag) return false
@@ -349,12 +445,27 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     const rect = (el as HTMLElement | null | undefined)?.getBoundingClientRect()
     setPopover({ kind: 'detail', p, anchor: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : anchorOf(rootRef.current) })
   }
-  const canDrag = (p: Placed) => !p.todo && writable(sourceOf(p.calendar))
+  /** A row of the waiting list: its details. */
+  const openWaiting = (id: string, el: Element | null) => {
+    const item = byId.get(id)
+    if (item) openDetail(item, el)
+  }
+  const canDrag = (p: Placed) => writable(tableOf(p))
   const clientRectOf = (target: EventTarget | null): AnchorRect | null => {
     const el = (target as HTMLElement | null)?.closest?.('.aiws-proj') as HTMLElement | null
     if (!el) return null
     const r = el.getBoundingClientRect()
     return { left: r.left, top: r.top, width: r.width, height: r.height }
+  }
+  /** Say under what was pressed why it may not be changed (no drag starts). */
+  const sayWhy = (target: EventTarget | null): false => {
+    const root = rootRef.current
+    const at = clientRectOf(target)
+    if (!root || !at) return false
+    const frame = root.getBoundingClientRect()
+    const scale = root.offsetWidth ? frame.width / root.offsetWidth : 1
+    setWhy({ text: noWrite, left: Math.max(4, (at.left - frame.left) / scale), top: (at.top + at.height - frame.top) / scale + 2 })
+    return false
   }
   /** A press in the time grid (scrolling area). */
   const onGridDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -366,15 +477,18 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     const p = hit ? byId.get(hit.item) : undefined
     if (p) {
       const start = toLocal(event.clientX, event.clientY)
+      let told = false
+      const refuse = (): false => { if (!told) { told = true; sayWhy(event.target) } return false }
       trackPress(event.nativeEvent, `${p.occ.id}:${hit!.role}`, toLocal, {
         onTap: () => { setSelected(p.occ.id); if (phone) openDetail(p, event.target as Element) },
         onDoubleTap: () => openDetail(p, event.target as Element),
         onLongPress: () => openDetail(p, event.target as Element),
-        onDragStart: canDrag(p) ? (_s, e) => {
+        onDragStart: (_s, e) => {
+          if (!canDrag(p)) return refuse()
           setSelected(p.occ.id)
           setDrag(hit!.role === 'resize-end' ? { kind: 'resize', p, endMin: p.endMin } : { kind: 'move', p, start, dayDelta: 0, minDelta: 0, copy: e.altKey, area: 'grid' })
           return true
-        } : undefined,
+        },
         onDragMove: (pt) => setDrag((d) => {
           if (!d) return d
           if (d.kind === 'resize') return { ...d, endMin: Math.max(d.p.startMin + SNAP, Math.min(24 * 60, snap(at(pt).min))) }
@@ -386,13 +500,13 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
           setDrag(null)
           if (!d || cancelled) return
           if (d.kind === 'resize' && d.endMin !== d.p.endMin) {
-            const end = localInstant(d.p.endDay, d.endMin)
-            requestEdit(d.p, { times: { allDay: false, start: new Date(d.p.occ.startMs!).toISOString(), end: new Date(end).toISOString() } }, clientRectOf(event.target) ?? anchorOf(gridRef.current), d)
+            const times = movedTimes(d.p, 0, d.endMin - d.p.endMin)
+            if (times) requestEdit(d.p, { times }, clientRectOf(event.target) ?? anchorOf(gridRef.current), d)
           }
           if (d.kind === 'move' && (d.dayDelta || d.minDelta)) {
-            const shift = d.dayDelta * DAY_MS + d.minDelta * 60_000
-            const times: EventTimes = { allDay: false, start: new Date(d.p.occ.startMs! + shift).toISOString(), end: new Date(d.p.occ.endMs! + shift).toISOString() }
-            if (d.copy) createEvent({ ...draftOf({ ...d.p.occ, startMs: d.p.occ.startMs! + shift, endMs: d.p.occ.endMs! + shift }, d.p.calendar), rrule: null })
+            const times = movedTimes(d.p, d.dayDelta * 1440 + d.minDelta)
+            if (!times) return
+            if (d.copy) createEvent(copyAt(d.p, times))
             else requestEdit(d.p, { times }, clientRectOf(event.target) ?? anchorOf(gridRef.current), d)
           }
         },
@@ -436,11 +550,23 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     const start = toLocal(event.clientX, event.clientY)
     if (hit?.node === 'more') return
     if (p) {
+      let told = false
+      const refuse = (): false => { if (!told) { told = true; sayWhy(event.target) } return false }
       trackPress(event.nativeEvent, `${p.occ.id}:${area}`, toLocal, {
-        onTap: () => { if (phone) openDetail(p, event.target as Element); else setSelected(p.occ.id) },
+        onTap: () => {
+          if (phone) { openDetail(p, event.target as Element); return }
+          setSelected(p.occ.id)
+          // a to-do that may not be moved says so where it is pressed (C2)
+          if (p.todo && !canDrag(p)) refuse()
+        },
         onDoubleTap: () => openDetail(p, event.target as Element),
         onLongPress: () => openDetail(p, event.target as Element),
-        onDragStart: canDrag(p) ? (_s, e) => { setSelected(p.occ.id); setDrag({ kind: 'move', p, start, dayDelta: 0, minDelta: 0, copy: e.altKey, area }); return true } : undefined,
+        onDragStart: (_s, e) => {
+          if (!canDrag(p)) return refuse()
+          setSelected(p.occ.id)
+          setDrag({ kind: 'move', p, start, dayDelta: 0, minDelta: 0, copy: e.altKey && !p.todo, area })
+          return true
+        },
         onDragMove: (pt) => setDrag((d) => {
           if (!d || d.kind !== 'move') return d
           const a = dayAt(d.start), b = dayAt(pt)
@@ -450,11 +576,10 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
           const d = dragRef.current
           setDrag(null)
           if (!d || cancelled || d.kind !== 'move' || !d.dayDelta) return
-          const o = d.p.occ
-          const times: EventTimes = o.allDay
-            ? { allDay: true, startDate: dateOfDay(dayOfDate(o.startDate!) + d.dayDelta), endDate: dateOfDay(dayOfDate(o.endDate!) + d.dayDelta) }
-            : { allDay: false, start: new Date(o.startMs! + d.dayDelta * DAY_MS).toISOString(), end: new Date(o.endMs! + d.dayDelta * DAY_MS).toISOString() }
-          if (d.copy) createEvent({ ...draftOf(times.allDay ? { ...o, startDate: times.startDate, endDate: times.endDate } : { ...o, startMs: Date.parse(times.start), endMs: Date.parse(times.end) }, d.p.calendar), rrule: null })
+          if (d.p.todo) { void moveTodo(d.p, d.dayDelta, d); return }
+          const times = movedTimes(d.p, d.dayDelta * 1440)
+          if (!times) return
+          if (d.copy) createEvent(copyAt(d.p, times))
           else requestEdit(d.p, { times }, clientRectOf(event.target) ?? anchorOf(el), d)
         },
       })
@@ -482,6 +607,8 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   }
   const onAgendaDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!active) return
+    // the waiting list above the days opens its rows itself
+    if ((event.target as HTMLElement).closest('.aiws-cal-wait')) return
     const hit = projectedAt(event.target, agendaRef.current)
     const p = hit ? byId.get(hit.item) : undefined
     if (p) openDetail(p, (event.target as HTMLElement).closest('.aiws-proj'))
@@ -497,7 +624,11 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
         const row = (snapshots.get(c.sourceId)?.rows ?? []).find((r) => r.record_id === focus.record)
         if (!row) continue
         const v = row.values
-        day = v.all_day === true && typeof v.start_date === 'string' ? dayOfDate(v.start_date) : typeof v.start === 'string' ? localDayOf(Date.parse(v.start)) : null
+        // a relative event is where it computes to (nowhere while its base date is not set: its details still open)
+        const reader = { base: snapshots.get(c.sourceId)?.base ?? null, viewerTz }
+        const date = v.all_day === true && typeof v.start_date === 'string' ? resolveRelDate(v.start_date, reader) : null
+        const at = v.all_day !== true && typeof v.start === 'string' ? (isRelative(v.start) ? resolveRelTimeMs(v.start, reader) : Date.parse(v.start)) : null
+        day = date !== null ? dayOfDate(date) : at !== null && Number.isFinite(at) ? localDayOf(at) : null
       }
     }
     if (day !== null) go(day)
@@ -557,7 +688,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     } else {
       const ev = [{ key: p.occ.id, start: p.startDay - range.first + shown.dayDelta, end: p.endDay - range.first + shown.dayDelta }]
       const laid = shown.area === 'month' ? layoutMonth(ev, monthOpts) : layoutMonth(ev, alldayOpts(contentW, gutter, days, alldayLayout.height))
-      for (const bar of laid.bars) preview.push(...instantiate(`${containerId}-drag`, BAR_TEMPLATE, { key: `${p.occ.id}#${bar.startDay}`, scope: eventScope(p, { selected: true, dragging: false, text: barText(p), time: '', mode: 'bar' }) }, bar.rect))
+      for (const bar of laid.bars) preview.push(...instantiate(`${containerId}-drag`, BAR_TEMPLATE, { key: `${p.occ.id}#${bar.startDay}`, scope: eventScope(p, { selected: true, dragging: false, text: barText(p), time: '', mode: 'bar', width: bar.rect.w }) }, bar.rect))
     }
   }
   const createRect = (area: 'grid' | 'allday' | 'month'): Rect[] => {
@@ -608,9 +739,23 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   return (
     <div ref={rootRef} className={`aiws-dc aiws-cal is-${view.view}${active ? ' is-active' : ''}${drag ? ' is-dragging' : ''}${phone ? ' is-phone' : ''}`}
       data-testid={`aiws-cal-${containerId}`} data-host={host} data-view={view.view} data-role={active ? 'editor' : undefined} tabIndex={active ? 0 : -1}
+      onPointerDownCapture={() => { if (why) setWhy(null) }}
       onKeyDown={(event) => { if (event.target === rootRef.current && keyRef.current(event.nativeEvent)) { event.preventDefault(); event.stopPropagation() } }}>
       {header}
       {errors.length > 0 && <div className="aiws-dc-note aiws-error" role="alert">{t('aiworkspace.datactl.readFailed', { error: errors[0]! })}</div>}
+      {view.view !== 'agenda' && waitCount > 0 && (
+        <div className="aiws-cal-waitline" data-testid={`aiws-cal-waitline-${containerId}`}>
+          <button type="button" className="aiws-link" {...controlInputProps(active)} data-testid="aiws-cal-waitline-open" onClick={(e) => setPopover({ kind: 'waiting', setting: null, anchor: anchorOf(e.currentTarget) })}>
+            {waitGroups.length === 1 ? t('aiworkspace.calendar.waiting', { count: waitCount, name: waitGroups[0].name }) : t('aiworkspace.calendar.waitingDates', { count: waitCount })}
+          </button>
+          {waitGroups.length === 1 && (
+            <button type="button" className="aiws-link" {...controlInputProps(active)} data-testid="aiws-cal-waitline-set" onClick={(e) => setPopover({ kind: 'waiting', setting: waitGroups[0].key, anchor: anchorOf(e.currentTarget) })}>
+              {t('aiworkspace.reldate.setBase', { name: waitGroups[0].name })}
+            </button>
+          )}
+        </div>
+      )}
+      {why && <div className="aiws-cal-why" role="status" style={{ left: why.left, top: why.top }} data-testid={`aiws-cal-why-${containerId}`}>{why.text}</div>}
       {(view.view === 'week' || view.view === 'day') && (
         <>
           <div className="aiws-cal-dayhead" style={{ paddingLeft: gutter }}>
@@ -675,6 +820,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
       )}
       {view.view === 'agenda' && agenda && (
         <div ref={agendaRef} className="aiws-dc-scroll aiws-cal-agenda" onPointerDown={onAgendaDown} data-testid={`aiws-cal-agenda-${containerId}`}>
+          {waitGroups.length > 0 && <PendingList containerId={containerId} groups={waitGroups} width={contentW - 24} selected={selected} active={active} onOpen={openWaiting} />}
           <div className="aiws-dc-canvas" style={{ height: agenda.laid.height + 16, width: contentW - 2 }}>
             {agenda.laid.headers.map((h) => {
               const day = h.day
@@ -682,7 +828,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
               return <span key={day} className={`aiws-cal-agenda-day${day === today ? ' is-today' : ''}`} style={{ left: h.rect.x, top: h.rect.y, width: h.rect.w, height: h.rect.h }}><LabelArt text={day === today ? `${t('aiworkspace.calendar.today')} · ${f.format(new Date(day * DAY_MS))}` : f.format(new Date(day * DAY_MS))} look={{ font_size: 13, weight: 'bold' }} /></span>
             })}
             {agenda.nodes.map((n) => <ProjectedView key={n.id} node={n} />)}
-            {agenda.groups.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.calendar.noEvents')}</div>}
+            {agenda.groups.length === 0 && waitGroups.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.calendar.noEvents')}</div>}
           </div>
           {canCreate && phone && <button type="button" className="aiws-cal-fab" aria-label={t('aiworkspace.calendar.newEvent')} onClick={(e) => setPopover({ kind: 'form', draft: newEventDraft(anchor, 9 * 60), p: null, anchor: anchorOf(e.currentTarget) })}><Plus size={22} aria-hidden="true" /></button>}
         </div>
@@ -690,7 +836,8 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
 
       {popover?.kind === 'detail' && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.calendar.detail')} testId={`aiws-cal-popover-${containerId}`}>
-          <EventDetail p={popover.p} sourceId={sourceOf(popover.p.calendar)} canWrite={!popover.p.todo && writable(sourceOf(popover.p.calendar))} noWrite={noWrite}
+          <EventDetail p={popover.p} sourceId={tableOf(popover.p)} canWrite={writable(tableOf(popover.p))} noWrite={noWrite} base={snapshots.get(tableOf(popover.p))?.base ?? null}
+            onSetBase={popover.p.pending && active ? () => setPopover({ kind: 'waiting', setting: popover.p.pending!.base, anchor: popover.anchor }) : null}
             onEdit={() => setPopover({ kind: 'form', draft: draftOf(popover.p.occ, popover.p.calendar), p: popover.p, anchor: popover.anchor })}
             onDelete={() => { if (popover.p.occ.recurring) setPopover({ kind: 'scope', verb: 'delete', p: popover.p, change: null, anchor: popover.anchor }); else { removeEvent(popover.p, 'one'); setPopover(null) } }}
             onSkip={popover.p.occ.recurring ? () => {
@@ -713,6 +860,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
       {popover?.kind === 'form' && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={popover.p ? t('aiworkspace.calendar.editEvent') : t('aiworkspace.calendar.newEvent')} width={380} testId={`aiws-cal-popover-${containerId}`}>
           <EventForm initial={popover.draft} isNew={!popover.p} calendars={calendars.map((c) => ({ id: c.binding, label: store.outline.get(c.sourceId)?.name ?? c.binding, color: c.color }))}
+            baseOf={(calendar) => ({ base: snapshots.get(sourceOf(calendar))?.base ?? null, sourceId: calendars.some((c) => c.binding === calendar) ? sourceOf(calendar) : null })}
             disabled={popover.p ? (writable(sourceOf(popover.p.calendar)) ? null : noWrite) : canCreate ? null : noWrite}
             onSave={(draft) => saveForm(draft, popover.p, popover.anchor)} onCancel={() => setPopover(null)} />
         </ControlPanel>
@@ -737,6 +885,11 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
               </button>
             ))}
           </div>
+        </ControlPanel>
+      )}
+      {popover?.kind === 'waiting' && waitGroups.length > 0 && (
+        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.calendar.waitingList')} width={360} side="below" testId={`aiws-cal-popover-${containerId}`}>
+          <PendingList containerId={containerId} groups={waitGroups} selected={selected} active={active} setting={popover.setting} onOpen={openWaiting} onSet={() => setPopover(null)} />
         </ControlPanel>
       )}
       {popover?.kind === 'jump' && (

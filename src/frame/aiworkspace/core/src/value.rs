@@ -25,6 +25,9 @@ pub enum FieldType {
     Currency,
     /// A JSON object or array replaced whole (控件机制 TODO G8): extension fields of the standard tables.
     Json,
+    /// A principal of the Workspace — a member or an Agent (基础控件 TODO B6, format 1.2): its id, or with `multiple`
+    /// a list of ids.
+    Person,
 }
 
 impl FieldType {
@@ -41,10 +44,11 @@ impl FieldType {
             FieldType::ObjectRef => "object_ref",
             FieldType::Currency => "currency",
             FieldType::Json => "json",
+            FieldType::Person => "person",
         }
     }
     pub fn sortable(&self) -> bool {
-        !matches!(self, FieldType::MultiSelect | FieldType::ObjectRef | FieldType::Json)
+        !matches!(self, FieldType::MultiSelect | FieldType::ObjectRef | FieldType::Json | FieldType::Person)
     }
 }
 
@@ -53,6 +57,49 @@ impl FieldType {
 pub struct OptionDef {
     pub option_id: String,
     pub label: String,
+    /// How the option is drawn wherever it shows (基础控件 TODO B22, format 1.2): `#rrggbb` or a theme colour name
+    /// (`accent`, `success`, `warning`, `danger`, `muted`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// A built-in icon name, or `{ "entity_id": <an image asset of the Workspace> }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Value>,
+}
+
+/// `[a-z][a-z0-9_-]{0,31}`: a theme colour or built-in icon name.
+pub fn is_look_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty() && b.len() <= 32 && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
+
+impl OptionDef {
+    pub fn plain(option_id: &str, label: &str) -> OptionDef {
+        OptionDef { option_id: option_id.to_string(), label: label.to_string(), color: None, icon: None }
+    }
+
+    /// The shape of `color` and `icon` (the icon's asset is not looked up: like every look, it may dangle).
+    pub fn check_look(&self) -> Result<(), String> {
+        check_option_color(self.color.as_deref())?;
+        check_option_icon(self.icon.as_ref())
+    }
+}
+
+pub fn check_option_color(color: Option<&str>) -> Result<(), String> {
+    match color {
+        None => Ok(()),
+        Some(c) if is_look_name(c) => Ok(()),
+        Some(c) if c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
+        Some(c) => Err(format!("option color must be #rrggbb or a theme colour name, got {c:?}")),
+    }
+}
+
+pub fn check_option_icon(icon: Option<&Value>) -> Result<(), String> {
+    match icon {
+        None => Ok(()),
+        Some(Value::String(s)) if is_look_name(s) => Ok(()),
+        Some(Value::Object(o)) if o.len() == 1 && o.get("entity_id").and_then(Value::as_str).is_some_and(is_valid_id) => Ok(()),
+        Some(_) => Err("option icon must be a built-in icon name or { entity_id } of an image".into()),
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -85,6 +132,13 @@ pub struct FieldDef {
     pub target_types: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_purpose: Option<ReferencePurpose>,
+    /// The table whose records a `ref_purpose: "record"` field points at (基础控件 TODO B5, format 1.2): its entity id;
+    /// the field's own table for a parent field (树形表格 TODO H1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_table: Option<String>,
+    /// A `person` field holding several people (a list of principal ids).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multiple: bool,
     /// The default currency of a `currency` field (ISO 4217 code), given to values written without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
@@ -105,6 +159,8 @@ pub struct FieldDef {
 pub enum ReferencePurpose {
     Image,
     Canvas,
+    /// One record of the table `ref_table` names: `{ entity_id: <ref_table>, selector: { kind: "table_record", record_id } }`.
+    Record,
 }
 
 impl ReferencePurpose {
@@ -112,8 +168,17 @@ impl ReferencePurpose {
         match self {
             Self::Image => "buckyos.asset-ref",
             Self::Canvas => "buckyos.container",
+            Self::Record => "buckyos.table-source",
         }
     }
+}
+
+/// The most people one `person` value names.
+pub const PERSON_MAX_ITEMS: usize = 64;
+
+/// A principal id as a `person` value holds it: 1–256 characters, none of them a control character or white space.
+pub fn is_principal_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 pub const TEXT_MAX_UTF16: usize = 65_536;
@@ -173,6 +238,9 @@ impl FieldDef {
                     if o.label.is_empty() {
                         return bad("option label must not be empty".into());
                     }
+                    if let Err(m) = o.check_look() {
+                        return bad(format!("option {}: {m}", o.option_id));
+                    }
                 }
             }
             (None, true) => return bad("select field needs options".into()),
@@ -191,6 +259,16 @@ impl FieldDef {
             if self.ty != FieldType::ObjectRef || self.target_types.as_ref().is_some_and(|types| types.as_slice() != [purpose.target_type()]) {
                 return bad("ref_purpose requires an object_ref with a matching target type".into());
             }
+        }
+        match (&self.ref_table, self.ref_purpose) {
+            (Some(t), Some(ReferencePurpose::Record)) if is_valid_id(t) => {}
+            (Some(_), Some(ReferencePurpose::Record)) => return bad("ref_table must be the entity id of a table".into()),
+            (None, Some(ReferencePurpose::Record)) => return bad("a record reference field needs ref_table".into()),
+            (Some(_), _) => return bad("ref_table is only valid with ref_purpose record".into()),
+            (None, _) => {}
+        }
+        if self.multiple && self.ty != FieldType::Person {
+            return bad("multiple is only valid on person fields".into());
         }
         match (&self.currency, self.ty) {
             (Some(c), FieldType::Currency) if is_currency_code(c) => {}
@@ -265,6 +343,12 @@ impl FieldDef {
     /// Normalize a non-absent value. `null` passes only on nullable fields.
     /// `object_ref` is normalized structurally; target existence is the caller's check.
     pub fn normalize(&self, v: &Value) -> WsResult<Value> {
+        self.normalize_in(v, false)
+    }
+
+    /// [`normalize`](Self::normalize) for a field of a table with a base date when `relative` (待办与日历 TODO R1): its
+    /// date and datetime fields also take the relative forms `D<n>` and `D<n>T<HH:MM>[Z|±HH:MM]`.
+    pub fn normalize_in(&self, v: &Value, relative: bool) -> WsResult<Value> {
         if self.ty == FieldType::Json {
             return self.normalize_json(v);
         }
@@ -296,13 +380,24 @@ impl FieldDef {
             }
             FieldType::Date => {
                 let s = v.as_str().ok_or_else(|| bad("expected date string"))?;
-                parse_date(s).map(|_| v.clone()).ok_or_else(|| bad("expected YYYY-MM-DD"))
+                if relative && crate::reldate::RelDate::parse(s).is_some() {
+                    return Ok(v.clone());
+                }
+                let expected = match (relative, crate::reldate::RelDate::parse(s)) {
+                    (true, _) => "expected YYYY-MM-DD or D<n> (D0, D-3)",
+                    (false, Some(_)) => crate::reldate::NO_BASE_DATE,
+                    (false, None) => "expected YYYY-MM-DD",
+                };
+                parse_date(s).map(|_| v.clone()).ok_or_else(|| bad(expected))
             }
             FieldType::Datetime => {
                 let s = v.as_str().ok_or_else(|| bad("expected datetime string"))?;
+                if let Some(rel) = crate::reldate::RelTime::parse(s) {
+                    return if relative { Ok(Value::String(rel.to_string())) } else { Err(bad(crate::reldate::NO_BASE_DATE)) };
+                }
                 normalize_datetime(s)
                     .map(Value::String)
-                    .ok_or_else(|| bad("expected RFC 3339 datetime with offset or Z"))
+                    .ok_or_else(|| bad(if relative { "expected RFC 3339 datetime with offset or Z, or D<n>T<HH:MM>" } else { "expected RFC 3339 datetime with offset or Z" }))
             }
             FieldType::Select => {
                 let s = v.as_str().ok_or_else(|| bad("expected option id"))?;
@@ -327,10 +422,34 @@ impl FieldDef {
                 }
                 Ok(Value::Array(set.into_iter().map(Value::String).collect()))
             }
-            FieldType::ObjectRef => normalize_reference(v),
+            FieldType::ObjectRef => match (self.ref_purpose, &self.ref_table) {
+                (Some(ReferencePurpose::Record), Some(table)) => normalize_record_reference(table, v).map(|rid| record_reference(table, &rid)).map_err(|m| bad(&m)),
+                _ => normalize_reference(v),
+            },
             FieldType::Currency => self.normalize_currency(v).map_err(|m| bad(&m)),
             FieldType::Json => self.normalize_json(v),
+            FieldType::Person => self.normalize_person(v).map_err(|m| bad(&m)),
         }
+    }
+
+    /// One principal id, or with `multiple` a list of them (a single id is taken as a list of one): no repeats, the
+    /// order kept — the first is who the control shows first.
+    fn normalize_person(&self, v: &Value) -> Result<Value, String> {
+        let one = |x: &Value| -> Result<String, String> {
+            x.as_str().filter(|s| is_principal_id(s)).map(str::to_string).ok_or_else(|| "expected a principal id".to_string())
+        };
+        if !self.multiple {
+            return one(v).map(Value::String);
+        }
+        let items: Vec<String> = match v {
+            Value::Array(a) => a.iter().map(one).collect::<Result<_, _>>()?,
+            other => vec![one(other)?],
+        };
+        if items.len() > PERSON_MAX_ITEMS {
+            return Err(format!("at most {PERSON_MAX_ITEMS} people"));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        Ok(Value::Array(items.into_iter().filter(|s| seen.insert(s.clone())).map(Value::String).collect()))
     }
 
     /// An object or array, stored as given; a `{ "$formula" }` object is refused (a formula computes no extension fields).
@@ -800,6 +919,45 @@ pub fn check_formula(v: &Value) -> Result<(), String> {
 pub fn reference_entity_id(v: &Value) -> Option<&str> {
     v.get("entity_id").and_then(Value::as_str)
 }
+
+/// The record a record reference names (`selector: { kind: "table_record", record_id }`).
+pub fn reference_record_id(v: &Value) -> Option<&str> {
+    let sel = v.get("selector")?;
+    (sel.get("kind").and_then(Value::as_str) == Some("table_record")).then(|| sel.get("record_id").and_then(Value::as_str)).flatten()
+}
+
+/// A record reference into `table` (基础控件 TODO B5): the stored form `{ entity_id: <table>, version: live_head,
+/// selector: { kind: "table_record", record_id } }`, from that form or from the bare record id.
+pub fn record_reference(table: &str, record_id: &str) -> Value {
+    json!({ "entity_id": table, "version": { "mode": "live_head" }, "selector": { "kind": "table_record", "record_id": record_id } })
+}
+
+fn normalize_record_reference(table: &str, v: &Value) -> Result<String, String> {
+    let record_id = match v {
+        Value::String(s) => s.as_str(),
+        Value::Object(o) => {
+            if o.keys().any(|k| !matches!(k.as_str(), "entity_id" | "version" | "selector")) {
+                return Err("a record reference takes entity_id and selector only (a record of this Workspace)".into());
+            }
+            if o.get("entity_id").and_then(Value::as_str) != Some(table) {
+                return Err(format!("a record reference of this field points into table {table}"));
+            }
+            if o.get("version").is_some_and(|ver| ver.get("mode").and_then(Value::as_str) != Some("live_head")) {
+                return Err("a record reference follows the live record".into());
+            }
+            let sel = o.get("selector").and_then(Value::as_object).ok_or("a record reference needs selector { kind: \"table_record\", record_id }")?;
+            if sel.len() != 2 || sel.get("kind").and_then(Value::as_str) != Some("table_record") {
+                return Err("a record reference needs selector { kind: \"table_record\", record_id }".into());
+            }
+            sel.get("record_id").and_then(Value::as_str).ok_or("selector.record_id required")?
+        }
+        _ => return Err("expected a record reference or a record id".into()),
+    };
+    if !is_valid_id(record_id) {
+        return Err("invalid record_id".into());
+    }
+    Ok(record_id.to_string())
+}
 pub fn reference_is_local(v: &Value) -> bool {
     v.get("workspace_id").is_none()
 }
@@ -823,7 +981,7 @@ pub fn compare(def: &FieldDef, a: &Value, b: &Value) -> Ordering {
             let ib = b.as_str().and_then(|s| def.option_index(s)).unwrap_or(usize::MAX);
             ia.cmp(&ib)
         }
-        FieldType::MultiSelect | FieldType::ObjectRef | FieldType::Json => Ordering::Equal,
+        FieldType::MultiSelect | FieldType::ObjectRef | FieldType::Json | FieldType::Person => Ordering::Equal,
         // grouped by code, then by amount (different currencies are never converted)
         FieldType::Currency => currency_parts(a).0.cmp(currency_parts(b).0).then_with(|| cmp_decimal(currency_parts(a).1, currency_parts(b).1)),
     }
@@ -841,6 +999,8 @@ pub fn values_equal(def: &FieldDef, a: &Value, b: &Value) -> bool {
         FieldType::Decimal => cmp_decimal(a.as_str().unwrap_or(""), b.as_str().unwrap_or("")) == Ordering::Equal,
         FieldType::ObjectRef => {
             reference_entity_id(a) == reference_entity_id(b) && a.get("workspace_id") == b.get("workspace_id")
+                // two records of one table are two targets
+                && (def.ref_purpose != Some(ReferencePurpose::Record) || reference_record_id(a) == reference_record_id(b))
         }
         FieldType::Currency => {
             let (ca, aa) = currency_parts(a);

@@ -119,9 +119,40 @@ fn number_text(v: &Value) -> String {
     }
 }
 
+/// A relative date or time with what it computes to (待办与日历 TODO R5): `D-3 (2027-03-21)`,
+/// `D0T09:15 (2027-03-24T09:15 Asia/Tokyo)`, `D1T06:10+08:00 (2027-03-25T06:10+08:00)` — the day counted from the base
+/// date, the clock as it is written: with its own offset, else in the base date's zone, else every reader's own
+/// (nothing after it). `None` when the value is not relative or the base date is unknown: it reads as written.
+pub fn relative_text(def: &FieldDef, s: &str, base: &crate::reldate::Base) -> Option<String> {
+    use crate::reldate::{RelDate, RelTime};
+    match def.ty {
+        FieldType::Date => {
+            RelDate::parse(s)?;
+            Some(format!("{s} ({})", crate::reldate::resolve_date(s, base)?))
+        }
+        FieldType::Datetime => {
+            let t = RelTime::parse(s)?;
+            let date = crate::reldate::resolve_date(&RelDate { n: t.n }.to_string(), base)?;
+            let clock = &s[s.find('T')? + 1..];
+            let zone = match (t.offset, &base.tz) {
+                (None, Some(tz)) => format!(" {tz}"),
+                _ => String::new(),
+            };
+            Some(format!("{s} ({date}T{clock}{zone})"))
+        }
+        _ => None,
+    }
+}
+
 /// The text of a stored value as people see it. `refs` gives a referenced entity's text (`title (path)`).
 pub fn display_value(def: &FieldDef, v: Option<&Value>, refs: &mut dyn FnMut(&Value) -> String) -> String {
     let Some(v) = v.filter(|v| !v.is_null() && !crate::value::is_formula(v)) else { return String::new() };
+    // a reference to a record reads as the record's id, as the SQL column gives it
+    if def.ty == FieldType::ObjectRef && def.ref_table.is_some() {
+        if let Some(rid) = crate::value::reference_record_id(v) {
+            return rid.to_string();
+        }
+    }
     match def.ty {
         FieldType::Text | FieldType::Date | FieldType::Datetime | FieldType::Decimal => v.as_str().map(str::to_string).unwrap_or_else(|| number_text(v)),
         FieldType::Number => number_text(v),
@@ -141,6 +172,10 @@ pub fn display_value(def: &FieldDef, v: Option<&Value>, refs: &mut dyn FnMut(&Va
             format!("{code} {amount}")
         }
         FieldType::Json => v.to_string(),
+        FieldType::Person => match v {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
+            other => other.as_str().map(str::to_string).unwrap_or_else(|| other.to_string()),
+        },
     }
 }
 
@@ -230,6 +265,10 @@ pub struct Builder<'a> {
     pub assets: Option<AssetLoader<'a>>,
     deps: Vec<String>,
     paths: BTreeMap<String, String>,
+    /// The base date of the table whose rows are being written (`table_header`), as the caller has it.
+    base: Option<crate::reldate::Base>,
+    /// The column a tree table's rows are indented in.
+    title_field: Option<String>,
 }
 
 fn title_of(e: &EntityRow) -> Option<String> {
@@ -242,7 +281,7 @@ fn label_of(e: &EntityRow) -> String {
 
 impl<'a> Builder<'a> {
     pub fn new(ctx: &'a dyn ReadCtx, access: &'a Access, assets: Option<AssetLoader<'a>>) -> Builder<'a> {
-        Builder { ctx, access, assets, deps: Vec::new(), paths: BTreeMap::new() }
+        Builder { ctx, access, assets, deps: Vec::new(), paths: BTreeMap::new(), base: None, title_field: None }
     }
 
     fn dep(&mut self, e: &EntityRow) {
@@ -285,6 +324,15 @@ impl<'a> Builder<'a> {
         for f in &fields {
             self.deps.push(format!("f:{}:{}:{}", f.field_id, f.def_rev, f.type_rev));
         }
+        // relative dates are written with what they compute to: the body follows the base date, wherever it is kept
+        self.base = crate::reldate::resolve_base(self.ctx, Some(self.access), table)?;
+        if let Some(base) = &self.base {
+            self.deps.push(format!("base:{}:{}", table.entity_id, base.date().unwrap_or_default()));
+        }
+        self.title_field = crate::tree::decl_of(table).map(|_| {
+            let title = table.payload.get("title_field_id").and_then(Value::as_str).filter(|id| fields.iter().any(|f| f.field_id == *id));
+            title.map(str::to_string).or_else(|| fields.first().map(|f| f.field_id.clone())).unwrap_or_default()
+        });
         let bodies = self.ctx.refs_from(&table.entity_id)?.iter().any(|r| r.kind == "body");
         let mut cols = vec!["_id".to_string()];
         cols.extend(fields.iter().map(|f| csv_field(&f.def.name)));
@@ -296,9 +344,25 @@ impl<'a> Builder<'a> {
 
     /// The CSV line of one record.
     pub fn table_row(&mut self, fields: &[FieldRow], bodies: bool, r: &RecordRow) -> String {
+        self.table_row_at(fields, bodies, r, 0)
+    }
+
+    /// The CSV line of one record on level `depth` of a tree table: its title is indented two spaces a level.
+    pub fn table_row_at(&mut self, fields: &[FieldRow], bodies: bool, r: &RecordRow, depth: usize) -> String {
         let mut cells = vec![csv_field(&r.record_id)];
         for f in fields {
-            let text = display_value(&f.def, r.values.get(&f.field_id), &mut |v| self.reference_text(v));
+            let value = r.values.get(&f.field_id);
+            let relative = match (&self.base, value.and_then(Value::as_str)) {
+                (Some(base), Some(s)) => relative_text(&f.def, s, base),
+                _ => None,
+            };
+            let mut text = match relative {
+                Some(t) => t,
+                None => display_value(&f.def, value, &mut |v| self.reference_text(v)),
+            };
+            if depth > 0 && self.title_field.as_deref() == Some(f.field_id.as_str()) {
+                text.insert_str(0, &"  ".repeat(depth));
+            }
             cells.push(csv_field(&text));
         }
         if bodies {
@@ -367,15 +431,8 @@ impl<'a> Builder<'a> {
             TYPE_TABLE => {
                 let (fields, bodies, header) = self.table_header(e)?;
                 let mut rows = vec![Part::text(header)];
-                let mut out = Vec::new();
-                self.ctx.scan_records(&e.entity_id, &mut |r| {
-                    if r.alive() {
-                        out.push(r.clone());
-                    }
-                    Ok(true)
-                })?;
-                for r in out {
-                    let line = self.table_row(&fields, bodies, &r);
+                for (r, depth) in table_records(self.ctx, e, None)? {
+                    let line = self.table_row_at(&fields, bodies, &r, depth);
                     rows.push(Part::sel(json!({ "kind": "table_record", "record_id": r.record_id }), line));
                 }
                 rows
@@ -745,6 +802,27 @@ pub fn etag_of(deps: &[String]) -> String {
     sha256_hex(h.as_bytes())[..24].to_string()
 }
 
+/// The live records of a local table in body order, each with its level: a tree table in tree order (H7: the text an
+/// Agent reads is indented by level), any other by record id. `from`: start at this record (a page's cursor).
+fn table_records(ctx: &dyn ReadCtx, table: &EntityRow, from: Option<&str>) -> WsResult<Vec<(RecordRow, usize)>> {
+    if let Some(decl) = crate::tree::decl_of(table) {
+        let mut rows = crate::tree::ordered_records(ctx, table, &decl)?;
+        if let Some(id) = from {
+            let at = rows.iter().position(|(r, _)| r.record_id == id).unwrap_or(rows.len());
+            rows.drain(..at);
+        }
+        return Ok(rows);
+    }
+    let mut rows = Vec::new();
+    ctx.scan_records_from(&table.entity_id, from.unwrap_or(""), &mut |r| {
+        if r.alive() {
+            rows.push((r.clone(), 0));
+        }
+        Ok(true)
+    })?;
+    Ok(rows)
+}
+
 /// The `etag` of `e`'s body without reading a table's records.
 pub fn etag(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow, assets: Option<AssetLoader>) -> WsResult<String> {
     let mut b = Builder::new(ctx, access, assets);
@@ -900,23 +978,30 @@ pub fn read_body(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow, params: &Val
             page.parts.push(part_json(&Part::text(header.clone()), 0, header.len(), false));
         }
         let mut stop: Option<Value> = None;
-        ctx.scan_records_from(&e.entity_id, from.as_deref().unwrap_or(""), &mut |r| {
-            if !r.alive() {
-                return Ok(true);
-            }
-            let part = Part::sel(json!({ "kind": "table_record", "record_id": r.record_id }), b.table_row(&fields, bodies, r));
+        let mut write = |r: &RecordRow, depth: usize, b: &mut Builder| -> bool {
+            let part = Part::sel(json!({ "kind": "table_record", "record_id": r.record_id }), b.table_row_at(&fields, bodies, r, depth));
             let (taken, cut_at) = page.push(&part, offset.min(part.text.len()), false);
             offset = 0;
             if !taken {
                 stop = Some(json!({ "e": tag, "r": r.record_id }));
-                return Ok(false);
+                return false;
             }
             if let Some(o) = cut_at {
                 stop = Some(json!({ "e": tag, "r": r.record_id, "o": o }));
-                return Ok(false);
+                return false;
             }
-            Ok(true)
-        })?;
+            true
+        };
+        if crate::tree::decl_of(e).is_some() {
+            // a tree is read in tree order: every page places the whole table (the cursor's etag pins that order)
+            for (r, depth) in table_records(ctx, e, from.as_deref())? {
+                if !write(&r, depth, &mut b) {
+                    break;
+                }
+            }
+        } else {
+            ctx.scan_records_from(&e.entity_id, from.as_deref().unwrap_or(""), &mut |r| Ok(!r.alive() || write(r, 0, &mut b)))?;
+        }
         next = stop;
     } else {
         let body = b.build(e)?;

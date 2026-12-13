@@ -104,6 +104,22 @@ fn dir_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> W
     Ok(v)
 }
 
+/// Does the entity hold what format 1.2 added: a table's tree or base date (with it, relative dates), a record
+/// reference or person field, an option's colour or icon, a table view shown flat?
+fn uses_format_1_2(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
+    Ok(match e.type_id.as_str() {
+        TYPE_CELL => e.payload.contains_key(crate::tree::TREE_KEY),
+        TYPE_TABLE => {
+            e.payload.contains_key(crate::tree::TREE_KEY)
+                || e.payload.contains_key(crate::reldate::BASE_DATE_KEY)
+                || live_fields(ctx, &e.entity_id)?.iter().any(|f| {
+                    f.def.ty == crate::value::FieldType::Person || f.def.ref_table.is_some() || f.def.options.iter().flatten().any(|o| o.color.is_some() || o.icon.is_some())
+                })
+        }
+        _ => false,
+    })
+}
+
 /// The hashed `content` of one entity (design doc §3.x "物化").
 pub fn entity_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> WsResult<Value> {
     if e.degraded().is_some() {
@@ -302,6 +318,7 @@ fn materialize_stripped(
 ) -> WsResult<Materialized> {
     let mut included: BTreeSet<String> = BTreeSet::new();
     let (mut lines, mut objects, mut unresolved, mut excluded) = (Vec::new(), BTreeMap::new(), Vec::new(), 0);
+    let mut newest = false;
     for (e, edge) in shared_entities(ctx)? {
         let parent_ok = edge.as_ref().map_or(true, |x| included.contains(&x.parent_id));
         if !parent_ok || !visible(&e)? {
@@ -309,6 +326,7 @@ fn materialize_stripped(
             continue;
         }
         included.insert(e.entity_id.clone());
+        newest = newest || uses_format_1_2(ctx, &e)?;
         let mut stripped = strip(&e);
         if redact_context && e.type_id == TYPE_ANNOTATION && e.payload.contains_key("context")
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {
@@ -363,7 +381,14 @@ fn materialize_stripped(
     lines.sort_by(|a, b| a["entity_id"].as_str().cmp(&b["entity_id"].as_str()));
     unresolved.sort_by_key(|v| v.to_string());
     unresolved.dedup();
-    let format_version = if lines.iter().any(|e| e["placement"].get("viewport").is_some()) { FORMAT_VERSION } else { BASE_FORMAT };
+    // the lowest format that reads this content: what it uses decides, not the release that wrote it
+    let format_version = if newest {
+        FORMAT_VERSION
+    } else if lines.iter().any(|e| e["placement"].get("viewport").is_some()) {
+        FORMAT_VIEWPORT
+    } else {
+        BASE_FORMAT
+    };
     let root = json!({
         "ws_type": "buckyos.workspace-content",
         "format_version": format_version,
@@ -422,7 +447,7 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
     if root["ws_type"] != json!("buckyos.workspace-content") {
         return Err(WsError::invalid_schema("not a workspace content root"));
     }
-    if !matches!(root["format_version"].as_str(), Some(FORMAT_VERSION | BASE_FORMAT)) {
+    if !root["format_version"].as_str().is_some_and(format_supported) {
         return Err(WsError::new(crate::Code::UnsupportedVersion, format!("format_version {} not supported", root["format_version"])));
     }
     let entries = read_file_ref(src, &root["entities"])?;

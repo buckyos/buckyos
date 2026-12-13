@@ -1,6 +1,8 @@
 /* The official calendar control (控件机制 TODO §0.1, Q1, Q20): a code-registered data control showing standard calendar
  * tables (`events`, `buckyos.calendar@1`) and the due dates of to-do tables (`todo`, `buckyos.todo@1`), both lists. Which
- * tables is settled by on_bind from its contract (控件 on_bind TODO §2.5; data/binding.ts); “Tables shown…” re-binds. */
+ * tables is settled by on_bind from its contract (控件 on_bind TODO §2.5; data/binding.ts); “Tables shown…” re-binds.
+ * `version` follows the contract's (`CONTRACT_VERSION.calendar`): 3 has relative dates, the list of what waits for a
+ * base date, and due dates that move by dragging. */
 
 import { CalendarDays } from 'lucide-react'
 import { CALENDAR_CONTROL } from '@controls/schedule'
@@ -13,7 +15,7 @@ import { CalendarBody } from './CalendarBody'
 import { CALENDAR_KIND, EVENTS_BINDING } from './model'
 
 export const calendarControl: ContainerDefinition = {
-  kind: CALENDAR_KIND, version: 1, get title() { return aiwsT('aiworkspace.calendar.title') }, icon: CalendarDays,
+  kind: CALENDAR_KIND, version: 3, get title() { return aiwsT('aiworkspace.calendar.title') }, icon: CalendarDays,
   configSchema: {
     type: 'object',
     properties: {

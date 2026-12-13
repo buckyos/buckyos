@@ -24,6 +24,10 @@ const TODO_FIELDS: Fields = &[
     ("done_at", FieldType::Datetime),
     ("ext", FieldType::Json),
 ];
+/// Fields a to-do table may have besides (待办与日历 TODO T1, T3): `parent`, a record reference into the table itself —
+/// the table then declares `tree: { parent_field: "parent", order_field: "order" }` — and `assignee`, the people a
+/// to-do is given to. A table without them is a to-do table all the same; one that has them has them in this type.
+const TODO_OPTIONAL: Fields = &[("parent", FieldType::ObjectRef), ("assignee", FieldType::Person)];
 const CALENDAR_FIELDS: Fields = &[
     ("title", FieldType::Text),
     ("all_day", FieldType::Boolean),
@@ -83,8 +87,43 @@ fn schema_fields(schema: Option<&str>) -> Option<Fields> {
     }
 }
 
+fn optional_fields(schema: Option<&str>) -> Fields {
+    match schema {
+        Some(TODO_SCHEMA) => TODO_OPTIONAL,
+        _ => &[],
+    }
+}
+
+/// The optional standard fields of a built-in schema: `(field_id, type)`.
+pub fn schema_optional_fields(id: &str) -> Vec<(String, &'static str)> {
+    optional_fields(Some(id)).iter().map(|(f, t)| (f.to_string(), t.as_str())).collect()
+}
+
 fn bad(m: impl Into<String>) -> WsError {
     WsError::invalid_schema(m)
+}
+
+/// Validator class: schema. An optional standard field, when a table has it, has its standard type; `parent` points
+/// into the table itself.
+fn check_optional(table: &EntityRow, def: &FieldDef) -> WsResult<()> {
+    let schema = table.schema_id.as_deref();
+    let Some((id, ty)) = optional_fields(schema).iter().find(|(id, _)| *id == def.field_id) else { return Ok(()) };
+    let schema = schema.unwrap_or_default();
+    if def.ty != *ty {
+        return Err(bad(format!("{schema}: field {id} must be {}, not {}", ty.as_str(), def.ty.as_str())));
+    }
+    if *id == "parent" && !crate::tree::is_parent_field(def, &table.entity_id) {
+        return Err(bad(format!("{schema}: field parent must be a record reference into the table itself (ref_purpose record, ref_table {})", table.entity_id)));
+    }
+    Ok(())
+}
+
+/// Validator class: schema. A field added to a standard table under the id of an optional standard field.
+pub fn check_field_add(table: &EntityRow, def: &FieldDef) -> WsResult<()> {
+    if standard_fields(table).is_none() {
+        return Ok(());
+    }
+    check_optional(table, def)
 }
 
 /// `<ns>.<name>@<major>`: dot-separated lower-case names (letters, digits, `_`, `-`; each starts with a letter), at
@@ -167,6 +206,9 @@ pub fn check_table(p: &Planner, before: Option<&EntityRow>, e: &EntityRow, chang
                 None => return Err(bad(format!("{schema}: the table needs the field {id} ({})", ty.as_str()))),
             }
         }
+        for f in fields.iter().filter(|f| f.alive()) {
+            check_optional(e, &f.def)?;
+        }
     }
     if changed.is_none_or(|c| c.iter().any(|k| k == "title_field_id")) && e.payload.get("title_field_id").and_then(Value::as_str) != Some("title") {
         return Err(bad(format!("{schema}: title_field_id must be title")));
@@ -190,11 +232,47 @@ pub fn check_field_change(p: &Planner, src: &EntityRow, field_id: &str, to: Opti
     }
     let Some(standard) = standard_fields(src) else { return Ok(()) };
     let schema = src.schema_id.as_deref().unwrap_or_default();
+    // an optional standard field may go; while it is there it keeps its type
+    if let (Some((_, ty)), Some(t)) = (optional_fields(src.schema_id.as_deref()).iter().find(|(id, _)| *id == field_id), to) {
+        if t != *ty {
+            return Err(bad(format!("{field_id} is a standard field of {schema} and stays {}", ty.as_str())));
+        }
+    }
     match (standard.iter().find(|(id, _)| *id == field_id), to) {
         (Some(_), None) => Err(bad(format!("{field_id} is a standard field of {schema} and cannot be deleted"))),
         (Some((_, ty)), Some(t)) if t != *ty => Err(bad(format!("{field_id} is a standard field of {schema} and stays {}", ty.as_str()))),
         _ => Ok(()),
     }
+}
+
+/// Validator class: schema. A table whose base date this Commit took away holds no relative value any more (待办与日历
+/// TODO R4): whoever removes the base date turns them into concrete values in the same Commit, or keeps the base date.
+pub fn check_base_dates(p: &Planner) -> Result<(), (WsError, usize)> {
+    for (sid, &op_index) in &p.base_dropped {
+        let at = |e: WsError| (e, op_index);
+        let Some(src) = p.ov.entity(sid).map_err(at)?.filter(|e| e.alive()) else { continue };
+        if crate::reldate::has_base(&src) {
+            continue;
+        }
+        let dated: Vec<String> =
+            p.ov.fields(sid).map_err(at)?.into_iter().filter(|f| f.alive() && matches!(f.def.ty, FieldType::Date | FieldType::Datetime)).map(|f| f.field_id).collect();
+        let (mut total, mut sample) = (0usize, Vec::new());
+        p.ov.scan_records(sid, &mut |r| {
+            if r.alive() && dated.iter().any(|f| r.values.get(f).is_some_and(crate::reldate::value_is_relative)) {
+                total += 1;
+                if sample.len() < 100 {
+                    sample.push(r.record_id.clone());
+                }
+            }
+            Ok(true)
+        })
+        .map_err(at)?;
+        if total > 0 {
+            return Err(at(WsError::sub(crate::error::Code::InvalidOperation, "BASE_DATE_IN_USE", format!("{total} record(s) of table {sid} hold relative dates (D<n>); turn them into concrete values in the same Commit, or keep base_date"))
+                .with_data(json!({ "entity_id": sid, "record_ids": sample, "total": total }))));
+        }
+    }
+    Ok(())
 }
 
 /// Note a record of a standard table that an operation inserted, changed or restored; [`check_records`] judges it once
@@ -239,6 +317,10 @@ impl Rec<'_> {
     /// The table has standard field `id` in its standard type (a rule on a field the table lacks is skipped).
     fn has(&self, id: &str) -> bool {
         self.standard.iter().any(|(s, t)| *s == id && self.fields.get(id) == Some(t))
+    }
+    /// The text of standard field `id`.
+    fn text(&self, id: &str) -> Option<&str> {
+        self.get(id).and_then(Value::as_str)
     }
     /// The present, non-null value of standard field `id`.
     fn get(&self, id: &str) -> Option<&Value> {
@@ -316,13 +398,23 @@ fn calendar_rules(r: &Rec) -> Rule {
         }
     }
     for &(id, why) in required_inputs(r, Some(CALENDAR_SCHEMA)) { r.required(id, why)?; }
-    // canonical datetimes and dates order as text
-    if let (Some(a), Some(b)) = (r.get(first).and_then(Value::as_str), r.get(last).and_then(Value::as_str)) {
-        if b < a {
+    // an event is relative to the table's base date as a whole (待办与日历 TODO C3): both ends `D<n>…`, or both concrete
+    let relative = r.text(first).is_some_and(crate::reldate::is_relative);
+    if let (Some(a), Some(b)) = (r.text(first), r.text(last)) {
+        if crate::reldate::is_relative(b) != relative {
+            return Err((last, format!("{first} and {last} are both relative to the base date (D<n>) or both concrete")));
+        }
+        // relative ends compare by day, then clock (after their offsets when both carry one); canonical datetimes and
+        // dates order as text
+        let before = if relative { crate::reldate::rel_cmp(b, a) == Some(std::cmp::Ordering::Less) } else { b < a };
+        if before {
             return Err((last, format!("{last} is before {first}")));
         }
     }
     let Some(ext) = r.get("ext").and_then(Value::as_object) else { return Ok(()) };
+    if relative && (ext.contains_key("rrule") || ext.contains_key("recurrence_id") || ext.contains_key("occurrences")) {
+        return Err((first, format!("a repeating event starts at a concrete {}: {first} cannot be relative to the base date", if all_day { "date" } else { "time" })));
+    }
     if ext.contains_key("rrule") && ext.contains_key("recurrence_id") {
         return Err(("ext", "ext.recurrence_id overrides one occurrence of a series and never goes with ext.rrule".into()));
     }

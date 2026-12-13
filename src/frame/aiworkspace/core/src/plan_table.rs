@@ -94,6 +94,9 @@ fn target_types(def: &FieldDef) -> Option<Vec<&str>> {
 }
 
 pub(crate) fn check_field_reference(p: &Planner, def: &FieldDef, value: &Value) -> WsResult<()> {
+    if def.ref_purpose == Some(crate::value::ReferencePurpose::Record) {
+        return check_record_reference(p, None, def, value);
+    }
     let target = p.check_ref_target(value, target_types(def).as_deref())?;
     let Some(purpose) = def.ref_purpose else { return Ok(()) };
     if !crate::value::reference_is_local(value) || value["version"]["mode"] != "live_head" || value["selector"]["kind"].as_str().is_some_and(|s| s != "entity") {
@@ -106,6 +109,7 @@ pub(crate) fn check_field_reference(p: &Planner, def: &FieldDef, value: &Value) 
     let valid = target.type_id == purpose.target_type() && match purpose {
         crate::value::ReferencePurpose::Image => target.payload.get("media_type").and_then(Value::as_str).is_some_and(|mime| mime.starts_with("image/")),
         crate::value::ReferencePurpose::Canvas => target.payload.get("kind").and_then(Value::as_str) == Some("surface"),
+        crate::value::ReferencePurpose::Record => true,
     };
     if !valid {
         return Err(WsError::invalid_schema("reference target does not match the field purpose").with_data(json!({"field_id":def.field_id})));
@@ -113,13 +117,40 @@ pub(crate) fn check_field_reference(p: &Planner, def: &FieldDef, value: &Value) 
     Ok(())
 }
 
-/// Normalize one cell value; object references must point at something the caller may read.
-fn norm_value(p: &Planner, def: &FieldDef, v: &Value) -> WsResult<Value> {
-    let n = def.normalize(v)?;
+/// A record reference (基础控件 TODO B5): the value is in the stored form and names the field's `ref_table`, a table
+/// the writer may read (`own`: the table being written needs no look-up — a submitter adds to a table it cannot read).
+/// That the record is there is judged once the Commit is planned (`tree::check_records`): one operation may insert a
+/// record and what refers to it.
+fn check_record_reference(p: &Planner, own: Option<&str>, def: &FieldDef, value: &Value) -> WsResult<()> {
+    let table = def.ref_table.as_deref().unwrap_or_default();
+    if value::reference_entity_id(value) != Some(table) || value::reference_record_id(value).is_none() || !value::reference_is_local(value) {
+        return Err(WsError::invalid_schema(format!("field {} takes a record of table {table}", def.field_id)).with_data(json!({ "field_id": def.field_id })));
+    }
+    if own == Some(table) {
+        return Ok(());
+    }
+    p.check_ref_target(value, Some(&[TYPE_TABLE])).map(|_| ())
+}
+
+/// Normalize one cell value of table `sid`; object references must point at something the caller may read. With
+/// `relative` (the table has a base date) date and datetime fields also take `D<n>` / `D<n>T<HH:MM>`.
+fn norm_value(p: &Planner, sid: &str, def: &FieldDef, v: &Value, relative: bool) -> WsResult<Value> {
+    let n = def.normalize_in(v, relative)?;
     if def.ty == FieldType::ObjectRef && !n.is_null() {
-        check_field_reference(p, def, &n)?;
+        if def.ref_purpose == Some(value::ReferencePurpose::Record) {
+            check_record_reference(p, Some(sid), def, &n)?;
+        } else {
+            check_field_reference(p, def, &n)?;
+        }
     }
     Ok(n)
+}
+
+/// Note a record reference an operation wrote, for the checks at the end of the Commit.
+fn note_record_ref(p: &mut Planner, sid: &str, rid: &str, def: &FieldDef, v: &Value, exists: bool) {
+    if def.ref_purpose == Some(value::ReferencePurpose::Record) && v.is_object() {
+        crate::tree::touch_record(p, sid, rid, &def.field_id, exists);
+    }
 }
 
 /// `unique` is enforced at the authoritative commit boundary, over live records.
@@ -293,6 +324,7 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
         p.ov.fields(&sid)?.into_iter().filter(|f| f.alive()).map(|f| (f.field_id.clone(), f)).collect();
     let sub = fields.values().find(|f| f.def.submitter).map(|f| f.field_id.clone()).filter(|_| service_fills(p));
     let seq = p.seq();
+    let relative = crate::reldate::has_base(&src);
     let (mut touched_fields, mut inverse, mut norm_records) = (BTreeSet::new(), Vec::new(), Vec::new());
     for (i, r) in records.iter().enumerate() {
         let rid = get_str(r, "record_id")?;
@@ -324,9 +356,10 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
             if sub.as_deref() == Some(fid.as_str()) {
                 return Err(WsError::invalid_op(SUBMITTER_FILLED).at(format!("/records/{i}/values/{fid}")));
             }
-            let n = norm_value(p, &f.def, v).map_err(|e| e.at(format!("/records/{i}/values/{fid}")))?;
+            let n = norm_value(p, &sid, &f.def, v, relative).map_err(|e| e.at(format!("/records/{i}/values/{fid}")))?;
             if f.def.ty == FieldType::ObjectRef && !n.is_null() {
                 p.ov.add_ref(value_ref_edge(&sid, rid, &f.def, &n));
+                note_record_ref(p, &sid, rid, &f.def, &n, true);
             }
             rec.values.insert(fid.clone(), n);
             rec.revs.insert(fid.clone(), seq);
@@ -425,6 +458,7 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
     }
     let mut ok = check_type_revs(p, &sid, op)?;
     let seq = p.seq();
+    let relative = crate::reldate::has_base(&src);
     let mut field_cache: BTreeMap<String, FieldRow> = BTreeMap::new();
     let (mut restore_set, mut restore_unset, mut norm_items) = (Vec::new(), Vec::new(), Vec::new());
     let mut touched_fields = BTreeSet::new();
@@ -474,13 +508,15 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
             norm_items.push(item.clone());
         } else {
             let raw = item.get("value").ok_or_else(|| WsError::invalid_op("value required").at(format!("/values/{i}/value")))?;
-            let n = norm_value(p, &f.def, raw).map_err(|e| e.at(format!("/values/{i}/value")))?;
+            let n = norm_value(p, &sid, &f.def, raw, relative).map_err(|e| e.at(format!("/values/{i}/value")))?;
             if f.def.ty == FieldType::ObjectRef {
                 if let Some(o) = old.as_ref().filter(|o| o.is_object()) {
                     p.ov.del_ref(value_ref_edge(&sid, rid, &f.def, o));
                 }
                 if n.is_object() {
                     p.ov.add_ref(value_ref_edge(&sid, rid, &f.def, &n));
+                    let def = f.def.clone();
+                    note_record_ref(p, &sid, rid, &def, &n, true);
                 }
             }
             rec.values.insert(fid.to_string(), n.clone());
@@ -659,6 +695,12 @@ fn restore_records(p: &mut Planner, op: &Value) -> OpResult {
         }
         touched_fields.extend(rec.values.keys().cloned());
         let refs = record_refs(p, &rec)?;
+        // a record that comes back keeps a parent that is gone, but never closes a cycle (树形表格 TODO H2)
+        for f in &fields {
+            if let Some(v) = rec.values.get(&f.field_id) {
+                note_record_ref(p, &sid, rid, &f.def, v, false);
+            }
+        }
         p.ov.put_record(rec);
         crate::standard::touch_record(p, &src, rid);
         for r in refs {
@@ -730,6 +772,15 @@ fn add_field(p: &mut Planner, op: &Value) -> OpResult {
         return Err(WsError::sub(Code::InvalidOperation, "ID_CONFLICT", format!("field_id {} already exists", def.field_id)));
     }
     name_free(p, &sid, &def.name, "")?;
+    if p.env.schema_checks {
+        crate::standard::check_field_add(&src, &def)?;
+        if let (Some(value::ReferencePurpose::Record), Some(t)) = (def.ref_purpose, def.ref_table.as_deref()) {
+            // the table a record reference points into is this one or a live table the writer may read
+            if t != sid && !p.entity_opt(t)?.is_some_and(|e| e.alive() && e.type_id == TYPE_TABLE && p.access.can_read(&p.ov, &e).unwrap_or(false)) {
+                return Err(WsError::new(Code::ReferenceBroken, format!("ref_table {t} is not a table of this Workspace")).with_data(json!({ "entity_id": t })));
+            }
+        }
+    }
     let order_key = match op.get("order_key").and_then(Value::as_str) {
         Some(k) => {
             check_order_key(k)?;
@@ -742,7 +793,7 @@ fn add_field(p: &mut Planner, op: &Value) -> OpResult {
     };
     let seq = p.seq();
     let backfill = match op.get("backfill") {
-        Some(v) => Some(norm_value(p, &def, v)?),
+        Some(v) => Some(norm_value(p, &sid, &def, v, crate::reldate::has_base(&src))?),
         None => None,
     };
     let mut filled = 0usize;
@@ -959,6 +1010,7 @@ fn delete_field(p: &mut Planner, op: &Value) -> OpResult {
     }
     if p.env.schema_checks {
         crate::standard::check_field_change(p, &src, fid, None)?;
+        crate::tree::check_field_change(&src, fid)?;
     }
     for r in field_refs(p, &sid, &f)? {
         p.ov.del_ref(r);
@@ -1072,7 +1124,7 @@ fn add_option(p: &mut Planner, op: &Value) -> OpResult {
 }
 
 fn update_option(p: &mut Planner, op: &Value) -> OpResult {
-    only_keys(op, &["source_id", "field_id", "option_id", "label", "index", "expect"])?;
+    only_keys(op, &["source_id", "field_id", "option_id", "label", "index", "color", "icon", "expect"])?;
     let src = source(p, op, true)?;
     let sid = src.entity_id.clone();
     p.require(&sid, Cap::Structure)?;
@@ -1090,6 +1142,23 @@ fn update_option(p: &mut Planner, op: &Value) -> OpResult {
         let l = l.as_str().filter(|s| !s.is_empty()).ok_or_else(|| WsError::invalid_op("label must be a non-empty string"))?;
         inv["label"] = json!(opts[pos].label);
         opts[pos].label = l.to_string();
+    }
+    // how the option looks (基础控件 TODO B22): `null` takes it away
+    if let Some(c) = op.get("color") {
+        let color = match c {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => return Err(WsError::invalid_op("color must be a string or null")),
+        };
+        value::check_option_color(color.as_deref()).map_err(WsError::invalid_schema)?;
+        inv["color"] = json!(opts[pos].color);
+        opts[pos].color = color;
+    }
+    if let Some(i) = op.get("icon") {
+        let icon = (!i.is_null()).then(|| i.clone());
+        value::check_option_icon(icon.as_ref()).map_err(WsError::invalid_schema)?;
+        inv["icon"] = opts[pos].icon.clone().unwrap_or(Value::Null);
+        opts[pos].icon = icon;
     }
     if let Some(i) = op.get("index").and_then(Value::as_u64) {
         let o = opts.remove(pos);
@@ -1235,7 +1304,7 @@ fn migrate_field(p: &mut Planner, op: &Value) -> OpResult {
     {
         let o = to_json.as_object_mut().unwrap();
         // the default is converted below, like the records' values
-        for k in ["scale", "options", "target_types", "ref_purpose", "currency", "default"] {
+        for k in ["scale", "options", "target_types", "ref_purpose", "ref_table", "multiple", "currency", "default"] {
             o.remove(k);
         }
         for (k, v) in to {
@@ -1254,6 +1323,7 @@ fn migrate_field(p: &mut Planner, op: &Value) -> OpResult {
     let mut target = FieldDef::from_value(&to_json)?;
     if p.env.schema_checks {
         crate::standard::check_field_change(p, &src, fid, Some(target.ty))?;
+        crate::tree::check_field_change(&src, fid)?;
     }
     if !value::migration_supported(from.ty, target.ty) {
         return Err(WsError::sub(Code::InvalidOperation, "MIGRATION_UNSUPPORTED",

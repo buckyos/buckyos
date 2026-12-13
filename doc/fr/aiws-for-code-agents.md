@@ -44,6 +44,9 @@ Dans un espace de travail, la table est la base de données. Un Agent crée une 
 ```bash
 buckyos aiws table field-add "/data/tasks" --name hours --type number --workspace $WS
 buckyos aiws sql 'SELECT "owner", sum("hours") FROM "/data/tasks" GROUP BY 1' --workspace $WS
+buckyos aiws table field-add "/data/tasks" --name parent --type object_ref --record-of . --workspace $WS   # une référence vers un enregistrement de la même table
+buckyos aiws table tree "/data/tasks" --parent parent --workspace $WS                   # les tâches ont désormais des sous-tâches
+buckyos aiws table base-date "/data/tasks" --date 2027-03-24 --name departure --workspace $WS  # les dates peuvent s’écrire D-3
 ```
 
 Le type, le caractère obligatoire ou unique et la valeur par défaut d’un champ sont vérifiés par le noyau à chaque écriture, que celle-ci vienne de l’interface, d’un Agent, d’une importation ou d’un contrôle. Les champs de devise portent un code de devise, et les montants sont des décimaux exacts ; les tâches et le calendrier disposent des tables standard `buckyos.todo@1` et `buckyos.calendar@1` enregistrées par le noyau, dont le noyau vérifie les règles métier (par exemple, une heure de début qui n’est pas après l’heure de fin). L’Agent n’a pas besoin d’écrire de code de validation, et il ne peut pas non plus écrire de données qui contournent la validation.

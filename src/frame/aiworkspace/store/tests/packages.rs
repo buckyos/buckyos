@@ -817,3 +817,48 @@ fn viewport_content_version_only_changes_on_use() {
     assert_eq!(read(&other.svc, other.svc.import(&alice(), &pkg, "new", false).unwrap()), placement);
     assert_eq!(read(&env.svc, env.svc.clone_workspace(&alice(), &id).unwrap()), placement);
 }
+
+/// Format 1.2 (record references, people, option looks, trees, base dates) is named only by content that uses it, and
+/// that content travels: a tree table with relative dates exported, imported and cloned reads the same.
+#[test]
+fn format_1_2_content_is_named_by_use_and_travels() {
+    let env = env();
+    let id = project(&env);
+    {
+        let h = env.svc.workspace(&id).unwrap();
+        let mut ws = h.lock().unwrap();
+        ok(&mut ws, &alice(), json!([
+            { "op": "entity.create", "entity_id": "prep", "type_id": "buckyos.table-source", "schema_id": "buckyos.todo@1", "parent_id": "data", "order_key": "zp", "name": "筹备",
+              "payload": { "title_field_id": "title", "tree": { "parent_field": "parent", "order_field": "order" }, "base_date": { "date": "2027-03-24", "name": "出发日", "tz": "Asia/Tokyo" }, "fields": [
+                { "field_id": "title", "name": "Title", "type": "text", "required": true },
+                { "field_id": "status", "name": "Status", "type": "select", "required": true, "options": [
+                    { "option_id": "todo", "label": "To do" }, { "option_id": "doing", "label": "Doing" }, { "option_id": "done", "label": "已预订", "color": "#2e9d5b", "icon": "check" }, { "option_id": "skipped", "label": "不适用" }] },
+                { "field_id": "due", "name": "Due", "type": "date", "nullable": true },
+                { "field_id": "order", "name": "Order", "type": "text", "nullable": true },
+                { "field_id": "done_at", "name": "Done at", "type": "datetime", "nullable": true },
+                { "field_id": "ext", "name": "Ext", "type": "json", "nullable": true },
+                { "field_id": "parent", "name": "Parent", "type": "object_ref", "ref_purpose": "record", "ref_table": "prep", "nullable": true },
+                { "field_id": "assignee", "name": "Assignee", "type": "person", "multiple": true, "nullable": true } ] } },
+            { "op": "table.insert_records", "source_id": "prep", "records": [
+                { "record_id": "fly", "values": { "title": "买机票", "status": "todo", "due": "D-3", "order": "a1" } },
+                { "record_id": "compare", "values": { "title": "比较航班", "status": "done", "parent": "fly", "assignee": ["did:bns:bob"], "order": "a1" } } ] },
+        ]));
+    }
+    let (pkg, manifest) = export(&env, &id, &alice(), "share", true);
+    assert_eq!(manifest["format_version"], "1.2");
+    let read = |svc: &Service, response: Value| -> (Value, Value, Value) {
+        let h = svc.workspace(response["workspace_id"].as_str().unwrap()).unwrap();
+        let ws = h.lock().unwrap();
+        let table = ws.read(&alice(), "prep", None).unwrap();
+        let child = ws.read(&alice(), "prep", Some(&json!({ "kind": "table_record", "record_id": "compare" }))).unwrap();
+        let rows = sql(&ws, &alice(), r#"SELECT _id, "Due", "Due@rel", "Parent", "Assignee" FROM prep ORDER BY _id"#).unwrap();
+        (json!({ "tree": table["content"]["payload"]["tree"], "base": table["content"]["base"], "done": table["content"]["fields"].as_array().unwrap().iter().find(|f| f["field_id"] == "status").unwrap()["options"][2] }), child["content"]["values"].clone(), rows["rows"].clone())
+    };
+    let other = common::env();
+    for copy in [read(&other.svc, other.svc.import(&alice(), &pkg, "new", false).unwrap()), read(&env.svc, env.svc.clone_workspace(&alice(), &id).unwrap())] {
+        assert_eq!(copy.0, json!({ "tree": { "parent_field": "parent", "order_field": "order" }, "base": { "date": "2027-03-24", "tz": "Asia/Tokyo", "name": "出发日" },
+                                   "done": { "option_id": "done", "label": "已预订", "color": "#2e9d5b", "icon": "check" } }));
+        assert_eq!(copy.1["parent"], json!({ "entity_id": "prep", "version": { "mode": "live_head" }, "selector": { "kind": "table_record", "record_id": "fly" } }));
+        assert_eq!(copy.2, json!([["compare", null, null, "fly", "[\"did:bns:bob\"]"], ["fly", "2027-03-21", "D-3", null, null]]));
+    }
+}

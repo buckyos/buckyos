@@ -325,6 +325,38 @@ async fn a_to_do_reminds_its_assignee_in_their_zone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_relative_due_date_reminds_from_the_base_date_the_people_it_is_given_to() {
+    let env = Env::new();
+    env.after(0).await;
+    let table = || env.state.with_ws(&env.ws, |ws| ws.read(&Caller::user("alice"), "todos", None)).unwrap();
+    let status_rev = table()["content"]["fields"].as_array().unwrap().iter().find(|f| f["field_id"] == "status").unwrap()["def_rev"].clone();
+    // the people field, a “not applicable” status, and a base date that is not set yet
+    env.commit("alice", json!([
+        { "op": "table.add_field", "source_id": "todos", "field": { "field_id": "assignee", "name": "Assignee", "type": "person", "multiple": true, "nullable": true } },
+        { "op": "table.add_option", "source_id": "todos", "field_id": "status", "option": { "option_id": "skipped", "label": "Not applicable" }, "expect": { "rev": status_rev } },
+        { "op": "entity.set_keys", "entity_id": "todos", "keys": [{ "key": "base_date", "value": { "name": "departure" }, "expect": { "rev": 0 } }] },
+    ]));
+    let remind = json!({ "reminders": [{ "before_min": 0 }] });
+    env.record("alice", "todos", "t-pack", json!({ "title": "Pack", "due": "D-1", "assignee": ["dave", "bob"], "ext": remind }));
+    env.record("alice", "todos", "t-visa", json!({ "title": "Visa", "status": "skipped", "due": "D-1", "ext": remind }));
+    env.record("alice", "todos", "t-own", json!({ "title": "Tickets", "due": "D-1", "ext": remind }));
+    // nothing to remind of while nobody knows the day
+    assert!(env.after(30 * HOUR).await.is_empty());
+    // departure on the 27th: D-1 is the 26th, told at nine to bob (dave has no access) and to alice for her own
+    let rev = table()["content"]["key_revs"]["base_date"].clone();
+    env.commit("alice", json!([{ "op": "entity.set_keys", "entity_id": "todos", "keys": [{ "key": "base_date", "value": { "name": "departure", "date": "2026-11-27" }, "expect": { "rev": rev } }] }]));
+    let mut seen = Vec::new();
+    for _ in 0..96 {
+        for r in env.after(30 * MIN).await {
+            assert_eq!(message(&r), "Due 2026-11-26");
+            seen.push(((env.clock.load(Ordering::SeqCst) - T0) / HOUR, r.to_user.clone(), title(&r)));
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, [(73, "alice".to_string(), "Tickets".to_string()), (73, "bob".to_string(), "Pack".to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_copy_does_not_remind_until_it_is_worked_on() {
     let env = Env::new();
     env.record("alice", "cal", "e1", json!({ "title": "Launch", "start": "2026-11-23T09:00:00Z", "ext": { "reminders": [{ "before_min": 0 }] } }));

@@ -92,6 +92,11 @@ cargo test -p aiworkspace           # V23 + crash recovery — against the real 
 # datamodel tests answer the same vectors
 # standard tables and Workspace names: core tests/standard.rs (record rules on final values, undo, replay without them),
 # `--lib standard` (the RRULE subset); store tests/names.rs (ws.ensure under concurrency, conflicts, delete, packages)
+# tree tables and relative dates (notepads/aiws-tree-table-todo.md, notepads/aiws-todo-calendar-todo.md): core
+# tests/tree.rs and tests/reldate.rs (admission, the read rules, the evaluator; the shared vectors
+# fixtures/vectors/tree.json and reldate.json — AIWS_REGEN=1 rewrites them, the websdk answers the same files); store
+# tests/tree_sql.rs (the compiled tree view against the evaluator) and tests/reldate_vectors.rs (the SQL functions and
+# the IANA zones against the vectors); server tests/notices.rs (reminders of relative due dates and of assignees)
 ```
 
 ## The two trees (phase two §4)
@@ -465,9 +470,10 @@ loses none (older than a day: dropped), and a Workspace starts from its head whe
 **Reminders** are `ext.reminders` of the standard to-do and calendar tables ([schemas/standard-tables.md](schemas/standard-tables.md)),
 repeating events included (`server/src/recurrence.rs`, the Rust side of buckyos-websdk `src/aiws_rrule.ts`). A record reminds
 one person: a to-do's `ext.assignee`, who wrote the record, the owner — the first that is an account and may read the table.
-Level `timely`, category `todo` for a to-do; a notice closes a day after what it reminds of. The service sends what fell due
+Level `timely`, category `todo` for a to-do; a notice closes a day after what it reminds of. A to-do's people are its `assignee` field first (待办与日历 TODO T3), then `ext.assignee`. The service sends what fell due
 since it last looked, at most an hour late; the key names the record, the start and the reminder, so a moved event reminds
-again and nothing is sent twice. Not reminded: done to-dos, cancelled events, records an Agent keeps the reminders of
+again and nothing is sent twice. A relative due date or event (`D-3`) reminds from the time it computes to, and not while
+the table's base date is unknown. Not reminded: done and skipped (“not applicable”) to-dos, cancelled events, records an Agent keeps the reminders of
 (`ext.maintenance` or `ext.covered_until`), and what `ws.clone` or an import as a new Workspace brought along, until somebody
 changes that record.
 
@@ -566,8 +572,9 @@ versioned, R18); outline cases shared with the service's parser: `fixtures/mindm
 ### Data controls (控件机制 TODO G2–G6, G13, G14)
 
 `todo`, `calendar` and `map` (`data_controls` in `controls/core.json`; `types.rs` `is_data_control`) show the records of the
-tables they bind as **projected Blocks**: a template of `label` / `shape` / `asset` nodes the clients instantiate per
-item, never stored, identity `<control>~<node>~<item>` (`controls/projection.ts`; an occurrence of a repeating event is
+tables they bind as **projected Blocks**: a template of `label` / `shape` / `asset` / `person` nodes the clients instantiate per
+item (`person`: the faces of `config.people`, at most `config.max` then `+N`; only the official controls' templates
+have it — a composite extension's projection validates `label | shape | asset`), never stored, identity `<control>~<node>~<item>` (`controls/projection.ts`; an occurrence of a repeating event is
 the item `<record>@<original start>`). The container: `layout` implied (`{ mode: "data" }`), a numeric size (never
 `"auto"`), `bindings` checked as on a Cell (no `def_ref`, no `on`), no children at all (`child_allowed`); tables created
 with it in the same Commit under the canvas content folder are owned (`owns`, `plan.rs` `add_owns_edges`). The outline
@@ -596,7 +603,13 @@ The public contracts are
 `aiws/contracts/todo.json`, `calendar.json` and `map.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
 `user_state`, `bindings` with `schema_id`, `templates`, `layouts`, `gestures`, `actions`, `agent`), generated from
 `controls/contracts.ts` by `deno run -A tools/build_catalog.ts` and returned by `control.describe { kind }` as
-`control.contract`.
+`control.contract`. To-do contract 2 and calendar contract 3 (`notepads/aiws-todo-calendar-todo.md`): the to-do is a
+tree when its table declares one (subtasks: `parent`, rows indented, the fold arrow a template node with role `fold`,
+what is folded in the reader's `folded`), draws a status by its look (`status_looks`: an option's `icon` and `color`,
+the title style of `config.status_style`; closed is `done` or `skipped`), shows the people of `assignee` and takes
+relative due dates (label format `relative_day` with `config.base`); the calendar computes relative events and due
+dates from each table's base date, lists what has no known base date in its `pending` layout and has the action
+`set_base_date`. The item scope a template reads is documented in the to-do contract's `item`.
 
 ### PDF Frame (打印 TODO §3.3, T3)
 
@@ -1669,8 +1682,9 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   error of a query over several tables says so). The store keeps `sqlite_stat1` of `table_records` for the planner
   (refreshed at open when missing and after writes passing a tenth of the records; the STAT4 samples are dropped, they
   make SQLite scan the large side once per row of the small one). An authorizer allows only SELECT, reads through the logical
-  tables and functions (not `load_extension` and the like): kernel tables, `table_records` directly, writes, `ATTACH`,
-  `PRAGMA` and recursive CTEs are `INVALID_OPERATION` / `SQL_NOT_ALLOWED`, a syntax error `SQL_ERROR`, a table the
+  tables and functions (not `load_extension` and the like), and recursive CTEs (`WITH RECURSIVE`: they read what the
+  query may read anyway, and the time, row and byte limits bound them — a tree view compiles to one): kernel tables,
+  `table_records` directly, writes, `ATTACH` and `PRAGMA` are `INVALID_OPERATION` / `SQL_NOT_ALLOWED`, a syntax error `SQL_ERROR`, a table the
   caller cannot read or that does not exist `NOT_FOUND`, a URL table `NOT_MATERIALIZED`. Budgets: 16 KiB of SQL, 2
   seconds (`LIMIT_EXCEEDED`, `data.limit: time`), `max_rows` (default 1000, at most 5000; more is `truncated: true`),
   4 MiB of result (`LIMIT_EXCEEDED`, `bytes`). A query runs with the Workspace held: commits to it wait for it (at most
@@ -1687,7 +1701,8 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   each moved record ID to `<16-digit hex creation sequence>!<anchor record ID>!<fraction>`.
   The unmoved anchor occupies fraction `h`. A live anchor supplies its actual creation sequence after replica rebase.
   The stored sequence holds its place after deletion. Wish result views use sequence zero for their program order.
-  The `ref_purpose` of an `object_ref` field may be `image` or `canvas`. The references index records each
+  The `ref_purpose` of an `object_ref` field may be `image`, `canvas` or `record` (one record of the table `ref_table`
+  names, see “Tree tables, base dates, people” below). The references index records an image or canvas reference
   as a live, weak `value_link`. Selecting a value requires a readable image AssetRef or Surface in this workspace.
   Deleting the target leaves its ID in the cell so that undo restores the link. General object references keep the
   strong `value` edge.
@@ -1696,6 +1711,80 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   `table_query`) read through, and what the Desktop runs when a tab holds no replica (WASM `view_sql`). A view's
   `row_limit` (B7-3) is a display limit only: the Block shows the first `row_limit` rows of that SQL (`meta.shows.row_limit`); the
   data keeps every row.
+
+### Tree tables, base dates, people (format 1.2)
+
+`notepads/aiws-tree-table-todo.md` (H1–H8) and `notepads/aiws-todo-calendar-todo.md` (R1–R5, T1–T3). A Workspace that
+uses any of these is exported as format `1.2` (what the content uses decides, not the release that wrote it: one that
+uses none keeps its earlier format, and older content is read as it is).
+
+**Record references.** An `object_ref` field with `ref_purpose: "record"` and `ref_table: <table id>` names one record of
+that table. A write may give the bare record id; what is stored is `{ entity_id: <ref_table>, version: { mode:
+"live_head" }, selector: { kind: "table_record", record_id } }`, and the record must be a live record of that table
+when the Commit is admitted. In SQL the field's display column is the record id (`JOIN "<that table>" t ON t._id =
+v."<field>"`), in a table's body text too. Filters: `eq`, `ne`, `in`, `is_empty`, `is_not_empty`.
+
+**People.** A `person` field holds a principal id, or with `multiple: true` a list of at most 64 (no duplicates). `eq x`
+reads “x is one of them”; `in`, `has_any`, `has_all` and the empty tests work as on a multi-select. The SQL display
+column is the id, or the JSON array of ids.
+
+**Option looks.** An option of a select field may carry `color` (`#rrggbb` or a theme colour name) and `icon` (a
+built-in name, or `{ entity_id }` of an image of the Workspace; it is not looked up and may dangle like every look):
+`table.add_option { option: { option_id, label, color?, icon? } }`, `table.update_option { label?, index?, color?,
+icon? }` (`null` removes). Values are untouched.
+
+**Tree tables.** A table declares one of its record-reference fields into itself as the parent of each record:
+`payload.tree: { parent_field, order_field? }` (`entity.set_keys` on the table, `structure`; `entity.unset_keys` makes
+it flat again; `order_field` is a text field of order keys). The tree is data — every view, control and Agent sees the
+same one — and what is folded is each reader's own state. Admission refuses a Commit that leaves a record its own
+ancestor (`TREE_CYCLE`), a tree of more than 32 levels (`TREE_TOO_DEEP`), or changes or deletes the parent / order
+field while declared (`INVALID_SCHEMA` / `TREE_FIELD_IN_USE`: the declaration goes first). Replay and import do not
+judge, so every reader follows the same read rules (`core/src/tree.rs`): a record whose parent is empty, deleted or of
+another table is a root; of a cycle the smallest record id is a root; what would be on level 33 is a root; siblings go
+by the view's sorts, then the order field, then the view's manual order, then creation. Reads:
+
+- a table view opts in: `tree: { parent_field, order_field? }` in the view given to `sqlview::compile_view` (WASM
+  `view_sql`) gives the rows in tree order with `_depth` (0 for a root), `_has_children` and `_context` (1: shown only
+  as the ancestor of a record the filter keeps; not counted by `count_sql`). The replica's evaluator (`query` with
+  `tree`) gives the same rows, each with `tree: { depth, has_children, context? }`. A grouped view is flat, with the
+  diagnostic `TREE_WITH_GROUP`;
+- a table's body text lists the records in tree order, the title column indented two spaces per level; a wish input's
+  table pages carry `_depth` and `_context` and a `Tree:` line;
+- SQL over the logical table sees the parent as an ordinary column: `WITH RECURSIVE` walks it.
+
+Deleting a record leaves its children roots (their parent names a deleted record); the Desktop and the websdk
+(`aiws_tree.ts`: `treeOf`, `treeMoveOps`, `liftChildrenOps`, `outlineText`) delete a subtree or lift the children in one
+Commit. `buckyos aiws table tree <table> --parent <field> [--order <field>] | --off`.
+
+**Base dates and relative values.** A table may declare a base date, `payload.base_date` (`entity.set_keys`,
+`structure`): `{ date: "YYYY-MM-DD" | null, name?, tz? }` kept on the table, or `{ ref, name?, tz? }` pointing at one
+place of the Workspace — a `table_cell` of another table's record, or an `entity_prop` of a Block's or container's
+`config` — so a trip's tables share one departure day; `name` is what people call it (“departure”), `tz` an IANA zone.
+A date or datetime field of such a table may then hold `D<n>` / `D<n>T<HH:MM>[Z|±HH:MM]` instead of a concrete value
+([schemas/standard-tables.md](schemas/standard-tables.md) “Relative dates”). What is stored is the relative form;
+changing the base date is one write and rewrites no record. Each reader computes from the value and the base date *as
+it may read it*: `doc.read` of the table answers `content.base: { date | null, tz?, name? }` for the caller (absent:
+the table declares none; `date: null`: not set, or the caller cannot read where it is kept), and a relative value whose
+base is unknown reads as written and is never guessed. A relative time without an offset is the wall clock of the base
+date's `tz`, else of the reader's zone (`doc.query { tz }`, UTC without it; an unknown zone name counts as none); a
+wall clock a zone skips (spring forward) moves forward by the gap, and of one that occurs twice the first is meant.
+Without a base date a table refuses relative values, and the declaration cannot go while records hold them
+(`BASE_DATE_IN_USE`). Field defaults stay concrete. Reads:
+
+- SQL: on a table with a base date the display column of a date / datetime field is what the value computes to for the
+  caller (`YYYY-MM-DD` or the RFC 3339 instant; NULL while it cannot be computed) and `"<name>@rel"` is the relative
+  form as written (NULL for a concrete value); `"<name>#raw"` is the stored value. Functions for compiled views:
+  `aiws_rel(value, 'date' | 'time', base_day, tz, viewer_tz)`, `aiws_rel_key(value)`, `aiws_rel_cmp(a, b)`. A view
+  takes `base: { date | null, tz?, viewer_tz? }`; filters and sorts then compare computed values. While the base is
+  unknown, relative forms compare among themselves (by day, then clock) and sort before the concrete values (after
+  them when descending); empty values stay last;
+- body text: `D-3 (2027-03-21)` with the base known, `D-3` without; a wish input's table pages add a `Base date` line;
+- reminders (`ext.reminders`) of a relative due date or event count from the computed time and are not sent while the
+  base date is unknown.
+
+The same arithmetic is `core/src/reldate.rs`, the store's zone tables (`store/src/zones.rs`, `chrono-tz`) and the
+websdk's `aiws_reldate.ts`, held together by `fixtures/vectors/reldate.json`. `buckyos aiws table base-date <table>
+--date <YYYY-MM-DD | none> [--name] [--tz] | --ref-table … --ref-record … --ref-field … | --off`.
 
 ### Objects
 

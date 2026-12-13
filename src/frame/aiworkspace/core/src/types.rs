@@ -158,7 +158,7 @@ pub fn record_nested(payload: &JsonMap) -> Value {
 const CELL_KEYS: &[&str] = &[
     "source_ref", "view", "title", "fields", "filter", "sorts", "group", "row_order", "options", "config", "def_ref", "bindings", "locked",
     "flip", "start", "end", "route", "controls", "label", "presentation",
-    "data_ownership", "slot", "on", "row_limit",
+    "data_ownership", "slot", "on", "row_limit", "tree",
 ];
 /// The most rows a table view's `row_limit` may name (B7-3; none: all rows).
 pub const MAX_ROW_LIMIT: u64 = 100_000;
@@ -467,6 +467,12 @@ fn validate_cell(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>)
     if let Some(n) = e.payload.get("row_limit").filter(|v| !v.is_null()) {
         if view_type != "table" || !n.as_u64().is_some_and(|n| (1..=MAX_ROW_LIMIT).contains(&n)) {
             return Err(bad(format!("row_limit (1..{MAX_ROW_LIMIT}) belongs to a table view")));
+        }
+    }
+    // a view of a tree table shown flat (树形表格 TODO H4): `tree: false`; `true` or absent follows the table
+    if let Some(t) = e.payload.get("tree").filter(|v| !v.is_null()) {
+        if view_type != "table" || !t.is_boolean() {
+            return Err(bad("tree (false: show a tree table flat) belongs to a table view"));
         }
     }
     if view_type == "connector" {
@@ -2874,8 +2880,21 @@ pub fn check_query_reference(v: &Value) -> WsResult<()> {
 
 /// Validator class: primitive (`title_field_id` names a live text field, `data_mode` fixed); schema for `description` and the `url_query` reference.
 fn validate_table_meta(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>) -> WsResult<()> {
-    check_keys(&e.payload, &["title_field_id", "description", "data_mode", "source_ref", "source", "data_version"], "table")?;
+    check_keys(&e.payload, &["title_field_id", "description", "data_mode", "source_ref", "source", "data_version", "tree", "base_date"], "table")?;
     opt_text(&e.payload, "description", 4000)?;
+    // the shape of the two declarations (format 1.2); what they name is judged at admission (`table_schema`)
+    for (key, normalize) in [(crate::tree::TREE_KEY, crate::tree::normalize_decl as fn(&Value) -> WsResult<Value>), (crate::reldate::BASE_DATE_KEY, crate::reldate::normalize_base_decl)] {
+        match e.payload.get(key) {
+            None => {}
+            Some(Value::Null) => {
+                e.payload.remove(key);
+            }
+            Some(v) => {
+                let n = normalize(v)?;
+                e.payload.insert(key.to_string(), n);
+            }
+        }
+    }
     if let Some(s) = e.payload.get("source") {
         check_source(s)?;
         if e.payload.contains_key("source_ref") {
@@ -2967,8 +2986,12 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
         }
         TYPE_TABLE => {
             // a URL table's query definition is local document state; its remote rows are not
-            if before.is_some() && has("source_ref") {
-                p.require(&e.entity_id, Cap::Structure)?;
+            // so are the declarations every reader of the table follows: its tree and its base date
+            if let Some(b) = before {
+                let moved = |k: &str| has(k) && b.payload.get(k) != e.payload.get(k);
+                if has("source_ref") || moved(crate::tree::TREE_KEY) || moved(crate::reldate::BASE_DATE_KEY) {
+                    p.require(&e.entity_id, Cap::Structure)?;
+                }
             }
             check_data_version(p, e, before)?;
             validate_table_meta(p, e, before)
@@ -3005,7 +3028,7 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
 pub fn validate_schema(p: &mut Planner, before: Option<&EntityRow>, e: &mut EntityRow, changed: Option<&[String]>) -> WsResult<()> {
     SCHEMA_RUNS.with(|c| c.set(c.get() + 1));
     match e.type_id.as_str() {
-        TYPE_TABLE => crate::standard::check_table(p, before, e, changed),
+        TYPE_TABLE => table_schema(p, before, e, changed),
         TYPE_CONTAINER => container_schema(e),
         TYPE_RECORD => validate_record(p, e, changed),
         TYPE_CELL => validate_cell(p, e, changed),
@@ -3017,6 +3040,20 @@ pub fn validate_schema(p: &mut Planner, before: Option<&EntityRow>, e: &mut Enti
         TYPE_TASK | TYPE_RESPONSE | TYPE_RESULT => validate_session_entity(e),
         _ => Ok(()),
     }
+}
+
+/// Validator class: schema. A table: the standard-table rules, what its tree declaration names, and — noted for the end
+/// of the Commit — a base date taken away (`standard::check_base_dates`).
+fn table_schema(p: &mut Planner, before: Option<&EntityRow>, e: &EntityRow, changed: Option<&[String]>) -> WsResult<()> {
+    crate::standard::check_table(p, before, e, changed)?;
+    let has = |k: &str| changed.is_none_or(|c| c.iter().any(|x| x == k));
+    if has(crate::tree::TREE_KEY) && e.payload.contains_key(crate::tree::TREE_KEY) {
+        crate::tree::check_decl(e, &p.ov.fields(&e.entity_id)?)?;
+    }
+    if before.is_some_and(crate::reldate::has_base) && !crate::reldate::has_base(e) {
+        p.base_dropped.insert(e.entity_id.clone(), p.op_index);
+    }
+    Ok(())
 }
 
 /// Validator class: schema. The session entities (第四期规划 §5.2, Q07): only the shape and bounds; what a task means —

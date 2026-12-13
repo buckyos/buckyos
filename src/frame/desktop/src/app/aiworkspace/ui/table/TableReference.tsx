@@ -10,6 +10,7 @@ import { stageMediaFile } from '../media/stage'
 import { ShellContext } from '../shell/shellContext'
 import { orderKeyAfter } from '../surfaces/tree'
 import { referenceTypeLabels, type ValueDef } from '../values'
+import { RecordRefDisplay, RecordRefInput } from './recordRefs'
 
 function readableTarget(entity: EntityEnvelope | undefined, field: ValueDef) {
   return entity && !entity.deleted && entity.capabilities.includes('read') && (!field.ref_purpose ? !field.target_types || field.target_types.includes(entity.type_id) : field.ref_purpose === 'image'
@@ -38,6 +39,7 @@ export function ReferenceDisplay({ field, value, print }: { field: ValueDef; val
   const shell = useContext(ShellContext)
   const id = refId(value)
   const entity = useEntity(id)
+  if (field.ref_purpose === 'record') return <RecordRefDisplay field={field} value={value} />
   if (!id) return null
   if (!entity || !readableTarget(entity, field)) return <span className="aiws-muted">{t('aiworkspace.table.ref.unavailable')}</span>
   if (field.ref_purpose === 'image') return <ImageValue key={id} entity={entity} />
@@ -47,7 +49,17 @@ export function ReferenceDisplay({ field, value, print }: { field: ValueDef; val
   </span>
 }
 
-export function ReferenceInput({ field, value, onChange, onCancel, disabled, autoFocus, ariaLabel }: {
+export function ReferenceInput(props: {
+  field: ValueDef; value: Json | undefined; onChange: (value: Json | undefined) => void; onCancel?: () => void
+  disabled?: boolean; autoFocus?: boolean; ariaLabel?: string
+  /** The record being edited (a record reference into its own table cannot name it). */
+  recordId?: string
+}) {
+  if (props.field.ref_purpose === 'record') return <RecordRefInput field={props.field} value={props.value} recordId={props.recordId} onChange={props.onChange} onCancel={props.onCancel} disabled={props.disabled} />
+  return <EntityReferenceInput {...props} />
+}
+
+function EntityReferenceInput({ field, value, onChange, onCancel, disabled, autoFocus, ariaLabel }: {
   field: ValueDef; value: Json | undefined; onChange: (value: Json | undefined) => void; onCancel?: () => void
   disabled?: boolean; autoFocus?: boolean; ariaLabel?: string
 }) {

@@ -333,14 +333,29 @@ export interface Reference {
   workspace_id?: string
 }
 
-export type FieldType = 'text' | 'number' | 'decimal' | 'date' | 'datetime' | 'boolean' | 'select' | 'multi_select' | 'object_ref' | 'currency' | 'json'
+export type FieldType = 'text' | 'number' | 'decimal' | 'date' | 'datetime' | 'boolean' | 'select' | 'multi_select' | 'object_ref' | 'person' | 'currency' | 'json'
 
-export interface OptionDef { option_id: string; label: string }
+/** `color` (`#rrggbb` or a theme colour) and `icon` (a built-in name, or an image of the Workspace): how the option
+ * looks wherever the table is shown (待办与日历 TODO T2). */
+export interface OptionDef { option_id: string; label: string; color?: string; icon?: string | { entity_id: string } }
 
-export type ReferencePurpose = 'image' | 'canvas'
+/** `record`: a record of `ref_table` (树形表格 TODO H1: a tree's parent field refers to its own table). */
+export type ReferencePurpose = 'image' | 'canvas' | 'record'
+
+/** A table's tree declaration (树形表格 TODO H1). */
+export interface TreeDecl { parent_field: string; order_field?: string }
+/** Where a row sits in the tree a view shows (`context`: an ancestor shown only as the path of a match). */
+export interface RowTree { depth: number; has_children: boolean; context?: boolean }
+/** A table's base date as its reader has it (待办与日历 TODO R2): `date: null` — declared, not known. */
+export interface TableBase { date: string | null; tz?: string; name?: string }
+export interface BaseDateDecl { date?: string | null; ref?: Reference; name?: string; tz?: string }
 
 export interface FieldDef {
   ref_purpose?: ReferencePurpose
+  /** With `ref_purpose: 'record'`: the table whose records the field refers to. */
+  ref_table?: string
+  /** A `person` field that holds several people. */
+  multiple?: boolean
   target_types?: string[]
   field_id: string
   name: string
@@ -370,8 +385,10 @@ export interface TableSourceContent {
   fields: FieldDef[]
   key_revs: Record<string, number>
   members_rev: number
-  payload: { title_field_id?: string; description?: string; data_mode?: string }
+  payload: { title_field_id?: string; description?: string; data_mode?: string; tree?: TreeDecl; base_date?: BaseDateDecl }
   record_count: number
+  /** Present when the table declares a base date. */
+  base?: TableBase
 }
 
 export interface Diagnostic { key: string; code: string; field_id?: string; option_id?: string }
@@ -409,6 +426,8 @@ export interface CellPayload {
   filter?: FilterNode | null
   sorts?: SortSpec[]
   group?: { field_id: string } | null
+  /** `false`: a tree table is listed flat in this view (树形表格 TODO H4). */
+  tree?: boolean
   options?: Record<string, Json>
   /** Renderer configuration (≤ 64 KiB). */
   config?: Record<string, Json> & { snapshot?: BlockSnapshot }
@@ -949,9 +968,13 @@ export interface QueryRow {
   values: Record<string, Json>
   meta?: Record<string, CellMeta>
   body_ref?: Reference
+  /** In a view read as a tree. */
+  tree?: RowTree
 }
 
 export interface QueryParams {
+  /** Read a tree table as its tree (a table Block does unless it says `tree: false`), or flat. */
+  tree?: boolean
   row_order?: RowOrder
   view_id?: string
   source_id?: string
@@ -987,6 +1010,8 @@ export interface SqlParams {
   /** `{ alias: path | entity_id }`: the query names these tables by these aliases (and only these). */
   tables?: Record<string, string>
   max_rows?: number
+  /** The reader's IANA zone (relative times without an offset or a zone of their own are its wall clock; default UTC). */
+  tz?: string
   /** The head the caller's own state is at: a different head is `SNAPSHOT_EXPIRED` / `HEAD_MISMATCH`. */
   expect_head?: { epoch: string; seq: number }
 }

@@ -59,6 +59,9 @@ pub struct ReminderRecord {
     /// Overridden occurrences of this series (`ext.recurrence_id.original`).
     pub overridden: Vec<String>,
     pub place: Place,
+    /// The table's base date as the service reads it (待办与日历 TODO R5): relative dates count from it; `None`: the table
+    /// declares none.
+    pub base: Option<aiworkspace_core::reldate::Base>,
 }
 
 fn title_of(e: &EntityRow) -> String {
@@ -237,7 +240,7 @@ impl Workspace {
     }
 
     /// The records of the standard tables that carry `ext.reminders`. Left out: those an Agent keeps the reminders of
-    /// (`ext.maintenance` / `ext.covered_until`, D4 §5.4), done to-dos, cancelled events, and what a clone or an import
+    /// (`ext.maintenance` / `ext.covered_until`, D4 §5.4), done and skipped to-dos, cancelled events, and what a clone or an import
     /// brought and nobody has touched since (a copy does not remind by itself, D4 §5.3).
     pub fn reminder_records(&self) -> WsResult<Vec<ReminderRecord>> {
         let now = self.now();
@@ -249,9 +252,8 @@ impl Workspace {
         drop(st);
         let mut out = Vec::new();
         for (table_id, schema_id) in tables {
-            if !ctx.entity(&table_id)?.is_some_and(|e| e.alive()) {
-                continue;
-            }
+            let Some(table) = ctx.entity(&table_id)?.filter(|e| e.alive()) else { continue };
+            let base = aiworkspace_core::reldate::resolve_base(&ctx, None, &table)?;
             let mut st = self
                 .doc
                 .prepare_cached(
@@ -273,7 +275,8 @@ impl Workspace {
                 if !ext["reminders"].as_array().is_some_and(|r| !r.is_empty()) || ext.get("maintenance").is_some() || ext.get("covered_until").is_some() {
                     continue;
                 }
-                if matches!(values["status"].as_str(), Some("done" | "cancelled")) || (copied && self.origin_of(*rev)?.as_deref() == Some("import")) {
+                // closed: a done or skipped (“not applicable”) to-do, a cancelled event
+                if matches!(values["status"].as_str(), Some("done" | "skipped" | "cancelled")) || (copied && self.origin_of(*rev)?.as_deref() == Some("import")) {
                     continue;
                 }
                 let overridden = rows
@@ -289,6 +292,7 @@ impl Workspace {
                     created_by: self.writer_of(*created_seq)?,
                     overridden,
                     place: Place { record: Some(record_id.clone()), ..place.clone() },
+                    base: base.clone(),
                 });
             }
         }

@@ -5,7 +5,8 @@
 use crate::canonical::{canonical_json, sha256_hex};
 use crate::error::{Code, WsError, WsResult};
 use crate::model::{EntityRow, FieldRow, JsonMap, ReadCtx, RecordRow};
-use crate::value::{self, FieldDef, FieldType};
+use crate::reldate::{self, Base, RelCtx, UtcZones, Zones};
+use crate::value::{self, FieldDef, FieldType, ReferencePurpose};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
@@ -63,8 +64,9 @@ impl Operator {
                 matches!(t, Number | Decimal | Date | Datetime | Currency)
             }
             Operator::Contains | Operator::StartsWith => matches!(t, Text),
-            Operator::In => matches!(t, Text | Number | Decimal | Date | Datetime | Select | Currency),
-            Operator::HasAny | Operator::HasAll => matches!(t, MultiSelect),
+            // a person field is read as the set of people it names: `eq x` is “x is one of them”
+            Operator::In => matches!(t, Text | Number | Decimal | Date | Datetime | Select | Currency | ObjectRef | Person),
+            Operator::HasAny | Operator::HasAll => matches!(t, MultiSelect | Person),
             Operator::IsEmpty | Operator::IsNotEmpty => true,
         }
     }
@@ -88,10 +90,27 @@ fn norm_operand(def: &FieldDef, v: &Value) -> WsResult<Value> {
         return Err(WsError::invalid_op("filter value must not be null; use is_empty"));
     }
     match def.ty {
+        // a record reference compares by the record: its id, or the reference
+        FieldType::ObjectRef if def.ref_purpose == Some(ReferencePurpose::Record) => {
+            let mut d = def.clone();
+            d.nullable = false;
+            d.normalize(v).map_err(|e| WsError::invalid_op(e.detail))
+        }
         FieldType::ObjectRef => match v {
             Value::String(s) => Ok(json!({ "entity_id": s })),
             _ => value::normalize_reference(v).map_err(|e| WsError::invalid_op(e.detail)),
         },
+        FieldType::Person => match v.as_str() {
+            Some(s) if value::is_principal_id(s) => Ok(v.clone()),
+            _ => Err(WsError::invalid_op("filter value must be a principal id")),
+        },
+        // a date or a time may be given relative to the table's base date (`D-3`, `D0T09:15`); on a table without one
+        // such a condition never holds
+        FieldType::Date | FieldType::Datetime => {
+            let mut d = def.clone();
+            d.nullable = false;
+            d.normalize_in(v, true).map_err(|e| WsError::invalid_op(e.detail))
+        }
         FieldType::Select => match v.as_str() {
             Some(s) if def.has_option(s) => Ok(v.clone()),
             Some(s) => Err(view_broken(format!("filter references deleted option {s}"), &def.field_id, "OPTION_DELETED")),
@@ -169,6 +188,9 @@ fn compile_node(v: &Value, fields: &BTreeMap<String, FieldDef>, depth: usize, no
                 }
                 Operator::HasAny | Operator::HasAll => {
                     let a = raw.and_then(Value::as_array).ok_or_else(|| WsError::invalid_op("expected array"))?;
+                    if def.ty == FieldType::Person {
+                        return Ok(Compiled::Cmp { def: def.clone(), op: operator, value: Value::Array(a.iter().map(|x| norm_operand(def, x)).collect::<WsResult<_>>()?) });
+                    }
                     for x in a {
                         match x.as_str() {
                             Some(s) if def.has_option(s) => {}
@@ -198,19 +220,76 @@ fn compile_node(v: &Value, fields: &BTreeMap<String, FieldDef>, depth: usize, no
 fn is_empty_value(def: &FieldDef, v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => true,
-        Some(Value::Array(a)) => def.ty == FieldType::MultiSelect && a.is_empty(),
+        Some(Value::Array(a)) => matches!(def.ty, FieldType::MultiSelect | FieldType::Person) && a.is_empty(),
         _ => false,
     }
 }
 
+/// The value of a field as conditions, sorts and groups read it: a formula (D18) is empty — the backend never
+/// evaluates it — and so is a value of another shape than the field's (a record reference that names no record of the
+/// field's table, a person field holding something else): replay and import do not judge, readers do.
+pub fn cell_of<'a>(def: &FieldDef, values: &'a JsonMap) -> Option<&'a Value> {
+    let v = values.get(&def.field_id).filter(|v| !v.is_null() && !value::is_formula(v))?;
+    let ok = match def.ty {
+        FieldType::ObjectRef if def.ref_purpose == Some(ReferencePurpose::Record) => record_of(def, v).is_some(),
+        FieldType::Person if def.multiple => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+        FieldType::Person => v.is_string(),
+        _ => true,
+    };
+    ok.then_some(v)
+}
+
+/// The record a record reference field's value names: one of the field's `ref_table`.
+pub fn record_of<'a>(def: &FieldDef, v: &'a Value) -> Option<&'a str> {
+    (value::reference_entity_id(v) == def.ref_table.as_deref() && v.get("workspace_id").is_none()).then(|| value::reference_record_id(v)).flatten()
+}
+
+fn people(v: &Value) -> Vec<&str> {
+    match v {
+        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+        other => other.as_str().into_iter().collect(),
+    }
+}
+
+/// A comparison of two values of a date or datetime field of a table with a base date; `None` where the plain rules
+/// apply (neither is relative).
+fn dated(def: &FieldDef, op: Operator, cell: &Value, value: &Value, rel: &RelCtx) -> Option<bool> {
+    let strs = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_else(|| v.as_str().map(str::to_string).into_iter().collect()) };
+    let a = cell.as_str()?;
+    let operands = strs(value);
+    if !reldate::is_relative(a) && !operands.iter().any(|b| reldate::is_relative(b)) {
+        return None;
+    }
+    let cmp = |b: &str| reldate::compare(def.ty, a, b, rel);
+    let first = operands.first().map(|b| cmp(b));
+    Some(match (op, first) {
+        (Operator::In, _) => operands.iter().any(|b| cmp(b) == Some(Ordering::Equal)),
+        // a relative value against a concrete one with no base date to compute it: no condition holds, `ne` included
+        (_, None | Some(None)) => false,
+        (Operator::Eq, Some(Some(o))) => o == Ordering::Equal,
+        (Operator::Ne, Some(Some(o))) => o != Ordering::Equal,
+        (Operator::Lt, Some(Some(o))) => o == Ordering::Less,
+        (Operator::Lte, Some(Some(o))) => o != Ordering::Greater,
+        (Operator::Gt, Some(Some(o))) => o == Ordering::Greater,
+        (Operator::Gte, Some(Some(o))) => o != Ordering::Less,
+        _ => false,
+    })
+}
+
+/// [`eval_in`] for a table without a base date.
 pub fn eval(c: &Compiled, values: &JsonMap) -> bool {
+    eval_in(c, values, None)
+}
+
+/// Does the record with `values` pass the filter? `rel`: the table's base date as the reader has it (`None`: the table
+/// declares none).
+pub fn eval_in(c: &Compiled, values: &JsonMap, rel: Option<&RelCtx>) -> bool {
     match c {
-        Compiled::And(a) => a.iter().all(|x| eval(x, values)),
-        Compiled::Or(a) => a.iter().any(|x| eval(x, values)),
-        Compiled::Not(a) => !eval(a, values),
+        Compiled::And(a) => a.iter().all(|x| eval_in(x, values, rel)),
+        Compiled::Or(a) => a.iter().any(|x| eval_in(x, values, rel)),
+        Compiled::Not(a) => !eval_in(a, values, rel),
         Compiled::Cmp { def, op, value } => {
-            // a formula (D18) is empty to every filter: the backend never evaluates it
-            let cell = values.get(&def.field_id).filter(|v| !value::is_formula(v));
+            let cell = cell_of(def, values);
             match op {
                 Operator::IsEmpty => return is_empty_value(def, cell),
                 Operator::IsNotEmpty => return !is_empty_value(def, cell),
@@ -227,6 +306,23 @@ pub fn eval(c: &Compiled, values: &JsonMap) -> bool {
                 && value::currency_parts(cell).0 != value::currency_parts(value).0
             {
                 return false;
+            }
+            if matches!(def.ty, FieldType::Date | FieldType::Datetime) {
+                let unknown = Base::default();
+                let ctx = rel.copied().unwrap_or(RelCtx { base: &unknown, zones: &UtcZones });
+                if let Some(verdict) = dated(def, *op, cell, value, &ctx) {
+                    return verdict;
+                }
+            }
+            if def.ty == FieldType::Person {
+                let have = people(cell);
+                let want = people(value);
+                return match op {
+                    Operator::Eq | Operator::In | Operator::HasAny => want.iter().any(|w| have.contains(w)),
+                    Operator::Ne => !want.iter().any(|w| have.contains(w)),
+                    Operator::HasAll => want.iter().all(|w| have.contains(w)),
+                    _ => false,
+                };
             }
             match op {
                 Operator::Eq => value::values_equal(def, cell, value),
@@ -261,15 +357,24 @@ pub struct SortKey {
 
 /// Empty values sort last in both directions; `record_id` is the final tiebreak.
 pub fn compare_rows(sorts: &[SortKey], a: (&JsonMap, &str), b: (&JsonMap, &str)) -> Ordering {
+    compare_sorts(sorts, a.0, b.0, None).then_with(|| a.1.cmp(b.1))
+}
+
+/// The order of two records by the sort keys alone. With `rel` (the table has a base date) dates and times order by
+/// what they compute to; those that cannot be computed come first, by day and clock (待办与日历 TODO R3).
+pub fn compare_sorts(sorts: &[SortKey], a: &JsonMap, b: &JsonMap, rel: Option<&RelCtx>) -> Ordering {
     for s in sorts {
-        let va = a.0.get(&s.def.field_id).filter(|v| !v.is_null() && !value::is_formula(v));
-        let vb = b.0.get(&s.def.field_id).filter(|v| !v.is_null() && !value::is_formula(v));
+        let va = a.get(&s.def.field_id).filter(|v| !v.is_null() && !value::is_formula(v));
+        let vb = b.get(&s.def.field_id).filter(|v| !v.is_null() && !value::is_formula(v));
         let o = match (va, vb) {
             (None, None) => Ordering::Equal,
             (None, Some(_)) => Ordering::Greater,
             (Some(_), None) => Ordering::Less,
             (Some(x), Some(y)) => {
-                let o = value::compare(&s.def, x, y);
+                let o = match (rel, x.as_str(), y.as_str()) {
+                    (Some(rel), Some(x), Some(y)) if matches!(s.def.ty, FieldType::Date | FieldType::Datetime) => reldate::sort_key(s.def.ty, x, rel).cmp(&reldate::sort_key(s.def.ty, y, rel)),
+                    _ => value::compare(&s.def, x, y),
+                };
                 if s.desc {
                     o.reverse()
                 } else {
@@ -281,7 +386,7 @@ pub fn compare_rows(sorts: &[SortKey], a: (&JsonMap, &str), b: (&JsonMap, &str))
             return o;
         }
     }
-    a.1.cmp(b.1)
+    Ordering::Equal
 }
 
 #[derive(Debug, Clone, Default)]
@@ -300,6 +405,12 @@ pub struct QuerySpec {
     pub group_by_count: bool,
     /// `group_limit`: the first N groups after ordering.
     pub group_limit: Option<usize>,
+    /// Read a table that declares a tree as that tree (树形表格 TODO H3, H4): what a tree view shows. Without it the
+    /// rows are a list.
+    pub tree: bool,
+    /// The table's base date as the reader has it (待办与日历 TODO R3); `None`: read here, with every reference followed
+    /// (a replica holds what its reader may read).
+    pub base: Option<Base>,
 }
 
 /// `group_order` / `group_limit` of `doc.query` (G21).
@@ -342,10 +453,20 @@ fn row_json(r: &RecordRow, live: &BTreeMap<String, FieldDef>, proj: Option<&Vec<
     out
 }
 
+/// [`run_query_in`] where every zone is UTC.
+pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsResult<Value> {
+    run_query_in(ctx, source, spec, &UtcZones)
+}
+
 /// Baseline query: scan the source, filter and sort in Rust, keyset-paginate.
 /// Snapshot consistency: the cursor pins `content_rev`; if the source moved the
 /// call fails with `SNAPSHOT_EXPIRED` instead of pretending offsets are stable.
-pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsResult<Value> {
+///
+/// With `spec.tree` a table that declares a tree is read as one (unless the query groups): the rows that pass
+/// the filter and the ancestors of each, in tree order, every row with `tree: { depth, has_children, context? }`;
+/// `total` counts the rows that pass, pages are cut by offset. `zones` turns the wall clocks of relative times into
+/// instants.
+pub fn run_query_in(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec, zones: &dyn Zones) -> WsResult<Value> {
     let fields = live_fields(ctx, &source.entity_id)?;
     let live: BTreeMap<String, FieldDef> = fields.iter().map(|f| (f.field_id.clone(), f.def.clone())).collect();
     let mut diagnostics = Vec::new();
@@ -383,6 +504,18 @@ pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsR
             .cloned()
             .collect()
     });
+    let base = match (&spec.base, reldate::has_base(source)) {
+        (_, false) => None,
+        (Some(b), true) => Some(b.clone()),
+        (None, true) => reldate::resolve_base(ctx, None, source)?,
+    };
+    let rel = base.as_ref().map(|base| RelCtx { base, zones });
+    let mut tree = crate::tree::decl_of(source).filter(|d| spec.tree && live.get(&d.parent_field).is_some_and(|f| crate::tree::is_parent_field(f, &source.entity_id)));
+    if tree.is_some() && spec.group.is_some() {
+        // a grouped view is flat: tree and groups are not shown together
+        diagnostics.push(json!({ "key": "tree", "code": "TREE_WITH_GROUP" }));
+        tree = None;
+    }
     let group_def = match &spec.group {
         Some(g) => match live.get(g) {
             Some(d) if matches!(d.ty, FieldType::Select | FieldType::MultiSelect | FieldType::Boolean | FieldType::Date) => Some(d.clone()),
@@ -397,7 +530,8 @@ pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsR
 
     let type_revs: BTreeMap<&str, u64> = fields.iter().map(|f| (f.field_id.as_str(), f.type_rev)).collect();
     let digest = sha256_hex(
-        canonical_json(&json!({ "f": spec.filter, "s": spec.sorts, "g": spec.group, "m": spec.row_order, "t": type_revs }))?
+        canonical_json(&json!({ "f": spec.filter, "s": spec.sorts, "g": spec.group, "m": spec.row_order, "t": type_revs,
+                                "tree": tree.as_ref().map(crate::tree::TreeDecl::to_value), "base": base.as_ref().map(Base::to_json) }))?
             .as_bytes(),
     )[..16]
         .to_string();
@@ -419,11 +553,18 @@ pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsR
         None => None,
     };
 
-    let manual = if sorts.is_empty() { spec.row_order.as_ref() } else { None };
+    // among siblings of a tree the manual order breaks the ties the sorts and the order field leave
+    let manual = if sorts.is_empty() || tree.is_some() { spec.row_order.as_ref() } else { None };
     let mut rows: Vec<RecordRow> = Vec::new();
+    let mut matched: Vec<bool> = Vec::new();
     ctx.scan_records(&source.entity_id, &mut |r| {
-        if r.alive() && compiled.as_ref().map_or(true, |c| eval(c, &r.values)) {
-            rows.push(r.clone());
+        if r.alive() {
+            let hit = compiled.as_ref().map_or(true, |c| eval_in(c, &r.values, rel.as_ref()));
+            // a tree needs every record: the ancestors of a match are shown with it
+            if hit || tree.is_some() {
+                rows.push(r.clone());
+                matched.push(hit);
+            }
         }
         Ok(true)
     })?;
@@ -440,21 +581,81 @@ pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsR
         positions.insert(id.as_str(), rank);
     }
     let key = |seq: u64, id: &str| positions.get(id).cloned().unwrap_or_else(|| crate::order_key::base_row_key(seq, id));
-    if !sorts.is_empty() {
-        rows.sort_by(|a, b| compare_rows(&sorts, (&a.values, &a.record_id), (&b.values, &b.record_id)));
+    let mut placed: Option<Vec<crate::tree::Placed>> = None;
+    if let Some(decl) = &tree {
+        let ids: Vec<&str> = rows.iter().map(|r| r.record_id.as_str()).collect();
+        let parents: Vec<Option<&str>> = rows.iter().map(|r| crate::tree::parent_id(r.values.get(&decl.parent_field).filter(|v| !value::is_formula(v)), &source.entity_id)).collect();
+        let keys: Vec<String> = rows.iter().map(|r| key(r.created_seq, &r.record_id)).collect();
+        let order_of = |r: &RecordRow| decl.order_field.as_ref().and_then(|f| r.values.get(f)).and_then(Value::as_str).map(str::to_string);
+        let orders: Vec<Option<String>> = rows.iter().map(order_of).collect();
+        // siblings: the view's sorts, the declared order field (empties last), the manual order, creation
+        let mut before = |a: usize, b: usize| {
+            compare_sorts(&sorts, &rows[a].values, &rows[b].values, rel.as_ref())
+                .then_with(|| match (&orders[a], &orders[b]) {
+                    (Some(x), Some(y)) => x.cmp(y),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                })
+                .then_with(|| keys[a].cmp(&keys[b]))
+                .then_with(|| ids[a].cmp(ids[b]))
+        };
+        placed = Some(crate::tree::arrange(&ids, &parents, &matched, &mut before));
+    } else if !sorts.is_empty() {
+        rows.sort_by(|a, b| compare_sorts(&sorts, &a.values, &b.values, rel.as_ref()).then_with(|| a.record_id.cmp(&b.record_id)));
     } else if !positions.is_empty() {
         rows.sort_by_cached_key(|r| (key(r.created_seq, &r.record_id), r.record_id.clone()));
     } else {
         rows.sort_by(|a, b| a.created_seq.cmp(&b.created_seq).then_with(|| a.record_id.cmp(&b.record_id)));
     }
-    let total = rows.len();
+    let total = matched.iter().filter(|m| **m).count();
+    if let Some(placed) = placed {
+        // pages of a tree are cut by offset (a row's place depends on its ancestors, not on its own values)
+        let start = match &cursor {
+            Some(c) => c["o"].as_u64().ok_or_else(|| WsError::invalid_op("bad cursor"))? as usize,
+            None => 0,
+        }
+        .min(placed.len());
+        let end = (start + spec.limit.max(1)).min(placed.len());
+        let page: Vec<Value> = placed[start..end]
+            .iter()
+            .map(|p| {
+                let mut row = row_json(&rows[p.index], &live, proj.as_ref(), spec.with_meta);
+                row["tree"] = json!({ "depth": p.depth, "has_children": p.has_children });
+                if p.context {
+                    row["tree"]["context"] = json!(true);
+                }
+                row
+            })
+            .collect();
+        let mut out = json!({
+            "rows": page,
+            "total": total,
+            "content_rev": source.content_rev,
+            "consistency": if spec.best_effort { "best_effort" } else { "snapshot" },
+            "tree": tree.as_ref().map(crate::tree::TreeDecl::to_value),
+        });
+        if end < placed.len() {
+            let raw = json!({ "r": source.content_rev, "d": digest, "o": end });
+            out["next_cursor"] = json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.to_string()));
+        }
+        if !diagnostics.is_empty() {
+            out["diagnostics"] = json!(diagnostics);
+        }
+        return Ok(out);
+    }
 
     let mut groups = None;
     if let Some(gd) = &group_def {
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        // a date groups under what it computes to (as written while it cannot be computed)
+        let dated = |s: &str| match (&rel, gd.ty) {
+            (Some(rel), FieldType::Date) => reldate::group_key(FieldType::Date, s, rel),
+            _ => s.to_string(),
+        };
         let key = |v: Option<&Value>| match v {
             None | Some(Value::Null) => String::new(),
-            Some(Value::String(s)) => s.clone(),
+            Some(Value::String(s)) => dated(s),
             Some(v) => v.to_string(),
         };
         for r in &rows {
@@ -487,7 +688,7 @@ pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsR
                 let last = key(c["seq"].as_u64().unwrap_or_default(), &last_id);
                 rows.partition_point(|r| key(r.created_seq, &r.record_id).cmp(&last).then_with(|| r.record_id.cmp(&last_id)) != Ordering::Greater)
             } else {
-                rows.partition_point(|r| compare_rows(&sorts, (&r.values, &r.record_id), (&last_vals, &last_id)) != Ordering::Greater)
+                rows.partition_point(|r| compare_sorts(&sorts, &r.values, &last_vals, rel.as_ref()).then_with(|| r.record_id.cmp(&last_id)) != Ordering::Greater)
             }
         }
         None => 0,
@@ -538,7 +739,8 @@ mod tests {
                 {"option_id":"open","label":"O"},{"option_id":"done","label":"D"}]},
             {"field_id":"tags","name":"g","type":"multi_select","options":[
                 {"option_id":"a","label":"A"},{"option_id":"b","label":"B"}]},
-            {"field_id":"ref","name":"r","type":"object_ref"}
+            {"field_id":"ref","name":"r","type":"object_ref"},
+            {"field_id":"who","name":"w","type":"person","multiple":true}
         ]);
         v.as_array().unwrap().iter().map(|d| {
             let d = FieldDef::from_value(d).unwrap();
@@ -567,6 +769,7 @@ mod tests {
                 "done" => json!(true),
                 "status" => json!("open"),
                 "tags" => json!("a"),
+                "who" => json!("alice"),
                 _ => json!("tasks"),
             };
             match op {
@@ -580,8 +783,8 @@ mod tests {
                 "eq" | "ne" => f != "tags",
                 "lt" | "lte" | "gt" | "gte" => matches!(f, "n" | "budget" | "due"),
                 "contains" | "starts_with" => f == "title",
-                "in" => matches!(f, "title" | "n" | "budget" | "due" | "status"),
-                "has_any" | "has_all" => f == "tags",
+                "in" => matches!(f, "title" | "n" | "budget" | "due" | "status" | "ref" | "who"),
+                "has_any" | "has_all" => matches!(f, "tags" | "who"),
                 _ => true,
             }
         };

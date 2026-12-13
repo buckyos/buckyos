@@ -6,9 +6,13 @@ import { aiwsT } from '../i18n'
 import type { AiwsCore } from '../api/wasm'
 import type { CellPayload, FieldDef, FieldType, Json, KeyedContent, Operation } from '../api/types'
 
-export type CreatableField = FieldType | 'image' | 'canvas'
+/** `record`: a reference to a record of a table (树形表格 TODO H1). */
+export type CreatableField = FieldType | 'image' | 'canvas' | 'record'
 
-export const CREATABLE_FIELD_TYPES: CreatableField[] = ['text', 'number', 'decimal', 'currency', 'date', 'datetime', 'boolean', 'select', 'multi_select', 'json', 'image', 'canvas']
+export const CREATABLE_FIELD_TYPES: CreatableField[] = ['text', 'number', 'decimal', 'currency', 'date', 'datetime', 'boolean', 'select', 'multi_select', 'person', 'record', 'json', 'image', 'canvas']
+
+/** What some types need besides a name: a person field that holds several people, the table a record field refers to. */
+export interface FieldExtras { multiple?: boolean; refTable?: string }
 
 function columnName(index: number): string {
   let letters = ''
@@ -48,14 +52,24 @@ export function quickColumnOps(core: AiwsCore, sourceId: string, cell: ReadOk<Ke
   const fieldId = randomId('f')
   const position = insertionIndex(fields.map((f) => f.field_id), anchorId, side)
   const orderKey = core.order_key_between(fields[position - 1]?.order_key, fields[position]?.order_key)
-  const operations = addFieldOps(sourceId, cell, name, 'text', 2, 'USD', { fieldId, orderKey, anchorId, side })
+  const operations = addFieldOps(sourceId, cell, name, 'text', 2, 'USD', {}, { fieldId, orderKey, anchorId, side })
   return { fieldId, operations }
 }
 
 /** A new field, and — when the view lists its columns explicitly — the field added to this view in the same commit. */
-export function addFieldOps(sourceId: string, cell: ReadOk<KeyedContent<CellPayload>>, name: string, type: CreatableField, scale = 2, currency = 'USD', position?: { fieldId: string; orderKey: string; anchorId?: string; side?: Side }): Operation[] {
+export function addFieldOps(sourceId: string, cell: ReadOk<KeyedContent<CellPayload>>, name: string, type: CreatableField, scale = 2, currency = 'USD', extras: FieldExtras = {}, position?: { fieldId: string; orderKey: string; anchorId?: string; side?: Side }): Operation[] {
   const fieldId = position?.fieldId ?? randomId('f')
   const field: Record<string, Json> = { field_id: fieldId, name, type }
+  if (type === 'record') {
+    field.type = 'object_ref'
+    field.ref_purpose = 'record'
+    field.ref_table = extras.refTable ?? sourceId
+    field.nullable = true
+  }
+  if (type === 'person') {
+    field.nullable = true
+    if (extras.multiple) field.multiple = true
+  }
   if (type === 'image' || type === 'canvas') {
     field.type = 'object_ref'
     field.ref_purpose = type

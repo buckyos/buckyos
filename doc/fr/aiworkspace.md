@@ -46,7 +46,7 @@ Les principaux types d’entités de données :
 
 | Type | Description |
 | --- | --- |
-| Table | A des définitions de champs et des enregistrements. Les types de champ comprennent le texte, le nombre, le décimal exact, la devise (avec un code de devise ISO 4217), la date, le choix unique, le choix multiple, la référence d’objet, l’objet JSON, etc. ; les champs peuvent avoir des contraintes comme une valeur par défaut, obligatoire ou unique |
+| Table | A des définitions de champs et des enregistrements. Les types de champ comprennent le texte, le nombre, le décimal exact, la devise (avec un code de devise ISO 4217), la date, le choix unique, le choix multiple, la personne, la référence d’objet (vers une image, un canevas ou un enregistrement d’une table), l’objet JSON, etc. ; les champs peuvent avoir des contraintes comme une valeur par défaut, obligatoire ou unique |
 | Enregistrement | Un ensemble de propriétés nommées, adapté à une fiche ou à un jeu de paramètres |
 | Texte enrichi | Texte structuré ; les mises à jour incrémentales du CRDT Loro permettent à plusieurs personnes de le modifier en même temps |
 | Référence de ressource | Pointe vers un fichier ou une image du stockage de la Zone ; les octets ne sont pas copiés dans le document |
@@ -55,6 +55,11 @@ Les principaux types d’entités de données :
 | Définition de contrôle | La définition d’un contrôle d’extension et un instantané de son code source |
 
 Une table peut aussi déclarer un schéma métier. `buckyos.todo@1` (tâches) et `buckyos.calendar@1` (agenda) sont des tables standard enregistrées par le noyau : les ID et types de leurs champs et leurs règles métier sont fixes et vérifiés par le noyau à chaque commit, et les contrôles standard de tâches et de calendrier comme les Agents lisent et écrivent ce même type de table.
+
+Une table a deux autres déclarations qui lui sont propres. Ce sont des données : chaque vue, chaque contrôle et chaque Agent voit la même chose.
+
+- Tables arborescentes. Une table déclare un champ de référence vers ses propres enregistrements comme « parent » (`payload.tree`), et ses enregistrements ont alors des niveaux : des sous-tâches sous une tâche, des entrées sous une rubrique. Une vue de table les montre dans l’ordre de l’arbre et peut les replier ; ce qui est replié est propre à chaque personne. À la validation, le noyau refuse un cycle et un arbre de plus de 32 niveaux.
+- Dates de référence et dates relatives. Une table peut déclarer une date de référence (`payload.base_date`, par exemple « départ »), et ses champs de date et d’heure peuvent alors contenir `D-3` (trois jours avant la date de référence) ou `D0T09:15` (09 h 15 le jour même). C’est toujours la valeur relative qui est stockée : changer la date de référence ne réécrit aucun enregistrement, et tant qu’elle n’est pas fixée, ou que le lecteur ne peut pas la lire, la valeur s’affiche `D-3` et aucune date n’est devinée. La date de référence peut être écrite sur la table ou renvoyer à une valeur située ailleurs dans l’espace de travail, afin que plusieurs tables partagent le même jour de départ.
 
 Chaque entité a une représentation en texte brut : une table en CSV, le texte enrichi en Markdown. Un Agent qui lit un espace de travail peut lire une entité comme un fichier (`doc.read`, `buckyos aiws cat`), et peut aussi exécuter directement des requêtes SQL sur les tables (`doc.query`, `buckyos aiws sql`).
 
@@ -114,6 +119,8 @@ Les blocs et les contrôles intégrés sont des implémentations standard du con
 | IA | bloc de vœu |
 
 Les tâches et le calendrier ont des contrats publics versionnés (`aiws/contracts/todo.json`, `calendar.json`), qui déclarent les propriétés, les liaisons, les gestes et les explications pour les Agents sous la même forme que le `component.json` d’un contrôle d’extension. `control.describe` renvoie ce contrat, grâce auquel un Agent sait comment utiliser le contrôle.
+
+Une tâche peut avoir des sous-tâches (la table des tâches est une table arborescente), des personnes à qui elle est attribuée (un champ de personne, plusieurs personnes) et une apparence propre à chaque statut (icône, couleur, titre barré ou non) ; « sans objet » (`skipped`) compte comme clos mais pas comme terminé. L’échéance d’une tâche et le début et la fin d’un événement peuvent être relatifs à la date de référence ; le calendrier range ce qui n’a pas encore de date de référence sous « <nom de la date de référence> non fixée », où elle peut être fixée sur place.
 
 ### Contrôles d’extension
 

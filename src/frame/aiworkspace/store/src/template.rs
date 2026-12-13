@@ -843,9 +843,11 @@ impl Workspace {
 }
 
 /// The keys whose text names an entity of the Workspace: references (`{ entity_id }`: bindings, sources, definitions,
-/// anchors, record bodies and values, rich text links, dependencies), a Surface's content folder and its way back, a
-/// wish's output, a selector's Cell, a result's wish.
-const ID_KEYS: &[&str] = &["entity_id", "content_folder_id", "surface_id", "container_id", "cell_id", "wish_id"];
+/// anchors, record bodies and values — a record reference names its table, the parent of a tree table's record that
+/// table itself —, a table's `base_date.ref`, rich text links, dependencies), a Surface's content folder and its way
+/// back, a wish's output, a selector's Cell, a result's wish, the table a record reference field points into
+/// (`ref_table`).
+const ID_KEYS: &[&str] = &["entity_id", "content_folder_id", "surface_id", "container_id", "cell_id", "wish_id", "ref_table"];
 
 /// Every entity id `v` names, as `ids` maps it; another Workspace's references (`workspace_id`) are left as they are.
 fn remap(v: &mut Value, ids: &BTreeMap<String, String>) {

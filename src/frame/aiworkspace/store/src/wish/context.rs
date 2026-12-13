@@ -1215,6 +1215,13 @@ impl Stage {
                         o.insert(f.def.name.clone(), plain_value(&f.def, v));
                     }
                 }
+                // a row of a tree view: its level, and whether it is there only as the ancestor of a match
+                if let Some(t) = r.get("tree").filter(|t| t.is_object()) {
+                    o.insert("_depth".into(), t["depth"].clone());
+                    if t["context"] == json!(true) {
+                        o.insert("_context".into(), json!(true));
+                    }
+                }
                 Value::Object(o)
             })
             .collect()
@@ -1391,6 +1398,20 @@ impl Stage {
             out_rows.len(),
             cols.join(" · ")
         );
+        if out_rows.iter().any(|r| r.get("_depth").is_some()) {
+            out.push_str("Tree: rows are in tree order; _depth is a row's level (0: top), _context marks an ancestor shown only for the rows under it (not counted).\n");
+        }
+        {
+            // dates of this table may be written relative to its base date (D<n>, D<n>T<HH:MM>)
+            let ctx = self.snap.ctx();
+            if let Some(base) = aiworkspace_core::reldate::resolve_base(&ctx, Some(&self.snap.access), e)? {
+                let name = aiworkspace_core::reldate::base_name(&ctx, Some(&self.snap.access), e)?.unwrap_or_else(|| "base date".into());
+                out.push_str(&match base.date() {
+                    Some(d) => format!("Base date ({name}): {d}. A date written D<n> is that many days from it (D-3 = 3 days before), D<n>T<HH:MM> a time on that day; SQL (ws_query) gives the computed values.\n"),
+                    None => format!("Base date ({name}): not set. Dates written D<n> are days from it and have no calendar date yet.\n"),
+                });
+            }
+        }
         out.push_str(&serde_json::to_string(&out_rows).unwrap_or_default().replace("},{", "},\n{"));
         if (offset + out_rows.len()) < total as usize {
             out.push_str(&format!("\nNext page cursor: \"{}\" (or query it with ws_query SQL; process many rows with a program)", offset + out_rows.len()));

@@ -7,7 +7,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { ServiceFailure } from '../../../api/client'
 import { describeError } from '../../../api/session'
-import type { CommitEvent, FieldDef, Json, QueryRow, TableSourceContent } from '../../../api/types'
+import type { CommitEvent, FieldDef, Json, QueryRow, TableBase, TableSourceContent, Touched, TreeDecl } from '../../../api/types'
 import { Emitter } from '../../../state/emitter'
 import { useStore } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
@@ -22,6 +22,14 @@ export interface RecordSnapshot {
   rows: readonly QueryRow[]
   /** The table's own envelope fields the control needs. */
   schemaId: string | null
+  /** The table's tree declaration (subtasks), its base date as this reader has it (`date: null`: not set; null: the
+   * table has none), and the revs of its keys (to declare either). */
+  tree: TreeDecl | null
+  base: TableBase | null
+  /** Where the base date is kept (the same for tables that share one): the reference it names, else the table itself;
+   * null without a base date. */
+  baseKey: string | null
+  keyRevs: Readonly<Record<string, number>>
   loading: boolean
   /** Why the records cannot be shown (the table is gone, not readable …), null otherwise. */
   error: string | null
@@ -29,14 +37,23 @@ export interface RecordSnapshot {
   version: number
 }
 
-type Overlay = { values: Record<string, Json | undefined>; at: number }
+/** `pending`: the writes showing these values that are not answered yet; `until`: the last Commit accepted for them. */
+type Overlay = { values: Record<string, Json | undefined>; at: number; pending: number; until: number }
 
 export class RecordSet {
   private fields: FieldDef[] = []
   private titleField: string | null = null
+  private tree: TreeDecl | null = null
+  private base: TableBase | null = null
+  private keyRevs: Record<string, number> = {}
+  /** Where the base date is kept when not on the table itself: a change there changes what relative dates compute to. */
+  private baseAt: string | null = null
+  private baseKey: string | null = null
   private rows = new Map<string, QueryRow>()
   private order: string[] = []
   private overlays = new Map<string, Overlay>()
+  /** The version each row had when it was last read from the service. */
+  private served = new Map<string, number>()
   private loading = true
   private error: string | null = null
   private version = 0
@@ -81,7 +98,7 @@ export class RecordSet {
       rows.push({ ...row, values })
     }
     const entity = this.store.outline.get(this.sourceId)
-    return { fields: this.fields, titleField: this.titleField, rows, schemaId: (entity as { schema_id?: string } | undefined)?.schema_id ?? null, loading: this.loading, error: this.error, version: this.version }
+    return { fields: this.fields, titleField: this.titleField, tree: this.tree, base: this.base, baseKey: this.baseKey, keyRevs: this.keyRevs, rows, schemaId: (entity as { schema_id?: string } | undefined)?.schema_id ?? null, loading: this.loading, error: this.error, version: this.version }
   }
 
   private publish() {
@@ -118,8 +135,15 @@ export class RecordSet {
       if (generation !== this.generation) return
       this.fields = source.content.fields
       this.titleField = source.content.payload.title_field_id ?? null
+      this.tree = source.content.payload.tree ?? null
+      this.base = source.content.base ?? null
+      this.baseAt = (source.content.payload.base_date?.ref as { entity_id?: string } | undefined)?.entity_id ?? null
+      const decl = source.content.payload.base_date
+      this.baseKey = decl ? (decl.ref ? JSON.stringify(decl.ref) : this.sourceId) : null
+      this.keyRevs = source.content.key_revs
       this.rows = new Map(rows.map((r) => [r.record_id, r]))
       this.order = rows.map((r) => r.record_id)
+      this.served = new Map(rows.map((r) => [r.record_id, r.rev]))
       this.settleOverlays()
       this.error = null
     } catch (error) {
@@ -136,6 +160,7 @@ export class RecordSet {
   }
 
   private onChange(event: CommitEvent) {
+    if (this.baseAt && this.baseAt !== this.sourceId && (event.touched ?? []).some((item) => item.entity_id === this.baseAt)) this.scheduleReload()
     const touched = (event.touched ?? []).filter((item) => item.entity_id === this.sourceId)
     if (touched.length === 0) return
     const cellsOnly = touched.every((item) => item.selector?.kind === 'table_cell' && item.change === 'value')
@@ -149,25 +174,52 @@ export class RecordSet {
         if ('error' in result) return
         const row = result.content as QueryRow
         this.rows.set(ids[i], { record_id: ids[i], rev: row.rev, revs: row.revs, values: row.values, meta: row.meta, body_ref: row.body_ref })
+        this.served.set(ids[i], row.rev)
       })
       this.settleOverlays()
       this.publish()
     }, () => this.scheduleReload())
   }
 
-  /** An overlay is dropped once the service's values agree with it (or after a while: the stream decides). */
-  private settleOverlays() {
+  /** An overlay is dropped once the service's values agree with it, once the row was read at or after the Commit that
+   * carried it (whatever the row holds by then: an undo may have changed it again), or after a while. */
+  private settleOverlays(): boolean {
     const now = Date.now()
+    let dropped = false
     for (const [id, overlay] of this.overlays) {
       const row = this.rows.get(id)
-      if (!row || Object.entries(overlay.values).every(([k, v]) => JSON.stringify(row.values[k]) === JSON.stringify(v)) || now - overlay.at > 15_000) this.overlays.delete(id)
+      const seen = row !== undefined && overlay.pending === 0 && overlay.until > 0 && (this.served.get(id) ?? 0) >= overlay.until
+      if (!row || seen || Object.entries(overlay.values).every(([k, v]) => JSON.stringify(row.values[k]) === JSON.stringify(v)) || now - overlay.at > 15_000) {
+        this.overlays.delete(id)
+        dropped = true
+      }
     }
+    return dropped
   }
 
   /** Show `values` on a record at once (undefined: unset). */
   overlay(recordId: string, values: Record<string, Json | undefined>) {
     const prev = this.overlays.get(recordId)
-    this.overlays.set(recordId, { values: { ...prev?.values, ...values }, at: Date.now() })
+    this.overlays.set(recordId, { values: { ...prev?.values, ...values }, at: Date.now(), pending: (prev?.pending ?? 0) + 1, until: prev?.until ?? 0 })
+    this.publish()
+  }
+
+  /** The write these records were overlaid (or hidden) for was accepted as Commit `seq`. The cells it changed are at
+   * its version from now on: the next write expects it without waiting for the refresh. */
+  accepted(recordIds: string[], seq: number, touched: readonly Touched[]) {
+    for (const item of touched) {
+      const cell = item.entity_id === this.sourceId && item.selector?.kind === 'table_cell' ? item.selector as { record_id?: string; field_id?: string } : null
+      const row = cell?.record_id ? this.rows.get(cell.record_id) : undefined
+      if (!row || !cell?.record_id || !cell.field_id) continue
+      this.rows.set(cell.record_id, { ...row, rev: Math.max(row.rev, item.rev), revs: { ...row.revs, [cell.field_id]: Math.max(row.revs[cell.field_id] ?? 0, item.rev) } })
+    }
+    for (const id of recordIds) {
+      const overlay = this.overlays.get(id)
+      if (!overlay) continue
+      overlay.pending = Math.max(0, overlay.pending - 1)
+      overlay.until = Math.max(overlay.until, seq)
+    }
+    this.settleOverlays()
     this.publish()
   }
 
@@ -190,7 +242,10 @@ export class RecordSet {
 
   /** Hide records at once (a delete in flight). */
   hide(recordIds: string[]) {
-    for (const id of recordIds) this.overlays.set(id, { values: { __hidden: true }, at: Date.now() })
+    for (const id of recordIds) {
+      const prev = this.overlays.get(id)
+      this.overlays.set(id, { values: { __hidden: true }, at: Date.now(), pending: (prev?.pending ?? 0) + 1, until: prev?.until ?? 0 })
+    }
     this.publish()
   }
 }
@@ -205,7 +260,7 @@ export function recordSet(store: WorkspaceStore, sourceId: string): RecordSet {
   return set
 }
 
-const EMPTY: RecordSnapshot = { fields: [], titleField: null, rows: [], schemaId: null, loading: false, error: null, version: 0 }
+const EMPTY: RecordSnapshot = { fields: [], titleField: null, tree: null, base: null, baseKey: null, keyRevs: {}, rows: [], schemaId: null, loading: false, error: null, version: 0 }
 
 /** The live records of a bound table (none without a binding). */
 export function useRecords(sourceId: string | null | undefined): { set: RecordSet | null; snapshot: RecordSnapshot } {

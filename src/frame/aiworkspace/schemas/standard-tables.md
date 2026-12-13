@@ -22,6 +22,23 @@ columns). Rules on a standard field that a table lacks are skipped.
 | `done_at` | datetime, nullable | set when completed |
 | `ext` | json, nullable | extension fields, see below |
 
+`status`: a to-do is **closed** when its status is `done` or `skipped` (“not applicable”: an option a table may add; it
+is no completion — `done_at` stays empty — but the item no longer counts as open, is not overdue and is not reminded).
+An option may carry a `color` (`#rrggbb` or `accent`, `green`, `amber`, `red`, `blue`, `purple`, `gray`) and an `icon`
+(`circle`, `half`, `check`, `dash`, `star`, `flag`, `clock`, `pause`, `question`, or `{ entity_id }` of an image of the
+Workspace): how the status is drawn where the check box is (`table.add_option` / `table.update_option`).
+
+`due` may be relative to the table's base date (`D-3`, see “Relative dates” below); it then counts as overdue by the
+date it computes to, and not at all while the base date is unknown.
+
+Two **optional standard fields** — a to-do table may have them, and then they have these types (the control adds them
+the first time they are needed; `table.delete_field` takes them away again like any other field):
+
+| field_id | type | rule |
+| --- | --- | --- |
+| `parent` | object_ref, nullable, `ref_purpose: "record"`, `ref_table`: the table itself | the item this one is a subtask of. The table then declares `tree: { parent_field: "parent", order_field: "order" }` (README “Tree tables”) |
+| `assignee` | person, `multiple`, nullable | the people the item is given to (principal ids). The first of them that is an account and may read the table is reminded; `ext.assignee` is the older, single form and is read after it |
+
 `ext` keys with a meaning (others are kept as they are): `priority` (`low` \| `normal` \| `high` \| `urgent`), `tags`
 (≤ 32 strings of ≤ 64 characters), `assignee` (string ≤ 256; an account's user id is reminded), `reminders` (as on the
 calendar, counted back from 09:00 of the due date), `source` (object ≤ 4 KiB).
@@ -42,6 +59,11 @@ The add-record form asks only for missing required fields, including hidden fiel
 | `ext` | json, nullable | extension fields, see below |
 
 An event has no default start time. The form asks for a title and the start appropriate to the current `all_day` choice.
+
+An event may be **relative** to the table's base date: `start` / `end` hold `D<n>T<HH:MM>[Z|±HH:MM]`, `start_date` /
+`end_date` hold `D<n>` (“Relative dates” below). An event is relative as a whole — both ends relative or both concrete;
+relative ends compare by day, then clock — and a repeating event (`rrule`, `recurrence_id`, `occurrences`) starts at a
+concrete time.
 
 `ext` keys with a meaning (others are kept):
 
@@ -76,6 +98,16 @@ Parts separated by `;`, each `NAME=VALUE`, every name at most once, upper case:
 
 Anything else (`BYHOUR`, `BYWEEKNO`, `RDATE`, secondly / minutely / hourly frequencies, lower case) is refused with a
 message naming the part: rules outside the subset go to `rule_text` + `occurrences`, never silently simplified.
+
+## Relative dates
+
+A date or datetime field of a table that declares a **base date** (`payload.base_date`, README “Base dates and relative
+values”) may hold `D<n>` (a day: `D0` the base date, `D-3` three days before, `n` in −999…999) or `D<n>T<HH:MM>` with an
+optional `Z` / `±HH:MM` (a wall clock on that day; without an offset it is the clock of the base date's `tz`, else of
+the reader's own zone). The relative form is what is stored: moving the base date rewrites no record, and a reader who
+cannot read the base date sees the value as written. A table without a base date refuses relative values, and the
+declaration cannot be taken away while records still hold them (`BASE_DATE_IN_USE`: turn them into concrete values in
+the same Commit). Field defaults stay concrete.
 
 ## `buckyos.place@1`
 

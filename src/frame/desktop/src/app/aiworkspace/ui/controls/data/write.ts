@@ -27,6 +27,7 @@ export async function submitData(store: WorkspaceStore, set: RecordSet | null, w
   const outcome = await store.submit({ editId: write.editId, label: write.label, operations: write.operations as Operation[] })
   if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
     const rev = outcome.status === 'accepted' ? outcome.seq : outcome.provisional_seq
+    if (outcome.status === 'accepted') set?.accepted(touched, outcome.seq, outcome.touched ?? [])
     for (const [id, values] of Object.entries(write.created ?? {})) set?.inserted(id, values, rev)
     return true
   }

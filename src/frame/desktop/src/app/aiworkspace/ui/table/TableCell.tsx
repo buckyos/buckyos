@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject } from 'react'
-import { ExternalLink, MessageSquare, MessageSquarePlus } from 'lucide-react'
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject } from 'react'
+import { ChevronRight, ExternalLink, MessageSquare, MessageSquarePlus, Plus } from 'lucide-react'
 import type { TableGridProps } from './TableGrid'
 import { ReferenceDisplay } from './TableReference'
 import type { FieldDef, QueryRow } from '../../api/types'
@@ -11,7 +11,7 @@ import { asFormula, formulaResult } from '../formula'
 import { ConflictBox } from './ConflictBox'
 import { ValueEditor } from '../ValueEditor'
 import { UNSET, emptyInput, formatValue, type Input } from '../values'
-import { cellAnchor, cellEditId, writeCell, writeOperation } from './model'
+import { cellAnchor, cellEditId, shownValue, writeCell, writeOperation } from './model'
 import { CellDisplay } from './RecordForm'
 
 const ARROWS: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }
@@ -30,9 +30,11 @@ interface TableCellProps extends TableGridProps {
   activeColumn: boolean
   resizeColumn?: (e: PointerEvent<HTMLElement>) => void
   annotation?: AnnotationMark
+  /** Alt+Shift+→ / ← on a cell of a tree's row. */
+  onTreeKey?: (recordId: string, action: 'indent' | 'outdent') => void
 }
 
-export function TableCell({ showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, fields, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit }: TableCellProps) {
+export function TableCell({ showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, fields, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const editId = cellEditId(sourceId, row.record_id, field.field_id)
@@ -64,7 +66,10 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
   const allowsInput = !formula && !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose))
   const editable = canEdit && allowsInput
   const disabled = !(editable || (activateCells && allowsInput))
-  const shown = pending ? formatValue(field, current) : formula ? (formulaValue === null ? `= ${formula.$formula.expr}` : String(formulaValue)) : formatValue(field, value)
+  const shown = pending ? shownValue(field, current, base, phone) : formula ? (formulaValue === null ? `= ${formula.$formula.expr}` : String(formulaValue)) : shownValue(field, value, base, phone)
+  // a date of a table with a base date takes what is typed (`-3`, `D0 9:15`); a plain date has its picker only
+  const dated = field.type === 'date' || field.type === 'datetime'
+  const place = colIndex === 0 && tree ? row.tree : undefined
   const selectedOnPhone = phone && phoneCell?.recordId === row.record_id && phoneCell.fieldId === field.field_id
   const startEdit = (text?: string) => {
     if (!editable || editing) return
@@ -80,6 +85,11 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
   // arrows move between cells; a typed character starts editing with it (a spreadsheet's habit, 流式页交互改进 §5.3)
   const onCellKey = (event: ReactKeyboardEvent<HTMLElement>) => {
     const arrow = ARROWS[event.key]
+    if (onTreeKey && event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+      event.preventDefault(); event.stopPropagation()
+      if (!event.repeat) onTreeKey(row.record_id, event.key === 'ArrowRight' ? 'indent' : 'outdent')
+      return
+    }
     if (arrow && !event.altKey && !event.ctrlKey && !event.metaKey) { event.preventDefault(); onNavigate(rowIndex + arrow[0], colIndex + arrow[1]); return }
     if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault(); event.stopPropagation()
@@ -94,7 +104,7 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
       return
     }
     if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.nativeEvent.isComposing && editable
-      && field.type !== 'boolean' && field.type !== 'select' && field.type !== 'multi_select' && field.type !== 'object_ref' && field.type !== 'date' && field.type !== 'datetime') {
+      && field.type !== 'boolean' && field.type !== 'select' && field.type !== 'multi_select' && field.type !== 'object_ref' && field.type !== 'person' && !(dated && !base)) {
       event.preventDefault()
       startEdit(event.key)
     }
@@ -115,11 +125,23 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
       aria-selected={phone ? selectedOnPhone : undefined}
       onClick={(event) => { if (event.target === event.currentTarget && editable) valueRef.current?.click() }}
     >
+      {place && (
+        <span className="aiws-tree-lead" style={{ '--aiws-tree-depth': place.depth } as CSSProperties}>
+          {place.has_children ? (
+            <button type="button" className="aiws-tree-fold" tabIndex={-1} aria-expanded={!tree!.folded(row)} data-testid={`aiws-tree-fold-${row.record_id}`}
+              aria-label={t(tree!.folded(row) ? 'aiworkspace.table.tree.unfold' : 'aiworkspace.table.tree.fold', { name: shown || row.record_id })}
+              onClick={(event) => { event.stopPropagation(); tree!.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
+          ) : <span className="aiws-tree-fold" aria-hidden="true" />}
+        </span>
+      )}
       {editing ? (
         <ValueEditor
           def={field}
           value={value}
           initialText={editing.text}
+          base={base}
+          sourceId={sourceId}
+          recordId={row.record_id}
           ariaLabel={`${field.name} ${row.record_id}`}
           onCancel={() => setEditing(null)}
           onCommit={async (input) => { const ok = await write(input, editing.baseRev); setEditing(null); return ok }}
@@ -139,6 +161,10 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
         <button ref={valueRef as RefObject<HTMLButtonElement>} type="button" className="aiws-cell-value" aria-disabled={disabled} onClick={tap} onKeyDown={onCellKey} title={formula ? t('aiworkspace.table.cell.formulaTitle', { formula: formula.$formula.expr }) : editable ? shown || undefined : undefined} {...cellAttrs}>
           <CellDisplay def={field} value={formula ? undefined : current} shown={shown} />
         </button>
+      )}
+      {place && tree?.onAddChild && !editing && !phone && (
+        <button type="button" className="aiws-tree-add" tabIndex={-1} aria-label={t('aiworkspace.table.tree.addChildOf', { name: shown || row.record_id })} title={t('aiworkspace.table.tree.addChild')}
+          data-testid={`aiws-tree-add-${row.record_id}`} onClick={(event) => { event.stopPropagation(); tree.onAddChild?.(row.record_id) }}><Plus size={14} aria-hidden="true" /></button>
       )}
       {resizeColumn && !editing && <span className="aiws-grid-resize is-column" aria-hidden="true" onPointerDown={resizeColumn} />}
       {!editing && href && editable && <a href={href} target="_blank" rel="noreferrer" aria-label={t('aiworkspace.blockui.openLink')}><ExternalLink size={14} /></a>}
@@ -164,8 +190,8 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
         <ConflictBox
           store={store}
           editId={editId}
-          theirs={entry.hasTheirs ? formatValue(field, entry.theirs) || t('aiworkspace.data.value.notSet') : null}
-          mine={entry.hasMine ? (mine === UNSET ? t('aiworkspace.data.value.cleared') : formatValue(field, mine)) : null}
+          theirs={entry.hasTheirs ? formatValue(field, entry.theirs, base) || t('aiworkspace.data.value.notSet') : null}
+          mine={entry.hasMine ? (mine === UNSET ? t('aiworkspace.data.value.cleared') : formatValue(field, mine, base)) : null}
           detail={entry.detail ?? ''}
           onKeepMine={entry.hasMine && entry.currentRev !== undefined ? () => { void write(mine === UNSET || mine === undefined ? UNSET : mine, entry.currentRev ?? 0) } : undefined}
           onEditAgain={entry.hasMine ? () => {

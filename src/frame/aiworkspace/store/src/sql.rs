@@ -2,14 +2,17 @@
 //! the document database, over the logical tables of the local tables the caller may read. Nothing is translated:
 //! the only layer is the temporary view of each table (`sqlview::logical_table_ddl`), created on the query's
 //! connection the first time the query names it (`"/data/销售"`, `"~<entity_id>"`, an entity id, or an alias of
-//! `tables`). An authorizer admits SELECT, reads through those views, and functions; everything else — the kernel
-//! tables, writes, ATTACH, PRAGMA, recursive CTEs — is refused. A progress handler bounds the time; rows and bytes are
-//! bounded too. The live Workspace runs it on a fresh read-only connection, a wish stage on its snapshot's.
+//! `tables`). An authorizer admits SELECT, reads through those views, functions and recursive CTEs (`WITH RECURSIVE`:
+//! the descendants of a record of a tree table, 树形表格 TODO H7); everything else — the kernel tables, writes, ATTACH,
+//! PRAGMA — is refused. A progress handler bounds the time; rows and bytes are bounded too (a recursion that never
+//! ends runs into the time limit). The live Workspace runs it on a fresh read-only connection, a wish stage on its
+//! snapshot's. `tz` (an IANA name) is the caller's zone: relative times without an offset on a table whose base date
+//! names none are that zone's wall clock (UTC without `tz`).
 
 use crate::docdb::db_err;
 use aiworkspace_core::access::Access;
 use aiworkspace_core::model::*;
-use aiworkspace_core::sqlview::logical_table_ddl;
+use aiworkspace_core::sqlview::logical_table_ddl_in;
 use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -91,6 +94,29 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
         }
     })?;
     conn.create_collation("aiws_dec", |a, b| aiworkspace_core::value::cmp_decimal(a, b))?;
+    // relative dates and times (待办与日历 TODO R3, R5), the core's own algorithm:
+    // aiws_rel(value, 'date' | 'time', base_day, tz, viewer_tz) — what the value computes to, NULL while it cannot be
+    conn.create_scalar_function("aiws_rel", 5, det, move |ctx| {
+        use aiworkspace_core::reldate::{resolve_text, Base, RelCtx};
+        let Some(value) = text_of(ctx.get_raw(0)) else { return Ok(None) };
+        let ty = if text_of(ctx.get_raw(1)).as_deref() == Some("time") { aiworkspace_core::value::FieldType::Datetime } else { aiworkspace_core::value::FieldType::Date };
+        let day = match ctx.get_raw(2) {
+            ValueRef::Integer(i) => Some(i),
+            _ => None,
+        };
+        let base = Base { day, tz: text_of(ctx.get_raw(3)) };
+        let zones = crate::zones::TzZones::of(text_of(ctx.get_raw(4)).as_deref());
+        Ok(resolve_text(ty, &value, &RelCtx { base: &base, zones: &zones }))
+    })?;
+    // aiws_rel_key(value) — the place of a relative form among relative forms; NULL for anything else
+    conn.create_scalar_function("aiws_rel_key", 1, det, move |ctx| Ok(text_of(ctx.get_raw(0)).and_then(|v| aiworkspace_core::reldate::rel_key(&v))))?;
+    // aiws_rel_cmp(a, b) — -1 / 0 / 1 of two relative forms of one kind; NULL otherwise
+    conn.create_scalar_function("aiws_rel_cmp", 2, det, move |ctx| {
+        Ok(match (text_of(ctx.get_raw(0)), text_of(ctx.get_raw(1))) {
+            (Some(a), Some(b)) => aiworkspace_core::reldate::rel_cmp(&a, &b).map(|o| o as i64),
+            _ => None,
+        })
+    })?;
     Ok(())
 }
 
@@ -107,6 +133,23 @@ struct AuthState {
     /// Views the query read through.
     read: BTreeSet<String>,
     denied: Option<String>,
+    /// The tables and views this connection really has (every schema, lower case): what a name without a schema must
+    /// not turn out to be.
+    stored: BTreeSet<String>,
+}
+
+/// Every table and view of the connection's schemas, and the schema tables themselves.
+fn stored_tables(conn: &Connection) -> WsResult<BTreeSet<String>> {
+    let mut out: BTreeSet<String> = ["sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema"].iter().map(|s| s.to_string()).collect();
+    let schemas: Vec<String> = conn.prepare("SELECT name FROM pragma_database_list").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(db_err)?;
+    for schema in schemas {
+        let names: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM {}.sqlite_master WHERE type IN ('table', 'view')", aiworkspace_core::sqlview::ident(&schema)))
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .map_err(db_err)?;
+        out.extend(names.into_iter().map(|n| n.to_ascii_lowercase()));
+    }
+    Ok(out)
 }
 
 fn authorize(state: &Mutex<AuthState>, a: AuthContext<'_>) -> Authorization {
@@ -116,13 +159,17 @@ fn authorize(state: &Mutex<AuthState>, a: AuthContext<'_>) -> Authorization {
     }
     let verdict = match a.action {
         AuthAction::Select => true,
-        AuthAction::Read { table_name, .. } => {
+        AuthAction::Read { table_name, column_name } => {
             let via = a.accessor.filter(|v| s.views.contains_key(*v)).map(str::to_string);
             let ok = match (a.database_name, table_name) {
                 (Some("main"), "table_records") => via.is_some(),
                 (Some("temp"), t) => s.views.contains_key(t),
                 // table-valued functions (json_each, json_tree) over values the query already has
                 (_, "json_each" | "json_tree") => true,
+                // a table named without a schema of which no column is read (`SELECT count(*) FROM x`): a CTE or a
+                // named subquery of the query itself — it holds what the query read, and that was authorized where it
+                // was read. A table the database really has is not one (a CTE that takes such a name is refused too)
+                (None, t) if column_name.is_empty() => !s.stored.contains(&t.to_ascii_lowercase()),
                 _ => false,
             };
             if let Some(v) = via.filter(|_| ok) {
@@ -131,6 +178,8 @@ fn authorize(state: &Mutex<AuthState>, a: AuthContext<'_>) -> Authorization {
             ok
         }
         AuthAction::Function { function_name } => !DENIED_FUNCTIONS.contains(&function_name.to_ascii_lowercase().as_str()),
+        // WITH RECURSIVE reads what the query may read anyway; the time, row and byte limits bound it
+        AuthAction::Recursive => true,
         _ => false,
     };
     if verdict {
@@ -258,8 +307,8 @@ fn table_for(ctx: &dyn ReadCtx, access: &Access, name: &str, names: Names) -> Ws
 }
 
 /// Create the logical table `name` of `table` on the connection.
-fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow) -> WsResult<()> {
-    let ddl = logical_table_ddl(ctx, access, table, name)?;
+fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow, tz: Option<&str>) -> WsResult<()> {
+    let ddl = logical_table_ddl_in(ctx, access, table, name, tz)?;
     conn.execute_batch(&ddl).map_err(db_err)?;
     state.lock().unwrap().views.insert(name.to_string(), table.entity_id.clone());
     Ok(())
@@ -306,11 +355,15 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
         Some(Value::Array(a)) => a.iter().map(sql_param).collect(),
         Some(_) => return Err(WsError::invalid_op("params must be an array (positional)")),
     };
+    let tz = match params.get("tz") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or_else(|| WsError::invalid_op("tz must be an IANA time zone name")).and_then(|s| crate::zones::parse_tz(s).map(|_| s))?),
+    };
     register_functions(conn).map_err(db_err)?;
     drop_views(conn)?;
     // a double-quoted name is a column or an error, never a string: a renamed or undeclared field must not read as text
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false).map_err(db_err)?;
-    let state = Arc::new(Mutex::new(AuthState::default()));
+    let state = Arc::new(Mutex::new(AuthState { stored: stored_tables(conn)?, ..Default::default() }));
     let restricted = prepared.is_some() || params.get("tables").is_some_and(|t| !t.is_null());
     if let Some(views) = prepared {
         for (name, entity_id, ddl) in views {
@@ -329,7 +382,7 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
             }
             let target = target.as_str().ok_or_else(|| WsError::invalid_op("tables values are paths or entity ids"))?;
             let t = table_for(ctx, access, target, names)?;
-            create_view(conn, &state, ctx, access, alias, &t)?;
+            create_view(conn, &state, ctx, access, alias, &t, tz)?;
         }
     }
     let deadline = Instant::now() + Duration::from_millis(MAX_MILLIS);
@@ -366,7 +419,7 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
                             return Err(WsError::limit(format!("a query names at most {MAX_TABLES} tables")));
                         }
                         let t = table_for(ctx, access, &name, names)?;
-                        create_view(conn, &state, ctx, access, &name, &t)?;
+                        create_view(conn, &state, ctx, access, &name, &t, tz)?;
                         continue;
                     }
                     if let Some(name) = missing_table(&e) {
@@ -455,16 +508,19 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
 
 /// The native records (`doc.read`'s record form) a saved view or an ad hoc view of `table` selects, in its order,
 /// through the compiled view SQL on `conn` (trusted, internal: a wish stage's inputs and table reads). Returns the
-/// page from `offset` (all rows without `limit`), the row count and the compiler's diagnostics.
+/// page from `offset` (all rows without `limit`), the row count and the compiler's diagnostics. A view that shows the
+/// table as its tree (`ViewDef::as_tree`) gives the rows in tree order, each with `tree: { depth, has_children,
+/// context? }`: the matches and the ancestors of each (the count is of the matches).
 pub fn view_records(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, view: &aiworkspace_core::sqlview::ViewDef, limit: Option<usize>, offset: usize) -> WsResult<(Vec<Value>, u64, Vec<Value>)> {
     use aiworkspace_core::sqlview::{compile_view, ident, Projection};
     register_functions(conn).map_err(db_err)?;
     drop_views(conn)?;
     let name = "__view_records";
-    let ddl = logical_table_ddl(ctx, access, table, name)?;
+    let ddl = logical_table_ddl_in(ctx, access, table, name, None)?;
     conn.execute_batch(&ddl).map_err(db_err)?;
     let result = (|| -> WsResult<(Vec<Value>, u64, Vec<Value>)> {
         let fields = aiworkspace_core::filter::live_fields(ctx, &table.entity_id)?;
+        let view = &view.clone().of_table(ctx, access, table, None)?;
         let v = compile_view(&ident(name), &fields, view, Projection::Records)?;
         let total: u64 = conn.query_row(&v.count_sql, [], |r| r.get::<_, i64>(0)).map_err(db_err)? as u64;
         let sql = match limit {
@@ -472,8 +528,29 @@ pub fn view_records(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, table
             None => format!("{} LIMIT -1 OFFSET {offset}", v.sql),
         };
         let mut st = conn.prepare(&sql).map_err(db_err)?;
-        let rows: Vec<String> = st.query_map(rusqlite::params_from_iter(v.params.iter().map(sql_param)), |r| r.get::<_, String>(0)).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
-        let records = rows.iter().map(|t| serde_json::from_str::<Value>(t).map_err(|e| WsError::io(e.to_string()))).collect::<WsResult<Vec<_>>>()?;
+        // a tree view's three columns follow the record
+        let tree_columns = st.column_count() >= 4;
+        let rows: Vec<(String, Option<(i64, bool, bool)>)> = st
+            .query_map(rusqlite::params_from_iter(v.params.iter().map(sql_param)), |r| {
+                let tree = if tree_columns { Some((r.get::<_, i64>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?)) } else { None };
+                Ok((r.get::<_, String>(0)?, tree))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        let records = rows
+            .iter()
+            .map(|(t, tree)| {
+                let mut rec = serde_json::from_str::<Value>(t).map_err(|e| WsError::io(e.to_string()))?;
+                if let Some((depth, has_children, context)) = tree {
+                    rec["tree"] = json!({ "depth": depth, "has_children": has_children });
+                    if *context {
+                        rec["tree"]["context"] = json!(true);
+                    }
+                }
+                Ok(rec)
+            })
+            .collect::<WsResult<Vec<_>>>()?;
         Ok((records, total, v.diagnostics))
     })();
     let _ = drop_views(conn);

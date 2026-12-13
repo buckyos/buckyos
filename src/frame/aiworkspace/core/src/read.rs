@@ -157,6 +157,16 @@ fn read_row(ctx: &dyn ReadCtx, access: &Access, mut e: EntityRow, selector: Opti
             if show_anchor && e.degraded().is_none() {
                 content["anchor"] = anchor::resolve(ctx, &e.payload)?.to_json();
             }
+            // a table's base date as this reader has it (待办与日历 TODO R2): `{ date | null, tz?, name? }`
+            if e.type_id == TYPE_TABLE && e.degraded().is_none() {
+                if let Some(base) = crate::reldate::resolve_base(ctx, Some(access), &e)? {
+                    let mut b = base.to_json();
+                    if let Some(name) = crate::reldate::base_name(ctx, Some(access), &e)? {
+                        b["name"] = json!(name);
+                    }
+                    content["base"] = b;
+                }
+            }
             content
         }
         "doc_key" => {

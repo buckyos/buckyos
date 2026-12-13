@@ -3,13 +3,24 @@
  * day, start / end, repeat, location, colour, reminders, which calendar) and the repeat editor — the choices of a
  * mainstream calendar's "repeat" menu, and "custom": every n days / weeks on given days / months on a day or the n-th
  * (last) weekday / years, ending never, on a date or after n times. The forms only collect; the control turns the
- * result into operations (buckyos-websdk aiws_schedule). */
+ * result into operations (buckyos-websdk aiws_schedule).
+ *
+ * In a calendar table with a base date (待办与日历 TODO C3, R4) an event may be written relative to it: one switch
+ * for the event — "specific date | relative to departure" — because its two ends are written the same way; the
+ * relative side is a day counted from the base date (minus, the number, plus) and a clock for a timed event, with what
+ * it means under it, and the base date can be set right there while it is not decided. Switching with a known base
+ * date keeps the day: relative to specific is "fix to that date", the other way "make relative". */
 
 import { useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { describeRRule, formatRRule, parseRRule, recurrencePresets, type RRule } from 'buckyos'
+import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-react'
+import {
+  REL_MAX, compareRelative, describeRRule, formatRRule, formatRelDate, formatRelTime, parseRRule, parseRelDate, parseRelTime, recurrencePresets, shiftRelative, toConcrete, toRelative,
+  type RRule, type RelBase,
+} from 'buckyos'
 import { aiwsText, sdkLocale } from '../../../i18n'
 import { useAiwsText } from '../../../useAiwsText'
+import { BaseDateForm } from '../../RelDateEditor'
+import { baseName, relativeMeaning } from '../../reldates'
 import { CALENDAR_COLORS, dateOfDay, dayOfDate, localDayOf, localInstant, minuteOf } from './model'
 
 export interface EventDraft {
@@ -25,6 +36,9 @@ export interface EventDraft {
   color: string | null
   reminders: number[]
   calendar: string
+  /** The times as written relative to the table's base date (`D3` / `D5`, `D0T09:15` / `D0T10:15`); null: the
+   * concrete ones above. */
+  rel: { start: string; end: string } | null
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -36,6 +50,7 @@ export const locale = (): string => aiwsText().intl
 
 /** A draft's times as instants (timed) or dates (all-day). */
 export function draftTimes(d: EventDraft): { allDay: true; startDate: string; endDate: string } | { allDay: false; start: string; end: string } {
+  if (d.rel) return d.allDay ? { allDay: true, startDate: d.rel.start, endDate: d.rel.end } : { allDay: false, start: d.rel.start, end: d.rel.end }
   if (d.allDay) return { allDay: true, startDate: d.startDate, endDate: d.endDate < d.startDate ? d.startDate : d.endDate }
   const s = localInstant(dayOfDate(d.startDate), d.startMin)
   let e = localInstant(dayOfDate(d.endDate), d.endMin)
@@ -43,14 +58,107 @@ export function draftTimes(d: EventDraft): { allDay: true; startDate: string; en
   return { allDay: false, start: new Date(s).toISOString(), end: new Date(e).toISOString() }
 }
 
-/** A draft from an event's values. */
-export function draftOf(values: { title: string; allDay: boolean; startMs?: number; endMs?: number; startDate?: string; endDate?: string; ext: Record<string, unknown> }, calendar: string): EventDraft {
+/** A draft from an event's values. One written relative to its base date keeps that writing (`rel`); its concrete
+ * fields are what it computes to, or today while the base date is not known. */
+export function draftOf(values: { title: string; allDay: boolean; startMs?: number; endMs?: number; startDate?: string; endDate?: string; relStart?: string; relEnd?: string; ext: Record<string, unknown> }, calendar: string): EventDraft {
   const ext = values.ext
   const reminders = Array.isArray(ext.reminders) ? ext.reminders.map((r) => (r && typeof r === 'object' ? Number((r as { before_min?: unknown }).before_min) : NaN)).filter((n) => Number.isFinite(n)) : []
-  const base = { title: values.title, rrule: typeof ext.rrule === 'string' ? ext.rrule : null, location: typeof ext.location === 'string' ? ext.location : '', color: typeof ext.color === 'string' ? ext.color : null, reminders, calendar }
-  if (values.allDay) return { ...base, allDay: true, startDate: values.startDate!, endDate: values.endDate!, startMin: 9 * 60, endMin: 10 * 60 }
-  const sd = localDayOf(values.startMs!), ed = localDayOf(values.endMs!)
-  return { ...base, allDay: false, startDate: dateOfDay(sd), endDate: dateOfDay(ed), startMin: minuteOf(values.startMs!, sd), endMin: minuteOf(values.endMs!, ed) }
+  const rel = values.relStart ? { start: values.relStart, end: values.relEnd ?? (values.allDay ? values.relStart : shiftRelative(values.relStart, 0, 60) ?? values.relStart) } : null
+  const base = { title: values.title, rrule: typeof ext.rrule === 'string' ? ext.rrule : null, location: typeof ext.location === 'string' ? ext.location : '', color: typeof ext.color === 'string' ? ext.color : null, reminders, calendar, rel }
+  const today = dateOfDay(localDayOf(Date.now()))
+  if (values.allDay) return { ...base, allDay: true, startDate: values.startDate ?? today, endDate: values.endDate ?? values.startDate ?? today, startMin: 9 * 60, endMin: 10 * 60 }
+  if (values.startMs === undefined || values.endMs === undefined) return { ...base, allDay: false, startDate: today, endDate: today, startMin: 9 * 60, endMin: 10 * 60 }
+  const sd = localDayOf(values.startMs), ed = localDayOf(values.endMs)
+  return { ...base, allDay: false, startDate: dateOfDay(sd), endDate: dateOfDay(ed), startMin: minuteOf(values.startMs, sd), endMin: minuteOf(values.endMs, ed) }
+}
+
+// ---- an event written relative to its table's base date
+
+type RelKind = 'date' | 'datetime'
+
+/** A relative value's day and clock (a date has no clock); null when it is not one. */
+function relParts(value: string): { n: number; minute: number | null; offset: number | null } | null {
+  const d = parseRelDate(value)
+  if (d) return { n: d.n, minute: null, offset: null }
+  const t = parseRelTime(value)
+  return t ? { n: t.n, minute: t.minute, offset: t.offset } : null
+}
+const relValue = (kind: RelKind, n: number, minute: number, offset: number | null) => (kind === 'date' ? formatRelDate({ n }) : formatRelTime({ n, minute, offset }))
+
+/** The pair written the other way for "all day" turned on or off: the days stay. */
+function relAs(allDay: boolean, rel: { start: string; end: string }): { start: string; end: string } {
+  const s = relParts(rel.start) ?? { n: 0, minute: null, offset: null }, e = relParts(rel.end) ?? s
+  return allDay
+    ? { start: relValue('date', s.n, 0, null), end: relValue('date', Math.max(s.n, e.n), 0, null) }
+    : { start: relValue('datetime', s.n, s.minute ?? 9 * 60, s.offset), end: relValue('datetime', e.n, e.minute ?? (e.n === s.n ? 10 * 60 : 9 * 60), e.offset) }
+}
+
+/** The draft's concrete times as the relative pair they are with this base date, or from D0 when it is not known. */
+function relFromConcrete(d: EventDraft, base: RelBase): { start: string; end: string } {
+  const reader = { base }
+  if (d.allDay) {
+    const s = toRelative('date', d.startDate, reader), e = toRelative('date', d.endDate, reader)
+    if (s && e) return { start: s, end: e }
+    return { start: 'D0', end: formatRelDate({ n: Math.min(REL_MAX, Math.max(0, dayOfDate(d.endDate) - dayOfDate(d.startDate))) }) }
+  }
+  const times = draftTimes({ ...d, rel: null }) as { start: string; end: string }
+  const s = toRelative('datetime', times.start, reader), e = toRelative('datetime', times.end, reader)
+  if (s && e) return { start: s, end: e }
+  const span = Math.min(REL_MAX, Math.max(0, dayOfDate(d.endDate) - dayOfDate(d.startDate)))
+  return { start: formatRelTime({ n: 0, minute: d.startMin, offset: null }), end: formatRelTime({ n: span, minute: d.endMin, offset: null }) }
+}
+
+/** The relative pair as concrete draft fields (known base date); null when it cannot be computed. */
+function concreteFromRel(d: EventDraft, base: RelBase): Partial<EventDraft> | null {
+  if (!d.rel) return null
+  const reader = { base }
+  if (d.allDay) {
+    const s = toConcrete('date', d.rel.start, reader), e = toConcrete('date', d.rel.end, reader)
+    return s && e ? { startDate: s, endDate: e } : null
+  }
+  const s = toConcrete('datetime', d.rel.start, reader), e = toConcrete('datetime', d.rel.end, reader)
+  if (!s || !e) return null
+  const sd = localDayOf(Date.parse(s)), ed = localDayOf(Date.parse(e))
+  return { startDate: dateOfDay(sd), endDate: dateOfDay(ed), startMin: minuteOf(Date.parse(s), sd), endMin: minuteOf(Date.parse(e), ed) }
+}
+
+/** One end of a relative event: minus, `D` and the number of days, plus, and the clock of a timed one. `onChange`
+ * gets the value, or null while what is typed is no day. */
+function RelPoint({ kind, value, label, testId, onChange }: { kind: RelKind; value: string; label: string; testId: string; onChange: (value: string | null) => void }) {
+  const { t } = useAiwsText()
+  const parts = relParts(value) ?? { n: 0, minute: null, offset: null }
+  const [days, setDays] = useState(String(parts.n))
+  // what is typed stays while it is no number; otherwise the value decides (the other end may have moved this one)
+  const typed = /^[+-]?\d+$/.test(days.trim()) && Math.abs(Number(days)) <= REL_MAX ? Number(days) : null
+  const shown = typed === null || typed === parts.n ? days : String(parts.n)
+  const minute = parts.minute ?? 9 * 60
+  const emit = (n: number, m: number) => onChange(relValue(kind, n + 0, m, parts.offset))
+  const setN = (text: string) => {
+    const clean = text.replace(/^\s*[dD]/, '')
+    setDays(clean)
+    const n = /^[+-]?\d+$/.test(clean.trim()) ? Number(clean) : NaN
+    if (Number.isInteger(n) && Math.abs(n) <= REL_MAX) emit(n, minute); else onChange(null)
+  }
+  const step = (by: number) => {
+    const n = (typed ?? parts.n) + by
+    if (Math.abs(n) > REL_MAX) return
+    setDays(String(n))
+    emit(n, minute)
+  }
+  const offset = parts.offset === null ? null : parts.offset === 0 ? 'UTC' : `${parts.offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(parts.offset) / 60))}:${pad(Math.abs(parts.offset) % 60)}`
+  return (
+    <span className="aiws-reldate-row aiws-cal-relpoint" data-testid={testId}>
+      <button type="button" className="aiws-reldate-step" aria-label={t('aiworkspace.reldate.earlier')} title={t('aiworkspace.reldate.earlier')} data-testid={`${testId}-minus`} onClick={() => step(-1)}><Minus size={14} aria-hidden="true" /></button>
+      <label className="aiws-reldate-days">
+        <span aria-hidden="true">D</span>
+        <input type="text" inputMode="numeric" value={shown} aria-label={label} spellCheck={false} autoComplete="off" data-testid={`${testId}-days`} onChange={(e) => setN(e.target.value)} />
+      </label>
+      <button type="button" className="aiws-reldate-step" aria-label={t('aiworkspace.reldate.later')} title={t('aiworkspace.reldate.later')} data-testid={`${testId}-plus`} onClick={() => step(1)}><Plus size={14} aria-hidden="true" /></button>
+      {kind === 'datetime' && <input type="time" step={300} value={hhmm(minute)} aria-label={t('aiworkspace.reldate.time')} data-testid={`${testId}-time`}
+        onChange={(e) => { const m = parseHHMM(e.target.value); if (m !== null) emit(typed ?? parts.n, m) }} />}
+      {offset && <span className="aiws-dc-note">{offset}</span>}
+    </span>
+  )
 }
 
 const REMINDER_CHOICES = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080]
@@ -64,27 +172,88 @@ export function reminderLabel(min: number): string {
   return t('aiworkspace.calendar.reminder.minutes', { n: min })
 }
 
-/** The full form. `calendars`: the bound calendars a new event may go to. */
-export function EventForm({ initial, calendars, isNew, disabled, onSave, onCancel }: {
+/** The full form. `calendars`: the bound calendars a new event may go to. `baseOf`: a calendar table's base date as
+ * this reader has it (null: the table has none — its events are concrete). */
+export function EventForm({ initial, calendars, isNew, disabled, baseOf, onSave, onCancel }: {
   initial: EventDraft; calendars: { id: string; label: string; color: string }[]; isNew: boolean; disabled: string | null
+  baseOf: (calendar: string) => { base: RelBase | null; sourceId: string | null }
   onSave: (draft: EventDraft) => void; onCancel: () => void
 }) {
   const { intl, t } = useAiwsText()
   const [d, setD] = useState(initial)
   const set = (patch: Partial<EventDraft>) => setD((x) => ({ ...x, ...patch }))
   const [custom, setCustom] = useState(false)
+  const [relBad, setRelBad] = useState<{ start?: boolean; end?: boolean }>({})
+  const [settingBase, setSettingBase] = useState(false)
   const presets = useMemo(() => recurrencePresets(d.startDate, sdkLocale(intl)), [d.startDate, intl])
   const preset = presets.find((p) => p.rrule === d.rrule)
   const ruleText = useMemo(() => { try { return d.rrule ? describeRRule(parseRRule(d.rrule), sdkLocale(intl)) : null } catch { return null } }, [d.rrule, intl])
-  const valid = d.title.trim() !== '' && (d.allDay ? d.endDate >= d.startDate : `${d.endDate}${hhmm(d.endMin)}` >= `${d.startDate}${hhmm(d.startMin)}`)
+  const { base, sourceId: baseSource } = baseOf(d.calendar)
+  const rel = base ? d.rel : null
+  const kind: RelKind = d.allDay ? 'date' : 'datetime'
+  const relOrder = rel ? compareRelative(kind, rel.start, rel.end, { base }) : null
+  const valid = d.title.trim() !== '' && (rel
+    ? !relBad.start && !relBad.end && relOrder !== null && relOrder <= 0
+    : d.allDay ? d.endDate >= d.startDate : `${d.endDate}${hhmm(d.endMin)}` >= `${d.startDate}${hhmm(d.startMin)}`)
+  const name = baseName(base)
+  const setRelative = (on: boolean) => {
+    if (!base || on === Boolean(rel)) return
+    setRelBad({})
+    // with a known base date the day goes along, written the other way
+    if (on) set({ rel: relFromConcrete(d, base), rrule: null })
+    else set({ rel: null, ...(base.date ? concreteFromRel(d, base) : null) })
+  }
+  const setRelStart = (value: string | null) => {
+    setRelBad((bad) => ({ ...bad, start: value === null }))
+    if (value === null || !rel) return
+    // the end moves with the start (the length is kept)
+    const a = relParts(rel.start), b = relParts(value)
+    const end = a && b ? shiftRelative(rel.end, b.n - a.n, (b.minute ?? 0) - (a.minute ?? 0)) : null
+    set({ rel: { start: value, end: end ?? rel.end } })
+  }
+  const setRelEnd = (value: string | null) => {
+    setRelBad((bad) => ({ ...bad, end: value === null }))
+    if (value !== null && rel) set({ rel: { start: rel.start, end: value } })
+  }
+  const save = () => { if (valid && !disabled) onSave({ ...d, rel, rrule: rel ? null : d.rrule }) }
   return (
-    <form className="aiws-ctl-form" data-testid="aiws-cal-form" onSubmit={(e) => { e.preventDefault(); if (valid && !disabled) onSave(d) }}>
+    <form className="aiws-ctl-form" data-testid="aiws-cal-form" onSubmit={(e) => { e.preventDefault(); save() }}>
       <input className="aiws-ctl-form-title" autoFocus={isNew} value={d.title} placeholder={t('aiworkspace.calendar.titlePlaceholder')} aria-label={t('aiworkspace.calendar.field.title')}
         data-testid="aiws-cal-form-title" onChange={(e) => set({ title: e.target.value })} />
       <label className="aiws-ctl-form-row">
         <span>{t('aiworkspace.calendar.field.allDay')}</span>
-        <span><input type="checkbox" checked={d.allDay} data-testid="aiws-cal-form-allday" onChange={(e) => set({ allDay: e.target.checked })} /></span>
+        <span><input type="checkbox" checked={d.allDay} data-testid="aiws-cal-form-allday" onChange={(e) => { setRelBad({}); set({ allDay: e.target.checked, ...(rel ? { rel: relAs(e.target.checked, rel) } : null) }) }} /></span>
       </label>
+      {base && (
+        <div className="aiws-ctl-form-row">
+          <span />
+          <span className="aiws-reldate-modes" role="radiogroup" aria-label={t('aiworkspace.reldate.mode')}>
+            <button type="button" role="radio" aria-checked={!rel} className={rel ? undefined : 'is-on'} data-testid="aiws-cal-form-concrete" onClick={() => setRelative(false)}>{t('aiworkspace.reldate.modeConcrete')}</button>
+            <button type="button" role="radio" aria-checked={Boolean(rel)} className={rel ? 'is-on' : undefined} data-testid="aiws-cal-form-relative"
+              disabled={Boolean(d.rrule)} title={d.rrule ? t('aiworkspace.calendar.relNoRepeat') : undefined} onClick={() => setRelative(true)}>{t('aiworkspace.reldate.modeRelative', { name })}</button>
+          </span>
+        </div>
+      )}
+      {rel && base && <>
+        <div className="aiws-ctl-form-row">
+          <span>{t('aiworkspace.calendar.field.start')}</span>
+          <RelPoint key={`s${kind}`} kind={kind} value={rel.start} label={t('aiworkspace.calendar.field.startDate')} testId="aiws-cal-form-rel-start" onChange={setRelStart} />
+        </div>
+        <div className="aiws-ctl-form-row">
+          <span>{t('aiworkspace.calendar.field.end')}</span>
+          <RelPoint key={`e${kind}`} kind={kind} value={rel.end} label={t('aiworkspace.calendar.field.endDate')} testId="aiws-cal-form-rel-end" onChange={setRelEnd} />
+        </div>
+        <div className="aiws-ctl-form-row">
+          <span />
+          <span className="aiws-ctl-form-col">
+            <span className="aiws-dc-note" data-testid="aiws-cal-form-meaning">{relativeMeaning(kind, rel.start, base)}</span>
+            {!base.date && baseSource && !disabled && (settingBase
+              ? <BaseDateForm sourceId={baseSource} base={base} onDone={() => setSettingBase(false)} onCancel={() => setSettingBase(false)} />
+              : <button type="button" className="aiws-link" data-testid="aiws-cal-form-setbase" onClick={() => setSettingBase(true)}>{t('aiworkspace.reldate.setBase', { name })}</button>)}
+          </span>
+        </div>
+      </>}
+      {!rel && <>
       <div className="aiws-ctl-form-row">
         <span>{t('aiworkspace.calendar.field.start')}</span>
         <span className="aiws-ctl-form-pair">
@@ -107,6 +276,13 @@ export function EventForm({ initial, calendars, isNew, disabled, onSave, onCance
             onChange={(e) => { const m = parseHHMM(e.target.value); if (m !== null) set({ endMin: m }) }} />}
         </span>
       </div>
+      </>}
+      {rel ? (
+        <div className="aiws-ctl-form-row">
+          <span>{t('aiworkspace.calendar.field.repeat')}</span>
+          <span className="aiws-dc-note">{t('aiworkspace.calendar.relNoRepeat')}</span>
+        </div>
+      ) : (
       <div className="aiws-ctl-form-row">
         <span>{t('aiworkspace.calendar.field.repeat')}</span>
         <span className="aiws-ctl-form-col">
@@ -125,6 +301,7 @@ export function EventForm({ initial, calendars, isNew, disabled, onSave, onCance
           {d.rrule && ruleText && <span className="aiws-dc-note" data-testid="aiws-cal-form-rule">{ruleText}</span>}
         </span>
       </div>
+      )}
       <label className="aiws-ctl-form-row">
         <span>{t('aiworkspace.calendar.field.location')}</span>
         <input value={d.location} onChange={(e) => set({ location: e.target.value })} />

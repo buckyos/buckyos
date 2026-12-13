@@ -56,8 +56,20 @@ pub const POLICY_OPEN: &str = "open";
 pub const POLICY_LOCK: &str = "lock_required";
 /// Reserved key of `key_revs` holding `source.members_rev`.
 pub const MEMBERS_KEY: &str = "#members";
-pub const FORMAT_VERSION: &str = "1.1";
+/// The document format this release writes. 1.1: viewport placements. 1.2 (基础控件 TODO §5, 树形表格 TODO §5, 待办与日历
+/// TODO §5): record reference fields (`ref_table`), `person` fields, option `color` / `icon`, a table's `tree` and
+/// `base_date`, a table view's `tree`, relative dates and times (`D<n>`, `D<n>T<HH:MM>`). A content root says the
+/// lowest format that can read it ([`FORMAT_VIEWPORT`], [`BASE_FORMAT`]): content that uses none of the additions
+/// still loads on an older release.
+pub const FORMAT_VERSION: &str = "1.2";
+/// Content with a viewport placement and nothing of 1.2.
+pub const FORMAT_VIEWPORT: &str = "1.1";
 pub const BASE_FORMAT: &str = "1.0";
+
+/// A content root or a package of `version` is read by this release.
+pub fn format_supported(version: &str) -> bool {
+    matches!(version, FORMAT_VERSION | FORMAT_VIEWPORT | BASE_FORMAT)
+}
 /// 1.1: Block-controls (`mindmap` containers, `"auto"` placement components, Blocks under Blocks inside a control,
 /// `slot`; 脑图方案 R12). 1.2: finding, reading and querying (核心 API 调整): `doc.list`, `doc.find`, `doc.read { as,
 /// path }`, `doc.query` takes `text` or `sql` only (the table query moved to SQL, URL tables to `doc.source_query`),

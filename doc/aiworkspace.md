@@ -46,7 +46,7 @@ The main types of data entity:
 
 | Type | Description |
 | --- | --- |
-| Table | Has field definitions and records. Field types include text, number, exact decimal, currency (with an ISO 4217 currency code), date, single select, multiple select, object reference, JSON object and others; fields can have constraints such as a default value, required and unique |
+| Table | Has field definitions and records. Field types include text, number, exact decimal, currency (with an ISO 4217 currency code), date, single select, multiple select, person, object reference (to an image, a canvas, or one record of a table), JSON object and others; fields can have constraints such as a default value, required and unique; an option can carry a colour and an icon |
 | Record | A set of named properties, suited to one profile or one set of parameters |
 | Rich text | Structured body text; Loro CRDT incremental updates let several people edit it at the same time |
 | Asset reference | Points to a file or image in the Zone's storage; the bytes are not copied into the document |
@@ -55,6 +55,11 @@ The main types of data entity:
 | Control definition | The definition of an extension control and a snapshot of its source |
 
 A table can also declare a business schema. `buckyos.todo@1` (to-dos) and `buckyos.calendar@1` (schedule) are standard tables registered by the kernel: their field IDs, types and business rules are fixed and checked by the kernel on commit, and the standard to-do and calendar controls and Agents all read and write this same kind of table.
+
+A table has two more declarations of its own. Both are data: every view, control and Agent sees the same thing.
+
+- Tree tables. A table declares a reference field into its own records as the "parent" (`payload.tree`), and its records then have levels: subtasks under a task, entries under a section. A table view shows them in tree order and can fold them; what is folded is each person's own. On commit the kernel refuses a cycle and a tree deeper than 32 levels.
+- Base dates and relative dates. A table can declare a base date (`payload.base_date`, say "departure"), and its date and time fields may then hold `D-3` (three days before the base date) or `D0T09:15` (09:15 on the day). What is stored is always the relative value: changing the base date rewrites no record, and while the base date is not set, or the reader cannot read it, the value shows as `D-3` and no date is guessed. The base date can be written on the table or point at a value elsewhere in the workspace, so that several tables share one departure day.
 
 Every entity has a plain-text rendering: a table is CSV, rich text is Markdown. An Agent reading a workspace can read an entity like a file (`doc.read`, `buckyos aiws cat`), and can also run SQL queries against tables directly (`doc.query`, `buckyos aiws sql`).
 
@@ -114,6 +119,8 @@ The built-in Blocks and controls are standard implementations of the host contra
 | AI | wish block |
 
 The to-do and calendar controls have versioned public contracts (`aiws/contracts/todo.json`, `calendar.json`), which declare properties, bindings, gestures and notes for Agents in the same shape as an extension control's `component.json`. `control.describe` returns this contract, and from it an Agent learns how to use the control.
+
+A to-do can have subtasks (the to-do table is a tree table), people it is assigned to (a person field, several people) and its own look per status (icon, colour, whether the title is struck through); "not applicable" (`skipped`) counts as closed but not as done. A to-do's due date and an event's start and end can be relative to the base date; the calendar lists what has no base date yet under "<base date name> not set", where the base date can be set in place.
 
 ### Extension controls
 

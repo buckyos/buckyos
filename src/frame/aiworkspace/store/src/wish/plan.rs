@@ -147,6 +147,12 @@ pub fn store_value(ty: FieldType, scale: Option<u8>, options: &BTreeMap<String, 
             Value::Object(_) | Value::Array(_) => v.clone(),
             _ => return None,
         },
+        // principal ids, as given (one, or a list for a field that takes several)
+        FieldType::Person => match v {
+            Value::String(_) => v.clone(),
+            Value::Array(a) if a.iter().all(Value::is_string) => v.clone(),
+            _ => return None,
+        },
     })
 }
 

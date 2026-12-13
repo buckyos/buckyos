@@ -1,13 +1,27 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { peopleOf } from 'buckyos'
 import type { FieldDef, Json } from '../api/types'
 import { useAiwsText } from '../useAiwsText'
+import { PeoplePicker, usePeople } from './people'
+import { RelDateEditor } from './RelDateEditor'
+import type { RelBase } from './reldates'
+import { sameDateValue } from './table/model'
+import { CellDisplay } from './table/RecordForm'
+import { TablePop, anchorOf, type AnchorRect } from './table/TablePop'
+import { RecordRefInput } from './table/recordRefs'
 import { ReferenceInput } from './table/TableReference'
-import { UNSET, editText, parseInput, type Input } from './values'
+import { UNSET, editText, formatValue, parseInput, type Input } from './values'
 
 interface Props {
   def: FieldDef
   value: Json | undefined
   initialText?: string
+  /** The base date of the value's table as this reader has it (null: it declares none): a date there is a concrete
+   * day or one counted from it. */
+  base?: RelBase | null
+  /** The table and the record the value belongs to. */
+  sourceId?: string
+  recordId?: string
   ariaLabel: string
   onCommit: (value: Input) => Promise<boolean>
   onCancel: () => void
@@ -18,7 +32,38 @@ function focusInput(editor: HTMLSpanElement | null) {
   editor?.querySelector<HTMLElement>('input, select, textarea')?.focus({ preventScroll: true })
 }
 
-export function ValueEditor({ def, value, initialText, ariaLabel, onCommit, onCancel, onTab }: Props) {
+/** An editor too large for a cell: the value stays in the cell and the editor opens beside it (a sheet on a phone).
+ * Leaving it any way but Esc keeps what was entered: `onLeave` after the control in it was left. */
+function BesideCell({ label, shown, onLeave, children }: { label: string; shown: ReactNode; onLeave: () => void; children: ReactNode }) {
+  const [anchor, setAnchor] = useState<AnchorRect | null>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const leave = () => {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && body.current?.contains(active)) active.blur()
+    onLeave()
+  }
+  return (
+    <span className="aiws-cell-value aiws-editor-beside" ref={(el) => { if (el && !anchor) setAnchor(anchorOf(el.closest<HTMLElement>('.aiws-td') ?? el)) }}>
+      {shown}
+      {anchor && <TablePop anchor={anchor} onClose={leave} label={label} testId="aiws-cell-editor-pop"><div ref={body}>{children}</div></TablePop>}
+    </span>
+  )
+}
+
+function PersonEditor({ def, value, ariaLabel, onCommit, onCancel }: { def: FieldDef; value: Json | undefined; ariaLabel: string; onCommit: (ids: string[]) => void; onCancel: () => void }) {
+  const people = usePeople()
+  const [ids, setIds] = useState(() => peopleOf(value))
+  // one person: chosen and written; several: written when the list is left
+  return (
+    <BesideCell label={ariaLabel} shown={<CellDisplay def={def} value={def.multiple ? ids : ids[0]} shown="" />} onLeave={() => onCommit(ids)}>
+      <span onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCancel() } }}>
+        <PeoplePicker value={ids} multiple={def.multiple} people={people} onChange={(next) => { setIds(next); if (!def.multiple) onCommit(next) }} />
+      </span>
+    </BesideCell>
+  )
+}
+
+export function ValueEditor({ def, value, initialText, base, sourceId, recordId, ariaLabel, onCommit, onCancel, onTab }: Props) {
   const { t } = useAiwsText()
   const [startText] = useState(() => editText(def, value))
   const [text, setText] = useState(initialText ?? startText)
@@ -64,8 +109,28 @@ export function ValueEditor({ def, value, initialText, ariaLabel, onCommit, onCa
       event.preventDefault(); event.stopPropagation(); commit()
     }
   }
+  if (def.type === 'object_ref' && def.ref_purpose === 'record') {
+    // the list of records does not fit a cell: beside it, written when one is chosen
+    return (
+      <BesideCell label={ariaLabel} shown={<CellDisplay def={def} value={value} shown="" />} onLeave={cancel}>
+        <RecordRefInput field={def} value={value} recordId={def.ref_table && def.ref_table === sourceId ? recordId : undefined} onChange={(v) => { void finish(v ?? UNSET) }} onCancel={cancel} />
+      </BesideCell>
+    )
+  }
   if (def.type === 'object_ref' && def.ref_purpose) {
-    return <span ref={focusInput} onKeyDown={keyDown}><ReferenceInput field={def} value={value} ariaLabel={ariaLabel} onChange={(v) => { void finish(v ?? UNSET) }} onCancel={cancel} /></span>
+    return <span ref={focusInput} onKeyDown={keyDown}><ReferenceInput field={def} value={value} ariaLabel={ariaLabel} recordId={def.ref_table && def.ref_table === sourceId ? recordId : undefined} onChange={(v) => { void finish(v ?? UNSET) }} onCancel={cancel} /></span>
+  }
+  if ((def.type === 'date' || def.type === 'datetime') && base && sourceId) {
+    return (
+      <BesideCell label={ariaLabel} shown={formatValue(def, value, base)} onLeave={cancel}>
+        <RelDateEditor type={def.type} value={typeof value === 'string' ? value : null} base={base} sourceId={sourceId} ariaLabel={ariaLabel} initialText={initialText?.replace(/^\s*[dD]/, '')} autoFocus
+          onCommit={(next) => { if (sameDateValue(next, value)) cancel(); else void finish(next ?? UNSET) }} onCancel={cancel} />
+      </BesideCell>
+    )
+  }
+  if (def.type === 'person') {
+    return <PersonEditor def={def} value={value} ariaLabel={ariaLabel} onCancel={cancel}
+      onCommit={(ids) => { void finish(ids.length === 0 ? UNSET : def.multiple ? ids : ids[0]) }} />
   }
   return (
     <span ref={focusInput} className={`aiws-editor${def.type === 'json' ? ' aiws-editor-json' : def.type === 'multi_select' ? ' aiws-editor-multi' : ''}`} onKeyDown={keyDown}

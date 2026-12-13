@@ -13,12 +13,15 @@ import { ITEMS_BINDING, TODO_KIND } from './model'
 import { TodoBody } from './TodoBody'
 
 export const todoControl: ContainerDefinition = {
-  kind: TODO_KIND, version: 1, get title() { return aiwsT('aiworkspace.todo.title') }, icon: ListChecks,
+  kind: TODO_KIND, version: 2, get title() { return aiwsT('aiworkspace.todo.title') }, icon: ListChecks,
   configSchema: {
     type: 'object',
     properties: {
       mode: { enum: ['list', 'board'] }, hide_done: { type: 'boolean' },
       collapsed: { type: 'array', maxItems: 64, items: { type: 'string' } },
+      folded: { type: 'array', maxItems: 2000, items: { type: 'string' } },
+      mine: { type: 'boolean' },
+      status_style: { type: 'object', additionalProperties: { enum: ['plain', 'dim', 'strike'] } },
     },
   },
   children: { accepts: [], containers: false },

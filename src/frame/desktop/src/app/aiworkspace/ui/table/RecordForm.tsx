@@ -13,24 +13,40 @@ import { useAiwsText } from '../../useAiwsText'
 import { ReferenceDisplay, ReferenceInput } from './TableReference'
 import { ConflictBox } from './ConflictBox'
 import { UNSET, emptyInput, formatValue, type Input, type ValueDef } from '../values'
-import { inputOf, isEmptyRaw, rawOf, sameRaw, toneOf, type Raw } from './model'
+import { inputOf, isEmptyRaw, rawOf, sameDateValue, sameRaw, toneOf, type Raw } from './model'
+import { parseRelativeInput, peopleOf, recordRef, recordRefId } from 'buckyos'
+import { Faces, PeoplePicker, usePeople } from '../people'
+import { RelDateEditor } from '../RelDateEditor'
+import type { RelBase } from '../reldates'
+import { optionPillStyle } from '../statusLook'
+import { RecordPicker, RecordRefDisplay } from './recordRefs'
+import { TablePop, usePop } from './TablePop'
 
 /** The value as a page shows it: option pills, or text. */
 export function CellDisplay({ def, value, shown }: { def: ValueDef; value: Json | undefined; shown: string }) {
   const { t } = useAiwsText()
   if (def.type === 'object_ref') return <ReferenceDisplay field={def} value={value} />
+  if (def.type === 'person') return <PeopleDisplay value={value} />
   if ((def.type === 'select' || def.type === 'multi_select') && value !== undefined && value !== null) {
     const ids = Array.isArray(value) ? value.map(String) : [String(value)]
     const known = (def.options ?? []).filter((option) => ids.includes(option.option_id))
     const unknown = ids.filter((id) => !(def.options ?? []).some((option) => option.option_id === id))
     return (
       <span className="aiws-pills">
-        {known.map((option) => <span key={option.option_id} className="aiws-pill" data-tone={toneOf(option.option_id)}>{option.label}</span>)}
+        {known.map((option) => <span key={option.option_id} className="aiws-pill" data-tone={toneOf(option.option_id)} data-color={option.color} style={optionPillStyle(option)}>{option.label}</span>)}
         {unknown.map((id) => <span key={id} className="aiws-pill" data-tone="0">{t('aiworkspace.data.value.unknownOption', { id })}</span>)}
       </span>
     )
   }
   return <>{shown || <span className="aiws-muted">&nbsp;</span>}</>
+}
+
+/** The people of a `person` value: their faces, and the name beside a single one. */
+export function PeopleDisplay({ value }: { value: Json | undefined }) {
+  const people = usePeople()
+  const ids = peopleOf(value)
+  if (ids.length === 0) return <span className="aiws-muted">&nbsp;</span>
+  return <Faces ids={ids} people={people} names />
 }
 
 export interface FormField {
@@ -46,6 +62,14 @@ export interface FormField {
   locked: string | null
   /** Shown instead of the value and never edited (a formula's result). */
   display?: ReactNode
+  /** Drawn instead of the type's control: the host edits the value itself (a tree's parent, shown as its path). */
+  control?: ReactNode
+  /** The base date of the value's table as this reader has it (null: it declares none): a date is then a concrete
+   * day or one counted from it. */
+  base?: RelBase | null
+  /** The table and the record the value belongs to. */
+  sourceId?: string
+  recordId?: string
   testId: string
 }
 
@@ -94,10 +118,76 @@ export function useLiveValue(field: FormField, write: FieldWrite) {
   return { entry, current, mine, raw, draft, error, begin, change, commit, cancel, editAgain } as const
 }
 
+/** A stored date as the relative editor takes it, from what a control holds (the text `editText` gives). */
+function storedDate(type: 'date' | 'datetime', raw: Raw): string | null {
+  const text = typeof raw === 'string' ? raw : ''
+  return parseRelativeInput(type, text) ?? (text || null)
+}
+
+/** People chosen in a list beside the field: one person is written when chosen, several when the list is closed. */
+function PersonControl({ def, raw, ariaLabel, disabled, id, onPick }: { def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; onPick: (raw: string) => void }) {
+  const { t } = useAiwsText()
+  const people = usePeople()
+  const pops = usePop<'people'>()
+  const stored = (typeof raw === 'string' ? raw : '').split(';').map((part) => part.trim()).filter(Boolean)
+  const [picked, setPicked] = useState<string[] | null>(null)
+  const latest = useRef<string[] | null>(null)
+  const ids = picked ?? stored
+  const pick = (next: string[]) => { latest.current = next; setPicked(next) }
+  const close = () => {
+    const next = latest.current
+    latest.current = null
+    pops.close()
+    setPicked(null)
+    if (next && next.join('; ') !== stored.join('; ')) onPick(next.join('; '))
+  }
+  return (
+    <>
+      <button id={id} type="button" className="aiws-field-input aiws-field-pick" aria-label={ariaLabel} aria-haspopup="listbox" disabled={disabled} data-testid="aiws-field-people"
+        onClick={(event) => pops.open('people', event.currentTarget)}>
+        {ids.length > 0 ? <Faces ids={ids} people={people} max={5} names /> : <span className="aiws-muted">{t('aiworkspace.data.value.notSet')}</span>}
+      </button>
+      {pops.pop && (
+        <TablePop anchor={pops.pop.anchor} onClose={close} label={ariaLabel} testId="aiws-field-people-pop">
+          <PeoplePicker value={ids} multiple={def.multiple} people={people} onChange={pick} onDone={close} />
+        </TablePop>
+      )}
+    </>
+  )
+}
+
+/** A record of a table chosen in a list beside the field. */
+function RecordRefControl({ def, raw, ariaLabel, disabled, id, recordId, onPick }: { def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; recordId?: string; onPick: (raw: string) => void }) {
+  const { t } = useAiwsText()
+  const pops = usePop<'record'>()
+  const value = typeof raw === 'string' && raw ? JSON.parse(raw) as Json : undefined
+  const table = def.ref_table ?? ''
+  const current = recordRefId(value, table)
+  return (
+    <>
+      <button id={id} type="button" className="aiws-field-input aiws-field-pick" aria-label={ariaLabel} aria-haspopup="listbox" disabled={disabled || !table} data-testid="aiws-field-record"
+        onClick={(event) => pops.open('record', event.currentTarget)}>
+        {current ? <RecordRefDisplay field={def} value={value} /> : <span className="aiws-muted">{t('aiworkspace.data.value.notSet')}</span>}
+      </button>
+      {pops.pop && (
+        <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={ariaLabel} testId="aiws-field-record-pop">
+          <RecordPicker tableId={table} value={current} noneLabel={t('aiworkspace.data.value.notSet')} moving={recordId ? [recordId] : undefined}
+            onPick={(next) => { pops.close(); onPick(next ? JSON.stringify(recordRef(table, next)) : '') }} />
+        </TablePop>
+      )}
+    </>
+  )
+}
+
 interface ControlProps {
   def: ValueDef
   raw: Raw
   ariaLabel: string
+  /** The base date of the value's table as this reader has it: with one a date is edited as concrete or relative. */
+  base?: RelBase | null
+  /** The table and the record the value belongs to. */
+  sourceId?: string
+  recordId?: string
   disabled?: boolean
   autoFocus?: boolean
   id?: string
@@ -112,9 +202,22 @@ interface ControlProps {
 }
 
 /** The control of a value type: what a phone needs to enter it (date picker, number keyboard, option list, tick box). */
-export function ValueControl({ def, raw, ariaLabel, disabled, autoFocus, id, onFocus, onChange, onCommit, onCancel, deferChoices }: ControlProps) {
+export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, disabled, autoFocus, id, onFocus, onChange, onCommit, onCancel, deferChoices }: ControlProps) {
   const { t } = useAiwsText()
   const choose = (next: Raw) => { onChange(next); if (!deferChoices) onCommit(next) }
+  if ((def.type === 'date' || def.type === 'datetime') && base && sourceId) {
+    const stored = storedDate(def.type, raw)
+    return (
+      <div onFocus={onFocus}>
+        <RelDateEditor key={stored ?? ''} type={def.type} value={stored} base={base} sourceId={sourceId} ariaLabel={ariaLabel} disabled={disabled} autoFocus={autoFocus}
+          onCommit={(next) => { if (!sameDateValue(next, stored)) { onChange(next ?? ''); onCommit(next ?? '') } }} onCancel={onCancel ? () => { onCancel() } : undefined} />
+      </div>
+    )
+  }
+  if (def.type === 'person') return <PersonControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} onPick={choose} />
+  if (def.type === 'object_ref' && def.ref_purpose === 'record') {
+    return <RecordRefControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} recordId={def.ref_table && def.ref_table === sourceId ? recordId : undefined} onPick={choose} />
+  }
   if (def.type === 'boolean') {
     return (
       <label className="aiws-field-check">
@@ -179,7 +282,7 @@ export function EditState({ field, live, write }: { field: FormField; live: Retu
   const store = useStore()
   const { entry } = live
   if (!entry) return null
-  const show = (value: Json | undefined) => formatValue(field.def, value)
+  const show = (value: Json | undefined) => formatValue(field.def, value, field.base)
   return (
     <>
       <span className={`aiws-state aiws-state-${entry.state}`} data-testid="aiws-edit-state" title={entry.detail}>{EDIT_STATE_LABEL[entry.state]}</span>
@@ -211,14 +314,15 @@ function FieldLabel({ field, htmlFor }: { field: { name: string; def: ValueDef }
 export function LiveField({ field, write, autoFocus }: { field: FormField; write: FieldWrite; autoFocus?: boolean }) {
   const live = useLiveValue(field, write)
   const id = `aiws-f-${field.editId.replace(/[^\w-]/g, '_')}`
-  const shown = formatValue(field.def, live.current)
+  const shown = formatValue(field.def, live.current, field.base)
   return (
     <div className="aiws-record-row" data-testid={field.testId} data-state={live.entry?.state ?? 'clean'} data-type={field.def.type}>
       <FieldLabel field={field} htmlFor={field.locked === null && !field.display ? id : undefined} />
       <div className="aiws-record-control">
         {field.display !== undefined ? <span className="aiws-record-value">{field.display}</span>
           : field.locked !== null ? <span className="aiws-record-value" title={field.locked || undefined}><CellDisplay def={field.def} value={live.current} shown={shown} /></span>
-            : <ValueControl id={id} def={field.def} raw={live.raw} ariaLabel={field.name} autoFocus={autoFocus} onFocus={live.begin} onChange={live.change} onCommit={(raw) => { live.commit(raw) }} onCancel={live.cancel} />}
+            : field.control !== undefined ? field.control
+              : <ValueControl id={id} def={field.def} raw={live.raw} ariaLabel={field.name} base={field.base} sourceId={field.sourceId} recordId={field.recordId} autoFocus={autoFocus} onFocus={live.begin} onChange={live.change} onCommit={(raw) => { live.commit(raw) }} onCancel={live.cancel} />}
       </div>
       {live.error && <div className="aiws-error aiws-record-error" role="alert">{live.error}</div>}
       {live.entry && <div className="aiws-record-state"><EditState field={field} live={live} write={write} /></div>}
@@ -240,7 +344,7 @@ export function RecordForm({ fields, write, testId, autoFocusFirst }: { fields: 
 
 /** `fallback`: the field's default (§7.3), shown filled in; the service gives it to a field the insert leaves out, so a
  * field emptied here gets it too. */
-export interface DraftFieldDef { id: string; name: string; def: ValueDef; testId: string; fallback?: Json }
+export interface DraftFieldDef { id: string; name: string; def: ValueDef; testId: string; fallback?: Json; base?: RelBase | null; sourceId?: string }
 
 export function useDraftRecord(fields: readonly DraftFieldDef[]) {
   const [drafts, setDrafts] = useState<Record<string, Raw>>({})
@@ -281,11 +385,11 @@ export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = tru
           <div key={field.id} className="aiws-record-row" data-testid={field.testId} data-invalid={error ? 'true' : undefined} data-type={field.def.type}>
             <FieldLabel field={field} htmlFor={id} />
             <div className="aiws-record-control">
-              <ValueControl id={id} def={field.def} raw={raw} ariaLabel={ariaLabel(field.name)} autoFocus={autoFocusFirst && index === 0} deferChoices
+              <ValueControl id={id} def={field.def} raw={raw} ariaLabel={ariaLabel(field.name)} base={field.base} sourceId={field.sourceId} autoFocus={autoFocusFirst && index === 0} deferChoices
                 onChange={(next) => draft.set(field.id, next)} onCommit={(next) => draft.set(field.id, next)} />
             </div>
             {field.fallback !== undefined && isEmptyRaw(raw) && (
-              <div className="aiws-muted aiws-record-error" data-testid="aiws-table-field-default">{t('aiworkspace.fielddefault.emptyTakes', { value: formatValue(field.def, field.fallback) })}</div>
+              <div className="aiws-muted aiws-record-error" data-testid="aiws-table-field-default">{t('aiworkspace.fielddefault.emptyTakes', { value: formatValue(field.def, field.fallback, field.base) })}</div>
             )}
             {error && <div className="aiws-error aiws-record-error" role="alert" data-testid="aiws-table-field-error">{error}</div>}
           </div>

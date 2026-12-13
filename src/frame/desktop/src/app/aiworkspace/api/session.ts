@@ -651,6 +651,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
         sql: async (p) => unwrap(await this.client.sql(this.ws, p)),
         sourceQuery: async (p) => unwrap(await this.client.sourceQuery(this.ws, p)),
         viewSql: (table, fields, view, projection) => core.view_sql(table, fields, view, projection),
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
         fail: (e) => new ServiceFailure(e),
       }, params)
     } catch (error) { return this.fail(error) }

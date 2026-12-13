@@ -161,12 +161,14 @@ fn a_macro_reads_declared_columns_of_declared_inputs() {
         "DROP VIEW sales",
         "PRAGMA table_info(sales)",
         "ATTACH DATABASE 'x.db' AS x",
-        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r",
         "SELECT 1; SELECT 2",
     ] {
         let e = st.macro_sql(q, None, &inputs).unwrap_err();
         assert!(matches!(e.code.as_str(), "INVALID_OPERATION" | "NOT_FOUND"), "{q}: {e}");
     }
+    // a recursive CTE is a SELECT like any other (树形表格 TODO H7): the budgets hold it
+    let r = st.macro_sql("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r", None, &inputs).unwrap();
+    assert_eq!(r["truncated"], true, "an endless recursion stops at the row budget");
     for q in ["SELECT * FROM table_records", "SELECT * FROM entities", "SELECT count(*) FROM sales WHERE (SELECT count(*) FROM main.table_records) > 0", "PRAGMA table_info(sales)"] {
         assert_eq!(st.macro_sql(q, None, &inputs).unwrap_err().sub, Some("SQL_NOT_ALLOWED"), "{q}");
     }
