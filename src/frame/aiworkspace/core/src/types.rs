@@ -1380,7 +1380,7 @@ fn root_cover(p: &mut Planner, e: &mut EntityRow, before: Option<&EntityRow>) ->
 
 // ---- resource directory (内核架构改进 D01, D25) ----
 
-const DIR_KEYS: &[&str] = &["members", "meta", "source", "mount", "mount_uploads"];
+const DIR_KEYS: &[&str] = &["members", "meta", "source", "mount", "mount_uploads", "links"];
 pub const MAX_DIR_MEMBERS: usize = 10_000;
 pub const MAX_DIR_META_BYTES: usize = 64 * 1024;
 const MAX_ADDED_BY_BYTES: usize = 512;
@@ -1426,7 +1426,8 @@ fn check_dir_mount(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>) -
         if !trusted && !p.access.is_owner() {
             return Err(WsError::denied(format!("only the workspace owner mounts {} on a folder", e.entity_id)));
         }
-        if mount.is_none() {
+        if before.is_some() {
+            e.payload.remove("links");
             e.payload.remove("mount_uploads");
         }
     }
@@ -1501,12 +1502,18 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
         let o = v.as_object().ok_or_else(|| bad(format!("member {name} must be an object")))?;
         match o.get("kind").and_then(Value::as_str) {
             Some("file") => {
-                if o.keys().any(|k| !matches!(k.as_str(), "kind" | "object_id" | "media_type" | "size" | "added_by")) {
+                if o.keys().any(|k| !matches!(k.as_str(), "kind" | "object_id" | "media_type" | "size" | "added_by" | "added_at")) {
                     return Err(bad(format!("member {name}: unknown key")));
                 }
                 let object_id = o.get("object_id").and_then(Value::as_str).filter(|s| crate::canonical::is_obj_id(s)).ok_or_else(|| bad(format!("member {name} needs a file object_id")))?.to_string();
                 let mut member = json!({ "kind": "file", "object_id": object_id });
                 check_added_by(name, o, &mut member)?;
+                if let Some(at) = o.get("added_at") {
+                    if at.as_str().and_then(crate::value::parse_datetime_ms).is_none() {
+                        return Err(bad("added_at must be a timestamp"));
+                    }
+                    member["added_at"] = at.clone();
+                }
                 match p.ov.asset(&object_id)? {
                     Some(info) => {
                         member["media_type"] = json!(info.media_type);
@@ -1564,10 +1571,42 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
             at += i + 1;
         }
     }
+    if let Some(links) = e.payload.get("links") {
+        let links = links.as_object().filter(|l| l.len() <= MAX_DIR_MEMBERS).ok_or_else(|| bad("dir.links must be a member map"))?;
+        for (name, link) in links {
+            check_member_name(name)?;
+            if dir_mount(e).is_none() && !out.get(name).is_some_and(|m| m["kind"] == "file") {
+                return Err(bad(format!("missing file {name}")));
+            }
+            validate_photo_link(link)?;
+        }
+    }
     e.payload.insert("members".into(), Value::Object(out));
     if let Some(meta) = e.payload.get("meta") {
         if !meta.is_object() || canonical_len(meta) > MAX_DIR_META_BYTES {
             return Err(bad("dir.meta must be a small object"));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_photo_link(link: &Value) -> WsResult<()> {
+    for (k, v) in link.as_object().ok_or_else(|| bad("file link must be an object"))? {
+        let valid = match k.as_str() {
+            "date" => v.as_str().and_then(crate::value::parse_date).is_some(),
+            "shift_s" => v.as_i64().is_some_and(|s| s.unsigned_abs() <= 3155760000),
+            "geo" => v.as_object().is_some_and(|o| o.len() == 2)
+                && v["lat"].as_f64().is_some_and(|n| n.abs() <= 90.)
+                && v["lon"].as_f64().is_some_and(|n| n.abs() <= 180.),
+            "place" | "item" => v.as_object().is_some_and(|o| o.len() == 2)
+                && v["entity_id"].as_str().is_some_and(is_valid_id)
+                && v["selector"].as_object().is_some_and(|o| o.len() == 2)
+                && v["selector"]["kind"] == "table_record"
+                && v["selector"]["record_id"].as_str().is_some_and(is_valid_id),
+            _ => false,
+        };
+        if !valid {
+            return Err(bad(format!("invalid photo link field {k}")));
         }
     }
     Ok(())
@@ -2948,6 +2987,9 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
             if before.is_some() && has("members") {
                 return Err(WsError::invalid_op("directory members change through dir.set_member / dir.remove_member / dir.replace"));
             }
+            if before.is_some() && has("links") && !p.env.internal && !p.env.import && !p.env.replay {
+                return Err(WsError::invalid_op("use dir.link to edit file metadata"));
+            }
             check_dir_mount(p, e, before)?;
             validate_dir(p, e)
         }
@@ -3182,6 +3224,9 @@ pub fn init_entity(p: &mut Planner, row: &mut EntityRow, mut payload: JsonMap) -
                 for m in row.payload.get_mut("members").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
                     if let Some(o) = m.as_object_mut().filter(|o| matches!(o.get("kind").and_then(Value::as_str), Some("file" | "folder"))) {
                         o.insert("added_by".into(), json!(p.env.principal));
+                        if o["kind"] == "file" {
+                            o.insert("added_at".into(), json!(p.env.now));
+                        }
                     }
                 }
             }

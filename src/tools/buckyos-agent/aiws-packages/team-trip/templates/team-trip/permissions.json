@@ -28,8 +28,8 @@
           "delete",
           "structure"
         ],
-        "entity_id": "photos-other-d",
-        "path": "/data/canvas-content/Photos/Other",
+        "entity_id": "photos-d",
+        "path": "/data/canvas-content/Photos/Photos",
         "subject": "@companions"
       }
     ],

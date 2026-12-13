@@ -66,7 +66,7 @@ test('DC-01 a companion uploads through the Workspace, sees who added what, chan
   // what bob uploads is sent to the Workspace's upload address, never to the file service under his own name
   const sent: string[] = []
   page.on('request', (request) => { if (/\/ndm\/v1\/(uploads|import)/.test(request.url())) sent.push(request.url()) })
-  await fromDevice(page, editor, [{ name: 'bob.png', mimeType: 'image/png', buffer: Buffer.from(PNG) }])
+  await fromDevice(page, editor, [{ name: 'bob.png', mimeType: 'image/png', buffer: Buffer.concat([Buffer.from(PNG),Buffer.from("new")]) }])
   await expect(member(editor, 'bob.png')).toBeVisible()
   expect(sent.length).toBeGreaterThan(0)
   expect(sent.every((url) => url.includes('/kapi/aiworkspace/upload/'))).toBe(true)
@@ -90,8 +90,8 @@ test('DC-01 a companion uploads through the Workspace, sees who added what, chan
   await page.keyboard.press('Escape')
 
   // ratings: on the grid, and the owner's listing counts them (an unrated person counts 3)
-  await editor.getByTestId('aiws-directory-view').click()
-  const stars = member(editor, 'alice.png').getByTestId('aiws-directory-stars')
+  await member(editor,'alice.png').getByTestId('aiws-directory-open').click()
+  const stars = page.getByTestId('aiws-directory-preview').getByTestId('aiws-directory-stars')
   await stars.locator('[data-testid="aiws-directory-star"][data-value="4"]').click()
   await expect(stars).toHaveAttribute('data-mine', '4')
   const listed = await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })
@@ -102,7 +102,7 @@ test('DC-01 a companion uploads through the Workspace, sees who added what, chan
   await expect(stars).toHaveAttribute('data-mine', '')
 
   // removing his own photo
-  await editor.getByTestId('aiws-directory-view').click()
+  await page.getByTestId('content-preview-exit').click()
   await rowActions(page, editor, 'bob.png')
   await page.getByTestId('aiws-directory-remove').click()
   await page.getByTestId('aiws-directory-confirm-ok').click()
@@ -120,7 +120,7 @@ test('DC-02 an External DID uploads and downloads but is not offered "save to My
   expect(ids).toContain('aiws-directory-download')
   expect(ids).not.toContain('aiws-directory-save-zone')
   await page.keyboard.press('Escape')
-  await fromDevice(page, editor, [{ name: 'carol.png', mimeType: 'image/png', buffer: Buffer.from(PNG) }])
+  await fromDevice(page, editor, [{ name: 'carol.png', mimeType: 'image/png', buffer: Buffer.concat([Buffer.from(PNG),Buffer.from("new")]) }])
   await expect(member(editor, 'carol.png').getByTestId('aiws-directory-added-by')).toHaveAttribute('data-by', 'did:bns:carol')
 })
 
@@ -145,7 +145,7 @@ test('DC-03 a directory mounted on a folder of alice\'s Files lists the folder, 
   const editor = await openPhotos(page, 'tok-bob', ws)
   await expect(editor.getByTestId('aiws-directory-mount-open-inline')).toHaveCount(0)
   await member(editor, 'day1').getByTestId('aiws-directory-open').click()
-  await fromDevice(page, editor, [{ name: 'bob.png', mimeType: 'image/png', buffer: Buffer.from(PNG) }])
+  await fromDevice(page, editor, [{ name: 'bob.png', mimeType: 'image/png', buffer: PNG }])
   await expect(member(editor, 'bob.png')).toBeVisible()
   await expect.poll(() => existsSync(join(folder, 'day1', 'bob.png'))).toBe(true)
   expect(readFileSync(join(folder, 'day1', 'bob.png')).equals(PNG)).toBe(true)
@@ -153,4 +153,22 @@ test('DC-03 a directory mounted on a folder of alice\'s Files lists the folder, 
   // what came through Files is nobody's here: a companion does not remove it
   const { ids } = await rowActions(page, editor, 'temple.png')
   expect(ids).not.toContain('aiws-directory-remove')
+})
+
+test('Directory ratings arrive without reopening and only affected names are fetched', async ({ page, api }) => {
+  const ws = await trip(api, ['bob'])
+  const editor = await openPhotos(page, ALICE, ws)
+  const row = member(editor, 'alice.png')
+  await expect(row.getByTestId('aiws-photo-score')).toBeVisible()
+  const listed = await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })
+  const lists: (string[] | null)[] = []
+  page.on('request', (request) => {
+    if (request.method() !== 'POST' || !request.url().endsWith('/kapi/aiworkspace')) return
+    const call = request.postDataJSON()
+    if (call.method === 'dir.list') lists.push(call.params.names ?? null)
+  })
+  await api.rpc('tok-bob', 'asset.rate', { workspace_id: ws.workspace_id, object_id: listed.members['alice.png'].object_id, value: 5 })
+  await expect(row.getByTestId('aiws-photo-score')).toContainText('5.0')
+  expect(lists).toContainEqual(['alice.png'])
+  expect(lists).not.toContain(null)
 })

@@ -97,6 +97,7 @@ pub fn dir_object_of(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink
 fn dir_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> WsResult<Value> {
     let (id, _) = dir_object_of(ctx, e, sink, 0)?;
     let mut v = json!({ "dir_object": id, "members": e.payload.get("members").cloned().unwrap_or_else(|| json!({})) });
+    if let Some(links) = e.payload.get("links").filter(|_| !e.payload.contains_key("mount")) { v["links"] = links.clone(); }
     if let Some(meta) = e.payload.get("meta") {
         v["meta"] = meta.clone();
     }
@@ -275,11 +276,14 @@ pub fn materialize_template(ctx: &dyn ReadCtx, sink: &mut dyn ObjectSink, visibl
             out.get_or_insert_with(|| e.clone()).payload.remove("history");
         }
         // a template carries no people: who added a directory's files stays behind (目录控件 C1)
-        if e.type_id == TYPE_DIR && e.payload.get("members").and_then(Value::as_object).is_some_and(|m| m.values().any(|m| m.get("added_by").is_some())) {
+        if e.type_id == TYPE_DIR {
             let row = out.get_or_insert_with(|| e.clone());
+            row.payload.remove("links");
+            row.payload.remove("mount_uploads");
             for m in row.payload.get_mut("members").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
                 if let Some(o) = m.as_object_mut() {
                     o.remove("added_by");
+                    o.remove("added_at");
                 }
             }
         }

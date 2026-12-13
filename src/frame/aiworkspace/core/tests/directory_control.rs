@@ -145,10 +145,11 @@ fn a_template_carries_no_uploader() {
     }
     let (mut ws, a, _, _) = photos();
     run(&mut ws, &friend("did:bns:maya"), false, |w: &MemWorkspace| json!([set(w, "m.jpg", json!({ "kind": "file", "object_id": a }))])).unwrap();
+    run(&mut ws, &friend("did:bns:maya"), false, |w| json!([{"op":"dir.link","entity_id":"d","name":"m.jpg","link":{"shift_s":60},"expect":{"rev":rev(w,"m.jpg")}}])).unwrap();
     let mut sink = Sink(vec![]);
     materialize_template(&ws.store, &mut sink, &|_| Ok(true)).unwrap();
     let dir = sink.0.iter().find(|t| t.contains("m.jpg") && t.contains("\"members\"")).expect("the directory's content");
-    assert!(!dir.contains("added_by") && !dir.contains("did:bns:maya"), "{dir}");
+    assert!(!dir.contains("added_by") && !dir.contains("added_at") && !dir.contains("links") && !dir.contains("did:bns:maya"), "{dir}");
 }
 
 #[test]
@@ -197,4 +198,27 @@ fn only_the_owner_mounts_an_empty_directory_without_a_source() {
         "payload": { "members": {}, "source": { "kind": "zone", "path": "/home/alice/list.json" } } }]));
     let f = run(&mut ws, &alice, false, |w: &MemWorkspace| mount(w, "src", "cyfs:///home/alice/Trips/Kyoto")).unwrap_err();
     assert!(matches!(code(&f), "INVALID_SCHEMA" | "INVALID_OPERATION"), "{f}");
+}
+
+#[test]
+fn corrections_are_validated_and_move_with_the_photo() {
+    let (mut ws, a, b, _) = photos();
+    let maya = friend("maya");
+    run(&mut ws, &maya, false, |w| json!([set(w, "m.jpg", json!({"kind":"file","object_id":a,"added_at":"2000-01-01T00:00:00Z"}))])).unwrap();
+    let at = member(&ws,"m.jpg")["added_at"].clone();
+    assert!(at.is_string() && at != "2000-01-01T00:00:00Z");
+    let link = |w: &MemWorkspace, value: Value| json!([{"op":"dir.link","entity_id":"d","name":"m.jpg","link":value,"expect":{"rev":rev(w,"m.jpg")}}]);
+    for bad in [json!({"geo":{"lat":91,"lon":0}}),json!({"date":"2026-02-30"}),json!({"shift_s":0.5}),json!({"place":"a"}),json!({"rating":5})] {
+        assert!(run(&mut ws,&maya,false,|w| link(w,bad)).is_err());
+    }
+    let correction = json!({"shift_s":900,"geo":{"lat":30,"lon":70},"date":"2026-12-25"});
+    run(&mut ws, &maya, false, |w| link(w,correction.clone())).unwrap();
+    run(&mut ws, &editor("editor"), false, |w| json!([remove(w,"m.jpg"),set(w,"other/m.jpg",json!({"kind":"file","object_id":a}))])).unwrap();
+    assert_eq!(member(&ws,"other/m.jpg")["added_at"],at);
+    assert_eq!(ws.store.entities["d"].payload["links"],json!({"other/m.jpg":correction}));
+    let seq = run(&mut ws, &maya, false, |w| json!([set(w,"other/m.jpg",json!({"kind":"file","object_id":b}))])).unwrap();
+    assert_eq!(ws.store.entities["d"].payload["links"],json!({}));
+    let inverse = ws.history[(seq-1) as usize][0].inverse.clone().unwrap();
+    run(&mut ws,&maya,true,|_| json!(inverse)).unwrap();
+    assert_eq!(ws.store.entities["d"].payload["links"],json!({"other/m.jpg":correction}));
 }

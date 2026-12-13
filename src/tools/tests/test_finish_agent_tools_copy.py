@@ -197,7 +197,7 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
         self.assertIn("templates/team-trip/snapshot.json", files)
         # a template carries no uploader and no mount (directory control TODO §3.1, §3.5)
         text = "".join(data.decode("utf-8", "replace") for name, data in files.items() if name.startswith("templates/team-trip/"))
-        for key in ('"added_by"', '"mount_uploads"', '"mount"'):
+        for key in ('"added_by":', '"added_at":', '"links":', '"mount_uploads":', '"mount":'):
             self.assertNotIn(key, text)
 
 

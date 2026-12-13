@@ -264,8 +264,8 @@ AiWorkspace 是系统服务 `aiworkspace`，在 `127.0.0.1:4120` 监听，经网
 | `control.*` | 控件目录与契约、脑图等控件的导入导出 |
 | `ext.*` | 扩展控件：构建、导出、打包、安装、引入、升级、模板 |
 | `proc.*` | 运行：许愿格与数据源刷新的启动、领取、心跳、阶段工具、交回、取消、回滚 |
-| `asset.*` | 资源导入、预览授权、媒体流地址；经工作区上传（`asset.begin_upload`、`asset.finish_upload`）和评分（`asset.rate`） |
-| `dir.*` | 目录的列表（带上传者、拍摄地点和时间、评分），挂载到 Files 文件夹的目录的增删改 |
+| `asset.*` | 资源导入、预览授权、媒体流地址；上传查重（`asset.begin_upload`）、完成上传并写入成员（`asset.finish_upload`）和评分（`asset.rate`） |
+| `dir.*` | `dir.list` 可用 `names` 增量读取，`dir.query` 跨可读目录筛选、排序、分组取照片，`dir.mount_*` 修改挂载文件夹。成员关联通过 `doc.commit` 的 `dir.link` 操作写入，评分变更通过 `doc.wait_changes` 的 `dir.rated` 事件返回 |
 | `show.*`、`session.*`、`print.*` | 演示、公开课会话、打印包 |
 | `presence.*` | 谁正在看这个工作区（只在内存里） |
 | `user.*` | 跨工作区的个人偏好 |

@@ -338,6 +338,13 @@
          "kind": {
           "const": "members"
          },
+         "selector": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+           "kind": { "const": "dir_query" }
+          }
+         },
          "binding": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,31}$"

@@ -309,5 +309,15 @@ export function pasteOperations(store: WorkspaceStore, clip: Clip, target: Paste
   })
   // lines after every object they may be bound to (§7: a binding needs its target to exist)
   operations.push(...lines)
+  for (const op of operations) {
+    const payload = op.payload as { view?: {type:string}; config?: {source?:{cell_id:string}}; bindings?: {directory?:{entity_id:string}} } | undefined
+    if (payload?.view?.type !== 'photo_wall') continue
+    const source = payload.config?.source?.cell_id
+    const dir = payload.bindings?.directory?.entity_id
+    if (source && dir && fresh.has(source)) {
+      op.payload = { ...payload, config: { ...payload.config, source: {cell_id:fresh.get(source)!} },
+        bindings:{ ...payload.bindings,directory:{entity_id:cloned.get(dir) ?? dir} } }
+    }
+  }
   return { operations, newIds, label: aiwsT('aiworkspace.canvas.clipboard.pasteLabel', { count: newIds.length }) }
 }

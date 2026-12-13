@@ -35,6 +35,10 @@ pub struct DirView {
     /// `/home/<owner>/…` when it is mounted on a folder.
     pub mount: Option<String>,
     pub members: Map<String, Value>,
+    pub links: Map<String, Value>,
+    pub meta: Value,
+    pub timezone: String,
+    pub revs: std::collections::BTreeMap<String, u64>,
     /// Who added what through the Workspace, of a mounted directory.
     pub mount_uploads: Map<String, Value>,
     pub owner: String,
@@ -103,6 +107,10 @@ impl Workspace {
             entity_id: entity_id.to_string(),
             mount,
             members: e.payload.get("members").and_then(Value::as_object).cloned().unwrap_or_default(),
+            links: e.payload.get("links").and_then(Value::as_object).cloned().unwrap_or_default(),
+            meta: e.payload.get("meta").cloned().unwrap_or_default(),
+            timezone: self.settings()?.0["timezone"].as_str().unwrap_or("UTC").into(),
+            revs: e.key_revs.clone(),
             mount_uploads: e.payload.get("mount_uploads").and_then(Value::as_object).cloned().unwrap_or_default(),
             owner,
             can_update: access.can(&ctx, entity_id, Cap::Update)? && !aiworkspace_core::types::has_source(&e),
@@ -113,31 +121,62 @@ impl Workspace {
 
     /// The directory `caller` adds `name` to: `append` (or `update`) on it, and replacing what holds the name now is the
     /// caller's to do (§3.1).
-    pub fn dir_for_upload(&self, caller: &Caller, entity_id: &str, name: &str) -> WsResult<DirView> {
+    pub fn dir_for_upload(&self, caller: &Caller, entity_id: &str, name: &str, replace: bool) -> WsResult<DirView> {
         aiworkspace_core::types::check_member_name(name)?;
         let view = self.dir_view(caller, entity_id)?;
         if !view.can_append {
             return Err(WsError::denied(format!("adding files to {entity_id} needs append")));
         }
         let taken = view.members.contains_key(name) || view.mount_uploads.contains_key(name);
-        if taken && !view.may_change(caller, name) {
+        if replace && taken && !view.may_change(caller, name) {
             return Err(WsError::denied(format!("{name} was added by someone else: replacing it needs update")).with_data(json!({ "name": name })));
         }
         Ok(view)
     }
 
+    pub fn rated_files(&self, caller: &Caller, object: &str) -> WsResult<Vec<Value>> {
+        let mut st = self.doc.prepare_cached("SELECT DISTINCT src_entity_id FROM refs WHERE dst_object_id=?1 AND kind='asset'").map_err(db_err)?;
+        let mut out = Vec::new();
+        for id in st.query_map([object], |r| r.get::<_,String>(0)).map_err(db_err)? {
+            let id = id.map_err(db_err)?;
+            if let Ok(view) = self.dir_view(caller,&id) {
+                let names: Vec<_> = view.members.iter().filter_map(|(n,m)| (m["object_id"] == object).then_some(n)).collect();
+                if !names.is_empty() { out.push(json!({"entity_id":id,"names":names})); }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn finish_dir_upload(&mut self, caller: &Caller, entity: &str, name: &str, root: &str, limits: (u64, u64), link: Option<Value>) -> WsResult<Value> {
+        let rev = self.ctx(&self.now()).entity(entity)?.ok_or_else(|| WsError::not_found("directory missing"))?.key_rev(&format!("m:{name}"));
+        let mut staged = self.stage_upload(caller, root, limits.0, limits.1)?;
+        let mut operations = vec![json!({"op":"dir.set_member", "entity_id":entity, "name":name,
+            "member":{"kind":"file","object_id":root}, "expect":{"rev":rev}})];
+        if let Some(link) = link {
+            operations.push(json!({"op":"dir.link","entity_id":entity,"name":name,"link":link,"expect":{"rev":self.head_seq + 1}}));
+        }
+        let req = json!({"protocol_version":PROTOCOL_VERSION,"workspace_id":self.workspace_id,"epoch":self.epoch,
+            "idempotency_key":crate::workspace::random_id("upload"),"operations":operations});
+        let r = self.commit(&req, caller, &CommitOpts::default());
+        if r["status"] != "accepted" {
+            return Err(WsError::invalid_op("could not add file to directory").with_data(r));
+        }
+        staged["name"] = json!(name);
+        Ok(staged)
+    }
+
     /// Record (or forget, `by: None`) who added `name` to a mounted directory; `rename` moves a record to a new name.
     /// The service's own Commit, outside anyone's undo.
-    pub fn record_mount_upload(&mut self, caller: &Caller, entity_id: &str, changes: &[(String, Option<String>)]) -> WsResult<()> {
+    pub fn record_mount_upload(&mut self, caller: &Caller, entity_id: &str, changes: &[(String, Option<String>)], link: Option<Value>, renamed: Option<(String, String)>) -> WsResult<()> {
         let owner = self.owner()?.unwrap_or_default();
-        let (uploads, rev) = {
+        let (uploads, rev, links, revs) = {
             let now = self.now();
             let ctx = self.ctx(&now);
             let e = ctx.entity(entity_id)?.filter(|e| e.alive() && e.type_id == TYPE_DIR).ok_or_else(|| WsError::not_found(format!("directory {entity_id} not found")))?;
             if aiworkspace_core::types::dir_mount(&e).is_none() {
                 return Err(WsError::invalid_op(format!("{entity_id} is not mounted")));
             }
-            (e.payload.get("mount_uploads").and_then(Value::as_object).cloned().unwrap_or_default(), e.key_rev("mount_uploads"))
+            (e.payload.get("mount_uploads").and_then(Value::as_object).cloned().unwrap_or_default(), e.key_rev("mount_uploads"), e.payload.get("links").and_then(Value::as_object).cloned().unwrap_or_default(), e.key_revs)
         };
         let mut next = uploads.clone();
         for (name, by) in changes {
@@ -146,12 +185,32 @@ impl Workspace {
                 None => next.remove(name),
             };
         }
-        if next == uploads {
-            return Ok(());
+        let mut operations = Vec::new();
+        if next != uploads {
+            operations.push(json!({"op":"entity.set_keys","entity_id":entity_id,"keys":[{"key":"mount_uploads","value":next,"expect":{"rev":rev}}]}));
         }
+        let mut associate = |name: &str, value: &Value| {
+            let rev = revs.get(&format!("m:{name}")).copied().unwrap_or(0);
+            operations.push(json!({"op":"dir.link","entity_id":entity_id,"name":name,"link":value,"expect":{"rev":rev}}));
+        };
+        if let Some((from,to)) = renamed {
+            for (name, value) in &links {
+                if name == &from || name.starts_with(&format!("{from}/")) {
+                    associate(name, &Value::Null);
+                    associate(&format!("{to}{}", &name[from.len()..]), value);
+                }
+            }
+        } else {
+            for (name, _) in changes {
+                if links.contains_key(name) || link.is_some() {
+                    associate(name, link.as_ref().unwrap_or(&Value::Null));
+                }
+            }
+        }
+        if operations.is_empty() { return Ok(()); }
         let req = json!({ "protocol_version": aiworkspace_core::model::PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch,
                           "idempotency_key": format!("mount-uploads/{}", crate::workspace::random_id("")), "message": "who added files to a mounted directory",
-                          "operations": [{ "op": "entity.set_keys", "entity_id": entity_id, "keys": [{ "key": "mount_uploads", "value": next, "expect": { "rev": rev } }] }] });
+                          "operations": operations });
         let opts = CommitOpts { internal: true, authorize_as: Some(Access::full(&owner)), ..Default::default() };
         let r = self.commit(&req, caller, &opts);
         if r["status"] != json!("accepted") {

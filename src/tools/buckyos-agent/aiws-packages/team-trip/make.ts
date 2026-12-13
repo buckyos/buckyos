@@ -7,12 +7,6 @@
 //
 //   deno run -A make.ts [--bin <aiworkspace>]    the binary: --bin, $AIWS_BIN, else src/target/debug/aiworkspace
 //
-// What a new workspace gets without any wish or model (Q2): the pages, the companions group (the trip's people, from
-// `members`), the place table (with the lodging), the team tips (from `notes`), the trip summary record (destination and
-// dates by placeholder) and the photo page with its "Other" directory. One directory per place is added as places come
-// (the Agent's manual, references/content.md "Photo and file directories"): the template's own place table is empty, so
-// it carries no per-place directory. The three wishes are only there to be run when someone asks (Q3).
-
 const HERE = new URL("./", import.meta.url);
 const at = (path: string) => new URL(path, HERE);
 
@@ -20,7 +14,7 @@ const SCHEMA = "https://ndn.buckyos.org/schemas/team-trip/v0.json";
 const TEMPLATE = {
   id: "team-trip",
   title: "Team trip",
-  description: "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), and one photo folder per place. The people who go can read and edit all of it; on a photo folder they add photos and remove only their own.",
+  description: "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), and a shared photo collection with a highlights wall. The people who go can read and edit all of it; in the collection they add photos and remove only their own.",
   category: "workspace",
 };
 const COMPANIONS = "companions";
@@ -171,10 +165,15 @@ function operations(): Op[] {
     // the team's tips: everyone reads and edits them
     table("tips", "page-tips", "b", "Team tips", TIPS),
     tableBlock("tips-1", "page-tips", "b", "tips", "Diets, mobility and other tips"),
-    // photos: one directory per place (added with the places), and one for the rest
-    ...text("photos-intro", "page-photos", "a", "About the photos", "Put each photo in the folder of the place it was taken; the rest go to Other. Everyone adds photos and removes only their own."),
-    { op: "entity.create", entity_id: "photos-other-d", type_id: "buckyos.dir", parent_id: content("page-photos"), order_key: "z", name: "Other", payload: { members: {} } },
-    { op: "entity.create", entity_id: "photos-other", type_id: "buckyos.cell", parent_id: "page-photos", order_key: "z", payload: { view: { type: "directory" }, source_ref: { entity_id: "photos-other-d" }, title: "Other" } },
+    ...text("photos-intro", "page-photos", "a", "About the photos", "Upload photos here. Open a photo to rate it or choose a place. Pin a favorite or fill the wall by place."),
+    { op: "entity.create", entity_id: "photos-d", type_id: "buckyos.dir", parent_id: content("page-photos"), order_key: "z", name: "Photos", payload: { members: {} } },
+    { op: "entity.create", entity_id: "photos", type_id: "buckyos.cell", parent_id: "page-photos", order_key: "z", payload: {
+      view: { type: "directory" }, source_ref: { entity_id: "photos-d" }, title: "Photos",
+      bindings: { places: { entity_id: "places" }, items: { entity_id: "itinerary-events" } },
+      config: { layout: "photos", accept: "media", group: "day", sort: "captured", wall: true, mode: "wall", wall_group: "place", target: 8,
+        base_date: { entity_id: "trip", record_id: "summary", field_id: "start_date" },
+        preset: "everyone", presets: [{ id: "everyone", name: "Everyone" }, { id: "mine", name: "My uploads", filter: { op: "cmp", field_id: "added_by", operator: "eq", value: { $viewer: true } } }] },
+    } },
   ];
   // the tables first: a wish names its inputs, which must exist
   const isTable = (o: Op) => o.type_id === "buckyos.table-source";
@@ -203,7 +202,7 @@ async function exportTemplate(base: string): Promise<{ item: Record<string, unkn
   await rpc(base, "acl.set_group", { workspace_id: ws, group_id: COMPANIONS, title: "Companions", description: "The people who go on the trip" });
   await rpc(base, "acl.set", { workspace_id: ws, changes: [
     { subject: `@${COMPANIONS}`, resource: "/", allow: EVERYWHERE },
-    { subject: `@${COMPANIONS}`, resource: "photos-other-d", ...ON_PHOTOS },
+    { subject: `@${COMPANIONS}`, resource: "photos-d", ...ON_PHOTOS },
   ] });
   const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), template: { ...TEMPLATE, data: DATA } });
   if ((r.controls as unknown[]).length > 0) throw new Error(`${TEMPLATE.id} needs controls: ${JSON.stringify(r.controls)}`);

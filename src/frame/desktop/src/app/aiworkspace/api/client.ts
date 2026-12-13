@@ -171,18 +171,25 @@ export class AiwsClient {
   }
   /** A ticket for one file into a directory (目录控件 TODO §3.2): `endpoint` (below this origin) is where it is sent —
    * an NDM upload, or for a mounted directory (`mode: 'nfs'`) a tus upload at `<endpoint>/nfs`. */
-  assetBeginUpload(ws: Ws, params: { entity_id: string; name: string; size: number; media_type?: string }) {
-    return this.call<Result<{ ticket: string; endpoint: string; mode: 'ndm' | 'nfs'; max_bytes: number; expires_at: string }>>('asset.begin_upload', { ...ws, ...params })
+  assetBeginUpload(ws: Ws, params: { entity_id: string; name: string; size: number; media_type?: string; object_id?: string; content?: string; replace?: boolean }) {
+    return this.call<Result<{ already: string; object_id?: string } | { ticket: string; endpoint: string; mode: 'ndm' | 'nfs'; max_bytes: number; expires_at: string }>>('asset.begin_upload', { ...ws, ...params })
   }
-  /** The file a ticket uploaded: staged for `dir.set_member` (`ndm`), or written into the mounted folder (`nfs`). */
-  assetFinishUpload(ws: Ws, ticket: string) {
-    return this.call<Result<StagedAsset | { name: string; size: number; node_id: string }>>('asset.finish_upload', { ...ws, ticket })
+  assetFinishUpload(ws: Ws, ticket: string, link?: Json) {
+    return this.call<Result<{ name: string; already?: string; object_id?: string }>>('asset.finish_upload', { ...ws, ticket, ...(link && { link }) })
   }
   /** The service's clock (控件机制 TODO G16): unix ms when it answered. */
   wsTime() { return this.call<Result<{ server_ms: number }>>('ws.time', {}) }
   /** `after_acl_rev`: wake also once the permissions moved past it (权限需求 R4); the answer carries `acl_rev`. */
-  waitChanges(ws: Ws, epoch: string, after_seq: number, timeout_ms: number, signal?: AbortSignal, after_acl_rev?: number) {
-    return this.call<Result<{ epoch: string; head_seq: number; timed_out: boolean; show_lock?: ShowLockInfo | null; server_ms?: number; acl_rev?: number }>>('doc.wait_changes', { ...ws, epoch, after_seq, timeout_ms, ...(after_acl_rev !== undefined ? { after_acl_rev } : {}) }, signal)
+  private ratingCursors = new Map<string, number>()
+  async waitChanges(ws: Ws, epoch: string, after_seq: number, timeout_ms: number, signal?: AbortSignal, after_acl_rev?: number) {
+    const answer = await this.call<Result<{ rating_seq?: number; events?: { type: string; entity_id: string; names: string[] }[]; epoch: string; head_seq: number; timed_out: boolean; show_lock?: ShowLockInfo | null; server_ms?: number; acl_rev?: number }>>('doc.wait_changes', { ...ws, epoch, after_seq, timeout_ms, after_rating: this.ratingCursors.get(ws.workspace_id) ?? 0, ...(after_acl_rev !== undefined ? { after_acl_rev } : {}) }, signal)
+    if (answer.ok && answer.rating_seq !== undefined) {
+      this.ratingCursors.set(ws.workspace_id, answer.rating_seq)
+      for (const event of answer.events ?? []) if (event.type === 'dir.rated' && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aiws-dir-rated', { detail: { ...ws, ...event } }))
+      }
+    }
+    return answer
   }
 
   // ---- packages

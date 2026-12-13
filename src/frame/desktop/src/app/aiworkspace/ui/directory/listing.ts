@@ -4,13 +4,13 @@
  * assets: they are read, previewed and shown through the Workspace by their name (`mountReader`), and changed with the
  * `dir.mount_*` methods instead of a Commit. */
 
-import { useCallback } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { unwrap } from '../../api/client'
 import type { Json, Result } from '../../api/types'
-import { useLoad } from '../../state/hooks'
+import { describeError } from '../../api/session'
 import type { WorkspaceStore } from '../../state/store'
 import type { AssetReader } from '../media/previewGrant'
-import type { DirectoryMember, Rating } from './model'
+import type { DirectoryMember, PhotoRow, Rating } from './model'
 
 export interface DirectoryListing {
   entity_id: string
@@ -21,6 +21,9 @@ export interface DirectoryListing {
   truncated: boolean
   /** How many people's ratings count (the owner and the people the directory is shared with by name). */
   raters: number
+  places?: PhotoRow[]
+  items?: PhotoRow[]
+  matches?: Set<string>
   can: { update: boolean; append: boolean }
 }
 
@@ -31,23 +34,94 @@ type Listed = DirectoryMember & { node_id?: string; etag?: string }
 export const mountedId = (entityId: string, name: string, etag: string | undefined) => `${encodeURIComponent(`${entityId}/${name}`)}@${etag ?? ''}`
 const mountedPath = (id: string) => decodeURIComponent(id.slice(0, id.lastIndexOf('@')))
 
-async function listDirectory(store: WorkspaceStore, entityId: string): Promise<DirectoryListing | null> {
-  let answer: Result<Omit<DirectoryListing, 'members'> & { members: Record<string, Listed> }>
-  try {
-    answer = await store.session.call('dir.list', { workspace_id: store.session.workspaceId, entity_id: entityId })
-  } catch { return null }
+async function listDirectory(store: WorkspaceStore, entityId: string, options: Record<string, Json>, names?: string[]): Promise<DirectoryListing | null> {
+  const params = { workspace_id: store.session.workspaceId, ...options, ...(names ? { names } : {}) }
+  const answer = await store.session.call<Result<Omit<DirectoryListing, 'members'> & { members: Record<string, Listed> }>>('dir.list', { ...params, entity_id: entityId })
   const listed = unwrap(answer)
-  const members: Record<string, DirectoryMember> = {}
+  const matches = options.filter ? new Set(unwrap(await store.session.call<Result<{items: { name:string }[]}>>('dir.query', { ...params, entity_ids: [entityId] })).items.map((x) => x.name)) : undefined
+  const members: Record<string, DirectoryMember> = Object.create(null)
   for (const [name, member] of Object.entries(listed.members ?? {})) {
     members[name] = listed.mount && member.kind === 'file' ? { ...member, object_id: mountedId(entityId, name, member.etag) } : member
   }
-  return { entity_id: entityId, mount: listed.mount ?? null, members, truncated: Boolean(listed.truncated), raters: listed.raters ?? 0, can: listed.can ?? { update: false, append: false } }
+  return { matches, places: listed.places, items: listed.items, entity_id: entityId, mount: listed.mount ?? null, members, truncated: Boolean(listed.truncated), raters: listed.raters ?? 0, can: listed.can ?? { update: false, append: false } }
 }
 
-/** The service's listing of `entityId`, asked again when the directory changes (`version`); null where there is none. */
-export function useDirectoryListing(store: WorkspaceStore, entityId: string, version: number | string) {
-  const load = useCallback(() => listDirectory(store, entityId), [store, entityId])
-  return useLoad<DirectoryListing | null>(load, version)
+export function useDirectoryListing(store: WorkspaceStore, entityId: string, options: Record<string,Json>, invalidate: () => void) {
+  const [data, setData] = useState<DirectoryListing | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+  const reload = useCallback(() => setTick((v) => v + 1), [])
+  const key = JSON.stringify(options)
+  useEffect(() => {
+    let live = true
+    let running = false
+    let full = true
+    const pending = new Set<string>()
+    let timer = 0
+    const fetch = async () => {
+      if (running || !live) return
+      running = true
+      const names = full ? undefined : [...pending]
+      pending.clear()
+      full = false
+      try {
+        const result = await listDirectory(store,entityId,JSON.parse(key),names)
+        if (!live || !result) return
+        setError(null)
+        setData((prev) => {
+          if (!prev || !names) return result
+          const members = { ...prev.members }
+          const matches = prev.matches && new Set(prev.matches)
+          for (const name of names) { delete members[name]; matches?.delete(name) }
+          for (const name of result.matches ?? []) matches?.add(name)
+          return { ...result, matches, members: { ...members, ...result.members } }
+        })
+      } catch (e) {
+        if (live) { full = false; setError(describeError(e)); if (!names) setData(null) }
+      } finally {
+        running = false
+        if (live && (full || pending.size)) schedule()
+      }
+    }
+    function schedule() {
+      if (!timer) timer = window.setTimeout(() => { timer = 0; void fetch() },100)
+    }
+    void fetch()
+    const off = store.session.subscribeChanges((event) => {
+      for (const t of event.touched ?? []) {
+        const selector = t.selector as { kind: string; name?: string } | undefined
+        if (t.entity_id === entityId) {
+          if (selector?.kind === 'folder_member' && selector.name) pending.add(selector.name)
+          else { full = true; invalidate() }
+        } else if (key.includes(JSON.stringify(t.entity_id))) full = true
+      }
+      if (full || pending.size) schedule()
+    })
+    const rated = (e: Event) => {
+      const detail = (e as CustomEvent).detail
+      if (detail.workspace_id !== store.session.workspaceId || detail.entity_id !== entityId) return
+      for (const name of detail.names) pending.add(name)
+      schedule()
+    }
+    const visible = () => { if (document.visibilityState === 'visible') { full = true; schedule() } }
+    window.addEventListener('aiws-dir-rated',rated)
+    document.addEventListener('visibilitychange',visible)
+    const acl = store.session.subscribeAcl(() => { setData(null); full = true; schedule() })
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+      off()
+      acl()
+      window.removeEventListener('aiws-dir-rated',rated)
+      document.removeEventListener('visibilitychange',visible)
+    }
+  },[store,entityId,key,tick,invalidate])
+  const confirmRating = (name: string, rating: Rating) => setData((prev) => {
+    const member = prev?.members[name]
+    if (!prev || prev.entity_id !== entityId || member?.kind !== 'file') return prev
+    return { ...prev, members: { ...prev.members, [name]: { ...member, rating } } }
+  })
+  return { data,error,reload,confirmRating }
 }
 
 /** The files of a mounted directory as assets are read: through the Workspace by their name. */

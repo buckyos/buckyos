@@ -48,14 +48,45 @@ if (shows?.view_sql) {
 - `buckyos.richtext` stores a doc tree; use core `markdown.rs` for conversion. For `buckyos.asset-ref` upload via `buckyos bucket put obj://bucket/<bucket>/<key> <file>`, then `asset.import_object {workspace_id,obj_id}` and use its `object_id`. Optional `poster` is an imported PNG/JPEG/WebP/GIF; dimensions, duration and page count are metadata. `buckyos.dir` members map relative paths to `{kind:"file",object_id}` or `{kind:"folder"}`. Update with `dir.set_member|remove_member|replace`; removing a folder removes its subtree.
 
 #### Photo and file directories
-A directory Block (`buckyos.cell`, `view.type: "directory"`, `source_ref` to a `buckyos.dir`) is where people put photos and files. With `append` on it a person uploads from the workspace page and renames or removes only what they added (the service records `added_by`); `update` changes everything. For a trip make one directory per place (or per day) and name its place-table row in `meta.place`:
-```json
-[{"op":"entity.create","entity_id":"dir-kinkaku","type_id":"buckyos.dir","parent_id":"<content folder of the photo page>","order_key":"b","name":"金阁寺","payload":{"members":{},"meta":{"place":{"entity_id":"places","record_id":"r-kinkaku"}}}},
- {"op":"entity.create","entity_id":"blk-kinkaku","type_id":"buckyos.cell","parent_id":"<photo page>","order_key":"b","payload":{"view":{"type":"directory"},"source_ref":{"entity_id":"dir-kinkaku"},"title":"金阁寺"}}]
-```
-Then `buckyos aiws acl-edit set @<group> <directory> --allow read,append,comment,export --deny update,delete --workspace "$WS"`, so friends cannot remove each other's photos. To keep the photos in the owner's Files, the owner adds `"mount":"cyfs:///home/<owner>/<folder>"` to an empty directory's payload (only the owner, not with `source`). A mounted directory is that folder: files the owner puts there in Files show up, uploads land there, and removing one deletes the file. Its files are not workspace content: undo does not restore them, and exports, clones and templates leave the directory empty and unmounted.
+For a trip, create one shared `buckyos.dir` named `photos-d`. Give companions `read,append,comment,export` on it. With `append` they can upload and change their own files and associations. With `update` they can change any file. The server records `added_by` and `added_at`. The uploader may differ from the photographer.
 
-To choose photos, call `aiws.call("dir.list", { workspace_id, entity_id })`. Each file comes with `added_by`, `geo` (`{lat, lon}`) and `captured_at` from the photo, and `rating` (`{total, by, mine}`). Every current member rates 0–5, and an unrated photo counts 3 in `total`. A rating belongs to the file's content, so the owner sees it in Files too. Rank photos by `total` within each place. A photo with `geo` goes to the nearest place; one without goes to its directory's `meta.place`. Files of a mounted directory carry `node_id` instead of `object_id`. To add a file you have (`$CYFILE`), call `asset.import_object {workspace_id, obj_id}`, then `dir.set_member`. For a mounted directory use `dir.mount_put {workspace_id, entity_id, name, object_id}` instead.
+The following Cell payloads put highlights inside a directory Block named `photos` and on a separate wall bound to that same Block. Use the actual IDs of your directory, Block and place and itinerary tables. The separate wall needs both the directory entity for access and the source Cell for its presets and return action.
+
+```json
+[
+  {
+    "view":{"type":"directory"},
+    "source_ref":{"entity_id":"photos-d"},
+    "bindings":{"places":{"entity_id":"places"},"items":{"entity_id":"itinerary-events"}},
+    "config":{
+      "layout":"photos","accept":"media","wall":true,"mode":"all",
+      "wall_group":"place","target":8,"preset":"everyone",
+      "presets":[
+        {"id":"everyone","name":"Everyone","group":"day"},
+        {"id":"mine","name":"My uploads","filter":{"op":"cmp","field_id":"added_by","operator":"eq","value":{"$viewer":true}}}
+      ]
+    }
+  },
+  {
+    "view":{"type":"photo_wall"},
+    "bindings":{"directory":{"entity_id":"photos-d"}},
+    "config":{"source":{"cell_id":"photos"},"wall_group":"place","target":8}
+  }
+]
+```
+
+Use `layout` (`list`, `grid`, `photos`), `sort` (`name`, `captured`, `added`, `rating`), `desc`, `group` (`none`, `day`, `added_by`) and `size` (`s`, `m`, `l`) on the Cell or a preset. `mode` chooses `wall` or `all` independently of the selected preset. Personal overrides live in `block:<cell_id>/view`. Each wall saves its own `picks`, `background` and `frame`. Only explicit auto-fill replaces automatic picks. Manual picks and notes remain, including those hidden by the current filter. `wall_filter` adds a condition, `wall_sort` selects `total`, `avg` or `mine`, and `wall_group` selects `place` or `day`.
+
+To choose photos, use `dir.query`. Pass `entity_ids`, `places` (the `buckyos.place@1` table), `items` (itinerary), and optionally `base_date` for day zero. It returns `items` with `entity_id`, `name`, `object_id`, local capture date, associations and ratings. Readable directories contribute results. `rating.avg` and `rating.count` use actual votes. `rating.total` counts each eligible nonvoter as 3. Keep explicit thresholds strict. For example, to pick up to eight per place with an average above four, run
+
+```sh
+buckyos aiws dir query photos-d --workspace "$WS" --places places --items itinerary-events --filter '{"op":"cmp","field_id":"rating.avg","operator":"gt","value":4}' --sort '{"field_id":"rating.total","desc":true}' --group-by place --top-per-group 8
+buckyos aiws dir link photos-d day1/a.jpg --workspace "$WS" --link '{"place":{"entity_id":"places","selector":{"kind":"table_record","record_id":"temple"}},"shift_s":3600}'
+```
+
+`dir link` replaces the member's entry in `links` by path. Read it first with `dir.list` and `names` to preserve other corrections. Pass `null` to clear. `item` uses the same record reference as `place`. `geo` holds `lat` and `lon`, `date` fills a missing date, and `shift_s` corrects the clock without changing EXIF. GPS uses each place's `radius_km` (default 2 km). Explicit choices take precedence over inferred matches. A directory's `meta.place` is a fallback.
+
+For a file you already have, call `asset.import_object` then `dir.set_member`. For device uploads, `asset.begin_upload` may answer `already` for identical content. Otherwise upload with the ticket and call `asset.finish_upload` once. Its `name` is the final member path. The owner can mount an empty directory on `cyfs:///home/<owner>/<folder>` with `mount`. Use `dir.mount_put` for an existing object there. A mounted folder changes in Files, outside undo. Exports, clones and templates leave it empty and unmounted.
 
 #### Built-in controls and records
 Use `buckyos aiws controls list` / `describe <kind>` for the renderer contract. Create mind maps with `buckyos aiws import plan.md --workspace <ws> --parent <surface> --at 100,80` (nested Markdown or OPML). Read back with `buckyos aiws export <control> --workspace <ws> [--format opml] [--out plan.md]`. For operations use `buckyos.cell` with `view.type: mindnode`, title text, parent node and automatic layout (numeric width/height for non-text nodes). Ink Cells use `view:{type:"ink",version:1}` and the Desktop's `ink/model.ts` encoder.

@@ -4,10 +4,12 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import { Check, ChevronRight, File as FileIcon, FileText, Film, Folder, FolderOpen, FolderSymlink, Image as ImageIcon, Music, Star, X, type LucideIcon } from 'lucide-react'
 import { ContentPreview } from '../../../../components/ContentPreview'
 import type { PreviewSessionContext } from '../../../../components/preview/types'
 import { useLoad, useOutlineVersion, useStore, useVersion } from '../../state/hooks'
+import { photoLabels } from './photos'
 import { useAiwsText } from '../../useAiwsText'
 import { ControlPanel, type AnchorRect } from '../controls/data/ControlPopover'
 import { assetMediaType, mediaKindOf, type MediaKind } from '../media/kinds'
@@ -291,7 +293,7 @@ const KIND_ICON: Record<MediaKind, LucideIcon> = { image: ImageIcon, video: Film
 /** A row's picture: a still of a picture, a video or a PDF (a picture this browser cannot decode, a HEIC photo, too: the
  * still is the service's), else its kind's icon; `by` (who added it) in its corner. `reader`: how its files are read
  * (a mounted directory's are not Workspace assets). */
-export function Thumb({ kind, member, name, reader, by }: { kind: Entry['kind']; member?: FileMember; name: string; reader?: AssetReader; by?: string | null }) {
+export function Thumb({ kind, member, name, reader, by,display,avatar }: { display?: string; avatar?:string; kind: Entry['kind']; member?: FileMember; name: string; reader?: AssetReader; by?: string | null }) {
   const store = useStore()
   const { t } = useAiwsText()
   const ref = useRef<HTMLSpanElement>(null)
@@ -318,7 +320,7 @@ export function Thumb({ kind, member, name, reader, by }: { kind: Entry['kind'];
   return (
     <span ref={ref} className={`aiws-dir-thumb is-${kind === 'file' ? (picture ? 'image' : media) : 'folder'}`} aria-hidden="true" data-thumb={wanted ? still.status : undefined} data-via={still.status === 'ready' ? still.via : undefined}>
       {still.status === 'ready' ? <img src={still.url} alt="" draggable={false} decoding="async" /> : <Icon size={22} aria-hidden="true" />}
-      {by && <span className="aiws-dir-by" style={hueStyle(by)} title={t('aiworkspace.directory.addedBy', { name: by })} data-testid="aiws-directory-added-by" data-by={by}>{initial(by)}</span>}
+      {by && <span className="aiws-dir-by" style={hueStyle(by)} title={t('aiworkspace.directory.addedBy', { name: display ?? by })} data-testid="aiws-directory-added-by" data-by={by}>{avatar ? <ObjectImage icons={[avatar]} className="aiws-avatar-img" fallback={initial(display ?? by)}/> : initial(display ?? by)}</span>}
     </span>
   )
 }
@@ -335,20 +337,28 @@ export function UploadList({ rootId }: { rootId: string }) {
   if (jobs.length === 0) return null
   const status = (job: UploadJob) => {
     switch (job.state) {
-      case 'waiting': return t('aiworkspace.directory.upload.waiting')
+      case 'paused':
+      case 'persisting':
+      case 'waiting': return t('aiworkspace.directory.photo.waiting')
       case 'sending': return job.sent > 0 && job.total > 0 ? t('aiworkspace.directory.upload.sending', { percent: Math.min(99, Math.floor((job.sent / job.total) * 100)), sent: formatBytes(job.sent), total: formatBytes(job.total) }) : t('aiworkspace.directory.upload.preparing')
       case 'saving': return t('aiworkspace.directory.upload.saving')
-      case 'done': return t('aiworkspace.directory.upload.done', { name: job.added ?? job.name })
+      case 'done': return t(job.already ? 'aiworkspace.directory.photo.already' : 'aiworkspace.directory.photo.saved')
       case 'cancelled': return t('aiworkspace.directory.upload.cancelled')
       case 'failed': return job.error ?? ''
     }
   }
   return (
+    <details className="aiws-photo-jobs">
+    <summary>{jobs[0].preview && <img src={jobs[0].preview} alt=""/>}
+      {jobs.length === 1 ? status(jobs[0]) : t('aiworkspace.directory.photo.saved')+' '+jobs.filter((j)=>j.state==='done').length+' / '+jobs.length+' · '+t('aiworkspace.directory.photo.failed')+' '+jobs.filter((j)=>j.state==='failed').length}
+    </summary>
     <ul className="aiws-dir-uploads" data-testid="aiws-directory-uploads" aria-label={t('aiworkspace.directory.upload.list')}>
       {jobs.map((job) => {
-        const running = job.state === 'waiting' || job.state === 'sending' || job.state === 'saving'
+        const running = job.state === 'persisting' || job.state === 'waiting' || job.state === 'sending' || job.state === 'saving'
         return (
           <li key={job.id} className={`aiws-dir-upload is-${job.state}`} data-testid="aiws-directory-upload-job" data-name={job.name} data-state={job.state}>
+            {job.preview && <img src={job.preview} alt=""/>}
+            {(job.state === 'paused' || job.state === 'failed') && <button onClick={()=>queue.retry(job.id)}>{t(job.state === 'paused'?'aiworkspace.directory.photo.resume':'aiworkspace.common.retry')}</button>}
             <span className="aiws-dir-upload-text">
               <span className="aiws-dir-upload-name">{job.name}</span>
               <span className={job.state === 'failed' ? 'aiws-dir-upload-error' : 'aiws-muted'} role={job.state === 'failed' ? 'alert' : undefined} data-testid="aiws-directory-upload-status">{status(job)}</span>
@@ -360,7 +370,7 @@ export function UploadList({ rootId }: { rootId: string }) {
           </li>
         )
       })}
-    </ul>
+    </ul></details>
   )
 }
 
@@ -373,7 +383,6 @@ export interface PreviewFile { key: string; name: string; member: FileMember }
 export function Stars({ rating, name, onRate, compact }: { rating: Rating; name: string; onRate: ((value: number | null) => void) | null; compact?: boolean }) {
   const { t } = useAiwsText()
   const mine = rating.mine ?? 0
-  const count = Object.keys(rating.by).length
   return (
     <span className={`aiws-dir-stars${compact ? ' is-compact' : ''}`} role="group" aria-label={t('aiworkspace.directory.rating.of', { name })} data-testid="aiws-directory-stars"
       data-name={name} data-mine={rating.mine ?? ''} data-total={rating.total}>
@@ -384,18 +393,22 @@ export function Stars({ rating, name, onRate, compact }: { rating: Rating; name:
           <Star size={compact ? 14 : 18} aria-hidden="true" />
         </button>
       ))}
-      {!compact && count > 0 && <span className="aiws-muted aiws-dir-stars-count">{t('aiworkspace.directory.rating.count', { count })}</span>}
+
     </span>
   )
 }
 
 /** The preview of the files at a place: beside or under the list on a wide screen, the whole screen on a phone; previous
  * / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
-export function PreviewPane({ files, start, allowExport, reader, onRate, onShown, onClose }: { files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
+export function PreviewPane({ immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   const store = useStore()
   const phone = usePhone()
+  const full = phone || immersive
   const [shown, setShown] = useState(start)
+  const [info,setInfo] = useState(!phone)
+  const touch = useRef(0)
+  const label = (k:string) => t(photoLabels[k])
   const startIndex = Math.max(0, files.findIndex((file) => file.key === start))
   // the list is fixed while this preview is open (its key remounts it): paging must not reset it
   const [session] = useState<PreviewSessionContext & { kind: 'list' }>(() => ({
@@ -404,14 +417,26 @@ export function PreviewPane({ files, start, allowExport, reader, onRate, onShown
   }))
   const file = files.find((item) => item.key === shown) ?? files[startIndex]
   if (!file) return null
+  const m = file.member
+  const rating = m.rating
   const body = (
-    <div className={`aiws-dir-preview aiws-preview-host${phone ? ' is-full' : ''}`} data-testid="aiws-directory-preview" data-name={file.name} role={phone ? 'dialog' : 'region'} aria-modal={phone ? true : undefined}
-      aria-label={t('aiworkspace.directory.previewOf', { name: file.name })} onPointerDown={phone ? stop : undefined} onKeyDown={phone ? stop : undefined}>
+    <div className={`aiws-dir-preview aiws-preview-host${full ? ' is-full' : ''}`} onTouchStart={(e) => {touch.current=e.touches[0].clientY}}
+      onTouchEnd={(e) => { if (touch.current-e.changedTouches[0].clientY>48) setInfo(true) }} data-testid="aiws-directory-preview" data-name={file.name} role={full ? 'dialog' : 'region'} aria-modal={full ? true : undefined}
+      aria-label={t('aiworkspace.directory.previewOf', { name: file.name })} onPointerDown={full ? stop : undefined} onKeyDown={full ? stop : undefined}>
       {/* the preview's own bar names the file, pages and closes (its exit) */}
       <ContentPreview source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
         onItemChanged={(item) => { setShown(item.id); onShown(item.id) }} onRequestExit={onClose} className="aiws-dir-preview-body" />
-      {file.member.rating && <div className="aiws-dir-preview-rating"><Stars rating={file.member.rating} name={file.name} onRate={onRate && ((value) => onRate(file.key, value))} /></div>}
+      <div className="aiws-photo-detail">
+        <div className="aiws-wall-tools"><button onClick={() => setInfo(!info)} aria-expanded={info}>ⓘ</button>{actions(file)}</div>
+        {info && <div>{[m.added_by && displayName(m.added_by), m.captured_local ? label('captured')+' '+m.captured_local+(m.timezone_inferred?' ('+label('inferred')+')':'') : m.captured_date,
+          m.place_title,m.geo && [m.geo.lat,m.geo.lon].join(', '),m.camera?.make,m.camera?.model,m.added_at && label('added')+' '+new Date(m.added_at).toLocaleString()].filter(Boolean).join(' · ')}</div>}
+        {rating && onRate && <div className="aiws-dir-preview-rating"><Stars rating={rating} name={file.name} onRate={(value) => onRate(file.key,value)}/></div>}
+        {rating && <div>{rating.avg == null ? label('unrated') : <>{label('everyone')} ★ {rating.avg.toFixed(1)}
+          {raters>1 && ' · '+t('aiworkspace.directory.rating.count',{count:rating.count ?? 0})}</>}
+          {info && Object.entries(rating.by).map(([who,value]) => <span key={who}> · {displayName(who)} {value}</span>)}</div>}
+        {error && <div role="alert" className="aiws-error">{error}</div>}
+      </div>
     </div>
   )
-  return phone ? createPortal(body, portalRoot()) : body
+  return full ? createPortal(body, portalRoot()) : body
 }

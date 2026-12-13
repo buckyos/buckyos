@@ -65,7 +65,7 @@ const tooLarge = (file: Blob) => (assetLimitOf(file) === MEDIA_LIMIT_BYTES ? 'Au
 
 /** An upload that can be followed and stopped (a directory's per-file progress, 框架 PRD §7.4): `onProgress` gets the
  * bytes sent of the bytes to send; aborting `signal` stops hashing or sending. */
-export interface UploadControl { signal?: AbortSignal; onProgress?: (sent: number, total: number) => void }
+export interface UploadControl { replace?: boolean; link?: Json; capture?: boolean; saving?: () => void; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void }
 
 export async function uploadWorkspaceAsset(client: AiwsClient, workspaceId: string, file: File, control: UploadControl = {}): Promise<StagedAsset> {
   const options = await client.transport.importOptions()
@@ -87,9 +87,14 @@ export async function uploadWorkspaceAsset(client: AiwsClient, workspaceId: stri
   } finally { ndm.releaseImportSession(snapshot.sessionId) }
 }
 
-/** What a file sent into a directory became: a staged asset to add as its member, or a file written into the folder a
- * mounted directory is (its member name). */
-export type DirectoryUpload = { mode: 'ndm'; asset: StagedAsset } | { mode: 'nfs'; name: string }
+export type DirectoryUpload = { name: string; already?: string; object_id?: string }
+
+function captureLocation(): Promise<Json> {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null)
+    navigator.geolocation.getCurrentPosition(({ coords }) => resolve({ lat: coords.latitude, lon: coords.longitude }), () => resolve(null), { timeout: 6000, maximumAge: 30000 })
+  })
+}
 
 /** Bytes of a mounted directory's upload in one PATCH. */
 const MOUNT_PATCH_BYTES = 8 * 1024 * 1024
@@ -100,19 +105,21 @@ const MOUNT_PATCH_BYTES = 8 * 1024 * 1024
 export async function uploadIntoDirectory(client: AiwsClient, workspaceId: string, entityId: string, name: string, file: File, control: UploadControl = {}): Promise<DirectoryUpload> {
   const { signal, onProgress } = control
   const ws = { workspace_id: workspaceId }
-  const begun = unwrap(await client.assetBeginUpload(ws, { entity_id: entityId, name, size: file.size, ...(file.type ? { media_type: file.type } : {}) }))
-  const endpoint = `${(await client.transport.importOptions()).endpoint}${begun.endpoint}`
-  if (begun.mode === 'nfs') {
-    await sendToFolder(`${endpoint}/nfs`, file, control)
-  } else {
-    const snapshot = await ndm.importFiles([file], { endpoint, sessionToken: null, mode: 'single_file', autoStartUpload: false, signal })
-    try {
-      await ndm.ensureUploaded(snapshot.sessionId, { endpoint, sessionToken: null, signal, onProgress: onProgress && ((p: ndm.UploadProgress) => onProgress(p.uploadedBytes, p.totalBytes)) })
-    } finally { ndm.releaseImportSession(snapshot.sessionId) }
-  }
-  signal?.throwIfAborted()
-  const done = unwrap(await client.assetFinishUpload(ws, begun.ticket))
-  return begun.mode === 'nfs' ? { mode: 'nfs', name: (done as { name: string }).name } : { mode: 'ndm', asset: done as StagedAsset }
+  const snapshot = await ndm.importFiles([file], { mode: 'single_file', endpoint: '', sessionToken: null, autoStartUpload: false, signal })
+  try {
+    const meta = snapshot.selection._ndnFileObject
+    const begun = unwrap(await client.assetBeginUpload(ws, { entity_id: entityId, name, size: file.size, media_type: file.type,
+      object_id: snapshot.selection.objectId, content: typeof meta?.content === 'string' ? meta.content : undefined, replace: control.replace }))
+    if ('already' in begun) return { ...begun, name: begun.already }
+    const geo = control.capture && !meta?.geo ? captureLocation().catch(() => null) : null
+    const endpoint = (await client.transport.importOptions()).endpoint + begun.endpoint
+    if (begun.mode === 'nfs') await sendToFolder(endpoint + '/nfs', file, control)
+    else await ndm.ensureUploaded(snapshot.sessionId, { endpoint, sessionToken: null, signal, onProgress: onProgress && ((p: ndm.UploadProgress) => onProgress(p.uploadedBytes, p.totalBytes)) })
+    const position = await geo
+    signal?.throwIfAborted()
+    control.saving?.()
+    return unwrap(await client.assetFinishUpload(ws, begun.ticket, position ? { ...control.link as Record<string, Json>, geo: position } : control.link))
+  } finally { ndm.releaseImportSession(snapshot.sessionId) }
 }
 
 /** A tus upload into the mounted folder: from where the file service has it, in parts. */
@@ -298,8 +305,6 @@ export interface WorkspaceSession {
   /** A service method this interface does not wrap (a session's `session.*`, 第四期规划): raw kRPC, needs the backend. */
   call<T>(method: string, params: Record<string, unknown>): Promise<T>
   uploadAsset(file: Blob, fileName?: string, control?: UploadControl): Promise<StagedAsset>
-  /** A file into the directory `entityId` under `name` through the Workspace (目录控件 TODO §3.2): staged for
-   * `dir.set_member`, or written into the folder a mounted directory is. */
   uploadIntoDirectory(entityId: string, name: string, file: File, control?: UploadControl): Promise<DirectoryUpload>
   /** A still of an asset made by the file service through this Workspace (`repr`, 目录控件 TODO §3.3), `edge` px on its
    * long side; `path` instead of an asset: a file of a mounted directory (`<entity>/<name>`). What a session the Preview
@@ -841,14 +846,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
 
   async serviceStill(target: { objectId: string } | { path: string }, edge: number): Promise<Blob | null> {
     const path = 'objectId' in target ? `repr/${this.workspaceId}/${target.objectId}` : `mount/${this.workspaceId}/${target.path.split('/').map(encodeURIComponent).join('/')}`
-    // made while asked (up to 20 seconds); still being made after that: asked again a little later
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      let blob: Blob
-      try { blob = await this.client.transport.download(`${path}?edge=${edge}`) } catch { return null }
-      if (blob.size > 0) return blob
-      await new Promise((resolve) => window.setTimeout(resolve, 2000))
-    }
-    return null
+    return queueStill(() => this.client.transport.download(path + '?edge=' + edge))
   }
 
   async outsider() {
@@ -1102,4 +1100,29 @@ export function describeError(error: unknown): string {
   if (error instanceof ServiceFailure) return aiRefusalText(error.subCode, error.data) ?? wishRunCodeText(error.subCode, error.data) ?? wishRunCodeText(error.code, error.data) ?? errorCodeText(error.code, error.data) ?? error.message
   if (error instanceof TransportError) return aiwsT(error.kind === 'network' ? 'aiworkspace.core.session.zoneUnreachable' : 'aiworkspace.core.session.cannotConnect', { error: error.message })
   return error instanceof Error ? error.message : String(error)
+}
+
+type StillRequest = { fetch: () => Promise<Blob>; resolve: (blob: Blob | null) => void; tries: number; due: number }
+const stillQueue: StillRequest[] = []
+let runningStills = 0
+let stillTimer: number | undefined
+function pumpStills() {
+  window.clearTimeout(stillTimer)
+  stillQueue.sort((a,b) => a.due - b.due)
+  while (runningStills < 6 && stillQueue.length) {
+    const delay = stillQueue[0].due - Date.now()
+    if (delay > 0) { stillTimer = window.setTimeout(pumpStills, delay); return }
+    const job = stillQueue.shift()!
+    runningStills++
+    void job.fetch().then((blob) => {
+      const retry = (blob as Blob & { retryAfter?: number }).retryAfter
+      if (retry && job.tries++ < 8) {
+        job.due = Date.now() + retry
+        stillQueue.push(job)
+      } else job.resolve(blob.size ? blob : null)
+    }, () => job.resolve(null)).finally(() => { runningStills--; pumpStills() })
+  }
+}
+function queueStill(fetch: () => Promise<Blob>): Promise<Blob | null> {
+  return new Promise((resolve) => { stillQueue.push({ fetch, resolve, tries: 0, due: Date.now() }); pumpStills() })
 }

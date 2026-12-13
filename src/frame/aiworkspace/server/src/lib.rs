@@ -18,6 +18,7 @@ pub mod notices;
 pub mod obj_provider;
 pub mod pages;
 pub mod presence;
+mod photos;
 pub mod print;
 pub mod recurrence;
 pub mod session;
@@ -504,12 +505,13 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         share::member_invite(&state, &params, caller.as_ref().expect("authenticated above")).await
     } else if method == "ws.join_entry" {
         join_entry(&state, &params, caller.as_ref().expect("authenticated above")).await
-    } else if matches!(method.as_str(), "asset.begin_upload" | "asset.finish_upload" | "asset.rate" | "dir.list" | "dir.mount_remove" | "dir.mount_move" | "dir.mount_mkdir" | "dir.mount_put") {
+    } else if matches!(method.as_str(), "asset.begin_upload" | "asset.finish_upload" | "asset.rate" | "dir.query" | "dir.list" | "dir.mount_remove" | "dir.mount_move" | "dir.mount_mkdir" | "dir.mount_put") {
         let c = caller.as_ref().expect("authenticated above");
         match method.as_str() {
             "asset.begin_upload" => directory::begin_upload(&state, &params, c).await,
             "asset.finish_upload" => directory::finish_upload(&state, &params, c).await,
             "asset.rate" => directory::rate(&state, &params, c).await,
+            "dir.query" => photos::query(&state, &params, c).await,
             "dir.list" => directory::list(&state, &params, c).await,
             "dir.mount_remove" => directory::mount_remove(&state, &params, c).await,
             "dir.mount_move" => directory::mount_move(&state, &params, c).await,
@@ -998,6 +1000,8 @@ async fn wait_changes(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsRe
     }
     let mut rx = state.heads.lock().unwrap().get(&id).map(|tx| tx.subscribe()).ok_or_else(|| WsError::not_found("workspace not found"))?;
     let mut acl_rx = state.acls.lock().unwrap().get(&id).map(|tx| tx.subscribe()).ok_or_else(|| WsError::not_found("workspace not found"))?;
+    let mut ratings = state.directory.ratings.lock().unwrap().entry(id.clone()).or_insert_with(|| watch::channel(Default::default()).0).subscribe();
+    let mut cursor = p["after_rating"].as_u64().unwrap_or_else(|| ratings.borrow().back().map_or(0,|x|x.0));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout);
     loop {
         let head = *rx.borrow_and_update();
@@ -1005,16 +1009,36 @@ async fn wait_changes(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsRe
         // the show lock rides along (第三期规划 §8.1): followers learn that writes are closed, and when they reopen
         let show_lock = || state.svc.show_locks.lock().unwrap().get(&id).filter(|l| l.expires_ms > (state.svc.clock)()).map(|l| l.to_json());
         let acl_moved = after_acl.is_some_and(|a| acl > a);
-        if head > after || acl_moved {
-            return Ok(json!({ "ok": true, "epoch": info["epoch"], "head_seq": head, "acl_rev": acl, "timed_out": false, "show_lock": show_lock(), "server_ms": (state.svc.clock)() }));
+        let (last, pending) = {
+            let log = ratings.borrow_and_update();
+            (log.back().map_or(0,|x|x.0), log.iter().filter(|x| x.0 > cursor).map(|x|x.1.clone()).collect::<Vec<_>>())
+        };
+        cursor = last;
+        let events = if pending.is_empty() { pending } else {
+            let (st,w,c) = (state.clone(),id.clone(),caller.clone());
+            blocking(move || st.with_ws(&w,|ws| {
+                let mut allowed = HashMap::new();
+                Ok(pending.into_iter().filter(|event| {
+                    let entity = event["entity_id"].as_str().unwrap_or_default();
+                    *allowed.entry(entity.to_owned()).or_insert_with(|| ws.dir_view(&c,entity).is_ok())
+                }).collect::<Vec<_>>())
+            })).await?
+        };
+        let answer = |timed_out| {
+            let mut result = json!({ "ok": true, "epoch": info["epoch"], "head_seq": head, "acl_rev": acl, "timed_out": timed_out, "show_lock": show_lock(), "server_ms": (state.svc.clock)() });
+            if p["after_rating"].is_u64() {
+                result["rating_seq"] = json!(cursor);
+                result["events"] = json!(events);
+            }
+            Ok(result)
+        };
+        if head > after || acl_moved || !events.is_empty() {
+            return answer(false);
         }
         tokio::select! {
-            r = tokio::time::timeout_at(deadline, rx.changed()) => if !matches!(r, Ok(Ok(()))) {
-                return Ok(json!({ "ok": true, "epoch": info["epoch"], "head_seq": head, "acl_rev": acl, "timed_out": true, "show_lock": show_lock(), "server_ms": (state.svc.clock)() }));
-            },
-            r = tokio::time::timeout_at(deadline, acl_rx.changed()) => if !matches!(r, Ok(Ok(()))) {
-                return Ok(json!({ "ok": true, "epoch": info["epoch"], "head_seq": head, "acl_rev": acl, "timed_out": true, "show_lock": show_lock(), "server_ms": (state.svc.clock)() }));
-            },
+            Ok(()) = ratings.changed(), if p["after_rating"].is_u64() => continue,
+            r = tokio::time::timeout_at(deadline, rx.changed()) => if !matches!(r, Ok(Ok(()))) { return answer(true); },
+            r = tokio::time::timeout_at(deadline, acl_rx.changed()) => if !matches!(r, Ok(Ok(()))) { return answer(true); },
         }
     }
 }

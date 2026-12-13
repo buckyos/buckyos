@@ -11,8 +11,9 @@ import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalS
 import { compositeOf, projectionLayout, templated, type Composition, type CompositionProjection } from '@controls/composite'
 import { instantiate, type ProjectedNode, type Template } from '@controls/projection'
 import { boundIds } from 'buckyos'
-import type { FieldDef, Json, KeyedContent, QueryRow } from '../../../api/types'
-import { useEntity, useLoad, useStore, useUserState, useVersion } from '../../../state/hooks'
+import { unwrap } from '../../../api/client'
+import type { FieldDef, Json, QueryRow, Result } from '../../../api/types'
+import { useEntity, useLoad, useStore, useUserState } from '../../../state/hooks'
 import { RunModeContext } from '../../../state/runMode'
 import { serverClock } from '../../../state/serverClock'
 import type { WorkspaceStore } from '../../../state/store'
@@ -27,14 +28,36 @@ export const firstOpenKey = (containerId: string) => `block:${containerId}/first
 
 interface Item { key: string; scope: Record<string, unknown> }
 
-type DirMember = { kind: string; object_id?: string; media_type?: string; size?: number }
+type DirMember = { kind: string; name: string; entity_id: string; object_id?: string; media_type?: string; size?: number }
+type DirSource = { name: string; ids: string[]; selector?: Record<string, unknown> }
 
-/** The members of a bound directory. */
-function useDirMembers(store: WorkspaceStore, dirId: string | null): Record<string, DirMember> {
-  const version = useVersion(dirId ? `e:${dirId}` : '')
-  const entity = useEntity(dirId ?? '')
-  const load = useCallback(async () => (dirId ? (await store.session.read<KeyedContent<{ members?: Record<string, DirMember> }>>(dirId)).content.payload.members ?? {} : {}), [store, dirId])
-  return useLoad(load, `${version}:${entity?.content_rev ?? 0}`).data ?? {}
+function useDirMembers(store: WorkspaceStore, sources: DirSource[]) {
+  const key = JSON.stringify(sources)
+  const [version, setVersion] = useState(0)
+  useEffect(() => {
+    if (key === '[]') return
+    const ids = new Set((JSON.parse(key) as DirSource[]).flatMap((s) => s.ids))
+    const refresh = () => setVersion((n) => n + 1)
+    const off = store.session.subscribeChanges((e) => {
+      if (e.touched?.some((t) => ids.has(t.entity_id))) refresh()
+    })
+    const acl = store.session.subscribeAcl(refresh)
+    const rated = (e: Event) => {
+      const detail = (e as CustomEvent).detail
+      if (detail.workspace_id === store.session.workspaceId && ids.has(detail.entity_id)) refresh()
+    }
+    window.addEventListener('aiws-dir-rated', rated)
+    return () => { off(); acl(); window.removeEventListener('aiws-dir-rated', rated) }
+  }, [key, store])
+  const load = useCallback(async () => {
+    const result: Record<string, DirMember[]> = {}
+    await Promise.all((JSON.parse(key) as DirSource[]).map(async ({ name, ids, selector }) => {
+      const params = { ...selector, workspace_id: store.session.workspaceId, entity_ids: ids }
+      result[name] = unwrap(await store.session.call<Result<{ items: DirMember[] }>>('dir.query', params)).items
+    }))
+    return result
+  }, [store, key])
+  return useLoad(load, version).data ?? {}
 }
 
 const fieldOf = (row: QueryRow, field: string) => row.values[field]
@@ -86,8 +109,12 @@ export function CompositeProjections({ containerId, regions, mode }: { container
     return ids
   }))].filter((id) => store.outline.get(id)?.type_id === 'buckyos.table-source'), [projections, idsOf, store])
   const { snapshots } = useRecordSets(tableIds)
-  const dirId = projections.map(([, p]) => (p.source.kind === 'members' ? idsOf(p.source.binding)[0] : undefined)).find(Boolean) ?? null
-  const members = useDirMembers(store, dirId ?? null)
+  const members = useDirMembers(store, projections.flatMap(([name, { source }]) => {
+    if (source.kind !== 'members') return []
+    const ids = idsOf(source.binding)
+    const selector = source.selector
+    return ids.length ? [{ name, ids, selector: selector?.kind === 'dir_query' ? { ...selector } : undefined }] : []
+  }))
   const viewerClock = useViewerClock(containerId, mode !== 'edit' && mode !== 'presentation_edit')
   const principal = store.session.info().principal ?? null
 
@@ -110,9 +137,13 @@ export function CompositeProjections({ containerId, regions, mode }: { container
       const src = p.source
       if (src.kind === 'members') {
         const accept = src.accept ?? 'any'
-        return Object.entries(members).filter(([, m]) => m.kind === 'file' && (accept === 'any' || (m.media_type ?? '').startsWith(`${accept}/`)))
-          .sort((a, b) => a[0].localeCompare(b[0]))
-          .map(([key, m]) => ({ key, scope: { item: mark(key, { key, name: key, object_id: m.object_id, media_type: m.media_type, size: m.size }) } }))
+        const rows = (members[name] ?? []).filter((m) => accept === 'any' || m.media_type?.startsWith(`${accept}/`))
+        if (!src.selector) rows.sort((a, b) => a.name.localeCompare(b.name))
+        const many = idsOf(src.binding).length > 1
+        return rows.map((m) => {
+          const key = many ? m.entity_id + '/' + m.name : m.name
+          return { key, scope: { item: mark(key, { ...m, key }) } }
+        })
       }
       if (src.kind === 'records') {
         const tables = idsOf(src.binding)

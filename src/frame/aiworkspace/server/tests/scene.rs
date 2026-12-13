@@ -286,13 +286,15 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert_eq!(summary[0]["values"], json!({ "title": "Trip to Kyoto", "destination": "Kyoto", "start_date": "2027-04-03", "end_date": "2027-04-07" }));
         assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "trip-1" })).await["content"]["payload"]["title"], "Kyoto, 2027-04-03 – 2027-04-07");
         assert!(made["template_data"]["obj_id"].as_str().is_some_and(|o| o.starts_with("team-trip:")), "{made}");
-        // the photo page: the "Other" directory, empty, no uploader and no mount carried
-        let other = srv.rpc("doc.read", json!({ "entity_id": "photos-other-d" })).await;
+        let album = srv.rpc("doc.read",json!({"entity_id":"photos"})).await;
+        assert_eq!(album["content"]["payload"]["config"]["target"],8);
+        assert_eq!(album["content"]["payload"]["bindings"]["places"]["entity_id"],"places");
+        let other = srv.rpc("doc.read", json!({ "entity_id": "photos-d" })).await;
         assert_eq!(other["content"]["payload"]["members"], json!({}), "{other}");
         assert!(other["content"]["payload"].get("mount").is_none());
         // the companions: everything on the workspace, on the photo directory only add, comment, read, export
         let explain = |id: &str| srv.rpc("acl.query", json!({ "by": "explain", "resource": id, "principal": "maya" }));
-        let photos = explain("photos-other-d").await;
+        let photos = explain("photos-d").await;
         let tips = explain("tips").await;
         let allowed = |v: &Value| -> Vec<String> { v["effective"].as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|c| c.as_str().unwrap().to_string()).collect() };
         let (on_photos, on_tips) = (allowed(&photos), allowed(&tips));

@@ -5,8 +5,7 @@
  * Without `export` both are disabled and say why. */
 
 import type { Locator, Page } from '@playwright/test'
-import { closeSelect } from '../e2e/fixtures/selectDialog'
-import { expect, openedPicker, openWorkspace, test, zoneGoto, type Api } from './fixtures'
+import { desktopLabel, expect, openedPicker, openWorkspace, test, zoneGoto, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -67,7 +66,7 @@ test('§7.4 目录“存到我的文件”：行菜单保存一个文件（保�
   const check = (await openedPicker(page)).dialog
   await zoneGoto(check, ['Documents'])
   for (const name of ['a.txt', 'a (2).txt', 'b.txt']) await expect(check.locator('[data-testid="select-list"]').getByText(name, { exact: true })).toBeVisible()
-  await closeSelect(page)
+  await page.getByTestId('window-dialog').filter({ has: check }).getByRole('button', { name: desktopLabel('shell.closeDialog') }).click()
   await expect(check).toHaveCount(0)
 
   // a subdirectory is not saved as a file: selected, it disables the bar's save and says why

@@ -71,11 +71,6 @@ async fn upload(srv: &Srv, token: &str, entity: &str, name: &str, data: &[u8], m
     staged
 }
 
-async fn add_member(srv: &Srv, token: &str, entity: &str, name: &str, object_id: &str) {
-    let r = commit_as(srv, token, json!([{ "op": "dir.set_member", "entity_id": entity, "name": name, "member": { "kind": "file", "object_id": object_id }, "expect": { "rev": 0 } }])).await;
-    assert_eq!(r["status"], "accepted", "{r}");
-}
-
 /// alice's Workspace with the directory `photos`; bob a companion with `read / append / comment / export` on it.
 async fn trip(srv: &mut Srv, extra: Value) {
     srv.ws = srv.rpc("ws.create", json!({ "title": "Trip" })).await["workspace_id"].as_str().unwrap().to_string();
@@ -99,12 +94,15 @@ fn a_companion_uploads_through_the_workspace_and_is_recorded() {
         let geo = json!({ "geo": { "lat": 35.0116, "lon": 135.7681 }, "captured_at": "2026-11-02T10:15:00+09:00" });
         let staged = upload(&srv, "tok-bob", "photos", "kinkaku.jpg", &photo, geo).await;
         let object_id = staged["object_id"].as_str().unwrap().to_string();
-        add_member(&srv, "tok-bob", "photos", "kinkaku.jpg", &object_id).await;
 
         // who added it is the service's to say, and what the file tells comes with the listing
         let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
         let m = &listed["members"]["kinkaku.jpg"];
         assert_eq!(m["added_by"], "bob", "{listed}");
+        assert!(m["added_at"].is_string());
+        assert_eq!(m["captured_date"],"2026-11-02");
+        let again = ok_as(&srv,"tok-alice","asset.begin_upload",json!({"entity_id":"photos","name":"copy.jpg","size":photo.len(),"object_id":object_id})).await;
+        assert_eq!(again["already"],"kinkaku.jpg");
         assert_eq!(m["geo"]["lat"], 35.0116, "{listed}");
         assert_eq!(m["captured_at"], "2026-11-02T10:15:00+09:00");
         assert_eq!(listed["can"], json!({ "update": false, "append": true }));
@@ -119,9 +117,8 @@ fn a_companion_uploads_through_the_workspace_and_is_recorded() {
         let begun = srv.call_as("tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "kinkaku.jpg", "size": 10 })).await;
         assert_eq!(begun["result"]["ok"], true, "the uploader replaces its own: {begun}");
         assert!(srv.call_as("tok-carol", "asset.begin_upload", json!({ "entity_id": "photos", "name": "x.jpg", "size": 10 })).await["result"]["ok"] == false);
-        let theirs = upload(&srv, "tok-alice", "photos", "ginkaku.jpg", b"silver pavilion", json!({})).await;
-        add_member(&srv, "tok-alice", "photos", "ginkaku.jpg", theirs["object_id"].as_str().unwrap()).await;
-        let r = srv.call_as("tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "ginkaku.jpg", "size": 10 })).await;
+        let _theirs = upload(&srv, "tok-alice", "photos", "ginkaku.jpg", b"silver pavilion", json!({})).await;
+        let r = srv.call_as("tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "ginkaku.jpg", "size": 10, "replace":true })).await;
         assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
     })
 }
@@ -173,9 +170,11 @@ fn ratings_follow_the_content_and_count_the_current_members() {
         trip(&mut srv, json!({})).await;
         let staged = upload(&srv, "tok-bob", "photos", "a.jpg", b"temple at dawn", json!({})).await;
         let object_id = staged["object_id"].as_str().unwrap().to_string();
-        add_member(&srv, "tok-bob", "photos", "a.jpg", &object_id).await;
         let r = ok_as(&srv, "tok-bob", "asset.rate", json!({ "object_id": object_id, "value": 5 })).await;
         assert_eq!(r["mine"], 5, "{r}");
+        let wait = ok_as(&srv, "tok-alice", "doc.wait_changes", json!({"after_seq":999,"after_rating":0,"timeout_ms":40})).await;
+        assert_eq!(wait["events"], json!([{"type":"dir.rated","entity_id":"photos","names":["a.jpg"]}]), "{wait}");
+        assert_eq!(wait["rating_seq"], 1);
         assert_eq!(ok_as(&srv, "tok-bob", "asset.rate", json!({ "object_id": object_id, "value": 9 })).await["ok"], false);
         // carol does not read the Workspace: she cannot rate in it
         assert_eq!(srv.call_as("tok-carol", "asset.rate", json!({ "object_id": object_id, "value": 1 })).await["result"]["ok"], false);
@@ -183,6 +182,8 @@ fn ratings_follow_the_content_and_count_the_current_members() {
         let listed = ok_as(&srv, "tok-alice", "dir.list", json!({ "entity_id": "photos" })).await;
         let rating = &listed["members"]["a.jpg"]["rating"];
         assert_eq!(rating["total"], 8, "{listed}");
+        assert_eq!(rating["count"], 1);
+        assert_eq!(rating["avg"],5.0);
         assert_eq!(rating["by"], json!({ "bob": 5 }));
         assert_eq!(rating["mine"], Value::Null);
         assert_eq!(listed["raters"], 2);
@@ -262,5 +263,50 @@ fn a_mounted_directory_is_the_owners_folder() {
         assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
         let r = srv.commit_raw(json!([{ "op": "dir.set_member", "entity_id": "photos", "name": "x.jpg", "member": { "kind": "folder" }, "expect": { "rev": 0 } }])).await;
         assert_ne!(r["status"], "accepted", "{r}");
+    })
+}
+
+#[test]
+fn photos_retry_links_and_query() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens()).await;
+        trip(&mut srv,json!({})).await;
+        let a = upload(&srv,"tok-bob","photos","a.jpg",b"abc",json!({"captured_at":"2026-12-24T23:30:00","camera":{"model":"X"}})).await;
+        let b = upload(&srv,"tok-alice","photos","a.jpg",b"def",json!({})).await;
+        assert_eq!(b["name"],"a (2).jpg");
+        let retry = upload(&srv,"tok-bob","photos","a.jpg",b"abc",json!({"captured_at":"2026-12-24T23:30:00","camera":{"model":"X"}})).await;
+        assert_eq!(retry["already"],"a.jpg");
+        let d = ok_as(&srv,"tok-bob","dir.list",json!({"entity_id":"photos"})).await;
+        let m = &d["members"];
+        assert_eq!(m.as_object().unwrap().len(),2);
+        assert_eq!(m["a.jpg"]["timezone_inferred"],true);
+        let link = |name:&str| json!([{"op":"dir.link","entity_id":"photos","name":name,"link":{"shift_s":3600},"expect":{"rev":m[name]["rev"]}}]);
+        assert_ne!(commit_as(&srv,"tok-bob",link("a (2).jpg")).await["status"],"accepted");
+        assert_eq!(commit_as(&srv,"tok-bob",link("a.jpg")).await["status"],"accepted");
+        let one = ok_as(&srv,"tok-bob","dir.list",json!({"entity_id":"photos","names":["a.jpg"]})).await;
+        assert_eq!(one["members"].as_object().unwrap().len(),1);
+        assert_eq!(one["members"]["a.jpg"]["captured_date"],"2026-12-25");
+        let c = upload(&srv, "tok-bob", "photos", "late.jpg", b"late", json!({"captured_at":"2026-12-25T00:10:00+09:00"})).await;
+        let by_user = ok_as(&srv,"tok-bob","dir.query",json!({"entity_ids":["photos"],"group_by":"added_by","top_per_group":1,
+            "sort":"captured_local","base_date":"2026-12-24","filter":{"op":"cmp","field_id":"added_by","operator":"eq","value":{"$viewer":true}}})).await;
+        assert_eq!(by_user["items"].as_array().unwrap().len(), 1, "{by_user}");
+        assert_eq!(by_user["items"][0]["object_id"], c["object_id"]);
+        assert_eq!(by_user["items"][0]["day"], 1);
+        assert_eq!(by_user["items"][0]["rating"]["avg"], Value::Null);
+        let query = |threshold| json!({"entity_ids":["missing","photos"],"filter":{"op":"cmp","field_id":"rating.avg","operator":"gt","value":threshold},
+            "sort":{"field_id":"rating.avg","desc":true},"group_by":"added_by","top_per_group":1});
+        for (obj,value) in [(&a,4),(&b,5)] {
+            ok_as(&srv,"tok-bob","asset.rate",json!({"object_id":obj["object_id"],"value":value})).await;
+        }
+        let r = ok_as(&srv,"tok-bob","dir.query",query(4)).await;
+        assert_eq!(r["items"].as_array().unwrap().len(),1,"{r}");
+        assert_eq!(r["items"][0]["object_id"],b["object_id"]);
+        assert_eq!(ok_as(&srv,"tok-bob","dir.query",query(5)).await["items"],json!([]));
+        srv.commit(json!([{"op":"entity.create","entity_id":"private","type_id":"buckyos.dir","parent_id":"data","order_key":"z","payload":{"members":{"private.jpg":{"kind":"file","object_id":b["object_id"]}}}}])).await;
+        let acl = srv.rpc("acl.set",json!({"changes":[{"subject":"bob","resource":"private","deny":["read"]}]})).await;
+        assert_eq!(acl["ok"], true, "{acl}");
+        let q = ok_as(&srv,"tok-bob","dir.query",json!({"entity_ids":["private","photos"]})).await;
+        assert_eq!(q["items"].as_array().unwrap().len(),3,"{q}");
+        assert!(q["items"].as_array().unwrap().iter().all(|i| i["entity_id"] == "photos"));
     })
 }

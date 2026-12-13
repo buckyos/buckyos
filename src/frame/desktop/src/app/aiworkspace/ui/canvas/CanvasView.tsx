@@ -59,6 +59,7 @@ import { FormatBar } from '../phone/FormatBar'
 import { usePenSeen } from '../../ink/device'
 import { describeMediaFile } from '../media/poster'
 import { mediaBlockSize, stageMediaFile } from '../media/stage'
+import { placePhoto, type PhotoClip } from '../directory/transfer'
 import { makeClip, pasteOperations, type Clip } from './clipboard'
 import { AIWS_APP, assetRef, CLIP_FORMAT, isSpentCut, selectionItems, selectionRepresentations, spendCut, textDocument, TransferWindowContext } from './transfer'
 import { controlCommands } from '../controls/commands'
@@ -1297,7 +1298,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (handle && !record && isSpentCut(handle.offerId)) { store.notify('info', t('aiworkspace.canvas.clipboard.cutSpent')); return }
     if (record && record.source.app === AIWS_APP && CLIP_FORMAT in record.formats) {
       if (record.scope?.workspaceId === store.session.workspaceId) {
-        const clip = await desktopTransfers.read(record.offerId, CLIP_FORMAT).catch(() => null) as Clip | null | undefined
+        const clip = await desktopTransfers.read(record.offerId, CLIP_FORMAT).catch(() => null) as Clip | PhotoClip | null | undefined
+        if (clip?.kind === 'directory-photo') {
+          if (insertReason) { store.notify('info',insertReason); return }
+          const c = camera.center
+          const center = camera.toWorld(c.x,c.y)
+          await placePhoto(store,surfaceId,clip.file,at ?? {x:Math.round(center.x-160),y:Math.round(center.y-120)}).catch((err) => store.notify('error',describeError(err)))
+          return
+        }
         if (clip) { pasteClip(clip, record, at); return }
       } else if (record.purpose === 'cut') { store.notify('info', t('aiworkspace.canvas.clipboard.cutOtherWorkspace')); return }
     }

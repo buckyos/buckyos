@@ -717,10 +717,14 @@ Tab 沿可见列前进并换行，Shift+Tab 反向移动。在最后一格按 Ta
 - **上传：** 所有身份都经工作区上传，包括其他 Zone 的 DID 和 Limited 账号。
   - `asset.begin_upload {workspace_id, entity_id, name, size, media_type}` 先核对能力和大小，返回一张票，以及上传地址 `/kapi/aiworkspace/upload/<票>`。
   - 浏览器照常用 websdk 的 NDM 上传，`endpoint` 设成这个地址，不带会话。工作区转发给 nfs_server，只认这张票传过的块，不做去重查找。
-  - 传完调 `asset.finish_upload {workspace_id, ticket}` 得到资产，再用 `dir.set_member` 加进目录。
+  - 传完调 `asset.finish_upload {workspace_id, ticket}`，服务端复核内容并写入目录，返回最终成员名。不同内容同名自动编号，相同内容跨上传者去重。浏览器将待传文件存入 IndexedDB，重开页面后由用户继续。
   - 票 24 小时有效，绑定工作区、目录、调用者和文件名，用工作区自己的密钥签名。
 - **缩略图：** `GET /kapi/aiworkspace/repr/<ws>/<obj>?edge=320|640|1280|2048` 按资产读权限判定，由 nfs_server 的 `repr` 出 JPEG；还没做好时回 202。访客、Limited 账号、External DID 和浏览器解不了的图片（HEIC）都走这个路由，其余身份照旧走预览管线。
-- **评分：** `asset.rate {object_id | entity_id+name, value: 0–5 | null}`，存在 nfs_server，按文件内容记，每个评分人一条，Files 里同一张照片看到的是同一份（见 [评分 Rating](../nfs_server/评分%20Rating.md)）。`dir.list` 给每个文件 `rating {total, by, mine}`：只算 owner 和按名字授权的人，没评的人按 3 分计入 `total`。目录网格和预览里打分，访客不能打分。
+- **评分：** `asset.rate {object_id | entity_id+name, value: 0–5 | null}`，存在 nfs_server，按文件内容记，每个评分人一条，Files 里同一张照片看到的是同一份（见 [评分 Rating](../nfs_server/评分%20Rating.md)）。`dir.list` 给每个文件 `rating {total, by, mine}`：只算 owner 和按名字授权的人，没评的人按 3 分计入 `total`。网格显示实际评分的平均分和人数，只有大图里能打分，访客只能看。
+- 照片目录在 Cell 的 `config` 里配置 `layout`（`list`、`grid`、`photos`）、`presets`、`mode`（`wall`、`all`）和 `wall`。用户选择写到 `block:<id>/view`。照片按修正后的拍摄地日期分组，缺时区按工作区时区推断。
+- 服务记录文件的 `added_at`。`dir.link` 按成员名和版本修改 `links` 里的地点、行程记录引用、位置、时钟偏差和补充日期。上传者需要 `append`，编辑全部成员需要 `update`。自动匹配依次取本人足迹、地点半径内最近的 GPS 匹配、目录默认地点。地点和当地日期只匹配一条行程时才自动关联。手工关联优先。
+- `dir.list` 可按 `names` 更新成员。`doc.wait_changes` 带 `after_rating` 时返回评分游标和 `dir.rated` 事件。`dir.query` 使用表格筛选表达式，支持跨可读目录按组取前 N 张。`rating.avg` 与 `rating.count` 只计算实际评分，未评分的平均分为 null。
+- 独立精选墙的 `bindings.directory.entity_id` 指向目录，`config.source.cell_id` 指向来源控件，以便复用预设和返回原处。每面墙保存自己的 `picks`、便贴、背景和相框。自动填充按当前筛选在每组扣除所有手工照片，再按分数补位。添加便贴会转成手工保留。
 - **挂载：** owner 可以让一个空目录显示自己 Files 里的一个文件夹，即 payload 的 `mount: "cyfs:///home/<owner>/…"`。
   - 挂上以后，目录就是那个文件夹：列表由 `dir.list` 列出，上传直接写进文件夹，`dir.mount_remove | mount_move | mount_mkdir | mount_put` 改的是文件夹本身。这些改动不是 Commit，撤销不会恢复。
   - 谁传的记在 `mount_uploads`（成员名 → 身份），由服务写。在 Files 里放进去的文件不属于任何人，只有 `update` 能删。

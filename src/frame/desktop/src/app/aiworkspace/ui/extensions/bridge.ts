@@ -8,9 +8,10 @@
 
 import { ALL_AUTO } from '@controls/placement'
 import { numericPlacement } from '../canvas/layout'
+import { unwrap } from '../../api/client'
 import { randomId } from '../../api/ids'
 import type {
-  CellPayload, EntityEnvelope, FieldDef, Json, KeyedContent, Operation, QueryPage, QueryParams, QueryRow, RecordContent, RichTextContent, Selector, StoredPlacement, TableSourceContent,
+  CellPayload, EntityEnvelope, FieldDef, Json, KeyedContent, Operation, QueryPage, QueryParams, QueryRow, RecordContent, Result, RichTextContent, Selector, StoredPlacement, TableSourceContent,
 } from '../../api/types'
 import { pathOf, resolvePath } from '../../api/paths'
 import { aiwsT, aiwsText } from '../../i18n'
@@ -372,6 +373,11 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       ...(target.extra ?? {}),
     }),
     read: async (entityId, selector) => {
+      if (selector && typeof selector === 'object' && !Array.isArray(selector) && selector.kind === 'dir_query') {
+        return unwrap(await store.session.call<Result<{ items: Json[] }>>('dir.query', {
+          ...selector, workspace_id: store.session.workspaceId, entity_ids: [entityId],
+        }))
+      }
       const result = await store.session.read<Json>(entityId, (selector ?? undefined) as Selector | undefined)
       return result as unknown as Json
     },

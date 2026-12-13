@@ -173,7 +173,7 @@ slot 中的用户内容是真实 Block，具有稳定身份。修改控件背景
 
 | 声明 | 契约 |
 | --- | --- |
-| `projections { <名字>: { source, mark?, template, layout, placement?, max_items? } }` | 至多 8 个。`source.kind`：`records`（绑定表的记录）、`members`（绑定目录的成员：名称、`object_id`、媒体类型、大小）、`counts`（绑定表中一个列表字段的元素计数，多者在前，select 的元素按选项名对应；`of` 按键连接另一个投影的数据项，同票按该投影的顺序；`top` 取前 N）、`viewer`（当前观众：主体、首次打开时间、剩余时间）。`mark { binding, field, as }` 在观众本人提交的记录列出该数据项时把 `item.<as>` 置为真。模板节点只能是 `label`、`shape`、`asset`；`layout` 是 `list` 或 `grid`；投影区按 `placement`（`top` / `stack` / `bottom`）像 slot 一样排进组合布局；`max_items`（1–1000）限制排出的数量 |
+| `projections { <名字>: { source, mark?, template, layout, placement?, max_items? } }` | 至多 8 个。`source.kind`：`records`（绑定表的记录）、`members`（绑定目录的成员，可在 `source.selector` 指定 `{kind:"dir_query",filter,sort,group_by,top_per_group,limit}` 读取照片与评分，HTML 控件可向 `aiws.read` 传同样的选择器）、`counts`（绑定表中一个列表字段的元素计数，多者在前，select 的元素按选项名对应；`of` 按键连接另一个投影的数据项，同票按该投影的顺序；`top` 取前 N）、`viewer`（当前观众：主体、首次打开时间、剩余时间）。`mark { binding, field, as }` 在观众本人提交的记录列出该数据项时把 `item.<as>` 置为真。模板节点只能是 `label`、`shape`、`asset`；`layout` 是 `list` 或 `grid`；投影区按 `placement`（`top` / `stack` / `bottom`）像 slot 一样排进组合布局；`max_items`（1–1000）限制排出的数量 |
 | `media { slot, anchor, loop? }` | 该 slot 里的媒体 Block 按配置项 `anchor` 的值 `{ pos_ms, at_ms, playing }` 播放：服务端时间 `at_ms` 时位于 `pos_ms`，每个观众按可信时间计算当前位置，经流式地址按 Range 播放，不需要激活。观众本机的暂停、静音和“回到直播”只影响本机；播完停在末帧，`loop` 指向的配置项为真时循环。slot 为空时，同时有 `update` 和 `structure` 的人可以从系统文件选择器（先列 Zone 中的文件）选视频或音频 |
 | slot 的 `visible { from: "first_open", for_ms }` | 按观众求值的呈现规则，见[slot 对单个观众的可见性](06-布局模式与用户状态.md#slot-对单个观众的可见性) |
 | 事件的 `from { projection, role? }` | 运行态下按下该投影中这个 `role`（缺省 `body`）的节点时引发，参数为 `{ item, projection }` |

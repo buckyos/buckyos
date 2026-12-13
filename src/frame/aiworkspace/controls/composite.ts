@@ -34,7 +34,7 @@ export interface CompositionProjection {
     /** The records of a bound table (`sort`: a field id, `-` in front descends). */
     | { kind: 'records'; binding: string; sort?: string; limit?: number }
     /** The members of a bound directory (`buckyos.dir`): `name`, `object_id`, `media_type`. */
-    | { kind: 'members'; binding: string; accept?: 'image' | 'audio' | 'video' | 'any' }
+    | { kind: 'members'; binding: string; selector?: { kind: 'dir_query'; [key: string]: unknown }; accept?: 'image' | 'audio' | 'video' | 'any' }
     /** The elements of a list field of a bound table, counted (G21): `key`, `count`, most first; `of` joins the items of
      * another projection by key (a counted photo shows as that photo). */
     | { kind: 'counts'; binding: string; field: string; top?: number; of?: string }

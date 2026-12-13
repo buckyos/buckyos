@@ -8,10 +8,15 @@ import type { KeyedContent } from '../../api/types'
 
 /** A file's rating (目录控件 TODO §3.4): `total` adds up everyone's (an unrated person counts 3), `by` who gave what,
  * `mine` the caller's own. */
-export interface Rating { total: number; by: Record<string, number>; mine: number | null }
+export interface Rating { count?: number; avg?: number | null; total: number; by: Record<string, number>; mine: number | null }
 /** `added_by`: who added it (the service records it); what the service tells of a file's content: where and when a
  * photo was taken, its rating. */
-export type FileMember = { kind: 'file'; object_id: string; media_type?: string; size?: number; added_by?: string; rating?: Rating; geo?: { lat: number; lon: number }; captured_at?: string }
+export type FileMember = { kind: 'file'; object_id: string; media_type?: string; size?: number; added_by?: string; rating?: Rating; geo?: { lat: number; lon: number }; captured_at?: string
+  captured_local?: string; timezone_inferred?: boolean; added_at?: string; captured_date?: string; day?: number; camera?: { make?: string; model?: string }
+  place?: string; place_title?: string; item?: string; link?: PhotoLink; rev?: number; media?: string }
+export type PhotoRef = { entity_id: string; selector: { kind: 'table_record'; record_id: string } }
+export type PhotoLink = { place?: PhotoRef; item?: PhotoRef; date?: string; shift_s?: number; geo?: {lat: number; lon: number} }
+export type PhotoRow = { record_id: string; values: { title?: string; day?: number; order?: string } }
 /** A sub-folder of this directory that exists without names under it (an empty one). */
 export type FolderMember = { kind: 'folder'; added_by?: string }
 export type DirRefMember = { kind: 'dir'; entity_id: string; added_by?: string }

@@ -161,17 +161,6 @@ export async function addExistingDirectory(store: WorkspaceStore, place: Place, 
   await submitDirectory(store, `directory:${place.entityId}:m:${key}`, aiwsT('aiworkspace.directory.addEdit', { name }), [setOp(place.entityId, key, { kind: 'dir', entity_id: directoryId }, revOf(read, key))])
 }
 
-/** An uploaded file as a member: `replace` writes over the member of that name; a new name taken meanwhile keeps both. */
-export async function commitFile(store: WorkspaceStore, place: Place, name: string, objectId: string, mode: 'new' | 'replace') {
-  const read = await readDirectory(store, place.entityId)
-  const members = membersOf(read)
-  const final = mode === 'new' && nameTaken(members, place.prefix, name) ? keepBothName(name, (candidate) => nameTaken(members, place.prefix, candidate)) : name
-  const key = `${place.prefix}${final}`
-  const label = aiwsT(mode === 'replace' ? 'aiworkspace.directory.replaceEdit' : 'aiworkspace.directory.addFileEdit', { name: final })
-  await submitDirectory(store, `directory:${place.entityId}:m:${key}`, label, [setOp(place.entityId, key, { kind: 'file', object_id: objectId }, revOf(read, key))])
-  return final
-}
-
 // ---- a mounted directory (目录控件 TODO §3.5): its folder in Files changes, a row at a time, with `dir.mount_*`; none of
 // it is a Commit, so the Workspace's undo does not bring a removed file back
 

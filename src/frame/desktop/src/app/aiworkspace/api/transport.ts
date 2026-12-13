@@ -188,6 +188,7 @@ class DevOverrideTransport implements Transport {
       throw new TransportError('network', error instanceof Error ? error.message : String(error))
     }
     if (!response.ok) throw await httpError(response)
+    if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
     return response.blob()
   }
 
@@ -273,6 +274,7 @@ class ZoneTransport implements Transport {
       throw new TransportError('network', error instanceof Error ? error.message : String(error))
     }
     if (!response.ok) throw await httpError(response)
+    if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
     return response.blob()
   }
 
@@ -320,6 +322,7 @@ export class LinkTransport implements Transport {
       throw new TransportError('network', error instanceof Error ? error.message : String(error))
     }
     if (!response.ok) throw await httpError(response)
+    if (response.status === 202) return Object.assign(new Blob(), { retryAfter: Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000 })
     return response.blob()
   }
   async ownBucket(): Promise<string | null> { return null }

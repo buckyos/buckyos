@@ -8,17 +8,17 @@
  * dragged onto a folder or a breadcrumb step. Writes go through ./ops (existing directory operations). */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { ArrowLeft, ChevronRight, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, LayoutGrid, Link2, List, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, Link2, Pin, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
 import { canSendCopy, offersDownload, prepareSendCopy, sendPreparedCopy, useSendCopyState } from '../../../../components/delivery'
 import type { ReadOk } from '../../api/session'
 import { describeError } from '../../api/session'
-import { useEntity, useLoad, useOutlineVersion, useReadOnlyReason, useStore, useUserState, useVersion, useWriteAccess } from '../../state/hooks'
+import { useEntity, useLoad, useOutlineVersion, useReadOnlyReason, useStore, useUserState, useWorkspaceUi, useWriteAccess } from '../../state/hooks'
 import { aiwsT } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
 import { LockScope } from '../blocks/editors'
 import { consumeIntent, useIntent } from '../blocks/editorToolbar'
 import { anchorOf, type AnchorRect } from '../controls/data/ControlPopover'
-import { copyRecordLink, useRecordFocus } from '../controls/data/focus'
+import { copyRecordLink, requestRecordFocus, useRecordFocus } from '../controls/data/focus'
 import { saveBlob } from '../shell/download'
 import { useDirectorySaveToZone } from './saveToZone'
 import { useFilePicker } from '../shell/filePicker'
@@ -27,17 +27,26 @@ import { sessionAssetReader } from '../media/previewGrant'
 import { useSelectContent } from '../../../../sysdlg'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { filesOpenLaunch } from '../../../filebrowser/launch'
-import { mountReader, rateFile, setMount, useDirectoryListing } from './listing'
+import { mountedId, mountReader, rateFile, setMount, useDirectoryListing } from './listing'
 import { entityLabel } from '../sources/dataOps'
 import { formatBytes } from './format'
 import { addedBy, contributors, entriesAt, folderExists, keepBothName, nameTaken, pathOf, placeInside, placeOf, removalOf, resolvePath, samePlace, type Crumb, type DirectoryContent, type DirectoryMember, type Entry, type Place } from './model'
 import { addExistingDirectory, createSubdirectory, mkdirMounted, moveConflicts, moveEntries, moveMounted, nameError, readDirectory, removeEntries, removeMounted, renameEntry, renameMounted, type Resolution } from './ops'
-import { ConfirmDialog, ConflictDialog, DirDialog, DirMenu, ExistingDialog, MoveDialog, NameDialog, PreviewPane, Stars, Thumb, UploadList, type DirMenuItem, type PreviewFile } from './parts'
+import { ConfirmDialog, ConflictDialog, DirDialog, DirMenu, ExistingDialog, MoveDialog, NameDialog, PreviewPane, Thumb, UploadList, type DirMenuItem } from './parts'
 import { uploadQueue } from './uploads'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, transferTypes } from 'buckyos/transfer'
 import { readTransferEvent } from '../../../../transfer'
 import { readZoneItems } from '../import/zoneItems'
+import type { CellPayload, Json, Result } from '../../api/types'
+import { unwrap } from '../../api/client'
+import { usePresence, presenceName } from '../../state/presence'
+import { useCurrentUser } from '../../../../presentation/currentUser'
+import { Badge, PhotoLinks, Highlights } from './PhotoTools'
+import { photoLabels, album, fill, keep, groupOf, targetOf, summary, type Photo, type PhotoConfig, type Picked, type Preset } from './photos'
+import type { PhotoLink, FileMember, Rating } from './model'
+import { changeWall } from './wall'
+import { placePhoto, transferPhoto } from './transfer'
 import './directory.css'
 
 export interface DirectoryEditorProps {
@@ -53,6 +62,9 @@ export interface DirectoryEditorProps {
   readOnlyReason?: string | null
   /** The Block showing the directory: a member's link names it, and a link to a member opens it here. */
   cellId?: string
+  payload?: CellPayload
+  standalone?: string
+  printing?: boolean
   /** `full`: the back button of the top bar. */
   onClose?: () => void
 }
@@ -79,7 +91,7 @@ const nextPreviewNonce = () => { previewNonce += 1; return previewNonce }
 const linkRequests = new Map<string, string>()
 const LONG_PRESS_MS = 500
 
-export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', readOnlyReason = null, cellId, onClose }: DirectoryEditorProps) {
+export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', readOnlyReason = null, cellId, payload, standalone, printing, onClose }: DirectoryEditorProps) {
   const { t, compare, list } = useAiwsText()
   const store = useStore()
   const phone = usePhone()
@@ -88,39 +100,76 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const [crumbs, setCrumbs] = useState<Crumb[]>([])
   const place = placeOf(rootId, crumbs)
   const current = useEntity(place.entityId)
-  const version = useVersion(`e:${place.entityId}`)
+  const label = (key: string) => t(photoLabels[key])
+  const ui = useWorkspaceUi()
+  const config = (payload?.config ?? {}) as PhotoConfig
+  const viewKey = 'block:' + (cellId ?? rootId) + '/view'
+  const personal = (useUserState(viewKey) ?? {}) as PhotoConfig
+  const setView = (change: PhotoConfig) => store.userState.set(viewKey, { ...personal, ...change } as Json)
+  const configured = Array.isArray(config.presets) ? config.presets.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string') : []
+  const presets: Preset[] = configured.length ? configured : config.layout === 'photos'
+    ? [{ id:'day', name:label('day'),group:'day' },{ id:'added_by',name:label('added_by'),group:'added_by' },
+      {id:'mine',name:label('mine'),filter:{op:'cmp',field_id:'added_by',operator:'eq',value:{$viewer:true}}}]
+    : [{id:'list',name:label('list'),layout:'list'},{id:'grid',name:label('grid'),layout:'grid'}]
+  const preset = presets.find((p) => p.id === personal.preset) ?? presets.find((p) => p.id === (config.preset ?? (config.layout === 'photos' ? config.group : config.layout))) ?? presets[0]
+  const settings = {...config,...preset,...personal}
+  if (!personal.group && !configured.length && !personal.preset && !config.preset && config.group) settings.group = config.group
+  const view = settings.layout ?? 'list'
+  const wallEnabled = !!config.wall && !crumbs.length
+  const wall = wallEnabled && (printing || !!standalone || settings.mode === 'wall')
+  const media = config.accept === 'media'
+  const tables = Object.fromEntries(Object.entries(payload?.bindings ?? {}).filter(([k]) => ['places','items','footprints'].includes(k)).map(([k,v]) => [k,v.entity_id]))
+  const options = { ...tables, ...(config.base_date ? {base_date:config.base_date} : {}), ...(preset.filter ? {filter:preset.filter} : {}), ...(config.params ? {params:config.params} : {}) }
+  const [version,invalidate] = useState(0)
+  const refresh = useCallback(() => invalidate((v) => v+1),[])
   const load = useCallback(() => store.session.read<DirectoryContent>(place.entityId), [store, place.entityId])
   const read = useLoad<ReadOk<DirectoryContent>>(load, version)
   const data = read.data?.entity_id === place.entityId ? read.data : undefined
-  // what the service adds (目录控件 TODO §3): ratings, and a mounted directory's files, which are its folder's in Files
-  const listed = useDirectoryListing(store, place.entityId, version)
+  const listed = useDirectoryListing(store, place.entityId, options, refresh)
   const listing = listed.data?.entity_id === place.entityId ? listed.data : null
   const mounted = Boolean(data?.content.payload.mount)
+  const [optimistic,setOptimistic] = useState<Record<string,Rating>>({})
   const members = useMemo(() => {
-    if (mounted) return listing?.members ?? {}
-    const own = data?.content.payload.members ?? {}
-    if (!listing) return own
-    const out: Record<string, DirectoryMember> = { ...own }
-    for (const [key, member] of Object.entries(out)) {
-      const more = listing.members[key]
-      if (member.kind === 'file' && more?.kind === 'file' && more.object_id === member.object_id) out[key] = { ...member, rating: more.rating, geo: more.geo, captured_at: more.captured_at }
+    const out:Record<string,DirectoryMember> = { ...(listing?.members ?? data?.content.payload.members) }
+    for (const [key,rating] of Object.entries(optimistic)) {
+      const member = out[key]
+      if (member?.kind === 'file') out[key] = { ...member,rating }
     }
     return out
-  }, [data, listing, mounted])
-  // a mounted folder changes in Files too: looked at again when this window comes back
+  },[listing,data,optimistic])
   const reloadListing = listed.reload
-  useEffect(() => {
-    if (!mounted) return
-    const again = () => { if (document.visibilityState === 'visible') reloadListing() }
-    document.addEventListener('visibilitychange', again)
-    window.addEventListener('focus', again)
-    return () => { document.removeEventListener('visibilitychange', again); window.removeEventListener('focus', again) }
-  }, [mounted, reloadListing])
   const reader = mounted ? mountReader(store) : sessionAssetReader(store.session)
-  const entries = useMemo(() => entriesAt(members, place.prefix, compare), [members, place.prefix, compare])
-  const files: PreviewFile[] = useMemo(() => entries.flatMap((entry) => (entry.kind === 'file' ? [{ key: entry.key, name: entry.name, member: entry.member }] : [])), [entries])
-  const viewPref = useUserState<string>('ui:directory-view')
-  const view: 'list' | 'grid' = viewPref === 'grid' ? 'grid' : 'list'
+  const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || !preset.filter || listing?.matches?.has(e.key))
+  const photos = entries.filter((entry):entry is Photo => entry.kind === 'file')
+  const byId = new Map(Object.values(members).flatMap((m) => m.kind === 'file' ? [[m.object_id,m] as const] : []))
+  const picks = (Array.isArray(config.picks) ? config.picks : []).filter((p) => typeof p?.object_id === 'string').map((p) => {
+    const m = byId.get(p.object_id)
+    return m?.kind === 'file' ? {...p,group:groupOf(m,config)} : p
+  })
+  const chosen = new Map(picks.map((p) => [p.object_id,p]))
+  const groups = album(entries,settings,wall,listing?.places ?? [])
+  const [previewGroup,setPreviewGroup] = useState<string|null>(null)
+  const files = wall ? picks.flatMap((p) => photos.filter((e) => e.member.object_id === p.object_id && groupOf(e.member,config) === previewGroup)) : groups.flatMap(([,items]) => items)
+  const person = useCurrentUser()
+  const presence = usePresence()
+  const displayName = (id?:string) => {
+    if (!id) return label('other')
+    if (person?.userId === id) return person.displayName
+    const found = presence.members.find((p) => p.principal === id)
+    return found?.name ?? (found ? presenceName(found) : id)
+  }
+  const titleFor = (key:string,first:Photo) => {
+    if (config.titles?.[key]) return config.titles[key]
+    if (wall && config.wall_group !== 'day') return first.member.place_title ?? (key || label('other'))
+    if (!wall && settings.group === 'added_by') return displayName(key)
+    return [first.member.day == null ? '' : t('aiworkspace.directory.photo.dayN',{n:first.member.day}),key || label('noDate')].filter(Boolean).join(' · ')
+  }
+  const [links,setLinks] = useState<{entries:Photo[];time:boolean}|null>(null)
+  const [canvas,setCanvas] = useState<Photo|null>(null)
+  const [adjusting,setAdjusting] = useState(false)
+  const uploadGroup = useRef<string|null>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const cell = useEntity(cellId ?? '')
 
   const windowReadOnly = useReadOnlyReason()
   const access = useWriteAccess(current, current?.capabilities.includes('update') ? 'update' : 'append')
@@ -128,14 +177,15 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const canUpdate = Boolean(current?.capabilities.includes('update'))
   const capable = Boolean(current && !current.source && !current.degraded && (canUpdate || current.capabilities.includes('append')))
   const mayEdit = variant === 'edit' && !readOnlyReason && !windowReadOnly && capable
+  const canCurate = !!cellId && !!cell?.capabilities.includes('update') && variant !== 'static' && !windowReadOnly && !printing
   const canWrite = mayEdit && access.editable && Boolean(data) && !read.error && (!mounted || Boolean(listing))
   const principal = store.session.principal
   const own = (entry: Entry) => canUpdate || addedBy(members, entry, principal)
   const allOwn = (chosen: Entry[]) => chosen.every(own)
   const shell = useShell()
   const ownerHere = store.session.info()?.owner === true
-  const [outsider, setOutsider] = useState(false)
-  useEffect(() => { void store.session.outsider().then(setOutsider, () => undefined) }, [store])
+  const [outsider, setOutsider] = useState(true)
+  useEffect(() => { void store.session.outsider().then((v) => setOutsider(v || !!store.session.principal?.startsWith('did:')), () => undefined) }, [store])
   const canExport = Boolean(current?.capabilities.includes('export'))
   const readOnlyText = variant !== 'edit' ? null : readOnlyReason ?? windowReadOnly ?? (current?.source ? t('aiworkspace.directory.readOnlySource') : current && !capable ? t('aiworkspace.directory.readOnly') : null)
 
@@ -196,10 +246,36 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     setError(null)
     try { await action() } catch (failure) { setError(describeError(failure)) }
   }
-  // a person rates (a guest does not); the listing tells the new totals
-  const rate = shell.identity.guest ? null : (entry: { key: string; member: { object_id: string } }, value: number | null) => run(async () => {
-    await rateFile(store, mounted ? { entityId: place.entityId, name: entry.key } : { objectId: entry.member.object_id }, value)
-    reloadListing()
+  const rate = shell.identity.guest || !principal ? null : (entry: Photo, value: number | null) => run(async () => {
+    if (optimistic[entry.key]) return
+    const previous = entry.member.rating ?? {total:3*(listing?.raters ?? 1),mine:null,by:{}}
+    const rating = summary(previous,principal,value)
+    setOptimistic((all) => ({...all,[entry.key]:rating}))
+    try {
+      await rateFile(store, mounted ? { entityId: place.entityId, name: entry.key } : { objectId: entry.member.object_id }, value)
+      window.dispatchEvent(new CustomEvent('aiws-dir-rated',{detail:{workspace_id:store.session.workspaceId,entity_id:place.entityId,names:[entry.key]}}))
+      listed.confirmRating(entry.key, rating)
+    } finally {
+      setOptimistic((all) => { const rest = {...all}; delete rest[entry.key]; return rest })
+    }
+  })
+  const updateWall = (fn:(c:PhotoConfig) => PhotoConfig) => run(async () => {
+    if (cellId && canCurate) await changeWall(store,cellId,fn)
+  })
+  const change = (patch:Partial<PhotoConfig>) => void updateWall((c) => ({...c,...patch}))
+  const pin = (e:Photo,patch?:Partial<Picked>) => void updateWall((c) => ({...c,picks:keep(c.picks ?? [],{
+    object_id:e.member.object_id, group:groupOf(e.member,config),manual:true,...patch
+  },targetOf(config))}))
+  const remove = (id:string) => void updateWall((c) => ({...c,picks:c.picks?.filter((p) => p.object_id !== id) ?? []}))
+  const autoFill = () => run(async () => {
+    if (!cellId || !canCurate) return
+    const conditions = [preset.filter,config.wall_filter,{op:'cmp',field_id:'media',operator:'in',value:['image','video']}].filter(Boolean)
+    const result = unwrap(await store.session.call<Result<{items:(FileMember & {name:string;etag?:string})[]}>>('dir.query',{
+      workspace_id:store.session.workspaceId,entity_ids:[rootId],...options, filter:conditions.length === 1 ? conditions[0] : {op:'and',args:conditions} as Json,
+      sort:{field_id:'rating.'+(config.wall_sort ?? 'total'),desc:true},
+    }))
+    const ranked = result.items.map((m) => ({object_id:mounted ? mountedId(rootId,m.name,m.etag) : m.object_id,group:groupOf(m,config)}))
+    await changeWall(store,cellId,(c) => ({...c,picks:fill((c.picks ?? []).map((p) => ({...p,group:chosen.get(p.object_id)?.group ?? p.group})),ranked,targetOf(config))}))
   })
 
   /** "Same name here": the user's choice for each, or null when they cancelled. */
@@ -207,38 +283,19 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     setDialog({ kind: 'conflict', names, done: (resolutions) => { setDialog(null); resolve(resolutions) } })
   })
 
-  /** Files into the current place: a name already here asks (replace, keep both, skip); then each uploads on its own. */
-  const addFiles = (chosen: File[]) => run(async () => {
-    if (!canWrite || chosen.length === 0) return
-    const target = place
-    const fresh = mounted ? members : (await readDirectory(store, target.entityId)).content.payload.members ?? {}
-    const batch = new Set<string>()
-    const conflicts: string[] = []
-    for (const file of chosen) {
-      if ((nameTaken(fresh, target.prefix, file.name) || batch.has(file.name)) && !conflicts.includes(file.name)) conflicts.push(file.name)
-      batch.add(file.name)
+  const addFiles = (chosen: File[], capture = false) => run(async () => {
+    const group = uploadGroup.current
+    uploadGroup.current = null
+    if (!canWrite || !chosen.length) return
+    const link:PhotoLink = {}
+    if (group && window.confirm(label('confirm'))) {
+      if (config.wall_group === 'day') link.date = group
+      else if (tables.places) link.place = {entity_id:tables.places,selector:{kind:'table_record',record_id:group}}
     }
-    const resolutions = conflicts.length > 0 ? await askConflicts(conflicts) : {}
-    if (!resolutions) return
-    const used = new Set<string>()
-    const taken = (name: string) => nameTaken(fresh, target.prefix, name) || used.has(name)
-    const items: { file: File; name: string; mode: 'new' | 'replace' }[] = []
-    const invalid: string[] = []
-    for (const file of chosen) {
-      const problem = nameError({}, target.prefix, file.name)
-      if (problem) { invalid.push(file.name); continue }
-      const resolution = taken(file.name) ? resolutions[file.name] ?? 'skip' : null
-      if (resolution === 'skip') continue
-      // a folder or a subdirectory of that name is never written over by a file
-      // nor is what someone else added, by a caller who may only add (目录控件 TODO §3.1)
-      const held = fresh[`${target.prefix}${file.name}`]
-      const replaceable = resolution === 'replace' && held?.kind === 'file' && !used.has(file.name) && (canUpdate || held.added_by === principal)
-      const name = resolution === 'keep' || (resolution === 'replace' && !replaceable) ? keepBothName(file.name, taken) : file.name
-      used.add(name)
-      items.push({ file, name, mode: replaceable ? 'replace' : 'new' })
-    }
-    if (invalid.length) setError(t('aiworkspace.directory.name.invalidFiles', { names: invalid.join(', ') }))
-    queue.add(rootId, target, items)
+    const valid = chosen.filter((file) => !nameError({},place.prefix,file.name))
+    if (valid.length !== chosen.length) setError(t('aiworkspace.directory.name.invalidFiles',{names:chosen.filter((f) => !valid.includes(f)).map((f) => f.name).join(', ')}))
+    const target = group !== null && cellId && canCurate ? {cellId,group} : undefined
+    queue.add(rootId, place, valid.map((file) => ({file,name:file.name,mode:'new',capture,link,wall:target})))
   })
 
   const freeName = (base: string) => (nameTaken(members, place.prefix, base) ? keepBothName(base, (n) => nameTaken(members, place.prefix, n)) : base)
@@ -250,7 +307,11 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     if (files.length < items.length) store.notify('info', t('aiworkspace.directory.foldersSkipped', { count: items.length - files.length }))
     if (files.length > 0) await addFiles(await readZoneItems(files))
   })
-  const pickFromDevice = () => localInput.current?.click()
+  const pickFromDevice = () => { uploadGroup.current = null; localInput.current?.click() }
+  const uploadButtons = (group:string|null = null) => canWrite && <span className="aiws-photo-upload">
+    {phone && media && <button type="button" className="is-primary" onClick={() => { uploadGroup.current=group;cameraInput.current?.click() }}>{label('camera')}</button>}
+    <button type="button" data-testid="aiws-directory-device" onClick={() => {uploadGroup.current=group;localInput.current?.click()}}>{label(phone && media ? 'library' : 'upload')}</button>
+  </span>
 
   const doMove = (moving: Entry[], to: Place) => run(async () => {
     if (samePlace(to, place)) return
@@ -264,7 +325,15 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   })
 
   const download = (targets: Entry[]) => run(async () => {
-    for (const entry of targets) if (entry.kind === 'file') saveBlob(await reader.read(entry.member.object_id), entry.name)
+    for (const entry of targets) if (entry.kind === 'file' && canExport) {
+      const url = !mounted && await store.session.assetStreamUrl(entry.member.object_id)
+      if (url) {
+        const a = document.createElement('a')
+        a.href = url
+        a.download = entry.name
+        a.click()
+      } else saveBlob(await reader.read(entry.member.object_id), entry.name)
+    }
   })
   // keeping a file is saving it into the Zone (the user's main file system); downloading stays the other entry
   const saveZone = useDirectorySaveToZone(store, reader.read)
@@ -338,14 +407,24 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const openMountInFiles = () => { if (mountPath) desktopUIStore.openAppWindow('files', { launch: filesOpenLaunch(mountPath) }) }
 
   const addItems: DirMenuItem[] = [
-    { id: 'zone', label: t('aiworkspace.directory.add.zone'), icon: FolderInput, testId: 'aiws-directory-add-zone', run: pickFromZone },
     { id: 'device', label: t('aiworkspace.directory.add.device'), icon: Upload, testId: 'aiws-directory-add-device', run: pickFromDevice },
+    ...(outsider ? [] : [{ id: 'zone', label: t('aiworkspace.directory.add.zone'), icon: FolderInput, testId: 'aiws-directory-add-zone', run: pickFromZone }]),
     { id: 'mkdir', label: t('aiworkspace.directory.add.folder'), icon: FolderPlus, testId: 'aiws-directory-add-folder', run: () => setDialog({ kind: 'mkdir' }) },
     ...(mounted ? [] : [{ id: 'existing', label: t('aiworkspace.directory.add.existing'), icon: FolderOpen, testId: 'aiws-directory-add-existing', run: () => setDialog({ kind: 'existing' }) }]),
   ]
   const rowItems = (entry: Entry): DirMenuItem[] => [
     ...(entry.kind === 'file' ? [{ id: 'preview', label: t('aiworkspace.directory.preview'), icon: Eye, testId: 'aiws-directory-action-preview', run: () => openPreview(entry.key) }]
       : [{ id: 'open', label: t('aiworkspace.directory.open'), icon: FolderOpen, testId: 'aiws-directory-action-open', run: () => enter(entry) }]),
+    ...(entry.kind === 'file' && canWrite && own(entry) ? [
+      { id:'place',testId:'aiws-directory-photo-place',label:label('location'),icon:Pin,run:()=>setLinks({entries:[entry],time:false}) },
+      { id:'time',testId:'aiws-directory-photo-time',label:label('time'),icon:Pencil,run:()=>setLinks({entries:[entry],time:true}) },
+    ]:[]),
+    ...(entry.kind === 'file' && !mounted && canExport ? [
+      {id:'copy',testId:'aiws-directory-photo-copy',label:label('copy'),icon:Copy,run:()=>transferPhoto(store,entry)},
+      {id:'canvas',testId:'aiws-directory-photo-canvas',label:label('canvas'),icon:Plus,run:()=>setCanvas(entry)},
+    ]:[]),
+    ...(entry.kind === 'file' && canCurate && wallEnabled ? [{id:'pin',testId:'aiws-directory-photo-pin',label:label(chosen.has(entry.member.object_id)?'unpin':'pin'),icon:Pin,
+      run:()=>chosen.has(entry.member.object_id)?remove(entry.member.object_id):pin(entry)}]:[]),
     ...(mayEdit && own(entry) ? [{ id: 'rename', label: t('aiworkspace.directory.rename'), icon: Pencil, testId: 'aiws-directory-rename', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'rename', entry }) }] : []),
     ...(mayEdit && entry.kind === 'file' && own(entry) ? [{ id: 'replace', label: t('aiworkspace.directory.replace'), icon: Replace, testId: 'aiws-directory-replace', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => replaceFile(entry) }] : []),
     ...(mayEdit && !mounted && own(entry) ? [{ id: 'move', label: t('aiworkspace.directory.moveTo'), icon: FolderInput, testId: 'aiws-directory-move', disabled: canWrite ? false as const : t('aiworkspace.directory.working'), run: () => setDialog({ kind: 'move', entries: [entry] }) }] : []),
@@ -361,7 +440,9 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   ]
   const moreItems: DirMenuItem[] = [
     { id: 'select', label: t('aiworkspace.directory.select'), icon: ListChecks, testId: 'aiws-directory-select-mode', disabled: entries.length ? false : t('aiworkspace.directory.emptyTitle'), run: () => startSelecting() },
-    { id: 'view', label: t(view === 'grid' ? 'aiworkspace.directory.viewList' : 'aiworkspace.directory.viewGrid'), icon: view === 'grid' ? List : LayoutGrid, testId: 'aiws-directory-view-toggle', run: () => store.userState.set('ui:directory-view', view === 'grid' ? 'list' : 'grid') },
+    { id:'view',testId:'aiws-directory-photo-view',label:label('layout'),icon:Eye,run:()=>setAdjusting(!adjusting) },
+    { id:'reset',testId:'aiws-directory-photo-reset',label:label('reset'),icon:Replace,run:()=>store.userState.set(viewKey,null) },
+
     ...(cellId || linkCell ? [{ id: 'link', label: t('aiworkspace.directory.copyFolderLink'), icon: Copy, testId: 'aiws-directory-copy-folder-link', run: () => { if (linkCell) copyRecordLink(store, linkCell, crumbs.map((c) => c.name).join('/'), null, t('aiworkspace.directory.linkCopied')) } }] : []),
     // the owner mounts an empty directory on a folder of their Files, or takes the mount away (目录控件 TODO §3.5)
     ...(ownerHere && mayEdit && !place.prefix && !current?.source ? (mounted ? [
@@ -415,7 +496,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const dragRows = (event: DragEvent, entry: Entry) => {
     const ids = selecting && selected.has(entry.id) ? [...selected] : [entry.id]
     event.dataTransfer.setData(MOVE_MIME, JSON.stringify({ place, ids }))
-    event.dataTransfer.effectAllowed = 'move'
+    if (entry.kind === 'file' && !mounted && canExport && /^(image|video)\//.test(entry.member.media_type ?? '')) transferPhoto(store,entry,event.dataTransfer)
+    event.dataTransfer.effectAllowed = 'copyMove'
   }
   const dropTarget = (to: Place) => ({
     onDragOver: (event: DragEvent) => { if (draggable && event.dataTransfer.types.includes(MOVE_MIME)) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move' } },
@@ -432,11 +514,13 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   // files from this device and Zone references; this editor claims the drop it takes (the canvas around skips it)
   const fileDrop = draggable ? {
     onDragOver: (event: DragEvent) => {
+      if (event.dataTransfer.types.includes(MOVE_MIME)) return
       const types = transferTypes(event.dataTransfer)
       if (types.includes('files') || types.includes(CONTENT_REFS_FORMAT)) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy'; setDropping(true) }
     },
     onDragLeave: (event: DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false) },
     onDrop: (event: DragEvent) => {
+      if (event.dataTransfer.types.includes(MOVE_MIME)) return
       const reader = readTransferEvent(event.dataTransfer)
       const refs = reader.contentRefs()
       if (!refs && reader.files.length === 0) return
@@ -481,25 +565,27 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const row = (entry: Entry) => {
     const isSelected = selected.has(entry.id)
     const label = entry.kind === 'file' ? entry.name : t('aiworkspace.directory.folderNamed', { name: entry.name })
-    if (variant === 'static') {
+    if (variant === 'static' && view === 'list') {
       return (
         <div key={entry.id} className="aiws-dir-row" role="listitem" data-testid="aiws-directory-member" data-name={entry.name} data-kind={entry.kind === 'file' ? 'file' : 'dir'}>
-          <span className="aiws-dir-main"><Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} reader={reader} by={entry.kind === 'file' ? entry.member.added_by : undefined} /><span className="aiws-dir-name">{entry.name}</span><span className="aiws-dir-meta">{metaOf(entry)}</span></span>
+          <span className="aiws-dir-main"><Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} reader={reader} by={entry.kind === 'file' ? entry.member.added_by : undefined} display={entry.kind === 'file' ? displayName(entry.member.added_by) : undefined} avatar={entry.kind === 'file' && person?.userId === entry.member.added_by ? person?.avatarUrl : undefined} /><span className="aiws-dir-name">{entry.name}</span><span className="aiws-dir-meta">{metaOf(entry)}</span></span>
         </div>
       )
     }
     return (
       <div key={entry.id} className={`aiws-dir-row${isSelected ? ' is-selected' : ''}${shownKey !== null && preview && entry.kind === 'file' && entry.key === shownKey ? ' is-shown' : ''}`} role="listitem"
         data-testid="aiws-directory-member" data-name={entry.name} data-kind={entry.kind === 'file' ? 'file' : 'dir'} data-folder={entry.kind === 'folder' ? 'true' : undefined} data-selected={selecting ? String(isSelected) : undefined}
-        draggable={draggable && own(entry)} onDragStart={draggable && own(entry) ? (event) => dragRows(event, entry) : undefined} {...(entry.kind !== 'file' ? dropTarget(placeInside(place, entry)!) : {})}>
+        draggable={draggable && (own(entry) || canExport)} onDragStart={draggable && (own(entry) || canExport) ? (event) => dragRows(event, entry) : undefined} {...(entry.kind !== 'file' ? dropTarget(placeInside(place, entry)!) : {})}>
         <button type="button" className="aiws-dir-main" data-testid="aiws-directory-open" aria-label={selecting ? t(isSelected ? 'aiworkspace.directory.deselectNamed' : 'aiworkspace.directory.selectNamed', { name: entry.name }) : label}
           aria-pressed={selecting ? isSelected : undefined} onClick={() => activate(entry)} {...rowHandlers(entry)}>
           {selecting && <span className={`aiws-dir-tick${isSelected ? ' is-on' : ''}`} aria-hidden="true" />}
-          <Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} reader={reader} by={entry.kind === 'file' ? entry.member.added_by : undefined} />
+          <Thumb kind={entry.kind} member={entry.kind === 'file' ? entry.member : undefined} name={entry.name} reader={reader} by={entry.kind === 'file' ? entry.member.added_by : undefined} display={entry.kind === 'file' ? displayName(entry.member.added_by) : undefined} avatar={entry.kind === 'file' && person?.userId === entry.member.added_by ? person?.avatarUrl : undefined} />
           <span className="aiws-dir-name">{entry.name}</span>
           <span className="aiws-dir-meta">{metaOf(entry)}</span>
         </button>
-        {view === 'grid' && !selecting && entry.kind === 'file' && entry.member.rating && <Stars compact rating={entry.member.rating} name={entry.name} onRate={rate && ((value) => { void rate(entry, value) })} />}
+        {entry.kind === 'file' && <Badge rating={entry.member.rating} raters={listing?.raters ?? 0}/>}
+        {entry.kind === 'file' && wallEnabled && chosen.has(entry.member.object_id) && <Pin className="aiws-photo-pin" size={18} fill="currentColor"/>}
+
         {!selecting && (
           <button type="button" className="aiws-dir-icon aiws-dir-row-more" data-testid="aiws-directory-row-menu" aria-label={t('aiworkspace.directory.rowMenu', { name: entry.name })} title={t('aiworkspace.directory.rowMenu', { name: entry.name })}
             aria-haspopup="menu" onClick={(event) => setMenu({ kind: 'row', anchor: anchorOf(event.currentTarget), entry })}><MoreHorizontal size={18} aria-hidden="true" /></button>
@@ -521,6 +607,11 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     </div>
   )
   else if (!data) body = <div className="aiws-muted aiws-dir-loading">{t('aiworkspace.directory.loading')}</div>
+  else if (wall) body = <Highlights config={{...config,picks}} groups={groups} reader={reader} raters={listing?.raters ?? 0}
+    edit={canCurate} upload={uploadButtons} title={titleFor} change={change} pin={pin} remove={remove}
+    onOpen={(photo) => { setPreviewGroup(groupOf(photo.member,config));openPreview(photo.key) }}
+    empty={<div className="aiws-dir-empty">{Object.keys(members).length ? label('noMatch') : <>{t('aiworkspace.directory.emptyTitle')}{uploadButtons('')}</>}</div>}/>
+  else if (entries.length === 0 && Object.keys(members).length && preset.filter) body = <div className="aiws-dir-empty">{label('noMatch')}</div>
   else if (entries.length === 0) body = (
     <div className="aiws-dir-empty" data-testid="aiws-directory-empty">
       <FolderOpen size={32} aria-hidden="true" />
@@ -529,8 +620,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
         <>
           <span className="aiws-muted">{t('aiworkspace.directory.emptyHint')}</span>
           <div className="aiws-dir-empty-actions">
-            <button type="button" className="is-primary" data-testid="aiws-directory-empty-zone" onClick={pickFromZone}><FolderInput size={18} aria-hidden="true" />{t('aiworkspace.directory.add.zone')}</button>
-            <button type="button" data-testid="aiws-directory-empty-device" onClick={pickFromDevice}><Upload size={18} aria-hidden="true" />{t('aiworkspace.directory.add.device')}</button>
+            {uploadButtons()}
+            {!outsider && <button type="button" data-testid="aiws-directory-empty-zone" onClick={pickFromZone}><FolderInput size={18}/>{t('aiworkspace.directory.add.zone')}</button>}
             <button type="button" data-testid="aiws-directory-empty-folder" onClick={() => setDialog({ kind: 'mkdir' })}><FolderPlus size={18} aria-hidden="true" />{t('aiworkspace.directory.add.folder')}</button>
           </div>
           <span className="aiws-muted aiws-dir-limits">{t('aiworkspace.directory.limits')}</span>
@@ -538,7 +629,14 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
       ) : variant === 'edit' && <span className="aiws-muted">{t('aiworkspace.directory.empty')}</span>}
     </div>
   )
-  else body = <div className={`aiws-dir-list is-${view}`} role="list" aria-label={here}>{entries.map(row)}</div>
+  else body = <div className={`aiws-dir-list is-${view === 'photos' ? 'grid is-photos' : view} size-${settings.size ?? 'm'}`} role="list" aria-label={here}>
+    {entries.filter((e) => e.kind !== 'file').map(row)}
+    {groups.map(([key,items]) => [
+      (settings.group ?? (view === 'photos' ? 'day':'none')) !== 'none' && <h3 key={'group:'+key} className="aiws-photo-title">{settings.group === 'added_by' && key && <span className="aiws-photo-avatar">{person?.userId === key && person.avatarUrl ? <img src={person.avatarUrl} alt=""/> : displayName(key).slice(0,1).toUpperCase()}</span>}{titleFor(key,items[0])} · {items.length}</h3>,
+      ...items.map(row),
+    ])}
+  </div>
+  const controls = (keys:string[], value:string, select:(s:string)=>void) => <div className="aiws-photo-switch">{keys.map((k) => <button type="button" key={k} aria-pressed={k===value} onClick={() => select(k)}>{label(k)}</button>)}</div>
 
   return (
     <LockScope entity={mayEdit ? current : undefined}>
@@ -556,13 +654,26 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
             {breadcrumb}
             {mayEdit && <button ref={addButton} type="button" className="aiws-dir-add is-primary" data-testid="aiws-directory-upload" disabled={!canWrite} aria-haspopup="menu"
               onClick={(event) => setMenu({ kind: 'add', anchor: anchorOf(event.currentTarget) })}><Plus size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.add')}</span></button>}
-            <button type="button" className="aiws-dir-icon" data-testid="aiws-directory-view" aria-label={t(view === 'grid' ? 'aiworkspace.directory.viewList' : 'aiworkspace.directory.viewGrid')} title={t(view === 'grid' ? 'aiworkspace.directory.viewList' : 'aiworkspace.directory.viewGrid')}
-              onClick={() => store.userState.set('ui:directory-view', view === 'grid' ? 'list' : 'grid')}>{view === 'grid' ? <List size={18} aria-hidden="true" /> : <LayoutGrid size={18} aria-hidden="true" />}</button>
+            {uploadButtons()}
             <button type="button" className="aiws-dir-icon" data-testid="aiws-directory-more" aria-label={t('aiworkspace.directory.more')} title={t('aiworkspace.directory.more')} aria-haspopup="menu"
               onClick={(event) => setMenu({ kind: 'more', anchor: anchorOf(event.currentTarget) })}><MoreHorizontal size={18} aria-hidden="true" /></button>
           </div>
         )}
         {variant === 'static' && <div className="aiws-dir-head">{breadcrumb}</div>}
+        <div className="aiws-photo-bar">
+          {wallEnabled && !standalone && controls(['wall','all'],wall?'wall':'all',(mode) => setView({mode:mode as 'wall'|'all'}))}
+          {wall && canCurate && <button type="button" className="is-primary" onClick={() => void autoFill()}>{label('fill')}</button>}
+          <div className="aiws-photo-switch">{presets.filter((p) => !standalone || p.filter || p.layout!=='list' && p.layout!=='grid').map((p) =>
+            <button key={p.id} type="button" aria-pressed={preset.id === p.id} onClick={() => store.userState.set(viewKey,{mode:settings.mode ?? 'all',preset:p.id})}>{p.name}</button>)}</div>
+        </div>
+        {adjusting && <div className="aiws-photo-fields">
+          {controls(['list','grid','photos'],view,(layout)=>setView({layout:layout as Preset['layout']}))}
+          {controls(['name','captured','added','rating'],settings.sort ?? (view==='photos'?'captured':'name'),(sort)=>setView({sort:sort as Preset['sort']}))}
+          <label><input type="checkbox" checked={!!settings.desc} onChange={() => setView({desc:!settings.desc})}/>{label('desc')}</label>
+          {controls(['day','added_by','none'],settings.group ?? (view==='photos'?'day':'none'),(group)=>setView({group:group as Preset['group']}))}
+          {controls(['s','m','l'],settings.size ?? 'm',(size)=>setView({size:size as Preset['size']}))}
+        </div>}
+        {listed.error && <div className="aiws-error">{listed.error}</div>}
         {variant === 'edit' && readOnlyText && <div className="aiws-muted aiws-dir-note" data-testid="aiws-directory-readonly">{readOnlyText}</div>}
         {mountPath && variant !== 'static' && (
           <div className="aiws-muted aiws-dir-note aiws-dir-mount" data-testid="aiws-directory-mount-note">
@@ -575,8 +686,27 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
         {variant !== 'static' && <UploadList rootId={rootId} />}
         <div className={`aiws-dir-body${previewing ? ' has-preview' : ''}`}>
           {body}
-          {previewing && preview && <PreviewPane key={`${placeKey}:${preview.key}:${preview.nonce}`} files={files} start={preview.key} allowExport={canExport} reader={reader}
-            onRate={rate && ((key, value) => { const file = files.find((item) => item.key === key); if (file) void rate(file, value) })} onShown={setShownKey} onClose={() => { setPreview(null); setShownKey(null) }} />}
+          {previewing && preview && <PreviewPane immersive={view === 'photos' || wall} key={`${placeKey}:${preview.key}:${preview.nonce}`} files={files} start={preview.key} allowExport={canExport} reader={reader}
+            error={error} raters={listing?.raters ?? 0} displayName={displayName} actions={(file) => {
+              const e = files.find((x) => x.key === file.key)!
+              const pinned = chosen.has(file.member.object_id)
+              return <>
+                {wallEnabled && <span>{label(pinned?'pinned':'unpinned')}</span>}
+                {wallEnabled && canCurate && <button onClick={() => pinned?remove(e.member.object_id):pin(e)}>{label(pinned?'unpin':'pin')}</button>}
+                <details><summary>⋯</summary>
+                  {canExport && <button onClick={() => void download([e])}>{t('aiworkspace.directory.download')}</button>}
+                  {canWrite && own(e) && <button onClick={() => setLinks({entries:[e],time:false})}>{label('location')}</button>}
+                  {wall && <button onClick={() => {
+                    const source = standalone ?? cellId!
+                    setPreview(null)
+                    store.userState.set('block:'+source+'/view',{mode:'all',preset:preset.id})
+                    linkRequests.set(source,e.key)
+                    ui.openEntity(source)
+                    requestRecordFocus(source,e.key)
+                  }}>{label('source')}</button>}
+                </details>
+              </>
+            }} onRate={rate && ((key, value) => { const file = files.find((item) => item.key === key); if (file) void rate(file, value) })} onShown={setShownKey} onClose={() => { setPreview(null); setShownKey(null) }} />}
         </div>
         {dropping && <div className="aiws-dir-dropping" aria-hidden="true">{t('aiworkspace.directory.dropHere')}</div>}
         {selecting ? (
@@ -585,6 +715,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
             <span className="aiws-dir-bar-count">{t('aiworkspace.directory.selected', { count: selected.size })}</span>
             <button type="button" data-testid="aiws-directory-bulk-all" onClick={() => setSelected(selected.size === entries.length ? new Set() : new Set(entries.map((e) => e.id)))}>{t(selected.size === entries.length ? 'aiworkspace.directory.selectNone' : 'aiworkspace.directory.selectAll')}</button>
             <span className="aiws-grow" />
+            {canWrite && chosenEntries.length>0 && allOwn(chosenEntries) && chosenEntries.every((e) => e.kind === 'file') && [false,true].map((time) =>
+              <button key={String(time)} onClick={() => setLinks({entries:chosenEntries as Photo[],time})}>{label(time?'time':'location')}</button>)}
             {mayEdit && !mounted && <button type="button" data-testid="aiws-directory-bulk-move" aria-label={t('aiworkspace.directory.move.short')} title={t('aiworkspace.directory.move.short')} disabled={!canWrite || selected.size === 0 || !allOwn(chosenEntries)} onClick={() => setDialog({ kind: 'move', entries: chosenEntries })}><FolderInput size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.move.short')}</span></button>}
             {!outsider && <button type="button" data-testid="aiws-directory-bulk-save-zone" disabled={selected.size === 0 || !canExport || chosenEntries.some((e) => e.kind !== 'file')}
               aria-label={t('aiworkspace.directory.saveToZone')} title={!canExport ? t('aiworkspace.directory.needsExport') : chosenEntries.some((e) => e.kind !== 'file') ? t('aiworkspace.directory.saveToZone.filesOnly') : t('aiworkspace.directory.saveToZone')}
@@ -601,7 +733,21 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
             {size !== 'embedded' && variant === 'edit' && phone && mayEdit && <button type="button" className="aiws-dir-add" data-testid="aiws-directory-foot-add" disabled={!canWrite} onClick={(event) => setMenu({ kind: 'add', anchor: anchorOf(event.currentTarget) })}><Plus size={18} aria-hidden="true" />{t('aiworkspace.directory.add')}</button>}
           </div>
         )}
-        {mayEdit && <input ref={localInput} type="file" multiple hidden data-testid="aiws-directory-local-input" onChange={(event) => {
+        {links && <PhotoLinks {...links} all={photos.filter(own)} places={listing?.places ?? []} items={listing?.items ?? []} tables={tables} id={place.entityId} close={()=>setLinks(null)}/>}
+        {canvas && <DirDialog label={label('canvas')} testId="aiws-photo-canvas" onClose={()=>setCanvas(null)} actions={null}>
+          {store.outline.all().filter((e) => e.kind === 'surface' && !e.deleted && e.capabilities.includes('structure')).map((e) =>
+            <button key={e.entity_id} onClick={() => void run(async () => {
+              await placePhoto(store,e.entity_id,{kind:'file',name:canvas.name,object_id:canvas.member.object_id,size:canvas.member.size ?? 0,media_type:canvas.member.media_type ?? ''})
+              setCanvas(null)
+              ui.openEntity(e.entity_id)
+            })}>{entityLabel(e)}</button>)}
+        </DirDialog>}
+        {mayEdit && media && <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(event) => {
+          const photo = event.target.files?.[0]
+          event.target.value = ''
+          if (photo) void addFiles([photo],true)
+        }}/>}
+        {mayEdit && <input ref={localInput} type="file" multiple accept={media?'image/*,video/*':undefined} hidden data-testid="aiws-directory-local-input" onChange={(event) => {
           const chosen = [...(event.target.files ?? [])]
           event.target.value = ''
           if (chosen.length) void addFiles(chosen)

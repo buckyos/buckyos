@@ -69,7 +69,7 @@ test('DIR-21 (§15 #21) the data mode opens a directory from the object tree, go
   await expect(editor.getByTestId('aiws-directory-preview')).toHaveAttribute('data-name', 'photo.png')
   await editor.getByTestId('aiws-directory-preview').getByTestId('content-preview-exit').click()
   await expect(editor.getByTestId('aiws-directory-preview')).toHaveCount(0)
-  await editor.getByTestId('aiws-directory-view').click()
+  await editor.locator('.aiws-photo-switch button').last().click()
   await expect(editor).toHaveAttribute('data-view', 'grid')
   await expect(member(editor, 'photo.png').locator('img')).toBeVisible()
 })
@@ -97,13 +97,12 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('aiws-directory-empty')).toBeVisible()
 
-  // this device (the secondary entry): two files
   const fromDevice = async (open: () => Promise<unknown>, files: { name: string; mimeType: string; buffer: Buffer }[]) => {
     const chooser = page.waitForEvent('filechooser')
     await open()
     await (await chooser).setFiles(files)
   }
-  await fromDevice(() => page.getByTestId('aiws-directory-empty-device').click(), [
+  await fromDevice(() => page.getByTestId('aiws-directory-empty').getByTestId('aiws-directory-device').click(), [
     { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('first a') },
     { name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from('first b') },
   ])
@@ -111,19 +110,14 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
   const editor = page.locator('[data-testid="aiws-directory"][data-variant="edit"]')
   await expect(member(editor, 'a.txt')).toBeVisible()
 
-  // the same names again: replace one, keep both for the other
   const firstA = (await membersOf(api, ws.workspace_id, dirId))['a.txt'].object_id
   await fromDevice(async () => { await editor.getByTestId('aiws-directory-upload').click(); await page.getByTestId('aiws-directory-add-device').click() }, [
     { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('second a') },
     { name: 'b.txt', mimeType: 'text/plain', buffer: Buffer.from('second b') },
   ])
-  const conflict = page.getByTestId('aiws-directory-conflict')
-  await expect(conflict).toContainText('a.txt')
-  await conflict.getByTestId('aiws-directory-conflict-replace').click()
-  await expect(conflict).toContainText('b.txt')
-  await conflict.getByTestId('aiws-directory-conflict-keep').click()
-  await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a.txt', 'b (2).txt', 'b.txt'])
-  expect((await membersOf(api, ws.workspace_id, dirId))['a.txt'].object_id).not.toBe(firstA)
+  await expect(page.getByTestId('aiws-directory-conflict')).toHaveCount(0)
+  await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a (2).txt', 'a.txt', 'b (2).txt', 'b.txt'])
+  expect((await membersOf(api, ws.workspace_id, dirId))['a.txt'].object_id).toBe(firstA)
 
   // over the limit: the upload says which limit, nothing is added
   await fromDevice(async () => { await editor.getByTestId('aiws-directory-upload').click(); await page.getByTestId('aiws-directory-add-device').click() },
@@ -131,6 +125,7 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
   const big = editor.locator('[data-testid="aiws-directory-upload-job"][data-name="big.bin"]')
   await expect(big).toHaveAttribute('data-state', 'failed')
   await expect(big.getByTestId('aiws-directory-upload-status')).toContainText('32 MiB')
+  await editor.locator('.aiws-photo-jobs summary').click()
   await big.getByTestId('aiws-directory-upload-dismiss').click()
   await expect(big).toHaveCount(0)
 
@@ -142,9 +137,12 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
     [{ name: 'slow.txt', mimeType: 'text/plain', buffer: Buffer.from('slow upload') }])
   const slow = editor.locator('[data-testid="aiws-directory-upload-job"][data-name="slow.txt"]')
   await expect(slow).toHaveAttribute('data-state', 'sending')
+  if (!(await slow.isVisible())) await editor.locator('.aiws-photo-jobs summary').click()
   await slow.getByTestId('aiws-directory-upload-cancel').click()
   release()
   await expect(slow).toHaveAttribute('data-state', 'cancelled')
+  await slow.getByTestId('aiws-directory-upload-dismiss').click()
+  if (await editor.locator('.aiws-photo-jobs[open]').count()) await editor.locator('.aiws-photo-jobs summary').click()
   await page.unroute(/\/ndm\/v1\/uploads/)
   await page.waitForTimeout(500)
   expect(Object.keys(await membersOf(api, ws.workspace_id, dirId))).not.toContain('slow.txt')
@@ -161,7 +159,7 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
   expect((await membersOf(api, ws.workspace_id, dirId))['归档']).toEqual({ kind: 'folder', added_by: 'alice' })
   expect(await directories()).toBe(1)
   await member(editor, 'b (2).txt').dragTo(member(editor, '归档'))
-  await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a.txt', 'b.txt', '归档', '归档/b (2).txt'])
+  await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a (2).txt', 'a.txt', 'b.txt', '归档', '归档/b (2).txt'])
 })
 
 test('DIR-03 a member\'s link opens its folder and previews it in the directory Block', async ({ page, context, api }) => {
@@ -218,7 +216,6 @@ test('DIR-20 (§15 #20, directory) a phone adds from the Zone, renames, moves an
   await big(editor.getByTestId('aiws-directory-more'))
   expect(await editor.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
 
-  // ＋ Add → from the Zone (the first entry): two files
   await editor.getByTestId('aiws-directory-upload').tap()
   const add = page.getByTestId('aiws-directory-add-menu')
   await expect(add.getByTestId('aiws-directory-add-zone')).toBeVisible()

@@ -42,6 +42,8 @@ const CACHE_MAX: usize = 50_000;
 #[derive(Default)]
 pub struct DirState {
     uploads: Mutex<HashMap<String, Pending>>,
+    mounted_commit: tokio::sync::Mutex<()>,
+    pub(crate) ratings: Mutex<HashMap<String, tokio::sync::watch::Sender<VecDeque<(u64, Value)>>>>,
     /// `geo` / `captured_at` of a FileObject, by object id (they never change).
     object_facts: Mutex<HashMap<String, Value>>,
     /// The media facts of a file of a mounted folder, by node id and etag.
@@ -72,6 +74,10 @@ struct Ticket {
     nonce: String,
     /// `ndm`: into the Workspace (a FileObject); `nfs`: into the folder the directory is mounted on.
     mode: String,
+    #[serde(default)]
+    replace: bool,
+    content: Option<String>,
+    size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nfs: Option<NfsWrite>,
 }
@@ -381,7 +387,7 @@ fn disk_path(state: &AppState, path: &str) -> Option<std::path::PathBuf> {
 
 fn media_facts(v: &Value) -> Value {
     let mut out = Map::new();
-    for key in ["geo", "captured_at", "width", "height"] {
+    for key in ["geo", "captured_at", "width", "height", "camera", "content"] {
         if let Some(x) = v.get(key).filter(|x| !x.is_null()) {
             out.insert(key.into(), x.clone());
         }
@@ -418,7 +424,7 @@ async fn list_mounted(nfs: &Nfs, folder: &str) -> WsResult<(Map<String, Value>, 
                         Some("file") => {
                             let media_type = name.rsplit_once('.').and_then(|(_, ext)| ndn_lib::media_type_from_extension(&ext.to_ascii_lowercase())).unwrap_or_else(|| "application/octet-stream".into());
                             let node_id = target["ref"]["node_id"].as_str().unwrap_or_default();
-                            members.insert(rel, json!({ "kind": "file", "node_id": node_id, "etag": attrs["etag"], "size": attrs["size"], "mtime": attrs["mtime"], "media_type": media_type }));
+                            members.insert(rel, json!({ "kind": "file", "node_id": node_id, "etag": attrs["etag"], "size": attrs["size"], "mtime": attrs["mtime"], "full_hash": attrs["obj_id"], "media_type": media_type }));
                         }
                         // a symbolic link (`symlink`) and anything else is not followed out of the folder
                         _ => {}
@@ -466,9 +472,12 @@ fn rating_summary(item: &Value, people: &BTreeSet<String>, caller: &Caller) -> V
             shown.insert(rater.clone(), v.clone());
         }
     }
-    let total: u64 = shown.values().filter_map(Value::as_u64).sum::<u64>() + DEFAULT_RATING * (people.len() - shown.len()) as u64;
+    let count = shown.len();
+    let sum = shown.values().filter_map(Value::as_u64).sum::<u64>();
+    let avg = (count > 0).then(|| sum as f64 / count as f64);
+    let total = sum + DEFAULT_RATING * (people.len() - count) as u64;
     let mine = item["ratings"].get(&caller.principal).cloned().unwrap_or(Value::Null);
-    json!({ "total": total, "by": shown, "mine": mine })
+    json!({ "total": total, "by": shown, "mine": mine, "avg":avg, "count":count })
 }
 
 /// `dir.list { workspace_id, entity_id }`: the directory's members as the caller sees them, each file with what its
@@ -487,6 +496,10 @@ pub async fn list(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult
             (members, truncated, Some(folder))
         }
     };
+    if p.get("names").is_some() {
+        let names: HashSet<_> = crate::strings(p, "names")?.into_iter().collect();
+        members.retain(|name, _| names.contains(name));
+    }
     // who added what
     for (name, m) in members.iter_mut() {
         if let Some(by) = view.added_by(name) {
@@ -499,22 +512,9 @@ pub async fn list(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult
             let ids: Vec<(String, String)> = members.iter().filter_map(|(n, m)| m["object_id"].as_str().map(|o| (n.clone(), o.to_string()))).collect();
             let st = state.clone();
             let facts: Vec<(String, Value)> = blocking(move || {
-                use aiworkspace_core::materialize::ObjectSource;
                 let mut out = Vec::new();
                 for (name, id) in ids {
-                    let known = st.directory.object_facts.lock().unwrap().get(&id).cloned();
-                    let facts = match known {
-                        Some(f) => f,
-                        None => {
-                            let f = st.svc.objects.get_object(&id).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| media_facts(&v)).unwrap_or_else(|| json!({}));
-                            let mut cache = st.directory.object_facts.lock().unwrap();
-                            if cache.len() >= CACHE_MAX {
-                                cache.clear();
-                            }
-                            cache.insert(id, f.clone());
-                            f
-                        }
-                    };
+                    let facts = file_facts(&st, &id);
                     out.push((name, facts));
                 }
                 Ok(out)
@@ -555,6 +555,23 @@ pub async fn list(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult
             }
         }
     }
+    let context = crate::photos::Context::load(state, caller, p, &view).await?;
+    for (name, m) in &mut members {
+        if m["kind"] != "file" { continue; }
+        m["rev"] = json!(view.revs.get(&format!("m:{name}")).copied().unwrap_or(0));
+        if let Some(link) = view.links.get(name) {
+            m["link"] = link.clone();
+        }
+        if folder.is_some() {
+            m["object_id"] = json!(m["full_hash"].as_str().or(m["node_id"].as_str()));
+            if let Some(ms) = m["mtime"].as_i64() {
+                m["added_at"] = json!(format_utc_ms(ms));
+            }
+        }
+        m["rating"] = rating_summary(&Value::Null, &view.people, caller);
+        context.enrich(m);
+        m.as_object_mut().unwrap().remove("content");
+    }
     // ratings: the content's, shared with Files and other Workspaces (Q3); the current members' only
     if let Some(nfs) = &nfs {
         let (key, names, items): (&str, Vec<String>, Vec<Value>) = match &folder {
@@ -579,7 +596,7 @@ pub async fn list(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult
         }
     }
     Ok(json!({ "ok": true, "entity_id": entity, "mount": view.mount, "members": members, "truncated": truncated,
-               "raters": view.people.len(), "can": { "update": view.can_update, "append": view.can_append } }))
+               "places":context.places, "items":context.items, "raters": view.people.len(), "can": { "update": view.can_update, "append": view.can_append } }))
 }
 
 fn merge(member: &mut Value, facts: &Value) {
@@ -589,6 +606,49 @@ fn merge(member: &mut Value, facts: &Value) {
 }
 
 // ---- uploading ----
+
+fn file_facts(state: &AppState, id: &str) -> Value {
+    use aiworkspace_core::materialize::ObjectSource;
+    if let Some(f) = state.directory.object_facts.lock().unwrap().get(id).cloned() { return f; }
+    let Some(v) = state.svc.objects.get_object(id).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return json!({}) };
+    let facts = media_facts(&v);
+    let mut cache = state.directory.object_facts.lock().unwrap();
+    if cache.len() >= CACHE_MAX { cache.clear(); }
+    cache.insert(id.into(), facts.clone());
+    facts
+}
+
+fn duplicate(state: &AppState, members: &Map<String,Value>, oid: &str, content: Option<&str>, size: u64) -> Option<Value> {
+    for (name,m) in members {
+        if m["kind"] != "file" { continue; }
+        let id = m["object_id"].as_str().unwrap_or_default();
+        let same = !oid.is_empty() && id == oid || m["size"] == size && content.is_some_and(|hash| {
+            if !id.is_empty() { return file_facts(state,id)["content"] == hash; }
+            let Some(hex) = m["full_hash"].as_str().and_then(|s| s.strip_prefix("sha256:")).filter(|s| s.len()==64 && s.is_ascii()) else {return false};
+            let bytes = (0..64).step_by(2).filter_map(|i| u8::from_str_radix(&hex[i..i+2],16).ok()).collect::<Vec<_>>();
+            size <= MAX_NDM_CHUNK && bytes.len()==32 && ndn_lib::ChunkId::from_mix256_result(size, &bytes).to_string() == hash
+        });
+        if same { return Some(json!({"ok":true,"already":name,"name":name,"object_id":m["object_id"]})); }
+    }
+    None
+}
+
+fn free_name(members: &Map<String,Value>, name: &str) -> WsResult<String> {
+    let (prefix,leaf) = split(name);
+    let (stem,ext) = match leaf.rfind('.') { Some(i) if i>0 => leaf.split_at(i), _ => (leaf.as_str(),"") };
+    for n in 1..=MAX_LISTED+1 {
+        let candidate = if n==1 { name.into() } else {
+            let suffix = format!(" ({n}){ext}");
+            let room = 255usize.saturating_sub(prefix.len() + usize::from(!prefix.is_empty()) + suffix.len());
+            if room == 0 { return Err(WsError::limit("no room for a numbered name")); }
+            join(&prefix, &format!("{}{suffix}",&stem[..stem.floor_char_boundary(room.min(stem.len()))]))
+        };
+        if !members.contains_key(&candidate) && !members.keys().any(|k| k.strip_prefix(&candidate).is_some_and(|tail| tail.starts_with('/'))) {
+            return Ok(candidate);
+        }
+    }
+    Err(WsError::limit("directory full"))
+}
 
 /// `asset.begin_upload { workspace_id, entity_id, name, size, media_type? }`: a ticket for one file into a directory —
 /// `append` (or `update`) on it, and replacing what holds the name now is the caller's to do (§3.1). `endpoint` is the
@@ -602,16 +662,30 @@ pub async fn begin_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
         return Err(WsError::limit(format!("files of this kind are limited to {max} bytes")));
     }
     let (st, c, e, n) = (state.clone(), caller.clone(), entity.clone(), name.clone());
-    let view = blocking(move || st.with_ws(&ws, |w| w.dir_for_upload(&c, &e, &n))).await?;
+    let replace = p["replace"] == true;
+    let content = p["content"].as_str().filter(|s| s.len() <= 128).map(str::to_string);
+    let oid = p["object_id"].as_str().unwrap_or("").to_string();
+    let hash = content.clone();
+    let (view,already) = blocking(move || st.with_ws(&ws, |w| {
+        let v = w.dir_for_upload(&c, &e, &n, replace)?;
+        let duplicate = duplicate(&st, &v.members, &oid, hash.as_deref(), size);
+        Ok((v,duplicate))
+    })).await?;
+    if let Some(existing) = already { return Ok(existing); }
     let ws = s(p, "workspace_id")?.to_string();
     let now = (state.svc.clock)();
-    let mut claims = Ticket { ws, entity, principal: caller.principal.clone(), name: name.clone(), max, exp: now + TICKET_TTL_MS, nonce: random_id("up"), mode: "ndm".into(), nfs: None };
+    let mut claims = Ticket { ws, entity, principal: caller.principal.clone(), name: name.clone(), max, exp: now + TICKET_TTL_MS, nonce: random_id("up"), mode: "ndm".into(), nfs: None, replace, content, size };
     if view.mount.is_some() {
         let folder = mount_folder(state, &view).await?;
+        let nfs = Nfs::open(state).await?;
+        let (files, truncated) = list_mounted(&nfs, &folder).await?;
+        if truncated { return Err(WsError::limit("mounted directory too large")); }
+        if let Some(existing) = duplicate(state,&files,"",claims.content.as_deref(),size) { return Ok(existing); }
+        let name = if replace { name } else { free_name(&files, &name)? };
+        claims.name = name.clone();
         inside_home(state, &folder, &name).await?;
         let (prefix, leaf) = name.rsplit_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_else(|| (String::new(), name.clone()));
         let dir = join(&folder, &prefix);
-        let nfs = Nfs::open(state).await?;
         let session = nfs.session().await?;
         let opened = async {
             let parent = session.read("stat", Some(&dir), &["base", "ident"], json!({})).await?;
@@ -630,7 +704,7 @@ pub async fn begin_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
         };
         let target = opened["target"]["name"].as_str().unwrap_or(&leaf).to_string();
         let replace = opened["target"]["exists"] == json!(true);
-        if replace && !view.may_change(caller, &join(&prefix, &target)) {
+        if replace && (!claims.replace || !view.may_change(caller, &join(&prefix, &target))) {
             let _ = session.write("abort_write", None, json!({ "lease_id": opened["lease"]["lease_id"] })).await;
             session.close().await;
             return Err(WsError::denied(format!("{name} was added by someone else: replacing it needs update")).with_data(json!({ "name": name })));
@@ -651,9 +725,6 @@ pub async fn begin_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
                "expires_at": format_utc_ms(claims.exp) }))
 }
 
-/// `asset.finish_upload { workspace_id, ticket }`: the file the ticket uploaded. Into the Workspace: staged like an
-/// `asset.import_object` (the caller then adds it with `dir.set_member`, which records who added it). Into a mounted
-/// folder: written there, and who added it recorded on the directory.
 pub async fn finish_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
     let ticket = s(p, "ticket")?;
     let claims = redeem(state, ticket).await?;
@@ -663,16 +734,56 @@ pub async fn finish_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) ->
     match claims.nfs.clone() {
         None => {
             let root = state.directory.uploads.lock().unwrap().get(&claims.nonce).and_then(|p| p.root.clone());
-            let (root, _) = root.ok_or_else(|| WsError::invalid_op("the upload is not finished: nothing was registered with this ticket"))?;
+            let (root, size) = root.ok_or_else(|| WsError::invalid_op("the upload is not finished: nothing was registered with this ticket"))?;
             let (st, c, ws) = (state.clone(), caller.clone(), claims.ws.clone());
             let (max, media) = (state.limits.max_asset_bytes, state.limits.max_media_bytes);
-            let staged = blocking(move || st.with_ws(&ws, |w| w.stage_upload(&c, &root, max, media))).await?;
-            state.directory.uploads.lock().unwrap().remove(&claims.nonce);
-            Ok(staged)
+            let link = p.get("link").cloned();
+            blocking(move || st.with_ws(&ws, |w| {
+                let v = w.dir_for_upload(&c, &claims.entity, &claims.name, claims.replace)?;
+                if v.mount.is_some() { return Err(WsError::invalid_op("directory was mounted during upload")); }
+                let facts = file_facts(&st, &root);
+                if let Some(existing) = duplicate(&st,&v.members,&root,facts["content"].as_str(),size) { return Ok(existing); }
+                let name = if claims.replace { claims.name } else { free_name(&v.members, &claims.name)? };
+                let link = link.map(|mut l| {
+                    if !facts["geo"].is_null() {
+                        if let Some(o) = l.as_object_mut() { o.remove("geo"); }
+                    }
+                    l
+                }).filter(|l| l != &json!({}));
+                w.finish_dir_upload(&c,&claims.entity,&name,&root,(max,media),link)
+            })).await
         }
         Some(w) => {
+            let _guard = state.directory.mounted_commit.lock().await;
+            let link = p.get("link").filter(|l| !l.is_null()).cloned();
+            if let Some(l) = link.as_ref() {
+                aiworkspace_core::types::validate_photo_link(l)?;
+                let (st, c, ws, l) = (state.clone(), caller.clone(), claims.ws.clone(), l.clone());
+                blocking(move || st.with_ws(&ws, |w| {
+                    for r in ["place", "item"].into_iter().filter_map(|key| l.get(key)) {
+                        let rows = w.table_rows(&c, s(r,"entity_id")?, 10000)?;
+                        if !rows.iter().any(|row| row["record_id"] == r["selector"]["record_id"]) {
+                            return Err(WsError::not_found("missing linked record"));
+                        }
+                    }
+                    Ok(())
+                })).await?;
+            }
+            let (view, folder) = mounted(state, &json!({"workspace_id":claims.ws,"entity_id":claims.entity}), caller).await?;
+            if !view.can_append || join(&folder, &w.prefix) != w.dir || (w.replace && !view.may_change(caller,&claims.name)) {
+                return Err(WsError::denied("mount or write access changed"));
+            }
+            inside_home(state,&folder,&claims.name).await?;
             let nfs = Nfs::open(state).await?;
             let session = nfs.resume(&w.session, 1);
+            if let Some(content) = claims.content.as_deref() {
+                let (files,_) = list_mounted(&nfs, &folder).await?;
+                if let Some(existing) = duplicate(state,&files,"",Some(content),claims.size) {
+                    let _ = session.write("abort_write",None,json!({"lease_id":w.lease})).await;
+                    session.close().await;
+                    return Ok(existing);
+                }
+            }
             let args = |lease: bool| {
                 let mut a = json!({ "name": w.leaf, "fb_handle": w.fb, "overwrite": w.replace });
                 if lease {
@@ -689,7 +800,7 @@ pub async fn finish_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) ->
             let committed = committed?;
             let name = join(&w.prefix, committed["name"].as_str().unwrap_or(&w.leaf));
             let (st, c, ws, entity, n) = (state.clone(), caller.clone(), claims.ws.clone(), claims.entity.clone(), name.clone());
-            blocking(move || st.with_ws(&ws, |x| x.record_mount_upload(&c, &entity, &[(n, Some(c.principal.clone()))]))).await?;
+            blocking(move || st.with_ws(&ws, |x| x.record_mount_upload(&c, &entity, &[(n, Some(c.principal.clone()))], link, None))).await?;
             state.directory.uploads.lock().unwrap().remove(&claims.nonce);
             Ok(json!({ "ok": true, "name": name, "size": committed["obj"]["size"], "node_id": committed["ref"]["node_id"] }))
         }
@@ -928,7 +1039,8 @@ async fn mounted(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<
 
 async fn record(state: &Arc<AppState>, p: &Value, caller: &Caller, changes: Vec<(String, Option<String>)>) -> WsResult<()> {
     let (st, c, ws, entity) = (state.clone(), caller.clone(), s(p, "workspace_id")?.to_string(), s(p, "entity_id")?.to_string());
-    blocking(move || st.with_ws(&ws, |w| w.record_mount_upload(&c, &entity, &changes))).await
+    let renamed = p["from"].as_str().zip(p["to"].as_str()).map(|(a,b)| (a.to_owned(), b.to_owned()));
+    blocking(move || st.with_ws(&ws, |w| w.record_mount_upload(&c, &entity, &changes, None, renamed))).await
 }
 
 fn split(name: &str) -> (String, String) {
@@ -951,7 +1063,7 @@ pub async fn mount_remove(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
     let done = session.write("delete", Some(&join(&folder, &prefix)), json!({ "name": leaf, "recursive": view.can_update })).await;
     session.close().await;
     done?;
-    let gone: Vec<(String, Option<String>)> = view.mount_uploads.keys().filter(|k| **k == name || k.starts_with(&format!("{name}/"))).map(|k| (k.clone(), None)).collect();
+    let gone: Vec<(String, Option<String>)> = view.mount_uploads.keys().chain(view.links.keys()).filter(|k| **k == name || k.starts_with(&format!("{name}/"))).map(|k| (k.clone(), None)).collect();
     record(state, p, caller, gone).await?;
     Ok(json!({ "ok": true, "removed": name }))
 }
@@ -1065,6 +1177,22 @@ pub async fn rate(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult
     let done = session.write("rating.set", at.as_deref(), args).await;
     session.close().await;
     let r = done?;
+    let ws = s(p,"workspace_id")?.to_string();
+    let events = if let Some(object) = p["object_id"].as_str() {
+        let (st,w,c,id) = (state.clone(),ws.clone(),caller.clone(),object.to_string());
+        blocking(move || st.with_ws(&w,|x| x.rated_files(&c,&id))).await.unwrap_or_default()
+    } else { vec![json!({"entity_id":p["entity_id"],"names":[p["name"]]})] };
+    {
+        let mut ratings = state.directory.ratings.lock().unwrap();
+        let tx = ratings.entry(ws).or_insert_with(|| tokio::sync::watch::channel(Default::default()).0);
+        tx.send_modify(|log| {
+            for mut event in events {
+                event["type"] = json!("dir.rated");
+                log.push_back((log.back().map_or(1,|x|x.0+1),event));
+                if log.len()>256 { log.pop_front(); }
+            }
+        });
+    }
     Ok(json!({ "ok": true, "mine": r["mine"] }))
 }
 

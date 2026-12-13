@@ -175,6 +175,16 @@
    "note": "Add or replace one member of a resource directory (`buckyos.dir`, D01/D25): `name` (a relative path: `a/b.txt` is a member of the sub-folder `a`), `member: { kind: file, object_id } | { kind: folder } | { kind: dir, entity_id }`; `expect` is the member's own cell (`{ rev: 0 }` for a new name). A file member names an uploaded object (media type and size come from it); a folder is a sub-folder of this directory, possibly empty; a name is never both a file and a folder; a linked child directory must be alive and must not contain this one."
   },
   {
+   "op": "dir.link",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.dir"
+   ],
+   "note": "Replace the file associations at name, or clear with link=null. The link may contain place and item table record references, geo, shift_s and date. Use the member revision for expect. Changing a file another person added requires update."
+  },
+  {
    "op": "dir.remove_member",
    "class": "overwrite",
    "undo": "compensable",

@@ -262,7 +262,7 @@ pub struct Planner<'a> {
     /// Siblings by parent, for naming: kept across a run of `entity.create`s, dropped by any other operation.
     pub sibling_cache: BTreeMap<String, Vec<crate::naming::Sibling>>,
     /// Who added the files this Commit took out of a directory, by object: a rename or move puts them back as theirs.
-    pub dir_removed: BTreeMap<String, String>,
+    pub dir_removed: BTreeMap<String, (Value, Option<Value>)>,
 }
 
 pub type OpResult = WsResult<(Value, Option<Vec<Value>>)>;
@@ -722,6 +722,7 @@ pub const OPERATION_TYPES: &[(&str, &[&str])] = &[
     ("entity.clone", &["buckyos.table-source", "buckyos.richtext", "buckyos.record", "buckyos.asset-ref", "buckyos.annotation", "buckyos.wish", "buckyos.block-def", "buckyos.dir"]),
     ("data.pin", &["buckyos.table-source", "buckyos.richtext", "buckyos.record", "buckyos.asset-ref", "buckyos.annotation", "buckyos.wish", "buckyos.block-def", "buckyos.dir"]),
     ("dir.set_member", &["buckyos.dir"]),
+    ("dir.link", &["buckyos.dir"]),
     ("dir.remove_member", &["buckyos.dir"]),
     ("dir.replace", &["buckyos.dir"]),
     ("table.insert_records", &["buckyos.table-source"]),
@@ -772,6 +773,7 @@ pub const OPERATIONS: &[(&str, &str, &str, &str)] = &[
     ("entity.clone", "create", "compensable", "structure"),
     ("data.pin", "merge", "compensable", "structure"),
     ("dir.set_member", "overwrite", "compensable", "append"),
+    ("dir.link", "overwrite", "compensable", "append"),
     ("dir.remove_member", "overwrite", "compensable", "append"),
     ("dir.replace", "overwrite", "compensable", "update"),
     ("table.insert_records", "append", "compensable", "append"),
@@ -1018,6 +1020,21 @@ fn dir_target(p: &mut Planner, id: &str, cap: Cap) -> WsResult<(EntityRow, Map<S
 /// Write the member map back: validation, references, revisions, touch.
 fn dir_write(p: &mut Planner, before: &EntityRow, mut e: EntityRow, members: Map<String, Value>, changed: &[String]) -> WsResult<()> {
     let seq = p.seq();
+    let mut links = before.payload.get("links").and_then(Value::as_object).cloned().unwrap_or_default();
+    for name in changed {
+        let next = members.get(name).and_then(|m| m["object_id"].as_str());
+        let old = before.payload.get("members").and_then(|m| m.get(name)).and_then(|m| m["object_id"].as_str());
+        if next != old {
+            links.remove(name);
+            if let Some((_, Some(link))) = next.and_then(|oid| p.dir_removed.get(oid)) {
+                links.insert(name.clone(), link.clone());
+            }
+        }
+    }
+    if !links.is_empty() || before.payload.contains_key("links") {
+        e.payload.insert("links".into(), Value::Object(links));
+        e.key_revs.insert("links".into(), seq);
+    }
     e.payload.insert("members".into(), Value::Object(members));
     crate::types::validate_dir(p, &mut e)?;
     for name in changed {
@@ -1058,6 +1075,7 @@ fn dir_member_in(p: &Planner, id: &str, member: &Value, old: Option<&Value>) -> 
     }
     let Some(o) = m.as_object_mut() else { return Ok(m) };
     o.remove("added_by");
+    o.remove("added_at");
     let by = match o.get("kind").and_then(Value::as_str) {
         Some("dir") => {
             p.require(id, Cap::Update)?;
@@ -1066,13 +1084,84 @@ fn dir_member_in(p: &Planner, id: &str, member: &Value, old: Option<&Value>) -> 
         Some("file") => {
             let oid = o.get("object_id").and_then(Value::as_str).unwrap_or("");
             let same = old.filter(|x| x["kind"] == json!("file") && x["object_id"].as_str() == Some(oid));
-            p.dir_removed.get(oid).cloned().or_else(|| same.and_then(crate::types::member_added_by).map(str::to_string))
+            let prev = p.dir_removed.get(oid).map(|x| &x.0).or(same);
+            let at = prev.and_then(|m| m.get("added_at")).cloned().unwrap_or_else(|| json!(p.env.now));
+            o.insert("added_at".into(), at);
+            prev.and_then(crate::types::member_added_by).map(str::to_string)
         }
         Some("folder") => old.filter(|x| x["kind"] == json!("folder")).and_then(crate::types::member_added_by).map(str::to_string),
         _ => return Ok(m),
     };
     o.insert("added_by".into(), json!(by.unwrap_or_else(|| p.env.principal.clone())));
     Ok(m)
+}
+
+fn dir_link(p: &mut Planner, op: &Value) -> OpResult {
+    only_keys(op, &["entity_id", "name", "link", "expect"])?;
+    let id = get_str(op, "entity_id")?;
+    let name = get_str(op, "name")?;
+    crate::types::check_member_name(name)?;
+    let mut e = p.entity_alive(id)?;
+    if e.type_id != TYPE_DIR {
+        return Err(WsError::invalid_op("expected directory"));
+    }
+    crate::types::require_source_writable(p, &e)?;
+    p.need_lock(&e);
+    let file = e.payload.get("members").and_then(|m| m.get(name)).filter(|m| m["kind"] == "file");
+    let mounted = crate::types::dir_mount(&e).is_some();
+    if !mounted && file.is_none() {
+        return Err(WsError::not_found("missing file"));
+    }
+    if !p.can(id, Cap::Update)? {
+        p.require(id, Cap::Append)?;
+        let by = file.and_then(crate::types::member_added_by).or_else(|| e.payload.get("mount_uploads")?.get(name)?.as_str());
+        if by != Some(&p.env.principal) {
+            return Err(WsError::denied("changing another member's links needs update"));
+        }
+    }
+    let key = format!("m:{name}");
+    let mut links = e.payload.get("links").and_then(Value::as_object).cloned().unwrap_or_default();
+    let old = links.remove(name).unwrap_or(Value::Null);
+    if !p.check_rev(op.get("expect"), e.key_rev(&key), None, id, member_sel(name), || Some(old.clone()))? {
+        return Ok((op.clone(), None));
+    }
+    let link = op.get("link").ok_or_else(|| WsError::invalid_op("link required"))?;
+    if !link.is_null() {
+        crate::types::validate_photo_link(link)?;
+        if dir_service_fills(p) {
+            for r in ["place", "item"].into_iter().filter_map(|k| link.get(k)) {
+                let table = r["entity_id"].as_str().unwrap();
+                p.require(table, Cap::Read)?;
+                if !p.ov.record(table, r["selector"]["record_id"].as_str().unwrap())?.is_some_and(|r| r.alive()) {
+                    return Err(WsError::not_found("missing linked record"));
+                }
+            }
+        }
+        links.insert(name.into(), link.clone());
+    }
+    if links.len() > crate::types::MAX_DIR_MEMBERS {
+        return Err(WsError::limit("too many file links"));
+    }
+    let seq = p.seq();
+    e.payload.insert("links".into(), Value::Object(links));
+    e.key_revs.insert("links".into(), seq);
+    e.key_revs.insert(key, seq);
+    e.content_rev = seq;
+    p.touch(id, member_sel(name), "value");
+    p.ov.put_entity(e);
+    Ok((op.clone(), Some(vec![json!({"op":"dir.link","entity_id":id,"name":name,"link":old,"expect":{"rev":seq}})])))
+}
+
+fn restore_links(before: &EntityRow, names: &[String], inverse: Value, seq: u64) -> Vec<Value> {
+    let mut operations = vec![inverse];
+    if let Some(links) = before.payload.get("links") {
+        for name in names {
+            if let Some(link) = links.get(name) {
+                operations.push(json!({"op":"dir.link","entity_id":before.entity_id,"name":name,"link":link,"expect":{"rev":seq}}));
+            }
+        }
+    }
+    operations
 }
 
 /// `dir.set_member { entity_id, name, member, expect }`: add or replace one member; `expect` is the member's
@@ -1101,7 +1190,7 @@ fn dir_set_member(p: &mut Planner, op: &Value) -> OpResult {
     };
     let mut norm = op.clone();
     norm["member"] = member;
-    Ok((norm, Some(vec![inverse])))
+    Ok((norm, Some(restore_links(&before, &[name.to_string()], inverse, seq))))
 }
 
 /// `dir.remove_member { entity_id, name, expect }`. Removing a member someone else added needs `update`.
@@ -1115,13 +1204,13 @@ fn dir_remove_member(p: &mut Planner, op: &Value) -> OpResult {
         return Ok((op.clone(), None));
     }
     dir_may_change(p, id, name, &old)?;
-    if let (Some(oid), Some(by)) = (old["object_id"].as_str(), crate::types::member_added_by(&old)) {
-        p.dir_removed.insert(oid.to_string(), by.to_string());
+    if let Some(oid) = old["object_id"].as_str() {
+        p.dir_removed.insert(oid.to_string(), (old.clone(), before.payload.get("links").and_then(|l| l.get(name)).cloned()));
     }
     let seq = p.seq();
     dir_write(p, &before, before.clone(), members, &[name.to_string()])?;
     let inverse = json!({ "op": "dir.set_member", "entity_id": id, "name": name, "member": old, "expect": { "rev": seq } });
-    Ok((op.clone(), Some(vec![inverse])))
+    Ok((op.clone(), Some(restore_links(&before, &[name.to_string()], inverse, seq))))
 }
 
 /// `dir.replace { entity_id, members, expect }`: the whole map at once (a switch to another DirObject), with `update`;
@@ -1134,9 +1223,9 @@ fn dir_replace(p: &mut Planner, op: &Value) -> OpResult {
         return Ok((op.clone(), None));
     }
     let given = op.get("members").and_then(Value::as_object).cloned().ok_or_else(|| WsError::invalid_schema("members must be an object").at("/members"))?;
-    for m in old.values() {
-        if let (Some(oid), Some(by)) = (m["object_id"].as_str(), crate::types::member_added_by(m)) {
-            p.dir_removed.entry(oid.to_string()).or_insert_with(|| by.to_string());
+    for (name, m) in &old {
+        if let Some(oid) = m["object_id"].as_str() {
+            p.dir_removed.entry(oid.to_string()).or_insert_with(|| (m.clone(), before.payload.get("links").and_then(|l| l.get(name)).cloned()));
         }
     }
     let mut members = Map::new();
@@ -1151,7 +1240,7 @@ fn dir_replace(p: &mut Planner, op: &Value) -> OpResult {
     let inverse = json!({ "op": "dir.replace", "entity_id": id, "members": Value::Object(old), "expect": { "rev": seq } });
     let mut norm = op.clone();
     norm["members"] = Value::Object(members);
-    Ok((norm, Some(vec![inverse])))
+    Ok((norm, Some(restore_links(&before, &changed, inverse, seq))))
 }
 
 /// `entity.clone { entity_id, new_entity_id, parent_id, order_key, name?, placement? }`: a deep copy of a
@@ -1197,7 +1286,7 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
             Value::Object(payload)
         }
         TYPE_DIR => {
-            payload.remove("mount");
+            if payload.remove("mount").is_some() { payload.remove("links"); }
             payload.remove("mount_uploads");
             Value::Object(payload)
         }
@@ -1323,6 +1412,16 @@ fn tree_clone(p: &mut Planner, op: &Value) -> OpResult {
                     Value::Array(list) => list.iter_mut().for_each(|item| remap(item, &ids)),
                     _ => remap(v, &ids),
                 }
+            }
+        }
+        if payload.get("view").is_some_and(|v| v["type"] == "photo_wall") {
+            if let Some(id) = payload.get("config").and_then(|c| c["source"]["cell_id"].as_str()).and_then(|id| ids.get(id)) {
+                payload["config"]["source"]["cell_id"] = json!(id);
+            }
+        }
+        if payload.get("view").is_some_and(|v| v["type"] == "directory") {
+            if let Some(base) = payload.get_mut("config").and_then(|c| c.get_mut("base_date")) {
+                remap(base, &ids);
             }
         }
         if payload.get("kind").and_then(Value::as_str) == Some("map") {
@@ -1511,6 +1610,7 @@ fn dispatch(p: &mut Planner, name: &str, op: &Value) -> OpResult {
         "data.pin" => data_pin(p, op),
         "data.restore_owns" => data_restore_owns(p, op),
         "dir.set_member" => dir_set_member(p, op),
+        "dir.link" => dir_link(p, op),
         "dir.remove_member" => dir_remove_member(p, op),
         "dir.replace" => dir_replace(p, op),
         "system.ensure" => system_ensure(p, op),

@@ -735,7 +735,6 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   async uploadIntoDirectory(entityId: string, name: string, file: File, control?: UploadControl) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.upload'))
     const done = await this.direct.uploadIntoDirectory(entityId, name, file, control)
-    if (done.mode === 'ndm') await this.noteAsset(done.asset)
     return done
   }
   /** Stills from the Zone: only while it is reachable (offline the originals in the replica stand in). */

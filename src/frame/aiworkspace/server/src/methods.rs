@@ -118,6 +118,7 @@ pub const METHODS: &[MethodSpec] = &[
     m("asset.finish_upload", "experimental", &[Handler("the ticket `asset.begin_upload` gave the caller")]),
     m("asset.rate", "experimental", &[Handler("a signed-in person who reads the file (the asset, or `entity_id` mounted)")]),
     m("dir.list", "experimental", &[Entity(Cap::Read, "entity_id")]),
+    m("dir.query", "experimental", &[Member, Handler("only readable directories in entity_ids")]),
     m("dir.mount_remove", "experimental", &[Handler("`update` on `entity_id`, or `append` and the caller added the file")]),
     m("dir.mount_move", "experimental", &[Handler("`update` on `entity_id`, or `append` and the caller added the file")]),
     m("dir.mount_mkdir", "experimental", &[Handler("`append` or `update` on `entity_id`")]),

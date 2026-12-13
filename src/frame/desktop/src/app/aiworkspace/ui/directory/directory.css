@@ -173,3 +173,77 @@ span.aiws-dir-crumb { display: inline-block; }
   .aiws-root .aiws-dir-pick { min-height: 48px; }
   .aiws-dir-check > input { width: 22px; height: 22px; }
 }
+
+.aiws-photo-bar,.aiws-photo-upload,.aiws-wall-tools,.aiws-wall-actions,.aiws-wall-caption,.aiws-photo-switch {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+}
+.aiws-photo-bar { justify-content:space-between }
+.aiws-photo-avatar { display:inline-grid; place-items:center; width:24px; height:24px; overflow:hidden; border-radius:50%; background:var(--aiws-hover,#8882); margin-right:6px; vertical-align:middle }
+.aiws-photo-avatar img { width:100%; height:100%; object-fit:cover }
+.aiws-photo-bar > .aiws-photo-switch:last-child { margin-left:auto }
+.aiws-photo-switch { padding:3px; background:var(--cp-surface-2); border-radius:10px; gap:2px }
+.aiws-root .aiws-photo-switch button { background:none; border:none; padding:5px 10px; border-radius:8px; color:var(--cp-muted); font-weight:500 }
+.aiws-root .aiws-photo-switch button[aria-pressed=true] { color:var(--cp-accent); background:var(--cp-surface); box-shadow:0 1px 4px #19252c20 }
+.aiws-photo-fields,.aiws-photo-fields label { display:grid; gap:8px; min-width:0 }
+.aiws-photo-fields label { grid-template-columns:auto minmax(0,1fr); align-items:center }
+.aiws-photo-fields :is(input,select,textarea) { min-width:0; padding:6px; background:var(--cp-surface);color:inherit; border:1px solid var(--cp-border);border-radius:6px }
+.aiws-photo-fields textarea { min-height:90px }
+.aiws-photo-title { grid-column:1/-1; font-size:14px; font-weight:600; margin:12px 0 4px }
+.aiws-photo-jobs summary { cursor:pointer; display:flex; align-items:center; gap:8px; font-size:13px }
+.aiws-photo-jobs summary::after { content:'⌄' }
+.aiws-photo-jobs img { width:36px;height:36px;object-fit:cover;border-radius:5px }
+.aiws-photo-jobs ul { max-height:32vh;overflow:auto }
+.aiws-photo-score { white-space:nowrap; font-size:11px; font-variant-numeric:tabular-nums; padding:2px 5px; border-radius:6px }
+.aiws-dir-list.is-grid .aiws-dir-by { left:5px;right:auto;overflow:hidden }
+.aiws-dir-list.is-grid .aiws-photo-score { position:absolute; bottom:5px;right:5px;color:white;background:#111b;pointer-events:none }
+.aiws-dir-list.is-grid:not(.is-photos) .aiws-photo-score { bottom:50px }
+.aiws-dir-list.is-grid.size-l { grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr)) }
+.aiws-dir-list.is-grid.size-m { grid-template-columns:repeat(auto-fill,minmax(min(154px,100%),1fr)) }
+.aiws-dir-list.is-photos { gap:5px }
+.aiws-root .aiws-dir-list.is-photos [data-kind=file] .aiws-dir-main {padding:0}
+.aiws-dir-list.is-photos [data-kind=file] :is(.aiws-dir-name,.aiws-dir-meta) {display:none}
+.aiws-dir-list.is-photos [data-kind=dir] { grid-column:1/-1 }
+.aiws-root .aiws-dir-list.is-photos [data-kind=dir] .aiws-dir-main { flex-direction:row; align-items:center }
+.aiws-dir-list.is-photos [data-kind=dir] .aiws-dir-thumb { width:34px }
+.aiws-photo-pin { position:absolute;left:6px;top:6px; color:#c44934;filter:drop-shadow(0 1px 1px #fffc);pointer-events:none }
+.aiws-dir-body.has-preview {display:flex}
+.aiws-photo-detail {display:grid; gap:6px;text-align:center;padding:10px;background:var(--cp-surface);overflow-wrap:anywhere; font-size:13px}
+.aiws-photo-detail .aiws-wall-tools,.aiws-photo-detail .aiws-dir-preview-rating {justify-content:center}
+.aiws-photo-detail details { position:absolute;top:12px;right:64px;z-index:5;background:var(--cp-surface);border-radius:8px;padding:6px }
+.aiws-photo-detail summary { list-style:none;cursor:pointer;min-width:28px }
+.aiws-photo-detail details[open] button {display:block}
+.aiws-wall { overflow:auto; padding:18px 22px 30px; color:#3c2718; border-radius:10px; background-color:#d8ad7d;
+  background-image:radial-gradient(#63361729 .8px,transparent 1px),radial-gradient(#fff4cc45 1px,transparent 1.5px),linear-gradient(115deg,#ffdeae30,#87461412);
+  background-size:5px 7px,9px 6px,100% 100%;box-shadow:inset 0 2px 8px #462c1830 }
+.aiws-wall.is-linen { background-color:#e6e1d4;background-size:3px 3px,5px 5px,100% 100% }
+.aiws-wall.is-slate { background:#303b41;color:#f5f6ee }
+.aiws-wall h3 { margin:5px 0 16px;font-size:16px;color:inherit }
+.aiws-wall section + section {margin-top:24px}
+.aiws-wall-grid,.aiws-wall-picker { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start }
+.aiws-wall-picker {gap:6px}
+.aiws-wall-picker .aiws-dir-thumb,.aiws-wall-frame .aiws-dir-thumb { width:100%;aspect-ratio:1;height:auto;border-radius:0 }
+.aiws-wall-frame { position:relative; padding:9px;box-shadow:1px 4px 8px #3f281a42;background:#fffef9;color:#262422;break-inside:avoid }
+.aiws-wall-frame.is-dark {background:#252524;color:#fff}
+.aiws-wall-frame.is-plain {padding:0}
+.aiws-wall-pin {position:absolute;top:-8px;left:50%;transform:translateX(-50%);color:#b8382d;filter:drop-shadow(1px 2px 1px #69271960)}
+.aiws-root button.aiws-wall-photo {width:100%;display:block;border:0;padding:0;line-height:0;background:none }
+.aiws-wall-caption,.aiws-wall-actions {justify-content:space-between;font-size:12px;gap:2px;padding:5px 2px 0;overflow-wrap:anywhere}
+.aiws-wall-caption > span:first-child {flex:1;min-width:0}
+.aiws-wall-note {padding:8px; margin:4px -3px;transform:rotate(-1deg);background:#fff1a6;color:#362e19;box-shadow:0 2px 3px #311c1020;white-space:pre-wrap;overflow-wrap:anywhere}
+.aiws-root .aiws-wall-actions button { padding:3px 5px; min-height:24px; font-size:12px }
+.aiws-root .aiws-wall-add { min-height:116px;aspect-ratio:1;width:100%;border:2px dashed #fff8;border-radius:4px;color:inherit;background:#fff2 }
+.aiws-wall-style {float:right}
+.aiws-wall-short {display:block;margin-top:14px}
+@container (min-width:980px) { .aiws-wall-grid {grid-template-columns:repeat(4,minmax(0,1fr))} }
+@container (max-width:600px) {
+  .aiws-photo-bar {flex-direction:column;align-items:flex-start}
+  .aiws-photo-bar > .aiws-photo-switch:last-child {margin-left:0}
+  .aiws-dir-list.is-grid.is-photos {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .aiws-wall {padding:12px}
+  .aiws-wall-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 10px}
+  .aiws-wall-frame {padding:6px}
+}
+@media print {
+  .aiws-wall {print-color-adjust:exact;overflow:visible}
+  .aiws-photo-bar,.aiws-dir-head,.aiws-wall-actions,.aiws-wall-style,.aiws-dir-foot,.aiws-wall-add,.aiws-wall-short,.aiws-dir-list.is-photos {display:none!important}
+}

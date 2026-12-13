@@ -1,0 +1,88 @@
+import { expect, openWorkspacePage, test, type Api } from './fixtures'
+
+const ALICE = 'tok-alice'
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
+
+async function album(api: Api) {
+  const ws = await api.rpc(ALICE, 'ws.create', { title: `album ${Date.now()}` }) as { workspace_id: string; epoch: string }
+  const photo = await api.uploadAsset(ALICE, ws.workspace_id, PNG)
+  const config = {
+    layout: 'photos', accept: 'media', wall: true, wall_group: 'day', mode: 'wall', target: 3,
+    presets: [{ id: 'any', name: 'Everyone' }, { id: 'own', name: 'Mine', filter: { op: 'cmp', field_id: 'added_by', operator: 'eq', value: { $viewer: true } } }],
+  }
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'a', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page', title: 'Page' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'a', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Trip', content_folder_id: 'page-content' } },
+    { op: 'entity.create', entity_id: 'photos', type_id: 'buckyos.dir', parent_id: 'page-content', order_key: 'a', name: 'Photos', payload: { members: { 'a.png': { kind: 'file', object_id: photo.object_id } } } },
+    { op: 'entity.create', entity_id: 'album', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a', payload: { view: { type: 'directory' }, source_ref: { entity_id: 'photos' }, config } },
+    { op: 'entity.create', entity_id: 'wall', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'b', payload: { view: { type: 'photo_wall' }, bindings: { directory: { entity_id: 'photos' } }, config: { source: { cell_id: 'album' } } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  return ws
+}
+
+test('Directory presets stay selected across modes and notes turn automatic picks into persistent manual picks', async ({ page, api }) => {
+  const ws = await album(api)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const editor = page.getByTestId('aiws-cell-frame-album')
+  const wall = editor.getByTestId('aiws-wall')
+  const independent = page.getByTestId('aiws-cell-frame-wall')
+  await expect(wall).toBeVisible()
+  await expect(independent.getByTestId('aiws-wall')).toBeVisible()
+  await expect(wall.locator('article')).toHaveCount(0)
+  await editor.getByText('Mine', { exact: true }).click()
+  const modes = editor.locator('.aiws-photo-switch').first().locator('button')
+  await modes.last().click()
+  await expect(editor.getByText('Mine', { exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(editor.getByTestId('aiws-directory-member')).toHaveCount(1)
+  await modes.first().click()
+  await editor.locator('.aiws-photo-bar > button.is-primary').click()
+  await expect(wall.locator('article[data-manual=false]')).toHaveCount(1)
+  await wall.locator('.aiws-wall-actions button').last().click()
+  const note = page.getByTestId('aiws-wall-note')
+  await note.locator('textarea').fill('A day to remember')
+  await note.locator('button.is-primary').click()
+  await expect(wall.locator('article[data-manual=true]')).toContainText('A day to remember')
+  await editor.locator('.aiws-photo-bar > button.is-primary').click()
+  await expect(independent.locator('article')).toHaveCount(0)
+  await page.reload()
+  await expect(wall.locator('article[data-manual=true]')).toContainText('A day to remember')
+  await expect(editor.getByText('Mine', { exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await independent.locator('.aiws-wall-add').click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByTestId('aiws-wall-picker').getByTestId('aiws-directory-device').click()
+  await (await chooser).setFiles({ name: 'b.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from('b')]) })
+  await expect(independent.locator('article[data-manual=true]')).toHaveCount(1)
+  const result = await api.rpc(ALICE, 'dir.query', { workspace_id: ws.workspace_id, entity_ids: ['photos'] })
+  expect(result.items).toHaveLength(2)
+})
+
+test('A queued photo survives a reload and a second upload under another name skips the bytes', async ({ page, api }) => {
+  const ws = await album(api)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const editor = page.getByTestId('aiws-cell-frame-album')
+  const file = { name: 'recover.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from('recover')]) }
+  const choose = async (name: string) => {
+    const chooser = page.waitForEvent('filechooser')
+    await editor.locator('.aiws-dir-head').getByTestId('aiws-directory-device').click()
+    await (await chooser).setFiles({ ...file, name })
+  }
+  const route = /\/ndm\/v1\/uploads/
+  await page.route(route, (request) => request.abort('internetdisconnected'))
+  await choose(file.name)
+  const job = editor.getByTestId('aiws-directory-upload-job').first()
+  await expect(job).toHaveAttribute('data-state', 'failed', { timeout: 35000 })
+  await page.unroute(route)
+  await page.reload()
+  await expect(job).toHaveAttribute('data-state', 'paused')
+  await editor.locator('.aiws-photo-jobs summary').click()
+  await job.locator('button').first().click()
+  await expect(job).toHaveAttribute('data-state', 'done')
+  let uploads = 0
+  page.on('request', (r) => { if (route.test(r.url())) uploads++ })
+  await choose('another.png')
+  await expect(editor.locator('[data-name="another.png"][data-state="done"]')).toHaveCount(1)
+  expect(uploads).toBe(0)
+  const result = await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })
+  expect(Object.keys(result.members).sort()).toEqual(['a.png', 'recover.png'])
+})

@@ -71,8 +71,8 @@
           ]
         }
       },
-      "description": "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), and one photo folder per place. The people who go can read and edit all of it; on a photo folder they add photos and remove only their own.",
-      "digest": "sha256:4989fe91ae0d9be7d252fe7ee4b80287a22235ced59728afccdee5ad97262e61",
+      "description": "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), and a shared photo collection with a highlights wall. The people who go can read and edit all of it; in the collection they add photos and remove only their own.",
+      "digest": "sha256:06a6d82c4435bad81cf573909e10534610992f629b1cb416316c9ac920d083f7",
       "id": "team-trip",
       "requires": {
         "controls": [],
