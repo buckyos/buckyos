@@ -123,6 +123,10 @@ fn uses_format_1_2(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
 
 /// The hashed `content` of one entity (design doc §3.x "物化").
 pub fn entity_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> WsResult<Value> {
+    entity_content_for(ctx, e, sink, false)
+}
+
+fn entity_content_for(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink, template: bool) -> WsResult<Value> {
     if e.degraded().is_some() {
         return Ok(Value::Object(e.payload.clone())); // unknown content is carried verbatim
     }
@@ -134,14 +138,26 @@ pub fn entity_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSin
             let mut content = e.payload.clone();
             // array order is the default column order; order keys are working state
             content.insert("fields".into(), Value::Array(fields.iter().map(|f| f.def.to_value()).collect()));
+            let footprints = e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA);
             let mut lines = Vec::new();
+            if template && footprints {
+                content.insert("records".into(), file_ref(sink, &lines)?);
+                return Ok(Value::Object(content));
+            }
             ctx.scan_records(&e.entity_id, &mut |r| {
                 if r.alive() {
                     let keep = |m: &JsonMap| -> JsonMap {
                         m.iter().filter(|(k, _)| live.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
                     };
                     let mut line = json!({ "record_id": r.record_id, "values": keep(&r.values) });
-                    let meta = keep(&r.meta);
+                    let mut meta = keep(&r.meta);
+                    if footprints {
+                        meta.remove("footprint_id");
+                        if let Some(values) = line["values"].as_object_mut() {
+                            values.remove("added_by");
+                            values.remove("attribution");
+                        }
+                    }
                     if !meta.is_empty() {
                         line["meta"] = Value::Object(meta);
                     }
@@ -204,7 +220,11 @@ pub fn portable_derived(ctx: &dyn ReadCtx, e: &EntityRow, d: &Value) -> WsResult
 }
 
 pub fn content_object(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> WsResult<ObjId> {
-    let content = entity_content(ctx, e, sink)?;
+    content_for(ctx,e,sink,false)
+}
+
+fn content_for(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink, template: bool) -> WsResult<ObjId> {
+    let content = entity_content_for(ctx, e, sink, template)?;
     let mut obj = json!({ "ws_type": e.type_id, "schema_version": e.schema_version, "content": content });
     if let Some(s) = &e.schema_id {
         obj["schema_id"] = json!(s);
@@ -277,16 +297,47 @@ pub fn materialize_with(
     cached: &mut dyn FnMut(&EntityRow, Option<&ObjId>) -> Option<ObjId>,
     strip_notes: bool,
 ) -> WsResult<Materialized> {
-    materialize_stripped(ctx, sink, visible, cached, &|e| strip_notes.then(|| without_notes(e)).flatten(), true)
+    materialize_stripped(ctx, sink, visible, cached, &|e| strip_notes.then(|| without_notes(e)).flatten(), true, false)
 }
 
 pub fn imported_content_root(ctx: &dyn ReadCtx, sink: &mut dyn ObjectSink) -> WsResult<ObjId> {
-    Ok(materialize_stripped(ctx, sink, &|_| Ok(true), &mut |_, _| None, &|_| None, false)?.content_root)
+    Ok(materialize_stripped(ctx, sink, &|_| Ok(true), &mut |_, _| None, &|_| None, false, false)?.content_root)
 }
 
 /// A template's content (README "Workspace templates"): without speaker notes, and without the run records of its
 /// wishes (许愿格交互升级 D8) — a new Workspace starts their history anew.
 pub fn materialize_template(ctx: &dyn ReadCtx, sink: &mut dyn ObjectSink, visible: &dyn Fn(&EntityRow) -> WsResult<bool>) -> WsResult<Materialized> {
+    materialize_template_with_stamps(ctx, sink, visible, &|_| Ok(false))
+}
+
+pub fn materialize_template_with_stamps(
+    ctx: &dyn ReadCtx,
+    sink: &mut dyn ObjectSink,
+    visible: &dyn Fn(&EntityRow) -> WsResult<bool>,
+    may_export_stamps: &dyn Fn(&EntityRow) -> WsResult<bool>,
+) -> WsResult<Materialized> {
+    let mut albums = BTreeSet::new();
+    let mut stamp_dirs = BTreeSet::new();
+    let mut approved = BTreeSet::new();
+    for (e, _) in shared_entities(ctx)? {
+        if !matches!(e.type_id.as_str(), TYPE_CELL | TYPE_DIR) || !visible(&e)? { continue; }
+        if e.type_id == TYPE_DIR {
+            if e.payload.get("meta").is_some_and(|m| m["footprint_stamps"] == true) {
+                stamp_dirs.insert(e.entity_id.clone());
+                if e.created_by.is_some() && may_export_stamps(&e)? { approved.insert(e.entity_id.clone()); }
+            }
+            continue;
+        }
+        let source = e.payload.get("source_ref").and_then(|v| v["entity_id"].as_str());
+        let binding = e.payload.get("bindings");
+        let footprints = binding.and_then(|v| v["footprints"]["entity_id"].as_str());
+        if let Some(sid) = footprints.or(source) {
+            if ctx.entity(sid)?.and_then(|s| s.schema_id).as_deref() != Some(crate::standard::FOOTPRINT_SCHEMA) { continue; }
+            let album = if footprints.is_some() { source } else { binding.and_then(|v| v["photos"]["entity_id"].as_str()) };
+            if let Some(dir) = album { albums.insert(dir.to_string()); }
+            if let Some(dir) = binding.and_then(|v| v["stamps"]["entity_id"].as_str()) { stamp_dirs.insert(dir.to_string()); }
+        }
+    }
     materialize_stripped(ctx, sink, visible, &mut |_, _| None, &|e| {
         let mut out = without_notes(e);
         if e.type_id == TYPE_WISH && e.payload.contains_key("history") {
@@ -297,6 +348,16 @@ pub fn materialize_template(ctx: &dyn ReadCtx, sink: &mut dyn ObjectSink, visibl
             let row = out.get_or_insert_with(|| e.clone());
             row.payload.remove("links");
             row.payload.remove("mount_uploads");
+            if albums.contains(&row.entity_id) {
+                row.payload.insert("members".into(), json!({}));
+            } else if stamp_dirs.contains(&row.entity_id) {
+                let allow = approved.contains(&row.entity_id);
+                if let Some(members) = row.payload.get_mut("members").and_then(Value::as_object_mut) {
+                    members.retain(|_, m| allow && m["kind"] == "file"
+                        && m["media_type"].as_str().is_some_and(|ty| ty.starts_with("image/"))
+                        && (m.get("added_by").is_none() || m["added_by"].as_str() == e.created_by.as_deref()));
+                }
+            }
             for m in row.payload.get_mut("members").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
                 if let Some(o) = m.as_object_mut() {
                     o.remove("added_by");
@@ -305,7 +366,7 @@ pub fn materialize_template(ctx: &dyn ReadCtx, sink: &mut dyn ObjectSink, visibl
             }
         }
         out
-    }, true)
+    }, true, true)
 }
 
 /// `strip` gives the entity as it is materialized when that differs from what it is (never through `cached`).
@@ -316,6 +377,7 @@ fn materialize_stripped(
     cached: &mut dyn FnMut(&EntityRow, Option<&ObjId>) -> Option<ObjId>,
     strip: &dyn Fn(&EntityRow) -> Option<EntityRow>,
     redact_context: bool,
+    template: bool,
 ) -> WsResult<Materialized> {
     let mut included: BTreeSet<String> = BTreeSet::new();
     let (mut lines, mut objects, mut unresolved, mut excluded) = (Vec::new(), BTreeMap::new(), Vec::new(), 0);
@@ -333,7 +395,9 @@ fn materialize_stripped(
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {
             stripped.get_or_insert_with(|| e.clone()).payload.remove("context");
         }
-        let object_id = if let Some(stripped) = stripped {
+        let object_id = if template && e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+            content_for(ctx, &e, sink, true)?
+        } else if let Some(stripped) = stripped {
             content_object(ctx, &stripped, sink)?
         } else if let Some(id) = cached(&e, None) {
             id
@@ -517,9 +581,25 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
                     let records = content.remove("records").unwrap_or(Value::Null);
                     payload.remove("records");
                     let lines = if records.is_null() { vec![] } else { read_file_ref(src, &records)? };
-                    for chunk in lines.chunks(5000) {
+                    if entry["schema_id"] == crate::standard::FOOTPRINT_SCHEMA {
+                        for row in lines {
+                            let mut extra = row["values"].as_object().cloned().ok_or_else(||WsError::invalid_schema("footprint values required"))?;
+                            let oid = row["values"]["footprint_id"].as_str().ok_or_else(|| WsError::invalid_schema("missing footprint_id"))?;
+                            let body = crate::canonical::verify_named_object(oid,&src.get_object(oid)?)?;
+                            assets.extend(body["stamp"].as_str().map(str::to_string));
+                            assets.extend(body["attachments"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)));
+                            let mut op = json!({"op":"table.import_footprint","source_id":id,"object":body,"footprint_id":oid});
+                            if let Some(jwt) = row["meta"]["attribution"].get("jwt") { op["jwt"] = jwt.clone(); }
+                            for k in ["place","item"] {
+                                if let Some(v) = extra.remove(k) { op[k] = v; }
+                            }
+                            extra.retain(|k,_| !crate::standard::footprint_column(k));
+                            if !extra.is_empty() { op["extra"] = Value::Object(extra); }
+                            inserts.push(op);
+                        }
+                    } else { for chunk in lines.chunks(5000) {
                         inserts.push(json!({ "op": "table.insert_records", "source_id": id, "records": chunk }));
-                    }
+                    }}
                 }
                 TYPE_RICHTEXT => {
                     payload = Map::new();
@@ -604,6 +684,9 @@ pub fn rebuild_refs(ctx: &dyn ReadCtx, entity_ids: &[String]) -> WsResult<BTreeS
                     live_fields(ctx, id)?.into_iter().map(|f| f.def).filter(|d| d.ty == FieldType::ObjectRef).collect();
                 ctx.scan_records(id, &mut |r| {
                     if r.alive() {
+                        if e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+                            out.extend(crate::plan_table::footprint_refs(r));
+                        }
                         for d in &refs {
                             if let Some(v) = r.values.get(&d.field_id).filter(|v| v.is_object()) {
                                 out.insert(types::value_ref_edge(id, &r.record_id, d, v));

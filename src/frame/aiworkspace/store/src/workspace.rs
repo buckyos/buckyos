@@ -23,6 +23,9 @@ use std::sync::Arc;
 /// Wish blocks use the AICC of the user who starts the run.
 pub const WISH_AICC_CURRENT_USER: &str = "current_user";
 
+#[path = "footprint.rs"]
+mod footprint;
+
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 /// How long a part of a Commit waits for its final `doc.commit`.
 pub const STAGED_COMMIT_TTL_MS: i64 = 3600 * 1000;
@@ -676,6 +679,7 @@ impl Workspace {
             traffic_quota: None,
             history_retention_ms: HISTORY_RETENTION_MS,
         };
+        ws.reconcile_footprints()?;
         Ok(ws)
     }
 
@@ -841,7 +845,7 @@ impl Workspace {
             }
             let staged: bool = self.local.query_row("SELECT 1 FROM staged_assets WHERE object_id = ?1", [&id], |_| Ok(true)).optional().map_err(db_err)?.unwrap_or(false);
             if let Some(key) = key.filter(|k| self.own_key(k) && !staged) {
-                self.objects.unbind(&self.bucket(ASSETS)?, &key)?;
+                self.objects.unbind(&self.bucket(footprint::bucket_for_asset(&id))?, &key)?;
             }
             self.doc.execute("UPDATE assets SET bucket_version = NULL WHERE object_id = ?1", [&id]).map_err(db_err)?;
             released += 1;
@@ -910,7 +914,7 @@ impl Workspace {
     pub fn reclaimed_objects(&self, ops: &[Value]) -> WsResult<Vec<String>> {
         fn walk(v: &Value, out: &mut Vec<String>) {
             match v {
-                Value::String(s) if s.starts_with("cyfile:") || s.starts_with("cydir:") || s.starts_with("jobj:") => out.push(s.clone()),
+                Value::String(s) if s.starts_with("cyfile:") || s.starts_with("cyfoot:") || s.starts_with("cydir:") || s.starts_with("jobj:") => out.push(s.clone()),
                 Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
                 Value::Object(o) => o.values().for_each(|x| walk(x, out)),
                 _ => {}
@@ -919,6 +923,18 @@ impl Workspace {
         let mut ids = Vec::new();
         for op in ops {
             walk(op, &mut ids);
+            if op["op"] == "table.restore_records" {
+                let now = self.now();
+                let ctx = self.ctx(&now);
+                let sid = op["source_id"].as_str().unwrap_or_default();
+                if ctx.entity(sid)?.and_then(|e| e.schema_id).as_deref() == Some(aiworkspace_core::standard::FOOTPRINT_SCHEMA) {
+                    for item in op["records"].as_array().into_iter().flatten() {
+                        if let Some(r) = ctx.record(sid, item["record_id"].as_str().unwrap_or_default())? {
+                            ids.extend(aiworkspace_core::plan_table::footprint_refs(&r).into_iter().map(|e| e.dst_object_id));
+                        }
+                    }
+                }
+            }
             // restoring a deleted entity brings its references back: the objects they name must be there
             if op["op"] == json!("entity.restore") {
                 if let Some(id) = op["entity_id"].as_str() {
@@ -1145,7 +1161,8 @@ impl Workspace {
             }
             Ok(())
         };
-        doc_rows("SELECT bucket_key FROM assets WHERE bucket_version IS NOT NULL AND bucket_key IS NOT NULL", ASSETS, &mut out)?;
+        doc_rows("SELECT bucket_key FROM assets WHERE bucket_version IS NOT NULL AND bucket_key IS NOT NULL AND object_id NOT LIKE 'cyfoot:%'", ASSETS, &mut out)?;
+        doc_rows("SELECT bucket_key FROM assets WHERE bucket_version IS NOT NULL AND bucket_key IS NOT NULL AND object_id LIKE 'cyfoot:%'", OBJECTS, &mut out)?;
         doc_rows("SELECT bucket_key FROM snapshots WHERE bucket_version IS NOT NULL AND bucket_key IS NOT NULL", OBJECTS, &mut out)?;
         doc_rows("SELECT DISTINCT bucket_key FROM entity_versions WHERE bucket_version IS NOT NULL AND bucket_key IS NOT NULL", OBJECTS, &mut out)?;
         let mut st = self.local.prepare("SELECT bucket_key FROM staged_assets").map_err(db_err)?;
@@ -1164,7 +1181,7 @@ impl Workspace {
                    "head_seq": self.head_seq, "head_commit_id": self.head_commit_id, "base_seq": self.base_seq(), "format_version": FORMAT_VERSION,
                    "protocol_version": PROTOCOL_VERSION, "planner_version": aiworkspace_core::plan::PLANNER_VERSION,
                    "richtext_schema": aiworkspace_core::richtext::schema()["id"], "usage": self.usage()?,
-                   "capabilities": access.ws_caps.names(), "principal": caller.principal,
+                   "capabilities": access.ws_caps.names(), "principal": caller.principal, "did": caller.did(), "footprint_version": 1,
                    "cloned_from": meta_get(&self.doc, "cloned_from")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "from_template": meta_get(&self.doc, "from_template")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "template_data": meta_get(&self.doc, "template_data")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
@@ -1351,6 +1368,7 @@ impl Workspace {
         if opts.undoes.is_some() {
             self.check_contacts_undo(&req.operations, access.is_owner())?;
         }
+        let footprints = self.check_footprints(caller, opts, &req.operations, &now).map_err(reject)?;
         req.origin = origin.to_string();
         let req = &req;
         let env = PlanEnv {
@@ -1425,6 +1443,9 @@ impl Workspace {
         let cloned: Vec<Value> = ops.iter().enumerate().filter(|(_, o)| o.op.get("new_ids").is_some()).map(|(i, o)| json!({ "op_index": i, "new_ids": o.op["new_ids"] })).collect();
         let mut result = json!({ "status": "accepted", "commit_id": commit_id, "seq": seq, "replayed": false,
                                  "touched": visible_touched, "server_ops": server_ops });
+        if !footprints.is_empty() {
+            result["footprints"] = json!(footprints);
+        }
         if !cloned.is_empty() {
             result["cloned"] = json!(cloned);
         }
@@ -1446,9 +1467,11 @@ impl Workspace {
         // an Agent judged as its owner is recorded with whom it was judged as (权限需求 R16)
         let judged = (opts.attribution.is_none() && opts.authorize_as.is_none() && access.principal != caller.principal).then(|| json!({ "judged_as": access.principal }));
         let opts = &CommitOpts { attribution: opts.attribution.clone().or(judged), ..opts.clone() };
-        let stats = self
-            .write_commit(req, caller, &writer, opts, &digest, seq, &commit_id, &now, &ops, &changes, &result)
-            .map_err(reject)?;
+        let written = self.write_commit(req, caller, &writer, opts, &digest, seq, &commit_id, &now, &ops, &changes, &result);
+        if !footprints.is_empty() {
+            if let Err(err) = self.reconcile_footprints() { log::warn!("footprint binding reconciliation: {err:?}"); }
+        }
+        let stats = written.map_err(reject)?;
         // durable from here on; a crash before publishing is recovered from the database
         for id in changes.assets.keys() {
             // a referenced upload is no longer staged
@@ -1504,6 +1527,7 @@ impl Workspace {
         // the usage ledger moves with the transaction (D19): structured bytes by their delta, assets by size
         let (content_delta, asset_delta) = usage_delta(&tx, changes)?;
         let stats = apply_changes(&tx, changes, seq)?;
+        self.retain_footprints(&tx, ops)?;
         add_usage(&tx, "content", content_delta)?;
         add_usage(&tx, "assets", asset_delta)?;
         // a staged upload this Commit references is an asset now: its binding moves to the asset row, its usage ends

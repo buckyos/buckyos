@@ -420,6 +420,16 @@ Desktop 的“从模板新建”遇到这样的模板会打开向导：人从本
 
 `AGENT.md` 告诉 Agent 这个控件是做什么的、什么时候用、绑定什么数据、属性和事件的含义。Agent 没有 Desktop，靠 CLI 和这份自述使用控件：从库里找到控件、读自述、引入工作区、放到画布上。HTML 控件如果自己决定绑定（`on_bind: "script"`），要在自述里写清楚 `place` 时该给哪些 `--bind`。写法参照示例里每个控件目录下的 `AGENT.md`。
 
+## 足迹表与卡片
+
+先检查 `ws.get_info` 的 `footprint_version`。值为 1 时可用 WebSDK 的 `standardTableOp("footprint", args)` 建表，或用 `footprintFields("zh", { place: "places", item: "itinerary-events" })` 声明本地关联。用 `ndn.buildFootprint` 构造正文，提交 `addFootprint(sourceId, object, { expect, place, item })` 返回的操作。首次写入用 `"absent"`，更正带上一版本 ID 和原版扩展。客户端不能指定提交者和核验状态。只对已授权的本人数据调用 `personalFootprints` 去重。向外提供副本时用 `redactFootprint` 去掉原件与敏感字段，再计算新 ID。
+
+跨工作区汇总时，将本人明确授权的表传给 `readPersonalFootprints(client, [{ workspace_id, source_id }])`。SDK 核对各工作区的登录 DID 和源表 schema，按记录身份去重。同一身份有多个版本时保留输入顺序中最后一个已核验版本。
+
+外部对象用 `importFootprint(sourceId, object, footprintId, { jwt })` 导入。服务端可从 `did:dev` 提取 Ed25519 公钥，验证签名、署名与正文 ID。无可用公钥时省略 `jwt`，导入结果标为来源未核验。验签失败的请求会被拒绝。
+
+表格的 `config.layout` 可选 `grid` 或 `cards`。`item_style` 缺省或为 `default` 时使用普通卡片，`auto` 使用推荐样式。足迹表支持 `footprint.passport`、`footprint.timeline`，地点表支持 `place.compact`。内置样式依赖源表完整 schema 和可见列。模板不提供可执行渲染代码。
+
 ## 对应实现
 
 - `src/frame/aiworkspace/README.md`：“Extension controls”一节，扩展控件的完整契约

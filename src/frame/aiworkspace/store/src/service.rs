@@ -578,7 +578,7 @@ impl Service {
             false => caller.owner_principal().to_string(),
         };
         let tmp = self.tmp_dir();
-        let spec = LoadSpec { workspace_id: &id, title, content_root, collab, personal, cloned_from };
+        let spec = LoadSpec { carried: Some(&pkg.carried), workspace_id: &id, title, content_root, collab, personal, cloned_from };
         let ws = match load_workspace(&tmp, spec, caller, &owner, self.objects.clone(), self.clock.clone()) {
             Ok(ws) => ws,
             Err(e) => {
@@ -683,6 +683,7 @@ impl Service {
         let id = lease.id.clone();
         let tmp = self.tmp_dir();
         let spec = LoadSpec {
+            carried: None,
             workspace_id: &id,
             title: &title,
             content_root: &cp.content_root,
@@ -754,7 +755,7 @@ impl Service {
         let id = lease.id.clone();
         let title = title.filter(|t| !t.trim().is_empty()).or_else(|| tf.item["title"].as_str()).unwrap_or("Workspace").to_string();
         let tmp = self.tmp_dir();
-        let spec = LoadSpec { workspace_id: &id, title: &title, content_root: &root, collab: Default::default(), personal: vec![], cloned_from: None };
+        let spec = LoadSpec { carried: Some(&std::collections::BTreeSet::new()), workspace_id: &id, title: &title, content_root: &root, collab: Default::default(), personal: vec![], cloned_from: None };
         let mut ws = match load_workspace(&tmp, spec, caller, caller.owner_principal(), self.objects.clone(), self.clock.clone()) {
             Ok(ws) => ws,
             Err(e) => {

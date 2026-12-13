@@ -11,6 +11,9 @@ Use `table add|set|rm|field-add|option-add`, `text append|replace|rm`, `mv`, `re
 
 A write is a Commit: `doc.commit {protocol_version:"1.3",workspace_id,epoch,idempotency_key,session_id,operations}`. Use the current epoch and one `aiws.commit` per atomic change. The client chunks requests over 8 MiB. Split only when exceeding 32 MiB or 50,000 operations per Commit. On timeout use `doc.get_submission {epoch,idempotency_key}` and reuse the same key for retry. Read `errors[].code`, `sub_code` and `conflicts[]` on rejection. Refresh revisions before retrying conflicts and refresh the epoch after restore.
 
+#### Travel footprints
+Use the footprint table and views described in `references/content.md` and `references/controls.md`. Leave the table empty in a template. An Agent may prepare a draft. The person named by the actor DID confirms it in their own authenticated session. Check the audience and media rules in `references/sharing.md` before sharing.
+
 #### Choose a procedure
 - Create a table, canvas, or composite instance, clone or pin Blocks, import files or place a calendar control: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_template_dev/references/content.md`.
 - Build, test, migrate and package custom controls, export a template, create a workspace from it or add its canvases to an existing workspace: `$OPENDAN_AGENT_ROOT/cmd_skills/aiworkspace_template_dev/references/controls.md`.

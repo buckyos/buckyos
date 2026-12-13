@@ -308,6 +308,14 @@ impl ReadCtx for SqlCtx<'_> {
         let rows = st.query_map([src_entity], ref_row).map_err(db_err)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
     }
+    fn verify_footprint_jwt(&self, actor: &str, id: &str, jwt: &str) -> WsResult<bool> {
+        let oid = ndn_lib::ObjId::new(id).map_err(|e| WsError::invalid_schema(e.to_string()))?;
+        let (key, _) = name_lib::DID::from_str(actor).ok().and_then(|d| d.get_auth_key())
+            .ok_or_else(|| WsError::invalid_schema("no trusted signing key for this footprint DID"))?;
+        ndn_lib::verify_footprint_jwt(&oid, jwt, actor, &key).map_err(|e| WsError::invalid_schema(e.to_string()))?;
+        Ok(true)
+    }
+
     fn asset(&self, object_id: &str) -> WsResult<Option<AssetInfo>> {
         let known = self
             .conn

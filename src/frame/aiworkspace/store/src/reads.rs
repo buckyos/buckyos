@@ -505,6 +505,25 @@ impl Workspace {
         Ok(page["rows"].as_array().cloned().unwrap_or_default())
     }
 
+    pub fn scan_table_values(&self, caller: &Caller, source_id: &str, mut visit: impl FnMut(Option<&str>, &str, Value) -> bool) -> WsResult<()> {
+        let access = self.require_ws_any(caller)?;
+        let now = self.now();
+        let ctx = self.ctx(&now);
+        let source = read::readable_entity(&ctx, &access, source_id)?;
+        if !source.alive() || source.type_id != TYPE_TABLE || types::is_url_table(&source) {
+            return Err(WsError::invalid_op(format!("{source_id} is not a local table")));
+        }
+        if types::data_pending(&source) {
+            return Err(WsError::sub(Code::InvalidOperation, "DATA_PENDING", "table data pending"));
+        }
+        let fields: std::collections::BTreeSet<_> = aiworkspace_core::filter::live_fields(&ctx, source_id)?.into_iter().map(|f| f.field_id).collect();
+        ctx.scan_records(source_id, &mut |r| {
+            if !r.alive() { return Ok(true); }
+            let values = r.values.iter().filter(|(k, _)| fields.contains(*k)).map(|(k,v)| (k.clone(), v.clone())).collect();
+            Ok(visit(source.schema_id.as_deref(), &r.record_id, Value::Object(values)))
+        })
+    }
+
     /// `doc.source_query`: the rows of a URL table (`data_mode: url_query`), queried at its remote source with the
     /// table query parameters (`filter`, `sorts`, `fields`, `limit`, `cursor`, `consistency`, `source_revision`).
     pub fn source_query(&self, caller: &Caller, params: &Value, sources: &SourceRegistry) -> WsResult<Value> {
@@ -566,7 +585,8 @@ impl Workspace {
         let access = self.require_ws_any(caller)?;
         let now = self.now();
         let ctx = self.ctx(&now);
-        let mut st = self.doc.prepare_cached("SELECT src_entity_id, kind FROM refs WHERE dst_object_id = ?1 AND kind IN ('asset', 'log')").map_err(db_err)?;
+        let mut st = self.doc.prepare_cached("SELECT src_entity_id, kind FROM refs WHERE dst_object_id = ?1 AND kind IN ('asset', 'log')
+            AND (src_selector NOT GLOB 'footprint/*' OR EXISTS(SELECT 1 FROM assets WHERE object_id=?1 AND bucket_version IS NOT NULL))").map_err(db_err)?;
         let ids: Vec<(String, String)> = st.query_map([object_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
         for (id, kind) in ids {
             if let Some(e) = ctx.entity(&id)? {

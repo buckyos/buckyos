@@ -412,3 +412,40 @@ fn viewport_offline_roundtrip_preserves_the_full_edge() {
     assert_eq!(rep.confirmed.edges["bar"].placement.as_ref(), Some(&r["placement"]));
     assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
 }
+
+#[path = "common/footprint.rs"]
+mod footprints;
+
+#[test]
+fn offline_footprints_preserve_the_body_its_author_and_opaque_extension_keys() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    let who = footprints::author();
+    ok(&mut ws, &who, json!([footprints::create()]));
+    let mut rep = bootstrap(&mut ws, &who, 173);
+    let mut left = footprints::put("leave", 900000);
+    left["object"]["x_fields"] = json!({"expect":{"rev":999999}});
+    let saved = rep.submit_local(&local(&rep, "visit/1", json!([left])));
+    assert_eq!(saved["status"], "saved_locally", "{saved}");
+    let r = ok(&mut ws, &who, json!([footprints::put("arrive", 0)]));
+    catch_up(&ws, &who, &mut rep);
+    let request = rep.next_to_send().unwrap().unwrap();
+    assert_eq!(request["operations"][0], left);
+    let accepted = ws.commit(&request, &who, &CommitOpts::default());
+    assert_eq!(accepted["status"], "accepted", "{accepted}");
+    rep.mark("visit/1", "unknown", None).unwrap();
+    catch_up(&ws, &who, &mut rep);
+    assert!(rep.pending.is_empty());
+    let rid = accepted["footprints"][0]["record_id"].as_str().unwrap();
+    let row = &rep.confirmed.records[&("foot".into(), rid.into())];
+    assert_eq!(row.meta["footprint_id"], left["object"]);
+    assert_eq!(row.values["added_by"], "alice");
+    assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
+    let epoch = ws.epoch.clone();
+    let removed = ws.undo(&who, &json!({"epoch":epoch,"commit_id":r["commit_id"],"idempotency_key":"undo/arrive"}));
+    assert_eq!(removed["status"], "accepted", "{removed}");
+    catch_up(&ws, &who, &mut rep);
+    assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
+}

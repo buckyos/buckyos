@@ -323,3 +323,29 @@
 .aiws-cell-image img { max-width: 100%; max-height: 100%; height: 1.7em; object-fit: contain; }
 .aiws-canvas .aiws-frame-block[data-view='table'] [data-table-interactive] .aiws-table-scroll { touch-action: none; }
 .aiws-canvas:is([data-tool='hand'], [data-tool='place'], [data-tool='connector']) .aiws-frame-block[data-view='table'] { pointer-events: none; }
+
+.aiws-foot { display: grid; grid-auto-rows: max-content; gap: 4px 12px; min-width: 0; font-size: 13px; line-height: 20px; }
+.aiws-foot > :is(strong, span, time) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-foot strong { font-size: 15px; }
+.aiws-foot time { color: var(--cp-muted); font-variant-numeric: tabular-nums; }
+.aiws-foot[data-style="footprint.passport"] { grid-template-columns: 76px minmax(0, 1fr); }
+.aiws-foot[data-style="footprint.timeline"] { border-inline-start: 3px solid var(--cp-accent); padding-inline-start: 12px; }
+.aiws-foot-stamp { grid-row: 1 / 5; width: 76px; height: 76px; border-radius: 12px; background: var(--cp-surface-2); display: grid; place-items: center; color: var(--cp-muted); }
+.aiws-foot-files { display: flex; align-items: center; gap: 6px; overflow-x: auto; grid-column: 1 / -1; }
+.aiws-foot-media { position: relative; display: grid; place-items: center; height: 42px; width: 42px; flex: none; border-radius: 6px; overflow: hidden; background: var(--cp-surface-2); }
+.aiws-foot-stamp .aiws-foot-media { width: 100%; height: 100%; }
+.aiws-foot-media img { width: 100%; height: 100%; object-fit: cover; }
+.aiws-foot-stamp img { object-fit: contain; }
+.aiws-foot-media > button { position: absolute; inset: 0; cursor: pointer; display: grid; place-items: center; }
+.aiws-foot-media button > * { grid-area: 1 / 1; }
+.aiws-foot-media button svg { z-index: 1; border-radius: 50%; color: white; padding: 4px; background: #111a; }
+.aiws-foot-media dialog { margin: auto; border: none; padding: 12px; border-radius: 12px; background: var(--cp-surface); }
+.aiws-foot-media video { max-width: 80vw; max-height: 70vh; display: block; }
+.aiws-foot-form fieldset { min-width: 0; border: 0; margin: 0; padding: 0; display: grid; gap: 10px; }
+.aiws-foot-form label { display: grid; gap: 3px; font-size: 12px; color: var(--cp-muted); }
+.aiws-foot-form :is(input:not([type="checkbox"]), select, textarea) { padding: 7px; font-size: 14px; width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--cp-border); border-radius: 6px; background: var(--cp-surface); color: var(--cp-text); }
+.aiws-foot-form .aiws-foot-person { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 4px; }
+.aiws-foot-form > p { font-size: 13px; line-height: 1.5; color: var(--cp-muted); }
+.aiws-foot-form button { min-height: 32px; }
+.aiws-foot-form [data-testid="footprint-save"] { background: var(--cp-accent); color: white; justify-content: center; }
+.aiws-linked-footprints { margin: 8px; max-height: 200px; overflow: auto; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }

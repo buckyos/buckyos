@@ -100,6 +100,13 @@ pub fn closure(store: &ObjectStore, content_root: &str, assets: bool) -> WsResul
         for f in [content["content"]["records"]["file"].as_str(), content["content"]["doc"]["file"].as_str()].into_iter().flatten() {
             add_file(f, &mut objects, &mut chunks)?;
         }
+        for id in store.footprint_members(&content)? {
+            if id.starts_with("cyfoot:") && store.has_object(&id) {
+                objects.insert(id);
+            } else if !id.starts_with("cyfile:") || !assets || !add_file(&id, &mut objects, &mut chunks)? {
+                missing.push(id);
+            }
+        }
         if let Some(payload) = content["content"].as_object() {
             for a in aiworkspace_core::types::asset_object_ids(e["type_id"].as_str().unwrap_or(""), payload) {
                 if !assets || !add_file(a, &mut objects, &mut chunks)? {
@@ -108,6 +115,8 @@ pub fn closure(store: &ObjectStore, content_root: &str, assets: bool) -> WsResul
             }
         }
     }
+    missing.sort();
+    missing.dedup();
     Ok((objects, chunks, missing))
 }
 
@@ -570,6 +579,7 @@ impl Workspace {
 // ---------------------------------------------------------------------------
 
 pub struct OpenedPackage {
+    pub carried: BTreeSet<ObjId>,
     pub manifest: Value,
     pub collab: BTreeMap<String, Vec<u8>>,
     pub personal: Vec<Value>,
@@ -584,6 +594,7 @@ pub fn open_package(path: &Path, store: &ObjectStore) -> WsResult<OpenedPackage>
     if zip.len() > MAX_PACKAGE_ENTRIES {
         return Err(WsError::limit("package has too many entries"));
     }
+    let mut carried = BTreeSet::new();
     let (mut manifest, mut collab, mut personal, mut total) = (None, BTreeMap::new(), Vec::new(), 0u64);
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| WsError::invalid_schema(format!("package entry: {e}")))?;
@@ -610,10 +621,12 @@ pub fn open_package(path: &Path, store: &ObjectStore) -> WsResult<OpenedPackage>
                 let id = obj_id_from_filename(f).ok_or_else(|| WsError::invalid_schema(format!("bad object file name {f}")))?;
                 let text = std::str::from_utf8(&data).map_err(|_| WsError::invalid_schema("object is not UTF-8"))?;
                 store.put_verified(&id, text)?;
+                carried.insert(id);
             }
             Some(("chunks", f)) => {
                 let id = obj_id_from_filename(f).ok_or_else(|| WsError::invalid_schema(format!("bad chunk file name {f}")))?;
                 store.put_chunk_verified(&id, &data)?;
+                carried.insert(id);
             }
             Some(("collab", f)) => {
                 if let Some(id) = f.strip_suffix(".loro").filter(|id| aiworkspace_core::id::is_valid_id(id)) {
@@ -635,10 +648,11 @@ pub fn open_package(path: &Path, store: &ObjectStore) -> WsResult<OpenedPackage>
     if !manifest["format_version"].as_str().is_some_and(aiworkspace_core::model::format_supported) {
         return Err(WsError::new(Code::UnsupportedVersion, format!("package format_version {} is not supported", manifest["format_version"])));
     }
-    Ok(OpenedPackage { manifest, collab, personal })
+    Ok(OpenedPackage { manifest, collab, personal, carried })
 }
 
 pub struct LoadSpec<'a> {
+    pub carried: Option<&'a BTreeSet<ObjId>>,
     pub workspace_id: &'a str,
     pub title: &'a str,
     pub content_root: &'a str,
@@ -667,6 +681,21 @@ pub fn load_workspace(
     }
     let collab = &spec.collab;
     let plan = load_ops(objects.as_ref(), spec.content_root, &|id| collab.get(id).cloned())?;
+    if let Some(carried) = spec.carried {
+        for op in plan.ops.iter().filter(|op| op["op"] == "table.import_footprint") {
+            let id = op["footprint_id"].as_str().unwrap_or_default();
+            if !carried.contains(id) {
+                return Err(WsError::invalid_schema("the package must include each footprint object"));
+            }
+            let body = &op["object"];
+            for file in body["stamp"].as_str().into_iter().chain(body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
+                if objects.availability(file) == crate::objects::Availability::Available
+                    && (!carried.contains(file) || !carried.contains(&objects.file_chunk(file)?)) {
+                    return Err(WsError::denied("the package cannot grant access to local footprint media"));
+                }
+            }
+        }
+    }
     // assets the package brought along are available for the import commit: bound for the new Workspace now
     ws.stage_loaded(caller, &plan.asset_objects)?;
     let commit = |ws: &mut Workspace, key: &str, ops: Vec<Value>| -> WsResult<()> {

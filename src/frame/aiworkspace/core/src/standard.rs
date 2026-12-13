@@ -16,6 +16,20 @@ pub const PLACE_SCHEMA: &str = "buckyos.place@1";
 
 type Fields = &'static [(&'static str, FieldType)];
 
+pub const FOOTPRINT_SCHEMA: &str = "buckyos.footprint@1";
+pub const FOOTPRINT_FIELDS: Fields = &[
+    ("footprint_id", FieldType::Text), ("added_by", FieldType::Text), ("actor", FieldType::Text),
+    ("attribution", FieldType::Select), ("visit_id", FieldType::Text), ("kind", FieldType::Select),
+    ("occurred_at", FieldType::Datetime), ("tz", FieldType::Text), ("title", FieldType::Text),
+    ("place_name", FieldType::Text), ("with_names", FieldType::Text), ("note", FieldType::Text),
+    ("stamp", FieldType::Text), ("attachments", FieldType::Json),
+];
+const FOOTPRINT_OPTIONAL: Fields = &[("place", FieldType::ObjectRef), ("item", FieldType::ObjectRef)];
+
+pub fn footprint_column(id: &str) -> bool {
+    FOOTPRINT_FIELDS.iter().any(|(f, _)| *f == id)
+}
+
 const TODO_FIELDS: Fields = &[
     ("title", FieldType::Text),
     ("status", FieldType::Select),
@@ -54,7 +68,7 @@ const PLACE_FIELDS: Fields = &[
 
 /// A business schema the kernel knows the standard table of (a host can create one).
 pub fn is_standard_schema(id: &str) -> bool {
-    matches!(id, TODO_SCHEMA | CALENDAR_SCHEMA | PLACE_SCHEMA)
+    matches!(id, TODO_SCHEMA | CALENDAR_SCHEMA | PLACE_SCHEMA | FOOTPRINT_SCHEMA)
 }
 
 /// The field ids of a built-in schema.
@@ -63,6 +77,7 @@ pub fn schema_field_ids(id: &str) -> Vec<String> {
         TODO_SCHEMA => TODO_FIELDS,
         CALENDAR_SCHEMA => CALENDAR_FIELDS,
         PLACE_SCHEMA => PLACE_FIELDS,
+        FOOTPRINT_SCHEMA => FOOTPRINT_FIELDS,
         _ => &[],
     }
     .iter()
@@ -83,6 +98,7 @@ fn schema_fields(schema: Option<&str>) -> Option<Fields> {
         Some(TODO_SCHEMA) => Some(TODO_FIELDS),
         Some(CALENDAR_SCHEMA) => Some(CALENDAR_FIELDS),
         Some(PLACE_SCHEMA) => Some(PLACE_FIELDS),
+        Some(FOOTPRINT_SCHEMA) => Some(FOOTPRINT_FIELDS),
         _ => None,
     }
 }
@@ -90,6 +106,7 @@ fn schema_fields(schema: Option<&str>) -> Option<Fields> {
 fn optional_fields(schema: Option<&str>) -> Fields {
     match schema {
         Some(TODO_SCHEMA) => TODO_OPTIONAL,
+        Some(FOOTPRINT_SCHEMA) => FOOTPRINT_OPTIONAL,
         _ => &[],
     }
 }
@@ -111,6 +128,9 @@ fn check_optional(table: &EntityRow, def: &FieldDef) -> WsResult<()> {
     let schema = schema.unwrap_or_default();
     if def.ty != *ty {
         return Err(bad(format!("{schema}: field {id} must be {}, not {}", ty.as_str(), def.ty.as_str())));
+    }
+    if schema == FOOTPRINT_SCHEMA && (def.ref_purpose != Some(crate::value::ReferencePurpose::Record) || def.ref_table.is_none()) {
+        return Err(bad("footprint place/item must reference a table record"));
     }
     if *id == "parent" && !crate::tree::is_parent_field(def, &table.entity_id) {
         return Err(bad(format!("{schema}: field parent must be a record reference into the table itself (ref_purpose record, ref_table {})", table.entity_id)));
@@ -208,6 +228,24 @@ pub fn check_table(p: &Planner, before: Option<&EntityRow>, e: &EntityRow, chang
         }
         for f in fields.iter().filter(|f| f.alive()) {
             check_optional(e, &f.def)?;
+            if schema == FOOTPRINT_SCHEMA {
+                let d = &f.def;
+                if d.field_id == "added_by" && (!d.submitter || d.once != Some(false) || d.unique) {
+                    return Err(bad("added_by requires submitter: true, once: false"));
+                }
+                if footprint_column(&d.field_id) && d.default.is_some() {
+                    return Err(bad("footprint projections have no defaults"));
+                }
+                let options: &[&str] = match d.field_id.as_str() {
+                    "kind" => &["arrive", "leave", "checkin"],
+                    "attribution" => &["self", "signed", "unverified"],
+                    _ => continue,
+                };
+                let got = d.options.as_deref().unwrap_or_default();
+                if got.len() != options.len() || got.iter().any(|o| !options.contains(&o.option_id.as_str())) {
+                    return Err(bad("invalid footprint options"));
+                }
+            }
         }
     }
     if changed.is_none_or(|c| c.iter().any(|k| k == "title_field_id")) && e.payload.get("title_field_id").and_then(Value::as_str) != Some("title") {
@@ -278,7 +316,7 @@ pub fn check_base_dates(p: &Planner) -> Result<(), (WsError, usize)> {
 /// Note a record of a standard table that an operation inserted, changed or restored; [`check_records`] judges it once
 /// the whole Commit is planned.
 pub fn touch_record(p: &mut Planner, src: &EntityRow, record_id: &str) {
-    if p.env.schema_checks && standard_fields(src).is_some() {
+    if src.schema_id.as_deref() == Some(FOOTPRINT_SCHEMA) || (p.env.schema_checks && standard_fields(src).is_some()) {
         p.standard_records.insert((src.entity_id.clone(), record_id.to_string()), p.op_index);
     }
 }
@@ -292,6 +330,10 @@ pub fn check_records(p: &Planner) -> Result<(), (WsError, usize)> {
         let Some(src) = p.ov.entity(sid).map_err(at)?.filter(|e| e.alive()) else { continue };
         let Some(standard) = standard_fields(&src) else { continue };
         let Some(rec) = p.ov.record(sid, rid).map_err(at)?.filter(|r| r.alive()) else { continue };
+        if src.schema_id.as_deref() == Some(FOOTPRINT_SCHEMA) {
+            crate::plan_table::check_footprint(p, &rec).map_err(at)?;
+            continue;
+        }
         let fields = p.ov.fields(sid).map_err(at)?.into_iter().filter(|f| f.alive()).map(|f| (f.field_id, f.def.ty)).collect();
         let r = Rec { values: &rec.values, fields, standard };
         let verdict = match src.schema_id.as_deref() {

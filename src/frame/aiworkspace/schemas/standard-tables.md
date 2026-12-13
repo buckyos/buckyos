@@ -1,6 +1,6 @@
-# Standard business tables: `buckyos.todo@1`, `buckyos.calendar@1`, `buckyos.place@1`
+# Standard business tables
 
-The official to-do, calendar and map controls (`notepads/aiworkspace-control-mechanism-todo.md` G8–G10,
+The official to-do, calendar, map and footprint views (`notepads/aiworkspace-control-mechanism-todo.md` G8–G10,
 `notepads/site-group-trip-story-todo.md` T18–T20) read and write ordinary TableSources marked with a `schema_id`. The core
 checks the business rules below at admission only (schema class, like the other built-in business rules: replay and
 import never run them). The same definitions live in buckyos-websdk `src/aiws_schedule.ts` (`todoFields`,
@@ -133,3 +133,23 @@ its title.
 
 Other records refer to a place minimally, by `ext.place` = `{ entity_id: <place table>, record_id: <place> }`: a
 calendar event (checked as above) or a booking in a table of its own.
+
+## `buckyos.footprint@1`
+
+The WebSDK exports `footprintFields(locale, { place, item })` and `standardTableOp("footprint", args)`. Keep every projection column even when its value is optional. Set the title field to `title`.
+
+| Field | Type | Source |
+| --- | --- | --- |
+| `actor`, `visit_id`, `footprint_id` | text | DID, 32 lowercase hex digits, verified cyfoot ID |
+| `added_by` | text | Caller principal, `submitter: true`, `once: false`. Other submitter fields default to one entry. |
+| `attribution` | select | `self`, `signed`, `unverified`. The receiver assigns it. |
+| `kind` | select | `arrive`, `leave`, `checkin` |
+| `occurred_at` | datetime | Absolute UTC instant with millisecond precision |
+| `place_name`, `title` | text | Name or address, original title or place name |
+| `tz`, `with_names`, `note`, `stamp` | text, optional values | Time zone, ordered companion names joined with 、, note, image ID |
+| `attachments` | json, optional value | Ordered array of file IDs |
+| `place`, `item` | optional object_ref columns | Local record references to place and calendar tables |
+
+Use `table.put_footprint` with `source_id`, the full `object`, and `expect` set to `absent` or the previous cyfoot ID. Omit local links to preserve them or pass null to remove them. Only the author can correct the object. Custom fields survive corrections. Ordinary cell operations can edit local links and custom fields. An administrator may remove a row. `table.import_footprint` takes the claimed `footprint_id` in place of `expect`. An optional `jwt` must verify with the actor’s trusted Ed25519 key. The store resolves self-contained `did:dev` keys and checks the claims against the same ID. Omit the token to import from a DID whose key is unavailable. Imported unsigned objects are read-only, attributed to their original DID with the importer as submitter, and excluded from inference and statistics.
+
+The record key is the hex SHA-256 of the JCS array `["cyfoot",actor,visit_id,kind]`. Commit validation compares both endpoints in the final state. They must agree on the complete place snapshot and any two local place links. Departure may equal or follow arrival. Either endpoint may stand alone. A check-in occupies the visit alone. Time zones and itinerary schedule changes never shift an instant. The source schema and visible fields determine card eligibility. Use `config.layout = "cards"` with `item_style` set to `footprint.passport` or `footprint.timeline`.

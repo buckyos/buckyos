@@ -205,6 +205,28 @@
    "note": "Replace the whole member map (a switch to another DirObject); `expect` is the directory's content_rev."
   },
   {
+   "op": "table.put_footprint",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "One immutable cyfoot version and its projection. Import with a verifiable JWT or keep the claims unverified.",
+   "params": "commit-request.schema.json#/$defs/table_put_footprint"
+  },
+  {
+   "op": "table.import_footprint",
+   "class": "append",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "One immutable cyfoot version and its projection. Import with a verifiable JWT or keep the claims unverified.",
+   "params": "commit-request.schema.json#/$defs/table_import_footprint"
+  },
+  {
    "op": "table.insert_records",
    "class": "append",
    "undo": "compensable",

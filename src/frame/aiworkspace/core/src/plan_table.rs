@@ -13,8 +13,18 @@ use crate::value::{self, FieldDef, FieldType, OptionDef};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "footprint.rs"]
+mod footprint;
+pub use footprint::{check_footprint, footprint_refs};
+
 pub fn dispatch(p: &mut Planner, name: &str, op: &Value) -> OpResult {
+    if let (Some(sid), Some(fid)) = (op["source_id"].as_str(), op["field_id"].as_str()) {
+        if crate::standard::footprint_column(fid) && p.ov.entity(sid)?.and_then(|s| s.schema_id).as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+            return Err(WsError::invalid_schema("footprint projection fields are fixed"));
+        }
+    }
     match name {
+        "table.put_footprint" | "table.import_footprint" => footprint::put(p, op, name == "table.import_footprint"),
         "table.insert_records" => insert_records(p, op),
         "table.delete_records" => delete_records(p, op),
         "table.restore_records" => restore_records(p, op),
@@ -155,7 +165,7 @@ fn note_record_ref(p: &mut Planner, sid: &str, rid: &str, def: &FieldDef, v: &Va
 
 /// `unique` is enforced at the authoritative commit boundary, over live records.
 fn check_unique(p: &Planner, source_id: &str, def: &FieldDef) -> WsResult<()> {
-    if !def.unique && !def.submitter {
+    if !def.unique && !(def.submitter && def.once != Some(false)) {
         return Ok(());
     }
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
@@ -192,7 +202,7 @@ fn submitter_field(p: &Planner, sid: &str) -> WsResult<Option<String>> {
 
 /// The service fills and guards the submitter; undo, import and replay keep what was recorded.
 fn service_fills(p: &Planner) -> bool {
-    !(p.env.internal || p.env.import)
+    !(p.env.internal || p.env.import || p.env.replay)
 }
 
 const SUBMITTER_FILLED: &str = "the submitter is filled by the service";
@@ -311,6 +321,9 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["source_id", "field_type_revs", "records", "derived"])?;
     let src = source(p, op, true)?;
     let sid = src.entity_id.clone();
+    if src.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+        return Err(WsError::invalid_op("use table.put_footprint"));
+    }
     let append_only = !p.can(&sid, Cap::Update)?;
     if append_only {
         p.require(&sid, Cap::Append)?;
@@ -368,7 +381,7 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
         }
         if let Some(sf) = &sub {
             // one record per submitter (G20): the caller edits the one it has
-            if let Some(existing) = submitted_by(p, &sid, sf, &p.env.principal)? {
+            if let Some(existing) = (fields[sf].def.once != Some(false)).then(|| submitted_by(p, &sid, sf, &p.env.principal)).transpose()?.flatten() {
                 return Err(WsError::sub(Code::InvalidOperation, "SUBMITTER_EXISTS", format!("{} already submitted record {existing}", p.env.principal))
                     .with_data(json!({ "record_id": existing }))
                     .at(format!("/records/{i}")));
@@ -465,6 +478,13 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
     for (i, item) in items.iter().enumerate() {
         let rid = get_str(item, "record_id")?;
         let fid = get_str(item, "field_id")?;
+        if src.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+            if crate::standard::footprint_column(fid) { return Err(WsError::invalid_op("use table.put_footprint")); }
+            if !p.env.replay { check_own(p, &sid, "added_by", rid)?; }
+            if live_record(p, &sid, rid)?.values.get("attribution") == Some(&json!("unverified")) {
+                return Err(WsError::denied("unverified footprints are read-only"));
+            }
+        }
         if sub.as_deref() == Some(fid) && service_fills(p) {
             return Err(WsError::invalid_op(SUBMITTER_FILLED).at(format!("/values/{i}")));
         }
@@ -570,6 +590,9 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
 
 fn record_refs(p: &Planner, rec: &RecordRow) -> WsResult<Vec<RefEdge>> {
     let mut out = Vec::new();
+    if p.ov.entity(&rec.source_id)?.and_then(|e| e.schema_id).as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+        out.extend(footprint_refs(rec));
+    }
     for f in p.ov.fields(&rec.source_id)? {
         if f.alive() && f.def.ty == FieldType::ObjectRef {
             if let Some(v) = rec.values.get(&f.field_id).filter(|v| v.is_object()) {
@@ -682,6 +705,13 @@ fn restore_records(p: &mut Planner, op: &Value) -> OpResult {
                 }
             }
         }
+        if !p.env.import && !p.env.replay && src.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+            for edge in footprint_refs(&rec) {
+                if p.ov.asset(&edge.dst_object_id)?.is_none() {
+                    return Err(WsError::new(Code::ResourceReclaimed, "footprint object or media unavailable"));
+                }
+            }
+        }
         rec.deleted_seq = None;
         rec.rev = seq;
         if let Some(body) = rec.body_entity_id.clone() {
@@ -723,6 +753,9 @@ fn restore_records(p: &mut Planner, op: &Value) -> OpResult {
 
 fn set_body(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["source_id", "record_id", "body_ref", "expect"])?;
+    if p.ov.entity(get_str(op, "source_id")?)?.and_then(|e| e.schema_id).as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+        return Err(WsError::invalid_op("footprint records use a named object"));
+    }
     let src = source(p, op, true)?;
     let sid = src.entity_id.clone();
     p.require(&sid, Cap::Update)?;

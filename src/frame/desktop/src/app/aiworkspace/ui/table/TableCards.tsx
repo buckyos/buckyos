@@ -4,8 +4,11 @@
  * (树形表格 TODO H4) are one under the other, each indented by its level behind a fold arrow; on a phone the whole
  * tree moves left for the deepest card on screen, and a long press opens the row's menu. */
 
+import { footprintDurations } from 'buckyos'
+import type { ItemStyle } from './appearance'
+import { styledItem } from './TableItem'
 import { RecordNotes } from '../notes/Targets'
-import { useEffect, useState, type CSSProperties, type RefObject } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronRight } from 'lucide-react'
 import type { FieldDef, QueryRow } from '../../api/types'
@@ -28,6 +31,7 @@ const LINE_HEIGHT = 24
 const PADDING = 22
 
 export interface TableCardsProps {
+  itemStyle?: ItemStyle
   sourceId: string
   tableId: string
   fields: FieldDef[]
@@ -54,7 +58,9 @@ export function TableCards(props: TableCardsProps) {
   const { t } = useAiwsText()
   const { tableId, columns, titleField, rows, pager, scrollRef } = props
   const lines = columns.filter((column) => column.field.field_id !== titleField?.field_id).slice(0, 3)
-  const cardHeight = PADDING + TITLE_HEIGHT + lines.length * LINE_HEIGHT
+  const computeDurations = rows.done && props.itemStyle?.id === 'footprint.timeline' && columns.some(c => c.field.field_id === 'visit_id')
+  const durations = useMemo(() => computeDurations ? footprintDurations(rows.rows) : null, [rows.rows, computeDurations])
+  const cardHeight = props.itemStyle?.height ?? PADDING + TITLE_HEIGHT + lines.length * LINE_HEIGHT
   const [width, setWidth] = useState(0)
   useEffect(() => {
     const el = scrollRef.current
@@ -64,7 +70,7 @@ export function TableCards(props: TableCardsProps) {
     return () => observer.disconnect()
   }, [scrollRef])
   const tree = props.tree ?? null
-  const lanes = tree ? 1 : Math.max(1, Math.floor(width / (CARD_MIN_WIDTH + GAP)))
+  const lanes = tree || props.itemStyle?.width === 0 ? 1 : Math.max(1, Math.floor(width / ((props.itemStyle?.width ?? CARD_MIN_WIDTH) + GAP)))
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design; nothing here is memoised on them.
   const virtualizer = useVirtualizer({ count: rows.total, getScrollElement: () => scrollRef.current, estimateSize: () => cardHeight + GAP, overscan: 6, lanes, paddingStart: GAP, paddingEnd: GAP })
   const items = virtualizer.getVirtualItems()
@@ -87,7 +93,7 @@ export function TableCards(props: TableCardsProps) {
             ? { transform: `translateY(${item.start}px)`, height: cardHeight, left: GAP, right: GAP }
             : { transform: `translateY(${item.start}px)`, height: cardHeight, left: GAP + item.lane * (laneWidth + GAP), width: laneWidth }
           return row
-            ? <Card key={item.key} {...props} row={row} lines={lines} style={style} shift={tree ? treeShift : null} />
+            ? <Card key={item.key} {...props} duration={durations?.get(row.record_id)} row={row} lines={lines} style={style} shift={tree ? treeShift : null} />
             : <div key={item.key} className="aiws-table-card is-loading" style={style} aria-hidden="true">…</div>
         })}
       </div>
@@ -95,8 +101,10 @@ export function TableCards(props: TableCardsProps) {
   )
 }
 
-function Card({ sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
-  const { t } = useAiwsText()
+function Card({ itemStyle, columns, duration, sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { duration?: number; row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
+  const text = useAiwsText()
+  const { t } = text
+  const custom = itemStyle && styledItem(itemStyle, row, columns, duration, text)
   const selected = Boolean(selection?.has(row.record_id))
   const place = tree ? row.tree : undefined
   const [card, bindCard] = useState<HTMLDivElement | null>(null)
@@ -112,6 +120,7 @@ function Card({ sourceId, row, lines, style, fields, titleField, selection, onTo
       data-tree-depth={place ? place.depth : undefined} aria-level={place ? place.depth + 1 : undefined}>
       <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-testid="aiws-table-card" data-record-id={row.record_id}
         data-context={place?.context ? 'true' : undefined} aria-pressed={selection ? selected : undefined} {...press}>
+        {custom ? <>{selection && <span className="aiws-table-card-check" data-checked={selected} />}{custom}</> : <>
         <span className="aiws-table-card-title">
           {place && (place.has_children ? (
             <button type="button" className="aiws-tree-fold" aria-expanded={!folded} data-testid={`aiws-tree-fold-${row.record_id}`}
@@ -133,6 +142,7 @@ function Card({ sourceId, row, lines, style, fields, titleField, selection, onTo
             </span>
           )
         })}
+        </>}
         {annotatedRecords.has(row.record_id) && <RecordNotes table={sourceId} record={row.record_id} mode="card" />}
       </div>
     </div>

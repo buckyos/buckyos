@@ -118,6 +118,9 @@ fn env(seq: u64, principal: &str, origin: &str, run_id: Option<String>, now: &st
 fn map_expects(v: &mut Value, f: &mut dyn FnMut(&mut Value) -> WsResult<()>) -> WsResult<()> {
     match v {
         Value::Object(o) => {
+            if matches!(o.get("op").and_then(Value::as_str), Some("table.put_footprint" | "table.import_footprint")) {
+                return Ok(());
+            }
             for (k, child) in o.iter_mut() {
                 if k == "expect" && child.is_object() {
                     f(child)?;

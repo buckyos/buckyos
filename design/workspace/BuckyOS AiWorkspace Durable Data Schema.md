@@ -94,6 +94,15 @@ local_meta.show_clones：正在运行的演示克隆 id（JSON 数组，按文�
 - 演示克隆复制 `doc.sqlite` / `local.sqlite`，引用源的绑定；删除克隆时只解绑克隆自己建立、源不持有的 key。
 - 卸载 / 删用户：`app_data` 与 `temp` 桶按 data_policy 删除（P0-5）。
 
+### 足迹正文与记录的生命周期
+
+`ws.get_info.footprint_version = 1` 表示支持足迹操作。沿用既有 Commit、字段定义、记录、对象引用和资源账本，SQLite 结构版本仍为 5。提交者字段的可选 `once` 缺省为真。普通表和旧照片关联表保持原有语义。
+
+- `table_records` 以表 ID 和身份键摘要定位一条事件。`meta.footprint_id` 保存相应正文，供离线回放、详情、校正和撤销使用。单元格只存版本 ID。服务校验完整对象与账号 DID，按最终状态检查配对。操作携带原文，复制端按已确认作者回放。
+- `refs` 的 `footprint/<record_id>` 以 `asset` 边指向正文和去重后的子文件。`assets` 保存对象大小、绑定和引用结束序号。正文在所有者的 `objects` 桶绑定 `<ws>/footprint/<cyfoot-id>` 的保留目录，媒体沿用 `assets` 桶。绑定前先在 `local_meta` 写 `pending_footprint/<cyfoot-id>`，正文写入有短租约。提交结束和重新打开工作区时核对账本，只撤销未提交的新绑定。撤回先断开活跃引用，历史到期后释放，快照和版本独立保留成员。
+- 可移植记录不携带接收端的 `added_by`、`attribution` 和正文缓存。对象及子文件沿内容根导出，缺件列在 `missing`。导入重新验算 ID 和投影，保留署名。签名凭证存入 `meta.attribution.jwt`，接收端用署名 `did:dev` 中的 Ed25519 公钥重新验签并核对正文 ID。验签失败时拒绝导入，无凭证的外部记录标为未核验。公开模板清空足迹记录。
+- Desktop 草稿放在浏览器 IndexedDB，键包含账号、工作区、epoch、表和编辑目标。未完成的表单和待上传文件保留到确认提交或主动放弃。离线提交进入既有同步队列。
+
 ## 6. Compatibility
 
 开发阶段不兼容旧数据：`storage_schema_version` 4 的文件夹被拒（`UNSUPPORTED_VERSION`），旧 `objects/`、`staging/` 目录不再读也不再创建；DV 用 `uv run src/start.py --all` 全新安装。

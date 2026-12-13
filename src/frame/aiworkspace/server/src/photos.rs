@@ -6,10 +6,37 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+type Footprints = HashMap<(String, String), [HashSet<String>; 2]>;
+
+fn index_footprint(index: &mut Footprints, v: &Value, standard: bool) {
+    let Some(by) = v["added_by"].as_str() else { return };
+    let mut add = |file: &str| {
+        let candidates = index.entry((by.into(), file.into())).or_default();
+        for (set, k) in candidates.iter_mut().zip(["place", "item"]) {
+            if let Some(id) = record(&v[k]) { set.insert(id.to_string()); }
+        }
+    };
+    if standard {
+        if !matches!(v["attribution"].as_str(), Some("self" | "signed")) { return; }
+        for file in v["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            add(file);
+        }
+    } else if let Some(file) = v["object_id"].as_str() {
+        add(file);
+    }
+}
+
+#[cfg(test)]
+fn index_footprints(rows: Vec<Value>, standard: bool) -> Footprints {
+    let mut index = Footprints::new();
+    for row in rows { index_footprint(&mut index, &row["values"], standard); }
+    index
+}
+
 pub struct Context {
     pub places: Vec<Value>,
     pub items: Vec<Value>,
-    footprints: Vec<Value>,
+    footprints: Footprints,
     timezone: chrono_tz::Tz,
     base: Option<NaiveDate>,
     fallback: Value,
@@ -35,23 +62,39 @@ impl Context {
         let base = p.get("base_date").unwrap_or(&view.meta["base_date"]).clone();
         let (places, items, footprints, base) = blocking(move || {
             st.with_ws(&ws, |w| {
-                let rows = |id: Option<String>| {
-                    id.map(|id| w.table_rows(&caller, &id, 10000))
-                        .transpose()
-                        .map(Option::unwrap_or_default)
+                let rows = |id: Option<String>| -> WsResult<_> {
+                    let mut result = Vec::new();
+                    if let Some(id) = id {
+                        w.scan_table_values(&caller, &id, |_, rid, values| {
+                            result.push(json!({"record_id":rid,"values":values}));
+                            true
+                        })?;
+                    }
+                    Ok(result)
                 };
                 let base = if let (Some(table), Some(r), Some(f)) =
                     (base["entity_id"].as_str(), base["record_id"].as_str(), base["field_id"].as_str())
                 {
-                    w.table_rows(&caller, table, 10000)?
-                        .into_iter()
-                        .find(|row| row["record_id"] == r)
-                        .map(|row| row["values"][f].clone())
-                        .unwrap_or_default()
-                } else {
-                    base
-                };
-                Ok((rows(places)?, rows(items)?, rows(footprints)?, base))
+                    let mut found = Value::Null;
+                    w.scan_table_values(&caller, table, |_, rid, values| {
+                        if rid != r { return true; }
+                        found = values[f].clone();
+                        false
+                    })?;
+                    found
+                } else { base };
+                let mut visible = Footprints::new();
+                if let Some(id) = footprints {
+                    let result = w.scan_table_values(&caller, &id, |schema, _, values| {
+                        index_footprint(&mut visible, &values, schema == Some(aiworkspace_core::standard::FOOTPRINT_SCHEMA));
+                        true
+                    });
+                    if let Err(e) = result {
+                        if !matches!(e.code, Code::PermissionDenied | Code::NotFound) { return Err(e); }
+                        visible.clear();
+                    }
+                }
+                Ok((rows(places)?, rows(items)?, visible, base))
             })
         })
         .await?;
@@ -89,9 +132,9 @@ impl Context {
         if !link["geo"].is_null() {
             m["geo"] = link["geo"].clone();
         }
-        let footprint = self.footprints.iter().map(|r| &r["values"]).find(|v| {
-            v["added_by"].is_string() && v["added_by"] == m["added_by"] && v["object_id"].is_string() && v["object_id"] == m["object_id"]
-        });
+        let candidates = m["added_by"].as_str().zip(m["object_id"].as_str()).and_then(|(by,file)| self.footprints.get(&(by.into(),file.into())));
+        let links = |i:usize| candidates.map(|c| &c[i]).filter(|s| !s.is_empty());
+        let unique = |i| links(i).filter(|s| s.len()==1)?.iter().next().map(String::as_str);
         let gps = self
             .places
             .iter()
@@ -104,9 +147,7 @@ impl Context {
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| x.1);
         let place = record(&link["place"])
-            .or_else(|| record(&footprint?["place"]))
-            .or(gps)
-            .or_else(|| record(&self.fallback));
+            .or_else(|| if links(0).is_some() { unique(0) } else { gps.or_else(|| record(&self.fallback)) });
         if let Some(id) = place {
             m["place"] = json!(id);
             if let Some(row) = self.places.iter().find(|r| r["record_id"] == id) {
@@ -116,7 +157,8 @@ impl Context {
                 }
             }
         }
-        let item = record(&link["item"]).or_else(|| record(&footprint?["item"])).or_else(|| {
+        let item = record(&link["item"]).or_else(|| {
+            if links(1).is_some() { return unique(1); }
             let place = place?;
             let date = m["captured_date"].as_str()?;
             let mut matches = self.items.iter().filter(|r| {
@@ -301,6 +343,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn footprint_candidates_are_per_uploader_and_per_link() {
+        let rows = vec![
+            json!({"values":{"added_by":"a","attribution":"self","attachments":["x","y"],"stamp":"z","place":"p","item":"i"}}),
+            json!({"values":{"added_by":"a","attribution":"signed","attachments":["y"],"place":"q","item":"i"}}),
+            json!({"values":{"added_by":"a","attribution":"unverified","attachments":["x"],"place":"q"}}),
+        ];
+        let c = Context { places:vec![],items:vec![],footprints:index_footprints(rows,true),base:None,timezone:chrono_tz::UTC,fallback:json!("fallback") };
+        let mut y = json!({"added_by":"a","object_id":"y"});
+        c.enrich(&mut y);
+        assert!(y["place"].is_null());
+        assert_eq!(y["item"],"i");
+        y["link"] = json!({"place":"manual"});
+        c.enrich(&mut y);
+        assert_eq!(y["place"],"manual");
+        for (by,file,expected) in [("a","x","p"),("b","x","fallback"),("a","z","fallback")] {
+            let mut m = json!({"added_by":by,"object_id":file});
+            c.enrich(&mut m);
+            assert_eq!(m["place"],expected);
+        }
+        assert_eq!(index_footprints(vec![json!({"values":{"added_by":"a","object_id":"x","item":"i"}})],false).len(),1);
+    }
+
+    #[test]
     fn place_radius_and_unique_local_itinerary_respect_manual_links() {
         let mut context = Context {
             places: vec![
@@ -308,7 +373,7 @@ mod tests {
                 json!({"record_id":"b","values":{"lat":1.0,"lon":0.0}}),
             ],
             items: vec![json!({"record_id":"event","values":{"place":"a","date":"2026-12-24"}})],
-            footprints: vec![],
+            footprints: Footprints::new(),
             base: Some("2026-12-23".parse().unwrap()),
             timezone: chrono_tz::Asia::Tokyo,
             fallback: Value::Null,

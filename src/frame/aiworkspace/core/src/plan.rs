@@ -732,6 +732,8 @@ pub const OPERATION_TYPES: &[(&str, &[&str])] = &[
     ("dir.link", &["buckyos.dir"]),
     ("dir.remove_member", &["buckyos.dir"]),
     ("dir.replace", &["buckyos.dir"]),
+    ("table.put_footprint", &["buckyos.table-source"]),
+    ("table.import_footprint", &["buckyos.table-source"]),
     ("table.insert_records", &["buckyos.table-source"]),
     ("table.delete_records", &["buckyos.table-source"]),
     ("table.set_values", &["buckyos.table-source"]),
@@ -783,6 +785,8 @@ pub const OPERATIONS: &[(&str, &str, &str, &str)] = &[
     ("dir.link", "overwrite", "compensable", "append"),
     ("dir.remove_member", "overwrite", "compensable", "append"),
     ("dir.replace", "overwrite", "compensable", "update"),
+    ("table.put_footprint", "overwrite", "compensable", "append"),
+    ("table.import_footprint", "append", "compensable", "append"),
     ("table.insert_records", "append", "compensable", "append"),
     ("table.delete_records", "structural", "compensable", "delete"),
     ("table.set_values", "overwrite", "compensable", "update"),
@@ -1584,8 +1588,8 @@ pub fn plan_commit<'a>(
     if !p.conflicts.is_empty() {
         return Err(CommitFailure::Conflict(p.conflicts));
     }
+    crate::standard::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
     if env.schema_checks {
-        crate::standard::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
         crate::tree::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
         crate::standard::check_base_dates(&p).map_err(|(e, i)| reject(e, Some(i)))?;
     }

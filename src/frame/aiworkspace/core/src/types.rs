@@ -1310,7 +1310,7 @@ fn validate_asset(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
         check_source(s)?;
     }
     let object_id = e.payload.get("object_id").and_then(Value::as_str).ok_or_else(|| bad("asset needs object_id"))?.to_string();
-    if !crate::canonical::is_obj_id(&object_id) {
+    if object_id.starts_with("cyfoot:") || !crate::canonical::is_obj_id(&object_id) {
         return Err(bad("asset object_id must be a type:hex object id"));
     }
     let Some(info) = p.ov.asset(&object_id)? else {
@@ -1365,7 +1365,7 @@ fn root_cover(p: &mut Planner, e: &mut EntityRow, before: Option<&EntityRow>) ->
         return Ok(());
     }
     let o = c.as_object().filter(|o| o.keys().all(|k| matches!(k.as_str(), "object_id" | "media_type" | "size"))).ok_or_else(|| bad("config.cover must be { object_id }"))?;
-    let object_id = o.get("object_id").and_then(Value::as_str).filter(|id| crate::canonical::is_obj_id(id)).ok_or_else(|| bad("config.cover.object_id must be a type:hex object id"))?.to_string();
+    let object_id = o.get("object_id").and_then(Value::as_str).filter(|id| !id.starts_with("cyfoot:") && crate::canonical::is_obj_id(id)).ok_or_else(|| bad("config.cover.object_id must be a type:hex object id"))?.to_string();
     let Some(info) = p.ov.asset(&object_id)? else {
         if p.env.import && o.get("media_type").is_some_and(Value::is_string) && o.get("size").is_some_and(Value::is_u64) {
             return Ok(());
@@ -1511,7 +1511,7 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
                 if o.keys().any(|k| !matches!(k.as_str(), "kind" | "object_id" | "media_type" | "size" | "added_by" | "added_at")) {
                     return Err(bad(format!("member {name}: unknown key")));
                 }
-                let object_id = o.get("object_id").and_then(Value::as_str).filter(|s| crate::canonical::is_obj_id(s)).ok_or_else(|| bad(format!("member {name} needs a file object_id")))?.to_string();
+                let object_id = o.get("object_id").and_then(Value::as_str).filter(|s| !s.starts_with("cyfoot:") && crate::canonical::is_obj_id(s)).ok_or_else(|| bad(format!("member {name} needs a file object_id")))?.to_string();
                 let mut member = json!({ "kind": "file", "object_id": object_id });
                 check_added_by(name, o, &mut member)?;
                 if let Some(at) = o.get("added_at") {
@@ -3232,6 +3232,9 @@ fn validate_session_entity(e: &EntityRow) -> WsResult<()> {
 /// Both classes, the second only at admission.
 fn validate_entity(p: &mut Planner, before: Option<&EntityRow>, e: &mut EntityRow, changed: Option<&[String]>) -> WsResult<()> {
     validate_primitive(p, before, e, changed)?;
+    if !p.env.schema_checks && e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+        crate::standard::check_table(p, before, e, changed)?;
+    }
     if p.env.schema_checks {
         validate_schema(p, before, e, changed)?;
     }

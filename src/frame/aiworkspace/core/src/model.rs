@@ -364,6 +364,9 @@ pub trait ReadCtx {
     fn refs_from(&self, src_entity: &str) -> WsResult<Vec<RefEdge>>;
     /// A verified, available asset (already referenced or staged by an upload).
     fn asset(&self, object_id: &str) -> WsResult<Option<AssetInfo>>;
+    fn verify_footprint_jwt(&self, _actor: &str, _id: &str, _jwt: &str) -> WsResult<bool> {
+        Ok(false)
+    }
 }
 
 /// Candidate state of one Commit: writes produced so far, layered over the base.

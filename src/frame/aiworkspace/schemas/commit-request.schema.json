@@ -658,6 +658,140 @@
     }
    }
   },
+  "table_put_footprint": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "op",
+    "source_id",
+    "object",
+    "expect"
+   ],
+   "properties": {
+    "op": {
+     "const": "table.put_footprint"
+    },
+    "source_id": {
+     "type": "string"
+    },
+    "object": {
+     "type": "object",
+     "required": [
+      "v",
+      "actor",
+      "visit_id",
+      "kind",
+      "occurred_at_ms",
+      "place"
+     ],
+     "properties": {
+      "v": {
+       "const": 1
+      },
+      "kind": {
+       "enum": [
+        "arrive",
+        "leave",
+        "checkin"
+       ]
+      },
+      "visit_id": {
+       "pattern": "^[a-f0-9]{32}$"
+      },
+      "occurred_at_ms": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 253402300799999
+      }
+     }
+    },
+    "expect": {
+     "type": "string",
+     "pattern": "^(absent|cyfoot:[a-f0-9]{64})$"
+    },
+    "place": {
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "item": {
+     "type": [
+      "object",
+      "null"
+     ]
+    }
+   }
+  },
+  "table_import_footprint": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "op",
+    "source_id",
+    "object",
+    "footprint_id"
+   ],
+   "properties": {
+    "op": {
+     "const": "table.import_footprint"
+    },
+    "jwt": {
+     "type": "string",
+     "maxLength": 98304
+    },
+    "source_id": {
+     "type": "string"
+    },
+    "object": {
+     "type": "object",
+     "required": [
+      "v",
+      "actor",
+      "visit_id",
+      "kind",
+      "occurred_at_ms",
+      "place"
+     ],
+     "properties": {
+      "v": {
+       "const": 1
+      },
+      "kind": {
+       "enum": [
+        "arrive",
+        "leave",
+        "checkin"
+       ]
+      },
+      "visit_id": {
+       "pattern": "^[a-f0-9]{32}$"
+      },
+      "occurred_at_ms": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 253402300799999
+      }
+     }
+    },
+    "footprint_id": {
+     "type": "string",
+     "pattern": "^(cyfoot:[a-f0-9]{64})$"
+    },
+    "place": {
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "item": {
+     "type": [
+      "object",
+      "null"
+     ]
+    }
+   }
+  },
   "table_insert_records": {
    "description": "Insert records (auto-merge; append is enough without update). Built by the websdk's tableInsert.",
    "type": "object",
@@ -982,6 +1116,7 @@
        "type": "string",
        "pattern": "^[A-Z]{3}$"
       },
+      "once": { "type": "boolean", "default": true },
       "submitter": {
        "type": "boolean"
       },

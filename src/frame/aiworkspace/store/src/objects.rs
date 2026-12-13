@@ -237,6 +237,12 @@ impl ObjectStore {
         self.put_text(id, text)
     }
 
+    pub(crate) fn put_footprint(&self, id: &str, text: &str) -> WsResult<()> {
+        let (oid, ndm) = (obj_id(id)?, self.ndm.clone());
+        block_on(async move { ndm.pin(&oid, "aiworkspace.footprint", named_store::PinScope::Lease, Some(std::time::Duration::from_secs(300))).await.map_err(ndn) })?;
+        self.put_verified(id, text)
+    }
+
     fn put_text(&self, id: &str, text: &str) -> WsResult<()> {
         let (oid, text, ndm) = (obj_id(id)?, text.to_string(), self.ndm.clone());
         block_on(async move { ndm.put_object(&oid, &text).await.map_err(ndn) })
@@ -389,11 +395,28 @@ impl ObjectStore {
 
     /// The retention set of one entity content object: the object, its record / document files, the
     /// DirObject of a directory and the asset it references (when stored).
+    pub(crate) fn footprint_members(&self, content: &serde_json::Value) -> WsResult<std::collections::BTreeSet<ObjId>> {
+        let mut ids = std::collections::BTreeSet::new();
+        if content["schema_id"] == aiworkspace_core::standard::FOOTPRINT_SCHEMA {
+            if let Some(file) = content["content"]["records"]["file"].as_str() {
+                let bytes = self.get_file(file)?;
+                for line in std::str::from_utf8(&bytes).map_err(|e| WsError::invalid_schema(e.to_string()))?.lines() {
+                    let row = parse_strict(line)?;
+                    let values = &row["values"];
+                    for k in ["footprint_id", "stamp"] { ids.extend(values[k].as_str().map(str::to_string)); }
+                    ids.extend(values["attachments"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn entity_members(&self, object_id: &str, type_id: &str, out: &mut BTreeMap<ObjId, u64>) -> WsResult<()> {
         if !self.add_member(object_id, out)? {
             return Ok(());
         }
         let content = parse_strict(&self.get_object(object_id)?)?;
+        for id in self.footprint_members(&content)? { self.add_member(&id, out)?; }
         let c = &content["content"];
         for f in [c["records"]["file"].as_str(), c["doc"]["file"].as_str(), c["dir_object"].as_str()].into_iter().flatten() {
             self.add_member(f, out)?;

@@ -105,6 +105,7 @@ export interface TableGridProps {
   compact: boolean
   phone: boolean
   editable: boolean
+  allowCell?: (row: QueryRow, fieldId: string) => boolean
   resultTable: boolean
   titleField: FieldDef | undefined
   annotations: AnnotationMark[]
@@ -582,7 +583,7 @@ export function TableGrid(props: TableGridProps) {
     const field = props.fields.find((f) => f.field_id === fieldId)
     if (!row || !field) return []
     const value = row.values[fieldId]
-    const clearable = props.editable && value !== undefined && !asFormula(value) && !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose)) && !(field.required && !field.nullable)
+    const clearable = props.editable && (!props.allowCell || props.allowCell(row,fieldId)) && value !== undefined && !asFormula(value) && !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose)) && !(field.required && !field.nullable)
     const commented = props.annotations.some((mark) => mark.payload.target?.entity_id === props.sourceId && mark.payload.target.selector?.kind === 'table_cell'
       && mark.payload.target.selector.record_id === recordId && mark.payload.target.selector.field_id === fieldId)
     return [
@@ -729,7 +730,7 @@ export function TableGrid(props: TableGridProps) {
                     {focus && trackMenu({ axis: 'row', id }, title)}
                     {focus && props.onResizeRow && separator({ axis: 'row', id }, item.size, t('aiworkspace.table.grid.resizeRow', { name: title }), true)}
                   </div>}
-                  {columns.map((column, col) => <TableCell key={column.field.field_id} {...props} field={column.field} row={row} rowIndex={item.index} colIndex={col}
+                  {columns.map((column, col) => <TableCell key={column.field.field_id} {...props} editable={props.editable && (!props.allowCell || props.allowCell(row,column.field.field_id))} field={column.field} row={row} rowIndex={item.index} colIndex={col}
                     resizeColumn={!touch && props.columnsEditable ? (event) => resize(event, { axis: 'column', id: column.field.field_id }, widthOf(column, col)) : undefined}
                     activeColumn={isPicked('column', column.field.field_id)} onTreeKey={tree?.onIndent ? treeKey : undefined}
                     width={widthOf(column, col)} sticky={phone && col === 0 && showHandles ? fieldStart : null} onNavigate={navigate} onTab={tab} onExit={exited}

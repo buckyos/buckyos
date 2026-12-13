@@ -33,6 +33,7 @@ import { useAiwsText } from '../../../useAiwsText'
 import { openBlockMenu } from '../../blockui/bus'
 import { PublishActions } from '../../blockui/PublishActions'
 import { UnboundSource } from '../data/BindDialogs'
+import { LinkedFootprints } from '../data/LinkedFootprints'
 import { bindControl } from '../data/binding'
 import { DATA_COLORS } from '../data/colors'
 import { anchorOf, ControlMenu, ControlPanel, type AnchorRect, type MenuItem } from '../data/ControlPopover'
@@ -638,6 +639,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
             onDelete={() => { setPopover(null); remove(detail) }}
             onCopyLink={() => copyRecordLink(store, containerId, detail.id, null, t('aiworkspace.datactl.linkCopied'))}
             onAnnotate={ui.annotate ? () => { setPopover(null); ui.annotate?.(recordAnchor(detail.sourceId, detail.id, placeTitle(t, detail))) } : null} />
+          <LinkedFootprints source={boundIds(bindings.footprints)[0]} field="place" target={detail.sourceId} id={detail.id} />
         </ControlPanel>
       )}
       {popover?.kind === 'edit' && detail && (

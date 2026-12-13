@@ -10,6 +10,7 @@
  * arrows, what is folded being each person's own; its edits are in `TableTree`. A table with a base date
  * (待办与日历 TODO R4) shows and edits its dates as days counted from it. */
 
+import { footprintFields } from 'buckyos'
 import { useDiscussionRecords } from '../notes/scope'
 import { createPortal } from 'react-dom'
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -19,7 +20,7 @@ import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
 import { TableBlockContext } from './TableBlockContext'
 import { TableHeading } from './TableHeading'
-import { tableAppearance, cleanRowHeights } from './appearance'
+import { tableAppearance, cleanRowHeights, itemStyles } from './appearance'
 import { placeRow, rowOrderOp } from './rowOrder'
 import { insertRecordOp, missingRecordFields } from './insert'
 import { randomId } from '../../api/ids'
@@ -62,6 +63,7 @@ type SourceRead = ReadOk<TableSourceContent>
 /** "Show the first N rows" of a table view (PRD §4.3, §6 Q9). */
 const DEFAULT_ROW_LIMIT = 100
 /** What a resting canvas table hands to its editor to write once the editor holds the lock. */
+const footprintColumns = new Set(footprintFields().map(f => f.field_id))
 const WRITE_INTENTS: ReadonlySet<TableIntent['action']> = new Set(['insertRow', 'insertColumn', 'deleteRows', 'deleteColumns'])
 
 export interface TableEditorBodyProps {
@@ -228,7 +230,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   }, [baseKey, pager])
   const directReason = useReadOnlyReason()
   const device = phone ? 'phone' : 'desktop'
-  const layout: TableLayout = pref?.layout?.[device] ?? (phone ? 'cards' : 'grid')
+  const config = sourceMode ? pref?.config : payload.config
+  const appearance = useMemo(() => tableAppearance(config), [config])
+  const layout: TableLayout = pref?.layout?.[device] ?? appearance.layout ?? (phone ? 'cards' : 'grid')
   const setLayout = (next: TableLayout) => writePref({ layout: { ...(pref?.layout ?? {}), [device]: next } })
 
   // ---- what is open
@@ -264,17 +268,22 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const caps = source.data?.capabilities ?? []
   const external = Boolean(entity?.source ?? source.data?.source)
   const canWriteContent = !external && !readOnly
+  const schemaId = source.data?.schema_id ?? entity?.schema_id
+  const isFootprint = schemaId === 'buckyos.footprint@1'
+  const supportsFootprints = store.session.info().footprint_version === 1
+  const styles = itemStyles(schemaId, columns, Boolean(decl))
+  const itemStyle = appearance.itemStyle === 'auto' ? styles[0] : styles.find(s => s.id === appearance.itemStyle)
   const canUpdate = canWriteContent && caps.includes('update')
-  const canAppend = canWriteContent && caps.some((capability) => capability === 'append' || capability === 'update')
-  const canDelete = canWriteContent && caps.includes('delete')
+  const canAppend = canWriteContent && (!isFootprint || supportsFootprints) && caps.some((capability) => capability === 'append' || capability === 'update')
+  const canDelete = canWriteContent && (!isFootprint || supportsFootprints) && caps.includes('delete')
+  const allowCell = isFootprint ? (row: QueryRow, fieldId: string) => !footprintColumns.has(fieldId) && row.values.attribution === 'self'
+    && row.values.added_by === store.session.principal && row.values.actor === store.session.info().did : undefined
   const canStructure = canWriteContent && caps.includes('structure')
   const canEditView = (interactiveStatic ? block?.readOnlyReason === null : !readOnly) && !sourceMode && cell.capabilities.includes('update')
   const reason = readOnlyReason ?? directReason ?? (external ? t('aiworkspace.table.readOnly.external')
     : source.data && !caps.some((capability) => capability === 'update' || capability === 'append') ? t('aiworkspace.table.readOnly.noPermission') : null)
   const columnsReason = sourceMode ? null : canEditView ? null : t('aiworkspace.table.readOnly.noView')
   const structureReason = canStructure ? null : reason ?? t('aiworkspace.table.readOnly.noStructure')
-  const config = sourceMode ? pref?.config : payload.config
-  const appearance = useMemo(() => tableAppearance(config), [config])
   const accepted = (outcome: CommitOutcome) => outcome.status === 'accepted' || outcome.status === 'saved_locally'
   const saveAppearance = async (patch: Record<string, Json>, height?: { id: string; px: number }) => {
     if (!sourceMode && !canEditView) return
@@ -283,6 +292,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     for (let attempt = 0; attempt < 2; attempt++) {
       const config = sourceMode ? (store.userState.get<Json>(prefKey) as TablePref | undefined)?.config : current.content.payload.config
       const next = { ...config, ...patch }
+      if (patch.layout === null) delete next.layout
       const heights = tableAppearance(next).rowHeights
       if (height) heights[height.id] = height.px
       if (Object.keys(heights).length) next.row_heights = await cleanRowHeights(store.session, sourceId, heights, visible)
@@ -346,9 +356,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
 
   type Side = 'before' | 'after'
   const sorted = Boolean((sessionView.sorts?.length ?? 0) || payload.sorts?.length)
-  const schemaId = source.data?.schema_id ?? entity?.schema_id
   const staticWrite = interactiveStatic && block?.readOnlyReason === null && !external
-  const allowRow = canAppend || (staticWrite && caps.some((cap) => cap === 'append' || cap === 'update'))
+  const allowRow = canAppend || ((!isFootprint || supportsFootprints) && staticWrite && caps.some((cap) => cap === 'append' || cap === 'update'))
   const canChangeFields = canStructure || (staticWrite && caps.includes('structure'))
   const allowColumn = canChangeFields && (!payload.fields?.length || canEditView || sourceMode)
   const allowMove = (!compact && !readOnly || staticWrite) && !external && (sourceMode || canEditView) && !sorted
@@ -454,6 +463,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     const index = rowIndex ?? (anchorId ? rows.rows.findIndex((r) => r.record_id === anchorId) : undefined)
     if (interactiveStatic) { activeBlock({ action: 'insertRow', recordId: anchorId, side, rowIndex: index }); return }
     if (!canAppend || !fields || inserting.current || record?.kind === 'new') return
+    if (isFootprint) { setRecord({ kind: 'new' }); return }
     inserting.current = true
     try {
       // next to a row of a tree: its sibling, by the table's own order where it has one
@@ -714,10 +724,11 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     }
   }
   const heading = <TableHeading layout={layout} setLayout={setLayout} fields={fields.length} records={source.data.content.record_count} source={entity?.title ?? entity?.name ?? sourceId}
-    reason={reason} showHeader={appearance.showHeader} style={appearance.style}
+    styles={styles} itemStyle={appearance.itemStyle} defaultLayout={appearance.layout} reason={reason} showHeader={appearance.showHeader} style={appearance.style}
     setAppearance={canEditView || sourceMode ? (patch) => { void saveAppearance(patch).catch((e) => store.notify('error', String(e))) } : undefined}
     title={block ? <BlockTitle cell={block.cell} title={title} canRename={canRename}
       select={flow ? undefined : selectTitle} finishRename={!flow && block.editorActive ? block.deactivateEditor : undefined} /> : <strong>{title}</strong>}>
+    {isFootprint && allowRow && <button type="button" className="aiws-table-btn" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
     {(compact || layout === 'cards' || !rows.total) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
       onClick={(e) => pops.open('menu', e.currentTarget)}><MoreHorizontal size={16} /></button>}
   </TableHeading>
@@ -791,12 +802,12 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           {!brokenFilter && <button type="button" onClick={() => pager.refresh()}>{t('aiworkspace.common.retry')}</button>}
         </div>
       ) : layout === 'cards' ? (
-        <TableCards sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={titleField} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
+        <TableCards key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
           selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
           phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu ?? undefined} />
       ) : (
         <TableGrid tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
-          editable={canUpdate} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
+          editable={isFootprint ? canAppend : canUpdate} allowCell={allowCell} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
           viewportRef={canvasGrid ? viewportRef : undefined} showHandles={!compact || interactiveStatic} selection={selection} onToggle={toggle} onToggleAll={toggleAll}
           onOpen={(id) => { if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }}
           annotatedRecords={annotatedSet} phoneCell={phoneCell} onPhoneCell={setPhoneCell} onPhoneEdit={(c) => { setPhoneCell(c); setEditBar(c) }}
@@ -813,7 +824,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
             saveColumns([...rest.slice(0, at), moving, ...rest.slice(at)])
           }}
           onInsertRow={allowRow ? insertRow : undefined} onInsertColumn={allowColumn ? insertColumn : undefined}
-          activateCells={Boolean((interactiveStatic && !block?.readOnlyReason || awaitingLock) && !external && caps.includes('update'))} allowNearRow={Boolean(sourceMode || canEditView || sorted)}
+          activateCells={Boolean(!isFootprint && (interactiveStatic && !block?.readOnlyReason || awaitingLock) && !external && caps.includes('update'))} allowNearRow={Boolean(sourceMode || canEditView || sorted)}
           onMoveRow={allowMove ? moveRow : undefined} sorted={sorted} limited={limited}
           rowHeights={appearance.rowHeights} showHeader={appearance.showHeader} canRenameField={(!compact || interactiveStatic) && canChangeFields}
           onResizeRow={(canEditView || sourceMode) ? (id, px) => { void saveAppearance({}, { id, px }).catch((e) => store.notify('error', String(e))) } : undefined}
@@ -860,7 +871,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {tree.overlays}
       {record && (
-        <TableRecordPanel host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
+        <TableRecordPanel bindings={payload.bindings} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
           canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base}
           tree={decl ? { decl, onMove: tree.place ? (recordId, parent) => tree.place?.([recordId], { parent }) : undefined } : null}
           onAskDelete={tree.askDelete ? (recordId, at) => tree.askDelete?.([recordId], at) : undefined}

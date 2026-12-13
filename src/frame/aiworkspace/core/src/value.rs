@@ -145,6 +145,8 @@ pub struct FieldDef {
     /// A `text` field the service fills with the inserting principal (控件机制 TODO G20): unique, one per table.
     #[serde(default, skip_serializing_if = "is_false")]
     pub submitter: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<bool>,
     /// At most this many options in one `multi_select` value (1–1000, G20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_items: Option<u32>,
@@ -281,6 +283,9 @@ impl FieldDef {
             if m != "human" && m != "program" {
                 return bad("maintained_by must be human or program".into());
             }
+        }
+        if self.once.is_some() && !self.submitter {
+            return bad("once requires submitter".into());
         }
         if self.submitter && self.ty != FieldType::Text {
             return bad("submitter is only valid on text fields".into());

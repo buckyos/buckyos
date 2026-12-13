@@ -465,6 +465,10 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
             .or_else(|| params.get("entry_id").and_then(Value::as_str).and_then(split_entry_id).map(|(ws, _)| ws))
             .or(courseware.as_deref());
         prepare_caller(&state, c, &method, workspace_id).await;
+        if matches!(method.as_str(), "ws.get_info" | "doc.undo" | "doc.redo") || (matches!(method.as_str(), "doc.commit" | "doc.prepare") &&
+            (params.get("staged").is_some() || params["operations"].as_array().is_some_and(|ops| ops.iter().any(|op| op["op"] == "table.put_footprint")))) {
+            let _ = state.auth.load_did(c).await;
+        }
     }
     // naming a contact group as a member is for its owner: the store compares the group's owner with the caller's DID
     let mut ready: WsResult<()> = Ok(());

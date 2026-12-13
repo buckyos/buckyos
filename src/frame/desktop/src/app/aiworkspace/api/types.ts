@@ -77,6 +77,8 @@ export interface WorkspaceSettings { toolbar?: Json; cover?: WorkspaceCover; fon
 export interface UserPrefsRead { prefs: Record<string, Json>; revision: number; updated_at: string | null }
 
 export interface WorkspaceInfo extends WorkspaceSummary {
+  did?: string | null
+  footprint_version?: number
   format_version: string
   protocol_version: string
   head_commit_id: string | null
@@ -377,6 +379,7 @@ export interface FieldDef {
   order_key?: string
   /** A text field the service fills with the submitter (one per table; each person writes only their own record, G20). */
   submitter?: boolean
+  once?: boolean
   /** A `multi_select` holds at most this many options (G20). */
   max_items?: number
   /** What a new record holds when its insert does not give this field (UI 框架 PRD §7.3); the service fills it in. */
@@ -1047,7 +1050,7 @@ export interface Touched { entity_id: string; selector?: Selector; change: strin
 
 export interface ServerOp { entity_id: string; lineage_id: string; op_index: number; update: string }
 
-export interface CommitAccepted { status: 'accepted'; commit_id: string; seq: number; replayed: boolean; touched: Touched[]; server_ops: ServerOp[] }
+export interface CommitAccepted { footprints?: { op_index: number; record_id: string; footprint_id: string }[]; status: 'accepted'; commit_id: string; seq: number; replayed: boolean; touched: Touched[]; server_ops: ServerOp[] }
 
 export interface ConflictItem {
   code: string

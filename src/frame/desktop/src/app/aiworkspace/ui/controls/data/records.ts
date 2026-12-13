@@ -42,6 +42,7 @@ type Overlay = { values: Record<string, Json | undefined>; at: number; pending: 
 
 export class RecordSet {
   private fields: FieldDef[] = []
+  private schemaId: string | null = null
   private titleField: string | null = null
   private tree: TreeDecl | null = null
   private base: TableBase | null = null
@@ -97,8 +98,7 @@ export class RecordSet {
       for (const [k, v] of Object.entries(overlay.values)) if (v === undefined) delete values[k]; else values[k] = v
       rows.push({ ...row, values })
     }
-    const entity = this.store.outline.get(this.sourceId)
-    return { fields: this.fields, titleField: this.titleField, tree: this.tree, base: this.base, baseKey: this.baseKey, keyRevs: this.keyRevs, rows, schemaId: (entity as { schema_id?: string } | undefined)?.schema_id ?? null, loading: this.loading, error: this.error, version: this.version }
+    return { fields: this.fields, titleField: this.titleField, tree: this.tree, base: this.base, baseKey: this.baseKey, keyRevs: this.keyRevs, rows, schemaId: this.schemaId, loading: this.loading, error: this.error, version: this.version }
   }
 
   private publish() {
@@ -130,10 +130,11 @@ export class RecordSet {
         const page = await this.store.session.query({ source_id: this.sourceId, limit: PAGE, consistency: 'best_effort', ...(cursor ? { cursor } : {}) })
         rows.push(...page.rows)
         cursor = page.next_cursor ?? null
-        if (!cursor || page.rows.length === 0 || rows.length >= MAX_ROWS) break
+        if (!cursor || page.rows.length === 0 || (rows.length >= MAX_ROWS && source.schema_id !== 'buckyos.footprint@1')) break
       }
       if (generation !== this.generation) return
       this.fields = source.content.fields
+      this.schemaId = source.schema_id ?? null
       this.titleField = source.content.payload.title_field_id ?? null
       this.tree = source.content.payload.tree ?? null
       this.base = source.content.base ?? null

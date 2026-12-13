@@ -45,6 +45,7 @@ import { useRecordSets } from '../data/records'
 import { useControlView } from '../data/viewState'
 import { submitData } from '../data/write'
 import { UnboundSource } from '../data/BindDialogs'
+import { LinkedFootprints } from '../data/LinkedFootprints'
 import { bindControl } from '../data/binding'
 import { dataColors } from '../data/colors'
 import { bindDialogs } from '../data/dialogBus'
@@ -850,6 +851,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
             onDuplicate={() => { duplicate(popover.p); setPopover(null) }}
             onCopyLink={() => copyRecordLink(store, containerId, (popover.p.occ.master ?? popover.p.occ.row).record_id, popover.p.occ.original ?? null, t('aiworkspace.datactl.linkCopied'))}
             onAnnotate={ui.annotate && !popover.p.todo ? () => { const p = popover.p; setPopover(null); ui.annotate?.(recordAnchor(sourceOf(p.calendar), p.occ.row.record_id, p.occ.title)) } : null} />
+          <LinkedFootprints source={boundIds(bindings.footprints)[0]} field="item" target={tableOf(popover.p)} id={popover.p.occ.row.record_id} />
         </ControlPanel>
       )}
       {popover?.kind === 'quick' && (

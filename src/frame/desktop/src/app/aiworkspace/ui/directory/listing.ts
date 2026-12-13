@@ -34,7 +34,7 @@ type Listed = DirectoryMember & { node_id?: string; etag?: string }
 export const mountedId = (entityId: string, name: string, etag: string | undefined) => `${encodeURIComponent(`${entityId}/${name}`)}@${etag ?? ''}`
 const mountedPath = (id: string) => decodeURIComponent(id.slice(0, id.lastIndexOf('@')))
 
-async function listDirectory(store: WorkspaceStore, entityId: string, options: Record<string, Json>, names?: string[]): Promise<DirectoryListing | null> {
+export async function listDirectory(store: WorkspaceStore, entityId: string, options: Record<string, Json>, names?: string[]): Promise<DirectoryListing | null> {
   const params = { workspace_id: store.session.workspaceId, ...options, ...(names ? { names } : {}) }
   const answer = await store.session.call<Result<Omit<DirectoryListing, 'members'> & { members: Record<string, Listed> }>>('dir.list', { ...params, entity_id: entityId })
   const listed = unwrap(answer)

@@ -266,11 +266,25 @@ fn helper_operations_have_parameter_schemas_the_planner_agrees_with() {
     let mut covered: Vec<&str> = params.iter().map(|(o, _)| o.as_str()).collect();
     covered.sort();
     assert_eq!(covered, ["entity.rename", "entity.set_props", "richtext.delete_blocks", "richtext.insert_blocks", "richtext.replace_block",
-        "table.add_field", "table.add_option", "table.delete_records", "table.insert_records", "table.set_values", "table.unset_values", "tree.move", "tree.place"]);
+        "table.add_field", "table.add_option", "table.delete_records", "table.import_footprint", "table.insert_records", "table.put_footprint", "table.set_values", "table.unset_values", "tree.move", "tree.place"]);
 
     let para = |id: &str, text: &str| json!({ "type": "paragraph", "attrs": { "block_id": id }, "content": [{ "type": "text", "text": text }] });
     let setup = || {
         let mut ws = MemWorkspace::new();
+        let fields: Vec<Value> = aiworkspace_core::standard::FOOTPRINT_FIELDS.iter().map(|(key, ty)| {
+            let mut field = json!({"field_id": key, "name": key, "type": ty.as_str()});
+            if *key == "added_by" {
+                field["submitter"] = json!(true);
+                field["once"] = json!(false);
+            }
+            if matches!(*key, "kind" | "attribution") {
+                let ids = if *key == "kind" { ["arrive", "leave", "checkin"] } else { ["self", "signed", "unverified"] };
+                field["options"] = json!(ids.map(|v| json!({"option_id":v,"label":v})));
+            }
+            field
+        }).collect();
+        ws.ok(json!([{"op":"entity.create","entity_id":"visits","type_id":TYPE_TABLE,"schema_id":"buckyos.footprint@1",
+            "parent_id":"data","order_key":"w","payload":{"title_field_id":"title","fields":fields}}]));
         ws.ok(json!([
             { "op": "entity.create", "entity_id": "t", "type_id": TYPE_TABLE, "parent_id": "data", "order_key": "a",
               "payload": { "fields": [{ "field_id": "title", "name": "标题", "type": "text" },
@@ -297,7 +311,11 @@ fn helper_operations_have_parameter_schemas_the_planner_agrees_with() {
     let cell_rev = |r: &str, f: &str| ws.store.records[&("t".to_string(), r.to_string())].value_rev(f);
     let record_rev = |r: &str| ws.store.records[&("t".to_string(), r.to_string())].rev;
     let hash = |b: &str| ws.store.richtexts["d"].meta.block_index[b].hash.clone();
+    let body = json!({"v":1, "actor":"did:bns:alice", "visit_id":"a".repeat(32), "kind":"checkin", "occurred_at_ms":0, "place":{"name":"A"}});
+    let (oid, _) = aiworkspace_core::canonical::named_object("cyfoot", &body).unwrap();
     let built = vec![
+        json!({"op":"table.put_footprint","source_id":"visits","object":body,"expect":"absent"}),
+        json!({"op":"table.import_footprint","source_id":"visits","object":body,"footprint_id":oid}),
         json!({ "op": "table.insert_records", "source_id": "t", "records": [{ "record_id": "r3", "values": { "title": "三", "s": "a" } }] }),
         json!({ "op": "table.set_values", "source_id": "t", "values": [{ "record_id": "r1", "field_id": "title", "value": "壹", "expect": { "rev": cell_rev("r1", "title") } }] }),
         json!({ "op": "table.unset_values", "source_id": "t", "values": [{ "record_id": "r1", "field_id": "s", "expect": { "rev": cell_rev("r1", "s") } }] }),

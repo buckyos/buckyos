@@ -2,6 +2,7 @@
  * record form, the previous / next record of the view, and the record's ⋯ — comment, copy its link, materialize a
  * formula, delete (asked first). A new record's empty form adds it in one Commit, or adds it and starts the next. */
 
+import { FootprintPanel } from './FootprintPanel'
 import { RecordNotes } from '../notes/Targets'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -30,6 +31,7 @@ import { ParentPath } from './TableTree'
 export type RecordPanelState = { kind: 'edit'; recordId: string } | { kind: 'new'; preset?: Record<string, Json> }
 
 export interface TableRecordPanelProps {
+  bindings?: Record<string, { entity_id: string }>
   /** The workspace root the panel is placed in. */
   host: HTMLElement | null
   sourceId: string
@@ -62,7 +64,7 @@ export function TableRecordPanel(props: TableRecordPanelProps) {
   useOverlayMounted(phone)
   const { onClose } = props
   const host = props.host ?? (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
-  const body = props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
+  const body = props.schemaId === 'buckyos.footprint@1' ? <FootprintPanel key={props.state.kind === 'edit' ? props.state.recordId : 'new'} {...props} /> : props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
   return createPortal(
     <div className={`aiws-table-record${phone ? ' is-phone' : ''}`} role="dialog" aria-modal={phone ? 'true' : undefined} data-testid="aiws-table-record-panel"
       data-mode={props.state.kind} data-record-id={props.state.kind === 'edit' ? props.state.recordId : undefined}

@@ -14,7 +14,7 @@ const SCHEMA = "https://ndn.buckyos.org/schemas/team-trip/v0.json";
 const TEMPLATE = {
   id: "team-trip",
   title: "Team trip",
-  description: "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), and a shared photo collection with a highlights wall. The people who go can read and edit all of it; in the collection they add photos and remove only their own.",
+  description: "A trip of a group of friends or a team: the day-by-day plan, the places on a map, bookings and the things to do before leaving, the team's tips (diets, mobility), a travel passport and a shared photo collection with a highlights wall. The people who go edit the plan, add their own footprints and share photos.",
   category: "workspace",
 };
 const COMPANIONS = "companions";
@@ -45,6 +45,18 @@ type Field = Record<string, unknown>;
 const opt = (ids: string[]) => ids.map((id) => ({ option_id: id, label: id[0].toUpperCase() + id.slice(1).replace(/-/g, " ") }));
 
 // the standard tables' fields (schemas/standard-tables.md; websdk aiws_schedule.ts todoFields / calendarFields / placeFields)
+const FOOTPRINTS: Field[] = [
+  ...["title", "place_name", "occurred_at", "kind", "added_by", "actor", "attribution", "visit_id", "footprint_id"].map((field_id) => ({
+    field_id, name: field_id.replaceAll("_", " "), type: "text", required: true,
+    ...(field_id === "occurred_at" ? { type: "datetime" } : {}),
+    ...(field_id === "kind" ? { type: "select", options: opt(["arrive", "leave", "checkin"]) } : {}),
+    ...(field_id === "attribution" ? { type: "select", options: opt(["self", "signed", "unverified"]) } : {}),
+    ...(field_id === "added_by" ? { submitter: true, once: false } : {}),
+  })),
+  ...["tz", "with_names", "note", "stamp", "attachments"].map((field_id) => ({ field_id, name: field_id.replaceAll("_", " "), type: field_id === "attachments" ? "json" : "text" })),
+  { field_id: "place", name: "Place", type: "object_ref", ref_purpose: "record", ref_table: "places" },
+  { field_id: "item", name: "Itinerary", type: "object_ref", ref_purpose: "record", ref_table: "itinerary-events" },
+];
 const CALENDAR: Field[] = [
   { field_id: "title", name: "Title", type: "text", required: true },
   { field_id: "all_day", name: "All day", type: "boolean", nullable: true },
@@ -143,13 +155,14 @@ function operations(): Op[] {
       title: "Trip to {{data:/destination/name}}", destination: "{{data:/destination/name}}", start_date: "{{data:/dates/start_date}}", end_date: "{{data:/dates/end_date}}" } }] },
     tableBlock("trip-1", "page-itinerary", "b", "trip", "{{data:/destination/name}}, {{data:/dates/start_date}} – {{data:/dates/end_date}}"),
     table("itinerary-events", "page-itinerary", "c", "Itinerary", CALENDAR, "buckyos.calendar@1"),
-    dataControl("itinerary-1", "page-itinerary", "c", "calendar", "Day by day", { events: { entity_id: "itinerary-events" } }),
+    dataControl("itinerary-1", "page-itinerary", "c", "calendar", "Day by day", { events: { entity_id: "itinerary-events" }, footprints: { entity_id: "footprints" } }),
     ...wish("itinerary-wish", "page-itinerary", "d", "Draft the day-by-day plan",
       "Draft a plan for every day of the trip in the trip summary, from its first date to its last: 2–4 places a day that are close to each other, with a rough time of day for each. Keep every tip of the team tips in mind (a diet, a mobility limit such as no long stairs). Use the places already listed where they fit. Give each day as a list of places with their address and the time.",
       ["trip", "tips", "places"], "Draft plan"),
     // the places: the map of the place table (lodging comes from the data), a wish for restaurants
     table("places", "page-places", "b", "Places", PLACE, "buckyos.place@1"),
-    dataControl("places-map", "page-places", "b", "map", "Map", { places: [{ entity_id: "places" }] }),
+    table("footprints", "page-photos", "b", "Footprints", FOOTPRINTS, "buckyos.footprint@1"),
+    dataControl("places-map", "page-places", "b", "map", "Map", { places: [{ entity_id: "places" }], footprints: { entity_id: "footprints" } }),
     tableBlock("places-1", "page-places", "c", "places", "All places"),
     ...wish("places-wish", "page-places", "d", "Restaurant ideas",
       "Suggest 5–10 restaurants at the destination of the trip summary that suit everyone in the team tips (each diet, each mobility limit), near the places already listed. For each: its name, address, the kind of food, why it suits the team, and a link.",
@@ -167,9 +180,19 @@ function operations(): Op[] {
     tableBlock("tips-1", "page-tips", "b", "tips", "Diets, mobility and other tips"),
     ...text("photos-intro", "page-photos", "a", "About the photos", "Upload photos here. Open a photo to rate it or choose a place. Pin a favorite or fill the wall by place."),
     { op: "entity.create", entity_id: "photos-d", type_id: "buckyos.dir", parent_id: content("page-photos"), order_key: "z", name: "Photos", payload: { members: {} } },
+    { op: "entity.create", entity_id: "stamps-d", type_id: "buckyos.dir", parent_id: content("page-photos"), order_key: "y", name: "Trip stamps", payload: { members: {}, meta: { footprint_stamps: true } } },
+    { op: "entity.create", entity_id: "stamps", type_id: "buckyos.cell", parent_id: "page-photos", order_key: "y", payload: {
+      view: { type: "directory" }, source_ref: { entity_id: "stamps-d" }, title: "Trip stamps", config: { accept: "media", layout: "photos" },
+    } },
+    ...["passport", "timeline"].map((style, index) => ({
+      op: "entity.create", entity_id: "footprints-" + style, type_id: "buckyos.cell", parent_id: index ? "page-itinerary" : "page-photos", order_key: "g",
+      payload: { view: { type: "table" }, source_ref: { entity_id: "footprints" }, title: index ? "Travel timeline" : "Travel passport",
+        bindings: { photos: { entity_id: "photos-d" }, stamps: { entity_id: "stamps-d" } },
+        config: { layout: "cards", item_style: "footprint." + style }, sorts: [{ field_id: "occurred_at", direction: "asc" }] },
+    })),
     { op: "entity.create", entity_id: "photos", type_id: "buckyos.cell", parent_id: "page-photos", order_key: "z", payload: {
       view: { type: "directory" }, source_ref: { entity_id: "photos-d" }, title: "Photos",
-      bindings: { places: { entity_id: "places" }, items: { entity_id: "itinerary-events" } },
+      bindings: { footprints: { entity_id: "footprints" }, places: { entity_id: "places" }, items: { entity_id: "itinerary-events" } },
       config: { layout: "photos", accept: "media", group: "day", sort: "captured", wall: true, mode: "wall", wall_group: "place", target: 8,
         base_date: { entity_id: "trip", record_id: "summary", field_id: "start_date" },
         preset: "everyone", presets: [{ id: "everyone", name: "Everyone" }, { id: "mine", name: "My uploads", filter: { op: "cmp", field_id: "added_by", operator: "eq", value: { $viewer: true } } }] },
@@ -203,6 +226,8 @@ async function exportTemplate(base: string): Promise<{ item: Record<string, unkn
   await rpc(base, "acl.set", { workspace_id: ws, changes: [
     { subject: `@${COMPANIONS}`, resource: "/", allow: EVERYWHERE },
     { subject: `@${COMPANIONS}`, resource: "photos-d", ...ON_PHOTOS },
+    { subject: `@${COMPANIONS}`, resource: "footprints", allow: ["read", "append", "comment"], deny: ["update", "delete", "structure", "export"] },
+    { subject: `@${COMPANIONS}`, resource: "stamps-d", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
   ] });
   const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), template: { ...TEMPLATE, data: DATA } });
   if ((r.controls as unknown[]).length > 0) throw new Error(`${TEMPLATE.id} needs controls: ${JSON.stringify(r.controls)}`);

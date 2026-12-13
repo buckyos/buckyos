@@ -2,15 +2,18 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Info, LayoutGrid, Rows3 } from 'lucide-react'
 import { useAiwsText } from '../../useAiwsText'
 import { TablePop, anchorOf } from './TablePop'
-import type { GridStyle } from './appearance'
+import type { GridStyle, ItemStyle } from './appearance'
 import type { TableLayout } from './model'
 
 const styleLabels = { grid: 'aiworkspace.table.style.grid', striped: 'aiworkspace.table.style.striped', lines: 'aiworkspace.table.style.lines' }
 
-export function TableHeading({ title, layout, setLayout, source, fields, records, reason, showHeader, style, setAppearance, children }: {
+export function TableHeading({ title, layout, setLayout, source, fields, records, reason, showHeader, style, setAppearance, defaultLayout, itemStyle, styles, children }: {
   title: ReactNode; layout: TableLayout; setLayout: (layout: TableLayout) => void
   source: string; fields: number; records: number; reason?: string | null; showHeader: boolean; style: GridStyle
-  setAppearance?: (change: { show_header?: boolean; grid_style?: GridStyle }) => void
+  defaultLayout?: string
+  styles?: readonly ItemStyle[]
+  itemStyle?: string
+  setAppearance?: (change: { layout?: TableLayout | null; item_style?: string; show_header?: boolean; grid_style?: GridStyle }) => void
   children?: ReactNode
 }) {
   const { t } = useAiwsText()
@@ -35,6 +38,13 @@ export function TableHeading({ title, layout, setLayout, source, fields, records
     {position && <TablePop anchor={position} onClose={close} label={label} testId="aiws-table-properties-panel">
       <div className="aiws-table-properties" onPointerEnter={cancel} onPointerLeave={leave} onFocus={cancel}>
         <strong>{source}</strong><span>{t('aiworkspace.table.dimensions', { fields, records })}</span>{reason && <span>{reason}</span>}
+        {setAppearance && <label>{t('aiworkspace.table.defaultLayout')} <select value={defaultLayout ?? ''} onChange={e => setAppearance({ layout: e.target.value as TableLayout || null })}>
+          <option value="">{t('aiworkspace.table.device')}</option>
+          <option value="grid">{t('aiworkspace.table.gridLabel')}</option><option value="cards">{t('aiworkspace.table.layout.cards')}</option>
+        </select></label>}
+        {Boolean(styles?.length) && <label>{t('aiworkspace.table.itemStyle')} <select value={itemStyle} disabled={!setAppearance} onChange={e => setAppearance?.({ item_style: e.target.value })}>
+          {['default', 'auto', ...(styles ?? []).map(s => s.id)].map(id => <option value={id} key={id}>{t('aiworkspace.table.item.' + id)}</option>)}
+        </select></label>}
         <label><input type="checkbox" checked={showHeader} disabled={!setAppearance} onChange={(e) => setAppearance?.({ show_header: e.target.checked })} />{t('aiworkspace.table.showHeader')}</label>
         <label>{t('aiworkspace.table.style')} <select value={style} disabled={!setAppearance} onChange={(e) => setAppearance?.({ grid_style: e.target.value as GridStyle })}>
           {(['grid', 'striped', 'lines'] as const).map((item) => <option key={item} value={item}>{t(styleLabels[item])}</option>)}</select></label>
