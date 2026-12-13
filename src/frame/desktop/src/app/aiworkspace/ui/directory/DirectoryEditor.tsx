@@ -618,7 +618,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
       <b>{t('aiworkspace.directory.emptyTitle')}</b>
       {canWrite ? (
         <>
-          <span className="aiws-muted">{t('aiworkspace.directory.emptyHint')}</span>
+          {!outsider && <span className="aiws-muted">{t('aiworkspace.directory.emptyHint')}</span>}
           <div className="aiws-dir-empty-actions">
             {uploadButtons()}
             {!outsider && <button type="button" data-testid="aiws-directory-empty-zone" onClick={pickFromZone}><FolderInput size={18}/>{t('aiworkspace.directory.add.zone')}</button>}

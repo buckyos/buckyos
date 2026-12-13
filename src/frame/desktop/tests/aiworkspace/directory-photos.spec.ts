@@ -1,4 +1,4 @@
-import { expect, openWorkspacePage, test, type Api } from './fixtures'
+import { expect, openWorkspacePage, test, workspacePage, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
@@ -85,4 +85,34 @@ test('A queued photo survives a reload and a second upload under another name sk
   expect(uploads).toBe(0)
   const result = await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })
   expect(Object.keys(result.members).sort()).toEqual(['a.png', 'recover.png'])
+})
+
+test('A companion can upload on a phone without permission to edit the album or curate its wall', async ({ page, api }) => {
+  const ws = await album(api)
+  const at = { workspace_id: ws.workspace_id, group_id: 'companions' }
+  await api.rpc(ALICE, 'acl.set_group', { ...at, title: 'Companions' })
+  await api.rpc(ALICE, 'acl.members', { ...at, add: ['did:bns:carol'] })
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [
+    { subject: '@companions', resource: '/', allow: ['read'] },
+    { subject: '@companions', resource: 'photos', allow: ['read', 'append', 'comment', 'export'] },
+  ] })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => window.localStorage.setItem('aiworkspace.dev', JSON.stringify({
+    token: 'tok-ext', principal: 'did:bns:carol', restricted: true,
+  })))
+  await page.goto(workspacePage(ws.workspace_id, 'page'))
+  const editor = page.getByTestId('aiws-cell-frame-album')
+  await expect(editor.locator('.aiws-photo-bar > button.is-primary')).toHaveCount(0)
+  const head = editor.locator('.aiws-dir-head')
+  await expect(head.locator('.aiws-photo-upload button')).toHaveCount(2)
+  await head.getByTestId('aiws-directory-upload').click()
+  await expect(page.getByTestId('aiws-directory-add-device')).toBeVisible()
+  await expect(page.getByTestId('aiws-directory-add-zone')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await editor.locator('.aiws-photo-switch').first().locator('button').last().click()
+  const chooser = page.waitForEvent('filechooser')
+  await head.getByTestId('aiws-directory-device').click()
+  await (await chooser).setFiles({ name: 'carol.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from('new')]) })
+  await expect(editor.locator('[data-testid="aiws-directory-member"][data-name="carol.png"]')).toBeVisible()
+  await expect(editor.locator('[data-testid="aiws-directory-member"]')).toHaveCount(2)
 })
