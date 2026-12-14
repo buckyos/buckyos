@@ -1,9 +1,9 @@
 {
   "schema_version": 2,
-  "contract_revision": "2026-11-16.1",
-  "capability_baseline_revision": "2026-11-16.1",
-  "capability_cells_sha256": "885bab9c8c2ed8268e56ce68dd28e355e684c4c9ef10ccd3bdcb0c69cf1d2c03",
-  "logical_entrypoint_baseline_revision": "2026-10-26.1",
+  "contract_revision": "2026-12-13.1",
+  "capability_baseline_revision": "2026-12-13.1",
+  "capability_cells_sha256": "e171b03fa5a277e2c49c236e44ea15eece895bed030983f9392a39c1317e2b11",
+  "logical_entrypoint_baseline_revision": "2026-12-13.1",
   "profiles": [
     {
       "provider_driver": "typesafe",
@@ -23,6 +23,8 @@
       "provider_driver": "openai",
       "provider_profile_id": "openai",
       "covered_model_patterns": [
+        "gpt-6.3-astra",
+        "gpt-6.3-astra-healthcare",
         "gpt-6.1-sol",
         "gpt-6.1-terra",
         "gpt-5.6*",
@@ -49,6 +51,30 @@
         "logical_entrypoint_ref": "api_type_default"
       },
       "overrides": [
+        {
+          "model_pattern": "gpt-6.3-astra",
+          "api_type": "llm",
+          "mode": "logical_routable",
+          "logical_entrypoint": "llm.gpt-max"
+        },
+        {
+          "model_pattern": "gpt-6.3-astra",
+          "api_type": "image.txt2img",
+          "mode": "exact_only",
+          "reason": "The Responses image generation tool requires an exact model outside the dedicated image model tree."
+        },
+        {
+          "model_pattern": "gpt-6.3-astra",
+          "api_type": "image.img2img",
+          "mode": "exact_only",
+          "reason": "The Responses image generation tool requires an exact model outside the dedicated image model tree."
+        },
+        {
+          "model_pattern": "gpt-6.3-astra-healthcare",
+          "api_type": "llm",
+          "mode": "exact_only",
+          "reason": "Healthcare requires explicit selection by an approved organization and is excluded from default tasks."
+        },
         {
           "model_pattern": "gpt-6.1-sol",
           "api_type": "llm",
@@ -279,6 +305,7 @@
       "provider_driver": "openrouter",
       "provider_profile_id": "openrouter",
       "covered_model_patterns": [
+  "openai/gpt-6.3-astra",
   "z-ai/glm-5.3-flash",
   "x-ai/grok-4.7",
   "z-ai/glm-5.3-flashx",
@@ -300,6 +327,7 @@
         "logical_entrypoint_ref": "api_type_default"
       },
       "overrides": [
+  {"model_pattern": "openai/gpt-6.3-astra", "api_type": "llm", "mode": "logical_routable", "logical_entrypoint": "llm.gpt-max"},
   {"model_pattern": "x-ai/grok-4.7", "api_type": "llm", "mode": "exact_only", "reason": "The xAI model family has no logical LLM mount; select its exact model."}
 ]
     },

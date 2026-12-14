@@ -662,6 +662,43 @@ fn table_pool(registry: &crate::model::ModelRegistry, usecase: &str) -> Vec<Stri
     pool
 }
 
+#[test]
+fn astra_6_3_binds_each_gpt_spec_and_keeps_healthcare_direct_only() {
+    let catalog = crate::model::llm_tests::builtin_catalog();
+    let astra = "gpt-6.3-astra";
+    let healthcare = "gpt-6.3-astra-healthcare";
+    let stocks = [
+        crate::model::llm_tests::inventory(
+            "openai", astra, astra, "normal", &["low", "medium", "high", "xhigh", "max"],
+        ),
+        crate::model::llm_tests::inventory("openai", healthcare, healthcare, "special", &[]),
+    ];
+    let registry = assemble_registry(&catalog, &stocks, None).unwrap();
+    for (path, effort) in [
+        ("llm.gpt-nano", "low"),
+        ("llm.gpt-mini", "low"),
+        ("llm.gpt-standard", "medium"),
+        ("llm.gpt-pro", "high"),
+        ("llm.gpt-codex", "xhigh"),
+        ("llm.gpt-max", "max"),
+        ("llm.gpt-6-3-astra", "medium"),
+        ("llm.swift", "low"),
+        ("llm.summarize", "low"),
+        ("llm.chat", "medium"),
+        ("llm.code", "high"),
+        ("llm.plan", "xhigh"),
+        ("llm.research", "xhigh"),
+    ] {
+        assert_eq!(table_pool(&registry, path), [format!("{astra}:{effort}")], "{path}");
+    }
+    assert!(table_pool(&registry, "llm.gpt-nano:none").is_empty());
+    assert_eq!(table_pool(&registry, "llm.gpt-healthcare"), [format!("{healthcare}:native")]);
+    let special = assemble_registry(&catalog, &stocks[1..], None).unwrap();
+    for path in ["llm.chat", "llm.plan", "llm.fallback"] {
+        assert!(table_pool(&special, path).is_empty(), "{path}");
+    }
+}
+
 /// The essential-model table of 2026-11-30: the US column is the default
 /// with every vendor reachable, the global column the default when OpenAI,
 /// Anthropic, Google and xAI cannot be used (KYC).

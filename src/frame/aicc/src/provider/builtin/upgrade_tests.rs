@@ -510,6 +510,20 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
         ),
         (
             "openai",
+            "gpt-6.3-astra",
+            "max",
+            "/reasoning/effort",
+            json!("max"),
+        ),
+        (
+            "openrouter",
+            "openai/gpt-6.3-astra",
+            "xhigh",
+            "/reasoning/effort",
+            json!("xhigh"),
+        ),
+        (
+            "openai",
             "gpt-6-astra",
             "max",
             "/reasoning/effort",
@@ -748,7 +762,9 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
             let mut request =
                 LlmChatInvokeRequest::new(&exact, vec![AiMessage::text(AiRole::User, "hello")]);
             request.max_output_tokens = max_output_tokens;
-            if provider == "openai" && id.starts_with("gpt-6.1-") {
+            let check_sampling = (provider == "openai" && id.starts_with("gpt-6.1-"))
+                || matches!(id, "gpt-6.3-astra" | "openai/gpt-6.3-astra");
+            if check_sampling {
                 request.temperature = Some(0.4);
                 request.top_p = Some(0.9);
             }
@@ -819,7 +835,7 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
                     "{provider}/{id}/{effort}: {body}"
                 );
             }
-            if provider == "openai" && id.starts_with("gpt-6.1-") {
+            if check_sampling {
                 if effort == "none" {
                     assert_eq!(body["temperature"], json!(0.4));
                     assert_eq!(body["top_p"], json!(0.9));
@@ -847,7 +863,7 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
 }
 
 #[test]
-fn gpt_6_1_presets_match_provider_channels_and_reject_unsupported_efforts() {
+fn gpt_6_presets_match_provider_channels_and_reject_unsupported_efforts() {
     let catalog = catalog();
     let providers = builtin_provider_registry(&catalog).unwrap();
     let openrouter_matcher =
@@ -857,14 +873,17 @@ fn gpt_6_1_presets_match_provider_channels_and_reject_unsupported_efforts() {
             .profiles()
             .find(|profile| profile.provider_profile_id == provider)
             .unwrap();
-        let ids = [
+        let mut ids = vec![
             format!("{prefix}gpt-6.1-sol"),
             format!("{prefix}gpt-6.1-terra"),
         ];
+        if provider != "sn" {
+            ids.push(format!("{prefix}gpt-6.3-astra"));
+        }
         let inventory = InventoryBuilder::build_with_matcher(
             profile,
             &instance(profile, "test"),
-            discovery(&[&ids[0], &ids[1]]),
+            discovery(&ids.iter().map(String::as_str).collect::<Vec<_>>()),
             &catalog,
             &providers.codecs(),
             (provider == "openrouter").then_some(&openrouter_matcher as &dyn ProviderDiscovery),
@@ -872,7 +891,7 @@ fn gpt_6_1_presets_match_provider_channels_and_reject_unsupported_efforts() {
         .unwrap();
         assert!(inventory.unmatched_models.is_empty(), "{provider}");
         assert!(inventory.unavailable_presets.is_empty(), "{provider}");
-        assert_eq!(inventory.models.len(), 2, "{provider}");
+        assert_eq!(inventory.models.len(), ids.len(), "{provider}");
         let registry =
             crate::service::builtin_registry_for_test(&catalog, &[inventory.as_model_inventory()]);
         for model in &inventory.models {
@@ -2241,6 +2260,9 @@ fn corrected_provider_prices_match_official_billing_dimensions() {
     for (model, input, output, cache, write) in [
         ("gpt-6.1-sol", 2e-6, 1e-5, 1e-7, 2.5e-6),
         ("gpt-6.1-terra", 1e-6, 5e-6, 5e-8, 1.25e-6),
+        ("gpt-6.2-sol", 2e-6, 1e-5, 1e-7, 2.5e-6),
+        ("gpt-6.2-astra", 8e-6, 4e-5, 4e-7, 1e-5),
+        ("gpt-6.3-astra", 8e-6, 4e-5, 4e-7, 1e-5),
     ] {
         let pricing = price(&catalog, "openai", None, model);
         assert!(close(pricing.input_token, input), "{model}");
@@ -2258,6 +2280,32 @@ fn corrected_provider_prices_match_official_billing_dimensions() {
         assert!(close(tiers.steps[1].cache_input_token, cache * 2.0), "{model}");
         assert!(close(tiers.steps[1].cache_write_input_token, write * 2.0), "{model}");
     }
+
+    let astra = price(&catalog, "openai", None, "gpt-6.3-astra");
+    let pinned = crate::execution::PinnedPricingSnapshot::from_pricing(
+        &astra,
+        None,
+        std::time::SystemTime::now(),
+    )
+    .unwrap()
+    .unwrap();
+    for (tokens, expected) in [(272_000, 2.216), (272_001, 4.412016)] {
+        let cost = pinned
+            .completion_cost(&buckyos_api::AiUsage {
+                input_tokens: Some(tokens),
+                output_tokens: Some(1_000),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!((cost.amount - expected).abs() < 1e-12, "{tokens}");
+    }
+
+    let healthcare = price(&catalog, "openai", None, "gpt-6.3-astra-healthcare");
+    assert!(close(healthcare.input_token, 8e-6));
+    assert!(close(healthcare.output_token, 4e-5));
+    assert!(close(healthcare.cache_input_token, 4e-7));
+    assert!(close(healthcare.cache_write_input_token, 1e-5));
+    assert!(healthcare.tiers.is_none());
 
     let haiku = price(&catalog, "claude", None, "claude-haiku-5-5");
     let tiers = haiku.tiers.as_ref().unwrap();

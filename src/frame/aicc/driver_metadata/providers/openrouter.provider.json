@@ -35,6 +35,22 @@
   },
   "models": [
     {
+      "id": "openai/gpt-6.3-astra",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create"
+      },
+      "remove_api_types": ["image.txt2img", "image.img2img", "agent.computer_use"],
+      "request_rules": [
+        {
+          "set": {"modalities": ["text"]},
+          "remove": ["/temperature", "/top_p", "/logprobs", "/top_logprobs"]
+        }
+      ]
+    },
+    {"id": "openai/gpt-6.3-astra-healthcare", "exclude": true},
+    {
       "id": "minimax/hailuo-3",
       "operations": {
         "video.generate": "openrouter-native/videos.create"
@@ -633,6 +649,7 @@
           "gpt-6.1-terra",
           "gpt-6-luna",
           "gpt-6-sol",
+          "gpt-6.3-astra",
           "gpt-6.2-astra",
           "gpt-6-astra",
           "gpt-5.6-luna",
@@ -662,6 +679,7 @@
           "gpt-6.1-terra",
           "gpt-6-luna",
           "gpt-6-sol",
+          "gpt-6.3-astra",
           "gpt-6.2-astra",
           "gpt-6-astra",
           "gpt-5.6-luna",
@@ -693,6 +711,7 @@
           "gpt-6.1-terra",
           "gpt-6-luna",
           "gpt-6-sol",
+          "gpt-6.3-astra",
           "gpt-6.2-astra",
           "gpt-6-astra",
           "gpt-5.6-luna",
@@ -724,6 +743,7 @@
           "gpt-6.1-terra",
           "gpt-6-luna",
           "gpt-6-sol",
+          "gpt-6.3-astra",
           "gpt-6.2-astra",
           "gpt-6-astra",
           "gpt-5.6-luna",
@@ -755,6 +775,7 @@
           "gpt-6.1-terra",
           "gpt-6-luna",
           "gpt-6-sol",
+          "gpt-6.3-astra",
           "gpt-6.2-astra",
           "gpt-6-astra",
           "gpt-5.6-luna",

@@ -131,7 +131,7 @@
 //   pro = gpt-6.2-sol:high、gpt-6.1-sol:high、gpt-6-sol:high、gpt-5.6/gpt-5.6-sol、gpt-5.5-pro、gpt-5.4-pro；
 //   max = gpt-6.2-astra:high、gpt-6-astra:high；
 //   codex = gpt-6.2-sol:xhigh、gpt-6.1-sol:xhigh、gpt-6-sol:xhigh、gpt-5.3-codex。
-//   （gpt-6.2 于 2026-11-17 发布；比例价未写，待对照官方价格页。）
+//   gpt-6.3-astra 另挂 nano/mini:low、standard:medium、pro:high、codex:xhigh、max:max。healthcare 只可直选。
 // - claude：haiku = claude-haiku-4-5；sonnet = claude-sonnet-5/4.6/4.5；
 //   opus = claude-opus-5.5/5/4.8/4.7/4.6/4.5；fable = claude-fable-5-1、claude-fable-5。
 // - gemini：flash-lite = 3.5/3.1/2.5-flash-lite；flash = 3.8/3.7/3.6/3.5-flash、

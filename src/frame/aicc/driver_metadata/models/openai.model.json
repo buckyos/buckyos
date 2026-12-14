@@ -10,7 +10,8 @@
     {"id": "gpt-standard"},
     {"id": "gpt-pro"},
     {"id": "gpt-max"},
-    {"id": "gpt-codex"}
+    {"id": "gpt-codex"},
+    {"id": "gpt-healthcare", "direct_only": true}
   ],
   "models": [
     {
@@ -38,6 +39,49 @@
         "weight": 62,
         "default_effort": "medium",
         "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-max",
+        "effort": "max",
+        "additional_specs": [
+          {"spec": "gpt-nano", "effort": "low", "weight": 1},
+          {"spec": "gpt-mini", "effort": "low", "weight": 1},
+          {"spec": "gpt-standard", "effort": "medium", "weight": 1},
+          {"spec": "gpt-pro", "effort": "high", "weight": 1},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 1}
+        ],
+        "stability": "stable",
+        "weight": 1,
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.3-astra-healthcare",
+      "api_types": ["llm"],
+      "capabilities": {"web_search": true},
+      "llm": {
+        "spec": "gpt-healthcare",
+        "effort": "native",
+        "stability": "stable",
+        "weight": 63,
+        "default_effort": "native",
+        "supported_efforts": ["native"]
       }
     },
     {
@@ -774,6 +818,10 @@
     {"id": "gpt-6-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.2, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.4, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
     {"id": "gpt-6.1-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.1, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.2, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
     {"id": "gpt-6.1-terra", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05, "cache_write_input_token": 1.25, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.1, "cache_write_input_token": 2.5, "input_token": 2.0, "output_token": 7.5}]}},
+    {"id": "gpt-6.2-astra", "group": "token", "input_token": 8.0, "output_token": 40.0, "cache_input_token": 0.4, "cache_write_input_token": 10.0, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.8, "cache_write_input_token": 20.0, "input_token": 16.0, "output_token": 60.0}]}},
+    {"id": "gpt-6.2-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.1, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.2, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
+    {"id": "gpt-6.3-astra", "group": "token", "input_token": 8.0, "output_token": 40.0, "cache_input_token": 0.4, "cache_write_input_token": 10.0, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.8, "cache_write_input_token": 20.0, "input_token": 16.0, "output_token": 60.0}]}},
+    {"id": "gpt-6.3-astra-healthcare", "group": "token", "input_token": 8.0, "output_token": 40.0, "cache_input_token": 0.4, "cache_write_input_token": 10.0},
     {"id": "gpt-image-2", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
     {"id": "gpt-image-2.5-flare", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
     {"id": "gpt-image-2.5-sunburst", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
