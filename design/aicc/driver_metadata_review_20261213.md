@@ -21,7 +21,7 @@
 | `llm.gpt-codex` | xhigh | 编程备选 |
 | `llm.gpt-max` | max | 直接选择规格时使用 max。计划指定 xhigh |
 
-六个绑定的权重均为 1。完整库存下默认选择不变。同一规格的原有候选都不可用时，6.3 可以先于低优先级的其他规格被选中。例如启用兜底且缺少原 nano 模型时，6.3 的 low 档可能先于 mini 层入选，费用按 Astra 计算。执行失败后的重试策略不变。只有 6.3 的库存和全量库存分别由 `astra_6_3_binds_each_gpt_spec_and_keeps_healthcare_direct_only` 和 `the_default_tree_follows_the_essential_model_table` 验证。
+经 owner 确认，六个绑定的权重均为 63，完整库存下都首选 6.3 Astra。没有该模型或不支持所选档位时，保留同一规格的旧型号和原有候选顺序。用途指定的推理档优先于目录档。执行失败后的重试策略不变。只有 6.3 的库存和全量库存分别由 `astra_6_3_binds_each_gpt_spec_and_keeps_healthcare_direct_only` 和 `the_default_tree_follows_the_essential_model_table` 验证。
 
 ## 价格与验证
 

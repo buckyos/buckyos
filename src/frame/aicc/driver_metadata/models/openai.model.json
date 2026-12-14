@@ -59,14 +59,14 @@
         "spec": "gpt-max",
         "effort": "max",
         "additional_specs": [
-          {"spec": "gpt-nano", "effort": "low", "weight": 1},
-          {"spec": "gpt-mini", "effort": "low", "weight": 1},
-          {"spec": "gpt-standard", "effort": "medium", "weight": 1},
-          {"spec": "gpt-pro", "effort": "high", "weight": 1},
-          {"spec": "gpt-codex", "effort": "xhigh", "weight": 1}
+          {"spec": "gpt-nano", "effort": "low", "weight": 63},
+          {"spec": "gpt-mini", "effort": "low", "weight": 63},
+          {"spec": "gpt-standard", "effort": "medium", "weight": 63},
+          {"spec": "gpt-pro", "effort": "high", "weight": 63},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 63}
         ],
         "stability": "stable",
-        "weight": 1,
+        "weight": 63,
         "default_effort": "medium",
         "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
       }

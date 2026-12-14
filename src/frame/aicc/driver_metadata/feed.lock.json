@@ -226,8 +226,8 @@
     {
       "kind": "model_driver",
       "id": "openai",
-      "content_obj_id": "cfgcontent:91a919c32d7e88ab037d22f4575b132daa5ac5b828c36093514e123fa15dbc85",
-      "iat": 1797224352
+      "content_obj_id": "cfgcontent:245c21ce594391c2105b9f9d36e1ad15bc2e89d26d191e556a3fe8d673d58ad7",
+      "iat": 1797224963
     },
     {
       "kind": "model_driver",
