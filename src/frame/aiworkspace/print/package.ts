@@ -27,6 +27,7 @@ export interface PrintJob {
   frame_id: string | null
   /** The Workspace's mapping of `sans` / `serif` / `mono` (root `config.fonts`). */
   fonts: FontSettings
+  theme?: Record<string, unknown>
   note_styles?: Record<string, unknown>
   /** The canvas title: the page context's `title`. */
   title: string

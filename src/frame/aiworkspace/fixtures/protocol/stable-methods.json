@@ -28,7 +28,9 @@
           "string"
         ],
         "cloned_from": null,
+        "did": null,
         "epoch": "string",
+        "footprint_version": "number",
         "format_version": "string",
         "from_template": null,
         "head_commit_id": "string",
@@ -1542,7 +1544,9 @@
           "string"
         ],
         "cloned_from": null,
+        "did": null,
         "epoch": "string",
+        "footprint_version": "number",
         "format_version": "string",
         "from_template": null,
         "head_commit_id": "string",

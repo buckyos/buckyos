@@ -195,6 +195,10 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
         permissions = json.loads(files["templates/team-trip/permissions.json"])
         self.assertIn("companions", json.dumps(permissions))
         self.assertIn("templates/team-trip/snapshot.json", files)
+        self.assertFalse(any(name.startswith("art/") or name.endswith((".woff", ".woff2", ".otf", ".ttf", ".ts")) for name in files))
+        images = [data for data in files.values() if data.startswith(b"RIFF")]
+        self.assertEqual(len(images), 22)
+        self.assertTrue(all(data[8:12] == b"WEBP" and len(data) <= 512 * 1024 for data in images))
         # a template carries no uploader and no mount (directory control TODO §3.1, §3.5)
         text = "".join(data.decode("utf-8", "replace") for name, data in files.items() if name.startswith("templates/team-trip/"))
         for key in ('"added_by":', '"added_at":', '"links":', '"mount_uploads":', '"mount":'):

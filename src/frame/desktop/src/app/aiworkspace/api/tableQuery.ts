@@ -18,6 +18,7 @@ export interface TableQueryDeps {
   read(entityIds: string[]): Promise<({ error?: ServiceError } & Record<string, unknown>)[]>
   sql(params: SqlParams): Promise<SqlResult>
   sourceQuery(params: QueryParams): Promise<QueryPage>
+  readView?(sourceId: string, params: QueryParams): Promise<QueryPage>
   /** The core's `view_sql` (WASM). */
   viewSql(table: string, fieldsJson: string, viewJson: string, projection: 'records' | 'display'): string
   /** The reader's IANA zone: relative times without an offset or a zone of their own are this zone's wall clock. */
@@ -50,6 +51,14 @@ export function intersectFilters(a: FilterNode | null | undefined, b: FilterNode
 
 const ALIAS = 't'
 
+export function hasParameters(filter?: FilterNode | null): boolean {
+  if (!filter) return false
+  if (filter.op === 'not') return hasParameters(filter.arg)
+  if (filter.op !== 'cmp') return Array.isArray(filter.args) && filter.args.some(hasParameters)
+  const v = filter.value
+  return !!v && typeof v === 'object' && ('$param' in v || '$viewer' in v)
+}
+
 export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Promise<QueryPage> {
   const ids = [...(params.view_id ? [params.view_id] : []), ...(params.source_id ? [params.source_id] : [])]
   const reads = ids.length ? await deps.read(ids) : []
@@ -76,6 +85,10 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
   if (table.type_id !== 'buckyos.table-source') throw deps.fail({ code: 'INVALID_OPERATION', detail: `${sourceId} is not a table source` })
   const saved = cell?.content.payload ?? {}
   const filter = intersectFilters((saved.filter ?? null) as FilterNode | null, params.filter ?? null)
+  if (hasParameters(filter)) {
+    if (!deps.readView) throw deps.fail({ code: 'INVALID_OPERATION', sub_code: 'VIEW_BROKEN' })
+    return deps.readView(sourceId, params)
+  }
   const sorts = (params.sorts ?? (saved.sorts as unknown as SortSpec[] | undefined) ?? []) as SortSpec[]
   const group = params.group ?? ((saved.group as { field_id?: string } | undefined)?.field_id ?? undefined)
   if (table.content.payload.data_mode === 'url_query') {

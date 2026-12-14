@@ -217,3 +217,26 @@ fn groups_count_each_option_of_a_list_by_count() {
     assert_eq!(groups(json!({ "group": "picks", "group_limit": 1001 })).unwrap_err(), "LIMIT_EXCEEDED");
     assert_eq!(groups(json!({ "group": "ext" })).unwrap_err(), "INVALID_OPERATION");
 }
+
+#[test]
+fn repeated_submissions_are_owned_and_cannot_be_silently_merged() {
+    let mut ws = votes();
+    let bob = voter("bob");
+    let change = |ws: &MemWorkspace, once: Value| json!([{
+        "op":"table.update_field", "source_id":"votes", "field_id":"who",
+        "changes":{"once":once}, "expect":{"rev":ws.store.fields[&("votes".to_string(), "who".to_string())].def_rev}
+    }]);
+    assert!(by(&mut ws, &bob, |ws| change(ws, json!(false))).is_err());
+    let rev = ws.ok(change(&ws, json!(false)));
+    ws.undo(rev).map_err(|e| e.to_json()).unwrap();
+    assert_eq!(ws.store.fields[&("votes".to_string(), "who".to_string())].def.once, None);
+    ws.ok(change(&ws, json!(false)));
+    for id in ["first", "next"] {
+        run(&mut ws, &bob, false, insert(id, json!({}))).unwrap();
+        assert_eq!(record(&ws, id).values["who"], "bob");
+    }
+    assert!(by(&mut ws, &voter("carol"), |ws| set(ws, "next", "note", json!("no"))).is_err());
+    by(&mut ws, &bob, |ws| set(ws, "next", "note", json!("yes"))).unwrap();
+    assert_eq!(code(&ws.fail(change(&ws, json!(true)))), "INVALID_OPERATION");
+    assert_eq!(code(&ws.fail(change(&ws, Value::Null))), "INVALID_OPERATION");
+}

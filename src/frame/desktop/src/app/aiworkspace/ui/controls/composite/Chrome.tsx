@@ -12,13 +12,15 @@ import { compositeOf, dimension, showsTitle, templated, TITLE_BAND, DEFAULT_PADD
 import { useAiwsText } from '../../../useAiwsText'
 import type { ControlChromeProps } from '../registry'
 import { CompositeProjections } from './Projections'
+import { useParamConfig } from '../schedule/params'
 
 export function CompositeChrome({ container, mode }: ControlChromeProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const id = container.entity.entity_id
   const box = container.rect
-  const { composition, config } = compositeOf(store.outline, id)
+  const { composition, config: raw } = compositeOf(store.outline, id)
+  const config = useParamConfig(id, raw)
   const chrome = composition?.chrome ?? {}
   const children = store.outline.childrenOf(id).filter((c) => !c.deleted)
   const text = (v: unknown) => { const s = templated(v, config); return typeof s === 'string' || typeof s === 'number' ? String(s) : '' }

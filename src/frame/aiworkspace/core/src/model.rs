@@ -62,13 +62,14 @@ pub const MEMBERS_KEY: &str = "#members";
 /// lowest format that can read it ([`FORMAT_VIEWPORT`], [`BASE_FORMAT`]): content that uses none of the additions
 /// still loads on an older release.
 pub const FORMAT_VERSION: &str = "1.2";
+pub const FORMAT_PARAMS: &str = "1.3";
 /// Content with a viewport placement and nothing of 1.2.
 pub const FORMAT_VIEWPORT: &str = "1.1";
 pub const BASE_FORMAT: &str = "1.0";
 
 /// A content root or a package of `version` is read by this release.
 pub fn format_supported(version: &str) -> bool {
-    matches!(version, FORMAT_VERSION | FORMAT_VIEWPORT | BASE_FORMAT)
+    matches!(version, FORMAT_PARAMS | FORMAT_VERSION | FORMAT_VIEWPORT | BASE_FORMAT)
 }
 /// 1.1: Block-controls (`mindmap` containers, `"auto"` placement components, Blocks under Blocks inside a control,
 /// `slot`; 脑图方案 R12). 1.2: finding, reading and querying (核心 API 调整): `doc.list`, `doc.find`, `doc.read { as,
@@ -335,6 +336,7 @@ pub struct RichTextState {
 
 /// Read-only view used while planning. One instance sees one consistent state.
 pub trait ReadCtx {
+    fn record_creator(&self, seq: u64) -> WsResult<Option<String>> { Ok(self.commit_info(seq)?.map(|(principal, _)| principal)) }
     fn commit_info(&self, _seq: u64) -> WsResult<Option<(String, i64)>> { Ok(None) }
     fn entity(&self, id: &str) -> WsResult<Option<EntityRow>>;
     fn edge(&self, child: &str) -> WsResult<Option<TreeEdge>>;

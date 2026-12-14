@@ -5,21 +5,29 @@
  * when the table is one. Placing records (`moving`) greys what they cannot go under: themselves, their own sub-items,
  * and a place that would make the tree deeper than it may be. */
 
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import { Navigation } from 'lucide-react'
+import { navigateHere, placeItem, PLACE_SCHEMA_ID, TRAVEL_MODES, type NavStop, type TravelMode } from '@controls/map'
 import { TREE_MAX_LEVELS, canPlaceUnder, recordRef, recordRefId, treeOf, type TreeNode } from 'buckyos'
 import type { CommitEvent, FieldDef, Json, QueryRow, TableSourceContent } from '../../api/types'
 import { Emitter } from '../../state/emitter'
-import { useStore } from '../../state/hooks'
+import { useEntity, useStore, useWriteAccess } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
-import { useRecords } from '../controls/data/records'
+import { randomId } from '../../api/ids'
+import { describeError } from '../../api/session'
+import { DraftRecordForm, useDraftRecord } from './RecordForm'
+import { insertRecordOp, missingRecordFields } from './insert'
+import { useRecords, type RecordSnapshot } from '../controls/data/records'
 import { formatValue, type ValueDef } from '../values'
 import './recordRefs.css'
 
 /** The titles of a table's records, read on demand. `null`: the record is gone or may not be read. */
+type RecordSummary = { title: string; place?: NavStop }
 class Titles {
   private field: Promise<FieldDef | null> | null = null
-  private readonly titles = new Map<string, string | null>()
+  private readonly titles = new Map<string, RecordSummary | null>()
+  private generation = 0
   private readonly wanted = new Set<string>()
   private timer: number | null = null
   private readonly emitter = new Emitter()
@@ -37,18 +45,28 @@ class Titles {
   readonly subscribe = (listener: () => void) => {
     const remove = this.emitter.subscribe(listener)
     this.listeners += 1
-    if (this.listeners === 1) this.off = this.store.session.subscribeChanges((event) => this.onChange(event))
+    if (this.listeners === 1) {
+      const changes = this.store.session.subscribeChanges((event) => this.onChange(event))
+      const acl = this.store.session.subscribeAcl(() => {
+        this.generation++
+        this.titles.clear()
+        this.field = null
+        this.version++
+        this.emitter.emit()
+      })
+      this.off = () => { changes(); acl() }
+    }
     return () => {
       remove()
       this.listeners -= 1
-      if (this.listeners === 0) { this.off?.(); this.off = null; this.titles.clear(); this.field = null }
+      if (this.listeners === 0) { this.generation++; this.off?.(); this.off = null; this.titles.clear(); this.field = null }
     }
   }
 
   readonly snapshot = () => this.version
 
   /** The title, `null` when the record cannot be read, `undefined` while it is being read. */
-  get(recordId: string): string | null | undefined {
+  get(recordId: string): RecordSummary | null | undefined {
     if (this.titles.has(recordId)) return this.titles.get(recordId)
     this.wanted.add(recordId)
     if (this.timer === null) this.timer = window.setTimeout(() => { this.timer = null; void this.load() }, 0)
@@ -58,6 +76,7 @@ class Titles {
   private onChange(event: CommitEvent) {
     const touched = (event.touched ?? []).filter((item) => item.entity_id === this.tableId)
     if (touched.length === 0) return
+    this.generation++
     if (touched.every((item) => item.selector?.kind === 'table_cell' && typeof item.selector.record_id === 'string')) {
       for (const item of touched) this.titles.delete(item.selector!.record_id as string)
     } else {
@@ -72,16 +91,26 @@ class Titles {
     const ids = [...this.wanted].filter((id) => !this.titles.has(id))
     this.wanted.clear()
     if (ids.length === 0) return
+    const generation = this.generation
     try {
       this.field ??= this.store.session.read<TableSourceContent>(this.tableId).then((t) => t.content.fields.find((f) => f.field_id === t.content.payload.title_field_id) ?? t.content.fields[0] ?? null)
       const field = await this.field
-      const results = await this.store.session.readMany(ids.map((record_id) => ({ entity_id: this.tableId, selector: { kind: 'table_record', record_id } })))
-      results.forEach((result, i) => {
-        if ('error' in result) { this.titles.set(ids[i], null); return }
-        const row = result.content as QueryRow
-        this.titles.set(ids[i], field ? formatValue(field, row.values[field.field_id]) : '')
-      })
+      const places = this.store.outline.get(this.tableId)?.schema_id === PLACE_SCHEMA_ID
+      for (let i = 0; i < ids.length; i += 64) {
+        if (generation !== this.generation) return
+        const batch = ids.slice(i, i + 64)
+        const results = await this.store.session.readMany(batch.map((record_id) => ({ entity_id: this.tableId, selector: { kind: 'table_record', record_id } })))
+        if (generation !== this.generation) return
+        results.forEach((result, j) => {
+          const id = batch[j]
+          if ('error' in result) { this.titles.set(id, null); return }
+          const row = result.content as QueryRow
+          const title = field ? formatValue(field, row.values[field.field_id]) : ''
+          this.titles.set(id, places ? { title, place: placeItem(id, row.values) } : { title })
+        })
+      }
     } catch {
+      if (generation !== this.generation) return
       this.field = null
       for (const id of ids) this.titles.set(id, null)
     }
@@ -101,23 +130,49 @@ function titlesOf(store: WorkspaceStore, tableId: string): Titles {
 
 /** The title of a record of `tableId` (`undefined` while reading, `null` when it cannot be read). */
 export function useRecordTitle(tableId: string | null | undefined, recordId: string | null | undefined): string | null | undefined {
+  const entry = useRecordSummary(tableId, recordId)
+  return entry && entry.title
+}
+
+function useRecordSummary(tableId: string | null | undefined, recordId: string | null | undefined) {
   const store = useStore()
+  const table = useEntity(tableId ?? '')
   const titles = useMemo(() => (tableId ? titlesOf(store, tableId) : null), [store, tableId])
   useSyncExternalStore(titles?.subscribe ?? noSubscribe, titles?.snapshot ?? zero)
+  if (!table || table.deleted || !table.capabilities.includes('read')) return null
   return titles && recordId ? titles.get(recordId) : undefined
 }
 const noSubscribe = () => () => {}
 const zero = () => 0
 
-/** A record reference as a cell shows it: the title of the record it names. */
-export function RecordRefDisplay({ field, value }: { field: ValueDef; value: Json | undefined }) {
+export const TravelContext = createContext<TravelMode | undefined>(undefined)
+export const travelMode = (value: unknown) => TRAVEL_MODES.find(mode => mode === value)
+
+export function PlaceLink({ place, mode, text }: { place: NavStop; mode?: TravelMode; text?: string }) {
+  const { t } = useAiwsText()
+  const current = useContext(TravelContext)
+  const url = navigateHere(place, { mode: mode ?? current })
+  if (!url) return null
+  return <a className="aiws-place-link" data-testid="aiws-place-link" target="_blank" rel="noreferrer" href={url}
+    aria-label={t('aiworkspace.map.navigateHere')} title={t('aiworkspace.map.navigateHere')}
+    onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
+    {text || <Navigation size={14} aria-hidden="true" />}
+  </a>
+}
+
+export function RecordRefDisplay({ field, value, mode, variant, shownTitle }: { field: ValueDef; shownTitle?: string; value: Json | undefined; mode?: TravelMode; variant?: 'name' | 'link' }) {
   const { t } = useAiwsText()
   const id = recordRefId(value, field.ref_table)
-  const title = useRecordTitle(field.ref_table, id)
+  const entry = useRecordSummary(field.ref_table, id)
   if (!id) return null
-  if (title === undefined) return <span className="aiws-muted">&nbsp;</span>
-  if (title === null) return <span className="aiws-muted">{t('aiworkspace.table.ref.unavailable')}</span>
-  return <span className="aiws-cell-reference" data-record={id}>{title || t('aiworkspace.table.record.untitled')}</span>
+  if (variant === 'link') return entry?.place ? <PlaceLink place={entry.place} mode={mode} /> : null
+  if (entry === undefined) return <span className="aiws-muted">&nbsp;</span>
+  if (entry === null) return <span className="aiws-muted">{t('aiworkspace.table.ref.unavailable')}</span>
+  if (entry.place && shownTitle && entry.title?.trim() === shownTitle) return <PlaceLink place={entry.place} mode={mode} text={t('aiworkspace.map.navigateHere')} />
+  return <span className="aiws-cell-reference" data-record={id}>
+    {entry.title || t('aiworkspace.table.record.untitled')}
+    {variant !== 'name' && entry.place && <PlaceLink place={entry.place} mode={mode} />}
+  </span>
 }
 
 /** The editor of a record reference: the list to choose from, right where the value is. Choosing writes at once. */
@@ -134,7 +189,7 @@ export function RecordRefInput({ field, value, recordId, onChange, onCancel, dis
   if (disabled) return <RecordRefDisplay field={field} value={value} />
   return (
     <span className="aiws-record-input" onKeyDown={(event) => { if (event.key === 'Escape' && onCancel) { event.stopPropagation(); onCancel() } }}>
-      <RecordPicker tableId={table} value={current} noneLabel={t('aiworkspace.data.value.notSet')} moving={recordId ? [recordId] : undefined}
+      <RecordPicker create tableId={table} value={current} noneLabel={t('aiworkspace.data.value.notSet')} moving={recordId ? [recordId] : undefined}
         movingField={'field_id' in field && typeof field.field_id === 'string' ? field.field_id : undefined}
         onPick={(id) => onChange(id ? recordRef(table, id) as unknown as Json : undefined)} />
     </span>
@@ -153,6 +208,7 @@ export interface RecordPickerProps {
   /** The field the choice is written to, when `moving` comes from editing a field: it places records only when it is
    * the table's parent field — any other field may name any record but its own. */
   movingField?: string
+  create?: boolean
   allowed?: ReadonlySet<string>
   rank?: (row: QueryRow) => number
   onPick: (recordId: string | null) => void
@@ -160,9 +216,14 @@ export interface RecordPickerProps {
 
 /** The records of a table to choose one from: a search box, and the records in the table's order — indented when the
  * table is a tree. */
-export function RecordPicker({ tableId, allowed, rank, value, noneLabel, moving: placed, movingField, onPick }: RecordPickerProps) {
+export function RecordPicker({ tableId, create, allowed, rank, value, noneLabel, moving: placed, movingField, onPick }: RecordPickerProps) {
   const { t } = useAiwsText()
+  const target = useEntity(tableId)
+  const access = useWriteAccess(target, target?.capabilities.includes('append') ? 'append' : 'update')
   const { snapshot } = useRecords(tableId)
+  const [adding, setAdding] = useState(false)
+  const canAdd = create && !allowed && target && !target.deleted && target.capabilities.includes('read') && access.editable &&
+    !snapshot.error && !snapshot.loading && snapshot.schemaId !== 'buckyos.footprint@1'
   const placing = movingField === undefined || snapshot.tree?.parent_field === movingField
   const moving = placing ? placed : undefined
   const [query, setQuery] = useState('')
@@ -190,6 +251,7 @@ export function RecordPicker({ tableId, allowed, rank, value, noneLabel, moving:
   const q = query.trim().toLowerCase()
   const listed = nodes.filter((n) => (!allowed || allowed.has(n.row.record_id)) && (!q || titleOf(n.row).toLowerCase().includes(q)))
   if (rank) listed.sort((a, b) => rank(a.row) - rank(b.row))
+  if (adding && canAdd) return <CreateReference tableId={tableId} source={snapshot} onPick={onPick} close={() => setAdding(false)} />
   return (
     <div className="aiws-record-picker" data-testid="aiws-record-picker">
       {nodes.length > 8 && <input type="search" className="aiws-record-search" value={query} placeholder={t('aiworkspace.table.ref.search')} aria-label={t('aiworkspace.table.ref.search')} onChange={(event) => setQuery(event.target.value)} />}
@@ -211,8 +273,47 @@ export function RecordPicker({ tableId, allowed, rank, value, noneLabel, moving:
           )
         })}
       </ul>
+      {canAdd && <button type="button" data-testid="aiws-ref-new" onClick={() => setAdding(true)}>{t('aiworkspace.table.newRecord')}</button>}
       {snapshot.loading && <div className="aiws-muted aiws-record-empty">{t('aiworkspace.table.ref.loading')}</div>}
       {!snapshot.loading && listed.length === 0 && <div className="aiws-muted aiws-record-empty">{snapshot.error ?? t('aiworkspace.table.ref.noRecords')}</div>}
     </div>
   )
+}
+
+function CreateReference({ tableId, source, onPick, close }: { tableId: string; source: RecordSnapshot; onPick: (id: string) => void; close: () => void }) {
+  const store = useStore()
+  const { t } = useAiwsText()
+  const [record] = useState(() => randomId('r'))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const asked = source.fields.filter(f => !f.submitter && f.field_id !== source.tree?.order_field)
+    .map(f => ({ id: f.field_id, name: f.name, def: f, fallback: f.default, sourceId: tableId, base: source.base, testId: 'aiws-ref-field-' + f.field_id }))
+  const draft = useDraftRecord(asked)
+  const submit = async () => {
+    const fields = [...source.fields]
+    const missing = missingRecordFields(store.core, fields, source.schemaId, draft.values)
+    const errors = { ...draft.invalid }
+    for (const id of missing) errors[id] ??= t('aiworkspace.data.record.required', { name: fields.find(f => f.field_id === id)?.name ?? id })
+    draft.setErrors(errors)
+    if (busy || Object.keys(errors).length) return
+    setBusy(true)
+    setError('')
+    try {
+      const outcome = await store.submit({ editId: 'record:' + tableId + ':' + record, label: t('aiworkspace.data.record.add'),
+        operations: [insertRecordOp(tableId, fields, record, draft.values)] })
+      if (outcome.status === 'accepted' || outcome.status === 'saved_locally') onPick(record)
+      else setError(outcome.status === 'conflict' ? t('aiworkspace.datactl.conflict') : outcome.detail || t('aiworkspace.data.record.addFailed'))
+    } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
+  }
+  return <div className="aiws-ref-create" onKeyDown={e => {
+    if (e.key === 'Escape') { e.stopPropagation(); close() }
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) { e.preventDefault(); e.stopPropagation(); void submit() }
+  }}>
+    <DraftRecordForm fields={asked} draft={draft} ariaLabel={name => t('aiworkspace.data.record.newAria', { name })} />
+    {error && <div className="aiws-error" role="alert">{error}</div>}
+    <div className="aiws-table-pop-actions">
+      <button type="button" disabled={busy} onClick={close}>{t('aiworkspace.common.cancel')}</button>
+      <button type="button" disabled={busy} className="is-primary" data-testid="aiws-ref-create" onClick={() => void submit()}>{t('aiworkspace.table.record.add')}</button>
+    </div>
+  </div>
 }

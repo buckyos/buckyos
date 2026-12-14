@@ -813,3 +813,51 @@ test.describe('on a phone', () => {
     await expect(page.getByTestId('aiws-map-popover-map')).toHaveCount(0)
   })
 })
+
+test('B12 Table, detail and label navigate by place, without retaining a revoked destination', async ({ api, page }) => {
+  const ws = await mapWorkspace(api, 'place references ' + Date.now(), 'flow')
+  const records = ['hotel', 'tea'].map((record_id) => ({
+    record_id, values: { title: record_id, stop: { entity_id: 'places', version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id } }, status: 'ready' },
+  }))
+  const added = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'visits', type_id: 'buckyos.table-source', parent_id: 'page-content', order_key: 'c', name: 'Visits',
+      payload: { title_field_id: 'title', fields: [
+        { field_id: 'title', name: 'Visit', type: 'text' },
+        { field_id: 'stop', name: 'Destination', type: 'object_ref', ref_purpose: 'record', ref_table: 'places', nullable: true },
+        { field_id: 'status', name: 'Status', type: 'select', nullable: true, options: [{ option_id: 'ready', label: 'Ready', color: 'green', icon: 'check' }] },
+      ] } },
+    { op: 'table.insert_records', source_id: 'visits', records },
+    { op: 'entity.create', entity_id: 'stops', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a',
+      payload: { view: { type: 'table' }, source_ref: { entity_id: 'visits' }, config: { travel_mode: 'walking' } } },
+    { op: 'entity.create', entity_id: 'meeting', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'aa',
+      payload: { view: { type: 'label' }, source_ref: { entity_id: 'visits' }, config: { field_id: 'stop', record_id: 'tea', travel_mode: 'transit' } } },
+  ])
+  expect(added.status, JSON.stringify(added)).toBe('accepted')
+  const acl = (change: Json) => api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', ...change }] })
+  await acl({ resource: '/', allow: ['read', 'update'] })
+  await stubTiles(page)
+  await openWorkspacePage(page, 'tok-bob', ws.workspace_id, 'page')
+  const table = page.getByTestId('aiws-table-stops')
+  const label = page.getByTestId('aiws-label-meeting')
+  const hotel = table.getByTestId('aiws-cell-hotel-stop')
+  await expect(hotel).toContainText('Hotel Granvia')
+  await expect(hotel.getByTestId('aiws-place-link')).toHaveAttribute('href', /destination=34.9858%2C135.7588&travelmode=walking/)
+  await expect(table.getByTestId('aiws-cell-tea-stop').getByTestId('aiws-place-link')).toHaveAttribute('href', /destination=Higashiyama%2C\+Kyoto&travelmode=walking/)
+  await expect(table.getByTestId('aiws-cell-hotel-status').locator('[data-icon=check]')).toBeVisible()
+  await expect(label).toContainText('Tea ceremony')
+  await expect(label.getByTestId('aiws-place-link')).toHaveAttribute('href', /travelmode=transit/)
+  await table.getByTestId('aiws-cell-hotel-title').hover()
+  await table.getByTestId('aiws-row-handle-hotel').click()
+  await page.getByTestId('aiws-row-menu-hotel').click()
+  await page.getByTestId('aiws-ctl-menu-open-record').click()
+  const panel = page.getByTestId('aiws-table-record-panel')
+  await expect(panel.getByTestId('aiws-place-link')).toHaveAttribute('href', /travelmode=walking/)
+  await expect(panel.locator('[data-icon=check]')).toBeVisible()
+  await page.getByTestId('aiws-table-record-close').click()
+  await acl({ resource: 'places', deny: ['read'] })
+  await expect(hotel).toBeVisible()
+  await expect(table.getByTestId('aiws-place-link')).toHaveCount(0)
+  await expect(hotel).not.toContainText('Hotel Granvia')
+  await expect(label).not.toContainText('Tea ceremony')
+  await expect(label.getByTestId('aiws-place-link')).toHaveCount(0)
+})

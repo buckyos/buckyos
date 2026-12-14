@@ -28,6 +28,9 @@ import { missingRecordFields } from './insert'
 import { cellEditId, recordTitle, writeOperation } from './model'
 import { DraftRecordForm, RecordForm, useDraftRecord, type DraftFieldDef, type FormField } from './RecordForm'
 import { ConfirmPop, TableMenu, usePop, type AnchorRect, type MenuItem } from './TablePop'
+import { PLACE_SCHEMA_ID, placeItem } from '@controls/map'
+import { PlaceLink } from './recordRefs'
+import { RecordLinks } from './RecordLinks'
 import { ParentPath } from './TableTree'
 
 /** `preset`: values a new record starts with that its form does not ask for (a sub-item's parent and place). */
@@ -93,7 +96,7 @@ function PanelHead({ title, onClose, children }: { title: string; onClose: () =>
   )
 }
 
-function EditRecord({ recordId, sourceId, cellId, bindings, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
+function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
   const { t } = useAiwsText()
   const store = useStore()
   const ui = useWorkspaceUi()
@@ -178,8 +181,10 @@ function EditRecord({ recordId, sourceId, cellId, bindings, fields, titleField, 
       <div className="aiws-table-record-body">
         {readOnlyReason && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-table-record-readonly">{readOnlyReason}</div>}
         <RecordNotes table={sourceId} record={recordId} />
-        {row && cellId && bindings?.footprints?.entity_id && <VisitPhotos cellId={cellId} recordId={recordId} />}
+        {row && cellId && (bindings?.photos || bindings?.footprints) && <VisitPhotos cellId={cellId} recordId={recordId} sourceId={sourceId} bindings={bindings} />}
         {row && bindings?.footprints?.entity_id && <LinkedFootprints source={bindings.footprints.entity_id} field="item" target={sourceId} id={recordId} />}
+        {row && schemaId === PLACE_SCHEMA_ID && <PlaceLink place={placeItem(recordId, row.values)} text={t('aiworkspace.map.navigateHere')} />}
+        {row && <RecordLinks sourceId={sourceId} recordId={recordId} onOpen={onOpen} onClose={onClose} />}
         {row ? <RecordForm key={recordId} fields={formFields} write={write} testId={`aiws-record-form-${recordId}`} />
           : alone.error ? <div className="aiws-error" role="alert">{t('aiworkspace.table.record.readFailed', { error: alone.error })}</div>
             : <div className="aiws-muted">{t('aiworkspace.blocks.loading')}</div>}

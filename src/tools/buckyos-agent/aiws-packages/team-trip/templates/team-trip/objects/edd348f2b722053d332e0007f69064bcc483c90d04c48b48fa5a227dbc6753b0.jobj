@@ -1,0 +1,1 @@
+{"content":{"config":{"card":{"action":"open","date":"date","mode":"summary","status":"status","time":"service_time","title":"title"}},"source_ref":{"entity_id":"bookings","version":{"mode":"live_head"}},"title":"订单 · 仅填办理进度","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

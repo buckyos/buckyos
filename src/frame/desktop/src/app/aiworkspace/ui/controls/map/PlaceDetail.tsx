@@ -6,12 +6,14 @@
 import { RecordNotes } from '../../notes/Targets'
 import { BedDouble, Camera, ShoppingBag, TramFront, Utensils, Crosshair, ExternalLink, Link2, MapPin, MessageSquarePlus, Navigation, Pencil, Trash2 } from 'lucide-react'
 import type { DayGroup, PlaceItem } from '@controls/map'
+import { tagsOf } from '@controls/stops'
 import type { FieldDef, Json, QueryRow } from '../../../api/types'
 import { useStore } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
 import { RecordForm, type FormField } from '../../table/RecordForm'
 import { cellEditId, writeOperation } from '../../table/model'
 import { UNSET, type Input } from '../../values'
+import { optionPillStyle, StatusIcon, statusScope, useOptionImages } from '../../statusLook'
 
 export interface Place extends PlaceItem { key: string; sourceId: string; row: QueryRow }
 
@@ -32,14 +34,18 @@ export function optionLabel(fields: readonly FieldDef[] | undefined, fieldId: st
   return fields?.find((f) => f.field_id === fieldId)?.options?.find((o) => o.option_id === value)?.label ?? value
 }
 
-export function PlaceDetail({ place, color, number, fields, dateFmt, canWrite, noWrite, navigateUrl, onEdit, onLocate, onDelete, onCopyLink, onAnnotate }: {
+export function PlaceDetail({ place, color, number, fields, dateFmt, tagsField, canWrite, noWrite, navigateUrl, onEdit, onLocate, onDelete, onCopyLink, onAnnotate }: {
   place: Place; color: string; number: string; fields: readonly FieldDef[] | undefined; dateFmt: Intl.DateTimeFormat
+  tagsField: string
   canWrite: boolean; noWrite: string; navigateUrl: string | null
   onEdit: () => void; onLocate: () => void; onDelete: () => void; onCopyLink: () => void; onAnnotate: (() => void) | null
 }) {
   const { t } = useAiwsText()
-  const category = optionLabel(fields, 'category', place.category)
-  const Category = ({ food: Utensils, transport: TramFront, sight: Camera, lodging: BedDouble, shop: ShoppingBag } as Record<string, typeof MapPin>)[place.category ?? ''] ?? MapPin
+  const categories = tagsOf(place.row.values.category)
+  const tags = tagsField === 'category' ? [] : tagsOf(place.row.values[tagsField])
+  const labels = [...new Set(categories)].map(id => ({ id, category: true })).concat([...new Set(tags)].map(id => ({ id, category: false })))
+    .map(label => ({ ...label, option: fields?.find(f => f.field_id === (label.category ? 'category' : tagsField))?.options?.find(o => o.option_id === label.id) }))
+  const images = useOptionImages(labels.flatMap(label => label.option ? [label.option] : []))
   const planned = place.day !== null || place.date !== null
   const when = [place.day !== null ? t('aiworkspace.map.day', { n: place.day }) : null, place.date ? dateFmt.format(new Date(`${place.date}T00:00:00Z`)) : null].filter(Boolean).join(' · ')
   const disabled = canWrite ? undefined : noWrite
@@ -49,9 +55,15 @@ export function PlaceDetail({ place, color, number, fields, dateFmt, canWrite, n
         <span className="aiws-map-num" style={{ background: color }}>{number || <MapPin size={12} aria-hidden="true" />}</span>
         <span>{placeTitle(t, place)}</span>
       </div>
-      {(category || planned) && (
+      {(labels.length > 0 || planned) && (
         <div className="aiws-map-detail-meta">
-          {category && <span className="aiws-pill" data-tone="0"><Category size={13} aria-hidden="true" />{category}</span>}
+          {labels.map(({ id, category, option }) => {
+            const Icon = ({ food: Utensils, transport: TramFront, sight: Camera, lodging: BedDouble, shop: ShoppingBag } as Record<string, typeof MapPin>)[id] ?? MapPin
+            return <span key={String(category) + id} className="aiws-pill" data-tone="0" data-color={option?.color} style={optionPillStyle(option)}>
+              {option?.icon ? <StatusIcon size={13} scope={statusScope(id, option, undefined, images)} /> : category ? <Icon size={13} aria-hidden="true" /> : '#'}
+              {option?.label || id}
+            </span>
+          })}
           {planned && <span data-testid="aiws-map-detail-when">{when}</span>}
         </div>
       )}

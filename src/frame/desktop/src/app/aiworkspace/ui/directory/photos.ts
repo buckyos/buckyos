@@ -10,6 +10,7 @@ export type Preset = {
 export type Picked = { object_id: string; group: string; manual: boolean; note?: string; frame?: string }
 export type PhotoConfig = Partial<Preset> & {
   accept?: 'media' | 'any'; mode?: 'wall' | 'all'; preset?: string; presets?: Preset[]
+  wall_groups?: Record<string, 'day' | 'place'>
   wall?: boolean; curated?: boolean; wall_group?: 'day' | 'place'; target?: number; wall_sort?: 'total' | 'avg' | 'mine'; wall_filter?: Json
   caption?: 'day_place' | 'place' | 'date' | 'none'; background?: string; frame?: string; picks?: Picked[]
   tz?: string; surface_day?: boolean; fixed_day?: number
@@ -196,7 +197,7 @@ export function photoFilter(preset: Json | undefined, values: PhotoFilters, day?
 
 /** Explicit visits win over inferred places and capture dates. */
 export function linkedPhotos(members: Record<string, import('./model').DirectoryMember>, targets: ReadonlyMap<string, string>,
-  places: string | null, limit: number, day = 'all') {
+  places: string | null, limit: number, day = 'all', counts?: Map<string, number>) {
   type File = { key: string; name: string; member: FileMember }
   const groups = new Map<string, File[]>()
   for (const [key, member] of Object.entries(members)) {
@@ -204,9 +205,10 @@ export function linkedPhotos(members: Record<string, import('./model').Directory
     const byDate = day === 'all' || (day === 'none' ? member.day == null : day === 'D' + member.day)
     const group = member.item ? targets.get(member.item) : byDate && places && member.place ? places + '/' + member.place : null
     if (!group) continue
+    if (counts) counts.set(group, (counts.get(group) ?? 0) + 1)
     const list = groups.get(group) ?? []
     list.push({ key, name: key.split('/').at(-1) ?? key, member })
-    list.sort((a, b) => (b.member.rating?.total ?? 0) - (a.member.rating?.total ?? 0) || a.key.localeCompare(b.key))
+    list.sort((a, b) => Number(!!b.member.link?.item) - Number(!!a.member.link?.item) || (b.member.rating?.total ?? 0) - (a.member.rating?.total ?? 0) || a.key.localeCompare(b.key))
     if (list.length > limit) list.pop()
     groups.set(group, list)
   }

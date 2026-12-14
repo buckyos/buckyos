@@ -82,6 +82,10 @@ import { anchorWorld, axisOf, boxOf, facingAnchor } from './connectors/geometry'
 import { formOf, hasBoundEnd, isConnector } from './connectors/layout'
 import { connectorChangeOps, createConnectorOp, freezeOps, type ConnectorChange, type NewConnector } from './connectors/ops'
 import { flowChildren, flowOrder, moveInFlow } from './flowOps'
+import { readingKey, readingTarget, resolveReading, useReadingTarget } from './reading'
+import { ReadingNav, ReadingSurface } from './ReadingSurface'
+import { mergeTheme, ThemeContext, useThemeStyle, type Theme } from './theme'
+import { ReadingSettings } from './ReadingSettings'
 import { FlowSurface } from './FlowSurface'
 import { exportSurfaceDrawio, saveTextFile } from './drawioExport'
 import { classifyFile, importDrawio, importReports, type ImportOutcome } from './drawioImport'
@@ -119,6 +123,8 @@ import { iconByName } from '../blockui/icons'
 import { onOpenBlockMenu, openPermissions } from '../blockui/bus'
 import { PROPS_PANEL_KEY, PropertyPanel, type PanelLayout } from '../blockui/PropertyPanel'
 import { useUserPrefs } from '../../state/prefs'
+import { SurfaceParams } from '../controls/schedule/SurfaceParams'
+import { useSurfaceParams } from '../controls/schedule/params'
 import { TripQuick, type QuickItem } from '../trip/TripQuick'
 import { samePage, tripOf } from '../trip/pages'
 import { quickItems } from '../blockui/properties'
@@ -257,6 +263,30 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const [budget] = useState(() => createBudget(surface.layout?.mode === 'free' ? undefined : { editors: 200, html: 8 }))
   /** The page settings of the Surface (draw.io 导入 TODO §2.5): its background colour. */
   const surfaceLook = useSurfaceConfig(surfaceId)
+  const settings = useWorkspaceSettings()
+  const pageParams = useSurfaceParams(surfaceId)
+  const theme = useMemo(() => mergeTheme(settings.value.theme as Theme, surfaceLook.config.theme as Theme), [settings.value.theme, surfaceLook.config.theme])
+  const themeStyle = useThemeStyle(theme)
+  const layout = resolveReading(surfaceLook.config.reading, surfaceId, id => store.outline.get(id))
+  const target = useReadingTarget(store, surfaceId)
+  const body = target && layout.seen.has(target) ? target : null
+  const [positions] = useState(() => new Map<string, number>())
+  const [styling, setStyling] = useState(false)
+  const preference = useUserState<boolean>(readingKey(surfaceId))
+  const [followed, follow] = useState(0)
+  const deepLink = focus?.surfaceId === surfaceId && !!focus.blockId && focus.nonce !== followed
+  const available = !shell.guide && (mode === 'edit' || mode === 'view') && !expanded
+  const reading = available && layout.regions.length > 0 && preference !== false && !deepLink
+  const toggleReading = () => {
+    follow(focus?.nonce ?? 0)
+    readingTarget(store, surfaceId, null)
+    store.userState.set(readingKey(surfaceId), !reading)
+    setSelectionState(new Set())
+    setEditingState(null)
+    setMenu(null)
+    setPlacing(null)
+    setTool('select')
+  }
   // design / run mode (Q27): this window's switch; view mode runs, for guests too (owner 11-12)
   // composites and data controls take touches on phones too (控件机制 TODO G22: the target user has only a phone)
   const runMode = useRunMode(store.runMode, mode, surfaceLook.config.interactive === true)
@@ -264,7 +294,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const isFree = surface.layout?.mode === 'free'
   const mainRef = useRef<HTMLDivElement>(null)
   const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
-  const floating = useFloating(mainRef, surfaceId, (mode === 'edit' || mode === 'view') && !expanded && !shell.guide && shell.topMode === 'canvas', canLayout && !surface.locked)
+  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked)
   const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
   const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
   // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
@@ -275,7 +305,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const phone = shell.phone
   // the tool zones as the toolbar configuration resolves them (UI 框架 PRD §4.6): built-in, this canvas, personal
   const toolbar = useToolbarLayout(surfaceLook.config.toolbar)
-  const showObjectToolbar = !toolbar.tools.hidden && mode !== 'presentation_edit' && !phone
+  const showObjectToolbar = !reading && !toolbar.tools.hidden && mode !== 'presentation_edit' && !phone
   let topInset = shell.size === 'narrow' && !phone ? TOP_INSET_NARROW : TOP_INSET
   let bottomInset = BOTTOM_INSET
   for (const r of floating.roots) {
@@ -387,14 +417,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const savedViewport = useUserState<Json>(viewportKey) as Viewport | undefined
   const restored = useRef<string | null>(null)
   const responsive = isFree && [...laid.values()].some((l) => l.entity.placement?.viewport?.fill)
-  const waitingForBars = responsive && !!floating.roots.length && !floating.safe.w
+  const waitingForBars = reading || (responsive && !!floating.roots.length && !floating.safe.w)
   useEffect(() => {
     if (restored.current === viewportKey || floating.fullscreen || waitingForBars) return
     const bounds = (phone || responsive) && !savedViewport ? surfaceBounds(laid) : null
     if (bounds) { camera.fit(bounds, responsive ? 12 : 40); if (camera.zoom > 1) camera.zoomTo(1) } else camera.set(savedViewport ?? { x: -camera.clearArea.x, y: -camera.clearArea.y, zoom: 1 })
     restored.current = viewportKey
   }, [camera, viewportKey, floating.fullscreen, waitingForBars, phone, responsive, savedViewport, laid])
-  useEffect(() => camera.onSettle(() => { if (!floating.fullscreen && restored.current === viewportKey) store.userState.set(viewportKey, { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Number(camera.zoom.toFixed(3)) }) }), [camera, store, viewportKey, floating.fullscreen])
+  useEffect(() => camera.onSettle(() => { if (!reading && !floating.fullscreen && restored.current === viewportKey) store.userState.set(viewportKey, { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Number(camera.zoom.toFixed(3)) }) }), [camera, store, viewportKey, floating.fullscreen, reading])
   // the task location of a wish run (许愿格 §5.2): this Surface, the last selection that was not only a wish, the viewport
   useEffect(() => {
     const ids = [...selection]
@@ -665,7 +695,6 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     setExisting(undefined)
   }
   const noteEntry = registryEntries().find((entry) => entry.definition.type === 'note' && entry.catalog.standard)
-  const settings = useWorkspaceSettings()
   type Quick = { zones?: { quick?: { relation?: string; items?: QuickItem[] } } }
   const quickOf = (v: Json | undefined) => (v as Quick)?.zones?.quick
   const quick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
@@ -1556,13 +1585,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const transferTargetRef = useRef(transferTarget)
   useLayoutEffect(() => { transferTargetRef.current = transferTarget })
   useEffect(() => {
-    if (!windowId) return
+    if (!windowId || reading) return
     return registerWindowTransferTarget(windowId, {
       probe: (probe) => transferTargetRef.current.probe(probe),
       deliver: (delivery) => transferTargetRef.current.deliver(delivery),
       status: (operationId) => transferTargetRef.current.status(operationId),
     })
-  }, [windowId])
+  }, [windowId, reading])
   const remove: Command = { reason: !policy.layout ? t('aiworkspace.canvas.reason.cannotDelete') : selection.size === 0 ? t('aiworkspace.canvas.reason.noSelection') : layoutable.length === 0 ? t('aiworkspace.canvas.reason.noLayoutPermission') : null, run: () => { void deleteSelection() } }
 
   const fitAll = () => { const b = surfaceBounds(laid); if (b) camera.fit(b); else camera.set({ x: -camera.clearArea.x, y: -camera.clearArea.y, zoom: 1 }) }
@@ -1575,7 +1604,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       // a guide owns the keys while it runs (第三期规划 §10.4)
-      if (shell.guide || event.defaultPrevented || floating.list || floating.fullscreen || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
+      if (reading || shell.guide || event.defaultPrevented || floating.list || floating.fullscreen || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
       // F2 is "properties" (UI 框架 PRD §10.2): also from inside a flow Block's editor (it types nothing), for that Block
       if (event.key === 'F2' && !event.isComposing && policy.select && (hostRef.current?.contains(target) || target === document.body) && !target?.closest('.aiws-dialog, .aiws-menu, .aiws-popover, .aiws-props-panel')) {
         event.preventDefault()
@@ -1685,7 +1714,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // an editor, a field, a dialog or a panel keeps the platform's own clipboard (剪贴板规范 §3.3)
     const outside = (target: EventTarget | null) => {
       const el = target instanceof Element ? target : null
-      if (isEditableTarget(el) || el?.closest('.aiws-floating-content, .aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return true
+      if (reading || isEditableTarget(el) || el?.closest('.aiws-floating-content, .aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return true
       return !hostRef.current?.contains(el) && el !== document.body
     }
     /** Whether this clipboard event is the canvas's: its shortcut was pressed here, or (a browser menu) it targets the canvas. */
@@ -2008,6 +2037,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     note: { reason: noteReason, run: () => addNote(null) },
   }
   const commands: CanvasCommands = {
+    readingStyle: available && (!settings.writeReason || surface.capabilities.includes('structure')) ? () => setStyling(true) : undefined,
+    canvasLayout: reading ? toggleReading : undefined,
     isFree, insertReason, noteReason: toolNoteReason, floatingObjects: floating.roots.length ? () => floating.setList(true) : undefined,
     insert: (entry) => {
       if (entry.definition.type === 'connector' && isFree) pickEntry(entry)
@@ -2021,7 +2052,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     importOffice: importOfficeCommand,
     importTable: importTableCommand,
     exportDrawio: exportCommand,
-    view: isFree ? { camera, fitAll, fitSelection, hasSelection: selection.size > 0 } : null,
+    view: isFree && !reading ? { camera, fitAll, fitSelection, hasSelection: selection.size > 0 } : null,
     canvasTabs: CANVAS_SIDE_TABS,
     comment: annotateCommand,
     ink: phone && isFree ? { reason: inkAllowed ? null : phoneInkReason, run: () => chooseTool('pen') } : null,
@@ -2046,20 +2077,21 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const placingTitle = placing?.entry.title ?? ''
   return (
     <BudgetContext.Provider value={budget}>
+    <ThemeContext.Provider value={theme}>
     <RunModeContext.Provider value={runContext}>
       <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
-          <div ref={mainRef} data-fullscreen={floating.fullscreen || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
+          <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
             // a drop takes what a paste takes, at the drop point (剪贴板规范 §4): dragover looks at the types only; a drop an
             // inner target claimed (a text editor, a directory editor) is not taken again
             onDragOver={(event) => {
-              if (event.defaultPrevented) return
+              if (reading || event.defaultPrevented) return
               const types = transferTypes(event.dataTransfer)
               const content = types.includes('files') || mayCarryContentRefs(types) || types.includes('text/plain')
               if ((content && (insertReason === null || importReason === null)) || (types.includes(SHAPE_DRAG_TYPE) && insertReason === null)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }
             }}
             onDrop={(event) => {
-              if (event.defaultPrevented) return
+              if (reading || event.defaultPrevented) return
               const r = mainRef.current?.getBoundingClientRect()
               const at = isFree && r ? camera.toWorld(event.clientX - r.left, event.clientY - r.top) : null
               const libraryDrop = event.dataTransfer.getData(SHAPE_DRAG_TYPE)
@@ -2069,7 +2101,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
               event.preventDefault()
               void pasteFrom(reader, at)
             }}>
-            {isFree ? (
+            {reading ? <ReadingSurface style={themeStyle} surface={surface} layout={layout} target={body} mode={mode} positions={positions}/> : isFree ? (
               <EditorToolbarContext.Provider value={toolbarSink}>
               <RenderHost surfaceId={surfaceId} mode={mode} camera={camera} laid={laid} index={index} selection={selection} onSelectionChange={setSelection} editing={editing} onEditingChange={setEditing}
                 canLayout={canLayoutBlock} onCommitLayout={commitLayout} onMoveNodes={moveNodes} onOpenEntity={ui.openEntity} gesturesPaused={Boolean(menu || picker || catalog || overlayOpen)} hidden={timedHidden.size ? timedHidden : undefined}
@@ -2088,19 +2120,26 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
               <WishLinks mode={mode} camera={camera} laid={laid} />
               </EditorToolbarContext.Provider>
             ) : (
-              <div className="aiws-flow-host" data-testid="aiws-flow-host">
+              <div className={'aiws-flow-host' + (Object.keys(themeStyle).length || theme.creators ? ' aiws-themed' : '')} style={themeStyle} data-testid="aiws-flow-host">
                 <FlowSurface device={floating.device} fullscreen={!!floating.fullscreen} surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
                   onInsertMenu={(parentId, at) => setMenu({ at, world: null, blockId: null, parentId })} insertAt={insertFlow} existingNote={pickExisting} insertGroup={insertGroup}
                   onBlockMenu={(id, at) => { setSelection(new Set([id])); setMenu({ at, world: null, blockId: id }) }} />
               </div>
             )}
             <EditorToolbarContext.Provider value={toolbarSink}>
-              <FloatingBlocks floating={floating} mode={mode} design={mode === 'edit' && !runMode.interactive} app={isAppMode(toolbar)}
+              {!reading && <FloatingBlocks floating={floating} mode={mode} design={mode === 'edit' && !runMode.interactive} app={isAppMode(toolbar)}
                 selected={single?.entity_id ?? null} editing={editing} edit={setEditing} select={(id) => setSelection(new Set(id ? [id] : []))}
-                menu={(id, el) => menuFrom(el, id)} properties={openProperties} near={near} />
+                menu={(id, el) => menuFrom(el, id)} properties={openProperties} near={near} />}
             </EditorToolbarContext.Provider>
-            {trip && quick?.items && quick.relation !== 'hide' && policy.annotate ?
-              <TripQuick trip={trip} surfaceId={surfaceId} items={quick.items} day={typeof surfaceLook.config.trip_day === 'number' ? surfaceLook.config.trip_day : undefined} onNote={start => openDraft({ start })}/> :
+            {available && (reading || (!isFree && !!layout.nav.length)) && <ReadingNav id={surfaceId} layout={layout} target={body}
+              change={phone && layout.nav.length && !isAppMode(toolbar) ? undefined : commands.canvasLayout}
+              customize={phone && layout.nav.length && !isAppMode(toolbar) ? undefined : commands.readingStyle}/>}
+            {available && !reading && layout.regions.length > 0 && <button className="aiws-reading-enter" type="button" data-testid="aiws-reading-enter" onClick={toggleReading}>{t('aiworkspace.canvas.reading.enter')}</button>}
+            {available && !reading && <SurfaceParams surfaceId={surfaceId}/>}
+            {styling && <ReadingSettings surface={surface} onClose={() => setStyling(false)}/>}
+            {(trip || quick?.items?.some(item => item.action === 'form')) && quick?.items && quick.relation !== 'hide' && policy.annotate ?
+              <TripQuick key={surfaceId} trip={trip ?? undefined} surfaceId={surfaceId} canNote={!noteReason && canComment}
+                params={pageParams.loading || pageParams.error ? undefined : pageParams.values} items={quick.items} day={typeof surfaceLook.config.trip_day === 'number' ? surfaceLook.config.trip_day : undefined} onNote={start => openDraft({ start })}/> :
               quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
               onClick={() => openDraft({ start: quickNote.args ?? {} })}>+</button>}
             <div className="aiws-near-host" ref={setNearHost} />
@@ -2205,6 +2244,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         </div>
       </div>
     </RunModeContext.Provider>
+    </ThemeContext.Provider>
     </BudgetContext.Provider>
   )
 }

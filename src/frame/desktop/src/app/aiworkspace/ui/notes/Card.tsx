@@ -1,13 +1,11 @@
 import { useCallback, useContext, useState, type ReactNode } from 'react'
 import { navigateHere } from '@controls/navigation'
 import { placeItem, PLACE_SCHEMA_ID } from '@controls/map'
-import { useCurrentUser } from '../../../../presentation/currentUser'
-import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import type { NoteRef, QueryRow } from '../../api/types'
 import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { hueStyle, initial } from '../framework/faces'
-import { usePeople } from '../people'
+import { hueStyle } from '../framework/faces'
+import { FaceImage, usePeople } from '../people'
 import { useRecordTitle } from '../table/recordRefs'
 import { requestRecordFocus } from '../controls/data/focus'
 import { ShellContext } from '../shell/shellContext'
@@ -27,13 +25,12 @@ export function Stamp({ at }: { at?: number | null }) {
 export function Participants({ notes, count }: { notes: AnnotationMark[]; count?: number }) {
   const people = usePeople()
   const { t } = useAiwsText()
-  const me = useCurrentUser()
   const unique = [...new Map(notes.map((n) => [who(n), n])).values()]
   if (!unique.length) return null
-  const name = (n: AnnotationMark) => n.payload.author_name || people.nameOf(who(n))
+  const name = (n: AnnotationMark) => people.nameOf(who(n), n.payload.author_name)
   return <span className="aiws-participants" title={unique.map(name).join(', ')} data-count={unique.length}>
     {unique.slice(0, 5).map((n, i) => <span key={who(n)} className="aiws-note-face" style={hueStyle(who(n))} aria-label={name(n)}>
-      {i === 4 && unique.length > 5 ? '…' : <ObjectImage icons={[me?.userId === who(n) ? me?.avatarUrl : undefined]} className="aiws-avatar-img" fallback={initial(name(n))} />}
+      {i === 4 && unique.length > 5 ? '…' : <FaceImage id={who(n)} people={people} name={name(n)} />}
     </span>)}
     {count !== undefined && <span className="aiws-message-count" aria-label={t('aiworkspace.blocks.note.replies', { count })}>{count}</span>}
   </span>
@@ -43,7 +40,7 @@ export function Signature({ note, full }: { note: AnnotationMark; full?: boolean
   const [show, setShow] = useState(false)
   const people = usePeople()
   return <span className="aiws-note-sig" onClick={(e) => { e.stopPropagation(); setShow(!show) }}>
-    <Participants notes={[note]} />{(full || show) && <span>{note.payload.author_name || people.nameOf(who(note))}</span>}<Stamp at={note.envelope.created_at} />
+    <Participants notes={[note]} />{(full || show) && <span>{people.nameOf(who(note), note.payload.author_name)}</span>}<Stamp at={note.envelope.created_at} />
   </span>
 }
 

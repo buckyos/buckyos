@@ -9,6 +9,7 @@ import { controlRegistry } from './registry'
 import { todoControl } from './todo/definition'
 import { calendarControl } from './calendar/definition'
 import { mapControl } from './map/definition'
+import { paramsControl } from './schedule/paramsDefinition'
 import { pdfFrameControl } from './pdfframe/definition'
 import { labelDefinition } from '../blocks/labelBlock'
 
@@ -18,6 +19,7 @@ export function registerControls() {
   controlRegistry.register(todoControl)
   controlRegistry.register(calendarControl)
   controlRegistry.register(mapControl)
+  controlRegistry.register(paramsControl)
   controlRegistry.register(pdfFrameControl)
   blockRegistry.register(mindnodeDefinition)
   blockRegistry.register(labelDefinition)

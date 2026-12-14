@@ -40,9 +40,10 @@ export function bookingNeeds(trip: Trip, rows: (id: string) => readonly QueryRow
       if (!order) return []
       const service = order.values.date
       const changed = !!link.values.confirmed_version && link.values.confirmed_version !== version
+      const rescheduled = !!order.values.service_time && !!v.time && order.values.service_time !== v.time
       const mismatch = !!date && typeof service === 'string' && (date < service ||
         Date.parse(date) - Date.parse(service) >= Math.max(1, Number(link.values.nights ?? 1)) * 86400000)
-      return [{ link, order, review: order.values.status !== 'cancelled' && (changed || mismatch || order.values.status === 'review') }]
+      return [{ link, order, review: order.values.status !== 'cancelled' && (changed || rescheduled || mismatch || order.values.status === 'review') }]
     })
     const confirmed = coverage.filter(c => ['booked', 'partial'].includes(String(c.order.values.status)))
     const covered = new Set(confirmed.flatMap(c => people(c.order.values)))

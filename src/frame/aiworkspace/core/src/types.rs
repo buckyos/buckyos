@@ -244,7 +244,7 @@ const DATA_SOURCE_TYPES: &[&str] = &[TYPE_TABLE, TYPE_RICHTEXT, TYPE_RECORD, TYP
 /// Named data bindings of a Block or a composite (`{ <name>: { entity_id, selector? } | [{ entity_id, selector? }, …] }`,
 /// at most `MAX_BINDINGS`, a list — a binding declared `many` — of at most `MAX_BINDING_ITEMS`, an empty one dropped);
 /// the targets are judged (reference class) when `check`.
-fn normalize_bindings(p: &Planner, payload: &mut JsonMap, check: bool) -> WsResult<()> {
+fn normalize_bindings(p: &Planner, payload: &mut JsonMap, check: bool, at: &str) -> WsResult<()> {
     match payload.get("bindings").cloned() {
         None => {}
         Some(Value::Null) => {
@@ -270,6 +270,9 @@ fn normalize_bindings(p: &Planner, payload: &mut JsonMap, check: bool) -> WsResu
                 let mut nt = Map::new();
                 nt.insert("entity_id".into(), r["entity_id"].clone());
                 if let Some(sel) = t.get("selector") {
+                    if check && !p.env.import && !p.env.replay {
+                        crate::params::validate_selector(&p.ov, p.access, at, r["entity_id"].as_str().unwrap(), sel)?;
+                    }
                     nt.insert("selector".into(), sel.clone());
                 }
                 Ok(Value::Object(nt))
@@ -356,7 +359,12 @@ fn validate_cell(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>)
             None => None,
         },
     };
-    normalize_bindings(p, &mut e.payload, importing || is_changed("bindings"))?;
+    if !importing && !p.env.replay && is_changed("config") && crate::params::configurable(e) {
+        if let Some(config) = e.payload.get("config") {
+            crate::params::validate_config(&p.ov, &e.entity_id, config)?;
+        }
+    }
+    normalize_bindings(p, &mut e.payload, importing || is_changed("bindings"), &e.entity_id)?;
     if let Some(d) = e.payload.get("def_ref").filter(|v| !v.is_null()) {
         let d = normalize_reference(d)?;
         if is_changed("def_ref") || importing {
@@ -424,7 +432,11 @@ fn validate_cell(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>)
     }
     if is_changed("filter") {
         if let Some(f) = e.payload.get("filter").filter(|v| !v.is_null()) {
-            filter::compile(f, &live)?;
+            if crate::params::dynamic(f) {
+                crate::params::bind(&p.ov, p.access, &e.entity_id, &live, &mut Some(f.clone()), None, true)?;
+            } else {
+                filter::compile(f, &live)?;
+            }
         }
     }
     if let Some(sorts) = e.payload.get("sorts").filter(|v| !v.is_null()) {
@@ -928,8 +940,20 @@ fn container_primitive(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
         if kind == "root" && b.payload.get("config") != e.payload.get("config") {
             p.require(ROOT_ID, Cap::Manage)?;
         }
-        if kind == "surface" && ["toolbar", "params", "trip", "trip_day", "interactive"].iter().any(|key| property(&b.payload, key) != property(&e.payload, key)) {
+        if kind == "surface" && ["toolbar", "params", "trip", "trip_day", "interactive", "reading", "theme"].iter().any(|key| property(&b.payload, key) != property(&e.payload, key)) {
             p.require(&e.entity_id, Cap::Structure)?;
+        }
+    }
+    if kind == "surface" && !p.env.import && !p.env.replay {
+        if let Some(params) = e.payload.get("config").and_then(|c| c.get("params")) {
+            if before.and_then(|b| b.payload.get("config")?.get("params")) != Some(params) {
+                crate::params::definitions(params)?;
+            }
+        }
+    }
+    if crate::params::configurable(e) && !p.env.import && !p.env.replay && before.is_none_or(|b| b.payload.get("config") != e.payload.get("config")) {
+        if let Some(config) = e.payload.get("config") {
+            crate::params::validate_config(&p.ov, &e.entity_id, config)?;
         }
     }
     let mode = match e.payload.get("layout") {
@@ -996,7 +1020,7 @@ fn container_primitive(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
             return Err(bad(format!("{k} is not valid on a {kind}")));
         }
         let changed = before.is_none_or(|b| b.payload.get("bindings") != e.payload.get("bindings"));
-        normalize_bindings(p, &mut e.payload, p.env.import || changed)?;
+        normalize_bindings(p, &mut e.payload, p.env.import || changed, &e.entity_id)?;
     } else if let Some(k) = ["def_ref", "bindings", "on"].into_iter().find(|k| e.payload.contains_key(*k)) {
         return Err(bad(format!("{k} is only valid on a composite or a data control")));
     }
@@ -1033,7 +1057,7 @@ fn composite_refs(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>) ->
     }
     e.payload.insert("def_ref".into(), d);
     let changed = before.is_none_or(|b| b.payload.get("bindings") != e.payload.get("bindings"));
-    normalize_bindings(p, &mut e.payload, p.env.import || changed)
+    normalize_bindings(p, &mut e.payload, p.env.import || changed, &e.entity_id)
 }
 
 /// Validator class: schema (title, icon, page / control config, `locked`).
@@ -1140,6 +1164,83 @@ fn control_layout(kind: &str) -> &'static str {
         k if is_data_control(k) => "data",
         _ => "free",
     }
+}
+
+pub(crate) fn check_reading(p: &Planner) -> WsResult<()> {
+    if p.env.replay || p.env.import {
+        return Ok(());
+    }
+    for (id, e) in &p.ov.entities {
+        if !e.alive() || e.type_id != TYPE_CONTAINER || container_kind_of(e) != "surface" {
+            continue;
+        }
+        let Some(reading) = e.payload.get("config").and_then(|c| c.get("reading")) else { continue };
+        let original = p.ov.base.entity(id)?;
+        if original.as_ref().and_then(|old| old.payload.get("config")?.get("reading")) == Some(reading) {
+            continue;
+        }
+        if !reading.is_object() {
+            return Err(bad("config.reading must be an object"));
+        }
+        let target = |r: &Value, path: &str| -> WsResult<EntityRow> {
+            let key = r.get("entity_id").and_then(Value::as_str).filter(|s| is_valid_id(s))
+                .ok_or_else(|| bad(format!("{path}.entity_id is required")))?;
+            p.check_ref_target(&json!({"entity_id": key}), None)?
+                .ok_or_else(|| bad(format!("{path} must point to a local entity")))
+        };
+        let block = |r: &Value, page: &str, path: &str| -> WsResult<String> {
+            let child = target(r, path)?;
+            if !(child.type_id == TYPE_CELL || child.type_id == TYPE_CONTAINER && is_data_control(container_kind_of(&child)))
+                || !p.ov.edge(&child.entity_id)?.is_some_and(|edge| edge.parent_id == page) {
+                return Err(bad(format!("{path} must be a Cell or data control on {page}")));
+            }
+            Ok(child.entity_id)
+        };
+        if let Some(regions) = reading.get("regions") {
+            let regions = regions.as_array().ok_or_else(|| bad("config.reading.regions must be an array"))?;
+            let mut seen = BTreeSet::new();
+            for (i, region) in regions.iter().enumerate() {
+                let path = format!("config.reading.regions[{i}]");
+                if region.get("layout").is_some_and(|l| !matches!(l.as_str(), Some("single" | "split" | "columns"))) {
+                    return Err(bad(format!("{path}.layout must be single, split or columns")));
+                }
+                let items = region["items"].as_array().filter(|items| !items.is_empty()).ok_or_else(|| bad(format!("{path}.items must be a non-empty array")))?;
+                for (j, item) in items.iter().enumerate() {
+                    let path = format!("{path}.items[{j}]");
+                    if !seen.insert(block(item, id, &path)?) {
+                        return Err(bad(format!("{path} repeats a Block")));
+                    }
+                }
+            }
+        }
+        if let Some(nav) = reading.get("nav") {
+            let nav = nav.as_array().ok_or_else(|| bad("config.reading.nav must be an array"))?;
+            for (i, item) in nav.iter().enumerate() {
+                let path = format!("config.reading.nav[{i}]");
+                let page = target(item, &path)?;
+                if page.type_id != TYPE_CONTAINER || container_kind_of(&page) != "surface" {
+                    return Err(bad(format!("{path} must point to a Surface")));
+                }
+                if let Some(r) = item.get("target") {
+                    block(r, &page.entity_id, &format!("{path}.target"))?;
+                }
+            }
+        }
+        if let Some(header) = reading.get("header") {
+            if !header.is_object() {
+                return Err(bad("config.reading.header must be an object"));
+            }
+            for k in ["summary", "roster"] {
+                if let Some(r) = header.get(k) {
+                    let path = format!("config.reading.header.{k}");
+                    if target(r, &path)?.type_id != TYPE_TABLE {
+                        return Err(bad(format!("{path} must point to a table")));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn container_kind_of(e: &EntityRow) -> &str {
@@ -1874,7 +1975,7 @@ fn check_input(p: &Planner, v: &Value, require_target: bool, wish: bool) -> WsRe
                 }
                 "table_query" => {
                     let so = sel.as_object().unwrap();
-                    if so.keys().any(|k| !matches!(k.as_str(), "kind" | "filter" | "sorts" | "fields")) {
+                    if so.keys().any(|k| !matches!(k.as_str(), "kind" | "filter" | "sorts" | "fields" | "surface_id" | "params")) {
                         return Err(bad("table_query selector: unknown key"));
                     }
                     if so.get("sorts").is_some_and(|x| !x.is_array()) || so.get("fields").is_some_and(|x| !x.as_array().is_some_and(|a| a.iter().all(Value::is_string))) {
@@ -3504,6 +3605,11 @@ pub fn entity_refs(e: &EntityRow) -> WsResult<BTreeSet<RefEdge>> {
         }
         // a composite instance: its definition and its named data inputs, as on a Cell
         TYPE_CONTAINER => {
+            if let Some(theme) = crate::theme::theme(e) {
+                for id in crate::theme::art_ids(theme) {
+                    out.insert(RefEdge::local(&e.entity_id, crate::theme::SELECTOR, "value", id));
+                }
+            }
             if let Some(d) = e.payload.get("def_ref") {
                 out.insert(ref_edge(&e.entity_id, "", "def", d));
             }

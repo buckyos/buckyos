@@ -4,6 +4,7 @@
  * choose them from the people the workspace can be shared with (`ws.list_subjects`). */
 
 import { useMemo, useState, type CSSProperties } from 'react'
+import { ObjectImage } from '../../../presentation/ObjectIcon'
 import { Check } from 'lucide-react'
 import { PERSON_OVERLAP } from '@controls/projection'
 import { useAiwsText } from '../useAiwsText'
@@ -17,7 +18,8 @@ export interface Person { id: string; name: string; kind: string }
 export interface People {
   /** Who can be chosen: the Zone's users, Agents and known guests (no groups). Empty for a guest of a public link. */
   candidates: Person[]
-  nameOf(id: string): string
+  nameOf(id: string, authored?: string | null): string
+  avatar(id: string): string | undefined
 }
 
 export function usePeople(): People {
@@ -27,12 +29,19 @@ export function usePeople(): People {
     const candidates: Person[] = []
     for (const s of directory.candidates) {
       if (s.kind === 'group' || s.subject.startsWith('group:')) continue
-      const name = s.name || directory.userName(s.subject) || personName(s.subject)
+      const name = s.name?.trim() || directory.userName(s.subject) || personName(s.subject)
       names.set(s.subject, name)
       candidates.push({ id: s.subject, name, kind: s.kind })
     }
-    return { candidates, nameOf: (id: string) => names.get(id) ?? directory.userName(id) ?? personName(id) }
+    return {
+      candidates, avatar: directory.avatar,
+      nameOf: (id: string, authored?: string | null) => authored?.trim() || names.get(id) || directory.userName(id) || personName(id),
+    }
   }, [directory])
+}
+
+export function FaceImage({ id, people, name }: { id: string; people: People; name?: string }) {
+  return <ObjectImage icons={[people.avatar(id)]} className="aiws-avatar-img" fallback={initial(name || people.nameOf(id))} />
 }
 
 /** People as overlapping faces: the first `max`, then `+N`. With `names`, one person's name follows their face. */
@@ -43,7 +52,7 @@ export function Faces({ ids, people, max = 3, size = 20, names }: { ids: readonl
   return (
     <span className="aiws-faces" data-testid="aiws-faces" data-count={ids.length} title={all} aria-label={all}
       style={{ '--aiws-face-size': `${size}px`, '--aiws-face-overlap': `${PERSON_OVERLAP}px` } as CSSProperties}>
-      {shown.map((id) => <span key={id} className="aiws-face" style={hueStyle(id)} data-principal={id} aria-hidden="true">{initial(people.nameOf(id))}</span>)}
+      {shown.map((id) => <span key={id} className="aiws-face" style={hueStyle(id)} data-principal={id} aria-hidden="true"><FaceImage id={id} people={people} /></span>)}
       {ids.length > max && <span className="aiws-face-more" aria-hidden="true">+{ids.length - max}</span>}
       {names && ids.length === 1 && <span className="aiws-face-name">{people.nameOf(ids[0])}</span>}
     </span>
@@ -89,7 +98,7 @@ export function PeoplePicker({ value, multiple, people, onChange, onDone }: Peop
           return (
             <li key={p.id}>
               <button type="button" role="option" aria-selected={on} className={`aiws-people-option${on ? ' is-on' : ''}`} data-testid="aiws-people-option" data-principal={p.id} onClick={() => toggle(p.id)}>
-                <span className="aiws-face" style={hueStyle(p.id)} aria-hidden="true">{initial(p.name)}</span>
+                <span className="aiws-face" style={hueStyle(p.id)} aria-hidden="true"><FaceImage id={p.id} people={people} /></span>
                 <span className="aiws-people-name">{p.name}</span>
                 {p.kind === 'agent' && <span className="aiws-people-kind">{t('aiworkspace.people.agent')}</span>}
                 {p.kind === 'external' && <span className="aiws-people-kind">{t('aiworkspace.people.guest')}</span>}

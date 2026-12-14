@@ -12,6 +12,7 @@ import type { EntityEnvelope, Json } from '../../../api/types'
 import { aiwsT } from '../../../i18n'
 import type { KeyedContent } from '../../../api/types'
 import { useEntity, useStore, useUserState } from '../../../state/hooks'
+import { paramExpression, useParamConfig } from '../schedule/params'
 
 export const viewKey = (containerId: string) => `block:${containerId}/view`
 
@@ -36,8 +37,9 @@ export function useControlView<V extends Record<string, Json | undefined>>(conta
   const store = useStore()
   const container = useEntity(containerId)
   const personal = (useUserState<Record<string, Json>>(viewKey(containerId)) ?? {}) as Partial<V>
-  const config = (container?.config ?? {}) as Partial<V>
-  const layers = JSON.stringify([defaults, config, personal])
+  const config = (useParamConfig(containerId, container?.config) ?? {}) as Partial<V>
+  const local = Object.fromEntries(Object.entries(personal).filter(([k]) => !paramExpression(container?.config?.[k])))
+  const layers = JSON.stringify([defaults, config, local])
   const view = useMemo(() => {
     const [d, c, p] = JSON.parse(layers) as [V, Partial<V>, Partial<V>]
     const out = { ...d } as V
@@ -57,7 +59,7 @@ export function useControlView<V extends Record<string, Json | undefined>>(conta
   }, [store, containerId])
   const reset = useCallback(() => store.userState.set(viewKey(containerId), null), [store, containerId])
   const canChange = Boolean(container?.capabilities.includes('update'))
-  const differs = keys.filter((k) => personal[k] !== undefined && JSON.stringify(personal[k]) !== JSON.stringify(config[k] ?? defaults[k]))
+  const differs = keys.filter((k) => local[k] !== undefined && JSON.stringify(personal[k]) !== JSON.stringify(config[k] ?? defaults[k]))
   const setDefault = canChange && differs.length > 0 ? () => {
     const props: Record<string, Json | null> = {}
     for (const k of differs) props[k] = (JSON.stringify(personal[k]) === JSON.stringify(defaults[k]) ? null : personal[k]) as Json | null

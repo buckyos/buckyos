@@ -52,3 +52,6 @@ body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .aiws-print-table caption { text-align: left; font-size: 16px; font-weight: 600; padding: 4px 6px; }
 .aiws-print-table[data-grid-style='striped'] tr[data-stripe='1'] { background: var(--cp-surface-2); print-color-adjust: exact; }
 .aiws-print-table[data-grid-style='lines'] :is(td, th) { border-width: 0 0 1px; }
+.aiws-root.aiws-print-root .aiws-flow { font-family: var(--read-body, var(--aiws-font-sans)); color: var(--read-ink, var(--cp-text)); }
+.aiws-print-root .aiws-flow :is(.aiws-page-title, .aiws-fblock-title, h1, h2, h3) { font-family: var(--read-heading, inherit); }
+.aiws-print-root .aiws-flow blockquote { border-inline-start-color: var(--read-accent); }

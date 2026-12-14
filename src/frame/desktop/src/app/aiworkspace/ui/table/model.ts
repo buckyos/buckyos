@@ -8,7 +8,7 @@ import type { FieldDef, FilterNode, Json, Operation, QueryRow, SortSpec } from '
 import type { WorkspaceStore } from '../../state/store'
 import type { TablePager } from '../tablePager'
 import { relativeShown, type RelBase } from '../reldates'
-import { UNSET, editText, emptyInput, formatValue, operatorsFor, parseInput, type Input, type ValueDef } from '../values'
+import { UNSET, editText, emptyInput, formatValue, operatorsFor, parseInput, SORTABLE, type Input, type ValueDef } from '../values'
 
 export type TableLayout = 'grid' | 'cards'
 /** Where the editor sits (§7.1): a Block's box, a data-mode tab, a phone's whole screen. */
@@ -138,6 +138,34 @@ export function moveEntry<T>(list: readonly T[], from: number, to: number): T[] 
 
 export interface SessionView { filter: FilterNode | null; sorts: SortSpec[] | null }
 export type Condition = Extract<FilterNode, { op: 'cmp' }>
+
+export function personalView(view: SessionView, fields: readonly FieldDef[]): SessionView {
+  if (!view.filter && !view.sorts) return view
+  const byId = new Map(fields.map(field => [field.field_id, field]))
+  function clean(node: FilterNode | null): FilterNode | null {
+    if (!node) return null
+    if (node.op === 'cmp') {
+      const field = byId.get(node.field_id)
+      if (!field) return null
+      const op = operatorsFor(field.type).find(o => o.id === node.operator)
+      if (!op || (op.needsValue && node.value == null)) return null
+      if (field.type === 'select' && typeof node.value === 'string' && !field.options?.some(o => o.option_id === node.value)) return null
+      return node
+    }
+    if (node.op === 'not') {
+      const arg = clean(node.arg)
+      return arg && { op: 'not', arg }
+    }
+    if (!Array.isArray(node.args) || !['or', 'and'].includes(node.op)) return null
+    const args = node.args.map(clean).filter((arg): arg is FilterNode => arg !== null)
+    return args.length < 2 ? args[0] ?? null : { op: node.op, args }
+  }
+  const sorts = Array.isArray(view.sorts) ? view.sorts.filter(sort => {
+    const field = byId.get(sort?.field_id)
+    return field && SORTABLE.has(field.type) && (sort.direction === 'asc' || sort.direction === 'desc')
+  }) : []
+  return { filter: clean(view.filter), sorts: sorts.length ? sorts : null }
+}
 
 /** The conditions of a filter combined by "and"; a filter of another shape is one opaque condition (null). */
 export function conditionsOf(filter: FilterNode | null | undefined): (Condition | null)[] {

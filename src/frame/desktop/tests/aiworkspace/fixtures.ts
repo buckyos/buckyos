@@ -92,6 +92,11 @@ export class Api {
       read: async (ids) => (await ok('doc.read', { targets: ids.map((entity_id) => ({ entity_id })) })).results,
       sql: (p) => ok('doc.query', p),
       sourceQuery: (p) => ok('doc.source_query', p),
+      readView: async (source, { view_id, ...p }) => {
+        delete p.source_id
+        const selector = view_id ? { ...p, kind: 'table_view', cell_id: view_id } : { ...p, kind: 'table_query' }
+        return (await ok('doc.read', { entity_id: source, selector })).content
+      },
       viewSql: (table, fields, view, projection) => core().view_sql(table, fields, view, projection),
       fail,
     }, params)

@@ -116,7 +116,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   const plans = useMemo(() => boundIds(bindings[PLANS_BINDING]).map((id) => ({ binding: id, sourceId: id, color: colors.get(id)! })), [bindings, colors])
   const choices = useMemo(() => boundIds(bindings.choices), [bindings])
   const sourceIds = useMemo(() => [...new Set([...colors.keys(), ...choices])], [colors, choices])
-  const { sets, snapshots, version } = useRecordSets(sourceIds)
+  const { sets, snapshots, version } = useRecordSets(sourceIds, container)
   const today = localDayOf(now)
   /** The day shown, as this window last moved to it (the person's saved date, `view.date`, follows; a saved date read
    * from the service late must not move the view back). */

@@ -1,10 +1,12 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useContext, type CSSProperties, type ReactNode } from 'react'
 import { Pin } from 'lucide-react'
-import type { AssetContent, Json } from '../../api/types'
+import type { Json } from '../../api/types'
 import { useStore } from '../../state/hooks'
 import { useWorkspaceSettings } from '../../state/settings'
 import { useAiwsText } from '../../useAiwsText'
+import { ThemeContext } from '../canvas/theme'
 import { tilt } from '../directory/photos'
+import { usePicture } from './usePicture'
 import './notes.css'
 
 type Picture = { asset: string; slice?: number[]; size?: number[]; at?: string; anchor?: string }
@@ -46,41 +48,14 @@ function validInsets(v: unknown): v is number[] {
 function useLooks() {
   const { t } = useAiwsText()
   const { value } = useWorkspaceSettings()
-  const theme = value.theme as Theme | undefined
+  const theme = useContext(ThemeContext) as Theme
   const looks = new Map<string, Look>()
-  for (const [id, look] of Object.entries(theme?.styles ?? {})) {
+  for (const [id, look] of Object.entries({ ...(value.theme as Theme | undefined)?.styles, ...theme.styles })) {
     if (look?.for === 'note' && typeof look.title === 'string' && color(look.background) && color(look.color)
       && contrast(look.background, look.color) && (!look.background_image || validInsets(look.inset)) && !Object.hasOwn(system, id)) looks.set(id, look)
   }
   for (const [id, look] of Object.entries(system)) looks.set(id, { ...look, title: t(labels[id]) })
   return { looks, fonts: value.fonts }
-}
-
-function usePicture(id?: string) {
-  const store = useStore()
-  const [image, setImage] = useState<{ key: string; url: string }>()
-  const key = id + ':' + (id && store.outline.get(id)?.content_rev)
-  useEffect(() => {
-    if (!id || typeof id !== 'string') return
-    let active = true
-    let src = ''
-    void store.readBatched<AssetContent>(id).then(async (read) => {
-      const file = read.content.payload
-      if (read.type_id !== 'buckyos.asset-ref' || !['image/svg+xml', 'image/webp', 'image/png'].includes(file.media_type ?? '') || (file.size ?? Infinity) > 524288) return
-      if (store.session.sessionId === 'print') {
-        const local = await store.session.assetStreamUrl(file.object_id)
-        if (active && local) setImage({ key, url: local })
-        return
-      }
-      const blob = await store.session.fetchAsset(file.object_id)
-      if (active && blob.size <= 524288) {
-        src = URL.createObjectURL(blob.slice(0, blob.size, file.media_type))
-        setImage({ key, url: src })
-      }
-    }).catch(() => undefined)
-    return () => { active = false; if (src) URL.revokeObjectURL(src) }
-  }, [id, store, key])
-  return image?.key === key ? `url("${image.url}")` : undefined
 }
 
 function Ornament({ item, fix }: { item: Picture; fix?: boolean }) {
@@ -109,17 +84,18 @@ export function Paper({ id, style, free, rotated, children, preview }: {
     color: fg, backgroundColor: bg, fontFamily: look.font && fonts?.[look.font] ? look.font : undefined,
     rotate: free && !rotated && look.tilt !== false ? `${tilt(id)}deg` : undefined,
     padding: free && validInsets(look.inset) ? look.inset.map((n) => Math.min(48, n) + 'px').join(' ') : undefined,
+    ...(!free && (look.fix || look.decoration?.length || name === 'tape') ? { paddingTop: 32, paddingBottom: look.decoration?.length ? 32 : undefined } : {}),
     borderRadius: !art && Number.isFinite(look.radius) ? look.radius : undefined,
     boxShadow: !art && Number.isFinite(look.shadow) ? `0 3px ${Math.min(40, look.shadow!)}px #0003` : undefined,
     ...({ '--note-bg': bg, '--note-accent': color(look.accent) ? look.accent : fg } as CSSProperties),
   }
   return <div className={`aiws-note aiws-paper${free ? ' is-fixed' : ''}`} style={box} data-look={name} data-size={style?.size ?? 'm'} data-testid={preview ? undefined : 'aiws-note-' + id}>
     {art && surface && <i className="aiws-note-surface" style={slice ? { borderImage: `${surface} ${slice} fill / ${slice.split(' ').map((n) => n + 'px').join(' ')}` } : { backgroundImage: surface }} />}
-    {free && look.fix && <Ornament item={look.fix} fix />}
+    {look.fix && <Ornament item={look.fix} fix={free} />}
     {free && name === 'pin' && <Pin className="aiws-note-fix" size={24} fill="#cf4837" />}
     {free && name === 'magnet' && <svg className="aiws-note-fix" width="34" height="27" viewBox="0 0 34 27"><ellipse cx="17" cy="15" rx="15" ry="11" fill="#772218"/><ellipse cx="17" cy="11" rx="15" ry="10" fill="#df5342"/><path d="M7 9Q10 4 19 5" stroke="#ffa99b" strokeWidth="3" fill="none" strokeLinecap="round"/></svg>}
-    {free && name === 'tape' && <i className="aiws-note-fix is-tape" />}
-    {Array.isArray(look.decoration) && look.decoration.slice(0, 2).map((item, i) => item && <Ornament key={i} item={item} />)}
+    {name === 'tape' && <i className="aiws-note-fix is-tape" />}
+    {Array.isArray(look.decoration) && look.decoration.slice(0, !free && look.fix ? 1 : 2).map((item, i) => item && <Ornament key={i} item={item} />)}
     {children}
   </div>
 }

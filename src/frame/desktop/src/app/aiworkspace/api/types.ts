@@ -231,6 +231,7 @@ export interface EntityEnvelope {
   /** A data control's or a composite's bound data, by binding name: one id, or a list for a `many` binding (控件机制 TODO
    * G2; 控件 on_bind TODO Q2). */
   bindings?: Record<string, string | string[]> | null
+  binding_selectors?: Record<string, Selector>
   /** The business schema an entity follows (`buckyos.todo@1`, `buckyos.calendar@1`). */
   schema_id?: string | null
   /** Folders: `canvas_content` (the area), `surface_content` (one Surface's folder) or `shows` (presentation paths). */
@@ -328,6 +329,10 @@ export interface PresentationProps { live?: boolean; background?: string; notes?
 
 export interface Selector {
   kind: string
+  cell_id?: string
+  filter?: FilterNode | null
+  params?: Record<string, Json>
+  surface_id?: string
   record_id?: string
   field_id?: string
   block_id?: string
@@ -798,6 +803,14 @@ export interface TemplateSpec {
   template: { id: string; title: string; description?: string; params?: Record<string, TemplateParam>; reset?: { tables: string[] }; meta?: Record<string, Json>; category?: TemplateCategory }
 }
 /** `ext.add_from_template`: the template's Surfaces under a parent of this Workspace; `created: false` when they are here already. */
+export interface TemplateThemeRequest {
+  pkg_id: string; template_id: string; parent_id: 'data'; theme_only: true
+  expect_theme_rev: number; dry_run?: boolean; expect_digest?: string; variant?: string
+}
+export interface TemplateThemeResult {
+  theme: Record<string, Json>; previews?: Record<string, string>; theme_rev: number
+  count: number; created: boolean; digest: string; version: string
+}
 export interface ExtAddFromTemplateResult {
   workspace_id: string; root_id: string; roots: string[]; ids: Record<string, string>; created: boolean; deleted?: boolean
   /** Whether the HTML controls it brought are trusted (risk low, or the caller manages the Workspace, S3). */
@@ -989,6 +1002,8 @@ export interface QueryRow {
 }
 
 export interface QueryParams {
+  params?: Record<string, Json>
+  surface_id?: string
   /** Read a tree table as its tree (a table Block does unless it says `tree: false`), or flat. */
   tree?: boolean
   row_order?: RowOrder
@@ -1007,6 +1022,7 @@ export interface QueryParams {
 }
 
 export interface QueryPage {
+  params?: Record<string, Json>
   rows: QueryRow[]
   total: number
   next_cursor?: string | null

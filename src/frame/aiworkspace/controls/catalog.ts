@@ -7,6 +7,7 @@ import { COMPOSITE_CONTROL } from './composite.ts'
 import { MAP_CONTROL } from './map.ts'
 import { MINDMAP } from './mindmap.ts'
 import { PDF_FRAME_CONTROL } from './pdfframe.ts'
+import { PARAMS_CONTROL } from './params.ts'
 import { CALENDAR_CONTROL, TODO_CONTROL } from './schedule.ts'
 
 export interface ControlDescriptor {
@@ -23,7 +24,7 @@ export interface ControlDescriptor {
   agent: string
 }
 
-export const CONTROLS: readonly ControlDescriptor[] = [MINDMAP, COMPOSITE_CONTROL, TODO_CONTROL, CALENDAR_CONTROL, MAP_CONTROL, PDF_FRAME_CONTROL]
+export const CONTROLS: readonly ControlDescriptor[] = [MINDMAP, COMPOSITE_CONTROL, TODO_CONTROL, CALENDAR_CONTROL, MAP_CONTROL, PDF_FRAME_CONTROL, PARAMS_CONTROL]
 
 export function controlDescriptor(kind: string): ControlDescriptor | undefined {
   return CONTROLS.find((c) => c.kind === kind)

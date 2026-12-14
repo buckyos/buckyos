@@ -12,6 +12,8 @@ export type Trip = Record<'stops' | 'places' | 'choices' | 'map' | 'table' | 'ov
     summary: Ref & { record_id: string }
     finish: Ref & { record_id: string }
     day_prefix: string
+    group_field?: string
+    common_group?: string
   }
 
 export function tripOf(value?: Json): Trip | undefined {
@@ -28,13 +30,16 @@ export function change(source: Ref, row: QueryRow, values: Record<string, Json>)
 
 export const pageId = (trip: Trip, day: number | null) => day === null ? trip.memory.entity_id : trip.day_prefix + day
 
-function pageOps(store: WorkspaceStore, trip: Trip, day: number | null, toolbar: Json, notes: AnnotationMark[]) {
+function pageOps(store: WorkspaceStore, trip: Trip, day: number | null, overview: Record<string, Json>, notes: AnnotationMark[]) {
   const id = pageId(trip, day)
   const folder = id + '-content'
   const title = day === null ? aiwsT('aiworkspace.scene.trip.memoryPage') : 'Day ' + day
   const mode = day === null ? 'free' : 'flow'
   const { ops } = createSurfaceOps(store, title, mode)
-  const config = { trip, interactive: true, trip_day: day, ...(day !== null ? { toolbar } : {}) }
+  const nav = (overview.reading as { nav?: Json })?.nav
+  const group = trip.group_field
+  const config = { trip, interactive: true, trip_day: day, ...(day !== null ? { toolbar: overview.toolbar,
+    ...(nav ? { reading: { nav }, theme: { creators: true } } : {}) } : {}) }
   const operations: Operation[] = [
     { ...ops[0], entity_id: folder, payload: { kind: 'folder', title, system: 'surface_content', surface_id: id } },
     { ...ops[1], entity_id: id, payload: { kind: 'surface', title, layout: { mode }, content_folder_id: folder, config } },
@@ -61,8 +66,11 @@ function pageOps(store: WorkspaceStore, trip: Trip, day: number | null, toolbar:
       config: { layout: 'cards', item_style: 'footprint.passport' } }, { x: 1020, y: 0, w: 420, h: 470 })
     paragraph('story', 'd', [{ type: 'text', text: aiwsT('aiworkspace.scene.trip.story') }], {}, { x: 1020, y: 490, w: 420, h: 244 })
   } else {
-    cell('plan', 'b', 'table', trip.stops, { title, bindings: { footprints: trip.footprints, choices: trip.choices }, config: { layout: 'cards', stop_order: true, fixed_day: day },
-      fields: ['title', 'time', 'period', 'route', 'place', 'location_text', 'members', 'choice', 'note'].map(field_id => ({ field_id })),
+    cell('plan', 'b', 'table', trip.stops, { title, bindings: { footprints: trip.footprints, choices: trip.choices, photos: trip.photos, places: trip.places },
+      config: { layout: 'cards', stop_order: true, fixed_day: day,
+        card: { mode: group ? 'grouped' : 'timeline', title: 'title', time: 'time', period: 'period', place: 'place', location: 'location_text', summary: 'note', action: 'open',
+          ...(group ? { group, common: trip.common_group } : {}) } },
+      fields: [...new Set(['title', 'time', 'period', 'route', 'place', 'location_text', 'members', 'choice', 'note', ...(group ? [group] : [])])].map(field_id => ({ field_id })),
       filter: { op: 'cmp', field_id: 'date', operator: 'eq', value: 'D' + day } })
     for (const [i, note] of notes.entries()) cell('note-' + i, 'c' + String(i + 1).padStart(5, '0') + 'a', 'note', { entity_id: note.entityId }, {})
     paragraph('updates', 'd', [{ type: 'text', text: aiwsT('aiworkspace.scene.trip.updates') }], {})
@@ -107,7 +115,7 @@ export async function ensurePage(store: WorkspaceStore, trip: Trip, day: number 
     return samePage(store, trip, day)
   }
   const result = await store.submit({ editId: 'create:' + id, label: id, verifyExisting,
-    operations: pageOps(store, trip, day, overview.config.toolbar, [...notes]) })
+    operations: pageOps(store, trip, day, overview.config, [...notes]) })
   if (!(await verifyExisting())) throw new Error(id + ' · ' + result.status)
   return id
 }

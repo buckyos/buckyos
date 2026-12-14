@@ -7,7 +7,8 @@
  * no hover, right click, keyboard or exact dragging is needed; on a desktop files can also be dropped in and rows
  * dragged onto a folder or a breadcrumb step. Writes go through ./ops (existing directory operations). */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { ThemeContext } from '../canvas/theme'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { ArrowLeft, ChevronRight, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, Link2, Pin, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
 import { canSendCopy, offersDownload, prepareSendCopy, sendPreparedCopy, useSendCopyState } from '../../../../components/delivery'
 import type { ReadOk } from '../../api/session'
@@ -104,7 +105,10 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const current = useEntity(place.entityId)
   const label = (key: string) => t(photoLabels[key])
   const ui = useWorkspaceUi()
-  const config = (payload?.config ?? {}) as PhotoConfig
+  const saved = (payload?.config ?? {}) as PhotoConfig
+  const variantName = useContext(ThemeContext).variant
+  const grouping = !saved.curated && variantName && saved.wall_groups?.[variantName]
+  const config = grouping === 'day' || grouping === 'place' ? { ...saved, wall_group: grouping } : saved
   const viewKey = 'block:' + (cellId ?? rootId) + '/view'
   const personal = (useUserState(viewKey) ?? {}) as PhotoConfig
   const setView = (change: PhotoConfig) => store.userState.set(viewKey, { ...personal, ...change } as Json)
@@ -157,10 +161,14 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || (!issue && !schedule.loading && !daily.loading && (!filter || listing?.matches?.has(e.key))))
   const photos = entries.filter((entry):entry is Photo => entry.kind === 'file')
   const byId = new Map(Object.values(members).flatMap((m) => m.kind === 'file' ? [[m.object_id,m] as const] : []))
-  const picks = (Array.isArray(config.picks) ? config.picks : []).filter((p) => typeof p?.object_id === 'string').map((p) => {
+  const storedPicks = (Array.isArray(config.picks) ? config.picks : []).filter((p) => typeof p?.object_id === 'string').map((p) => {
     const m = byId.get(p.object_id)
     return m?.kind === 'file' ? {...p,group:groupOf(m,config)} : p
   })
+  const recommend = wall && config.wall_groups && !config.curated && !config.wall_filter && !listing?.truncated
+  const picks = recommend ? fill(storedPicks, photos.filter(e => e.member.media === 'image' || e.member.media === 'video' || /^(image|video)\//.test(e.member.media_type ?? ''))
+    .sort((a, b) => (b.member.rating?.total ?? 0) - (a.member.rating?.total ?? 0) || a.member.object_id.localeCompare(b.member.object_id))
+    .map(e => ({ object_id: e.member.object_id, group: groupOf(e.member, config) })), targetOf(config)) : storedPicks
   const chosen = new Map(picks.map((p) => [p.object_id,p]))
   const groups = album(entries,settings,wall,listing?.places ?? [])
   const missingPicks = config.curated && listing && !listing.truncated ? picks.filter(p => !byId.has(p.object_id)) : []

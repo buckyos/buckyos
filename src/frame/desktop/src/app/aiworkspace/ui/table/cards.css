@@ -1,0 +1,77 @@
+.aiws-mapped-cards {
+  --cards-border: var(--read-border, var(--cp-border));
+  --cards-accent: var(--read-accent, var(--cp-accent));
+  --cards-primary: var(--read-primary, var(--cp-accent));
+  --cards-paper: var(--read-card, var(--cp-surface-opaque, var(--cp-surface)));
+  color: var(--read-ink, var(--cp-text));
+  border: none;
+  font-size: var(--read-size, 0.875rem);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-anchor: none;
+}
+.aiws-root .aiws-mapped-cards[data-reading] { max-height: none; overflow: visible; flex: none; }
+.aiws-card-band { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 8px; padding-bottom: 8px; box-sizing: border-box; }
+.aiws-card-date { grid-area: 1 / 1 / 2 / 2; font-family: var(--read-heading, inherit); font-size: 1.12em; line-height: 1.55; margin-block-start: 4px; }
+.aiws-card-stack { grid-row: 2; min-width: 0; border: 1px solid var(--cards-border); background: var(--cards-paper); border-radius: var(--read-radius, 12px); }
+.aiws-card-band:not(:has(.aiws-card-date)) .aiws-card-stack { grid-row: 1; }
+.aiws-card-band[data-common] .aiws-card-stack { border-color: color-mix(in srgb, var(--cards-primary) 44%, var(--cards-border)); }
+.aiws-root .aiws-mapped-cards .aiws-card-group {
+  display: flex; align-items: center; text-align: start; width: 100%; min-height: 36px;
+  background: color-mix(in srgb, var(--cards-accent) 7%, transparent); border: 0; border-radius: inherit;
+  font-weight: 650; color: var(--cards-accent); padding: 5px 10px; gap: 5px; overflow-wrap: anywhere;
+}
+.aiws-root .aiws-mapped-cards .aiws-card-group[aria-expanded=true] { border-end-end-radius: 0; border-end-start-radius: 0; }
+.aiws-root .aiws-mapped-cards [data-common] .aiws-card-group,
+.aiws-root .aiws-mapped-cards .aiws-card-stack:nth-last-child(2) .aiws-card-group {
+  background: color-mix(in srgb, var(--cards-primary) 8%, transparent); color: var(--cards-primary);
+}
+.aiws-card-group > span:first-child { min-width: 0; flex: 1; }
+.aiws-card-group svg { flex-shrink: 0; }
+.aiws-mapped-cards .aiws-table-card-item { position: relative; }
+.aiws-mapped-cards .aiws-table-card-item + .aiws-table-card-item { border-block-start: 1px dashed var(--cards-border); }
+.aiws-root .aiws-mapped-cards [role='button'].aiws-table-card {
+  height: auto; min-height: 46px; padding: 9px 11px; text-align: start; border: none;
+  font-size: inherit; color: inherit; background: transparent; cursor: pointer; gap: 5px;
+}
+.aiws-root .aiws-mapped-cards [role='button'].aiws-table-card:is(:focus-visible,:hover,.is-selected) {
+  background: color-mix(in srgb, var(--cards-primary) 7%, transparent);
+  box-shadow: inset 0 0 0 2px var(--cards-primary);
+}
+.aiws-card-body { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px 10px; overflow-wrap: anywhere; line-height: 1.45; }
+.aiws-card-main { flex: 1 1 8em; display: grid; gap: 2px; min-width: 0; }
+.aiws-card-start { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
+.aiws-card-action { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--cards-primary); font-size: .88em; font-weight: 550; align-self: start; }
+.aiws-card-stack { container: card / inline-size; }
+@container card (max-width: 27em) {
+  .aiws-card-action span { display: none; }
+}
+.aiws-reading .aiws-table .aiws-table-heading { width: 100%; padding: 0; gap: 1px; }
+.aiws-reading .aiws-table .aiws-table-heading-title { flex: 1; }
+.aiws-reading .aiws-table-heading .aiws-table-bar { flex: none; gap: 1px; margin: 0; }
+.aiws-reading .aiws-table-heading .aiws-table-tool > svg { width: 15px; height: 15px; }
+.aiws-reading .aiws-mapped-cards .aiws-card-main { gap: 1px; }
+.aiws-root .aiws-reading .aiws-mapped-cards [role='button'].aiws-table-card { padding: 8px 10px; }
+.aiws-card-main strong { font-size: 1.06em; font-weight: 650; }
+.aiws-card-main time { color: var(--cards-accent); font-size: .88em; font-weight: 650; font-variant-numeric: tabular-nums; }
+.aiws-card-place, .aiws-card-tail, .aiws-card-tail > span { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.aiws-card-place { font-size: .9em; color: var(--cards-primary); }
+.aiws-card-place svg { flex-shrink: 0; }
+.aiws-card-place a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.aiws-card-summary { white-space: pre-wrap; line-height: 1.55; font-size: .95em; }
+.aiws-card-tail { flex-wrap: wrap; font-size: .88em; font-weight: 600; color: var(--cards-primary); }
+.aiws-card-body .aiws-pills, .aiws-card-group .aiws-pills { flex-wrap: wrap; }
+.aiws-card-body .aiws-pill, .aiws-card-group .aiws-pill { white-space: normal; height: auto; }
+.aiws-card-body .aiws-dir-thumb, .aiws-card-body .aiws-cell-image { display: flex; width: min(6em, 100%); aspect-ratio: 4/3; flex: none; height: auto; border-radius: 8px; overflow: hidden; }
+.aiws-card-body :is(.aiws-dir-thumb, .aiws-cell-image) img { height: 100%; width: 100%; object-fit: cover; }
+.aiws-mapped-cards[data-mode='timeline'] .aiws-card-band { padding-inline-start: 1.2em; position: relative; }
+.aiws-mapped-cards[data-mode='timeline'] .aiws-card-band::before { content: ''; position: absolute; inset: 0 auto 0 .35em; border-inline-start: 1px solid var(--cards-border); }
+.aiws-mapped-cards[data-mode='timeline'] .aiws-card-band::after { content: ''; position: absolute; inset: 1.2em auto auto 0; width: .8em; height: .8em; background: var(--cards-primary); box-shadow: 0 0 0 3px var(--cards-paper); border-radius: 100%; }
+.aiws-card-body[data-mode='summary'] .aiws-card-tail { border-inline-start: 1px dashed var(--cards-border); padding-inline-start: 8px; flex-direction: column; align-self: stretch; justify-content: center; }
+.aiws-card-setup { display: grid; gap: 8px; }
+.aiws-card-setup label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 8px; }
+.aiws-card-setup :is(input,select) { min-width: 0; }
+.aiws-card-example { padding: 8px; border: 1px solid var(--cp-border); border-radius: 8px; }
+@media (pointer: coarse) {
+  .aiws-root .aiws-mapped-cards .aiws-card-group { min-height: 44px; }
+}

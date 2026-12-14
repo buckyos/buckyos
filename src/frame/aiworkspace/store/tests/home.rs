@@ -73,6 +73,10 @@ fn a_surface_toolbar_needs_structure_on_the_surface() {
     assert_eq!(r["status"], "accepted", "{r}");
     let r = set(&mut ws, &bob(), json!({ "toolbar": { "zones": { "tools": { "hidden": true } } } }));
     assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
+    for props in [json!({"reading": {"regions": []}}), json!({"theme": {"variant": "plain"}})] {
+        let r = set(&mut ws, &bob(), props);
+        assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
+    }
     ws.grant(&alice(), "bob", Some("free"), &caps(&["read", "update", "structure"])).unwrap();
     let r = set(&mut ws, &bob(), json!({ "toolbar": { "zones": { "tools": { "hidden": true } } } }));
     assert_eq!(r["status"], "accepted", "{r}");
@@ -474,4 +478,68 @@ fn the_cover_travels_with_packages_and_templates() {
         assert!(ws.can_read_asset(&alice(), asset["content"]["payload"]["object_id"].as_str().unwrap()).unwrap());
     }
     assert_eq!(carried(&fourth, &id), json!({ "workspace_id": id, "object_id": picture, "media_type": "image/png" }));
+}
+
+#[test]
+fn theme_art_is_local_checked_and_portable() {
+    let env = env();
+    let src = courseware(&env);
+    let handle = env.svc.workspace(&src).unwrap();
+    let (image, tf) = {
+        let mut ws = handle.lock().unwrap();
+        let image = ws.stage_asset(&alice(), &png("theme")).unwrap()["object_id"].clone();
+        let text = ws.stage_asset(&alice(), b"not an image").unwrap()["object_id"].clone();
+        let root = |target: Value| json!({ "op": "entity.set_props", "entity_id": "root", "key": "config", "props": { "theme": {
+            "variant": "summer", "art": { "summer": { "hero": target } }, "styles": { "sand": {
+                "for": "note", "background_image": {"asset":"art"}, "decoration": [{"asset":"art"}], "fix":{"asset":"art"}
+            } }
+        } } });
+        ok(&mut ws, &alice(), json!([
+            root(json!({"entity_id":"art"})),
+            { "op":"entity.create", "entity_id":"art", "type_id":"buckyos.asset-ref", "parent_id":"data", "order_key":"y", "payload":{"object_id":image} },
+            { "op":"entity.create", "entity_id":"text", "type_id":"buckyos.asset-ref", "parent_id":"data", "order_key":"z", "payload":{"object_id":text} }
+        ]));
+        for invalid in [json!("https://example.org/hero"), json!({"entity_id":"art","workspace_id":"foreign"}), json!({"entity_id":"text"}), json!({"entity_id":"s-launch"})] {
+            let rejected = commit(&mut ws, &alice(), json!([root(invalid)]));
+            assert_eq!(code(&rejected), "INVALID_SCHEMA", "{rejected}");
+        }
+        let read = ws.read(&alice(), "art", None).unwrap();
+        let delete = json!({"op":"entity.delete","entity_id":"art","expect":{"rev":read["life_rev"]}});
+        let blocked = commit(&mut ws, &alice(), json!([delete]));
+        assert_eq!(code(&blocked), "REFERENCE_BROKEN", "{blocked}");
+        let spec = json!({"id":"board","title":"Board","category":"canvas"});
+        let (item, _, files, _) = ws.ext_export_template(&alice(), &["s-launch".into()], &[], &spec).unwrap();
+        let files = files.into_iter().filter_map(|(k,v)| k.strip_prefix("templates/board/").map(|path| (path.to_string(),v))).collect();
+        let tf = aiworkspace_store::template::parse_template(&item, files).unwrap();
+        ws.grant(&alice(), "bob", None, &caps(&["read","export","update","structure"])).unwrap();
+        let alter = commit(&mut ws, &bob(), json!([{"op":"entity.set_keys","entity_id":"art","keys":[{"key":"file_name","value":"changed.jpg","expect":{"rev":0}}]}]));
+        assert_eq!(code(&alter),"PERMISSION_DENIED","{alter}");
+        assert_eq!(ws.template_theme(&bob(), &tf, 0, Some("summer"), true).unwrap_err().code.as_str(), "PERMISSION_DENIED");
+        assert_eq!(ws.template_theme(&bob(), &tf, 0, Some("summer"), false).unwrap_err().code.as_str(), "PERMISSION_DENIED");
+        ws.acl_set(&alice(), &json!([{"subject":"bob","resource":"art","deny":["export"]}])).unwrap();
+        let (_, _, files, _) = ws.ext_export_template(&bob(), &["s-launch".into()], &["art".into()], &spec).unwrap();
+        assert!(!files.values().any(|v| *v == png("theme")));
+        (image, tf)
+    };
+    for (who, allowed) in [(alice(), true), (bob(), false)] {
+        let made = env.svc.clone_workspace(&who, &src).unwrap();
+        let copy = env.svc.workspace(made["workspace_id"].as_str().unwrap()).unwrap();
+        let ws = copy.lock().unwrap();
+        assert_eq!(ws.settings().unwrap().0["theme"]["art"]["summer"]["hero"].is_object(), allowed);
+        assert_eq!(ws.can_read_asset(&who, image.as_str().unwrap()).unwrap(), allowed);
+    }
+    let mut ws = handle.lock().unwrap();
+    let original = ws.settings().unwrap().0;
+    let source = aiworkspace_store::template::TemplateSource { pkg_id: "kit", version: "1.0.0", vouch_html: true };
+    let added = ws.template_add(&alice(), &tf, &source, "surfaces", Some("boxtest"), None, &Default::default()).unwrap();
+    let page = ws.read(&alice(), added["ids"]["s-launch"].as_str().unwrap(), None).unwrap();
+    let theme = &page["content"]["payload"]["config"]["theme"];
+    let mapped = &added["ids"]["art"];
+    assert_ne!(mapped, "art");
+    assert_eq!(theme["art"]["summer"]["hero"]["entity_id"], *mapped);
+    let style = &theme["styles"]["sand"];
+    for asset in [&style["decoration"][0], &style["fix"], &style["background_image"]] {
+        assert_eq!(asset["asset"], *mapped);
+    }
+    assert_eq!(ws.settings().unwrap().0, original);
 }

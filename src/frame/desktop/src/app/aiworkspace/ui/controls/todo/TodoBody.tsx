@@ -105,7 +105,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const container = useEntity(containerId)
   const sourceId = boundIds(container?.bindings?.[ITEMS_BINDING])[0] ?? null
   const source = useEntity(sourceId ?? '')
-  const { set, snapshot } = useRecords(sourceId)
+  const { set, snapshot } = useRecords(sourceId, container)
   const ctl = useControlView<TodoView>(containerId, TODO_VIEW_DEFAULTS, TODO_VIEW_KEYS)
   const view = ctl.view
   const people = usePeople()

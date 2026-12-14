@@ -261,7 +261,7 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
       <label>{t('aiworkspace.foot.note')}<textarea value={d.note} onChange={e => change({ note: e.target.value })} /></label>
       {writable && <>
         <label>{t('aiworkspace.foot.stamp')}<input type="file" accept="image/*" onChange={e => append(e.target.files,true)} /></label>
-        {stamps.length > 0 && <div className="aiws-foot-files">{stamps.map(([name,file]) => <button type="button" key={name} title={name} onClick={() => change({ stamp: file, files: d.files.filter(f => !f.stamp) })}><FootprintMedia id={file} /></button>)}</div>}
+        {stamps.length > 0 && <div className="aiws-foot-files">{stamps.map(([name,file]) => <button type="button" key={name} title={name} aria-label={name} aria-pressed={d.stamp === file && !d.files.some(f => f.stamp)} disabled={!writable || busy} onClick={() => change({ stamp: file, files: d.files.filter(f => !f.stamp) })}><FootprintMedia id={file} /></button>)}</div>}
         <label>{t('aiworkspace.foot.files')}<input type="file" multiple accept="image/*,audio/*,video/*" onChange={e => append(e.target.files,false)} /></label>
         {photos.length > 0 && <select aria-label={t('aiworkspace.foot.existing')} value="" onChange={e => change({ attachments: [...d.attachments,e.target.value] })}>
           <option value="" disabled>{t('aiworkspace.foot.existing')}</option>{photos.map(([name,file]) => <option key={name} value={file} disabled={d.attachments.includes(file)}>{name}</option>)}</select>}

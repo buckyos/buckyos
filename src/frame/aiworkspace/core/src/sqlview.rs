@@ -40,7 +40,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 /// System columns of every logical table.
-pub const SYSTEM_COLUMNS: &[&str] = &["_id", "_rev", "_created_seq", "_body", "_record"];
+pub const SYSTEM_COLUMNS: &[&str] = &["_id", "_rev", "_created_seq", "_created_by", "_created_at", "_body", "_record"];
 
 /// `"…"`: an SQL identifier.
 pub fn ident(name: &str) -> String {
@@ -78,7 +78,7 @@ pub fn field_columns_in(fields: &[FieldRow], relative: bool) -> Vec<FieldColumns
         .iter()
         .filter(|f| f.alive())
         .map(|f| {
-            let display = if SYSTEM_COLUMNS.contains(&f.def.name.as_str()) { format!("{}#field", f.def.name) } else { f.def.name.clone() };
+            let display = if SYSTEM_COLUMNS.iter().any(|k| k.eq_ignore_ascii_case(&f.def.name)) { format!("{}#field", f.def.name) } else { f.def.name.clone() };
             FieldColumns {
                 raw: format!("{display}#raw"),
                 currency: (f.def.ty == FieldType::Currency).then(|| format!("{display}#currency")),
@@ -189,7 +189,7 @@ fn target_labels(ctx: &dyn ReadCtx, access: &Access, table: &str, kinds: &[&str]
 
 /// The SELECT of the logical table of `table`: every live field under its current name. Relative dates are computed
 /// from the base date as `access` may read it, in `viewer_tz`.
-fn logical_select(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, viewer_tz: Option<&str>) -> WsResult<String> {
+fn logical_select(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, viewer_tz: Option<&str>, creation: bool) -> WsResult<String> {
     let fields = live_fields(ctx, &table.entity_id)?;
     let base = sql_base(ctx, access, table, viewer_tz)?;
     let cols = field_columns_in(&fields, base.is_some());
@@ -219,6 +219,10 @@ fn logical_select(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, viewer_
         "json_object('record_id', record_id, 'created_seq', created_seq, 'rev', rev, 'values', json(aiws_pick(values_json, {ids})), 'revs', json(aiws_pick(revs_json, {ids})), \
          'meta', json(aiws_pick(meta_json, {ids})), 'body_ref', CASE WHEN body_entity_id IS NOT NULL THEN json_object('entity_id', body_entity_id, 'version', json_object('mode', 'live_head')) END) AS \"_record\""
     ));
+    if creation {
+        select.push(r#"(SELECT coalesce(json_extract(attribution_json, '$.judged_as'), principal) FROM main.commits WHERE seq = created_seq) AS "_created_by""#.to_string());
+        select.push(r#"(SELECT accepted_at FROM main.commits WHERE seq = created_seq) AS "_created_at""#.to_string());
+    }
     Ok(format!("SELECT {} FROM main.table_records WHERE source_id = {} AND deleted_seq IS NULL", select.join(", "), lit(&table.entity_id)))
 }
 
@@ -230,7 +234,7 @@ pub fn logical_table_ddl(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, 
 /// [`logical_table_ddl`] for a reader in the zone `viewer_tz` (an IANA name; relative times without an offset on a
 /// table without `tz` are that zone's wall clock).
 pub fn logical_table_ddl_in(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, view_name: &str, viewer_tz: Option<&str>) -> WsResult<String> {
-    Ok(format!("CREATE TEMP VIEW {} AS {}", ident(view_name), logical_select(ctx, access, table, viewer_tz)?))
+    Ok(format!("CREATE TEMP VIEW {} AS {}", ident(view_name), logical_select(ctx, access, table, viewer_tz, true)?))
 }
 
 /// The logical table a macro's `aiws.sql` sees (AI Native 第一期 §2.3, PRD §6.6): `_id` and only the fields of its
@@ -245,7 +249,7 @@ pub fn manifest_table_ddl(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow,
     let mut select = vec!["b.\"_id\" AS \"_id\"".to_string()];
     for (fid, name) in columns {
         let Some(c) = by_id.get(fid.as_str()) else { continue };
-        let display = if SYSTEM_COLUMNS.contains(&name.as_str()) { format!("{name}#field") } else { name.clone() };
+        let display = if SYSTEM_COLUMNS.iter().any(|k| k.eq_ignore_ascii_case(name)) { format!("{name}#field") } else { name.clone() };
         select.push(format!("b.{} AS {}", ident(&c.display), ident(&display)));
         select.push(format!("b.{} AS {}", ident(&c.raw), ident(&format!("{display}#raw"))));
         if let Some(cur) = &c.currency {
@@ -259,7 +263,8 @@ pub fn manifest_table_ddl(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow,
         Some(v) => filter_where(&cols, &ViewDef { base: base.clone(), ..v.clone() })?,
         None => String::new(),
     };
-    Ok(format!("CREATE TEMP VIEW {} AS SELECT {} FROM ({}) AS b{where_clause}", ident(view_name), select.join(", "), logical_select(ctx, access, table, None)?))
+    let creation = view.and_then(|v| v.filter.as_ref()).is_some_and(crate::filter::uses_creator);
+    Ok(format!("CREATE TEMP VIEW {} AS SELECT {} FROM ({}) AS b{where_clause}", ident(view_name), select.join(", "), logical_select(ctx, access, table, None, creation)?))
 }
 
 /// A saved table view: what a table Block keeps besides its binding.
@@ -517,6 +522,9 @@ fn where_sql(c: &Compiled, cols: &BTreeMap<String, FieldColumns>, base: Option<&
         Compiled::Not(a) => format!("(NOT {})", where_sql(a, cols, base)),
         Compiled::Cmp { def, op, value } => match cols.get(&def.field_id) {
             Some(col) => leaf(col, *op, value, base),
+            None if def.field_id == "_created_by" => person_leaf(&FieldColumns {
+                def: def.clone(), display: def.field_id.clone(), raw: def.field_id.clone(), currency: None, rel: None,
+            }, *op, value),
             None => "0".into(),
         },
     }
@@ -557,6 +565,12 @@ fn filter_where(cols: &[FieldColumns], view: &ViewDef) -> WsResult<String> {
         Some(f) => format!(" WHERE {}", where_sql(&compile(f, &live)?, &by_id, view.base.as_ref())),
         None => String::new(),
     })
+}
+
+pub fn table_view_where(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, cell: &EntityRow, overrides: Option<&Value>, tz: Option<&str>) -> WsResult<String> {
+    let mut view = ViewDef::of_cell(cell).of_table(ctx, access, table, tz)?;
+    crate::params::resolve(ctx, access, table, &cell.entity_id, &mut view, overrides)?;
+    filter_where(&field_columns_in(&live_fields(ctx, &table.entity_id)?, view.base.is_some()), &view)
 }
 
 /// Compile `view` over the logical table named `table` (an SQL identifier, quoted) whose live fields are `fields`.
@@ -766,7 +780,8 @@ pub fn cell_view(ctx: &dyn ReadCtx, access: &Access, cell: &EntityRow, projectio
     }
     let path = crate::path::path_of(ctx, access, &table.entity_id)?;
     let fields = live_fields(ctx, &table.entity_id)?;
-    let view = ViewDef::of_cell(cell).of_table(ctx, access, &table, None)?;
+    let mut view = ViewDef::of_cell(cell).of_table(ctx, access, &table, None)?;
+    crate::params::resolve(ctx, access, &table, &cell.entity_id, &mut view, None)?;
     compile_view(&ident(&path), &fields, &view, projection).map(Some)
 }
 

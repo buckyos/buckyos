@@ -173,3 +173,46 @@ test('C01 a lost upload receipt, a missing member and a denied original stay ret
   expect(Object.keys(after).sort()).toEqual(['a.png', name])
   expect(after[name].object_id).toBe(before[name].object_id)
 })
+
+test('V06 A fixed day with no map uses explicit visit links, never just the order of photos, and responds to revocation', async ({ api, page }) => {
+  const ws = await album(api)
+  const second = await api.uploadAsset(ALICE, ws.workspace_id, Buffer.concat([PNG, Buffer.from('second')]))
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'events', type_id: 'buckyos.table-source', parent_id: 'page-content', order_key: 'b', name: 'Events',
+      payload: { title_field_id: 'title', base_date: { name: 'Opening', date: '2026-12-01' }, fields: [
+        { field_id: 'title', name: 'Title', type: 'text' },
+        { field_id: 'date', name: 'Day', type: 'date', nullable: true },
+      ] } },
+    { op: 'table.insert_records', source_id: 'events', records: [
+      { record_id: 'first', values: { title: 'Coffee', date: 'D1' } },
+      { record_id: 'second', values: { title: 'Debrief', date: 'D1' } },
+      { record_id: 'third', values: { title: 'Airport', date: 'D2' } },
+    ] },
+    { op: 'entity.create', entity_id: 'daily', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'aa',
+      payload: { view: { type: 'table' }, source_ref: { entity_id: 'events' },
+        bindings: { photos: { entity_id: 'photos' } }, config: { layout: 'cards', fixed_day: 1, card: { mode: 'timeline', title: 'title', date: 'date' } } } },
+    { op: 'dir.set_member', entity_id: 'photos', name: 'b.png', member: { kind: 'file', object_id: second.object_id }, expect: { rev: 0 } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const listed = await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })
+  const linked = await api.commit(ALICE, ws, [
+    { op: 'dir.link', entity_id: 'photos', name: 'a.png', expect: { rev: listed.members['a.png'].rev }, link: { date: '2026-12-02' } },
+    { op: 'dir.link', entity_id: 'photos', name: 'b.png', expect: { rev: listed.members['b.png'].rev },
+      link: { item: { entity_id: 'events', selector: { kind: 'table_record', record_id: 'second' } }, date: '2026-12-02' } },
+  ])
+  expect(linked.status, JSON.stringify(linked)).toBe('accepted')
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+  await openWorkspacePage(page, 'tok-bob', ws.workspace_id, 'page')
+  const cards = page.getByTestId('aiws-table-daily').getByTestId('aiws-table-card')
+  await expect(cards).toHaveCount(2)
+  await cards.filter({ hasText: 'Debrief' }).scrollIntoViewIfNeeded()
+  await expect(cards.filter({ hasText: 'Debrief' }).locator('.aiws-dir-thumb')).toHaveAttribute('data-thumb', 'ready')
+  await expect(cards.filter({ hasText: 'Coffee' }).locator('.aiws-dir-thumb')).toHaveCount(0)
+  await cards.filter({ hasText: 'Debrief' }).click()
+  const panel = page.getByTestId('aiws-table-record-panel')
+  await expect(panel.getByRole('button', { name: 'b.png' })).toBeVisible()
+  await page.getByTestId('aiws-table-record-close').click()
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: 'photos', deny: ['read'] }] })
+  await expect(cards.locator('.aiws-dir-thumb')).toHaveCount(0)
+  await expect(cards).toHaveCount(2)
+})

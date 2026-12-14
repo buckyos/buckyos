@@ -263,8 +263,11 @@ test('MM05 copy and paste: a branch pasted under a selected node, nodes pasted o
   const copy = outline.find((e: Json) => e.title === '三' && e.parent_id === 'left-root' && e.entity_id !== 'left-3')!
   expect(copy.placement).toEqual({ x: 'auto', y: 'auto', w: 'auto', h: 'auto' })
   expect(outline.filter((e: Json) => e.parent_id === copy.entity_id).length).toBe(3)
+  const pastedSelection = page.getByTestId(`aiws-selection-${copy.entity_id}`)
+  await expect(pastedSelection).toBeVisible()
   // on the canvas (nothing selected): a new map around the branch
   await page.keyboard.press('Escape')
+  await expect(pastedSelection).toBeHidden()
   await page.keyboard.press('Control+v')
   await expect.poll(async () => (await api.outline(ALICE, ws.workspace_id)).filter((e: Json) => e.kind === 'mindmap' && e.parent_id === 's-mind').length).toBe(7)
   await shot(page, 'mm05-paste')

@@ -299,7 +299,7 @@
    "types": [
     "buckyos.table-source"
    ],
-   "note": "Name, description, order, constraints, default (null removes it). Tightening scans existing values."
+   "note": "Name, description, order, constraints, default (null removes it). Submitter changes require an empty table. once defaults to true and accepts false for repeated submissions. Tightening scans existing values."
   },
   {
    "op": "table.delete_field",

@@ -208,6 +208,10 @@ impl SqlCtx<'_> {
 }
 
 impl ReadCtx for SqlCtx<'_> {
+    fn record_creator(&self, seq: u64) -> WsResult<Option<String>> {
+        let mut st = self.conn.prepare_cached("SELECT coalesce(json_extract(attribution_json, '$.judged_as'), principal) FROM commits WHERE seq = ?1").map_err(db_err)?;
+        st.query_row([seq], |r| r.get(0)).optional().map_err(db_err)
+    }
     fn commit_info(&self, seq: u64) -> WsResult<Option<(String, i64)>> {
         let mut st = self.conn.prepare_cached("SELECT principal, accepted_at FROM commits WHERE seq = ?1").map_err(db_err)?;
         let row: Option<(String, String)> = st.query_row([seq], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;

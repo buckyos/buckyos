@@ -131,7 +131,7 @@ impl Workspace {
         let now = self.now();
         let ctx = self.ctx(&now);
         let mut sink = StoreSink::new(&self.objects);
-        let visible = |e: &EntityRow| access.can_read(&ctx, e);
+        let visible = |e: &EntityRow| Ok(access.can_read(&ctx, e)? && crate::template::can_export_art(&ctx, access, e)?);
         // (entity_id, content_rev) → object id is a pure, rebuildable cache
         let mut cached = |e: &EntityRow, fresh: Option<&ObjId>| -> Option<ObjId> {
             match fresh {

@@ -1,5 +1,7 @@
 # AI Workspace 团队旅游模板 TODO
 
+后续进展 · 0.1.8 的实现与验证见[验收记录](aiws-team-trip-acceptance.md)。对照墨西哥、京都原型及当前 DV 后的阅读排版和模板素材任务见[基础控件改进 TODO](aiws-base-controls-visual-todo.md)。
+
 2026-12-13 · 给接手 `team-trip` 的 Codeagent。已核对实现并试建现有模板，以下功能任务均待实施。核对基线为 `buckyos@edf5457fb`、`buckyos-websdk@399538e`，预装包 `0.1.3`。
 
 依据 [原始设计详录与开发实施指南](AI_Workspace_团队旅游模板_原始设计详录与开发实施指南.md)（下称《指南》）和 [优化设计](AI_Workspace_团队旅游模板优化设计.md)。画布分工、默认入口、悬浮控件和 Agent 的用法采用本轮用户描述。文中的新增 ID、字段与交互默认值是实施建议，已有接口在现状表中单列。

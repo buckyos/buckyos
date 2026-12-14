@@ -419,7 +419,7 @@ impl Replica {
             None => None,
         };
         let access = Access::full(&self.inner.principal);
-        read::read(&self.inner.working, &access, entity_id, selector.as_ref()).map(|v| v.to_string()).map_err(fail)
+        read::read_in(&self.inner.working, &access, entity_id, selector.as_ref(), &JsZones).map(|v| v.to_string()).map_err(fail)
     }
 
     /// `doc.list_annotations` on the working view: `{ target_ids?, parent_id? }`.
@@ -478,6 +478,16 @@ impl Replica {
         let source = m.entity(&source_id).map_err(fail)?.filter(|e| e.alive()).ok_or_else(|| fail(WsError::not_found("table not found")))?;
         if aiworkspace_core::types::is_url_table(&source) {
             return Err(fail(WsError::new(aiworkspace_core::Code::DependencyUnavailable, "URL query tables are not available offline")));
+        }
+        if spec.filter.as_ref().is_some_and(aiworkspace_core::params::dynamic) {
+            let mut selector = p.clone();
+            selector["kind"] = if let Some(id) = p["view_id"].as_str() {
+                selector["cell_id"] = json!(id);
+                json!("table_view")
+            } else { json!("table_query") };
+            let mut out = aiworkspace_core::params::read_table(m, &Access::full(&self.inner.principal), &source, &selector, &JsZones).map_err(fail)?;
+            out["ok"] = json!(true);
+            return Ok(out.to_string());
         }
         let mut out = run_query_in(m, &source, &spec, &JsZones).map_err(fail)?;
         out["ok"] = json!(true);

@@ -80,7 +80,7 @@ fn field_json(f: &FieldRow) -> Value {
 
 /// Diagnostics for view configuration that references deleted fields/options.
 /// The configuration itself is never rewritten by the backend.
-pub fn cell_diagnostics(ctx: &dyn ReadCtx, cell: &EntityRow) -> WsResult<Vec<Value>> {
+pub fn cell_diagnostics(ctx: &dyn ReadCtx, access: &Access, cell: &EntityRow) -> WsResult<Vec<Value>> {
     let mut out = Vec::new();
     if cell.payload.get("view").and_then(|v| v["type"].as_str()) != Some("table") {
         return Ok(out);
@@ -95,7 +95,12 @@ pub fn cell_diagnostics(ctx: &dyn ReadCtx, cell: &EntityRow) -> WsResult<Vec<Val
     }
     let live: BTreeMap<String, FieldDef> = live_fields(ctx, source_id)?.into_iter().map(|f| (f.field_id, f.def)).collect();
     if let Some(f) = cell.payload.get("filter").filter(|v| !v.is_null()) {
-        if let Err(e) = crate::filter::compile(f, &live) {
+        let check = if crate::params::dynamic(f) {
+            crate::params::bind(ctx, access, &cell.entity_id, &live, &mut Some(f.clone()), None, true).map(|_| ())
+        } else {
+            crate::filter::compile(f, &live).map(|_| ())
+        };
+        if let Err(e) = check {
             let mut d = e.data.clone().unwrap_or_else(|| json!({ "code": "INVALID" }));
             d["key"] = json!("filter");
             out.push(d);
@@ -130,9 +135,21 @@ fn record_json(r: &RecordRow, live: &BTreeMap<String, FieldDef>) -> Value {
 
 /// Content of an entity or of a part of it named by `selector`.
 pub fn read(ctx: &dyn ReadCtx, access: &Access, entity_id: &str, selector: Option<&Value>) -> WsResult<Value> {
+    read_in(ctx, access, entity_id, selector, &crate::reldate::UtcZones)
+}
+
+pub fn read_in(ctx: &dyn ReadCtx, access: &Access, entity_id: &str, selector: Option<&Value>, zones: &dyn crate::reldate::Zones) -> WsResult<Value> {
     let e = readable_entity(ctx, access, entity_id)?;
     if !e.alive() {
         return Err(WsError::deleted(format!("entity {entity_id} is deleted")));
+    }
+    if let Some(s) = selector.filter(|s| matches!(s["kind"].as_str(), Some("table_view" | "table_query"))) {
+        if e.type_id != TYPE_TABLE || e.degraded().is_some() {
+            return Err(WsError::invalid_op("table selector requires a readable table"));
+        }
+        let mut out = envelope(ctx, access, &e)?;
+        out["content"] = crate::params::read_table(ctx, access, &e, s, zones)?;
+        return Ok(out);
     }
     read_row(ctx, access, e, selector)
 }
@@ -163,7 +180,7 @@ fn read_row(ctx: &dyn ReadCtx, access: &Access, mut e: EntityRow, selector: Opti
     let need = |key: &str| s.get(key).and_then(Value::as_str).ok_or_else(|| WsError::invalid_op(format!("selector.{key} required")));
     let content = match kind {
         "entity" => {
-            let mut content = entity_content(ctx, &e)?;
+            let mut content = entity_content(ctx, access, &e)?;
             if show_anchor && e.degraded().is_none() {
                 content["anchor"] = anchor::resolve(ctx, &e.payload)?.to_json();
             }
@@ -225,7 +242,7 @@ fn read_row(ctx: &dyn ReadCtx, access: &Access, mut e: EntityRow, selector: Opti
     Ok(out)
 }
 
-fn entity_content(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<Value> {
+fn entity_content(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult<Value> {
     let revs = json!(e.key_revs.iter().filter(|(k, _)| !k.starts_with('#')).collect::<BTreeMap<_, _>>());
     if e.degraded().is_some() {
         // unknown extension or newer schema: the raw payload, read-only (V20)
@@ -237,7 +254,7 @@ fn entity_content(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<Value> {
             v["key_revs"] = revs;
             v
         }
-        TYPE_CELL => json!({ "payload": e.payload, "key_revs": revs, "diagnostics": cell_diagnostics(ctx, e)? }),
+        TYPE_CELL => json!({ "payload": e.payload, "key_revs": revs, "diagnostics": cell_diagnostics(ctx, access, e)? }),
         TYPE_TABLE => json!({ "payload": e.payload, "key_revs": revs,
                               "fields": live_fields(ctx, &e.entity_id)?.iter().map(field_json).collect::<Vec<_>>(),
                               "record_count": ctx.record_count(&e.entity_id)?, "members_rev": e.key_rev(MEMBERS_KEY) }),
@@ -325,6 +342,19 @@ pub fn outline_extras(env: &mut Value, e: &EntityRow) {
                         })
                         .collect();
                     env["bindings"] = Value::Object(ids);
+                    let mut selectors = Map::new();
+                    for entry in b.values() {
+                        for item in entry.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(entry)) {
+                            if let (Some(id), Some(s)) = (item["entity_id"].as_str(), item.get("selector")) {
+                                if matches!(s["kind"].as_str(), Some("table_view" | "table_query")) {
+                                    selectors.insert(id.to_string(), s.clone());
+                                }
+                            }
+                        }
+                    }
+                    if !selectors.is_empty() {
+                        env["binding_selectors"] = Value::Object(selectors);
+                    }
                 }
             }
             if let Some(v) = e.payload.get("slot") {

@@ -1018,6 +1018,15 @@ fn update_field(p: &mut Planner, op: &Value) -> OpResult {
                 restore.insert(k.clone(), json!(f.def.submitter));
                 f.def.submitter = b;
             }
+            "once" => {
+                let once = match v {
+                    Value::Null => None,
+                    Value::Bool(value) => Some(*value),
+                    _ => return Err(WsError::invalid_op("once must be a boolean or null")),
+                };
+                restore.insert(k.clone(), json!(f.def.once));
+                f.def.once = once;
+            }
             "max_items" => {
                 let n = match v {
                     Value::Null => None,

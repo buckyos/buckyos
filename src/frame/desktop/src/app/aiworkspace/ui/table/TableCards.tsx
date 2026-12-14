@@ -4,14 +4,15 @@
  * (树形表格 TODO H4) are one under the other, each indented by its level behind a fold arrow; on a phone the whole
  * tree moves left for the deepest card on screen, and a long press opens the row's menu. */
 
+import { cardBands, type CardBand, type CardFields } from '@controls/cards'
 import { footprintDurations } from 'buckyos'
 import type { ItemStyle } from './appearance'
 import { styledItem } from './TableItem'
 import { RecordNotes } from '../notes/Targets'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ChevronRight } from 'lucide-react'
-import type { FieldDef, QueryRow } from '../../api/types'
+import { ChevronDown, ChevronRight } from 'lucide-react'
+import type { CellPayload, FieldDef, QueryRow } from '../../api/types'
 import { useAiwsText } from '../../useAiwsText'
 import { asFormula, formulaResult } from '../formula'
 import type { PagerSnapshot, TablePager } from '../tablePager'
@@ -23,6 +24,9 @@ import { anchorOf, type AnchorRect } from './TablePop'
 import type { GridTree } from './TableGrid'
 import { TreeEdge, useTreeShift, type TreeShift } from './treeShift'
 import { usePress } from './usePress'
+import { CardContent, CardValue } from './CardContent'
+import { useCardPhotos } from '../controls/schedule/photos'
+import type { PreviewFile } from '../directory/parts'
 
 const CARD_MIN_WIDTH = 260
 const GAP = 8
@@ -32,6 +36,12 @@ const PADDING = 22
 
 export interface TableCardsProps {
   highlight?: string
+  card?: CardFields<FieldDef> | null
+  bindings?: CellPayload['bindings']
+  reading?: boolean
+  singleDay?: boolean
+  foldedGroups?: string[]
+  onFoldGroup?: (key: string, fold: boolean) => void
   itemStyle?: ItemStyle
   sourceId: string
   tableId: string
@@ -56,6 +66,16 @@ export interface TableCardsProps {
 }
 
 export function TableCards(props: TableCardsProps) {
+  if (props.card && !props.tree && !props.itemStyle) return <MappedCards {...props} card={props.card} />
+  return <StandardCards {...props} />
+}
+
+function useCardVirtualizer(options: Parameters<typeof useVirtualizer<HTMLElement, HTMLDivElement>>[0]) {
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design; nothing here is memoised on them.
+  return useVirtualizer<HTMLElement, HTMLDivElement>(options)
+}
+
+function StandardCards(props: TableCardsProps) {
   const { t } = useAiwsText()
   const { tableId, columns, titleField, rows, pager, scrollRef } = props
   const lines = columns.filter((column) => column.field.field_id !== titleField?.field_id).slice(0, 3)
@@ -72,8 +92,7 @@ export function TableCards(props: TableCardsProps) {
   }, [scrollRef])
   const tree = props.tree ?? null
   const lanes = tree || props.itemStyle?.width === 0 ? 1 : Math.max(1, Math.floor(width / ((props.itemStyle?.width ?? CARD_MIN_WIDTH) + GAP)))
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design; nothing here is memoised on them.
-  const virtualizer = useVirtualizer({ count: rows.total, getScrollElement: () => scrollRef.current, estimateSize: () => cardHeight + GAP, overscan: 6, lanes, paddingStart: GAP, paddingEnd: GAP })
+  const virtualizer = useCardVirtualizer({ count: rows.total, getScrollElement: () => scrollRef.current, estimateSize: () => cardHeight + GAP, overscan: 6, lanes, paddingStart: GAP, paddingEnd: GAP })
   const items = virtualizer.getVirtualItems()
   const highlighted = props.highlight ? rows.rows.findIndex(row => row?.record_id === props.highlight) : -1
   const revealed = useRef<string | undefined>(undefined)
@@ -109,10 +128,12 @@ export function TableCards(props: TableCardsProps) {
   )
 }
 
-function Card({ highlight, itemStyle, columns, duration, sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { duration?: number; row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
+function Card({ highlight, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, fields, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift }: TableCardsProps & { duration?: number; photo?: PreviewFile; row: QueryRow; lines: Column[]; style: CSSProperties; shift: TreeShift | null }) {
   const text = useAiwsText()
   const { t } = text
-  const custom = itemStyle && styledItem(itemStyle, row, columns, duration, text)
+  const custom = mapped && !tree && !itemStyle
+    ? <CardContent row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} />
+    : itemStyle && styledItem(itemStyle, row, columns, duration, text)
   const selected = Boolean(selection?.has(row.record_id))
   const place = tree ? row.tree : undefined
   const [card, bindCard] = useState<HTMLDivElement | null>(null)
@@ -155,4 +176,99 @@ function Card({ highlight, itemStyle, columns, duration, sourceId, row, lines, s
       </div>
     </div>
   )
+}
+
+function activeCard(bands: CardBand<QueryRow>[], highlight?: string) {
+  if (!highlight) return null
+  for (const [index, band] of bands.entries()) {
+    const group = band.groups.find(g => g.rows.some(row => row.record_id === highlight))
+    if (group) return { index, key: group.key }
+  }
+  return null
+}
+
+function MappedCards(props: TableCardsProps & { card: CardFields<FieldDef> }) {
+  const { card: configured, tableId, rows, scrollRef, pager, singleDay, highlight, reading, foldedGroups, onFoldGroup } = props
+  const card = useMemo(() => {
+    const group = configured.group?.field_id
+    return configured.mode === 'grouped' && group && !rows.rows.some(row => {
+      const value = row.values[group]
+      return Array.isArray(value) ? value.length : value != null && value !== ''
+    }) ? { ...configured, mode: 'timeline' as const } : configured
+  }, [configured, rows.rows])
+  const { t } = useAiwsText()
+  const photos = useCardPhotos(props.sourceId, props.bindings, rows.rows)
+  const [layout, setLayout] = useState<{ columns: 1 | 2; margin: number }>({ columns: 1, margin: 0 })
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const parent = reading && el.closest<HTMLElement>('.aiws-reading')
+    const resize = () => {
+      const em = parseFloat(getComputedStyle(el).fontSize)
+      const columns = el.clientWidth >= (card.mode === 'grouped' ? 22 : 33) * em ? 2 : 1
+      const margin = parent ? Math.round(el.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop) : 0
+      setLayout(old => old.columns === columns && old.margin === margin ? old : { columns, margin })
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(el)
+    if (parent) {
+      observer.observe(parent)
+      for (const item of parent.children) observer.observe(item)
+    }
+    return () => observer.disconnect()
+  }, [scrollRef, reading, card.mode])
+  const bands = useMemo(() => cardBands(rows.rows, card, !!singleDay, layout.columns), [rows.rows, card, singleDay, layout.columns])
+  const folded = useMemo(() => new Set(foldedGroups), [foldedGroups])
+  const active = useMemo(() => activeCard(bands, highlight), [bands, highlight])
+  const long = bands.length > 32
+  const virtualizer = useCardVirtualizer({
+    enabled: long, count: bands.length, estimateSize: index => 40 + bands[index].groups[0].rows.length * 92, overscan: 4,
+    getScrollElement: () => reading ? scrollRef.current?.closest<HTMLElement>('.aiws-reading') ?? null : scrollRef.current,
+    getItemKey: index => bands[index].key, scrollMargin: layout.margin,
+  })
+  const items = long ? virtualizer.getVirtualItems() : null
+  const last = items ? items.at(-1)?.index ?? -1 : bands.length - 1
+  useEffect(() => {
+    if (!rows.done && !rows.loading && last >= bands.length - 2) pager.ensure(rows.rows.length)
+  }, [rows.done, rows.loading, rows.rows.length, last, bands.length, pager])
+  const revealed = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!highlight) { revealed.current = undefined; return }
+    if (!active || revealed.current === highlight) return
+    if (folded.has(active.key)) { onFoldGroup?.(active.key, false); return }
+    if (long) virtualizer.scrollToIndex(active.index, { align: 'auto' })
+    const frame = requestAnimationFrame(() => {
+      const card = scrollRef.current?.querySelector<HTMLElement>('[data-current-stop=true]')
+      if (!card) return
+      card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      revealed.current = highlight
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, folded, highlight, onFoldGroup, scrollRef, long, virtualizer, last])
+  const bandAt = (index: number, start?: number) => {
+    const band = bands[index]
+    return <div key={band.key} data-index={index} ref={start === undefined ? undefined : virtualizer.measureElement}
+      className="aiws-card-band" data-common={band.common || undefined}
+      style={start === undefined ? undefined : { position: 'absolute', top: 0, width: '100%', transform: `translateY(${start - layout.margin}px)` }}>
+      {band.date !== undefined && <b className="aiws-card-date"><CardValue row={band.groups[0].rows[0]} field={card.date} base={props.base} fallback={t('aiworkspace.map.unplanned')} /></b>}
+      {band.groups.map(group => {
+        const grouped = card.mode === 'grouped'
+        const expanded = !grouped || !folded.has(group.key)
+        if (!expanded && !group.first) return null
+        return <div key={group.key} className="aiws-card-stack">
+          {grouped && group.first && <button className="aiws-card-group" type="button" data-testid="aiws-card-group" aria-expanded={expanded}
+            onClick={() => onFoldGroup?.(group.key, expanded)}>
+            <span><CardValue field={card.group} row={group.rows[0]} fallback={t('aiworkspace.data.value.notSet')} /></span>
+            <span>{group.count}</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>}
+          {expanded && group.rows.map(row => <Card key={row.record_id} {...props} card={card} row={row} photo={photos?.get(row.record_id)?.[0]} lines={[]} shift={null} style={{}} />)}
+        </div>
+      })}
+    </div>
+  }
+  return <div ref={scrollRef} className="aiws-table-scroll aiws-mapped-cards" data-mode={card.mode} data-reading={reading || undefined}
+    style={reading || props.maxHeight === null ? undefined : { maxHeight: props.maxHeight }} data-testid={`aiws-table-scroll-${tableId}`} role="list" aria-label={t('aiworkspace.table.layout.cards')}>
+    {items ? <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>{items.map(item => bandAt(item.index, item.start))}</div> :
+      bands.map((_, index) => bandAt(index))}
+  </div>
 }

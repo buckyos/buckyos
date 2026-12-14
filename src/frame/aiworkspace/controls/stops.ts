@@ -35,7 +35,7 @@ export function strings(value: unknown): string[] {
   return (Array.isArray(value) ? value : [value]).map(textOf).filter(Boolean)
 }
 
-export const tagsOf = (value: unknown) => strings(value).flatMap(v => v.split(/[\s,;\uFF0C\u3001]+/)).filter(Boolean)
+export const tagsOf = (value: unknown) => Array.isArray(value) ? strings(value) : textOf(value).split(/[\s,;\uFF0C\u3001]+/).filter(Boolean)
 
 const periods: Record<string, number> = { morning: 6, noon: 12, afternoon: 13, evening: 18, night: 22 }
 export function stopMinute(row: StopRow, fields: StopFields) {
@@ -58,13 +58,30 @@ export function lastDay(rows: readonly StopRow[], fields: StopFields, day: Day, 
   return rows.reduce((max, row) => Math.max(max, day(textOf(row.values[fields.date])) ?? 0), Math.max(0, day(endDate) ?? 0))
 }
 
-export type ScheduleParams = { day: string; member: string; route: string; tag: string }
-export function scheduleFilter(params: ScheduleParams, fields: StopFields, places: readonly StopRow[]) {
+export type ScheduleGroup = { field: string; common: string }
+export type ScheduleParams = { day: string; group: string; member: string; route: string; tag: string }
+
+export function scheduleGroup(value: unknown): ScheduleGroup | undefined {
+  const field = textOf((value as ScheduleGroup | null)?.field)
+  const common = textOf((value as ScheduleGroup | null)?.common)
+  return field && common ? { field, common } : undefined
+}
+
+export function scheduleGroups(rows: readonly StopRow[], group: ScheduleGroup, selected: string) {
+  const names = rows.map(row => row.values[group.field]).filter((v): v is string => typeof v === 'string' && !!v.trim())
+  return [...new Set([...names, selected])].filter(v => v && v !== group.common)
+}
+
+export function scheduleFilter(params: ScheduleParams, fields: StopFields, places: readonly StopRow[], group?: ScheduleGroup) {
   type Compare = { op: 'cmp'; field_id: string; operator: string; value?: string | string[] }
   const cmp = (field_id: string, operator: string, value?: string | string[]): Compare => ({ op: 'cmp', field_id, operator, ...(value === undefined ? {} : { value }) })
   const args: (Compare | { op: 'or'; args: Compare[] })[] = []
   if (params.day === 'none') args.push(cmp(fields.date, 'is_empty'))
   else if (params.day !== 'all') args.push(cmp(fields.date, 'eq', params.day))
+  if (params.group) {
+    if (!group) throw new Error('Missing schedule.group')
+    args.push({ op: 'or', args: [cmp(group.field, 'eq', params.group), cmp(group.field, 'eq', group.common)] })
+  }
   if (params.member) args.push({ op: 'or', args: [cmp(fields.audience, 'eq', 'all'), cmp(fields.members, 'eq', params.member)] })
   if (params.route) args.push(cmp(fields.route, 'eq', params.route))
   if (params.tag) args.push(cmp(fields.place, 'in', places.filter(p => tagsOf(p.values[fields.tags]).includes(params.tag)).map(p => p.record_id)))

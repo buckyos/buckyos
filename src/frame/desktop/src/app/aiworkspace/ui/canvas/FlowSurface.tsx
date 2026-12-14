@@ -34,6 +34,8 @@ import { useShell } from '../shell/shellContext'
 import { registryEntries, type CatalogEntry } from './catalog'
 import { flowChildren } from './flowOps'
 import { accepted, renameBase, renameSurface, surfaceWriteReason } from './surfaceManage'
+import { ThemeContext } from './theme'
+import { Faces, usePeople } from '../people'
 import { FormatScope } from '../phone/FormatBar'
 
 interface DropTarget { parentId: string; refId: string | null; before: boolean; line: { top: number; left: number; width: number } }
@@ -369,10 +371,17 @@ function FlowControl({ control, siblings, index, ...props }: ItemProps & { contr
   )
 }
 
+function Creator({ id }: { id: string }) {
+  const people = usePeople()
+  const { t } = useAiwsText()
+  return <small className="aiws-flow-creator" data-testid="aiws-flow-creator">{t('aiworkspace.canvas.reading.creator')} <Faces people={people} ids={[id]} names/></small>
+}
+
 function FlowBlock({ cell, siblings, index, ...props }: ItemProps & { cell: EntityEnvelope; siblings: EntityEnvelope[]; index: number }) {
   const store = useStore()
   const { t } = useAiwsText()
   const { policy, mode } = props
+  const theme = useContext(ThemeContext)
   const isSelected = props.selected.has(cell.entity_id)
   const ref = useRef<HTMLElement>(null)
   // an HTML Block runs code: mounted after a click in run mode or "Run once", never just because the page is edited (Q27);
@@ -418,6 +427,7 @@ function FlowBlock({ cell, siblings, index, ...props }: ItemProps & { cell: Enti
         data-mode={mode} data-parent-id={cell.parent_id ?? undefined} data-flow-item="block"
         onKeyDown={onKeyDown} onPointerDown={() => { if (props.selected.size > 0) props.onSelect(new Set()) }}
         onContextMenu={(event) => { if (!policy.select || ownContextMenu(event)) return; event.preventDefault(); props.onBlockMenu(cell.entity_id, contextPoint(event)) }}>
+        {theme.creators === true && cell.view_type !== 'note' && cell.created_by && <Creator id={cell.created_by}/>}
         {mode !== 'print' && <Attached block={cell} flow />}
         <Gutter entity={cell} siblings={siblings} index={index} kind="block" {...props} />
         {policy.select && (

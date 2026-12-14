@@ -124,6 +124,14 @@ fn norm_operand(def: &FieldDef, v: &Value) -> WsResult<Value> {
     }
 }
 
+pub fn system_field(id: &str) -> Option<FieldDef> {
+    (id == "_created_by").then(|| serde_json::from_value(json!({"field_id":id,"name":id,"type":"person"})).unwrap())
+}
+
+pub fn uses_creator(f: &Value) -> bool {
+    f["field_id"] == "_created_by" || f.get("arg").is_some_and(uses_creator) || f["args"].as_array().is_some_and(|a| a.iter().any(uses_creator))
+}
+
 /// Validate structure, operator/type matrix and operand types against the live
 /// fields. A clause on a deleted/unknown field or option is `VIEW_BROKEN`:
 /// silently dropping a filter condition would show more rows.
@@ -164,7 +172,8 @@ fn compile_node(v: &Value, fields: &BTreeMap<String, FieldDef>, depth: usize, no
                 .and_then(Value::as_str)
                 .and_then(Operator::parse)
                 .ok_or_else(|| WsError::invalid_op("unknown operator"))?;
-            let def = fields.get(field_id).ok_or_else(|| {
+            let system = system_field(field_id);
+            let def = fields.get(field_id).or(system.as_ref()).ok_or_else(|| {
                 view_broken(format!("filter references missing field {field_id}"), field_id, "FIELD_DELETED")
             })?;
             if !operator.allowed(def.ty) {
@@ -557,9 +566,22 @@ pub fn run_query_in(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec, zon
     let manual = if sorts.is_empty() || tree.is_some() { spec.row_order.as_ref() } else { None };
     let mut rows: Vec<RecordRow> = Vec::new();
     let mut matched: Vec<bool> = Vec::new();
+    let by_creator = spec.filter.as_ref().is_some_and(uses_creator);
+    let mut creators = BTreeMap::new();
     ctx.scan_records(&source.entity_id, &mut |r| {
         if r.alive() {
-            let hit = compiled.as_ref().map_or(true, |c| eval_in(c, &r.values, rel.as_ref()));
+            let mut with_creator;
+            let values = if by_creator {
+                let creator = match creators.entry(r.created_seq) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(ctx.record_creator(r.created_seq)?
+                        .ok_or_else(|| WsError::new(Code::DependencyUnavailable, "record creation history unavailable"))?),
+                };
+                with_creator = r.values.clone();
+                with_creator.insert("_created_by".into(), json!(creator));
+                &with_creator
+            } else { &r.values };
+            let hit = compiled.as_ref().map_or(true, |c| eval_in(c, values, rel.as_ref()));
             // a tree needs every record: the ancestors of a match are shown with it
             if hit || tree.is_some() {
                 rows.push(r.clone());

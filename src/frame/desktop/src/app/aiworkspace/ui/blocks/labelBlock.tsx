@@ -12,6 +12,9 @@
 
 import { useCallback, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { labelBackgroundImage, labelFontFamily, labelIcon, readLabelLook, type LabelLook } from '@controls/label'
+import { recordRefId } from 'buckyos'
+import { placeItem, PLACE_SCHEMA_ID, type NavStop } from '@controls/map'
+import { PlaceLink, RecordRefDisplay, travelMode } from '../table/recordRefs'
 import { Baseline, Hash, Tag, WrapText } from 'lucide-react'
 import { fillPageContext } from '@print/page.ts'
 import type { Json, RecordContent } from '../../api/types'
@@ -28,12 +31,12 @@ import type { BlockDefinition, ConfigField, RenderContext } from './registry'
 
 export const LABEL_VIEW = 'label'
 
-export type LabelFormat = 'text' | 'date' | 'date_short' | 'weekday' | 'weekday_short' | 'day' | 'month' | 'time' | 'datetime' | 'relative' | 'relative_day' | 'number' | 'percent' | 'duration' | 'countdown'
+export type LabelFormat = 'place' | 'text' | 'date' | 'date_short' | 'weekday' | 'weekday_short' | 'day' | 'month' | 'time' | 'datetime' | 'relative' | 'relative_day' | 'number' | 'percent' | 'duration' | 'countdown'
 
 export type { LabelLook } from '@controls/label'
 
 const FORMAT_LABEL: Partial<Record<LabelFormat, string>> = {
-  text: 'aiworkspace.label.fmt.text', date: 'aiworkspace.label.fmt.date', date_short: 'aiworkspace.label.fmt.date_short', weekday: 'aiworkspace.label.fmt.weekday',
+  place: 'aiworkspace.map.detail', text: 'aiworkspace.label.fmt.text', date: 'aiworkspace.label.fmt.date', date_short: 'aiworkspace.label.fmt.date_short', weekday: 'aiworkspace.label.fmt.weekday',
   day: 'aiworkspace.label.fmt.day', month: 'aiworkspace.label.fmt.month', time: 'aiworkspace.label.fmt.time', datetime: 'aiworkspace.label.fmt.datetime',
   relative: 'aiworkspace.label.fmt.relative', number: 'aiworkspace.label.fmt.number', percent: 'aiworkspace.label.fmt.percent', duration: 'aiworkspace.label.fmt.duration',
 }
@@ -89,7 +92,7 @@ export function formatLabelValue(value: Json | undefined, format: LabelFormat | 
     const h = Math.floor(total / 3600)
     return h ? `${h}:${two(Math.floor(total / 60) % 60)}:${two(total % 60)}` : `${Math.floor(total / 60)}:${two(total % 60)}`
   }
-  if (f === 'text') return typeof value === 'object' ? JSON.stringify(value) : String(value)
+  if (f === 'text' || f === 'place') return typeof value === 'object' ? JSON.stringify(value) : String(value)
   const at = toDate(value)
   if (!at) return String(value)
   const d = at.date
@@ -158,26 +161,29 @@ export function LabelArt({ text, look, className, style, testId, ref, ...attribu
 }
 
 /** The value a bound label shows: a Record property, or a cell of a table record. */
-function useBoundValue(context: RenderContext): { value: Json | undefined; bound: boolean } {
+function useBoundValue(context: RenderContext) {
   const store = useStore()
   const source = context.source
-  const config = context.payload.config ?? {}
+  const { prop, record_id, field_id } = context.payload.config ?? {}
   const version = useVersion(source ? `e:${source.entity_id}` : '')
-  const tableCell = source?.type_id === 'buckyos.table-source' && typeof config.record_id === 'string' && typeof config.field_id === 'string'
-  const load = useCallback(async (): Promise<Json | undefined> => {
-    if (!source) return undefined
-    if (source.type_id === 'buckyos.record' && typeof config.prop === 'string') {
+  const key = JSON.stringify([version, source?.entity_id, source?.content_rev, prop, record_id, field_id])
+  const load = useCallback(async (): Promise<{ key: string; value?: Json; place?: NavStop } | undefined> => {
+    if (!source?.capabilities.includes('read') || source.deleted) return undefined
+    if (source.type_id === 'buckyos.record' && typeof prop === 'string') {
       const read = await store.session.read<RecordContent>(source.entity_id)
-      return read.content.props[config.prop as string]
+      return { key, value: read.content.props[prop] }
     }
-    if (tableCell) {
-      const read = await store.session.read<{ values?: Record<string, Json> }>(source.entity_id, { kind: 'table_record', record_id: config.record_id as string })
-      return read.content.values?.[config.field_id as string]
+    if (source.type_id === 'buckyos.table-source' && typeof record_id === 'string' && typeof field_id === 'string') {
+      const read = await store.session.read<{ values?: Record<string, Json> }>(source.entity_id, { kind: 'table_record', record_id })
+      const values = read.content.values
+      const place = source.schema_id === PLACE_SCHEMA_ID && values ? placeItem(record_id, values) : undefined
+      return { key, value: values?.[field_id], place }
     }
     return undefined
-  }, [store, source, config.prop, config.record_id, config.field_id, tableCell])
-  const loaded = useLoad(load, `${version}:${source?.content_rev ?? 0}`)
-  return { value: loaded.data, bound: Boolean(source) }
+  }, [store, source, prop, record_id, field_id, key])
+  const loaded = useLoad(load)
+  const data = source?.capabilities.includes('read') && !source.deleted && !loaded.error && loaded.data?.key === key ? loaded.data : undefined
+  return { value: data?.value, place: data?.place, bound: Boolean(source) }
 }
 
 /** A constant text with its page context values filled: the printed page's, or samples in an edited PDF Frame. */
@@ -193,13 +199,19 @@ function usePageText(context: RenderContext, text: string): string {
 function LabelStatic(context: RenderContext) {
   const { t } = useAiwsText()
   const config = context.payload.config ?? {}
-  const { value, bound } = useBoundValue(context)
+  const { value, bound, place } = useBoundValue(context)
   const constant = usePageText(context, context.payload.title ?? '')
   const text = bound ? formatLabelValue(value, config.format as string | undefined) : constant
-  const empty = !text && context.mode === 'edit'
+  const table = (value as { entity_id?: unknown })?.entity_id
+  const mode = travelMode(config.travel_mode)
+  const content = typeof table === 'string' && recordRefId(value, table)
+    ? <RecordRefDisplay field={{ type: 'object_ref', ref_purpose: 'record', ref_table: table }} value={value} mode={mode} />
+    : config.format === 'place' && text && (!bound || typeof value === 'string')
+      ? <PlaceLink place={place ?? { address: text }} text={text} mode={mode} /> : text
+  const empty = !content && context.mode === 'edit'
   return (
     <div className="aiws-label-block" data-testid={`aiws-label-${context.cell.entity_id}`}>
-      <LabelArt text={empty ? t('aiworkspace.label.empty') : text} look={readLabelLook(config)} className={empty ? 'is-empty' : undefined} />
+      <LabelArt text={empty ? t('aiworkspace.label.empty') : content} look={readLabelLook(config)} className={empty ? 'is-empty' : undefined} />
     </div>
   )
 }

@@ -153,7 +153,7 @@ and gets an addressable version in `entity_versions` at every application. Fresh
 A result the user keeps against a later run ("保留人工修改") is re-recorded with that run's read set and `kept_manual: true`, so the wish is current again without regenerating it.
 those versions with the cells now: `current | stale | upstream_stale | unavailable | unknown`.
 
-The online format is `1.1`. The node updater validates a copy of both databases before upgrading the 1.0 document marker. Content roots, snapshots and packages use 1.1 when their exported tree has a viewport placement. Otherwise they retain 1.0 and the previous content hashes. Both versions import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
+The online database marker remains `1.2`. Exported content roots, snapshots and packages name the lowest supported reading format. Ordinary content uses 1.0, viewport placement requires 1.1, tree tables and people require 1.2, and dynamic table filters and parameter controls require 1.3. All four import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
 `composite` (`def_ref`, `bindings`, `slot` on Block containers), the block-def keys `deps` / `composition`, the reference
 kind `def_dep` (live, strong), the error code `REFERENCE_CYCLE`, the operation `tree.clone`, `tree.move { slot }` and
 directory member names holding `/` (see “Extension controls”). 1.1 also added the value type `currency` (表格数据导入 TODO §6, Q2: format and protocol versions unchanged): a field `{ type: "currency", currency: "<ISO 4217>", scale?: 0–18 (default 2) }` stores `{ "amount": "<decimal of that scale>", "currency": "<code>" }` — the code always written out (a bare amount or number takes the field's default; changing the default, `table.update_field { changes: { currency } }`, never changes stored values); symbols and names (`$12`, `USD 12`) are refused. Values order by (code, amount); `lt / lte / gt / gte` only meet amounts of the operand's currency; `eq` / `ne` / `in` need the same code; no `unique`, no grouping. Migrations: `number | decimal → currency` (the target's default), `currency → decimal` (drops the code), `currency → text` (`"USD 12.00"`), `currency → currency` (another scale).
@@ -532,7 +532,7 @@ It may carry `title` (the label text), `config` (appearance, ≤ 64 KiB, not ins
 
 Design: [脑图对象方案讨论](<../../../design/workspace/脑图对象方案讨论.md>) v0.4. A **control** is a BlockTree container
 whose `kind` is a control id (`mindmap`; `composite` — the host of every composite extension control, see
-“Composite controls” below; the data controls `todo`, `calendar` and `map`, see “Data controls” at the end of this
+“Composite controls” below; the data controls `todo`, `calendar`, `map` and `params`, see “Data controls” at the end of this
 section; and `pdf-frame`, see “PDF Frame” there; the list is `controls/core.json`, read by the core with `include_str!` and by the
 Desktop): it lays out the Blocks it holds with a named algorithm the clients run (the shared module `controls/`), the
 core only judges shapes. A mind map's nodes are ordinary Cells: `parent_id` is the
@@ -590,14 +590,18 @@ have it — a composite extension's projection validates `label | shape | asset`
 the item `<record>@<original start>`). The container: `layout` implied (`{ mode: "data" }`), a numeric size (never
 `"auto"`), `bindings` checked as on a Cell (no `def_ref`, no `on`), no children at all (`child_allowed`); tables created
 with it in the same Commit under the canvas content folder are owned (`owns`, `plan.rs` `add_owns_edges`). The outline
-projects `bindings` (name → entity id) on data controls and composites. Layouts ship with the host
+projects `bindings` (name → entity id) on data controls and composites. For a table binding it also projects
+`binding_selectors` (source id → `table_view` or `table_query` selector). The `params` control uses the same layout and
+numeric sizing, and takes its parameter declarations from the containing Surface. Layouts ship with the host
 (`controls/datalayout.ts`: `list`, `columns`, `month`, `time_grid`, `agenda`); gestures, writes, pop-overs, per-person
 views and the single-control page are the Desktop's (`ui/controls/data/`, `ui/controls/todo/`, `ui/controls/calendar/`,
 `ui/controls/map/`). Their tables are the standard business tables (“Standard business tables” above). The map draws its
 places over raster tiles itself (`controls/map.ts`: Web Mercator, the tiles in view, Google Maps navigation links cut
 into consecutive legs within the waypoint and URL-length limits); the tile address is the instance's `config.tile_url` (default
 OpenStreetMap's, whose credit is always shown), fetched by the browser straight from the tile server — no proxy, no
-prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v3 supports
+prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v5 supports
+`config.day` as a positive day number, an ISO date, `none` for unscheduled places, `all` or a Surface parameter.
+`show_unreferenced` adds places without visits to an unfiltered map. The map also accepts
 `config.routes`, an ordered list of `{from, to, mode}` trips between place records. Routes replace the automatic
 connections for their departure day. Transit `segments` share transfer stops. Walks follow the pedestrian network
 through any `path` waypoints. An optional `walk: {points, metres, seconds}` on each walk supplies the full
@@ -612,7 +616,7 @@ URL serving a **foot** profile, for example `https://routing.example.org/foot`. 
 `/route/v1/foot/<coordinates>`. Set the variable to an empty string to disable online routing.
 
 The public contracts are
-`aiws/contracts/todo.json`, `calendar.json` and `map.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
+`aiws/contracts/todo.json`, `calendar.json`, `map.json` and `params.json` in `component.json`'s shape (`kind: "builtin"`, `version`, `config_schema`,
 `user_state`, `bindings` with `schema_id`, `templates`, `layouts`, `gestures`, `actions`, `agent`), generated from
 `controls/contracts.ts` by `deno run -A tools/build_catalog.ts` and returned by `control.describe { kind }` as
 `control.contract`. To-do contract 2 and calendar contract 4 (`notepads/aiws-todo-calendar-todo.md`): the to-do is a
@@ -1155,8 +1159,8 @@ A wish `control` result may name a composite definition of the Workspace instead
 ### Workspace templates (P3, Q32)
 
 A template is a **snapshot**: one `materialize` of chosen content, carried in the control package next to the controls
-it needs. It is used two ways: loaded as a new Workspace (`ext.create_from_template`), or its Surfaces added as new
-canvases under a folder of an existing Workspace (`ext.add_from_template`).
+it needs. Load a new Workspace with `ext.create_from_template`. In an existing Workspace, `ext.add_from_template`
+can add canvases or import a packaged theme.
 
 - **Bundle layout.** `templates/<id>/snapshot.json` (`{ format: "aiws-template/1", content_root, entities }`) plus the
   content closure as `templates/<id>/objects/<object id>` (NamedObjects, canonical JSON) and
@@ -1168,8 +1172,8 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   `templates/<id>/` (names relative to that folder: `snapshot.json`, `objects/<id>`, `chunks/<id>`, `schemas/<file>.json`; as a control's), `requires.controls` are controls of the same manifest.
   `meta` is any JSON object of at most 4 KiB (its JSON text) that the template's author keeps with it — a picture
   template's `{ kind, mode, roles }`, say; the service checks its size and never reads it.
-- **Category (manifest 6, N2).** `workspace` (a whole Workspace with its permission design: only
-  `ext.create_from_template`), `canvas` (canvases added into an existing Workspace: only `ext.add_from_template`), or a
+- **Category (manifest 6, N2).** `workspace` (a whole Workspace with its permission design for
+  `ext.create_from_template`, also a source for the explicit `theme_only` mode), `canvas` (canvases added into an existing Workspace: only `ext.add_from_template`), or a
   registered standard built on canvases — `paper` ([schemas/paper-template.md](schemas/paper-template.md)). Required
   from manifest 6; a template of an older manifest has none and is used both ways. `ext.export_template` writes
   `workspace` unless the spec names another.
@@ -1202,8 +1206,8 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
   `surfaces` or a canvas folder), `id_seed?` (1–64 bytes; default: a random one), `title?`, `params?` → `ok`,
   `workspace_id`, `root_id` (the first Surface), `roots` (every Surface added, in the snapshot's tree order), `ids` (`{
   <entity id in the template>: <entity id here> }`), `created`, `version` (of the package it was made from),
-  `trusted_html` (when created), `head_seq`, `commit_id` (when created), `template`, `pkg_id`. A `workspace` template is
-  refused (`INVALID_OPERATION`). Callers find the Blocks they fill by the ids the template's author gave them (`ids.hd`,
+  `trusted_html` (when created), `head_seq`, `commit_id` (when created), `template`, `pkg_id`. Canvas insertion refuses a `workspace`
+  template (`INVALID_OPERATION`). Callers find the Blocks they fill by the ids the template's author gave them (`ids.hd`,
   `ids["s1-title"]`).
   - *What goes where.* The template's Surfaces with their subtrees go under `parent_id`; the canvas folders above them
     in the snapshot stay behind. Their content folders go under `canvas-content`, and every other entity of the
@@ -1233,6 +1237,27 @@ canvases under a folder of an existing Workspace (`ext.add_from_template`).
     the ids of the version it was made from, even after the library moved to a newer one — with `created: false` (and
     `deleted: true` when that Surface has been deleted since). Without a record, when the `root_id` the seed gives exists
     already, the same. Without `id_seed` every call adds another copy.
+- **Import theme art into an existing Workspace.** Call `ext.add_from_template` with `workspace_id`, `pkg_id`,
+  `template_id`, `parent_id: "data"`, `theme_only: true`, `expect_theme_rev` and `dry_run: true`. Read the revision
+  from `doc.read` on `root`, `content.key_revs["p:config.theme"]` or 0 when absent. The template must be a
+  `workspace` template with packaged art. Both preview and apply require workspace `manage`, `read` and `update`
+  on the root and `structure` on `data`. Preview returns the merged `theme`, `theme_rev`, package `version`,
+  template `digest`, `ids` (old to new image IDs), `count` (new images) and `previews` keyed by variant. These
+  temporary hero data URLs are limited to 1 MiB in total. Each source image must be a verified local PNG, WebP or
+  JPEG of at most 512 KiB. Preview writes no assets and advances no revision.
+  - After confirmation, send the same request with `dry_run: false`, the preview digest as `expect_digest` and
+    optionally a selected `variant` (`plain` disables art). A stale digest or revision returns `REVISION_CONFLICT`.
+    Re-read and preview again. Older packages without art return `INVALID_OPERATION` and leave the workspace unchanged.
+  - A single Commit adds a new folder under `data` for the missing pictures and fills missing art slots, palettes,
+    tokens and named styles in `root.config.theme`. Existing choices, including explicit null slots, take precedence.
+    The folder inherits local access rules. Changing the content of a root theme asset also requires workspace
+    `manage`. This operation leaves all canvases, records, uploads, permissions and the original template binding
+    unchanged. Reapplying an unchanged theme at its current revision answers `created: false`.
+  - To rebuild the bundled Team Trip pictures, run `deno run -A --no-config make.ts` in
+    `src/tools/buckyos-agent/aiws-packages/team-trip`. The generator starts temporary `aiworkspace` and
+    `nfs_server` processes from `src/target/debug` or the paths given by `--bin` and `--nfs-bin`. It uses
+    `ffprobe` and `ffmpeg` with WebP support to check `art/catalog.json` and crop the stickers. The installed
+    package carries the generated objects. Opening a workspace does not require these tools or the source files.
 - **Scene templates: the data a Workspace is made from (manifest 7, `notepads/aiws-scene-template-schema-todo.md`).** A
   `workspace` template may declare `data: { schema, schema_obj_id?, wizard?, bindings? }`:
   - `schema` is the `$id` of a JSON Schema 2020-12 document declaring `"x-buckyos:obj-type"` (lowercase letters,
@@ -1691,11 +1716,19 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   "not there" only when `complete` is true (otherwise `next_cursor`, resuming inside a table at its record).
 - **SQL** `{ sql, params?, tables?, max_rows?, expect_head? }`: one SELECT run by SQLite itself (R12) on a read-only
   connection, over **logical tables**: the temporary view of a local table, created the first time the statement names
-  it — by its path (`FROM "/data/销售"`), `"~<entity_id>"`, its id, or an alias of `tables: { alias: path | id }` (with
-  `tables`, only those). Columns: `_id` (record id), `_created_seq` (insertion commit), `_rev`, `_body` (the path of the record's body), `_record` (the
+  it — by its path (`FROM "/data/销售"`), `"~<entity_id>"`, its id, or an alias in `tables`. Only the declared aliases
+  are available when `tables` is present. An alias can name a path, a table id or a readable table view.
+  For example, `{"tables":{"v":{"cell_id":"events-view","params":{"session":2}}},"sql":"SELECT count(*) FROM v"}`
+  applies the saved filter before aggregation. SQL determines the projection and ordering. Each logical table
+  includes `_id` (record id), `_created_seq` (insertion commit),
+  `_created_by` (the insert's effective principal, `judged_as` if attributed or the writer otherwise),
+  `_created_at` (the insert's UTC acceptance time in this Workspace), `_rev`, `_body` (the path of the record's body), `_record` (the
   record as `doc.read` gives it, as JSON text: what the Desktop renders and edits), and per live field `"<name>"` (the
   display value) and `"<name>#raw"` (the stored value: option ids, the exact decimal, a reference or currency object as
-  JSON text); a currency field also `"<name>#currency"`; a field named like a system column is `"<name>#field"`.
+  JSON text). A currency field also provides `"<name>#currency"`. A field named like a system column is `"<name>#field"`.
+  Later edits leave the creation metadata unchanged. A new Workspace loaded from a template or clone has its own
+  insertion commits. To list a member's records, bind their principal ID in
+  `SELECT _id, _created_at FROM "/data/Observations" WHERE _created_by = ? ORDER BY _created_at`.
   Joins, CTEs, sub-queries and window functions work. A logical table's column is an expression over JSON, so a join
   on it cannot use an index: with large tables put the smaller side in `WITH d AS MATERIALIZED (SELECT … FROM "/data/部门")`
   and join to `d` — SQLite then indexes it (100 000 × 1000 records: ~0.12 s instead of past the budget; the time-limit
@@ -1728,9 +1761,34 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   strong `value` edge.
   Send `meta.shows.view_params` as `doc.query.params` for a view with manual positions.
   The SELECT appears in the Block's `meta.shows.view_sql`, is what the stage tools and wish inputs (`table_view`,
-  `table_query`) read through, and what the Desktop runs when a tab holds no replica (WASM `view_sql`). A view's
+  `table_query`) read through, and what the Desktop runs for static filters when a tab holds no replica (WASM `view_sql`). A view's
   `row_limit` (B7-3) is a display limit only: the Block shows the first `row_limit` rows of that SQL (`meta.shows.row_limit`); the
   data keeps every row.
+
+### Surface parameters and table selectors (format 1.3)
+
+Declare up to eight parameters in the Surface's `config.params.definitions`. Each has `id`, an optional `title`,
+a `type` of `number`, `text`, `date`, `select`, `person` or `record`, and an optional `default`. Set `options` to
+values or `{value,label}` entries, or use `from: {entity_id, field}` for choices from readable table data.
+Changing the declaration or shared `config.params.defaults` requires `structure`. A `params` control may sit in
+the viewport. Choices in `surface:<id>/params` override shared defaults. A link such as `?id=board&p.session=2`
+overrides the choice in that window until the reader changes it.
+
+A comparison may take `{"$param":"session"}` as its typed value. An unset or explicitly null choice removes
+that comparison. Unknown parameters, incompatible types and obsolete explicit options fail with `VIEW_BROKEN`.
+`{"$viewer":true}` compares a person field or `_created_by` with the authenticated reader. It also works as
+the default for a person parameter. Selecting another person leaves permissions unchanged.
+
+Use `doc.read` on the table with `selector: {kind:"table_view", cell_id, params?, limit?, cursor?}` or
+`{kind:"table_query", surface_id?, filter?, params?, limit?, cursor?}`. The response has `content.rows`,
+`total`, `next_cursor` and the applied `params`. A dynamic filter runs before paging. The Desktop sends personal
+choices for interactive reads. A wish uses shared defaults or its explicit overrides, records the values in
+`input_params` in the stage evidence and tracks the Surface configuration in the read set.
+The CLI accepts `read events --view events-view --param session=2` and
+`sql 'SELECT count(*) FROM v' --view events-view --param session=2`; SQL placeholders use `--params`.
+
+Parameterized controls and dynamic table filters raise the minimum exported content format to 1.3.
+The existing directory presets and the original schedule configuration keep their previous formats.
 
 ### Tree tables, base dates, people (format 1.2)
 
@@ -2031,7 +2089,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | richtext | `entity_refs` (`richtext_ref_edge`) | reference | `object_embed` / `object_link` targets are indexed as references; existence judged by the planner's `check_ref_target` |
 | asset | `validate_asset` | primitive | `object_id` is a `type:hex` object id; `media_type` / `size` come from the verified content, never the client; `image { width, height }`; `poster` (an uploaded PNG / JPEG / WebP / GIF asset picturing the content: a video frame, a PDF's first page, a cover), `duration_ms`, `page_count` (positive integers); a new `object_id` without new values drops `image`, `poster`, `duration_ms`, `page_count` (`ASSET_CONTENT_KEYS`; design/workspace/BuckyOS AI Workspace 多媒体对象.md) |
 | asset | `validate_asset` (object lookup) | reference | the object was uploaded and verified (`DEPENDENCY_UNAVAILABLE`); import tolerates a listed but missing object |
-| container | `container_primitive` (keys, kind, layout, system nodes) | primitive | tree node kinds `folder` / `surface` / `group` and the control kinds (`mindmap`, `composite`, `todo`, `calendar`, `map`, `pdf-frame`; a `pdf-frame`'s `config` keys and values, its bands' `slot`); `root` / `data` / `surfaces` only internal; kind never changes; `layout.mode` (implied by a control's kind; `def` for a composite, `data` for a data control); `system` only on a folder, `surface_id` only on a folder; `def_ref` / `on` only on a composite, `bindings` on a composite or a data control |
+| container | `container_primitive` (keys, kind, layout, system nodes) | primitive | tree node kinds `folder` / `surface` / `group` and the control kinds (`mindmap`, `composite`, `todo`, `calendar`, `map`, `params`, `pdf-frame`; a `pdf-frame`'s `config` keys and values, its bands' `slot`); `root` / `data` / `surfaces` only internal; kind never changes; `layout.mode` (implied by a control's kind; `def` for a composite, `data` for a data control); `system` only on a folder, `surface_id` only on a folder; `def_ref` / `on` only on a composite, `bindings` on a composite or a data control |
 | container | `container_primitive` (`content_folder_id`) | reference | a Surface's content folder exists, is a folder and sits under `canvas-content` |
 | container (root) | `root_cover` (`config.cover`, UI 框架 PRD Q37) | primitive, reference | judged when it changes: only `object_id`, `media_type`, `size`; the object is uploaded and a PNG, JPEG, GIF, WebP, AVIF or BMP picture of at most 8 MiB, media type and size from the verified content; a load takes one whose bytes it did not bring when it names `media_type` and `size` |
 | container (composite) | `composite_refs` | reference | `def_ref` is required, local, names a live `kind: composite` definition when created and never changes; `bindings` targets are data entities |
@@ -2062,7 +2120,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | annotation | `check_discussion` | schema, reference | A new reply may cast `vote` on an open poll. Use distinct option ids, one for single choice. The last ballot per author wins. An empty list withdraws the vote. |
 | annotation | `validate_annotation` (`target`, `anchor::check`) | reference | the target exists; range / quote anchors resolve on it (strict only outside import) |
 | wish | `validate_wish` (fields) | schema | prompt ≤ 20 000 chars, `executor` (`xllm \| agent-work-session`), `output_mode`, `output { container_id, surface_id, name, type }`, ≤ 200 inputs with unique names, size limits of `analysis` / `last_run` / `executor_config`, `knowledge` / `refinements` / `analysis` (status `ready`, program checks with a `level`) / `history` shapes (`wish.rs`); `history` written by runs only (origin `program`, internal, replay), its objects uploaded |
-| wish | `check_input` (selector shape) | schema | a wish input is `entity`, `table_view { cell_id }` or `table_query { filter?, sorts?, fields? }`; `version { mode: follow \| fixed }` |
+| wish | `check_input` (selector shape) | schema | a wish input is `entity`, `table_view { cell_id, params? }` or `table_query { filter?, sorts?, fields?, params?, surface_id? }`; `version { mode: follow \| fixed }` |
 | wish | `check_input` (targets), `validate_wish` (`program`) | reference | the input entity exists and a `table_view` cell is a table view of it; the program source object was uploaded |
 | block-def | `block_def_primitive` (`source_dir`, `deps`, `events`) | primitive, reference | `events` an object of ≤ 16 event names (each an object, ≤ 16 KiB), written by build / import / internal / replay Commits only; `deps` is `[{ ident, entity_id }]` (≤ 32, no repeats) and only build / import / internal / replay Commits change it; `source_dir` a live directory, each `deps` target a live definition, no cycle through `deps` (`REFERENCE_CYCLE`); judged when written |
 | block-def | `block_def_schema` | schema | known keys, `def_id` renderer id, `ident`, `version`, `manifest_version` 1 … `MANIFEST_VERSION`, `kind` declarative / html / composite with the matching body (`composition`: an object ≤ 64 KiB, ≤ 16 slots named `[a-z][a-z0-9_]{0,31}`, `events` shaped like a definition's), `accepts` known data types, `default_size`, bindings, catalog, agent, provenance, ≤ 512 KiB |
@@ -2091,8 +2149,8 @@ content token (a hash) it stands for. New kinds are protocol changes.
 | `table_field_values` `{ field_id }` | every value of a column | `values_rev` |
 | `table_record` `{ record_id }` | one record | the record's rev |
 | `table_cell` `{ record_id, field_id }` | one cell | the cell's value rev |
-| `table_view` `{ cell_id }` | a saved table view of this table (the Block's filter, sorts, group, fields, manual order and binding) | a hash over the view's keys, the members rev and every live field's type and values (the coarse token a wish input declares; the read set still records the fine cells) |
-| `table_query` `{ filter?, sorts?, fields? }` | the rows a query projects | a hash over the members rev and the type and values of the projected fields (all live fields without `fields`) |
+| `table_view` `{ cell_id, params? }` | a saved table view of this table (the Block's filter, sorts, group, fields, manual order and binding) | a hash over the view's keys, the members rev, every live field's type and values, and the Surface configuration for dynamic filters |
+| `table_query` `{ filter?, sorts?, fields?, params?, surface_id? }` | the rows a query projects | a hash over the members rev, the type and values of projected fields (all live fields without `fields`) and the Surface configuration for dynamic filters |
 | `tree_children` | the live direct children of a node | a hash of their ids (a new member makes a folder input stale) |
 | `tree_edge` | where the node sits (parent, order, placement) | `struct_rev` of its edge |
 | `richtext_block` `{ block_id }` | one block of a rich text | the block's content hash |
@@ -2366,7 +2424,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `ext.export_template` | experimental | may enter; `export` on each Surface; the permission design with `manage` |
 | `ext.create_from_template` | experimental | may own (unrestricted account or service) |
 | `ext.template_schema` | experimental | may own (unrestricted account or service) |
-| `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`) |
+| `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`); `theme_only` also requires `manage` on `/` and `read` and `update` on `root` |
 | `asset.stream_url` | stable | the session's roles and links |
 | `asset.grant_preview` | experimental | read access to each asset as for the asset route; only those are handed to the caller's own App session |
 | `session.create` | experimental | the session's roles and links |

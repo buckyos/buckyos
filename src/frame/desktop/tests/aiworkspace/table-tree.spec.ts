@@ -886,3 +886,53 @@ test.describe('on a phone', () => {
     await expect(edge).toHaveCount(0)
   })
 })
+
+test('B5 A picker can add a referenced record and that record lists its incoming references', async ({ page, api }) => {
+  const ws = await treeWorkspace(api, 'references ' + Date.now(), {
+    tree: false,
+    fields: [FIELDS[0], { field_id: 'needs', name: 'Requires', type: 'object_ref', ref_purpose: 'record', ref_table: 'plan', nullable: true }],
+    records: [{ record_id: 'pack', values: { title: 'Pack bags' } }],
+    view: { fields: [{ field_id: 'title' }, { field_id: 'needs' }] },
+  })
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await cell(page, 'pack', 'needs').locator('[data-col]').click()
+  await page.getByTestId('aiws-ref-new').click()
+  await page.getByTestId('aiws-ref-field-title').getByRole('textbox').fill('Check luggage allowance')
+  await page.getByTestId('aiws-ref-create').click()
+  await expect(cell(page, 'pack', 'needs')).toContainText('Check luggage allowance')
+  const rows = await values(api, ws)
+  const id = Object.keys(rows).find(id => id !== 'pack')!
+  expect(rows.pack.needs).toMatchObject(under(id))
+  await rowMenu(page, id, 'open-record')
+  await page.getByTestId('aiws-record-links').locator('summary').click()
+  const link = page.getByTestId('aiws-record-backlink')
+  await expect(link).toContainText('Pack bags')
+  await link.click()
+  await expect(page.getByTestId('aiws-table-record-panel')).toHaveAttribute('data-record-id', 'pack')
+})
+
+test('B4 A personal filter and sort apply before paging and ignore removed fields without discarding other preferences', async ({ page, api }) => {
+  const records = Array.from({ length: 350 }, (_, n) => ({
+    record_id: 'r' + n, values: { title: 'Row ' + String(n).padStart(3, '0'), status: n >= 348 ? 'done' : 'todo' },
+  }))
+  const ws = await treeWorkspace(api, 'paging ' + Date.now(), { tree: false, records })
+  const key = 'block:view/table'
+  const filter = { op: 'cmp', field_id: 'status', operator: 'eq', value: 'done' }
+  const sorts = [{ field_id: 'title', direction: 'desc' }]
+  const layout = { desktop: 'grid' }
+  await api.rpc(ALICE, 'ws.set_user_state', { workspace_id: ws.workspace_id, entries: { [key]: {
+    filter: { op: 'and', args: [filter, { ...filter, field_id: 'gone' }] },
+    sorts: [{ field_id: 'removed', direction: 'asc' }, ...sorts], layout,
+  } } })
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await expect(table(page)).toHaveAttribute('data-total', '2')
+  await expect(table(page).getByTestId('aiws-row').first()).toHaveAttribute('data-record-id', 'r349')
+  await expect.poll(() => viewState(api, ws, key)).toEqual({ filter, sorts, layout })
+  await expect.poll(() => viewState(api, ws, key, BOB)).toBeNull()
+  await table(page).getByTestId('aiws-filter-open-view').click()
+  await table(page).getByTestId('aiws-filter-clear').click()
+  await expect(table(page)).toHaveAttribute('data-total', '350')
+  await expect.poll(() => viewState(api, ws, key)).toEqual({ layout })
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+})

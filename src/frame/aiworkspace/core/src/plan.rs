@@ -637,6 +637,9 @@ pub fn resolve_cell(ctx: &dyn ReadCtx, target: &Value) -> WsResult<Value> {
                 return Err(WsError::invalid_op(format!("{cell_id} is not a table view of {entity_id}")));
             }
             let mut parts: Vec<String> = ["filter", "sorts", "group", "fields", "row_order", "source_ref"].iter().map(|k| format!("{k}={}", c.key_rev(k))).collect();
+            if c.payload.get("filter").is_some_and(crate::params::dynamic) {
+                params_token(ctx, cell_id, &mut parts)?;
+            }
             table_token(ctx, &e, None, &mut parts)?;
             token(&parts)
         }
@@ -645,11 +648,21 @@ pub fn resolve_cell(ctx: &dyn ReadCtx, target: &Value) -> WsResult<Value> {
         "table_query" => {
             let fields: Option<Vec<String>> = s.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
             let mut parts = Vec::new();
+            if s.get("filter").is_some_and(crate::params::dynamic) {
+                params_token(ctx, s["surface_id"].as_str().unwrap_or(""), &mut parts)?;
+            }
             table_token(ctx, &e, fields.as_deref(), &mut parts)?;
             token(&parts)
         }
         _ => return Err(WsError::new(Code::MissingExtension, format!("unknown selector kind {kind}"))),
     })
+}
+
+fn params_token(ctx: &dyn ReadCtx, at: &str, parts: &mut Vec<String>) -> WsResult<()> {
+    if let Some(s) = surface_of(ctx, at)? {
+        parts.push(format!("params={}@{}:{}", s.entity_id, s.key_rev("config"), s.key_rev("p:config.params")));
+    }
+    Ok(())
 }
 
 fn token(parts: &[String]) -> Value {
@@ -1604,7 +1617,9 @@ pub fn plan_commit<'a>(
         crate::tree::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
         crate::standard::check_base_dates(&p).map_err(|(e, i)| reject(e, Some(i)))?;
     }
+    crate::types::check_reading(&p).map_err(|e| reject(e, None))?;
     check_viewport_edges(&p).map_err(|e| reject(e, None))?;
+    crate::theme::check_themes(&p).map_err(|e| reject(e, None))?;
     add_owns_edges(&mut p).map_err(|e| reject(e, None))?;
     if env.import {
         check_deferred_refs(&p).map_err(|e| reject(e, None))?;

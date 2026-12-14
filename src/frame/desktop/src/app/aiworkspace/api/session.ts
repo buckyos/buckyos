@@ -20,7 +20,7 @@ import {
   type LockInfo, type Operation, type PrepareResult, type Result, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
   type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo,
   type Subject, type VersionInfo, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
-  type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type LibraryPackage, type TemplateSpec,
+  type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type TemplateThemeRequest, type TemplateThemeResult, type LibraryPackage, type TemplateSpec,
   type MapLocation, type MapLocations, type PresenceList, type WorkLogFilter, type WorkLogPage, type ExternalDataWanted,
 } from './types'
 
@@ -307,6 +307,7 @@ export interface WorkspaceSession {
   /** A package leaves the caller's library; Workspaces keep what they imported. */
   extUninstall(pkgId: string): Promise<void>
   /** A canvas template of the caller's library added under `parentId` of this Workspace (one Commit). */
+  extTemplateTheme(params: TemplateThemeRequest): Promise<TemplateThemeResult>
   extAddFromTemplate(params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json> }): Promise<ExtAddFromTemplateResult>
   /** P1: the service packs controls as a .pikg (Q20); `downloadPack` fetches it. A .pikg is installed only through the
    * system installer dialog (or the CLI): never by this page. */
@@ -675,6 +676,11 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
         read: async (ids) => unwrap(await this.client.readMany(this.ws, ids.map((entity_id) => ({ entity_id })))).results as unknown as Awaited<ReturnType<TableQueryDeps['read']>>,
         sql: async (p) => unwrap(await this.client.sql(this.ws, p)),
         sourceQuery: async (p) => unwrap(await this.client.sourceQuery(this.ws, p)),
+        readView: async (sourceId, { view_id, ...p }) => {
+          delete p.source_id
+          const selector = view_id ? { ...p, kind: 'table_view', cell_id: view_id } : { ...p, kind: 'table_query' }
+          return (await this.read<QueryPage>(sourceId, selector)).content
+        },
         viewSql: (table, fields, view, projection) => core.view_sql(table, fields, view, projection),
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
         fail: (e) => new ServiceFailure(e),
@@ -733,6 +739,9 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async extExportTemplate(spec: TemplateSpec) { try { return unwrap(await this.client.extExportTemplate(this.ws, spec)) } catch (error) { return this.fail(error) } }
   async downloadPack(pack: ExtPackResult) { return this.client.transport.fetchDownload(pack.download) }
   async extUninstall(pkgId: string) { try { unwrap(await this.client.extUninstall(pkgId)) } catch (error) { return this.fail(error) } }
+  async extTemplateTheme(params: TemplateThemeRequest) {
+    try { return unwrap(await this.client.extTemplateTheme(this.ws, params)) } catch (error) { return this.fail(error) }
+  }
   async extAddFromTemplate(params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json> }) {
     try { return unwrap(await this.client.extAddFromTemplate(this.ws, params)) } catch (error) { return this.fail(error) }
   }

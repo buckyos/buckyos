@@ -95,6 +95,11 @@ fn a_scene_template_from_install_to_a_bound_workspace() {
         // install: manifest 7, the list names the schema by URL and title
         let inst = srv.rpc("ext.install", json!({ "from": { "workspace_id": source, "templates": [{ "surfaces": ["sf"], "template": spec() }] }, "package": { "name": "trip-kit", "version": "1.0.0" } })).await;
         assert_eq!(inst["templates"], json!(["team-trip"]), "{inst}");
+        let info = srv.rpc("ws.get_info", json!({"workspace_id":source})).await;
+        let no_theme = srv.rpc("ext.add_from_template", json!({"workspace_id":source,"pkg_id":"trip-kit","template_id":"team-trip",
+            "parent_id":"data","theme_only":true,"expect_theme_rev":0})).await;
+        assert_eq!(no_theme["error"]["code"],"INVALID_OPERATION","{no_theme}");
+        assert_eq!(info["head_seq"],srv.rpc("ws.get_info", json!({"workspace_id":source})).await["head_seq"]);
         let lib = srv.rpc("ext.list_library", json!({})).await;
         let pkg = lib["packages"].as_array().unwrap().iter().find(|p| p["pkg_id"] == "trip-kit").unwrap().clone();
         assert_eq!(pkg["manifest_version"], 7, "{pkg}");
@@ -231,6 +236,78 @@ fn a_manifest_6_package_still_installs_and_data_needs_7() {
     })
 }
 
+async fn add_theme_to_existing_workspace(srv: &mut Srv, pkg: &str) -> std::collections::BTreeSet<String> {
+    let legacy = trip_source(srv).await;
+    srv.commit(json!([
+        {"op":"entity.create","entity_id":"art-kyoto-hero","parent_id":"data","order_key":"x","type_id":"buckyos.container",
+            "payload":{"kind":"folder","title":"User folder"}}
+    ])).await;
+    let acl = srv.rpc("acl.set",json!({"changes":[
+        {"subject":"viewer","resource":"/","allow":["read"]},
+        {"subject":"viewer","resource":"data","deny":["export"]}
+    ]})).await;
+    assert_eq!(acl["ok"], true, "{acl}");
+    let original = srv.rpc("doc.outline", json!({})).await;
+    let manual = srv.records("places").await;
+    let before = srv.rpc("ws.get_info", json!({})).await;
+    assert!(before["settings"]["theme"].is_null());
+    let mut apply = json!({"pkg_id":pkg,"template_id":"team-trip","theme_only":true,"parent_id":"data","expect_theme_rev":0,"dry_run":true});
+    let preview = srv.rpc("ext.add_from_template", apply.clone()).await;
+    assert_eq!(preview["created"], false, "{}", preview["error"]);
+    assert_eq!(preview["count"], 22);
+    assert_eq!(preview["theme"]["variant"], "plain");
+    assert_eq!(preview["previews"].as_object().unwrap().len(), 2);
+    assert!(preview["previews"]["kyoto"].as_str().unwrap().starts_with("data:image/webp;base64,"));
+    assert!(preview["previews"].to_string().len() <= 1024 * 1024);
+    assert_eq!(before["head_seq"], srv.rpc("ws.get_info", json!({})).await["head_seq"]);
+    apply["dry_run"] = json!(false);
+    apply["variant"] = json!("kyoto");
+    apply["expect_digest"] = json!("stale");
+    assert_eq!(srv.rpc("ext.add_from_template", apply.clone()).await["error"]["code"], "REVISION_CONFLICT");
+    apply["expect_digest"] = preview["digest"].clone();
+    let imported = srv.rpc("ext.add_from_template", apply.clone()).await;
+    assert_eq!(imported["created"], true, "{}", imported["error"]);
+    assert_eq!(imported["count"], 22);
+    assert_eq!(imported["theme"]["variant"], "kyoto");
+    assert_eq!(preview["theme"]["art"], imported["theme"]["art"]);
+    assert_ne!(imported["theme"]["art"]["kyoto"]["hero"]["entity_id"], "art-kyoto-hero");
+    assert_eq!(imported["theme"], srv.rpc("ws.get_info", json!({})).await["settings"]["theme"]);
+    assert_eq!(manual, srv.records("places").await);
+    let updated = srv.rpc("doc.outline", json!({})).await;
+    assert_eq!(updated["entities"].as_array().unwrap().len(), original["entities"].as_array().unwrap().len() + 23);
+    assert_eq!(srv.rpc("doc.read",json!({"entity_id":"art-kyoto-hero"})).await["content"]["payload"]["title"], "User folder");
+    let acl = srv.rpc("acl.query",json!({"by":"explain","principal":"viewer","resource":imported["theme"]["art"]["kyoto"]["hero"]["entity_id"]})).await;
+    let granted = acl["effective"].as_array().unwrap();
+    assert!(granted.contains(&json!("read")) && !granted.contains(&json!("export")));
+    let mut assets = std::collections::BTreeSet::new();
+    for v in ["mexico","kyoto"] {
+        for slot in imported["theme"]["art"][v].as_object().unwrap().values() {
+            let image = srv.rpc("doc.read", slot.clone()).await;
+            let oid = image["content"]["payload"]["object_id"].as_str().unwrap();
+            assert!(assets.insert(oid.to_string()));
+            assert_eq!(srv.http.get(format!("{}/asset/{legacy}/{oid}", srv.base)).bearer_auth("tok-alice").send().await.unwrap().status(), 200);
+        }
+    }
+    assert_eq!(srv.rpc("ext.add_from_template", apply.clone()).await["error"]["code"], "REVISION_CONFLICT");
+    apply["expect_theme_rev"] = imported["theme_rev"].clone();
+    let repeated = srv.rpc("ext.add_from_template", apply.clone()).await;
+    assert_eq!(repeated["created"], false, "{repeated}");
+    assert_eq!(repeated["count"], 0);
+    assert_eq!(repeated["head_seq"], imported["head_seq"]);
+    let custom = json!({"tokens":{"ink":"#474747"},"art":{"kyoto":{"hero":null}},"variant":"plain"});
+    srv.commit(json!([{"op":"entity.set_props","entity_id":"root","key":"config","props":{"theme":custom}}])).await;
+    let root = srv.rpc("doc.read",json!({"entity_id":"root"})).await;
+    apply["expect_theme_rev"] = root["content"]["key_revs"]["p:config.theme"].clone();
+    apply.as_object_mut().unwrap().remove("variant");
+    let kept = srv.rpc("ext.add_from_template", apply).await;
+    assert_eq!(kept["count"], 21, "{kept}");
+    assert_eq!(kept["theme"]["tokens"], custom["tokens"]);
+    assert_eq!(kept["theme"]["art"]["kyoto"]["hero"], Value::Null);
+    assert_eq!(kept["theme"]["variant"], "plain");
+    srv.ws.clear();
+    assets
+}
+
 /// S15 and directory control C16: the preinstalled `team-trip` package as `make.ts` wrote it
 /// (src/tools/buckyos-agent/aiws-packages/team-trip/) installs, and complete data makes a workspace that is usable without
 /// a wish or a model: five pages, the companions group over the whole workspace, the place table with the lodging, the
@@ -256,12 +333,20 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         walk(&dir, &dir.join("templates"), &mut bundle);
         let app: Value = serde_json::from_slice(&std::fs::read(dir.join("app.json")).unwrap()).unwrap();
         let spec = aiworkspace_store::pack::PackSpec { name: "team-trip".into(), version: app["version"].as_str().unwrap().into(), show_name: "Team trip".into(), owner: "did:bns:alice".into(), timestamp: 1_700_000_000 };
+        let mut changed = bundle.clone();
+        let image = changed.values_mut().find(|b| b.starts_with(b"RIFF")).unwrap();
+        image[12] ^= 1;
+        let bad = srv.nfs.put("alice", "exports", "trip-tampered.pikg", aiworkspace_store::pack::pack(&spec, &changed).unwrap().bytes).await;
+        let denied = srv.cli("ext.install", json!({ "pikg": { "obj_id": bad["obj_id"] } })).await;
+        assert_eq!(denied["error"]["code"], "LIBRARY_PACKAGE_INVALID", "{denied}");
         let put = srv.nfs.put("alice", "exports", "team-trip.pikg", aiworkspace_store::pack::pack(&spec, &bundle).unwrap().bytes).await;
         let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": put["obj_id"] } })).await;
         assert_eq!(r["templates"], json!(["team-trip"]), "{r}");
         let pkg = r["pkg_id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
         let ts = srv.rpc("ext.template_schema", json!({ "pkg_id": pkg, "template_id": "team-trip" })).await;
         assert_eq!(ts["schema"]["obj_type"], "team-trip", "{ts}");
+
+        let added = add_theme_to_existing_workspace(&mut srv, &pkg).await;
 
         // without members: nothing is made, the problem is named
         let mut short = trip();
@@ -291,6 +376,42 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         let info = srv.rpc("ws.get_info", json!({})).await;
         assert_eq!(info["settings"]["default_surface"], "page-itinerary", "{info}");
         assert_eq!(info["settings"]["tags"], json!(["旅游"]));
+        let theme = &info["settings"]["theme"];
+        assert_eq!(theme["variant"], "plain");
+        assert!(info["settings"]["cover"].is_null());
+        let overview = srv.rpc("doc.read", json!({ "entity_id": "page-itinerary" })).await;
+        let config = &overview["content"]["payload"]["config"];
+        assert_eq!(config["params"]["schedule"]["group"], json!({ "field": "group", "common": "共同" }));
+        assert_eq!(config["params"]["schedule"]["fields"]["route"], "route");
+        assert_eq!(config["reading"]["regions"][1]["items"][0]["entity_id"], "overview-table");
+        let mut assets = std::collections::BTreeSet::new();
+        for variant in ["kyoto", "mexico"] {
+            let art = theme["art"][variant].as_object().unwrap();
+            assert_eq!(art.len(), 11);
+            for (slot, image) in art {
+                let id = image["entity_id"].as_str().unwrap();
+                let data = srv.rpc("doc.read", image.clone()).await;
+                let asset = &data["content"]["payload"];
+                assert_eq!(data["type_id"], "buckyos.asset-ref");
+                assert_eq!(asset["media_type"], "image/webp");
+                assert!(asset["size"].as_u64().unwrap() <= 512 * 1024);
+                let object = asset["object_id"].as_str().unwrap();
+                assert!(assets.insert(object.to_string()), "{id} repeated");
+                let reply = srv.http.get(format!("{}/asset/{ws}/{object}", srv.base)).bearer_auth("tok-alice").send().await.unwrap();
+                assert_eq!(reply.status(), 200, "{id}");
+                let bytes = reply.bytes().await.unwrap();
+                assert_eq!(bytes.len() as u64, asset["size"]);
+                let picture = image::load_from_memory(&bytes).unwrap();
+                assert_eq!(asset["image"], json!({"width":picture.width(), "height":picture.height()}));
+                if slot == "hero" {
+                    assert_eq!(picture.width(), 3 * picture.height());
+                }
+            }
+        }
+        assert_eq!(added, assets);
+        let stamps = srv.rpc("doc.read", json!({ "entity_id": "stamps-d" })).await;
+        assert_eq!(stamps["content"]["payload"]["meta"]["footprint_stamps"], true);
+        assert_eq!(stamps["content"]["payload"]["members"], json!({}));
         assert_eq!(srv.records("roster").await.len(), 3);
         assert_eq!(srv.records("todos").await.len(), 15);
         for source in ["plan", "itinerary-events", "footprints", "bookings", "expenses", "choices", "booking-links"] {
@@ -312,7 +433,7 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "trip-1" })).await["content"]["payload"]["title"], "Kyoto");
         assert!(made["template_data"]["obj_id"].as_str().is_some_and(|o| o.starts_with("team-trip:")), "{made}");
         let album = srv.rpc("doc.read",json!({"entity_id":"photos"})).await;
-        assert_eq!(album["content"]["payload"]["config"]["target"],8);
+        assert_eq!(album["content"]["payload"]["config"]["target"], 3);
         assert_eq!(album["content"]["payload"]["bindings"]["places"]["entity_id"],"places");
         let other = srv.rpc("doc.read", json!({ "entity_id": "photos-d" })).await;
         assert_eq!(other["content"]["payload"]["members"], json!({}), "{other}");
@@ -322,6 +443,8 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         let photos = explain("photos-d").await;
         let tips = explain("tips").await;
         let allowed = |v: &Value| -> Vec<String> { v["effective"].as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|c| c.as_str().unwrap().to_string()).collect() };
+        let art = allowed(&explain("art-kyoto-hero").await);
+        assert!(art.iter().any(|c| c == "read") && !art.iter().any(|c| matches!(c.as_str(), "update" | "delete")), "{art:?}");
         let (on_photos, on_tips) = (allowed(&photos), allowed(&tips));
         assert!(on_photos.contains(&"append".to_string()) && !on_photos.contains(&"update".to_string()) && !on_photos.contains(&"delete".to_string()) && !on_photos.contains(&"structure".to_string()), "{photos}");
         assert!(on_tips.contains(&"update".to_string()) && on_tips.contains(&"delete".to_string()), "{tips}");
@@ -332,5 +455,6 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert!(runs["runs"].as_array().is_none_or(Vec::is_empty), "no wish ran: {runs}");
         use std::sync::atomic::Ordering::SeqCst;
         assert_eq!(srv.model.calls.load(SeqCst), 0);
+
     });
 }

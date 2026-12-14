@@ -9,10 +9,11 @@
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
 import { STOP_FIELDS_SCHEMA } from './stops.ts'
 import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
+import { PARAMS_CONTROL } from './params.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 4 }
+export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 5, params: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -171,7 +172,12 @@ export function mapContract(): Record<string, unknown> {
     config_schema: {
       type: 'object',
       properties: {
-        day: { type: 'integer', minimum: 1, title: 'Day shown (absent: all days)' },
+        day: {
+          title: 'Day shown on a place map (default: all days)',
+          oneOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', format: 'date' }, { enum: ['none', 'all'] },
+            { type: 'object', properties: { $param: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,63}$' } }, required: ['$param'], additionalProperties: false }],
+        },
+        show_unreferenced: { type: 'boolean', default: false, title: 'Include places with no visits on the unfiltered map' },
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
         stop_fields: STOP_FIELDS_SCHEMA,
@@ -181,7 +187,7 @@ export function mapContract(): Record<string, unknown> {
         colors: { type: 'object', title: 'Colour per day ("1", "2", …: #rrggbb)' },
       },
     },
-    user_state: ['day', 'lines'],
+    user_state: ['day', 'lines', 'show_unreferenced'],
     bindings: {
       stops: { accepts: ['buckyos.table-source'], explicit: true, title: 'Visits' },
       choices: { accepts: ['buckyos.table-source'], explicit: true, title: 'Choices' },
@@ -220,7 +226,16 @@ export function mapContract(): Record<string, unknown> {
   }
 }
 
-export const CONTRACTS: Record<string, () => Record<string, unknown>> = { todo: todoContract, calendar: calendarContract, map: mapContract }
+export function paramsContract(): Record<string, unknown> {
+  return {
+    manifest_version: 4, ident: { author_did: AUTHOR, name: 'params' }, kind: 'builtin',
+    version: CONTRACT_VERSION.params, title: PARAMS_CONTROL.title, description: PARAMS_CONTROL.summary,
+    default_size: { w: 560, h: 60 }, config_schema: { type: 'object' }, user_state: [],
+    bindings: {}, templates: {}, layouts: {}, gestures: [], agent: PARAMS_CONTROL.agent,
+  }
+}
+
+export const CONTRACTS: Record<string, () => Record<string, unknown>> = { todo: todoContract, calendar: calendarContract, map: mapContract, params: paramsContract }
 
 export function contractJson(kind: string): string {
   return JSON.stringify(CONTRACTS[kind](), null, 2) + '\n'

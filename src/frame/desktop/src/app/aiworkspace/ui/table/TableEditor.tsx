@@ -10,6 +10,7 @@
  * arrows, what is folded being each person's own; its edits are in `TableTree`. A table with a base date
  * (待办与日历 TODO R4) shows and edits its dates as days counted from it. */
 
+import { cardFields } from '@controls/cards'
 import { footprintFields } from 'buckyos'
 import { useDiscussionRecords } from '../notes/scope'
 import { createPortal } from 'react-dom'
@@ -33,7 +34,8 @@ import { useAiwsText } from '../../useAiwsText'
 import { consumeIntent, requestIntent, useEditorToolbar, useIntent, type TableIntent } from '../blocks/editorToolbar'
 import type { ToolbarItem } from '../blocks/registry'
 import { annotatedRecords, useRecordFocus } from '../controls/data/focus'
-import { intersectFilters } from '../../api/tableQuery'
+import { hasParameters, intersectFilters } from '../../api/tableQuery'
+import { paramExpression, useViewParams } from '../controls/schedule/params'
 import { useSchedule, chronological, useInitialDayStop } from '../controls/schedule/state'
 import { viewKey } from '../controls/data/viewState'
 import { useTableBase } from '../baseDate'
@@ -46,12 +48,15 @@ import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePag
 import { PhoneEditBar } from './EditBar'
 import { FilterSortPanel } from './FilterPanel'
 import {
-  blockColumns, conditionText, conditionsOf, listedOf, personalColumns, personalOf, recordTitle, sortText, titleFieldOf, withoutCondition,
+  blockColumns, conditionText, conditionsOf, listedOf, personalColumns, personalOf, personalView, recordTitle, sortText, titleFieldOf, withoutCondition,
   type Column, type ColumnEntry, type PersonalColumns, type SessionView, type TableEditorSize, type TableLayout,
 } from './model'
 import { publishTableCurrent } from './current'
 import { TableRecordPanel, type RecordPanelState } from './RecordPanel'
+import { ReadingContext } from '../canvas/reading'
 import { TableCards } from './TableCards'
+import { CardSetup } from './CardContent'
+import { TravelContext, travelMode } from './recordRefs'
 import { TableGrid, type CellRef, type TableGridProps } from './TableGrid'
 import { ConfirmPop, TableMenu, TablePop, anchorOf, usePop, type MenuItem } from './TablePop'
 import { BaseDatePanel, treeOffOp, treeOnOps } from './TableSetup'
@@ -83,12 +88,12 @@ export interface TableEditorBodyProps {
   onActivateAnnotation?: (entityId: string | null) => void
 }
 
-/** What this person chose for this view (user work state): the presentation per device; without a Block also the
- * temporary filter and sort and the columns. */
 interface TablePref extends PersonalColumns {
   row_order?: RowOrder
   config?: Record<string, Json>
   layout?: { phone?: TableLayout; desktop?: TableLayout }
+  readingLayout?: { phone?: TableLayout; desktop?: TableLayout }
+  foldedGroups?: string[]
   filter?: FilterNode | null
   sorts?: SortSpec[] | null
   /** `false`: this person lists a tree table flat (a table without a Block). */
@@ -100,7 +105,7 @@ interface TablePref extends PersonalColumns {
 
 type Panel = 'none' | 'filter' | 'fields'
 
-function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
+function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   const store = useStore()
   const cellId = cell.entity_id
   const payload = cell.content.payload
@@ -117,11 +122,15 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
     for (const key of Object.keys(next)) if (next[key] === null || next[key] === undefined) delete next[key]
     store.userState.set(prefKey, Object.keys(next).length > 0 ? (next as Json) : null)
   }
-  // session-level filter and sort (design §3.5.2): not a commit until "save view"; without a Block in the user state
-  const [localView, setLocalView] = useState<SessionView>({ filter: null, sorts: null })
-  if (compact && (localView.filter || localView.sorts)) setLocalView({ filter: null, sorts: null })
-  const sessionView: SessionView = sourceMode ? { filter: pref?.filter ?? null, sorts: pref?.sorts ?? null } : localView
-  const setSessionView = (view: SessionView) => { if (sourceMode) writePref({ filter: view.filter, sorts: view.sorts }); else setLocalView(view) }
+  const previous: SessionView = { filter: pref?.filter ?? null, sorts: pref?.sorts ?? null }
+  const schema = source.data?.entity_id === sourceId && !source.error ? source.data.content.fields : undefined
+  const sessionView = schema ? personalView(previous, schema) : previous
+  const setSessionView = (view: SessionView) => writePref({ filter: view.filter, sorts: view.sorts })
+  const obsolete = schema && JSON.stringify(previous) !== JSON.stringify(sessionView)
+  const repair = useEffectEvent(() => {
+    if (obsolete && store.userState.get<Json>(prefKey) === pref) setSessionView(sessionView)
+  })
+  useEffect(() => { repair() }, [obsolete, pref, schema])
 
   // ---- rows
   const rowOrder = sourceMode ? pref?.row_order : payload.row_order
@@ -140,16 +149,19 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
   const fixed = fixedDay === null ? null : { op: 'cmp' as const, field_id: schedule.fields.date, operator: 'eq', value: 'D' + fixedDay }
   const isFixed = (term: FilterNode | null) => fixed && term?.op === 'cmp' && term.field_id === fixed.field_id && term.operator === fixed.operator && term.value === fixed.value
   const hasFixed = fixed && conditionsOf(payload.filter).some(isFixed)
-  const paused = schedule.loading || Boolean(schedule.error)
-  const sessionKey = JSON.stringify({ ...sessionView, filter: intersectFilters(sessionView.filter, hasFixed ? null : fixed ?? schedule.filter) })
+  const dynamic = !sourceMode && (hasParameters(payload.filter) || hasParameters(sessionView.filter))
+  const bound = useViewParams(dynamic ? cellId : undefined)
+  const paused = schedule.loading || Boolean(schedule.error) || bound.loading || (!schema && !!(previous.filter || previous.sorts))
+  const sessionKey = JSON.stringify({ ...sessionView, ...(dynamic ? { params: bound.overrides, version: bound.version } : {}), filter: intersectFilters(sessionView.filter, hasFixed ? null : fixed ?? schedule.filter) })
   const ordered = (schedule.enabled || payload.config?.stop_order === true) && !sessionView.sorts?.length && !payload.sorts?.length && !asTree && !payload.group && !rowOrder
   const orderSpec = ordered && source.data ? JSON.stringify([schedule.fields, source.data.content.base, source.data.content.fields.map(f => f.field_id)]) : ''
   const { pager, viewportRef } = useMemo(() => {
     const saved = JSON.parse(savedKey) as [FilterNode | null, SortSpec[] | null, unknown, RowOrder | null]
-    const session = JSON.parse(sessionKey) as SessionView
+    const session = JSON.parse(sessionKey) as SessionView & Pick<PagerQuery, 'params'>
     const [fields, base, allFields] = orderSpec ? JSON.parse(orderSpec) : []
     const query: PagerQuery = {
       paused,
+      params: session.params,
       ...(orderSpec ? { compare: chronological(fields, base), fields: allFields } : {}),
       viewId: sourceMode ? undefined : cellId, sourceId, rowOrder: sourceMode ? saved[3] ?? undefined : undefined, filter: session.filter, sorts: session.sorts,
       orderDependsOnData: Boolean(orderSpec || saved[0] || (saved[1] && saved[1].length > 0) || session.filter || (session.sorts && session.sorts.length > 0)),
@@ -203,6 +215,7 @@ function useTableData({ cell, sourceMode, compact }: TableEditorBodyProps) {
   }, [schemaKey, pager])
 
   return {
+    parameterValues: bound.values,
     schedule, fixedDay, fixed, isFixed, cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
     rowOrder, pager, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
   }
@@ -219,6 +232,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const store = useStore()
   const phone = usePhone()
   const block = useContext(TableBlockContext)
+  const reading = useContext(ReadingContext)
   const flow = useFlowBlock()
   const titleRelease = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleRelease.current), [])
@@ -245,8 +259,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const device = phone ? 'phone' : 'desktop'
   const config = sourceMode ? pref?.config : payload.config
   const appearance = useMemo(() => tableAppearance(config), [config])
-  const layout: TableLayout = pref?.layout?.[device] ?? appearance.layout ?? (phone ? 'cards' : 'grid')
-  const setLayout = (next: TableLayout) => writePref({ layout: { ...(pref?.layout ?? {}), [device]: next } })
+  const layoutKey = reading && config?.card ? 'readingLayout' : 'layout'
+  const layout: TableLayout = pref?.[layoutKey]?.[device] ?? (layoutKey === 'readingLayout' ? 'cards' : appearance.layout ?? (phone ? 'cards' : 'grid'))
+  const setLayout = (next: TableLayout) => writePref({ [layoutKey]: { ...pref?.[layoutKey], [device]: next } })
 
   // ---- what is open
   const [root, bindRoot] = useState<HTMLDivElement | null>(null)
@@ -255,9 +270,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const [selection, setSelection] = useState<Set<string> | null>(null)
   const [phoneCell, setPhoneCell] = useState<CellRef | null>(null)
   const [editBar, setEditBar] = useState<CellRef | null>(null)
-  const pops = usePop<'menu' | 'delete-selected' | 'base-date'>()
+  const pops = usePop<'menu' | 'delete-selected' | 'base-date' | 'cards'>()
   // a toolbar button pressed while the Block was only selected names what to open (标准对象的交互改进 §5.2)
-  const intentKey = compact ? '' : cellId
+  const intentKey = compact && !reading ? '' : cellId
   const intent = useIntent(intentKey)
   const [intentSeen, setIntentSeen] = useState(0)
   const [askedCopy, setAskedCopy] = useState(0)
@@ -275,6 +290,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const fields = source.data?.content.fields
   const entries: ColumnEntry[] = useMemo(() => (!fields ? [] : sourceMode ? personalColumns(fields, pref ?? {}) : blockColumns(fields, payload.fields)), [fields, sourceMode, pref, payload.fields])
   const columns: Column[] = entries.filter((entry) => entry.shown).map(({ field, width }) => ({ field, width }))
+  const card = useMemo(() => asTree ? null : cardFields(config?.card, entries.filter(entry => entry.shown).map(entry => entry.field), schedule.group ?? (payload.group ? { field: payload.group.field_id, common: '' } : undefined)),
+    [asTree, config?.card, entries, schedule.group, payload.group])
   const titleField = fields ? titleFieldOf(fields, source.data?.content.payload.title_field_id) : undefined
 
   // ---- what may be done here, and why not
@@ -306,6 +323,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       const config = sourceMode ? (store.userState.get<Json>(prefKey) as TablePref | undefined)?.config : current.content.payload.config
       const next = { ...config, ...patch }
       if (patch.layout === null) delete next.layout
+      if (patch.card === null) delete next.card
       const heights = tableAppearance(next).rowHeights
       if (height) heights[height.id] = height.px
       if (Object.keys(heights).length) next.row_heights = await cleanRowHeights(store.session, sourceId, heights, visible)
@@ -313,6 +331,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       const result = await store.submit({ editId: `view:${cellId}:config`, label: t('aiworkspace.table.properties'), operations: [
         { op: 'entity.set_keys', entity_id: cellId, keys: [{ key: 'config', value: next, expect: { rev: current.content.key_revs.config ?? 0 } }] },
       ] })
+      if ('card' in patch && !accepted(result)) throw new Error(outcomeReason(result))
       if (result.status !== 'conflict') return
       current = await store.session.read<KeyedContent<CellPayload>>(cellId)
     }
@@ -702,9 +721,19 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   }
 
   const chips: { key: string; text: string; kind: 'saved' | 'session'; remove: (() => void) | null }[] = []
-  conditionsOf(payload.filter).forEach((condition, index) => chips.push({ key: `sf${index}`, kind: 'saved', text: condition ? conditionText(fields, condition, base) : t('aiworkspace.data.table.savedFilter'), remove: canEditView && !isFixed(condition) ? () => removeSavedCondition(index) : null }))
+  const displayCondition = (c: Extract<FilterNode, { op: 'cmp' }>) => {
+    if (!hasParameters(c)) return conditionText(fields, c, base)
+    const name = c.field_id === '_created_by' ? t('aiworkspace.canvas.reading.creator') : fields.find(f => f.field_id === c.field_id)?.name ?? c.field_id
+    const selected = paramExpression(c.value) ? data.parameterValues[c.value.$param] : store.session.principal
+    if (selected === undefined) return name
+    if (selected === null) return name + ' · ' + t('aiworkspace.map.allDays')
+    if (c.field_id === '_created_by') return name + ' · ' + String(selected)
+    const value = ['in', 'has_all', 'has_any'].includes(c.operator) ? [selected] : selected
+    return conditionText(fields, { ...c, value }, base)
+  }
+  conditionsOf(payload.filter).forEach((condition, index) => chips.push({ key: `sf${index}`, kind: 'saved', text: condition ? displayCondition(condition) : t('aiworkspace.data.table.savedFilter'), remove: canEditView && !isFixed(condition) ? () => removeSavedCondition(index) : null }))
   for (const [index, sort] of (payload.sorts ?? []).entries()) chips.push({ key: `ss${index}`, kind: 'saved', text: sortText(fields, sort, t), remove: canEditView ? () => { void clearSaved('sorts') } : null })
-  conditionsOf(sessionView.filter).forEach((condition, index) => chips.push({ key: `tf${index}`, kind: 'session', text: condition ? conditionText(fields, condition, base) : t('aiworkspace.data.table.sessionConditions'),
+  conditionsOf(sessionView.filter).forEach((condition, index) => chips.push({ key: `tf${index}`, kind: 'session', text: condition ? displayCondition(condition) : t('aiworkspace.data.table.sessionConditions'),
     remove: () => setSessionView({ filter: sessionView.filter && sessionView.filter.op === 'and' ? withoutCondition(sessionView.filter, index) : null, sorts: sessionView.sorts }) }))
   for (const [index, sort] of (sessionView.sorts ?? []).entries()) chips.push({ key: `ts${index}`, kind: 'session', text: sortText(fields, sort, t), remove: () => setSessionView({ filter: sessionView.filter, sorts: null }) })
   const noEditing = !canUpdate && !canAppend
@@ -767,16 +796,34 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       }, 500)
     }
   }
-  const heading = <TableHeading layout={layout} setLayout={setLayout} fields={fields.length} records={source.data.content.record_count} source={entity?.title ?? entity?.name ?? sourceId}
+  const photoBindings = schedule.enabled && schedule.refs?.photos?.entity_id ? {
+    photos: { entity_id: schedule.refs.photos.entity_id },
+    ...(schedule.refs.places?.entity_id && { places: { entity_id: schedule.refs.places.entity_id } }),
+    ...(schedule.refs.footprints?.entity_id && { footprints: { entity_id: schedule.refs.footprints.entity_id } }),
+    ...payload.bindings,
+  } : payload.bindings
+  const tableTools = !compact && !inNearToolbar && (
+    <div className="aiws-table-bar" data-testid={`aiws-table-bar-${tableId}`}>
+      <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.data.table.filterSort')} title={filterLabel} aria-pressed={panel === 'filter' || filtered} data-testid={`aiws-filter-open-${tableId}`}
+        onClick={() => togglePanel('filter')}><ListFilter size={15} aria-hidden="true" /></button>
+      {canFields && !phone && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.data.table.fields')} title={t('aiworkspace.data.table.fieldsTitle')} aria-pressed={panel === 'fields'} data-testid={`aiws-fields-${tableId}`}
+        onClick={() => togglePanel('fields')}><Columns3 size={15} aria-hidden="true" /></button>}
+      <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} title={t('aiworkspace.table.more')} aria-haspopup="menu" data-testid={`aiws-table-menu-${tableId}`}
+        onClick={(event) => pops.open('menu', event.currentTarget)}><MoreHorizontal size={15} aria-hidden="true" /></button>
+    </div>
+  )
+  const heading = <TableHeading setupCards={!asTree && (canEditView || sourceMode) ? at => pops.openAt('cards', at) : undefined} layout={layout} setLayout={setLayout} fields={fields.length} records={source.data.content.record_count} source={entity?.title ?? entity?.name ?? sourceId}
     styles={styles} itemStyle={appearance.itemStyle} defaultLayout={appearance.layout} reason={reason} showHeader={appearance.showHeader} style={appearance.style}
     setAppearance={canEditView || sourceMode ? (patch) => { void saveAppearance(patch).catch((e) => store.notify('error', String(e))) } : undefined}
     title={block ? <BlockTitle cell={block.cell} title={title} canRename={canRename}
       select={flow ? undefined : selectTitle} finishRename={!flow && block.editorActive ? block.deactivateEditor : undefined} /> : <strong>{title}</strong>}>
     {isFootprint && allowRow && <button type="button" className="aiws-table-btn" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
-    {(compact || layout === 'cards' || !rows.total) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
+    {reading && tableTools}
+    {(compact || layout === 'cards' || !rows.total) && (!reading || !tableTools) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
       onClick={(e) => pops.open('menu', e.currentTarget)}><MoreHorizontal size={16} /></button>}
   </TableHeading>
   return (
+    <TravelContext.Provider value={travelMode(config?.travel_mode)}>
     <div ref={bindRoot} tabIndex={-1} data-grid-style={appearance.style} data-table-interactive={block?.mode === 'edit' && block.depth === 0 ? '' : undefined}
       onPointerDownCapture={(e) => {
         dayFocus.cancel()
@@ -802,20 +849,11 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       onFocusCapture={publishes ? (event) => { const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId; if (id) setFocusedRecord(id) } : undefined}>
       {flow ? flow.tableHeading && createPortal(heading, flow.tableHeading) : heading}
       {addedOutside && <div role="status">{t('aiworkspace.table.insertedElsewhere')} <button type="button" onClick={() => setRecord({ kind: 'edit', recordId: addedOutside })}>{t('aiworkspace.table.openInserted')}</button></div>}
-      {!compact && !inNearToolbar && (
-        <div className="aiws-table-bar" data-testid={`aiws-table-bar-${tableId}`}>
-          <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.data.table.filterSort')} title={filterLabel} aria-pressed={panel === 'filter' || filtered} data-testid={`aiws-filter-open-${tableId}`}
-            onClick={() => togglePanel('filter')}><ListFilter size={15} aria-hidden="true" /></button>
-          {canFields && !phone && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.data.table.fields')} title={t('aiworkspace.data.table.fieldsTitle')} aria-pressed={panel === 'fields'} data-testid={`aiws-fields-${tableId}`}
-            onClick={() => togglePanel('fields')}><Columns3 size={15} aria-hidden="true" /></button>}
-          <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} title={t('aiworkspace.table.more')} aria-haspopup="menu" data-testid={`aiws-table-menu-${tableId}`}
-            onClick={(event) => pops.open('menu', event.currentTarget)}><MoreHorizontal size={15} aria-hidden="true" /></button>
-        </div>
-      )}
-      {!compact && (showReason || chips.length > 0) && (
+      {!reading && tableTools}
+      {((!compact && (showReason || chips.length > 0)) || (compact && filtered)) && (
         <div className="aiws-table-chips" data-testid={`aiws-table-chips-${tableId}`}>
           {showReason && <span className="aiws-chip aiws-table-reason" data-testid={`aiws-table-readonly-${tableId}`} title={reason ?? undefined}><Lock size={12} aria-hidden="true" />{reason}</span>}
-          {chips.map((chip) => (
+          {chips.filter(chip => !compact || chip.kind === 'session').map((chip) => (
             <span key={chip.key} className={`aiws-chip aiws-table-chip${chip.kind === 'session' ? ' aiws-chip-warn' : ''}`} data-testid="aiws-table-chip" data-kind={chip.kind} title={chip.kind === 'session' ? t('aiworkspace.data.table.sessionConditions') : t('aiworkspace.table.chip.saved')}>
               <span>{chip.text}</span>
               {chip.remove && <button type="button" className="aiws-table-chip-remove" aria-label={t('aiworkspace.table.chip.remove', { text: chip.text })} title={t('aiworkspace.table.chip.remove', { text: chip.text })} data-testid="aiws-table-chip-remove" onClick={chip.remove}><X size={12} aria-hidden="true" /></button>}
@@ -853,8 +891,16 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           {!brokenFilter && <button type="button" onClick={() => pager.refresh()}>{t('aiworkspace.common.retry')}</button>}
         </div>
       ) : layout === 'cards' ? (
-        <TableCards highlight={highlight} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
-          selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
+        <TableCards card={card} reading={reading} singleDay={fixedDay !== null || schedule.enabled && schedule.params.day !== 'all'}
+          bindings={photoBindings}
+          foldedGroups={pref?.foldedGroups} onFoldGroup={(id, fold) => {
+            const next = new Set(pref?.foldedGroups)
+            if (fold) next.add(id)
+            else next.delete(id)
+            writePref({ foldedGroups: next.size ? [...next] : undefined })
+          }}
+          highlight={highlight} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
+          selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
           phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu ?? undefined} />
       ) : (
         <TableGrid highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
@@ -886,7 +932,13 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)}
           base={base} tree={tree.grid} onAskDeleteRows={!interactiveStatic && tree.askDelete ? tree.askDelete : undefined} />
       )}
-      {!compact && !rows.error && !pending && rows.done && rows.total === 0 && <div className="aiws-muted aiws-table-empty" data-testid={`aiws-table-empty-${tableId}`}>{canAppend ? t('aiworkspace.table.emptyAdd') : t('aiworkspace.table.empty')}</div>}
+      {(!compact || reading) && !rows.error && !pending && rows.done && rows.total === 0 &&
+        <div className="aiws-muted aiws-table-empty" data-testid={`aiws-table-empty-${tableId}`}>
+          {isFootprint && itemStyle?.id === 'footprint.passport' && <b data-testid="aiws-passport-empty">{t('aiworkspace.foot.stamp')} · 0 </b>}
+          {schedule.enabled && /^D[0-9]+$/.test(schedule.params.day) ? t('aiworkspace.canvas.reading.emptyDay') :
+            canAppend ? t('aiworkspace.table.emptyAdd') : t('aiworkspace.table.empty')}
+          {schedule.enabled && schedule.params.group && <button type="button" className="aiws-link" onClick={() => schedule.update({ group: '' })}>{t('aiworkspace.map.allDays')}</button>}
+        </div>}
       {selection ? (
         <div className="aiws-table-foot aiws-table-selection" role="toolbar" aria-label={t('aiworkspace.table.selection.label')} data-testid={`aiws-table-selection-${tableId}`}>
           <span data-testid="aiws-table-selection-count">{t('aiworkspace.table.selection.count', { count: selection.size })}</span>
@@ -915,6 +967,15 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         <ConfirmPop anchor={pops.pop.anchor} title={t('aiworkspace.table.selection.deleteAsk', { count: selection.size })} detail={t('aiworkspace.table.undoHint')} confirm={t('aiworkspace.common.delete')}
           onConfirm={() => { void deleteSelected() }} onClose={pops.close} />
       )}
+      {pops.pop?.kind === 'cards' && (
+        <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.card.fields')} testId="aiws-card-setup-panel" width={370}>
+          <CardSetup current={config?.card} row={shown.rows[0]} fields={columns.map(c => c.field)} base={base} save={async value => {
+            await saveAppearance(value ? { card: value, item_style: 'default' } : { card: null })
+            setLayout('cards')
+            pops.close()
+          }} />
+        </TablePop>
+      )}
       {pops.pop?.kind === 'base-date' && (
         <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.base.title')} testId={`aiws-table-base-${tableId}`} width={340}>
           <BaseDatePanel key={source.data.content.key_revs.base_date ?? 0} source={source.data} base={base} structureReason={structureReason} onClose={pops.close} />
@@ -922,7 +983,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {tree.overlays}
       {record && (
-        <TableRecordPanel bindings={payload.bindings} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
+        <TableRecordPanel bindings={photoBindings} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
           canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base}
           tree={decl ? { decl, onMove: tree.place ? (recordId, parent) => tree.place?.([recordId], { parent }) : undefined } : null}
           onAskDelete={tree.askDelete ? (recordId, at) => tree.askDelete?.([recordId], at) : undefined}
@@ -932,6 +993,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         <PhoneEditBar key={`${editBar.recordId}/${editBar.fieldId}`} host={host} sourceId={sourceId} field={editBarField} row={editBarRow} pager={pager} base={base} onClose={() => setEditBar(null)} onAnnotate={onAnnotate} />
       )}
     </div>
+    </TravelContext.Provider>
   )
 }
 

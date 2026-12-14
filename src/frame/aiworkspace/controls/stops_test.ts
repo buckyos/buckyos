@@ -1,11 +1,11 @@
 import { assertEquals } from './test_assert.ts'
 import { placeItem, projectStops } from './map.ts'
-import { currentStops, lastDay, scheduleFilter, STOP_FIELDS as f, selectedStops, stopFields, stopOrder, type StopRow } from './stops.ts'
+import { currentStops, lastDay, scheduleFilter, scheduleGroup, scheduleGroups, STOP_FIELDS as f, selectedStops, stopFields, stopOrder, tagsOf, type StopRow } from './stops.ts'
 
 const row = (record_id: string, values: StopRow['values']): StopRow => ({ record_id, values })
 const ref = (entity_id: string, record_id: string) => ({ entity_id, selector: { kind: 'table_record', record_id } })
 const day = (s: string) => /^D\d+$/.test(s) ? Number(s.slice(1)) : null
-const base = { day: 'all', route: '', tag: '', member: '' }
+const base = { day: 'all', route: '', tag: '', member: '', group: '' }
 const ids = (rows: StopRow[]) => rows.map(r => r.record_id)
 
 Deno.test('A01–A03. Relative stops keep day zero, include empty days and order by time, manual order and id', () => {
@@ -70,4 +70,39 @@ Deno.test('A03. A text-only parallel route can navigate to its address without m
   assertEquals(projection.routes.map(r => r.route), ['park', 'museum', 'street'])
   assertEquals(projection.routes[2].navigation.map(s => s.title), ['Arcade', 'P4', 'P1'])
   assertEquals(projection.targets.has('I4'), false)
+})
+
+Deno.test('V03. A named group includes the single shared meeting and intersects an independent route', () => {
+  const group = scheduleGroup({ field: 'stream', common: 'both' })!
+  assertEquals(scheduleGroup({ field: 'stream' }), undefined)
+  assertEquals(scheduleGroup({ field: 42, common: 'both' }), undefined)
+  const fields = stopFields({ route: 'leg', date: 'when' })
+  const rows = ['a', 'b', 'a', 'a', 'both', 'a'].map((stream, index) => row('r' + index, {
+    when: index === 5 ? 'D7' : 'D5', stream, leg: index === 2 || index === 3 ? 'walk' : '',
+  }))
+  assertEquals(scheduleGroups(rows, group, ''), ['a', 'b'])
+  type Clause = { op: 'cmp'; field_id: string; value?: unknown } | { op: 'and' | 'or'; args: Clause[] }
+  const matches = (r: StopRow, filter: Clause): boolean => {
+    if (filter.op === 'cmp') return r.values[filter.field_id] === filter.value
+    const check = (clause: Clause) => matches(r, clause)
+    return filter.op === 'or' ? filter.args.some(check) : filter.args.every(check)
+  }
+  const show = (selected: string, day = 'D5', route = '') => {
+    const filter = scheduleFilter({ ...base, day, route, group: selected }, fields, [], group)!
+    return ids(rows.filter(r => matches(r, filter)))
+  }
+  assertEquals(['', 'a', 'b', ''].map(id => show(id).length), [5, 4, 2, 5])
+  assertEquals(show('b'), ['r1', 'r4'])
+  assertEquals(show('a', 'D5', 'walk'), ['r2', 'r3'])
+  assertEquals(show('b', 'D7'), [])
+  assertEquals(tagsOf(['urban park', 'river']), ['urban park', 'river'])
+  assertEquals(tagsOf('park,river bridge'), ['park', 'river', 'bridge'])
+})
+
+Deno.test('V03. A departure-day visit retains D0 separately from a regular day 1 pin', () => {
+  const zero = [row('zero', { date: 'D0', place: ref('places', 'P1') })]
+  const projection = projectStops(places, zero, [], 'plan', 'choices', f, day, () => null)
+  assertEquals(projection.routes.map(g => [g.key, g.day]), [['day:0', 0]])
+  assertEquals(projection.places[0].day, 0)
+  assertEquals(places[0].day, 44)
 })

@@ -488,6 +488,29 @@ pub fn template_schema(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsR
 pub fn add_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
     let pkg_id = s(p, "pkg_id")?;
     let lt = state.library.template(library_of(caller)?, pkg_id, s(p, "template_id")?)?;
+    if p.get("theme_only").is_some_and(|v| !v.is_boolean()) {
+        return Err(WsError::invalid_op("theme_only must be a boolean"));
+    }
+    if p["theme_only"] == true {
+        if category(&lt.files.item) != Some("workspace") || s(p, "parent_id")? != "data" {
+            return Err(WsError::invalid_op("theme_only needs a workspace template and parent_id data"));
+        }
+        if p.get("dry_run").is_some_and(|v| !v.is_boolean()) || p.get("variant").is_some_and(|v| !v.is_string()) {
+            return Err(WsError::invalid_op("dry_run must be a boolean and variant a string"));
+        }
+        if p.get("expect_digest").is_some_and(|v| v != &lt.files.item["digest"]) {
+            return Err(WsError::new(Code::RevisionConflict, "template changed since preview"));
+        }
+        let expected = p["expect_theme_rev"].as_u64().ok_or_else(|| WsError::invalid_op("expected expect_theme_rev from the workspace root"))?;
+        let mut out = state.with_ws(s(p, "workspace_id")?, |ws| ws.template_theme(caller, &lt.files, expected, p["variant"].as_str(), p["dry_run"] == true))?;
+        out["pkg_id"] = p["pkg_id"].clone();
+        out["template_id"] = p["template_id"].clone();
+        out["version"] = json!(lt.version);
+        return Ok(out);
+    }
+    if p.get("dry_run").is_some() || p.get("expect_theme_rev").is_some() || p.get("expect_digest").is_some() || p.get("variant").is_some() {
+        return Err(WsError::invalid_op("theme arguments require theme_only"));
+    }
     if category(&lt.files.item) == Some("workspace") {
         return Err(WsError::invalid_op(format!("{} is a workspace template: make a new Workspace from it (ext.create_from_template)", s(p, "template_id")?)));
     }

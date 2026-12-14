@@ -192,7 +192,7 @@ pub const METHODS: &[MethodSpec] = &[
     m("ext.export_template", "experimental", &[Handler("may enter; `export` on each Surface; the permission design with `manage`")]),
     m("ext.create_from_template", "experimental", &[MayOwn]),
     m("ext.template_schema", "experimental", &[MayOwn]),
-    m("ext.add_from_template", "experimental", &[MayOwn, Entity(Cap::Structure, "parent_id"), OPS]),
+    m("ext.add_from_template", "experimental", &[MayOwn, Entity(Cap::Structure, "parent_id"), OPS, Handler("`theme_only` also requires `manage` on `/` and `read` and `update` on `root`")]),
     m("asset.stream_url", "stable", &[SESSION_ROLE]),
     m("asset.grant_preview", "experimental", &[Handler("read access to each asset as for the asset route; only those are handed to the caller's own App session")]),
     m("session.create", "experimental", &[SESSION_ROLE]),

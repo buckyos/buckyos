@@ -1,15 +1,16 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { boundIds, relativeDayNumber, resolveRelTimeMs } from 'buckyos'
-import { currentStops, selectedStops, scheduleFilter, stopFields, stopOrder, textOf, type ScheduleParams, type StopFields } from '@controls/stops'
-import type { FilterNode, Json, QueryRow, TableBase } from '../../../api/types'
+import { currentStops, selectedStops, scheduleFilter, scheduleGroup, stopFields, stopOrder, textOf, type ScheduleParams, type StopFields } from '@controls/stops'
+import type { FilterNode, Json, QueryRow, TableBase, TableSourceContent } from '../../../api/types'
 import { aiwsT } from '../../../i18n'
 import { Emitter } from '../../../state/emitter'
 import { useEntity, useLoad, useStore, useUserState, useVersion } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
 import { useRecords } from '../data/records'
+import { linkValue, releaseParams } from './params'
 
 type Target = { entity_id?: string; record_id?: string }
-type Declaration = Partial<Record<'summary' | 'places' | 'choices' | 'stops' | 'table' | 'map' | 'photos' | 'footprints', Target>> & { fields?: unknown }
+type Declaration = Partial<Record<'summary' | 'places' | 'choices' | 'stops' | 'table' | 'map' | 'photos' | 'footprints', Target>> & { fields?: unknown; group?: unknown }
 type Params = Partial<ScheduleParams> & { schedule?: Declaration }
 type Choice = { record: string; from: 'map' | 'table' | 'bar'; params: string }
 const sessions = new WeakMap<WorkspaceStore, { events: Emitter; bySurface: Map<string, Choice> }>()
@@ -23,12 +24,12 @@ function session(store: WorkspaceStore) {
 }
 
 const keyOf = (id: string) => 'surface:' + id + '/params'
-const defaults: ScheduleParams = { day: 'all', member: '', route: '', tag: '' }
+const defaults: ScheduleParams = { day: 'all', group: '', member: '', route: '', tag: '' }
 const paramsOf = (declared: Params, personal: Partial<ScheduleParams>) => {
   const out = { ...defaults }
   for (const k of Object.keys(out) as (keyof ScheduleParams)[]) {
-    if (typeof declared[k] !== 'string') continue
-    out[k] = typeof personal[k] === 'string' ? personal[k] : declared[k]
+    if (typeof declared[k] !== 'string' && !(k === 'group' && declared.schedule?.group)) continue
+    out[k] = typeof personal[k] === 'string' ? personal[k] : declared[k] ?? ''
   }
   return out
 }
@@ -91,29 +92,51 @@ export function useSchedule(id: string | undefined, role: 'map' | 'table' | 'bar
   const choices = useEntity(textOf(refs?.choices?.entity_id))
   const summary = useEntity(textOf(refs?.summary?.entity_id))
   const matching = !!refs && (role === 'bar' || role === 'photos' || (role === 'map' ? refs.map : refs.table)?.entity_id === id)
-  const invalid = matching && (!map || !table || !stops || !places || map.kind !== 'map' || table.view_type !== 'table' ||
-    map.parent_id !== surfaceId || table.parent_id !== surfaceId || table.source_id !== stops.entity_id ||
-    !boundIds(map.bindings?.places).includes(places.entity_id) || !boundIds(map.bindings?.stops).includes(stops.entity_id) ||
-    (refs?.choices && (!choices || !boundIds(map.bindings?.choices).includes(choices.entity_id))) || (refs?.summary && !summary))
-  const denied = matching && [map, table, stops, places, summary, choices].some(e => e && !e.capabilities.includes('read'))
-  const loading = Boolean(id && surfaceId && !loaded.error && (loaded.loading || loaded.data?.ver !== ver || loaded.data?.id !== surfaceId))
-  const unavailable = denied ? aiwsT('aiworkspace.blocks.data.unreadable') : invalid || (!matching && role !== 'map') ? aiwsT('aiworkspace.map.invalidBindings') : null
-  const error = id ? loaded.error || (!loading && unavailable) || null : null
-  const enabled = matching && !error && !loading
   const fields = useMemo(() => stopFields(refs?.fields ?? map?.config?.stop_fields), [refs, map])
+  const group = useMemo(() => scheduleGroup(refs?.group), [refs])
   const key = keyOf(surfaceId)
   const personal = useUserState<ScheduleParams>(key)
-  const params = paramsOf(enabled && declared ? declared : {}, personal ?? {})
+  const params = paramsOf(matching && declared ? declared : {}, personal ?? {})
+  if (matching && declared) {
+    for (const k of Object.keys(defaults) as (keyof ScheduleParams)[]) {
+      if (typeof declared[k] !== 'string') continue
+      const link = linkValue(store, surfaceId, k)
+      if (link !== null) params[k] = k === 'day' && !link ? 'all' : link
+    }
+  }
+  const invalid = matching && (!table || !stops || table.view_type !== 'table' || table.parent_id !== surfaceId || table.source_id !== stops.entity_id ||
+    (refs.map && (!map || !places || map.kind !== 'map' || map.parent_id !== surfaceId ||
+      !boundIds(map.bindings?.places).includes(places.entity_id) || !boundIds(map.bindings?.stops).includes(stops.entity_id))) ||
+    ((refs.places || params.tag) && !places) || (refs.choices && (!choices || (map && !boundIds(map.bindings?.choices).includes(choices.entity_id)))) ||
+    (refs.summary && !summary) || ((refs.group !== undefined || params.group) && (!group || group.field === fields.route)))
+  const denied = matching && [map, table, stops, places, summary, choices].some(e => e && !e.capabilities.includes('read'))
+  const checkId = matching && group && !invalid && !denied ? stops?.entity_id : undefined
+  const check = useLoad(useCallback(async () => {
+    if (!checkId) return null
+    const table = await store.readBatched<TableSourceContent>(checkId)
+    return { id: checkId, fields: table.content.fields }
+  }, [store, checkId]), useVersion('e:' + checkId))
+  const checking = checkId && !check.error && check.data?.id !== checkId
+  const groupField = check.data?.fields.find(f => f.field_id === group?.field)
+  const badField = checkId && !checking && (!groupField || !['text', 'select'].includes(groupField.type) ||
+    (groupField.type === 'select' && !groupField.options?.some(o => o.option_id === group?.common)))
+  const loading = Boolean(id && surfaceId && !loaded.error && (loaded.loading || loaded.data?.ver !== ver || loaded.data?.id !== surfaceId || checking))
+  const unavailable = denied ? aiwsT('aiworkspace.blocks.data.unreadable') : invalid || badField || (!matching && role !== 'map') ? aiwsT('aiworkspace.map.invalidBindings') : null
+  const error = id ? loaded.error || (checkId && check.error) || (!loading && unavailable) || null : null
+  const enabled = matching && !error && !loading
   const { snapshot: tags } = useRecords(enabled && params.tag ? places?.entity_id : undefined)
   const paramKey = JSON.stringify(params)
   const state = session(store)
   const selection = useSyncExternalStore(state.events.subscribe, () => state.bySurface.get(surfaceId))
-  const filter: FilterNode | null = enabled ? scheduleFilter(params, fields, tags.rows) : null
+  const filter: FilterNode | null = enabled ? scheduleFilter(params, fields, tags.rows, group) : null
   const update = (patch: Partial<ScheduleParams> | null) => {
     if (!enabled || !declared) return
-    const previous = paramsOf(declared, store.userState.get<ScheduleParams>(key) ?? {})
-    const next = patch ? { ...previous, ...patch } : null
-    store.userState.set(key, next as Json)
+    const previous = { ...store.userState.get<Record<string, Json>>(key) }
+    const owned = Object.keys(defaults).filter(k => typeof declared[k as keyof ScheduleParams] === 'string' || (k === 'group' && group))
+    releaseParams(store, surfaceId, patch ? Object.keys(patch) : owned)
+    if (patch) Object.assign(previous, patch)
+    else for (const name of owned) delete previous[name]
+    store.userState.set(key, Object.keys(previous).length ? previous : null)
     state.bySurface.delete(surfaceId)
     state.events.emit()
   }
@@ -124,7 +147,7 @@ export function useSchedule(id: string | undefined, role: 'map' | 'table' | 'bar
     state.events.emit()
   }
   return {
-    enabled, surfaceId, loading: loading || tags.loading, error: error || tags.error, fields, params, paramKey, filter, update, select,
+    enabled, surfaceId, loading: loading || tags.loading, error: error || tags.error, fields, group, params, paramKey, filter, update, select,
     selected: enabled && selection?.params === paramKey ? selection : undefined,
     mapId: enabled ? map?.entity_id : undefined, tableId: enabled ? table?.entity_id : undefined,
     placesId: enabled ? places?.entity_id : undefined, stopsId: enabled ? stops?.entity_id : undefined,

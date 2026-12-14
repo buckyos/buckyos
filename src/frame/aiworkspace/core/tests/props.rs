@@ -167,3 +167,28 @@ fn replay_of_set_props_runs_no_business_schema() {
     plan_commit(&ws.store, &req, &replay, &Access::full("alice")).map_err(|f| f.to_json()).unwrap();
     assert_eq!(schema_validations(), before, "replay never enters validate_schema");
 }
+
+#[test]
+fn reading_uses_final_local_children_only_once() {
+    let mut ws = setup();
+    let reading = |items: Value| json!({"op":"entity.set_props","entity_id":"s","key":"config",
+        "props":{"reading":{"regions":[{"layout":"split","items":items}]}}});
+    for invalid in [json!([{"entity_id":"c"},{"entity_id":"c"}]), json!([{"entity_id":"t"}]), json!([{}])] {
+        assert_eq!(code(&ws.fail(json!([reading(invalid)]))), "INVALID_SCHEMA");
+    }
+    ws.ok(json!([
+        reading(json!([{"entity_id":"c"},{"entity_id":"second"}])),
+        {"op":"entity.create","entity_id":"second","type_id":TYPE_CELL,"parent_id":"s","order_key":"n",
+         "placement":{"x":0,"y":0,"w":200,"h":100},"payload":{"view":{"type":"table"},"source_ref":{"entity_id":"t"}}}
+    ]));
+    let other = json!([
+        {"op":"entity.create","entity_id":"other-content","type_id":TYPE_CONTAINER,"parent_id":CANVAS_CONTENT_ID,"order_key":"b",
+         "payload":{"kind":"folder","system":"surface_content","surface_id":"other"}},
+        {"op":"entity.create","entity_id":"other","type_id":TYPE_CONTAINER,"parent_id":SURFACES_ID,"order_key":"b",
+         "payload":{"kind":"surface","layout":{"mode":"flow"},"content_folder_id":"other-content"}},
+        {"op":"entity.create","entity_id":"another","type_id":TYPE_CELL,"parent_id":"other","order_key":"n",
+         "payload":{"view":{"type":"table"},"source_ref":{"entity_id":"t"}}}
+    ]);
+    ws.ok(other);
+    assert_eq!(code(&ws.fail(json!([reading(json!([{"entity_id":"another"}]))]))), "INVALID_SCHEMA");
+}

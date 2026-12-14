@@ -1,5 +1,5 @@
 /* Filter and sort of the table editor (UI 框架 PRD §7.3): any number of conditions, all of which must hold, and a
- * sort, for this window only until "save view" writes them into the Block's view. The conditions in force show as
+ * sort, for this person until "save view" writes them into the Block's view. The conditions in force show as
  * chips under the title row, each one removable on its own. In a table with a base date a date is compared with a
  * concrete day or one counted from it (`D-3`, 待办与日历 TODO R5): the same control the cells have. */
 
@@ -33,7 +33,7 @@ function conditionOf(fields: readonly FieldDef[], row: Row): Condition | null {
     const text = row.text
     if (field.type === 'number') value = Number(text)
     else if (field.type === 'boolean') value = text === 'true'
-    else if (field.type === 'multi_select') value = text.split(',').map((item) => item.trim()).filter(Boolean)
+    else if (field.type === 'multi_select' || field.type === 'person') value = text.split(/[,;]/).map((item) => item.trim()).filter(Boolean)
     // `100` (the field's currency) or `CNY 100`, `¥100`
     else if (field.type === 'currency') { const parsed = parseInput(field, text); value = parsed.ok && parsed.value !== UNSET ? parsed.value : text }
     else value = text

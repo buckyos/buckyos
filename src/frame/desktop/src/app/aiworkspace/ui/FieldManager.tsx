@@ -343,6 +343,19 @@ function FieldDetail({ source, entries, entry, columnsReason, onColumns, structu
         )}
       </div>
 
+      {field.type === 'text' && (
+        <div className="aiws-field-section">
+          <label><input type="checkbox" data-testid="aiws-field-submitter" checked={!!field.submitter}
+            disabled={locked || source.content.record_count !== 0 || (!field.submitter && (field.default !== undefined || fields.some(f => f.submitter)))}
+            onChange={e => void change(t('aiworkspace.canvas.reading.submitter'), { submitter: e.target.checked, once: null })}/>
+            {t('aiworkspace.canvas.reading.submitter')}</label>
+          <span className="aiws-muted">{t('aiworkspace.canvas.reading.submitterHint')}</span>
+          {field.submitter && <label><input type="checkbox" data-testid="aiws-field-once" checked={field.once !== false}
+            disabled={locked || field.unique} onChange={e => void change(t('aiworkspace.canvas.reading.once'), { once: e.target.checked })}/>
+            {t('aiworkspace.canvas.reading.once')}</label>}
+        </div>
+      )}
+
       {field.type === 'currency' && (
         <form className="aiws-field-section" onSubmit={(event) => {
           event.preventDefault()

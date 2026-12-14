@@ -14,6 +14,9 @@ A write is a Commit: `doc.commit {protocol_version:"1.3",workspace_id,epoch,idem
 #### Plan a team trip
 Use the installed team-trip scene in `references/controls.md`. A destination and one or more members suffice. Omit unknown dates. In an existing workspace, inspect Overview's `config.trip`, the live summary and the selected records before proposing changes. Confirm the scope, then follow `references/content.md` to write Plan rows by ID and create or reuse each requested Day. Check links and access with `references/sharing.md`. Return the page links, changes and unresolved items. Creating the workspace runs no wish.
 
+#### Reading layouts and themes
+Use existing Cell and data-control IDs for reading regions. Keep personal page filters out of shared commits. Check the real table fields and the caller’s capabilities before applying a shared change. Follow the reading and theme instructions in `references/sharing.md` for old workspaces, artwork, fonts and export.
+
 #### Travel footprints
 Use the footprint table and views described in `references/content.md` and `references/controls.md`. Leave the table empty in a template. An Agent may prepare a draft. The person named by the actor DID confirms it in their own authenticated session. Check the audience and media rules in `references/sharing.md` before sharing.
 

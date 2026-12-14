@@ -107,6 +107,7 @@ pub struct Stage {
     /// table id → fields owned by this wish (derived columns).
     owned: BTreeMap<String, Vec<String>>,
     materialized: BTreeSet<String>,
+    input_params: Map<String, Value>,
 }
 
 fn title_of(e: &EntityRow) -> String {
@@ -268,14 +269,16 @@ pub fn translate_fields(s: &Value, fields: &[FieldRow], handles: &Handles, table
 
 /// The rows a selector names, in its order: `(field ids returned, rows)`; rows are records as `doc.read` gives them,
 /// selected by the compiled view SQL on the snapshot (核心 API 调整 §3.5: one meaning of a view, whoever reads it).
-fn selected_rows(snap: &WishSnapshot, table: &EntityRow, selector: Option<&Value>, view: Option<&EntityRow>) -> WsResult<(Option<Vec<String>>, Vec<Value>)> {
-    let def = match (view, selector.filter(|s| s["kind"] == json!("table_query"))) {
+fn selected_rows(snap: &WishSnapshot, table: &EntityRow, selector: Option<&Value>, view: Option<&EntityRow>) -> WsResult<(Option<Vec<String>>, Vec<Value>, aiworkspace_core::params::Applied)> {
+    let mut def = match (view, selector.filter(|s| s["kind"] == json!("table_query"))) {
         (Some(cell), _) => ViewDef { fields: None, ..ViewDef::of_cell(cell) },
         (None, Some(s)) => ViewDef { group: None, row_order: None, ..ViewDef::of_params(s) },
         _ => ViewDef::default(),
     };
     let fields = def.fields.clone();
     let ctx = snap.ctx();
+    let at = view.map(|v| v.entity_id.as_str()).or_else(|| selector.and_then(|s| s["surface_id"].as_str())).unwrap_or("");
+    let applied = aiworkspace_core::params::resolve(&ctx, &snap.access, table, at, &mut def, selector.and_then(|s| s.get("params")))?;
     let (mut rows, _, _) = crate::sql::view_records(snap.conn(), &ctx, &snap.access, table, &def, None, 0)?;
     if let Some(keep) = &fields {
         for r in &mut rows {
@@ -284,7 +287,7 @@ fn selected_rows(snap: &WishSnapshot, table: &EntityRow, selector: Option<&Value
             }
         }
     }
-    Ok((fields, rows))
+    Ok((fields, rows, applied))
 }
 
 impl Stage {
@@ -328,6 +331,7 @@ impl Stage {
             controls: opts.controls.clone(),
             owned,
             materialized: BTreeSet::new(),
+            input_params: Map::new(),
         };
         // handles: data tree in tree order, then Surfaces, groups and Blocks
         for e in stage.data_entities()? {
@@ -534,12 +538,23 @@ impl Stage {
                 let fh = self.handles.fields(e, &fields);
                 let view = match selector.filter(|s| s["kind"] == json!("table_view")).and_then(|s| s["cell_id"].as_str()) {
                     Some(cid) => {
-                        let c = ctx.entity(cid)?.filter(|c| c.alive()).ok_or_else(|| WsError::new(Code::DependencyUnavailable, format!("table view {cid} no longer exists")))?;
+                        let c = self.snap.readable(cid)?;
+                        if c.payload.get("source_ref").and_then(aiworkspace_core::value::reference_entity_id) != Some(&e.entity_id)
+                            || c.payload.get("view").and_then(|v| v["type"].as_str()) != Some("table") {
+                            return Err(WsError::new(Code::DependencyUnavailable, format!("table view {cid} is no longer bound to the input")));
+                        }
                         Some(c)
                     }
                     None => None,
                 };
-                let (proj, rows) = selected_rows(&self.snap, e, selector, view.as_ref())?;
+                let (proj, rows, applied) = selected_rows(&self.snap, e, selector, view.as_ref())?;
+                if !applied.values.is_empty() {
+                    meta["params"] = Value::Object(applied.values);
+                }
+                if let Some(id) = applied.surface.filter(|_| record) {
+                    self.reads.add(&ctx, &id, Some(json!({"kind":"entity_prop","key":"config","name":"params"})))?;
+                    self.reads.add(&ctx, &id, Some(json!({"kind":"doc_key","key":"config"})))?;
+                }
                 let visible: Option<Vec<String>> = view.as_ref().and_then(|c| c.payload.get("fields")).and_then(Value::as_array).map(|a| {
                     a.iter().filter(|f| f["hidden"] != json!(true)).filter_map(|f| f["field_id"].as_str().map(str::to_string)).collect()
                 });
@@ -695,7 +710,10 @@ impl Stage {
         }
         self.reads.label(&e.entity_id, &i.label);
         let mut budget = MAX_FOLDER_MEMBERS;
-        self.materialize_entity(&e, i.selector.as_ref(), &i.owned_fields, i.declared_fields.as_deref(), 0, &mut budget)?;
+        let meta = self.materialize_entity(&e, i.selector.as_ref(), &i.owned_fields, i.declared_fields.as_deref(), 0, &mut budget)?;
+        if let Some(params) = meta.get("params") {
+            self.input_params.insert(i.name.clone(), params.clone());
+        }
         Ok(())
     }
 
@@ -1378,9 +1396,15 @@ impl Stage {
     /// the snapshot, with record handles: a page of `limit` from `offset`.
     fn table_page(&mut self, e: &EntityRow, view: Option<&EntityRow>, limit: usize, offset: usize) -> WsResult<String> {
         let note = self.note_read(e)?.unwrap_or_default();
-        let def = view.map(ViewDef::of_cell).unwrap_or_default();
+        let mut def = view.map(ViewDef::of_cell).unwrap_or_default();
         let (rows, total, _) = {
             let ctx = self.snap.ctx();
+            let at = view.map(|v| v.entity_id.as_str()).unwrap_or("");
+            let applied = aiworkspace_core::params::resolve(&ctx, &self.snap.access, e, at, &mut def, None)?;
+            if let Some(id) = applied.surface {
+                self.reads.add(&ctx, &id, Some(json!({"kind":"entity_prop","key":"config","name":"params"})))?;
+                self.reads.add(&ctx, &id, Some(json!({"kind":"doc_key","key":"config"})))?;
+            }
             crate::sql::view_records(self.snap.conn(), &ctx, &self.snap.access, e, &def, Some(limit), offset)?
         };
         let fields = live_fields(&self.ctx(), &e.entity_id)?;
@@ -1558,7 +1582,7 @@ impl Stage {
             }
             let ctx = self.snap.ctx();
             let table = ctx.entity(&i.entity_id)?.filter(|e| e.alive()).ok_or_else(|| WsError::new(Code::DependencyUnavailable, format!("input {name} no longer exists")))?;
-            let view = match i.selector.as_ref() {
+            let mut view = match i.selector.as_ref() {
                 Some(s) if s["kind"] == json!("table_view") => {
                     let cid = s["cell_id"].as_str().unwrap_or("");
                     let cell = ctx.entity(cid)?.filter(|c| c.alive()).ok_or_else(|| WsError::new(Code::DependencyUnavailable, format!("table view {cid} no longer exists")))?;
@@ -1567,6 +1591,10 @@ impl Stage {
                 Some(s) if s["kind"] == json!("table_query") => Some(ViewDef { group: None, row_order: None, ..ViewDef::of_params(s) }),
                 _ => None,
             };
+            if let (Some(def), Some(s)) = (view.as_mut(), i.selector.as_ref()) {
+                let at = s["cell_id"].as_str().or_else(|| s["surface_id"].as_str()).unwrap_or("");
+                aiworkspace_core::params::resolve(&ctx, &self.snap.access, &table, at, def, s.get("params"))?;
+            }
             let ddl = aiworkspace_core::sqlview::manifest_table_ddl(&ctx, &self.snap.access, &table, name, cols, view.as_ref())?;
             views.push((name.clone(), i.entity_id.clone(), ddl));
         }
@@ -1601,13 +1629,17 @@ impl Stage {
         for k in super::plan::GUARDED_KEYS {
             key_revs.insert((*k).to_string(), json!(self.wish.key_rev(k)));
         }
-        Ok(json!({
+        let mut evidence = json!({
             "wish_id": self.wish.entity_id, "run_id": self.run_id, "stage": self.kind.as_str(),
             "read_set": self.read_set()?, "appended_inputs": self.appended,
             "basis": { "key_revs": key_revs, "config_digest": aiworkspace_core::wish::config_digest(&self.wish.payload) },
             "epoch": self.snap.epoch, "head_seq": self.snap.head_seq, "location": self.location,
             "inputs": self.inputs.iter().map(|i| json!({ "name": i.name, "entity_id": i.entity_id, "type_id": i.type_id, "selector": i.selector, "appended": i.appended })).collect::<Vec<_>>(),
-        }))
+        });
+        if !self.input_params.is_empty() {
+            evidence["input_params"] = Value::Object(self.input_params.clone());
+        }
+        Ok(evidence)
     }
 
     /// The composite control definitions a result may instantiate (扩展控件 P3): identity → `(entity id, composition)`.

@@ -183,6 +183,16 @@ export function dayKey(p: Pick<PlaceItem, 'day' | 'date'>): string {
   return p.day !== null ? `day:${p.day}` : p.date ? `date:${p.date}` : ''
 }
 
+export function mapDayFilter(day: unknown): string | null {
+  if (typeof day === 'number' && Number.isInteger(day) && day >= 1) return `day:${day}`
+  if (day === 'none') return ''
+  if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const instant = Date.parse(day)
+    if (Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 10) === day) return `date:${day}`
+  }
+  return null
+}
+
 /** In their order: order keys first (as text, as the core compares them), then the rest by name. */
 export function byOrder(a: PlaceItem, b: PlaceItem): number {
   if (a.order !== null && b.order !== null && a.order !== b.order) return a.order < b.order ? -1 : 1
@@ -206,6 +216,16 @@ export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T
   return [...groups.values()]
     .map((g) => ({ ...g, places: g.places.sort(byOrder) }))
     .sort((a, b) => rank(a) - rank(b) || (a.day ?? 0) - (b.day ?? 0) || (a.date ?? '').localeCompare(b.date ?? ''))
+}
+
+export function unreferencedPlaces<P extends { key: string }>(places: readonly P[], allVisits: readonly StopRow[], field: string): P[] {
+  const used = new Set<string>()
+  for (const row of allVisits) {
+    const value = row.values[field]
+    const table = textOf((value as { entity_id?: string } | null)?.entity_id)
+    if (table) used.add(table + '/' + recordAt(value, table))
+  }
+  return places.filter(p => !used.has(p.key))
 }
 
 export function projectStops<P extends PlaceItem & { sourceId: string; key: string }, R extends StopRow>(
@@ -451,6 +471,26 @@ export const PIN_TEMPLATE: Template = {
 /** The pin's box around the place (its tip at the bottom centre). */
 export const PIN_SIZE = { w: 28, h: 36 }
 
+export type StickerBox = Point & Size
+export function placeSticker(at: Point, size: Size, occupied: readonly StickerBox[], saved?: Point) {
+  const fits = (box: StickerBox) => box.x >= 4 && box.y >= 4 && box.x + box.w <= size.w - 48 && box.y + box.h <= size.h - 28 &&
+    !occupied.some(b => box.x + box.w + 3 > b.x && b.x + b.w + 3 > box.x && box.y + box.h + 3 > b.y && b.y + b.h + 3 > box.y)
+  for (const compact of [false, true]) {
+    const w = compact ? 82 : 148, h = compact ? 38 : 82
+    const offsets = [
+      ...(saved ? [saved] : []),
+      { x: 20, y: -52 }, { x: -20 - w, y: -52 },
+      { x: -w / 2, y: 8 }, { x: -w / 2, y: -42 - h },
+      { x: 20, y: 8 }, { x: -20 - w, y: 8 },
+    ]
+    for (const { x, y } of offsets) {
+      const box = { x: at.x + x, y: at.y + y, w, h }
+      if (fits(box)) return { box, compact }
+    }
+  }
+  return { box: { x: clamp(at.x + 20, 4, size.w - 86), y: clamp(at.y - 52, 4, size.h - 66), w: 82, h: 38 }, compact: true }
+}
+
 const MAP_AGENT = `# map — the map control
 
 A \`buckyos.container\` with \`kind: "map"\`. It shows the place tables (\`schema_id: "buckyos.place@1"\`) listed in
@@ -479,7 +519,8 @@ An event (\`buckyos.calendar@1\`) or a booking that takes place at a place names
 ## The control
 
 \`payload: { kind: "map", layout: { mode: "data" }, title?, bindings: { places: [{ entity_id }, …] }, config? }\` with a numeric
-placement. \`config\`: \`day\` (the day shown first; absent: all days), \`lines\` (show route lines, default true),
+placement. \`config\`: \`day\` (positive day number, date-only group YYYY-MM-DD, \`none\` for unscheduled places or
+\`all\` by default), \`lines\` (show route lines, default true),
 \`travel_mode\` (\`driving\` | \`walking\` | \`bicycling\` | \`transit\`; absent: the maps app chooses), \`tile_url\` (another
 raster tile address, \`https://…/{z}/{x}/{y}.png\`; absent: OpenStreetMap's), \`tile_attribution\` (its credit, shown next to
 "© OpenStreetMap contributors", which is always shown).
@@ -492,6 +533,11 @@ With optional \`bindings.stops\` the dates, times, order and routes are taken fr
 \`bindings.choices\` joins the route. Map column names with \`config.stop_fields\` (e.g. { "date": "when" }).
 A canvas may declare \`config.params.schedule\` with references to its places, stops, choices, summary and
 map and table Blocks. The map then follows that reader's canvas filters instead of the map's day setting.
+Set \`params.group\` to the default group (empty string for all), and \`params.schedule.group\` to
+\`{ "field": "team", "common": "together" }\`. A group filter keeps both the chosen and shared visits.
+Use a separate \`params.schedule.fields.route\` for exact route filtering. The place tags field accepts text or
+multi-select options with labels, icons and colors. Set \`config.show_unreferenced\` to include places that have
+no visit in the entire table when no personal schedule filter is active. These pins do not join any route.
 
 ## Routes
 

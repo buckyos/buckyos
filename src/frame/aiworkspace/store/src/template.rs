@@ -4,9 +4,12 @@
 //! the snapshot is a whole Workspace of its own), or its Surfaces are added under a folder of an existing Workspace
 //! (ids remapped from a seed, as `tree.clone` does).
 
+mod theme_import;
+
 use crate::ext::{content_digest, EXTENSIONS_FOLDER};
 use crate::workspace::{random_id, Caller, CommitOpts, Workspace};
-use aiworkspace_core::access::Cap;
+use aiworkspace_core::access::{Access, Cap};
+use aiworkspace_core::theme;
 use aiworkspace_core::canonical::{obj_id_from_filename, obj_id_to_filename, parse_strict};
 use aiworkspace_core::materialize::{load_ops, materialize_template_with_stamps, ObjectSource};
 use aiworkspace_core::model::*;
@@ -362,17 +365,17 @@ impl Workspace {
                 queue.push(f.to_string());
             }
         }
-        if let Some(root) = ctx.entity(ROOT_ID)?.filter(|e| access.can_read(&ctx, e).unwrap_or(false)) {
-            if let Some(styles) = root.payload.get("config").and_then(|c| c["theme"]["styles"].as_object()) {
-                for style in styles.values().filter(|v| v["for"] == "note") {
-                    for id in note_assets(style) {
-                        if let Some(asset) = ctx.entity(id)?.filter(|e| e.type_id == TYPE_ASSET && e.alive() && e.scope == SCOPE_SHARED) {
-                            if access.can_read(&ctx, &asset)? && access.can(&ctx, id, Cap::Export)? {
-                                queue.push(id.to_string());
-                            }
-                        }
-                    }
+        let add_art = |t: &Value, queue: &mut Vec<String>| -> WsResult<()> {
+            for id in theme_assets(t) {
+                if ctx.entity(id)?.is_some_and(|e| e.type_id == TYPE_ASSET) && access.can(&ctx, id, Cap::Export)? {
+                    queue.push(id.to_string());
                 }
+            }
+            Ok(())
+        };
+        if let Some(root) = ctx.entity(ROOT_ID)?.filter(|e| access.can_read(&ctx, e).unwrap_or(false)) {
+            if let Some(t) = theme::theme(&root) {
+                add_art(t, &mut queue)?;
             }
         }
         for d in data {
@@ -389,8 +392,11 @@ impl Workspace {
                 continue;
             }
             let Some(e) = ctx.entity(&cur)?.filter(|e| e.alive() && e.scope == SCOPE_SHARED) else { continue };
-            if !access.can_read(&ctx, &e)? {
+            if !access.can_read(&ctx, &e)? || !can_export_art(&ctx, &access, &e)? {
                 continue;
+            }
+            if let Some(t) = theme::theme(&e) {
+                add_art(t, &mut queue)?;
             }
             set.insert(cur.clone());
             for edge in ctx.children(&cur)? {
@@ -663,6 +669,7 @@ impl Workspace {
         };
         tf.load_into(&self.objects)?;
         let plan = load_ops(self.objects.as_ref(), &tf.content_root()?, &|_| None)?;
+        let source_theme = root_theme(&plan.ops);
         let creates: BTreeMap<&str, &Value> = plan.ops.iter().filter(|o| o["op"] == "entity.create").filter_map(|o| Some((o["entity_id"].as_str()?, o))).collect();
         let mut children: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
         for (id, o) in &creates {
@@ -788,6 +795,18 @@ impl Workspace {
                             op["name"] = json!(name);
                         }
                         let mut payload = Value::Object(payload);
+                        if surfaces.contains(&old) {
+                            if let Some(theme) = source_theme {
+                                let mut inherited = theme.clone();
+                                if let Some(local) = payload["config"]["theme"].as_object() {
+                                    merge_theme(&mut inherited, local);
+                                }
+                                payload["config"]["theme"] = Value::Object(inherited);
+                            }
+                            if let Some(t) = payload.get_mut("config").and_then(|c| c.get_mut("theme")) {
+                                remap_note_art(t, &ids);
+                            }
+                        }
                         remap(&mut payload, &ids);
                         assets.extend(asset_object_ids(type_id, payload.as_object().expect("an object")).into_iter().map(str::to_string));
                         if let Some(p) = op.get_mut("placement") {
@@ -901,4 +920,50 @@ pub(crate) fn note_assets(style: &Value) -> impl Iterator<Item = &str> {
     [&style["background_image"], &style["fix"]].into_iter()
         .chain(style["decoration"].as_array().into_iter().flatten())
         .filter_map(|image| image["asset"].as_str())
+}
+
+pub(crate) fn can_export_art(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult<bool> {
+    if e.type_id != TYPE_ASSET || access.can(ctx, &e.entity_id, Cap::Export)? {
+        return Ok(true);
+    }
+    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.src_selector == theme::SELECTOR))
+}
+
+fn theme_assets(t: &Value) -> impl Iterator<Item = &str> {
+    let notes = t["styles"].as_object().into_iter().flatten().filter(|(_, v)| v["for"] == "note").flat_map(|(_, s)| note_assets(s));
+    theme::art_ids(t).chain(notes)
+}
+
+fn root_theme(ops: &[Value]) -> Option<&Map<String, Value>> {
+    ops.iter().filter(|o| o["op"] == "entity.set_keys" && o["entity_id"] == ROOT_ID)
+        .flat_map(|o| o["keys"].as_array().into_iter().flatten()).find(|k| k["key"] == "config")
+        .and_then(|k| k["value"]["theme"].as_object())
+}
+
+fn merge_theme(to: &mut Map<String, Value>, from: &Map<String, Value>) {
+    for (k, v) in from {
+        if let (Some(target), Some(local)) = (to.get_mut(k).and_then(Value::as_object_mut), v.as_object()) {
+            merge_theme(target, local);
+        } else {
+            to.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn remap_note_art(t: &mut Value, ids: &BTreeMap<String, String>) {
+    for (_, style) in t.get_mut("styles").and_then(Value::as_object_mut).into_iter().flatten().filter(|(_, s)| s["for"] == "note") {
+        let map = |image: &mut Value| {
+            if let Some(asset) = image.get_mut("asset") {
+                *asset = asset.as_str().and_then(|id| ids.get(id)).map_or(Value::Null, |id| json!(id));
+            }
+        };
+        for slot in ["background_image", "fix"] {
+            if let Some(image) = style.get_mut(slot) {
+                map(image);
+            }
+        }
+        for image in style.get_mut("decoration").and_then(Value::as_array_mut).into_iter().flatten() {
+            map(image);
+        }
+    }
 }

@@ -29,6 +29,7 @@ export interface UploadJob {
   error?: string
   /** The member name it was added under (a "keep both" may change it). */
   added?: string
+  objectId?: string
   already?: boolean
   preview?: string
   capture?: boolean
@@ -104,6 +105,7 @@ export class UploadQueue {
 
   /** Queue files under the names chosen for them; a file over its limit is listed as failed with the limit. */
   add(rootId: string, place: Place, items: { file: File; name: string; mode: 'new' | 'replace'; capture?: boolean; link?: PhotoLink; wall?: UploadJob['wall'] }[]) {
+    const batch: UploadJob[] = []
     for (const item of items) {
       const id = randomId('up')
       const limit = assetLimitOf(item.file)
@@ -122,9 +124,11 @@ export class UploadQueue {
         })
       }
       this.jobs.push(job)
+      batch.push(job)
     }
     this.changed()
     this.pump()
+    return batch
   }
 
   cancel(id: string) {
@@ -190,7 +194,7 @@ export class UploadQueue {
         await pending
       }
       this.forget(job.id)
-      this.update(job.id, { state: 'done', added, already: Boolean(done.already) })
+      this.update(job.id, { state: 'done', added, objectId: done.object_id, already: Boolean(done.already) })
       if (done.already) this.store.notify('info', aiwsT('aiworkspace.directory.photo.already'))
       this.later(job.id)
     } catch (error) {

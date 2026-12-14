@@ -67,3 +67,44 @@ With `--workspace <ws> --parent <path or id>` (`ext.add_from_template`, structur
 
 #### Travel passport and timeline
 Point two Table Blocks at the same footprint source. Set `config.layout` to `cards` and `config.item_style` to `footprint.passport` or `footprint.timeline`. Sort the timeline by `occurred_at` ascending. Bind the album and stamp directories as `photos` and `stamps`. Bind `footprints` on the photo directory, map and calendar. A place table also accepts `place.compact`. Hidden required columns fall back to ordinary cards. Device preferences take priority over the Block layout.
+
+#### 画布参数和表格视图
+
+例如，活动表 `events` 的 `session` 是数值列，`owner` 是人员列。为画布的 `config.params` 写入下面的声明，修改前先读取原值并保留其他项。修改声明和共享默认值需要画布的 `structure` 权限。
+
+```json
+{
+  "definitions": [
+    { "id": "session", "title": "场次", "type": "number", "from": { "entity_id": "events", "field": "session" }, "default": 1 },
+    { "id": "participant", "title": "参加人", "type": "person", "from": { "entity_id": "events", "field": "owner" }, "default": { "$viewer": true } }
+  ],
+  "defaults": { "session": 2 }
+}
+```
+
+最多声明 8 个参数。类型可选 `number`、`text`、`date`、`select`、`record`、`person`。固定选项用 `options` 列表，成员可以是原值或 `{"value":1,"label":"上午"}`。动态选项用 `from`，模板优先使用能随实体重映射的 `entity_id`，也接受 `table`。选择项用选项 ID，记录用记录 ID，人员用账号 ID。
+
+将下面的条件写到同一画布表格块的 `payload.filter`。改为 `{"$viewer":true}` 可固定为查看者本人，仅限人员列和 `_created_by`。切换成员不会改变权限。删除参数声明会使引用它的表格报 `VIEW_BROKEN`。
+
+```json
+{
+  "op": "and",
+  "args": [
+    { "op": "cmp", "field_id": "session", "operator": "eq", "value": { "$param": "session" } },
+    { "op": "cmp", "field_id": "owner", "operator": "eq", "value": { "$param": "participant" } }
+  ]
+}
+```
+
+可以放置 `kind: "params"`、`layout.mode: "data"` 的容器作为参数条，支持浮动定位。按声明默认值、画布共享默认值、个人状态 `surface:<id>/params`、当前窗口链接 `?id=<surface>&p.session=2` 的顺序覆盖。清空选择会移除相应条件。新参数视图的导出内容要求 1.3 读取器。许愿格用 `{"kind":"table_view","cell_id":"events-view"}` 作为表格输入选择器，默认按共享值取数，运行证据的 `input_params` 记录生效值。服务的 `doc.read` 同样接受这一选择器和可选的 `params` 对象。CLI 的 `--param` 只作用于这次读取，`--params` 继续传 SQL 的占位符值。
+
+```bash
+buckyos aiws read events --view events-view --param session=2 --workspace "$WS"
+buckyos aiws sql 'SELECT count(*) FROM v' --view events-view --param session=null --workspace "$WS"
+```
+
+地图、待办、日历中，绑定表的同时可用 `selector: {"kind":"table_view","cell_id":"events-view"}`，也可用 `selector: {"kind":"table_query","filter":...}`。地图、日历等数据控件、HTML、声明式控件及组合控件可在配置值中用 `{"$param":"session"}`。不要将个人选择写回共享配置。
+
+#### 地图和分组行程
+
+`map` 契约第 5 版的 `config.day` 支持从 1 开始的正整数、`YYYY-MM-DD`、`"none"`（未排期）和 `"all"`。行程表相对出发日使用 `D0` 表示出发日，`D-1` 表示前一天。成员、路线、日期、标签和分组是独立条件。分组行程在 `config.params` 中保留 `group: ""`，在 `schedule` 中配置 `group: {"field":"group","common":"共同"}`，`fields.route` 指向另一列。选择某组会同时显示共同活动。若使用选项列，`common` 写选项 ID。完整地图可用 `show_unreferenced: true` 补显没有行程引用的地点，筛选后的地图只显示匹配行程。

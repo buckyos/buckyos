@@ -83,7 +83,7 @@
         }
       },
       "description": "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
-      "digest": "sha256:0c8212ab9fbfbc4a18057501cf09e5fab5ba0d80c0f1b99e0a05a623d55a8d31",
+      "digest": "sha256:fb37a38da040cc8636905c1123efa961b9ff01ae4998bdfa42eb50bb0a1fff77",
       "id": "team-trip",
       "requires": {
         "controls": [],

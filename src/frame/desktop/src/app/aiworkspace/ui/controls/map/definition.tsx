@@ -57,11 +57,11 @@ const fields: ConfigField[] = [
 ]
 
 export const mapControl: ContainerDefinition = {
-  kind: MAP_KIND, version: 4, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
+  kind: MAP_KIND, version: 5, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
   configSchema: {
     type: 'object',
     properties: {
-      day: { type: ['integer', 'string'] }, lines: { type: 'boolean' }, routes: MAP_ROUTES_SCHEMA, stop_fields: STOP_FIELDS_SCHEMA, travel_mode: { enum: [...TRAVEL_MODES] },
+      day: { type: ['integer', 'string', 'object'] }, show_unreferenced: { type: 'boolean' }, lines: { type: 'boolean' }, routes: MAP_ROUTES_SCHEMA, stop_fields: STOP_FIELDS_SCHEMA, travel_mode: { enum: [...TRAVEL_MODES] },
       tile_url: { type: 'string', maxLength: 512 }, tile_attribution: { type: 'string', maxLength: 256 }, colors: { type: 'object' },
     },
   },

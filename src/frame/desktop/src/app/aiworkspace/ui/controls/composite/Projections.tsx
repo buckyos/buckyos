@@ -21,6 +21,7 @@ import { raiseEvent } from '../../extensions/events'
 import type { CanvasMode } from '../../blocks/registry'
 import { ProjectedView, projectedAt } from '../data/ProjectedView'
 import { useRecordSets } from '../data/records'
+import { useParamConfig } from '../schedule/params'
 import { dataColors } from '../data/colors'
 import { projectionCounts } from './counts'
 
@@ -96,7 +97,8 @@ export function CompositeProjections({ containerId, regions, mode }: { container
   const store = useStore()
   const { interactive } = useContext(RunModeContext)
   const container = useEntity(containerId)
-  const { composition, config } = compositeOf(store.outline, containerId)
+  const { composition, config: raw } = compositeOf(store.outline, containerId)
+  const config = useParamConfig(containerId, raw)
   const projections = useMemo(() => Object.entries(composition?.projections ?? {}), [composition])
   const bindings = useMemo(() => container?.bindings ?? {}, [container?.bindings])
   // a list binding (`many`) feeds a records / counts projection from each of its tables; each data its colour (Q3)
@@ -108,7 +110,7 @@ export function CompositeProjections({ containerId, regions, mode }: { container
     if (p.mark) ids.push(...idsOf(p.mark.binding).slice(0, 1))
     return ids
   }))].filter((id) => store.outline.get(id)?.type_id === 'buckyos.table-source'), [projections, idsOf, store])
-  const { snapshots } = useRecordSets(tableIds)
+  const { snapshots } = useRecordSets(tableIds, container)
   const members = useDirMembers(store, projections.flatMap(([name, { source }]) => {
     if (source.kind !== 'members') return []
     const ids = idsOf(source.binding)

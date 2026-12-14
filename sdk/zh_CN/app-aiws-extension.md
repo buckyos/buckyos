@@ -371,6 +371,44 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 每次新建都得到一个独立的工作区，之后控件包升级不会影响它。加进已有工作区时按 `--seed` 重新分配 id，同一个种子再执行一次不会重复添加。
 
+### 阅读排版、卡片和主题
+
+用 `entity.set_props` 修改 Surface 的 `config.reading`，写入人需要本页的 `structure`。以下配置引用当前画布下的既有对象。页面、区域和数据源可以在同一 Commit 创建。客户端保存阅读位置和个人筛选，原画布的 `placement` 仍是编辑坐标。
+
+```json
+{
+  "header": { "title": "活动议程" },
+  "regions": [
+    { "layout": "single", "items": [{ "entity_id": "intro" }] },
+    { "layout": "split", "items": [{ "entity_id": "agenda-view" }, { "entity_id": "venue-map" }] }
+  ],
+  "nav": [
+    { "entity_id": "agenda", "label": "议程" },
+    { "entity_id": "agenda", "label": "会场", "target": { "entity_id": "venue-map" } }
+  ]
+}
+```
+
+每个直接子 Cell 或数据控件只能在区域中出现一次。`columns` 为等宽两列。`nav` 可以切换画布或指定主体，标题栏和系统状态区仍由 Desktop 控制。表格的 `config.card` 可写成 `{"mode":"grouped","title":"subject","time":"starts","group":"room","common":"全场","summary":"abstract","action":"open"}`。角色填可见字段 ID。可选模式为 `timeline`、`grouped` 和 `summary`。备用时段用 `period`，状态用 `status`，显式图片字段用 `thumbnail`。缺少匹配的标题列时回到普通卡片。记录引用与人员可作分组字段。
+
+根 `config.theme` 由有 `manage` 权限的人修改。画布同名属性按需覆盖，Block 的 `config.look` 只采用 `styles[name].for` 与其类型匹配的样式，最后叠加实例 `config.tokens`。支持十六进制六位颜色 `paper/ink/card/primary/accent/border`、字号 `size`、间距 `spacing`、圆角 `radius` 和阴影 `shadow`。标题和正文字族可在 `tokens.heading/body` 选 `serif/sans/mono`，或在 `fonts.heading/body` 填 `{"family":"Travel","url":"https://example.org/travel.woff2"}`。外部字体按需请求，不写入包。打印只用本地字体及后备字族。
+
+`variant` 选择 `palettes` 和 `art` 中的同名配置。`plain` 或 `images:false` 关闭插画。题图 `art.kyoto.hero`、路线插画 `route`、装饰 `map` 和 `camera` 采用 `{"entity_id":"asset-id"}`。每个图片资源上限 512 KiB。槽位设为 `null` 可单独关闭。素材随模板、克隆和自包含导出迁移。读者无权读取、缺失或解码失败时收起图位。普通流式 Block 显示创建者须开启 `creators:true`，便签与回复仍分别显示各自的作者。
+
+#### 从模板预览并导入主题
+
+用 `doc.read` 读取 `root`，取 `content.key_revs["p:config.theme"]`，缺省为 0。调用 `ext.add_from_template` 时传入工作区 ID 和实际版本。预览和写入均要求工作区的 `manage`、根的 `read/update` 和 `data` 的 `structure`。
+
+```json
+{
+  "workspace_id": "ws_example", "pkg_id": "team-trip.buckyos.bns.did",
+  "template_id": "team-trip", "parent_id": "data", "theme_only": true,
+  "expect_theme_rev": 0, "dry_run": true
+}
+```
+
+预览返回合并结果 `theme`、题图 `previews`、新增图片数 `count`、模板摘要 `digest` 和主题版本 `theme_rev`，不推进工作区版本。确认时将 `dry_run` 改为 `false`，按原预览填入 `expect_digest` 和 `expect_theme_rev`，可指定 `variant`。遇到 `REVISION_CONFLICT` 应重新预览。此操作只导入主题和缺少的插画，阅读排版需在对应画布单独设置。
+
 ### 场景模板：模板要的数据
 
 `workspace` 类的模板可以声明新建时必须给的数据（`manifest_version` 7 起），比如一次团队旅行的目的地和同行的人。数据的形状是一份 JSON Schema 2020-12 文档，用 URL 指定：官方的在 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`（`v0` 是草案，`v1` 起定稿、内容不再变），你自己的用自己域名下的 URL。业务 schema 在顶层写 `"x-buckyos:obj-type": "<类型名>"`（小写字母、数字和 `-`），新建时的数据按这个类型存成命名对象。

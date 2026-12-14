@@ -10,12 +10,14 @@ import { describeError } from '../../api/session'
 import type { CellPayload, EntityEnvelope } from '../../api/types'
 import { INK_VIEW } from '../../ink/model'
 import { useStore } from '../../state/hooks'
+import { useParamConfig } from '../controls/schedule/params'
 import { useAiwsText } from '../../useAiwsText'
 import { AssetBlobImage } from '../extensions/AssetBlobImage'
 import { linkAffordance, shapeOf, sourceLabel } from './affordances'
 import { useBudgetSlot, type MountBudget } from './budget'
 import { BlockMetaContext } from './editorToolbar'
 import type { CanvasMode, RenderContext } from './registry'
+import { blockStyle, ThemeContext } from '../canvas/theme'
 import { TripPanel } from '../trip/TripPanel'
 import { useBlockContext } from './useBlockContext'
 
@@ -105,11 +107,15 @@ function ResolvedBlock({ context: base, lod, registryVersion }: { context: Rende
   const { cell, mode, definition: def, dataState, depth } = base
   const { t } = useAiwsText()
   const store = useStore()
+  const theme = useContext(ThemeContext)
   const metaSink = useContext(BlockMetaContext)
   const wantsEditor = base.editorActive && Boolean(def.Editor)
   const budgetKind: keyof MountBudget | null = wantsEditor ? (def.cost.html ? 'html' : def.cost.editor ? 'editors' : null) : null
   const slot = useBudgetSlot(budgetKind)
-  const context = { ...base, editorActive: wantsEditor && slot }
+  const usesParams = ['html', 'declarative', 'table'].includes(base.payload.view.type)
+  const resolved = useParamConfig(cell.entity_id, usesParams ? base.payload.config : undefined)
+  const config = usesParams ? resolved : base.payload.config
+  const context = { ...base, payload: config === base.payload.config ? base.payload : { ...base.payload, config }, editorActive: wantsEditor && slot }
   // a hovered or selected Block tells the overlay its outline, resize rule and affordances (§4.2)
   const published = metaSink !== null && depth === 0 && (base.hovered || base.selected)
   useEffect(() => {
@@ -128,7 +134,7 @@ function ResolvedBlock({ context: base, lod, registryVersion }: { context: Rende
   else if (depth === 0 && (mode === 'view' || mode === 'show') && def.View && lod !== 'simplified') { Impl = def.View; role = 'view' }
   const budgetNote = wantsEditor && !slot ? t('aiworkspace.blocks.budgetNote') : null
   return (
-    <div className="aiws-block-body" data-testid={`aiws-block-${cell.entity_id}`} title={typeof base.payload.config?.tooltip === 'string' && role !== 'editor' ? base.payload.config.tooltip : undefined} data-role={role} data-renderer={def.type} data-mode={mode} data-data-state={dataState} data-chrome={def.chrome ?? 'clip'}>
+    <div className="aiws-block-body" style={blockStyle(theme, def.type, base.payload.config)} data-styled={!!(base.payload.config?.tokens || base.payload.config?.look) || undefined} data-testid={`aiws-block-${cell.entity_id}`} title={typeof base.payload.config?.tooltip === 'string' && role !== 'editor' ? base.payload.config.tooltip : undefined} data-role={role} data-renderer={def.type} data-mode={mode} data-data-state={dataState} data-chrome={def.chrome ?? 'clip'}>
       {budgetNote && <div className="aiws-warning" data-testid="aiws-block-budget">{budgetNote}</div>}
       <BlockBoundary resetKey={`${cell.entity_id}:${role}:${cell.content_rev}:${registryVersion}`} fallback={(error, reset) => (
         <div className="aiws-block-fallback" data-testid={`aiws-block-fallback-${cell.entity_id}`} data-reason="renderer_error">

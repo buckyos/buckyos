@@ -1,0 +1,437 @@
+use crate::access::Access;
+use crate::filter::{self, QuerySpec};
+use crate::id::is_valid_id;
+use crate::model::{EntityRow, JsonMap, ReadCtx, TYPE_CELL, TYPE_TABLE};
+use crate::sqlview::ViewDef;
+use crate::value::{self, FieldDef, FieldType, ReferencePurpose};
+use crate::{read, reldate, types, Code, WsError, WsResult};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub struct Applied {
+    pub values: JsonMap,
+    pub surface: Option<String>,
+}
+
+fn broken(id: &str, code: &str) -> WsError {
+    WsError::sub(Code::InvalidOperation, "VIEW_BROKEN", format!("parameter {id}: {code}")).with_data(json!({"code":code,"param":id}))
+}
+
+fn valid(ty: &str, v: &Value) -> bool {
+    match ty {
+        "number" => v.is_number(),
+        "text" => v.is_string(),
+        "date" => v
+            .as_str()
+            .is_some_and(|v| value::parse_date(v).is_some() || reldate::RelDate::parse(v).is_some()),
+        "select" => v.as_str().is_some_and(|s| !s.is_empty()),
+        "person" => v.as_str().is_some_and(value::is_principal_id),
+        "record" => v.as_str().is_some_and(is_valid_id),
+        _ => false,
+    }
+}
+
+fn check_value(id: &str, def: &Value, v: &Value) -> WsResult<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    if !valid(def["type"].as_str().unwrap_or(""), v) {
+        return Err(broken(id, "PARAM_TYPE"));
+    }
+    if def["options"]
+        .as_array()
+        .is_some_and(|list| !list.iter().any(|item| item.get("value").unwrap_or(item) == v))
+    {
+        return Err(broken(id, "PARAM_OPTION"));
+    }
+    Ok(())
+}
+
+pub fn definitions(params: &Value) -> WsResult<BTreeMap<&str, &Value>> {
+    let mut defs = BTreeMap::new();
+    let Some(raw) = params.get("definitions") else { return Ok(defs) };
+    let list = raw
+        .as_array()
+        .filter(|a| a.len() <= 8)
+        .ok_or_else(|| WsError::invalid_op("params.definitions must hold at most 8 items"))?;
+    for def in list {
+        let id = def["id"]
+            .as_str()
+            .filter(|id| is_valid_id(id))
+            .ok_or_else(|| WsError::invalid_op("params.definitions[].id required"))?;
+        let ty = def["type"].as_str().unwrap_or("");
+        if defs.insert(id, def).is_some()
+            || !matches!(ty, "number" | "text" | "date" | "select" | "record" | "person")
+            || def.get("title").is_some_and(|t| !t.is_string())
+            || params.get(id).is_some()
+        {
+            return Err(broken(id, "PARAM_DECLARATION"));
+        }
+        if let Some(from) = def.get("from") {
+            if !from["entity_id"].as_str().or(from["table"].as_str()).is_some_and(is_valid_id)
+                || !from["field"].as_str().is_some_and(is_valid_id)
+                || def.get("options").is_some()
+            {
+                return Err(broken(id, "PARAM_SOURCE"));
+            }
+        }
+        if let Some(options) = def.get("options") {
+            let mut seen = BTreeSet::new();
+            for item in options.as_array().ok_or_else(|| broken(id, "PARAM_OPTION"))? {
+                let v = item.get("value").unwrap_or(item);
+                if !valid(ty, v) || item.get("label").is_some_and(|l| !l.is_string()) || !seen.insert(v.to_string()) {
+                    return Err(broken(id, "PARAM_OPTION"));
+                }
+            }
+        }
+        for v in def.get("default").into_iter().chain(params["defaults"].get(id)) {
+            if ty != "person" || v != &json!({"$viewer":true}) {
+                check_value(id, def, v)?;
+            }
+        }
+    }
+    if let Some(defaults) = params.get("defaults") {
+        for id in defaults
+            .as_object()
+            .ok_or_else(|| WsError::invalid_op("params.defaults must be an object"))?
+            .keys()
+        {
+            if !defs.contains_key(id.as_str()) {
+                return Err(broken(id, "PARAM_UNKNOWN"));
+            }
+        }
+    }
+    Ok(defs)
+}
+
+pub fn dynamic(f: &Value) -> bool {
+    f["value"].get("$param").is_some()
+        || f["value"].get("$viewer").is_some()
+        || f.get("arg").is_some_and(dynamic)
+        || f["args"].as_array().is_some_and(|a| a.iter().any(dynamic))
+}
+
+pub fn configurable(e: &EntityRow) -> bool {
+    e.payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| types::is_data_control(k) || k == types::COMPOSITE)
+        || e.payload
+            .get("view")
+            .and_then(|v| v["type"].as_str())
+            .is_some_and(|k| matches!(k, "html" | "declarative" | "table"))
+}
+
+pub fn requires_format(e: &EntityRow) -> bool {
+    if e.payload.get("kind").and_then(Value::as_str) == Some("params") {
+        return true;
+    }
+    fn expression(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => (o.len() == 1 && o.contains_key("$param")) || o.iter().any(|(k, v)| k != "presets" && expression(v)),
+            Value::Array(a) => a.iter().any(expression),
+            _ => false,
+        }
+    }
+    if e.payload.get("filter").is_some_and(|f| dynamic(f) || filter::uses_creator(f))
+        || e.payload
+            .get("config")
+            .is_some_and(|c| c["params"].get("definitions").is_some() || (configurable(e) && expression(c)))
+        || e.payload.get("inputs").and_then(Value::as_array).is_some_and(|a| {
+            a.iter().any(|i| {
+                let s = &i["selector"];
+                s["kind"] == "table_query" && s.get("filter").is_some_and(dynamic)
+                    || matches!(s["kind"].as_str(), Some("table_view" | "table_query")) && s.get("params").is_some()
+            })
+        })
+    {
+        return true;
+    }
+    if !e
+        .payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| types::is_data_control(k) || k == types::COMPOSITE)
+    {
+        return false;
+    }
+    e.payload.get("bindings").and_then(Value::as_object).is_some_and(|b| {
+        b.values().any(|entry| {
+            entry
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(entry))
+                .iter()
+                .any(|i| matches!(i["selector"]["kind"].as_str(), Some("table_view" | "table_query")))
+        })
+    })
+}
+
+pub fn validate_config(ctx: &dyn ReadCtx, at: &str, config: &Value) -> WsResult<()> {
+    fn references<'a>(v: &'a Value, found: &mut BTreeSet<&'a str>) -> WsResult<()> {
+        match v {
+            Value::Object(o) if o.len() == 1 && o.contains_key("$param") => {
+                found.insert(o["$param"].as_str().ok_or_else(|| broken("", "PARAM_EXPRESSION"))?);
+            }
+            Value::Object(o) => {
+                for (key, value) in o {
+                    if key != "presets" {
+                        references(value, found)?
+                    }
+                }
+            }
+            Value::Array(list) => {
+                for value in list {
+                    references(value, found)?
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut found = BTreeSet::new();
+    references(config, &mut found)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let surface = crate::plan::surface_of(ctx, at)?;
+    let declared = surface.as_ref().and_then(|s| s.payload.get("config")?.get("params")).unwrap_or(&Value::Null);
+    let defs = definitions(declared)?;
+    for id in found {
+        if !defs.contains_key(id) {
+            return Err(broken(id, "PARAM_UNKNOWN"));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_selector(ctx: &dyn ReadCtx, access: &Access, at: &str, source: &str, selector: &Value) -> WsResult<()> {
+    let view = selector["kind"] == "table_view";
+    if !view && selector["kind"] != "table_query" {
+        return Ok(());
+    }
+    let table = read::readable_entity(ctx, access, source)?;
+    if !table.alive() || table.type_id != TYPE_TABLE {
+        return Err(WsError::invalid_op("table selector requires a live table"));
+    }
+    if view {
+        let id = selector["cell_id"].as_str().ok_or_else(|| WsError::invalid_op("table_view.cell_id required"))?;
+        let cell = read::readable_entity(ctx, access, id)?;
+        if !cell.alive()
+            || cell.type_id != TYPE_CELL
+            || cell.payload.get("view").and_then(|v| v["type"].as_str()) != Some("table")
+            || cell.payload.get("source_ref").and_then(value::reference_entity_id) != Some(source)
+        {
+            return Err(WsError::invalid_op("cell_id is not a view of this table"));
+        }
+    }
+    if let Some(f) = selector.get("filter").filter(|v| !v.is_null()) {
+        let live = filter::live_fields(ctx, source)?.into_iter().map(|f| (f.field_id, f.def)).collect();
+        if dynamic(f) {
+            bind(
+                ctx,
+                access,
+                selector["cell_id"].as_str().unwrap_or(at),
+                &live,
+                &mut Some(f.clone()),
+                selector.get("params"),
+                true,
+            )?;
+        } else {
+            filter::compile(f, &live)?;
+        }
+    }
+    Ok(())
+}
+
+fn compatible(ty: &str, field: &FieldDef) -> bool {
+    ty == field.ty.as_str() || (ty == "record" && field.ref_purpose == Some(ReferencePurpose::Record)) || (ty == "select" && field.ty == FieldType::MultiSelect)
+}
+
+fn substitute(f: &mut Value, apply: &mut impl FnMut(&str, &Value) -> WsResult<Value>) -> WsResult<bool> {
+    match f["op"].as_str() {
+        Some("and" | "or") => {
+            let Some(args) = f.get_mut("args").and_then(Value::as_array_mut).filter(|a| !a.is_empty()) else {
+                return Ok(true);
+            };
+            let mut kept = Vec::new();
+            for mut a in std::mem::take(args) {
+                if substitute(&mut a, apply)? {
+                    kept.push(a)
+                }
+            }
+            *args = kept;
+            Ok(!args.is_empty())
+        }
+        Some("not") => substitute(&mut f["arg"], apply),
+        Some("cmp") if dynamic(f) => {
+            let value = apply(f["field_id"].as_str().unwrap_or(""), &f["value"])?;
+            if value.is_null() {
+                return Ok(false);
+            }
+            f["value"] = if matches!(f["operator"].as_str(), Some("in" | "has_any" | "has_all")) {
+                json!([value])
+            } else {
+                value
+            };
+            Ok(true)
+        }
+        _ => Ok(true),
+    }
+}
+
+pub fn bind(
+    ctx: &dyn ReadCtx,
+    access: &Access,
+    at: &str,
+    live: &BTreeMap<String, FieldDef>,
+    filter: &mut Option<Value>,
+    overrides: Option<&Value>,
+    checking: bool,
+) -> WsResult<Applied> {
+    let mut applied = Applied::default();
+    let explicit = overrides
+        .map(|v| v.as_object().ok_or_else(|| WsError::invalid_op("params must be an object")))
+        .transpose()?;
+    if !filter.as_ref().is_some_and(dynamic) && explicit.is_none_or(|p| p.is_empty()) {
+        return Ok(applied);
+    }
+    let surface = crate::plan::surface_of(ctx, at)?;
+    let config = match surface.as_ref() {
+        Some(s) if s.alive() && access.can_read(ctx, s)? => s.payload.get("config").and_then(|c| c.get("params")).unwrap_or(&Value::Null),
+        _ => &Value::Null,
+    };
+    let defs = definitions(config)?;
+    for (id, value) in explicit.into_iter().flatten() {
+        let def = defs.get(id.as_str()).ok_or_else(|| broken(id, "PARAM_UNKNOWN"))?;
+        check_value(id, def, value)?;
+    }
+    let Some(f) = filter.as_mut() else { return Ok(applied) };
+    let mut sample = f.clone();
+    substitute(&mut sample, &mut |field, expr| {
+        let system = filter::system_field(field);
+        let def = live.get(field).or(system.as_ref()).ok_or_else(|| broken(field, "FIELD_DELETED"))?;
+        if expr == &json!({"$viewer":true}) {
+            if def.ty != FieldType::Person {
+                return Err(broken(field, "PARAM_TYPE"));
+            }
+            return Ok(json!("viewer"));
+        }
+        let id = expr["$param"]
+            .as_str()
+            .filter(|_| expr.as_object().is_some_and(|o| o.len() == 1))
+            .ok_or_else(|| broken(field, "PARAM_EXPRESSION"))?;
+        let d = defs.get(id).ok_or_else(|| broken(id, "PARAM_UNKNOWN"))?;
+        let ty = d["type"].as_str().unwrap_or("");
+        if !compatible(ty, def) {
+            return Err(broken(id, "PARAM_TYPE"));
+        }
+        if let Some(from) = d.get("from") {
+            let source_id = from["entity_id"].as_str().or(from["table"].as_str()).unwrap();
+            let table = read::readable_entity(ctx, access, source_id)?;
+            let field = ctx.field(source_id, from["field"].as_str().unwrap())?.filter(|f| f.alive());
+            if !table.alive() || table.type_id != TYPE_TABLE || !field.is_some_and(|f| compatible(ty, &f.def)) {
+                return Err(broken(id, "PARAM_SOURCE"));
+            }
+        }
+        Ok(match ty {
+            "number" => json!(0),
+            "date" => json!("D0"),
+            "select" => json!(def.options.as_ref().and_then(|o| o.first()).map(|o| o.option_id.as_str()).unwrap_or("")),
+            _ => json!("value"),
+        })
+    })?;
+    filter::compile(&sample, live)?;
+    if checking {
+        return Ok(applied);
+    }
+    if !substitute(f, &mut |_, expr| {
+        let (id, value) = if let Some(id) = expr["$param"].as_str() {
+            let def = defs[id];
+            applied.surface = surface.as_ref().map(|s| s.entity_id.clone());
+            let v = explicit
+                .and_then(|o| o.get(id))
+                .or_else(|| config["defaults"].get(id))
+                .or_else(|| def.get("default"))
+                .unwrap_or(&Value::Null);
+            let chosen = if v == &json!({"$viewer":true}) { json!(access.principal) } else { v.clone() };
+            check_value(id, def, &chosen)?;
+            (id, chosen)
+        } else {
+            ("$viewer", json!(access.principal))
+        };
+        applied.values.insert(id.into(), value.clone());
+        Ok(value)
+    })? {
+        *filter = None
+    }
+    Ok(applied)
+}
+
+pub fn resolve(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, at: &str, view: &mut ViewDef, params: Option<&Value>) -> WsResult<Applied> {
+    if params.is_none() && !view.filter.as_ref().is_some_and(dynamic) {
+        return Ok(Applied::default());
+    }
+    let live = filter::live_fields(ctx, &table.entity_id)?.into_iter().map(|f| (f.field_id, f.def)).collect();
+    bind(ctx, access, at, &live, &mut view.filter, params, false)
+}
+
+pub fn read_table(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, s: &Value, zones: &dyn reldate::Zones) -> WsResult<Value> {
+    if types::is_url_table(table) {
+        return Err(WsError::new(Code::DependencyUnavailable, "a URL table needs a source query"));
+    }
+    let (at, mut view) = if s["kind"] == "table_view" {
+        let id = s["cell_id"].as_str().ok_or_else(|| WsError::invalid_op("table_view.cell_id required"))?;
+        let c = read::readable_entity(ctx, access, id)?;
+        if !c.alive()
+            || c.type_id != TYPE_CELL
+            || c.payload.get("view").and_then(|v| v["type"].as_str()) != Some("table")
+            || c.payload.get("source_ref").and_then(value::reference_entity_id) != Some(&table.entity_id)
+        {
+            return Err(WsError::invalid_op("cell_id is not a view of this table"));
+        }
+        (id, ViewDef::of_cell(&c))
+    } else {
+        (s["surface_id"].as_str().unwrap_or(""), ViewDef::default())
+    };
+    if let Some(extra) = s.get("filter").filter(|v| !v.is_null()) {
+        view.filter = Some(match view.filter {
+            Some(f) => json!({"op":"and","args":[f,extra]}),
+            None => extra.clone(),
+        });
+    }
+    let applied = resolve(ctx, access, table, at, &mut view, s.get("params"))?;
+    let limit = s
+        .get("limit")
+        .map_or(Some(100), Value::as_u64)
+        .filter(|n| (1..=1000).contains(n))
+        .ok_or_else(|| WsError::invalid_op("limit must be 1..1000"))?;
+    let mut spec = QuerySpec {
+        filter: view.filter,
+        fields: s
+            .get("fields")
+            .map(|v| serde_json::from_value(v.clone()).map_err(|_| WsError::invalid_op("fields must be strings")))
+            .transpose()?
+            .or(view.fields),
+        sorts: s
+            .get("sorts")
+            .map(|v| v.as_array().cloned().ok_or_else(|| WsError::invalid_op("sorts must be an array")))
+            .transpose()?
+            .unwrap_or(view.sorts),
+        group: s["group"].as_str().map(str::to_string).or(view.group),
+        tree: s["tree"].as_bool().unwrap_or(view.as_tree),
+        row_order: view.row_order,
+        limit: limit as usize,
+        cursor: s["cursor"].as_str().map(str::to_string),
+        best_effort: s["consistency"] == "best_effort",
+        with_meta: true,
+        base: reldate::resolve_base(ctx, Some(access), table)?,
+        ..Default::default()
+    };
+    filter::group_params(s, &mut spec)?;
+    let mut page = filter::run_query_in(ctx, table, &spec, zones)?;
+    page["params"] = Value::Object(applied.values);
+    page["source_id"] = json!(table.entity_id);
+    Ok(page)
+}

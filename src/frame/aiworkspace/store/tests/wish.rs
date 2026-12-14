@@ -968,3 +968,32 @@ fn a_run_reads_the_fields_its_view_filters_on() {
     ok(&mut ws, &alice(), json!([{ "op": "table.set_values", "source_id": "orders", "values": [{ "record_id": "o0", "field_id": "region", "value": "east", "expect": { "rev": rev } }] }]));
     assert_eq!(ws.freshness(&alice(), &["wish-q3".into()]).unwrap()["items"][0]["status"], "stale");
 }
+
+#[test]
+fn table_view_input_keeps_shared_surface_parameters_in_evidence() {
+    let env = env();
+    let id = env.svc.create_workspace(&alice(), "参数视图", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    setup(&mut ws);
+    ok(&mut ws, &alice(), json!([
+        { "op":"entity.set_props","entity_id":"sf","key":"config","props":{"params":{
+            "definitions":[{"id":"region","type":"select","default":"east"}],"defaults":{"region":"south"}
+        }}},
+        { "op":"entity.create","entity_id":"sales-by-region","type_id":"buckyos.cell","parent_id":"sf","order_key":"h",
+          "placement":{"x":0,"y":0,"w":320,"h":300},"payload":{"source_ref":{"entity_id":"orders"},"view":{"type":"table"},
+            "filter":{"op":"cmp","field_id":"region","operator":"eq","value":{"$param":"region"}}
+        }},
+        { "op":"entity.set_keys","entity_id":"wish-q3","keys":[
+            {"key":"inputs","value":[{"entity_id":"orders","name":"sales","selector":{"kind":"table_view","cell_id":"sales-by-region"}}],"expect":{"rev":0}}
+        ]}
+    ]));
+    let work = tempfile::tempdir().unwrap();
+    let st = stage(&ws, StageKind::Code, "by-region", work.path());
+    let rows = std::fs::read_to_string(work.path().join("by-region/context/entities/orders/rows.jsonl")).unwrap();
+    assert_eq!(rows.lines().count(), 8);
+    assert!(rows.lines().all(|line| line.contains("华南")));
+    let evidence = st.evidence().unwrap();
+    assert_eq!(evidence["input_params"]["sales"]["region"], "south");
+    assert!(evidence["read_set"].as_array().unwrap().iter().any(|i| i["entity_id"] == "sf" && i["selector"]["name"] == "params"));
+}

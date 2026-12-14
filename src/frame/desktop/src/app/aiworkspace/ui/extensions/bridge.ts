@@ -7,6 +7,7 @@
  * with the right `expect`s. A batch collects typed writes into one commit and one undo step. */
 
 import { ALL_AUTO } from '@controls/placement'
+import { readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
 import { unwrap } from '../../api/client'
 import { randomId } from '../../api/ids'
@@ -138,11 +139,20 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
   const allRows = async (b: Binding): Promise<QueryRow[]> => {
     const rows: QueryRow[] = []
     const view = b.selector?.kind === 'table_view' ? String((b.selector as { cell_id?: string }).cell_id ?? '') : null
+    if (view === '') throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
+    const selected = view !== null || b.selector?.kind === 'table_query'
+    const surface = selected ? surfaceOf(store, view || anchor.entity_id) : undefined
+    const overrides = selected ? await readOverrides(store, surface) : undefined
+    const choiceKey = surface ? 'surface:' + surface + '/params' : undefined
+    const choice = choiceKey ? store.userState.get(choiceKey) : undefined
     let cursor: string | undefined
     for (let page = 0; page < 60; page++) {
-      const params: QueryParams = view ? { view_id: view, limit: 1000 } : { source_id: b.entity_id, limit: 1000 }
+      const params: QueryParams = { source_id: b.entity_id, limit: 1000,
+        ...(view ? { view_id: view } : {}), ...(selected ? { surface_id: surface, params: { ...overrides, ...b.selector?.params }, filter: b.selector?.filter } : {}) }
       if (cursor) params.cursor = cursor
       const result: QueryPage = await store.session.query(params)
+      if (choiceKey && store.userState.get(choiceKey) !== choice) throw new Error(aiwsT('aiworkspace.map.incomplete'))
+      if (selected && result.source_id !== b.entity_id) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
       rows.push(...result.rows)
       cursor = result.next_cursor ?? undefined
       if (!cursor) break
@@ -569,12 +579,17 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     watch: (name, notify) => {
       const b = bindings[name]
       if (!b) return null
-      const key = `e:${b.entity_id}`
-      let last = store.versions.get(key)
-      return store.versions.subscribe(() => {
-        const now = store.versions.get(key)
+      const view = b.selector?.kind === 'table_view' ? b.selector.cell_id : undefined
+      const surface = view || b.selector?.kind === 'table_query' ? surfaceOf(store, view || target.cell.entity_id) : undefined
+      const keys = [b.entity_id, view, surface].filter(Boolean)
+      const rev = () => keys.map(id => store.versions.get('e:' + id)).join('/')
+      let last = rev()
+      const changed = store.versions.subscribe(() => {
+        const now = rev()
         if (now !== last) { last = now; notify() }
       })
+      const choice = surface ? store.userState.subscribeKey('surface:' + surface + '/params', notify) : undefined
+      return () => { changed(); choice?.() }
     },
   }
 }

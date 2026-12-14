@@ -1,4 +1,5 @@
 import { MapPin } from 'lucide-react'
+import { PlaceLink } from './recordRefs'
 import { ndn } from 'buckyos'
 import type { QueryRow } from '../../api/types'
 import type { AiwsUiText } from '../../useAiwsText'
@@ -18,9 +19,10 @@ export function styledItem(style: ItemStyle, row: QueryRow, columns: Column[], d
     const category = visible.get('category')?.options?.find(o => o.option_id === get('category','select'))?.label
     return <div className="aiws-foot" data-style={style.id}>
       <strong>{title}</strong><span>{[category, str('address')].filter(Boolean).join(' · ')}</span>
-      {typeof lat === 'number' && Math.abs(lat) <= 90 && typeof lon === 'number' && Math.abs(lon) <= 180 &&
-        <a onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} target="_blank" rel="noreferrer"
-          href={'https://www.openstreetmap.org/?mlat=' + lat + '&mlon=' + lon}><MapPin size={14} />{t('aiworkspace.foot.map')}</a>}
+      <PlaceLink text={t('aiworkspace.foot.map')} place={{
+        title, address: str('address'), lat: typeof lat === 'number' && Math.abs(lat) <= 90 ? lat : undefined,
+        lon: typeof lon === 'number' && Math.abs(lon) <= 180 ? lon : undefined,
+      }} />
     </div>
   }
   const place = str('place_name'), actor = str('actor'), kind = str('kind','select'), attr = str('attribution','select')

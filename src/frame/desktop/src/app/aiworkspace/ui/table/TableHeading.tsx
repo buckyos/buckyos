@@ -5,11 +5,18 @@ import { TablePop, anchorOf } from './TablePop'
 import type { GridStyle, ItemStyle } from './appearance'
 import type { TableLayout } from './model'
 
+const itemLabels: Record<ItemStyle['id'] | 'default' | 'auto', string> = {
+  default: 'aiworkspace.table.item.default', auto: 'aiworkspace.table.item.auto',
+  'footprint.passport': 'aiworkspace.table.item.footprint.passport',
+  'footprint.timeline': 'aiworkspace.table.item.footprint.timeline',
+  'place.compact': 'aiworkspace.table.item.place.compact',
+}
 const styleLabels = { grid: 'aiworkspace.table.style.grid', striped: 'aiworkspace.table.style.striped', lines: 'aiworkspace.table.style.lines' }
 
-export function TableHeading({ title, layout, setLayout, source, fields, records, reason, showHeader, style, setAppearance, defaultLayout, itemStyle, styles, children }: {
+export function TableHeading({ setupCards, title, layout, setLayout, source, fields, records, reason, showHeader, style, setAppearance, defaultLayout, itemStyle, styles, children }: {
   title: ReactNode; layout: TableLayout; setLayout: (layout: TableLayout) => void
   source: string; fields: number; records: number; reason?: string | null; showHeader: boolean; style: GridStyle
+  setupCards?: (anchor: ReturnType<typeof anchorOf>) => void
   defaultLayout?: string
   styles?: readonly ItemStyle[]
   itemStyle?: string
@@ -42,8 +49,9 @@ export function TableHeading({ title, layout, setLayout, source, fields, records
           <option value="">{t('aiworkspace.table.device')}</option>
           <option value="grid">{t('aiworkspace.table.gridLabel')}</option><option value="cards">{t('aiworkspace.table.layout.cards')}</option>
         </select></label>}
+        {setupCards && <button type="button" data-testid="aiws-setup-cards" onClick={() => { close(); setupCards(position) }}>{t('aiworkspace.table.card.fields')}</button>}
         {Boolean(styles?.length) && <label>{t('aiworkspace.table.itemStyle')} <select value={itemStyle} disabled={!setAppearance} onChange={e => setAppearance?.({ item_style: e.target.value })}>
-          {['default', 'auto', ...(styles ?? []).map(s => s.id)].map(id => <option value={id} key={id}>{t('aiworkspace.table.item.' + id)}</option>)}
+          {(['default', 'auto', ...(styles ?? []).map(s => s.id)] as const).map(id => <option value={id} key={id}>{t(itemLabels[id])}</option>)}
         </select></label>}
         <label><input type="checkbox" checked={showHeader} disabled={!setAppearance} onChange={(e) => setAppearance?.({ show_header: e.target.checked })} />{t('aiworkspace.table.showHeader')}</label>
         <label>{t('aiworkspace.table.style')} <select value={style} disabled={!setAppearance} onChange={(e) => setAppearance?.({ grid_style: e.target.value as GridStyle })}>

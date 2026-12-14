@@ -398,3 +398,40 @@ fn viewport_controls_are_excluded_from_print_rows() {
     assert!(!entities.contains("toolbar"));
     assert!(!outline_ids(&replica(&printed)).contains("toolbar"));
 }
+
+#[test]
+fn print_uses_only_exportable_pictures_of_the_selected_theme() {
+    let env = env();
+    let id = courseware(&env);
+    let handle = env.svc.workspace(&id).unwrap();
+    let mut ws = handle.lock().unwrap();
+    document(&mut ws);
+    let a = ws.stage_asset(&alice(), &png("summer")).unwrap()["object_id"].clone();
+    let b = ws.stage_asset(&alice(), &png("winter")).unwrap()["object_id"].clone();
+    ok(&mut ws, &alice(), json!([
+        {"op":"entity.create","entity_id":"summer","type_id":"buckyos.asset-ref","parent_id":"data","order_key":"w","payload":{"object_id":a}},
+        {"op":"entity.create","entity_id":"winter","type_id":"buckyos.asset-ref","parent_id":"data","order_key":"x","payload":{"object_id":b}},
+        {"op":"entity.set_props","entity_id":"root","key":"config","props":{"theme":{"variant":"summer","art":{
+            "summer":{"hero":{"entity_id":"summer"}}, "winter":{"hero":{"entity_id":"winter"}}
+        }}}}
+    ]));
+    let req = request("flow1", None);
+    let c = ws.print_contents(&alice(), &req).unwrap();
+    assert!(c.package["assets"][a.as_str().unwrap()].is_string());
+    assert!(c.package["assets"][b.as_str().unwrap()].is_null());
+    ok(&mut ws, &alice(), json!([{"op":"entity.set_props","entity_id":"flow1","key":"config","props":{"theme":{"images":false}}}]));
+    let c = ws.print_contents(&alice(), &req).unwrap();
+    assert!(c.package["assets"][a.as_str().unwrap()].is_null());
+    ok(&mut ws, &alice(), json!([{"op":"entity.set_props","entity_id":"flow1","key":"config","props":{"theme":{"variant":"winter"}}}]));
+    let c = ws.print_contents(&alice(), &req).unwrap();
+    assert!(c.package["assets"][a.as_str().unwrap()].is_null());
+    assert!(c.package["assets"][b.as_str().unwrap()].is_string());
+    ws.grant(&alice(), "bob", None, &caps(&["read","export"])).unwrap();
+    for denied in ["export", "read"] {
+        ws.acl_set(&alice(), &json!([{"subject":"bob","resource":"winter","deny":[denied]}])).unwrap();
+        let c = ws.print_contents(&bob(), &req).unwrap();
+        assert!(c.package["job"]["theme"]["art"]["winter"]["hero"].is_null());
+        assert!(!c.package.to_string().contains(b.as_str().unwrap()));
+        assert!(!ids(&c, "entities", "entity_id").contains("winter"));
+    }
+}

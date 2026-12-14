@@ -382,19 +382,28 @@ fn materialize_stripped(
     let mut included: BTreeSet<String> = BTreeSet::new();
     let (mut lines, mut objects, mut unresolved, mut excluded) = (Vec::new(), BTreeMap::new(), Vec::new(), 0);
     let mut newest = false;
-    for (e, edge) in shared_entities(ctx)? {
+    let mut parameters = false;
+    let entities = shared_entities(ctx)?;
+    for (e, edge) in &entities {
         let parent_ok = edge.as_ref().map_or(true, |x| included.contains(&x.parent_id));
-        if !parent_ok || !visible(&e)? {
+        if !parent_ok || !visible(e)? {
             excluded += 1;
             continue;
         }
         included.insert(e.entity_id.clone());
+    }
+    for (e, edge) in entities.into_iter().filter(|(e, _)| included.contains(&e.entity_id)) {
+        parameters |= crate::params::requires_format(&e);
         newest = newest || uses_format_1_2(ctx, &e)? || edge.as_ref().and_then(|x| x.placement.as_ref())
             .and_then(|p| p.get("viewport")).is_some_and(|v| {
                 ["device", "phone", "fill"].iter().any(|k| v.get(*k).is_some())
                     || matches!(e.payload.get("view").and_then(|x| x["type"].as_str()), Some("table" | "directory" | "richtext"))
             });
         let mut stripped = strip(&e);
+        if redact_context && crate::theme::theme(&e).is_some_and(|t| crate::theme::art_ids(t).any(|target| !included.contains(target))) {
+            let row = stripped.get_or_insert_with(|| e.clone());
+            crate::theme::retain_art(&mut row.payload["config"]["theme"], |target| included.contains(target));
+        }
         if redact_context && e.type_id == TYPE_ANNOTATION && e.payload.contains_key("context")
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {
             stripped.get_or_insert_with(|| e.clone()).payload.remove("context");
@@ -451,7 +460,9 @@ fn materialize_stripped(
     unresolved.sort_by_key(|v| v.to_string());
     unresolved.dedup();
     // the lowest format that reads this content: what it uses decides, not the release that wrote it
-    let format_version = if newest {
+    let format_version = if parameters {
+        FORMAT_PARAMS
+    } else if newest {
         FORMAT_VERSION
     } else if lines.iter().any(|e| e["placement"].get("viewport").is_some()) {
         FORMAT_VIEWPORT

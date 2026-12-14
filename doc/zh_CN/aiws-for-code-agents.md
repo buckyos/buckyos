@@ -108,6 +108,12 @@ done.onclick = () => aiws.record('task').set({ status: 'done' })     // 写入�
 
 构建是事务性的：`buckyos aiws build <目录>` 成功就是一次 Commit，画布上所有实例立即使用新实现；失败什么都不提交，并给出带文件、行号的诊断。如果新接口会破坏现有实例（例如把必填绑定改了名），构建失败并列出受影响的实例。Agent 拿到的是一个明确的错误，而不是上线后才发现的故障。
 
+### 为活动议程配置个人筛选
+
+在画布的 `config.params` 中声明 `{"definitions":[{"id":"session","type":"number","options":[1,2],"default":1}]}`。表格视图的条件 `{"op":"cmp","field_id":"session","operator":"eq","value":{"$param":"session"}}` 在查询和分页前生效。用 `doc.read` 的 `table_view` 选择器传 `params:{"session":2}` 即可读第二场。`table_query` 还要带所属 `surface_id`。链接的 `p.session=2` 只覆盖当前窗口。选择全部时显式传 `null`，错误类型和已删除的声明需要修复，不能忽略出错条件。本人条件用 `{"$viewer":true}`，读者身份取自实际会话。
+
+SQL 的 `_created_by` 和 `_created_at` 表示记录创建者和创建时间。导入与克隆使用新工作区的插入记录。不要拿创建者代替负责人或出行人员。给模板增加阅读区域及主题的写法见[扩展指南](../../sdk/zh_CN/app-aiws-extension.md#阅读排版卡片和主题)。
+
 ## 逻辑：需求变成可以复跑的宏
 
 “每周按人汇总工时并写一段总结”在传统应用里是一个后端任务、一个定时器、一段调模型的代码。在 AiWorkspace 里，它是一个许愿格：

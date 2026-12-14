@@ -7,6 +7,8 @@
 //
 //   deno run -A make.ts [--bin <aiworkspace>]    the binary: --bin, $AIWS_BIN, else src/target/debug/aiworkspace
 //
+import { tripArt } from "./art.ts";
+
 const HERE = new URL("./", import.meta.url);
 const at = (path: string) => new URL(path, HERE);
 
@@ -116,7 +118,7 @@ const PERIODS = ["morning", "noon", "afternoon", "evening", "night"];
 const PLAN = [
   TITLE, { field_id: "date", name: "Day", type: "date", nullable: true },
   { ...select("period", PERIODS), options: opt(PERIODS).map((o, i) => ({ ...o, label: ["上午", "中午", "下午", "傍晚", "夜间"][i] + " · " + o.label })) }, ...cols("time"), amount("duration_min"),
-  relation("place", "Place", "places"), ...cols("location_text", "route"),
+  relation("place", "Place", "places"), ...cols("location_text", "group", "route"),
   { ...select("audience", ["all", "members", "pending"]), default: "all" }, people("members"), ...cols("member_names"),
   relation("choice", "Alternatives", "choices"), amount("order"),
   select("kind", ["visit", "meal", "lodging", "transport", "meeting", "other"]),
@@ -138,12 +140,17 @@ const PAGES = [
   { id: PREP, title: "筹备 · Prepare" }, { id: OVERVIEW, title: "行程 Overview" },
   { id: ORDERS, title: "预订 · Bookings" }, { id: NOTES, title: "Notes" }, { id: PHOTOS, title: "照片 · Photos" },
 ];
+const navigation = [
+  { ...ref(OVERVIEW), icon: "itinerary" }, { ...ref(OVERVIEW), icon: "route", target: ref("places-map") },
+  { ...ref(ORDERS), icon: "bookings" }, { ...ref(NOTES), icon: "notes" }, { ...ref(PHOTOS), icon: "photos" },
+];
 const schedule = {
+  group: { field: "group", common: "共同" }, fields: { route: "route" },
   summary: { ...ref("trip"), record_id: "summary" }, stops: ref("plan"), choices: ref("choices"), places: ref("places"),
   map: ref("places-map"), table: ref("overview-table"), album: ref("photos"), photos: ref("photos-d"), footprints: ref("footprints"),
 };
 const trip = {
-  ...schedule, overview: ref(OVERVIEW), notes: ref(NOTES), orders: ref("bookings-1"), photos: ref("photos-d"),
+  ...schedule, group_field: "group", common_group: "共同", overview: ref(OVERVIEW), notes: ref(NOTES), orders: ref("bookings-1"), photos: ref("photos-d"),
   stamps: ref("stamps-d"), footprints: ref("footprints"), todos: ref("todos"), events: ref("itinerary-events"),
   bookings: ref("bookings"), coverage: ref("booking-links"), expenses: ref("expenses"), album: ref("photos"), roster: ref("roster"),
   finish: { ...ref("todos"), record_id: "memory" }, day_prefix: "trip-day-", memory: ref("page-memory"),
@@ -195,18 +202,37 @@ const tasks = [
 const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("places") };
 const album = { layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
-function operations(): Op[] {
+function reading(id: string) {
+  const split = (a: string, b: string) => ({ layout: "split", items: [ref(a), ref(b)] });
+  const nav = navigation;
+  switch (id) {
+    case OVERVIEW:
+      return { nav, header: { summary: schedule.summary, roster: trip.roster },
+        regions: [{ items: [ref("trip-bar")] }, split("overview-table", "places-map")] };
+    case ORDERS:
+      return { nav, regions: [split("coverage", "bookings-1"), split("bookings-todos", "expenses-1")] };
+    case PHOTOS:
+      return { nav, header: { title: "照片 · Photos" }, regions: [split("photos", "footprints-passport"), split("all-photos", "footprints-timeline")] };
+    default: return { nav };
+  }
+}
+function operations(theme: Op, assets: Op[]): Op[] {
   const pages: Op[] = PAGES.flatMap((p, i) => [
     { op: "entity.create", entity_id: content(p.id), type_id: "buckyos.container", parent_id: "canvas-content", order_key: String.fromCharCode(98 + i),
       payload: { kind: "folder", title: p.title, system: "surface_content", surface_id: p.id } },
     { op: "entity.create", entity_id: p.id, type_id: "buckyos.container", parent_id: "surfaces", order_key: String.fromCharCode(98 + i),
       payload: { kind: "surface", layout: { mode: p.id === NOTES ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
-        config: { trip, interactive: true, ...(p.id === OVERVIEW ? { params: { day: "all", member: "", route: "", tag: "", schedule }, toolbar } : {}) } } },
+        config: { trip, interactive: true, reading: reading(p.id),
+          ...(p.id === NOTES ? { theme: { creators: true } } : {}),
+          ...(p.id === OVERVIEW ? { params: { day: "all", member: "", group: "", route: "", tag: "", schedule }, toolbar } : {}) } } },
   ]);
   return [
+    { op: "entity.create", entity_id: "trip-art", type_id: "buckyos.container", parent_id: "data", order_key: "t",
+      name: "Travel illustrations", payload: { kind: "folder", title: "Travel illustrations" } },
+    ...assets,
     ...pages,
     { op: "entity.set_props", entity_id: "root", key: "config", props: { record_selection: { members: ref("plan"), groups: ref("choices"), group_field: "choice", selected_field: "selected" }, default_surface: OVERVIEW, tags: ["旅游"],
-      theme: { note_look: "sand", styles: { sand: { for: "note", title: "旅途 · Travel", background: "#fff6d8", color: "#3a3000" } } } } },
+      theme: { ...theme, note_look: "sand", styles: { sand: { for: "note", title: "旅途 · Travel", background: "#fff6d8", color: "#3a3000" } } } } },
     table("trip", PREP, "b", "Trip summary", [...TRIP, ...cols("timezone")]),
     { op: "table.insert_records", source_id: "trip", records: [{ record_id: "summary", values: {
       title: "Trip to {{data:/destination/name}}", destination: "{{data:/destination/name}}", start_date: "{{data:/dates/start_date}}", end_date: "{{data:/dates/end_date}}", timezone: TZ } }] },
@@ -245,17 +271,27 @@ function operations(): Op[] {
       places: [ref("places")], stops: ref("plan"), choices: ref("choices"), footprints: ref("footprints"),
     }),
     cell("overview-table", OVERVIEW, "c", "plan", "Plan", box(842, 0, 482, 650, "alternate"), {
-      bindings: { footprints: ref("footprints") }, config: { surface_params: true }, fields: Object.entries({ title: 130, date: 108, time: 72, period: 116, place: 128, route: 76, location_text: 142, note: 160 }).map(([field_id, width]) => ({ field_id, width })),
+      bindings: { footprints: ref("footprints"), photos: ref("photos-d"), places: ref("places") },
+      config: { surface_params: true, card: {
+        mode: "grouped", title: "title", date: "date", time: "time", period: "period", summary: "note", place: "place", location: "location_text",
+        group: schedule.group.field, common: schedule.group.common, action: "open",
+      } },
+      fields: Object.entries({ title: 130, date: 108, time: 72, period: 116, place: 128, group: 84, route: 76, location_text: 142, note: 160 }).map(([field_id, width]) => ({ field_id, width })),
     }),
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
       phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 290, h: 62 } } }, { trip_bar: true }),
     ...panel("coverage", ORDERS, "a", "预订缺口与费用", box(0, 0, 510, 760), { trip_panel: "orders" }),
-    cell("bookings-1", ORDERS, "b", "bookings", "订单 · 仅填办理进度", box(530, 0, 850, 370, "primary")),
+    cell("bookings-1", ORDERS, "b", "bookings", "订单 · 仅填办理进度", box(530, 0, 850, 370, "primary"), {
+      config: { card: { mode: "summary", title: "title", date: "date", time: "service_time", status: "status", action: "open" } },
+    }),
     cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
-    cell("expenses-1", ORDERS, "d", "expenses", "预算与实际", box(0, 780, 1380, 340)),
-    cell("tips-1", NOTES, "b", "tips", "团队偏好 · Tips"),
+    cell("expenses-1", ORDERS, "d", "expenses", "预算与实际", box(530, 780, 850, 460)),
+    control("bookings-todos", ORDERS, "e", "todo", "待办 · Tasks", box(0, 780, 510, 460), { items: ref("todos") }),
+    cell("tips-1", NOTES, "b", "tips", "团队偏好 · Tips", undefined, {
+      config: { layout: "cards", card: { mode: "summary", title: "who", status: "kind", summary: "text" } },
+    }),
     cell("photos", PHOTOS, "b", "photos-d", "精选照片", box(0, 0, 870, 620, "primary"), {
-      bindings: media, config: { ...album, wall: true, mode: "wall", wall_group: "place", target: 8, preset: "everyone",
+      bindings: media, config: { ...album, wall: true, mode: "wall", wall_group: "place", wall_groups: { mexico: "day", kyoto: "place" }, target: 3, preset: "everyone",
         presets: [{ id: "everyone", name: "Everyone" }, { id: "mine", name: "My uploads", filter: { op: "cmp", field_id: "added_by", operator: "eq", value: { $viewer: true } } }] },
     }, "directory"),
     cell("all-photos", PHOTOS, "c", "photos-d", "全部照片和视频", box(0, 640, 870, 460, "alternate"), { bindings: media, config: album }, "directory"),
@@ -280,19 +316,33 @@ async function rpc(base: string, method: string, params: Record<string, unknown>
   return body.result;
 }
 
-async function exportTemplate(base: string) {
+async function exportTemplate(base: string, nfs: string) {
   const ws = String((await rpc(base, "ws.create", { title: TEMPLATE.title })).workspace_id);
   const info = await rpc(base, "ws.get_info", { workspace_id: ws });
-  await rpc(base, "doc.commit", { protocol_version: "1.3", workspace_id: ws, epoch: info.epoch, idempotency_key: crypto.randomUUID(), message: `template ${TEMPLATE.id}`, operations: operations() });
+  const { images, art, palettes } = await tripArt();
+  const assets: Op[] = [];
+  const bucket_id = "user/aiworkspace/author/assets";
+  for (const [id, { bytes, width, height }] of images) {
+    const key = `upload/${id}.webp`;
+    const response = await fetch(`${nfs}/bucket/v1/${bucket_id}/${key}`, { method: "PUT", body: bytes.slice() });
+    if (!response.ok) throw new Error(`${id}: ${await response.text()}`);
+    const { obj_id } = await response.json();
+    const imported = await rpc(base, "asset.import_object", { workspace_id: ws, bucket_id, key });
+    if (!obj_id || imported.object_id !== obj_id || imported.media_type !== "image/webp" || imported.size !== bytes.length) throw new Error(`${id}: import failed`);
+    assets.push({ op: "entity.create", entity_id: id, type_id: "buckyos.asset-ref", name: id, parent_id: "trip-art",
+      order_key: String.fromCharCode(98 + assets.length), payload: { object_id: obj_id, file_name: id + ".webp", image: { width, height } } });
+  }
+  await rpc(base, "doc.commit", { protocol_version: "1.3", workspace_id: ws, epoch: info.epoch, idempotency_key: crypto.randomUUID(), message: `template ${TEMPLATE.id}`, operations: operations({ variant: "plain", art, palettes }, assets) });
   // the permission design: the companions group over the whole workspace, less on the photo directories
   await rpc(base, "acl.set_group", { workspace_id: ws, group_id: COMPANIONS, title: "Companions", description: "The people who go on the trip" });
   await rpc(base, "acl.set", { workspace_id: ws, changes: [
     { subject: `@${COMPANIONS}`, resource: "/", allow: EVERYWHERE },
     { subject: `@${COMPANIONS}`, resource: "photos-d", ...ON_PHOTOS },
     { subject: `@${COMPANIONS}`, resource: "footprints", allow: ["read", "append", "comment"], deny: ["update", "delete", "structure", "export"] },
+    { subject: `@${COMPANIONS}`, resource: "trip-art", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
     { subject: `@${COMPANIONS}`, resource: "stamps-d", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
   ] });
-  const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), template: { ...TEMPLATE, data: DATA } });
+  const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), data: ["trip-art"], template: { ...TEMPLATE, data: DATA } });
   const ids = r.controls as string[];
   const files = new Map<string, Uint8Array>();
   for (const f of r.files as { path: string; base64: string }[]) files.set(f.path, Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0)));
@@ -322,26 +372,57 @@ async function exportTemplate(base: string) {
   return { manifest, files };
 }
 
-async function main() {
-  const bin = flag("--bin") ?? Deno.env.get("AIWS_BIN") ?? at("../../../../target/debug/aiworkspace").pathname;
-  const tmp = await Deno.makeTempDir({ prefix: "team-trip-make-" });
+function port() {
   const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
   const port = (listener.addr as Deno.NetAddr).port;
   listener.close();
-  await Deno.writeTextFile(`${tmp}/tokens.json`, JSON.stringify({ tokens: { "tok-author": { principal: "author" } } }));
-  const server = new Deno.Command(bin, {
-    args: ["--data-dir", `${tmp}/data`, "--listen", `127.0.0.1:${port}`, "--auth-file", `${tmp}/tokens.json`, "--log-level", "warn"],
-    env: { AIWS_MEDIA_PORT: "off" },
-    stdout: "null",
-  }).spawn();
+  return port;
+}
+
+async function waitFor(url: string, bin: string) {
+  for (let i = 0; i < 300; i++) {
+    try {
+      const response = await fetch(url);
+      await response.body?.cancel();
+      if (response.ok || response.status === 404) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`${bin} did not start`);
+}
+
+async function main() {
+  const bin = flag("--bin") ?? Deno.env.get("AIWS_BIN") ?? at("../../../../target/debug/aiworkspace").pathname;
+  const nfsBin = flag("--nfs-bin") ?? Deno.env.get("NFS_BIN") ?? at("../../../../target/debug/nfs_server").pathname;
+  const tmp = await Deno.makeTempDir({ prefix: "team-trip-make-" });
+  const servers: Deno.ChildProcess[] = [];
   try {
-    const base = `http://127.0.0.1:${port}/kapi/aiworkspace`;
-    for (let i = 0; ; i++) {
-      if (await fetch(`${base}/healthz`).then((r) => r.ok, () => false)) break;
-      if (i > 300) throw new Error(`${bin} did not start`);
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    const { manifest, files } = await exportTemplate(base);
+    const nfsAddress = `127.0.0.1:${port()}`;
+    const nfs = `http://${nfsAddress}`;
+    const store = `${tmp}/named-store`;
+    const bucket = { kind: "data", data_policy: "app_data", scope: "user" };
+    await Deno.mkdir(`${tmp}/home`);
+    await Deno.writeTextFile(`${tmp}/tokens.json`, JSON.stringify({ tokens: { "tok-author": { principal: "author" } } }));
+    await Deno.writeTextFile(`${tmp}/named-store.json`, JSON.stringify({ stores: [{ path: store }] }));
+    await Deno.writeTextFile(`${tmp}/buckets.json`, JSON.stringify({ aiworkspace: { storage_quota_mib: 16384,
+      buckets: { assets: bucket, objects: bucket, library: bucket, exports: { ...bucket, data_policy: "temp", default_ttl_days: 7 } },
+    } }));
+    servers.push(new Deno.Command(nfsBin, {
+      args: ["--data-dir", `${tmp}/nfs`, "--export", `home=${tmp}/home`, "--named-store", store,
+        "--bucket-specs", `${tmp}/buckets.json`, "--listen", nfsAddress, "--log-level", "warn"],
+      stdout: "null",
+    }).spawn());
+    await waitFor(nfs + "/", nfsBin);
+    const address = `127.0.0.1:${port()}`;
+    const base = `http://${address}/kapi/aiworkspace`;
+    servers.push(new Deno.Command(bin, {
+      args: ["--data-dir", `${tmp}/data`, "--listen", address, "--auth-file", `${tmp}/tokens.json`,
+        "--nfs-server", nfs, "--named-store-config", `${tmp}/named-store.json`, "--log-level", "warn"],
+      env: { AIWS_MEDIA_PORT: "off" },
+      stdout: "null",
+    }).spawn());
+    await waitFor(`${base}/healthz`, bin);
+    const { manifest, files } = await exportTemplate(base, nfs);
     const [item] = manifest.workspace_templates;
     const manifestPath = at("aiws-manifest.json");
     const before = await Deno.readTextFile(manifestPath).then((s) => JSON.parse(s), () => null);
@@ -360,8 +441,10 @@ async function main() {
     }
     console.log(JSON.stringify({ version: app.version, template: { id: item.id, digest: item.digest } }));
   } finally {
-    server.kill("SIGKILL");
-    await server.status;
+    for (const server of servers.reverse()) {
+      try { server.kill("SIGKILL"); } catch {}
+      await server.status;
+    }
     await Deno.remove(tmp, { recursive: true }).catch(() => undefined);
   }
 }

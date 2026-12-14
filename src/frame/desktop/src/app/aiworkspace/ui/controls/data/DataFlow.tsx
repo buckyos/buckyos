@@ -6,11 +6,13 @@ import { num } from '@controls/placement'
 import type { CanvasMode } from '../../blocks/registry'
 import { usePointerType } from '../../blocks/useBlockContext'
 import { useEntity } from '../../../state/hooks'
+import { blockStyle, ThemeContext } from '../../canvas/theme'
 import { ShellContext } from '../../shell/shellContext'
 import { controlRegistry } from '../registry'
 
 export function DataFlow({ containerId, mode, height, host = 'flow' }: { containerId: string; mode: CanvasMode; height?: number; host?: 'flow' | 'page' }) {
   const container = useEntity(containerId)
+  const theme = useContext(ThemeContext)
   const def = controlRegistry.get(container?.kind)
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 640, h: height ?? num(container?.placement?.h) ?? 480 })
@@ -27,7 +29,7 @@ export function DataFlow({ containerId, mode, height, host = 'flow' }: { contain
   }, [height])
   const Body = def?.Body
   return (
-    <div ref={ref} className={`aiws-data-flow is-${host}`} style={height ? { height } : undefined} data-testid={`aiws-data-flow-${containerId}`}>
+    <div ref={ref} className={`aiws-data-flow is-${host}`} style={{ ...blockStyle(theme, container?.kind ?? '', container?.config), height }} data-testid={`aiws-data-flow-${containerId}`}>
       {Body && <Body containerId={containerId} mode={mode} active host={host} size={size} zoom={1} pointerType={pointerType} phone={phone} />}
     </div>
   )

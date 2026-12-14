@@ -41,6 +41,45 @@ if (shows?.view_sql) {
 }
 ```
 
+#### Portable theme pictures
+
+Put each picture in a shared `buckyos.asset-ref` in a dedicated data folder. A slot in `root.config.theme.art` or the Surface's `config.theme.art` holds a local reference, for example `{"summer":{"hero":{"entity_id":"art-summer-hero"}}}`. Set `variant` to `"summer"` to show that set, `"plain"` for no pictures. A null slot hides that picture on the page. Readers need access to the asset, and exports require its export permission. Include the folder ID in the top-level `data` of `ext.export_template`. Keep the scene wizard under `template.data`.
+
+For an existing workspace, preview a workspace template's pictures with `ext.add_from_template` using `workspace_id`, `pkg_id`, `template_id`, `theme_only: true`, `parent_id: "data"`, `dry_run: true` and `expect_theme_rev` from the root's `content.key_revs["p:config.theme"]` (default 0). After the manager confirms, send `dry_run: false`, the preview's `digest` as `expect_digest` and the chosen `variant`. On a conflict, refresh the root and preview again. The import fills missing slots and preserves local overrides. Use WebP, JPEG or PNG of at most 512 KiB for each picture. Hero previews are temporary data URLs. Never save them in the template.
+
+#### Quick forms and record authors
+
+A Surface can override the workspace toolbar in its `config.toolbar.zones.quick`. Set `items` in menu order. Include `{"action":"note"}` to keep a shortcut for a new note on the current canvas. This example uses ordinary table and directory IDs. It assumes a declared page parameter named `session`.
+
+```json
+{
+  "items": [
+    {
+      "action": "form",
+      "title": "Add observation",
+      "target": { "entity_id": "observations" },
+      "ask": ["title", "session", "at"],
+      "defaults": {
+        "author": { "$viewer": true },
+        "at": { "$now": true },
+        "session": { "$param": "session" },
+        "kind": "field"
+      },
+      "location": { "place": "place", "lat": "lat", "lon": "lon" },
+      "upload": { "entity_id": "photos", "field": "files" }
+    },
+    { "action": "note" }
+  ]
+}
+```
+
+- Only `action` and `target` are required. Use field IDs. Omit `ask` to show all editable fields. The form always asks for any missing required values. A `submitter` field is filled by the service. Use the separate footprint action to let someone confirm their own footprint.
+- Defaults can be typed values, the viewer's principal ID (`person` accepts either one ID or a list with `multiple`), the current instant (`datetime`) or local day (`date`), or a named page parameter captured when the user opens the form. Put a defaulted field in `ask` to let the user change it before submission.
+- Location is optional. Use a pair of number fields for coordinates, a `place` record reference to a table with `title`, `lat` and `lon`, or both. The device is queried only on a button press. A successful lookup sorts the choices by distance. Choosing a place fills its coordinates even if device access was denied. Omitting the coordinate fields keeps the device coordinates out of the row.
+- With `upload`, the user first chooses files for the directory. The form opens after the queue verifies all uploads. It stores a JSON array of `{entity_id, name, object_id?}` in the specified `json` field. The directory holds the originals. The user must have read and append rights to both targets. Check that the table audience can see the filenames. Cancelling the form leaves completed uploads in the directory. Without `upload`, the form opens directly.
+
+To query records by author, use ordinary SQL on a readable logical table, for example `SELECT _id, _created_at FROM "/data/Observations" WHERE _created_by = ? ORDER BY _created_at`. Bind a principal ID. `_created_by` uses the effective principal of the insert commit (`judged_as` if attributed, otherwise the writer). `_created_at` is its UTC acceptance timestamp, and `_created_seq` is its sequence number in this workspace. Later edits leave them unchanged. A new workspace created from a clone or import has its own insert commits. A field with the same name uses the `#field` suffix. Macro queries remain limited to their declared inputs.
+
 #### Data types and imports
 - Tables: `text`, `number`, `decimal` (scale), `currency` (ISO 4217 code, default scale 2), `date`, `datetime`, `boolean`, `select`, `multi_select`, `object_ref` and `json` (object ≤16 KiB, depth ≤8; emptiness filters). Write `{"amount":"12.50","currency":"CNY"}` or a bare default-currency amount. A `submitter:true` text field is service-filled, one record per principal (`SUBMITTER_EXISTS` gives `data.record_id`); append-only users edit/delete their own. `table field-add … --default <display value>` or `table.update_field` sets typed defaults on new records, except `submitter`, `unique`, `object_ref`. Use `null` to remove a default, `backfill` for existing rows. Omit optional and defaulted values in `table.insert_records`. Supply an explicit `null` for a required nullable field with no default. For image and canvas fields use `object_ref` with `ref_purpose: "image" | "canvas"` and the corresponding `target_types` list (`buckyos.asset-ref` or `buckyos.container`). Store the readable image asset or surface entity ID in the value. SQL `json_each(v."<picks>#raw")` expands a multi-select vote.
 - People and record links: a `person` field holds a principal id (the user id of an account, an Agent's or a guest's DID), with `multiple: true` a list (`table field-add <table> --name 负责人 --type person --multiple`); filter with `eq` (is one of them), `has_any`, `has_all`. A record link is `object_ref` with `ref_purpose: "record"` and `ref_table: <table id>` (`table field-add <table> --name 上级 --type object_ref --record-of <table|.>`, `.` for the table itself); write the bare record id, read it back as that id in SQL (`JOIN "<other>" t ON t._id = v."<field>"`). An option may carry `color` (`#rrggbb`, or `accent|green|amber|red|blue|purple|gray`) and `icon` (`circle|half|check|dash|star|flag|clock|pause|question`, or `{entity_id}` of an image) through `table.add_option` / `table.update_option`.

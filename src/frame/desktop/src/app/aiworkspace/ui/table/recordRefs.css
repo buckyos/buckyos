@@ -14,3 +14,8 @@
 }
 /* in a grid cell the list floats over the cells under it */
 .aiws-td .aiws-record-input { position: absolute; z-index: 6; left: 0; top: 0; padding: 6px; border: 1px solid var(--cp-border); border-radius: 8px; background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: 0 6px 20px rgb(0 0 0 / 0.14); }
+.aiws-place-link { color: var(--read-primary, var(--cp-accent)); display: inline-flex; align-items: center; flex-shrink: 0; max-width: 100%; }
+.aiws-place-link:has(svg) { padding: 4px; }
+.aiws-ref-create { display: grid; gap: 10px; max-height: min(440px, 65vh); overflow: auto; padding: 2px; }
+.aiws-ref-create .aiws-table-pop-actions { position: sticky; bottom: 0; padding: 5px; background: var(--cp-surface-opaque, var(--cp-surface)); }
+[data-testid=aiws-record-links] summary { padding-block: 6px; cursor: pointer; font-weight: 600; }

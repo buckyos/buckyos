@@ -39,7 +39,7 @@ export function ReferenceDisplay({ field, value, print }: { field: ValueDef; val
   const shell = useContext(ShellContext)
   const id = refId(value)
   const entity = useEntity(id)
-  if (field.ref_purpose === 'record') return <RecordRefDisplay field={field} value={value} />
+  if (field.ref_purpose === 'record') return <RecordRefDisplay field={field} value={value} variant={print ? 'name' : undefined} />
   if (!id) return null
   if (!entity || !readableTarget(entity, field)) return <span className="aiws-muted">{t('aiworkspace.table.ref.unavailable')}</span>
   if (field.ref_purpose === 'image') return <ImageValue key={id} entity={entity} />

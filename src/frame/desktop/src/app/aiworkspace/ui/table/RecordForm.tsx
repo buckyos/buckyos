@@ -6,9 +6,9 @@
  * new record's form collects the values and the host writes them in one Commit. */
 
 import { useRef, useState, type ReactNode } from 'react'
-import type { Json } from '../../api/types'
+import type { Json, OptionDef } from '../../api/types'
 import { EDIT_STATE_LABEL, type EditEntry } from '../../state/edits'
-import { useEdit, useStore } from '../../state/hooks'
+import { useEdit, useEntity, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { ReferenceDisplay, ReferenceInput } from './TableReference'
 import { ConflictBox } from './ConflictBox'
@@ -18,9 +18,18 @@ import { parseRelativeInput, peopleOf, recordRef, recordRefId } from 'buckyos'
 import { Faces, PeoplePicker, usePeople } from '../people'
 import { RelDateEditor } from '../RelDateEditor'
 import type { RelBase } from '../reldates'
-import { optionPillStyle } from '../statusLook'
+import { optionPillStyle, StatusIcon, statusScope, useOptionImages } from '../statusLook'
 import { RecordPicker, RecordRefDisplay } from './recordRefs'
 import { TablePop, usePop } from './TablePop'
+
+function OptionIcon({ option }: { option: OptionDef }) {
+  const imageId = option.icon && typeof option.icon === 'object' ? option.icon.entity_id : undefined
+  const image = useEntity(imageId ?? '')
+  const readable = image?.capabilities.includes('read') && !image.deleted && image.type_id === 'buckyos.asset-ref' && image.media_type?.startsWith('image/')
+  const images = useOptionImages(readable ? [option] : undefined)
+  if (imageId && (!readable || !images.has(imageId))) return null
+  return <StatusIcon scope={statusScope(option.option_id, option, undefined, images)} size={14} />
+}
 
 /** The value as a page shows it: option pills, or text. */
 export function CellDisplay({ def, value, shown }: { def: ValueDef; value: Json | undefined; shown: string }) {
@@ -33,7 +42,7 @@ export function CellDisplay({ def, value, shown }: { def: ValueDef; value: Json 
     const unknown = ids.filter((id) => !(def.options ?? []).some((option) => option.option_id === id))
     return (
       <span className="aiws-pills">
-        {known.map((option) => <span key={option.option_id} className="aiws-pill" data-tone={toneOf(option.option_id)} data-color={option.color} style={optionPillStyle(option)}>{option.label}</span>)}
+        {known.map((option) => <span key={option.option_id} className="aiws-pill" data-tone={toneOf(option.option_id)} data-color={option.color} style={optionPillStyle(option)}>{option.icon && <OptionIcon option={option} />}{option.label}</span>)}
         {unknown.map((id) => <span key={id} className="aiws-pill" data-tone="0">{t('aiworkspace.data.value.unknownOption', { id })}</span>)}
       </span>
     )
@@ -167,11 +176,12 @@ function RecordRefControl({ def, raw, ariaLabel, disabled, id, recordId, onPick 
     <>
       <button id={id} type="button" className="aiws-field-input aiws-field-pick" aria-label={ariaLabel} aria-haspopup="listbox" disabled={disabled || !table} data-testid="aiws-field-record"
         onClick={(event) => pops.open('record', event.currentTarget)}>
-        {current ? <RecordRefDisplay field={def} value={value} /> : <span className="aiws-muted">{t('aiworkspace.data.value.notSet')}</span>}
+        {current ? <RecordRefDisplay field={def} value={value} variant="name" /> : <span className="aiws-muted">{t('aiworkspace.data.value.notSet')}</span>}
       </button>
+      {current && <RecordRefDisplay field={def} value={value} variant="link" />}
       {pops.pop && (
         <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={ariaLabel} testId="aiws-field-record-pop">
-          <RecordPicker tableId={table} value={current} noneLabel={t('aiworkspace.data.value.notSet')} moving={recordId ? [recordId] : undefined}
+          <RecordPicker create tableId={table} value={current} noneLabel={t('aiworkspace.data.value.notSet')} moving={recordId ? [recordId] : undefined}
             onPick={(next) => { pops.close(); onPick(next ? JSON.stringify(recordRef(table, next)) : '') }} />
         </TablePop>
       )}
@@ -228,13 +238,15 @@ export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, di
     )
   }
   if (def.type === 'select') {
-    return (
-      <select id={id} className="aiws-field-input" aria-label={ariaLabel} value={typeof raw === 'string' ? raw : ''} disabled={disabled} autoFocus={autoFocus} onFocus={onFocus}
+    const active = def.options?.find(o => o.option_id === raw)
+    return <>
+      {active?.icon && <OptionIcon option={active} />}
+      <select style={optionPillStyle(active)} id={id} className="aiws-field-input" aria-label={ariaLabel} value={typeof raw === 'string' ? raw : ''} disabled={disabled} autoFocus={autoFocus} onFocus={onFocus}
         onChange={(event) => choose(event.target.value)}>
         <option value="">{t('aiworkspace.data.value.notSet')}</option>
         {(def.options ?? []).map((option) => <option key={option.option_id} value={option.option_id}>{option.label}</option>)}
       </select>
-    )
+    </>
   }
   if (def.type === 'multi_select') {
     const ids = Array.isArray(raw) ? raw : []
@@ -243,8 +255,8 @@ export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, di
         {(def.options ?? []).map((option, index) => {
           const on = ids.includes(option.option_id)
           return (
-            <button key={option.option_id} type="button" className="aiws-field-option" data-tone={toneOf(option.option_id)} aria-pressed={on} disabled={disabled} autoFocus={autoFocus && index === 0} onFocus={onFocus}
-              onClick={() => choose(on ? ids.filter((x) => x !== option.option_id) : [...ids, option.option_id])}>{option.label}</button>
+            <button key={option.option_id} type="button" className="aiws-field-option" style={on ? optionPillStyle(option) : undefined} data-tone={toneOf(option.option_id)} aria-pressed={on} disabled={disabled} autoFocus={autoFocus && index === 0} onFocus={onFocus}
+              onClick={() => choose(on ? ids.filter((x) => x !== option.option_id) : [...ids, option.option_id])}>{option.icon && <OptionIcon option={option} />}{option.label}</button>
           )
         })}
         {(def.options ?? []).length === 0 && <span className="aiws-muted">{t('aiworkspace.table.form.noOptions')}</span>}

@@ -258,3 +258,58 @@ fn a_url_table_is_definition_only() {
     let e = sql(&ws, &alice(), r#"SELECT count(*) FROM "/data/事件""#).unwrap_err();
     assert_eq!((e.code.as_str(), e.sub), ("INVALID_OPERATION", Some("NOT_MATERIALIZED")), "{e}");
 }
+
+#[test]
+fn record_creation_uses_the_insert_commit_and_only_exposes_readable_rows() {
+    let env = env();
+    let id = env.svc.create_workspace(&alice(), "Metadata", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    table(&mut ws);
+    ws.grant(&alice(), "bob", Some("orders"), &caps(&["read","append"])).unwrap();
+    env.advance(3000);
+    let insert = ok(&mut ws, &bob(), json!([{"op":"table.insert_records","source_id":"orders","records":[{"record_id":"mine","values":{"customer":"B"}}]}]));
+    let at = aiworkspace_core::value::format_utc_ms(T0 + 3000);
+    env.advance(3000);
+    ok(&mut ws, &alice(), json!([{"op":"table.set_values","source_id":"orders","values":[
+        {"record_id":"mine","field_id":"customer","value":"B2","expect":{"rev":insert["seq"]}}
+    ]}]));
+    let q = ws.query(&bob(), &json!({"sql":"SELECT _id, _created_by, _created_at, _created_seq FROM t WHERE _created_by = ?", "params":["bob"],"tables":{"t":"orders"}})).unwrap();
+    assert_eq!(q["rows"], json!([["mine", "bob", at, insert["seq"]]]));
+    assert_eq!(q["read"][0]["table"], "t");
+    let rows = sql(&ws, &alice(), "SELECT _created_by, COUNT(*) FROM orders GROUP BY 1 ORDER BY 1").unwrap();
+    assert_eq!(rows["rows"], json!([["alice", 40], ["bob", 1]]));
+    for stmt in ["SELECT principal FROM main.commits", "SELECT accepted_at FROM main.commits", "SELECT attribution_json FROM main.commits"] {
+        assert_eq!(sql(&ws, &bob(), stmt).unwrap_err().sub, Some("SQL_NOT_ALLOWED"));
+    }
+    ws.revoke(&alice(), "bob", Some("orders")).unwrap();
+    assert!(sql(&ws, &bob(), "SELECT _created_by FROM orders").is_err());
+}
+
+#[test]
+fn view_parameters_apply_to_sql_and_doc_read() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    table(&mut ws);
+    ok(&mut ws, &alice(), json!([
+        { "op": "entity.set_props", "entity_id":"surface-main", "key":"config", "props":{"params":{"definitions":[
+            {"id":"region","type":"select","from":{"table":"orders","field":"region"},"default":"east"}
+        ]}}},
+        { "op":"entity.create","entity_id":"regional","type_id":"buckyos.cell","parent_id":"surface-main","order_key":"b",
+          "placement":{"x":0,"y":0,"w":320,"h":300},"payload":{"source_ref":{"entity_id":"orders"},"view":{"type":"table"},
+            "filter":{"op":"and","args":[
+                {"op":"cmp","field_id":"region","operator":"eq","value":{"$param":"region"}},
+                {"op":"cmp","field_id":"_created_by","operator":"eq","value":{"$viewer":true}}
+            ]}
+          }}
+    ]));
+    for (params, count) in [(json!({}), 30), (json!({"region":"south"}), 10), (json!({"region":null}), 40)] {
+        let q = ws.query(&alice(), &json!({"sql":"SELECT count(*) FROM v","tables":{"v":{"cell_id":"regional","params":params}}})).unwrap();
+        assert_eq!(q["rows"][0][0], count);
+        let page = ws.read_as(&alice(), &json!({"entity_id":"orders","selector":{"kind":"table_view","cell_id":"regional","params":params,"limit":2}})).unwrap();
+        assert_eq!(page["content"]["total"], count);
+        assert_eq!(page["content"]["rows"].as_array().unwrap().len(), 2);
+    }
+}

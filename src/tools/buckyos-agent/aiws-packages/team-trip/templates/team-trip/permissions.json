@@ -62,6 +62,21 @@
         "entity_id": "stamps-d",
         "path": "/data/canvas-content/照片 · Photos/Trip stamps",
         "subject": "@companions"
+      },
+      {
+        "allow": [
+          "read",
+          "export"
+        ],
+        "deny": [
+          "append",
+          "update",
+          "delete",
+          "structure"
+        ],
+        "entity_id": "trip-art",
+        "path": "/data/Travel illustrations",
+        "subject": "@companions"
       }
     ],
     "groups": [

@@ -49,7 +49,7 @@ export class PrintSession implements WorkspaceSession {
     this.principal = pkg.principal
     this.replica = engine(() => new core.Replica(pkg.principal, pkg.workspace_id, pkg.epoch, JSON.stringify(pkg.rows), pkg.head_seq, 1))
     this.wsInfo = {
-      settings: { theme: { styles: pkg.job.note_styles ?? {} }, fonts: pkg.job.fonts } as WorkspaceInfo['settings'],
+      settings: { theme: { ...pkg.job.theme, styles: pkg.job.note_styles ?? {} }, fonts: pkg.job.fonts } as WorkspaceInfo['settings'],
       workspace_id: pkg.workspace_id, title: pkg.title, epoch: pkg.epoch, head_seq: pkg.head_seq, capabilities: ['read'],
       format_version: '', protocol_version: '', head_commit_id: null, cloned_from: null, principal: pkg.principal,
     }
@@ -137,6 +137,7 @@ export class PrintSession implements WorkspaceSession {
   extPack() { return this.refuse() }
   downloadPack() { return this.refuse() }
   extUninstall() { return this.refuse() }
+  extTemplateTheme() { return this.refuse() }
   extAddFromTemplate() { return this.refuse() }
 
   commit() { return this.refused() }

@@ -349,3 +349,7 @@
 .aiws-foot-form button { min-height: 32px; }
 .aiws-foot-form [data-testid="footprint-save"] { background: var(--cp-accent); color: white; justify-content: center; }
 .aiws-linked-footprints { margin: 8px; max-height: 200px; overflow: auto; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+
+.aiws-pill > .aiws-status-icon, .aiws-record-control > .aiws-status-icon, .aiws-field-option > .aiws-status-icon { margin-inline-end: 4px; vertical-align: middle; }
+.aiws-record-control:has(> .aiws-place-link) > .aiws-field-pick { flex: 1; min-width: 0; }
+.aiws-foot-files button[aria-pressed=true] { outline: 2px solid var(--cp-accent); outline-offset: -2px; }

@@ -129,7 +129,8 @@ impl Workspace {
     pub fn read(&self, caller: &Caller, entity_id: &str, selector: Option<&Value>) -> WsResult<Value> {
         let access = self.require_ws_any(caller)?;
         let now = self.now();
-        let mut v = read::read(&self.ctx(&now), &access, entity_id, selector)?;
+        let zones = crate::zones::TzZones::default();
+        let mut v = read::read_in(&self.ctx(&now), &access, entity_id, selector, &zones)?;
         self.decorate(&mut v, &now);
         v["head_seq"] = json!(self.head_seq);
         Ok(v)

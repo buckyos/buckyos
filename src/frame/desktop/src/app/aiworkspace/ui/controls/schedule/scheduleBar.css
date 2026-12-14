@@ -20,7 +20,37 @@
 .aiws-map-sticker .aiws-sticker-note { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 12px; max-width: 100%; padding: 2px; }
 .aiws-map-sticker button.aiws-sticker-grip { cursor: grab; touch-action: none; padding: 2px; min-height: 30px; color: var(--cp-muted); }
 .aiws-map-sticker .aiws-dir-thumb { width: 50px; height: 44px; }
+.aiws-map-sticker .aiws-sticker-count { min-height: 30px; gap: 3px; font-size: 12px; }
 .aiws-map.is-phone .aiws-sticker-grip { min-width: 30px; justify-content: center; }
 .aiws-schedule-bar[data-phone]:has(.aiws-schedule-applied) { display: grid; grid-template-columns: 1fr auto auto auto; grid-template-rows: 1fr auto; }
 .aiws-schedule-bar[data-phone] button.is-filter { min-width: 38px; }
 .aiws-schedule-bar[data-phone] .aiws-schedule-applied { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 14px; color: var(--cp-muted); padding-inline: 6px; }
+.aiws-schedule-bar[data-reading] {
+  height: auto; flex-wrap: wrap; justify-content: flex-start; gap: 6px;
+  padding: 0; overflow: visible; background: none; color: inherit; font-size: max(13px, .875rem);
+}
+.aiws-schedule-bar[data-reading] :is(button,select) { min-height: 34px; border-radius: 10px; background: var(--read-card, var(--cp-surface-2)); border-color: var(--read-border, var(--cp-border)); }
+.aiws-schedule-bar[data-reading] :is(button.is-now, button[aria-pressed=true]) {
+  color: white; background: var(--read-primary, var(--aiws-primary-bg, var(--cp-accent)));
+  font-weight: 650;
+}
+.aiws-schedule-bar[data-reading] button[aria-pressed=true] :is(small, span, strong) { color: inherit; opacity: 1; }
+.aiws-schedule-bar[data-reading] :is(button,select):focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.aiws-schedule-bar[data-reading] .is-filter { max-width: 16em; }
+.aiws-schedule-dates {
+  position: relative; display: flex; align-items: stretch; gap: 4px; flex: 1 1 100%; min-width: 0;
+  padding-block: 2px; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin;
+}
+.aiws-schedule-bar .aiws-schedule-dates button { flex-direction: column; gap: 2px; line-height: 1.2; min-width: 4.9em; padding: 7px 9px; }
+.aiws-schedule-bar .aiws-schedule-dates[data-short] button { flex-grow: 1; }
+.aiws-schedule-dates [data-planned] small::before {
+  content: ''; display: inline-block; width: 5px; height: 5px; margin-inline-end: 4px; border-radius: 50%; vertical-align: middle; background: currentColor;
+}
+.aiws-schedule-groups { display: flex; gap: 3px; margin-inline-end: auto; min-width: 0; flex-wrap: wrap; }
+.aiws-schedule-bar .aiws-schedule-groups button { white-space: normal; overflow-wrap: anywhere; flex: 1 1 auto; padding-inline: 14px; }
+.aiws-schedule-bar[data-reading][data-phone] .aiws-schedule-groups { flex-basis: 100%; }
+.aiws-schedule-bar[data-reading][data-phone]:has(.aiws-schedule-applied) { display: flex; }
+.aiws-schedule-bar[data-reading][data-phone] .aiws-schedule-applied { flex: 1 0 100%; box-sizing: border-box; }
+.aiws-schedule-bar[data-reading][data-phone] select { flex: 1 1 5em; }
+.aiws-schedule-bar[data-reading][data-phone] .is-now { padding-inline: 10px; }
+.aiws-schedule-bar[data-reading][data-phone] .aiws-schedule-dates { scrollbar-width: none; }

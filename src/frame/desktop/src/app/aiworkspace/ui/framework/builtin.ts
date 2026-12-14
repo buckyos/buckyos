@@ -168,6 +168,10 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
     // a phone views a free canvas, yet its page settings are an explicit way in, like "属性" (§6.4, Q12)
     reason: ({ store, shell, mode }) => (shell.topMode === 'canvas' && shell.activeSurface ? surfaceWriteReason(store, shell.activeSurface, !shell.phone && mode !== 'edit', null) : notOnCanvas()),
     run: () => requestPageSettings() },
+  { id: 'surface.reading', label: () => aiwsT('aiworkspace.canvas.reading.style'), phone: true, visible: ({ canvas }) => Boolean(canvas?.readingStyle),
+    menu: { group: 'surface', order: 32, id: 'reading-style', testId: 'aiws-menu-reading-style' }, phoneMenu: { order: 7 }, run: ({ canvas }) => canvas?.readingStyle?.() },
+  { id: 'surface.original', label: () => aiwsT('aiworkspace.canvas.reading.canvas'), phone: true, visible: ({ canvas }) => Boolean(canvas?.canvasLayout),
+    menu: { group: 'surface', order: 34, id: 'reading-canvas', testId: 'aiws-menu-reading-canvas' }, phoneMenu: { order: 8 }, run: ({ canvas }) => canvas?.canvasLayout?.() },
   { id: 'surface.export-drawio', label: () => aiwsT('aiworkspace.framework.surface.exportDrawio'),
     menu: { group: 'surface', order: 40, id: 'export-drawio', testId: 'aiws-menu-export-drawio', separator: true, hint: () => aiwsT('aiworkspace.shell.menu.exportDrawioHint') },
     ...command((canvas) => canvas.exportDrawio) },

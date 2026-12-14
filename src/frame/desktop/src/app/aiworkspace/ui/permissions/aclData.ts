@@ -4,6 +4,7 @@
  * Permission operations run online only: never queued, never on the document's undo stack. */
 
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { iconCandidates } from '../../../../presentation/model'
 import { fetchUserList } from '../../../../api/user_mgr'
 import { unwrap } from '../../api/client'
 import type { WorkspaceSession } from '../../api/session'
@@ -131,20 +132,32 @@ export interface Directory {
   candidates: Subject[]
   agents: ReadonlySet<string>
   userName(id: string): string | null
+  avatar(id: string): string | undefined
   sysGroupName(id: string): string | null
 }
 
 const subjectLists = new WeakMap<WorkspaceSession, Promise<Subject[]>>()
-let userNames: { at: number; promise: Promise<Map<string, string>> } | null = null
+type Profile = { name?: string; avatar?: string }
+const profiles = new WeakMap<WorkspaceSession, { at: number; promise: Promise<Map<string, Profile>> }>()
 
-function zoneUserNames(): Promise<Map<string, string>> {
-  if (userNames && Date.now() - userNames.at < 60_000) return userNames.promise
-  const promise = fetchUserList().then(({ data }) => new Map((data?.users ?? []).filter((u) => u.show_name && u.show_name !== u.user_id).map((u) => [u.user_id, u.show_name])), () => new Map<string, string>())
-  userNames = { at: Date.now(), promise }
+function zoneProfiles(session: WorkspaceSession) {
+  const known = profiles.get(session)
+  if (known && Date.now() - known.at < 60_000) return known.promise
+  const promise = fetchUserList().then(({ data }) => {
+    const out = new Map<string, Profile>()
+    for (const user of data?.users ?? []) {
+      const name = user.show_name?.trim()
+      const profile = { name: name && name !== user.user_id ? name : undefined, avatar: iconCandidates(user.avatar)[0] }
+      out.set(user.user_id, profile)
+      if (user.did) out.set(user.did, profile)
+    }
+    return out
+  }, () => new Map<string, Profile>())
+  profiles.set(session, { at: Date.now(), promise })
   return promise
 }
 
-const EMPTY_DIRECTORY: Directory = { candidates: [], agents: new Set(), userName: () => null, sysGroupName: () => null }
+const EMPTY_DIRECTORY: Directory = { candidates: [], agents: new Set(), userName: () => null, avatar: () => undefined, sysGroupName: () => null }
 
 export function useDirectory(): Directory {
   const { session } = useStore()
@@ -154,12 +167,13 @@ export function useDirectory(): Directory {
       subjects = session.listSubjects().catch(() => [] as Subject[])
       subjectLists.set(session, subjects)
     }
-    const [list, names] = await Promise.all([subjects, zoneUserNames()])
+    const [list, names] = await Promise.all([subjects, zoneProfiles(session)])
     const groups = new Map(list.filter((s) => s.subject.startsWith('group:')).map((s) => [s.subject.slice(6), s.name ?? null]))
     return {
       candidates: list,
       agents: new Set(list.filter((s) => s.kind === 'agent').map((s) => s.subject)),
-      userName: (id) => names.get(id) ?? null,
+      userName: (id) => names.get(id)?.name ?? null,
+      avatar: (id) => names.get(id)?.avatar,
       sysGroupName: (id) => groups.get(id) ?? null,
     }
   }, [session])

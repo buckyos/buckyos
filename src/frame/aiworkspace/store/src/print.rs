@@ -7,6 +7,7 @@ use crate::export::TempFile;
 use crate::objects::ObjectStore;
 use crate::session::query_rows;
 use crate::workspace::{random_id, Caller, Workspace};
+use aiworkspace_core::theme;
 use aiworkspace_core::access::{Access, Cap};
 use aiworkspace_core::canonical::obj_id_to_filename;
 use aiworkspace_core::materialize::{without_notes, ObjectSource};
@@ -297,7 +298,7 @@ impl<'a> Scope<'a> {
                 if e.scope != SCOPE_SHARED || is_comment(self.ctx, &e)? {
                     continue;
                 }
-                if !self.access.can_read(self.ctx, &e)? {
+                if !self.access.can_read(self.ctx, &e)? || !crate::template::can_export_art(self.ctx, self.access, &e)? {
                     if self.denied.insert(id.clone()) {
                         *self.unreadable.entry((at.0, at.1.to_string())).or_default() += 1;
                     }
@@ -305,7 +306,7 @@ impl<'a> Scope<'a> {
                 }
                 self.content.insert(id.clone());
                 for r in self.ctx.refs_from(&id)? {
-                    if SHOWN.contains(&r.kind.as_str()) && r.dst_workspace_id.is_empty() && !r.dst_entity_id.is_empty() {
+                    if r.src_selector != theme::SELECTOR && SHOWN.contains(&r.kind.as_str()) && r.dst_workspace_id.is_empty() && !r.dst_entity_id.is_empty() {
                         queue.push((r.dst_entity_id.clone(), false));
                     }
                 }
@@ -446,6 +447,28 @@ impl Workspace {
             scope.walk(f, true, ("entity_id", f))?;
         }
         let settings = self.settings()?.0;
+        let mut root_theme = settings.get("theme").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+        for id in &surfaces {
+            let Some(page) = ctx.entity(id)? else { continue };
+            let local = theme::theme(&page).unwrap_or(&Value::Null);
+            let Some(variant) = local["variant"].as_str().or_else(|| root_theme["variant"].as_str()) else { continue };
+            if variant == "plain" || local["images"].as_bool().or_else(|| root_theme["images"].as_bool()) == Some(false) {
+                continue;
+            }
+            let mut slots = root_theme["art"][variant].as_object().cloned().unwrap_or_default();
+            if let Some(overrides) = local["art"][variant].as_object() {
+                slots.extend(overrides.clone());
+            }
+            for asset in slots.values().filter_map(|image| image["entity_id"].as_str()) {
+                if ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) && access.can(&ctx, asset, Cap::Export)? {
+                    scope.walk(asset, false, ("surface_id", id))?;
+                }
+            }
+        }
+        theme::retain_art(&mut root_theme, |id| scope.content.contains(id));
+        if let Some(styles) = root_theme.get_mut("styles").and_then(Value::as_object_mut) {
+            styles.retain(|_, style| style["for"] != "note");
+        }
         let mut note_styles = json!({});
         for id in scope.content.clone() {
             let Some(note) = ctx.entity(&id)?.filter(|e| e.type_id == TYPE_ANNOTATION) else { continue };
@@ -454,7 +477,7 @@ impl Workspace {
             if style["for"] != "note" || note_styles.get(look).is_some() { continue; }
             note_styles[look] = style.clone();
             for asset in crate::template::note_assets(style) {
-                if ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) {
+                if ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) && access.can(&ctx, asset, Cap::Export)? {
                     scope.walk(asset, false, ("entity_id", &id))?;
                 }
             }
@@ -517,7 +540,7 @@ impl Workspace {
         let fonts = font_settings(&settings);
         let title = surface.payload.get("title").and_then(Value::as_str).or(surface.name.as_deref()).unwrap_or("");
         let job = json!({ "surface_id": surface.entity_id, "mode": mode, "path_id": req.path_id, "paper": req.paper, "frame_id": frame,
-                          "fonts": fonts, "note_styles": note_styles, "title": title, "date": req.date, "locale": req.locale });
+                          "fonts": fonts, "theme": root_theme, "note_styles": note_styles, "title": title, "date": req.date, "locale": req.locale });
         let package = json!({
             "format": PRINT_FORMAT, "format_version": PRINT_FORMAT_VERSION, "workspace_id": self.workspace_id, "title": self.title(),
             "epoch": self.epoch, "head_seq": self.head_seq, "principal": caller.principal, "printed_at": self.changed_at()?.unwrap_or_default(),
@@ -539,6 +562,12 @@ impl Workspace {
             for mut row in one("SELECT * FROM entities WHERE entity_id = ?1", id)? {
                 if let Some(stripped) = ctx.entity(id)?.as_ref().and_then(without_notes) {
                     row["payload_json"] = json!(Value::Object(stripped.payload).to_string());
+                }
+                if row["type_id"] == TYPE_CONTAINER {
+                    if let Some(mut e) = ctx.entity(id)?.filter(|e| theme::theme(e).is_some_and(|t| t.get("art").is_some())) {
+                        theme::retain_art(&mut e.payload["config"]["theme"], |id| content.contains(id));
+                        row["payload_json"] = json!(Value::Object(e.payload).to_string());
+                    }
                 }
                 if row["type_id"] == TYPE_ANNOTATION {
                     if let Some(note) = ctx.entity(id)?.filter(|e| e.payload.contains_key("poll")) {

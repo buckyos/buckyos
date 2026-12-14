@@ -12,7 +12,7 @@
 use crate::docdb::db_err;
 use aiworkspace_core::access::Access;
 use aiworkspace_core::model::*;
-use aiworkspace_core::sqlview::logical_table_ddl_in;
+use aiworkspace_core::sqlview::{ident, logical_table_ddl_in};
 use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -130,6 +130,7 @@ struct AuthState {
     enforcing: bool,
     /// Logical tables created on this connection: view name → entity id.
     views: BTreeMap<String, String>,
+    sources: BTreeMap<String, String>,
     /// Views the query read through.
     read: BTreeSet<String>,
     denied: Option<String>,
@@ -160,10 +161,12 @@ fn authorize(state: &Mutex<AuthState>, a: AuthContext<'_>) -> Authorization {
     let verdict = match a.action {
         AuthAction::Select => true,
         AuthAction::Read { table_name, column_name } => {
-            let via = a.accessor.filter(|v| s.views.contains_key(*v)).map(str::to_string);
+            let source = a.accessor.and_then(|name| s.sources.get(name));
+            let via = source.cloned().or_else(|| a.accessor.filter(|v| s.views.contains_key(*v)).map(str::to_string));
             let ok = match (a.database_name, table_name) {
-                (Some("main"), "table_records") => via.is_some(),
-                (Some("temp"), t) => s.views.contains_key(t),
+                (Some("main"), "table_records") => source.is_some(),
+                (Some("main"), "commits") => source.is_some() && matches!(column_name, "seq" | "principal" | "accepted_at" | "attribution_json"),
+                (Some("temp"), t) => s.views.contains_key(t) || s.sources.get(t).is_some_and(|name| a.accessor == Some(name.as_str())),
                 // table-valued functions (json_each, json_tree) over values the query already has
                 (_, "json_each" | "json_tree") => true,
                 // a table named without a schema of which no column is read (`SELECT count(*) FROM x`): a CTE or a
@@ -307,10 +310,20 @@ fn table_for(ctx: &dyn ReadCtx, access: &Access, name: &str, names: Names) -> Ws
 }
 
 /// Create the logical table `name` of `table` on the connection.
-fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow, tz: Option<&str>) -> WsResult<()> {
+fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow, tz: Option<&str>, condition: &str) -> WsResult<()> {
     let ddl = logical_table_ddl_in(ctx, access, table, name, tz)?;
-    conn.execute_batch(&ddl).map_err(db_err)?;
-    state.lock().unwrap().views.insert(name.to_string(), table.entity_id.clone());
+    install_view(conn, state, name, &table.entity_id, &ddl, condition)
+}
+
+fn install_view(conn: &Connection, state: &Mutex<AuthState>, name: &str, entity_id: &str, ddl: &str, condition: &str) -> WsResult<()> {
+    let source = crate::workspace::random_id("aiws_");
+    let prefix = format!("CREATE TEMP VIEW {} AS ", ident(name));
+    let query = ddl.strip_prefix(&prefix).ok_or_else(|| WsError::invalid_op("invalid logical table definition"))?;
+    let private = ident(&source);
+    conn.execute_batch(&format!("CREATE TEMP VIEW {private} AS {query}; {prefix}SELECT * FROM temp.{private}{condition}")).map_err(db_err)?;
+    let mut auth = state.lock().unwrap();
+    auth.sources.insert(source, name.to_string());
+    auth.views.insert(name.to_string(), entity_id.to_string());
     Ok(())
 }
 
@@ -367,8 +380,7 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
     let restricted = prepared.is_some() || params.get("tables").is_some_and(|t| !t.is_null());
     if let Some(views) = prepared {
         for (name, entity_id, ddl) in views {
-            conn.execute_batch(&ddl).map_err(db_err)?;
-            state.lock().unwrap().views.insert(name, entity_id);
+            install_view(conn, &state, &name, &entity_id, &ddl, "")?;
         }
     } else if let Some(tables) = params.get("tables").filter(|t| !t.is_null()) {
         // aliases first: only these tables then, under these names
@@ -380,9 +392,20 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
             if !is_alias(alias) {
                 return Err(WsError::invalid_op(format!("table alias {alias:?} must match ^[A-Za-z_][A-Za-z0-9_]{{0,63}}$")));
             }
-            let target = target.as_str().ok_or_else(|| WsError::invalid_op("tables values are paths or entity ids"))?;
-            let t = table_for(ctx, access, target, names)?;
-            create_view(conn, &state, ctx, access, alias, &t, tz)?;
+            let (t, condition) = if let Some(id) = target["cell_id"].as_str() {
+                let cell = aiworkspace_core::read::readable_entity(ctx, access, id)?;
+                if !cell.alive() || cell.type_id != aiworkspace_core::model::TYPE_CELL || cell.payload.get("view").and_then(|v| v["type"].as_str()) != Some("table") {
+                    return Err(WsError::invalid_op("tables.cell_id must refer to a table view"));
+                }
+                let source = cell.payload.get("source_ref").and_then(aiworkspace_core::value::reference_entity_id).ok_or_else(|| WsError::invalid_op("missing table binding"))?;
+                let table = table_for(ctx, access, source, None)?;
+                let condition = aiworkspace_core::sqlview::table_view_where(ctx, access, &table, &cell, target.get("params"), tz)?;
+                (table, condition)
+            } else {
+                let name = target.as_str().ok_or_else(|| WsError::invalid_op("tables values are paths, entity ids or table views"))?;
+                (table_for(ctx, access, name, names)?, String::new())
+            };
+            create_view(conn, &state, ctx, access, alias, &t, tz, &condition)?;
         }
     }
     let deadline = Instant::now() + Duration::from_millis(MAX_MILLIS);
@@ -419,7 +442,7 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
                             return Err(WsError::limit(format!("a query names at most {MAX_TABLES} tables")));
                         }
                         let t = table_for(ctx, access, &name, names)?;
-                        create_view(conn, &state, ctx, access, &name, &t, tz)?;
+                        create_view(conn, &state, ctx, access, &name, &t, tz, "")?;
                         continue;
                     }
                     if let Some(name) = missing_table(&e) {

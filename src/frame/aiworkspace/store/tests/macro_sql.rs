@@ -235,6 +235,14 @@ fn manifest_tables_and_execute_views() {
     let ddl = manifest_table_ddl(&ctx, &snap.access, &table, "t", &columns, Some(&east)).unwrap();
     let all = manifest_table_ddl(&ctx, &snap.access, &table, "u", &columns[..1], None).unwrap();
     let run = |q: &str, views: Vec<(String, String, String)>| aiworkspace_store::sql::execute_views(snap.conn(), &ctx, &snap.access, &json!({ "sql": q }), snap.head_seq, views);
+    for (creator, count) in [("alice", 20), ("bob", 0)] {
+        let filter = ViewDef::of_params(&json!({"filter":{"op":"cmp","field_id":"_created_by","operator":"eq","value":creator}}));
+        let select = manifest_table_ddl(&ctx, &snap.access, &table, "sales", &columns, Some(&filter)).unwrap();
+        let views = vec![("sales".into(), "orders".into(), select)];
+        assert_eq!(run("SELECT count(*) FROM sales", views.clone()).unwrap()["rows"][0][0], count);
+        assert_eq!(run("SELECT _created_by FROM sales", views.clone()).unwrap_err().sub, Some("SQL_ERROR"));
+        assert_eq!(run("SELECT principal FROM main.commits", views).unwrap_err().sub, Some("SQL_NOT_ALLOWED"));
+    }
     let r = run("SELECT * FROM t ORDER BY _id", vec![("t".into(), "orders".into(), ddl.clone())]).unwrap();
     assert_eq!(r["columns"], json!(["_id", "_rev#field", "_rev#field#raw", "额", "额#raw"]), "{r}");
     assert_eq!(ids(&r), ["o00", "o04", "o08", "o12", "o16"], "the view's rows");

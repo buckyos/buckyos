@@ -17,6 +17,7 @@ const PAGE = 200
 const MAX_PAGE = 1000
 
 export interface PagerQuery {
+  params?: Record<string, Json>
   paused?: boolean
   compare?: (a: QueryRow, b: QueryRow) => number
   fields?: string[]
@@ -159,6 +160,7 @@ export class TablePager {
       ...(this.query.viewId ? { view_id: this.query.viewId } : { source_id: this.query.sourceId }),
       ...(this.query.fields ? { fields: this.query.fields } : {}),
       ...(this.query.filter ? { filter: this.query.filter } : {}),
+      ...(this.query.params ? { params: this.query.params } : {}),
       ...(this.query.rowOrder ? { row_order: this.query.rowOrder } : {}),
       ...(this.query.sorts ? { sorts: this.query.sorts } : {}),
       ...(this.query.tree !== undefined ? { tree: this.query.tree } : {}),
@@ -268,12 +270,14 @@ export class TablePager {
   /** Every row of the query in its order, up to `limit` (a fresh pass, apart from what is shown): "copy as table". */
   async fetchAll(limit: number): Promise<{ rows: QueryRow[]; total: number }> {
     if (this.query.paused) return { rows: [], total: 0 }
+    const generation = this.generation
     const rows: QueryRow[] = []
     let cursor: string | null = null
     let total = 0
     const target = this.query.compare ? 20_000 : limit
     for (;;) {
       const page = await this.session.query(this.params(Math.min(MAX_PAGE, target - rows.length), cursor))
+      if (generation !== this.generation) return { rows: [], total: 0 }
       rows.push(...page.rows)
       total = page.total
       cursor = page.next_cursor ?? null

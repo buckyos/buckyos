@@ -2,7 +2,7 @@
  * and phones. They intercept print.package, media.page and the PDF download so the workflow can be driven through each
  * outcome. The table test uses the production renderer from a real print.package and prints its pages in Chromium. */
 
-import { devices, type Page } from '@playwright/test'
+import { devices, type Page, type TestInfo } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -354,7 +354,11 @@ test('two views of one source print their own titles, columns, row heights, head
     const settings = { title, fields: [{ field_id: 'title', width: titleWidth }, { field_id: 'owner', width: 90 }], config }
     return { op: 'entity.set_keys', entity_id: id, keys: Object.entries(settings).map(([key, value]) => ({ key, value, expect: { rev: content.key_revs[key] ?? 0 } })) }
   }
+  const url = 'https://fonts.example.invalid/offline.ttf'
+  await page.route(url, route => route.abort('internetdisconnected'))
   const saved = await api.commit(ALICE, ws, [
+    { op: 'entity.set_props', entity_id: 'root', key: 'config', props: { theme: { fonts: { heading: { family: 'Offline Title', url } } } } },
+    { op: 'entity.set_props', entity_id: 'surface-main', key: 'config', props: { theme: { tokens: { ink: '#2b3735' } } } },
     { op: 'entity.create', entity_id: 'delivery', parent_id: 'surface-main-content', order_key: 'z1', type_id: 'buckyos.annotation',
       payload: { kind: 'note', body: '交付时间', resolution: { text: '周三中午' }, poll: { options: [{ id: 'a', text: '周一' }, { id: 'b', text: '周三' }] } } },
     { op: 'entity.create', entity_id: 'decision', parent_id: 'surface-main', order_key: 'z1', type_id: 'buckyos.cell', payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'delivery' } } },
@@ -371,27 +375,9 @@ test('two views of one source print their own titles, columns, row heights, head
   await expect(allOnScreen).toHaveAttribute('data-layout', 'cards')
   await expect(openOnScreen).toHaveAttribute('data-layout', 'grid')
 
-  const pkg = await api.rpc(ALICE, 'print.package', { workspace_id: ws.workspace_id, surface_id: 'surface-main',
-    paper: { name: 'A4', width_mm: 210, height_mm: 297 }, locale: 'zh-CN', date: '2026年10月8日' })
-  expect(pkg.ok, JSON.stringify(pkg)).toBe(true)
-  // The standalone NFS serves the workspace owner's exports bucket, including the immutable print package.
-  const bucket = 'user/aiworkspace/alice/exports'
-  const listed = await fetch(`${api.nfs}/kapi/nfs-server`, { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ method: 'bucket.list_objects', params: { bucket_id: bucket, prefix: `${ws.workspace_id}/print/` }, sys: [1, ''] }) })
-  const listing = await listed.json()
-  expect(listing.result?.items, JSON.stringify(listing)).toHaveLength(1)
-  const item = listing.result.items[0]
-  expect(item.obj_id).toBe(pkg.obj_id)
-  const zip = await fetch(`${api.nfs}/bucket/v1/${bucket}/${item.key}`)
-  expect(zip.ok).toBe(true)
-  const archive = testInfo.outputPath('package.zip')
-  writeFileSync(archive, Buffer.from(await zip.arrayBuffer()))
-  const folder = testInfo.outputPath('print')
-  execFileSync('unzip', ['-q', archive, '-d', folder])
-  const printed = await page.context().newPage()
-  await printed.emulateMedia({ media: 'print' })
-  await printed.goto(pathToFileURL(resolve(folder, 'index.html')).href)
-  await printed.waitForFunction(READY)
+  const printed = await renderPackage(page, api, ws.workspace_id, 'surface-main', testInfo)
+  await expect(printed.locator('.aiws-print-root')).toHaveCSS('--read-ink', '#2b3735')
+  await expect(printed.locator('.aiws-fblock-title').first()).toHaveCSS('font-family', /Offline Title/)
   const note = printed.getByTestId('aiws-note-delivery')
   await expect(note).toContainText('周三中午')
   await expect(note.locator('.aiws-note-results b')).toHaveText(['0', '1'])
@@ -421,3 +407,130 @@ test('two views of one source print their own titles, columns, row heights, head
   await expect(allOnScreen).toHaveAttribute('data-layout', 'cards')
   await expect(openOnScreen).toHaveAttribute('data-layout', 'grid')
 })
+
+async function renderPackage(page: Page, api: Api, workspaceId: string, surfaceId: string, testInfo: TestInfo) {
+  const pkg = await api.rpc(ALICE, 'print.package', { workspace_id: workspaceId, surface_id: surfaceId,
+    paper: { name: 'A4', width_mm: 210, height_mm: 297 }, locale: 'zh-CN', date: '2026年10月8日' })
+  expect(pkg.ok, JSON.stringify(pkg)).toBe(true)
+  // The standalone NFS serves the workspace owner's exports bucket, including the immutable print package.
+  const bucket = 'user/aiworkspace/alice/exports'
+  const listed = await fetch(`${api.nfs}/kapi/nfs-server`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ method: 'bucket.list_objects', params: { bucket_id: bucket, prefix: `${workspaceId}/print/` }, sys: [1, ''] }) })
+  const listing = await listed.json()
+  expect(listing.result?.items, JSON.stringify(listing)).toHaveLength(1)
+  const item = listing.result.items[0]
+  expect(item.obj_id).toBe(pkg.obj_id)
+  const zip = await fetch(`${api.nfs}/bucket/v1/${bucket}/${item.key}`)
+  expect(zip.ok).toBe(true)
+  const archive = testInfo.outputPath('package.zip')
+  writeFileSync(archive, Buffer.from(await zip.arrayBuffer()))
+  const folder = testInfo.outputPath('print')
+  execFileSync('unzip', ['-q', archive, '-d', folder])
+  const printed = await page.context().newPage()
+  const external: string[] = []
+  await printed.route('https://**/*', route => { external.push(route.request().url()); return route.abort() })
+  await printed.emulateMedia({ media: 'print' })
+  await printed.goto(pathToFileURL(resolve(folder, 'index.html')).href)
+  await printed.waitForFunction(READY)
+  expect(external).toEqual([])
+  return printed
+}
+
+const exampleHeading = 'Travel 京都'
+const exampleBody = 'Notes 東京'
+
+async function fontWorkspace(api: Api) {
+  const ws = await api.rpc(ALICE, 'ws.create', { title: 'Font portability ' + Date.now() })
+  const result = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'a',
+      payload: { kind: 'folder', system: 'surface_content', surface_id: 'page', title: 'Article' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'a',
+      payload: { kind: 'surface', layout: { mode: 'flow' }, title: exampleHeading, content_folder_id: 'content' } },
+    { op: 'entity.create', entity_id: 'body', type_id: 'buckyos.richtext', parent_id: 'content', order_key: 'a',
+      payload: { content: { type: 'doc', content: [{ type: 'paragraph', attrs: { block_id: 'words' }, content: [{ type: 'text', text: exampleBody }] }] } } },
+    { op: 'entity.create', entity_id: 'paragraph', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a',
+      payload: { view: { type: 'richtext' }, source_ref: { entity_id: 'body' } } },
+  ])
+  expect(result.status, JSON.stringify(result)).toBe('accepted')
+  return ws
+}
+
+const variants = ['available', 'missing', 'offline'] as const
+const face = (mode: typeof variants[number]) => ({ family: 'Travel Sans', url: 'https://fonts.example.invalid/' + mode + '.ttf' })
+
+test('B21 · exporting a template with web fonts changes only metadata, and creation and cloning preserve both URLs', async ({ api }) => {
+  const ws = await fontWorkspace(api)
+  const spec = { surfaces: ['page'], template: { id: 'article', title: 'Article', category: 'workspace' } }
+  const files = async () => {
+    const result = await api.rpc(ALICE, 'ext.export_template', { workspace_id: ws.workspace_id, ...spec })
+    expect(result.ok, JSON.stringify(result.error)).toBe(true)
+    return result.files as { path: string; base64: string }[]
+  }
+  const before = await files()
+  const fonts = { heading: face('available'), body: face('missing') }
+  const edit = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'root', key: 'config', props: { theme: { fonts } } }])
+  expect(edit.status, JSON.stringify(edit)).toBe('accepted')
+  const after = await files()
+  const inventory = (list: typeof before) => list.map(f => f.path.replace(/[0-9a-f]{64,}/g, 'hash')).sort()
+  expect(inventory(after)).toEqual(inventory(before))
+  const all = after.map(f => Buffer.from(f.base64, 'base64').toString('utf8'))
+  expect(all.some(text => text.includes(fonts.heading.url) && text.includes(fonts.body.url))).toBe(true)
+  for (const [index, text] of all.entries()) {
+    const values = after[index].path.endsWith('.mix256') ? text.trim().split('\n') : [text]
+    for (const value of values) expect(() => JSON.parse(value), after[index].path).not.toThrow()
+  }
+  const pkg = 'font-test-' + Date.now()
+  const installed = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: ws.workspace_id, templates: [spec] }, package: { name: pkg, version: '1.0.0' } })
+  expect(installed.templates).toEqual(['article'])
+  const created = await api.rpc(ALICE, 'ext.create_from_template', { pkg_id: pkg, template_id: 'article' })
+  const cloned = await api.rpc(ALICE, 'ws.clone', { workspace_id: ws.workspace_id })
+  for (const copy of [created, cloned]) {
+    const info = await api.rpc(ALICE, 'ws.get_info', { workspace_id: copy.workspace_id })
+    expect(info.settings.theme.fonts).toEqual(fonts)
+  }
+})
+
+async function verifyTextFaces(page: Page, useCustom: boolean) {
+  const session = await page.context().newCDPSession(page)
+  await session.send('DOM.enable')
+  await session.send('CSS.enable')
+  for (const [name, text] of [['heading', exampleHeading], ['body', exampleBody]]) {
+    const el = page.locator(name === 'heading' ? '.aiws-page-title' : 'p').filter({ hasText: text, visible: true }).first()
+    await expect(el).toBeVisible()
+    await page.evaluate(async () => { await document.fonts.ready })
+    const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true })
+    const nodes = [root]
+    for (const n of nodes) nodes.push(...n.children ?? [], ...n.shadowRoots ?? [])
+    const tag = name === 'heading' ? 'H1' : 'P'
+    const nodeId = nodes.find(n => n.nodeName === tag && n.children?.some(c => c.nodeValue === text))?.nodeId
+    if (nodeId == null) throw new Error('Missing font sample ' + name)
+    const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId })
+    expect(fonts.some(f => f.isCustomFont && f.glyphCount > 0), JSON.stringify({ name, fonts })).toBe(useCustom)
+    expect(fonts.some(f => !f.isCustomFont && f.glyphCount >= 2), JSON.stringify({ name, fonts })).toBe(true)
+  }
+  await session.detach()
+}
+
+for (const mode of variants) {
+  test('B21 · ' + mode + ' web font and missing glyphs keep headings and body text readable on screen and in print', async ({ api, page }, testInfo) => {
+    const ws = await fontWorkspace(api)
+    const font = face(mode)
+    let downloads = 0
+    await page.route(font.url, route => {
+      downloads++
+      if (mode === 'offline') return route.abort('internetdisconnected')
+      const headers = { 'access-control-allow-origin': '*' }
+      if (mode === 'missing') return route.fulfill({ status: 404, headers })
+      return route.fulfill({ path: 'node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf', contentType: 'font/ttf', headers })
+    })
+    const edit = await api.commit(ALICE, ws, [{ op: 'entity.set_props', entity_id: 'root', key: 'config', props: { theme: { fonts: { heading: font, body: font } } } }])
+    expect(edit.status, JSON.stringify(edit)).toBe('accepted')
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+    await expect.poll(() => downloads).toBeGreaterThan(0)
+    await verifyTextFaces(page, mode === 'available')
+    const printed = await renderPackage(page, api, ws.workspace_id, 'page', testInfo)
+    await verifyTextFaces(printed, false)
+    const pdf = await printed.pdf({ preferCSSPageSize: true, printBackground: true })
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-')
+  })
+}

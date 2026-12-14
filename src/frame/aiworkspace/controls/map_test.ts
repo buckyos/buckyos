@@ -1,6 +1,6 @@
 import { assert, assertEquals } from './test_assert.ts'
 import {
-  dayGroups, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
+  dayGroups, mapDayFilter, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
   mapRoutes, matchesStops, routeArc, routeGeometry, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, walkingResponse, walkingTotal, withDayWalks, zoomCamera, type NavStop,
 } from './map.ts'
 
@@ -197,4 +197,23 @@ Deno.test('navigation: one place; a day cut into links that respect the waypoint
   const sparse = navigationLegs([{ title: '' }, { title: 'Kyoto Station' }, { lat: null, lon: null }], { platform: 'mobile' })
   assertEquals(sparse.map((l) => [l.from, l.to]), [[null, 1]])
   assertEquals(navigationLegs([], { platform: 'mobile' }), [])
+})
+
+Deno.test('map: old positive day numbers, dated groups and unscheduled places use the same keys as the pins', () => {
+  assertEquals([1, '2028-02-29', 'none', 'all', 0, '2027-02-29', 'D0'].map(mapDayFilter), ['day:1', 'date:2028-02-29', '', null, null, null, null])
+  const places = [{ key: 'places/1' }, { key: 'places/2' }, { key: 'extra/1' }]
+  const visits = [{ record_id: 'hidden', values: { venue: { entity_id: 'places', selector: { kind: 'table_record', record_id: '1' } } } }]
+  assertEquals(unreferencedPlaces(places, visits, 'venue'), places.slice(1))
+})
+
+Deno.test('map: sticker offsets survive zoom, avoid another pin and collapse on a small map', () => {
+  const at = { x: 185, y: 180 }, size = { w: 550, h: 395 }
+  const saved = { x: 25, y: -125 }
+  const blocked = [{ x: 254, y: 105, w: 28, h: 36 }]
+  const one = placeSticker(at, size, [], saved)
+  assertEquals([one.box.x, one.box.y, one.compact], [210, 55, false])
+  const moved = placeSticker(at, size, blocked, saved)
+  assert(moved.box.x + moved.box.w < blocked[0].x)
+  assertEquals(placeSticker(at, size, [], saved), one)
+  assertEquals(placeSticker(at, { w: 190, h: 200 }, []).compact, true)
 })

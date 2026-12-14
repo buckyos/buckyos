@@ -15,3 +15,13 @@
 .aiws-trip-panel p { margin: 0; }
 .aiws-trip-need { padding-top: 8px; border-top: 1px solid var(--cp-border); }
 .aiws-trip-menu { width: min(340px, 90%); position: absolute; right: 12px; bottom: 84px; z-index: 120; box-shadow: 0 5px 28px #0003; }
+.aiws-reading .aiws-trip-need {
+  min-width: 0; padding: 12px; background: var(--read-paper); border: 1px solid var(--read-border);
+  border-inline-start: 5px solid var(--read-primary); border-radius: var(--read-radius);
+}
+.aiws-reading .aiws-trip-need:is([data-state=review], [data-state=partial], [data-state=missing]) { border-inline-start-color: var(--read-accent); }
+.aiws-reading .aiws-trip-date { color: var(--cp-muted); font-variant-numeric: tabular-nums; }
+.aiws-reading .aiws-trip-need b { display: block; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px dashed var(--read-border); }
+.aiws-reading .aiws-trip-need b span { color: var(--read-primary); }
+.aiws-reading .aiws-trip-need:is([data-state=review], [data-state=partial], [data-state=missing]) b span { color: var(--read-accent); }
+.aiws-reading .aiws-trip-need button { margin-inline-start: 0; margin-inline-end: 6px; }

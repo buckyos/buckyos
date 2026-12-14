@@ -1,5 +1,6 @@
 import { travelTag } from '../../../../i18n/aiworkspace/scene'
-import { useState } from 'react'
+import { ReadingContext } from '../canvas/reading'
+import { useContext, useState } from 'react'
 import { recordAt } from '@controls/stops'
 import { REL_MAX, resolveRelDate } from 'buckyos'
 import type { Json, KeyedContent, Operation, QueryRow } from '../../api/types'
@@ -8,6 +9,8 @@ import { setConfigOp, useWorkspaceSettings } from '../../state/settings'
 import { useAiwsText } from '../../useAiwsText'
 import { useSurfaceConfig } from '../canvas/surfaceManage'
 import { useRecords, useRecordSets } from '../controls/data/records'
+import { usePeople } from '../people'
+import { requestRecordFocus } from '../controls/data/focus'
 import { ScheduleBar } from '../controls/schedule/ScheduleBar'
 import { requestCoverDialog } from '../cover/cover'
 import { openJarvis, canChatWithAgent } from '../jarvis/open'
@@ -46,6 +49,12 @@ function useBookings(trip: Trip) {
 function Orders({ trip }: { trip: Trip }) {
   const { t, run, write, ui, readOnly } = useTrip(trip)
   const { rows, summary, error, loading } = useBookings(trip)
+  const people = usePeople()
+  const reading = useContext(ReadingContext)
+  const openOrder = (record: string) => {
+    requestRecordFocus(trip.orders.entity_id, record)
+    if (!reading) ui.openEntity(trip.orders.entity_id)
+  }
   const can = !readOnly && ui.byId.get(trip.coverage.entity_id)?.capabilities.includes('update')
   if (error || loading) return <span>{error || '…'}</span>
   const needs = bookingNeeds(trip, rows, String(summary?.values.start_date ?? ''))
@@ -55,11 +64,13 @@ function Orders({ trip }: { trip: Trip }) {
     <strong>{t('aiworkspace.scene.trip.reviewTitle')}</strong>
     <p>{t('aiworkspace.scene.trip.privacy')}</p>
     {!needs.length && <p>{t('aiworkspace.scene.trip.markBooking')}</p>}
-    {needs.map(item => <div key={item.stop.record_id} className="aiws-trip-need" data-testid={'trip-need-' + item.stop.record_id}>
-      <b>{String(item.stop.values.title)} · {statuses[item.status]}</b> {item.date}
+    {needs.map(item => <div key={item.stop.record_id} className="aiws-trip-need" data-state={item.status} data-testid={'trip-need-' + item.stop.record_id}>
+      <div className="aiws-trip-date">{[item.date || item.stop.values.date, item.stop.values.time].filter(Boolean).join(' · ')}</div>
+      <b>{String(item.stop.values.title)} · <span>{statuses[item.status]}</span></b>
       {!!item.missing.length && <p>{t('aiworkspace.scene.trip.remaining')} · {item.missing.join(', ')}</p>}
       {item.coverage.map(({ link, order }) => <div key={link.record_id}>
-        {String(order.values.title)} · {String(order.values.date ?? '')} · {String(order.values.assignee ?? '')}
+        <button type="button" disabled={!ui.byId.get(trip.orders.entity_id)?.capabilities.includes('read')} onClick={() => openOrder(order.record_id)}>{String(order.values.title)}</button>
+        {[order.values.date, order.values.service_time, Array.isArray(order.values.assignee) ? order.values.assignee.map(id => people.nameOf(String(id))).join(', ') : order.values.assignee && people.nameOf(String(order.values.assignee))].filter(Boolean).join(' · ')}
         {can && link.values.confirmed_version !== item.version && <button onClick={() => void run(() => write('Confirm ' + link.record_id, [change(trip.coverage, link, { confirmed_version: item.version })]))}>
           {t('aiworkspace.scene.trip.confirmPlan')}</button>}
       </div>)}
@@ -193,6 +204,7 @@ function Finish({ trip, publish }: { trip: Trip; publish: boolean }) {
 }
 
 function TripBody({ trip, surfaceId, kind, day }: { trip: Trip; surfaceId: string; kind: string; day: number }) {
+  const reading = useContext(ReadingContext)
   const { run, ui, t, open, canCreate } = useTrip(trip)
   const { snapshot } = useRecords(kind === 'day' ? trip.stops.entity_id : undefined)
   const moved = kind !== 'day' || snapshot.loading || snapshot.error ? [] : ui.annotations.flatMap(note => {
@@ -201,7 +213,7 @@ function TripBody({ trip, surfaceId, kind, day }: { trip: Trip; surfaceId: strin
     if (!item || item.values.date === 'D' + day || !ui.entities.some(e => e.parent_id === surfaceId && e.source_id === note.entityId)) return []
     return [String(item.values.title) + ' → ' + (item.values.date || t('aiworkspace.scene.trip.unscheduled'))]
   })
-  if (kind === 'bar') return <ScheduleBar surfaceId={surfaceId} onOpenDay={n => {
+  if (kind === 'bar') return <ScheduleBar reading={reading} surfaceId={surfaceId} onOpenDay={n => {
     const exists = ui.byId.has(pageId(trip, n))
     if (exists || !canCreate || window.confirm(t('aiworkspace.scene.trip.createDay') + ' · Day ' + n + '?')) void run(() => open(n, canCreate))
   }}/>

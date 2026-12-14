@@ -7,11 +7,15 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { ServiceFailure } from '../../../api/client'
 import { describeError } from '../../../api/session'
-import type { CommitEvent, FieldDef, FilterNode, Json, QueryRow, TableBase, TableSourceContent, Touched, TreeDecl } from '../../../api/types'
+import type { CommitEvent, EntityEnvelope, FieldDef, FilterNode, Json, QueryRow, Selector, TableBase, TableSourceContent, Touched, TreeDecl } from '../../../api/types'
 import { aiwsT } from '../../../i18n'
 import { Emitter } from '../../../state/emitter'
 import { useStore } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
+import { readOverrides, surfaceOf } from '../schedule/params'
+import { intersectFilters } from '../../../api/tableQuery'
+
+type Projection = { viewId?: string; filter?: FilterNode | null; surfaceId?: string; selector?: Selector }
 
 /** A data control does not page: it lays out all of a table's records (a person's to-dos and events). */
 const MAX_ROWS = 20_000
@@ -64,14 +68,15 @@ export class RecordSet {
   private off: (() => void) | null = null
   private listeners = 0
   private generation = 0
+  private followsParams = false
   private reloadTimer: number | null = null
 
   private readonly store: WorkspaceStore
   readonly sourceId: string
 
-  private readonly projection?: { viewId?: string; filter?: FilterNode | null }
+  private readonly projection?: Projection
 
-  constructor(store: WorkspaceStore, sourceId: string, projection?: { viewId?: string; filter?: FilterNode | null }) {
+  constructor(store: WorkspaceStore, sourceId: string, projection?: Projection) {
     this.projection = projection
     this.store = store
     this.sourceId = sourceId
@@ -120,7 +125,15 @@ export class RecordSet {
       this.publish()
       void this.reload()
     })
-    this.off = () => { changes(); acl() }
+    const id = this.projection?.surfaceId
+    const state = id ? this.store.userState.subscribeKey('surface:' + id + '/params', () => {
+      if (!this.followsParams) return
+      this.rows.clear()
+      this.loading = true
+      this.publish()
+      void this.reload()
+    }) : undefined
+    this.off = () => { changes(); acl(); state?.() }
     void this.reload()
   }
 
@@ -136,14 +149,23 @@ export class RecordSet {
     const generation = ++this.generation
     try {
       const source = await this.store.session.read<TableSourceContent>(this.sourceId)
+      if (generation !== this.generation) return
+      const selector = this.projection?.selector
+      const view = this.projection?.viewId
+      if (selector?.kind === 'table_view' && (!selector.cell_id || selector.cell_id !== view)) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
+      const filter = intersectFilters(this.projection?.filter, selector?.filter)
+      const surface = this.projection?.surfaceId
+      const overrides = surface ? await readOverrides(this.store, surface) : undefined
+      if (generation !== this.generation) return
+      this.followsParams = overrides !== undefined
       const rows: QueryRow[] = []
       let cursor: string | null = null
       for (;;) {
-        const view = this.projection?.viewId
         const page = await this.store.session.query({
           source_id: this.sourceId, limit: PAGE, consistency: 'best_effort', ...(cursor ? { cursor } : {}),
           ...(view ? { view_id: view, fields: source.content.fields.map(f => f.field_id) } : {}),
-          ...(this.projection?.filter ? { filter: this.projection.filter } : {}),
+          ...(surface ? { params: { ...overrides, ...selector?.params }, surface_id: surface } : {}),
+          ...(filter ? { filter } : {}),
         })
         if (generation !== this.generation) return
         if (view && page.source_id !== this.sourceId) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
@@ -182,7 +204,8 @@ export class RecordSet {
   }
 
   private onChange(event: CommitEvent) {
-    if (this.projection && (event.touched ?? []).some(item => item.entity_id === this.sourceId || item.entity_id === this.projection?.viewId)) {
+    if (this.projection && (event.touched ?? []).some(item => item.entity_id === this.sourceId || item.entity_id === this.projection?.viewId || item.entity_id === this.projection?.surfaceId)) {
+      this.generation += 1
       this.scheduleReload()
       return
     }
@@ -290,18 +313,28 @@ export function recordSet(store: WorkspaceStore, sourceId: string): RecordSet {
 const EMPTY: RecordSnapshot = { fields: [], titleField: null, tree: null, base: null, baseKey: null, keyRevs: {}, rows: [], schemaId: null, loading: false, error: null, version: 0 }
 
 /** The live records of a bound table (none without a binding). */
-export function useRecords(sourceId: string | null | undefined): { set: RecordSet | null; snapshot: RecordSnapshot } {
+function project(store: WorkspaceStore, source: string, anchor?: string, selector?: Selector, viewId?: string, filter?: FilterNode | null) {
+  const view = viewId || (selector?.kind === 'table_view' ? selector.cell_id : undefined)
+  const surfaceId = surfaceOf(store, view || (selector ? anchor : undefined))
+  return new RecordSet(store, source, { viewId: view, filter, selector, surfaceId })
+}
+
+export function useRecords(sourceId: string | null | undefined, anchor?: EntityEnvelope): { set: RecordSet | null; snapshot: RecordSnapshot } {
   const store = useStore()
-  const set = useMemo(() => (sourceId ? recordSet(store, sourceId) : null), [store, sourceId])
+  const id = anchor?.entity_id
+  const selector = sourceId ? anchor?.binding_selectors?.[sourceId] : undefined
+  const set = useMemo(() => sourceId ? selector ? project(store, sourceId, id, selector) : recordSet(store, sourceId) : null, [store, sourceId, id, selector])
   const snapshot = useSyncExternalStore(set?.subscribe ?? noopSubscribe, set?.snapshot ?? emptySnapshot)
   const rows = useMemo(() => snapshot.rows.filter((r) => r.values.__hidden === undefined), [snapshot.rows])
   return { set, snapshot: rows === snapshot.rows ? snapshot : { ...snapshot, rows } }
 }
 
-export function useProjectedRecords(sourceId?: string, viewId?: string, filter?: FilterNode | null) {
+export function useProjectedRecords(sourceId?: string, viewId?: string, filter?: FilterNode | null, anchor?: EntityEnvelope) {
   const store = useStore()
+  const id = anchor?.entity_id
+  const selector = sourceId ? anchor?.binding_selectors?.[sourceId] : undefined
   const key = JSON.stringify(filter ?? null)
-  const set = useMemo(() => sourceId ? new RecordSet(store, sourceId, { viewId, filter: JSON.parse(key) }) : null, [store, sourceId, viewId, key])
+  const set = useMemo(() => sourceId ? project(store, sourceId, id, selector, viewId, JSON.parse(key)) : null, [store, sourceId, key, id, selector, viewId])
   return useSyncExternalStore(set?.subscribe ?? noopSubscribe, set?.snapshot ?? emptySnapshot)
 }
 
@@ -309,10 +342,12 @@ const noopSubscribe = () => () => {}
 const emptySnapshot = () => EMPTY
 
 /** The live records of several tables at once (a calendar's calendars and its to-do table), by table id. */
-export function useRecordSets(sourceIds: readonly string[]): { sets: Map<string, RecordSet>; snapshots: Map<string, RecordSnapshot>; version: number } {
+export function useRecordSets(sourceIds: readonly string[], anchor?: EntityEnvelope): { sets: Map<string, RecordSet>; snapshots: Map<string, RecordSnapshot>; version: number } {
   const store = useStore()
   const key = sourceIds.join('\n')
-  const sets = useMemo(() => new Map(key ? key.split('\n').map((id) => [id, recordSet(store, id)]) : []), [store, key])
+  const selectors = anchor?.binding_selectors
+  const owner = anchor?.entity_id
+  const sets = useMemo(() => new Map(key ? key.split('\n').map((id) => [id, selectors?.[id] ? project(store, id, owner, selectors[id]) : recordSet(store, id)]) : []), [store, key, owner, selectors])
   const subscribe = useMemo(() => (listener: () => void) => {
     const offs = [...sets.values()].map((s) => s.subscribe(listener))
     return () => { for (const off of offs) off() }

@@ -7,7 +7,7 @@ import type {
   UserPrefsRead, WorkspaceListItem,
   DerivedRecord, FreshnessInfo, Operation, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
   ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
-  ExtAddFromTemplateResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
+  ExtAddFromTemplateResult, TemplateThemeRequest, TemplateThemeResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
   AclAuditItem, AclEntityView, AclExplain, AclSubjectView,
   MapLocation, MapLocations, PresenceList, WorkLogFilter, WorkLogPage,
 } from './types'
@@ -101,6 +101,9 @@ export class AiwsClient {
   extListLibrary() { return this.call<Result<{ packages: LibraryPackage[] }>>('ext.list_library', {}) }
   /** P1 (Q20): the service packs the definitions (and what they build on) as an `aiws` .pikg in the caller's `exports` bucket. */
   extPack(ws: Ws, entity_ids: string[], pkg: { name: string; version: string; title?: string }, templates?: TemplateSpec[]) { return this.call<Result<ExtPackResult>>('ext.pack', { ...ws, entity_ids, package: pkg, ...(templates?.length ? { templates } : {}) }) }
+  extTemplateTheme(ws: Ws, params: TemplateThemeRequest) {
+    return this.call<Result<TemplateThemeResult>>('ext.add_from_template', { ...ws, ...params })
+  }
   /** A package leaves the caller's library; what Workspaces imported from it stays (D4). */
   extUninstall(pkg_id: string) { return this.call<Result<{ removed: string; version: string }>>('ext.uninstall', { pkg_id }) }
   /** The Surfaces of a canvas template (category `canvas`, `paper`) added under `parent_id` of this Workspace. */

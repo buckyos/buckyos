@@ -598,6 +598,10 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.ext.offline'))
     return this.direct.extUninstall(pkgId)
   }
+  async extTemplateTheme(params: Parameters<WorkspaceSession['extTemplateTheme']>[0]) {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.ext.offline'))
+    return this.direct.extTemplateTheme(params)
+  }
   async extAddFromTemplate(params: { pkg_id: string; template_id: string; parent_id: string; title?: string; params?: Record<string, Json> }) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.ext.offline'))
     return this.direct.extAddFromTemplate(params)
