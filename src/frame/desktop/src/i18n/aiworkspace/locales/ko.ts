@@ -3197,6 +3197,9 @@ const text: Record<string, string> = {
   'aiworkspace.perm.share.closeRemoves': '진입점을 닫으면 그곳으로 참여한 사람도 함께 제거됩니다',
   'aiworkspace.perm.share.closedRemoved': '닫았습니다. 이 진입점으로 참여한 멤버 {{count}}명을 제거했습니다.',
   // phone
+  'aiworkspace.phone.objects': '개체 트리',
+  'aiworkspace.phone.contents': '목차',
+  'aiworkspace.phone.findBlock': '이름 또는 유형으로 검색',
   'aiworkspace.phone.back': '뒤로',
   'aiworkspace.phone.group.import': '문서 가져오기',
   'aiworkspace.phone.ink': '손글씨',

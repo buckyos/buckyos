@@ -3197,6 +3197,9 @@ const text: Record<string, string> = {
   'aiworkspace.perm.share.closeRemoves': '關閉入口時，也會一併移除透過它加入的人',
   'aiworkspace.perm.share.closedRemoved': '已關閉；透過它加入的 {{count}} 人已被移除。',
   // phone
+  'aiworkspace.phone.objects': '物件樹',
+  'aiworkspace.phone.contents': '畫布目錄',
+  'aiworkspace.phone.findBlock': '搜尋名稱或類型',
   'aiworkspace.phone.back': '返回',
   'aiworkspace.phone.group.import': '匯入文件',
   'aiworkspace.phone.ink': '手寫',

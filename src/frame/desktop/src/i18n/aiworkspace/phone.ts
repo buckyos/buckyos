@@ -2,6 +2,9 @@
  * same keys. */
 
 export const en: Record<string, string> = {
+  'aiworkspace.phone.objects': 'Canvas objects',
+  'aiworkspace.phone.contents': 'Contents',
+  'aiworkspace.phone.findBlock': 'Search by name or type',
   'aiworkspace.phone.back': 'Back',
   'aiworkspace.phone.group.import': 'Import document',
   'aiworkspace.phone.ink': 'Handwriting',
@@ -15,6 +18,9 @@ export const en: Record<string, string> = {
 }
 
 export const zh: Record<string, string> = {
+  'aiworkspace.phone.objects': '对象树',
+  'aiworkspace.phone.contents': '画布目录',
+  'aiworkspace.phone.findBlock': '搜索名称或类型',
   'aiworkspace.phone.back': '返回',
   'aiworkspace.phone.group.import': '导入文档',
   'aiworkspace.phone.ink': '手写',

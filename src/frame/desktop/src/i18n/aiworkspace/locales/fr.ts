@@ -3289,6 +3289,9 @@ const text: Record<string, string> = {
   'aiworkspace.perm.share.closeRemoves': 'Fermer un accès retire aussi les personnes qui ont rejoint par son intermédiaire',
   'aiworkspace.perm.share.closedRemoved': 'Fermé ; {{count}} membres qui avaient rejoint par son intermédiaire ont été retirés.',
   // phone
+  'aiworkspace.phone.objects': 'Arborescence des objets',
+  'aiworkspace.phone.contents': 'Sommaire',
+  'aiworkspace.phone.findBlock': 'Rechercher par nom ou type',
   'aiworkspace.phone.back': 'Retour',
   'aiworkspace.phone.group.import': 'Importer un document',
   'aiworkspace.phone.ink': 'Écriture manuscrite',

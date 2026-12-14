@@ -699,7 +699,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const quickOf = (v: Json | undefined) => (v as Quick)?.zones?.quick
   const quick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
   const trip = tripOf(surfaceLook.config.trip)
-  const quickNote = quick ? quick.items?.find((item) => item.action === 'note') : { action: 'note', args: {} }
+  const quickNote = quick?.items?.find((item) => item.action === 'note')
   const openDraft = (draft: NonNullable<typeof noteDraft>) => {
     setExisting(undefined)
     setNoteDraft(draft)
@@ -2154,7 +2154,17 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {shell.guide && <GuideOverlay key={shell.guide.pathId} camera={camera} surfaceId={surfaceId} />}
             <div className="aiws-chrome-top">
               {/* App mode (UI 框架 PRD §4.6): no title zone; whoever may change the layout gets the collapsed ⋯ */}
-              {isAppMode(toolbar) ? <AppModeEntry /> : phone ? <PhoneTitle canvas={commands} /> : <MainToolbar canvas={commands} />}
+              {isAppMode(toolbar) ? <AppModeEntry /> : phone ? (
+                <PhoneTitle canvas={commands} navigation={{
+                  main: mainRef, layout: isFree && !reading ? laid : null, hidden: timedHidden.size ? timedHidden : undefined, floating: floating.roots,
+                  selected: selection, locate: (id, target) => {
+                    if (!target) { ui.openEntity(id); return }
+                    if (floating.fullscreen) exitFullscreen(store, surfaceId)
+                    if (!reading) setSelectionState(new Set([id]))
+                    requestAnimationFrame(() => target.scrollIntoView({ block: 'start', inline: 'nearest' }))
+                  },
+                }} />
+              ) : <MainToolbar canvas={commands} />}
               {!phone && !toolbar.collab.hidden && <ViewToolbar canvas={commands} zone={toolbar.collab} />}
             </div>
             {showObjectToolbar && (

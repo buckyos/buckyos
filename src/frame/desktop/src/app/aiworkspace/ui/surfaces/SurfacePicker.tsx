@@ -1,5 +1,4 @@
-/* The canvas picker (UI 框架 PRD §4.1.1, §6.5, Q5, Q9): the drop-down beside the canvas name — on a phone the system
- * title row's list button opens it, filling the screen below that row. Head (not on a phone, whose title row names the
+/* The canvas picker (UI 框架 PRD §4.1.1, §6.5, Q5, Q9): the drop-down beside the canvas name. Head (not on a phone, whose title row names the
  * canvas and the workspace, and whose Back goes home): the workspace and “back to home”; a search that always shows, over the
  * whole tree (canvas and folder names, no case), flat with each hit's folders, Enter opens the first; the recent
  * canvases (more than 20 canvases: the last 5 this person opened); the folder tree, collapsible, the current canvas
@@ -11,7 +10,6 @@
  * (the outline's path node), is a row that only folds: no name, no menu, no dragging. */
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDownAZ, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, FolderLock, FolderOpen, FolderPlus, House, Plus, Search } from 'lucide-react'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope } from '../../api/types'
@@ -20,8 +18,9 @@ import { useAiwsText } from '../../useAiwsText'
 import { SurfaceIcon } from '../canvas/icons'
 import { accepted, deleteSurfaceFolder, renameBase, renameSurface, type RenameBase } from '../canvas/surfaceManage'
 import { duplicateSurfaceOps } from '../canvas/surfaceOps'
-import { MenuButton, PopoverPanel, useOverlayMounted, usePopover, type MenuItem } from '../shell/popover'
+import { MenuButton, PopoverPanel, usePopover, type MenuItem } from '../shell/popover'
 import { useShell } from '../shell/shellContext'
+import { usePickerList } from './usePickerList'
 import {
   allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isPathFolder, moveEntryOps, RECENT_KEY, requestEntityPermissions,
   searchEntries, SORT_KEY, SURFACES_ROOT, treeRows, type SortMode,
@@ -77,20 +76,9 @@ export function SurfacePicker() {
   )
 }
 
-/** A phone's picker: the whole screen below the system's title row, whose list button opens and closes it (as Back and
- * Esc close it); the canvas and workspace names are that row's. */
 export function PhoneSurfacePicker({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useAiwsText()
   useRecentSurfaces()
-  useOverlayMounted(open)
-  const closeRef = useRef(onClose)
-  useEffect(() => { closeRef.current = onClose })
-  useEffect(() => {
-    if (!open) return
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); closeRef.current() } }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [open])
   if (!open) return null
   return <div className="aiws-popover aiws-surface-list aiws-sp aiws-sp-phone" role="dialog" aria-label={t('aiworkspace.surfaces.picker')} data-testid="aiws-surface-list"><PickerBody phone onClose={onClose} /></div>
 }
@@ -111,7 +99,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
   const collapsed = useMemo(() => new Set(collapsedList ?? []), [collapsedList])
   const sort: SortMode = useUserState<SortMode>(SORT_KEY) === 'name' ? 'name' : 'manual'
   const recentIds = useUserState<string[]>(RECENT_KEY)
-  const coarse = useMemo(coarsePointer, [])
+  const coarse = useMemo(() => coarsePointer(), [])
   const rowHeight = phone || coarse ? 48 : 34
   const activeId = shell.activeSurface?.entity_id ?? null
   const count = shell.surfaces.length
@@ -147,28 +135,37 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
     return out
   }, [store, version, query, sort, collapsed, recentIds, count, t])
 
-  const listRef = useRef<HTMLDivElement>(null)
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns unstable functions by design; nothing here is memoised on them.
-  const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => listRef.current, estimateSize: (i) => (rows[i]?.type === 'heading' ? 26 : rowHeight), overscan: 12 })
+  const { listRef, virtualizer } = usePickerList(rows.length, (i) => (rows[i]?.type === 'heading' ? 26 : rowHeight))
   // the current canvas in view when the picker opens; a folder found by the search, once revealed
   const scrolled = useRef(false)
   useEffect(() => {
     const target = reveal ?? (scrolled.current ? null : activeId)
     if (!target) return
     const index = rows.findIndex((r) => r.type === 'entry' && r.entity.entity_id === target && !r.testId.startsWith('aiws-surface-recent-'))
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' })
-    scrolled.current = true
-    if (reveal) setReveal(null)
+    const frame = requestAnimationFrame(() => {
+      if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' })
+      scrolled.current = true
+      if (reveal) setReveal(null)
+    })
+    return () => cancelAnimationFrame(frame)
   }, [rows, reveal, activeId, virtualizer])
 
   const fail = (outcome: Awaited<ReturnType<typeof store.submit>>) => { if (!accepted(outcome)) store.notify('error', t('aiworkspace.surfaces.failed', { code: 'code' in outcome ? outcome.code : outcome.status })) }
   const setCollapsed = (next: Set<string>) => store.userState.set(COLLAPSED_KEY, next.size > 0 ? [...next].filter((id) => store.outline.node(id)) : null)
   const toggleFolder = (id: string) => { const next = new Set(collapsed); if (next.has(id)) next.delete(id); else next.add(id); setCollapsed(next) }
-  const pick = (id: string) => { shell.selectSurface(id); shell.setTopMode('canvas'); onClose() }
-  const showFolder = (id: string) => {
+  const expandPath = (id: string) => {
     const next = new Set(collapsed)
     for (const x of [id, ...store.outline.ancestors(id)]) next.delete(x)
     if (next.size !== collapsed.size) setCollapsed(next)
+  }
+  const pick = (id: string) => {
+    if (phone) expandPath(id)
+    shell.selectSurface(id)
+    shell.setTopMode('canvas')
+    onClose()
+  }
+  const showFolder = (id: string) => {
+    expandPath(id)
     setQuery('')
     setReveal(id)
   }
@@ -312,8 +309,8 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
         <label className="aiws-search">
           <Search size={14} aria-hidden="true" />
           <input type="search" aria-label={t('aiworkspace.surfaces.search')} placeholder={t('aiworkspace.surfaces.searchPlaceholder')} value={query} autoFocus={!phone} data-testid="aiws-surface-search"
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter' && firstEntry && results) { event.preventDefault(); openEntry(firstEntry.entity, true) } }} />
+            onChange={(event) => { setQuery(event.target.value); virtualizer.scrollToOffset(0) }}
+            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && firstEntry && results) { event.preventDefault(); openEntry(firstEntry.entity, true) } }} />
         </label>
         <button type="button" className="aiws-tool aiws-tool-small" aria-pressed={sort === 'name'} data-testid="aiws-surface-sort" aria-label={t(sort === 'name' ? 'aiworkspace.surfaces.sortManual' : 'aiworkspace.surfaces.sortByName')}
           title={t(sort === 'name' ? 'aiworkspace.surfaces.sortManual' : 'aiworkspace.surfaces.sortByName')} onClick={() => store.userState.set(SORT_KEY, sort === 'name' ? null : 'name')}>

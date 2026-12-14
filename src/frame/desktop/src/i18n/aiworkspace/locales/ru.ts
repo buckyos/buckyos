@@ -3318,6 +3318,9 @@ const text: Record<string, string> = {
   'aiworkspace.perm.share.closeRemoves': 'При закрытии ссылки также удаляются те, кто присоединился по ней',
   'aiworkspace.perm.share.closedRemoved': 'Закрыто; удалены участники, присоединившиеся по ней: {{count}}.',
   // phone
+  'aiworkspace.phone.objects': 'Дерево объектов',
+  'aiworkspace.phone.contents': 'Оглавление',
+  'aiworkspace.phone.findBlock': 'Поиск по имени или типу',
   'aiworkspace.phone.back': 'Назад',
   'aiworkspace.phone.group.import': 'Импорт документа',
   'aiworkspace.phone.ink': 'Рукописный ввод',

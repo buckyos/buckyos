@@ -3,7 +3,7 @@
  * "成员与权限…". The save state is in the status bar, bottom right. Name editing and switching are separate controls; the
  * icon and the name are shared Surface properties written through the store (permission, version and undo rules
  * apply). A phone has no title zone of its own: its title zone (§6.1) is the system's title row (mobile-app-frame TODO
- * T4.2) — the canvas and workspace names, the picker on its list button, the phone's main menu in its "more". */
+ * T4.2) — the canvas and workspace names, the phone's main menu in its "more". */
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Database, Ellipsis, LayoutDashboard } from 'lucide-react'
@@ -19,11 +19,12 @@ import { useMacroWatch } from '../framework/macros'
 import { onPageSettings } from '../framework/pageSettings'
 import { buildMenu } from '../framework/actions'
 import { buildMainMenu, type CanvasCommands } from './MainMenu'
-import { MenuButton, PopoverPanel, usePopover } from './popover'
+import { MenuButton, PopoverPanel, useOverlayMounted, usePopover } from './popover'
 import { useCanvasMode, useShell } from './shellContext'
 import { PhoneSurfacePicker, SurfacePicker } from '../surfaces/SurfacePicker'
 import { entryLabel } from '../surfaces/tree'
 import { usePhoneRow } from '../phone/titleRow'
+import { PhoneCanvasTree, type CanvasNavigation } from '../phone/PhoneCanvasTree'
 import '../phone/phone.css'
 
 /** The versions a rename will expect, read when editing starts; a failure surfaces when the rename awaits it. */
@@ -74,10 +75,10 @@ export function MainToolbar({ canvas }: { canvas: CanvasCommands | null }) {
 }
 
 /** The phone's title zone (UI 框架 PRD §6.1) is the system's title row (mobile-app-frame TODO T4.2), not a bar of its
- * own: the canvas's name over the workspace's; its list button opens the canvas picker over the screen; "more" is the
+ * own: the canvas's name over the workspace's; "more" is the
  * phone's main menu, led by undo and redo while a flow page is edited and there is something to undo or redo. The page
  * settings ("画布 ▸ 页面设置…") open from the menu: an explicit way in, so they follow the rights, not the view mode. */
-export function PhoneTitle({ canvas }: { canvas: CanvasCommands | null }) {
+export function PhoneTitle({ canvas, navigation }: { canvas: CanvasCommands | null; navigation?: CanvasNavigation }) {
   const store = useStore()
   const shell = useShell()
   const { t } = useAiwsText()
@@ -87,15 +88,28 @@ export function PhoneTitle({ canvas }: { canvas: CanvasCommands | null }) {
   const actions = useActionContext(canvas)
   useMacroWatch()
   const history = useSyncExternalStore(store.undo.subscribe, store.undo.snapshot)
-  const [picking, setPicking] = useState(false)
+  const [panel, setPanel] = useState<'surfaces' | 'objects' | null>(null)
+  const close = () => setPanel(null)
+  useOverlayMounted(panel !== null)
+  useEffect(() => {
+    if (!panel) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      event.stopPropagation()
+      setPanel(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [panel])
   const surface = shell.activeSurface
   const workspace = store.session.info().title
   const editing = Boolean(surface) && mode === 'edit' && shell.topMode === 'canvas' && !history.busy
   const row = usePhoneRow({
     title: surface ? entryLabel(surface) : workspace,
     subtitle: surface ? workspace : null,
-    list: { open: picking, toggle: () => setPicking((open) => !open) },
-    back: picking ? () => setPicking(false) : null,
+    titlePanel: { open: panel === 'surfaces', toggle: () => setPanel((current) => current === 'surfaces' ? null : 'surfaces') },
+    list: navigation ? { open: panel === 'objects', toggle: () => setPanel((current) => current === 'objects' ? null : 'objects') } : null,
+    back: panel ? close : null,
     menu: () => [
       ...(editing && history.undo.length > 0 ? [{ id: 'undo', label: t('aiworkspace.shell.menu.undo'), run: () => { void store.undo.undo() } }] : []),
       ...(editing && history.redo.length > 0 ? [{ id: 'redo', label: t('aiworkspace.shell.menu.redo'), run: () => { void store.undo.redo() } }] : []),
@@ -105,7 +119,9 @@ export function PhoneTitle({ canvas }: { canvas: CanvasCommands | null }) {
   return (
     <>
       {row}
-      <PhoneSurfacePicker open={picking} onClose={() => setPicking(false)} />
+      {panel && <div className="aiws-phone-nav-shade" data-testid="aiws-phone-nav-shade" onClick={close} />}
+      <PhoneSurfacePicker open={panel === 'surfaces'} onClose={close} />
+      {panel === 'objects' && navigation && <PhoneCanvasTree {...navigation} onClose={close} />}
       {surface && <SurfaceIconButton surface={surface} reason={surfaceWriteReason(store, surface, false, readOnlyNow)} menuOnly />}
     </>
   )

@@ -1,6 +1,6 @@
 /* UI improvement §16 (UI-M01…M07), UI 框架 PRD §6: the canvas on a phone. An emulated Pixel 7 (touch, small screen)
  * opens a workspace in its tab: a free canvas in view mode under the phone's title zone (the system's one title row:
- * the canvas and workspace names, the picker on its list button, the phone's main menu in its "more"), and Miro-style touch gestures driven through real multi-touch input (CDP), not synthetic DOM
+ * the canvas and workspace names, the picker, the phone's main menu in its "more"), and Miro-style touch gestures driven through real multi-touch input (CDP), not synthetic DOM
  * events; a flow page in edit mode (§16.5). What the phone does to the view is asserted on the camera transform; that it
  * leaves the shared work state alone, through a desktop. */
 
@@ -108,7 +108,7 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone, the sys
   await expect(page.getByTestId('aiws-view-toolbar')).toHaveCount(0)
   await expect(page.getByTestId('aiws-object-toolbar')).toHaveCount(0)
   // one title row, the page's own on this origin (mobile-app-frame TODO T4.2): the canvas over the workspace, the picker
-  // on its list button, the main menu in its "more"; the workspace draws no bar of its own
+  // and the main menu in its "more"; the workspace draws no bar of its own
   const header = phoneRow(page)
   await expect(header).toHaveCount(1)
   await expect(header.getByTestId('mobile-header-title')).toHaveText('经营分析')
@@ -131,8 +131,8 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone, the sys
 
   // the picker over the screen below the row (UI 框架 PRD §4.1.1): a phone makes flow pages and folders (§6.5, Q9), every
   // row has its menu
-  await header.getByTestId('mobile-header-list').tap()
-  await expect(header.getByTestId('mobile-header-list')).toHaveAttribute('aria-pressed', 'true')
+  await header.getByTestId('mobile-header-title-button').tap()
+  await expect(header.getByTestId('mobile-header-title-button')).toHaveAttribute('aria-expanded', 'true')
   const list = page.getByTestId('aiws-surface-list')
   await expect(list).toBeVisible()
   expect((await list.getByTestId('aiws-phone-note').boundingBox())!.y).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
@@ -164,7 +164,7 @@ test('UI-M01 a phone opens the canvas in view mode under its title zone, the sys
   await desktop.close()
 
   // Back closes the picker; at the canvas it goes back to the workspace list
-  await header.getByTestId('mobile-header-list').tap()
+  await header.getByTestId('mobile-header-title-button').tap()
   await expect(list).toBeVisible()
   await header.getByTestId('mobile-header-back').tap()
   await expect(list).toHaveCount(0)
@@ -521,7 +521,7 @@ test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts ab
   await expect.poll(() => moreEntries(page)).toContain('aiws-menu-redo')
 
   // the picker says what a phone may edit; a free canvas is still view only, without undo / redo
-  await header.getByTestId('mobile-header-list').tap()
+  await header.getByTestId('mobile-header-title-button').tap()
   const list = page.getByTestId('aiws-surface-list')
   await expect(list.getByTestId('aiws-phone-note')).toContainText('流式页')
   await list.getByTestId('aiws-surface-item-free').getByRole('menuitem').tap()
@@ -529,4 +529,127 @@ test('UI-M07 a phone edits a flow page (§16.5): typing in place, ＋ inserts ab
   const entries = await moreEntries(page)
   expect(entries).not.toContain('aiws-menu-undo')
   expect(entries).toContain('aiws-menu-view')
+})
+
+test('phone object tree finds a distant child inside a folded group without changing the canvas', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, '比赛手册')
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'team', type_id: 'buckyos.container', parent_id: 'free', order_key: 'a',
+      placement: { x: 0, y: 0, w: 16200, h: 240 }, payload: { kind: 'group', layout: { mode: 'free' }, title: '赛程' } },
+    ...Array.from({ length: 80 }, (_, i) => ({
+      op: 'entity.create', entity_id: 'game-' + i, type_id: 'buckyos.cell', parent_id: 'team', order_key: 'k' + String(i).padStart(2, '0') + 'a',
+      placement: { x: i * 200, y: 40, w: 160, h: 120 }, payload: { view: { type: 'shape' }, title: i === 79 ? '总决赛' : '常规赛 ' + (i + 1), config: { shape: 'rect' } },
+    })),
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openOnPhone(page, ws.workspace_id)
+  const header = phoneRow(page)
+  const toggle = header.getByTestId('mobile-header-list')
+  const title = header.getByTestId('mobile-header-title-button')
+  const tree = page.getByTestId('aiws-phone-tree')
+  const seq = await api.headSeq(ALICE, ws.workspace_id)
+  await expect(page.getByTestId('aiws-start-note')).toHaveCount(0)
+  await title.tap()
+  await toggle.tap()
+  await expect(title).toHaveAttribute('aria-expanded', 'false')
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('aiws-surface-list')).toHaveCount(0)
+  await expect(tree.getByTestId('aiws-phone-object-game-0')).toBeVisible()
+  expect(await tree.locator('[data-depth]').count()).toBeLessThan(40)
+  await tree.getByRole('button', { name: '折叠“赛程”' }).tap()
+  await expect(tree.getByTestId('aiws-phone-object-game-0')).toHaveCount(0)
+  await tree.getByRole('searchbox').fill('总决赛')
+  await expect(tree.getByTestId('aiws-phone-object-game-79').locator('small')).toHaveText('赛程')
+  await tree.getByRole('button', { name: '总决赛' }).tap()
+  await expect(tree).toHaveCount(0)
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByTestId('aiws-selection-game-79')).toBeVisible()
+  const target = (await page.getByTestId('aiws-canvas-block-game-79').boundingBox())!
+  expect(Math.abs(target.x + target.width / 2 - page.viewportSize()!.width / 2)).toBeLessThan(3)
+  await toggle.tap()
+  await expect(tree.getByTestId('aiws-phone-object-game-79')).toHaveAttribute('aria-current', 'location')
+  await page.screenshot({ path: 'test-results/aiworkspace-mobile/objects.png', scale: 'css', animations: 'disabled' })
+  await header.getByTestId('mobile-header-back').tap()
+  await expect(tree).toHaveCount(0)
+  await expect(page.getByTestId('aiws-canvas')).toBeVisible()
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(seq)
+})
+
+test('phone contents follows headings and jumps within a long text without opening the keyboard', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, '阅读画报')
+  const paragraph = (block_id: string, text: string, level?: number) => ({
+    type: level ? 'heading' : 'paragraph', attrs: { block_id, level }, content: [{ type: 'text', text }],
+  })
+  const content = [
+    paragraph('overview', '比赛回顾', 1),
+    ...Array.from({ length: 32 }, (_, i) => paragraph('p' + i, '上半场的攻防与阵容变化')),
+    paragraph('ending', '第四节决胜时刻', 2),
+    ...Array.from({ length: 32 }, (_, i) => paragraph('q' + i, '关键回合与球员表现')),
+  ]
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'b', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page', title: '金州勇士' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'b', payload: { kind: 'surface', layout: { mode: 'flow' }, title: '金州勇士', content_folder_id: 'page-content' } },
+    { op: 'entity.create', entity_id: 'article', type_id: 'buckyos.richtext', parent_id: 'page-content', order_key: 'a', payload: { content: { type: 'doc', content } } },
+    { op: 'entity.create', entity_id: 'story', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a', payload: { view: { type: 'richtext' }, source_ref: { entity_id: 'article' } } },
+    { op: 'entity.create', entity_id: 'end', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'b', payload: { view: { type: 'label' }, title: '下场预告' } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const heading = page.getByTestId('aiws-richtext-article').locator('[data-block-id="ending"]')
+  await expect(heading).toBeVisible()
+  await expect(heading).not.toBeInViewport()
+  const header = phoneRow(page)
+  const toggle = header.getByTestId('mobile-header-list')
+  const tree = page.getByTestId('aiws-phone-tree')
+  await toggle.tap()
+  await expect(tree).toHaveAccessibleName('画布目录')
+  await expect(tree.locator('[data-depth="0"]')).toContainText('比赛回顾')
+  await expect(tree.locator('[data-depth="1"]')).toContainText('第四节决胜时刻')
+  await expect(tree.locator('[data-depth="2"]')).toContainText('下场预告')
+  await page.screenshot({ path: 'test-results/aiworkspace-mobile/contents.png', scale: 'css', animations: 'disabled' })
+  await tree.getByRole('button', { name: '第四节决胜时刻', exact: true }).tap()
+  await expect(tree).toHaveCount(0)
+  await expect(heading).toBeInViewport()
+  const top = (await heading.boundingBox())!.y
+  expect(top).toBeGreaterThanOrEqual((await header.boundingBox())!.height)
+  expect(top).toBeLessThan(140)
+  await expect(page.getByTestId('aiws-richtext-article')).not.toBeFocused()
+  await toggle.tap()
+  await expect(tree.getByRole('button', { name: '第四节决胜时刻', exact: true })).toHaveAttribute('aria-current', 'location')
+  await header.getByTestId('mobile-header-title-button').tap()
+  await expect(tree).toHaveCount(0)
+  await page.screenshot({ path: 'test-results/aiworkspace-mobile/title-picker.png', scale: 'css', animations: 'disabled' })
+  await page.getByTestId('aiws-surface-item-free').getByRole('menuitem').tap()
+  await toggle.tap()
+  await expect(tree).toHaveAccessibleName('对象树')
+  await expect(tree.getByRole('status')).toContainText('还没有内容')
+  await page.getByTestId('aiws-phone-nav-shade').tap({ position: { x: page.viewportSize()!.width - 10, y: 150 } })
+  await expect(tree).toHaveCount(0)
+})
+
+test('phone reading contents visits only the published regions in reading order', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, '赛季')
+  const items = Array.from({ length: 32 }, (_, i) => ({ entity_id: 'week-' + i }))
+  const made = await api.commit(ALICE, ws, [
+    ...items.map(({ entity_id }, i) => ({
+      op: 'entity.create', entity_id, type_id: 'buckyos.cell', parent_id: 'free', order_key: 'k' + String(i).padStart(2, '0') + 'a',
+      placement: { x: 10, y: i * 100, w: 220, h: 80 }, payload: { view: { type: 'label' }, title: '第' + (i + 1) + '周' },
+    })),
+    { op: 'entity.set_props', entity_id: 'free', key: 'config', props: { reading: { regions: items.slice(1).reverse().map(item => ({ items: [item] })) } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openWorkspacePage(page, ALICE, ws.workspace_id)
+  const reading = page.getByTestId('aiws-reading')
+  const last = reading.locator('[data-cell-id="week-1"]')
+  await expect(last).toBeVisible()
+  await expect(last).not.toBeInViewport()
+  await phoneRow(page).getByTestId('mobile-header-list').tap()
+  const tree = page.getByTestId('aiws-phone-tree')
+  await expect(tree.locator('[data-depth]').first()).toHaveText('第32周')
+  await tree.getByRole('searchbox').fill('第1周')
+  await expect(tree.getByRole('status')).toBeVisible()
+  await tree.getByRole('searchbox').fill('第2周')
+  await tree.getByRole('button', { name: '第2周' }).tap()
+  await expect(last).toBeInViewport()
+  await expect(tree).toHaveCount(0)
 })

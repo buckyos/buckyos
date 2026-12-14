@@ -3197,6 +3197,9 @@ const text: Record<string, string> = {
   'aiworkspace.perm.share.closeRemoves': 'エントリを閉じると、そこから参加した人も削除されます',
   'aiworkspace.perm.share.closedRemoved': '閉じました。このエントリから参加した {{count}} 人のメンバーを削除しました。',
   // phone
+  'aiworkspace.phone.objects': 'オブジェクトツリー',
+  'aiworkspace.phone.contents': '目次',
+  'aiworkspace.phone.findBlock': '名前または種類で検索',
   'aiworkspace.phone.back': '戻る',
   'aiworkspace.phone.group.import': 'ドキュメントをインポート',
   'aiworkspace.phone.ink': '手書き',

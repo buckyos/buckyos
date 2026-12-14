@@ -3287,6 +3287,9 @@ const text: Record<string, string> = {
   'aiworkspace.perm.share.closedRemoved': 'Cerrada; se eliminó a {{count}} miembros que se unieron mediante ella.',
   'aiworkspace.perm.share.closedRemoved_one': 'Cerrada; se eliminó a 1 miembro que se unió mediante ella.',
   // phone
+  'aiworkspace.phone.objects': 'Árbol de objetos',
+  'aiworkspace.phone.contents': 'Índice',
+  'aiworkspace.phone.findBlock': 'Buscar por nombre o tipo',
   'aiworkspace.phone.back': 'Atrás',
   'aiworkspace.phone.group.import': 'Importar documento',
   'aiworkspace.phone.ink': 'Escritura a mano',

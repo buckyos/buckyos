@@ -105,7 +105,7 @@ test('UI-PH16 §15 #16 the phone keeps the title zone and the status bar; its ma
   await expect(menu).toHaveCount(0)
   /** A group of "more" as its sheet: the entries it lists. */
   const group = async (id: string) => { await phoneMenu(page, id); await expect(menu).toBeVisible(); return entries(menu) }
-  expect(await group('aiws-menu-surface')).toEqual(['aiws-menu-new-canvas', 'aiws-menu-page-settings', 'aiws-menu-export-pdf'])
+  expect(await group('aiws-menu-surface')).toEqual(['aiws-menu-reading-style', 'aiws-menu-new-canvas', 'aiws-menu-page-settings', 'aiws-menu-export-pdf'])
   await expect(menu.getByTestId('aiws-menu-new-canvas')).toContainText('新建流式页')
   await menu.getByTestId('aiws-menu-close').tap()
   expect(await group('aiws-menu-import-doc')).toEqual(['aiws-menu-import-drawio', 'aiws-menu-import-pdf', 'aiws-menu-import-office', 'aiws-menu-import-table'])
@@ -131,8 +131,8 @@ test('UI-PH16 §15 #16 the phone keeps the title zone and the status bar; its ma
   await page.keyboard.press('Escape')
   await expect(share).toHaveCount(0)
 
-  // on a flow page (the picker on the title row's list button): no handwriting
-  await title.getByTestId('mobile-header-list').tap()
+  // on a flow page: no handwriting
+  await title.getByTestId('mobile-header-title-button').tap()
   await page.getByTestId('aiws-surface-item-surface-main').getByRole('menuitem').tap()
   await expect(page.getByTestId('aiws-flow')).toHaveAttribute('data-mode', 'edit')
   await expect(title.getByTestId('mobile-header-title')).not.toHaveText('看板')

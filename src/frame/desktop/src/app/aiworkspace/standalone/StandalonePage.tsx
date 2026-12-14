@@ -88,7 +88,7 @@ function ClientFrame({ title, root, guard }: { title: string; root: HTMLElement 
   }), [guard, store])
   useEffect(() => { standaloneFrame.setTitle(title) }, [title])
   const header: HeaderState = drawsHeader
-    ? { title: chrome.header.title ?? title, subtitle: null, title_menu: [], list: null, search: null, second_row: null, ...chrome.header, menu: chrome.menu, back: chrome.canGoBack }
+    ? { title: chrome.header.title ?? title, subtitle: null, title_menu: [], title_panel: null, list: null, search: null, second_row: null, ...chrome.header, menu: chrome.menu, back: chrome.canGoBack }
     : { title: chrome.header.title ?? title, back: chrome.canGoBack }
   const headerKey = JSON.stringify(header)
   useEffect(() => { standaloneFrame.setHeader(JSON.parse(headerKey) as HeaderState) }, [headerKey])

@@ -17,7 +17,8 @@ File/folder import is available in the data tree and canvas insert catalog. `Onl
 ## Sticky notes and discussions
 
 A `note` Block (version 2, reads version 1) shows an annotation on a free canvas or a flow page.
-Use **+** to start a discussion. Its notification switch appends `@all` to the body. **Details** opens the
+Insert a note to start a discussion. A canvas or workspace can opt into the floating **+** shortcut with
+`toolbar.zones.quick` as shown below. Its notification switch appends `@all` to the body. **Details** opens the
 thread, the ballot and the reply field. The author or a member with update rights can close voting, pick a
 winner and save or reopen a resolution. A place reference opens directions. The same note can appear in several
 places. A commenter may place their own note, while placing another person's note requires `structure`.
@@ -438,14 +439,16 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   system's: the home puts its title, search and categories (the second row, `tabs`) into it with `useMobileHeader`,
   and "filters" / "refresh" into its "more" menu with `useWindowMenu`; its card list is the registered scroller.
   Inside a workspace no screen draws a bar of its own (`ui/phone/titleRow.tsx`, `usePhoneRow`): the canvas
-  (`PhoneTitle`) puts the canvas's name over the workspace's, the picker on the row's list button and the main menu's
-  first level into "more" (a group opens its level as a sheet; undo / redo lead it while a flow page is edited); the
-  data mode's tree and editor, an expanded Block (covering the row) and a control's page do the same with their own
+  (`PhoneTitle`) puts the canvas's name over the workspace's. Tapping the title opens the workspace's searchable
+  canvas and folder picker. The list button opens the current canvas's object tree. On a free canvas, choosing a
+  Block frames it in the viewport. Flow and reading views use document order and scroll to the Block or heading.
+  "More" opens the main menu, with undo and redo first while editing a flow page. Groups open as sheets.
+  The data mode's tree and editor, an expanded Block (covering the row) and a control's page do the same with their own
   title, Back and menu. The workspace's own registration (`PhoneShellRow`, the shell's first child, so the screens'
   come after it) names it until a screen does, and its Back leaves the workspace for the list (the leave check
   applies). The row of `/workspace` is the shared standalone page's (drawn in a phone-sized browser tab, by the client in the BuckyOS
   client); a Workspace's own origin hosts it itself (`standalone/StandalonePage.tsx`: `MobileAppHeader` in a
-  phone-sized tab, the whole header handed to a client that draws `header.v2`). AI Workspace is immersive: the page
+  phone-sized tab, the whole header handed to a client that draws `header.v2`, with the title panel on `header.v3`). AI Workspace is immersive: the page
   runs under the row, and `--aiws-inset-top` / `--aiws-inset-bottom` (`aiworkspace.css`) are the host's insets, or the
   safe area where no host draws, for what must stay clear of it (the canvas picker, the home's cards, New / Import, the
   status dock, the data mode, an expanded Block, a control's page).

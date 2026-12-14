@@ -1085,7 +1085,7 @@
 .aiws-canvas .aiws-frame-block.is-editing * { touch-action: auto; }
 
 /* phone (§16): the title zone is the system's title row (mobile-app-frame TODO T4.2: the canvas and workspace names,
-   the picker on its list button, the main menu in its "more"); the canvas starts below it and the page itself never
+   the main menu in its "more"); the canvas starts below it and the page itself never
    pinch-zooms (iOS ignores user-scalable=no). Only an App mode's collapsed ⋯ floats below the row. */
 .aiws-workspace[data-phone='true'] { touch-action: pan-x pan-y; }
 .aiws-workspace[data-phone='true'] .aiws-chrome-top { top: calc(8px + var(--aiws-inset-top)); left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right)); }
