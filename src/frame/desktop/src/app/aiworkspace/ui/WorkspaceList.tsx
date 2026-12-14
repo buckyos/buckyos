@@ -1,5 +1,5 @@
-/* The home (UI framework PRD §9): workspace and public class cards in three categories — Recent, All workspaces, All
- * public classes — with search, filter settings, New (the same dialog as inside a workspace) and Import (a package
+/* The home (UI framework PRD §9): workspace and public class cards in four categories — Recent, All, My and
+ * Presentation — with search, filter settings, New (the same dialog as inside a workspace) and Import (a package
  * chosen in the system file picker, Zone first). A click on a card opens it; everything else about a workspace is in
  * its card's ⋯ menu. A phone gets two columns of cards and New / Import as floating buttons (§9.4); its title,
  * search, the categories (the second row) and "filters" / "refresh" (the "more" menu) are in the system's title row
@@ -32,8 +32,8 @@ import { loadHomeSessions, openSession, openWorkspaceInNewTab } from './home/act
 import { NewWorkspaceCard, PreparedCard, WorkspaceCard } from './home/cards'
 import { FilterButton, FilterSheet } from './home/Filters'
 import { DeleteDialog, DetailsDialog } from './home/HomeDialogs'
-import { filterSessions, filterWorkspaces, isMine, recentItems, sortSessions, sortWorkspaces, type WorkspaceFacts } from './home/model'
-import { clearedFilters, filtersActive, useHomePrefs, type HomeCategory, type HomePrefs } from './home/prefs'
+import { filterSessions, filterWorkspaces, isMine, recentItems, sortSessions, sortWorkspaces, workspaceRecentId, type WorkspaceFacts } from './home/model'
+import { clearedFilters, filtersActive, HOME_CATEGORIES, useHomePrefs, type HomeCategory, type HomePrefs } from './home/prefs'
 import { ExportDialog, ImportDialog, NewDialog, PACKAGE_ACCEPT, type NewTab } from './shell/dialogs'
 import { useFilePicker } from './shell/filePicker'
 import { usePhone } from './shell/shellContext'
@@ -45,9 +45,7 @@ interface Props { client: AiwsClient; onOpen: (workspaceId: string) => void; ope
 
 type CardAction = 'clone' | 'delete' | 'prepare'
 const ACTION_FAILED: Record<'clone' | 'delete', string> = { clone: 'aiworkspace.core.list.cloneFailed', delete: 'aiworkspace.core.list.deleteFailed' }
-const CATEGORIES: HomeCategory[] = ['recent', 'all', 'sessions']
-const OWNER_KEY = { all: 'aiworkspace.home.filter.owner.all', mine: 'aiworkspace.home.filter.owner.mine', shared: 'aiworkspace.home.filter.owner.shared' }
-const CATEGORY_KEY: Record<HomeCategory, string> = { recent: 'aiworkspace.home.tab.recent', all: 'aiworkspace.home.tab.all', sessions: 'aiworkspace.home.tab.sessions' }
+const CATEGORY_KEY: Record<HomeCategory, string> = { recent: 'aiworkspace.home.tab.recent', all: 'aiworkspace.home.tab.all', mine: 'aiworkspace.home.tab.mine', sessions: 'aiworkspace.home.tab.sessions' }
 
 type Message = { kind: 'info' | 'error'; text: string }
 
@@ -75,11 +73,11 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const prefs = home.prefs
   const setPrefs = (next: HomePrefs) => home.set(next)
   const choose = (category: HomeCategory) => {
-    if (category === 'all') {
+    if (category === 'all' || category === 'recent') {
       list.reload()
       joined.reload()
     }
-    home.set({ ...prefs, category })
+    home.set({ ...prefs, category, workspaces: { ...prefs.workspaces, owner: 'all' } })
   }
   const [query, setQuery] = useState('')
   const [sheet, setSheet] = useState(false)
@@ -103,7 +101,9 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const recentList = useMemo(() => recentItems(workspaces, sessions.data, recent.data ?? []), [recent.data, workspaces, sessions.data])
   const settled = !list.loading && !recent.loading && !sessions.loading && !me.loading && home.ready
   const category: HomeCategory | null = settled ? prefs.category ?? (!phone && recentList.length > 0 ? 'recent' : 'all') : null
-  const showOwnership = phone && category === 'all' && !restricted && (prefs.workspaces.owner !== 'all' || workspaces.some((ws) => !isMine(ws, facts.me)))
+  const includesJoined = category === 'all' || category === 'recent'
+  const workspaceTab = category === 'all' || category === 'mine'
+  const visibleWorkspaces = category === 'mine' ? workspaces.filter((ws) => isMine(ws, facts.me)) : workspaces
 
   const openWorkspace = (workspaceId: string) => {
     void noteOpened(transport, 'workspace', workspaceId).catch(() => undefined).then(() => onOpen(workspaceId))
@@ -187,10 +187,12 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
     const open = () => {
       if (!zone) return openWorkspace(id)
       const url = workspacePageUrl(workspaceOriginOn(zone, id), workspace.title)
-      if (url) window.open(workspaceLinkForLocale(url, document.documentElement.lang || 'en'), '_blank', 'noopener,noreferrer')
+      if (!url) return
+      window.open(workspaceLinkForLocale(url, document.documentElement.lang || 'en'), '_blank', 'noopener,noreferrer')
+      void noteOpened(transport, 'workspace', workspaceRecentId(workspace)).then(recent.reload).catch(() => undefined)
     }
     return (
-      <WorkspaceCard key={`ws:${zone ?? ''}:${id}`} workspace={workspace} transport={transport} me={facts.me} phone={phone} openedAt={openedAt} prepared={!zone && facts.prepared.has(id)}
+      <WorkspaceCard key={`ws:${workspaceRecentId(workspace)}`} workspace={workspace} transport={transport} me={facts.me} phone={phone} openedAt={openedAt} prepared={!zone && facts.prepared.has(id)}
         opening={!zone && opening === id} busy={busy !== null} restricted={restricted} offlineReason={offlineReason}
         onOpen={open} actions={cardActions(workspace)} />
     )
@@ -198,24 +200,24 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const sessionCard = (session: OpenSession) => <SessionCard key={`s:${session.session_id}`} session={session} transport={transport} onOpen={openClass} />
 
   // what the category shows, filtered by the search and the settings
-  const filtered = !category ? [] : category === 'all'
-    ? sortWorkspaces(filterWorkspaces(workspaces, prefs, query, facts), prefs, compare).map((ws) => workspaceCard(ws))
+  const filtered = !category ? [] : workspaceTab
+    ? sortWorkspaces(filterWorkspaces(visibleWorkspaces, prefs, query, facts), prefs, compare).map((ws) => workspaceCard(ws))
     : category === 'sessions'
       ? filterSessions(sortSessions(sessions.data ?? []), prefs, query).map(sessionCard)
       : recentList.flatMap((item) => item.kind === 'workspace'
         ? filterWorkspaces([item.workspace], prefs, query, facts).map((ws) => workspaceCard(ws, item.at))
         : filterSessions([item.session], prefs, query).map(sessionCard))
-  const unfiltered = !category ? 0 : category === 'all' ? workspaces.length : category === 'sessions' ? (sessions.data?.length ?? 0) : recentList.length
+  const unfiltered = !category ? 0 : workspaceTab ? visibleWorkspaces.length : category === 'sessions' ? (sessions.data?.length ?? 0) : recentList.length
   const narrowed = query.trim() !== '' || (category !== null && filtersActive(category, prefs))
 
   // the phone's title row: the title, search, the categories as its second row, filters and refresh in its "more" menu
   useMobileHeader(phone ? {
     title: t('aiworkspace.core.list.title'),
     search: { placeholder: t('aiworkspace.home.searchPlaceholder'), value: query },
-    second_row: offline ? null : { kind: 'tabs', items: CATEGORIES.map((c) => ({ id: c, label: t(CATEGORY_KEY[c]), active: category === c })) },
+    second_row: offline ? null : { kind: 'tabs', items: HOME_CATEGORIES.map((c) => ({ id: c, label: t(CATEGORY_KEY[c]), active: category === c })) },
   } : null, (event: HeaderEvent) => {
     if (event.kind === 'search') setQuery(event.value ?? '')
-    else if (event.kind === 'item' && CATEGORIES.includes(event.id as HomeCategory)) choose(event.id as HomeCategory)
+    else if (event.kind === 'item' && HOME_CATEGORIES.includes(event.id as HomeCategory)) choose(event.id as HomeCategory)
   })
   useWindowMenu(phone ? [
     ...(category ? [{ id: 'filter', label: t('aiworkspace.home.filter'), icon: 'filter', active: filtersActive(category, prefs) }] : []),
@@ -229,7 +231,7 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
 
   const tabs = (
     <div className="aiws-home-tabs" role="tablist" aria-label={t('aiworkspace.home.categories')} data-testid="aiws-home-tabs">
-      {CATEGORIES.map((c) => (
+      {HOME_CATEGORIES.map((c) => (
         <button key={c} type="button" role="tab" aria-selected={category === c} data-testid={`aiws-home-tab-${c}`} onClick={() => choose(c)}>{t(CATEGORY_KEY[c])}</button>
       ))}
     </div>
@@ -243,7 +245,7 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
           <span className="aiws-grow" />
           <input type="search" className="aiws-home-search" data-testid="aiws-home-search" aria-label={t('aiworkspace.home.search')} placeholder={t('aiworkspace.home.searchPlaceholder')}
             value={query} enterKeyHint="search" onChange={(event) => setQuery(event.target.value)} />
-          {category && <FilterButton category={category} prefs={prefs} tags={workspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} />}
+          {category && <FilterButton category={category} prefs={prefs} tags={visibleWorkspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} />}
           <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.common.refresh')} title={t('aiworkspace.common.refresh')} data-testid="aiws-home-refresh" onClick={refresh}><RefreshCw size={16} /></button>
           {!restricted && <button type="button" data-testid="aiws-home-import" onClick={startImport}><Import size={16} /> {t('aiworkspace.home.import')}</button>}
           {!restricted && <button type="button" className="is-primary" data-testid="aiws-new" onClick={() => setCreating('workspace')}><Plus size={16} /> {t('aiworkspace.core.list.new')}</button>}
@@ -259,25 +261,17 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
             : (
               <>
                 {category === 'sessions' && sessions.error && <div className="aiws-error" role="alert" data-testid="aiws-home-sessions-error">{t('aiworkspace.session.mine.loadFailed', { error: sessions.error })}</div>}
-                {showOwnership && (
-                  <div className="aiws-home-ownership" role="group" aria-label={t('aiworkspace.home.filter.owner')}>
-                    {(['all', 'mine', 'shared'] as const).map((owner) => (
-                      <button key={owner} type="button" aria-pressed={prefs.workspaces.owner === owner}
-                        onClick={() => setPrefs({ ...prefs, workspaces: { ...prefs.workspaces, owner } })}>{t(OWNER_KEY[owner])}</button>
-                    ))}
-                  </div>
-                )}
                 <div className="aiws-home-grid" data-testid={`aiws-home-grid-${category}`}>
-                  {category === 'all' && !restricted && !narrowed && (!phone || (!joined.loading && workspaces.length === 0)) &&
+                  {workspaceTab && !restricted && !narrowed && (!phone || ((!includesJoined || !joined.loading) && visibleWorkspaces.length === 0)) &&
                     <NewWorkspaceCard onNew={() => setCreating('workspace')} onTemplate={() => setCreating('template')} />}
                   {filtered}
                 </div>
-                {category !== 'sessions' && (joined.error || !!joined.data?.unavailable_zones) &&
+                {includesJoined && (joined.error || !!joined.data?.unavailable_zones) &&
                   <div className="aiws-warning" role="status">{t('aiworkspace.home.zonesUnavailable')} <button type="button" className="aiws-link" onClick={joined.reload}>{t('aiworkspace.common.refresh')}</button></div>}
-                {category !== 'sessions' && joined.loading ? <div className="aiws-muted aiws-home-empty" role="status">{t('aiworkspace.home.loading')}</div>
+                {includesJoined && joined.loading ? <div className="aiws-muted aiws-home-empty" role="status">{t('aiworkspace.home.loading')}</div>
                   : filtered.length === 0 && !(category === 'sessions' && sessions.error) && (narrowed && unfiltered > 0
                   ? <div className="aiws-muted aiws-home-empty" data-testid="aiws-home-no-match">{t('aiworkspace.home.noMatch')} <button type="button" className="aiws-link" data-testid="aiws-home-clear" onClick={() => { setQuery(''); setPrefs(clearedFilters(prefs)) }}>{t('aiworkspace.home.clearFilters')}</button></div>
-                  : <div className="aiws-muted aiws-home-empty" data-testid="aiws-home-empty">{t(category === 'all' ? 'aiworkspace.core.list.empty' : category === 'sessions' ? 'aiworkspace.home.sessions.empty' : 'aiworkspace.home.recent.empty')}</div>)}
+                  : <div className="aiws-muted aiws-home-empty" data-testid="aiws-home-empty">{t(workspaceTab ? 'aiworkspace.core.list.empty' : category === 'sessions' ? 'aiworkspace.home.sessions.empty' : 'aiworkspace.home.recent.empty')}</div>)}
               </>
             )}
       </div>
@@ -287,7 +281,7 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
           <button type="button" className="aiws-home-fab is-primary" data-testid="aiws-new" aria-label={t('aiworkspace.core.list.new')} title={t('aiworkspace.core.list.new')} onClick={() => setCreating('workspace')}><Plus size={24} /></button>
         </div>
       )}
-      {sheet && category && <FilterSheet category={category} prefs={prefs} tags={workspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} onClose={() => setSheet(false)} />}
+      {sheet && category && <FilterSheet category={category} prefs={prefs} tags={visibleWorkspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} onClose={() => setSheet(false)} />}
       {creating && <NewDialog client={client} store={null} initialTab={creating} onClose={() => setCreating(null)} onOpenWorkspace={openWorkspace} />}
       {importing && <ImportDialog client={client} file={importing} stayLabel={t('aiworkspace.common.close')} onClose={() => setImporting(null)} onOpenWorkspace={openWorkspace}
         onDone={(text) => { setMessage({ kind: 'info', text }); list.reload() }} />}

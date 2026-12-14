@@ -219,11 +219,14 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
   const shared = { workspace_id: mine.workspace_id, zone_host: 'other.example', title: 'Team notes', owner_principal: 'alice', capabilities: ['read'],
     owner_avatar: pixel, cover_preview: pixel, tags: ['Design', 'A very long tag to truncate'], updated_at: '2026-11-05T12:30:00Z' }
   let joined = false
+  let prefs = { home: { category: 'all', workspaces: { owner: 'mine' } } }
+  let revision = 1
   await page.route('**/kapi/aiworkspace', async (route) => {
     const { method, params } = route.request().postDataJSON()
+    if (method === 'user.set_prefs') { prefs = { ...prefs, ...params.merge }; revision += 1 }
     const result = method === 'ws.list' && params.joined_zones ? { ok: true, joined: joined ? [shared] : [] }
       : method === 'ws.list' ? { ok: true, workspaces: [mine] }
-      : method === 'session.list_open' ? { ok: true, sessions: [] } : { ok: true, prefs: {}, revision: 1 }
+      : method === 'session.list_open' ? { ok: true, sessions: [] } : { ok: true, prefs, revision }
     await route.fulfill({ json: { result } })
   })
   await page.goto('/workspace')
@@ -259,6 +262,18 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
   })
   await remote.getByTestId('aiws-open').click()
   await expect(page.locator('body')).toHaveAttribute('data-opened', JSON.stringify(['https://aiws-2612abcd.other.example/team-notes?lang=en', '_blank', 'noopener,noreferrer']))
+  await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({
+    second_row: { items: [{ label: 'Recent' }, { label: 'All', active: true }, { label: 'My' }, { label: 'Presentation' }] },
+  })
+  await tell(page, 'header.event', { kind: 'item', id: 'recent' })
+  await expect(page.getByTestId('aiws-home-grid-recent')).toBeVisible()
+  await expect(cards).toHaveCount(1)
+  await expect(remote).toBeVisible()
+  await tell(page, 'header.event', { kind: 'item', id: 'mine' })
+  await expect(cards).toHaveCount(1)
+  await expect(cards).toContainText('My notes')
+  await tell(page, 'header.event', { kind: 'item', id: 'all' })
+  await expect(cards).toHaveCount(2)
   joined = false
   await tell(page, 'frame.focusChanged', { focused: false })
   await tell(page, 'frame.focusChanged', { focused: true })

@@ -14,8 +14,9 @@ const KEY = 'aiworkspace.homePrefs'
 /** The preference holding the home's settings. */
 export const HOME_PREF = 'home'
 
-export type HomeCategory = 'recent' | 'all' | 'sessions'
-export type OwnerFilter = 'all' | 'mine' | 'shared'
+export const HOME_CATEGORIES = ['recent', 'all', 'mine', 'sessions'] as const
+export type HomeCategory = typeof HOME_CATEGORIES[number]
+export type OwnerFilter = 'all' | 'shared'
 export type PermissionFilter = 'all' | 'edit' | 'read'
 export type WorkspaceSort = 'modified' | 'opened' | 'name'
 export type SessionStateFilter = 'all' | 'live' | 'upcoming' | 'replay' | 'expired'
@@ -41,10 +42,10 @@ function parse(raw: unknown): HomePrefs {
   const w = p.workspaces ?? {}
   const s = p.sessions ?? {}
   return {
-    category: (['recent', 'all', 'sessions'] as const).includes(p.category as HomeCategory) ? p.category as HomeCategory : null,
+    category: HOME_CATEGORIES.includes(p.category as HomeCategory) ? p.category as HomeCategory : null,
     workspaces: {
       ...(typeof w.tag === 'string' && w.tag ? { tag: w.tag } : {}),
-      owner: pick(w.owner, ['all', 'mine', 'shared'], DEFAULT_PREFS.workspaces.owner),
+      owner: p.category === 'mine' ? 'all' : pick(w.owner, ['all', 'shared'], 'all'),
       permission: pick(w.permission, ['all', 'edit', 'read'], DEFAULT_PREFS.workspaces.permission),
       offline: w.offline === true,
       sort: pick(w.sort, ['modified', 'opened', 'name'], DEFAULT_PREFS.workspaces.sort),
@@ -109,7 +110,7 @@ export function isDefaultSessionFilter(prefs: HomePrefs): boolean {
 
 /** Whether the filters that apply to this category leave anything out. */
 export function filtersActive(category: HomeCategory, prefs: HomePrefs): boolean {
-  if (category === 'all') return !isDefaultWorkspaceFilter(prefs)
+  if (category === 'all' || category === 'mine') return !isDefaultWorkspaceFilter(prefs)
   if (category === 'sessions') return !isDefaultSessionFilter(prefs)
   return !isDefaultWorkspaceFilter(prefs) || !isDefaultSessionFilter(prefs)
 }

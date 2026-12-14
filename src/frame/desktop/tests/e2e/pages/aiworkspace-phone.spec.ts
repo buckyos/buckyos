@@ -54,12 +54,16 @@ test.describe('AI Workspace on a phone', () => {
 
       // the categories are the row's second row
       const tabs = header.getByTestId('mobile-header-tabs')
-      await expect(tabs.getByRole('tab')).toHaveText(['Recent', 'All workspaces', 'All public classes'])
-      await expect(tabs.getByRole('tab', { name: 'All workspaces' })).toHaveAttribute('aria-selected', 'true')
+      await expect(tabs.getByRole('tab')).toHaveText(['Recent', 'All', 'My', 'Presentation'])
+      await expect(tabs.getByRole('tab', { name: 'All', exact: true })).toHaveAttribute('aria-selected', 'true')
       await expect(list).toHaveAttribute('data-category', 'all')
       await tabs.getByRole('tab', { name: 'Recent' }).click()
       await expect(list).toHaveAttribute('data-category', 'recent')
-      await tabs.getByRole('tab', { name: 'All workspaces' }).click()
+      await tabs.getByRole('tab', { name: 'Presentation' }).click()
+      await expect(list).toHaveAttribute('data-category', 'sessions')
+      await tabs.getByRole('tab', { name: 'My' }).click()
+      await expect(list).toHaveAttribute('data-category', 'mine')
+      await tabs.getByRole('tab', { name: 'All', exact: true }).click()
       const cards = page.getByTestId('aiws-workspace-card')
       await expect(cards).toHaveCount(workspaces.length)
 

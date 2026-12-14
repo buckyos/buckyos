@@ -86,9 +86,6 @@
 .aiws-root .aiws-home .aiws-home-fab.is-primary { width: 56px; height: 56px; }
 
 .aiws-home.is-phone .aiws-home-scroll { padding: calc(12px + var(--aiws-inset-top)) 12px calc(88px + var(--aiws-inset-bottom)); }
-.aiws-home-ownership { display: flex; gap: 4px; flex: none; }
-.aiws-root .aiws-home-ownership > button { min-height: 44px; justify-content: center; flex: 1 1 auto; min-width: 44px; border: 0; background: none; color: var(--cp-muted); border-radius: 10px; overflow-wrap: anywhere; }
-.aiws-root .aiws-home-ownership > button[aria-pressed='true'] { color: var(--cp-text); font-weight: 600; background: var(--aiws-selected-bg); }
 .aiws-home.is-phone .aiws-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .aiws-home.is-phone .aiws-home-card { min-height: clamp(182px, 50vw, 232px); }
 .aiws-home.is-phone .aiws-home-card:active { border-color: var(--cp-accent); }

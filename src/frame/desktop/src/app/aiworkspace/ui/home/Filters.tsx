@@ -25,13 +25,12 @@ function FilterFields({ category, prefs, tags, onChange }: { category: HomeCateg
               {[...new Set([...(tags ?? []), ...(w.tag ? [w.tag] : [])])].sort().map(tag => <option key={tag} value={tag}>{tag}</option>)}
             </select>
           </label>}
-          <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.owner')}
+          {category !== 'mine' && <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.owner')}
             <select data-testid="aiws-home-filter-owner" value={w.owner} onChange={(event) => setW({ owner: event.target.value as OwnerFilter })}>
               <option value="all">{t('aiworkspace.home.filter.owner.all')}</option>
-              <option value="mine">{t('aiworkspace.home.filter.owner.mine')}</option>
               <option value="shared">{t('aiworkspace.home.filter.owner.shared')}</option>
             </select>
-          </label>
+          </label>}
           <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.permission')}
             <select data-testid="aiws-home-filter-permission" value={w.permission} onChange={(event) => setW({ permission: event.target.value as PermissionFilter })}>
               <option value="all">{t('aiworkspace.home.filter.permission.all')}</option>
@@ -40,7 +39,7 @@ function FilterFields({ category, prefs, tags, onChange }: { category: HomeCateg
             </select>
           </label>
           <label className="aiws-home-check"><input type="checkbox" data-testid="aiws-home-filter-offline" checked={w.offline} onChange={(event) => setW({ offline: event.target.checked })} /> {t('aiworkspace.home.filter.offline')}</label>
-          {category === 'all' ? (
+          {category !== 'recent' ? (
             <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.sort')}
               <select data-testid="aiws-home-filter-sort" value={w.sort} onChange={(event) => setW({ sort: event.target.value as WorkspaceSort })}>
                 <option value="modified">{t('aiworkspace.home.filter.sort.modified')}</option>
@@ -51,7 +50,7 @@ function FilterFields({ category, prefs, tags, onChange }: { category: HomeCateg
           ) : <small className="aiws-muted">{t('aiworkspace.home.filter.recentOrder')}</small>}
         </fieldset>
       )}
-      {category !== 'all' && (
+      {(category === 'recent' || category === 'sessions') && (
         <fieldset className="aiws-field">
           <legend>{t('aiworkspace.home.filter.sessions')}</legend>
           <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.state')}

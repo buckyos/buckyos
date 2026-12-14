@@ -82,7 +82,7 @@ export function filterWorkspaces(list: readonly WorkspaceListItem[], prefs: Home
       const editable = role === 'owner' || role === 'editor'
       if (permission === 'edit' ? !editable : editable) return false
     }
-    if (owner !== 'all' && (owner === 'mine') !== isMine(ws, facts.me)) return false
+    if (owner === 'shared' && isMine(ws, facts.me)) return false
     return matches(query, [ws.title, ws.zone_host, ...(ws.tags ?? []), isMine(ws, facts.me) ? null : ws.owner_principal])
   })
 }
@@ -107,6 +107,10 @@ export function filterSessions(list: readonly OpenSession[], prefs: HomePrefs, q
   return list.filter((s) => keep(s) && (!prefs.sessions.mine || s.presenting) && matches(query, sessionTexts(s)))
 }
 
+export function workspaceRecentId(workspace: WorkspaceListItem): string {
+  return workspace.zone_host ? `${workspace.zone_host}/${workspace.workspace_id}` : workspace.workspace_id
+}
+
 export type RecentItem = { kind: 'workspace'; at: string; workspace: WorkspaceListItem } | { kind: 'session'; at: string; session: OpenSession }
 
 /** At most this many in "Recent" (§9.1). */
@@ -122,7 +126,7 @@ export function recentItems(workspaces: readonly WorkspaceListItem[] | undefined
   }
   const out: RecentItem[] = []
   for (const workspace of workspaces ?? []) {
-    const at = workspace.zone_host ? workspace.opened_at : latest(`workspace:${workspace.workspace_id}`, workspace.opened_at)
+    const at = latest(`workspace:${workspaceRecentId(workspace)}`, workspace.opened_at)
     if (at) out.push({ kind: 'workspace', at, workspace })
   }
   for (const session of sessions ?? []) {

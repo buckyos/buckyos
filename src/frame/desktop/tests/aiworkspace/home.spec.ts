@@ -1,4 +1,4 @@
-/* The home (UI framework PRD §9; acceptance §15 #28–#30) against the real backend: three categories, "Recent" first when
+/* The home (UI framework PRD §9; acceptance §15 #28–#30) against the real backend: four categories, "Recent" first when
  * there is any and the category kept once picked, search that filters as it is typed, filter settings kept over a reload
  * (the person's preference across Workspaces, K4), the card fields of K6 (owner, last change, my role, public, live),
  * cards opened by a click, the card menu (details, delete with a confirmation), every public class I may open (K7) going
@@ -21,7 +21,7 @@ type Json = any
 const tagOf = (n: number) => `h${n}${Date.now().toString(36)}`
 const card = (page: Page, id: string) => page.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${id}"]`)
 const listed = (list: Json, id: string): Json => (list.workspaces as Json[]).find((w) => w.workspace_id === id)
-const tab = (page: Page, category: 'recent' | 'all' | 'sessions') => page.getByTestId(`aiws-home-tab-${category}`)
+const tab = (page: Page, category: 'recent' | 'all' | 'mine' | 'sessions') => page.getByTestId(`aiws-home-tab-${category}`)
 const sessionCard = (page: Page, id: string) => page.getByTestId(`aiws-my-session-${id}`)
 
 /** The app in a Desktop window, on its home — without the specs' usual switch to "All workspaces" (fixtures
@@ -83,7 +83,7 @@ async function session(api: Api, token: string, workspaceId: string, title: stri
   return created.session.session_id as string
 }
 
-test('§15-28 three categories, Recent first once there is any, the category kept once picked; search filters at once; the filter settings are kept over a reload; the card fields; the ⋯ menu', async ({ page, api }) => {
+test('§15-28 four categories, Recent first once there is any, the category kept once picked; search filters at once; the filter settings are kept over a reload; the card fields; the ⋯ menu', async ({ page, api }) => {
   test.setTimeout(150_000)
   const tag = tagOf(28)
   const first = await api.rpc(ALICE, 'ws.create', { title: `${tag} 甲` })
@@ -94,7 +94,7 @@ test('§15-28 three categories, Recent first once there is any, the category kep
   const recentBefore = await hasRecent(api, ALICE)
   await openHome(page, ALICE)
   // no category kept: "Recent" when the service has anything I opened, else "All workspaces"
-  for (const c of ['recent', 'all', 'sessions'] as const) await expect(tab(page, c)).toBeVisible()
+  for (const c of ['recent', 'all', 'mine', 'sessions'] as const) await expect(tab(page, c)).toBeVisible()
   await expect(tab(page, recentBefore ? 'recent' : 'all')).toHaveAttribute('aria-selected', 'true')
   await tab(page, 'all').click()
   await expect.poll(async () => (await api.rpc(ALICE, 'user.get_prefs', {})).prefs.home?.category).toBe('all')
@@ -132,10 +132,18 @@ test('§15-28 three categories, Recent first once there is any, the category kep
   await panel.getByTestId('aiws-home-filter-owner').selectOption('shared')
   await expect(card(page, shared.workspace_id)).toBeVisible()
   await expect(card(page, first.workspace_id)).toHaveCount(0)
-  await panel.getByTestId('aiws-home-filter-owner').selectOption('mine')
+  await page.keyboard.press('Escape')
+  await tab(page, 'mine').click()
   await expect(card(page, shared.workspace_id)).toHaveCount(0)
   await expect(card(page, first.workspace_id)).toBeVisible()
-  await panel.getByTestId('aiws-home-filter-owner').selectOption('all')
+  await page.getByTestId('aiws-home-filter').click()
+  await expect(panel.getByTestId('aiws-home-filter-owner')).toHaveCount(0)
+  await expect(panel.getByTestId('aiws-home-filter-sort')).toHaveValue('modified')
+  await page.keyboard.press('Escape')
+  await tab(page, 'all').click()
+  await expect(card(page, shared.workspace_id)).toBeVisible()
+  await page.getByTestId('aiws-home-filter').click()
+  await expect(panel.getByTestId('aiws-home-filter-owner')).toHaveValue('all')
   await panel.getByTestId('aiws-home-filter-permission').selectOption('read')
   await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
@@ -391,11 +399,22 @@ test.describe('the home on a phone', () => {
     await expect(card(page, shared.workspace_id).getByTestId('aiws-home-owner').getByRole('img', { name: 'bob' })).toBeVisible()
     await expect(card(page, mine.workspace_id).getByTestId('aiws-home-owner')).toHaveCount(0)
     await expect(card(page, shared.workspace_id)).toHaveAttribute('data-role', 'viewer')
-    await page.getByRole('button', { name: '共享给我的' }).tap()
-    await expect(card(page, mine.workspace_id)).toHaveCount(0)
-    await expect(card(page, shared.workspace_id)).toBeVisible()
-    await page.getByRole('button', { name: '全部', exact: true }).tap()
+    const tabs = page.getByTestId('mobile-header-tabs')
+    await expect(tabs.getByRole('tab')).toHaveText(['最近', '全部', '我的', '演示'])
+    await expect(page.getByRole('button', { name: '共享给我的' })).toHaveCount(0)
+    await tabs.getByRole('tab', { name: '我的' }).tap()
     await expect(card(page, mine.workspace_id)).toBeVisible()
+    await expect(card(page, shared.workspace_id)).toHaveCount(0)
+    await expect.poll(async () => (await api.rpc(token, 'user.get_prefs', {})).prefs.home?.category).toBe('mine')
+    await page.reload()
+    await expect(tabs.getByRole('tab', { name: '我的' })).toHaveAttribute('aria-selected', 'true')
+    await api.rpc(token, 'ws.get_info', { workspace_id: shared.workspace_id, record_open: true })
+    await tabs.getByRole('tab', { name: '最近' }).tap()
+    await expect(card(page, shared.workspace_id)).toBeVisible()
+    await expect(card(page, mine.workspace_id)).toBeVisible()
+    await tabs.getByRole('tab', { name: '全部' }).tap()
+    await expect(card(page, mine.workspace_id)).toBeVisible()
+    await expect(card(page, shared.workspace_id)).toBeVisible()
     await api.rpc(BOB, 'acl.members', { ...group, remove: ['did:bns:foot'] })
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
     await expect(card(page, shared.workspace_id)).toHaveCount(0)
@@ -428,8 +447,8 @@ test.describe('the home on a phone', () => {
     await search.fill(tag)
     // the categories are the row's second row
     const tabs = header.getByTestId('mobile-header-tabs')
-    await tabs.getByRole('tab', { name: '所有工作区' }).tap()
-    await expect(tabs.getByRole('tab', { name: '所有工作区' })).toHaveAttribute('aria-selected', 'true')
+    await tabs.getByRole('tab', { name: '全部' }).tap()
+    await expect(tabs.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('aiws-workspace-card')).toHaveCount(9)
 
     const boxes = await page.getByTestId('aiws-workspace-card').evaluateAll((cards) => cards.map((c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, bottom: r.bottom } }))
