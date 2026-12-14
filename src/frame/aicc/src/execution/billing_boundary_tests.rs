@@ -77,7 +77,7 @@ fn multimodal_dimensions_are_charged_separately_and_not_twice() {
 }
 #[test]
 fn self_reported_cost_requires_declared_currency() {
-    let mut binding: PinnedProviderTask=serde_json::from_value(json!({"runtime_generation":1,"origin_provider":"test","exact_model":"m@p","provider_model_id":"m","provider_instance_name":"p","protocol_adapter_id":"openai-responses","operation":"responses.create","api_type":"llm","remote_task_id":null,"result_artifacts":{},"cancel_supported":false,"resume":null,"pricing":null,"reported_cost_currency":null})).unwrap();
+    let mut binding: PinnedProviderTask=serde_json::from_value(json!({"runtime_generation":1,"origin_provider":"test","origin_model":"m","exact_model":"m@p","provider_model_id":"m","provider_instance_name":"p","protocol_adapter_id":"openai-responses","operation":"responses.create","api_type":"llm","remote_task_id":null,"result_artifacts":{},"cancel_supported":false,"resume":null,"pricing":null,"reported_cost_currency":null})).unwrap();
     let usage = AiUsage {
         reported_cost: Some(0.25),
         ..Default::default()

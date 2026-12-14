@@ -189,7 +189,7 @@ library = "aicc"
 rust = "sql::aicc"
 owner = "aicc"
 areas = ["rdb/aicc/aicc-usage-log"]
-schema = "11"
+schema = "12 (from 11)"
 audit = ["frame/aicc/src/storage/mod.rs", "frame/aicc/src/storage/policy.rs", "frame/aicc/src/storage/schema.sql", "frame/aicc/src/storage/policy.sql", "frame/aicc/src/storage/voice.sql", "frame/aicc/src/storage/routing.rs", "frame/aicc/src/storage/api_token.rs", "frame/aicc/src/storage/voice.rs", "frame/aicc/src/storage/policy/catalog.rs", "frame/aicc/src/storage/policy/transfer.rs", "frame/aicc/src/execution/mod.rs", "frame/aicc/src/policy/pricing.rs", "frame/aicc/src/policy/mod.rs", "frame/aicc/src/catalog/schema.rs", "frame/aicc/src/provider/inventory.rs", "frame/aicc/src/provider/mod.rs", "kernel/buckyos-api/src/aicc_quota.rs", "kernel/buckyos-api/src/aicc_routing.rs", "kernel/buckyos-api/src/aicc_usage_log.rs"]
 depends = ["rdb"]
 

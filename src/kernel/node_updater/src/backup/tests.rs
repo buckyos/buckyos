@@ -495,6 +495,69 @@ fn aiworkspace_v1_backup_is_migrated_on_restore() {
 }
 
 #[test]
+fn aicc_11_backup_is_migrated_on_restore() {
+    const DB: &str = "data/aicc/aicc-usage-log.db";
+    let node = activated();
+    fs::create_dir_all(node.root.join("data/aicc")).unwrap();
+    let db = rusqlite::Connection::open(node.root.join(DB)).unwrap();
+    for ddl in [
+        include_str!("../../../../frame/aicc/src/storage/schema.sql"),
+        include_str!("../../../../frame/aicc/src/storage/policy.sql"),
+        include_str!("../../../../frame/aicc/src/storage/voice.sql"),
+    ] {
+        db.execute_batch(ddl).unwrap();
+    }
+    let record = json!({
+        "scope": {"tenant_id": "tenant-a", "method": "video.generate", "key": "task-1"},
+        "usage_event_id": "usage-1", "trace_id": null, "user_id": "alice", "caller_app_id": "app-a",
+        "request_model": "video.generate", "body_fingerprint": "fp", "task_id": "task-1",
+        "event_ref": "task-1/events", "state": "running", "output": null, "error": null,
+        "created_at_ms": 1, "expires_at_ms": 2,
+        "binding": {
+            "runtime_generation": 1, "origin_provider": "openai", "exact_model": "sora-2@openai-video",
+            "provider_model_id": "sora-2", "provider_instance_name": "openai-video",
+            "protocol_adapter_id": "openai-videos", "operation": "videos.create",
+            "api_type": "video.generate", "remote_task_id": "video_1", "result_artifacts": {},
+            "cancel_supported": true, "resume": null, "pricing": null, "reported_cost_currency": null
+        }
+    });
+    db.execute_batch("INSERT INTO aicc_schema_meta VALUES ('aicc',11,0)").unwrap();
+    db.execute(
+        "INSERT INTO aicc_execution_record VALUES ('tenant-a','video.generate','task-1','task-1','fp','running',?1,1,2)",
+        [record.to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let backup = exported(&node);
+    edit_manifest(&backup, |m| {
+        m["source"]["build"] = "0+build261207".into();
+        m["source"]["schemas"]["aicc"] = "11".into();
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!(status, "success", "{}", r.reason);
+    assert!(r.extra["modules"].as_array().unwrap().iter().any(|m| {
+        m["id"] == "aicc" && m["action"] == "convert"
+    }));
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    let db = rusqlite::Connection::open(target.join(DB)).unwrap();
+    let version: i64 = db
+        .query_row("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, ::aicc::STORAGE_SCHEMA_VERSION);
+    let raw: String = db
+        .query_row("SELECT record_json FROM aicc_execution_record", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["binding"]["origin_model"], "sora-2");
+    drop(db);
+
+    edit_manifest(&backup, |m| m["source"]["schemas"]["aicc"] = "10".into());
+    assert_eq!(inspect(&backup, None).0, "unsupported_schema");
+}
+
+#[test]
 fn a_backup_from_a_newer_version_is_refused_and_the_node_is_untouched() {
     let node = activated();
     let backup = exported(&node);

@@ -42,6 +42,100 @@ fn fresh_install_does_not_create_data_areas() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
+fn aicc_execution_record(task: &str, state: &str, binding: serde_json::Value) -> String {
+    serde_json::json!({
+        "scope": {"tenant_id": "tenant-a", "method": "video.generate", "key": task},
+        "usage_event_id": format!("usage-{task}"), "trace_id": null, "user_id": "alice",
+        "caller_app_id": "app-a", "request_model": "video.generate", "body_fingerprint": "fp",
+        "task_id": task, "event_ref": format!("{task}/events"), "state": state,
+        "binding": binding, "output": null, "error": null,
+        "created_at_ms": 1, "expires_at_ms": 2
+    })
+    .to_string()
+}
+
+fn aicc_v11_binding(instance: &str, model: &str) -> serde_json::Value {
+    serde_json::json!({
+        "runtime_generation": 1, "origin_provider": "openai", "exact_model": format!("{model}@{instance}"),
+        "provider_model_id": model, "provider_instance_name": instance,
+        "protocol_adapter_id": "openai-videos", "operation": "videos.create", "api_type": "video.generate",
+        "remote_task_id": "video_1", "result_artifacts": {}, "cancel_supported": true,
+        "resume": null, "pricing": null, "reported_cost_currency": null
+    })
+}
+
+#[test]
+fn aicc_11_bindings_pin_the_origin_model_of_their_last_inventory() {
+    let root = tempdir().unwrap();
+    let db = database(
+        root.path(),
+        "data/aicc/aicc-usage-log.db",
+        include_str!("../../../../frame/aicc/src/storage/schema.sql"),
+    );
+    db.execute_batch(include_str!("../../../../frame/aicc/src/storage/policy.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../../../frame/aicc/src/storage/voice.sql"))
+        .unwrap();
+    db.execute("INSERT INTO aicc_schema_meta VALUES ('aicc',11,0)", []).unwrap();
+    let snapshot = serde_json::json!({"models": [
+        {"provider_model_id": "sora-2", "origin_model_id": "sora-2-2026"},
+        {"provider_model_id": "sora-2-pro", "origin_model_id": "sora-2-pro"}
+    ]});
+    db.execute(
+        "INSERT INTO aicc_provider_inventory_lkgs VALUES ('openai-video',1,'openai','openai-videos','fp',1,NULL,1,?1,'sha',1,1)",
+        [snapshot.to_string()],
+    )
+    .unwrap();
+    for (task, state, binding) in [
+        ("running", "running", aicc_v11_binding("openai-video", "sora-2")),
+        ("queued", "queued", aicc_v11_binding("openai-video", "sora-3")),
+        ("other-instance", "submitted", aicc_v11_binding("openai-other", "sora-2")),
+        ("finished", "succeeded", aicc_v11_binding("openai-video", "sora-2-pro")),
+        ("unbound", "failed", serde_json::Value::Null),
+    ] {
+        db.execute(
+            "INSERT INTO aicc_execution_record VALUES ('tenant-a','video.generate',?1,?1,'fp',?2,?3,1,2)",
+            [task, state, &aicc_execution_record(task, state, binding)],
+        )
+        .unwrap();
+    }
+    let original = fs::read(root.path().join("data/aicc/aicc-usage-log.db")).unwrap();
+
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].target, root.path().join("data/aicc/aicc-usage-log.db"));
+    assert_eq!(fs::read(root.path().join("data/aicc/aicc-usage-log.db")).unwrap(), original);
+    let staged = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    let version: i64 = staged
+        .query_row("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, ::aicc::STORAGE_SCHEMA_VERSION);
+    let record = |task: &str| -> serde_json::Value {
+        let raw: String = staged
+            .query_row("SELECT record_json FROM aicc_execution_record WHERE task_id=?1", [task], |r| r.get(0))
+            .unwrap();
+        ::aicc::validate_persisted_json("aicc_execution_record", "record_json", &raw).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    for (task, origin) in [
+        ("running", "sora-2-2026"),
+        ("queued", "sora-3"),
+        ("other-instance", "sora-2"),
+        ("finished", "sora-2-pro"),
+    ] {
+        assert_eq!(record(task)["binding"]["origin_model"], origin, "{task}");
+    }
+    assert!(record("unbound")["binding"].is_null());
+    drop(staged);
+
+    db.execute("UPDATE aicc_schema_meta SET schema_version=?1", [::aicc::STORAGE_SCHEMA_VERSION])
+        .unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aicc", "{err}");
+    assert!(err.reason.contains("missing field `origin_model`"), "{err}");
+}
+
 #[test]
 fn host_account_requires_its_inline_schema() {
     use buckyos_api::host_account::{HostAccountFile, HOST_ACCOUNT_FILE};
@@ -80,7 +174,7 @@ fn host_account_requires_its_inline_schema() {
 }
 
 #[test]
-fn aicc_requires_the_ver0_version_and_its_whole_layout() {
+fn aicc_requires_a_released_version_and_its_whole_layout() {
     let root = tempdir().unwrap();
     let db = database(
         root.path(),
@@ -95,7 +189,7 @@ fn aicc_requires_the_ver0_version_and_its_whole_layout() {
             .unwrap();
         let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
         assert!(err.unsupported && err.module == "aicc", "{err}");
-        assert!(err.reason.contains(&format!("actual schema {version}, target 11")), "{err}");
+        assert!(err.reason.contains(&format!("actual schema {version}, target 12")), "{err}");
     }
     db.execute("UPDATE aicc_schema_meta SET schema_version=?1", [::aicc::STORAGE_SCHEMA_VERSION])
         .unwrap();

@@ -135,7 +135,10 @@ pub(crate) enum CatalogResolveError {
 
 #[derive(Clone, Debug)]
 pub(crate) enum NativeTaskResumeError {
-    CredentialUnavailable,
+    ResumeContextUnavailable,
+    ProviderInstanceMissing,
+    CredentialChanged,
+    CredentialUnresolved,
     Protocol(crate::protocol::ProtocolError),
     ResultMaterialization(crate::protocol::ProtocolError),
 }
@@ -448,15 +451,25 @@ impl StorageError {
 
 impl NativeTaskResumeError {
     pub(crate) fn into_aicc_error(self) -> AiccError {
-        match self {
-            Self::CredentialUnavailable => AiccError {
-                code: AiccErrorCode::ProviderError,
-                message: "pinned native task credential can no longer be resolved".to_string(),
-                provider_code: None,
-                retriable: false,
-                details: None,
-            },
-            Self::Protocol(error) | Self::ResultMaterialization(error) => error.into(),
+        let message = match self {
+            Self::ResumeContextUnavailable => "native task binding has no usable resume context",
+            Self::ProviderInstanceMissing => {
+                "Provider instance that accepted the native task no longer exists"
+            }
+            Self::CredentialChanged => {
+                "Provider credential differs from the one the native task was accepted with"
+            }
+            Self::CredentialUnresolved => {
+                "Provider credential of the native task can no longer be resolved"
+            }
+            Self::Protocol(error) | Self::ResultMaterialization(error) => return error.into(),
+        };
+        AiccError {
+            code: AiccErrorCode::ProviderError,
+            message: message.to_string(),
+            provider_code: None,
+            retriable: false,
+            details: None,
         }
     }
 }

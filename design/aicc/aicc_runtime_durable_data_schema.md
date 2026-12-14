@@ -78,7 +78,7 @@ Indexes：
 - `idx_aicc_execution_record_state(state, created_at_ms)`：启动时查找未终结任务。
 - `idx_aicc_execution_record_expiry(expires_at_ms)`：过期清理。
 
-Constraints：同一主键不同 fingerprint 必须返回 idempotency conflict；恢复只使用已持久的 Provider/Adapter/runtime generation/credential reference，不改用当前路由。
+Constraints：同一主键不同 fingerprint 必须返回 idempotency conflict；恢复只使用已持久的 Provider/Adapter/runtime generation/credential reference，不改用当前路由。binding 固定受理时的 `origin_provider` 和 `origin_model`，恢复不查当前库存：模型下架（Model Driver exclude 或删除）只拦新请求，上游已受理的原生任务按受理时的上下文做完 status、result、cancel 和同一调用内的 URL fallback 重提。只有 Provider 实例被删除，或凭据引用、指纹、类型和受理时不一致、凭据解析失败时，旧任务才失败，错误信息分别写明原因（`provider_error`，不可重试）。
 
 ### 4.2 Table: `aicc_route_trace_event`
 
@@ -232,7 +232,7 @@ usage event 的完整表结构见 [aicc_usage_log_db_requirements.md](aicc_usage
 
 ## 5. Schema Version
 
-`aicc_schema_meta.schema_version` 当前为 `11`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。11 是 ver0（0.7.0，第一个公开发布版）的版本：服务只接受 11，其他版本的库（包括 ver0 之前的 3–10）报错并提示卸载，不升级，库保持原样。以后的格式变化由 node_updater 的 reader 转换。`origin_zone` 记录从别的 Zone 迁入的记录的来源，见 [aicc_user_policy.md §5.1](aicc_user_policy.md#51-迁到另一个-zone-的-aicc)。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
+`aicc_schema_meta.schema_version` 当前为 `12`。完整表结构来自 `storage/schema.sql` 和 `storage/policy.sql`，包括执行、用量、路由、配额策略定义、实体绑定、API Token 和 Credit。新库在一个事务中创建当前表结构。11 是 ver0（0.7.0，第一个公开发布版）的版本；12 在执行记录的 binding 里加了 `origin_model`。服务只接受 12，其他版本的库报错，不升级，库保持原样。11 的库由 node_updater 的 aicc reader 转换：binding 的 `origin_model` 按 `provider_instance_name` + `provider_model_id` 取同库 `aicc_provider_inventory_lkgs` 快照里的 `origin_model_id`，找不到就填 `provider_model_id`。ver0 之前的 3–10 不转换，提示卸载。`origin_zone` 记录从别的 Zone 迁入的记录的来源，见 [aicc_user_policy.md §5.1](aicc_user_policy.md#51-迁到另一个-zone-的-aicc)。详情见[配额策略的存储说明](aicc_user_policy.md#8-存储)。
 
 `finance_snapshot_json` 仍是权威数据，普通列是写入时生成且可直接信任的查询投影，读取时不反向解析 JSON，也不做双份校验。
 

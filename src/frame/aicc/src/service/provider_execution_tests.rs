@@ -274,3 +274,266 @@ fn provider_artifact_origin_comparison_ignores_paths_and_default_ports() {
         "https://dashscope.aliyuncs.com/api/v1"
     ));
 }
+
+mod pinned_native_task {
+    use super::*;
+    use crate::protocol::OPENAI_VIDEOS_OPERATION_ID;
+    use axum::http::{HeaderMap, Method as HttpMethod, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use std::sync::Mutex as StdMutex;
+
+    const OPENAI_VIDEOS_ADAPTER_ID: &str = "openai-videos";
+    const INSTANCE: &str = "openai-video";
+    const SECRET: &str = "video-secret";
+
+    struct BuiltinInputs(Arc<CatalogSnapshot>);
+
+    #[async_trait]
+    impl crate::settings::RuntimeInputs for BuiltinInputs {
+        async fn load_catalog(&self) -> Result<Arc<CatalogSnapshot>, crate::error::SettingsError> {
+            Ok(self.0.clone())
+        }
+
+        async fn reload_local(&self) -> Result<(), crate::error::SettingsError> {
+            Ok(())
+        }
+    }
+
+    struct NoResources;
+
+    #[async_trait]
+    impl ResourceStore for NoResources {
+        async fn inspect(
+            &self,
+            _: &ndn_lib::ObjId,
+        ) -> Result<crate::resource::StoredFile, ResourceError> {
+            Err(ResourceError::new(ResourceFailure::Unavailable, "no resources"))
+        }
+
+        async fn read(&self, _: &ndn_lib::ObjId, _: u64) -> Result<Vec<u8>, ResourceError> {
+            Err(ResourceError::new(ResourceFailure::Unavailable, "no resources"))
+        }
+
+        async fn write_artifact(
+            &self,
+            _: &[u8],
+            _: &ArtifactSpec,
+            _: &crate::resource::ArtifactTarget,
+        ) -> Result<crate::resource::StoredFile, ResourceError> {
+            Err(ResourceError::new(ResourceFailure::Unavailable, "no resources"))
+        }
+    }
+
+    async fn video_endpoint(models: Arc<StdMutex<Vec<&'static str>>>) -> String {
+        let app = axum::Router::new().fallback(
+            move |method: HttpMethod, uri: Uri, headers: HeaderMap| {
+                let models = models.clone();
+                async move {
+                    let bearer = format!("Bearer {SECRET}");
+                    if headers.get("authorization").and_then(|value| value.to_str().ok())
+                        != Some(bearer.as_str())
+                    {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    match (method.as_str(), uri.path()) {
+                        ("GET", "/v1/models") => {
+                            let data: Vec<Value> = models
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .map(|id| json!({"id": id, "object": "model"}))
+                                .collect();
+                            axum::Json(json!({"object": "list", "data": data})).into_response()
+                        }
+                        ("GET", "/v1/videos/video_mock_1") => axum::Json(json!({
+                            "id": "video_mock_1", "object": "video", "model": "sora-2",
+                            "status": "in_progress", "seconds": "4"
+                        }))
+                        .into_response(),
+                        ("GET", "/v1/videos/video_mock_1/content") => {
+                            ([("content-type", "video/mp4")], b"mock-video".to_vec()).into_response()
+                        }
+                        ("DELETE", "/v1/videos/video_mock_1") => {
+                            axum::Json(json!({"id": "video_mock_1", "deleted": true})).into_response()
+                        }
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        origin
+    }
+
+    fn settings(revision: u64, origin: &str, credential_name: Option<&str>) -> SettingsDocument {
+        let providers = credential_name
+            .map(|name| {
+                serde_json::from_value(json!({
+                    "provider_instance_name": INSTANCE,
+                    "provider_type": "cloud_api",
+                    "provider_profile_id": "openai",
+                    "base_url": format!("{origin}/v1"),
+                    "credentials": {name: {"inline_secret": SECRET}},
+                    "auto_sync_models": false
+                }))
+                .unwrap()
+            })
+            .into_iter()
+            .collect();
+        SettingsDocument::new(
+            revision,
+            AiccSettings {
+                providers,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    async fn accepted_task(snapshot: &crate::runtime::RuntimeSnapshot) -> PinnedProviderTask {
+        let provider = snapshot.providers.get(INSTANCE).unwrap();
+        let model = provider
+            .inventory
+            .models
+            .iter()
+            .find(|model| model.provider_model_id == "sora-2")
+            .unwrap();
+        let credential = provider
+            .resolve_client_credential(OPENAI_VIDEOS_ADAPTER_ID)
+            .await
+            .unwrap();
+        let reference = provider.config.credential.reference.clone();
+        PinnedProviderTask {
+            runtime_generation: snapshot.generation,
+            origin_provider: model.model_driver_id.clone(),
+            origin_model: model.origin_model_id.clone(),
+            exact_model: format!("sora-2@{INSTANCE}"),
+            provider_model_id: "sora-2".into(),
+            provider_instance_name: INSTANCE.into(),
+            protocol_adapter_id: OPENAI_VIDEOS_ADAPTER_ID.into(),
+            operation: OPENAI_VIDEOS_OPERATION_ID.into(),
+            api_type: buckyos_api::ApiType::VideoGenerate,
+            remote_task_id: Some("video_mock_1".into()),
+            result_artifacts: BTreeMap::new(),
+            cancel_supported: true,
+            resume: Some(NativeTaskResumeDescriptor {
+                base_url: provider.config.base_url.clone(),
+                credential: Some(ResumeCredential {
+                    fingerprint: credential_fingerprint(&reference),
+                    reference,
+                    kind: resume_credential_kind(credential.audit().kind),
+                    header_name: None,
+                }),
+                resource_access_context: ResourceAccessContext::new("tenant-a", "alice", "request-a")
+                    .unwrap(),
+                input_leases: Vec::new(),
+                resolved_parameters: BTreeMap::new(),
+                output_video_seconds: Some(4),
+                request_timeout_ms: 10_000,
+                max_poll_duration_ms: 600_000,
+                active_poll_elapsed_ms: 0,
+                max_request_bytes: 1 << 20,
+                max_response_bytes: 1 << 20,
+                url_fallback: None,
+            }),
+            pricing: None,
+            pricing_origin: None,
+            reported_cost_currency: None,
+            charge: None,
+            fallback_from: None,
+            input_audio_seconds: None,
+        }
+    }
+
+    fn lost_context_message(result: Result<NativeTaskPoll, NativeTaskResumeError>) -> String {
+        match result {
+            Err(error) => {
+                let error = error.into_aicc_error();
+                assert_eq!(error.code, buckyos_api::AiccErrorCode::ProviderError);
+                assert!(!error.retriable);
+                error.message
+            }
+            Ok(_) => panic!("the task resumed without its pinned context"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_task_finishes_after_its_model_leaves_the_inventory() {
+        let models = Arc::new(StdMutex::new(vec!["sora-2", "sora-2-pro"]));
+        let origin = video_endpoint(models.clone()).await;
+        let catalog = crate::settings::MetadataSources {
+            builtin: crate::settings::load_builtin_metadata().unwrap(),
+            ..Default::default()
+        }
+        .build_snapshot(crate::settings::BUILTIN_CATALOG_REVISION_SEQ, &Default::default())
+        .unwrap();
+        let codecs = builtin_provider_registry(&catalog).unwrap().codecs();
+        let storage = Arc::new(
+            AiccStorage::open("sqlite::memory:", buckyos_api::RdbBackend::Sqlite)
+                .await
+                .unwrap(),
+        );
+        let runtime = RuntimeState::bootstrap(
+            settings(1, &origin, Some("api_token")),
+            Arc::new(BuiltinInputs(catalog)),
+            Arc::new(ServiceRuntimeFactory::new(storage.clone(), Arc::new(AiccEventLog::default()))),
+        )
+        .await
+        .unwrap();
+        let port = RuntimeProviderExecutionPort::new(
+            runtime.clone(),
+            codecs,
+            Arc::new(NoResources),
+            Arc::new(ReqwestUrlResourceFetcher::new().unwrap()),
+            storage,
+            Arc::new(ModelHealthRegistry::default()),
+        );
+        let task = accepted_task(&*runtime.capture().await).await;
+
+        models.lock().unwrap().retain(|id| *id != "sora-2");
+        let delisted = runtime.refresh_provider(INSTANCE).await.unwrap();
+        let inventory = &delisted.providers.get(INSTANCE).unwrap().inventory.models;
+        assert!(inventory.iter().all(|model| model.provider_model_id != "sora-2"));
+        assert!(inventory.iter().any(|model| model.provider_model_id == "sora-2-pro"));
+        assert!(delisted.generation > task.runtime_generation);
+
+        let cancellation = crate::protocol::cancellation_pair().1;
+        assert!(matches!(
+            port.poll_native(&task, cancellation).await,
+            Ok(NativeTaskPoll::Pending(crate::protocol::NativeTaskState::Running, _, _))
+        ));
+        match port.native_request(&task, NativeTaskOperation::Result, None).await {
+            Ok(NativeTaskOutput::Result(output)) => assert_eq!(output.artifacts.len(), 1),
+            Ok(_) => panic!("the result request returned another operation's output"),
+            Err(error) => panic!("{}", error.into_aicc_error().message),
+        }
+        assert!(port.cancel_native(&task).await.unwrap());
+
+        let renamed = runtime
+            .prepare_reload(settings(2, &origin, Some("api_key")))
+            .await
+            .unwrap();
+        renamed.publish().await;
+        assert_eq!(
+            lost_context_message(port.poll_native(&task, crate::protocol::cancellation_pair().1).await),
+            "Provider credential differs from the one the native task was accepted with"
+        );
+
+        let removed = runtime.prepare_reload(settings(3, &origin, None)).await.unwrap();
+        removed.publish().await;
+        assert_eq!(
+            lost_context_message(port.poll_native(&task, crate::protocol::cancellation_pair().1).await),
+            "Provider instance that accepted the native task no longer exists"
+        );
+
+        let mut unresumable = task.clone();
+        unresumable.resume = None;
+        assert_eq!(
+            lost_context_message(port.poll_native(&unresumable, crate::protocol::cancellation_pair().1).await),
+            "native task binding has no usable resume context"
+        );
+        runtime.shutdown().await;
+    }
+}

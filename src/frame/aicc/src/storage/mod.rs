@@ -33,7 +33,7 @@ pub(crate) use policy::{
 };
 
 const SERVICE_NAME: &str = "aicc";
-pub(crate) const STORAGE_SCHEMA_VERSION: i64 = 11;
+pub(crate) const STORAGE_SCHEMA_VERSION: i64 = 12;
 const INVENTORY_SCHEMA_VERSION: i64 = 1;
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1_000;

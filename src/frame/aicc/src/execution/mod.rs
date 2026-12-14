@@ -232,6 +232,7 @@ impl TryFrom<ProtocolOutput> for ExecutionOutput {
 pub(crate) struct PinnedProviderTask {
     pub runtime_generation: u64,
     pub origin_provider: String,
+    pub origin_model: String,
     pub exact_model: String,
     pub provider_model_id: String,
     pub provider_instance_name: String,
@@ -318,6 +319,7 @@ impl PinnedProviderTask {
         Ok(Self {
             runtime_generation,
             origin_provider: call.context.state_coordinate.origin_provider.clone(),
+            origin_model: call.context.state_coordinate.origin_model.clone(),
             exact_model: call.exact_model.clone(),
             provider_model_id: call.provider_model_id.clone(),
             provider_instance_name: call.provider_instance_name.clone(),
@@ -2569,15 +2571,15 @@ impl ExecutionEngine {
         };
         let accepted = match self.providers.cancel_native(binding).await {
             Ok(accepted) => accepted,
-            Err(NativeTaskResumeError::CredentialUnavailable) => {
-                let error = NativeTaskResumeError::CredentialUnavailable.into_aicc_error();
-                self.finish_failure(task_id, error.clone()).await?;
-                return Err(error);
-            }
             Err(
                 NativeTaskResumeError::Protocol(_)
                 | NativeTaskResumeError::ResultMaterialization(_),
             ) => return Ok(false),
+            Err(error) => {
+                let error = error.into_aicc_error();
+                self.finish_failure(task_id, error.clone()).await?;
+                return Err(error);
+            }
         };
         if !accepted || !self.store.try_cancel(task_id).await? {
             return Ok(false);
@@ -6271,7 +6273,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_fails_terminally_when_pinned_credential_is_unavailable() {
+    async fn recovery_fails_terminally_when_pinned_credential_cannot_be_resolved() {
         let providers = Arc::new(FakeProviders::default());
         let mut handle = NativeTaskHandle::new("remote-credential-lost").unwrap();
         handle.state = NativeTaskState::Queued;
@@ -6285,7 +6287,7 @@ pub(crate) mod tests {
             }));
         let (engine, store, tasks, usage) = make_engine(providers.clone());
         let started = engine.execute(request(call("primary"))).await.unwrap();
-        *providers.poll_error.lock().unwrap() = Some(NativeTaskResumeError::CredentialUnavailable);
+        *providers.poll_error.lock().unwrap() = Some(NativeTaskResumeError::CredentialUnresolved);
 
         let restarted = ExecutionEngine::new(store.clone(), tasks.clone(), providers.clone(), usage);
         let recovered = restarted.recover().await.unwrap();
@@ -6354,7 +6356,7 @@ pub(crate) mod tests {
 
         let started = engine.execute(request(call("primary"))).await.unwrap();
         assert!(!started.state.is_terminal());
-        *providers.poll_error.lock().unwrap() = Some(NativeTaskResumeError::CredentialUnavailable);
+        *providers.poll_error.lock().unwrap() = Some(NativeTaskResumeError::ProviderInstanceMissing);
 
         let restarted = ExecutionEngine::new(store.clone(), tasks.clone(), providers, usage);
         let recovered = restarted.recover().await.unwrap();
@@ -6396,7 +6398,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn cancel_fails_task_when_pinned_credential_is_unavailable() {
+    async fn cancel_fails_task_when_pinned_credential_changed() {
         let providers = Arc::new(FakeProviders::default());
         let mut handle = NativeTaskHandle::new("remote-cancel-credential-lost").unwrap();
         handle.state = NativeTaskState::Running;
@@ -6412,7 +6414,7 @@ pub(crate) mod tests {
         let (engine, store, tasks, _) = make_engine(providers.clone());
         let started = engine.execute(request(call("primary"))).await.unwrap();
         *providers.cancel_error.lock().unwrap() =
-            Some(NativeTaskResumeError::CredentialUnavailable);
+            Some(NativeTaskResumeError::CredentialChanged);
 
         let error = engine
             .cancel("tenant-1", &started.task_id)

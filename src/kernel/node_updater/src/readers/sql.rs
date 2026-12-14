@@ -185,6 +185,18 @@ impl Database {
         Ok(Some(db))
     }
 
+    fn stage(self, ctx: &mut Context) -> Result<(), Failure> {
+        self.conn.close().map_err(|(_, e)| ctx.error(self.src.display(), e))?;
+        for ext in ["-journal", "-wal", "-shm"] {
+            let target = suffix(&self.src, ext);
+            if ctx.exists(&target)? {
+                ctx.changes.push(Change { target, staged: None, permissions_from: None });
+            }
+        }
+        ctx.changes.push(Change { target: self.src, staged: Some(self.staged), permissions_from: None });
+        Ok(())
+    }
+
     fn verify(&self, ctx: &Context) -> Result<(), Failure> {
         let result: String = self
             .conn
@@ -463,6 +475,7 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
                 source_sql!("frame/aicc/src/storage/voice.sql"),
             ],
         )?;
+        let converted = aicc_from_v11(ctx, &db, &expected)?;
         verify_schema(
             ctx,
             &db,
@@ -480,8 +493,76 @@ pub(super) fn aicc(ctx: &mut Context) -> Result<(), Failure> {
                 },
             )?;
         }
+        if converted {
+            db.stage(ctx)?;
+        }
     }
     Ok(())
+}
+
+fn aicc_from_v11(ctx: &Context, db: &Database, expected: &Layout) -> Result<bool, Failure> {
+    let version: Option<i64> = db
+        .conn
+        .query_row("SELECT schema_version FROM aicc_schema_meta WHERE schema_key='aicc'", [], |r| r.get(0))
+        .ok();
+    if version != Some(AICC_STORAGE_V11) {
+        return Ok(false);
+    }
+    check_layout(ctx, db, expected)?;
+    let failed = |e: rusqlite::Error| ctx.error(db.src.display(), e);
+    let mut origins = BTreeMap::new();
+    json_rows(
+        ctx,
+        db,
+        "SELECT provider_instance_name, snapshot_json FROM aicc_provider_inventory_lkgs",
+        |instance, raw| {
+            let snapshot: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+            for model in snapshot["models"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(origin)) =
+                    (model["provider_model_id"].as_str(), model["origin_model_id"].as_str())
+                {
+                    origins.insert((instance.to_owned(), id.to_owned()), origin.to_owned());
+                }
+            }
+            Ok(())
+        },
+    )?;
+    let mut records = Vec::new();
+    json_rows(ctx, db, "SELECT task_id, record_json FROM aicc_execution_record", |task, raw| {
+        let Ok(mut record) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Ok(());
+        };
+        let Some(binding) = record.get_mut("binding").and_then(serde_json::Value::as_object_mut) else {
+            return Ok(());
+        };
+        let (Some(instance), Some(model)) = (
+            binding.get("provider_instance_name").and_then(serde_json::Value::as_str),
+            binding.get("provider_model_id").and_then(serde_json::Value::as_str),
+        ) else {
+            return Ok(());
+        };
+        let origin = origins
+            .get(&(instance.to_owned(), model.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| model.to_owned());
+        binding.insert("origin_model".into(), origin.into());
+        records.push((task.to_owned(), record.to_string()));
+        Ok(())
+    })?;
+    let transaction = db.conn.unchecked_transaction().map_err(failed)?;
+    for (task, raw) in records {
+        transaction
+            .execute("UPDATE aicc_execution_record SET record_json=?1 WHERE task_id=?2", [raw, task])
+            .map_err(failed)?;
+    }
+    transaction
+        .execute(
+            "UPDATE aicc_schema_meta SET schema_version=?1 WHERE schema_key='aicc'",
+            [AICC_STORAGE_V11 + 1],
+        )
+        .map_err(failed)?;
+    transaction.commit().map_err(failed)?;
+    Ok(true)
 }
 pub(super) fn home(ctx: &mut Context) -> Result<(), Failure> {
     rdb(
@@ -870,14 +951,7 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
         )?;
         check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
         if upgraded {
-            doc.conn.close().map_err(|(_, e)| ctx.error(dir.display(), e))?;
-            for ext in ["-journal", "-wal", "-shm"] {
-                let target = suffix(&doc.src, ext);
-                if ctx.exists(&target)? {
-                    ctx.changes.push(Change { target, staged: None, permissions_from: None });
-                }
-            }
-            ctx.changes.push(Change { target: doc.src, staged: Some(doc.staged), permissions_from: None });
+            doc.stage(ctx)?;
         }
     }
     Ok(())

@@ -1138,26 +1138,26 @@ impl RuntimeProviderExecutionPort {
         let resume = binding
             .resume
             .as_ref()
-            .ok_or(NativeTaskResumeError::CredentialUnavailable)?;
+            .ok_or(NativeTaskResumeError::ResumeContextUnavailable)?;
         let snapshot = self.runtime.capture().await;
         let provider = snapshot
             .providers
             .get(&binding.provider_instance_name)
-            .ok_or(NativeTaskResumeError::CredentialUnavailable)?;
+            .ok_or(NativeTaskResumeError::ProviderInstanceMissing)?;
         let credential = match &resume.credential {
             Some(expected) => {
                 let reference = &provider.config.credential.reference;
                 if reference != &expected.reference
                     || credential_fingerprint(reference) != expected.fingerprint
                 {
-                    return Err(NativeTaskResumeError::CredentialUnavailable);
+                    return Err(NativeTaskResumeError::CredentialChanged);
                 }
                 let resolved = provider
                     .resolve_client_credential(&binding.protocol_adapter_id)
                     .await
-                    .map_err(|_| NativeTaskResumeError::CredentialUnavailable)?;
+                    .map_err(|_| NativeTaskResumeError::CredentialUnresolved)?;
                 if resume_credential_kind(resolved.audit().kind) != expected.kind {
-                    return Err(NativeTaskResumeError::CredentialUnavailable);
+                    return Err(NativeTaskResumeError::CredentialChanged);
                 }
                 Some(resolved)
             }
@@ -1165,15 +1165,9 @@ impl RuntimeProviderExecutionPort {
         };
         let request_timeout = Duration::from_millis(resume.request_timeout_ms);
         let max_request_bytes = usize::try_from(resume.max_request_bytes)
-            .map_err(|_| NativeTaskResumeError::CredentialUnavailable)?;
+            .map_err(|_| NativeTaskResumeError::ResumeContextUnavailable)?;
         let max_response_bytes = usize::try_from(resume.max_response_bytes)
-            .map_err(|_| NativeTaskResumeError::CredentialUnavailable)?;
-        let model = provider
-            .inventory
-            .models
-            .iter()
-            .find(|model| model.provider_model_id == binding.provider_model_id)
-            .ok_or(NativeTaskResumeError::CredentialUnavailable)?;
+            .map_err(|_| NativeTaskResumeError::ResumeContextUnavailable)?;
         Ok((
             CodecContext {
                 state_namespace: provider.profile.state_namespace.clone(),
@@ -1181,8 +1175,8 @@ impl RuntimeProviderExecutionPort {
                 state_coordinate: buckyos_api::ProviderStateCoordinate {
                     provider_profile_id: provider.profile.provider_profile_id.clone(),
                     adapter_type: binding.protocol_adapter_id.clone(),
-                    origin_provider: model.model_driver_id.clone(),
-                    origin_model: model.origin_model_id.clone(),
+                    origin_provider: binding.origin_provider.clone(),
+                    origin_model: binding.origin_model.clone(),
                 },
                 credential,
                 resources: BTreeMap::new(),
@@ -1309,7 +1303,7 @@ impl RuntimeProviderExecutionPort {
         let access = binding
             .resume
             .as_ref()
-            .ok_or(NativeTaskResumeError::CredentialUnavailable)?
+            .ok_or(NativeTaskResumeError::ResumeContextUnavailable)?
             .resource_access_context
             .clone();
         self.materialize_url_fallback(&requirements, &access, &mut context, &fallback.target)
@@ -1358,7 +1352,7 @@ impl RuntimeProviderExecutionPort {
         let mut resume = binding
             .resume
             .clone()
-            .ok_or(NativeTaskResumeError::CredentialUnavailable)?;
+            .ok_or(NativeTaskResumeError::ResumeContextUnavailable)?;
         resume.url_fallback = None;
         Ok((handle, resume))
     }
@@ -1984,7 +1978,7 @@ impl ProviderExecutionPort for RuntimeProviderExecutionPort {
                                 &binding
                                     .resume
                                     .as_ref()
-                                    .ok_or(NativeTaskResumeError::CredentialUnavailable)?
+                                    .ok_or(NativeTaskResumeError::ResumeContextUnavailable)?
                                     .resource_access_context,
                                 output,
                             )
@@ -1999,7 +1993,7 @@ impl ProviderExecutionPort for RuntimeProviderExecutionPort {
                             &binding
                                 .resume
                                 .as_ref()
-                                .ok_or(NativeTaskResumeError::CredentialUnavailable)?
+                                .ok_or(NativeTaskResumeError::ResumeContextUnavailable)?
                                 .resource_access_context,
                             &mut output,
                         )

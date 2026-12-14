@@ -898,6 +898,7 @@ fn provider_binding() -> PinnedProviderTask {
         charge: None,
         runtime_generation: 7,
         origin_provider: "openai".into(),
+        origin_model: "gpt-5".into(),
         exact_model: "gpt-5:reasoning@openai-primary".into(),
         provider_model_id: "gpt-5".into(),
         provider_instance_name: "openai-primary".into(),
