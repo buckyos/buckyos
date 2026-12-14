@@ -5,6 +5,11 @@
  * the clicker's action with their rights; mounting, a sync or a reload never raises anything. In design mode nothing
  * runs: the Block shows a corner note instead. */
 
+import { readable, readingTarget } from '../canvas/reading'
+import { showFullscreen } from '../canvas/fullscreen'
+import { extensionParams, surfaceOf } from '../controls/schedule/params'
+import { locateRecord } from '../controls/schedule/state'
+import { requestRecordFocus } from '../controls/data/focus'
 import { randomId } from '../../api/ids'
 import type { BlockDefPayload, EntityEnvelope, EventBindings, EventHandler, Json, KeyedContent, Operation } from '../../api/types'
 import { aiwsT } from '../../i18n'
@@ -72,6 +77,8 @@ interface InstancePayload { config?: Record<string, Json>; bindings?: Record<str
 
 export interface RaiseArgs {
   store: WorkspaceStore
+  phone?: boolean
+  reading?: boolean
   instanceId: string
   event: string
   params?: Record<string, Json>
@@ -97,9 +104,17 @@ export async function raiseEvent(args: RaiseArgs): Promise<{ handled: boolean; e
   const { store, instanceId, event } = args
   const eventId = randomId().slice(0, 20).toLowerCase()
   const { payload, def } = await readInstance(store, instanceId)
-  if (!def?.events || !(event in def.events)) throw new Error(aiwsT('aiworkspace.ext.event.undeclared', { name: event }))
+  if (!def?.events || !Object.hasOwn(def.events, event)) throw new Error(aiwsT('aiworkspace.ext.event.undeclared', { name: event }))
   if (!args.interactive) { noteDesignEvent(instanceId, event); return { handled: false, event_id: eventId } }
   const params = args.params ?? {}
+  if (def.html?.api_version === 8) {
+    const schema = def.events[event].params ?? {}
+    for (const key of Object.keys(params)) {
+      const rule = schema[key]
+      if (!Object.hasOwn(schema, key) || !rule || (rule.type !== 'entity' && typeof params[key] !== rule.type)) throw new Error('Invalid event parameter · ' + key)
+    }
+    for (const [key, rule] of Object.entries(schema)) if (rule.required && !Object.hasOwn(params, key)) throw new Error('Missing event parameter · ' + key)
+  }
   let handled = await runHandlers(args, instanceId, payload, def, event, params, eventId)
   // the composites around the instance re-raise it (`events.<name>.from = { slot, event }`), with the same event id
   let child = store.outline.get(instanceId)
@@ -161,8 +176,35 @@ async function runHandlers(args: RaiseArgs, entityId: string, payload: InstanceP
           .catch((error: unknown) => store.notify('error', aiwsT('aiworkspace.ext.event.failed', { label, error: error instanceof Error ? error.message : String(error) })))
         break
       case 'open': {
-        const target = h.target ? bindings[h.target]?.entity_id ?? h.target : bindings.source?.entity_id
-        if (target) args.openEntity?.(target)
+        if (!h.destination) {
+          const target = h.target ? bindings[h.target]?.entity_id ?? h.target : bindings.source?.entity_id
+          if (target && readable(store.outline.get(target))) args.openEntity?.(target)
+          break
+        }
+        const id = h.destination.entity_id
+        const surface = h.surface?.entity_id
+        const dest = store.outline.get(id)
+        const page = surface && store.outline.get(surface)
+        const denied = () => new Error(aiwsT('aiworkspace.blocks.data.unreadable'))
+        if (!surface || !page || !readable(page) || !readable(dest) || page.kind !== 'surface' ||
+          (id !== surface && dest.parent_id !== surface) || (dest.source_id && !readable(store.outline.get(dest.source_id)))) throw denied()
+        await Promise.all([store.session.read(id), store.session.read(surface)])
+        if (h.record != null) {
+          const b = h.binding && bindings[h.binding]
+          if (typeof h.record !== 'string' || !b || !readable(store.outline.get(b.entity_id))) throw denied()
+          const inputs = Object.values(dest.bindings ?? {}).flat()
+          if (dest.source_id !== b.entity_id && !inputs.includes(b.entity_id)) throw denied()
+          const rows = await typedWriter(store, dest, bindings).allRows(b)
+          if (!rows.some(r => r.record_id === h.record)) throw denied()
+          if (h.reveal) await locateRecord(store, surface, b.entity_id, h.record)
+          else requestRecordFocus(id, h.record)
+        }
+        if (h.params) await extensionParams(store, id, 'set', h.params)
+        if (args.alive && !args.alive()) return false
+        const same = surfaceOf(store, entityId) === surface
+        if (h.reveal && args.reading) readingTarget(store, surface, args.phone && dest.kind ? id : null)
+        else if (h.reveal && args.phone) showFullscreen(store, id)
+        if (!same || (!args.reading && !h.reveal && h.record == null)) args.openEntity?.(h.reveal ? surface : id)
         break
       }
       case 'notify':

@@ -91,14 +91,6 @@
             "type": "string",
             "minLength": 1
           },
-          "members": {
-            "type": "string",
-            "minLength": 1
-          },
-          "audience": {
-            "type": "string",
-            "minLength": 1
-          },
           "tags": {
             "type": "string",
             "minLength": 1
@@ -106,6 +98,14 @@
           "timezone": {
             "type": "string",
             "minLength": 1
+          },
+          "period_hours": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 24
+            }
           }
         }
       },

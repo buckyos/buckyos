@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ndn.buckyos.org/schemas/party/v0.json",
+  "title": "Person",
+  "description": "A person or an organization, with the fields of the websdk Party (src/record_objects.ts) and the cyfs-ndn Party (record_common.rs): name, email, url, did, role. A person of another Zone is named by did; user_id names an account of the Zone the data is used in. Bound into a group of a Workspace, a person is its user_id, else its did; one with neither is listed but not added.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 256, "title": "Name" },
+    "did": { "type": "string", "maxLength": 256, "pattern": "^did:[a-z0-9]+:[^\\s#?/]+$", "title": "DID" },
+    "user_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "title": "Account in this Zone" },
+    "email": { "type": "string", "format": "email", "maxLength": 320, "title": "Email" },
+    "url": { "type": "string", "format": "uri", "maxLength": 2048, "title": "Link" },
+    "role": { "type": "string", "maxLength": 128, "title": "Role" }
+  }
+}

@@ -161,11 +161,13 @@ export class UserWorkState {
     if (this.flushTimer === null) this.flushTimer = window.setTimeout(() => { this.flushTimer = null; void this.flush() }, THROTTLE_MS)
   }
 
-  private async flush() {
-    if (this.disposed || this.dirty.size === 0) return
+  /** A discrete action can wait for its key without flushing unrelated viewport changes. */
+  async flush(key?: string) {
+    if (this.disposed || this.dirty.size === 0 || (key !== undefined && !this.dirty.has(key))) return
     if (this.session.status().kind !== 'live') { this.syncState = 'offline'; this.emitter.emit(); return }
-    const batch = Object.fromEntries(this.dirty)
-    this.dirty.clear()
+    const batch = key === undefined ? Object.fromEntries(this.dirty) : { [key]: this.dirty.get(key)! }
+    if (key === undefined) this.dirty.clear()
+    else this.dirty.delete(key)
     try {
       await this.session.setUserState(batch)
       for (const [key, value] of Object.entries(batch)) { if (value === null) this.onServer.delete(key); else this.onServer.add(key) }

@@ -8,7 +8,24 @@ import { devices, type Page } from '@playwright/test'
 import { asUser, expect, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
-const TEAM_TRIP = 'https://ndn.buckyos.org/schemas/team-trip/v0.json'
+const WORKSHOP = 'https://events.example.org/schemas/workshop/v1-draft.json'
+const schema = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: WORKSHOP,
+  'x-buckyos:obj-type': 'workshop',
+  title: 'Workshop',
+  type: 'object',
+  required: ['venue', 'participants'],
+  properties: {
+    venue: { $ref: 'https://ndn.buckyos.org/schemas/place/v0.json', title: 'Venue' },
+    dates: { $ref: 'https://ndn.buckyos.org/schemas/date-range/v0.json' },
+    participants: { type: 'array', minItems: 1, items: { $ref: 'https://ndn.buckyos.org/schemas/party/v0.json' } },
+    notes: { type: 'array', items: { type: 'object', properties: {
+      member: { type: 'string' }, kind: { enum: ['mobility', 'access', 'other'] }, text: { type: 'string' },
+    } } },
+    rooms: { type: 'array', items: { $ref: 'https://ndn.buckyos.org/schemas/place/v0.json' } },
+  },
+}
 type J = Record<string, unknown>
 
 const table = (id: string, order: string, fields: string[]) => ({
@@ -16,36 +33,35 @@ const table = (id: string, order: string, fields: string[]) => ({
   payload: { fields: fields.map((f) => ({ field_id: f, name: f, type: f === 'lat' || f === 'lon' ? 'number' : 'text' })) },
 })
 
-/** A team-trip-like template in alice's library: a summary, places and tips table, the companions group. */
-async function installTrip(api: Api, pkg: string) {
-  const ws = await api.freeCanvas(ALICE, `trip source ${Date.now()}`)
+async function installWorkshop(api: Api, pkg: string) {
+  const ws = await api.freeCanvas(ALICE, `workshop source ${Date.now()}`)
   const made = await api.commit(ALICE, ws, [
     table('summary', 'a', ['text', 'team']),
     table('places', 'b', ['title', 'address', 'category']),
     table('tips', 'c', ['who', 'kind', 'text']),
-    { op: 'table.insert_records', source_id: 'summary', records: [{ record_id: 's1', values: { text: '{{data:/destination/name}}, {{data:/dates/start_date}} – {{data:/dates/end_date}}', team: '{{params.team_name}}' } }] },
+    { op: 'table.insert_records', source_id: 'summary', records: [{ record_id: 's1', values: { text: '{{data:/venue/name}}, {{data:/dates/start_date}} – {{data:/dates/end_date}}', team: '{{params.team_name}}' } }] },
     { op: 'entity.create', entity_id: 'summary-1', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 40, y: 40, w: 320, h: 160 },
-      payload: { view: { type: 'table' }, source_ref: { entity_id: 'summary' }, title: '{{data:/destination/name}} trip' } },
+      payload: { view: { type: 'table' }, source_ref: { entity_id: 'summary' }, title: '{{data:/venue/name}} workshop' } },
     { op: 'entity.create', entity_id: 'places-1', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'b', placement: { x: 40, y: 240, w: 320, h: 160 }, payload: { view: { type: 'table' }, source_ref: { entity_id: 'places' } } },
     { op: 'entity.create', entity_id: 'tips-1', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'c', placement: { x: 40, y: 440, w: 320, h: 160 }, payload: { view: { type: 'table' }, source_ref: { entity_id: 'tips' } } },
   ])
   expect(made.status, JSON.stringify(made)).toBe('accepted')
-  await api.rpc(ALICE, 'acl.set_group', { workspace_id: ws.workspace_id, group_id: 'companions', title: 'Companions' })
+  await api.rpc(ALICE, 'acl.set_group', { workspace_id: ws.workspace_id, group_id: 'participants', title: 'Companions' })
   const template = {
-    id: 'team-trip', title: 'Team trip', category: 'workspace',
+    id: 'workshop', title: 'Workshop', category: 'workspace', schemas: [schema],
     params: { team_name: { type: 'string', title: 'Team', default: 'Our team' } },
     data: {
-      schema: TEAM_TRIP,
-      wizard: { steps: [{ title: 'Where and when', fields: ['/destination', '/dates'] }, { title: 'Who goes', fields: ['/members', '/notes'] }, { title: 'Where we stay', fields: ['/lodging'] }] },
+      schema: WORKSHOP,
+      wizard: { steps: [{ title: 'Where and when', fields: ['/venue', '/dates'] }, { title: 'Who participates', fields: ['/participants', '/notes'] }, { title: 'Meeting rooms', fields: ['/rooms'] }] },
       bindings: [
-        { from: '/members', to: 'group', group: 'companions' },
-        { from: '/lodging', to: 'table', table: 'places', fields: { title: '/name', address: '/address', category: { const: 'lodging' } } },
+        { from: '/participants', to: 'group', group: 'participants' },
+        { from: '/rooms', to: 'table', table: 'places', fields: { title: '/name', address: '/address', category: { const: 'rooms' } } },
         { from: '/notes', to: 'table', table: 'tips', fields: { who: '/member', kind: '/kind', text: '/text' } },
       ],
     },
   }
   const installed = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: ws.workspace_id, templates: [{ surfaces: ['free'], template }] }, package: { name: pkg, version: '1.0.0' } })
-  expect(installed.templates, JSON.stringify(installed)).toEqual(['team-trip'])
+  expect(installed.templates, JSON.stringify(installed)).toEqual(['workshop'])
 }
 
 /** The home → New → Template, the scene template found through the schema filter, then its wizard. */
@@ -55,10 +71,10 @@ async function openWizard(page: Page, pkg: string) {
   await expect(page.getByTestId('aiws-list')).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
   await page.getByTestId('aiws-new').click()
   await page.getByTestId('aiws-new-tab-template').click()
-  await expect(page.getByTestId(`aiws-template-schema-${pkg}-team-trip`)).toBeVisible({ timeout: 30_000 })
-  await page.getByTestId('aiws-template-schema-filter').selectOption(TEAM_TRIP)
+  await expect(page.getByTestId(`aiws-template-schema-${pkg}-workshop`)).toBeVisible({ timeout: 30_000 })
+  await page.getByTestId('aiws-template-schema-filter').selectOption(WORKSHOP)
   await expect(page.getByTestId('aiws-template-group-builtin')).toHaveCount(0)
-  await page.getByTestId(`aiws-template-lib-${pkg}-team-trip`).click()
+  await page.getByTestId(`aiws-template-lib-${pkg}-workshop`).click()
   await page.getByTestId('aiws-create-template').click()
   const wizard = page.getByTestId('aiws-scene-wizard')
   await expect(wizard).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
@@ -73,10 +89,10 @@ async function fillAndCreate(page: Page, api: Api, tap: boolean) {
   // an empty step does not go on: what is missing is marked where it is
   await press('aiws-scene-next')
   await expect(wizard).toHaveAttribute('data-step', '0')
-  await expect(page.getByTestId('aiws-scene-problem-destination')).toBeVisible()
+  await expect(page.getByTestId('aiws-scene-problem-venue')).toBeVisible()
   await expect(page.getByTestId('aiws-scene-problem-dates')).toHaveCount(0)
-  await page.getByTestId('aiws-scene-place-name-destination').fill('Kyoto')
-  await expect(page.getByTestId('aiws-scene-problem-destination')).toHaveCount(0)
+  await page.getByTestId('aiws-scene-place-name-venue').fill('Kyoto')
+  await expect(page.getByTestId('aiws-scene-problem-venue')).toHaveCount(0)
   await page.getByTestId('aiws-scene-date-from-dates').fill('2027-04-03')
   await page.getByTestId('aiws-scene-date-to-dates').fill('2027-04-02')
   await press('aiws-scene-next')
@@ -93,19 +109,19 @@ async function fillAndCreate(page: Page, api: Api, tap: boolean) {
 
   // people: nobody is not enough; a DID, a name without an account, and (when the Zone lists bob) an account
   await press('aiws-scene-next')
-  await expect(page.getByTestId('aiws-scene-problem-members')).toBeVisible()
-  const people = page.getByTestId('aiws-scene-people-input-members')
+  await expect(page.getByTestId('aiws-scene-problem-participants')).toBeVisible()
+  const people = page.getByTestId('aiws-scene-people-input-participants')
   await people.fill('did:bns:tom')
   await people.press('Enter')
   await people.fill('Grandma Sato')
-  await press('aiws-scene-people-add-members')
+  await press('aiws-scene-people-add-participants')
   const subjects = ((await api.rpc(ALICE, 'ws.list_subjects', {})).subjects as J[]).filter((s) => s.kind === 'user').map((s) => s.subject)
   const bob = subjects.includes('bob')
   if (bob) {
     await people.fill('bo')
-    await press('aiws-scene-suggest-members-bob')
+    await press('aiws-scene-suggest-participants-bob')
   }
-  await expect(page.getByTestId('aiws-scene-person-members-1')).toContainText('Grandma Sato')
+  await expect(page.getByTestId('aiws-scene-person-participants-1')).toContainText('Grandma Sato')
   // a tip: added, filled, its kind chosen
   await press('aiws-scene-add-notes')
   await page.getByTestId('aiws-scene-input-notes.0.member').fill('Grandma Sato')
@@ -114,10 +130,10 @@ async function fillAndCreate(page: Page, api: Api, tap: boolean) {
   await press('aiws-scene-next')
   await expect(wizard).toHaveAttribute('data-step', '2')
 
-  // lodging: optional; one place
-  await press('aiws-scene-add-lodging')
-  await page.getByTestId('aiws-scene-place-name-lodging.0').fill('Hotel Granvia')
-  await page.getByTestId('aiws-scene-place-address-lodging.0').fill('Karasuma-dori')
+  // rooms: optional; one place
+  await press('aiws-scene-add-rooms')
+  await page.getByTestId('aiws-scene-place-name-rooms.0').fill('Conference room')
+  await page.getByTestId('aiws-scene-place-address-rooms.0').fill('Karasuma-dori')
   await press('aiws-scene-next')
   await expect(wizard).toHaveAttribute('data-step', '3')
   await page.getByTestId('aiws-template-param-team_name').fill('Sato family')
@@ -129,28 +145,39 @@ async function fillAndCreate(page: Page, api: Api, tap: boolean) {
 
   // what was entered, bound by the service and kept
   const info = await api.rpc(ALICE, 'ws.get_info', { workspace_id: id })
-  expect((info.template_data as J).schema).toBe(TEAM_TRIP)
-  expect(String((info.template_data as J).obj_id)).toMatch(/^team-trip:/)
+  expect((info.template_data as J).schema).toBe(WORKSHOP)
+  expect(String((info.template_data as J).obj_id)).toMatch(/^workshop:/)
   const outline = await api.outline(ALICE, id!)
   // a template keeps its entity ids
   const rows = async (table: string) => (await api.table(ALICE, id!, { source_id: table, limit: 10 })).rows as unknown as J[]
   expect(JSON.stringify(await rows('summary'))).toContain('Kyoto, 2027-04-03 – 2027-04-07')
   expect(JSON.stringify(await rows('summary'))).toContain('Sato family')
-  expect(JSON.stringify(await rows('places'))).toContain('Hotel Granvia')
+  expect(JSON.stringify(await rows('places'))).toContain('Conference room')
   expect(JSON.stringify(await rows('tips'))).toContain('Avoid long stairs')
-  expect(outline.some((e: J) => e.title === 'Kyoto trip')).toBe(true)
+  expect(outline.some((e: J) => e.title === 'Kyoto workshop')).toBe(true)
   const groups = (await api.rpc(ALICE, 'acl.groups', { workspace_id: id })).groups as J[]
-  const companions = groups.find((g) => g.group_id === 'companions') as J
-  const members = JSON.stringify(companions)
+  const participants = groups.find((g) => g.group_id === 'participants') as J
+  const members = JSON.stringify(participants)
   expect(members).toContain('did:bns:tom')
   if (bob) expect(members).toContain('bob')
   expect(members).not.toContain('Grandma')
   return id
 }
 
+test('a new library has no business packages before installation', async ({ api }) => {
+  test.skip(Boolean(process.env.AIWS_E2E_PIKG), 'A package is explicitly preinstalled')
+  const library = await api.rpc('tok-foot', 'ext.list_library', {})
+  expect(library.packages).toEqual([])
+  const result = await api.rpc('tok-foot', 'ext.create_from_template', { pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip' })
+  expect(result.ok).toBe(false)
+  expect(result.error.code).toBe('NOT_FOUND')
+  const blank = await api.freeCanvas('tok-foot', 'Blank workspace')
+  expect((await api.outline('tok-foot', blank.workspace_id)).some(e => e.entity_id === 'free')).toBe(true)
+})
+
 test('a scene template on a desktop: marked and filtered in the New dialog, its wizard checks each step, the service binds what was entered', async ({ page, api }) => {
-  const pkg = `trip-e2e-${Date.now()}`
-  await installTrip(api, pkg)
+  const pkg = `workshop-e2e-${Date.now()}`
+  await installWorkshop(api, pkg)
   await openWizard(page, pkg)
   // back from the first step returns to the list, the choice kept
   await page.getByTestId('aiws-scene-back').click()
@@ -166,8 +193,8 @@ test.describe('on a phone', () => {
   test.use({ viewport, userAgent, deviceScaleFactor, isMobile, hasTouch })
 
   test('a scene template on a phone: one column within the screen, the actions within reach, the same result', async ({ page, api }) => {
-    const pkg = `trip-phone-${Date.now()}`
-    await installTrip(api, pkg)
+    const pkg = `workshop-phone-${Date.now()}`
+    await installWorkshop(api, pkg)
     const wizard = await openWizard(page, pkg)
     const viewport = page.viewportSize()!
     const box = (await wizard.boundingBox())!

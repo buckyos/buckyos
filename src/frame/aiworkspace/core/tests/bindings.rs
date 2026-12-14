@@ -96,3 +96,27 @@ fn a_definition_declares_schema_id_and_many() {
     assert!(check_def_bindings(&json!({ "events": { "schema_id": "" } })).is_err());
     assert!(check_def_bindings(&json!({ "events": { "multiple": true } })).is_err());
 }
+
+#[test]
+fn open_checks_surface_ownership_and_record_sources_against_the_complete_commit() {
+    let mut ws = setup();
+    let trigger = |surface: &str, destination: &str, source: &str| json!({
+        "op": "entity.create", "entity_id": "trigger", "type_id": TYPE_CELL, "parent_id": "s", "order_key": "y",
+        "placement": { "x": 0, "y": 0, "w": 200, "h": 50 },
+        "payload": { "view": { "type": "shape" }, "bindings": { "agenda": { "entity_id": source } },
+            "on": { "focus": { "kind": "open", "surface": { "entity_id": surface }, "destination": { "entity_id": destination },
+                "binding": "agenda", "record": "{{event.record}}" } } }
+    });
+    ws.ok(json!([
+        { "op":"entity.create", "entity_id":"other-content", "type_id":TYPE_CONTAINER, "parent_id":CANVAS_CONTENT_ID, "order_key":"b",
+          "payload":{"kind":"folder","system":"surface_content","surface_id":"other"} },
+        { "op":"entity.create", "entity_id":"other", "type_id":TYPE_CONTAINER, "parent_id":SURFACES_ID, "order_key":"b",
+          "payload":{"kind":"surface","layout":{"mode":"free"},"content_folder_id":"other-content"} },
+        calendar_table("work", DATA_ID),
+        calendar("cal", json!({ "events": [{ "entity_id":"home" }] })),
+    ]));
+    for bad in [trigger("other", "cal", "home"), trigger("s", "home", "home"), trigger("s", "missing", "home"), trigger("s", "cal", "work")] {
+        ws.fail(json!([bad]));
+    }
+    ws.ok(json!([trigger("s", "later", "home"), calendar("later", json!({"events":[{"entity_id":"home"}]}))]));
+}

@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import tarfile
 import tempfile
@@ -176,6 +177,45 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             self.assertLessEqual(len(json.dumps(t["meta"], ensure_ascii=False, separators=(",", ":")).encode()), 4096)
             self.assertIn(f"templates/{t['id']}/snapshot.json", files)
 
+    def test_controls_with_dependencies_and_a_template_pack_from_a_clean_copy(self) -> None:
+        module = _load()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = self._copy(temporary, {})
+            source = self._package(directory)
+            manifest_path = source / "aiws-manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            for name, deps in [("base", []), ("view", ["base"])]:
+                folder = source / "controls" / name
+                folder.mkdir(parents=True)
+                files = {"component.json": json.dumps({"name": name, "deps": deps}).encode(), "view.html": b"<p>demo</p>"}
+                for file, data in files.items():
+                    (folder / file).write_bytes(data)
+                manifest["controls"].append({"ident": name, "dir": f"controls/{name}/", "deps": deps, "digest": module._content_digest(files)})
+            manifest["workspace_templates"][0]["requires"] = {"controls": ["view"]}
+            manifest_path.write_text(json.dumps(manifest))
+            stale = source.parent / "old-1.pikg"
+            stale.write_bytes(b"old")
+            self.assertEqual(module.pack_aiws_packages(directory), 0)
+            self.assertFalse(stale.exists())
+            self.assertFalse(source.exists())
+            _, _, files = self._read_pikg(source.parent / "demo-1.2.3.pikg")
+            self.assertEqual(len([f for f in files if f.startswith("controls/")]), 4)
+            self.assertEqual(module.pack_aiws_packages(directory), 0)
+            self.assertEqual(list(source.parent.iterdir()), [])
+
+    def test_missing_control_fails_without_removing_source(self) -> None:
+        module = _load()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = self._copy(temporary, {})
+            source = self._package(directory)
+            path = source / "aiws-manifest.json"
+            manifest = json.loads(path.read_text())
+            manifest["workspace_templates"][0]["requires"] = {"controls": ["missing"]}
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(module.pack_aiws_packages(directory), 2)
+            self.assertTrue(path.exists())
+
+    @unittest.skipUnless(os.getenv("AIWS_PACKAGE_TEST") == "1", "set AIWS_PACKAGE_TEST=1 for the generated Team Trip package")
     def test_the_team_trip_package_packs(self) -> None:
         # the scene template of notepads/aiws-scene-template-schema-todo.md §3.10 (S15): manifest 7, its data declared
         module = _load()
@@ -188,7 +228,23 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             _, _, files = self._read_pikg(path)
         manifest = json.loads(files["aiws-manifest.json"])
         self.assertEqual(manifest["manifest_version"], 7)
-        [template] = manifest["workspace_templates"]
+        template = next(t for t in manifest["workspace_templates"] if t["id"] == "team-trip")
+        self.assertTrue(manifest["controls"])
+        self.assertEqual(set(template["requires"]["controls"]), {c["ident"] for c in manifest["controls"]})
+        self.assertEqual(template["requires"]["host_api"], manifest["host_api"])
+        self.assertEqual(len([name for name in files if name.startswith("templates/team-trip/schemas/")]), 4)
+        for c in manifest["controls"]:
+            component = json.loads(files[c["dir"] + "component.json"])
+            self.assertEqual(c["ident"], component["ident"]["author_did"] + "#" + component["ident"]["name"])
+            self.assertEqual(component["host_api"], manifest["host_api"][c["kind"]])
+        prefix = "templates/team-trip/objects/"
+        directories = [json.loads(data) for name, data in files.items() if name.startswith(prefix) and name.endswith(".jobj")]
+        sources = [d["content"]["members"] for d in directories if d.get("ws_type") == "buckyos.dir" and "component.json" in d["content"]["members"]]
+        self.assertEqual(len(sources), len(manifest["controls"]))
+        for members in sources:
+            for member in members.values():
+                kind, digest = member["object_id"].split(":")
+                self.assertIn(f"{prefix}{digest}.{kind}", files)
         self.assertEqual((template["id"], template["category"]), ("team-trip", "workspace"))
         self.assertEqual(template["data"]["schema"], "https://ndn.buckyos.org/schemas/team-trip/v0.json")
         self.assertEqual({b["to"] for b in template["data"]["bindings"]}, {"group", "table"})

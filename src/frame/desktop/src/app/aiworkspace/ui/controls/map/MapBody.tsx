@@ -44,7 +44,7 @@ import { localPoint, LONG_PRESS_MS, type Point } from '../data/gestures'
 import { registerControlKeys } from '../data/keys'
 import { projectedAt, ProjectedView } from '../data/ProjectedView'
 import { MapStickers } from '../schedule/LinkedPhotos'
-import { useSchedule } from '../schedule/state'
+import { useMapView } from '../schedule/state'
 import { showFullscreen } from '../../canvas/fullscreen'
 import { ReadingContext, readingTarget } from '../../canvas/reading'
 import { RecordNotes } from '../../notes/Targets'
@@ -135,12 +135,12 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const { sets, snapshots } = useRecordSets(sourceIds, container)
   const stopsId = boundIds(bindings.stops)[0]
   const choicesId = boundIds(bindings.choices)[0]
-  const schedule = useSchedule(stopsId ? containerId : undefined, 'map')
-  const visits = useProjectedRecords(schedule.error || schedule.loading ? undefined : stopsId, schedule.tableId, schedule.filter, container)
-  const withExtras = view.show_unreferenced === true && !schedule.filter && !schedule.loading && !schedule.error && !visits.loading && !visits.error
+  const schedule = useMapView(container, stopsId)
+  const visits = useProjectedRecords(schedule.error || schedule.loading ? undefined : stopsId, schedule.tableId, null, container)
+  const withExtras = view.show_unreferenced === true && !schedule.filtered && !schedule.loading && !schedule.error && !visits.loading && !visits.error
   const { snapshot: unfiltered } = useRecords(withExtras && schedule.tableId ? stopsId : undefined)
   const { snapshot: choices } = useRecords(choicesId, container)
-  const fieldMap = useMemo(() => schedule.enabled ? schedule.fields : stopFields(config.stop_fields), [schedule.enabled, schedule.fields, config.stop_fields])
+  const fieldMap = useMemo(() => stopFields(config.stop_fields), [config.stop_fields])
   const available = useMemo(() => {
     const out: Place[] = []
     for (const id of sourceIds) for (const row of snapshots.get(id)?.rows ?? []) out.push({ ...placeItem(row.record_id, row.values), key: `${id}/${row.record_id}`, sourceId: id, row })
@@ -491,7 +491,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const viewItems: (MenuItem | 'separator')[] = [
     { id: 'lines', label: t('aiworkspace.map.lines'), checked: view.lines !== false, icon: <Spline size={14} />, run: () => ctl.set({ lines: view.lines === false }) },
     ...(stopsId ? [{ id: 'unreferenced', label: t('aiworkspace.map.unreferenced'), checked: view.show_unreferenced === true, icon: <MapPin size={14} />,
-      disabled: schedule.filter ? t('aiworkspace.map.clearFilters') : false as const, run: () => ctl.set({ show_unreferenced: view.show_unreferenced !== true }) }] : []),
+      disabled: schedule.filtered ? t('aiworkspace.map.clearFilters') : false as const, run: () => ctl.set({ show_unreferenced: view.show_unreferenced !== true }) }] : []),
     ...(canBind ? ['separator', { id: 'tables', label: t('aiworkspace.map.chooseTables'), icon: <Table2 size={14} />, run: () => void chooseTables() }] as (MenuItem | 'separator')[] : []),
     ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(containerId) } as MenuItem] : []),
     'separator',

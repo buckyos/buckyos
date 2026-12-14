@@ -78,7 +78,8 @@ export function SurfaceParams({ surfaceId, reading = false, embedded = false }: 
   const { t } = useAiwsText()
   const store = useStore()
   useVersion('tree')
-  const { definitions, values, set } = useSurfaceParams(surfaceId)
+  const { definitions, values, set, embedded: custom } = useSurfaceParams(surfaceId)
+  if (!embedded && custom) return null
   if (!embedded && !reading && store.outline.childrenOf(surfaceId).some(e => e.kind === 'params')) return null
   if (!definitions.length) return embedded ? <div className="aiws-muted">{t('aiworkspace.map.invalidBindings')}</div> : null
   return <div className={'aiws-surface-params' + (reading ? ' is-reading' : '')} onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>

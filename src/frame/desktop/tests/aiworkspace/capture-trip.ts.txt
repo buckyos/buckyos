@@ -1,0 +1,47 @@
+import { writeFileSync } from 'node:fs'
+
+test('preserve a real user workspace', async ({ api, page }) => {
+  test.setTimeout(150000)
+  await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+  page.on('dialog', d => d.accept())
+  const ws = await create(api)
+  const { workspace_id } = ws
+  const read = (id: string) => api.read(alice, workspace_id, id)
+  const rpc = (method: string, params = {}) => api.rpc(alice, method, { workspace_id, ...params })
+  const revisions: Record<string, number> = {}
+  const mark = async (name: string) => { revisions[name] = (await rpc('ws.get_info')).head_seq }
+  await mark('initial')
+  await openWorkspacePage(page, alice, workspace_id)
+  await day(page).selectOption('D1')
+  await expect(pin(page, 'p1')).toHaveCount(1)
+  await mark('filter')
+  expect(revisions.filter).toBe(revisions.initial)
+  await page.getByTestId('aiws-schedule-open').click()
+  await expect(page.getByTestId('trip-day')).toBeVisible()
+  await mark('day')
+  await resolveLunch(api, page, ws, 'discussion')
+  await mark('discussion')
+  await page.setViewportSize({ width: 2200, height: 1630 })
+  await openWorkspacePage(page, alice, workspace_id, 'page-prep')
+  await page.getByTestId('trip-memory').press('Enter')
+  await expect(page.getByTestId('trip-publish')).toBeVisible()
+  await mark('memory')
+  const layout = await read('overview-table')
+  const cover = await api.uploadAsset(alice, workspace_id, PNG)
+  const result = await rpc('doc.commit', { protocol_version: '1.3', epoch: ws.epoch, idempotency_key: 'legacy-setup', session_id: 'test-api', operations: [
+    { op: 'tree.place', entity_id: 'overview-table', placement: { ...layout.placement, x: 137, y: 219 }, expect: { rev: layout.struct_rev } },
+    { op: 'entity.set_props', entity_id: 'root', key: 'config', props: { cover: { object_id: cover.object_id }, theme: { variant: 'plain', tokens: { ink: '#302020' } } } },
+    { op: 'table.set_values', source_id: 'plan', values: [{ record_id: 'i5', field_id: 'note', value: '保留用户修改', expect: { rev: 0 } }] },
+    { op: 'dir.set_member', entity_id: 'photos-d', name: 'river.png', member: { kind: 'file', object_id: cover.object_id }, expect: { rev: 0 } },
+  ] })
+  expect(result.status, JSON.stringify(result)).toBe('accepted')
+  expect((await rpc('acl.set', { changes: [{ subject: 'bob', resource: 'bookings', deny: ['update'] }] })).ok).toBe(true)
+  await mark('custom')
+  const outline = await api.outline(alice, workspace_id)
+  const entities = Object.fromEntries(await Promise.all(outline.filter(e => !e.deleted && (e.kind === 'surface' || ['buckyos.cell', 'buckyos.annotation'].includes(e.type_id))).map(async e => [e.entity_id, await read(e.entity_id)])))
+  const meta = { ws, revisions, outline, entities, info: await rpc('ws.get_info'), acl: await rpc('acl.query', { by: 'all' }), groups: await rpc('acl.groups'),
+    personal: await rpc('ws.get_user_state'), plan: (await api.table(alice, workspace_id, { source_id: 'plan' })).rows }
+  const backup = await rpc('doc.export', { mode: 'personal_backup', self_contained: true })
+  writeFileSync(process.env.AIWS_CAPTURE + '.bcanvas', Buffer.from(await api.download(backup.download)))
+  writeFileSync(process.env.AIWS_CAPTURE + '.json', JSON.stringify(meta))
+})

@@ -80,7 +80,7 @@ hello-card/
 | `ident` | 必填，`{ "author_did", "name" }` |
 | `kind` | 必填，`declarative`、`html` 或 `composite` |
 | `title`、`description` | 标题（必填，最多 256 字符）、说明（最多 4000 字符） |
-| `host_api` | HTML 控件写给哪个版本的宿主接口，默认 2，最高 7 |
+| `host_api` | HTML 控件写给哪个版本的宿主接口，默认 2，最高 8 |
 | `accepts`、`allow_no_source`、`default_size` | 主数据源可以是什么类型、是否允许没有数据源、默认尺寸 `{ w, h }`。组合控件没有前两项 |
 | `config_schema` | 实例属性，JSON Schema 的子集：`type`、`enum`、`default`、`required`、`title`、`description`、`minimum`、`maximum`、`minLength`、`maxLength`，以及嵌套用的 `properties`、`items`。用了其他关键字构建会失败。Desktop 按它生成实例的属性表单 |
 | `bindings` | 命名的数据输入：`{ "<名字>": { "accepts", "required", "title", "description" } }`，名字是 `[a-z][a-z0-9_]{0,31}`，最多 32 个 |
@@ -102,7 +102,7 @@ hello-card/
 | 2 | 组合控件、`deps` |
 | 3 | `events`、HTML `host_api: 3`、声明式的按钮、组合控件的事件和 `grid` 布局 |
 | 4 | `actions`、HTML `host_api: 4`、组合控件的投影、媒体槽、限时可见 |
-| 5 | `on_bind`、`on_init_control`（放置时绑定什么、放好后做什么）、HTML `host_api: 5`、`6` |
+| 5 | `on_bind`、`on_init_control`（放置时绑定什么、放好后做什么）、HTML `host_api: 5` 至 `8` |
 | 6 | 包清单里模板的 `category`；`component.json` 没有新增 |
 | 7 | 包清单里模板的 `data`（场景模板要的数据，见“模板”）和模板带的 schema 文档；`component.json` 没有新增 |
 
@@ -141,7 +141,7 @@ aiws.ready()                                                       // 告诉宿�
 
 ### 宿主接口
 
-宿主同时支持 2 到 7 的所有版本，控件按自己声明的 `host_api` 使用：
+宿主同时支持 2 到 8 的所有版本，控件按自己声明的 `host_api` 使用：
 
 | 版本 | 增加的成员 |
 | --- | --- |
@@ -151,8 +151,82 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
+| 8 | `aiws.params`、`input(name).records()` / `listing(options)`、记录定位、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
+
+### 在活动议程中切换场次
+
+在 `component.json` 写 `manifest_version: 7` 和 `host_api: 8`。WebSDK 导出 `AIWS_HTML_API_VERSION`、`AiwsSurfaceParameter`、`AiwsSurfaceParams` 和 `AiwsHtmlHostV8`。假设画布 `agenda` 的 `config.params` 如下。
+
+```json
+{
+  "embedded": true,
+  "definitions": [
+    { "id": "session", "type": "number", "options": [1, 2], "default": 1, "expose": true }
+  ]
+}
+```
+
+`embedded` 隐藏默认参数条。只有 `expose:true` 的参数向本页扩展开放。给表格块 `agenda-view` 写入 `filter:{"op":"cmp","field_id":"slot","operator":"eq","value":{"$param":"session"}}`。将地图的 `bindings.stops` 和控件的 `bindings.sessions` 都设为 `{"entity_id":"events","selector":{"kind":"table_view","cell_id":"agenda-view"}}`。地图还需绑定地点表，并在 `config.stop_fields` 中把 `title/date/place/order` 指向实际列，可在 `period_hours` 里把时段选项 ID 映射到小时。
+
+下面的 `behavior.js` 绑定扩展自己的数字下拉框、还原按钮和计数输出。`watch` 回调只发变更通知，异步取数时要处理迟到的旧结果。
+
+```js
+const picker = document.querySelector("select")
+let revision = 0
+async function render() {
+  const pending = ++revision
+  const values = await aiws.params.get()
+  const rows = await aiws.input("sessions").records()
+  if (pending !== revision) return
+  picker.value = String(values.session)
+  document.querySelector("output").textContent = String(rows.length)
+}
+picker.onchange = () => aiws.params.set({ session: Number(picker.value) })
+document.querySelector("button").onclick = () => aiws.params.reset(["session"])
+aiws.params.watch(render)
+aiws.watch("sessions", render)
+aiws.ready()
+render()
+```
+
+`records()` 保留记录 ID、版本和按字段 ID 索引的值。`set` 只更新传入项，`reset()` 还原所有开放项。个人选择存在 `surface:<id>/params`，`?id=agenda&p.session=2` 只影响当前窗口。改共享默认值及其他画布配置通常需要 `structure`，背景和纸张大小沿用 `update`。修改 Cell 或容器的 `bindings`、`on`、`def_ref` 也需要 `structure`。根配置需要 `manage`。
+
+参数声明的字符串 `all_value` 表示跳过条件，`empty_value` 让等值条件匹配空字段。`and` 或 `or` 条件组可写 `when:{"$param":"team"}`，参数未设或取全部时跳过整组。若 `venue` 引用会场表，条件 `{"op":"cmp","field_id":"venue","operator":"in","value":{"$param":"tag","lookup_tokens":"labels"}}` 在可读会场的 `labels` 列中精确匹配标签。权限始终按实际查看者计算。声明失效或类型错误时先修正声明。
+
+### 由已导入的控件创建场次页
+
+控件在用户点击后调用下列函数。`openPage(seed)` 找到匹配的画布时打开并返回 `true`，未找到时返回 `false`。`context.create` 表示能否在 `surfaces` 下建页。`page(spec, false)` 只建页，省略第二个参数会同时打开。成员使用工作区已经导入的控件，无需各自安装包。
+
+```js
+async function openSession(number) {
+  const seed = "session-" + number
+  if (await aiws.openPage(seed)) return
+  if (!aiws.context.create || !await aiws.confirm("创建第 " + number + " 场议程？")) return
+  await aiws.page({
+    seed,
+    title: "第 " + number + " 场",
+    layout: "flow",
+    blocks: [{
+      id: "schedule",
+      payload: {
+        view: { type: "table" },
+        source_ref: { entity_id: aiws.bindings.sessions.entity_id },
+        filter: { op: "cmp", field_id: "slot", operator: "eq", value: number }
+      }
+    }]
+  })
+}
+```
+
+`seed` 长 1–56 个字符，使用 ASCII 小写字母、数字、下划线和连字符，以字母或数字开头。所有派生 ID 也要遵守这个规则，最长 64 个字符。画布使用 `seed` 作 ID，内容目录是 `<seed>-content`，1–512 个 Cell 各用 `<seed>-<id>`。`layout` 可选 `flow` 或 `free`，还可以传画布 `config` 和每个块的 `placement`。`source_ref` 和 `bindings` 使用调用实例原有绑定允许的可读来源。HTML 子块继承当前定义、绑定和事件。富文本块的 `text` 创建独立正文，ID 为 `<seed>-<id>-d`。所有创建操作同一次提交，服务逐项检查权限。重试时核对画布、内容目录、种子和控件定义。标识冲突时停止，已创建的页面保留人工修改。
+
+新建需要在线，已导入的页面可以在本地重开。宿主把 `aiws.page(spec)` 转成 `ext.add_from_template` 请求 `{workspace_id,instance_id,parent_id:"surfaces",id_seed,page:spec}`。`instance_id` 是当前 HTML 实例的 ID，`id_seed` 必须等于 `page.seed`。服务核对页面和子块的来源，复用模板建页、引用重映射和去重逻辑。RPC 沿用加页响应，`aiws.page` 返回画布 ID。
+
+普通控件可用 `aiws.expand(height)` 临时展开，`aiws.copy(text, true)` 把内容复制到剪贴板并在可用时打开 Agent 面板，用户核对后再发送。`aiws.context.manage` 为真时可用 `aiws.chooseCover()` 打开封面选择框。`aiws.bindings[name].capabilities` 可用来决定显示哪些按钮，最终权限以执行时服务端检查为准。
+
+目录控件可用 `aiws.input("files").listing({places:"rooms",items:"sessions",item_fields:{place:"venue",title:"subject",date:"day",time:"starts",duration:"minutes",timezone:"zone"}})`。这里 `rooms` 和 `sessions` 是绑定名。调用 `dir.list` 或 `dir.query` 时使用实体 ID，可分别为自定义表传 `item_fields`、`place_fields`、`footprint_fields`。手工 `dir.link` 优先，多个候选冲突时不自动推断。
 
 ### 资源
 
@@ -160,7 +234,7 @@ aiws.ready()                                                       // 告诉宿�
 
 ### 运行和信任
 
-iframe 只隔离样式和崩溃，不是安全边界：控件代码和工作区页面同源运行。信任规则见 [AiWorkspace：权限](../../doc/zh_CN/aiworkspace.md#权限)，对开发者来说有三点：
+版本 8 在仅允许脚本的隔离 iframe 中运行，CSP 限制外部资源。使用宿主消息接口访问数据，在交互模式更新开放的个人参数。写入、建页和宿主对话框还需要用户先点击或按键。版本 2–7 保留原同源行为。各版本的[信任规则](../../doc/zh_CN/aiworkspace.md#权限)相同。
 
 - 构建 HTML 控件、把它从控件库引入工作区，都需要工作区的管理（`manage`）权限，这样写进去的定义是受信任的。
 - 查看者的浏览器只自动运行受信任的 HTML 控件；不受信任的，只有查看者手动启动才运行。
@@ -207,6 +281,25 @@ iframe 只隔离样式和崩溃，不是安全边界：控件代码和工作区�
 | `{ "kind": "open", "target" }` | 打开一个绑定或实体 |
 | `{ "kind": "notify", "text" }` | 本地提示 |
 
+例如，在定义的 `events` 声明 `{"focus":{"params":{"record":{"type":"string","required":true}}}}`，实例的 `on` 写入以下配置。
+
+```json
+{
+  "focus": {
+    "kind": "open",
+    "surface": { "entity_id": "agenda" },
+    "destination": { "entity_id": "agenda-view" },
+    "binding": "sessions",
+    "record": "{{event.record}}",
+    "reveal": true
+  }
+}
+```
+
+点击记录后调用 `aiws.emit("focus",{record:row.record_id})`。版本 8 校验事件参数。目标必须是声明的可读画布本身或其直接子项。定位记录还要求目标使用该表，且记录属于绑定结果。`reveal` 可切换手机可见区域，`params` 可更新目标画布开放的个人参数。
+
+在画布 `config.context_actions` 中为 `record`、`calendar` 或 `discussion` 指定 `{"instance":{"entity_id":"signup-control"},"source":{"entity_id":"events"}}`。可加 `record_id` 限定单条记录。来源匹配、可读且 HTML 实例可信时，控件从 `aiws.context.action` 读取 `kind`、`source` 和适用的 `record`、`date`、`note`。模板决定按钮和处理规则。上下文动作中 `read` 只可读取实例绑定和当前批注，`submit` 限于绑定表的 `table.set_values`、`table.insert_records`、`table.delete_records`，不开放 SQL、浏览目录树、上传或保存快照。通用快速入口 `config.toolbar.zones.quick.items` 可分别声明 `form`、`upload`、`footprint`、`note` 及各自的 `target`，`selection` 通过来源、标题列、过滤列和参数名声明可关联记录。
+
 字符串里可以用 `{{event.<参数>}}` 和 `{{config.<键>}}`。在 Desktop 里，选中控件后属性面板的“交互”一节可以编辑这些处理。
 
 画布有设计态和运行态，用工具栏上的 ▶ / ✎ 切换。设计态下点击是选中和移动，事件不执行，Block 角上提示“未执行”；运行态下点击才执行，执行者就是点击的人，用他的权限，一个事件的所有 `write` 合成一次可撤销的提交。重新构建、刷新、其他端收到同步都不会重放事件。HTML 控件在用户第一次在其中点击或按键之前不能发出事件。
@@ -246,6 +339,7 @@ buckyos aiws build ./aiws/controls/hello --workspace $WS
 - 本地目录的文件随请求上传；单次超过 4 MiB 时，最大的几个文件先上传到你的 `exports` 应用对象桶再按引用传。目录也可以是 Zone 里的路径，例如 `"/home/alice/AI Workspace/Demo/controls/kpi-card"`。
 - 成功是一次提交：定义、源码快照和构建记录一起写入，画布上所有实例立刻更新。结果里有定义的 `def_entity_id` 和身份 `ident`，同时写进目录里的 `.aiws-build.json`。
 - 失败时什么都不提交，返回 `BUILD_FAILED` 和诊断列表，每条有 `file`、`line`、`col`、`severity`、`message`，必要时还有 `code`、受影响的实例 `instances` 和依赖它的定义 `dependents`。
+- `--id-seed` 对应 `ext.build.id_seed`，在干净工作区构建时可复现定义和源码目录 ID。用于模板发布时，先放置实例并绑定来源，再用 `ext.export_template` 获取模板和控件清单，用 `ext.export` 的 `purpose:"package"` 导出控件及依赖。模板的 `requires.controls` 和 `requires.host_api` 要与包清单和实际文件一致。
 - `--dry-run` 只检查不提交。`--watch` 跟着 Zone 里的目录，文件变化时自动重新构建，相当于 Desktop 的“保存即构建”；本地目录不支持 `--watch`，改完自己再执行一次 `build`。
 - 定义默认放在工作区的 `data/extensions` 文件夹，`--folder` 可以换。
 
@@ -377,23 +471,28 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 ```json
 {
-  "header": { "title": "活动议程" },
+  "header": {
+    "title": "活动议程",
+    "title_field": { "entity_id": "meeting", "record_id": "main", "field_id": "subject" },
+    "details": [{ "entity_id": "events", "aggregate": "count", "suffix": " 场" }],
+    "art": "hero"
+  },
   "regions": [
     { "layout": "single", "items": [{ "entity_id": "intro" }] },
-    { "layout": "split", "items": [{ "entity_id": "agenda-view" }, { "entity_id": "venue-map" }] }
+    { "layout": "split", "items": [{ "entity_id": "agenda-view" }, { "entity_id": "venue-map", "phone": "separate" }] }
   ],
   "nav": [
     { "entity_id": "agenda", "label": "议程" },
-    { "entity_id": "agenda", "label": "会场", "target": { "entity_id": "venue-map" } }
+    { "entity_id": "agenda", "label": "会场", "icon": "map", "art": "map", "target": { "entity_id": "venue-map" } }
   ]
 }
 ```
 
-每个直接子 Cell 或数据控件只能在区域中出现一次。`columns` 为等宽两列。`nav` 可以切换画布或指定主体，标题栏和系统状态区仍由 Desktop 控制。表格的 `config.card` 可写成 `{"mode":"grouped","title":"subject","time":"starts","group":"room","common":"全场","summary":"abstract","action":"open"}`。角色填可见字段 ID。可选模式为 `timeline`、`grouped` 和 `summary`。备用时段用 `period`，状态用 `status`，显式图片字段用 `thumbnail`。缺少匹配的标题列时回到普通卡片。记录引用与人员可作分组字段。
+标题和 `details` 可取可读表格的字段或记录数，支持 `prefix`、`suffix` 和 `separator`。字段不可读时用静态标题。导航文案、图标和图位由模板提供。`target` 必须属于指定画布，`phone:"separate"` 让手机通过导航单独打开。每个直接子 Cell 或数据控件只能在区域中出现一次。`columns` 为等宽两列。`nav` 可以切换画布或指定主体，标题栏和系统状态区仍由 Desktop 控制。表格的 `config.card` 可写成 `{"mode":"grouped","title":"subject","time":"starts","group":"room","common":"全场","summary":"abstract","action":"open"}`。角色填可见字段 ID。可选模式为 `timeline`、`grouped` 和 `summary`。备用时段用 `period`，状态用 `status`，显式图片字段用 `thumbnail`。缺少匹配的标题列时回到普通卡片。记录引用与人员可作分组字段。
 
 根 `config.theme` 由有 `manage` 权限的人修改。画布同名属性按需覆盖，Block 的 `config.look` 只采用 `styles[name].for` 与其类型匹配的样式，最后叠加实例 `config.tokens`。支持十六进制六位颜色 `paper/ink/card/primary/accent/border`、字号 `size`、间距 `spacing`、圆角 `radius` 和阴影 `shadow`。标题和正文字族可在 `tokens.heading/body` 选 `serif/sans/mono`，或在 `fonts.heading/body` 填 `{"family":"Travel","url":"https://example.org/travel.woff2"}`。外部字体按需请求，不写入包。打印只用本地字体及后备字族。
 
-`variant` 选择 `palettes` 和 `art` 中的同名配置。`plain` 或 `images:false` 关闭插画。题图 `art.kyoto.hero`、路线插画 `route`、装饰 `map` 和 `camera` 采用 `{"entity_id":"asset-id"}`。每个图片资源上限 512 KiB。槽位设为 `null` 可单独关闭。素材随模板、克隆和自包含导出迁移。读者无权读取、缺失或解码失败时收起图位。普通流式 Block 显示创建者须开启 `creators:true`，便签与回复仍分别显示各自的作者。
+`variant` 选择 `palettes` 和 `art` 中的同名配置。`plain` 或 `images:false` 关闭插画。`header`、区域项和导航项的 `art` 指定图位名，主题里对应的 `art[variant][图位名]` 采用 `{"entity_id":"asset-id"}`。每个图片资源上限 512 KiB。槽位设为 `null` 可单独关闭。素材随模板、克隆和自包含导出迁移。读者无权读取、缺失或解码失败时收起图位。普通流式 Block 显示创建者须开启 `creators:true`，便签与回复仍分别显示各自的作者。
 
 #### 从模板预览并导入主题
 
@@ -409,11 +508,38 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 预览返回合并结果 `theme`、题图 `previews`、新增图片数 `count`、模板摘要 `digest` 和主题版本 `theme_rev`，不推进工作区版本。确认时将 `dry_run` 改为 `false`，按原预览填入 `expect_digest` 和 `expect_theme_rev`，可指定 `variant`。遇到 `REVISION_CONFLICT` 应重新预览。此操作只导入主题和缺少的插画，阅读排版需在对应画布单独设置。
 
+#### 旧工作区首次转换
+
+升级库中的包只影响后续新建。已有扩展定义用 `ext.upgrade` 升级。旧模板如果用富文本作占位，用新版模板的 `meta.migration` 声明匹配和替换规则。`cells` 按实体 ID、父页面和配置标记匹配未改动的富文本占位，`surfaces` 指定页面，`defaults` 指定缺省配置，`pages` 描述旧实例生成的子页。替换时 `replace` 指定配置项，`copy_keys` 指定 `filter`、`bindings` 或 `on`，`remove` 指定要移除的原画布属性。需要工作区的 `manage`、`data` 的 `structure` 和对修改对象的 `update`、`structure`。管理员应先预览变更和未匹配项。转换与只导入主题分开执行。
+
+例如，旧活动页 `agenda` 上的 `picker` 用富文本模拟选场按钮，新模板在同一位置放置了同 ID 的 HTML 实例。以下 `meta` 只匹配旧配置 `{"slot_picker":"legacy"}`。服务按模板快照定位父页面，对移动过、配置不同或正文已改的候选给出提示。
+
+```json
+{
+  "migration": {
+    "cells": { "picker": { "slot_picker": "legacy" } },
+    "surfaces": ["agenda"],
+    "defaults": { "agenda-view": ["card"] },
+    "replace": { "agenda": ["params"] }
+  }
+}
+```
+
+```bash
+buckyos aiws template migrate "$PKG#$TEMPLATE" --workspace "$WS"
+buckyos aiws template migrate "$PKG#$TEMPLATE" --workspace "$WS" \
+  --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
+```
+
+已有子页可用 `pages` 项按固定 `id` 或 `prefix` 与 `marker` 匹配。`cell` 是页面 ID 后的块后缀，`match` 是原块配置，`from` 是模板里的目标实例。`config` 的 `"$value"` 取页面标记值，`inherit` 指定从模板页面复制的配置名，`within` 按子块后缀指定 `{from,config}`，只补缺少的映射。旧表缺少特定列时可用 `fallback_filters` 按视图指定 `{when_missing,filter}` 并提示管理员。自定义过滤器会保留。
+
+WebSDK 的 `extAddFromTemplate` 接受 `AiwsTemplateMigration`，返回 `AiwsTemplateMigrationResult`。第一次对应 `ext.add_from_template` 的 `{workspace_id,pkg_id,template_id,parent_id:"data",migration:true,dry_run:true}`，不写入。检查 `changes`、`warnings` 后，经确认将 `dry_run` 改为 `false`，把预览的 `digest`、`epoch` 和 `head_seq` 分别传给 `expect_digest`、`expect_epoch`、`expect_head_seq`。遇到冲突应重新预览。
+
 ### 场景模板：模板要的数据
 
 `workspace` 类的模板可以声明新建时必须给的数据（`manifest_version` 7 起），比如一次团队旅行的目的地和同行的人。数据的形状是一份 JSON Schema 2020-12 文档，用 URL 指定：官方的在 `https://ndn.buckyos.org/schemas/<名字>/v<主版本>.json`（`v0` 是草案，`v1` 起定稿、内容不再变），你自己的用自己域名下的 URL。业务 schema 在顶层写 `"x-buckyos:obj-type": "<类型名>"`（小写字母、数字和 `-`），新建时的数据按这个类型存成命名对象。
 
-导出时用 `--scene` 给出声明，用 `--schema-docs` 带上系统里没有的 schema 文档（它们放进 `templates/<id>/schemas/`，算在模板摘要里）：
+系统内置 `party`、`place` 和 `date-range`。业务 schema 由包携带。例如 Team Trip 生成器从包内 `src/schemas/` 将这三份文档及 `team-trip/v0` 一起传给 `ext.export_template` 的 `template.schemas`，安装和创建时无需联网获取 schema。导出时用 `--scene` 给出声明，用 `--schema-docs` 带上系统里没有的 schema 文档（它们放进 `templates/<id>/schemas/`，算在模板摘要里）：
 
 ```json
 {
@@ -510,7 +636,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 
 外部对象用 `importFootprint(sourceId, object, footprintId, { jwt })` 导入。服务端可从 `did:dev` 提取 Ed25519 公钥，验证签名、署名与正文 ID。无可用公钥时省略 `jwt`，导入结果标为来源未核验。验签失败的请求会被拒绝。
 
-表格的 `config.layout` 可选 `grid` 或 `cards`。`item_style` 缺省或为 `default` 时使用普通卡片，`auto` 使用推荐样式。足迹表支持 `footprint.passport`、`footprint.timeline`，地点表支持 `place.compact`。内置样式依赖源表完整 schema 和可见列。模板不提供可执行渲染代码。
+表格的 `config.layout` 可选 `grid` 或 `cards`。`item_style` 缺省或为 `default` 时使用普通卡片，`auto` 使用推荐样式。足迹表支持 `footprint.passport`、`footprint.timeline`，地点表支持 `place.compact`。这些内置样式依赖源表完整 schema 和可见列，使用时只需要配置。
 
 ## 对应实现
 
@@ -522,7 +648,10 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 - `src/frame/aiworkspace/server/src/ext.rs`、`src/frame/aiworkspace/store/src/ext.rs`：`ext.*` 方法：构建、导出、打包、安装、引入、升级、模板
 - `src/frame/aiworkspace/core/src/types.rs`：定义实体的校验、`manifest_version`、HTML 代码的信任标记
 - `src/frame/aiworkspace/server/tests/ext.rs`：构建示例控件的测试
-- `src/frame/aiworkspace/examples/`：示例控件
+- `src/frame/aiworkspace/examples/registration/` 提供活动报名、场次联动和建页示例
+- `src/frame/aiworkspace/store/src/template/migration.rs` 负责旧工作区匹配、预览和提交
+- `src/frame/desktop/src/app/aiworkspace/ui/extensions/pages.ts` 和 `ContextAction.tsx` 负责从工作区定义建页及显示上下文动作
+- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 演示如何构建、绑定和导出整套控件与模板
 - `src/frame/desktop/src/app/aiworkspace/ui/shell/sceneWizard.tsx`：场景模板的向导
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/`：Desktop 一侧：声明式解释器（`declarative.tsx`）、HTML 运行时和宿主接口（`htmlRuntime.ts`、`bridge.ts`）、事件与动作（`events.ts`、`actions.ts`）、“工作区控件”对话框（`ExtensionsDialog.tsx`）、定义为控件（`DefineControlDialog.tsx`）、保存为模板（`SaveTemplateDialog.tsx`）
 - `src/frame/desktop/src/i18n/aiworkspace/ext.ts`：上述界面的文字

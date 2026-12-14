@@ -137,11 +137,23 @@ function textStyle(context: RenderContext): { size: string; style: CSSProperties
   return { size: typeof config.text_size === 'string' ? config.text_size : 'm', style: typeof config.text_color === 'string' ? { color: config.text_color } : {} }
 }
 
+const sharedTextKeys = new Set(['look', 'tokens', 'tooltip', 'link', 'anchors', 'snapshot', 'doc'])
+
+function textNotice({ payload, definition, mode }: RenderContext) {
+  if (mode === 'print' || !payload.config) return null
+  const unsupported = Object.keys(payload.config).some(key =>
+    !sharedTextKeys.has(key) && !definition.configFields?.some(field => field.key === key))
+  return unsupported ? <small className="aiws-warning" role="note">{aiwsT('aiworkspace.blocks.richtext.unknownSettings')}</small> : null
+}
+
 function RichTextStatic(context: RenderContext) {
   const renderEmbed = useEmbedRenderer(context.depth)
   if (!context.source) return null
   const { size, style } = textStyle(context)
-  return <div className="aiws-block-static" data-text-size={size} style={style}><StaticRichText entityId={context.source.entity_id} renderEmbed={renderEmbed} /></div>
+  return <div className="aiws-block-static" data-text-size={size} style={style}>
+    {textNotice(context)}
+    <StaticRichText entityId={context.source.entity_id} renderEmbed={renderEmbed} />
+  </div>
 }
 
 function RichTextEditorView(context: RenderContext) {
@@ -150,6 +162,7 @@ function RichTextEditorView(context: RenderContext) {
   const { size, style } = textStyle(context)
   return (
     <div className="aiws-block-static" data-text-size={size} style={style}>
+      {textNotice(context)}
       <RichTextCell key={context.source.entity_id} entity={context.source} entityId={context.source.entity_id} renderEmbed={renderEmbed} intentKey={context.cell.entity_id} />
     </div>
   )
@@ -163,7 +176,7 @@ function RichTextSimplified(context: RenderContext) {
   const load = useCallback(() => store.readBatched<RichTextContent>(id), [store, id])
   const read = useLoad<ReadOk<RichTextContent>>(load, version)
   const text = read.data ? firstText(read.data.content.content) : ''
-  return <div className="aiws-block-simplified">{text || t('aiworkspace.blocks.richtext.title')}</div>
+  return <div className="aiws-block-simplified">{textNotice(context)}{text || t('aiworkspace.blocks.richtext.title')}</div>
 }
 
 function firstText(node: { text?: string; content?: unknown[] } | undefined, limit = 80): string {

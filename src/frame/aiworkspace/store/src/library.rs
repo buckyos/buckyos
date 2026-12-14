@@ -101,6 +101,8 @@ pub fn verify_bundle(manifest: &Value, files: &BTreeMap<String, Vec<u8>>) -> WsR
     }
     let controls = m.get("controls").and_then(Value::as_array).filter(|c| (!c.is_empty() || !templates.is_empty()) && c.len() <= 256).ok_or_else(|| invalid("aiws-manifest.json lists 1…256 controls (or none beside a template)"))?;
     let mut out = Vec::new();
+    let mut definitions = BTreeMap::new();
+    let mut html_api = 0;
     let mut claimed: Vec<String> = Vec::new();
     for c in controls {
         let dir = c.get("dir").and_then(Value::as_str).filter(|d| d.starts_with("controls/") && d.ends_with('/') && d.len() > 10 && !d[9..d.len() - 1].contains('/'))
@@ -140,6 +142,10 @@ pub fn verify_bundle(manifest: &Value, files: &BTreeMap<String, Vec<u8>>) -> WsR
             }
             check_migrations(m, c["version"].as_u64().unwrap_or(0)).map_err(|d| invalid(format!("{dir}: {d}")))?;
         }
+        html_api = html_api.max(composed.payload.get("html").and_then(|h| h["api_version"].as_u64()).unwrap_or(0));
+        if definitions.insert(composed.ident.clone(), composed).is_some() {
+            return Err(invalid(format!("{dir}: duplicate control identity")));
+        }
         out.push((c.clone(), sources));
     }
     // what a control builds on travels with it (P1, Q16): every dependency is another control of this bundle
@@ -151,7 +157,14 @@ pub fn verify_bundle(manifest: &Value, files: &BTreeMap<String, Vec<u8>>) -> WsR
             }
         }
     }
+    let declared = manifest["host_api"]["html"].as_u64().unwrap_or(0);
+    if declared.max(html_api) >= 8 && declared != html_api {
+        return Err(invalid("host_api.html does not match the controls"));
+    }
     let checked = verify_templates(templates, files, &idents, version)?;
+    for tf in &checked {
+        verify_template_controls(tf, &definitions)?;
+    }
     let template_dirs: Vec<String> = checked.iter().filter_map(|t| t.item["id"].as_str()).map(|id| format!("templates/{id}/")).collect();
     for path in files.keys() {
         if path != MANIFEST_FILE && !claimed.iter().chain(template_dirs.iter()).any(|d| path.starts_with(d.as_str())) {
@@ -159,6 +172,46 @@ pub fn verify_bundle(manifest: &Value, files: &BTreeMap<String, Vec<u8>>) -> WsR
         }
     }
     Ok((out, checked))
+}
+
+fn verify_template_controls(tf: &TemplateFiles, definitions: &BTreeMap<String, crate::ext::Composed>) -> WsResult<()> {
+    let plan = aiworkspace_core::materialize::load_ops(tf, &tf.content_root()?, &|_| None)
+        .map_err(|e| invalid(format!("template {}: {}", tf.item["id"], e.detail)))?;
+    let mut used = Vec::new();
+    let mut html = 0;
+    for op in plan.ops.iter().filter(|o| o["type_id"] == aiworkspace_core::model::TYPE_BLOCK_DEF) {
+        let payload = &op["payload"];
+        let ident = aiworkspace_core::types::ident_string(&payload["ident"]).map_err(|e| invalid(e.detail))?;
+        let api = payload["html"]["api_version"].as_u64().unwrap_or(0);
+        if api >= 8 || definitions.get(&ident).is_some_and(|d| d.payload.get("html").and_then(|h| h["api_version"].as_u64()).unwrap_or(0) >= 8) {
+            let def = definitions.get(&ident).ok_or_else(|| invalid(format!("missing control {ident}")))?;
+            if def.payload.iter().any(|(k, v)| payload.get(k) != Some(v)) {
+                return Err(invalid(format!("{ident}: template definition differs from the control")));
+            }
+            let dir = &payload["source_dir"]["entity_id"];
+            let members = plan.ops.iter().find(|o| o["entity_id"] == *dir && o["type_id"] == aiworkspace_core::model::TYPE_DIR)
+                .and_then(|o| o["payload"]["members"].as_object()).ok_or_else(|| invalid(format!("{ident}: missing sources")))?;
+            if members.len() != def.members.len() || def.members.iter().any(|(name, file)| members.get(name).is_none_or(|m| m["object_id"] != file["object_id"])) {
+                return Err(invalid(format!("{ident}: template source files differ from the control")));
+            }
+            for file in def.members.values() {
+                tf.get_file(file["object_id"].as_str().unwrap_or("")).map_err(|e| invalid(e.detail))?;
+            }
+        }
+        html = html.max(api);
+        used.push(ident);
+    }
+    let requires = &tf.item["requires"];
+    let claimed = requires["host_api"]["html"].as_u64().unwrap_or(0);
+    if claimed.max(html) >= 8 {
+        used.sort();
+        let mut declared: Vec<_> = requires["controls"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        declared.sort_unstable();
+        if claimed != html || declared != used {
+            return Err(invalid(format!("template {}: requires does not match its definitions", tf.item["id"])));
+        }
+    }
+    Ok(())
 }
 
 /// The parts of a Migration (`ext.upgrade`, P2).

@@ -2,6 +2,7 @@
  * table has the same keys. */
 
 export const en: Record<string, string> = {
+  'aiworkspace.home.filter.tag': 'Tag',
   'aiworkspace.home.search': 'Search',
   'aiworkspace.home.searchPlaceholder': 'Search titles and courseware',
   'aiworkspace.home.filter': 'Filters and sorting',
@@ -84,6 +85,7 @@ export const en: Record<string, string> = {
 }
 
 export const zh: Record<string, string> = {
+  'aiworkspace.home.filter.tag': '标签',
   'aiworkspace.home.search': '搜索',
   'aiworkspace.home.searchPlaceholder': '搜索标题、课件名',
   'aiworkspace.home.filter': '过滤和排序',

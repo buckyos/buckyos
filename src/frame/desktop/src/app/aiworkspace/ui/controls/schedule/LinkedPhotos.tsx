@@ -2,7 +2,7 @@ import { GripVertical, Images, MessageSquareText } from 'lucide-react'
 import { PIN_SIZE, placeSticker, type Size, type StickerBox } from '@controls/map'
 import { useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { useMobileBackHandler } from '../../../../../desktop/windows/MobileNavContext'
-import type { CellPayload, QueryRow } from '../../../api/types'
+import type { CellPayload, Json, QueryRow } from '../../../api/types'
 import { useStore, useUserState, useWorkspaceUi } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
 import { photoCandidates, usePhotoDirectory } from './photos'
@@ -13,15 +13,16 @@ import { atTarget } from '../../notes/model'
 import { useOverlayMounted } from '../../shell/popover'
 import { localPoint, type Point } from '../data/gestures'
 import { anchorOf, ControlPanel, type AnchorRect } from '../data/ControlPopover'
-import { useSchedule } from './state'
+import type { useMapView } from './state'
+import './linkedPhotos.css'
 
-type Schedule = ReturnType<typeof useSchedule>
+type Schedule = ReturnType<typeof useMapView>
 type Offsets = Record<string, { x: number; y: number }>
 type Pin = { key: string; id: string; sourceId: string; at: Point }
 const noop = () => {}
 
 function usePhotos(schedule: Schedule) {
-  return usePhotoDirectory(schedule.stopsId, schedule.refs?.photos?.entity_id, schedule.placesId, schedule.refs?.footprints?.entity_id)
+  return usePhotoDirectory(schedule.stopsId, schedule.refs?.photos?.entity_id, schedule.placesId, schedule.refs?.footprints?.entity_id, schedule.itemFields)
 }
 
 function Pictures({ files }: { files: PreviewFile[] }) {
@@ -41,13 +42,10 @@ function Pictures({ files }: { files: PreviewFile[] }) {
   </div>
 }
 
-export function VisitPhotos({ cellId, recordId, sourceId, bindings }: { cellId: string; recordId: string; sourceId: string; bindings: CellPayload['bindings'] }) {
-  const direct = bindings?.photos?.entity_id
-  const schedule = useSchedule(direct ? undefined : cellId, 'table')
-  const listing = usePhotoDirectory(direct ? sourceId : schedule.stopsId, direct ?? schedule.refs?.photos?.entity_id,
-    bindings?.places?.entity_id ?? schedule.placesId, bindings?.footprints?.entity_id)
+export function VisitPhotos({ recordId, sourceId, bindings, itemFields }: { itemFields?: Json; recordId: string; sourceId: string; bindings: CellPayload['bindings'] }) {
+  const listing = usePhotoDirectory(sourceId, bindings?.photos?.entity_id, bindings?.places?.entity_id, bindings?.footprints?.entity_id, itemFields)
   if (!listing) return null
-  const members = photoCandidates(listing.members, sourceId, bindings?.places?.entity_id ?? schedule.placesId, false)
+  const members = photoCandidates(listing.members, sourceId, bindings?.places?.entity_id, false)
   const files = linkedPhotos(members, new Map([[recordId, recordId]]), null, 3).get(recordId)
   return files?.length ? <Pictures files={files} /> : null
 }
@@ -103,8 +101,8 @@ export function MapStickers({ schedule, pins, visits, size }: { schedule: Schedu
     for (const [key, rows] of visits) for (const row of rows) targets.set(row.record_id, key)
     const members = photoCandidates(listing?.members ?? {}, schedule.stopsId, schedule.placesId)
     const counts = new Map<string, number>()
-    return { photos: linkedPhotos(members, targets, schedule.placesId ?? null, 2, schedule.params.day, counts), counts }
-  }, [listing, schedule.stopsId, schedule.placesId, schedule.params.day, visits])
+    return { photos: linkedPhotos(members, targets, schedule.placesId ?? null, 2, schedule.day, counts), counts }
+  }, [listing, schedule.stopsId, schedule.placesId, schedule.day, visits])
   const occupied: StickerBox[] = pins.map(({ at }) => ({ x: at.x - PIN_SIZE.w / 2, y: at.y - PIN_SIZE.h, ...PIN_SIZE }))
   return pins.map(pin => {
     const note = atTarget(ui.annotations, pin.sourceId, pin.id).at(-1)

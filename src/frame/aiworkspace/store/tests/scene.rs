@@ -39,25 +39,39 @@ fn published_documents() -> Vec<(String, Value)> {
     out
 }
 
+fn with_business_schema() -> Schemas {
+    Schemas::system().with([read(&published().join("team-trip/v0.json"))]).unwrap()
+}
+
 #[test]
-fn every_published_schema_is_compiled_in_under_its_url() {
-    let files = published_documents();
-    assert!(files.len() >= 4, "{files:?}");
-    let system = scene::system_documents();
-    assert_eq!(files.iter().map(|(u, _)| u.clone()).collect::<Vec<_>>(), system.keys().cloned().collect::<Vec<_>>(), "S3: store/src/scene.rs embeds every publish/schemas/*/v*.json");
+fn only_shared_schemas_are_built_in() {
     let schemas = Schemas::system();
-    for (url, doc) in &files {
-        assert_eq!(doc["$id"], json!(url), "the $id is where it is published");
-        assert_eq!(doc["$schema"], json!(scene::SCHEMA_DIALECT));
-        assert_eq!(&system[url], doc);
-        schemas.check(url).unwrap_or_else(|e| panic!("{url}: {e}"));
-        // what only others reference declares no instance type; a business schema does
-        assert_eq!(doc.get(scene::OBJ_TYPE_KEY).is_some(), url == TEAM_TRIP, "{url}");
+    assert_eq!(scene::system_documents().len(), 3);
+    for name in ["party", "place", "date-range"] {
+        let url = format!("{}{name}/v0.json", scene::OFFICIAL_BASE);
+        let doc = read(&published().join(format!("{name}/v0.json")));
+        assert_eq!(doc["$id"], url);
+        assert_eq!(schemas.get(&url), Some(&doc));
+        schemas.check(&url).unwrap();
+        assert!(schemas.obj_type(&url).is_err());
     }
+    assert!(schemas.get(TEAM_TRIP).is_none());
+    assert!(schemas.check(TEAM_TRIP).is_err());
+}
+
+#[test]
+fn the_caller_supplies_the_business_schema() {
+    let schemas = with_business_schema();
     assert_eq!(schemas.obj_type(TEAM_TRIP).unwrap(), "team-trip");
-    assert!(schemas.obj_type("https://ndn.buckyos.org/schemas/party/v0.json").is_err());
-    let used: BTreeSet<String> = schemas.closure(TEAM_TRIP).unwrap().into_keys().collect();
-    assert_eq!(used.len(), 4, "team-trip uses party, date-range and place: {used:?}");
+    let used = schemas.closure(TEAM_TRIP).unwrap();
+    assert_eq!(used.len(), 4);
+    for (url, doc) in published_documents() {
+        assert_eq!(doc["$id"], url);
+        assert_eq!(doc["$schema"], scene::SCHEMA_DIALECT);
+        if let Some(carried) = used.get(&url) {
+            assert_eq!(carried, &doc);
+        }
+    }
 }
 
 /// S2: a final version never changes — the lock holds its ObjId, recomputed here; every final file is in the lock.
@@ -113,7 +127,7 @@ fn jcs_vectors_agree_between_cyfs_ndn_and_the_core() {
 fn validation_vectors() {
     let file = read(&published().join("tests/validation-vectors.json"));
     let url = file["schema"].as_str().unwrap();
-    let schemas = Schemas::system();
+    let schemas = with_business_schema();
     for case in file["cases"].as_array().unwrap() {
         let got: Vec<Value> = schemas.validate(url, &case["data"]).unwrap().into_iter().map(|p| json!({ "pointer": p["pointer"], "keyword": p["keyword"] })).collect();
         assert_eq!(json!(got), case["problems"], "{}", case["name"]);
@@ -150,7 +164,7 @@ fn unknown_references_are_refused_offline() {
 
 #[test]
 fn a_templates_data_declaration() {
-    let schemas = Schemas::system();
+    let schemas = with_business_schema();
     let groups: BTreeSet<String> = ["companions".to_string()].into();
     let ok = json!({ "schema": TEAM_TRIP,
         "wizard": { "steps": [{ "title": "Where and when", "fields": ["/destination", "/dates"] }, { "title": "Who", "fields": [{ "field": "/members", "title": "Who goes" }] }] },
@@ -222,7 +236,7 @@ fn bindings_are_mechanical() {
 /// (what the Desktop's wizard recognizes a person, a date range or a place by).
 #[test]
 fn the_dereferenced_schema_is_one_document() {
-    let d = Schemas::system().dereferenced(TEAM_TRIP).unwrap();
+    let d = with_business_schema().dereferenced(TEAM_TRIP).unwrap();
     assert!(!d.to_string().contains("\"$ref\""), "{d}");
     assert_eq!(d["properties"]["members"]["items"]["$id"], "https://ndn.buckyos.org/schemas/party/v0.json", "{}", d["properties"]["members"]);
     assert_eq!(d["properties"]["dates"]["$id"], "https://ndn.buckyos.org/schemas/date-range/v0.json");

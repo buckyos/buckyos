@@ -1,0 +1,316 @@
+const app = document.getElementById('app')
+const allRows = new Map()
+const rows = id => allRows.get(id) || []
+const data = name => rows(source(name).entity_id)
+const can = name => context.interactive && bindings[name]?.capabilities?.includes('update')
+const summary = () => data('trip').find(r => r.record_id === 'summary')
+const dayOf = date => Math.round((Date.parse(date) - Date.parse(summary()?.values.start_date)) / 86400000)
+const read = async id => (await aiws.read(id)).content
+const el = (tag, text, id) => {
+  const node = document.createElement(tag)
+  if (text != null) node.textContent = text
+  if (id) node.dataset.testid = 'trip-' + id
+  return node
+}
+const error = e => aiws.notify(String(e.message || e))
+const button = (label, action, id, disabled = false) => {
+  const b = el('button', label, id)
+  b.disabled = disabled || !context.interactive
+  b.onclick = async () => {
+    b.disabled = true
+    try { await action() } catch (e) { error(e) } finally { b.disabled = disabled }
+  }
+  return b
+}
+const change = (name, row, values) => ({
+  op: 'table.set_values', source_id: source(name).entity_id, values: Object.entries(values).map(([field_id, value]) =>
+    ({ record_id: row.record_id, field_id, value, expect: { rev: row.revs[field_id] ?? 0 } })),
+})
+const configure = (entity_id, props, revs) => ({
+  op: 'entity.set_props', entity_id, props, key: 'config',
+  expect: Object.fromEntries(Object.keys(props).map(k => [k, revs['p:config.' + k] ?? 0])),
+})
+async function commit(label, operations) {
+  const outcome = await aiws.submit(operations, label)
+  if (outcome.status !== 'accepted') throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
+}
+function nav() {
+  for (const [name, label] of [['overview', 'Overview'], ['orders', t('bookings')], ['notes', 'Notes'], ['album', t('photos')]]) {
+    app.append(button(label, () => aiws.emit(name)))
+  }
+}
+function orders() {
+  const needs = bookingNeeds(bindings, rows, summary()?.values.start_date)
+  app.append(el('strong', t('reviewTitle')), el('p', t('privacy')))
+  if (!needs.length) app.append(el('p', t('markBooking')))
+  for (const item of needs) {
+    const row = el('article', null, 'need-' + item.stop.record_id)
+    row.dataset.state = item.status
+    row.append(el('small', [item.date || item.stop.values.date, item.stop.values.time].filter(Boolean).join(' · ')),
+      el('b', item.stop.values.title + ' · ' + t(item.status)))
+    if (item.missing.length) row.append(el('p', t('remaining') + ' · ' + item.missing.join(', ')))
+    for (const { order, link } of item.coverage) {
+      row.append(button(order.values.title, () => aiws.emit('order', { record: order.record_id })),
+        [order.values.date, order.values.service_time, strings(order.values.assignee).join(', ')].filter(Boolean).join(' · '))
+      if (can('coverage') && link.values.confirmed_version !== item.version) {
+        row.append(button(t('confirmPlan'), () => commit(t('confirmPlan'), [change('coverage', link, { confirmed_version: item.version })])))
+      }
+    }
+    app.append(row)
+  }
+  for (const [currency, v] of totals(data('bookings'), data('expenses'), bindings)) {
+    app.append(el('p', [currency, t('quote') + ' ' + (v.quoted ? v.quote : '—'), t('budget') + ' ' + v.budget, t('paid') + ' ' + v.paid].join(' · ')))
+  }
+  app.append(button(t('orders'), () => aiws.emit('orders')))
+}
+
+let draft, promptText, first = 1, last = 1, stop = '', failed = []
+async function save() {
+  const { row, start, end, zone } = draft
+  if (end && (!start || end < start)) throw new Error(t('dates'))
+  new Intl.DateTimeFormat('en', { timeZone: zone })
+  const current = summary()
+  if (row.rev !== current.rev) throw new Error(t('conflict'))
+  const ops = [change('trip', row, { start_date: start, end_date: end, timezone: zone })]
+  const entities = await aiws.outline('root', 32)
+  if (start !== current.values.start_date) {
+    const needs = bookingNeeds(bindings, rows, start)
+    const affected = new Map(needs.flatMap(n => n.coverage.filter(c => c.review).map(c => [c.order.record_id, c.order])))
+    const pages = entities.filter(e => e.kind === 'surface' && e.entity_id.startsWith('trip-day-'))
+    const due = data('todos').filter(r => String(r.values.due).startsWith('D'))
+    if (!await aiws.confirm([t('shift'), t('affectedOrders') + ' · ' + [...affected.values()].map(r => r.values.title).join(', '),
+      'Day · ' + pages.map(p => p.title).join(', '), t('deadlines') + ' · ' + due.length].join('\n'))) return
+    for (const [id, order] of affected) {
+      const record_id = 'review-' + id
+      const existing = data('todos').find(r => r.record_id === record_id)
+      const values = { title: t('reviewOrder') + ' · ' + order.values.title, status: 'todo', assignee: order.values.assignee ?? [] }
+      if (!existing) ops.push({ op: 'table.insert_records', source_id: source('todos').entity_id, records: [{ record_id, values }] })
+      else if (['done', 'skipped'].includes(existing.values.status)) ops.push(change('todos', existing, { ...values, done_at: null }))
+    }
+  }
+  if (zone !== current.values.timezone) {
+    for (const name of ['stops', 'todos', 'events']) {
+      const { payload, key_revs } = await read(source(name).entity_id)
+      ops.push({ op: 'entity.set_keys', ...source(name), keys: [{ key: 'base_date', value: { ...payload.base_date, tz: zone }, expect: { rev: key_revs.base_date ?? 0 } }] })
+    }
+    for (const e of entities.filter(e => e.view_type === 'directory' && e.source_id === source('photos').entity_id)) {
+      ops.push(configure(e.entity_id, { tz: zone }, (await read(e.entity_id)).key_revs))
+    }
+  }
+  await commit('Trip · D0', ops)
+  draft = undefined
+  await refresh()
+}
+async function create(days) {
+  failed = []
+  let opened
+  for (const day of days) {
+    try {
+      const id = await aiws.page(await pageSpec(day), false)
+      opened ||= id
+    } catch (e) { failed.push(day); error(e) }
+  }
+  if (failed.length) await refresh()
+  else if (opened) await aiws.openPage(opened)
+}
+function prepare() {
+  const row = summary()
+  if (!row) throw new Error(t('unavailable'))
+  const current = draft || { row, start: row.values.start_date, end: row.values.end_date, zone: row.values.timezone }
+  const saveButton = button(t('save'), save, 'save', !draft || !can('trip'))
+  app.append(el('strong', row.values.title))
+  for (const [key, label] of [['start', 'D0'], ['end', t('end')], ['zone', t('timezone')]]) {
+    const field = el('label', label + ' ')
+    const input = el('input', null, key)
+    input.type = key === 'zone' ? 'text' : 'date'
+    input.value = current[key] || ''
+    input.disabled = !can('trip')
+    input.size = 12
+    input.oninput = () => { draft = { ...(draft || current), [key]: input.value }; saveButton.disabled = false }
+    field.append(input)
+    app.append(field)
+  }
+  app.append(saveButton)
+  if (draft && draft.row.rev !== row.rev) app.append(button(t('keepDraft') + ' · ' + [row.values.start_date, row.values.end_date, row.values.timezone].join(' / '),
+    () => { draft.row = row; return refresh() }))
+  const from = el('input'), to = el('input'), select = el('select'), text = el('textarea')
+  from.type = to.type = 'number'
+  from.min = '0'
+  to.min = from.value = String(first)
+  from.max = to.max = '999'
+  to.value = String(last)
+  select.setAttribute('aria-label', t('selectStop'))
+  select.add(new Option(t('allStops'), ''))
+  for (const r of data('stops')) select.add(new Option(r.values.title, r.record_id))
+  select.value = stop
+  const compose = (label = 'suggestPrompt') => {
+    const refs = ['stops', 'places', 'choices', 'trip', 'bookings', 'coverage'].map(k => k + '=' + source(k).entity_id +
+      (k === 'stops' && stop ? '/' + stop : k === 'trip' ? '/summary' : ''))
+    text.value = promptText = ['D' + first + ' – D' + last, pageId(first), ...refs].join(' · ') + '\n' + t(label)
+  }
+  from.onchange = () => { first = last = +from.value; to.min = to.value = from.value; compose() }
+  to.onchange = () => { last = +to.value; compose() }
+  select.onchange = () => { stop = select.value; compose() }
+  text.oninput = () => { promptText = text.value }
+  if (promptText == null) compose()
+  else text.value = promptText
+  text.rows = 3
+  app.append(el('span', 'Day'), from, '–', to, button(t('open'), () => {
+    if (!from.checkValidity() || !to.checkValidity() || last < first) throw new Error(t('dates'))
+    return create(Array.from({ length: last - first + 1 }, (_, i) => i + first))
+  }, 'create'))
+  if (failed.length) app.append(button(t('retry') + ' ' + failed.join(', '), () => create(failed)))
+  app.append(select)
+  for (const [title, prompt] of [['suggest', 'suggestPrompt'], ['askAgent', 'publishPrompt'], ['checkOrders', 'assignmentPrompt']]) {
+    app.append(button(t(title), () => compose(prompt)))
+  }
+  app.append(text, button(t('copyPrompt'), () => aiws.copy(text.value)))
+  if (context.agent) app.append(button(t('copyAndOpen'), () => aiws.copy(text.value, true)))
+}
+const home = pageId(null)
+async function memory() {
+  if (await aiws.openPage(home)) return
+  await aiws.page(await pageSpec(null))
+}
+async function review() {
+  const id = home + '-highlights'
+  const before = await read(id)
+  if (before.payload.source_ref?.entity_id !== source('photos').entity_id || context.surface_id !== home) throw new Error(t('idConflict'))
+  const original = before.payload.config?.picks || []
+  const listing = await aiws.input('photos').listing({ places: 'places', items: 'stops', footprints: 'footprints',
+    item_fields: cfg.item_fields, timezone: summary()?.values.timezone })
+  if (!listing || listing.truncated) throw new Error(t('incomplete'))
+  const selected = new Set(data('footprints').filter(r => ['signed', 'self'].includes(r.values.attribution))
+    .map(r => recordAt(r.values.place, source('places').entity_id)).filter(Boolean))
+  const choices = Object.entries(listing.members).flatMap(([name, file]) =>
+    file.kind === 'file' && /^(image|video)(\/|$)/.test(file.media || file.media_type || '') ?
+      [{ name, object_id: file.object_id, group: file.place || '', title: file.place_title || file.place || t('noPlace'), score: file.rating?.total ?? 0 }] : [])
+  choices.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+  const view = el('section', null, 'review')
+  const cancel = button('×', () => { view.remove(); aiws.expand(0) })
+  const render = () => {
+    const picks = [...original]
+    const seen = new Set(original.map(p => p.object_id))
+    view.replaceChildren(cancel, el('strong', t('reviewAdditions')), el('p', t('pickHelp')))
+    const groups = new Map(choices.map(c => [c.group, c.title]))
+    for (const [group, title] of groups) {
+      const line = el('label'), check = el('input')
+      check.type = 'checkbox'
+      check.checked = selected.has(group)
+      check.onchange = () => { if (check.checked) selected.add(group); else selected.delete(group); render() }
+      line.append(check, title)
+      view.append(line)
+      if (!check.checked) continue
+      for (const c of choices) {
+        if (c.group !== group || seen.has(c.object_id) || picks.filter(p => p.group === group).length >= 5) continue
+        picks.push({ object_id: c.object_id, group, manual: true })
+        seen.add(c.object_id)
+        view.append(el('p', '+ ' + c.name))
+      }
+    }
+    view.append(button(t('confirmAdditions') + ' +' + (picks.length - original.length), async () => {
+      await commit(t('addHighlights'), [configure(id, { picks }, before.key_revs)])
+      view.remove()
+      await aiws.expand(0)
+    }, 'add-picks', picks.length === original.length))
+    aiws.expand(Math.max(310, app.scrollHeight + 12))
+  }
+  app.querySelector('section')?.remove()
+  app.prepend(view)
+  render()
+}
+async function finish(publish) {
+  const task = data('todos').find(r => r.record_id === cfg.task)
+  if (!task) return
+  if (!context.action) app.append(el('strong', task.values.title))
+  if (!publish) {
+    app.append(button(t('resume'), memory, 'memory'))
+  } else {
+    const root = await read('root')
+    const settings = root.payload.config || {}
+    if (context.create) app.append(button(t('suggestHighlights'), review, 'suggest'))
+    if (context.manage) {
+      app.append(button(t('chooseCover'), () => aiws.chooseCover()))
+      app.append(button(t('makeHome'), async () => {
+        if (context.surface_id !== home || !await aiws.confirm(t('publishConfirm'))) return
+        const ops = [configure('root', { default_surface: home, tags: [...new Set([...(settings.tags || []), '旅游'])] }, root.key_revs)]
+        if (task.values.status !== 'done') ops.push(change('todos', task, { status: 'done', done_at: new Date().toISOString() }))
+        await commit(t('makeHome'), ops)
+        aiws.notify(t('published'))
+      }, 'publish-home', !settings.cover))
+    }
+  }
+  if (!context.action) nav()
+}
+async function action(a) {
+  if (a.kind === 'record' && a.source === source('todos').entity_id && a.record === cfg.task) return finish(false)
+  if (a.source !== source('stops').entity_id) return
+  if (a.kind === 'calendar') {
+    const n = dayOf(a.date)
+    if (n >= 0 && n <= 999) app.append(button(t('map') + ' · D' + n, () => aiws.emit('locate', { day: 'D' + n }), 'calendar-day'))
+  }
+  if (a.kind === 'discussion' && can('choices')) {
+    const { payload } = await read(a.note)
+    const id = recordAt(payload.target, a.source)
+    const place = recordAt(payload.resolution?.ref, source('places').entity_id)
+    if (id !== a.record || !place) return
+    const groupOf = r => recordAt(r?.values.choice, source('choices').entity_id)
+    const group = groupOf(data('stops').find(r => r.record_id === id))
+    const choice = data('choices').find(r => r.record_id === group)
+    if (!choice) return
+    for (const r of data('stops')) {
+      if (groupOf(r) !== group || recordAt(r.values.place, source('places').entity_id) !== place) continue
+      app.append(button(t('adopt') + ' · ' + r.values.title, async () => {
+        const fresh = (await read(a.note)).payload
+        if (recordAt(fresh.resolution?.ref, source('places').entity_id) !== place || recordAt(fresh.target, a.source) !== id) throw new Error(t('conflict'))
+        const selected = { ...source('stops'), version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id: r.record_id } }
+        await commit(r.values.title, [change('choices', choice, { selected })])
+        aiws.notify(t('adopted'))
+      }, 'adopt-' + r.record_id, recordAt(choice.values.selected, a.source) === r.record_id))
+    }
+  }
+}
+async function dayPage() {
+  const relative = 'D' + cfg.day
+  const date = resolveRelDate(relative, { base: { date: summary()?.values.start_date } })
+  app.append(el('strong', 'Day ' + cfg.day + ' · ' + (date || t('datePending'))))
+  nav()
+  const local = new Set((await aiws.outline(context.surface_id)).map(e => e.source_id))
+  const moved = []
+  for (const n of await linkedNotes()) {
+    const stop = data('stops').find(r => r.record_id === n.id)
+    if (local.has(n.entity_id) && stop && stop.values.date !== relative) moved.push(stop.values.title + ' → ' + (stop.values.date || t('unscheduled')))
+  }
+  if (moved.length) app.append(el('p', t('moved') + ' · ' + [...new Set(moved)].join(', ')))
+}
+
+let generation = 0, dependencies
+async function refresh() {
+  const ticket = ++generation
+  try {
+    const values = await Promise.all(dependencies.map(name => aiws.input(name).records()))
+    if (generation !== ticket) return
+    dependencies.forEach((name, i) => allRows.set(source(name).entity_id, values[i]))
+    app.replaceChildren()
+    if (context.action) await action(context.action)
+    else if (cfg.mode === 'prepare') prepare()
+    else if (cfg.mode === 'orders') orders()
+    else if (cfg.mode === 'day') await dayPage()
+    else await finish(cfg.mode === 'publish')
+  } catch (e) {
+    if (generation === ticket) app.replaceChildren(el('p', e.message))
+  }
+}
+function mount() {
+  document.body.className = 'panel'
+  app.dataset.testid = 'trip-' + cfg.mode
+  if (context.action) app.className = 'compact'
+  dependencies = {
+    calendar: ['trip'], record: ['todos'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
+    finish: ['todos'], publish: ['todos', 'footprints', 'trip'],
+  }[context.action?.kind || cfg.mode] || ['trip', 'stops', 'bookings', 'coverage', 'roster', cfg.mode === 'orders' ? 'expenses' : 'todos']
+  for (const name of dependencies) aiws.watch(name, refresh)
+  if (cfg.mode === 'publish') aiws.watch('$root', refresh)
+  aiws.ready()
+  refresh()
+}

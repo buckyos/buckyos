@@ -184,7 +184,7 @@ pub const HTML_API_VERSION: u64 = 2;
 /// params?)` is one SQL SELECT over the logical tables, 核心 API 调整 R17 — 5 and older have no `aiws.query`; 7:
 /// `aiws.mediaUrl(…, { purpose })` / `input(name).bytes({ purpose })` give the Preview Pipeline's still for a box or the
 /// inline rendition instead of the original, Preview 用途档 TODO 第二期); hosts run every version from 2 on.
-pub const HTML_API_LATEST: u64 = 7;
+pub const HTML_API_LATEST: u64 = 8;
 /// The host API from which an HTML control may decide its bindings in its script (`on_bind: "script"`).
 pub const HTML_BIND_API: u64 = 5;
 /// Events one control declares, handlers one event of an instance binds, and the size of an instance's `on` (Q26).
@@ -221,6 +221,46 @@ pub fn check_on_shape(v: &Value) -> WsResult<()> {
         for h in list {
             if !h.get("kind").and_then(Value::as_str).is_some_and(|k| HANDLER_KINDS.contains(&k)) || !h.is_object() {
                 return Err(bad(format!("on.{name}: a handler is an object whose kind is {}", HANDLER_KINDS.join(", "))));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_open_targets(p: &Planner) -> WsResult<()> {
+    for (id, row) in &p.ov.entities {
+        let Some(on) = row.payload.get("on").and_then(Value::as_object) else { continue };
+        if !row.alive() || !matches!(row.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER) || p.env.replay {
+            continue;
+        }
+        if !p.env.import && p.ov.base.entity(id)?.is_some_and(|old| old.payload.get("on") == row.payload.get("on") && old.payload.get("bindings") == row.payload.get("bindings")) {
+            continue;
+        }
+        let target = |r: &Value| -> WsResult<EntityRow> {
+            let key = r["entity_id"].as_str().filter(|id| is_valid_id(id)).ok_or_else(|| bad("open needs a local entity_id"))?;
+            p.check_ref_target(&json!({"entity_id": key}), None)?.ok_or_else(|| bad("open needs a local target"))
+        };
+        for handler in on.values().flat_map(binding_targets) {
+            if handler["kind"] != "open" || handler.get("destination").is_none() {
+                continue;
+            }
+            let dest = target(&handler["destination"])?;
+            let page = target(&handler["surface"])?;
+            if page.type_id != TYPE_CONTAINER || container_kind_of(&page) != "surface" ||
+                (dest.entity_id != page.entity_id && (!(dest.type_id == TYPE_CELL || dest.type_id == TYPE_CONTAINER && is_data_control(container_kind_of(&dest))) ||
+                    !p.ov.edge(&dest.entity_id)?.is_some_and(|edge| edge.parent_id == page.entity_id))) {
+                return Err(bad("open.destination must be its declared surface or a block on that surface"));
+            }
+            if handler.get("record").is_some() {
+                let name = handler["binding"].as_str().ok_or_else(|| bad("open.record requires a binding"))?;
+                let src = row.payload.get("bindings").and_then(|b| b.get(name)).ok_or_else(|| bad("open.record binding is missing"))?;
+                let table = target(src)?;
+                let attached = dest.payload.get("source_ref").and_then(reference_entity_id) == Some(table.entity_id.as_str())
+                    || dest.payload.get("bindings").and_then(Value::as_object).into_iter().flat_map(|b| b.values()).flat_map(binding_targets)
+                        .any(|r| reference_entity_id(r) == Some(table.entity_id.as_str()));
+                if table.type_id != TYPE_TABLE || !attached || !handler["record"].is_string() {
+                    return Err(bad("open.record must name a record of a table bound to the destination"));
+                }
             }
         }
     }
@@ -932,16 +972,19 @@ fn container_primitive(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
         (k, Some(b)) if b.payload.get("kind").and_then(Value::as_str) == Some(k) => {}
         _ => return Err(WsError::invalid_op("container kind cannot be changed")),
     }
-    // who writes the shared configuration (UI 框架 PRD §4.6, Q15): the Workspace's settings (the root's `config`) need
-    // `manage` on `/`, a Surface's toolbar `structure` on that Surface; a load (package, clone, template) and a replay
-    // carry them as they are
     if let Some(b) = before.filter(|_| !p.env.import && !p.env.replay) {
-        let property = |m: &JsonMap, key: &str| m.get("config").and_then(|c| c.get(key)).cloned();
-        if kind == "root" && b.payload.get("config") != e.payload.get("config") {
+        let (old, new) = (b.payload.get("config"), e.payload.get("config"));
+        if kind == "root" && old != new {
             p.require(ROOT_ID, Cap::Manage)?;
         }
-        if kind == "surface" && ["toolbar", "params", "trip", "trip_day", "interactive", "reading", "theme"].iter().any(|key| property(&b.payload, key) != property(&e.payload, key)) {
-            p.require(&e.entity_id, Cap::Structure)?;
+        if kind == "surface" && old != new {
+            let keys = [old, new].into_iter().flatten().filter_map(Value::as_object).flat_map(|c| c.keys());
+            for key in keys {
+                if !matches!(key.as_str(), "background" | "page_size") && old.and_then(|c| c.get(key)) != new.and_then(|c| c.get(key)) {
+                    p.require(&e.entity_id, Cap::Structure)?;
+                    break;
+                }
+            }
         }
     }
     if kind == "surface" && !p.env.import && !p.env.replay {
@@ -1183,9 +1226,9 @@ pub(crate) fn check_reading(p: &Planner) -> WsResult<()> {
             return Err(bad("config.reading must be an object"));
         }
         let target = |r: &Value, path: &str| -> WsResult<EntityRow> {
-            let key = r.get("entity_id").and_then(Value::as_str).filter(|s| is_valid_id(s))
+            r.get("entity_id").and_then(Value::as_str).filter(|s| is_valid_id(s))
                 .ok_or_else(|| bad(format!("{path}.entity_id is required")))?;
-            p.check_ref_target(&json!({"entity_id": key}), None)?
+            p.check_ref_target(r, None)?
                 .ok_or_else(|| bad(format!("{path} must point to a local entity")))
         };
         let block = |r: &Value, page: &str, path: &str| -> WsResult<String> {
@@ -1207,6 +1250,11 @@ pub(crate) fn check_reading(p: &Planner) -> WsResult<()> {
                 let items = region["items"].as_array().filter(|items| !items.is_empty()).ok_or_else(|| bad(format!("{path}.items must be a non-empty array")))?;
                 for (j, item) in items.iter().enumerate() {
                     let path = format!("{path}.items[{j}]");
+                    let options = item.as_object().ok_or_else(|| bad(format!("{path} must be an object")))?;
+                    opt_text(options, "art", 256)?;
+                    if options.get("phone").is_some_and(|v| v != "separate") {
+                        return Err(bad(format!("{path}.phone must be separate")));
+                    }
                     if !seen.insert(block(item, id, &path)?) {
                         return Err(bad(format!("{path} repeats a Block")));
                     }
@@ -1218,6 +1266,10 @@ pub(crate) fn check_reading(p: &Planner) -> WsResult<()> {
             for (i, item) in nav.iter().enumerate() {
                 let path = format!("config.reading.nav[{i}]");
                 let page = target(item, &path)?;
+                let link = item.as_object().ok_or_else(|| bad(format!("{path} must be an object")))?;
+                for key in ["icon", "label", "art", "id"] {
+                    opt_text(link, key, 256)?;
+                }
                 if page.type_id != TYPE_CONTAINER || container_kind_of(&page) != "surface" {
                     return Err(bad(format!("{path} must point to a Surface")));
                 }
@@ -1227,12 +1279,45 @@ pub(crate) fn check_reading(p: &Planner) -> WsResult<()> {
             }
         }
         if let Some(header) = reading.get("header") {
-            if !header.is_object() {
-                return Err(bad("config.reading.header must be an object"));
+            let header = header.as_object().ok_or_else(|| bad("config.reading.header must be an object"))?;
+            opt_text(header, "title", 256)?;
+            opt_text(header, "art", 256)?;
+            let binding = |r: &Value, path: &str| -> WsResult<()> {
+                let source = target(r, path)?;
+                if source.type_id != TYPE_TABLE {
+                    return Err(bad(format!("{path} must point to a table")));
+                }
+                let obj = r.as_object().ok_or_else(|| bad(format!("{path} must be an object")))?;
+                for key in ["prefix", "suffix", "separator"] {
+                    opt_text(obj, key, 128)?;
+                }
+                if r.get("aggregate").is_some() {
+                    if r["aggregate"] != "count" || r.get("field_id").is_some() || r.get("record_id").is_some() {
+                        return Err(bad(format!("{path}.aggregate must count the whole table")));
+                    }
+                    return Ok(());
+                }
+                let id = |key: &str| r[key].as_str().filter(|s| is_valid_id(s))
+                    .ok_or_else(|| bad(format!("{path}.{key} is required")));
+                if !p.ov.field(&source.entity_id, id("field_id")?)?.is_some_and(|f| f.alive())
+                    || !p.ov.record(&source.entity_id, id("record_id")?)?.is_some_and(|row| row.alive()) {
+                    return Err(bad(format!("{path} must name an existing table cell")));
+                }
+                Ok(())
+            };
+            if let Some(r) = header.get("title_field") {
+                binding(r, "config.reading.header.title_field")?;
             }
-            for k in ["summary", "roster"] {
-                if let Some(r) = header.get(k) {
-                    let path = format!("config.reading.header.{k}");
+            if let Some(details) = header.get("details") {
+                let list = details.as_array().filter(|v| v.len() <= MAX_BINDINGS)
+                    .ok_or_else(|| bad(format!("config.reading.header.details must have at most {MAX_BINDINGS} entries")))?;
+                for (i, r) in list.iter().enumerate() {
+                    binding(r, &format!("config.reading.header.details[{i}]"))?;
+                }
+            }
+            for (key, r) in header {
+                if key != "title_field" && r.is_object() {
+                    let path = format!("config.reading.header.{key}");
                     if target(r, &path)?.type_id != TYPE_TABLE {
                         return Err(bad(format!("{path} must point to a table")));
                     }
@@ -3124,6 +3209,13 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
     }
     check_builtin_target(&e.type_id, &e.payload)?;
     let has = |k: &str| changed.is_none_or(|c| c.iter().any(|x| x == k));
+    if matches!(e.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER) && !p.env.import && !p.env.replay {
+        if let Some(b) = before {
+            if ["def_ref", "bindings", "on"].iter().any(|key| b.payload.get(*key) != e.payload.get(*key)) {
+                p.require(&e.entity_id, Cap::Structure)?;
+            }
+        }
+    }
     match e.type_id.as_str() {
         TYPE_CONTAINER => {
             container_primitive(p, e, before)?;

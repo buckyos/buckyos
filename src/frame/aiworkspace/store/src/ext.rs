@@ -114,6 +114,7 @@ pub struct BuildInput {
 
 #[derive(Debug, Clone, Default)]
 pub struct BuildOpts {
+    pub id_seed: Option<String>,
     pub folder_id: Option<String>,
     /// `(def_rev, dir_rev)` the client last built or pulled.
     pub expect: Option<(u64, u64)>,
@@ -1630,7 +1631,7 @@ impl Workspace {
 
     /// The content digest of a definition's source snapshot (what `provenance.digest` records for an import), with
     /// its members `name → object id`.
-    fn ext_snapshot(&self, dir: &EntityRow) -> WsResult<(String, BTreeMap<String, String>)> {
+    pub(crate) fn ext_snapshot(&self, dir: &EntityRow) -> WsResult<(String, BTreeMap<String, String>)> {
         let mut files = Vec::new();
         let mut ids = BTreeMap::new();
         for (name, m) in dir.payload.get("members").and_then(Value::as_object).into_iter().flatten() {
@@ -1644,7 +1645,10 @@ impl Workspace {
     /// `ext.build` / `ext.import` after staging: compose every control, plan one Commit, commit it (README
     /// “Extension controls”). One input is a build, several an import.
     pub fn ext_build(&mut self, caller: &Caller, inputs: Vec<BuildInput>, opts: &BuildOpts) -> WsResult<Value> {
-        // rights are the Commit's (structure on the folder, update on the definition and its directory)
+        self.ext_build_with_instances(caller, inputs, opts, Vec::new())
+    }
+
+    pub(crate) fn ext_build_with_instances(&mut self, caller: &Caller, inputs: Vec<BuildInput>, opts: &BuildOpts, instances: Vec<Value>) -> WsResult<Value> {
         self.require_ws_any(caller)?;
         let mut diagnostics = Vec::new();
         let mut composed = Vec::new();
@@ -1666,7 +1670,16 @@ impl Workspace {
         // what a control builds on goes first (an import brings a package's dependencies in the same Commit)
         let composed = dependency_order(composed);
         let now = self.now();
-        let (folder, folder_op) = self.ext_folder(&now, opts.folder_id.as_deref())?;
+        let (mut folder, mut folder_op) = self.ext_folder(&now, opts.folder_id.as_deref())?;
+        if let Some(seed) = &opts.id_seed {
+            if seed.is_empty() || seed.len() > 64 {
+                return Err(WsError::invalid_op("id_seed must have 1…64 bytes"));
+            }
+            if let Some(op) = &mut folder_op {
+                folder = aiworkspace_core::plan::clone_id(seed, "extensions");
+                op["entity_id"] = json!(folder);
+            }
+        }
         // every identity this Commit leaves in the folder → (definition, kind): what deps and slots resolve against
         let mut known: BTreeMap<String, (String, String)> = BTreeMap::new();
         {
@@ -1679,7 +1692,7 @@ impl Workspace {
                 }
             }
         }
-        let mut ops: Vec<Value> = folder_op.into_iter().collect();
+        let mut ops: Vec<Value> = folder_op.filter(|_| !inputs.is_empty()).into_iter().collect();
         let mut preconditions = Vec::new();
         let mut controls = Vec::new();
         let mut last_key: Option<String> = {
@@ -1765,7 +1778,11 @@ impl Workspace {
             batch_events.insert(c.ident.clone(), object_of(&payload, "events"));
             let Some(def) = existing else {
                 // a new identity: its directory, its definition, its record
-                let (dir_id, def_id) = (random_id("src"), random_id("def"));
+                let make_id = |kind: &str| match &opts.id_seed {
+                    Some(seed) => aiworkspace_core::plan::clone_id(seed, &format!("{kind}/{}", c.ident)),
+                    None => random_id(kind),
+                };
+                let (dir_id, def_id) = (make_id("src"), make_id("def"));
                 ops.push(json!({ "op": "entity.create", "entity_id": dir_id, "type_id": TYPE_DIR, "parent_id": folder, "order_key": next_key()?, "payload": { "members": c.members } }));
                 payload.insert("version".into(), json!(1));
                 payload.insert("source_dir".into(), json!({ "entity_id": dir_id }));
@@ -1916,6 +1933,8 @@ impl Workspace {
         if failed.has_errors() {
             return Err(build_failed(failed.0));
         }
+        let migrating = !instances.is_empty();
+        ops.extend(instances);
         let warnings: Vec<Value> = controls.iter().flat_map(|c| c["warnings"].as_array().cloned().unwrap_or_default()).collect();
         if ops.is_empty() || opts.dry_run {
             let changed = controls.iter().any(|c| c["action"] != "unchanged" && c["action"] != "satisfied");
@@ -1926,7 +1945,7 @@ impl Workspace {
             }
             return Ok(self.ext_single(out, &inputs));
         }
-        let message = if upgraded.is_empty() { format!("build {}", controls.iter().filter_map(|c| c["ident"].as_str()).collect::<Vec<_>>().join(", ")) } else { format!("upgrade {}", upgraded.join(", ")) };
+        let message = if migrating { "migrate template instances".to_string() } else if upgraded.is_empty() { format!("build {}", controls.iter().filter_map(|c| c["ident"].as_str()).collect::<Vec<_>>().join(", ")) } else { format!("upgrade {}", upgraded.join(", ")) };
         let key = opts.idempotency_key.clone().unwrap_or_else(|| random_id("ext-build/"));
         let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch, "idempotency_key": key,
                           "message": message.chars().take(1000).collect::<String>(), "preconditions": preconditions, "operations": ops });

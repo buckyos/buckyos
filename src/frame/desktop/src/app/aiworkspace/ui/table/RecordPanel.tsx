@@ -7,6 +7,8 @@ import { VisitPhotos } from '../controls/schedule/LinkedPhotos'
 import { LinkedFootprints } from '../controls/data/LinkedFootprints'
 import { FootprintPanel } from './FootprintPanel'
 import { RecordNotes } from '../notes/Targets'
+import { ContextAction } from '../extensions/ContextAction'
+import { surfaceOf } from '../controls/schedule/params'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, ChevronUp, Link2, MessageSquarePlus, MoreHorizontal, Sigma, Trash2, X } from 'lucide-react'
@@ -37,6 +39,7 @@ import { ParentPath } from './TableTree'
 export type RecordPanelState = { kind: 'edit'; recordId: string } | { kind: 'new'; preset?: Record<string, Json> }
 
 export interface TableRecordPanelProps {
+  itemFields?: Json
   bindings?: Record<string, { entity_id: string }>
   /** The workspace root the panel is placed in. */
   host: HTMLElement | null
@@ -96,9 +99,10 @@ function PanelHead({ title, onClose, children }: { title: string; onClose: () =>
   )
 }
 
-function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
+function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, itemFields, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
   const { t } = useAiwsText()
   const store = useStore()
+  const surface = surfaceOf(store, cellId ?? undefined)
   const ui = useWorkspaceUi()
   const index = rows.findIndex((row) => row.record_id === recordId)
   const listed = index >= 0 ? rows[index] : undefined
@@ -181,7 +185,8 @@ function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, fields, ti
       <div className="aiws-table-record-body">
         {readOnlyReason && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-table-record-readonly">{readOnlyReason}</div>}
         <RecordNotes table={sourceId} record={recordId} />
-        {row && cellId && (bindings?.photos || bindings?.footprints) && <VisitPhotos cellId={cellId} recordId={recordId} sourceId={sourceId} bindings={bindings} />}
+        {row && surface && <ContextAction surface={surface} kind="record" source={sourceId} record={recordId} />}
+        {row && cellId && (bindings?.photos || bindings?.footprints) && <VisitPhotos itemFields={itemFields} recordId={recordId} sourceId={sourceId} bindings={bindings} />}
         {row && bindings?.footprints?.entity_id && <LinkedFootprints source={bindings.footprints.entity_id} field="item" target={sourceId} id={recordId} />}
         {row && schemaId === PLACE_SCHEMA_ID && <PlaceLink place={placeItem(recordId, row.values)} text={t('aiworkspace.map.navigateHere')} />}
         {row && <RecordLinks sourceId={sourceId} recordId={recordId} onOpen={onOpen} onClose={onClose} />}

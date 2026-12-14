@@ -34,7 +34,6 @@ const SYSTEM: &[&str] = &[
     include_str!("../../../../../publish/schemas/date-range/v0.json"),
     include_str!("../../../../../publish/schemas/party/v0.json"),
     include_str!("../../../../../publish/schemas/place/v0.json"),
-    include_str!("../../../../../publish/schemas/team-trip/v0.json"),
 ];
 /// The final versions of the system's documents: URL → ObjId (`publish/schemas/schemas.lock.json`).
 const LOCK: &str = include_str!("../../../../../publish/schemas/schemas.lock.json");

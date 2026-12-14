@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import type { CellPayload, QueryRow } from '../../../api/types'
+import type { CellPayload, Json, QueryRow } from '../../../api/types'
 import { useEntity, useStore } from '../../../state/hooks'
 import { useTableBase } from '../../baseDate'
 import { useDirectoryListing } from '../../directory/listing'
@@ -9,13 +9,13 @@ import { assetMediaType } from '../../media/kinds'
 
 const noop = () => {}
 
-export function usePhotoDirectory(items?: string, photos?: string, places?: string, footprints?: string) {
+export function usePhotoDirectory(items?: string, photos?: string, places?: string, footprints?: string, itemFields?: Json) {
   const store = useStore()
   const directory = useEntity(photos ?? '')
   const source = items && directory?.type_id === 'buckyos.dir' && !directory.deleted && directory.capabilities.includes('read') ? directory.entity_id : ''
   const { base } = useTableBase(source ? items : undefined)
   const options = {
-    ...(places && { places }), ...(items && { items }), ...(footprints && { footprints }),
+    ...(itemFields && { item_fields: itemFields }), ...(places && { places }), ...(items && { items }), ...(footprints && { footprints }),
     ...(base?.tz && { timezone: base.tz }), ...(base?.date && { base_date: base.date }),
   }
   const { data, error } = useDirectoryListing(store, source, options, noop)
@@ -29,8 +29,8 @@ export function photoCandidates(members: Record<string, DirectoryMember>, items?
     (!imagesOnly || assetMediaType(m.media_type, name).startsWith('image/'))))
 }
 
-export function useCardPhotos(sourceId: string, bindings: CellPayload['bindings'], rows: readonly QueryRow[]) {
-  const listing = usePhotoDirectory(sourceId, bindings?.photos?.entity_id, bindings?.places?.entity_id, bindings?.footprints?.entity_id)
+export function useCardPhotos(sourceId: string, bindings: CellPayload['bindings'], rows: readonly QueryRow[], itemFields?: Json) {
+  const listing = usePhotoDirectory(sourceId, bindings?.photos?.entity_id, bindings?.places?.entity_id, bindings?.footprints?.entity_id, itemFields)
   return useMemo(() => {
     if (!listing) return null
     const targets = new Map(rows.map(row => [row.record_id, row.record_id]))

@@ -43,12 +43,17 @@ body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .aiws-html-print .aiws-blob-image { max-height: 100%; object-fit: contain; }
 .aiws-html-print .aiws-html-host { flex: 1 1 auto; min-height: 0; }
 
+.aiws-print-directory { display: flex; flex-wrap: wrap; gap: 8px; }
+.aiws-print-directory figure { margin: 0; max-width: 140px; overflow-wrap: anywhere; font-size: 12px; }
+.aiws-print-directory img { max-width: 100%; max-height: 110px; object-fit: contain; }
+
 /* a table view, every row (T9) */
 .aiws-print-table { border-collapse: collapse; table-layout: fixed; font-size: 12px; line-height: 1.4; color: var(--cp-text); }
 .aiws-print-table th, .aiws-print-table td { border: 1px solid var(--cp-border-opaque); padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .aiws-print-table th { background: var(--cp-surface-2-opaque, var(--cp-surface-2)); font-weight: 600; }
 .aiws-print-table td:is([data-type='number'], [data-type='decimal'], [data-type='currency']) { text-align: right; font-variant-numeric: tabular-nums; }
-.aiws-print-table .aiws-pills { flex-wrap: wrap; }
+.aiws-print-table .aiws-pills { flex-wrap: wrap; max-width: 100%; }
+.aiws-print-table .aiws-pill { box-sizing: border-box; max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .aiws-print-table caption { text-align: left; font-size: 16px; font-weight: 600; padding: 4px 6px; }
 .aiws-print-table[data-grid-style='striped'] tr[data-stripe='1'] { background: var(--cp-surface-2); print-color-adjust: exact; }
 .aiws-print-table[data-grid-style='lines'] :is(td, th) { border-width: 0 0 1px; }

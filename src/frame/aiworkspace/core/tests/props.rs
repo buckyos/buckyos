@@ -166,6 +166,12 @@ fn replay_of_set_props_runs_no_business_schema() {
     let before = schema_validations();
     plan_commit(&ws.store, &req, &replay, &Access::full("alice")).map_err(|f| f.to_json()).unwrap();
     assert_eq!(schema_validations(), before, "replay never enters validate_schema");
+    let changes = MemWorkspace::request(json!([{
+        "op":"entity.set_props","entity_id":"s","key":"config",
+        "props":{"legacy_settings":{"old":true},"reading":{"header":{"details":[{"entity_id":"removed"}]}}}
+    }]));
+    let replay = PlanEnv { replay: true, ..replay };
+    plan_commit(&ws.store, &changes, &replay, &Access::full("alice")).map_err(|f| f.to_json()).unwrap();
 }
 
 #[test]
@@ -173,7 +179,8 @@ fn reading_uses_final_local_children_only_once() {
     let mut ws = setup();
     let reading = |items: Value| json!({"op":"entity.set_props","entity_id":"s","key":"config",
         "props":{"reading":{"regions":[{"layout":"split","items":items}]}}});
-    for invalid in [json!([{"entity_id":"c"},{"entity_id":"c"}]), json!([{"entity_id":"t"}]), json!([{}])] {
+    for invalid in [json!([{"entity_id":"c"},{"entity_id":"c"}]), json!([{"entity_id":"t"}]), json!([{}]),
+        json!([{"entity_id":"c","phone":"invalid"}]), json!([{"entity_id":"c","art":[]}])] {
         assert_eq!(code(&ws.fail(json!([reading(invalid)]))), "INVALID_SCHEMA");
     }
     ws.ok(json!([
@@ -191,4 +198,31 @@ fn reading_uses_final_local_children_only_once() {
     ]);
     ws.ok(other);
     assert_eq!(code(&ws.fail(json!([reading(json!([{"entity_id":"another"}]))]))), "INVALID_SCHEMA");
+    let nav = |target: &str| json!({"op":"entity.set_props","entity_id":"s","key":"config","props":{"reading":{
+        "nav":[{"entity_id":"other","icon":"book","label":"Sessions","target":{"entity_id":target}}]}}});
+    assert_eq!(code(&ws.fail(json!([nav("c")]))), "INVALID_SCHEMA");
+    ws.ok(json!([nav("another")]));
+}
+
+#[test]
+fn reading_binding_targets_must_be_local_tables_with_declared_fields() {
+    let mut ws = setup();
+    let reading = |header: Value| json!({"op":"entity.set_props","entity_id":"s","key":"config","props":{"reading":{"header":header}}});
+    for invalid in [
+        json!({"art":true}),
+        json!({"title_field":{"entity_id":"c","record_id":"subject","field_id":"f1"}}),
+        json!({"title_field":{"entity_id":"t","record_id":"subject","field_id":"missing"}}),
+        json!({"title_field":{"entity_id":"t","record_id":"missing","field_id":"f1"}}),
+        json!({"details":[{"entity_id":"t","aggregate":"sum"}]}),
+        json!({"details":[{"entity_id":"s","aggregate":"count"}]}),
+        json!({"details":[{"entity_id":"t","workspace_id":"other","aggregate":"count"}]}),
+        json!({"details":[{"entity_id":"t","aggregate":"count","suffix":[]}]})
+    ] {
+        assert_eq!(code(&ws.fail(json!([reading(invalid)]))), "INVALID_SCHEMA");
+    }
+    ws.ok(json!([
+        reading(json!({"title_field":{"entity_id":"t","record_id":"subject","field_id":"f1"},
+            "details":[{"entity_id":"t","aggregate":"count","suffix":" sessions"}]})),
+        {"op":"table.insert_records","source_id":"t","records":[{"record_id":"subject","values":{"f1":"Workshop"}}]}
+    ]));
 }

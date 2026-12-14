@@ -1,10 +1,39 @@
 use crate::{blocking, directory, s, strings, AppState};
-use aiworkspace_core::{filter, reldate, value::FieldDef, Code, WsError, WsResult};
+use aiworkspace_core::{filter, id::is_valid_id, reldate, standard, value::FieldDef, Code, WsError, WsResult};
 use aiworkspace_store::{directory::DirView, Caller};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+
+type FieldMap = BTreeMap<String, String>;
+
+fn photo_fields(args: &Value, key: &str, roles: &[&str]) -> WsResult<FieldMap> {
+    let Some(v) = args.get(key) else { return Ok(FieldMap::new()) };
+    let mapping = v.as_object().ok_or_else(|| WsError::invalid_op(format!("{key} must map roles to field IDs")))?;
+    mapping.iter().map(|(role, name)| {
+        let id = name.as_str().filter(|id| is_valid_id(id) && roles.contains(&role.as_str()))
+            .ok_or_else(|| WsError::invalid_op(format!("invalid {key}.{role}")))?;
+        Ok((role.clone(), id.to_string()))
+    }).collect()
+}
+
+fn project(fields: &FieldMap, source: &Value) -> Value {
+    Value::Object(fields.iter().filter_map(|(role, id)| source.get(id).map(|v| (role.clone(), v.clone()))).collect())
+}
+
+fn photo_row(schema: Option<&str>, values: Value, fields: &FieldMap, places: bool) -> Value {
+    if fields.is_empty() {
+        if places && schema == Some(standard::PLACE_SCHEMA) {
+            return values;
+        }
+        if !places && schema == Some(standard::CALENDAR_SCHEMA) {
+            let date = values["start_date"].as_str().or_else(|| values["start"].as_str()?.split('T').next());
+            return json!({"title":values["title"],"place":values["ext"]["place"],"date":date});
+        }
+    }
+    project(fields, &values)
+}
 
 type Footprints = HashMap<(String, String), [HashSet<String>; 2]>;
 
@@ -44,7 +73,7 @@ pub struct Context {
 }
 
 fn record(v: &Value) -> Option<&str> {
-    v["selector"]["record_id"].as_str().or_else(|| v.as_str())
+    v["selector"]["record_id"].as_str().or(v["record_id"].as_str()).or_else(|| v.as_str())
 }
 
 fn distance(a: &Value, b: &Value) -> Option<f64> {
@@ -60,13 +89,17 @@ impl Context {
         let (st, caller, ws) = (state.clone(), c.clone(), s(p, "workspace_id")?.to_string());
         let [places, items, footprints] =
             ["places", "items", "footprints"].map(|k| p[k].as_str().or(view.meta[k].as_str()).map(str::to_string));
+        let place_fields = photo_fields(p, "place_fields", &["lat", "lon", "title", "day", "order", "radius_km"])?;
+        let item_fields = photo_fields(p, "item_fields", &["place", "date", "time", "duration", "timezone", "title"])?;
+        let footprint_fields = photo_fields(p, "footprint_fields", &["added_by", "object_id", "place", "item"])?;
         let base = p.get("base_date").unwrap_or(&view.meta["base_date"]).clone();
         let (places, items, footprints, base) = blocking(move || {
             st.with_ws(&ws, |w| {
-                let rows = |id: Option<String>| -> WsResult<_> {
+                let rows = |id: Option<String>, fields: &FieldMap, is_place: bool| -> WsResult<_> {
                     let mut result = Vec::new();
                     if let Some(id) = id {
-                        w.scan_table_values(&caller, &id, |_, rid, values| {
+                        w.scan_table_values(&caller, &id, |schema, rid, values| {
+                            let values = photo_row(schema, values, fields, is_place);
                             result.push(json!({"record_id":rid,"values":values}));
                             true
                         })?;
@@ -87,7 +120,11 @@ impl Context {
                 let mut visible = Footprints::new();
                 if let Some(id) = footprints {
                     let result = w.scan_table_values(&caller, &id, |schema, _, values| {
-                        index_footprint(&mut visible, &values, schema == Some(aiworkspace_core::standard::FOOTPRINT_SCHEMA));
+                        if schema == Some(standard::FOOTPRINT_SCHEMA) {
+                            index_footprint(&mut visible, &values, true);
+                        } else if !footprint_fields.is_empty() {
+                            index_footprint(&mut visible, &project(&footprint_fields, &values), false);
+                        }
                         true
                     });
                     if let Err(e) = result {
@@ -95,7 +132,7 @@ impl Context {
                         visible.clear();
                     }
                 }
-                Ok((rows(places)?, rows(items)?, visible, base))
+                Ok((rows(places, &place_fields, true)?, rows(items, &item_fields, false)?, visible, base))
             })
         })
         .await?;
@@ -119,21 +156,20 @@ impl Context {
         let capture = photo["captured_local"].as_str().and_then(|v| DateTime::parse_from_rfc3339(v).ok());
         let mut matches = self.items.iter().filter_map(|r| {
             let v = &r["values"];
-            if record(&v["place"]).or_else(|| record(&v["ext"]["place"])) != Some(place) { return None; }
-            let raw = v["date"].as_str().or(v["start_date"].as_str())
-                .or_else(|| v["start"].as_str()?.split('T').next())?;
+            if record(&v["place"]) != Some(place) { return None; }
+            let raw = v["date"].as_str()?;
             let day = reldate::resolve_date(raw, &base)?;
-            if day != date { return None; }
             let mut timed = false;
             if let (Some(t), Some(clock)) = (capture, v["time"].as_str()) {
                 let local = NaiveDateTime::parse_from_str(&format!("{day}T{clock}"), "%Y-%m-%dT%H:%M").ok()?;
-                let tz = v["start_tz"].as_str().and_then(|zone| zone.parse().ok()).unwrap_or(self.timezone);
+                let tz = v["timezone"].as_str().and_then(|zone| zone.parse().ok()).unwrap_or(self.timezone);
                 let start = tz.from_local_datetime(&local).earliest()?;
-                let duration = v["duration_min"].as_i64().filter(|n| *n > 0);
+                let duration = v["duration"].as_i64().filter(|n| *n > 0);
                 let elapsed = t.signed_duration_since(start).num_seconds();
                 timed = elapsed >= 0 && elapsed / 60 < duration.unwrap_or(1);
                 if !timed && duration.is_some() { return None; }
             }
+            if day != date && !timed { return None; }
             Some((r["record_id"].as_str()?, timed))
         });
         let (first, timed) = matches.next()?;
@@ -178,23 +214,23 @@ impl Context {
         let candidates = m["added_by"].as_str().zip(m["object_id"].as_str()).and_then(|(by,file)| self.footprints.get(&(by.into(),file.into())));
         let links = |i:usize| candidates.map(|c| &c[i]).filter(|s| !s.is_empty());
         let unique = |i| links(i).filter(|s| s.len()==1)?.iter().next().map(String::as_str);
-        let gps = self
+        let mut nearby = self
             .places
             .iter()
             .filter_map(|r| {
                 let v = &r["values"];
                 let km = distance(&m["geo"], v)?;
                 let radius = v["radius_km"].as_f64().or(v["ext"]["radius_km"].as_f64()).unwrap_or(2.);
-                (km <= radius).then_some((km, r["record_id"].as_str()?))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|x| x.1);
+                (km <= radius).then_some(r["record_id"].as_str()?)
+            });
+        let gps = nearby.next();
+        let ambiguous = nearby.next().is_some();
         let item_place = |id: &str| {
             let row = self.items.iter().find(|r| r["record_id"] == id)?;
-            record(&row["values"]["place"]).or_else(|| record(&row["values"]["ext"]["place"]))
+            record(&row["values"]["place"])
         };
         let place = record(&link["place"]).or_else(|| record(&link["item"]).and_then(item_place))
-            .or_else(|| if links(0).is_some() { unique(0) } else { gps.or_else(|| record(&self.fallback)) });
+            .or_else(|| if links(0).is_some() { unique(0) } else if ambiguous { None } else { gps.or_else(|| record(&self.fallback)) });
         if let Some(id) = place {
             m["place"] = json!(id);
             if let Some(row) = self.places.iter().find(|r| r["record_id"] == id) {
@@ -207,7 +243,7 @@ impl Context {
         let item = record(&link["item"]).or_else(|| {
             if links(1).is_some() {
                 let id = unique(1)?;
-                if record(&link["place"]).zip(item_place(id)).is_none_or(|(a,b)| a == b) { return Some(id); }
+                if record(&link["place"]).is_none_or(|p| item_place(id) == Some(p)) { return Some(id); }
             }
             self.visit(place?, m)
         });
@@ -404,12 +440,27 @@ mod tests {
     }
 
     #[test]
+    fn unmapped_columns_do_not_create_photo_links() {
+        let props = json!({"venue":"v","slot":"2026-12-24","topic":"Design","place":"wrong","date":"2026-12-24","title":"unused"});
+        let args = json!({"item_fields":{"place":"venue","date":"slot","title":"topic"}});
+        let roles = ["place", "date", "title"];
+        let mapping = photo_fields(&args,"item_fields",&roles).unwrap();
+        assert_eq!(photo_row(None, props.clone(), &FieldMap::new(), false), json!({}));
+        assert_eq!(photo_row(None, props, &mapping, false), json!({"place":"v","date":"2026-12-24","title":"Design"}));
+        assert!(photo_fields(&json!({"item_fields":{"time":"slot"}}),"item_fields",&roles).is_err());
+        assert!(photo_fields(&json!({"item_fields":{"date":"a.b"}}),"item_fields",&roles).is_err());
+        let standard = photo_row(Some(standard::CALENDAR_SCHEMA), json!({"title":"Tea","start":"2026-12-24T12:00:00Z","ext":{"place":{"record_id":"v"}}}), &FieldMap::new(), false);
+        assert_eq!(record(&standard["place"]),Some("v"));
+        assert_eq!(standard["date"],"2026-12-24");
+    }
+
+    #[test]
     fn relative_visits_follow_local_capture_and_manual_corrections() {
         let mut context = Context {
             places: vec![],
             items: vec![
                 json!({"record_id":"i2","values":{"date":"D1","period":"morning","place":{"selector":{"record_id":"p1"}}}}),
-                json!({"record_id":"i7","values":{"date":"D1","time":"15:00","duration_min":90,"place":"p1"}}),
+                json!({"record_id":"i7","values":{"date":"D1","time":"15:00","duration":90,"place":"p1"}}),
             ],
             footprints: Footprints::new(),
             base: Some("2027-03-24".parse().unwrap()),
@@ -478,5 +529,12 @@ mod tests {
         photo["link"]["item"] = json!({"selector":{"record_id":"second"}});
         context.enrich(&mut photo);
         assert_eq!(photo["item"], "second");
+        context.places.push(json!({"record_id":"next","values":{"lat":0.0,"lon":0.001}}));
+        let mut overlap = json!({"geo":{"lat":0.0,"lon":0.0001}});
+        context.enrich(&mut overlap);
+        assert!(overlap["place"].is_null());
+        overlap["link"] = json!({"place":"next"});
+        context.enrich(&mut overlap);
+        assert_eq!(overlap["place"], "next");
     }
 }

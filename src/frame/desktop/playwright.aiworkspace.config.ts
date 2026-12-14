@@ -37,7 +37,9 @@ const backend = `http://127.0.0.1:${process.env.AIWS_E2E_BACKEND_PORT}`
 const ndmBackend = `http://127.0.0.1:${process.env.AIWS_E2E_NDM_PORT}`
 const preview = `http://127.0.0.1:${process.env.AIWS_E2E_PREVIEW_PORT}`
 const tag = process.env.AIWS_E2E_TAG ? `-${process.env.AIWS_E2E_TAG.replace(/[^\w-]/g, '')}` : ''
-const previewDir = `test-results/aiworkspace-dist${tag}`
+const built = process.env.AIWS_E2E_WEB
+const previewDir = built || `test-results/aiworkspace-dist${tag}`
+const serve = built ? 'node node_modules/vite/bin/vite.js preview --outDir "$AIWS_E2E_WEB"' : 'pnpm exec vite'
 // the Zone host of the specs is `localhost`: a workspace's own origin `aiws-<label>.localhost:<port>` (its page, T4-8)
 // then has it as parent, as `aiws-<id>.<zone>` has the Zone host (Chromium resolves `*.localhost` to loopback)
 const web = `http://localhost:${process.env.AIWS_E2E_WEB_PORT}`
@@ -74,7 +76,7 @@ export default defineConfig({
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     },
     {
-      command: `pnpm exec vite --host 127.0.0.1 --port ${process.env.AIWS_E2E_WEB_PORT} --strictPort`,
+      command: `${serve} --host 127.0.0.1 --port ${process.env.AIWS_E2E_WEB_PORT} --strictPort`,
       url: web,
       reuseExistingServer: false,
       timeout: 120_000,
@@ -84,7 +86,7 @@ export default defineConfig({
       // The offline specs (offline*.spec.ts) need the service worker, which only a production build
       // has: build once (mock-runtime shell, like the dev server of the other specs) and serve it
       // with `vite preview`. Those specs reach it through a TCP relay they can cut (offline-fixtures.ts).
-      command: `pnpm exec vite build --outDir ${previewDir} --emptyOutDir --logLevel warn && pnpm exec vite preview --outDir ${previewDir} --host 127.0.0.1 --port ${process.env.AIWS_E2E_PREVIEW_PORT} --strictPort`,
+      command: `${built ? serve : `pnpm exec vite build --outDir ${previewDir} --emptyOutDir --logLevel warn && pnpm exec vite preview --outDir ${previewDir}`} --host 127.0.0.1 --port ${process.env.AIWS_E2E_PREVIEW_PORT} --strictPort`,
       url: `${preview}/sw.js`,
       reuseExistingServer: false,
       timeout: 300_000,

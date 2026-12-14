@@ -1,1 +1,0 @@
-{"content":{"bindings":{"footprints":{"entity_id":"footprints"}},"config":{"stop_order":true},"source_ref":{"entity_id":"plan","version":{"mode":"live_head"}},"title":"Plan · 行程","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

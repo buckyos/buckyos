@@ -17,6 +17,7 @@ on:
     paths:
       - ".github/workflows/dev-tests.yml"
       - ".github/scripts/audit-node-readers.py"
+      - ".github/scripts/check-aiws-layering.py"
       - ".github/scripts/test_workflows.py"
       - "make_local_pkg.py"
       - "notepads/GitActionv2.md"
@@ -53,6 +54,9 @@ jobs:
       - name: Third-party actions pinned, pushed tags released as they are
         run: python3 -m unittest discover -s .github/scripts -p 'test_workflows.py'
 
+      - name: Check AI Workspace package boundaries
+        run: python3 .github/scripts/check-aiws-layering.py
+
       - name: Free Linux runner disk space
         run: |
           df -h "$GITHUB_WORKSPACE"
@@ -82,6 +86,15 @@ jobs:
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --no-fail-fast -- --test-threads=1
+
+      - name: Check the generated AI Workspace package
+        working-directory: ./src
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          AIWS_PACKAGE_TEST: '1'
+        run: |
+          python3 -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
+          cargo test -p aiworkspace --test scene the_team_trip_package_makes_a_usable_workspace -- --ignored
 
       - name: Config feed compatibility gate
         working-directory: ./src

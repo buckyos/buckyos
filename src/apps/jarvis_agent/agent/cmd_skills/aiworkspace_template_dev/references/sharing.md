@@ -20,7 +20,17 @@ Set shared settings using `entity.set_props` on `root`, `key:"config"` and `prop
 Import a PNG/JPEG/GIF/WebP/AVIF/BMP ≤8 MiB with `asset.import_object`, then set `config.cover:{object_id}` on root (manage), or `null` to remove it. `ws.list.cover` identifies the image at `/kapi/aiworkspace/asset/<workspace_id>/<object_id>`. Templates, clones and self-contained exports carry bytes. Exports omitting assets list missing covers. Shared settings travel with content and support undo; personal `user.get_prefs`/`user.set_prefs` stay with the person.
 
 #### Reading and theme
-Read the Surface and root configuration with key revisions before editing. Use `entity.set_props` with an expectation on each changed property. Surface `config.reading` and `config.theme` require structure. Root theme requires manage. For a split page, set `reading.regions` to `[{"layout":"split","items":[{"entity_id":"agenda-view"},{"entity_id":"venue-map"}]}]`. Each referenced Cell or data control must belong directly to that Surface and occur once. Use `single` for one column and `columns` for equal widths. An optional `nav` contains Surface references with a label and an optional `target:{entity_id}` for the body to show. Keep the original placement, Day text, selections and record IDs. Ordinary Blocks can show their creator with `theme.creators:true`. Replies keep their own authors.
+Read the Surface and root configuration with key revisions before editing. Use `entity.set_props` with an expectation on each changed property. Surface `config.reading` and `config.theme` require structure. Root theme requires manage. For a split page, set `reading.regions` to `[{"layout":"split","items":[{"entity_id":"agenda-view"},{"entity_id":"venue-map"}]}]`. Each referenced Cell or data control must belong directly to that Surface and occur once. Use `single` for one column and `columns` for equal widths. An optional `nav` contains Surface references with `label`, `icon`, `art` and an optional direct child `target:{entity_id}`. `header.title_field` reads `{entity_id,record_id,field_id}`. `header.details` accepts fields and `{entity_id,aggregate:"count"}` from readable tables. Provide a static `header.title` as fallback. Keep the original placement, Day text, selections and record IDs. Ordinary Blocks can show their creator with `theme.creators:true`. Replies keep their own authors.
+
+Use `template list` to identify the artwork or upgrade source in this owner’s library. Installing a newer package leaves existing workspaces unchanged. `ext.upgrade` applies to existing definitions. For legacy workspaces with placeholders (including Team Trip 0.1.8 and 0.1.9), inspect the template’s `meta.migration` and let a manager preview the mapping first.
+
+```sh
+buckyos aiws template migrate "$PKG#$TEMPLATE" --workspace "$WS"
+buckyos aiws template migrate "$PKG#$TEMPLATE" --workspace "$WS" \
+  --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
+```
+
+Review `changes` and `warnings` with the owner before the second call. Pass `digest`, `epoch` and `head_seq` from that exact preview. Preview again after conflicts and keep ambiguous matches for manual review. Retain the returned commit ID for rollback. A theme import is a separate operation.
 
 For an existing trip, preview art with `ext.add_from_template` and `{"workspace_id":"ws_example","pkg_id":"team-trip.buckyos.bns.did","template_id":"team-trip","parent_id":"data","theme_only":true,"expect_theme_rev":0,"dry_run":true}`. Substitute the real ID and the revision from `doc.read` on root at `content.key_revs["p:config.theme"]` (zero if absent). Both calls require workspace manage, root read and update, and structure on data. Show the merged theme and previews to the owner. After confirmation set `dry_run` to false, pass the preview's `digest` and `theme_rev` as `expect_digest` and `expect_theme_rev`, and include the chosen `variant`. Preview again on a revision conflict. Enabling reading on the Overview is a separate choice.
 
@@ -29,7 +39,7 @@ Set `theme.variant` to a declared palette or `plain`. The workspace and Surface 
 #### Safe links on a trip
 The team-trip `companions` group has broad rights, including export, from the root. Member filters, hidden columns, alternate phone views and a collapsed Block do not restrict access. Keep shared orders to status, dates, coverage and the person responsible. Keep passports, tickets, confirmation codes, payment details, thumbnails and direct file URLs out of shared data, links, prompts and exports. If receipts are necessary, use a separately restricted source and check inherited rights, handover and revocation. If the source cannot be isolated, record verification status only.
 
-For a Day created with `content.md`, check the Overview bindings against the current workspace. Set `READER` to an actual companion's principal ID. Check each intended reader and both the Block and its underlying source. A manager runs the ACL checks. Only add the public map link once the checks pass.
+For a Day created with `content.md`, check the control bindings against the current workspace. Set `READER` to an actual companion's principal ID. Check each intended reader and both the Block and its underlying source. A manager runs the ACL checks. Only add the public map link once the checks pass.
 
 ```bash
 buckyos aiws stat trip-day-1 --workspace "$WS"

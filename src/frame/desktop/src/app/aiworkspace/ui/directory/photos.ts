@@ -13,7 +13,8 @@ export type PhotoConfig = Partial<Preset> & {
   wall_groups?: Record<string, 'day' | 'place'>
   wall?: boolean; curated?: boolean; wall_group?: 'day' | 'place'; target?: number; wall_sort?: 'total' | 'avg' | 'mine'; wall_filter?: Json
   caption?: 'day_place' | 'place' | 'date' | 'none'; background?: string; frame?: string; picks?: Picked[]
-  tz?: string; surface_day?: boolean; fixed_day?: number
+  tz?: string; fixed_day?: number | { $param: string }
+  item_fields?: Record<string, string>; place_fields?: Record<string, string>; footprint_fields?: Record<string, string>
   base_date?: Json; params?: Json; source?: { cell_id: string }; titles?: Record<string,string>
 }
 export function targetOf(config: PhotoConfig) {

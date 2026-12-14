@@ -54,7 +54,7 @@ const ALIAS = 't'
 export function hasParameters(filter?: FilterNode | null): boolean {
   if (!filter) return false
   if (filter.op === 'not') return hasParameters(filter.arg)
-  if (filter.op !== 'cmp') return Array.isArray(filter.args) && filter.args.some(hasParameters)
+  if (filter.op !== 'cmp') return !!filter.when || Array.isArray(filter.args) && filter.args.some(hasParameters)
   const v = filter.value
   return !!v && typeof v === 'object' && ('$param' in v || '$viewer' in v)
 }

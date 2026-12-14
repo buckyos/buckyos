@@ -164,6 +164,8 @@ export function richtext_schema(): string;
  */
 export function richtext_to_markdown(ast_json: string): string;
 
+export function validate_surface_params(config_json: string, patch_json: string): void;
+
 export function verify_object(id: string, canonical_text: string): void;
 
 /**
@@ -239,6 +241,7 @@ export interface InitOutput {
     readonly richtext_diff: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly richtext_schema: (a: number) => void;
     readonly richtext_to_markdown: (a: number, b: number, c: number) => void;
+    readonly validate_surface_params: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly verify_object: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly view_sql: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly wish_config_digest: (a: number, b: number, c: number) => void;

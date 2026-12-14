@@ -8,10 +8,10 @@ export type Param = {
   id: string; title?: string; type: 'number' | 'text' | 'date' | 'select' | 'record' | 'person'
   options?: (string | number | { value: string | number; label?: string })[]
   from?: { entity_id?: string; table?: string; field: string }
-  default?: Json
+  default?: Json; expose?: boolean; all_value?: string; empty_value?: string
 }
 type Values = Record<string, Json>
-type Config = { definitions?: Param[]; defaults?: Values; schedule?: unknown }
+type Config = { definitions?: Param[]; defaults?: Values; embedded?: boolean }
 const keyOf = (id: string) => 'surface:' + id + '/params'
 const links = new WeakMap<WorkspaceStore, { initial: URLSearchParams; released: Set<string>; emitter: Emitter; version: number }>()
 const locationParams = () => new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search)
@@ -60,13 +60,6 @@ function resolve(store: WorkspaceStore, id: string, config: Config | undefined, 
   const definitions = Array.isArray(config?.definitions) ? config.definitions.filter(d => d && typeof d.id === 'string') : []
   const values: Values = Object.create(null)
   const overrides: Values = Object.create(null)
-  if (config?.schedule) {
-    for (const [key, v] of Object.entries(config)) {
-      if (typeof v !== 'string' || !['day', 'group', 'tag', 'member', 'route'].includes(key)) continue
-      const link = linkValue(store, id, key)
-      values[key] = key === 'day' && link === '' ? 'all' : link ?? personal[key] ?? v
-    }
-  }
   for (const d of definitions) {
     const link = linkValue(store, id, d.id)
     const chosen = link !== null ? paramValue(d, link) : Object.hasOwn(personal, d.id) ? personal[d.id] : undefined
@@ -74,12 +67,77 @@ function resolve(store: WorkspaceStore, id: string, config: Config | undefined, 
     const value = chosen !== undefined ? chosen : config?.defaults && Object.hasOwn(config.defaults, d.id) ? config.defaults[d.id] : d.default ?? null
     values[d.id] = d.type === 'person' && value && typeof value === 'object' && '$viewer' in value && value.$viewer === true ? store.session.principal ?? null : value
   }
-  return { definitions, values, overrides }
+  return { definitions, values, overrides, embedded: config?.embedded === true }
 }
 
 async function declared(store: WorkspaceStore, id: string) {
   const surface = await store.readBatched<{ payload: { config?: { params?: Config } } }>(id)
   return surface.content.payload.config?.params
+}
+
+const updates = new WeakMap<WorkspaceStore, Promise<unknown>>()
+
+function change(store: WorkspaceStore, surfaceId: string, ids: string[], patch?: Values) {
+  const key = keyOf(surfaceId)
+  const next = { ...store.userState.get<Values>(key) }
+  for (const id of ids) {
+    if (patch) next[id] = patch[id]
+    else delete next[id]
+  }
+  releaseParams(store, surfaceId, ids)
+  store.userState.set(key, Object.keys(next).length ? next : null)
+}
+
+export function extensionParams(store: WorkspaceStore, cellId: string, action: 'get' | 'set' | 'reset', arg?: Json) {
+  const apply = async () => {
+    const id = surfaceOf(store, cellId)
+    if (!id || id === cellId) throw new Error('PARAM_SURFACE')
+    const [config] = await Promise.all([declared(store, id), store.readBatched(cellId)])
+    if (surfaceOf(store, cellId) !== id || !config || store.outline.get(cellId)?.deleted) throw new Error('PARAM_SURFACE')
+    const exposed = (config.definitions ?? []).filter(d => d.expose === true)
+    const all = exposed.map(d => d.id)
+    if (action === 'set' || action === 'reset') {
+      let patch: Values | undefined
+      let ids: string[]
+      if (action === 'set') {
+        if (!arg || typeof arg !== 'object' || Array.isArray(arg)) throw new Error('PARAM_TYPE')
+        patch = arg
+        ids = Object.keys(arg)
+      } else {
+        if (arg != null && (!Array.isArray(arg) || !arg.every(v => typeof v === 'string'))) throw new Error('PARAM_TYPE')
+        ids = (arg as string[] | null) ?? all
+      }
+      const tested = patch ?? Object.fromEntries(ids.map(k => [k, null]))
+      store.core.validate_surface_params(JSON.stringify(config), JSON.stringify(tested))
+      change(store, id, ids, patch)
+      await store.userState.flush(keyOf(id))
+    } else if (action !== 'get') throw new Error('PARAM_ACTION')
+    const { values } = resolve(store, id, config, store.userState.get<Values>(keyOf(id)))
+    const result: Values = Object.fromEntries(all.map(k => [k, values[k]]))
+    store.core.validate_surface_params(JSON.stringify(config), JSON.stringify(result))
+    return result
+  }
+  if (action === 'get') return apply()
+  const pending = (updates.get(store) ?? Promise.resolve()).then(apply, apply)
+  updates.set(store, pending)
+  return pending
+}
+
+export function watchParams(store: WorkspaceStore, cellId: string, notify: () => void) {
+  const id = surfaceOf(store, cellId)
+  if (!id || id === cellId) throw new Error('PARAM_SURFACE')
+  const personal = store.userState.subscribeKey(keyOf(id), notify)
+  const rev = () => store.versions.get('e:' + id)
+  let last = rev()
+  const defs = store.versions.subscribe(() => {
+    if (rev() !== last) { last = rev(); notify() }
+  })
+  const acl = store.session.subscribeAcl(notify)
+  return () => { personal(); defs(); acl() }
+}
+
+export async function readParams(store: WorkspaceStore, id: string) {
+  return resolve(store, id, await declared(store, id), store.userState.get<Values>(keyOf(id)))
 }
 
 export async function readOverrides(store: WorkspaceStore, surfaceId?: string) {
@@ -101,15 +159,8 @@ export function useSurfaceParams(surfaceId = '') {
   const loading = Boolean(surfaceId && !error && (data?.surfaceId !== surfaceId || data.version !== version))
   const effective = resolve(store, surfaceId, loading || error ? undefined : data?.config, personal)
   const set = (id?: string, value?: Json) => {
-    const next = { ...store.userState.get<Values>(key) }
-    for (const d of effective.definitions) {
-      if (id && d.id !== id) continue
-      if (value === undefined) delete next[d.id]
-      else next[d.id] = value
-      state.released.add(surfaceId + '/' + d.id)
-    }
-    store.userState.set(key, Object.keys(next).length ? next : null)
-    release(state)
+    const ids = effective.definitions.filter(d => !id || d.id === id).map(d => d.id)
+    change(store, surfaceId, ids, id && value !== undefined ? { [id]: value } : undefined)
   }
   return { ...effective, surfaceId, version, loading, error, set }
 }

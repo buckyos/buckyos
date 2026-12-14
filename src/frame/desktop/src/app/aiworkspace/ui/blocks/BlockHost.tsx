@@ -18,7 +18,6 @@ import { useBudgetSlot, type MountBudget } from './budget'
 import { BlockMetaContext } from './editorToolbar'
 import type { CanvasMode, RenderContext } from './registry'
 import { blockStyle, ThemeContext } from '../canvas/theme'
-import { TripPanel } from '../trip/TripPanel'
 import { useBlockContext } from './useBlockContext'
 
 export type Lod = 'full' | 'simplified' | 'placeholder'
@@ -127,11 +126,13 @@ function ResolvedBlock({ context: base, lod, registryVersion }: { context: Rende
     metaSink.set(cell.entity_id, { shape: shapeOf(context), aspect: def.resize?.aspect ?? 'free', affordances, context })
   })
   useEffect(() => () => metaSink?.set(cell.entity_id, null), [metaSink, cell.entity_id])
+  const interactiveHtml = base.interactive && base.documentDefinition?.html?.api_version === 8
   let Impl = def.Static
   let role: 'static' | 'simplified' | 'view' | 'editor' = 'static'
   if (lod === 'simplified' && def.Simplified) { Impl = def.Simplified; role = 'simplified' }
   if (wantsEditor && slot && def.Editor) { Impl = def.Editor; role = 'editor' }
-  else if (depth === 0 && (mode === 'view' || mode === 'show') && def.View && lod !== 'simplified') { Impl = def.View; role = 'view' }
+  else if (depth === 0 && def.View && ((mode === 'view' || mode === 'show') && lod !== 'simplified' ||
+    interactiveHtml && (mode === 'edit' || mode === 'view'))) { Impl = def.View; role = 'view' }
   const budgetNote = wantsEditor && !slot ? t('aiworkspace.blocks.budgetNote') : null
   return (
     <div className="aiws-block-body" style={blockStyle(theme, def.type, base.payload.config)} data-styled={!!(base.payload.config?.tokens || base.payload.config?.look) || undefined} data-testid={`aiws-block-${cell.entity_id}`} title={typeof base.payload.config?.tooltip === 'string' && role !== 'editor' ? base.payload.config.tooltip : undefined} data-role={role} data-renderer={def.type} data-mode={mode} data-data-state={dataState} data-chrome={def.chrome ?? 'clip'}>
@@ -142,9 +143,7 @@ function ResolvedBlock({ context: base, lod, registryVersion }: { context: Rende
           <button type="button" className="aiws-link" onClick={reset}>{t('aiworkspace.common.retry')}</button>
         </div>
       )}>
-        {def.type === 'richtext' && !depth && mode !== 'print' && cell.parent_id && (base.payload.config?.trip_bar || base.payload.config?.trip_panel)
-          ? <TripPanel surfaceId={cell.parent_id} kind={base.payload.config.trip_bar ? 'bar' : String(base.payload.config.trip_panel)} />
-          : <Impl {...context} />}
+        <Impl {...context} />
       </BlockBoundary>
     </div>
   )

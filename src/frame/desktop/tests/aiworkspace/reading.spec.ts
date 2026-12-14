@@ -13,7 +13,13 @@ test('Reading regions use the agenda’s table and parameter control, keep layou
     { op: 'entity.set_props', entity_id: 'free', key: 'config', props: {
       params: { definitions: [{ id: 'slot', title: '场次', type: 'number', options: [1, 2], default: 1 }] },
       theme: { tokens: { primary: '#345345' } },
-      reading: { header: { title: '开放日议程' }, regions: [{ items: [ref('selector')] }, { items: [ref('program')] }] },
+      reading: {
+        header: {
+          title_field: { ...ref('sessions'), record_id: 'am', field_id: 'subject', prefix: '开放日议程 · ' },
+          details: [{ ...ref('sessions'), record_id: 'pm', field_id: 'starts' }, { ...ref('sessions'), aggregate: 'count', suffix: ' 场' }],
+        },
+        nav: [{ ...ref('free'), label: '全部活动', icon: 'chart' }, { ...ref('free'), label: '场次列表', icon: 'board', target: ref('program') }],
+        regions: [{ items: [ref('selector')] }, { items: [ref('program')] }] },
     } },
     { op: 'entity.create', entity_id: 'sessions', type_id: 'buckyos.table-source', parent_id: 'free-content', order_key: 'a', payload: {
       fields: [{ field_id: 'subject', name: '活动', type: 'text' }, { field_id: 'slot', name: '场次', type: 'number' }, { field_id: 'starts', name: '开始', type: 'text' }],
@@ -35,7 +41,12 @@ test('Reading regions use the agenda’s table and parameter control, keep layou
   await openWorkspacePage(page, owner, workspace_id)
   const reading = page.getByTestId('aiws-reading')
   const cards = reading.getByTestId('aiws-table-card')
-  await expect(reading.getByRole('heading', { name: '开放日议程' })).toBeInViewport()
+  await expect(reading.getByRole('heading', { name: '开放日议程 · 上午场' })).toBeInViewport()
+  await expect(reading.locator('header p')).toHaveText('14:00 · 2 场')
+  await page.getByRole('button', { name: '场次列表', exact: true }).click()
+  await expect(reading).toHaveAttribute('data-target', 'program')
+  await page.getByRole('button', { name: '全部活动', exact: true }).click()
+  await expect(reading.getByRole('heading', { name: '开放日议程 · 上午场' })).toBeVisible()
   await expect(reading).toHaveCSS('--read-paper', '#ffffef')
   await expect(reading).toHaveCSS('--read-primary', '#345345')
   await expect(cards).toHaveCSS('--read-primary', '#436543')
@@ -68,4 +79,41 @@ test('Reading regions use the agenda’s table and parameter control, keep layou
   await page.getByTestId('aiws-reading-save').click()
   await expect(page.getByTestId('aiws-reading-settings').getByRole('alert')).toBeVisible()
   expect((await api.rpc(owner, 'ws.get_info', { workspace_id })).settings.theme).toEqual(concurrent)
+})
+
+test('Rich text keeps its source and signals unsupported interaction settings without a template', async ({ api, page }) => {
+  const ws = await api.freeCanvas(owner, 'Bulletin')
+  const { workspace_id } = ws
+  const text = 'Session with a guest speaker'
+  const blocks = ['ordinary', 'custom']
+  const created = await api.commit(owner, ws, [
+    { op: 'entity.create', entity_id: 'article', type_id: 'buckyos.richtext', parent_id: 'free-content', order_key: 'a',
+      payload: { content: { type: 'doc', content: [{ type: 'paragraph', attrs: { block_id: 'first' }, content: [{ type: 'text', text }] }] } } },
+    ...blocks.map((entity_id, i) => ({
+      op: 'entity.create', entity_id, type_id: 'buckyos.cell', parent_id: 'free', order_key: i ? 'b' : 'a',
+      placement: { x: 40, y: i ? 220 : 40, w: 440, h: 160 },
+      payload: { view: { type: 'richtext' }, source_ref: { entity_id: 'article' },
+        config: { text_size: 'm', text_color: '#111111', tooltip: 'Agenda', tokens: { paper: '#ffffff' }, ...(i ? { slot_picker: 'legacy' } : {}) } },
+    })),
+    { op: 'entity.set_props', entity_id: 'free', key: 'config', props: {
+      reading: { regions: [{ items: blocks.map(entity_id => ({ entity_id })) }] },
+    } },
+  ])
+  expect(created.status, JSON.stringify(created)).toBe('accepted')
+  const head = await api.headSeq(owner, workspace_id)
+  await openWorkspacePage(page, owner, workspace_id)
+  const ordinary = page.getByTestId('aiws-block-ordinary')
+  const custom = page.getByTestId('aiws-block-custom')
+  await expect(ordinary).toContainText(text)
+  await expect(ordinary.getByRole('note')).toHaveCount(0)
+  await expect(custom.getByRole('note')).toContainText('交互不可用')
+  await expect(custom).toContainText(text)
+  await expect(custom.locator('iframe')).toHaveCount(0)
+  expect(await api.headSeq(owner, workspace_id)).toBe(head)
+  const cleared = await api.commit(owner, ws, [
+    { op: 'entity.set_props', entity_id: 'custom', key: 'config', props: { slot_picker: null } },
+  ])
+  expect(cleared.status, JSON.stringify(cleared)).toBe('accepted')
+  await expect(custom.getByRole('note')).toHaveCount(0)
+  await expect(custom).toContainText(text)
 })

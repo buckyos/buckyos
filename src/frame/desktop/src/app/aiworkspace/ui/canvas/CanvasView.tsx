@@ -125,8 +125,7 @@ import { PROPS_PANEL_KEY, PropertyPanel, type PanelLayout } from '../blockui/Pro
 import { useUserPrefs } from '../../state/prefs'
 import { SurfaceParams } from '../controls/schedule/SurfaceParams'
 import { useSurfaceParams } from '../controls/schedule/params'
-import { TripQuick, type QuickItem } from '../trip/TripQuick'
-import { samePage, tripOf } from '../trip/pages'
+import { QuickActions, type QuickItem, type SelectionSpec } from './QuickActions'
 import { quickItems } from '../blockui/properties'
 import type { MenuItem } from '../shell/popover'
 
@@ -695,10 +694,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     setExisting(undefined)
   }
   const noteEntry = registryEntries().find((entry) => entry.definition.type === 'note' && entry.catalog.standard)
-  type Quick = { zones?: { quick?: { relation?: string; items?: QuickItem[] } } }
+  type Quick = { zones?: { quick?: { relation?: string; items?: QuickItem[]; selection?: SelectionSpec } } }
   const quickOf = (v: Json | undefined) => (v as Quick)?.zones?.quick
   const quick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
-  const trip = tripOf(surfaceLook.config.trip)
   const quickNote = quick?.items?.find((item) => item.action === 'note')
   const openDraft = (draft: NonNullable<typeof noteDraft>) => {
     setExisting(undefined)
@@ -744,16 +742,15 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       { op: 'entity.create', entity_id: blockId, type_id: 'buckyos.cell', parent_id: parent, order_key: siblingKey(store, parent, after),
         ...(free ? { placement: { ...spot, ...size } } : {}), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } },
     ]
-    if (trip && start?.surface === trip.notes.entity_id) {
-      const related = post.target?.entity_id === trip.stops.entity_id && post.target.selector?.record_id === start.about?.selector?.record_id
-      const other = related && start.dayPage ? store.outline.get(start.dayPage) : undefined
-      const destDay = typeof surfaceLook.config.trip_day === 'number' ? surface : other
-      if (destDay?.kind === 'surface' && destDay.capabilities.includes('comment')) {
-        const dayId = destDay.entity_id
-        const day = Number(dayId.slice(trip.day_prefix.length))
-        if (Number.isInteger(day) && dayId === trip.day_prefix + day && await samePage(store, trip, day).catch(() => false)) {
-          operations.push({ op: 'entity.create', entity_id: randomId('c'), type_id: 'buckyos.cell', parent_id: dayId,
-            order_key: siblingKey(store, dayId, dayId + '-plan'), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } })
+    if (start?.mirrorId && start.about && post.target?.entity_id === start.about.entity_id &&
+        post.target?.selector?.record_id === start.about.selector?.record_id) {
+      const mirror = store.outline.get(start.mirrorId)
+      if (mirror && mirror.entity_id !== dest.entity_id && mirror.kind === 'surface' && mirror.capabilities.includes('comment')) {
+        const { content } = await store.session.read<{ payload: { config?: { instance?: { seed?: string } } } }>(mirror.entity_id)
+        const afterId = mirror.entity_id + '-' + start.after
+        if (content.payload.config?.instance?.seed === mirror.entity_id && store.outline.get(afterId)?.source_id === start.about.entity_id) {
+          operations.push({ op: 'entity.create', entity_id: randomId('c'), type_id: 'buckyos.cell', parent_id: mirror.entity_id,
+            order_key: siblingKey(store, mirror.entity_id, afterId), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } })
         }
       }
     }
@@ -2137,9 +2134,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {available && !reading && layout.regions.length > 0 && <button className="aiws-reading-enter" type="button" data-testid="aiws-reading-enter" onClick={toggleReading}>{t('aiworkspace.canvas.reading.enter')}</button>}
             {available && !reading && <SurfaceParams surfaceId={surfaceId}/>}
             {styling && <ReadingSettings surface={surface} onClose={() => setStyling(false)}/>}
-            {(trip || quick?.items?.some(item => item.action === 'form')) && quick?.items && quick.relation !== 'hide' && policy.annotate ?
-              <TripQuick key={surfaceId} trip={trip ?? undefined} surfaceId={surfaceId} canNote={!noteReason && canComment}
-                params={pageParams.loading || pageParams.error ? undefined : pageParams.values} items={quick.items} day={typeof surfaceLook.config.trip_day === 'number' ? surfaceLook.config.trip_day : undefined} onNote={start => openDraft({ start })}/> :
+            {quick?.items?.some(item => item.action !== 'note' || item.target) && quick?.items && quick.relation !== 'hide' && policy.annotate ?
+              <QuickActions key={surfaceId} selection={quick.selection} surfaceId={surfaceId} canNote={!noteReason && canComment}
+                params={pageParams.loading || pageParams.error ? undefined : pageParams.values} items={quick.items} onNote={start => openDraft({ start })}/> :
               quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
               onClick={() => openDraft({ start: quickNote.args ?? {} })}>+</button>}
             <div className="aiws-near-host" ref={setNearHost} />

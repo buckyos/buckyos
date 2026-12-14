@@ -773,7 +773,7 @@ impl Service {
                 Some(d) => Some(ws.load_permission_design(caller, &d)?),
                 None => None,
             };
-            let bound = ws.template_finish(caller, &tf.item, params, scene.as_ref().map(|(_, d, ..)| d))?;
+            let bound = ws.template_finish(caller, &tf.item, origin, params, scene.as_ref().map(|(_, d, ..)| d))?;
             let recorded = match &scene {
                 Some((url, _, obj_id, text)) => {
                     // kept by a retention set of its own, like a snapshot's objects (a data bucket binds no other type)

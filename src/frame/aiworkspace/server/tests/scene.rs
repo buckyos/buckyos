@@ -46,8 +46,13 @@ async fn trip_source(srv: &mut Srv) -> String {
     ws
 }
 
+fn schemas() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../publish/schemas/team-trip/v0.json");
+    json!([serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()])
+}
+
 fn spec() -> Value {
-    json!({ "id": "team-trip", "title": "Team trip", "category": "workspace", "reset": { "tables": ["places"] },
+    json!({ "id": "team-trip", "title": "Team trip", "category": "workspace", "schemas": schemas(), "reset": { "tables": ["places"] },
             "params": { "team_name": { "type": "string", "title": "Team", "default": "Our team" }, "budget": { "type": "number" } },
             "data": { "schema": TEAM_TRIP,
                       "wizard": { "steps": [{ "title": "Where and when", "fields": ["/destination", "/dates"] }, { "title": "Who goes", "fields": ["/members", "/notes"] }, { "title": "Where we stay", "fields": ["/lodging"] }] },
@@ -87,7 +92,7 @@ fn a_scene_template_from_install_to_a_bound_workspace() {
         }
         assert_eq!(ex["template"]["data"]["schema"], TEAM_TRIP, "{ex}");
         assert!(paths.contains(&"templates/team-trip/permissions.json"));
-        let bad = srv.rpc("ext.export_template", json!({ "workspace_id": source, "surfaces": ["sf"], "template": { "id": "x", "title": "X", "data": { "schema": TEAM_TRIP, "bindings": [{ "from": "/lodging", "to": "table", "table": "nothing", "fields": { "title": "/name" } }] } } })).await;
+        let bad = srv.rpc("ext.export_template", json!({ "workspace_id": source, "surfaces": ["sf"], "template": { "id": "x", "title": "X", "category": "workspace", "schemas": schemas(), "data": { "schema": TEAM_TRIP, "bindings": [{ "from": "/lodging", "to": "table", "table": "nothing", "fields": { "title": "/name" } }] } } })).await;
         assert_eq!(bad["error"]["code"], "INVALID_OPERATION", "{bad}");
         let bad = srv.rpc("ext.export_template", json!({ "workspace_id": source, "surfaces": ["sf"], "template": { "id": "x", "title": "X", "category": "canvas", "data": { "schema": TEAM_TRIP } } })).await;
         assert_eq!(bad["error"]["code"], "INVALID_OPERATION", "only a workspace template takes data: {bad}");
@@ -314,6 +319,7 @@ async fn add_theme_to_existing_workspace(srv: &mut Srv, pkg: &str) -> std::colle
 /// team tips, the trip summary, and the photo page's "Other" directory on which the companions add but neither change
 /// nor delete. Its wishes are there and have not run.
 #[test]
+#[ignore = "requires the generated team-trip package"]
 fn the_team_trip_package_makes_a_usable_workspace() {
     run_test(|| async move {
         let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
@@ -330,7 +336,30 @@ fn the_team_trip_package_makes_a_usable_workspace() {
                 }
             }
         }
-        walk(&dir, &dir.join("templates"), &mut bundle);
+        let manifest: Value = serde_json::from_slice(&bundle["aiws-manifest.json"]).unwrap();
+        let controls = manifest["controls"].as_array().unwrap();
+        assert!(!controls.is_empty(), "build the package with its controls first");
+        for control in controls {
+            let folder = control["dir"].as_str().unwrap();
+            assert!(folder.starts_with("controls/") && !folder.contains(".."));
+            walk(&dir, &dir.join(folder), &mut bundle);
+        }
+        for template in manifest["workspace_templates"].as_array().unwrap() {
+            let id = template["id"].as_str().unwrap();
+            assert!(aiworkspace_store::template::is_template_id(id));
+            walk(&dir, &dir.join("templates").join(id), &mut bundle);
+        }
+        for (key, value) in [("/host_api/html", json!(7)), ("/workspace_templates/0/requires/controls", json!([])), ("/workspace_templates/0/requires/host_api/html", json!(7))] {
+            let mut altered = manifest.clone();
+            *altered.pointer_mut(key).unwrap() = value;
+            assert!(aiworkspace_store::library::verify_bundle(&altered, &bundle).is_err(), "{key}");
+        }
+        let mut missing = bundle.clone();
+        missing.retain(|name, _| !name.starts_with("controls/"));
+        assert!(aiworkspace_store::library::verify_bundle(&manifest, &missing).is_err());
+        let mut changed = bundle.clone();
+        changed.iter_mut().find(|(path, _)| path.starts_with("controls/")).unwrap().1.push(0);
+        assert!(aiworkspace_store::library::verify_bundle(&manifest, &changed).is_err());
         let app: Value = serde_json::from_slice(&std::fs::read(dir.join("app.json")).unwrap()).unwrap();
         let spec = aiworkspace_store::pack::PackSpec { name: "team-trip".into(), version: app["version"].as_str().unwrap().into(), show_name: "Team trip".into(), owner: "did:bns:alice".into(), timestamp: 1_700_000_000 };
         let mut changed = bundle.clone();
@@ -381,9 +410,27 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert!(info["settings"]["cover"].is_null());
         let overview = srv.rpc("doc.read", json!({ "entity_id": "page-itinerary" })).await;
         let config = &overview["content"]["payload"]["config"];
-        assert_eq!(config["params"]["schedule"]["group"], json!({ "field": "group", "common": "共同" }));
-        assert_eq!(config["params"]["schedule"]["fields"]["route"], "route");
+        assert!(config["params"].is_object());
+        let bar = srv.rpc("doc.read", json!({"entity_id":"trip-bar"})).await;
+        let definition = &bar["content"]["payload"]["def_ref"]["entity_id"];
+        assert!(definition.is_string(), "{bar}");
+        let definition = srv.rpc("doc.read", json!({"entity_id":definition})).await;
+        assert_eq!(definition["type_id"], "buckyos.block-def");
+        assert_eq!(definition["content"]["payload"]["kind"], "html");
         assert_eq!(config["reading"]["regions"][1]["items"][0]["entity_id"], "overview-table");
+        let mut migration = json!({"pkg_id":pkg, "template_id":"team-trip", "parent_id":"data", "migration":true, "dry_run":true});
+        let plan = srv.rpc("ext.add_from_template", migration.clone()).await;
+        assert_eq!(plan["changes"], json!([]), "{plan}");
+        assert_eq!(plan["head_seq"], info["head_seq"]);
+        migration["dry_run"] = json!(false);
+        let stale = srv.rpc("ext.add_from_template", migration.clone()).await;
+        assert_eq!(stale["error"]["code"], "REVISION_CONFLICT", "{stale}");
+        for key in ["head_seq", "epoch", "digest"] {
+            migration[format!("expect_{key}")] = plan[key].clone();
+        }
+        let unchanged = srv.rpc("ext.add_from_template", migration).await;
+        assert_eq!(unchanged["created"], false, "{unchanged}");
+        assert_eq!(unchanged["head_seq"], info["head_seq"]);
         let mut assets = std::collections::BTreeSet::new();
         for variant in ["kyoto", "mexico"] {
             let art = theme["art"][variant].as_object().unwrap();

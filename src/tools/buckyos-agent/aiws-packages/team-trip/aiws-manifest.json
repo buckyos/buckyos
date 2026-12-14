@@ -1,8 +1,20 @@
 {
   "manifest_version": 7,
   "purpose": "aiws",
-  "host_api": {},
-  "controls": [],
+  "host_api": {
+    "html": 8
+  },
+  "controls": [
+    {
+      "digest": "sha256:ff69a90b9e9a2286f2fc87f9bc8d6cda14bdfb662f6f10cb2d0d6b5a7697598f",
+      "dir": "controls/journey/",
+      "ident": "did:bns:buckyos#journey",
+      "kind": "html",
+      "name": "journey",
+      "title": "Team trip",
+      "version": 1
+    }
+  ],
   "workspace_templates": [
     {
       "category": "workspace",
@@ -83,11 +95,243 @@
         }
       },
       "description": "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
-      "digest": "sha256:fb37a38da040cc8636905c1123efa961b9ff01ae4998bdfa42eb50bb0a1fff77",
+      "digest": "sha256:1b9fe37d64974196aab04e3ff8b99c084d0a3ff43ef022ad7c181b552259118c",
       "id": "team-trip",
+      "meta": {
+        "migration": {
+          "cells": {
+            "coverage": {
+              "trip_panel": "orders"
+            },
+            "finish-trip": {
+              "trip_panel": "finish"
+            },
+            "organizer": {
+              "trip_panel": "prepare"
+            },
+            "prep-orders": {
+              "trip_panel": "orders"
+            },
+            "trip-bar": {
+              "trip_bar": true
+            }
+          },
+          "copy_keys": {
+            "overview-table": [
+              "filter",
+              "bindings"
+            ],
+            "places-map": [
+              "bindings"
+            ]
+          },
+          "defaults": {
+            "all-photos": [
+              "item_fields"
+            ],
+            "itinerary-1": [
+              "plan_fields"
+            ],
+            "overview-table": [
+              "card",
+              "stop_fields",
+              "stop_order",
+              "item_fields"
+            ],
+            "photos": [
+              "item_fields"
+            ],
+            "places-map": [
+              "stop_fields",
+              "item_fields"
+            ],
+            "plan-1": [
+              "stop_order",
+              "stop_fields"
+            ],
+            "prep-photos": [
+              "item_fields"
+            ]
+          },
+          "fallback_filters": {
+            "overview-table": {
+              "filter": {
+                "args": [
+                  {
+                    "field_id": "date",
+                    "op": "cmp",
+                    "operator": "eq",
+                    "value": {
+                      "$param": "day"
+                    }
+                  },
+                  {
+                    "args": [
+                      {
+                        "field_id": "title",
+                        "op": "cmp",
+                        "operator": "eq",
+                        "value": ""
+                      },
+                      {
+                        "field_id": "title",
+                        "op": "cmp",
+                        "operator": "eq",
+                        "value": "-"
+                      }
+                    ],
+                    "op": "and",
+                    "when": {
+                      "$param": "group"
+                    }
+                  },
+                  {
+                    "args": [
+                      {
+                        "field_id": "audience",
+                        "op": "cmp",
+                        "operator": "eq",
+                        "value": "all"
+                      },
+                      {
+                        "field_id": "members",
+                        "op": "cmp",
+                        "operator": "eq",
+                        "value": {
+                          "$param": "member"
+                        }
+                      }
+                    ],
+                    "op": "or",
+                    "when": {
+                      "$param": "member"
+                    }
+                  },
+                  {
+                    "field_id": "route",
+                    "op": "cmp",
+                    "operator": "eq",
+                    "value": {
+                      "$param": "route"
+                    }
+                  },
+                  {
+                    "field_id": "place",
+                    "op": "cmp",
+                    "operator": "in",
+                    "value": {
+                      "$param": "tag",
+                      "lookup_tokens": "tags"
+                    }
+                  }
+                ],
+                "op": "and"
+              },
+              "when_missing": "group"
+            }
+          },
+          "pages": [
+            {
+              "cell": "-nav",
+              "config": {
+                "day": "$value",
+                "mode": "day"
+              },
+              "from": "organizer",
+              "inherit": {
+                "page-itinerary": [
+                  "toolbar"
+                ],
+                "page-prep": [
+                  "context_actions",
+                  "reading"
+                ]
+              },
+              "marker": "trip_day",
+              "match": {
+                "trip_panel": "day"
+              },
+              "prefix": "trip-day-",
+              "within": {
+                "-photos": {
+                  "config": [
+                    "item_fields"
+                  ],
+                  "from": "all-photos"
+                },
+                "-plan": {
+                  "config": [
+                    "stop_fields",
+                    "stop_order",
+                    "item_fields"
+                  ],
+                  "from": "overview-table"
+                }
+              }
+            },
+            {
+              "cell": "-nav",
+              "config": {
+                "day": null,
+                "mode": "publish"
+              },
+              "from": "organizer",
+              "id": "page-memory",
+              "inherit": {
+                "page-prep": [
+                  "context_actions"
+                ]
+              },
+              "marker": "trip_day",
+              "match": {
+                "trip_panel": "publish"
+              },
+              "within": {
+                "-highlights": {
+                  "config": [
+                    "item_fields"
+                  ],
+                  "from": "all-photos"
+                }
+              }
+            }
+          ],
+          "remove": [
+            "trip",
+            "trip_day"
+          ],
+          "replace": {
+            "overview-table": [
+              "stop_fields",
+              "stop_order",
+              "item_fields"
+            ],
+            "page-itinerary": [
+              "params",
+              "toolbar"
+            ],
+            "places-map": [
+              "day",
+              "stop_fields",
+              "item_fields"
+            ]
+          },
+          "surfaces": [
+            "page-prep",
+            "page-itinerary",
+            "page-bookings",
+            "page-tips",
+            "page-photos"
+          ]
+        }
+      },
       "requires": {
-        "controls": [],
-        "host_api": {}
+        "controls": [
+          "did:bns:buckyos#journey"
+        ],
+        "host_api": {
+          "html": 8
+        }
       },
       "snapshot": "templates/team-trip/snapshot.json",
       "title": "Team trip"

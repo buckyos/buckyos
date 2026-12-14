@@ -119,6 +119,8 @@ The following Cell payloads put highlights inside a directory Block named `photo
 
 Use `layout` (`list`, `grid`, `photos`), `sort` (`name`, `captured`, `added`, `rating`), `desc`, `group` (`none`, `day`, `added_by`) and `size` (`s`, `m`, `l`) on the Cell or a preset. `mode` chooses `wall` or `all` independently of the selected preset. Personal overrides live in `block:<cell_id>/view`. Each wall saves its own `picks`, `background` and `frame`. Only explicit auto-fill replaces automatic picks. Manual picks and notes remain, including those hidden by the current filter. `wall_filter` adds a condition, `wall_sort` selects `total`, `avg` or `mine`, and `wall_group` selects `place` or `day`.
 
+For custom sources, declare `item_fields`, `place_fields` or `footprint_fields` on `dir.list` and `dir.query`. For example, use `item_fields:{"title":"subject","date":"day","time":"starts","place":"venue","duration":"minutes","timezone":"zone"}` with an event table. In HTML, `aiws.input("files").listing({items:"sessions", places:"rooms", item_fields})` uses binding names. Prefer explicit links and leave ambiguous matches unresolved.
+
 To choose photos, use `dir.query`. Pass `entity_ids`, `places` (the `buckyos.place@1` table), `items` (itinerary), and optionally `base_date` for day zero. It returns `items` with `entity_id`, `name`, `object_id`, local capture date, associations and ratings. Readable directories contribute results. `rating.avg` and `rating.count` use actual votes. `rating.total` counts each eligible nonvoter as 3. Keep explicit thresholds strict. For example, to pick up to eight per place with an average above four, run
 
 ```sh
@@ -142,10 +144,10 @@ The map's device location and avatar pins are separate from place records and ro
 Give walking endpoints and transfer stops accurate coordinates. The map plans dashed pedestrian paths with distance and time, including transfer walks in the daily totals. Only use `path` for required intermediate stops as ordered `{lat,lon}` points. Supply `walk: {points,metres,seconds}` on a walking route or segment only when a pedestrian router has provided the full geometry including both ends, distance and duration. Omit stale or unknown results. Other modes use arcs.
 
 #### Write a team trip's Plan
-Set `WS` to the workspace ID from `controls.md`. Read the Overview surface's `content.payload.config.trip` for this instance's IDs. In this example `stops` points to `plan`, `summary` to `trip/summary`, and `orders` to `bookings-1`. Check capabilities and existing rows first. Run the inserts once in a new instance, after the organizer approves the additions.
+Set `WS` to the workspace ID from `controls.md`. Read the `organizer` HTML instance’s `content.payload.bindings` to verify this workspace’s IDs. Here `stops` points to `plan`, `trip` to the table holding `summary` and `bookings` to the order table. Check capabilities and existing rows first. Run the inserts once in a new instance, after the organizer approves the additions.
 
 ```bash
-buckyos aiws read page-itinerary --workspace "$WS"
+buckyos aiws read organizer --workspace "$WS"
 buckyos aiws read trip --selector '{"kind":"table_record","record_id":"summary"}' --workspace "$WS"
 buckyos aiws cat plan --workspace "$WS"
 buckyos aiws table add places --workspace "$WS" --values '{"_id":"river","Name":"Riverbank"}'
@@ -157,79 +159,25 @@ buckyos aiws read plan --workspace "$WS" --selector '{"kind":"table_record","rec
 An omitted Day stays unscheduled. D1 is one day after D0, even while D0 is unknown. Store times as local `HH:MM`. Reuse a place ID for repeat visits. Use `location text` until the location is known, and add verified latitude and longitude together. Separate routes may run in parallel. For mutually exclusive alternatives create a `choices` row, set each candidate's `Alternatives` to that ID and set the group's `Selected plan` to one candidate's ID only after agreement. On a conflict reread before proposing an update. Retain the record IDs, bookings, discussions, original media and footprints when rescheduling.
 
 #### Create or reuse a Day
-In Prepare choose a Day or range and **Create or open**. To automate the same operation, use the following JavaScript in an authenticated WebSDK application. Call `await ensureTripDay(buckyos.getAiWorkspaceClient(), WS, "page-itinerary", 1)` once per requested day. Supply only verified, readable annotation IDs in `notes` for discussions to place on a new page. Verify the audience before linking, as described in `sharing.md`.
+In Prepare choose a Day or range and **Create or open**. The installed control’s `src/pages.js` constructs a complete page from the workspace’s bindings. Use the control for the complete layout. The following excerpt illustrates the idempotent API inside an HTML control on a user action. It uses the control’s own `pageSpec` helper. These methods run in a hosted control, outside the CLI and wish runtime.
 
 ```js
-import { REL_MAX, aiwsPageUrl, blockCreate, canvasCreate, commitOps } from "buckyos"
-
-export async function ensureTripDay(aiws, ws, overview, day, notes = []) {
-  if (!Number.isInteger(day) || day < 0 || day > REL_MAX) throw Error("Invalid day")
-  const payload = async id => (await aiws.read(ws, id)).content.payload
-  const { trip, toolbar } = (await payload(overview)).config
-  if (trip.overview.entity_id !== overview || !trip.day_prefix) throw Error("Check Overview")
-  const id = trip.day_prefix + day
-  const folder = id + "-content"
-  const title = "Day " + day
-  const info = await aiws.info(ws)
-  const existing = async () => {
-    const { entities } = await aiws.outline(ws)
-    const page = entities.find(e => e.entity_id === id)
-    const data = entities.find(e => e.entity_id === folder)
-    if (!page && !data) return null
-    const config = (await payload(id)).config
-    if (page?.deleted || page?.kind !== "surface" || page.layout?.mode !== "flow" ||
-        page.content_folder_id !== folder || data?.surface_id !== id || data.deleted ||
-        config?.trip_day !== day || config.trip?.stops?.entity_id !== trip.stops.entity_id)
-      throw Error("Day identity conflict: " + id)
-    return { id, url: aiwsPageUrl(info.public_base, info.title, { id, title: page.title }) }
-  }
-  const found = await existing()
-  if (found) return found
-  const [data, page] = canvasCreate("surfaces", title, { id })
-  page.payload.config = { trip, trip_day: day, toolbar }
-  const block = (name, key, type, ref, extra) => ({
-    op: "entity.create", entity_id: id + "-" + name, type_id: "buckyos.cell",
-    parent_id: id, order_key: key, payload: { view: { type, ...(type === "note" ? {version: 2} : {}) },
-      source_ref: ref, ...extra }
-  })
-  const [links, nav] = blockCreate(id, folder, {
-    markdown: "[Overview](entity:" + overview + ") [Bookings](entity:" + trip.orders.entity_id +
-      ") [Notes](entity:" + trip.notes.entity_id + ") [Photos](entity:" + trip.album.entity_id + ")"
-  }, { id: id + "-nav" })
-  nav.payload.config = { trip_panel: "day" }
-  nav.order_key = "a"
-  const [text, updates] = blockCreate(id, folder, { markdown: "Updates" },
-    { id: id + "-updates", dataAfter: links.order_key })
-  updates.order_key = "d"
-  const ops = [data, page, links, nav,
-    block("plan", "b", "table", trip.stops, {
-      bindings: { footprints: trip.footprints }, config: { layout: "cards", stop_order: true },
-      fields: ["title", "time", "period", "route", "place", "location_text", "members", "choice", "note"]
-        .map(field_id => ({ field_id })),
-      filter: { op: "cmp", field_id: "date", operator: "eq", value: "D" + day }
-    }),
-    ...[...new Set(notes)].map((entity_id, i) =>
-      block("note-" + i, "c" + String(i).padStart(5, "0") + "a", "note", { entity_id }, {})),
-    text, updates,
-    block("photos", "e", "directory", trip.photos, {
-      bindings: { places: trip.places, items: trip.stops, footprints: trip.footprints },
-      config: { layout: "photos", group: "day", accept: "media", fixed_day: day,
-        base_date: { ...trip.summary, field_id: "start_date" } }
-    })]
-  try {
-    await commitOps(aiws, ws, ops, { epoch: info.epoch })
-  } catch (error) {
-    const concurrent = await existing()
-    if (concurrent) return concurrent
-    throw error
-  }
-  const created = await existing()
-  if (!created) throw Error("Cannot verify " + id)
-  return created
+async function ensureDay(day) {
+  if (!Number.isInteger(day) || day < 0 || day > 999) throw Error("Invalid day")
+  const seed = "trip-day-" + day
+  if (await aiws.openPage(seed)) return
+  if (!aiws.context.create) throw Error("Missing structure access")
+  const spec = await pageSpec(day)
+  if (spec.seed !== seed) throw Error("Check page identity")
+  if (await aiws.confirm(spec.title)) await aiws.page(spec)
 }
 ```
 
-Return each successful page URL or its ID if there is no public origin. Retry failed days individually. Stop on an inaccessible, deleted or conflicting ID. Keep the same page after a date or title change. On reuse preserve manual blocks, discussion placements, edits and intentional deletions. Report differences before applying any new text.
+A page spec supplies `seed`, `title`, `layout:"flow"` or `"free"`, optional `config` and 1–512 `blocks` with `id`, Cell `payload`, optional `placement` and optional rich-text `text`. The calling instance’s readable bindings determine the available page and Cell sources. HTML Cells inherit the creating definition, bindings and handlers. A single transaction creates the Surface, paired content folder and Cells. Retry checks the seed, folder and definition. Report conflicts and leave the existing page intact.
+
+Creation requires a live connection. The host calls `ext.add_from_template` with `{workspace_id,instance_id,parent_id:"surfaces",id_seed:spec.seed,page:spec}`, reusing template reference mapping, duplicate detection and the normal response. `instance_id` identifies the calling HTML Cell. `aiws.page` returns the page ID. An imported page can reopen locally.
+
+For Day 1 verify `trip-day-1`, `trip-day-1-content` and `trip-day-1-plan`. The table view filters the existing `stops` source by `date = D1`. Preserve manually added text, original discussion targets and media references. Check each reader’s access as in `sharing.md`. If a batch stops early, retry only missing Days.
 
 #### Composite instances and wish Blocks
 A composite's `def_ref` is immutable. Child Blocks carry their `slot`; layout is automatic except in fixed layouts.

@@ -527,15 +527,13 @@ raster tile address, \`https://…/{z}/{x}/{y}.png\`; absent: OpenStreetMap's), 
 
 ## Visits
 
-With optional \`bindings.stops\` the dates, times, order and routes are taken from visits. Each visit's
-\`place\` is a record reference to a bound place. A single pin lists every visit to that place. Visits with a
-\`choice\` are alternatives. Only the one referenced by \`selected\` in the corresponding row of
-\`bindings.choices\` joins the route. Map column names with \`config.stop_fields\` (e.g. { "date": "when" }).
-A canvas may declare \`config.params.schedule\` with references to its places, stops, choices, summary and
-map and table Blocks. The map then follows that reader's canvas filters instead of the map's day setting.
-Set \`params.group\` to the default group (empty string for all), and \`params.schedule.group\` to
-\`{ "field": "team", "common": "together" }\`. A group filter keeps both the chosen and shared visits.
-Use a separate \`params.schedule.fields.route\` for exact route filtering. The place tags field accepts text or
+With optional \`bindings.stops\` map the visit fields explicitly, for example
+\`config.stop_fields: { "place": "room", "date": "when", "title": "topic", "time": "begin", "order": "position" }\`.
+The place field references a record in a bound places table. Multiple visits to a place share a pin.
+For alternative records, map \`choice\` to a reference into \`bindings.choices\` and \`selected\` to its reverse reference.
+Only the selected alternative joins navigation. \`route\` groups routes and \`period_hours\` orders named time slots.
+Bind stops with \`selector: { "kind": "table_view", "cell_id": "agenda" }\` to follow a saved table view,
+including its typed canvas parameters. The place tags field accepts text or
 multi-select options with labels, icons and colors. Set \`config.show_unreferenced\` to include places that have
 no visit in the entire table when no personal schedule filter is active. These pins do not join any route.
 

@@ -1,16 +1,10 @@
 /* AI Workspace text: canvas (see src/app/aiworkspace/i18n.ts). English first; the Chinese table has the same keys. */
 
 export const en: Record<string, string> = {
-  'aiworkspace.canvas.reading.people': 'Travellers · {{count}}',
-  'aiworkspace.canvas.reading.illustration': 'Illustration only · use the map for directions',
   'aiworkspace.canvas.reading.pages': 'Pages',
-  'aiworkspace.canvas.reading.itinerary': 'Plan',
-  'aiworkspace.canvas.reading.route': 'Route',
-  'aiworkspace.canvas.reading.notes': 'Tips',
   'aiworkspace.canvas.reading.preview': 'Preview template artwork',
   'aiworkspace.canvas.reading.import': 'Import theme only',
   'aiworkspace.canvas.reading.assets': '{{count}} images · Keep existing pages and records',
-  'aiworkspace.canvas.reading.emptyDay': 'Nothing scheduled for this day.',
   'aiworkspace.canvas.reading.focus': 'Image focus',
   'aiworkspace.canvas.reading.restore': 'Restore',
   'aiworkspace.canvas.reading.style': 'Reading layout and theme',
@@ -29,9 +23,6 @@ export const en: Record<string, string> = {
   'aiworkspace.canvas.reading.fontError': 'Enter a family name and a direct HTTPS font URL',
   'aiworkspace.canvas.reading.heading': 'Heading',
   'aiworkspace.canvas.reading.body': 'Body',
-  'aiworkspace.canvas.reading.group': 'Group field',
-  'aiworkspace.canvas.reading.common': 'Shared group value',
-  'aiworkspace.canvas.reading.invalidGroup': 'Enter the shared value and choose separate fields for groups and routes',
   'aiworkspace.canvas.reading.single': 'One column',
   'aiworkspace.canvas.reading.split': 'Main and side',
   'aiworkspace.canvas.reading.columns': 'Two columns',
@@ -498,16 +489,10 @@ export const en: Record<string, string> = {
 }
 
 export const zh: Record<string, string> = {
-  'aiworkspace.canvas.reading.people': '同行 {{count}} 人',
-  'aiworkspace.canvas.reading.illustration': '路线插画 · 导航请用实地地图',
   'aiworkspace.canvas.reading.pages': '常用页',
-  'aiworkspace.canvas.reading.itinerary': '行程',
-  'aiworkspace.canvas.reading.route': '路线',
-  'aiworkspace.canvas.reading.notes': '贴士',
   'aiworkspace.canvas.reading.preview': '预览模板插画',
   'aiworkspace.canvas.reading.import': '只导入主题',
   'aiworkspace.canvas.reading.assets': '{{count}} 张图 · 保留已有页面和记录',
-  'aiworkspace.canvas.reading.emptyDay': '当天没有安排',
   'aiworkspace.canvas.reading.focus': '题图焦点',
   'aiworkspace.canvas.reading.restore': '恢复',
   'aiworkspace.canvas.reading.style': '阅读排版与主题',
@@ -526,9 +511,6 @@ export const zh: Record<string, string> = {
   'aiworkspace.canvas.reading.fontError': '请填写字族名和字体文件的 HTTPS 地址',
   'aiworkspace.canvas.reading.heading': '标题',
   'aiworkspace.canvas.reading.body': '正文',
-  'aiworkspace.canvas.reading.group': '分组字段',
-  'aiworkspace.canvas.reading.common': '共同组的字段值',
-  'aiworkspace.canvas.reading.invalidGroup': '请填共同值，并为分组和路线选择不同字段',
   'aiworkspace.canvas.reading.single': '单列',
   'aiworkspace.canvas.reading.split': '主辅两列',
   'aiworkspace.canvas.reading.columns': '并排两列',

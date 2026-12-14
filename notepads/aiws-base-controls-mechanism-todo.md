@@ -23,6 +23,7 @@
 
 | 入口 | 承接的工作 | 主 TODO 继续跟进 |
 | --- | --- | --- |
+| [Team Trip 分层修正](aiws-team-trip-layering-todo.md) | 业务控件回到模板包，验证无包运行、独立安装和旧实例转换 | B1–B4、B19、B23–B24 的通用接口及非旅行模板回归 |
 | [悬浮 Block](aiws-floating-block-todo.md)、[团队旅游 TR03–TR06](aiws-team-trip-template-todo.md) | B1–B4、B14–B15 的查看条、个人切换、地图和手机主体 | 通用参数、视图复用、分组和卡片 |
 | [表格交互](aiws-table-grid-interaction-todo.md)、[树形表格](aiws-tree-table-todo.md) | B4–B5、B13 的编辑、引用和父子结构 | 引用反查、人员字段和个人视图 |
 | [待办与日历](aiws-todo-calendar-todo.md) | B6、B8、B13、B22 的负责人、相对时间、子任务和状态外观 | Plan 投影由 TR07 接续，其他控件复用人员和选项外观 |
@@ -37,19 +38,19 @@
 
 ### 3.1 视图与参数
 
-**B1 画布参数 · 已落地。** Overview 的 Surface 在 `config.params` 声明 `day / group / member / route / tag` 和 `schedule` 绑定，修改声明要有 `structure`。查看条读取声明默认值和个人 `surface:<id>/params`，当前焦点只留在窗口。见 `P/make.ts` 和 `D/ui/controls/schedule/state.ts`。
+**B1 画布参数 · 已落地。** `config.params.definitions` 逐项声明 `expose:true` 向本页扩展开放，`embedded:true` 可隐藏默认参数条。HTML 宿主接口 8 的 `aiws.params.get/watch/set/reset` 复用声明校验和个人 `surface:<id>/params`。焦点和链接覆盖只留在窗口。查看条的业务条件由 `P/src/overview.ts` 声明，通用入口见 `D/ui/controls/schedule/params.ts`。
 
 - [x] V03 日期、同行组和紧凑筛选已接入。通用参数支持数字、文本、日期、选项、记录及人员，可声明静态选项或取字段值。链接 `p.<id>` 只覆盖当前窗口，CLI 的 `read` 和 `sql` 支持 `--view`、`--param`。
 
-**B2 条件里的参数与查看者 · 已落地。** `A/core/src/params.rs` 在分页前对表格、读视图与许愿格输入求值。交互选择来自本人，后台运行使用默认或显式值，实际输入随运行记录保存。失效声明、错类型、无效选项与主动选择全部分开处理。
+**B2 条件里的参数与查看者 · 已落地。** `A/core/src/params.rs` 在分页前对表格、读视图与许愿格输入求值。交互选择来自本人，后台运行使用默认或显式值，实际输入随运行记录保存。失效声明、错类型、无效选项与主动选择全部分开处理。`all_value` 与 `empty_value` 分别表达跳过条件和等值查询空字段。`and/or` 可用 `when` 整组启停。记录引用的 `in` 条件用 `lookup_tokens` 在可读目标表精确匹配。
 
 - [x] 给表格条件、`doc.read` 的 `table_view` 和许愿格输入约定同一套类型检查、缺参诊断和求值规则。交互读取用本人选择，后台运行用共享默认或显式输入并记录取值。`$viewer` 取实际查看者，不能用筛选框选中的成员代替。区分“全部”和错误参数，不能因参数失效意外放宽筛选。
 
-**B3 数据控件跟随视图 · 已落地。** 表格可用 `surface_params` 合并共享视图、页面条件和临时筛选。地图按绑定视图和页面条件取行，目录支持 `surface_day` 或 `fixed_day`。见 `D/api/tableQuery.ts`、`D/ui/controls/data/records.ts`。通用参数条可浮动，`table_view` 和 `table_query` 已接入内置数据控件、组合控件及 HTML 桥。
+**B3 数据控件跟随视图 · 已落地。** 表格合并共享视图、画布参数和个人筛选。地图和 HTML 控件可用 `bindings` 的 `table_view` 选择器读取同一筛选结果。目录 `fixed_day` 支持固定值或参数引用。通用参数条可浮动，`table_view` 和 `table_query` 已接入内置数据控件、组合控件及 HTML 桥。见 `D/api/tableQuery.ts`、`D/ui/controls/data/records.ts`。
 
 - [x] 待办、日历、HTML 控件和组合投影消费 `table_view` 或 `table_query`。普通议程复测确认切换和清除参数时都能刷新，故意延迟的旧响应不会覆盖当前选择。
 
-**B4 分组、卡片与个人临时筛选 · 已落地。** 表格布局依次取个人设备选择、Cell 默认、手机卡片或电脑网格。可另设 `config.card`，支持时间线、分组和摘要。未配置或标题失效时沿用普通卡片。树形层次、组折叠、个人布局和个人筛选分别保存。
+**B4 分组、卡片与个人临时筛选 · 已落地。** 表格布局依次取个人设备选择、Cell 默认、手机卡片或电脑网格。可另设 `config.card`，支持时间线、分组和摘要。未配置或标题失效时沿用普通卡片。树形层次、组折叠、个人布局和个人筛选分别保存。实例 `on` 的 `open` 用 `surface` 和 `destination` 限定目标，用 `binding` 和 `record` 校验记录来源，`reveal` 可切换手机主体。
 
 - [x] V04 做字段角色、组标题与计数、个人折叠、长文字和空值布局。分清树的父子关系与按字段分组。分组先用已有字段，再补记录引用和人员。
 - [x] 让 Block 的个人筛选和排序可重开、可清除，清除后回到共享视图。与已有布局偏好、树折叠状态分别核对。
@@ -96,7 +97,7 @@ Team Trip 用普通 `plan` 表的 `date / period / time`，基准引用 `trip` �
 
 ### 3.6 地图
 
-**B14 地点、到访和候选 · 已落地。** `A/controls/map.ts`、`A/controls/stops.ts` 支持多张 `places`、可选的单张 `stops` 和 `choices`。字段可映射。同一地点按表和记录去重，图钉详情保留多次到访。未选中的备选项不连入路线，只有文字的地点不造坐标。未绑 `stops` 的普通地图仍按地点表显示。
+**B14 地点、到访和候选 · 已落地。** `A/controls/map.ts`、`A/controls/stops.ts` 支持多张 `places`、可选的单张 `stops` 和 `choices`。自定义来源用 `stop_fields` 显式映射，`period_hours` 指定时段排序。当前位置和下一项策略由业务包提供。同一地点按表和记录去重，图钉详情保留多次到访。未选中的备选项不连入路线，只有文字的地点不造坐标。未绑 `stops` 的普通地图仍按地点表显示。
 
 - [x] 普通地图 `config.day` 接受正整数、日期和 `none`，行程投影单独保留 D0。旧地图继续可读。
 - [x] 分类可多选，颜色和图形配合文字。显示未引用地点由 `show_unreferenced` 控制，与互斥候选分开。
@@ -111,19 +112,19 @@ Team Trip 用普通 `plan` 表的 `date / period / time`，基准引用 `trip` �
 
 **B16 元数据与评分 · 已落地。** `dir.list` 提供相机、拍摄当地时间与日期、时区推断标记和 `day` 等信息。评分返回 `mine / by / total / count / avg`，总分和平均分适用不同场景，见 Q8。入口为 `A/server/src/directory.rs`。
 
-**B17 跨目录查询与关联 · 已落地。** `dir.query` 可查 1–100 个目录，跳过无权目录，支持过滤、排序、分组和 `top_per_group`。显式按组取前 N 时组内按对象 ID 去重。已有 `dir_query` 选择器。Team Trip 复用 `photos-d`。手工关联用 `dir.link`，保存在目录的 `links`。地点优先取显式关联，再查唯一匹配的足迹，无足迹线索时再用 GPS 和目录默认地点，足迹冲突时不猜。见 `A/server/src/photos.rs`。
+**B17 跨目录查询与关联 · 已落地。** `dir.query` 可查 1–100 个目录，跳过无权目录，支持过滤、排序、分组和 `top_per_group`。显式按组取前 N 时组内按对象 ID 去重。已有 `dir_query` 选择器。Team Trip 复用 `photos-d`。手工关联用 `dir.link`，保存在目录的 `links`。地点优先取显式关联，再查唯一匹配的足迹，无足迹线索时再用 GPS 和目录默认地点，多条足迹或多个 GPS 候选冲突时不猜。`dir.list` 和 `dir.query` 接受 `item_fields`、`place_fields`、`footprint_fields`。扩展用 `input(name).listing` 传绑定名。见 `A/server/src/photos.rs`。
 
 **B18 上传、恢复与去重 · 已按专项落地。** 目录有拍照入口。队列按用户和工作区存入 IndexedDB，刷新后暂停，用户可重试。缓存失败会提示仅存内存。普通目录内同内容跨成员去重，沿用已有成员和关联。成功提示前回读成员、对象 ID、长度和原件前 64 KiB，小文件比对全文。见 `D/ui/directory/uploads.ts`、`D/api/session.ts`。挂载目录只在有内容标识且大小不超过 `CHUNK_DEFAULT_SIZE` 时尝试去重，不能承诺同等效果。
 
 ### 3.8 入口
 
-**B19 快速添加 · 已支持声明式快捷表单。** 画布可覆盖工作区 `toolbar.zones.quick`。普通画布可发便签。Team Trip 按目标和权限提供上传、本人盖章、发便签，能带入当前行程。足迹由本人确认，可手选地点。见 `D/ui/canvas/CanvasView.tsx`、`D/ui/trip/TripQuick.tsx`。
+**B19 快速添加 · 已支持声明式快捷入口。** 画布可覆盖工作区 `toolbar.zones.quick`。`form`、`upload`、`note` 和 `footprint` 按目标和权限显示。`selection` 声明关联来源、标题、筛选字段和参数名。`config.context_actions` 可将指定来源的记录、日历或讨论交给可信实例，控件从 `aiws.context.action` 读取上下文。见 `D/ui/canvas/QuickActions.tsx`、`D/ui/extensions/ContextAction.tsx`。
 
 - [x] 通用 `form` 支持个人、时间和参数默认值、询问列、可选定位、拒绝后手选、附近地点排序及多文件上传后一次确认。已实现的串联限于上传接表单，未开放任意脚本或动作链。
 
 ### 3.9 外观
 
-**B20 主题与命名样式 · 已落地。** `D/ui/canvas/theme.ts` 合并工作区和页面主题，按控件类型解析命名样式及实例覆盖。页面设置和阅读入口可预览、保存及恢复继承。便签保留原 `styles`。
+**B20 主题与命名样式 · 已落地。** `D/ui/canvas/theme.ts` 合并工作区和页面主题，按控件类型解析命名样式及实例覆盖。页面设置和阅读入口可预览、保存及恢复继承。便签保留原 `styles`。`reading.header` 支持可读字段和行数绑定，`nav`、区域与主题槽位由模板声明。管理员从模板库选择来源，预览后带模板摘要及主题版本确认。见 `D/ui/canvas/ReadingSurface.tsx` 和 `ReadingSettings.tsx`。
 
 - [x] 按 V05 实现系统默认 → 工作区 → 画布 → 适用的命名样式 → 实例覆盖。支持预览、清除和继承。切换不改源数据，不影响 Desktop 外壳，无主题时保持现有外观。
 
@@ -139,13 +140,13 @@ Team Trip 用普通 `plan` 表的 `date / period / time`，基准引用 `trip` �
 
 ### 3.10 工作区
 
-**B23 标签与默认画布 · 已落地。** 根配置支持 `tags`、`default_surface` 和封面。首页用 `ws.list` 的标签筛选，进入工作区从 `ws.get_info.settings.default_surface` 取默认页。模板默认 Overview，回程后可确认把回忆页设为首页。入口顺序见 Q9。见 `A/store/src/service.rs`、`D/ui/shell/WorkspaceShell.tsx`。原稿的标签上限 16 和列表返回默认页未作为现行契约。
+**B23 标签与默认画布 · 已落地。** 根配置支持 `tags`、`default_surface` 和封面。首页用 `ws.list` 的标签筛选，进入工作区从 `ws.get_info.settings.default_surface` 取默认页。模板默认 Overview，回程后可确认把回忆页设为首页。入口顺序见 Q9。见 `A/store/src/service.rs`、`D/ui/shell/WorkspaceShell.tsx`。原稿的标签上限 16 和列表返回默认页未作为现行契约。根配置要求 `manage`，画布共享配置默认要求 `structure`，背景和纸张大小保留 `update`。Cell 与容器的 `def_ref`、`bindings`、`on` 变更也需 `structure`。
 
 ### 3.11 当日文档
 
-**B24 当日文档 · 已按活视图落地。** `D/ui/trip/pages.ts` 的 `ensurePage`、`samePage` 用稳定 ID（如 `trip-day-1`）和一组创建操作生成流式页。并发冲突后核对页面类型、内容目录、日期与数据源，匹配才复用。已存在时直接打开，保留人工 Block。
+**B24 当日文档 · 已按活视图落地。** 扩展通过 `aiws.openPage(seed)` 和 `aiws.page(spec)` 使用工作区里已有的定义和绑定创建流式页或自由页。页面、配对目录和块一起提交。并发冲突后核对类型、目录、种子和定义，匹配才复用，保留手工内容。会场页、日页和回忆页均可使用。见 `D/ui/extensions/pages.ts`、`P/src/pages.js`。
 
-当日 Plan 卡片用 `fixed_day` 和 `date = D1` 等值条件读源表，旁边是建页时已有的便签引用、独立补充正文和当天相册。手机打开当天页可一次定位当前或下一项。条目跨日后视图随数据更新，独立放置的便签和人工段落不会自动搬家。这里未走 `ext.add_from_template` 的 seed，也没有快照三方合并。
+当日 Plan 卡片用 `fixed_day` 和 `date = D1` 等值条件读源表，旁边是建页时已有的便签引用、独立补充正文和当天相册。手机打开当天页可一次定位当前或下一项。条目跨日后视图随数据更新，独立放置的便签和人工段落不会自动搬家。`ext.add_from_template` 的普通加页操作从调用者的模板库读取。`aiws.page` 通过同一接口指定 `instance_id`、`parent_id:"surfaces"` 和 `page`，按实例绑定校验可读来源，复用引用重映射及 `id_seed` 去重。`id_seed` 与 `page.seed` 一致。成员无需另装模板，在线建页后可在本地重开。
 
 ## 4. 已有机制与边界
 
@@ -161,7 +162,8 @@ Team Trip 用普通 `plan` 表的 `date / period / time`，基准引用 `trip` �
 | 内容格式 | 按能力支持 `1.3`，兼读 `1.0`、`1.1`、`1.2`。动态参数等新语义需要 1.3。内容根按用到的能力标最低格式。记录引用、人员、选项外观、树、相对日期和便签扩展已纳入 | `A/core/src/model.rs`、`A/core/src/materialize.rs`、`src/kernel/node_updater/readers.toml` |
 | 提交协议 | `1.3`。与内容格式分别演进 | `A/core/src/model.rs` 的 `PROTOCOL_VERSION` |
 | 内置控件 | params **1**、map **5**、calendar **4**、todo **2**，四份契约的 `manifest_version` 均为 4 | `A/aiws/contracts/{params,map,calendar,todo}.json` 中的 `version` |
-| Team Trip | 包 `0.1.9`，manifest 7，业务 schema 仍为 `team-trip/v0`。没有自动迁移旧实例 | `P/app.json`、`P/make.ts`、[验收记录](aiws-base-controls-acceptance.md) |
+| HTML 宿主接口 | 支持 2–8，8 增加隔离 iframe、个人参数、记录定位、上下文动作和按需建页 | `A/core/src/types.rs`、`D/ui/extensions/htmlRuntime.ts`、`activity-template.spec.ts` |
+| Team Trip | manifest 7，业务 schema `team-trip/v0` 随包分发。安装、定义升级和旧实例首次转换独立。管理员预览 `meta.migration` 后带摘要和工作区版本确认 | `P/app.json`、`P/make.ts`、[分层修正](aiws-team-trip-layering-todo.md) |
 
 后续按实际变更核对格式、reader、服务、控件契约、SDK、CLI、WASM、打印和手册。原稿预估的版本升级已被上表取代。普通工作区、旧包和无主题内容都要能继续使用。
 
@@ -190,14 +192,14 @@ Team Trip 用普通 `plan` 表的 `date / period / time`，基准引用 `trip` �
 
 | 组 | 复查入口 | 本组要守住的行为 |
 | --- | --- | --- |
-| 1　参数 | `team-trip.spec.ts`、`A/controls/stops_test.ts`，V03 | 甲切 D2，乙仍在 D1，工作区共享版本不变。补快速切换、迟到结果和普通模板。链接、共享默认、本人选择和延迟回包见 `params.spec.ts`，运行取值见 Store 的许愿格测试。 |
+| 1　参数 | `activity-template.spec.ts`、`team-trip.spec.ts`、`A/controls/stops_test.ts`，V03 | 甲切 D2，乙仍在 D1，工作区共享版本不变。补快速切换、迟到结果和普通模板。链接、共享默认、本人选择和延迟回包见 `params.spec.ts`，运行取值见 Store 的许愿格测试。 |
 | 2　引用和地图 | `A/core/tests/tree.rs`、`A/store/tests/tree_sql.rs`、`table-tree.spec.ts`、`map.spec.ts` | T1 的 i2、i7 共用 p1，一颗图钉有两次到访。i4 只有文字。另查联表、目标不可用和贴纸偏移重开。 |
 | 3　讨论与日页 | [便签 §7](aiws-sticky-note-todo.md)、`sticky-note.spec.ts`、`team-trip.spec.ts` | 同一便签两处同步，删放置不删源。并发只建一页，重开保留人工补充。拒绝越权改结论。 |
 | 4　待办 | [待办与日历 §7](aiws-todo-calendar-todo.md)、`todo-subtasks.spec.ts` | 转交、只看我的、父子独立、“不适用”结束、已结束不提醒。 |
 | 5　相对时间 | `A/core/tests/reldate.rs`、`A/store/tests/reldate_vectors.rs`、`calendar-relative.spec.ts`、TR07 | 未定基准日保留 D1 上午。D0 从 2027-03-24 改至 26 日，D1 随之从 25 日移到 27 日。没有多一份事件，实际发生时间保持原值。 |
 | 6　素材 | [目录照片 §7](aiws-directory-photos-todo.md)、`A/server/tests/directory.rs`、`directory-photos.spec.ts` | 未评和零分分开。重试、回执丢失、原件拒读和挂载限制按专项验。 |
-| 7　快捷入口 | `footprint.spec.ts`、`A/store/tests/footprint.rs`、TR09–TR10 | 按权限显示入口，带入当前记录，足迹由本人确认，上传完成可回读。 |
-| 8　外观 | `print.spec.ts`、V01–V09、T01–T02 | 打印映射单独回归。阅读排版、装饰、深色、放大、无图和撤权按视觉专项复查。核对 URL 字体未随包分发及加载失败时的回退。 |
+| 7　快捷入口 | `quick-form.spec.ts`、`footprint.spec.ts`、`A/store/tests/footprint.rs`、TR09–TR10 | 按权限显示入口，带入当前记录，足迹由本人确认，上传完成可回读。 |
+| 8　外观 | `reading.spec.ts`、`print.spec.ts`、V01–V09、T01–T02 | 打印映射单独回归。阅读排版、装饰、深色、放大、无图和撤权按视觉专项复查。核对 URL 字体未随包分发及加载失败时的回退。 |
 | 9　首页 | `A/store/tests/home.rs`、`team-trip.spec.ts` | 标签筛选、新进、刷新、有效与失效深链、设置回忆页后由另一成员重开。 |
 | 10　兼容 | `A/server/tests/scene.rs`、`A/store/tests/scene.rs`、`scene.spec.ts`、`floating-block.spec.ts` | 旧内容读取、契约版本、预装、克隆、导入、手机主体失效回退与个人视图隔离。 |
 

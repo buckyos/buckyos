@@ -25,8 +25,8 @@
 .aiws-read-header[data-art=true] > div { width: 44%; padding: 20px; background: color-mix(in srgb, var(--read-paper) 93%, transparent); border-radius: var(--read-radius); }
 .aiws-read-header h1 { font: 700 clamp(1.38em, 3cqw, 2.1em)/1.2 var(--read-heading); color: inherit; margin: 0; text-wrap: balance; }
 .aiws-read-header p { font-size: .9em; margin: 4px 0 0; color: var(--read-primary); font-variant-numeric: tabular-nums; }
-.aiws-postcard summary { cursor: pointer; color: var(--read-primary); padding: 8px 4px; }
-.aiws-postcard i { display: block; aspect-ratio: 4/3; background-size: contain; background-repeat: no-repeat; background-position: center; border-radius: var(--read-radius); }
+.aiws-reading-art summary { cursor: pointer; color: var(--read-primary); padding: 8px 4px; }
+.aiws-reading-art i { display: block; aspect-ratio: 4/3; background-size: contain; background-repeat: no-repeat; background-position: center; border-radius: var(--read-radius); }
 .aiws-reading-nav, .aiws-reading-enter { position: absolute; top: 66px; left: 50%; transform: translateX(-50%); z-index: 20; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 4px; background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: 0 2px 12px #19252310; border-radius: 14px; padding: 4px; border: 1px solid var(--cp-border); }
 .aiws-root .aiws-reading-nav button, .aiws-root button.aiws-reading-enter { border: 0; display: flex; gap: 6px; align-items: center; padding: 8px 12px; font-size: 14px; border-radius: 10px; background: transparent; white-space: nowrap; }
 .aiws-root button.aiws-reading-enter { background: var(--cp-surface-opaque, var(--cp-surface)); top: auto; bottom: 10px; }
@@ -42,7 +42,7 @@
 .aiws-workspace[data-phone=true] .aiws-reading-nav button:has(svg:only-child) { min-height: 44px; flex: .72; }
 .aiws-workspace[data-phone=true] .aiws-canvas-main:has(.aiws-reading-nav) > .aiws-status-dock:not(.is-bar) { bottom: calc(62px + var(--aiws-inset-bottom)); }
 .aiws-root .aiws-workspace[data-phone=true] .aiws-canvas-main:has(.aiws-reading-nav) > .aiws-note-start { bottom: calc(104px + var(--aiws-inset-bottom)); }
-.aiws-workspace[data-phone=true] .aiws-canvas-main:has(.aiws-reading-nav) > .aiws-trip-menu { bottom: calc(150px + var(--aiws-inset-bottom)); max-height: 55%; }
+.aiws-workspace[data-phone=true] .aiws-canvas-main:has(.aiws-reading-nav) > .aiws-quick-menu { bottom: calc(150px + var(--aiws-inset-bottom)); max-height: 55%; }
 .aiws-workspace[data-phone=true] .aiws-reading-enter { top: calc(4px + var(--aiws-inset-top)); bottom: auto; }
 .aiws-root .aiws-workspace[data-phone=true] .aiws-reading[data-target] .aiws-data-flow { height: max(240px, calc(100dvh - 340px)); }
 @container reading (max-width: 540px) {
@@ -79,4 +79,3 @@
   .aiws-flow-host.aiws-themed .aiws-flow:not(.is-dragging) > :not([data-view=note]) { grid-column: 1 / -1; }
 }
 .aiws-read-preview img { width: 100%; max-height: 200px; object-fit: contain; }
-.aiws-root .aiws-reading .aiws-schedule-dates button[aria-pressed=true] :is(small,b) { color: inherit; opacity: 1; }

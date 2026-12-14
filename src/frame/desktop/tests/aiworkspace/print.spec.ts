@@ -2,11 +2,10 @@
  * and phones. They intercept print.package, media.page and the PDF download so the workflow can be driven through each
  * outcome. The table test uses the production renderer from a real print.package and prints its pages in Chromium. */
 
-import { devices, type Page, type TestInfo } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { devices, type Page } from '@playwright/test'
+import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { renderPackage, READY } from './print-package'
 import { PACK_FONTS } from '@print/fonts'
 import { expect, hooks, mainMenu, openCanvas, openPhoneMenu, openWorkspacePage, openedPicker, test, zoneGoto, type Api } from './fixtures'
 
@@ -19,7 +18,6 @@ const PRESENTATION = resolve('../aiworkspace/fixtures/presentation/commits.json'
 const PKG_ID = `cyfile:${'0a'.repeat(32)}`
 const PDF_ID = `cyfile:${'0b'.repeat(32)}`
 const PDF = Buffer.from('%PDF-1.4\n% aiws print e2e\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n')
-const READY = 'window.__AIWS_PRINT_READY__ === true'
 /** A sans-serif family of the font package (`ext-fonts`): not on a node until an administrator downloads it. */
 const PACK_SANS = PACK_FONTS.find((f) => f.generic === 'sans')!.family
 
@@ -265,11 +263,13 @@ test('PR-05 the browser is not downloaded yet: the dialog says so, the administr
   const ws = await api.sample(ALICE, `打印 浏览器 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
   // the mock control panel (api/settings_mock.ts, loaded on its first call): ext-core's browser not downloaded on ood1
-  await page.evaluate(async () => {
-    const mock = '/src/api/settings_mock.ts'
+  const built = process.env.AIWS_E2E_WEB
+  const asset = built && readdirSync(resolve(built, 'assets')).find(file => /^settings_mock-.*\.js$/.test(file))
+  if (built && !asset) throw new Error('Build the Desktop fixture with VITE_CP_USE_MOCK=true')
+  await page.evaluate(async mock => {
     await import(/* @vite-ignore */ mock)
     ;(window as unknown as { __extToolsMock: { setOnline(node: string, item: string, state: string): void } }).__extToolsMock.setOnline('ood1', 'chromium', 'missing')
-  })
+  }, asset ? '/assets/' + asset : '/src/api/settings_mock.ts')
   let downloads = 0
   page.on('download', () => { downloads += 1 })
   await openPrint(page)
@@ -407,34 +407,6 @@ test('two views of one source print their own titles, columns, row heights, head
   await expect(allOnScreen).toHaveAttribute('data-layout', 'cards')
   await expect(openOnScreen).toHaveAttribute('data-layout', 'grid')
 })
-
-async function renderPackage(page: Page, api: Api, workspaceId: string, surfaceId: string, testInfo: TestInfo) {
-  const pkg = await api.rpc(ALICE, 'print.package', { workspace_id: workspaceId, surface_id: surfaceId,
-    paper: { name: 'A4', width_mm: 210, height_mm: 297 }, locale: 'zh-CN', date: '2026年10月8日' })
-  expect(pkg.ok, JSON.stringify(pkg)).toBe(true)
-  // The standalone NFS serves the workspace owner's exports bucket, including the immutable print package.
-  const bucket = 'user/aiworkspace/alice/exports'
-  const listed = await fetch(`${api.nfs}/kapi/nfs-server`, { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ method: 'bucket.list_objects', params: { bucket_id: bucket, prefix: `${workspaceId}/print/` }, sys: [1, ''] }) })
-  const listing = await listed.json()
-  expect(listing.result?.items, JSON.stringify(listing)).toHaveLength(1)
-  const item = listing.result.items[0]
-  expect(item.obj_id).toBe(pkg.obj_id)
-  const zip = await fetch(`${api.nfs}/bucket/v1/${bucket}/${item.key}`)
-  expect(zip.ok).toBe(true)
-  const archive = testInfo.outputPath('package.zip')
-  writeFileSync(archive, Buffer.from(await zip.arrayBuffer()))
-  const folder = testInfo.outputPath('print')
-  execFileSync('unzip', ['-q', archive, '-d', folder])
-  const printed = await page.context().newPage()
-  const external: string[] = []
-  await printed.route('https://**/*', route => { external.push(route.request().url()); return route.abort() })
-  await printed.emulateMedia({ media: 'print' })
-  await printed.goto(pathToFileURL(resolve(folder, 'index.html')).href)
-  await printed.waitForFunction(READY)
-  expect(external).toEqual([])
-  return printed
-}
 
 const exampleHeading = 'Travel 京都'
 const exampleBody = 'Notes 東京'

@@ -40,6 +40,11 @@ fn live_field_defs(fields_json: &str) -> Result<Vec<FieldDef>, JsError> {
 }
 
 #[wasm_bindgen]
+pub fn validate_surface_params(config_json: &str, patch_json: &str) -> Result<(), JsError> {
+    aiworkspace_core::params::validate_exposed(&parse(config_json)?, &parse(patch_json)?).map_err(fail)
+}
+
+#[wasm_bindgen]
 pub fn missing_record_fields(fields_json: &str, schema_id: Option<String>, draft_json: &str) -> Result<String, JsError> {
     let fields = live_field_defs(fields_json)?;
     let draft = parse(draft_json)?;

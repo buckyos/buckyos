@@ -57,7 +57,7 @@ fn workspace_settings_are_content_written_by_managers_and_carried_by_a_clone() {
 }
 
 #[test]
-fn a_surface_toolbar_needs_structure_on_the_surface() {
+fn shared_surface_configuration_needs_structure_for_any_package() {
     let env = env();
     let id = env.svc.create_workspace(&alice(), "画布", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
     let handle = env.svc.workspace(&id).unwrap();
@@ -66,18 +66,62 @@ fn a_surface_toolbar_needs_structure_on_the_surface() {
         { "op": "entity.create", "entity_id": "free-content", "type_id": "buckyos.container", "parent_id": "canvas-content", "order_key": "a", "payload": { "kind": "folder", "system": "surface_content", "surface_id": "free", "title": "Free" } },
         { "op": "entity.create", "entity_id": "free", "type_id": "buckyos.container", "parent_id": "surfaces", "order_key": "a", "payload": { "kind": "surface", "layout": { "mode": "free" }, "title": "Free", "content_folder_id": "free-content", "config": { "background": "#ffffff" } } },
     ]));
+    ok(&mut ws, &alice(), json!([
+        {"op":"entity.create","entity_id":"def","type_id":"buckyos.block-def","parent_id":"data","order_key":"b",
+            "payload":{"def_id":"card","kind":"declarative","title":"Card","declarative":{"items":[]}}},
+        {"op":"entity.create","entity_id":"widget","type_id":"buckyos.cell","parent_id":"free","order_key":"a","placement":{"x":0,"y":0,"w":100,"h":80},
+            "payload":{"view":{"type":"card"},"def_ref":{"entity_id":"def"}}}
+    ]));
     ws.grant(&alice(), "bob", None, &caps(&["read", "update"])).unwrap();
+    let revisions = ws.read(&bob(), "widget", None).unwrap()["content"]["key_revs"].clone();
+    for (key, value) in [
+        ("on", json!({"selected":{"kind":"notify","text":"test"}})),
+        ("bindings", json!({"data":{"entity_id":"free"}})),
+        ("def_ref", Value::Null),
+    ] {
+        let r = commit(&mut ws, &bob(), json!([{"op":"entity.set_keys","entity_id":"widget","keys":[{"key":key,"value":value,"expect":{"rev":revisions[key].as_u64().unwrap_or(0)}}]}]));
+        assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
+    }
     let set = |ws: &mut aiworkspace_store::Workspace, who: &Caller, props: Value| commit(ws, who, json!([{ "op": "entity.set_props", "entity_id": "free", "key": "config", "props": props }]));
     // page settings stay an `update` write; the toolbar is `structure`
     let r = set(&mut ws, &bob(), json!({ "background": "#eeeeee" }));
     assert_eq!(r["status"], "accepted", "{r}");
     let r = set(&mut ws, &bob(), json!({ "toolbar": { "zones": { "tools": { "hidden": true } } } }));
     assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
-    for props in [json!({"reading": {"regions": []}}), json!({"theme": {"variant": "plain"}})] {
+    for props in [
+        json!({"reading":{"regions":[]}}), json!({"theme":{"variant":"plain"}}), json!({"trip_day":1}),
+        json!({"trip":{"summary":{"entity_id":"free"}}}), json!({"extension":{"events":[]}}),
+        json!({"background":"#cccccc","reservations":{"seats":4}}),
+    ] {
         let r = set(&mut ws, &bob(), props);
         assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
     }
+    let shared = json!({"background":"#eeeeee","reservations":{"seats":4}});
+    ok(&mut ws, &alice(), json!([{"op":"entity.set_props","entity_id":"free","key":"config","props":shared}]));
+    let rev = ws.read(&bob(), "free", None).unwrap()["content"]["key_revs"]["config"].clone();
+    for (op, keys) in [
+        ("entity.set_keys", json!([{"key":"config","value":{"background":"#ff0000"},"expect":{"rev":rev}}])),
+        ("entity.unset_keys", json!([{"key":"config","expect":{"rev":rev}}])),
+    ] {
+        let r = commit(&mut ws, &bob(), json!([{"op":op,"entity_id":"free","keys":keys}]));
+        assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
+    }
+    let r = set(&mut ws, &bob(), json!({"reservations":null}));
+    assert_eq!(code(&r), "PERMISSION_DENIED", "{r}");
+    let export = ws.export(&alice(), "share", true, None).unwrap();
+    let imported = common::env();
+    let pkg = fetched(&ws.objects, &export);
+    let restored = imported.svc.import(&alice(), &pkg, "new", false).unwrap();
+    let restored = imported.svc.workspace(restored["workspace_id"].as_str().unwrap()).unwrap();
+    assert_eq!(restored.lock().unwrap().read(&alice(), "free", None).unwrap()["content"]["payload"]["config"], shared);
+    drop(ws);
+    let copy = env.svc.clone_workspace(&alice(), &id).unwrap();
+    let copy = env.svc.workspace(copy["workspace_id"].as_str().unwrap()).unwrap();
+    assert_eq!(copy.lock().unwrap().read(&alice(), "free", None).unwrap()["content"]["payload"]["config"], shared);
+    let mut ws = handle.lock().unwrap();
     ws.grant(&alice(), "bob", Some("free"), &caps(&["read", "update", "structure"])).unwrap();
+    let r = set(&mut ws, &bob(), json!({"reservations":null}));
+    assert_eq!(r["status"], "accepted", "{r}");
     let r = set(&mut ws, &bob(), json!({ "toolbar": { "zones": { "tools": { "hidden": true } } } }));
     assert_eq!(r["status"], "accepted", "{r}");
     let read = ws.read(&alice(), "free", None).unwrap();

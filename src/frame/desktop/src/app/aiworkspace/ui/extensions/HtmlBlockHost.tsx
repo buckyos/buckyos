@@ -19,6 +19,10 @@ import { cellOp } from '../blocks/ops'
 import { makeBridge } from './bridge'
 import { EventNote } from './EventNote'
 import { raiseEvent } from './events'
+import { useShell } from '../shell/shellContext'
+import { canChatWithAgent } from '../jarvis/open'
+import { ReadingContext } from '../canvas/reading'
+import { useFullscreen } from '../canvas/fullscreen'
 import { HtmlRuntime } from './htmlRuntime'
 import { onForwardedAction } from './actions'
 import { PrintFragmentContext } from '../../print/renderer/context'
@@ -141,7 +145,8 @@ function HtmlPrint(context: RenderContext) {
 }
 
 function HtmlStaticOrPrint(context: RenderContext) {
-  return context.mode === 'print' ? <HtmlPrint {...context} /> : <HtmlStatic {...context} />
+  const allowed = context.documentDefinition?.html?.api_version !== 8 || context.documentDefinition.trusted
+  return context.mode === 'print' && allowed ? <HtmlPrint {...context} /> : <HtmlStatic {...context} />
 }
 
 /** View mode: running while the canvas runs, as long as a slot of the `html` budget is free — not tied to what is
@@ -149,13 +154,18 @@ function HtmlStaticOrPrint(context: RenderContext) {
  * untrusted definition shows its snapshot, and starts on a click like in design mode. */
 function HtmlView(context: RenderContext) {
   const trusted = Boolean(context.documentDefinition?.trusted)
-  const live = context.interactive && context.mode === 'view' && trusted
+  const live = context.interactive && (context.mode === 'view' || context.mode === 'edit' && context.documentDefinition?.html?.api_version === 8) && trusted
   const slot = useBudgetSlot(live ? 'html' : null)
   return live && slot ? <HtmlActive {...context} live /> : <HtmlStatic {...context} />
 }
 
 /** Mounted after activation (or by itself in view mode, `live`: nothing to stop or go back to): the real runtime. */
-function HtmlActive(context: RenderContext & { live?: boolean }) {
+function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) {
+  const { phone, identity } = useShell()
+  const reading = useContext(ReadingContext)
+  const fullscreen = useFullscreen(useStore(), context.cell.parent_id ?? '')
+  const [height, expand] = useState(0)
+  const bindingKey = JSON.stringify([context.payload.bindings, context.payload.on, context.action, context.payload.config, context.cell.capabilities])
   const store = useStore()
   const { t } = useAiwsText()
   const hostRef = useRef<HTMLDivElement>(null)
@@ -165,6 +175,10 @@ function HtmlActive(context: RenderContext & { live?: boolean }) {
   const source = context.documentDefinition
   const html = source?.kind === 'html' ? source.html : undefined
   const htmlKey = html ? JSON.stringify(html) : ''
+  const isolated = html?.api_version === 8
+  useEffect(() => {
+    if (isolated) return store.session.subscribeAcl(() => setAttempt(n => n + 1))
+  }, [store, isolated])
   const cellId = context.cell.entity_id
   const mode = context.mode
   const interactive = context.interactive
@@ -177,8 +191,9 @@ function HtmlActive(context: RenderContext & { live?: boolean }) {
     const cell = store.outline.get(cellId)
     if (!cell) return
     // `emit` of this runtime only: a rebuild remounts with the new `html`, the old runtime's late events are dropped
-    const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
-    const runtime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit }))
+    const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
+    const runtime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand,
+      extra: { phone, reading, fullscreen, action: context.action ?? null, agent: canChatWithAgent(identity) } }))
     runtimeRef.current = runtime
     let cancelled = false
     runtime.onCrash = (message) => { if (!cancelled) { runtime.dispose(); setFailure(message) } }
@@ -193,7 +208,7 @@ function HtmlActive(context: RenderContext & { live?: boolean }) {
     }).catch((error: unknown) => { if (!cancelled) setFailure(error instanceof Error ? error.message : String(error)) })
     return () => { cancelled = true; offClock(); offForward(); runtime.dispose(); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, htmlKey, cellId, mode, interactive, attempt])
+  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen])
   // the instance's properties as they change reach the running extension (H1)
   const configKey = JSON.stringify(context.payload.config ?? {})
   useEffect(() => { runtimeRef.current?.pushConfig(JSON.parse(configKey) as Json) }, [configKey])
@@ -209,12 +224,18 @@ function HtmlActive(context: RenderContext & { live?: boolean }) {
     )
   }
   return (
-    <div className="aiws-html-active" data-testid={`aiws-html-active-${context.cell.entity_id}`}>
+    <div className="aiws-html-active" data-api={html.api_version} data-expanded={height > 0 || undefined}
+      style={height ? { height: Math.min(height, window.innerHeight * .8) } : undefined} data-testid={`aiws-html-active-${context.cell.entity_id}`}>
       <div ref={hostRef} className="aiws-html-host" />
       <EventNote cellId={cellId} />
       {!context.live && <div className="aiws-html-bar"><span className="aiws-muted">{t('aiworkspace.extension.html.mounted', { name: source?.title ?? context.payload.def_ref?.entity_id ?? '' })}</span><button type="button" className="aiws-link" onClick={deactivate}>{t('aiworkspace.extension.html.stop')}</button></div>}
     </div>
   )
+}
+
+export function ContextHtml({ context, action }: { context: RenderContext; action: Json }) {
+  return context.interactive && context.documentDefinition?.trusted && context.documentDefinition.html?.api_version === 8
+    ? <HtmlActive {...context} action={action} live/> : null
 }
 
 export const htmlBlock: BlockDefinition = {

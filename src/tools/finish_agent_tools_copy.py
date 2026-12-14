@@ -125,11 +125,26 @@ def _bundle(source: Path) -> dict[str, bytes]:
     manifest_bytes = (source / "aiws-manifest.json").read_bytes()
     manifest = json.loads(manifest_bytes)
     files = {"aiws-manifest.json": manifest_bytes}
-    items = [(c["dir"], c["digest"]) for c in manifest.get("controls", [])]
-    items += [(f"templates/{t['id']}/", t["digest"]) for t in manifest.get("workspace_templates", [])]
+    controls = manifest.get("controls", [])
+    templates = manifest.get("workspace_templates", [])
+    identities = {c["ident"] for c in controls}
+    if len(identities) != len(controls):
+        raise ValueError("duplicate control identity")
+    for c in controls:
+        if not re.fullmatch(r"controls/[^/\\]+/", c["dir"]) or ".." in Path(c["dir"]).parts:
+            raise ValueError(f"invalid control directory {c['dir']}")
+        if not set(c.get("deps", [])).issubset(identities):
+            raise ValueError(f"missing dependencies for {c['ident']}")
+    for t in templates:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", t["id"]):
+            raise ValueError(f"invalid template id {t['id']}")
+        if not set(t.get("requires", {}).get("controls", [])).issubset(identities):
+            raise ValueError(f"missing controls for {t['id']}")
+    items = [(c["dir"], c["digest"]) for c in controls]
+    items += [(f"templates/{t['id']}/", t["digest"]) for t in templates]
     for folder, digest in items:
         held = {f.relative_to(source / folder).as_posix(): f.read_bytes() for f in sorted((source / folder).rglob("*")) if f.is_file()}
-        if _content_digest(held) != digest:
+        if not held or _content_digest(held) != digest:
             raise ValueError(f"{source.name}/{folder}: the files do not match the manifest digest (run its make.ts again)")
         files.update({folder + name: data for name, data in held.items()})
     return files
@@ -169,14 +184,28 @@ def pack_aiws(app: dict, files: dict[str, bytes], timestamp: int) -> tuple[str, 
 def pack_aiws_packages(directory: Path) -> int:
     root = directory / AIWS_PACKAGES
     timestamp = int(os.environ.get("SOURCE_DATE_EPOCH") or time.time())
-    for source in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
+    if not root.is_dir():
+        return 0
+    products = {}
+    sources = sorted(p for p in root.iterdir() if p.is_dir())
+    for source in sources:
         try:
             app = json.loads((source / "app.json").read_text(encoding="utf-8"))
             _, pikg = pack_aiws(app, _bundle(source), timestamp)
         except (OSError, ValueError, KeyError) as error:
             print(f"{AIWS_PACKAGES}/{source.name} cannot be packed: {error}")
             return 2
-        (root / f"{app['name']}-{app['version']}.pikg").write_bytes(pikg)
+        name = f"{app['name']}-{app['version']}.pikg"
+        if Path(name).name != name or name in products:
+            print(f"invalid or duplicate package filename: {name}")
+            return 2
+        products[name] = pikg
+    for old in root.glob("*.pikg"):
+        if old.name not in products:
+            old.unlink()
+    for name, data in products.items():
+        (root / name).write_bytes(data)
+    for source in sources:
         shutil.rmtree(source)
     return 0
 

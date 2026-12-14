@@ -7,7 +7,12 @@
  * with the right `expect`s. A batch collects typed writes into one commit and one undo step. */
 
 import { ALL_AUTO } from '@controls/placement'
-import { readOverrides, surfaceOf } from '../controls/schedule/params'
+import { requestCoverDialog } from '../cover/cover'
+import { openJarvis } from '../jarvis/open'
+import { listDirectory } from '../directory/listing'
+import { instantiatePage } from './pages'
+import { readable } from '../canvas/reading'
+import { extensionParams, watchParams, readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
 import { unwrap } from '../../api/client'
 import { randomId } from '../../api/ids'
@@ -26,6 +31,8 @@ import type { ShownBox } from '../media/rendition'
 import type { HostBridge } from './htmlRuntime'
 
 export interface BridgeTarget {
+  openEntity?: (id: string) => void
+  expand?: (height: number) => void
   cell: EntityEnvelope
   payload: CellPayload
   keyRevs: Record<string, number>
@@ -344,6 +351,13 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
 
 export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapshot?: (objectId: string, mediaType: string) => void): HostBridge {
   const bindings = bindingsOf(target.payload)
+  const action = target.extra?.action as { source: string; note?: string } | undefined
+  const permitted = new Set(Object.values(bindings).map(b => b.entity_id))
+  const limit = () => { throw new Error(aiwsT('aiworkspace.blocks.data.unreadable')) }
+  const active = () => {
+    if (action && (!permitted.has(action.source) || !readable(store.outline.get(action.source)) ||
+      !readable(store.outline.get(target.cell.entity_id)) || (action.note && !readable(store.outline.get(action.note))))) limit()
+  }
   const interactive = target.interactive === true
   const writer = typedWriter(store, target.cell, bindings)
   const { binding, tableOf, allRows } = writer
@@ -352,6 +366,14 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
   const submit = async (operations: Operation[], label: string): Promise<Json> => {
     requireWrites()
     if (!Array.isArray(operations) || operations.length === 0) throw new Error(aiwsT('aiworkspace.extension.emptyOperations'))
+    active()
+    if (action) {
+      for (const op of operations) {
+        if (!['table.set_values', 'table.insert_records', 'table.delete_records'].includes(op.op) ||
+          typeof op.source_id !== 'string' || !permitted.has(op.source_id)) limit()
+        requireWrites(String(op.source_id))
+      }
+    }
     const outcome = await store.submit({ editId: `ext:${target.cell.entity_id}:${Date.now()}`, label: label || aiwsT('aiworkspace.extension.editLabel', { name: target.payload.view.type }), operations })
     return outcome as unknown as Json
   }
@@ -367,14 +389,44 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     return submit(operations, label)
   }
   return {
+    expand: target.expand,
+    params: (action, arg) => {
+      if (action !== 'get' && !interactive) throw new Error('Inactive control')
+      return extensionParams(store, target.cell.entity_id, action, arg)
+    },
+    watchParams: notify => watchParams(store, target.cell.entity_id, notify),
+    page: async (spec, open) => {
+      active()
+      if (!interactive || !readable(store.outline.get(target.cell.entity_id))) throw new Error('Inactive control')
+      return instantiatePage(store, target, spec, open)
+    },
+    command: async (name, value) => {
+      active()
+      if (!interactive || !readable(store.outline.get(target.cell.entity_id))) throw new Error('Inactive control')
+      if (name === 'confirm') return window.confirm(String(value))
+      if (name === 'cover' && store.outline.get('root')?.capabilities.includes('manage')) {
+        requestCoverDialog()
+        return null
+      }
+      if (name === 'copy') {
+        const data = value as { text: string; agent?: boolean }
+        await navigator.clipboard.writeText(data.text)
+        if (data.agent && target.extra?.agent) openJarvis()
+        return null
+      }
+      throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type: name }))
+    },
     context: () => ({
+      surface_id: surfaceOf(store, target.cell.entity_id) ?? null,
+      manage: !!store.outline.get('root')?.capabilities.includes('manage'),
+      create: !!store.outline.get('surfaces')?.capabilities.includes('structure'),
       cell_id: target.cell.entity_id,
       title: target.payload.title ?? null,
       config: (target.payload.config ?? {}) as Json,
       source: target.source ? { entity_id: target.source.entity_id, type_id: target.source.type_id, name: target.source.name, title: target.source.title ?? null } : null,
       bindings: Object.fromEntries(Object.entries(bindings).map(([name, b]) => {
         const e = store.outline.get(b.entity_id)
-        return [name, { entity_id: b.entity_id, type_id: e?.type_id ?? null, title: e?.title ?? e?.name ?? null, selector: (b.selector ?? null) as Json }]
+        return [name, { entity_id: b.entity_id, type_id: e?.type_id ?? null, title: e?.title ?? e?.name ?? null, capabilities: e?.capabilities ?? [], selector: (b.selector ?? null) as Json }]
       })),
       mode: target.mode,
       interactive,
@@ -383,6 +435,8 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       ...(target.extra ?? {}),
     }),
     read: async (entityId, selector) => {
+      active()
+      if (action && !permitted.has(entityId) && entityId !== action.note) limit()
       if (selector && typeof selector === 'object' && !Array.isArray(selector) && selector.kind === 'dir_query') {
         return unwrap(await store.session.call<Result<{ items: Json[] }>>('dir.query', {
           ...selector, workspace_id: store.session.workspaceId, entity_ids: [entityId],
@@ -392,16 +446,19 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       return result as unknown as Json
     },
     query: async (params) => {
+      if (action) limit()
       const p = (params ?? {}) as { sql?: unknown; params?: Json[] | null }
       if (typeof p.sql !== 'string') throw new Error('aiws.query(sql, params?) takes one SQL SELECT (host API 6)')
       return (await store.session.sql({ sql: p.sql, ...(p.params ? { params: p.params } : {}) })) as unknown as Json
     },
     submit: (operations, label) => submit(operations, label),
     upload: async (bytes, fileName, mediaType) => {
+      if (action) limit()
       const blob = new Blob([bytes as BlobPart], mediaType ? { type: mediaType } : undefined)
       return store.session.uploadAsset(blob, fileName)
     },
     snapshot: async (dataUrl) => {
+      if (action) limit()
       requireWrites()
       // the static snapshot is an asset: what the Block shows before it is activated (§10.4 lifecycle)
       const match = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(dataUrl)
@@ -440,9 +497,22 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
 
     // ---- v2 reads
     input: async (name, what, args) => {
+      active()
       const b = binding(name)
       const a = (args ?? {}) as { fields?: string[]; filter?: Record<string, Json> | null; sort?: string | string[]; limit?: number }
       switch (what) {
+        case 'records':
+          if (!readable(store.outline.get(b.entity_id))) throw new Error(aiwsT('aiworkspace.blocks.data.unreadable'))
+          return await allRows(b) as unknown as Json
+        case 'listing': {
+          const options = (args ?? {}) as Record<string, Json>
+          const query: Record<string, Json> = {}
+          for (const k of ['places', 'items', 'footprints']) {
+            if (typeof options[k] === 'string') query[k] = binding(options[k]).entity_id
+          }
+          for (const k of ['item_fields', 'place_fields', 'footprint_fields', 'timezone']) if (options[k]) query[k] = options[k]
+          return await listDirectory(store, b.entity_id, query) as unknown as Json
+        }
         case 'fields': {
           const { meta } = await tableOf(name)
           return meta.fields.map((f) => ({ name: f.name, type: f.type, id: f.field_id, options: f.options?.map((o) => o.label) ?? null }))
@@ -501,8 +571,9 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     },
     // the one path syntax and the name / title matching of `doc.find` (核心 API 调整 R5): what a path printed anywhere names
     outline: async (what, args) => {
+      if (action) limit()
       const a = (args ?? {}) as { target?: string | null; depth?: number; text?: string }
-      const brief = (e: EntityEnvelope) => ({ entity_id: e.entity_id, type_id: e.type_id, name: e.name, title: e.title ?? null, path: pathOf(store.outline, e.entity_id), parent_id: e.parent_id ?? null })
+      const brief = (e: EntityEnvelope) => ({ entity_id: e.entity_id, type_id: e.type_id, target_id: e.target_id ?? null, source_id: e.source_id ?? null, view_type: e.view_type ?? null, kind: e.kind ?? null, name: e.name, title: e.title ?? null, path: pathOf(store.outline, e.entity_id), parent_id: e.parent_id ?? null })
       if (what === 'find') {
         const t = String(a.text ?? '').toLowerCase()
         const all = store.outline.all().filter((e) => !e.deleted && e.entity_id !== 'root')
@@ -577,7 +648,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       return url ?? URL.createObjectURL(await store.session.fetchAsset(objectId))
     },
     watch: (name, notify) => {
-      const b = bindings[name]
+      const b = name === '$root' ? { entity_id: 'root' } : bindings[name]
       if (!b) return null
       const view = b.selector?.kind === 'table_view' ? b.selector.cell_id : undefined
       const surface = view || b.selector?.kind === 'table_query' ? surfaceOf(store, view || target.cell.entity_id) : undefined
@@ -589,7 +660,8 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         if (now !== last) { last = now; notify() }
       })
       const choice = surface ? store.userState.subscribeKey('surface:' + surface + '/params', notify) : undefined
-      return () => { changed(); choice?.() }
+      const acl = store.session.subscribeAcl(notify)
+      return () => { changed(); choice?.(); acl() }
     },
   }
 }

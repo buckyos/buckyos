@@ -44,7 +44,7 @@ test('a quick form captures the page parameter and insert defaults, permits manu
   await context.grantPermissions([])
   await openWorkspacePage(page, token, ws, 'page')
   await page.getByTestId('aiws-param-session').selectOption('Afternoon')
-  await page.getByTestId('trip-quick').click()
+  await page.getByTestId('aiws-quick').click()
   await page.getByRole('button', { name: 'Observation', exact: true }).click()
   const dialog = page.getByTestId('quick-form')
   await expect(dialog.getByTestId('aiws-record-field-session').locator('input')).toHaveValue('Afternoon')
@@ -66,11 +66,11 @@ test('a quick form captures the page parameter and insert defaults, permits manu
     { subject: 'bob', resource: '/', allow: ['read'] }, { subject: 'bob', resource: 'entries', allow: ['append'] },
   ] })
   await openWorkspacePage(page, 'tok-bob', ws, 'page')
-  await page.getByTestId('trip-quick').click()
-  await expect(page.getByTestId('trip-quick-form')).toHaveCount(1)
-  await expect(page.getByTestId('trip-quick-form')).toHaveText('Observation')
+  await page.getByTestId('aiws-quick').click()
+  await expect(page.getByTestId('aiws-quick-form')).toHaveCount(1)
+  await expect(page.getByTestId('aiws-quick-form')).toHaveText('Observation')
   await api.rpc(token, 'acl.set', { workspace_id: ws, changes: [{ subject: 'bob', resource: 'entries', deny: ['append'] }] })
-  await expect(page.getByTestId('trip-quick')).toBeHidden()
+  await expect(page.getByTestId('aiws-quick')).toBeHidden()
 })
 
 test('multiple verified files lead to one explicit confirmation and location sorts the choices by distance', async ({ page, api, context }) => {
@@ -79,7 +79,7 @@ test('multiple verified files lead to one explicit confirmation and location sor
   await context.setGeolocation({ latitude: 34.001, longitude: 131 })
   await page.setViewportSize({ width: 390, height: 844 })
   await openWorkspacePage(page, token, ws, 'page')
-  await page.getByTestId('trip-quick').click()
+  await page.getByTestId('aiws-quick').click()
   await page.getByRole('button', { name: 'Evidence', exact: true }).click()
   const dialog = page.getByTestId('quick-form')
   await dialog.getByTestId('quick-form-upload').setInputFiles([photo('first.png'), photo('second.png')])

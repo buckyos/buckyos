@@ -1,0 +1,13 @@
+.aiws-schedule-stop { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.aiws-schedule-stop button { flex: 1; display: grid; gap: 4px; text-align: start; padding: 10px; background: var(--cp-surface-2); color: inherit; border: none; border-radius: 10px; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.aiws-schedule-stop button:hover { color: var(--cp-accent); }
+.aiws-linked-photos { display: flex; gap: 4px; }
+.aiws-linked-photos button, .aiws-map-sticker button { font: inherit; border: none; color: inherit; padding: 0; background: none; cursor: pointer; display: flex; align-items: center; }
+.aiws-linked-photos .aiws-dir-thumb { width: 72px; height: 60px; }
+.aiws-map-sticker { position: absolute; display: flex; max-width: 142px; gap: 2px; padding: 4px; background: var(--cp-surface-opaque, var(--cp-surface)); border-radius: 8px; box-shadow: 0 2px 7px rgb(0 0 0 / 24%); color: var(--cp-text); }
+.aiws-map-sticker > div { min-width: 0; }
+.aiws-map-sticker .aiws-sticker-note { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 12px; max-width: 100%; padding: 2px; }
+.aiws-map-sticker button.aiws-sticker-grip { cursor: grab; touch-action: none; padding: 2px; min-height: 30px; color: var(--cp-muted); }
+.aiws-map-sticker .aiws-dir-thumb { width: 50px; height: 44px; }
+.aiws-map-sticker .aiws-sticker-count { min-height: 30px; gap: 3px; font-size: 12px; }
+.aiws-map.is-phone .aiws-sticker-grip { min-width: 30px; justify-content: center; }

@@ -12,7 +12,7 @@ import { RecordNotes } from '../notes/Targets'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import type { CellPayload, FieldDef, QueryRow } from '../../api/types'
+import type { CellPayload, FieldDef, Json, QueryRow } from '../../api/types'
 import { useAiwsText } from '../../useAiwsText'
 import { asFormula, formulaResult } from '../formula'
 import type { PagerSnapshot, TablePager } from '../tablePager'
@@ -37,6 +37,7 @@ const PADDING = 22
 export interface TableCardsProps {
   highlight?: string
   card?: CardFields<FieldDef> | null
+  itemFields?: Json
   bindings?: CellPayload['bindings']
   reading?: boolean
   singleDay?: boolean
@@ -197,7 +198,7 @@ function MappedCards(props: TableCardsProps & { card: CardFields<FieldDef> }) {
     }) ? { ...configured, mode: 'timeline' as const } : configured
   }, [configured, rows.rows])
   const { t } = useAiwsText()
-  const photos = useCardPhotos(props.sourceId, props.bindings, rows.rows)
+  const photos = useCardPhotos(props.sourceId, props.bindings, rows.rows, props.itemFields)
   const [layout, setLayout] = useState<{ columns: 1 | 2; margin: number }>({ columns: 1, margin: 0 })
   useEffect(() => {
     const el = scrollRef.current

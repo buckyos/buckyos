@@ -18,11 +18,13 @@ import { requestIntent } from '../blocks/editorToolbar'
 import { cellOp, createOp } from '../blocks/ops'
 import { blockRegistry, type BlockDefinition, type ConfigField, type RenderContext } from '../blocks/registry'
 import { freeTableName } from '../controls/data/source'
+import { PrintDirectory } from '../../print/renderer/PrintDirectory'
 import { DirectoryEditor } from './DirectoryEditor'
 
 function DirectoryStatic(context: RenderContext) {
   if (!context.source) return null
-  return <div className="aiws-block-static aiws-block-directory"><DirectoryEditor entityId={context.source.entity_id} size="embedded" variant="static" cellId={context.cell.entity_id} payload={context.payload} printing={context.mode === 'print'} /></div>
+  if (context.mode === 'print') return <PrintDirectory id={context.source.entity_id} payload={context.payload} />
+  return <div className="aiws-block-static aiws-block-directory"><DirectoryEditor entityId={context.source.entity_id} size="embedded" variant="static" cellId={context.cell.entity_id} payload={context.payload} /></div>
 }
 
 function DirectoryView(context: RenderContext) {
@@ -96,8 +98,9 @@ function BoundWall(context: RenderContext) {
     </select>}
   </div>
   const payload: CellPayload = { ...data, config: { ...data.config, picks: [], ...context.payload.config, wall:true } }
+  if (context.mode === 'print') return <PrintDirectory id={dir} payload={payload} />
   return <div className="aiws-block-static aiws-block-directory"><DirectoryEditor entityId={dir} size="embedded" cellId={context.cell.entity_id} payload={payload}
-    variant={context.mode === 'edit' ? 'edit' : 'browse'} printing={context.mode === 'print'} standalone={id} /></div>
+    variant={context.mode === 'edit' ? 'edit' : 'browse'} standalone={id} /></div>
 }
 
 const wallDefinition: BlockDefinition = {

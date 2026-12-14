@@ -7,7 +7,7 @@
  * a projection's role, `media`, a slot's `visible`); the board's columns, the time grid and pop-overs stay the host's. */
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
-import { STOP_FIELDS_SCHEMA } from './stops.ts'
+import { ITEM_FIELDS_SCHEMA, STOP_FIELDS_SCHEMA } from './stops.ts'
 import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 import { PARAMS_CONTROL } from './params.ts'
 
@@ -180,7 +180,7 @@ export function mapContract(): Record<string, unknown> {
         show_unreferenced: { type: 'boolean', default: false, title: 'Include places with no visits on the unfiltered map' },
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
-        stop_fields: STOP_FIELDS_SCHEMA,
+        stop_fields: STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
         tile_url: { type: 'string', maxLength: 512, default: OSM_TILE_URL, title: 'Raster tile address (https, {z} {x} {y})' },
         tile_attribution: { type: 'string', maxLength: 256, title: `The tiles' credit, shown before "${OSM_ATTRIBUTION}"` },

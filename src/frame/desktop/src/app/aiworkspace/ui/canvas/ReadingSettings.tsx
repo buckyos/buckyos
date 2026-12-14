@@ -1,13 +1,13 @@
 import { useCallback, useState } from 'react'
 import { isDataControl } from '@controls/contract'
-import type { CellPayload, EntityEnvelope, Json, KeyedContent, Operation, TableSourceContent, TemplateThemeResult } from '../../api/types'
+import { unwrap } from '../../api/client'
+import type { EntityEnvelope, Json, KeyedContent, Operation, Result, TemplateThemeResult } from '../../api/types'
 import { useLoad, useReadOnlyReason, useStore, useWorkspaceUi } from '../../state/hooks'
 import { setConfigOp } from '../../state/settings'
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
 import { usePicture } from '../notes/usePicture'
 import { useOverlayMounted } from '../shell/popover'
-import { tripOf } from '../trip/pages'
 import { readable, readingKey } from './reading'
 import { artId, mergeTheme, useThemeStyle, validFont, type Theme } from './theme'
 
@@ -21,33 +21,9 @@ async function loadBase(store: WorkspaceStore, id: string): Promise<Base> {
   return { id, config: content.payload.config ?? {}, revs: content.key_revs }
 }
 
-async function legacyOverview(store: WorkspaceStore, base: Base) {
-  const trip = tripOf(base.config.trip)
-  if (base.config.reading || !trip || trip.overview.entity_id !== base.id) return
-  const blocks = store.outline.childrenOf(base.id).filter(e => readable(e))
-  const bar = blocks.find(e => e.placement?.viewport?.role === 'toolbar' && e.view_type === 'richtext')
-  if (!bar || !blocks.some(e => e.entity_id === trip.table.entity_id && e.source_id === trip.stops.entity_id)
-    || !blocks.some(e => e.entity_id === trip.map.entity_id && e.kind === 'map')) return
-  const { content } = await store.session.read<KeyedContent<CellPayload>>(trip.table.entity_id)
-  const plan = await store.session.read<TableSourceContent>(trip.stops.entity_id)
-  const fields = plan.content.fields.filter(f => !content.payload.fields || content.payload.fields.some(c => c.field_id === f.field_id))
-  if (!fields.some(f => f.field_id === 'title' && f.type === 'text')) return
-  const roles = { time: 'time', period: 'period', date: 'date', place: 'place', location: 'location_text', summary: 'note' }
-  const card = { title: 'title', action: 'open', ...Object.fromEntries(Object.entries(roles).filter(([, id]) => fields.some(f => f.field_id === id))) }
-  const regions = [{ items: [{ entity_id: bar.entity_id }] }, { layout: 'split', items: [trip.table, trip.map] }]
-  const nav = [{ ...trip.overview, icon: 'itinerary' }, { ...trip.overview, icon: 'route', target: trip.map }]
-  for (const [ref, icon] of [[trip.orders, 'bookings'], [trip.notes, 'notes'], [trip.album, 'photos']] as const) {
-    const target = store.outline.get(ref.entity_id)
-    const surface = target?.kind === 'surface' ? target : store.outline.get(target?.parent_id ?? '')
-    if (readable(surface) && surface.kind === 'surface') nav.push({ entity_id: surface.entity_id, icon })
-  }
-  const routes = plan.content.fields.filter(f => f.type === 'text' || f.type === 'select')
-  const scheduled = (base.config.params as { schedule?: { fields?: { route?: string } } })?.schedule
-  const route = scheduled?.fields?.route || 'route'
-  return { trip, content, card, fields, routes, route: routes.find(f => f.field_id === route)?.field_id ?? '', reading: { regions, nav, header: { summary: trip.summary, roster: trip.roster } } }
+type Migration = {
+  changes: string[]; warnings: string[]; digest: string; epoch: string; head_seq: number; commit_id?: string
 }
-
-type Legacy = Awaited<ReturnType<typeof legacyOverview>>
 
 export function ReadingSettings({ surface, onClose }: { surface: EntityEnvelope; onClose: () => void }) {
   const { t } = useAiwsText()
@@ -58,39 +34,68 @@ export function ReadingSettings({ surface, onClose }: { surface: EntityEnvelope;
   const fetchDraft = useCallback(async () => {
     const page = await loadBase(store, id)
     const root = store.session.info().capabilities.includes('manage') ? await loadBase(store, 'root') : undefined
-    const legacy = await legacyOverview(store, page).catch(() => undefined)
-    return { page, root, legacy }
-  }, [id, store])
-  const { data, error } = useLoad(fetchDraft, generation)
+    return { page, root, generation }
+  }, [id, store, generation])
+  const { data, error } = useLoad(fetchDraft)
   return <div className="aiws-modal-backdrop" onKeyDown={e => { if (e.key === 'Escape') onClose() }}>
     <div className="aiws-dialog aiws-reading-settings" role="dialog" aria-modal="true" aria-label={t('aiworkspace.canvas.reading.style')} data-testid="aiws-reading-settings">
       <strong>{t('aiworkspace.canvas.reading.style')}</strong>
-      {data ? <SettingsForm key={data.root?.revs['p:config.theme'] ?? 0} refreshed={() => reload(n => n + 1)} {...data} surface={surface} onClose={onClose}/> : <><span>{error || '…'}</span><button onClick={onClose}>{t('aiworkspace.common.close')}</button></>}
+      {data?.generation === generation ? <SettingsForm key={generation} refreshed={() => reload(n => n + 1)} {...data} surface={surface} onClose={onClose}/> : <><span>{error || '…'}</span><button onClick={onClose}>{t('aiworkspace.common.close')}</button></>}
     </div>
   </div>
 }
 
-function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
+function SettingsForm({ surface, page, root, onClose, refreshed }: {
   refreshed: () => void
-  surface: EntityEnvelope; page: Base; root?: Base; legacy?: Legacy; onClose: () => void
+  surface: EntityEnvelope; page: Base; root?: Base; onClose: () => void
 }) {
   const store = useStore()
   const ui = useWorkspaceUi()
   const { t } = useAiwsText()
   const readOnly = useReadOnlyReason()
-  const [workspace, selectRoot] = useState(!!root && !legacy)
+  const [workspace, selectRoot] = useState(!!root)
   const [draft, edit] = useState<Record<string, Theme>>({})
   const [problem, fail] = useState('')
   const [saving, save] = useState(false)
+  const { data: library, error: libraryError } = useLoad(useCallback(async () => {
+    if (!root || store.session.status().kind !== 'live') return []
+    const packages = await store.session.extListLibrary()
+    return packages.flatMap(pkg => pkg.needs_newer ? [] : (pkg.templates ?? []).filter(template => template.category === 'workspace').map(template => ({
+      id: pkg.pkg_id + '/' + template.id, pkg_id: pkg.pkg_id, template_id: template.id, version: pkg.version,
+      title: template.title, migration: !!template.meta?.migration,
+    })))
+  }, [root, store]))
+  const [template, selectTemplate] = useState('')
+  const selectedTemplate = library?.find(item => item.id === template)
+  const [plan, review] = useState<Migration>()
   const [preview, showPreview] = useState<TemplateThemeResult>()
   const [variant, choose] = useState('plain')
+  const migrate = async (dry: boolean) => {
+    if (!root || !selectedTemplate?.migration || saving || readOnly || (!dry && !plan?.digest)) return
+    fail('')
+    save(true)
+    try {
+      const result = unwrap(await store.session.call<Result<Migration>>('ext.add_from_template', {
+        workspace_id: store.session.workspaceId, pkg_id: selectedTemplate.pkg_id,
+        template_id: selectedTemplate.template_id, parent_id: 'data', migration: true, dry_run: dry,
+        ...(!dry && plan ? { expect_digest: plan.digest, expect_head_seq: plan.head_seq, expect_epoch: plan.epoch } : {}),
+      }))
+      if (dry) review(result)
+      else {
+        if (result.commit_id) store.undo.pushCommit(result.commit_id, t('aiworkspace.ext.upgrade.title', { name: selectedTemplate.title }))
+        store.versions.bump(['e:root', 'e:' + page.id, 'outline', 'any'])
+        await store.outline.reload()
+        onClose()
+      }
+    } catch (e) { fail(String(e)) } finally { save(false) }
+  }
   const importTheme = async (dry: boolean) => {
-    if (!root || saving || readOnly || (!dry && !preview?.digest)) return
+    if (!root || !selectedTemplate || saving || readOnly || (!dry && !preview?.digest)) return
     save(true)
     fail('')
     try {
       const result = await store.session.extTemplateTheme({
-        pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', parent_id: 'data',
+        pkg_id: selectedTemplate.pkg_id, template_id: selectedTemplate.template_id, parent_id: 'data',
         theme_only: true, expect_theme_rev: dry ? root.revs['p:config.theme'] ?? 0 : preview!.theme_rev,
         ...(dry ? { dry_run: true } : { expect_digest: preview!.digest, variant }),
       })
@@ -98,21 +103,16 @@ function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
         showPreview(result)
         choose((result.theme as Theme).variant ?? 'plain')
       } else {
+        if (result.commit_id) store.undo.pushCommit(result.commit_id, t('aiworkspace.canvas.reading.import'))
         store.versions.bump(['e:root', 'outline', 'any'])
         await store.outline.reload()
         refreshed()
       }
     } catch (e) { fail(String(e)) } finally { save(false) }
   }
-  const [group, setGroup] = useState('')
-  const [common, setCommon] = useState('')
-  const groupField = legacy?.fields.find(f => f.field_id === group)
-  const choices = groupField?.type === 'select' ? groupField.options ?? [] : undefined
-  const [route, setRoute] = useState(legacy?.route ?? '')
   const config = page.config.reading as { regions?: Region[] } | undefined
   const [regions, arrange] = useState<Region[] | undefined>()
-  const [applyLegacy, upgrade] = useState(false)
-  const source = regions ?? (applyLegacy ? legacy?.reading.regions : config?.regions)
+  const source = regions ?? config?.regions
   const shown: Region[] = Array.isArray(source) ? source.filter(r => Array.isArray(r?.items)).map(r => ({
     ...r, items: r.items.filter((ref: Ref) => typeof ref?.entity_id === 'string'),
   })) : []
@@ -146,25 +146,10 @@ function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
       const changes: Config = {}
       if (draft[page.id]) changes.theme = draft[page.id] as Json
       if (regions) changes.reading = { ...config, regions } as Json
-      if (legacy && applyLegacy) {
-        const { trip, content } = legacy
-        changes.reading = legacy.reading as Json
-        if (group) {
-          const params = page.config.params as Config
-          const old = params?.schedule as Config
-          if (!common.trim() || !groupField || (choices && !choices.some(o => o.option_id === common)) || !old || !route || group === route) throw new Error(t('aiworkspace.canvas.reading.invalidGroup'))
-          const fields = { ...(old.fields as Config), route }
-          changes.params = { ...params, group: '', schedule: { ...old, fields, group: { field: group, common: common.trim() } } }
-          changes.trip = { ...trip, group_field: group, common_group: common.trim() }
-        }
-        if (!content.payload.config?.card) ops.push(setConfigOp(trip.table.entity_id, {
-          card: { ...legacy.card, mode: group ? 'grouped' : 'timeline', ...(group ? { group, common: common.trim() } : {}) },
-        }, content.key_revs))
-      }
       if (Object.keys(changes).length) ops.push(setConfigOp(page.id, changes, page.revs))
       if (ops.length) {
         const result = await store.submit({ editId: 'reading:' + page.id, label: t('aiworkspace.canvas.reading.style'), operations: ops })
-        if (result.status !== 'accepted' && result.status !== 'saved_locally') throw new Error(result.status === 'conflict' ? t('aiworkspace.scene.trip.conflict') : result.status === 'rejected' ? result.detail ?? result.code : result.status)
+        if (result.status !== 'accepted' && result.status !== 'saved_locally') throw new Error(result.status === 'conflict' ? t('aiworkspace.core.store.conflictChanged', { code: result.code }) : result.status === 'rejected' ? result.detail ?? result.code : result.status)
         if (changes.reading) store.userState.set(readingKey(page.id), true)
       }
       onClose()
@@ -176,9 +161,24 @@ function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
     heading: 'aiworkspace.canvas.reading.heading', body: 'aiworkspace.canvas.reading.body',
   }
   const canArrange = surface.capabilities.includes('structure')
+  if (plan && selectedTemplate) return <>
+    <b>{t('aiworkspace.ext.upgrade.title', { name: selectedTemplate.title })}</b>
+    <small>{selectedTemplate.id} · {selectedTemplate.version} · #{plan.head_seq}</small>
+    {plan.changes.length
+      ? <ul data-testid="aiws-template-changes">{plan.changes.map((item, i) => <li key={i}>{item}</li>)}</ul>
+      : <p>{t('aiworkspace.ext.upgrade.unchanged')}</p>}
+    {!!plan.warnings.length && <ul role="alert">{plan.warnings.map((item, i) => <li key={i}>{item}</li>)}</ul>}
+    {problem && <div role="alert" className="aiws-error">{problem}</div>}
+    <div className="aiws-dialog-actions">
+      <button className="is-primary" data-testid="aiws-confirm-migration" disabled={saving || !!readOnly || !plan.changes.length}
+        onClick={() => void migrate(false)}>{t('aiworkspace.ext.upgrade.run', { version: selectedTemplate.version })}</button>
+      <button data-testid="aiws-cancel-migration" disabled={saving} onClick={() => { review(undefined); fail('') }}>{t('aiworkspace.common.cancel')}</button>
+    </div>
+  </>
   if (preview && proposal) {
     const src = preview.previews?.[variant]
     return <>
+      <small>{selectedTemplate?.id} · {preview.version} · #{preview.theme_rev}</small>
       <div className="aiws-read-preview" style={style}>
         {src && /^data:image\/(png|jpeg|webp);base64,/.test(src) && <img alt="" src={src}/>}
         <b>{surface.title ?? surface.name}</b>
@@ -207,8 +207,19 @@ function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
       {canArrange && <button type="button" aria-pressed={!workspace} onClick={() => selectRoot(false)}>{t('aiworkspace.canvas.reading.page')}</button>}
     </div>
     <fieldset disabled={!!readOnly || (!workspace && !canArrange) || saving}>
-      {root && tripOf(page.config.trip) && !Object.keys((root.config.theme as Theme)?.art ?? {}).length &&
-        <button type="button" data-testid="aiws-preview-theme" disabled={!!Object.keys(draft).length || !!regions || applyLegacy} onClick={() => void importTheme(true)}>{t('aiworkspace.canvas.reading.preview')}</button>}
+      {workspace && libraryError && <small role="alert">{libraryError}</small>}
+      {workspace && root && !!library?.length && <>
+        <label>{t('aiworkspace.shell.new.tab.template')}
+          <select data-testid="aiws-reading-template" value={template} onChange={e => { selectTemplate(e.target.value); fail('') }}>
+            <option value="">{t('aiworkspace.common.none')}</option>
+            {library.map(item => <option key={item.id} value={item.id}>{item.title} · {item.pkg_id} · {item.version}</option>)}
+          </select>
+        </label>
+        {selectedTemplate && <div className="aiws-dialog-actions">
+          <button type="button" data-testid="aiws-preview-theme" disabled={!!Object.keys(draft).length || !!regions} onClick={() => void importTheme(true)}>{t('aiworkspace.canvas.reading.preview')}</button>
+          {selectedTemplate.migration && <button type="button" data-testid="aiws-preview-migration" disabled={!!Object.keys(draft).length || !!regions} onClick={() => void migrate(true)}>{t('aiworkspace.ext.upgrade.action')}</button>}
+        </div>}
+      </>}
       <label>{t('aiworkspace.canvas.reading.style')}
         <select data-testid="aiws-theme-variant" value={doc.variant ?? ''} onChange={e => patch({ variant: e.target.value || undefined })}>
           <option value="">{t('aiworkspace.shell.background.theme')}</option>
@@ -228,7 +239,7 @@ function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
         </label>
         {Object.keys(theme.art?.[selected] ?? {}).map(slot => {
           const current = theme.art?.[selected]?.[slot]?.entity_id ?? ''
-          const original = assets.find(a => a.name === 'art-' + selected + '-' + slot)?.entity_id
+          const original = (base.config.theme as Theme)?.art?.[selected]?.[slot]?.entity_id
           return <div className="aiws-dialog-actions" key={slot}>
             <label>{slot}
               <select data-testid={'aiws-art-' + slot} value={current} onChange={e => slotValue(slot, e.target.value || null)}>
@@ -254,24 +265,7 @@ function SettingsForm({ surface, page, root, legacy, onClose, refreshed }: {
         {invalid && <span role="alert">{t('aiworkspace.canvas.reading.fontError')}</span>}
       </details>
       <button onClick={() => patch({ variant: undefined, creators: undefined, fonts: undefined, tokens: undefined, images: undefined, focus: undefined, art: workspace ? (base.config.theme as Theme)?.art : undefined })}>{t('aiworkspace.shell.background.theme')}</button>
-      {!workspace && legacy && <>
-        <label><input type="checkbox" data-testid="aiws-upgrade-trip" checked={applyLegacy} onChange={e => { arrange(undefined); upgrade(e.target.checked) }}/>{t('aiworkspace.canvas.reading.enter')}</label>
-        {applyLegacy && !legacy.content.payload.config?.card && <>
-          <label>{t('aiworkspace.canvas.reading.group')}<select data-testid="aiws-reading-group" value={group} onChange={e => { setCommon(''); setGroup(e.target.value) }}>
-            <option value="">{t('aiworkspace.common.none')}</option>{legacy.fields.filter(f => f.type === 'text' || f.type === 'select').map(f => <option value={f.field_id} key={f.field_id}>{f.name}</option>)}
-          </select></label>
-          {group && <><label>{t('aiworkspace.canvas.reading.common')}
-              {choices ? <select data-testid="aiws-reading-common" value={common} onChange={e => setCommon(e.target.value)}>
-                <option value="">{t('aiworkspace.common.none')}</option>
-                {choices.map(o => <option key={o.option_id} value={o.option_id}>{o.label}</option>)}
-              </select> : <input data-testid="aiws-reading-common" value={common} onChange={e => setCommon(e.target.value)}/>}
-            </label>
-            <label>{t('aiworkspace.canvas.reading.route')}<select value={route} onChange={e => setRoute(e.target.value)}>
-              <option value="">{t('aiworkspace.common.none')}</option>{legacy.routes.map(f => <option value={f.field_id} key={f.field_id}>{f.name}</option>)}
-            </select></label></>}
-        </>}
-      </>}
-      {!workspace && !applyLegacy && <details><summary>{t('aiworkspace.canvas.reading.enter')}</summary>
+      {!workspace && <details><summary>{t('aiworkspace.canvas.reading.enter')}</summary>
         {shown.map((r, i) => <div key={i} className="aiws-dialog-actions">
           <select value={r.layout ?? 'single'} onChange={e => arrange(shown.map((item, n) => n === i ? { ...item, layout: e.target.value } : item))}>
             {['single', 'split', 'columns'].map(k => <option value={k} key={k}>{t(tokens[k])}</option>)}

@@ -21,7 +21,7 @@ import { consumeIntent, useIntent } from '../blocks/editorToolbar'
 import { anchorOf, type AnchorRect } from '../controls/data/ControlPopover'
 import { copyRecordLink, requestRecordFocus, useRecordFocus } from '../controls/data/focus'
 import { useTableBase } from '../baseDate'
-import { useSchedule } from '../controls/schedule/state'
+import { paramExpression, useViewParams } from '../controls/schedule/params'
 import { useProjectedRecords } from '../controls/data/records'
 import { useDirectorySaveToZone } from './saveToZone'
 import { useFilePicker } from '../shell/filePicker'
@@ -125,20 +125,29 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const wall = wallEnabled && (printing || !!standalone || settings.mode === 'wall')
   const media = config.accept === 'media'
   const tables = Object.fromEntries(Object.entries(payload?.bindings ?? {}).filter(([k]) => ['places','items','footprints'].includes(k)).map(([k,v]) => [k,v.entity_id]))
-  const schedule = useSchedule(config.surface_day ? cellId : undefined, 'photos')
-  const day = Number.isInteger(config.fixed_day) ? config.fixed_day : !schedule.enabled || schedule.params.day === 'all' ? undefined
-    : schedule.params.day === 'none' ? null : Number(schedule.params.day.slice(1))
-  const dateField = schedule.fields.date
-  const daily = useProjectedRecords(day === undefined ? undefined : tables.items, undefined, day == null ?
+  const paramId = paramExpression(config.fixed_day) ? config.fixed_day.$param : undefined
+  const viewParams = useViewParams(paramId ? cellId : undefined)
+  const definition = viewParams.definitions.find(d => d.id === paramId)
+  const rawDay = paramId ? viewParams.values[paramId] : config.fixed_day
+  const day = rawDay === undefined || rawDay === null || rawDay === definition?.all_value ? undefined
+    : rawDay === definition?.empty_value ? null : typeof rawDay === 'number' ? rawDay
+      : typeof rawDay === 'string' && /^D-?\d+$/.test(rawDay) ? Number(rawDay.slice(1)) : NaN
+  const dateField = config.item_fields?.date
+  const daily = useProjectedRecords(day === undefined || !dateField ? undefined : tables.items, undefined, !dateField ? undefined : day == null ?
     { op: 'cmp', field_id: dateField, operator: 'is_empty' } : { op: 'cmp', field_id: dateField, operator: 'eq', value: 'D' + day })
-  const issue = schedule.error || daily.error || (schedule.enabled && tables.items !== schedule.stopsId ? t('aiworkspace.map.invalidBindings') : null)
+  const invalidDay = (paramId !== undefined && !definition) || (day != null && !Number.isSafeInteger(day)) ||
+    (day !== undefined && tables.items && !dateField)
+  const issue = viewParams.error || daily.error || (!viewParams.loading && invalidDay ? t('aiworkspace.map.invalidBindings') : null)
   const [filtering, setFiltering] = useState(false)
   const [filters, setFilters] = useState<PhotoFilters>({})
   const filter = photoFilter(preset.filter, filters, day, tables.items ? daily.rows.map(row => row.record_id) : undefined)
   const params = typeof day === 'number' ? { ...(config.params as Record<string, Json>), day } : config.params
   const base = useTableBase(config.tz || config.base_date ? tables.items : null).base
   const timezone = base?.tz ?? config.tz
-  const options = { ...tables, ...(config.base_date ? {base_date:config.base_date} : {}), ...(filter ? {filter} : {}), ...(params ? {params} : {}), ...(timezone ? {timezone} : {}) }
+  const options = { ...tables,
+    ...(config.item_fields && { item_fields: config.item_fields }), ...(config.place_fields && { place_fields: config.place_fields }),
+    ...(config.footprint_fields && { footprint_fields: config.footprint_fields }),
+    ...(config.base_date ? {base_date:config.base_date} : {}), ...(filter ? {filter} : {}), ...(params ? {params} : {}), ...(timezone ? {timezone} : {}) }
   const [version,invalidate] = useState(0)
   const refresh = useCallback(() => invalidate((v) => v+1),[])
   const load = useCallback(() => store.session.read<DirectoryContent>(place.entityId), [store, place.entityId])
@@ -158,7 +167,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   },[listing,data,optimistic])
   const reloadListing = listed.reload
   const reader = mounted ? mountReader(store) : sessionAssetReader(store.session)
-  const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || (!issue && !schedule.loading && !daily.loading && (!filter || listing?.matches?.has(e.key))))
+  const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || (!issue && !viewParams.loading && !daily.loading && (!filter || listing?.matches?.has(e.key))))
   const photos = entries.filter((entry):entry is Photo => entry.kind === 'file')
   const byId = new Map(Object.values(members).flatMap((m) => m.kind === 'file' ? [[m.object_id,m] as const] : []))
   const storedPicks = (Array.isArray(config.picks) ? config.picks : []).filter((p) => typeof p?.object_id === 'string').map((p) => {
@@ -637,7 +646,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   )
   else if (!data) body = <div className="aiws-muted aiws-dir-loading">{t('aiworkspace.directory.loading')}</div>
   else if (issue) body = <div className="aiws-error" role="alert">{issue}</div>
-  else if (daily.loading || schedule.loading || filter && !listing && !listed.error) body = <div role="status">{t('aiworkspace.blocks.loading')}</div>
+  else if (daily.loading || viewParams.loading || filter && !listing && !listed.error) body = <div role="status">{t('aiworkspace.blocks.loading')}</div>
   else if (wall) body = <Highlights missing={missingPicks} config={{...config,picks}} groups={groups} reader={reader} raters={listing?.raters ?? 0}
     edit={canCurate} upload={uploadButtons} title={titleFor} change={change} pin={pin} remove={remove}
     onOpen={(photo) => { setPreviewGroup(groupOf(photo.member,config));openPreview(photo.key) }}

@@ -1,5 +1,7 @@
 # AI Workspace 团队旅游模板 TODO
 
+0.1.9 之后的分层修正见 [将 Team Trip 业务移回模板包](aiws-team-trip-layering-todo.md)。本清单保留 TR00–TR12 的业务需求与验收场景。
+
 后续进展 · 0.1.8 的实现与验证见[验收记录](aiws-team-trip-acceptance.md)。对照墨西哥、京都原型及当前 DV 后的阅读排版和模板素材任务见[基础控件改进 TODO](aiws-base-controls-visual-todo.md)。
 
 2026-12-13 · 给接手 `team-trip` 的 Codeagent。已核对实现并试建现有模板，以下功能任务均待实施。核对基线为 `buckyos@edf5457fb`、`buckyos-websdk@399538e`，预装包 `0.1.3`。

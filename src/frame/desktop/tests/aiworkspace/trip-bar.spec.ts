@@ -1,0 +1,138 @@
+import type { Page } from '@playwright/test'
+import { expect, openWorkspacePage, test, type Api } from './fixtures'
+
+const alice = 'tok-alice'
+const bar = (page: Page) => page.getByTestId('aiws-block-trip-bar').frameLocator('iframe.aiws-html-frame')
+const control = (page: Page, key: string) => bar(page).getByTestId('aiws-schedule-' + key)
+const table = (page: Page) => page.getByTestId('aiws-block-overview-table')
+const pin = (page: Page, id: string) => page.locator('[data-proj="places-map~pin~places/' + id + '"]')
+
+async function create(api: Api, dated = true) {
+  const trip = await api.rpc(alice, 'ext.create_from_template', {
+    pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip',
+    data: {
+      destination: { name: 'Kyoto' }, members: [{ name: '甲', user_id: 'alice' }, { name: '乙', user_id: 'bob' }],
+      ...(dated ? { dates: { start_date: '2027-03-24', end_date: '2027-03-26' } } : {}),
+    },
+  })
+  expect(trip.workspace_id, JSON.stringify(trip)).toBeTruthy()
+  const { workspace_id } = trip
+  const { epoch } = await api.rpc(alice, 'ws.get_info', { workspace_id })
+  return {
+    workspace_id,
+    head: () => api.headSeq(alice, workspace_id),
+    insert: async (records: object[], places: object[] = []) => {
+      const result = await api.commit(alice, { workspace_id, epoch }, [
+        ...(places.length ? [{ op: 'table.insert_records', source_id: 'places', records: places }] : []),
+        { op: 'table.insert_records', source_id: 'plan', records },
+      ])
+      expect(result.status, JSON.stringify(result)).toBe('accepted')
+    },
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+})
+
+test('the itinerary explains an empty plan with no departure date and keeps relative days usable', async ({ api, page }) => {
+  const trip = await create(api, false)
+  const empty = await trip.head()
+  await openWorkspacePage(page, alice, trip.workspace_id)
+  await control(page, 'now').click()
+  const panel = control(page, 'panel-now')
+  await expect(panel).toContainText('出发日未定')
+  await expect(panel.locator('[data-testid^="aiws-schedule-go-"]')).toHaveCount(0)
+  await expect(control(page, 'day').locator('option[value="D0"]')).toHaveText('D0')
+  await control(page, 'close').click()
+  expect(await trip.head()).toBe(empty)
+  await trip.insert([
+    { record_id: 'relative', values: { title: '相对日期集合', date: 'D1', time: '11:00' } },
+    { record_id: 'later', values: { title: '暂缓确定' } },
+  ])
+  const head = await trip.head()
+  const day = control(page, 'day')
+  await day.selectOption('D1')
+  await expect(day.locator('option:checked')).toHaveText('D1')
+  await expect(table(page)).toContainText('相对日期集合')
+  await expect(table(page)).not.toContainText('暂缓确定')
+  await day.selectOption('none')
+  await expect(table(page)).toContainText('暂缓确定')
+  await expect(table(page)).not.toContainText('相对日期集合')
+  expect(await trip.head()).toBe(head)
+})
+
+test('the current stop crosses Tokyo midnight and expires exactly at the end of its duration', async ({ api, page }) => {
+  const trip = await create(api)
+  await trip.insert([
+    { record_id: 'ended', values: { title: '上一班车', date: 'D0', time: '23:00', duration_min: 60 } },
+    { record_id: 'night', values: { title: '夜间接驳', date: 'D0', time: '23:50', duration_min: 40 } },
+    { record_id: 'next', values: { title: '酒店集合', date: 'D1', time: '00:45' } },
+  ])
+  const head = await trip.head()
+  await page.clock.setFixedTime(new Date('2027-03-25T00:10:00+09:00'))
+  await openWorkspacePage(page, alice, trip.workspace_id)
+  await control(page, 'now').click()
+  const panel = control(page, 'panel-now')
+  await expect(panel).toContainText(/D1.*Asia\/Tokyo/)
+  await expect(panel).toContainText(/夜间接驳.*下一项.*酒店集合/)
+  await expect(control(page, 'go-ended')).toHaveCount(0)
+  await control(page, 'go-night').click()
+  await expect(control(page, 'day')).toHaveValue('D0')
+  await expect(table(page)).toContainText('夜间接驳')
+  await expect(table(page)).not.toContainText('酒店集合')
+  await page.clock.setFixedTime(new Date('2027-03-25T00:30:00+09:00'))
+  await control(page, 'now').click()
+  await expect(control(page, 'go-next')).toContainText('酒店集合')
+  await expect(control(page, 'go-night')).toHaveCount(0)
+  expect(await trip.head()).toBe(head)
+})
+
+test('member, route and exact place tags narrow both the itinerary and map without changing the current viewer', async ({ api, page }) => {
+  const trip = await create(api)
+  const stops = [
+    { id: 'studio', title: '工坊体验', route: '山线', time: '10:00', tags: '手作', members: ['alice'] },
+    { id: 'museum', title: '博物馆参观', route: '山线', time: '09:55', tags: '美术', members: ['bob'] },
+    { id: 'park', title: '公园集合', route: '河线', time: '11:00', tags: '散步、樱花' },
+    { id: 'cafe', title: '咖啡品鉴', route: '河线', time: '12:00', tags: '樱花园', members: ['bob'] },
+  ]
+  await trip.insert(stops.map(({ id, title, route, time, members }) => ({
+    record_id: id, values: {
+      title, date: 'D1', route, time, ...(members ? { audience: 'members', members } : { audience: 'all' }),
+      place: { entity_id: 'places', version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id: id } },
+    },
+  })), stops.map(({ id, tags }, index) => ({
+    record_id: id, values: { title: '地点' + index, tags, lat: 35 + index * 0.01, lon: 135.78 - index * 0.01 },
+  })))
+  const head = await trip.head()
+  await page.clock.setFixedTime(new Date('2027-03-25T09:50:00+09:00'))
+  await openWorkspacePage(page, alice, trip.workspace_id)
+  const visible = async (...ids: string[]) => {
+    for (const { id, title } of stops) {
+      if (ids.includes(id)) await expect(table(page)).toContainText(title)
+      else await expect(table(page)).not.toContainText(title)
+      await expect(pin(page, id)).toHaveCount(ids.includes(id) ? 1 : 0)
+    }
+  }
+  await control(page, 'day').selectOption('D1')
+  await visible('studio', 'museum', 'park', 'cafe')
+  await control(page, 'filters').click()
+  await control(page, 'member').selectOption('bob')
+  await visible('museum', 'park', 'cafe')
+  await control(page, 'route').selectOption('河线')
+  await visible('park', 'cafe')
+  await control(page, 'tag').selectOption('樱花')
+  await visible('park')
+  await page.reload()
+  await expect(control(page, 'day')).toHaveValue('D1')
+  await visible('park')
+  expect((await api.rpc(alice, 'ws.get_user_state', { workspace_id: trip.workspace_id }))
+    .entries['surface:page-itinerary/params']).toMatchObject({ day: 'D1', member: 'bob', route: '河线', tag: '樱花' })
+  await control(page, 'now').click()
+  await expect(control(page, 'go-studio')).toContainText('工坊体验')
+  await expect(control(page, 'go-museum')).toHaveCount(0)
+  await control(page, 'filters').click()
+  await control(page, 'clear').click()
+  await visible('studio', 'museum', 'park', 'cafe')
+  expect(await trip.head()).toBe(head)
+})

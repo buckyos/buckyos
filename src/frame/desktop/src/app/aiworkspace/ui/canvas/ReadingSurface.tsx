@@ -1,50 +1,72 @@
 import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { BookOpen, Camera, CalendarDays, FileText, LayoutDashboard, Map, Palette, Ticket } from 'lucide-react'
+import { Camera, FileText, LayoutDashboard, Palette, Ticket } from 'lucide-react'
 import type { EntityEnvelope } from '../../api/types'
-import { useEntity, useStore } from '../../state/hooks'
+import { useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { BlockHost } from '../blocks/BlockHost'
 import type { CanvasMode } from '../blocks/registry'
 import { SurfaceParams } from '../controls/schedule/SurfaceParams'
 import { DataFlow } from '../controls/data/DataFlow'
-import { useRecords } from '../controls/data/records'
+import { useRecordSets } from '../controls/data/records'
 import { usePicture } from '../notes/usePicture'
 import { useShell } from '../shell/shellContext'
-import { ReadingContext, readable, readingKey, readingTarget, type ReadingHeader, type ReadingLayout } from './reading'
+import { SurfaceIcon } from './icons'
+import { ReadingContext, readable, readingKey, readingTarget, type HeaderBinding, type ReadingHeader, type ReadingLayout } from './reading'
 import { artId, blockStyle, ThemeContext } from './theme'
 import './reading.css'
 
 function Masthead({ header, title }: { header?: ReadingHeader; title: string }) {
   const theme = useContext(ThemeContext)
-  const { t } = useAiwsText()
-  const summary = useEntity(header?.summary?.entity_id ?? '')
-  const roster = useEntity(header?.roster?.entity_id ?? '')
-  const { snapshot: data } = useRecords(readable(summary) ? summary.entity_id : undefined)
-  const { snapshot: members } = useRecords(readable(roster) ? roster.entity_id : undefined)
-  const row = !data.error && data.rows.find(r => r.record_id === header?.summary?.record_id)
-  const values = row ? row.values : {}
-  const date = [values.start_date, values.end_date].filter(v => typeof v === 'string' && v).join(' – ')
-  const hero = usePicture(header && artId(theme, 'hero'))
-  const label = typeof values.title === 'string' && values.title || (typeof header?.title === 'string' && header.title) || title
-  const count = !members.error && members.rows.length
+  const ui = useWorkspaceUi()
+  const details = Array.isArray(header?.details) ? header.details : []
+  const sources = [header?.title_field, ...details].flatMap(field => {
+    const table = field && ui.byId.get(field.entity_id)
+    return readable(table) && table.type_id === 'buckyos.table-source' ? [table.entity_id] : []
+  })
+  const { snapshots } = useRecordSets([...new Set(sources)])
+  const value = (field?: HeaderBinding) => {
+    if (!field || typeof field !== 'object') return ''
+    const data = snapshots.get(field.entity_id)
+    if (!data || data.error || data.loading) return ''
+    const v = 'aggregate' in field ? field.aggregate === 'count' && data.rows.length
+      : data.rows.find(r => r.record_id === field.record_id)?.values[field.field_id]
+    if (typeof v !== 'number' && (typeof v !== 'string' || !v)) return ''
+    return (field.prefix ?? '') + v + (field.suffix ?? '')
+  }
+  const hero = usePicture(header && artId(theme, header.art ?? 'hero'))
+  const label = value(header?.title_field) || (typeof header?.title === 'string' && header.title) || title
+  const line = details.reduce((text, field) => {
+    const part = value(field)
+    return part ? text + (text ? field.separator ?? ' · ' : '') + part : text
+  }, '')
   return <header className="aiws-read-header" data-art={!!hero}>
     {hero && <i aria-hidden="true" style={{ backgroundImage: hero, backgroundPosition: Math.min(100, Math.max(0, Number.isFinite(theme.focus) ? Number(theme.focus) : 75)) + '% center' }} />}
     <div><h1>{label}</h1>
-      {(date || !!count) && <p>{[date, count && t('aiworkspace.canvas.reading.people', { count })].filter(Boolean).join(' · ')}</p>}
+      {line && <p>{line}</p>}
     </div>
   </header>
 }
 
-function Postcard() {
+function Illustration({ name }: { name: string }) {
   const { t } = useAiwsText()
   const [open, setOpen] = useState(false)
   const theme = useContext(ThemeContext)
-  const slot = artId(theme, 'route')
+  const slot = artId(theme, name)
   const src = usePicture(open ? slot : undefined)
-  return slot ? <details className="aiws-postcard" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>{t('aiworkspace.canvas.reading.illustration')}</summary>
+  return slot ? <details className="aiws-reading-art" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{t('aiworkspace.canvas.reading.art')}</summary>
     {src && <i aria-hidden="true" style={{ backgroundImage: src }} />}
   </details> : null
+}
+
+function NavIcon({ icon, art }: { icon?: string; art?: string }) {
+  const theme = useContext(ThemeContext)
+  const sticker = usePicture(art ? artId(theme, art) : undefined)
+  if (sticker) return <i aria-hidden="true" style={{ backgroundImage: sticker }}/>
+  if (icon === 'camera') return <Camera size={17}/>
+  if (icon === 'ticket') return <Ticket size={17}/>
+  if (icon === 'file') return <FileText size={17}/>
+  return <SurfaceIcon surface={{ icon }} size={17}/>
 }
 
 export function ReadingNav({ layout, id, target, change, customize }: {
@@ -53,27 +75,16 @@ export function ReadingNav({ layout, id, target, change, customize }: {
   const store = useStore()
   const shell = useShell()
   const { t } = useAiwsText()
-  const theme = useContext(ThemeContext)
-  const camera = usePicture(layout.nav.some(link => link.icon === 'photos') ? artId(theme, 'camera') : undefined)
-  const map = usePicture(layout.nav.some(link => link.icon === 'route') ? artId(theme, 'map') : undefined)
-  const entries = {
-    itinerary: [CalendarDays, t('aiworkspace.canvas.reading.itinerary')], route: [Map, t('aiworkspace.canvas.reading.route')],
-    bookings: [Ticket, t('aiworkspace.scene.trip.bookings')], notes: [FileText, t('aiworkspace.canvas.reading.notes')],
-    photos: [Camera, t('aiworkspace.scene.trip.photos')],
-  } as const
   return <nav className="aiws-reading-nav" aria-label={t('aiworkspace.canvas.reading.pages')}>
     {layout.nav.map((item, index) => {
-      const name = item.icon
-      const [Icon, label] = name && Object.hasOwn(entries, name) ? entries[name as keyof typeof entries] : [BookOpen, item.label]
       const next = item.target?.entity_id ?? null
-      const sticker = name === 'photos' ? camera : name === 'route' ? map : undefined
       const active = id === item.entity_id && target === next
-      return <button type="button" key={index} aria-current={active ? 'page' : undefined} data-testid={'aiws-read-' + (item.icon || index)}
+      return <button type="button" key={index} aria-current={active ? 'page' : undefined} data-testid={'aiws-read-' + (item.id || index)}
         onClick={() => {
           readingTarget(store, item.entity_id, next)
           if (store.userState.get(readingKey(item.entity_id)) === false) store.userState.set(readingKey(item.entity_id), true)
           if (item.entity_id !== id) shell.selectSurface(item.entity_id)
-        }}>{sticker ? <i aria-hidden="true" style={{ backgroundImage: sticker }}/> : <Icon size={17}/>}<span>{label}</span></button>
+        }}><NavIcon icon={item.icon} art={item.art}/><span>{item.label}</span></button>
     })}
     {customize && <button type="button" data-testid="aiws-reading-style" title={t('aiworkspace.canvas.reading.style')} aria-label={t('aiworkspace.canvas.reading.style')} onClick={customize}><Palette size={17}/></button>}
     {change && <button type="button" data-testid="aiws-reading-canvas" title={t('aiworkspace.canvas.reading.canvas')} aria-label={t('aiworkspace.canvas.reading.canvas')} onClick={change}>
@@ -81,7 +92,7 @@ export function ReadingNav({ layout, id, target, change, customize }: {
   </nav>
 }
 
-function ReadingBlock({ item, mode }: { item: EntityEnvelope; mode: CanvasMode }) {
+function ReadingBlock({ item, mode, art }: { item: EntityEnvelope; mode: CanvasMode; art?: string }) {
   const { phone } = useShell()
   const theme = useContext(ThemeContext)
   const id = item.entity_id
@@ -90,7 +101,7 @@ function ReadingBlock({ item, mode }: { item: EntityEnvelope; mode: CanvasMode }
     {item.type_id === 'buckyos.cell'
       ? <BlockHost cellId={id} mode={phone && data ? 'edit' : mode} view="canvas" editorActive={data}/>
       : <DataFlow containerId={id} mode={mode} height={item.kind === 'params' ? 60 : undefined}/>}
-    {item.kind === 'map' && <Postcard/>}
+    {art && <Illustration name={art}/>}
   </section>
 }
 
@@ -123,7 +134,6 @@ export function ReadingSurface({ surface, layout, target, mode, positions, style
     }
   }, [positions, slot])
   const body = layout.regions.flatMap(region => region.items)
-  const hasTable = body.some(item => item.view_type === 'table')
   return <ReadingContext.Provider value>
     <div className="aiws-reading" data-testid="aiws-reading" data-target={target ?? undefined} ref={root} style={style}>
       <div className="aiws-read-page">
@@ -134,10 +144,10 @@ export function ReadingSurface({ surface, layout, target, mode, positions, style
           const shown = items.filter(item => {
             if (item.placement?.viewport?.role === 'toolbar') return true
             if (target) return item.entity_id === target
-            return !phone || !hasTable || item.kind !== 'map' || !layout.nav.some(link => link.target?.entity_id === item.entity_id)
+            return !phone || layout.options.get(item.entity_id)?.phone !== 'separate' || !layout.nav.some(link => link.target?.entity_id === item.entity_id)
           })
           return shown.length ? <div className="aiws-read-region" data-layout={shown.length > 1 ? kind : 'single'} key={i}>
-            {shown.map(item => <ReadingBlock key={item.entity_id} item={item} mode={mode}/>)}
+            {shown.map(item => <ReadingBlock key={item.entity_id} item={item} mode={mode} art={layout.options.get(item.entity_id)?.art}/>)}
           </div> : null
         })}
       </div>

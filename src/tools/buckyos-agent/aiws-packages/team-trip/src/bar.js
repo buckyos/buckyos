@@ -1,0 +1,264 @@
+;(() => {
+  document.body.className = 'journey-bar'
+  const app = document.getElementById('app')
+  const { principal, phone, reading, fullscreen } = aiws.context
+  const zh = /^zh/i.test(aiws.locale)
+  const text = (cn, en) => zh ? cn : en
+  const all = text('全部', 'All')
+  const unscheduled = text('未安排', 'Unscheduled')
+  const period = { morning: '上午', noon: '中午', afternoon: '下午', evening: '傍晚', night: '夜间' }
+  const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+  const weekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
+  const dayMs = 86400000
+  const strings = raw => (Array.isArray(raw) ? raw : [raw]).filter(s => typeof s === 'string' && !!s)
+  const tags = raw => Array.isArray(raw) ? strings(raw) : strings(raw).flatMap(s => s.split(/[\s,;，、]+/))
+  const ref = (value, name) => value?.entity_id === aiws.bindings[name]?.entity_id && value.selector?.kind === 'table_record' ? value.selector.record_id : undefined
+  const local = (ms, zone) => {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(ms)
+    const p = Object.fromEntries(parts.map(item => [item.type, item.value]))
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second)
+  }
+  function instant(wall, zone) {
+    let ms = wall
+    try {
+      for (let i = 0; i < 4; i++) {
+        const diff = wall - local(ms, zone)
+        if (!diff) return ms
+        ms += diff
+      }
+    } catch { return null }
+    return null
+  }
+  function status(rows, choices, number, base, zone, now) {
+    const today = Number.isFinite(base) ? Math.floor((local(now, zone) - base) / dayMs) : null
+    const selected = new Map(choices.map(g => [g.record_id, ref(g.values.selected, 'stops')]))
+    const mine = rows.flatMap(row => {
+      const v = row.values
+      if (v.choice && selected.get(ref(v.choice, 'choices')) !== row.record_id) return []
+      if (v.audience && v.audience !== 'all' && !(v.audience === 'members' && strings(v.members).includes(principal))) return []
+      const n = number(v.date)
+      if (n == null) return []
+      const clock = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(v.time)
+      const time = clock && today != null ? instant(base + n * dayMs + (+clock[1] * 60 + +clock[2]) * 60000, v.start_tz || zone) : null
+      return [{ row, n, time }]
+    }).sort((a, b) => a.n - b.n || (a.time ?? Infinity) - (b.time ?? Infinity))
+    const active = mine.filter(s => s.time != null && s.time <= now && now < s.time + Number(s.row.values.duration_min) * 60000)
+    const scheduled = mine.filter(s => s.n === today)
+    const next = scheduled.find(s => s.time != null && s.time > now)
+    return {
+      today,
+      current: active,
+      next: next ? scheduled.filter(s => s.time === next.time) : [],
+      vague: scheduled.filter(s => s.time == null),
+      recent: scheduled.filter(s => s.time != null && s.time <= now && !s.row.values.duration_min).at(-1),
+      nearest: (mine.find(s => today == null || s.n > today) ?? mine.at(-1))?.n,
+    }
+  }
+  const node = (type, value = '', test) => {
+    const el = document.createElement(type)
+    if (test) el.dataset.testid = 'aiws-schedule-' + test
+    el.textContent = value
+    return el
+  }
+  function failure(err) {
+    const el = node('div', err?.message || String(err))
+    el.setAttribute('role', 'alert')
+    el.append(button(text('重试', 'Retry'), 'retry', reload))
+    app.replaceChildren(el)
+  }
+  const run = fn => () => Promise.resolve().then(fn).catch(failure)
+  function button(label, id, action, pressed) {
+    const b = node('button', label, id)
+    b.type = 'button'
+    b.onclick = run(action)
+    if (pressed != null) b.setAttribute('aria-pressed', String(pressed))
+    return b
+  }
+  function dropdown(key, label, choices, selected, fn) {
+    const elem = node('select', '', key)
+    elem.setAttribute('aria-label', label)
+    for (const [value, title] of choices) elem.add(new Option(title, value))
+    elem.value = selected
+    elem.onchange = () => run(() => fn(elem.value))()
+    return elem
+  }
+  let data, params, panel = '', toMap = fullscreen === aiws.context.config.table?.entity_id
+  let generation = 0, paramRev = 0
+  async function reload() {
+    const current = ++generation
+    data = undefined
+    ++paramRev
+    app.replaceChildren()
+    try {
+      const [rows, places, groups, summary, table] = await Promise.all([
+        ...['stops', 'places', 'choices', 'trip'].map(k => aiws.input(k).records()),
+        aiws.read(aiws.bindings.stops.entity_id),
+      ])
+      if (generation !== current) return
+      const base = table.content.base
+      data = { rows, places, groups, summary: summary.find(r => r.record_id === 'summary')?.values || {}, base }
+      await refresh()
+    } catch (error) {
+      if (generation === current) { data = undefined; failure(error) }
+    }
+  }
+  async function refresh() {
+    const revision = ++paramRev
+    try {
+      const next = await aiws.params.get()
+      if (revision !== paramRev) return
+      params = next
+      render()
+    } catch (error) {
+      if (revision === paramRev) { params = undefined; failure(error) }
+    }
+  }
+  async function update(patch, close = false) {
+    if (close) panel = ''
+    const revision = ++paramRev
+    const next = patch ? await aiws.params.set(patch) : await aiws.params.reset()
+    if (revision === paramRev) { params = next; render() }
+  }
+  const select = value => update({ day: value }, true)
+  function render() {
+    if (!data || !params) return
+    const { rows, places, groups, summary } = data
+    const zone = data.base?.tz || summary.timezone || 'UTC'
+    const base = Date.parse((data.base?.date || summary.start_date || '') + 'T00:00:00Z')
+    const number = value => {
+      if (/^D-?\d+$/.test(value)) return Number(value.slice(1))
+      const offset = (Date.parse(value + 'T00:00:00Z') - base) / dayMs
+      return Number.isInteger(offset) ? offset : null
+    }
+    const date = n => Number.isFinite(base) ? new Date(base + n * dayMs) : null
+    const label = n => 'D' + n + (date(n) ? ' · ' + stamp.format(date(n)) : '')
+    const selected = number(params.day)
+    const planned = new Set(rows.map(row => number(row.values.date)))
+    const end = Math.min(999, rows.reduce((n, row) => Math.max(n, number(row.values.date) ?? 0),
+      Math.max(0, selected ?? 0, number(summary.end_date) ?? 0)))
+    const dates = Array.from({ length: end + 1 }, (_, n) => ['D' + n, label(n)])
+    const day = selected != null ? 'D' + selected : params.day || 'all'
+    const days = [['all', all], ...dates, ['none', unscheduled]]
+    const controls = node('div', '', 'bar')
+    controls.className = 'bar'
+    if (reading) {
+      const strip = node('div')
+      strip.className = 'dates'
+      for (const [value, title] of days) {
+        const b = button(title, 'day-' + value, () => select(value), day === value)
+        const n = number(value)
+        if (n != null) {
+          b.title = title
+          b.replaceChildren(node('small', value + (date(n) ? ' · ' + weekday.format(date(n)) : '')))
+          if (date(n)) b.append(node('strong', stamp.format(date(n))))
+          if (planned.has(n)) b.dataset.planned = 'true'
+        }
+        strip.append(b)
+      }
+      controls.append(strip)
+      requestAnimationFrame(() => {
+        const active = strip.querySelector('[aria-pressed=true]')
+        if (active) strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2
+      })
+      let touch
+      strip.ontouchstart = e => { touch = e.touches.length === 1 ? e.touches[0] : null }
+      strip.ontouchcancel = () => { touch = null }
+      strip.ontouchend = e => {
+        if (!touch || e.touches.length || !e.changedTouches.length) return
+        const dx = e.changedTouches[0].clientX - touch.clientX
+        const dy = e.changedTouches[0].clientY - touch.clientY
+        if (Math.abs(dx) < 50 || Math.abs(dx) < 2 * Math.abs(dy)) return
+        const next = days[days.findIndex(([v]) => v === day) + (dx < 0 ? 1 : -1)]
+        if (next) run(() => select(next[0]))()
+      }
+    }
+    const filters = [
+      ['group', text('分组', 'Group'), rows.map(r => r.values.group).filter(v => v !== '共同')],
+      ['member', text('成员', 'Member'), rows.flatMap(r => strings(r.values.members))],
+      ['route', text('路线', 'Route'), rows.map(r => r.values.route)],
+      ['tag', text('地点标签', 'Place tag'), places.flatMap(r => tags(r.values.tags))],
+    ]
+    const options = node('div')
+    options.className = 'filters'
+    const active = []
+    for (const [key, name, list] of filters) {
+      const values = [...new Set([...list, params[key]].filter(Boolean))]
+      if (!values.length) continue
+      if (reading && key === 'group') {
+        const group = node('div')
+        group.className = 'groups'
+        group.setAttribute('role', 'group')
+        group.setAttribute('aria-label', name)
+        for (const v of ['', ...values]) group.append(button(v || all, 'group-' + (v || 'all'), () => update({ group: v }), (params.group || '') === v))
+        controls.append(group)
+      } else {
+        if (params[key]) active.push(params[key])
+        const label = node('label', name)
+        label.append(dropdown(key, name, [['', all], ...values.map(v => [v, v])], params[key] || '', v => update({ [key]: v })))
+        options.append(label)
+      }
+    }
+    options.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
+    const toggle = key => { panel = panel === key ? '' : key; render() }
+    controls.append(dropdown('day', text('显示日期', 'Day'), days, day, select))
+    controls.append(button(phone ? text('当前', 'Now') : text('当前行程', 'Now'), 'now', () => toggle('now'), panel === 'now'))
+    const filterLabel = text('筛选', 'Filters')
+    const filter = button(phone ? filterLabel : active.join(' · ') || filterLabel, 'filters', () => toggle('filters'), !!active.length || panel === 'filters')
+    filter.title = [filterLabel, ...active].join(' · ')
+    controls.append(filter)
+    if (phone && !reading) controls.append(button(toMap ? text('地图', 'Map') : text('列表', 'List'), 'switch', async () => {
+      await aiws.emit(toMap ? 'map' : 'table', {})
+      toMap = !toMap
+      render()
+    }))
+    if (phone && active.length) controls.append(node('small', active.join(' · ')))
+    const body = node('section', '', 'panel-' + panel)
+    if (panel) body.append(button(text('关闭', 'Close'), 'close', () => toggle(panel)))
+    if (panel === 'filters') body.append(options)
+    if (panel === 'now') {
+      const now = status(rows, groups, number, base, zone, Date.now())
+      body.append(node('b', now.today == null ? text('出发日未定。', 'Departure date is undecided.') : label(now.today) + ' · ' + zone))
+      const describe = ({ row, n }) => {
+        const v = row.values
+        const place = places.find(p => p.record_id === ref(v.place, 'places'))?.values
+        const when = v.time || (zh ? period[v.period] : v.period)
+        const b = button([when, v.title, v.route].filter(Boolean).join(' · '), 'go-' + row.record_id, async () => {
+          await update({ day: 'D' + n, member: '', group: '', route: '', tag: '' }, true)
+          await aiws.emit(place?.lat != null && place.lon != null ? 'map' : 'table', { record: row.record_id })
+        })
+        if (place?.title || v.location_text) b.append(node('small', place?.title || v.location_text))
+        body.append(b)
+      }
+      const empty = !now.current.length && !now.next.length && !now.vague.length
+      if (empty && now.today != null) body.append(node('div', now.today < 0 ? text('旅行还未开始。', 'The trip has not started.') :
+        now.today > end ? text('旅行已结束。', 'The trip has ended.') : text('今天暂无后续安排。', 'Nothing else scheduled today.')))
+      now.current.forEach(describe)
+      if (now.next.length) body.append(node('b', text('下一项', 'Next stop')))
+      now.next.forEach(describe)
+      if (empty && now.recent) { body.append(node('b', text('最近一项', 'Most recent'))); describe(now.recent) }
+      if (now.vague.length) body.append(node('b', text('未定具体时间', 'Time not specified')))
+      now.vague.forEach(describe)
+      if (empty && now.nearest != null) body.append(button(label(now.nearest), 'nearest', () => select('D' + now.nearest)))
+    }
+    if (selected != null && selected >= 0 && (!phone || panel)) {
+      const open = button(text('打开 Day ', 'Open Day ') + selected, 'open', () => openDay(selected))
+      if (phone) body.append(open)
+      else controls.append(open)
+    }
+    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '')
+    app.replaceChildren(controls, ...(panel ? [body] : []))
+    aiws.expand(reading || panel ? Math.ceil(app.getBoundingClientRect().height) + 4 : 0)
+  }
+  setInterval(() => { if (panel === 'now' && !document.hidden) render() }, 60000)
+  aiws.params.watch(refresh)
+  for (const name of ['stops', 'trip', 'places', 'choices']) aiws.watch(name, reload)
+  addEventListener('keydown', event => { if (event.key === 'Escape') { panel = ''; render() } })
+  new ResizeObserver(() => {
+    if (reading || panel) aiws.expand(Math.ceil(app.getBoundingClientRect().height) + 4)
+  }).observe(app)
+  aiws.ready()
+  reload()
+})()

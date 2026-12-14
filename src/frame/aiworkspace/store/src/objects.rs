@@ -422,7 +422,7 @@ impl ObjectStore {
             self.add_member(f, out)?;
         }
         if let Some(payload) = c.as_object() {
-            for a in aiworkspace_core::types::asset_object_ids(type_id, payload) {
+            for a in aiworkspace_core::materialize::materialized_assets(type_id, payload) {
                 self.add_member(a, out)?;
             }
         }

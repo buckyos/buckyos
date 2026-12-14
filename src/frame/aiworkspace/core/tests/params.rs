@@ -168,3 +168,66 @@ fn a_person_choice_never_replaces_the_authenticated_viewer() {
         assert!(fail.to_string().contains("VIEW_BROKEN"), "{fail}");
     }
 }
+
+#[test]
+fn conditional_filters_include_shared_sessions_and_refuse_malformed_controls() {
+    let mut ws = sessions();
+    let defs = aiworkspace_core::params::definitions;
+    assert!(defs(&json!({"definitions":[{"id":"x","type":"number","expose":"true"}]})).is_err());
+    assert!(defs(&json!({"definitions":[{"id":"x","type":"date","empty_value":"-", "all_value":"-"}]})).is_err());
+    ws.ok(json!([{"op":"entity.set_props","entity_id":"s","key":"config","props":{"params":{"definitions":[
+        {"id":"session","type":"number","default":2,"expose":true,"all_value":"both","empty_value":"unknown"},
+        {"id":"speaker","type":"person","expose":true}
+    ]}}}]));
+    let mut q = json!({"kind":"table_query","surface_id":"s","filter":{"op":"or","when":{"$param":"speaker"},"args":[
+        {"op":"cmp","field_id":"owner","operator":"eq","value":{"$param":"speaker"}},
+        {"op":"cmp","field_id":"session","operator":"eq","value":1}
+    ]}});
+    assert_eq!(page(&ws, "alice", q.clone())["total"], 3);
+    q["params"] = json!({"speaker":"bob"});
+    assert_eq!(page(&ws, "alice", q.clone())["total"], 2);
+    q["filter"]["when"] = json!({"$param":"gone"});
+    assert!(read(&ws.store, &Access::full("alice"), "sessions", Some(&q)).is_err());
+    for (key, count) in [("both", 2), ("unknown", 0)] {
+        let view = json!({"kind":"table_view","cell_id":"v","params":{"session":key}});
+        assert_eq!(page(&ws, "alice", view)["total"], count);
+    }
+}
+
+#[test]
+fn reference_token_filter_uses_the_declared_target_and_keeps_empty_matches() {
+    let mut ws = sessions();
+    ws.ok(json!([
+        {"op":"entity.set_props","entity_id":"s","key":"config","props":{"params":{"definitions":[
+            {"id":"session","type":"number","default":2},{"id":"track","type":"text","expose":true}
+        ]}}},
+        {"op":"entity.create","entity_id":"rooms","type_id":TYPE_TABLE,"parent_id":DATA_ID,"order_key":"c","payload":{"fields":[
+            {"field_id":"tracks","name":"Tracks","type":"text"}
+        ]}},
+        {"op":"table.insert_records","source_id":"rooms","records":[{"record_id":"north","values":{"tracks":"tech,art"}}]},
+        {"op":"entity.create","entity_id":"talks","type_id":TYPE_TABLE,"parent_id":DATA_ID,"order_key":"d","payload":{"fields":[
+            {"field_id":"room","name":"Room","type":"object_ref","ref_purpose":"record","ref_table":"rooms"}
+        ]}},
+        {"op":"table.insert_records","source_id":"talks","records":[{"record_id":"opening","values":{"room":"north"}}]}
+    ]));
+    let mut q = json!({"kind":"table_query","surface_id":"s","filter":{"op":"cmp","field_id":"room","operator":"in","value":{"$param":"track","lookup_tokens":"tracks"}}});
+    let query = |q: &Value| read(&ws.store, &Access::full("alice"), "talks", Some(q));
+    for (key, count) in [("art", 1), ("te", 0), ("empty", 0)] {
+        q["params"] = json!({"track":key});
+        assert_eq!(query(&q).unwrap()["content"]["total"], count);
+    }
+    q["filter"]["value"]["lookup_tokens"] = json!("gone");
+    q["params"] = json!({});
+    assert!(query(&q).is_err());
+}
+
+#[test]
+fn extensions_only_set_declared_and_exposed_parameters() {
+    use aiworkspace_core::params::validate_exposed;
+    let defs = json!({"definitions":[{"id":"session","type":"number","options":[1,2],"expose":true},{"id":"owner","type":"person"}]});
+    for bad in [json!({"session":"1"}), json!({"session":3}), json!({"session":1,"owner":"bob"}), json!({"ghost":null}), json!({"$viewer":true})] {
+        assert!(validate_exposed(&defs, &bad).is_err());
+    }
+    assert!(validate_exposed(&defs, &json!({"session":2})).is_ok());
+    assert!(validate_exposed(&defs, &json!({"session":null})).is_ok());
+}

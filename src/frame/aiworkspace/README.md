@@ -116,7 +116,7 @@ under `canvas-content`. A Surface names its content folder (`content_folder_id`)
 (`surface_id`). A Surface may carry `icon`: the id of a client-side preset icon (`[a-z][a-z0-9-]{0,31}`, Surfaces
 only; the client owns the preset list), a shared, undoable key projected into the outline like `title`. A Surface may also
 carry `config`, its page settings (`background`, `page_size`, `toolbar`; an object of at most 64 KiB the client checks, read with
-`doc.read`, not projected; draw.io 导入 TODO §2.5; changing `config.toolbar` needs `structure` on the Surface, see
+`doc.read`, not projected; draw.io 导入 TODO §2.5; shared changes require Surface `structure` except `background` and `page_size`, which use `update`. Changing `bindings`, `def_ref` or `on` on a Cell or container requires `structure`. For root `manage` see
 “Workspace settings”). `placement` is `{ x, y, w, h, rotation? }` relative to the parent (`rotation`: degrees clockwise about the centre,
 `[0, 360)`, absent = 0); stacking order is `order_key`. A Cell or a group may carry `locked: true`: a shared flag
 the client honours. The planner also prevents changes to viewport placement while locked.
@@ -684,7 +684,7 @@ and builds Alice's control keeps `author_did` Alice's. `def_id` stays the short 
 | `ident` | `{ author_did, name }` (required) |
 | `kind` | `declarative` \| `html` \| `composite` (required). A composite has no `accepts` / `allow_no_source` (it is a container, not a Cell) and no `host_api` (it runs no code) |
 | `title` / `description` | ≤ 256 / ≤ 4000 characters (`title` required) |
-| `host_api` | positive integer: the host API the control was written for (`html.api_version` of an HTML control: 2, the default, up to 7, `HTML_API_LATEST`; the declarative interpreter is version 1) |
+| `host_api` | positive integer: the host API the control was written for (`html.api_version` of an HTML control: 2, the default, up to 8, `HTML_API_LATEST`; the declarative interpreter is version 1) |
 | `events` | (version 3) `{ <name>: { title?, description?, params? } }`: the control's public events (next section, “Events and actions”); a composite declares its events in `composition.json` |
 | `actions` | (version 4) `[{ id, title, icon?, modes?, needs?, run }]`, ≤ 16: what the host offers on an instance's near toolbar (see “Manifest 4” below) |
 | `accepts`, `allow_no_source`, `default_size` | as on the definition: data types the main source may have, whether a Cell may have no source, `{ w, h }` |
@@ -776,7 +776,7 @@ data. `ws.import` keeps ids and does not use it.
 
 | Method | Caller, rights | Params → result |
 | --- | --- | --- |
-| `ext.build` | `structure` on the folder (a new definition), `update` on the definition and its directory | `workspace_id`, `files: [{ name, obj_id } \| { name, base64 }]`, `folder_id?`, `expect?: { def_rev, dir_rev }`, `force?`, `provenance?`, `dry_run?`, `idempotency_key?` → `ok`, `status: accepted`, `commit_id`, `seq`, `def_entity_id`, `dir_entity_id`, `ident`, `version`, `def_rev`, `dir_rev`, `build`, `diagnostics` (warnings) — or `unchanged: true` (same input digest as the current build, nothing committed) |
+| `ext.build` | `structure` on the folder (a new definition), `update` on the definition and its directory | `workspace_id`, `files: [{ name, obj_id } \| { name, base64 }]`, `folder_id?`, `id_seed?`, `expect?: { def_rev, dir_rev }`, `force?`, `provenance?`, `dry_run?`, `idempotency_key?` → `ok`, `status: accepted`, `commit_id`, `seq`, `def_entity_id`, `dir_entity_id`, `ident`, `version`, `def_rev`, `dir_rev`, `build`, `diagnostics` (warnings) — or `unchanged: true` (same input digest as the current build, nothing committed) |
 | `ext.export` | `export` on each definition (`purpose: "pull"`: `read`) | `workspace_id`, `entity_ids[]` (definitions, or Cells / composite containers whose `def_ref` names one; deduplicated), `purpose?: package \| pull` → `manifest` (the AIWS manifest), `controls: [{ entity_id, ident, kind, version, def_rev, dir_rev, digest, dir, deps, built_at, files: [{ name, obj_id?, size, text? }] }]`, `files: [{ path, obj_id?, size, text? }]`. A package follows `def_dep`: what the chosen controls build on is added once (it needs `export` too); a pull names the chosen ones only |
 | `ext.install` | a package file (rule A): the control panel installing for `owner` (`mode: installer`; a service caller is known by its session's `appid`), or into the caller's own library (`mode: dev`) by an administrator's own `buckyos` session or a read-write Agent of an administrator (its owner's library; not `high` risk); a Workspace's own controls (`from`): the caller's own library — an Agent's owner's, not a read-only Agent | `pikg: { bucket_id, key }` (a `.pikg` the CLI bound into its own `user/aiworkspace/<user>/exports`, consumed once installed) or `pikg: { obj_id }` (a `.pikg` FileObject the caller may read, judged at the NDM gateway; the Installer passes its staged object), `mode`, `owner?`, `approved_by?`, `acting_agent?` (installer), `source?: { kind, referrer?, curator?, note? }` (installer; `dev`: what the caller says of the file, default `cli`, not `system`); or `from: { workspace_id, entity_ids[] }` + `package: { name, version, title? }` (export straight into the library) → `pkg_id`, `version`, `action: installed \| satisfied \| upgraded`, `previous_version?`, `origin`, `record?` (rule 3), `controls`, `templates` |
 | `ext.list_library` | any account: its own library (an Agent: its owner's) | → `owner` (whose library it is), `packages: [{ pkg_id, version, title, author, origin, installed_at, app_doc_object_id, pikg_digest, security_level, risk_level, signer_did, approved_by, source, controls: [{ ident, name, kind, version, digest, title, description, catalog, dir, deps, migrations }] }]` |
@@ -1090,7 +1090,7 @@ declared one; `ui/extensions/htmlRuntime.ts`, `bridge.ts`):
 - **HTML host API 5** (`HTML_BIND_API`): `aiws.on('bind')` and `aiws.on('init_control')` run before the Block is placed.
 - **HTML host API 6**: `aiws.query(sql, params?)`, one SQL SELECT over the logical tables (核心 API
   调整 R17); 5 and older have no `aiws.query`. Hosts run every version from 2 on.
-- **HTML host API 7** (`HTML_API_LATEST`; the Desktop host's `htmlRuntime.ts` `HTML_API_VERSION`; Preview 用途档 TODO 第二期): renditions
+- **HTML host API 7** (Preview 用途档 TODO 第二期): renditions
   instead of originals. `aiws.mediaUrl(binding, member?, { purpose: 'thumbnail', width, height })` is the still for that
   box in CSS px (a picture, a video's or PDF's poster, else the Pipeline's frame or first page);
   `aiws.mediaUrl(binding, member?, { purpose: 'inline' })` is the inline rendition of a video or an animated GIF (≤720p
@@ -1099,6 +1099,44 @@ declared one; `ui/extensions/htmlRuntime.ts`, `bridge.ts`):
   is that still's bytes (`null` without one). Without options both are the original as in 6, and a definition declaring
   6 or older ignores the options.
 - **Manifest 6**: the package manifest's template entries carry `category` (previous section); `component.json` gains nothing.
+
+### HTML host API 8
+
+Declare `host_api: 8` in `component.json`. See [the session registration example](examples/registration/template.ts) for a control and a template using a shared table and venue map. The Desktop and core advertise `HTML_API_VERSION` and `HTML_API_LATEST`
+respectively. A newer definition gets the unsupported-version hint and snapshot on an older Desktop. Versions 2–7
+keep their original frame behavior. Version 8 uses an opaque-origin iframe (`sandbox="allow-scripts"`), a local
+CSP and the per-frame message bridge in `ui/extensions/htmlRuntime.ts`. Trust, interactive mode, the viewer's rights
+and service-side checks still apply. Request mutations, navigation and host prompts from user interaction.
+
+- `aiws.params.get()` reads the exposed parameters of the containing Surface. `set(patch)` and `reset(keys?)`
+  change the caller's choices. `watch(cb)` signals a change, then call `get()` again. See “Surface parameters”.
+- `aiws.input(name).records()` preserves record IDs, revisions and values by field ID and follows the bound selector.
+  `aiws.input("files").listing({places:"rooms", items:"sessions", item_fields, timezone})` resolves the table
+  binding names for a directory listing. `aiws.context.surface_id`, `create`, `manage` and
+  `bindings[name].capabilities` describe the current UI context. The service evaluates access on each request.
+- An instance's `on.focus` may be `{"kind":"open","surface":{"entity_id":"agenda"},"destination":{"entity_id":"agenda-view"},"binding":"sessions","record":"{{event.record}}","reveal":true}`.
+  Declare `focus.params.record` as a required string on the definition. The destination must be the readable Surface
+  itself or one of its direct children. A record must occur in the named binding, and its table must be a source
+  or binding of the destination. `reveal` can switch the visible region on a phone. An optional `params` patch
+  uses exposed parameters of the target Surface. Opening does not grant access.
+- A Surface's `config.context_actions` maps `record`, `calendar` or `discussion` to
+  `{instance:{entity_id},source:{entity_id},record_id?}`. For matching data, a trusted HTML instance receives
+  `aiws.context.action` with `kind`, `source` and available `record`, `date` and `note` identifiers or values.
+  Within this action, `read` is restricted to bindings and the current annotation. `submit` accepts
+  `table.set_values`, `table.insert_records` and `table.delete_records` on bound tables. SQL, outline
+  browsing, asset uploads and snapshots are unavailable in the action frame.
+  `toolbar.zones.quick.items` can offer `form`, `upload`, `note` and `footprint` with declared targets.
+  `aiws.expand(height)` requests temporary height, `aiws.confirm(text)` asks the viewer, `aiws.copy(text,true)`
+  copies text and opens the Agent panel where available, and `aiws.chooseCover()` opens the manager's cover dialog.
+- `aiws.page({seed,title,layout,config?,blocks}, open=true)` creates and optionally opens a Surface from the
+  imported definition. Use a stable seed of 1–56 lowercase ASCII letters, digits, underscores or hyphens starting with a
+  letter or digit. Keep all derived IDs within 64 characters. Choose layout `flow` or `free`, and 1–512 `{id,payload,placement?,text?}` Cells. The Surface ID is the seed.
+  The folder and Cells use `<seed>-content` and `<seed>-<id>`. The calling instance’s readable bindings determine the available sources.
+  HTML Cells inherit the calling definition, bindings and events. Rich-text `text` creates a private source in
+  the content folder. Creation requires a live connection. A previously imported page can be reopened locally.
+  The service submits one transaction. Retry verifies the Surface, paired folder, seed and
+  definition, preserving subsequent edits. A conflicting ID fails. `aiws.openPage(seed)` opens an existing match
+  or returns false when missing. Neither operation needs a copy of the package in the viewer's library.
 
 ### Source upgrades and migrations (`ext.upgrade`, Q30)
 
@@ -1160,7 +1198,7 @@ A wish `control` result may name a composite definition of the Workspace instead
 
 A template is a **snapshot**: one `materialize` of chosen content, carried in the control package next to the controls
 it needs. Load a new Workspace with `ext.create_from_template`. In an existing Workspace, `ext.add_from_template`
-can add canvases or import a packaged theme.
+can add canvases from the library or an imported instance, import a packaged theme or convert a legacy layout.
 
 - **Bundle layout.** `templates/<id>/snapshot.json` (`{ format: "aiws-template/1", content_root, entities }`) plus the
   content closure as `templates/<id>/objects/<object id>` (NamedObjects, canonical JSON) and
@@ -1171,9 +1209,9 @@ can add canvases or import a packaged theme.
   ([schemas/template.schema.json](schemas/template.schema.json)); `digest` is the content digest of every file under
   `templates/<id>/` (names relative to that folder: `snapshot.json`, `objects/<id>`, `chunks/<id>`, `schemas/<file>.json`; as a control's), `requires.controls` are controls of the same manifest.
   `meta` is any JSON object of at most 4 KiB (its JSON text) that the template's author keeps with it — a picture
-  template's `{ kind, mode, roles }`, say; the service checks its size and never reads it.
+  template's `{ kind, mode, roles }`, say. The optional `meta.migration` describes an explicit conversion (below).
 - **Category (manifest 6, N2).** `workspace` (a whole Workspace with its permission design for
-  `ext.create_from_template`, also a source for the explicit `theme_only` mode), `canvas` (canvases added into an existing Workspace: only `ext.add_from_template`), or a
+  `ext.create_from_template`, also a source for explicit `theme_only` and `migration` requests), `canvas` (canvases added into an existing Workspace: only `ext.add_from_template`), or a
   registered standard built on canvases — `paper` ([schemas/paper-template.md](schemas/paper-template.md)). Required
   from manifest 6; a template of an older manifest has none and is used both ways. `ext.export_template` writes
   `workspace` unless the spec names another.
@@ -1237,6 +1275,12 @@ can add canvases or import a packaged theme.
     the ids of the version it was made from, even after the library moved to a newer one — with `created: false` (and
     `deleted: true` when that Surface has been deleted since). Without a record, when the `root_id` the seed gives exists
     already, the same. Without `id_seed` every call adds another copy.
+- **Page from a workspace instance.** API 8 `aiws.page(spec)` uses `ext.add_from_template` with
+  `{workspace_id,instance_id,parent_id:"surfaces",id_seed,page:{seed,title,layout,config?,blocks:[{id,payload,text?,placement?}]}}`.
+  `instance_id` identifies the calling HTML Cell. `id_seed` must equal `page.seed`. The service checks the page
+  and its Cells against the instance’s existing readable bindings, reuses template reference remapping and
+  deduplication and returns the usual `ext.add_from_template` result. The HTML helper returns the page ID.
+
 - **Import theme art into an existing Workspace.** Call `ext.add_from_template` with `workspace_id`, `pkg_id`,
   `template_id`, `parent_id: "data"`, `theme_only: true`, `expect_theme_rev` and `dry_run: true`. Read the revision
   from `doc.read` on `root`, `content.key_revs["p:config.theme"]` or 0 when absent. The template must be a
@@ -1263,8 +1307,8 @@ can add canvases or import a packaged theme.
   - `schema` is the `$id` of a JSON Schema 2020-12 document declaring `"x-buckyos:obj-type"` (lowercase letters,
     digits, `-`: the type of its instances). The template carries that document and every one its `$ref`s reach as
     `templates/<id>/schemas/<file>.json` (in the digest); the system's own (`https://ndn.buckyos.org/schemas/…`,
-    `publish/schemas/` in this repository: `party`, `date-range`, `place`, `team-trip`) are compiled into the service
-    too. Nothing is fetched over the network. A final version (`…/v<N>.json`, N ≥ 1) is checked by its ObjId
+    `publish/schemas/` in this repository) compiled into the service are `party`, `date-range` and `place`.
+    Business schemas such as `team-trip/v0` are supplied by the package. Nothing is fetched over the network. A final version (`…/v<N>.json`, N ≥ 1) is checked by its ObjId
     (`cyschema:` + SHA-256 of its RFC 8785 text): `schema_obj_id` is required for one and refused for a draft (`v0`),
     and a final version the system knows must be the system's content (`publish/schemas/schemas.lock.json`).
   - `wizard: { steps: [{ title, description?, fields: [<JSON Pointer> | { field, title?, description? }] }] }`: how a
@@ -1294,10 +1338,28 @@ can add canvases or import a packaged theme.
     every `$ref` replaced (to read, or build a form from) and the documents it uses by URL (to validate with: the
     websdk's `sceneProblems` answers the same problems as the service). `ext.list_library` lists each template's
     `data: { schema, schema_obj_id, title }` (else `null`).
-- **Upgrades do not follow (M18).** A Workspace or canvas made from a template keeps what it was made from: a newer
-  version of the package changes only what is made afterwards, never re-applies or merges into what exists
-  ([PIKG 类型登记表 §9.3](../../../design/pikg/types.md#93-aiws-模板分类)). Controls that came with a template carry no package provenance
-  and are not offered upgrades.
+- **Installation and upgrades.** Installing or removing a library package leaves existing Workspaces alone.
+  Use `ext.upgrade` for an existing definition with an upgrade source. Legacy placeholders require a separate
+  conversion. Rich-text Cells with unrecognized settings keep their content and indicate unavailable interactions.
+  A template with `meta.migration` can map known Cells and settings and identify generated pages.
+  `cells` maps Cell IDs to exact placeholder configuration objects. `surfaces` selects pages, `defaults` fills
+  absent settings, `replace` names settings to override on conversion and `remove` names obsolete Surface keys.
+  `copy_keys` accepts `filter`, `bindings` and `on`. `fallback_filters` allows `{when_missing,filter}` for a
+  missing field. A `pages` rule selects a page by `id` or `prefix` and `marker`. `cell` is its Cell suffix,
+  `match` the placeholder signature and `from` the template instance. `config` can substitute `"$value"` for
+  the marker value. `inherit` selects settings from template pages. `within` selects child settings to fill.
+  See [the conversion planner](store/src/template/migration.rs).
+  A workspace manager with `structure` on `data` and `update` and `structure` on the changed entities previews `ext.add_from_template {workspace_id,pkg_id,template_id,parent_id:"data",migration:true,dry_run:true}`,
+  checks `changes` and `warnings`, then explicitly confirms with `dry_run:false` and the preview's `digest`,
+  `epoch` and `head_seq` as `expect_digest`, `expect_epoch` and `expect_head_seq`. Preview writes nothing.
+  In the CLI, `buckyos aiws template migrate <pkg>#<template> --workspace <ws>` previews. Add
+  `--expect-digest <digest> --expect-epoch <epoch> --expect-head-seq <seq>` to confirm that preview.
+  Resolve ambiguous matches separately and preview again after concurrent changes. `theme_only` is independent.
+- **Reproducible scene build.** Pass a stable `id_seed` to `ext.build` (CLI `build --id-seed`) so the definition
+  and source directory have stable IDs. Place and bind instances before `ext.export_template`. Export its
+  `controls` with `ext.export` for `purpose:"package"`. Include their files, digests, dependencies and host
+  version in the same PIKG as the snapshot, schema documents, assets and permission design. The optional Team
+  Trip package's `make.ts` reads all four schema documents from `src/schemas/` inside the package.
 - **The Desktop's own templates (M19).** The four templates of the Desktop's “New from template” (sample, demos) are
   built-in client code (`desktop/src/app/aiworkspace/ui/shell` `TEMPLATES`, `createSampleWorkspace` / `createDemoWorkspace`),
   not packages: they are not in any library, have no version and are not offered to Agents. Library templates are listed
@@ -1536,6 +1598,13 @@ any), so it travels with the settings: a self-contained package, a clone and a t
 without assets lists it as missing, and where its bytes are absent `ws.list` has no cover. A **Surface's** toolbar is `config.toolbar` on the
 Surface; changing it needs `structure` on that Surface. A load (package, clone, template) and a replay take both as they
 are.
+
+A Surface's `config.reading.header` accepts `title`, `title_field:{entity_id,record_id,field_id}`,
+`details:[{entity_id,record_id,field_id},{entity_id,aggregate:"count"}]` and a theme `art` slot.
+Use `prefix`, `suffix` and `separator` for presentation. Only readable tables contribute values.
+`reading.nav` contains Surface references with optional `label`, `icon`, `art` and `target:{entity_id}`.
+A region's `items` name direct child Cells or data controls and may use `phone:"separate"` and `art`.
+A navigation target belongs directly to the named Surface. Template metadata supplies the words and slot names.
 
 The optional root setting `record_selection` connects a group table to its members using reciprocal record references.
 For example, `{"groups":{"entity_id":"choices"},"members":{"entity_id":"plan"},"group_field":"choice","selected_field":"selected"}`
@@ -1779,6 +1848,13 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   `row_limit` (B7-3) is a display limit only: the Block shows the first `row_limit` rows of that SQL (`meta.shows.row_limit`); the
   data keeps every row.
 
+### Directory associations
+
+`dir.list` and `dir.query` accept explicit role-to-field maps for custom tables. `item_fields` maps
+`title,place,date,time,duration,timezone`, `place_fields` maps `title,lat,lon,radius_km,day,order` and
+`footprint_fields` maps `added_by,object_id,place,item`. Standard place, calendar and footprint contracts can
+supply their own fields. Manual `dir.link` associations take priority. Ambiguous matches are left unresolved.
+
 ### Surface parameters and table selectors (format 1.3)
 
 Declare up to eight parameters in the Surface's `config.params.definitions`. Each has `id`, an optional `title`,
@@ -1787,6 +1863,14 @@ values or `{value,label}` entries, or use `from: {entity_id, field}` for choices
 Changing the declaration or shared `config.params.defaults` requires `structure`. A `params` control may sit in
 the viewport. Choices in `surface:<id>/params` override shared defaults. A link such as `?id=board&p.session=2`
 overrides the choice in that window until the reader changes it.
+
+Set `expose:true` on individual definitions to permit API 8 access, and `config.params.embedded:true` when
+a control supplies the UI. A string `all_value` skips that comparison. An `empty_value` on equality asks for
+empty fields. `when:{$param:"audience"}` on an `and` or `or` group omits the group for an unset or all choice.
+A record-reference comparison with `operator:"in"` and `value:{$param:"tag",lookup_tokens:"labels"}` matches
+tokens of the referenced table's readable field. To follow a filtered list on a map bind `stops` to that table
+with `selector:{kind:"table_view",cell_id:"agenda-view"}` and declare `config.stop_fields` (including optional
+`period_hours`). The template chooses option IDs and any common-group rules.
 
 A comparison may take `{"$param":"session"}` as its typed value. An unset or explicitly null choice removes
 that comparison. Unknown parameters, incompatible types and obsolete explicit options fail with `VIEW_BROKEN`.
@@ -2266,8 +2350,8 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `asset.begin_upload` | experimental | `workspace_id`, `entity_id` (a `buckyos.dir`), `name` (the member, `a/b.jpg` in a folder), `size`, `object_id?`, `content?` (mix256), `replace?` (otherwise keep both names), `media_type?` (`audio/*` / `video/*` may be up to `max_media_bytes`) → `already` (member name for identical content) or `ticket`, `endpoint`, `mode` (`ndm`; `nfs` when the directory is mounted), `max_bytes`, `expires_at` (a day). Needs `append` or `update` on the directory; a name someone else added is replaced only with `update`. Upload through `endpoint`: `ndm` as WebSDK `ensureUploaded({ endpoint, sessionToken: null })` (tus per chunk, then finalize: one FileObject of chunks sent with this ticket; no dedupe lookup, no `auto_bind`), `nfs` as tus PATCHes to `<endpoint>/nfs` |
 | `asset.finish_upload` | experimental | `workspace_id`, `ticket`, `link?` → `name`, `object_id?`, `already?`. Adds the member, numbering a conflicting name and rechecking content on commit. Reopen an interrupted upload with `asset.begin_upload`. A new ticket can require resending unfinished chunks. For mounted files up to 32 MiB, pass `content` to compare the file service’s content IDs for matching sizes at both steps. |
 | `asset.rate` | experimental | `workspace_id`, `object_id` (an asset the caller reads) or `entity_id` + `name` (a file of a mounted directory), `value` (0–5, `null` takes it back) → `mine`. A signed-in person only; kept by nfs-server on the file's content, the caller its rater |
-| `dir.list` | experimental | `workspace_id`, `entity_id`, `names?`, `timezone?` → `members`, `can`, `raters`, `mount`, `truncated`. Files include `rev`, `added_by`, `added_at`, `camera`, `geo`, `captured_at`, `captured_local`, `timezone_inferred`, `captured_date`, `link`, `place`, `item` when available, and `rating {total,by,mine,count,avg}`. Send `after_rating` with `doc.wait_changes` for `rating_seq` and `dir.rated` events naming affected members. |
-| `dir.query` | experimental | `workspace_id`, `entity_ids`, `filter?` (table AST, `$viewer`, `$param`), `params?`, `sort?`, `group_by?`, `top_per_group?`, `limit?`, `places?`, `items?`, `footprints?`, `base_date?`, `timezone?` (IANA zone for local capture dates) → `items` from readable directories, each with `entity_id`, `name` and file details. Top per group counts distinct files. |
+| `dir.list` | experimental | `workspace_id`, `entity_id`, `names?`, `timezone?`, `places?`, `items?`, `footprints?`, `item_fields?`, `place_fields?`, `footprint_fields?`, `base_date?` → `members`, `can`, `raters`, `mount`, `truncated`. Files include `rev`, `added_by`, `added_at`, `camera`, `geo`, `captured_at`, `captured_local`, `timezone_inferred`, `captured_date`, `link`, `place`, `item` when available, and `rating {total,by,mine,count,avg}`. Send `after_rating` with `doc.wait_changes` for `rating_seq` and `dir.rated` events naming affected members. |
+| `dir.query` | experimental | `workspace_id`, `entity_ids`, `filter?` (table AST, `$viewer`, `$param`), `params?`, `sort?`, `group_by?`, `top_per_group?`, `limit?`, `places?`, `items?`, `footprints?`, `item_fields?`, `place_fields?`, `footprint_fields?`, `base_date?`, `timezone?` (IANA zone for local capture dates) → `items` from readable directories, each with `entity_id`, `name` and file details. Top per group counts distinct files. |
 | `dir.mount_remove` | experimental | `workspace_id`, `entity_id` (mounted), `name`: deletes the file (a folder with files in it needs `update`) from the owner's Files; `update`, or `append` and the caller added it |
 | `dir.mount_move` | experimental | `workspace_id`, `entity_id` (mounted), `from`, `to`: renames or moves inside the folder, judged as removing `from`; who added it goes with it |
 | `dir.mount_mkdir` | experimental | `workspace_id`, `entity_id` (mounted), `name`: a folder in the mounted folder (`append` or `update`) |
@@ -2438,7 +2522,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `ext.export_template` | experimental | may enter; `export` on each Surface; the permission design with `manage` |
 | `ext.create_from_template` | experimental | may own (unrestricted account or service) |
 | `ext.template_schema` | experimental | may own (unrestricted account or service) |
-| `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`); `theme_only` also requires `manage` on `/` and `read` and `update` on `root` |
+| `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`); `theme_only` and `migration` require `manage` on `/`; theme needs `read` and `update` on `root`, migration checks each target |
 | `asset.stream_url` | stable | the session's roles and links |
 | `asset.grant_preview` | experimental | read access to each asset as for the asset route; only those are handed to the caller's own App session |
 | `session.create` | experimental | the session's roles and links |

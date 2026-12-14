@@ -34,6 +34,7 @@ fn opts(p: &Value) -> WsResult<BuildOpts> {
         )),
     };
     Ok(BuildOpts {
+        id_seed: p.get("id_seed").map(|s| s.as_str().map(str::to_owned).ok_or_else(|| WsError::invalid_op("expected a string for id_seed"))).transpose()?,
         folder_id: p.get("folder_id").and_then(Value::as_str).map(str::to_string),
         expect,
         force: p.get("force") == Some(&json!(true)),
@@ -486,8 +487,28 @@ pub fn template_schema(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsR
 /// level is low, else only when the caller manages them (§3.13, S3). The canvas records the package, template, version
 /// and seed (M18): adding the same seed again answers what that addition made.
 pub fn add_from_template(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
+    if p.get("instance_id").is_some() {
+        if s(p, "parent_id")? != "surfaces" || ["pkg_id", "template_id", "migration", "theme_only", "dry_run"].iter().any(|k| p.get(k).is_some()) {
+            return Err(WsError::invalid_op("instance pages require parent_id surfaces and no library template"));
+        }
+        return state.with_ws(s(p, "workspace_id")?, |ws| ws.template_instance(caller, s(p, "instance_id")?, s(p, "id_seed")?, &p["page"]));
+    }
     let pkg_id = s(p, "pkg_id")?;
     let lt = state.library.template(library_of(caller)?, pkg_id, s(p, "template_id")?)?;
+    if let Some(migrate) = p.get("migration") {
+        if migrate != true || category(&lt.files.item) != Some("workspace") || s(p, "parent_id")? != "data" || p.get("theme_only").is_some() || !p["dry_run"].is_boolean() {
+            return Err(WsError::invalid_op("migration requires a workspace template, parent_id data and dry_run"));
+        }
+        let required: Vec<String> = lt.files.item["requires"]["controls"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let mut inputs = Vec::new();
+        for control in state.library.controls(library_of(caller)?, pkg_id, Some(&required), true)? {
+            if control.provenance["version"] != lt.version {
+                return Err(WsError::new(Code::RevisionConflict, "package changed during migration"));
+            }
+            inputs.push(BuildInput { files: state.library.sources(&control)?, provenance: Some(control.provenance), implicit: false });
+        }
+        return state.with_ws(s(p, "workspace_id")?, |ws| ws.template_migrate(caller, &lt.files, inputs, p, state.limits.max_asset_bytes));
+    }
     if p.get("theme_only").is_some_and(|v| !v.is_boolean()) {
         return Err(WsError::invalid_op("theme_only must be a boolean"));
     }

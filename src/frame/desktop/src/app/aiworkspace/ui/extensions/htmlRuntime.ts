@@ -38,8 +38,8 @@ import type { Json, Operation } from '../../api/types'
 import { aiwsT, currentAiwsLocale } from '../../i18n'
 
 /** The host API versions this host runs (Q19: newer versions only add members); the newest is what it speaks. */
-export const HTML_API_VERSIONS = [2, 3, 4, 5, 6, 7] as const
-export const HTML_API_VERSION = 7
+export const HTML_API_VERSIONS = [2, 3, 4, 5, 6, 7, 8] as const
+export const HTML_API_VERSION = 8
 /** A definition that names no version was written for API 2. */
 export const HTML_API_DEFAULT = 2
 /** The version an HTML definition runs on, or null when this host is older than it (Q33: shown as its snapshot). */
@@ -52,6 +52,11 @@ const CALL_TIMEOUT_MS = 20_000
 
 /** What the host does for the extension; every method runs with the host's checks. */
 export interface HostBridge {
+  params?: (action: 'get' | 'set' | 'reset', arg: Json) => Promise<Json>
+  watchParams?: (notify: () => void) => () => void
+  page?: (spec: Json, open: boolean) => Promise<Json>
+  command?: (name: string, value: Json) => Promise<Json>
+  expand?: (height: number) => void
   context: () => Json
   read: (entityId: string, selector?: Json) => Promise<Json>
   query: (params: Json) => Promise<Json>
@@ -112,6 +117,8 @@ function bootstrap(nonce: string, locale: string, version: number): string {
     return {
       name: name,
       rows: function(opts){ var o = opts || {}; var f = o.filter; if (typeof f === 'function') { var fn = f; o = Object.assign({}, o, { filter: null }); return q('rows', o).then(function(rows){ return rows.filter(fn); }); } return q('rows', o); },
+      ${version >= 8 ? `records: function(){ return q('records'); },
+      listing: function(options){ return q('listing', options); },` : ''}
       fields: function(){ return q('fields'); },
       markdown: function(){ return q('markdown'); },
       props: function(){ return q('props'); },
@@ -123,6 +130,18 @@ function bootstrap(nonce: string, locale: string, version: number): string {
   function write(kind, name, args){ return call('write', { kind: kind, name: name, args: args || null, batch: currentBatch }); }
   var context = ${JSON.stringify('__CONTEXT__')};
   window.aiws = {
+    ${version >= 8 ? `params: {
+      get: function(){ return call('params', { action: 'get' }); },
+      set: function(patch){ return call('params', { action: 'set', arg: patch }); },
+      reset: function(keys){ return call('params', { action: 'reset', arg: keys }); },
+      watch: function(cb){ return window.aiws.watch('$params', cb); }
+    },
+    page: function(spec, open){ return call('page', { spec: spec, open: open !== false }); },
+    openPage: function(seed){ return call('page', { spec: String(seed), open: true }); },
+    expand: function(height){ return call('expand', { height: height }); },
+    confirm: function(text){ return call('command', { name: 'confirm', value: String(text) }); },
+    copy: function(text, agent){ return call('command', { name: 'copy', value: { text: String(text), agent: !!agent } }); },
+    chooseCover: function(){ return call('command', { name: 'cover' }); },` : ''}
     version: ${version},
     host: 'block',
     locale: ${JSON.stringify(locale)},
@@ -182,6 +201,7 @@ function bootstrap(nonce: string, locale: string, version: number): string {
       });
     }
   };
+  ${version >= 8 ? `['pointerdown','keydown'].forEach(function(name){ window.addEventListener(name, function(e){ if(e.isTrusted) send('gesture', null); }, true); });` : ''}
   window.addEventListener('pagehide', function(){ Object.keys(assets).forEach(function(k){ assets[k].then(function(u){ URL.revokeObjectURL(u); }, function(){}); }); });
   window.addEventListener('error', function(event){ send('crash', { message: String(event.message || 'error') }); });
   window.addEventListener('unhandledrejection', function(event){ send('crash', { message: String(event.reason && event.reason.message || event.reason || 'rejection') }); });
@@ -222,10 +242,11 @@ export class HtmlRuntime {
   private document(): string {
     const locale = currentAiwsLocale().replace(/[^\w-]/g, '')
     const context = JSON.stringify(this.bridge.context()).replace(/<\//g, '<\\/')
-    const boot = bootstrap(this.nonce, locale, this.version).replace(JSON.stringify('__CONTEXT__'), context)
+    const boot = bootstrap(this.nonce, locale, this.version).replace(JSON.stringify('__CONTEXT__'), () => context)
     const css = this.source.css ? `<style>${this.source.css}</style>` : ''
     const js = this.source.js ? `<script>${this.source.js.replace(/<\/script/gi, '<\\/script')}</script>` : ''
-    return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">${css}<script>${boot}</script></head><body>${this.source.html}${js}</body></html>`
+    const policy = this.version >= 8 ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'">` : ''
+    return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">${policy}${css}<script>${boot}</script></head><body>${this.source.html}${js}</body></html>`
   }
 
   /** Mount into `container` (visible) or into the body hidden (headless executor). */
@@ -239,7 +260,8 @@ export class HtmlRuntime {
     window.addEventListener('message', this.listener)
     // the host watches the same-origin document for a real gesture (an extension cannot fake a trusted event)
     const gesture = (event: Event) => { if (event.isTrusted) this.gestured = true }
-    frame.addEventListener('load', () => {
+    if (this.version >= 8) frame.setAttribute('sandbox', 'allow-scripts')
+    else frame.addEventListener('load', () => {
       const inner = frame.contentWindow
       inner?.addEventListener('pointerdown', gesture, true)
       inner?.addEventListener('keydown', gesture, true)
@@ -301,6 +323,9 @@ export class HtmlRuntime {
     const message = event.data as { aiws?: string; type?: string; id?: number; name?: string; payload?: Json; error?: string } | null
     if (!message || message.aiws !== this.nonce || event.source !== this.frame?.contentWindow) return
     switch (message.type) {
+      case 'gesture':
+        if (this.version >= 8 && navigator.userActivation?.isActive) this.gestured = true
+        return
       case 'ready':
         if (this.readyResolve) {
           this.readyResolve(); this.readyResolve = null; this.readyReject = null
@@ -324,7 +349,7 @@ export class HtmlRuntime {
       case 'notify':
         this.bridge.notify(String((message.payload as { text?: string } | undefined)?.text ?? ''))
         return
-      case 'read': case 'query': case 'submit': case 'upload': case 'snapshot': case 'input': case 'outline': case 'write': case 'batch': case 'watch': case 'asset': case 'emit': case 'userState': case 'mediaUrl': {
+      case 'params': case 'page': case 'expand': case 'command': case 'read': case 'query': case 'submit': case 'upload': case 'snapshot': case 'input': case 'outline': case 'write': case 'batch': case 'watch': case 'asset': case 'emit': case 'userState': case 'mediaUrl': {
         const id = message.id ?? 0
         void this.handle(message.type, message.payload ?? null).then(
           (value) => this.post('result', id, value),
@@ -339,7 +364,21 @@ export class HtmlRuntime {
   private async handle(type: string, payload: Json): Promise<Json> {
     const p = (payload ?? {}) as Record<string, Json>
     const need = <T>(f: T | undefined): T => { if (!f) throw new Error(aiwsT('aiworkspace.extension.notProvided', { type })); return f }
+    const v8 = ['params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing'].includes(String(p.what)))
+    if (v8 && this.version < 8) throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type }))
+    if (this.version >= 8 && ['submit', 'write', 'command', 'page', 'snapshot', 'upload'].includes(type) &&
+      (!this.gestured || !(this.bridge.context() as { interactive?: boolean } | null)?.interactive)) {
+      throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: type }))
+    }
     switch (type) {
+      case 'params':
+        if (p.action !== 'get' && p.action !== 'set' && p.action !== 'reset') throw new Error('Invalid parameter operation')
+        return need(this.bridge.params)(p.action, p.arg ?? null)
+      case 'page': return need(this.bridge.page)(p.spec, p.open === true)
+      case 'command': return need(this.bridge.command)(String(p.name), p.value ?? null)
+      case 'expand':
+        if (typeof p.height === 'number' && Number.isFinite(p.height)) this.bridge.expand?.(Math.max(0, Math.min(1200, p.height)))
+        return null
       case 'read': return this.bridge.read(String(p.entity_id ?? ''), p.selector ?? undefined)
       case 'query': return this.bridge.query(payload)
       case 'submit': return this.bridge.submit((p.operations as unknown as Operation[]) ?? [], String(p.label ?? ''))
@@ -375,7 +414,8 @@ export class HtmlRuntime {
       }
       case 'watch': {
         const name = String(p.name ?? '')
-        const off = need(this.bridge.watch)(name, () => this.post('event', null, { name } as Json))
+        const send = () => this.post('event', null, { name })
+        const off = name === '$params' && this.version >= 8 ? need(this.bridge.watchParams)(send) : need(this.bridge.watch)(name, send)
         if (!off) throw new Error(aiwsT('aiworkspace.extension.noBinding', { name }))
         this.unwatch.push(off)
         return null

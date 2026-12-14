@@ -56,18 +56,20 @@ buckyos aiws table base-date "/data/tasks" --date 2027-03-24 --name 出发日 --
 
 ### 出发日待定的团队旅行
 
-拿到目的地和同行人名单就可以用预装的 `team-trip` 场景创建工作区。旅期未定时省略整个 `dates`。若已确定，提供 `start_date`、`end_date` 两个 ISO 日期，结束日不得早于出发日。只提供名字的人列入名册，提供已核实的 `user_id` 或 `did` 的人还会加入同行者权限组。
+先在调用者的库中查找支持该 schema 的模板。`team-trip` 是独立包，可预装或手动安装，包里包含业务 schema、控件和素材。拿到目的地和同行人名单即可创建工作区。旅期未定时省略整个 `dates`。若已确定，提供 `start_date`、`end_date` 两个 ISO 日期，结束日不得早于出发日。只提供名字的人列入名册，提供已核实的 `user_id` 或 `did` 的人还会加入同行者权限组。
 
 ```bash
+buckyos aiws template list --schema "https://ndn.buckyos.org/schemas/team-trip/v*"
 buckyos aiws template schema team-trip.buckyos.bns.did#team-trip
 printf '%s' '{"destination":{"name":"京都"},"members":[{"name":"小林"}]}' |
   buckyos aiws template create team-trip.buckyos.bns.did#team-trip --title "京都之行" --data -
 ```
 
-把返回的 `workspace_id` 赋给 `WS`。先从 Overview 的 `config.trip` 确认本实例的源表和摘要记录，读取已有计划，再按确认的范围写入。下面在新实例中增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
+把返回的 `workspace_id` 赋给 `WS`。先读取筹备页 `organizer` 实例的 `content.payload.bindings`。`trip`、`stops`、`bookings` 分别指向摘要表、计划表和订单表。核对实际 ID 及摘要记录，读取已有计划，再按确认的范围写入。下面在新实例中增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
 
 ```bash
-buckyos aiws read page-itinerary --workspace "$WS"
+buckyos aiws read organizer --workspace "$WS"
+buckyos aiws read trip --selector '{"kind":"table_record","record_id":"summary"}' --workspace "$WS"
 buckyos aiws cat plan --workspace "$WS"
 buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"沿河散步","Day":"D1","period":"Morning","location text":"河边"},{"_id":"meal","Title":"午餐"}]'
 buckyos aiws table set plan meal --workspace "$WS" --values '{"Day":"D1","period":"Noon"}'
@@ -76,7 +78,16 @@ buckyos aiws read plan --selector '{"kind":"table_record","record_id":"meal"}' -
 
 D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也能按相对日安排行程。筹备、Overview、地图、日历和当天页面共用 Plan 记录。改期前在筹备页核对受影响的订单、日页和相对期限，保留订单票面日期、现场留言与已拍照片。
 
-在筹备页选择日序和“创建或打开”，也可以按[手册中的 SDK 示例](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/content.md#create-or-reuse-a-day)一次提交日页及其视图。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对日序、画布和内容目录，复用原页，保留手工调整。地图和预订用跳转链接，讨论和照片引用原来源。同行者在根上有导出权，公开表里只记办理进度。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
+在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。地图和预订用跳转链接，讨论和照片引用原来源。同行者在根上有导出权，公开表里只记办理进度。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
+
+`template create` 新建工作区，`ext.upgrade` 升级已有定义，二者都不会转换 0.1.8、0.1.9 里的富文本占位。已有工作区安装新版后，由管理员预览当前模板声明的转换并核对 `changes`、`warnings`。确认后使用同一份预览的三个版本值，发生冲突时重新预览。
+
+```bash
+REF=team-trip.buckyos.bns.did#team-trip
+buckyos aiws template migrate "$REF" --workspace "$WS"
+buckyos aiws template migrate "$REF" --workspace "$WS" \
+  --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
+```
 
 ## 界面：多数时候不用写
 
@@ -109,6 +120,8 @@ done.onclick = () => aiws.record('task').set({ status: 'done' })     // 写入�
 构建是事务性的：`buckyos aiws build <目录>` 成功就是一次 Commit，画布上所有实例立即使用新实现；失败什么都不提交，并给出带文件、行号的诊断。如果新接口会破坏现有实例（例如把必填绑定改了名），构建失败并列出受影响的实例。Agent 拿到的是一个明确的错误，而不是上线后才发现的故障。
 
 ### 为活动议程配置个人筛选
+
+使用自定义筛选控件时，给相关参数的声明加 `expose:true`，`config.params.embedded:true` 可隐藏默认参数条。`host_api:8` 的 HTML 控件用 `aiws.params.get()` 读个人选择，用 `watch` 订阅后重新取值，点击时用 `set({session:2})` 或 `reset(["session"])`。表格和地图复用同一个 `table_view` 选择器。给地图声明 `stop_fields`，自定义照片来源使用 `item_fields`。模板还可声明 `open` 的画布、目标和记录绑定，以及 `config.context_actions` 的记录、日历或讨论入口。详见[控件开发指南](../../sdk/zh_CN/app-aiws-extension.md#在活动议程中切换场次)。
 
 在画布的 `config.params` 中声明 `{"definitions":[{"id":"session","type":"number","options":[1,2],"default":1}]}`。表格视图的条件 `{"op":"cmp","field_id":"session","operator":"eq","value":{"$param":"session"}}` 在查询和分页前生效。用 `doc.read` 的 `table_view` 选择器传 `params:{"session":2}` 即可读第二场。`table_query` 还要带所属 `surface_id`。链接的 `p.session=2` 只覆盖当前窗口。选择全部时显式传 `null`，错误类型和已删除的声明需要修复，不能忽略出错条件。本人条件用 `{"$viewer":true}`，读者身份取自实际会话。
 
@@ -186,12 +199,13 @@ export default async function main(aiws) {
 - 宏不能访问 Zone 外的网络，单次 SQL 查询限 2 秒和 5000 行。外部数据只能经数据源和同步任务进来。
 - 许愿格目前只在显式触发时运行，没有由数据变化驱动的自动重算；带凭据的托管同步、通过扩展包贡献数据源适配器和导入器，都还是规划（见 [AiWorkspace](aiworkspace.md) 的“尚未实现的部分”）。
 - 平台承担的越多，Agent 能自由发挥的越少：数据只能按工作区的操作和校验写入，界面要按宿主的契约写。这是有意的取舍：限制换来的是可审计和可撤销。
-- HTML 控件按约定只通过宿主读写，但它和工作区页面同源运行，iframe 不是安全边界。所以 HTML 代码要由有 `manage` 权限的人写入或确认信任，别人打开时才会自动运行（见 [AiWorkspace](aiworkspace.md#权限)）。能用声明式控件就不写 HTML。
+- 第 8 版 HTML 控件在隔离 iframe 中运行，使用版本化宿主接口。第 2–7 版保留同源行为。自动运行需要可信定义，HTML 代码由有 `manage` 权限的人写入或确认信任，见 [AiWorkspace](aiworkspace.md#权限)。变更画布共享配置或重新绑定实例前核对 `structure`，修改根配置前核对 `manage`。
 
 工作区不是唯一的选择。需要自己的后端进程、要移植已有程序时，BuckyOS 也支持其他类型的应用，见 [App 类型：应该开发哪一种](../../sdk/zh_CN/app-types.md)。但对“一个团队任务板”这类需求，让 code agent 产出一份工作区，而不是一个应用，它要写的东西少得多，写下的东西也更容易被下一个 Agent 读懂和接手。
 
 ## 对应实现
 
+- `src/frame/aiworkspace/examples/registration/` 演示在活动模板中共用场次参数、地点和名额表并按需建页
 - `src/frame/aiworkspace/examples/hello-controls/`：文中引用的声明式控件、HTML 控件和组合控件示例
 - `src/frame/aiworkspace/aiws/`：宏的宿主与编写指南（`README.md`）、标准控件契约（`contracts/`）
 - `src/frame/aiworkspace/core/`：内核：表的校验与标准表（`standard.rs`）、字段迁移、权限（`access.rs`）、新鲜度

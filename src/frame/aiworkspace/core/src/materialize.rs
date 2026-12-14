@@ -30,6 +30,14 @@ pub trait ObjectSource {
     fn get_file(&self, file_object_id: &str) -> WsResult<Vec<u8>>;
 }
 
+pub fn materialized_assets<'a>(type_id: &str, payload: &'a JsonMap) -> Vec<&'a str> {
+    if type_id == TYPE_DIR {
+        return payload.get("members").and_then(Value::as_object).into_iter().flatten()
+            .filter(|(_, member)| member["kind"] == "file").filter_map(|(_, member)| member["object_id"].as_str()).collect();
+    }
+    types::asset_object_ids(type_id, payload)
+}
+
 fn put_json(sink: &mut dyn ObjectSink, v: &Value) -> WsResult<ObjId> {
     let (id, text) = named_object(OBJ_TYPE_JSON, v)?;
     let stored = sink.put_object(OBJ_TYPE_JSON, &text)?;
@@ -439,7 +447,7 @@ fn materialize_stripped(
         if e.write_policy != POLICY_OPEN {
             line.insert("write_policy".into(), json!(e.write_policy));
         }
-        if let Some(d) = &e.derived {
+        if let Some(d) = e.derived.as_ref().filter(|d| !(template && e.type_id == TYPE_BLOCK_DEF && d.get("build").is_some())) {
             // the dependency record travels with the entity entry, not inside the hashed content. Its
             // revisions are this deployment's and are dropped; the importer rebases the record onto the
             // package's own versions, so only "was it stale" has to be said explicitly.
@@ -590,7 +598,7 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
         let mut content = object["content"].as_object().cloned().unwrap_or_default();
         let mut payload = content.clone();
         if known {
-            assets.extend(types::asset_object_ids(type_id, &content).into_iter().map(str::to_string));
+            assets.extend(materialized_assets(type_id, &content).into_iter().map(str::to_string));
             match type_id {
                 TYPE_TABLE => {
                     let records = content.remove("records").unwrap_or(Value::Null);

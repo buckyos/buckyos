@@ -1,1 +1,0 @@
-{"content":{"bindings":{"choices":{"entity_id":"choices"},"places":{"entity_id":"places"},"stops":{"entity_id":"plan"},"trip":{"entity_id":"trip"}},"config":{"trip_panel":"orders"},"source_ref":{"entity_id":"prep-orders-d","version":{"mode":"live_head"}},"title":"预订缺口与费用","view":{"type":"richtext"}},"schema_version":1,"ws_type":"buckyos.cell"}

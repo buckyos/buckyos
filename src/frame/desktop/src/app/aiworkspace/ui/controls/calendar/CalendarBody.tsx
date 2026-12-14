@@ -20,7 +20,7 @@
  *
  * The person's view and date are theirs (`block:<id>/view`, G6); "Set as default" writes the instance config. */
 
-import { CalendarDay } from '../../trip/CalendarDay'
+import { ContextAction } from '../../extensions/ContextAction'
 import { useDiscussionRecords } from '../../notes/scope'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { CalendarCheck2, ChevronLeft, ChevronRight, Ellipsis, Expand, Plus, Table2, Undo2 } from 'lucide-react'
@@ -741,8 +741,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
       <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.calendar.prev')} title={`${t('aiworkspace.calendar.prev')} (←)`} data-testid={`aiws-cal-prev-${containerId}`} onClick={() => step(-1)}><ChevronLeft size={16} aria-hidden="true" /></button>
       <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.calendar.next')} title={`${t('aiworkspace.calendar.next')} (→)`} data-testid={`aiws-cal-next-${containerId}`} onClick={() => step(1)}><ChevronRight size={16} aria-hidden="true" /></button>
       <button type="button" className="aiws-cal-range" {...controlInputProps(active)} data-testid={`aiws-cal-range-${containerId}`} onClick={(e) => setPopover({ kind: 'jump', anchor: anchorOf(e.currentTarget) })}>{rangeLabel}</button>
-      {plans.length === 1 && container.parent_id && active && <CalendarDay surface={container.parent_id} source={plans[0].sourceId}
-        date={dateOfDay(anchor)} base={snapshots.get(plans[0].sourceId)?.base}/>}
+      {plans.length === 1 && container.parent_id && active && <ContextAction kind="calendar" surface={container.parent_id} source={plans[0].sourceId} date={dateOfDay(anchor)}/>}
       <span className="aiws-dc-spacer" />
       <div className="aiws-dc-seg" role="radiogroup" aria-label={t('aiworkspace.calendar.view')}>
         {CAL_VIEWS.map((v) => (

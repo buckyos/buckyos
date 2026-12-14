@@ -411,7 +411,7 @@ export interface TableSourceContent {
 export interface Diagnostic { key: string; code: string; field_id?: string; option_id?: string }
 
 export type FilterNode =
-  | { op: 'and' | 'or'; args: FilterNode[] }
+  | { op: 'and' | 'or'; args: FilterNode[]; when?: { $param: string } }
   | { op: 'not'; arg: FilterNode }
   | { op: 'cmp'; field_id: string; operator: string; value?: Json }
 
@@ -749,7 +749,7 @@ export interface ControlEvent {
 export type EventHandler =
   | { kind: 'write'; target: string; what: 'recordSet' | 'upsert' | 'setMarkdown'; args?: Record<string, Json> }
   | { kind: 'wish'; wish_id: string; inputs?: Json }
-  | { kind: 'open'; target?: string }
+  | { kind: 'open'; target?: string; destination?: { entity_id: string }; surface?: { entity_id: string }; binding?: string; record?: string; reveal?: boolean; params?: Record<string, Json> }
   | { kind: 'notify'; text: string }
 export type EventBindings = Record<string, EventHandler | EventHandler[]>
 
@@ -812,7 +812,7 @@ export interface TemplateThemeRequest {
 }
 export interface TemplateThemeResult {
   theme: Record<string, Json>; previews?: Record<string, string>; theme_rev: number
-  count: number; created: boolean; digest: string; version: string
+  count: number; created: boolean; digest: string; version: string; commit_id?: string
 }
 export interface ExtAddFromTemplateResult {
   workspace_id: string; root_id: string; roots: string[]; ids: Record<string, string>; created: boolean; deleted?: boolean

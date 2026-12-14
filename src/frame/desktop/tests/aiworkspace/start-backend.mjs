@@ -4,7 +4,7 @@
 // buckets (`--bucket-specs`, the same as `buckyos_api::aiworkspace_bucket_decls`): the Desktop
 // uploads into it through NDM and reads downloads from its `/bucket/v1` data plane.
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +25,17 @@ if (!binary) {
 if (!existsSync(binary)) throw new Error(`aiworkspace binary not found: ${binary}`)
 
 const root = mkdtempSync(join(tmpdir(), 'aiws-e2e-'))
+const preinstalled = join(root, 'preinstalled')
+mkdirSync(preinstalled)
+const packagePath = process.env.AIWS_E2E_PIKG
+const expectedVersion = process.env.AIWS_E2E_PACKAGE_VERSION
+if (packagePath || expectedVersion) {
+  if (!packagePath || !expectedVersion) throw new Error('Set both AIWS_E2E_PIKG and AIWS_E2E_PACKAGE_VERSION')
+  const packageCopy = join(preinstalled, 'fixture.pikg')
+  copyFileSync(packagePath, packageCopy)
+  const app = JSON.parse(execFileSync('python3', ['-c', 'import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read("APPDOC.json").decode())', packageCopy], { encoding: 'utf8' }))
+  if (app.app_type !== 'aiws' || app.version !== expectedVersion) throw new Error(`Expected AIWS package ${expectedVersion}, got ${app.name} ${app.version}`)
+}
 let nfsBinary = process.env.NFS_BIN
 if (!nfsBinary) {
   execFileSync('cargo', ['build', '-p', 'nfs_server'], { cwd: workspace, stdio: 'inherit' })
@@ -88,10 +99,9 @@ const publicBase = process.env.AIWS_E2E_PUBLIC_BASE ? ['--public-base', process.
 // The suite builds its production print renderer while this service starts. It is read when a print package is requested.
 const webDir = process.env.AIWS_E2E_WEB ?? resolve(here, '../../dist')
 const web = ['--web', webDir]
-const preinstalled = join(root, 'preinstalled')
-execFileSync('python3', [join(here, 'pack-trip.py'), preinstalled])
-const child = spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
+const startService = () => spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
 
+let child = startService()
 let stopping = false
 const stop = () => {
   if (stopping) return
@@ -101,6 +111,23 @@ const stop = () => {
   llm.close()
   try { rmSync(root, { recursive: true, force: true }); rmSync(zone, { recursive: true, force: true }) } catch { /* best effort */ }
 }
-child.on('exit', (code) => { stop(); process.exit(stopping ? 0 : code ?? 1) })
+const exited = code => {
+  if (!stopping) { stop(); process.exit(code || 1) }
+}
+child.on('exit', exited)
+if (process.send) {
+  process.on('disconnect', stop)
+  process.on('message', message => {
+    if (message !== 'restart' || stopping) return
+    child.off('exit', exited)
+    child.once('exit', () => {
+      if (stopping) return
+      child = startService()
+      child.on('exit', exited)
+      process.send('restarted')
+    })
+    child.kill('SIGTERM')
+  })
+}
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { stop(); process.exit(0) })
 process.on('exit', stop)

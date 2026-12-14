@@ -19,7 +19,7 @@ function FilterFields({ category, prefs, tags, onChange }: { category: HomeCateg
       {category !== 'sessions' && (
         <fieldset className="aiws-field">
           <legend>{t('aiworkspace.home.filter.workspaces')}</legend>
-          {(w.tag || !!tags?.length) && <label className="aiws-home-filter-row">{t('aiworkspace.scene.trip.tag')}
+          {(w.tag || !!tags?.length) && <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.tag')}
             <select data-testid="aiws-home-filter-tag" value={w.tag ?? ''} onChange={e => setW({ tag: e.target.value })}>
               <option value="">{t('aiworkspace.home.filter.owner.all')}</option>
               {[...new Set([...(tags ?? []), ...(w.tag ? [w.tag] : [])])].sort().map(tag => <option key={tag} value={tag}>{tag}</option>)}

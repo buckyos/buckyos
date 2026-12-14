@@ -33,7 +33,7 @@ fn valid(ty: &str, v: &Value) -> bool {
 }
 
 fn check_value(id: &str, def: &Value, v: &Value) -> WsResult<()> {
-    if v.is_null() {
+    if v.is_null() || def.get("empty_value") == Some(v) || def.get("all_value") == Some(v) {
         return Ok(());
     }
     if !valid(def["type"].as_str().unwrap_or(""), v) {
@@ -50,6 +50,9 @@ fn check_value(id: &str, def: &Value, v: &Value) -> WsResult<()> {
 
 pub fn definitions(params: &Value) -> WsResult<BTreeMap<&str, &Value>> {
     let mut defs = BTreeMap::new();
+    if params.get("embedded").is_some_and(|v| !v.is_boolean()) {
+        return Err(broken("", "PARAM_DECLARATION"));
+    }
     let Some(raw) = params.get("definitions") else { return Ok(defs) };
     let list = raw
         .as_array()
@@ -64,6 +67,9 @@ pub fn definitions(params: &Value) -> WsResult<BTreeMap<&str, &Value>> {
         if defs.insert(id, def).is_some()
             || !matches!(ty, "number" | "text" | "date" | "select" | "record" | "person")
             || def.get("title").is_some_and(|t| !t.is_string())
+            || def.get("expose").is_some_and(|v| !v.is_boolean())
+            || ["all_value", "empty_value"].iter().any(|key| def.get(key).is_some_and(|v| !v.is_string()))
+            || def.get("all_value").is_some_and(|v| Some(v) == def.get("empty_value"))
             || params.get(id).is_some()
         {
             return Err(broken(id, "PARAM_DECLARATION"));
@@ -105,8 +111,19 @@ pub fn definitions(params: &Value) -> WsResult<BTreeMap<&str, &Value>> {
     Ok(defs)
 }
 
+pub fn validate_exposed(config: &Value, patch: &Value) -> WsResult<()> {
+    let defs = definitions(config)?;
+    let patch = patch.as_object().ok_or_else(|| broken("", "PARAM_TYPE"))?;
+    for (id, value) in patch {
+        let def = defs.get(id.as_str()).filter(|def| def["expose"] == true).ok_or_else(|| broken(id, "PARAM_UNKNOWN"))?;
+        check_value(id, def, value)?;
+    }
+    Ok(())
+}
+
 pub fn dynamic(f: &Value) -> bool {
-    f["value"].get("$param").is_some()
+    f.get("when").is_some()
+        || f["value"].get("$param").is_some()
         || f["value"].get("$viewer").is_some()
         || f.get("arg").is_some_and(dynamic)
         || f["args"].as_array().is_some_and(|a| a.iter().any(dynamic))
@@ -249,9 +266,20 @@ fn compatible(ty: &str, field: &FieldDef) -> bool {
     ty == field.ty.as_str() || (ty == "record" && field.ref_purpose == Some(ReferencePurpose::Record)) || (ty == "select" && field.ty == FieldType::MultiSelect)
 }
 
-fn substitute(f: &mut Value, apply: &mut impl FnMut(&str, &Value) -> WsResult<Value>) -> WsResult<bool> {
+enum Operand {
+    Value(Value),
+    Empty,
+    Omit,
+}
+
+fn substitute(f: &mut Value, apply: &mut impl FnMut(&str, &Value, &str) -> WsResult<Operand>) -> WsResult<bool> {
     match f["op"].as_str() {
         Some("and" | "or") => {
+            if let Some(when) = f.as_object_mut().and_then(|o| o.remove("when")) {
+                if matches!(apply("", &when, "when")?, Operand::Omit) {
+                    return Ok(false);
+                }
+            }
             let Some(args) = f.get_mut("args").and_then(Value::as_array_mut).filter(|a| !a.is_empty()) else {
                 return Ok(true);
             };
@@ -266,15 +294,20 @@ fn substitute(f: &mut Value, apply: &mut impl FnMut(&str, &Value) -> WsResult<Va
         }
         Some("not") => substitute(&mut f["arg"], apply),
         Some("cmp") if dynamic(f) => {
-            let value = apply(f["field_id"].as_str().unwrap_or(""), &f["value"])?;
-            if value.is_null() {
-                return Ok(false);
+            match apply(f["field_id"].as_str().unwrap_or(""), &f["value"], f["operator"].as_str().unwrap_or(""))? {
+                Operand::Omit => return Ok(false),
+                Operand::Empty => {
+                    f["operator"] = json!("is_empty");
+                    f.as_object_mut().unwrap().remove("value");
+                }
+                Operand::Value(value) => {
+                    f["value"] = if !value.is_array() && matches!(f["operator"].as_str(), Some("in" | "has_any" | "has_all")) {
+                        json!([value])
+                    } else {
+                        value
+                    };
+                }
             }
-            f["value"] = if matches!(f["operator"].as_str(), Some("in" | "has_any" | "has_all")) {
-                json!([value])
-            } else {
-                value
-            };
             Ok(true)
         }
         _ => Ok(true),
@@ -309,24 +342,22 @@ pub fn bind(
     }
     let Some(f) = filter.as_mut() else { return Ok(applied) };
     let mut sample = f.clone();
-    substitute(&mut sample, &mut |field, expr| {
+    substitute(&mut sample, &mut |field, expr, operator| {
         let system = filter::system_field(field);
-        let def = live.get(field).or(system.as_ref()).ok_or_else(|| broken(field, "FIELD_DELETED"))?;
+        let def = live.get(field).or(system.as_ref());
         if expr == &json!({"$viewer":true}) {
+            let def = def.ok_or_else(|| broken(field, "FIELD_DELETED"))?;
             if def.ty != FieldType::Person {
                 return Err(broken(field, "PARAM_TYPE"));
             }
-            return Ok(json!("viewer"));
+            return Ok(Operand::Value(json!("viewer")));
         }
         let id = expr["$param"]
             .as_str()
-            .filter(|_| expr.as_object().is_some_and(|o| o.len() == 1))
+            .filter(|_| expr.as_object().is_some_and(|o| o.keys().all(|k| k == "$param" || k == "lookup_tokens")))
             .ok_or_else(|| broken(field, "PARAM_EXPRESSION"))?;
         let d = defs.get(id).ok_or_else(|| broken(id, "PARAM_UNKNOWN"))?;
         let ty = d["type"].as_str().unwrap_or("");
-        if !compatible(ty, def) {
-            return Err(broken(id, "PARAM_TYPE"));
-        }
         if let Some(from) = d.get("from") {
             let source_id = from["entity_id"].as_str().or(from["table"].as_str()).unwrap();
             let table = read::readable_entity(ctx, access, source_id)?;
@@ -335,18 +366,40 @@ pub fn bind(
                 return Err(broken(id, "PARAM_SOURCE"));
             }
         }
-        Ok(match ty {
+        if operator == "when" && field.is_empty() && expr.get("lookup_tokens").is_none() {
+            return Ok(Operand::Value(json!(true)));
+        }
+        let def = def.ok_or_else(|| broken(field, "FIELD_DELETED"))?;
+        if let Some(lookup) = expr.get("lookup_tokens") {
+            let key = lookup.as_str().filter(|key| is_valid_id(key)).ok_or_else(|| broken(id, "PARAM_EXPRESSION"))?;
+            let source_id = def.ref_table.as_deref().filter(|_| def.ref_purpose == Some(ReferencePurpose::Record))
+                .ok_or_else(|| broken(id, "PARAM_TYPE"))?;
+            if ty != "text" || operator != "in" || d.get("empty_value").is_some() {
+                return Err(broken(id, "PARAM_TYPE"));
+            }
+            let table = read::readable_entity(ctx, access, source_id)?;
+            if !table.alive() || table.type_id != TYPE_TABLE || types::is_url_table(&table)
+                || !ctx.field(source_id, key)?.is_some_and(|f| f.alive() && matches!(f.def.ty, FieldType::Text | FieldType::MultiSelect))
+            {
+                return Err(broken(id, "PARAM_SOURCE"));
+            }
+            return Ok(Operand::Value(json!([])));
+        }
+        if !compatible(ty, def) || (d.get("empty_value").is_some() && operator != "eq") {
+            return Err(broken(id, "PARAM_TYPE"));
+        }
+        Ok(Operand::Value(match ty {
             "number" => json!(0),
             "date" => json!("D0"),
             "select" => json!(def.options.as_ref().and_then(|o| o.first()).map(|o| o.option_id.as_str()).unwrap_or("")),
             _ => json!("value"),
-        })
+        }))
     })?;
     filter::compile(&sample, live)?;
     if checking {
         return Ok(applied);
     }
-    if !substitute(f, &mut |_, expr| {
+    if !substitute(f, &mut |field, expr, _| {
         let (id, value) = if let Some(id) = expr["$param"].as_str() {
             let def = defs[id];
             applied.surface = surface.as_ref().map(|s| s.entity_id.clone());
@@ -362,7 +415,32 @@ pub fn bind(
             ("$viewer", json!(access.principal))
         };
         applied.values.insert(id.into(), value.clone());
-        Ok(value)
+        if let Some(def) = defs.get(id) {
+            if value.is_null() || def.get("all_value") == Some(&value) {
+                return Ok(Operand::Omit);
+            }
+            if def.get("empty_value") == Some(&value) {
+                return Ok(Operand::Empty);
+            }
+        }
+        if let Some(key) = expr["lookup_tokens"].as_str() {
+            let table = live.get(field).and_then(|f| f.ref_table.as_deref()).ok_or_else(|| broken(id, "PARAM_SOURCE"))?;
+            let mut matches = Vec::new();
+            ctx.scan_records(table, &mut |row| {
+                let found = match row.values.get(key) {
+                    Some(Value::Array(list)) => list.contains(&value),
+                    Some(Value::String(text)) => text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '，' | '、'))
+                        .any(|s| !s.is_empty() && value == s),
+                    _ => false,
+                };
+                if row.alive() && found {
+                    matches.push(json!(row.record_id));
+                }
+                Ok(true)
+            })?;
+            return Ok(Operand::Value(Value::Array(matches)));
+        }
+        Ok(Operand::Value(value))
     })? {
         *filter = None
     }

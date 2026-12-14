@@ -43,6 +43,7 @@ export const richtext_decode: (a: number, b: number, c: number) => void;
 export const richtext_diff: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
 export const richtext_schema: (a: number) => void;
 export const richtext_to_markdown: (a: number, b: number, c: number) => void;
+export const validate_surface_params: (a: number, b: number, c: number, d: number, e: number) => void;
 export const verify_object: (a: number, b: number, c: number, d: number, e: number) => void;
 export const view_sql: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
 export const wish_config_digest: (a: number, b: number, c: number) => void;

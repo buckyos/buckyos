@@ -1,0 +1,49 @@
+body.panel { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #213835; background: #fffefa; }
+.panel main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px; }
+.panel main.compact { padding: 2px; }
+.panel strong { font-size: 17px; }
+.panel :is(button, input, select, textarea) { font: inherit; color: inherit; background: white; border: 1px solid #d3dfdb; border-radius: 7px; padding: 5px 8px; max-width: 100%; }
+.panel button { color: #086458; cursor: pointer; }
+.panel button:hover { border-color: currentColor; }
+.panel button:disabled { opacity: .55; cursor: default; }
+.panel input[type=number] { width: 56px; }
+.panel :is(textarea, p, article, section) { flex-basis: 100%; margin: 0; }
+.panel article { padding: 10px; border: 1px solid #d3dfdb; border-inline-start: 5px solid #086458; border-radius: 10px; }
+.panel article:is([data-state=review], [data-state=partial], [data-state=missing]) { border-inline-start-color: #cc613b; }
+.panel article b { display: block; border-bottom: 1px dashed #d3dfdb; padding-bottom: 6px; margin-bottom: 6px; }
+.panel article button, .panel section button { margin-inline-end: 6px; }
+.panel section label { display: block; margin-top: 10px; }
+.panel section p { margin-bottom: 8px; }
+
+body.journey-bar { font: 14px/1.35 system-ui, sans-serif; color: #213835; --accent: #086458; --paper: #fffefb; --line: #d3dfdb; }
+body.journey-bar * { box-sizing: border-box; }
+body.journey-bar { margin: 0; }
+body.journey-bar main { padding: 5px; background: var(--paper); border-radius: 12px; }
+body.journey-bar button, body.journey-bar select { border: 1px solid var(--line); background: var(--paper); color: inherit; font: inherit; cursor: pointer; padding: 6px 10px; min-height: 34px; min-width: 0; border-radius: 9px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+body.journey-bar button:hover, body.journey-bar select:hover { border-color: var(--accent); }
+body.journey-bar button:focus-visible, body.journey-bar select:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+body.journey-bar button[aria-pressed=true], body.journey-bar [data-testid=aiws-schedule-now] { background: var(--accent); border-color: transparent; color: #fff; }
+body.journey-bar .bar, body.journey-bar .groups, body.journey-bar .dates { display: flex; align-items: center; gap: 5px; }
+body.journey-bar .bar { justify-content: center; }
+body.journey-bar .dates { position: relative; flex-basis: 100%; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+body.journey-bar .dates button { flex: 1 0 auto; display: grid; align-content: center; gap: 2px; min-width: 4.8em; height: 52px; }
+body.journey-bar [data-planned] small::before { content: '• '; }
+body.journey-bar .groups { margin-inline-end: auto; flex-wrap: wrap; }
+body.journey-bar .reading { padding: 0; background: transparent; }
+body.journey-bar .reading .bar { flex-wrap: wrap; justify-content: flex-start; }
+body.journey-bar .reading.phone .groups { flex-basis: 100%; }
+body.journey-bar .phone { font-size: 12px; padding: 2px; }
+body.journey-bar .phone .bar { gap: 3px; flex-wrap: wrap; }
+body.journey-bar .phone .bar :is(button,select) { min-height: 36px; padding: 5px; }
+body.journey-bar .phone .groups button, body.journey-bar .phone .bar > select { flex: 1; }
+body.journey-bar .phone .bar > small { flex: 1 0 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.journey-bar section, body.journey-bar .filters { display: grid; gap: 8px; padding: 6px 2px; }
+body.journey-bar section { max-height: 480px; overflow: auto; }
+body.journey-bar section button { white-space: normal; text-align: start; }
+body.journey-bar section button small { display: block; }
+body.journey-bar [data-testid=aiws-schedule-close] { justify-self: end; }
+body.journey-bar label { display: flex; justify-content: space-between; align-items: center; }
+body.journey-bar label select { flex: 0 0 66%; }
+@media (prefers-color-scheme: dark) {
+  body.journey-bar { color: #e3f0ee; --paper: #192522; --line: #465954; --accent: #057467; }
+}
