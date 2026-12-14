@@ -455,7 +455,7 @@ buckyos aiws template export --workspace $WS --surfaces <画布 id> --id team-bo
 - `--data`：额外带上的数据实体；`--meta`：附加信息。
 - `--install`：同时存进你自己的控件库，`pkg_id` 是 `--name`。
 
-Desktop 的“新建工作区”会按主题展示模板卡片。工作区模板可用 `--meta '{"topic":"travel"}'` 进入“旅游”，用 `--meta '{"topic":"demo"}'` 进入“Demo”。所有可用的工作区模板都在“全部”中。未指定已知主题时，使用官方 `team-trip` 系列 schema 的模板归入“旅游”。模板的 `category` 仍决定它能用于新建工作区还是添加画布。
+Desktop 的“新建工作区”会按主题展示模板卡片。工作区模板可用 `--meta '{"topic":"travel"}'` 进入“旅游”，用 `--meta '{"topic":"demo"}'` 进入“Demo”。所有可用的工作区模板都在“全部”中。Team Trip 从 0.1.11 起在包内声明“旅游”主题。未声明主题的旧包仍可在“全部”中找到。模板的 `category` 仍决定它能用于新建工作区还是添加画布。
 
 导出结果是 `templates/<id>/`（`snapshot.json`、`objects/`、`chunks/`）加上清单里 `workspace_templates` 的一项，控件随包。装包本身不会创建工作区。使用：
 
@@ -607,7 +607,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 
 将 Surface 的 `config.interactive` 设为 `true` 可让编辑者打开画布时直接使用控件。用户手动切换设计或运行状态时，以当前窗口的选择为准。写操作仍按目标权限校验。
 
-可选的 `viewport.device` 为 `phone` 或 `desktop`，省略时适用所有设备。可选的 `viewport.phone` 仅覆盖手机的 `anchor`、`dx`、`dy`、`w`、`h`，其他值继承外层。工具栏可在电脑顶部、手机左下角显示。
+可选的 `viewport.device` 为 `phone` 或 `desktop`，省略时适用所有设备。可选的 `viewport.phone` 仅覆盖手机的 `anchor`、`dx`、`dy`、`w`、`h`，其他值继承外层。工具栏可在电脑顶部、手机左下角显示。浮动 HTML 工具栏调用 `aiws.expand(height)` 时向画布内侧展开，底部锚点向上展开。高度受可用区域限制，内容较长时需在控件内滚动。
 
 ```json
 {"anchor":"top-left","w":640,"h":64,"role":"toolbar","phone":{"anchor":"bottom-left","w":260,"dx":8,"dy":8}}
@@ -622,7 +622,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 ]
 ```
 
-自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 toolbar 只决定文档内层级。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。
+自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 `toolbar` 将控件放在普通浮动块上方。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。
 
 仅 Surface 直接孩子支持。Cell 可用 html、declarative、label、shape、richtext、table、directory，容器可用 todo、calendar、map、composite。组合面板整体固定，孩子仍在 slot 中。先解除跨边界的端点绑定。HTML 的启动、权限和事件规则不变。示例见 `src/frame/aiworkspace/examples/floating-block/`。
 

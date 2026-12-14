@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:ff69a90b9e9a2286f2fc87f9bc8d6cda14bdfb662f6f10cb2d0d6b5a7697598f",
+      "digest": "sha256:fe2dcbbf0c9376f0a1564606d4672263c32787874227efe0786be8f07f4bb402",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -95,7 +95,7 @@
         }
       },
       "description": "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
-      "digest": "sha256:1b9fe37d64974196aab04e3ff8b99c084d0a3ff43ef022ad7c181b552259118c",
+      "digest": "sha256:83c1221bc939d29329995176975577c2cd930fc97e5837ac5a636055e1f0ea96",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -243,8 +243,7 @@
                   "toolbar"
                 ],
                 "page-prep": [
-                  "context_actions",
-                  "reading"
+                  "context_actions"
                 ]
               },
               "marker": "trip_day",
@@ -323,7 +322,8 @@
             "page-tips",
             "page-photos"
           ]
-        }
+        },
+        "topic": "travel"
       },
       "requires": {
         "controls": [

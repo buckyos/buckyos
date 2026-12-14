@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -47,12 +48,14 @@ with tempfile.TemporaryDirectory(prefix="aiws-versions-") as tmp:
         generate(package)
         if generated(package) != generated(source):
             raise SystemExit(f"Generated files differ from the distribution: {package.name}")
-    expected = package_bytes(first, "0.1.10", args.out)
-    if package_bytes(second, "0.1.10", work / "check") != expected:
+    version = json.loads((source / "app.json").read_text(encoding="utf-8"))["version"]
+    expected = package_bytes(first, version, args.out)
+    if package_bytes(second, version, work / "check") != expected:
         raise SystemExit("The two PIKGs differ")
-    for version, name, before, after in [
-        ("0.1.11", "bar.js", "当前行程", "此刻行程"),
-        ("0.1.12", "bookings.js", "filter(r => r.values.needs_booking)", "filter(r => r.values.needs_booking || !!r.values.time)"),
+    prefix, patch = version.rsplit(".", 1)
+    for offset, name, before, after in [
+        (1, "bar.js", "当前行程", "此刻行程"),
+        (2, "bookings.js", "filter(r => r.values.needs_booking)", "filter(r => r.values.needs_booking || !!r.values.time)"),
     ]:
         path = second / "src" / name
         text = path.read_text(encoding="utf-8")
@@ -60,6 +63,6 @@ with tempfile.TemporaryDirectory(prefix="aiws-versions-") as tmp:
             raise SystemExit(f"Expected one rule in {name}")
         path.write_text(text.replace(before, after), encoding="utf-8")
         generate(second)
-        package_bytes(second, version, args.out)
+        package_bytes(second, f"{prefix}.{int(patch) + offset}", args.out)
     for package in sorted(args.out.glob("team-trip-*.pikg")):
         print(hashlib.sha256(package.read_bytes()).hexdigest(), package)

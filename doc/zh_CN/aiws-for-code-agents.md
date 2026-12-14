@@ -78,9 +78,11 @@ buckyos aiws read plan --selector '{"kind":"table_record","record_id":"meal"}' -
 
 D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也能按相对日安排行程。筹备、Overview、地图、日历和当天页面共用 Plan 记录。改期前在筹备页核对受影响的订单、日页和相对期限，保留订单票面日期、现场留言与已拍照片。
 
-在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。地图和预订用跳转链接，讨论和照片引用原来源。同行者在根上有导出权，公开表里只记办理进度。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
+在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。讨论和照片引用原来源。同行者在根上有导出权，公开表里只记办理进度。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
 
-`template create` 新建工作区，`ext.upgrade` 升级已有定义，二者都不会转换 0.1.8、0.1.9 里的富文本占位。已有工作区安装新版后，由管理员预览当前模板声明的转换并核对 `changes`、`warnings`。确认后使用同一份预览的三个版本值，发生冲突时重新预览。
+新建的旅行工作区在手机上默认打开 Overview 地图。左下角的查看条在同一张画布内切换地图与行程列表，两者共用 `aiws.params` 保存的个人筛选。点顶部画布标题切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
+
+`template create` 新建工作区，`ext.upgrade` 升级已有定义，二者都不会转换 0.1.8、0.1.9 里的富文本占位。旧旅行迁移时保留已有的 `config.reading`，建议先在副本上核对阅读排版、导航和数据。由管理员在目标工作区预览当前模板声明的转换并核对 `changes`、`warnings`。确认后使用同一份预览的三个版本值，发生冲突时重新预览。
 
 ```bash
 REF=team-trip.buckyos.bns.did#team-trip

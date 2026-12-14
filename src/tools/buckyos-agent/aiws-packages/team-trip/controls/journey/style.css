@@ -1,5 +1,6 @@
 body.panel { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #213835; background: #fffefa; }
-.panel main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px; }
+.panel main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px; overflow-wrap: anywhere; }
+.panel main * { box-sizing: border-box; min-width: 0; }
 .panel main.compact { padding: 2px; }
 .panel strong { font-size: 17px; }
 .panel :is(button, input, select, textarea) { font: inherit; color: inherit; background: white; border: 1px solid #d3dfdb; border-radius: 7px; padding: 5px 8px; max-width: 100%; }
@@ -15,35 +16,54 @@ body.panel { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #213835; ba
 .panel section label { display: block; margin-top: 10px; }
 .panel section p { margin-bottom: 8px; }
 
-body.journey-bar { font: 14px/1.35 system-ui, sans-serif; color: #213835; --accent: #086458; --paper: #fffefb; --line: #d3dfdb; }
-body.journey-bar * { box-sizing: border-box; }
-body.journey-bar { margin: 0; }
-body.journey-bar main { padding: 5px; background: var(--paper); border-radius: 12px; }
-body.journey-bar button, body.journey-bar select { border: 1px solid var(--line); background: var(--paper); color: inherit; font: inherit; cursor: pointer; padding: 6px 10px; min-height: 34px; min-width: 0; border-radius: 9px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-body.journey-bar button:hover, body.journey-bar select:hover { border-color: var(--accent); }
-body.journey-bar button:focus-visible, body.journey-bar select:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-body.journey-bar button[aria-pressed=true], body.journey-bar [data-testid=aiws-schedule-now] { background: var(--accent); border-color: transparent; color: #fff; }
-body.journey-bar .bar, body.journey-bar .groups, body.journey-bar .dates { display: flex; align-items: center; gap: 5px; }
-body.journey-bar .bar { justify-content: center; }
-body.journey-bar .dates { position: relative; flex-basis: 100%; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
-body.journey-bar .dates button { flex: 1 0 auto; display: grid; align-content: center; gap: 2px; min-width: 4.8em; height: 52px; }
-body.journey-bar [data-planned] small::before { content: '• '; }
-body.journey-bar .groups { margin-inline-end: auto; flex-wrap: wrap; }
-body.journey-bar .reading { padding: 0; background: transparent; }
-body.journey-bar .reading .bar { flex-wrap: wrap; justify-content: flex-start; }
-body.journey-bar .reading.phone .groups { flex-basis: 100%; }
-body.journey-bar .phone { font-size: 12px; padding: 2px; }
-body.journey-bar .phone .bar { gap: 3px; flex-wrap: wrap; }
-body.journey-bar .phone .bar :is(button,select) { min-height: 36px; padding: 5px; }
-body.journey-bar .phone .groups button, body.journey-bar .phone .bar > select { flex: 1; }
-body.journey-bar .phone .bar > small { flex: 1 0 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-body.journey-bar section, body.journey-bar .filters { display: grid; gap: 8px; padding: 6px 2px; }
-body.journey-bar section { max-height: 480px; overflow: auto; }
-body.journey-bar section button { white-space: normal; text-align: start; }
-body.journey-bar section button small { display: block; }
-body.journey-bar [data-testid=aiws-schedule-close] { justify-self: end; }
-body.journey-bar label { display: flex; justify-content: space-between; align-items: center; }
-body.journey-bar label select { flex: 0 0 66%; }
+body.journey-bar {
+  margin: 0; font: 14px/1.35 system-ui, sans-serif; color: #213835;
+  --accent: #086458; --paper: #fffefb; --line: #d3dfdb; --tint: #e2f2ed;
+}
+.journey-bar * { box-sizing: border-box; }
+.journey-bar main {
+  display: flex; flex-direction: column; max-height: 100vh; overflow: hidden;
+  background: var(--paper); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line);
+}
+.journey-bar button, .journey-bar select {
+  border: 1px solid var(--line); background: var(--paper); color: inherit; font: inherit; cursor: pointer;
+  padding: 6px 10px; min-height: 34px; min-width: 0; border-radius: 9px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.journey-bar button:hover, .journey-bar select:hover { border-color: var(--accent); }
+.journey-bar button:focus-visible, .journey-bar select:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.journey-bar button[aria-pressed=true] { background: var(--tint); border-color: transparent; font-weight: 600; }
+.journey-bar .bar, .journey-bar .choices { display: flex; align-items: center; gap: 6px; }
+.journey-bar .bar { flex: none; justify-content: center; padding: 8px; }
+.journey-bar .phone { font-size: 13px; }
+.journey-bar .phone:not(.reading) { flex-direction: column-reverse; }
+.journey-bar .phone .bar { gap: 4px; padding: 4px; }
+.journey-bar .phone .bar button { flex: none; padding: 0 7px; min-width: 44px; max-width: 68px; height: 44px; font-weight: 600; }
+.journey-bar .bar button small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+.journey-bar .phone .bar .mode { color: white; background: var(--accent); border-color: transparent; }
+.journey-bar .phone .bar .restore { min-width: 32px; padding: 0; font-size: 20px; margin-left: -4px; border-radius: 0 9px 9px 0; background: var(--tint); border-color: transparent; }
+.journey-bar .bar button:has(+ .restore) { border-radius: 9px 0 0 9px; }
+.journey-bar .dates {
+  display: flex; flex: 1; min-width: 0; position: relative; overflow-x: auto; scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain; touch-action: pan-x; scrollbar-width: none; font-variant-numeric: tabular-nums;
+}
+.journey-bar .phone .dates button {
+  flex: 1 0 var(--day-width); max-width: 96px; display: grid; align-content: center; gap: 4px; padding: 0 3px; scroll-snap-align: start;
+  background: transparent; border-color: transparent; font-size: 12px; --day: #1b9d8a;
+}
+.journey-bar .dates button:nth-child(5n + 2) { --day: #ef9954; }
+.journey-bar .dates button:nth-child(5n + 3) { --day: #5487df; }
+.journey-bar .dates button:nth-child(5n + 4) { --day: #e47586; }
+.journey-bar .dates button:nth-child(5n + 5) { --day: #9b7bd8; }
+.journey-bar .dates button::before { content: ''; height: 5px; background: var(--day); border-radius: 3px; }
+.journey-bar .phone .dates button[aria-pressed=true] { background: var(--accent); color: white; font-weight: 700; }
+.journey-bar section { display: grid; grid-auto-rows: max-content; gap: 8px; padding: 10px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.journey-bar header, .journey-bar label { display: flex; align-items: center; justify-content: space-between; }
+.journey-bar section button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.journey-bar section button small { display: block; }
+.journey-bar .phone section :is(button,select) { min-height: 40px; }
+.journey-bar .choices { flex-wrap: wrap; }
+.journey-bar .choices button { flex: auto; text-align: center; }
+.journey-bar label select { flex: 0 0 66%; }
 @media (prefers-color-scheme: dark) {
-  body.journey-bar { color: #e3f0ee; --paper: #192522; --line: #465954; --accent: #057467; }
+  body.journey-bar { color-scheme: dark; color: #e3f0ee; --paper: #192522; --line: #465954; --accent: #057467; --tint: #2b5149; }
 }

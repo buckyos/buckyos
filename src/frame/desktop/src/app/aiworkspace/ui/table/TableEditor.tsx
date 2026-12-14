@@ -734,7 +734,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     const value = ['in', 'has_all', 'has_any'].includes(c.operator) ? [selected] : selected
     return conditionText(fields, { ...c, value }, base)
   }
-  const embeddedFilter = reading && schedule.params.embedded && hasParameters(payload.filter)
+  const embeddedFilter = (reading || (phone && size === 'fullscreen')) && schedule.params.embedded && hasParameters(payload.filter)
+  const inlineTools = reading || embeddedFilter
   if (!embeddedFilter) conditionsOf(payload.filter).forEach((condition, index) => chips.push({ key: `sf${index}`, kind: 'saved', text: condition ? displayCondition(condition) : t('aiworkspace.data.table.savedFilter'), remove: canEditView && !isFixed(condition) ? () => removeSavedCondition(index) : null }))
   for (const [index, sort] of (payload.sorts ?? []).entries()) chips.push({ key: `ss${index}`, kind: 'saved', text: sortText(fields, sort, t), remove: canEditView ? () => { void clearSaved('sorts') } : null })
   conditionsOf(sessionView.filter).forEach((condition, index) => chips.push({ key: `tf${index}`, kind: 'session', text: condition ? displayCondition(condition) : t('aiworkspace.data.table.sessionConditions'),
@@ -816,8 +817,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     title={block ? <BlockTitle cell={block.cell} title={title} canRename={canRename}
       select={flow ? undefined : selectTitle} finishRename={!flow && block.editorActive ? block.deactivateEditor : undefined} /> : <strong>{title}</strong>}>
     {isFootprint && allowRow && <button type="button" className="aiws-table-btn" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
-    {reading && tableTools}
-    {(compact || layout === 'cards' || !rows.total) && (!reading || !tableTools) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
+    {inlineTools && tableTools}
+    {(compact || layout === 'cards' || !rows.total) && (!inlineTools || !tableTools) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
       onClick={(e) => pops.open('menu', e.currentTarget)}><MoreHorizontal size={16} /></button>}
   </TableHeading>
   return (
@@ -846,7 +847,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       onFocusCapture={publishes ? (event) => { const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId; if (id) setFocusedRecord(id) } : undefined}>
       {flow ? flow.tableHeading && createPortal(heading, flow.tableHeading) : heading}
       {addedOutside && <div role="status">{t('aiworkspace.table.insertedElsewhere')} <button type="button" onClick={() => setRecord({ kind: 'edit', recordId: addedOutside })}>{t('aiworkspace.table.openInserted')}</button></div>}
-      {!reading && tableTools}
+      {!inlineTools && tableTools}
       {((!compact && (showReason || chips.length > 0)) || (compact && filtered)) && (
         <div className="aiws-table-chips" data-testid={`aiws-table-chips-${tableId}`}>
           {showReason && <span className="aiws-chip aiws-table-reason" data-testid={`aiws-table-readonly-${tableId}`} title={reason ?? undefined}><Lock size={12} aria-hidden="true" />{reason}</span>}

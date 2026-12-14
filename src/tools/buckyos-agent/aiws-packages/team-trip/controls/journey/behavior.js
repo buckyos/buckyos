@@ -227,7 +227,7 @@ async function pageSpec(day) {
   const seed = pageId(day)
   const title = memory ? t('memoryPage') : 'Day ' + day
   const blocks = []
-  const box = (x, y, w, h) => ({ x, y, w, h })
+  const box = (x, y, w, h, fill = 'alternate') => ({ x, y, w, h, viewport: { anchor: 'top-left', device: 'phone', fill, w, h } })
   const cell = (id, type, name, extra, placement) => blocks.push({ id, placement, payload: {
     view: { type, ...(type === 'note' ? { version: 2 } : {}) }, ...(name ? { source_ref: source(name) } : {}), ...extra,
   } })
@@ -241,7 +241,7 @@ async function pageSpec(day) {
   if (memory) {
     cell('highlights', 'directory', 'photos', { ...media, title: t('highlights'),
       config: { ...album, mode: 'wall', wall: true, curated: true, wall_group: 'place', target: 5, picks: [] } },
-      { ...box(0, 144, 1000, 590), viewport: { anchor: 'top-left', device: 'phone', fill: 'primary', w: 1000, h: 590 } })
+      box(0, 144, 1000, 590, 'primary'))
     cell('passport', 'table', 'footprints', { title: t('passport'), bindings: { photos: source('photos'), stamps: source('stamps') },
       config: { layout: 'cards', item_style: 'footprint.passport' } }, box(1020, 0, 420, 470))
     text('story', box(1020, 490, 420, 244))
@@ -249,7 +249,6 @@ async function pageSpec(day) {
     const value = 'D' + day
     config.toolbar = structuredClone(cfg.toolbar)
     config.toolbar.zones.quick.selection.value = value
-    config.reading = { nav: cfg.navigation }
     config.theme = { creators: true }
     cell('plan', 'table', 'stops', { title, bindings: { footprints: source('footprints'), choices: source('choices'), photos: source('photos'), places: source('places') },
       config: { layout: 'cards', stop_order: true, fixed_day: day, stop_fields: cfg.stop_fields, item_fields: cfg.item_fields,
@@ -308,11 +307,6 @@ async function commit(label, operations) {
   const outcome = await aiws.submit(operations, label)
   if (outcome.status !== 'accepted') throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
 }
-function nav() {
-  for (const [name, label] of [['overview', 'Overview'], ['orders', t('bookings')], ['notes', 'Notes'], ['album', t('photos')]]) {
-    app.append(button(label, () => aiws.emit(name)))
-  }
-}
 function orders() {
   const needs = bookingNeeds(bindings, rows, summary()?.values.start_date)
   app.append(el('strong', t('reviewTitle')), el('p', t('privacy')))
@@ -335,7 +329,6 @@ function orders() {
   for (const [currency, v] of totals(data('bookings'), data('expenses'), bindings)) {
     app.append(el('p', [currency, t('quote') + ' ' + (v.quoted ? v.quote : '—'), t('budget') + ' ' + v.budget, t('paid') + ' ' + v.paid].join(' · ')))
   }
-  app.append(button(t('orders'), () => aiws.emit('orders')))
 }
 
 let draft, promptText, first = 1, last = 1, stop = '', failed = []
@@ -514,7 +507,6 @@ async function finish(publish) {
       }, 'publish-home', !settings.cover))
     }
   }
-  if (!context.action) nav()
 }
 async function action(a) {
   if (a.kind === 'record' && a.source === source('todos').entity_id && a.record === cfg.task) return finish(false)
@@ -548,7 +540,6 @@ async function dayPage() {
   const relative = 'D' + cfg.day
   const date = resolveRelDate(relative, { base: { date: summary()?.values.start_date } })
   app.append(el('strong', 'Day ' + cfg.day + ' · ' + (date || t('datePending'))))
-  nav()
   const local = new Set((await aiws.outline(context.surface_id)).map(e => e.source_id))
   const moved = []
   for (const n of await linkedNotes()) {
@@ -579,6 +570,7 @@ function mount() {
   document.body.className = 'panel'
   app.dataset.testid = 'trip-' + cfg.mode
   if (context.action) app.className = 'compact'
+  else if (cfg.mode === 'day') new ResizeObserver(() => aiws.expand(app.offsetHeight)).observe(app)
   dependencies = {
     calendar: ['trip'], record: ['todos'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
     finish: ['todos'], publish: ['todos', 'footprints', 'trip'],
@@ -600,7 +592,6 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
   const unscheduled = text('未安排', 'Unscheduled')
   const period = { morning: '上午', noon: '中午', afternoon: '下午', evening: '傍晚', night: '夜间' }
   const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' })
-  const weekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
   const dayMs = 86400000
   const strings = raw => (Array.isArray(raw) ? raw : [raw]).filter(s => typeof s === 'string' && !!s)
   const tags = raw => Array.isArray(raw) ? strings(raw) : strings(raw).flatMap(s => s.split(/[\s,;，、]+/))
@@ -677,7 +668,8 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
     elem.onchange = () => run(() => fn(elem.value))()
     return elem
   }
-  let data, params, panel = '', toMap = fullscreen === aiws.context.config.table?.entity_id
+  const toMap = fullscreen === aiws.context.config.table?.entity_id
+  let data, params, panel = ''
   let generation = 0, paramRev = 0
   async function reload() {
     const current = ++generation
@@ -715,7 +707,20 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
     if (revision === paramRev) { params = next; render() }
   }
   const select = value => update({ day: value }, true)
-  function render() {
+  function resize() {
+    const controls = app.querySelector('.bar')
+    if (!controls) return
+    const body = app.querySelector('section')
+    aiws.expand(reading || body ? controls.offsetHeight + Math.min(480, body?.scrollHeight || 0) : 0)
+    const strip = app.querySelector('.dates')
+    if (!strip) return
+    const count = Math.max(1, Math.floor(strip.clientWidth / 46))
+    const width = strip.clientWidth / count
+    strip.style.setProperty('--day-width', width + 'px')
+    const active = strip.querySelector('[aria-pressed=true]')
+    if (active) strip.scrollLeft = active.offsetLeft - Math.floor(count / 2) * width
+  }
+  function render(keepScroll = true) {
     if (!data || !params) return
     const { rows, places, groups, summary } = data
     const zone = data.base?.tz || summary.timezone || 'UTC'
@@ -728,88 +733,94 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
     const date = n => Number.isFinite(base) ? new Date(base + n * dayMs) : null
     const label = n => 'D' + n + (date(n) ? ' · ' + stamp.format(date(n)) : '')
     const selected = number(params.day)
-    const planned = new Set(rows.map(row => number(row.values.date)))
     const end = Math.min(999, rows.reduce((n, row) => Math.max(n, number(row.values.date) ?? 0),
       Math.max(0, selected ?? 0, number(summary.end_date) ?? 0)))
     const dates = Array.from({ length: end + 1 }, (_, n) => ['D' + n, label(n)])
     const day = selected != null ? 'D' + selected : params.day || 'all'
-    const days = [['all', all], ...dates, ['none', unscheduled]]
+    const ranges = [['all', text('全程', 'Whole trip')], ['none', unscheduled]]
     const controls = node('div', '', 'bar')
     controls.className = 'bar'
-    if (reading) {
-      const strip = node('div')
+    const toggle = key => { panel = panel === key ? '' : key; render(false) }
+    const nowButton = button(text('当前行程', 'Now'), 'now', () => toggle('now'), panel === 'now')
+    const dayLabel = text('显示日期', 'Day')
+    if (phone) {
+      const strip = node('div', '', 'dates')
       strip.className = 'dates'
-      for (const [value, title] of days) {
-        const b = button(title, 'day-' + value, () => select(value), day === value)
-        const n = number(value)
-        if (n != null) {
-          b.title = title
-          b.replaceChildren(node('small', value + (date(n) ? ' · ' + weekday.format(date(n)) : '')))
-          if (date(n)) b.append(node('strong', stamp.format(date(n))))
-          if (planned.has(n)) b.dataset.planned = 'true'
-        }
+      strip.setAttribute('role', 'group')
+      strip.setAttribute('aria-label', dayLabel)
+      dates.forEach(([value, title], n) => {
+        const d = date(n)
+        const short = d ? (d.getUTCMonth() + 1) + '/' + d.getUTCDate() : value
+        const b = button(short, 'day-' + value, () => select(value), day === value)
+        b.title = title
+        b.setAttribute('aria-label', title)
         strip.append(b)
-      }
-      controls.append(strip)
-      requestAnimationFrame(() => {
-        const active = strip.querySelector('[aria-pressed=true]')
-        if (active) strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2
       })
-      let touch
-      strip.ontouchstart = e => { touch = e.touches.length === 1 ? e.touches[0] : null }
-      strip.ontouchcancel = () => { touch = null }
-      strip.ontouchend = e => {
-        if (!touch || e.touches.length || !e.changedTouches.length) return
-        const dx = e.changedTouches[0].clientX - touch.clientX
-        const dy = e.changedTouches[0].clientY - touch.clientY
-        if (Math.abs(dx) < 50 || Math.abs(dx) < 2 * Math.abs(dy)) return
-        const next = days[days.findIndex(([v]) => v === day) + (dx < 0 ? 1 : -1)]
-        if (next) run(() => select(next[0]))()
-      }
+      controls.append(strip)
+    } else {
+      controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton)
     }
     const filters = [
-      ['group', text('分组', 'Group'), rows.map(r => r.values.group).filter(v => v !== '共同')],
+      ['group', text('家庭', 'Group'), rows.map(r => r.values.group).filter(v => v !== '共同')],
       ['member', text('成员', 'Member'), rows.flatMap(r => strings(r.values.members))],
       ['route', text('路线', 'Route'), rows.map(r => r.values.route)],
       ['tag', text('地点标签', 'Place tag'), places.flatMap(r => tags(r.values.tags))],
     ]
-    const options = node('div')
-    options.className = 'filters'
-    const active = []
-    for (const [key, name, list] of filters) {
-      const values = [...new Set([...list, params[key]].filter(Boolean))]
-      if (!values.length) continue
-      if (reading && key === 'group') {
-        const group = node('div')
-        group.className = 'groups'
-        group.setAttribute('role', 'group')
-        group.setAttribute('aria-label', name)
-        for (const v of ['', ...values]) group.append(button(v || all, 'group-' + (v || 'all'), () => update({ group: v }), (params.group || '') === v))
-        controls.append(group)
-      } else {
-        if (params[key]) active.push(params[key])
-        const label = node('label', name)
-        label.append(dropdown(key, name, [['', all], ...values.map(v => [v, v])], params[key] || '', v => update({ [key]: v })))
-        options.append(label)
-      }
-    }
-    options.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
-    const toggle = key => { panel = panel === key ? '' : key; render() }
-    controls.append(dropdown('day', text('显示日期', 'Day'), days, day, select))
-    controls.append(button(phone ? text('当前', 'Now') : text('当前行程', 'Now'), 'now', () => toggle('now'), panel === 'now'))
+    const active = filters.map(([key]) => params[key]).filter(Boolean)
+    if (phone && day === 'none') active.unshift(unscheduled)
     const filterLabel = text('筛选', 'Filters')
     const filter = button(phone ? filterLabel : active.join(' · ') || filterLabel, 'filters', () => toggle('filters'), !!active.length || panel === 'filters')
     filter.title = [filterLabel, ...active].join(' · ')
+    filter.setAttribute('aria-expanded', String(panel === 'filters'))
+    if (phone && active.length) filter.append(node('small', active.join(' · ')))
     controls.append(filter)
-    if (phone && !reading) controls.append(button(toMap ? text('地图', 'Map') : text('列表', 'List'), 'switch', async () => {
-      await aiws.emit(toMap ? 'map' : 'table', {})
-      toMap = !toMap
-      render()
-    }))
-    if (phone && active.length) controls.append(node('small', active.join(' · ')))
+    const allGroups = text('全部分组', 'All groups')
+    const setGroup = group => update({ group }, true)
+    if (phone && params.group && panel !== 'filters') {
+      const restore = button('×', 'group-all', () => setGroup(''))
+      restore.title = allGroups
+      restore.setAttribute('aria-label', allGroups)
+      restore.className = 'restore'
+      controls.append(restore)
+    }
+    if (phone && !reading) {
+      const mode = button(toMap ? text('地图', 'Map') : text('行程', 'Plan'), 'switch', () => aiws.emit(toMap ? 'map' : 'table', {}))
+      mode.className = 'mode'
+      controls.append(mode)
+    }
     const body = node('section', '', 'panel-' + panel)
-    if (panel) body.append(button(text('关闭', 'Close'), 'close', () => toggle(panel)))
-    if (panel === 'filters') body.append(options)
+    if (panel) {
+      const head = node('header')
+      head.append(node('strong', panel === 'filters' ? filterLabel : nowButton.textContent),
+        button(text('关闭', 'Close'), 'close', () => toggle(panel)))
+      body.append(head)
+    }
+    if (panel === 'filters') {
+      if (phone) {
+        const range = node('div')
+        range.className = 'choices'
+        for (const [value, title] of ranges) range.append(button(title, 'day-' + value, () => select(value), day === value))
+        body.append(range)
+      }
+      for (const [key, name, list] of filters) {
+        const values = [...new Set([...list, params[key]].filter(Boolean))]
+        if (!values.length) continue
+        if (phone && key === 'group') {
+          const group = node('div')
+          group.className = 'choices'
+          group.setAttribute('role', 'group')
+          group.setAttribute('aria-label', name)
+          for (const v of ['', ...values]) group.append(button(v || allGroups, 'group-' + (v || 'all'), () => setGroup(v), (params.group || '') === v))
+          body.append(group)
+        } else {
+          const label = node('label', name)
+          label.append(dropdown(key, name, [['', all], ...values.map(v => [v, v])], params[key] || '', v => update({ [key]: v })))
+          body.append(label)
+        }
+      }
+      body.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
+      if (phone) body.append(nowButton)
+    }
     if (panel === 'now') {
       const now = status(rows, groups, number, base, zone, Date.now())
       body.append(node('b', now.today == null ? text('出发日未定。', 'Departure date is undecided.') : label(now.today) + ' · ' + zone))
@@ -841,16 +852,16 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
       else controls.append(open)
     }
     app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '')
+    const scroll = keepScroll && app.querySelector('section')?.scrollTop
     app.replaceChildren(controls, ...(panel ? [body] : []))
-    aiws.expand(reading || panel ? Math.ceil(app.getBoundingClientRect().height) + 4 : 0)
+    if (scroll) body.scrollTop = scroll
+    resize()
   }
   setInterval(() => { if (panel === 'now' && !document.hidden) render() }, 60000)
   aiws.params.watch(refresh)
   for (const name of ['stops', 'trip', 'places', 'choices']) aiws.watch(name, reload)
   addEventListener('keydown', event => { if (event.key === 'Escape') { panel = ''; render() } })
-  new ResizeObserver(() => {
-    if (reading || panel) aiws.expand(Math.ceil(app.getBoundingClientRect().height) + 4)
-  }).observe(app)
+  new ResizeObserver(resize).observe(app)
   aiws.ready()
   reload()
 })()

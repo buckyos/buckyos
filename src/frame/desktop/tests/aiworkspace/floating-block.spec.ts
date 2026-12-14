@@ -287,6 +287,7 @@ test('fit, keyboard, resize, concurrent drag and App recovery stay in the correc
   await bar.click()
   await page.keyboard.press('ArrowRight')
   await expect.poll(async () => (await read()).placement.viewport.dx).toBe(17)
+  await expect.poll(async () => (await localBox(page, bar))[0]).toBe(17)
   const handle = page.getByTestId('aiws-float-resize-days')
   const box = (await handle.boundingBox())!
   await handle.hover()

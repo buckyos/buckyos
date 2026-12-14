@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
 import { devices, type Page } from '@playwright/test'
-import { test, expect, asUser, fitAll, mainMenu, openWorkspacePage, setCanvasMode, Api } from './fixtures'
+import { test, expect, asUser, fitAll, mainMenu, openWorkspacePage, phoneRow, setCanvasMode, Api } from './fixtures'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 const alice = 'tok-alice', bob = 'tok-bob'
@@ -49,6 +49,18 @@ async function create(api: Api, empty = false, dates?: { start_date: string; end
 const control = (page: Page, id: string) => page.getByTestId('aiws-block-' + id).frameLocator('iframe.aiws-html-frame')
 const bar = (page: Page) => control(page, 'trip-bar')
 const day = (page: Page) => bar(page).getByTestId('aiws-schedule-day')
+const schedule = (page: Page, name: string) => bar(page).getByTestId('aiws-schedule-' + name)
+const pick = async (page: Page, id: string, phone = false) => {
+  if (phone) await phoneRow(page).getByTestId('mobile-header-title-button').tap()
+  else await page.getByTestId('aiws-surface-switch').click()
+  await page.getByTestId('aiws-surface-item-' + id).getByRole('menuitem').click()
+  await expect(page.getByTestId('aiws-surface-list')).toHaveCount(0)
+}
+const showBlock = async (page: Page, id: string) => {
+  await phoneRow(page).getByTestId('mobile-header-list').tap()
+  await page.getByTestId('aiws-phone-object-' + id).tap()
+  await expect(page.getByTestId('aiws-floating-' + id)).toBeVisible()
+}
 const pin = (page: Page, id: string) => page.locator('[data-proj="places-map~pin~places/' + id + '"]')
 const picture = (page: Page, name: string) => page.screenshot({ path: (manual ? 'test-results/trip-manual/' : 'test-results/trip-evidence/') + name + '.png' })
 
@@ -135,7 +147,7 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
   await expect(page.getByTestId('aiws-block-trip-day-1-plan')).toContainText('河边赏樱')
   expect((await info()).head_seq).toBe(count + 1)
   await picture(page, 'day-1')
-  await control(page, 'trip-day-1-nav').getByTestId('trip-day').getByText('Overview').click()
+  await pick(page, 'page-itinerary')
   await expect(day(page)).toHaveValue('D1')
   await bar(page).getByTestId('aiws-schedule-open').click()
   await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
@@ -183,34 +195,80 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
 
 test.describe('M01–02', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
-  test('phone companion changes views on D1 without changing the shared document', async ({ api, page }) => {
-    const ws = await create(api)
-    expect((await api.commit(alice, ws, [{ op: 'entity.set_props', entity_id: 'page-itinerary', key: 'config', props: { reading: null } }])).status).toBe('accepted')
-    const before = (await api.rpc(bob, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq
-    await openWorkspacePage(page, bob, ws.workspace_id)
-    await day(page).selectOption('D1')
-    await expect(pin(page, 'p1')).toHaveCount(1)
-    await page.waitForTimeout(500)
-    await picture(page, 'phone')
-    await page.locator('[data-proj="places-map~num~places/p1"]').tap()
-    await expect(page.getByTestId('aiws-stop-i2')).toBeVisible()
-    const visible = await api.table(bob, ws.workspace_id, { source_id: 'places' })
-    expect(visible.rows.map((row: { record_id: string }) => row.record_id).sort()).toEqual(places.map(row => row.record_id))
-    await page.getByTestId('aiws-stop-i7').tap()
-    await expect(page.getByTestId('aiws-table-card').filter({ hasText: '再去河边集合' })).toBeVisible()
-    await expect(day(page)).toHaveValue('D1')
-    await picture(page, 'phone-plan')
-    expect((await api.rpc(bob, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq).toBe(before)
-    await bar(page).getByTestId('aiws-schedule-switch').tap()
-    for (const [width, height] of [[320, 640], [844, 390]]) {
+  for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
+    test(`phone companion opens the map and follows a stop at ${width} × ${height}`, async ({ api, page }) => {
       await page.setViewportSize({ width, height })
-      await expect(day(page)).toHaveValue('D1')
-      await expect(bar(page).getByTestId('aiws-schedule-switch')).toBeInViewport()
+      const ws = await create(api)
+      const before = await api.headSeq(bob, ws.workspace_id)
+      await openWorkspacePage(page, bob, ws.workspace_id)
+      const map = page.getByTestId('aiws-floating-places-map')
+      const toolbar = page.getByTestId('aiws-floating-trip-bar')
+      const mode = schedule(page, 'switch')
+      await expect(map).toBeVisible()
+      await expect(toolbar).toHaveAttribute('data-anchor', 'bottom-left')
+      await expect(mode).toHaveText('行程')
+      await expect(day(page)).toHaveCount(0)
+      await expect(page.locator('.aiws-reading-nav')).toHaveCount(0)
+      await schedule(page, 'day-D1').tap()
+      await schedule(page, 'filters').tap()
+      await schedule(page, 'member').selectOption('bob')
+      await schedule(page, 'close').tap()
+      await expect(pin(page, 'p1')).toBeVisible()
+      const boxes = []
+      for (const id of ['aiws-floating-trip-bar', 'aiws-map-navigate-day-places-map', 'aiws-quick', 'aiws-status-row']) {
+        const el = page.getByTestId(id)
+        await expect(el).toBeInViewport({ ratio: 0.99 })
+        const box = (await el.boundingBox())!
+        for (const other of boxes) expect(box.x + box.width <= other.x || other.x + other.width <= box.x ||
+          box.y + box.height <= other.y || other.y + other.height <= box.y, id).toBe(true)
+        boxes.push(box)
+      }
       await picture(page, 'phone-' + width)
-    }
+      await page.locator('[data-proj="places-map~num~places/p1"]').tap()
+      await expect(page.getByTestId('aiws-stop-i2')).toBeVisible()
+      const visible = await api.table(bob, ws.workspace_id, { source_id: 'places' })
+      expect(visible.rows.map((row: { record_id: string }) => row.record_id).sort()).toEqual(places.map(row => row.record_id))
+      await page.getByTestId('aiws-stop-i7').tap()
+      await expect(page.getByTestId('aiws-table-card').filter({ hasText: '再去河边集合' })).toBeVisible()
+      await expect(mode).toHaveText('地图')
+      await expect(page.getByTestId('aiws-table-chip')).toHaveCount(0)
+      await expect(schedule(page, 'day-D1')).toHaveAttribute('aria-pressed', 'true')
+      await picture(page, 'phone-plan-' + width)
+      await phoneRow(page).getByTestId('mobile-header-back').tap()
+      await expect(map).toBeVisible()
+      await expect(mode).toHaveText('行程')
+      await expect(schedule(page, 'day-D1')).toHaveAttribute('aria-pressed', 'true')
+      expect(await api.headSeq(bob, ws.workspace_id)).toBe(before)
+    })
+  }
+
+  test('an undated empty trip opens on the map and can start a memory from preparation', async ({ api, page }) => {
+    const { workspace_id } = await create(api, true)
+    await openWorkspacePage(page, alice, workspace_id)
+    await expect(page.getByTestId('aiws-floating-places-map')).toBeVisible()
+    await expect(schedule(page, 'day-D0')).toHaveText('D0')
+    await expect(schedule(page, 'switch')).toHaveText('行程')
+    await pick(page, 'page-prep', true)
+    await showBlock(page, 'finish-trip')
+    page.on('dialog', dialog => dialog.accept())
+    await control(page, 'finish-trip').getByTestId('trip-memory').tap()
+    await expect(page.getByTestId('aiws-floating-page-memory-highlights')).toBeVisible()
+    await showBlock(page, 'page-memory-nav')
+    await expect(control(page, 'page-memory-nav').getByTestId('trip-publish')).toBeVisible()
+    await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
+  })
+
+  test('a coverage link opens the matching order from a different full-screen block', async ({ api, page }) => {
+    const { workspace_id } = await create(api)
+    const before = await api.headSeq(bob, workspace_id)
+    await openWorkspacePage(page, bob, workspace_id)
+    await pick(page, 'page-bookings', true)
+    await showBlock(page, 'coverage')
+    await control(page, 'coverage').getByTestId('trip-need-i0').getByRole('button', { name: '机票', exact: true }).tap()
+    await expect(page.getByTestId('aiws-table-record-title')).toContainText('机票')
+    expect(await api.headSeq(bob, workspace_id)).toBe(before)
   })
 })
-
 
 test('TR12 · clone and package round trip retain local references', async ({ api }) => {
   const { workspace_id } = await create(api)
@@ -313,8 +371,9 @@ test('TR07, TR11 · only the linked to-do opens memories, shared audio and video
   await page.setViewportSize({ width: 2200, height: 1630 })
   const ws = await create(api, true)
   await openWorkspacePage(page, alice, ws.workspace_id, 'page-prep')
-  const head = await page.getByTestId('aiws-todo-head-todos-1').boundingBox()
-  if (!head) throw new Error('Missing to-do control')
+  const todo = page.getByTestId('aiws-todo-head-todos-1')
+  await expect(todo).toBeInViewport()
+  const head = (await todo.boundingBox())!
   await page.mouse.click(head.x + head.width / 3, head.y + head.height / 2)
   await expect(page.getByTestId('aiws-data-body-todos-1')).toHaveAttribute('data-active', 'true')
   const detail = page.getByTestId('aiws-todo-detail-todos-1')
@@ -381,8 +440,7 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
     const head = async () => (await api.rpc(alice, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq
     const before = await head()
     await day(page).selectOption('D2')
-    await day(peer).selectOption('D1')
-    await peer.getByTestId('aiws-read-route').tap()
+    await schedule(peer, 'day-D1').tap()
     await expect(pin(peer, 'p1')).toBeVisible()
     await expect(page.getByTestId('aiws-block-overview-table')).toContainText('远足')
     await expect(day(page)).toHaveValue('D2')
@@ -546,12 +604,12 @@ test('A02, B07–09 · partial ticket coverage, a shared hotel bill and an isola
 async function splitDay(api: Api) {
   const ws = await create(api, true, { start_date: '2026-12-19', end_date: '2026-12-26' })
   const records = [
-    item(11, '新波兰科', 'D5', { group: '甲', period: 'morning' }),
-    item(12, 'Las Estacas', 'D5', { group: '乙', period: 'morning', note: '当天返回' }),
-    item(13, 'Roma · 里约热内卢广场', 'D5', { group: '甲', period: 'afternoon', route: 'Roma' }),
-    item(14, 'Condesa · 墨西哥公园', 'D5', { group: '甲', period: 'afternoon', route: 'Roma' }),
+    item(11, '新波兰科', 'D5', { group: '兜兜家', period: 'morning' }),
+    item(12, 'Las Estacas', 'D5', { group: '我们家', period: 'morning', note: '当天返回' }),
+    item(13, 'Roma · 里约热内卢广场', 'D5', { group: '兜兜家', period: 'afternoon', route: 'Roma' }),
+    item(14, 'Condesa · 墨西哥公园', 'D5', { group: '兜兜家', period: 'afternoon', route: 'Roma' }),
     item(15, '圣诞大餐', 'D5', { group: '共同', period: 'evening', location_text: '墨西哥城', note: '餐厅待定' }),
-    item(16, '机场', 'D7', { group: '甲', time: '08:00' }),
+    item(16, '机场', 'D7', { group: '我们家', time: '08:00' }),
   ]
   const points = [[19.44, -99.20], [18.73, -99.12], [19.42, -99.16], [19.41, -99.17]]
   const result = await api.commit(alice, ws, [
@@ -565,96 +623,140 @@ async function splitDay(api: Api) {
   return ws
 }
 
-test('V01–V06 · reading, map, theme and canvas share the original records', async ({ api, page }) => {
+test('V01–V06 · desktop map and itinerary stay side by side on the original canvas', async ({ api, page }) => {
   const ws = await splitDay(api)
+  const positions = async () => (await api.outline(alice, ws.workspace_id))
+    .filter(e => ['places-map', 'overview-table', 'trip-bar'].includes(e.entity_id)).map(e => e.placement)
+  const layout = await positions()
+  await page.setViewportSize({ width: 844, height: 390 })
   await openWorkspacePage(page, alice, ws.workspace_id)
-  const reading = page.getByTestId('aiws-reading')
-  await bar(page).getByTestId('aiws-schedule-day-D5').click()
-  const cards = reading.getByTestId('aiws-table-card')
-  await expect(cards).toHaveCount(5)
+  await expect(page.getByTestId('aiws-surface-switch')).toBeVisible()
+  await expect(page.getByTestId('aiws-floating-places-map')).toHaveCount(0)
+  await day(page).selectOption('D5')
+  const cards = page.getByTestId('aiws-block-overview-table').getByTestId('aiws-table-card')
   for (const width of [1440, 1024]) {
     await page.setViewportSize({ width, height: width === 1440 ? 960 : 764 })
-    await expect(page.getByTestId('aiws-data-flow-places-map')).toBeInViewport()
-    await expect.poll(() => reading.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
-    await picture(page, 'read-' + width)
-  }
-  await page.getByTestId('aiws-read-route').click()
-  await expect(page.getByTestId('aiws-data-flow-places-map')).toHaveCount(1)
-  await expect(cards).toHaveCount(0)
-  await expect(pin(page, 'place2')).toHaveCount(1)
-  await expect(pin(page, 'place3')).toHaveCount(1)
-  await page.getByTestId('aiws-read-itinerary').click()
-  await expect(cards).toHaveCount(5)
-  await page.getByTestId('aiws-reading-canvas').click()
-  await expect(reading).toHaveCount(0)
-  await expect(page.getByTestId('aiws-block-overview-table')).toContainText('Roma')
-  await page.getByTestId('aiws-reading-enter').click()
-  await expect(day(page)).toHaveValue('D5')
-  for (const key of ['mexico', 'kyoto', 'plain']) {
-    await page.getByTestId('aiws-reading-style').click()
-    await page.getByTestId('aiws-theme-variant').selectOption(key)
-    await page.getByTestId('aiws-reading-save').click()
-    await expect(page.getByTestId('aiws-reading-settings')).toHaveCount(0)
-    await expect(reading.locator('.aiws-read-header')).toHaveAttribute('data-art', String(key !== 'plain'))
+    await fitAll(page)
     await expect(cards).toHaveCount(5)
-    await picture(page, 'read-' + key)
+    await expect(page.getByTestId('aiws-map-places-map')).toBeInViewport()
+    await expect(page.getByTestId('aiws-block-overview-table')).toBeInViewport()
+    await expect(pin(page, 'place2')).toHaveCount(1)
+    await expect(pin(page, 'place3')).toHaveCount(1)
+    await picture(page, 'overview-' + width)
   }
-  await page.getByTestId('aiws-read-notes').click()
+  expect(await positions()).toEqual(layout)
+  await pick(page, 'page-tips')
   await expect(page.getByTestId('aiws-flow-creator').first()).toBeVisible()
 })
 
 test.describe('V01–V04 mobile', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
-  test('D5 shows both groups and one shared dinner without writing a commit', async ({ api, page }) => {
+  test('D5 shares the selected family across the map and itinerary, with one dinner and a reset on D7', async ({ api, page }) => {
     const ws = await splitDay(api)
-    const head = async () => (await api.rpc(bob, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq
-    const before = await head()
+    const before = await api.headSeq(bob, ws.workspace_id)
     await openWorkspacePage(page, bob, ws.workspace_id)
-    const reading = page.getByTestId('aiws-reading')
-    await bar(page).getByTestId('aiws-schedule-day-D5').tap()
-    const cards = reading.getByTestId('aiws-table-card')
-    const dinner = reading.locator('[data-record-id="i15"][data-testid="aiws-table-card"]')
-    await expect(cards).toHaveCount(5)
-    const roma = cards.filter({ hasText: 'Roma' })
-    await expect(roma.getByTestId('aiws-place-link')).toHaveAttribute('href', /destination=19.42%2C-99.16/)
-    await expect(roma.getByText(/Roma/)).toHaveCount(1)
-    await picture(page, 'read-390')
-    await expect(dinner.getByText('圣诞大餐')).toBeInViewport()
-    for (const [group, count] of [['甲', 4], ['乙', 2], ['all', 5]] as const) {
-      await bar(page).getByTestId('aiws-schedule-group-' + group).tap()
+    const chip = (key: string) => schedule(page, key)
+    const mode = chip('switch')
+    const cards = page.getByTestId('aiws-floating-overview-table').getByTestId('aiws-table-card')
+    await expect(chip('day-D5')).toHaveText('12/24')
+    await chip('day-D5').tap()
+    for (const [group, own, other, count] of [['兜兜家', 0, 1, 4], ['我们家', 1, 0, 2]] as const) {
+      await chip('filters').tap()
+      await expect(chip('panel-filters')).toBeInViewport()
+      if (!own) await picture(page, 'd5-filters')
+      await chip('group-' + group).tap()
+      await expect(chip('filters')).toContainText(group)
+      await expect(pin(page, 'place' + own)).toBeVisible()
+      await expect(pin(page, 'place' + other)).toHaveCount(0)
+      await picture(page, 'd5-map-' + group)
+      await mode.tap()
+      await expect(mode).toHaveText('地图')
       await expect(cards).toHaveCount(count)
-      await expect(dinner).toHaveCount(1)
+      await picture(page, 'd5-plan-' + group)
+      await expect(cards.filter({ hasText: '圣诞大餐' })).toHaveCount(1)
+      await expect(cards.filter({ hasText: own ? 'Las Estacas' : '新波兰科' })).toHaveCount(1)
+      if (!own) {
+        const roma = cards.filter({ hasText: 'Roma' })
+        await expect(roma.getByTestId('aiws-place-link')).toHaveAttribute('href', /destination=19.42%2C-99.16/)
+        await expect(roma.getByText(/Roma/)).toHaveCount(1)
+        await roma.tap()
+        await expect(page.getByTestId('aiws-table-record-title')).toContainText('Roma')
+        await page.getByTestId('aiws-table-record-close').tap()
+      }
+      await mode.tap()
+      await expect(mode).toHaveText('行程')
+      await expect(chip('filters')).toContainText(group)
+      await expect(chip('day-D5')).toHaveAttribute('aria-pressed', 'true')
+      await expect(pin(page, own ? 'place1' : 'place2')).toBeVisible()
     }
-    await roma.tap()
-    await expect(page.getByTestId('aiws-table-record-title')).toContainText('Roma')
-    await page.getByTestId('aiws-table-record-close').tap()
     await page.setViewportSize({ width: 320, height: 700 })
-    await expect.poll(() => reading.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1)
+    await chip('filters').tap()
+    await chip('group-兜兜家').tap()
+    await mode.tap()
+    await chip('day-D7').tap()
+    await expect(cards).toHaveCount(0)
+    await expect(page.getByTestId('aiws-floating-overview-table')).toContainText('当天没有安排')
+    await chip('group-all').tap()
+    await expect(cards).toHaveCount(1)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await chip('day-D5').tap()
+    await expect(cards).toHaveCount(5)
+    const dinner = cards.filter({ hasText: '圣诞大餐' })
     await dinner.scrollIntoViewIfNeeded()
-    await picture(page, 'read-320')
+    await picture(page, 'd5-landscape')
     await dinner.tap()
     await expect(page.getByTestId('aiws-table-record-title')).toContainText('圣诞大餐')
     await page.getByTestId('aiws-table-record-close').tap()
-    await bar(page).getByTestId('aiws-schedule-group-乙').tap()
-    await bar(page).getByTestId('aiws-schedule-day-D7').tap()
-    await expect(cards).toHaveCount(0)
-    await expect(reading).toContainText('当天没有安排')
-    await bar(page).getByTestId('aiws-schedule-group-all').tap()
-    await expect(cards).toHaveCount(1)
-    await page.setViewportSize({ width: 844, height: 390 })
-    await bar(page).getByTestId('aiws-schedule-day-D5').tap()
-    await expect(cards).toHaveCount(5)
-    await page.getByTestId('aiws-read-route').tap()
-    await expect(page.getByTestId('aiws-data-flow-places-map')).toHaveCount(1)
-    await expect(cards).toHaveCount(0)
-    await page.getByTestId('aiws-read-itinerary').tap()
-    await expect(cards).toHaveCount(5)
-    expect(await head()).toBe(before)
+    expect(await api.headSeq(bob, ws.workspace_id)).toBe(before)
+  })
+
+  test('the title picker opens full-screen bookings, photos and a fixed Day without losing personal filters', async ({ api, page }) => {
+    const { workspace_id } = await splitDay(api)
+    page.on('dialog', dialog => dialog.accept())
+    await openWorkspacePage(page, alice, workspace_id)
+    await schedule(page, 'day-D5').tap()
+    await schedule(page, 'filters').tap()
+    await schedule(page, 'open').tap()
+    const dayPlan = page.getByTestId('aiws-block-trip-day-5-plan')
+    await expect(dayPlan).toContainText('圣诞大餐')
+    const before = await api.headSeq(alice, workspace_id)
+    await pick(page, 'page-itinerary', true)
+    await schedule(page, 'filters').tap()
+    await schedule(page, 'group-我们家').tap()
+    for (const [id, first, other] of [['page-bookings', 'bookings-1', 'coverage'], ['page-photos', 'photos', 'all-photos'], ['page-prep', 'organizer', 'plan-1']]) {
+      await pick(page, id, true)
+      await expect(page.getByTestId('aiws-floating-' + first)).toBeVisible()
+      await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
+      await showBlock(page, other)
+      if (id === 'page-bookings') await showBlock(page, 'expenses-1')
+      if (id === 'page-photos') {
+        await showBlock(page, 'footprints-passport')
+        await expect(page.getByTestId('aiws-passport-empty')).toContainText('0')
+      }
+    }
+    for (const id of ['page-tips', 'trip-day-5']) {
+      await pick(page, id, true)
+      await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
+      await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
+    }
+    await expect(dayPlan).toContainText('新波兰科')
+    await expect(dayPlan).toContainText('Las Estacas')
+    await expect(dayPlan).not.toContainText('机场')
+    await expect(control(page, 'trip-day-5-nav').getByTestId('trip-day')).toContainText('2026-12-24')
+    await pick(page, 'page-itinerary', true)
+    await expect(schedule(page, 'day-D5')).toHaveAttribute('aria-pressed', 'true')
+    await expect(schedule(page, 'filters')).toContainText('我们家')
+    await expect(pin(page, 'place1')).toBeVisible()
+    await expect(pin(page, 'place0')).toHaveCount(0)
+    expect(await api.headSeq(alice, workspace_id)).toBe(before)
   })
 })
 
 test('V05 · a heading font loads on demand, round trips by URL and falls back offline', async ({ page, api }) => {
   const ws = await splitDay(api)
+  const reading = { header: { title: 'México' }, regions: [{ items: [{ entity_id: 'overview-table' }] }] }
+  const configured = await api.commit(alice, ws, [{ op: 'entity.set_props', entity_id: 'page-itinerary', key: 'config', props: { reading } }])
+  expect(configured.status).toBe('accepted')
   const url = 'https://fonts.example.invalid/trip.ttf'
   const headers = { 'access-control-allow-origin': '*' }
   let downloads = 0
@@ -665,6 +767,14 @@ test('V05 · a heading font loads on demand, round trips by URL and falls back o
   await openWorkspacePage(page, alice, ws.workspace_id)
   const title = page.locator('.aiws-read-header h1')
   await expect(title).toContainText('México')
+  for (const key of ['mexico', 'kyoto', 'plain']) {
+    await page.getByTestId('aiws-reading-style').click()
+    await page.getByTestId('aiws-theme-variant').selectOption(key)
+    await page.getByTestId('aiws-reading-save').click()
+    await expect(page.getByTestId('aiws-reading-settings')).toHaveCount(0)
+    await expect(page.locator('.aiws-read-header')).toHaveAttribute('data-art', String(key !== 'plain'))
+    await picture(page, 'read-' + key)
+  }
   expect(downloads).toBe(0)
   await page.getByTestId('aiws-reading-style').click()
   const dialog = page.getByTestId('aiws-reading-settings')
@@ -694,7 +804,7 @@ test('V05 · a heading font loads on demand, round trips by URL and falls back o
   await expect(title).toHaveCSS('font-family', /serif/)
 })
 
-test('T02 · an existing trip explicitly previews artwork and upgrades only its Overview', async ({ api, page }) => {
+test('T02 · an existing trip previews artwork and keeps its custom reading layout during upgrade', async ({ api, page }) => {
   const ws = await splitDay(api)
   const { workspace_id } = ws
   const original = async (id: string) => (await api.read(alice, workspace_id, id)).content.payload
@@ -702,9 +812,11 @@ test('T02 · an existing trip explicitly previews artwork and upgrades only its 
   const layout = await placement()
   expect(layout).toBeTruthy()
   const custom = { variant: 'plain', tokens: { ink: '#302020' }, styles: { sand: { for: 'note', background: '#ffffff' } } }
+  const reading = { header: { title: 'México' }, nav: [{ label: '日程', entity_id: 'page-itinerary' }],
+    regions: [{ items: [{ entity_id: 'trip-bar' }] }, { items: [{ entity_id: 'overview-table' }] }] }
   const setup = await api.commit(alice, ws, [
     { op: 'entity.set_props', entity_id: 'root', key: 'config', props: { theme: custom } },
-    { op: 'entity.set_props', entity_id: 'page-itinerary', key: 'config', props: { reading: null } },
+    { op: 'entity.set_props', entity_id: 'page-itinerary', key: 'config', props: { reading } },
     { op: 'entity.set_props', entity_id: 'overview-table', key: 'config', props: { card: null } },
   ])
   expect(setup.status, JSON.stringify(setup)).toBe('accepted')
@@ -726,7 +838,7 @@ test('T02 · an existing trip explicitly previews artwork and upgrades only its 
   const theme = (await info()).settings.theme
   expect(theme.tokens.ink).toBe(custom.tokens.ink)
   expect(theme.styles.sand).toEqual(custom.styles.sand)
-  expect((await original('page-itinerary')).config.reading).toBeFalsy()
+  expect((await original('page-itinerary')).config.reading).toEqual(reading)
   const themed = (await info()).head_seq
   await source.selectOption('team-trip.buckyos.bns.did/team-trip')
   await page.getByTestId('aiws-preview-migration').click()
@@ -738,7 +850,8 @@ test('T02 · an existing trip explicitly previews artwork and upgrades only its 
   await expect.poll(async () => (await info()).head_seq).toBe(themed + 1)
   await expect(page.getByTestId('aiws-reading')).toBeVisible()
   await expect(page.locator('.aiws-read-header')).toHaveAttribute('data-art', 'true')
-  await bar(page).getByTestId('aiws-schedule-day-D5').click()
+  expect((await original('page-itinerary')).config.reading).toEqual(reading)
+  await day(page).selectOption('D5')
   await expect(page.getByTestId('aiws-table-card')).toHaveCount(5)
   expect((await original('overview-table')).config.card).toMatchObject({ mode: 'grouped', group: 'group', common: '共同' })
   expect(await placement()).toEqual(layout)
@@ -763,17 +876,19 @@ test('V09 · the wall groups readable photos by local day or place and leaves th
   })))
   expect(attach.status, JSON.stringify(attach)).toBe('accepted')
   await openWorkspacePage(page, alice, workspace_id)
-  await page.getByTestId('aiws-read-photos').click()
+  await pick(page, 'page-photos')
+  await fitAll(page)
   const wall = page.getByTestId('aiws-wall')
   const groups = wall.locator('section[data-group]')
-  await expect(page.getByTestId('aiws-passport-empty')).toContainText('0')
+  await expect(page.getByTestId('aiws-block-footprints-passport')).toBeVisible()
   await expect(groups).toHaveCount(2)
   await expect(wall.locator('article')).toHaveCount(4)
+  await setCanvasMode(page, 'view')
   await wall.locator('.aiws-wall-actions button').first().click()
   await expect(wall.locator('article[data-manual=true]')).toHaveCount(1)
   const picks = async () => (await api.read(alice, workspace_id, 'photos')).content.payload.config.picks
   const pinned = await picks()
-  await page.getByTestId('aiws-reading-style').click()
+  await mainMenu(page, 'aiws-menu-surface', 'aiws-menu-reading-style')
   await page.getByTestId('aiws-theme-variant').selectOption('mexico')
   await page.getByTestId('aiws-reading-save').click()
   await expect(groups).toHaveCount(1)
@@ -802,9 +917,11 @@ test('B15 · map photo stickers remain personal across zoom and reopen, and disa
   const before = await head()
   await openWorkspacePage(page, bob, workspace_id)
   await day(page).selectOption('D1')
-  await page.getByTestId('aiws-read-route').click()
   const sticker = page.getByTestId('aiws-map-sticker-places/p1')
   await expect(sticker).toBeVisible()
+  const view = (await page.getByTestId('aiws-map-view-places-map').boundingBox())!
+  await page.mouse.click(view.x + view.width / 2, view.y - 16)
+  await expect(page.getByTestId('aiws-data-body-places-map')).toHaveAttribute('data-active', 'true')
   await page.getByTestId('aiws-map-zoomout-places-map').click()
   await expect(sticker).toBeVisible()
   const handle = sticker.locator('.aiws-sticker-grip')
@@ -815,8 +932,8 @@ test('B15 · map photo stickers remain personal across zoom and reopen, and disa
   await page.mouse.move(box.x + 44, box.y + 18, { steps: 5 })
   await page.mouse.up()
   await expect(sticker).toBeVisible()
-  await page.getByTestId('aiws-read-itinerary').click()
-  await page.getByTestId('aiws-read-route').click()
+  await pick(page, 'page-tips')
+  await pick(page, 'page-itinerary')
   await expect(sticker).toBeVisible()
   expect(await head()).toBe(before)
   const acl = await api.rpc(alice, 'acl.set', { workspace_id, changes: [
@@ -825,7 +942,6 @@ test('B15 · map photo stickers remain personal across zoom and reopen, and disa
   expect(acl.ok, JSON.stringify(acl)).toBe(true)
   await expect(sticker).toHaveCount(0)
   await openWorkspacePage(page, bob, workspace_id)
-  await page.getByTestId('aiws-read-route').click()
   await expect(pin(page, 'p1')).toHaveCount(1)
   await expect(sticker).toHaveCount(0)
 })

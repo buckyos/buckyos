@@ -29,7 +29,6 @@ export type WorkspaceTemplate = { key: string; topic?: TemplateTopic; template: 
 function topicOf(template: LibraryTemplate): TemplateTopic | undefined {
   const topic = template.meta?.topic
   if (topic === 'travel' || topic === 'demo') return topic
-  if (template.data?.schema.startsWith('https://ndn.buckyos.org/schemas/team-trip/')) return 'travel'
 }
 
 export function workspaceTemplates(packages: LibraryPackage[], only: string | null, t: AiwsText['t']): WorkspaceTemplate[] {

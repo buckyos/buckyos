@@ -417,7 +417,20 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         let definition = srv.rpc("doc.read", json!({"entity_id":definition})).await;
         assert_eq!(definition["type_id"], "buckyos.block-def");
         assert_eq!(definition["content"]["payload"]["kind"], "html");
-        assert_eq!(config["reading"]["regions"][1]["items"][0]["entity_id"], "overview-table");
+        for id in surfaces {
+            let page = srv.rpc("doc.read", json!({"entity_id":id})).await;
+            assert!(page["content"]["payload"]["config"].get("reading").is_none(), "{id}");
+        }
+        let viewport = |id: &str| {
+            let entity = outline["entities"].as_array().unwrap().iter().find(|e| e["entity_id"] == id).unwrap();
+            &entity["placement"]["viewport"]
+        };
+        assert_eq!(viewport("trip-bar")["role"], "toolbar");
+        assert_eq!(viewport("trip-bar")["phone"]["anchor"], "bottom-left");
+        for (id, fill) in [("places-map", "primary"), ("overview-table", "alternate"), ("bookings-1", "primary"), ("photos", "primary")] {
+            assert_eq!(viewport(id)["device"], "phone");
+            assert_eq!(viewport(id)["fill"], fill);
+        }
         let mut migration = json!({"pkg_id":pkg, "template_id":"team-trip", "parent_id":"data", "migration":true, "dry_run":true});
         let plan = srv.rpc("ext.add_from_template", migration.clone()).await;
         assert_eq!(plan["changes"], json!([]), "{plan}");

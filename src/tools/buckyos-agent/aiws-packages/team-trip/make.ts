@@ -142,14 +142,6 @@ const PAGES = [
   { id: PREP, title: "筹备 · Prepare" }, { id: OVERVIEW, title: "行程 Overview" },
   { id: ORDERS, title: "预订 · Bookings" }, { id: NOTES, title: "Notes" }, { id: PHOTOS, title: "照片 · Photos" },
 ];
-const navigation = [
-  { ...ref(OVERVIEW), id: "itinerary", icon: "calendar", label: "行程" },
-  { ...ref(OVERVIEW), id: "route", icon: "map", label: "地图", art: "map", target: ref("places-map") },
-  { ...ref(ORDERS), id: "bookings", icon: "ticket", label: "预订" },
-  { ...ref(NOTES), id: "notes", icon: "file", label: "Notes" },
-  { ...ref(PHOTOS), id: "photos", icon: "camera", label: "照片", art: "camera" },
-];
-const summary = { ...ref("trip"), record_id: "summary" };
 const item_fields = { place: "place", date: "date", time: "time", duration: "duration_min", timezone: "start_tz", title: "title" };
 const inputs = { trip: "trip", roster: "roster", places: "places", choices: "choices", stops: "plan", todos: "todos",
   events: "itinerary-events", bookings: "bookings", coverage: "booking-links", expenses: "expenses", photos: "photos-d", stamps: "stamps-d", footprints: "footprints" };
@@ -159,8 +151,10 @@ const focus = { record: "{{event.record}}", binding: "stops", reveal: true };
 const on = {
   map: open(OVERVIEW, "places-map", focus), table: open(OVERVIEW, "overview-table", focus),
   locate: open(OVERVIEW, "overview-table", { reveal: true, params: { day: "{{event.day}}" } }),
-  order: open(ORDERS, "bookings-1", { record: "{{event.record}}", binding: "bookings" }),
-  orders: open(ORDERS), overview: open(OVERVIEW), notes: open(NOTES), album: open(PHOTOS),
+  order: [
+    open(ORDERS, "bookings-1", { record: "{{event.record}}", binding: "bookings" }),
+    open(ORDERS, "bookings-1", { reveal: true }),
+  ],
 };
 const actions = {
   discussion: { instance: ref("organizer"), source: ref("plan") },
@@ -193,7 +187,7 @@ const migration = {
   } } },
   copy_keys: { "overview-table": ["filter", "bindings"], "places-map": ["bindings"] }, remove: ["trip", "trip_day"],
   pages: [
-    { prefix: "trip-day-", marker: "trip_day", cell: "-nav", match: { trip_panel: "day" }, from: "organizer", inherit: { [PREP]: ["context_actions", "reading"], [OVERVIEW]: ["toolbar"] },
+    { prefix: "trip-day-", marker: "trip_day", cell: "-nav", match: { trip_panel: "day" }, from: "organizer", inherit: { [PREP]: ["context_actions"], [OVERVIEW]: ["toolbar"] },
       within: { "-plan": { from: "overview-table", config: ["stop_fields", "stop_order", "item_fields"] }, "-photos": { from: "all-photos", config: ["item_fields"] } },
       config: { mode: "day", day: "$value" } },
     { id: "page-memory", marker: "trip_day", cell: "-nav", match: { trip_panel: "publish" }, from: "organizer", inherit: { [PREP]: ["context_actions"] },
@@ -209,8 +203,8 @@ const table = (id: string, page: string, order: string, name: string, fields: Fi
     ...(id === "todos" ? { tree: { parent_field: "parent", order_field: "order" } } : {}),
   },
 });
-const box = (x: number, y: number, w: number, h: number, fill?: string) => ({
-  x, y, w, h, ...(fill ? { viewport: { anchor: "top-left", device: "phone", w, h, fill } } : {}),
+const box = (x: number, y: number, w: number, h: number, fill = "alternate") => ({
+  x, y, w, h, viewport: { anchor: "top-left", device: "phone", w, h, fill },
 });
 const cell = (id: string, page: string, order: string, source: string, title: string, placement?: Op, extra: Op = {}, type = "table"): Op => ({
   op: "entity.create", entity_id: id, type_id: "buckyos.cell", parent_id: page, order_key: order, placement,
@@ -223,13 +217,13 @@ const control = (id: string, page: string, order: string, kind: string, title: s
 const panel = (id: keyof typeof modes, page: string, order: string, title: string, placement: Op): Op[] => [
   { op: "entity.create", entity_id: id, type_id: "buckyos.cell", parent_id: page, order_key: order, placement,
     payload: { view: { type: "html" }, def_ref: ref(definition), title, bindings, on,
-      config: { mode: modes[id], task: "memory", overview: ref(OVERVIEW), table: ref("overview-table"), map: ref("places-map"), actions, toolbar, navigation, item_fields, stop_fields: stopFields } } },
+      config: { mode: modes[id], task: "memory", overview: ref(OVERVIEW), table: ref("overview-table"), map: ref("places-map"), actions, toolbar, item_fields, stop_fields: stopFields } } },
 ];
 const wish = (id: string, order: string, title: string, prompt: string, inputs: string[], x: number): Op[] => [
   { op: "entity.create", entity_id: id + "-w", type_id: "buckyos.wish", parent_id: content(PREP), order_key: order, name: title,
     payload: { title, prompt, executor: "xllm", output_mode: "overwrite", inputs: inputs.map((entity_id) => ({ entity_id, version: { mode: "follow" } })),
       output: { container_id: content(PREP), surface_id: PREP, name: title } } },
-  cell(id, PREP, order, id + "-w", title, box(x, 1480, 520, 300), {}, "wish"),
+  cell(id, PREP, order, id + "-w", title, { x, y: 1480, w: 520, h: 300 }, {}, "wish"),
 ];
 const tasks = [
   ["tickets", "买票"], ["assign", "确定经办人", "tickets"], ["check", "核对成员", "tickets"], ["compare", "比价", "tickets"],
@@ -245,28 +239,13 @@ const tasks = [
 const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("places") };
 const album = { item_fields, layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
-function reading(id: string) {
-  const split = (a: string, b: string) => ({ layout: "split", items: [ref(a), ref(b)] });
-  const nav = navigation;
-  switch (id) {
-    case OVERVIEW:
-      return { nav, header: { title_field: { ...summary, field_id: "title" }, details: [
-        { ...summary, field_id: "start_date" }, { ...summary, field_id: "end_date", separator: " – " }, { ...ref("roster"), aggregate: "count", suffix: " 人" }] },
-        regions: [{ items: [ref("trip-bar")] }, { layout: "split", items: [ref("overview-table"), { ...ref("places-map"), art: "route", phone: "separate" }] }] };
-    case ORDERS:
-      return { nav, regions: [split("coverage", "bookings-1"), split("bookings-todos", "expenses-1")] };
-    case PHOTOS:
-      return { nav, header: { title: "照片 · Photos" }, regions: [split("photos", "footprints-passport"), split("all-photos", "footprints-timeline")] };
-    default: return { nav };
-  }
-}
 function operations(theme: Op, assets: Op[]): Op[] {
   const pages: Op[] = PAGES.flatMap((p, i) => [
     { op: "entity.create", entity_id: content(p.id), type_id: "buckyos.container", parent_id: "canvas-content", order_key: String.fromCharCode(98 + i),
       payload: { kind: "folder", title: p.title, system: "surface_content", surface_id: p.id } },
     { op: "entity.create", entity_id: p.id, type_id: "buckyos.container", parent_id: "surfaces", order_key: String.fromCharCode(98 + i),
       payload: { kind: "surface", layout: { mode: p.id === NOTES ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
-        config: { context_actions: actions, interactive: true, reading: reading(p.id),
+        config: { context_actions: actions, interactive: true,
           ...(p.id === NOTES ? { theme: { creators: true } } : {}),
           ...(p.id === OVERVIEW ? { params, toolbar } : {}) } } },
   ]);
@@ -295,7 +274,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
     table("footprints", PHOTOS, "b", "Footprints", FOOTPRINTS, "buckyos.footprint@1"),
     ...["photos", "stamps"].map((id, i) => ({ op: "entity.create", entity_id: id + "-d", type_id: "buckyos.dir", parent_id: content(PHOTOS),
       order_key: i ? "y" : "z", name: i ? "Trip stamps" : "Photos", payload: { members: {}, ...(i ? { meta: { footprint_stamps: true } } : {}) } })),
-    ...panel("organizer", PREP, "a", "旅行设置 · Day · Agent", box(0, 0, 560, 320)),
+    ...panel("organizer", PREP, "a", "旅行设置 · Day · Agent", box(0, 0, 560, 320, "primary")),
     cell("trip-1", PREP, "b", "trip", "{{data:/destination/name}}", box(580, 0, 600, 150), { fields: [{ field_id: "destination" }] }),
     cell("roster-1", PREP, "c", "roster", "同行者", box(580, 170, 600, 150)),
     cell("plan-1", PREP, "d", "plan", "Plan · 行程", box(0, 340, 1180, 540), { config: { stop_order: true, stop_fields: stopFields }, bindings: { footprints: ref("footprints") } }),
@@ -311,9 +290,9 @@ function operations(theme: Op, assets: Op[]): Op[] {
     ...wish("places-wish", "l", "餐厅建议", "根据团队饮食偏好，推荐行程附近餐厅并说明理由和地址，需要核实的信息单列。", ["trip", "tips", "places"], 540),
     ...wish("bookings-wish", "m", "核对清单", "按负责人列出仍需办理的行程和未覆盖人数，只列核对状态，不提供票据或个人信息。", ["trip", "plan", "bookings", "booking-links"], 1080),
     cell("prep-photos", PREP, "n", "photos-d", "共享素材", box(1640, 1480, 380, 300), { config: album, bindings: media }, "directory"),
-    cell("overview-table", OVERVIEW, "c", "plan", "Plan", box(842, 0, 482, 650, "alternate"), {
+    cell("overview-table", OVERVIEW, "c", "plan", "Plan", box(842, 0, 482, 650), {
       bindings: { footprints: ref("footprints"), photos: ref("photos-d"), places: ref("places") },
-      filter, config: { ...tableConfig, item_fields, card: {
+      filter, config: { ...tableConfig, layout: "cards", item_fields, card: {
         mode: "grouped", title: "title", date: "date", time: "time", period: "period", summary: "note", place: "place", location: "location_text",
         group: "group", common: "共同", action: "open",
       } },
@@ -323,7 +302,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
       places: [ref("places")], stops: viewBinding, choices: ref("choices"), footprints: ref("footprints"),
     }, { ...mapConfig, item_fields }),
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
-      phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 290, h: 62 } } }),
+      phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 290, h: 52 } } }),
     ...panel("coverage", ORDERS, "a", "预订缺口与费用", box(0, 0, 510, 760)),
     cell("bookings-1", ORDERS, "b", "bookings", "订单 · 仅填办理进度", box(530, 0, 850, 370, "primary"), {
       config: { card: { mode: "summary", title: "title", date: "date", time: "service_time", status: "status", action: "open" } },
@@ -338,9 +317,9 @@ function operations(theme: Op, assets: Op[]): Op[] {
       bindings: media, config: { ...album, wall: true, mode: "wall", wall_group: "place", wall_groups: { mexico: "day", kyoto: "place" }, target: 3, preset: "everyone",
         presets: [{ id: "everyone", name: "Everyone" }, { id: "mine", name: "My uploads", filter: { op: "cmp", field_id: "added_by", operator: "eq", value: { $viewer: true } } }] },
     }, "directory"),
-    cell("all-photos", PHOTOS, "c", "photos-d", "全部照片和视频", box(0, 640, 870, 460, "alternate"), { bindings: media, config: album }, "directory"),
+    cell("all-photos", PHOTOS, "c", "photos-d", "全部照片和视频", box(0, 640, 870, 460), { bindings: media, config: album }, "directory"),
     cell("stamps", PHOTOS, "d", "stamps-d", "章库", box(890, 840, 500, 260), { config: { accept: "media", layout: "photos" } }, "directory"),
-    ...["passport", "timeline"].map((style, i) => cell("footprints-" + style, PHOTOS, i ? "f" : "e", "footprints", i ? "时间线" : "旅行护照", box(890, i * 420, 500, 400, "alternate"), {
+    ...["passport", "timeline"].map((style, i) => cell("footprints-" + style, PHOTOS, i ? "f" : "e", "footprints", i ? "时间线" : "旅行护照", box(890, i * 420, 500, 400), {
       bindings: { photos: ref("photos-d"), stamps: ref("stamps-d") }, config: { layout: "cards", item_style: "footprint." + style }, sorts: [{ field_id: "occurred_at", direction: "asc" }],
     })),
   ];
@@ -367,7 +346,7 @@ async function exportTemplate(base: string, nfs: string) {
     manifest_version: 7, ident: { author_did: "did:bns:buckyos", name: "journey" }, kind: "html", host_api: 8,
     title: "Team trip", allow_no_source: true, default_size: { w: 560, h: 320 },
     bindings: Object.fromEntries(Object.keys(inputs).map(name => [name, { accepts: [["photos", "stamps"].includes(name) ? "buckyos.dir" : "buckyos.table-source"] }])),
-    events: Object.fromEntries(Object.keys(on).map(name => [name, { title: name, ...(["map", "table", "order", "locate"].includes(name)
+    events: Object.fromEntries([...Object.keys(on), "orders", "overview", "notes", "album"].map(name => [name, { title: name, ...(["map", "table", "order", "locate"].includes(name)
       ? { params: { [name === "locate" ? "day" : "record"]: { type: "string" } } } : {}) }])),
     entry: { html: "view.html", js: "behavior.js", css: "style.css" },
   };
@@ -407,7 +386,7 @@ async function exportTemplate(base: string, nfs: string) {
     { subject: `@${COMPANIONS}`, resource: "trip-art", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
     { subject: `@${COMPANIONS}`, resource: "stamps-d", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
   ] });
-  const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), data: ["trip-art"], template: { ...TEMPLATE, meta: { migration }, data: DATA,
+  const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), data: ["trip-art"], template: { ...TEMPLATE, meta: { topic: "travel", migration }, data: DATA,
     schemas: ["team-trip", "party", "place", "date-range"].map(id => JSON.parse(src("schemas/" + id + ".json"))) } });
   const ids = r.controls as string[];
   const files = new Map<string, Uint8Array>();

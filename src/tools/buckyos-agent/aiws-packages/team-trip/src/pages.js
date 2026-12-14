@@ -24,7 +24,7 @@ async function pageSpec(day) {
   const seed = pageId(day)
   const title = memory ? t('memoryPage') : 'Day ' + day
   const blocks = []
-  const box = (x, y, w, h) => ({ x, y, w, h })
+  const box = (x, y, w, h, fill = 'alternate') => ({ x, y, w, h, viewport: { anchor: 'top-left', device: 'phone', fill, w, h } })
   const cell = (id, type, name, extra, placement) => blocks.push({ id, placement, payload: {
     view: { type, ...(type === 'note' ? { version: 2 } : {}) }, ...(name ? { source_ref: source(name) } : {}), ...extra,
   } })
@@ -38,7 +38,7 @@ async function pageSpec(day) {
   if (memory) {
     cell('highlights', 'directory', 'photos', { ...media, title: t('highlights'),
       config: { ...album, mode: 'wall', wall: true, curated: true, wall_group: 'place', target: 5, picks: [] } },
-      { ...box(0, 144, 1000, 590), viewport: { anchor: 'top-left', device: 'phone', fill: 'primary', w: 1000, h: 590 } })
+      box(0, 144, 1000, 590, 'primary'))
     cell('passport', 'table', 'footprints', { title: t('passport'), bindings: { photos: source('photos'), stamps: source('stamps') },
       config: { layout: 'cards', item_style: 'footprint.passport' } }, box(1020, 0, 420, 470))
     text('story', box(1020, 490, 420, 244))
@@ -46,7 +46,6 @@ async function pageSpec(day) {
     const value = 'D' + day
     config.toolbar = structuredClone(cfg.toolbar)
     config.toolbar.zones.quick.selection.value = value
-    config.reading = { nav: cfg.navigation }
     config.theme = { creators: true }
     cell('plan', 'table', 'stops', { title, bindings: { footprints: source('footprints'), choices: source('choices'), photos: source('photos'), places: source('places') },
       config: { layout: 'cards', stop_order: true, fixed_day: day, stop_fields: cfg.stop_fields, item_fields: cfg.item_fields,

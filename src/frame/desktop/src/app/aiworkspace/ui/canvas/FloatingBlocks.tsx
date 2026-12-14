@@ -199,10 +199,11 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
       onLostPointerCapture={cancel} onPointerCancel={cancel}>{resize ? <Maximize2 size={13} /> : <GripHorizontal size={16} />}</button>
   }
   const rect = preview ?? box
+  const limit = v.anchor.startsWith('bottom') ? rect.y + rect.h - floating.safe.y : floating.safe.y + floating.safe.h - rect.y
   const choose = () => { frame.current?.focus({ preventScroll: true }); select(id) }
   return <div className="aiws-floating-frame" tabIndex={0} ref={frame} data-floating-id={id} data-anchor={v.anchor} data-fill={v.fill} data-selected={design && selected || undefined}
     data-testid={`aiws-floating-${id}`} aria-label={root.title ?? root.name ?? id}
-    style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+    style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h, ...(v.role === 'toolbar' && { '--aiws-expand-limit': limit + 'px' }) }}
     onDragOver={(e) => e.stopPropagation()} onDrop={(e) => e.stopPropagation()}
     onContextMenu={(e) => {
       if (!design || e.defaultPrevented || (e.target as HTMLElement).closest('input, textarea, [contenteditable=true]')) return

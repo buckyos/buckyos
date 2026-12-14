@@ -121,6 +121,10 @@ async function restore(v) {
   const check = async () => {
     const { entities } = await rpc('doc.outline', ws)
     assert.deepEqual(entities.find(e => e.entity_id === 'overview-table').placement, data.entities['overview-table'].placement)
+    for (const [id, entity] of Object.entries(data.entities)) {
+      const saved = entity.content.payload
+      if (saved.kind === 'surface') assert.deepEqual((await read(id)).config?.reading, saved.config?.reading, id)
+    }
     assert.deepEqual((await info()).settings.theme, data.info.settings.theme)
     assert.deepEqual((await rpc('ws.get_user_state', ws)).entries, data.personal.entries)
     assert.equal((await read('trip-day-1-plan')).source_ref.entity_id, 'plan')
@@ -153,8 +157,8 @@ async function migrate({ ws, v, read, info, head, check, before }) {
   const first = await preview()
   console.log(v, ws.workspace_id, first.changes, first.warnings)
   if (v === '0.1.8') {
-    assert(first.warnings.some(w => w.includes('plan.group')))
-    assert(first.warnings.some(w => w.includes('bookings-todos')))
+    assert.equal(first.warnings.length, 1)
+    assert(first.warnings[0].includes('plan.group'))
   } else {
     assert.deepEqual(first.warnings, [])
   }

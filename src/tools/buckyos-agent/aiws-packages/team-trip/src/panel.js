@@ -34,11 +34,6 @@ async function commit(label, operations) {
   const outcome = await aiws.submit(operations, label)
   if (outcome.status !== 'accepted') throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
 }
-function nav() {
-  for (const [name, label] of [['overview', 'Overview'], ['orders', t('bookings')], ['notes', 'Notes'], ['album', t('photos')]]) {
-    app.append(button(label, () => aiws.emit(name)))
-  }
-}
 function orders() {
   const needs = bookingNeeds(bindings, rows, summary()?.values.start_date)
   app.append(el('strong', t('reviewTitle')), el('p', t('privacy')))
@@ -61,7 +56,6 @@ function orders() {
   for (const [currency, v] of totals(data('bookings'), data('expenses'), bindings)) {
     app.append(el('p', [currency, t('quote') + ' ' + (v.quoted ? v.quote : '—'), t('budget') + ' ' + v.budget, t('paid') + ' ' + v.paid].join(' · ')))
   }
-  app.append(button(t('orders'), () => aiws.emit('orders')))
 }
 
 let draft, promptText, first = 1, last = 1, stop = '', failed = []
@@ -240,7 +234,6 @@ async function finish(publish) {
       }, 'publish-home', !settings.cover))
     }
   }
-  if (!context.action) nav()
 }
 async function action(a) {
   if (a.kind === 'record' && a.source === source('todos').entity_id && a.record === cfg.task) return finish(false)
@@ -274,7 +267,6 @@ async function dayPage() {
   const relative = 'D' + cfg.day
   const date = resolveRelDate(relative, { base: { date: summary()?.values.start_date } })
   app.append(el('strong', 'Day ' + cfg.day + ' · ' + (date || t('datePending'))))
-  nav()
   const local = new Set((await aiws.outline(context.surface_id)).map(e => e.source_id))
   const moved = []
   for (const n of await linkedNotes()) {
@@ -305,6 +297,7 @@ function mount() {
   document.body.className = 'panel'
   app.dataset.testid = 'trip-' + cfg.mode
   if (context.action) app.className = 'compact'
+  else if (cfg.mode === 'day') new ResizeObserver(() => aiws.expand(app.offsetHeight)).observe(app)
   dependencies = {
     calendar: ['trip'], record: ['todos'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
     finish: ['todos'], publish: ['todos', 'footprints', 'trip'],

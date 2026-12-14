@@ -8,22 +8,24 @@ const data = { destination: { name: 'Kyoto' }, dates: { start_date: '2027-03-24'
 
 test('Explicit definition upgrade and an independent booking rule change on one host', async ({ api, page }) => {
   const { AIWS_TEST_PIKG: first, AIWS_UPDATE_PIKG: second, AIWS_RULE_PIKG: third } = process.env
-  if (!first || !second || !third) throw new Error('Set AIWS_TEST_PIKG (0.1.10), AIWS_UPDATE_PIKG (0.1.11 updated label), AIWS_RULE_PIKG (0.1.12 timed stops require bookings)')
+  if (!first || !second || !third) throw new Error('Set AIWS_TEST_PIKG (distribution), AIWS_UPDATE_PIKG (updated label), AIWS_RULE_PIKG (timed stops require bookings)')
   const install = async (path: string) => {
     const pikg = await api.bind(owner, 'exports', basename(path), readFileSync(path))
     const result = await api.rpc('tok-alice-cli', 'ext.install', { mode: 'dev', pikg })
     expect(result.pkg_id, JSON.stringify(result)).toBe(template.pkg_id)
+    expect(result.version).toBeTruthy()
+    return String(result.version)
   }
   const create = () => api.rpc(owner, 'ext.create_from_template', { ...template, data })
   expect((await create()).error.code).toBe('NOT_FOUND')
-  await install(first)
+  const from = await install(first)
   const ws = await create()
   expect(ws.workspace_id, JSON.stringify(ws)).toBeTruthy()
   const { workspace_id } = ws
   const read = async (id: string) => (await api.read(owner, workspace_id, id)).content.payload
   const bar = await read('trip-bar')
   const def = bar.def_ref.entity_id
-  expect((await read(def)).provenance).toMatchObject({ pkg_id: template.pkg_id, version: '0.1.10' })
+  expect((await read(def)).provenance).toMatchObject({ pkg_id: template.pkg_id, version: from })
   const frame = page.getByTestId('aiws-block-trip-bar').locator('iframe.aiws-html-frame')
   const now = frame.contentFrame().getByTestId('aiws-schedule-now')
   await openWorkspacePage(page, owner, workspace_id)
@@ -44,7 +46,7 @@ test('Explicit definition upgrade and an independent booking rule change on one 
     const rejected = await host.params.set({ undeclared: 'invalid' }).then(() => false, () => true)
     return { isolated, rejected }
   })).toEqual({ isolated: true, rejected: true })
-  await install(second)
+  const to = await install(second)
   expect(await api.headSeq(owner, workspace_id)).toBe(head)
   await page.reload()
   await expect(now).toHaveText('当前行程')
@@ -57,7 +59,7 @@ test('Explicit definition upgrade and an independent booking rule change on one 
   expect(preview.ok, JSON.stringify(preview)).not.toBe(false)
   expect(await api.headSeq(owner, workspace_id)).toBe(head)
   const result = await upgrade(false)
-  expect(result.controls?.[0], JSON.stringify(result)).toMatchObject({ action: 'upgraded', from: '0.1.10', to: '0.1.11' })
+  expect(result.controls?.[0], JSON.stringify(result)).toMatchObject({ action: 'upgraded', from, to })
   expect(await read('trip-bar')).toEqual(bar)
   expect(await api.headSeq(owner, workspace_id)).toBe(head + 1)
   expect((await upgrade(false)).controls[0].action).toBe('unchanged')

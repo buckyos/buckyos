@@ -433,9 +433,10 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   page before closing (`TabHost.guardClose`, the app-frame `beforeClose` of `app/standalone/frame.ts`): while the
   question is open the client keeps the window, and "仍然离开" closes it. In a Desktop window the identity menu logs out through the Desktop
   (`buckyos:request-logout`); in a tab it signs out itself (`src/auth/signOut.ts`, the same `/sso_logout` flow).
-- **A phone's title row** (proposals/mobile-app-frame TODO T4.0, T4.2). Phone or not is the shell's decision
-  (`useFormFactor`, `max-width: 768px`; on a Workspace's own origin the page decides once as it starts and says so
-  through `PageFormFactor`), never the pointer or the container's width. A phone screen has one title row, the
+- **A phone's title row** (proposals/mobile-app-frame TODO T4.0, T4.2). The shell determines the form factor
+  (`useFormFactor`, `max-width: 768px`). On a workspace's own origin, the page sets `PageFormFactor` once at startup.
+  When the device has rotated from portrait to landscape, its portrait width also counts toward the same cutoff.
+  Pointer type and container width do not affect this decision. A phone screen has one title row, the
   system's: the home puts its title, search and categories (the second row, `tabs`) into it with `useMobileHeader`,
   and "filters" / "refresh" into its "more" menu with `useWindowMenu`; its card list is the registered scroller.
   Inside a workspace no screen draws a bar of its own (`ui/phone/titleRow.tsx`, `usePhoneRow`): the canvas
@@ -571,7 +572,8 @@ via `showFullscreen` without changing its placement. The table and directory edi
 Print and presentation include the original position of device-specific and full-screen bodies, excluding toolbars. Each frame uses the existing
 BlockHost, DataFlow or composite layout at zoom 1. The near toolbar uses a portal within this canvas. The host
 toolbars and modal dialogs remain above both document layers. `@controls/viewport` computes the actual boxes
-from the local safe rectangle and visible controls. A window resize never commits the fitted geometry.
+from the local safe rectangle and visible controls. A floating HTML toolbar expands toward the inside of that
+rectangle, upward for bottom anchors. Expanding or resizing the window leaves the saved placement unchanged.
 
 Use the Block menu or properties to pin, adjust or unpin in design mode. View → Floating objects can locate or
 temporarily hide one in the current window. Protocol 1.3 is required on both the service and WASM. See
@@ -704,7 +706,7 @@ sent by reference (`assetUploader`, Q22).
   On phones, the whole flow occupies a full page with the host's title row. Back goes one step at a time
   and returns to the previous screen from the gallery or blank workspace form. Desktop keeps the dialog.
   The All filter includes workspace and uncategorized library templates alongside the four built-in demos. The topic filters use
-  `meta.topic` (`travel` or `demo`) and recognize the official team-trip schema family as travel. The gallery can also
+  `meta.topic` (`travel` or `demo`). Team Trip declares `travel` in its package. The gallery can also
   filter by schema and search larger libraries. Picking a card opens its details. Ordinary templates take parameters
   and the name there. Confirming creates the workspace (`ext.create_from_template` for library templates).
 - **Scene templates** (notepads/aiws-scene-template-schema-todo.md S13, S14): for a template with `data`,

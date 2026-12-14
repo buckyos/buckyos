@@ -1,5 +1,6 @@
 body.panel { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #213835; background: #fffefa; }
-.panel main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px; }
+.panel main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px; overflow-wrap: anywhere; }
+.panel main * { box-sizing: border-box; min-width: 0; }
 .panel main.compact { padding: 2px; }
 .panel strong { font-size: 17px; }
 .panel :is(button, input, select, textarea) { font: inherit; color: inherit; background: white; border: 1px solid #d3dfdb; border-radius: 7px; padding: 5px 8px; max-width: 100%; }
