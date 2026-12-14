@@ -11,7 +11,7 @@ import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useOverlayMounted } from '../shell/popover'
 import { pdfImports } from '../canvas/pdfImportRequest'
-import { ASSET_LIMIT, defaultChoices, faithfulPdf, importOffice, libreOfficeAvailable, OfficeReader, readError, type OfficeImportChoices, type OfficeImportProgress, type OfficeInspection } from './officeImport'
+import { defaultChoices, faithfulPdf, importOffice, libreOfficeAvailable, OfficeReader, readError, type OfficeImportChoices, type OfficeImportProgress, type OfficeInspection } from './officeImport'
 import { officeImports, type OfficeImportRequest } from './officeImportRequest'
 
 export function OfficeImportHost() {
@@ -37,10 +37,9 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
   const [inspection, setInspection] = useState<OfficeInspection | null>(null)
   const [libreOffice, setLibreOffice] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [choices, setChoices] = useState<OfficeImportChoices>(() => ({ ...defaultChoices(null, source.asset ? 0 : source.bytes.length), mode: editable ? 'editable' : 'faithful' }))
+  const [choices, setChoices] = useState<OfficeImportChoices>(() => ({ ...defaultChoices(null), mode: editable ? 'editable' : 'faithful' }))
   const [progress, setProgress] = useState<OfficeImportProgress | null>(null)
   const abort = useRef<AbortController | null>(null)
-  const tooLarge = source.bytes.length > ASSET_LIMIT && !source.asset
 
   useEffect(() => () => reader.close(), [reader])
   useEffect(() => {
@@ -54,7 +53,7 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
     reader.open(source.bytes).then((facts) => {
       if (!live) return
       setInspection(facts)
-      setChoices((c) => ({ ...defaultChoices(facts, source.asset ? 0 : source.bytes.length), mode: c.mode }))
+      setChoices((c) => ({ ...defaultChoices(facts), mode: c.mode }))
     }, (e: unknown) => { if (live) setError(readError(e)) })
     return () => { live = false }
   }, [step, inspection, editable, reader, source])
@@ -150,9 +149,8 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
                 <label className="aiws-inline-form"><input type="checkbox" checked={choices.keepDeleted} data-testid="aiws-office-deleted" onChange={(e) => set({ keepDeleted: e.target.checked })} />{t('aiworkspace.office.keepDeleted')}</label>
               )}
               {choices.mode === 'editable' && (
-                <label className="aiws-inline-form" title={tooLarge ? t('aiworkspace.pdf.keepTooLarge') : undefined}>
-                  <input type="checkbox" checked={choices.keepOriginal && !tooLarge} disabled={tooLarge} data-testid="aiws-office-keep" onChange={(e) => set({ keepOriginal: e.target.checked })} />{t('aiworkspace.office.keepOriginal')}
-                  {tooLarge && <span className="aiws-muted"> {t('aiworkspace.pdf.keepTooLarge')}</span>}
+                <label className="aiws-inline-form">
+                  <input type="checkbox" checked={choices.keepOriginal} data-testid="aiws-office-keep" onChange={(e) => set({ keepOriginal: e.target.checked })} />{t('aiworkspace.office.keepOriginal')}
                 </label>
               )}
             </fieldset>

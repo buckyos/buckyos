@@ -2,6 +2,7 @@ use super::*;
 use buckyos_api::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use system_config::kv_provider::KVStoreProvider;
 use system_config::sled_provider::SledStore;
 
 #[path = "../../../../frame/smb_service/src/samba.rs"]
@@ -274,12 +275,11 @@ pub(super) fn settings(ctx: &mut Context) -> Result<(), Failure> {
             }
             [
                 "services",
-                service @ ("aiworkspace" | "nfs-server" | "homestation" | "msg-center" | "local-models"),
+                service @ ("nfs-server" | "homestation" | "msg-center" | "local-models"),
                 "settings",
             ] => {
                 let raw = text(ctx, key, v)?;
                 match *service {
-                    "aiworkspace" => AiWorkspaceSettings::parse(raw).map(drop),
                     "nfs-server" => NfsServerSettings::parse(raw).map(drop),
                     "homestation" => HomeStationSettings::parse(raw).map(drop),
                     "msg-center" => MsgCenterSettings::parse(raw).map(drop),
@@ -297,5 +297,37 @@ pub(super) fn settings(ctx: &mut Context) -> Result<(), Failure> {
     if ctx.exists(&local)? {
         aicc::validate_local_metadata_dir(&local).map_err(|e| ctx.unsupported(local.display(), e))?;
     }
+    aiworkspace_settings(ctx)
+}
+
+fn aiworkspace_settings(ctx: &mut Context) -> Result<(), Failure> {
+    const KEY: &str = "services/aiworkspace/settings";
+    let Some(bytes) = ctx.snapshot.get(KEY.as_bytes()) else {
+        return Ok(());
+    };
+    let mut settings: Value = decode(ctx, KEY, bytes)?;
+    if settings["schema"] != AIWORKSPACE_SETTINGS_V1 {
+        return AiWorkspaceSettings::parse(text(ctx, KEY, bytes)?)
+            .map(drop)
+            .map_err(|e| ctx.unsupported(KEY, e));
+    }
+    settings["schema"] = AIWORKSPACE_SETTINGS_SCHEMA.into();
+    if settings["max_asset_bytes"] == (32_u64 << 20) {
+        settings["max_asset_bytes"] = AiWorkspaceSettings::default().max_asset_bytes.into();
+    }
+    let raw = settings.to_string();
+    AiWorkspaceSettings::parse(&raw).map_err(|e| ctx.unsupported(KEY, e))?;
+
+    let staged = ctx.work.join(STAGED);
+    let db = SledStore::open_existing(&staged).map_err(|e| ctx.error(KEY, e))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| ctx.error(KEY, e))?;
+    runtime.block_on(db.set(KEY.to_owned(), raw)).map_err(|e| ctx.error(KEY, e))?;
+    ctx.changes.push(Change {
+        target: ctx.root.join("local/system_config"),
+        staged: Some(staged),
+        permissions_from: None,
+    });
     Ok(())
 }

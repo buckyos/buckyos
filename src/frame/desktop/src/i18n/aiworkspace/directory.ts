@@ -109,7 +109,7 @@ export const en: Record<string, string> = {
   'aiworkspace.directory.empty': 'This directory is empty.',
   'aiworkspace.directory.emptyTitle': 'Nothing here yet',
   'aiworkspace.directory.emptyHint': 'Choose files from the Zone, upload from this device, or create a subdirectory.',
-  'aiworkspace.directory.limits': 'Up to 32 MiB per file; audio and video up to 2 GiB.',
+  'aiworkspace.directory.limits': 'Audio and video up to 2 GiB per file.',
   'aiworkspace.directory.items': '{{count}} items',
   'aiworkspace.directory.items_one': '{{count}} item',
   'aiworkspace.directory.linked': 'Linked directory',
@@ -233,7 +233,6 @@ export const en: Record<string, string> = {
   'aiworkspace.directory.upload.progress': 'Upload of “{{name}}”',
   'aiworkspace.directory.upload.cancel': 'Cancel the upload of “{{name}}”',
   'aiworkspace.directory.upload.dismiss': 'Dismiss',
-  'aiworkspace.directory.upload.tooLarge': 'Too large ({{size}}): files are limited to {{limit}} each; audio and video to 2 GiB.',
   'aiworkspace.directory.upload.tooLargeMedia': 'Too large ({{size}}): audio and video are limited to {{limit}} each.',
 
   'aiworkspace.directory.addEdit': 'Link directory “{{name}}” here',
@@ -354,7 +353,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.directory.empty': '此目录为空。',
   'aiworkspace.directory.emptyTitle': '这里还没有文件',
   'aiworkspace.directory.emptyHint': '从 Zone 选择文件、从本机上传，或新建子目录。',
-  'aiworkspace.directory.limits': '每个文件不超过 32 MiB，音视频不超过 2 GiB。',
+  'aiworkspace.directory.limits': '音视频单文件不超过 2 GiB。',
   'aiworkspace.directory.items': '{{count}} 项',
   'aiworkspace.directory.linked': '链接的目录',
   'aiworkspace.directory.folderNamed': '文件夹 {{name}}',
@@ -473,7 +472,6 @@ export const zh: Record<string, string> = {
   'aiworkspace.directory.upload.progress': '“{{name}}”的上传进度',
   'aiworkspace.directory.upload.cancel': '取消上传“{{name}}”',
   'aiworkspace.directory.upload.dismiss': '关闭',
-  'aiworkspace.directory.upload.tooLarge': '文件太大（{{size}}）：每个文件不超过 {{limit}}，音视频不超过 2 GiB。',
   'aiworkspace.directory.upload.tooLargeMedia': '文件太大（{{size}}）：音视频每个不超过 {{limit}}。',
 
   'aiworkspace.directory.addEdit': '在这里链接目录“{{name}}”',

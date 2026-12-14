@@ -54,20 +54,28 @@ export interface CommitOptions {
 
 export type ImportedAsset = { kind: 'file'; name: string; object_id: string; size: number; media_type: string } | { kind: 'dir'; name: string; children: ImportedAsset[] }
 
-/** One file into a Workspace (design §3.6, Durable Data Schema §3.3): uploaded through NDM and bound into the
- * caller's own `assets` bucket at finalize, then taken over by the service into the Workspace owner's bucket.
- * A caller without a bucket of its own (a guest) uploads unbound and the service binds what it may read. */
-/** Workspace assets: 32 MiB each; audio and video up to 2 GiB (控件机制 TODO Q16; the service checks the sniffed type). */
-export const ASSET_LIMIT_BYTES = 32 * 1024 * 1024
-export const MEDIA_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
-export const assetLimitOf = (file: Blob) => (/^(audio|video)\//.test(file.type) ? MEDIA_LIMIT_BYTES : ASSET_LIMIT_BYTES)
-const tooLarge = (file: Blob) => (assetLimitOf(file) === MEDIA_LIMIT_BYTES ? 'Audio and video are limited to 2 GiB per file.' : 'Workspace assets are limited to 32 MiB per file.')
+const MEDIA_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
+
+export function uploadSizeError(file: Blob) {
+  if (file.size > MEDIA_LIMIT_BYTES && /^(audio|video)\//.test(file.type)) {
+    return aiwsT('aiworkspace.directory.upload.tooLargeMedia', { limit: formatBytes(MEDIA_LIMIT_BYTES), size: formatBytes(file.size) })
+  }
+}
+
+function checkUploadSize(file: Blob) {
+  const error = uploadSizeError(file)
+  if (error) throw new Error(error)
+}
 
 /** An upload that can be followed and stopped (a directory's per-file progress, 框架 PRD §7.4): `onProgress` gets the
  * bytes sent of the bytes to send; aborting `signal` stops hashing or sending. */
 export interface UploadControl { replace?: boolean; link?: Json; capture?: boolean; saving?: () => void; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void }
 
+/** One file into a Workspace (design §3.6, Durable Data Schema §3.3): uploaded through NDM and bound into the
+ * caller's own `assets` bucket at finalize, then taken over by the service into the Workspace owner's bucket.
+ * A caller without a bucket of its own (a guest) uploads unbound and the service binds what it may read. */
 export async function uploadWorkspaceAsset(client: AiwsClient, workspaceId: string, file: File, control: UploadControl = {}): Promise<StagedAsset> {
+  checkUploadSize(file)
   const options = await client.transport.importOptions()
   const own = await client.transport.ownBucket('assets')
   const { signal, onProgress } = control
@@ -124,6 +132,7 @@ const MOUNT_PATCH_BYTES = 8 * 1024 * 1024
  * Limited account included, who cannot reach the file service themselves. The ticket (`asset.begin_upload`) is the
  * credential of the upload address; the file is the caller's once `asset.finish_upload` answers. */
 export async function uploadIntoDirectory(client: AiwsClient, workspaceId: string, entityId: string, name: string, file: File, control: UploadControl = {}): Promise<DirectoryUpload> {
+  checkUploadSize(file)
   const { signal, onProgress } = control
   const ws = { workspace_id: workspaceId }
   const snapshot = await ndm.importFiles([file], { mode: 'single_file', endpoint: '', sessionToken: null, autoStartUpload: false, signal })
@@ -869,13 +878,11 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   // ---- assets (design §3.6): verified bytes first, then the reference is committed by the caller
 
   async uploadAsset(file: Blob, fileName?: string, control?: UploadControl) {
-    if (file.size > assetLimitOf(file)) throw new Error(tooLarge(file))
     const source = file instanceof File ? file : new File([file], fileName ?? 'asset', { type: file.type })
     return uploadWorkspaceAsset(this.client, this.workspaceId, source, control)
   }
 
   async uploadIntoDirectory(entityId: string, name: string, file: File, control?: UploadControl) {
-    if (file.size > assetLimitOf(file)) throw new Error(tooLarge(file))
     return uploadIntoDirectory(this.client, this.workspaceId, entityId, name, file, control)
   }
 
@@ -905,8 +912,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   }
 
   async importAssets(files: File[], folder: boolean, signal?: AbortSignal): Promise<ImportedAsset[]> {
-    const big = files.find((file) => file.size > assetLimitOf(file))
-    if (big) throw new Error(tooLarge(big))
+    files.forEach(checkUploadSize)
     const options = await this.client.transport.importOptions()
     const snapshot = await ndm.importFiles(files, { ...options, mode: folder ? 'single_dir' : 'multi_file', autoStartUpload: false, signal })
     try {

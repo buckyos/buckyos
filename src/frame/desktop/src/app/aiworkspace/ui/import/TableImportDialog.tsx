@@ -15,7 +15,7 @@ import type { ImportOutcome } from '../canvas/drawioImport'
 import { FIELD_TYPE_LABEL } from '../values'
 import { runTableImport, wasmValidate, type ImportPart, type TableImportProgress } from './tableImport'
 import { tableImports, type TableImportRequest } from './tableImportRequest'
-import { baseName, KEEP_LIMIT, openSource, readPart, TableReader, TableReadError, type OpenedSource } from './tabularFiles'
+import { baseName, openSource, readPart, TableReader, TableReadError, type OpenedSource } from './tabularFiles'
 
 export function TableImportHost() {
   const request = useSyncExternalStore(tableImports.subscribe, tableImports.snapshot)
@@ -57,7 +57,6 @@ function TableImportDialog({ request, onClose, onDone }: { request: TableImportR
   const [progress, setProgress] = useState<TableImportProgress | null>(null)
   const abort = useRef<AbortController | null>(null)
   const { source } = request
-  const fileBytes = source.kind === 'file' ? source.bytes.length : 0
   const live = store.session.status().kind === 'live'
 
   // 1 open the source (again when the encoding or delimiter changes)
@@ -133,8 +132,7 @@ function TableImportDialog({ request, onClose, onDone }: { request: TableImportR
   }, [part, validate])
 
   const keepDefault = opened?.kind === 'xlsx' || opened?.kind === 'sqlite'
-  const keepAllowed = source.kind === 'file' && fileBytes <= KEEP_LIMIT && live
-  const keeping = keepAllowed && (keep ?? keepDefault)
+  const keeping = source.kind === 'file' && live && (keep ?? keepDefault)
   const running = progress !== null
   const body = part ? part.grid.rows.length - (part.choices.header ? 1 : 0) : 0
   const included = part ? part.choices.columns.filter((c) => c.include).length : 0
@@ -291,9 +289,9 @@ function TableImportDialog({ request, onClose, onDone }: { request: TableImportR
                   </select>
                 </label>
                 {source.kind === 'file' && (
-                  <label className="aiws-inline-form" title={!keepAllowed ? t(live ? 'aiworkspace.import.keepTooLarge' : 'aiworkspace.import.keepOffline') : undefined}>
-                    <input type="checkbox" checked={keeping} disabled={!keepAllowed} data-testid="aiws-table-keep" onChange={(e) => setKeep(e.target.checked)} />{t('aiworkspace.import.keep')}
-                    {!keepAllowed && <span className="aiws-muted"> {t(live ? 'aiworkspace.import.keepTooLarge' : 'aiworkspace.import.keepOffline')}</span>}
+                  <label className="aiws-inline-form" title={!live ? t('aiworkspace.import.keepOffline') : undefined}>
+                    <input type="checkbox" checked={keeping} disabled={!live} data-testid="aiws-table-keep" onChange={(e) => setKeep(e.target.checked)} />{t('aiworkspace.import.keep')}
+                    {!live && <span className="aiws-muted"> {t('aiworkspace.import.keepOffline')}</span>}
                   </label>
                 )}
               </fieldset>

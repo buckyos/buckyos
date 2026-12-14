@@ -131,8 +131,6 @@ pub fn check_backup(backup: &Path, deep: bool) -> Result<(Manifest, Vec<IndexEnt
     Ok((manifest, index))
 }
 
-/// Per reader: `same` or `unsupported`. ver0 converts nothing: a backup in
-/// another format was made either before it or by a later BuckyOS.
 pub fn modules(manifest: &Manifest) -> Vec<Value> {
     let local = reader_schemas();
     let newer = crate::newer_build(manifest.source.build.as_deref());
@@ -149,6 +147,9 @@ pub fn modules(manifest: &Manifest) -> Vec<Value> {
                 "unsupported",
                 "the data is newer than this BuckyOS; upgrade this node first".to_string(),
             ),
+            Some(h) if id == "service-settings" && h.as_str().is_some_and(|current| {
+                *schema == current.replace(buckyos_api::AIWORKSPACE_SETTINGS_SCHEMA, crate::readers::AIWORKSPACE_SETTINGS_V1)
+            }) => ("convert", String::new()),
             Some(_) => (
                 "unsupported",
                 "the backup was made by a pre-release build of BuckyOS; the official release cannot restore it".to_string(),

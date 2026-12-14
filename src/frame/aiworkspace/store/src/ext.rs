@@ -1459,6 +1459,7 @@ impl Workspace {
     /// Stage the files of a build and read their bytes: objects the caller may read (the server judged that at the
     /// NDM gateway) become staged assets of this Workspace, inline bytes are stored first. `dry_run` stages nothing.
     pub fn ext_stage_files(&mut self, caller: &Caller, files: Vec<IncomingFile>, max_bytes: u64, dry_run: bool) -> WsResult<Vec<SourceFile>> {
+        let max_bytes = max_bytes.min(aiworkspace_core::canonical::MAX_CHUNK_SIZE);
         if files.len() > MAX_SOURCE_FILES {
             return Err(build_failed(vec![json!({ "file": "", "severity": "error", "message": format!("a source directory holds at most {MAX_SOURCE_FILES} files") })]));
         }

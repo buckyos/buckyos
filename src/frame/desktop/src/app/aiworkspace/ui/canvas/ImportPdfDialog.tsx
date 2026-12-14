@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useOverlayMounted } from '../shell/popover'
-import { ASSET_LIMIT, defaultChoices, importPdf, inspectPdf, PATH_LIMIT, type PdfImportChoices, type PdfImportProgress, type PdfInspection } from './pdfImport'
+import { defaultChoices, importPdf, inspectPdf, PATH_LIMIT, type PdfImportChoices, type PdfImportProgress, type PdfInspection } from './pdfImport'
 import { pdfImports, type PdfImportRequest } from './pdfImportRequest'
 
 export function PdfImportHost() {
@@ -31,7 +31,6 @@ function ImportPdfDialog({ request, onClose }: { request: PdfImportRequest; onCl
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const abort = useRef<AbortController | null>(null)
   const { source } = request
-  const tooLarge = source.bytes.length > ASSET_LIMIT && !source.asset && !source.original
 
   useEffect(() => {
     if (step !== 'options' || inspection) return
@@ -39,7 +38,7 @@ function ImportPdfDialog({ request, onClose }: { request: PdfImportRequest; onCl
     inspectPdf(source.bytes, control.signal).then((facts) => {
       if (control.signal.aborted) return
       setInspection(facts)
-      setChoices(defaultChoices(facts, source.asset ? 0 : source.bytes.length))
+      setChoices(defaultChoices(facts))
       if (facts.preview) setPreviewUrl(URL.createObjectURL(facts.preview))
     }, (e: unknown) => { if (!control.signal.aborted) setError(t(e instanceof Error && e.message === 'password' ? 'aiworkspace.pdf.error.password' : 'aiworkspace.pdf.error.unreadable', { reason: e instanceof Error ? e.message : String(e) })) })
     return () => control.abort()
@@ -133,9 +132,8 @@ function ImportPdfDialog({ request, onClose }: { request: PdfImportRequest; onCl
                   </select>
                 </label>
               )}
-              <label className="aiws-inline-form" title={tooLarge ? t('aiworkspace.pdf.keepTooLarge') : undefined}>
-                <input type="checkbox" checked={choices.keepOriginal && !tooLarge} disabled={tooLarge} data-testid="aiws-pdf-keep" onChange={(e) => set({ keepOriginal: e.target.checked })} />{t('aiworkspace.pdf.keepOriginal')}
-                {tooLarge && <span className="aiws-muted"> {t('aiworkspace.pdf.keepTooLarge')}</span>}
+              <label className="aiws-inline-form">
+                <input type="checkbox" checked={choices.keepOriginal} data-testid="aiws-pdf-keep" onChange={(e) => set({ keepOriginal: e.target.checked })} />{t('aiworkspace.pdf.keepOriginal')}
               </label>
               <label className="aiws-inline-form"><input type="checkbox" checked={choices.createPath} data-testid="aiws-pdf-path" onChange={(e) => set({ createPath: e.target.checked })} />{t('aiworkspace.pdf.createPath')}</label>
               <label className="aiws-inline-form">{t('aiworkspace.pdf.columns')}

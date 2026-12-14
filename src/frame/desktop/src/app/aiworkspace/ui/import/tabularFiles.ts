@@ -10,8 +10,6 @@ import type { TableImportSource } from './tableImportRequest'
 
 /** SQLite files larger than this are not opened (memory, §5.4). */
 export const SQLITE_LIMIT = 256 * 1024 * 1024
-/** The original file can be kept (an asset) up to this size. */
-export const KEEP_LIMIT = 32 * 1024 * 1024
 
 export class TableReadError extends Error {}
 

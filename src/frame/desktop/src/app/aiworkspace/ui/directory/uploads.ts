@@ -4,12 +4,11 @@
  * written into its folder, and the listing follows. The queue belongs to the workspace store, not to an editor: leaving
  * the editor (a canvas Block deselected, a tab closed) does not stop it. */
 
-import { assetLimitOf, describeError, MEDIA_LIMIT_BYTES } from '../../api/session'
+import { describeError, uploadSizeError } from '../../api/session'
 import { randomId } from '../../api/ids'
 import { aiwsT } from '../../i18n'
 import { Emitter } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
-import { formatBytes } from './format'
 import type { PhotoLink, Place } from './model'
 import { pinUpload } from './wall'
 import { mountedId } from './listing'
@@ -108,11 +107,11 @@ export class UploadQueue {
     const batch: UploadJob[] = []
     for (const item of items) {
       const id = randomId('up')
-      const limit = assetLimitOf(item.file)
       const job: UploadJob = { id, rootId, place, name: item.name, mode: item.mode, capture: item.capture, link: item.link, wall: item.wall, state: 'persisting', sent: 0, total: item.file.size }
-      if (item.file.size > limit) {
+      const error = uploadSizeError(item.file)
+      if (error) {
         job.state = 'failed'
-        job.error = aiwsT(limit === MEDIA_LIMIT_BYTES ? 'aiworkspace.directory.upload.tooLargeMedia' : 'aiworkspace.directory.upload.tooLarge', { limit: formatBytes(limit), size: formatBytes(item.file.size) })
+        job.error = error
       } else {
         this.files.set(id, item.file)
         const persisted = storage(this.scope, id, { job: { ...job }, file: item.file })

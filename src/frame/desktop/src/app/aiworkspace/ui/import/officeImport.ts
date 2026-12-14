@@ -23,13 +23,12 @@ import { createPathOp } from '../../presentation/pathOps'
 import type { WorkspaceStore } from '../../state/store'
 import { openPdfDocument, renderPage } from '../media/pdfDoc'
 import type { ImportOutcome } from '../canvas/drawioImport'
-import { ASSET_LIMIT, Uploader } from '../canvas/pdfImport'
+import { Uploader } from '../canvas/pdfImport'
 import { createSurfaceOps } from '../canvas/surfaceOps'
 import type { OfficeImportSource } from './officeImportRequest'
 import { submitImport, type ImportCommitProgress } from './submitImport'
 import type { DocxJob, OfficeReaderRequest, OfficeReaderResponse, ReportData, SlideJob } from './officeReader.worker'
 
-export { ASSET_LIMIT }
 const RASTER_EDGE = 2560
 const MARGIN = 80
 const PROFILE = 'preview-document'
@@ -54,9 +53,9 @@ export interface OfficeImportChoices {
 
 export type OfficeImportProgress = { stage: 'read' | 'convert' | 'draw' | 'upload'; done: number; total: number } | ImportCommitProgress
 
-export function defaultChoices(inspection: OfficeInspection | null, bytes: number): OfficeImportChoices {
+export function defaultChoices(inspection: OfficeInspection | null): OfficeImportChoices {
   const shown = inspection ? inspection.slides.filter((s) => !s.hidden).length : 0
-  return { mode: 'editable', includeHidden: false, keepDeleted: false, keepOriginal: bytes <= ASSET_LIMIT, createPath: true, columns: Math.min(8, Math.max(1, Math.ceil(Math.sqrt(Math.max(1, shown))))) }
+  return { mode: 'editable', includeHidden: false, keepDeleted: false, keepOriginal: true, createPath: true, columns: Math.min(8, Math.max(1, Math.ceil(Math.sqrt(Math.max(1, shown))))) }
 }
 
 // ---- LibreOffice on the content server
@@ -275,7 +274,6 @@ const PLACEHOLDERS = () => ({
 /** The original file as a Workspace asset (the one an Office file Block already is, or uploaded now). */
 async function originalAsset(store: WorkspaceStore, source: OfficeImportSource, report: ImportReport): Promise<{ object_id: string; file_name: string } | null> {
   if (source.asset) return { object_id: source.asset.object_id, file_name: source.name }
-  if (source.bytes.length > ASSET_LIMIT) return null
   try {
     const staged = await store.session.uploadAsset(new Blob([source.bytes as BlobPart]), source.name)
     return { object_id: staged.object_id, file_name: source.name }

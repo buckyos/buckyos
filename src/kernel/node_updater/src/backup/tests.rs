@@ -450,6 +450,51 @@ fn inspect_names_what_is_wrong_with_a_backup() {
 }
 
 #[test]
+fn aiworkspace_v1_backup_is_migrated_on_restore() {
+    use buckyos_api::AiWorkspaceSettings;
+
+    const KEY: &str = "services/aiworkspace/settings";
+    let node = activated();
+    let db = sled::open(node.root.join("local/system_config")).unwrap();
+    let settings = json!({
+        "schema": "buckyos.aiworkspace.settings.v1",
+        "max_asset_bytes": 32 << 20,
+        "max_ops": 456
+    });
+    db.insert(KEY, settings.to_string().as_bytes()).unwrap();
+    db.flush().unwrap();
+    drop(db);
+
+    let backup = exported(&node);
+    edit_manifest(&backup, |m| {
+        m["source"]["build"] = "0+build261207".into();
+        let schema = &mut m["source"]["schemas"]["service-settings"];
+        *schema = schema.as_str().unwrap()
+            .replace("buckyos.aiworkspace.settings.v2", "buckyos.aiworkspace.settings.v1").into();
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!(status, "success", "{}", r.reason);
+    assert!(r.extra["modules"].as_array().unwrap().iter().any(|m| {
+        m["id"] == "service-settings" && m["action"] == "convert"
+    }));
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    let db = sled::open(target.join("local/system_config")).unwrap();
+    let raw = db.get(KEY).unwrap().unwrap();
+    let restored = AiWorkspaceSettings::parse(std::str::from_utf8(&raw).unwrap()).unwrap();
+    assert_eq!(restored.max_asset_bytes, AiWorkspaceSettings::default().max_asset_bytes);
+    assert_eq!(restored.max_ops, 456);
+
+    edit_manifest(&backup, |m| {
+        let schema = &mut m["source"]["schemas"]["service-settings"];
+        *schema = schema.as_str().unwrap()
+            .replace("buckyos.aicc.settings.v1", "buckyos.aicc.settings.v99").into();
+    });
+    assert_eq!(inspect(&backup, None).0, "unsupported_schema");
+}
+
+#[test]
 fn a_backup_from_a_newer_version_is_refused_and_the_node_is_untouched() {
     let node = activated();
     let backup = exported(&node);

@@ -117,7 +117,7 @@ export const DATA_ACTIONS: ActionDef[] = [
         { id: 'import-zone', testId: 'aiws-pick-files', label: aiwsT('aiworkspace.datamode.importZone'), run: pick('zone') },
         { id: 'import-device', testId: 'aiws-dm-import-device', label: aiwsT('aiworkspace.datamode.importDevice'), run: pick('device') },
         { id: 'import-table', testId: 'aiws-datatree-import-table', label: aiwsT('aiworkspace.datamode.importTable'), run: pick('table') },
-        { id: 'import-folder', testId: 'aiws-pick-folder', label: aiwsT('aiworkspace.datamode.importFolder'), hint: aiwsT('aiworkspace.datamode.folderLimit'), run: pick('folder') },
+        { id: 'import-folder', testId: 'aiws-pick-folder', label: aiwsT('aiworkspace.datamode.importFolder'), run: pick('folder') },
       ]
     } },
   { id: 'data.paste-table', label: () => aiwsT('aiworkspace.datamode.pasteTable'), visible: onPlace,

@@ -23,8 +23,6 @@ import type { ImportOutcome } from './drawioImport'
 import type { PdfImportSource } from './pdfImportRequest'
 import { createSurfaceOps } from './surfaceOps'
 
-/** Workspace assets are limited to 32 MiB (the original file cannot be kept above). */
-export const ASSET_LIMIT = 32 * 1024 * 1024
 /** More filled or stroked paths than this on a page: its drawing goes to the raster (§4.3, Q4). */
 export const PATH_LIMIT = 3000
 const RASTER_EDGE = 2560
@@ -56,8 +54,8 @@ export interface PdfInspection {
   title: string | null
 }
 
-export function defaultChoices(inspection: PdfInspection, bytes: number): PdfImportChoices {
-  return { from: 1, to: inspection.pageCount, mode: 'editable', complex: 'vectors', unit: 'paragraph', keepOriginal: bytes <= ASSET_LIMIT, createPath: true, columns: defaultColumns(inspection.pageCount), rasterEdge: 2560 }
+export function defaultChoices(inspection: PdfInspection): PdfImportChoices {
+  return { from: 1, to: inspection.pageCount, mode: 'editable', complex: 'vectors', unit: 'paragraph', keepOriginal: true, createPath: true, columns: defaultColumns(inspection.pageCount), rasterEdge: 2560 }
 }
 
 const canvasBlob = (canvas: HTMLCanvasElement, type: string, quality?: number) =>
@@ -326,7 +324,7 @@ export async function importPdf(store: WorkspaceStore, source: PdfImportSource, 
     let original: { object_id: string } | null = source.original ?? source.asset ?? null
     let posterId: string | null = null
     try {
-      if (!original && source.bytes.length <= ASSET_LIMIT) original = await store.session.uploadAsset(new Blob([source.bytes as BlobPart], { type: 'application/pdf' }), source.name)
+      if (!original) original = await store.session.uploadAsset(new Blob([source.bytes as BlobPart], { type: 'application/pdf' }), source.name)
       if (preview) posterId = (await store.session.uploadAsset(preview, `${fileBase}.poster.jpg`)).object_id
     } catch {
       report.add('pdf_original_missing', 'The original PDF could not be stored', source.name)

@@ -1974,6 +1974,71 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
 }
 
 #[test]
+fn aiworkspace_migrates_only_the_old_default_upload_limit_once() {
+    use serde_json::json;
+
+    const KEY: &str = "services/aiworkspace/settings";
+    const REVISION: &str = "__meta/revision/services/aiworkspace/settings";
+    let default = AiWorkspaceSettings::default().max_asset_bytes;
+    assert!(default > 32 << 20);
+    for (limit, expected) in [(32 << 20, default), (8 << 20, 8 << 20), (64 << 20, 64 << 20), (0, 0)] {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("local/system_config");
+        let mut settings = json!({
+            "schema": "buckyos.aiworkspace.settings.v1",
+            "max_asset_bytes": limit,
+            "max_media_bytes": 123456789,
+            "quota_bytes": 987654321,
+            "wish": {"analyze_model": "my-model"}
+        });
+        let original = settings.to_string();
+        assert!(AiWorkspaceSettings::parse(&original).is_err());
+        let db = current_system_config(&path);
+        db.insert(KEY, original.as_bytes()).unwrap();
+        db.insert(REVISION, b"7").unwrap();
+        db.insert("unrelated", b"unchanged").unwrap();
+        db.flush().unwrap();
+        drop(db);
+
+        let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+        let work = store.work().unwrap();
+        let changes = run(&root, work.path()).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].target, path);
+        let db = sled::open(&path).unwrap();
+        assert_eq!(db.get(KEY).unwrap().unwrap().as_ref(), original.as_bytes());
+        drop(db);
+        store.apply(&changes, work.path(), "test").unwrap();
+
+        let snapshot = SledStore::open_existing(&path).unwrap().snapshot().unwrap();
+        let raw = std::str::from_utf8(&snapshot[KEY.as_bytes()]).unwrap();
+        assert_eq!(AiWorkspaceSettings::parse(raw).unwrap().max_asset_bytes, expected);
+        settings["schema"] = AIWORKSPACE_SETTINGS_SCHEMA.into();
+        settings["max_asset_bytes"] = expected.into();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(raw).unwrap(), settings);
+        assert_eq!(snapshot[REVISION.as_bytes()], b"8");
+        assert_eq!(snapshot["unrelated".as_bytes()], b"unchanged");
+        assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn aiworkspace_keeps_an_explicit_32_mib_limit_after_upgrade_and_rejects_invalid_v1() {
+    use serde_json::json;
+
+    let current = json!({"schema": AIWORKSPACE_SETTINGS_SCHEMA, "max_asset_bytes": 32 << 20});
+    let invalid = json!({"schema": "buckyos.aiworkspace.settings.v1", "max_asset_bytes": "33554432"});
+    check_record(
+        "service-settings",
+        &[],
+        "services/aiworkspace/settings",
+        &current.to_string(),
+        &[invalid.to_string()],
+    );
+}
+
+#[test]
 fn service_settings_are_read_as_their_services_seed_them() {
     use serde_json::json;
     for (key, settings) in [

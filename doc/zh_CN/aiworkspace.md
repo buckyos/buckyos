@@ -280,6 +280,10 @@ HTML 控件和许愿格生成的 HTML 页面在工作区页面里同源运行，
 
 ### 资源
 
+在画布、数据树或目录中上传文件时，SDK 会把超过 32 MiB 的文件分块上传。文件夹内的每个文件也按此方式处理。`services/aiworkspace/settings` 中的 `max_asset_bytes` 默认与每位用户的工作区存储配额相同（16 GiB），音视频使用单独的 `max_media_bytes`（默认 2 GiB）。导出自包含包时，多块文件会列在缺失清单中。
+
+升级旧实例或恢复旧备份时，Node Updater 将工作区配置从 v1 迁移到 v2。只有 `max_asset_bytes` 等于旧默认值 32 MiB 时，才会将其更新为 16 GiB。其他上限和配置项保持原值。旧版没有记录这个值是否由用户手动设置，升级后如需 32 MiB 上限，可以重新设置，后续升级会保留。
+
 目录上传在工作区确认成员后，还会用当前账号重新读取原件，核对文件长度和开头 64 KiB 的内容，小文件核对全部内容。两项都成功才显示“已保存”。网络中断、回执丢失或读权限不足时可在上传队列重试。若目录中已有相同内容，重试会复用已有文件。
 
 - 存储：工作区持有的对象都是所有者对象桶里的绑定。上传后暂存 24 小时，被引用时一直保留，删除后作为历史保留 `history_retention_days`（默认 30 天）。用量台账（`ws.get_info` 的 `usage`）随每次提交更新；设置了配额（`quota_bytes`）时，超额的提交、上传、导出被拒绝（`QUOTA_EXCEEDED`），并说明可以回收多少。
@@ -354,6 +358,7 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 - `src/frame/aiworkspace/examples/`：控件包示例
 - `src/frame/desktop/src/app/aiworkspace/`：Desktop 里的 AiWorkspace 应用，其中 `executor/` 是浏览器里的许愿格执行者，`ui/extensions/` 是扩展控件的宿主
 - `src/kernel/buckyos-api/src/aiworkspace_client.rs`：服务名、端口、默认设置与客户端
+- `src/kernel/node_updater/src/readers/config.rs`：升级和恢复备份时迁移工作区配置
 - `src/kernel/workflow/src/functions/media/`：打印用的 `media.page`
 - `src/tools/buckyos-agent/commands/import_table.ts`、`import_office.ts`：Agent 的导入命令
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令与放置流程

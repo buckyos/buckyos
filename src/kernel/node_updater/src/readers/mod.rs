@@ -16,8 +16,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// A data change a reader hands to the transaction. No reader produces one at
-/// ver0: there is no earlier released format to convert from.
+pub(crate) const AIWORKSPACE_SETTINGS_V1: &str = "buckyos.aiworkspace.settings.v1";
+
+/// A data change a reader hands to the transaction.
 #[derive(Debug)]
 pub struct Change {
     pub target: PathBuf,

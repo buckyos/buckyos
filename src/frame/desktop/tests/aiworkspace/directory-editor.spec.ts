@@ -74,7 +74,7 @@ test('DIR-21 (§15 #21) the data mode opens a directory from the object tree, go
   await expect(member(editor, 'photo.png').locator('img')).toBeVisible()
 })
 
-test('DIR-02 a directory Block from the insert catalog on a free canvas: add from this device, same names, size limit, cancel an upload, subdirectory', async ({ page, api }) => {
+test('DIR-02 a directory Block from the insert catalog on a free canvas: add from this device, same names, multi-chunk file, cancel an upload, subdirectory', async ({ page, api }) => {
   test.setTimeout(120_000)
   const ws = await api.freeCanvas(ALICE, `dir-02 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
@@ -119,15 +119,17 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
   await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a (2).txt', 'a.txt', 'b (2).txt', 'b.txt'])
   expect((await membersOf(api, ws.workspace_id, dirId))['a.txt'].object_id).toBe(firstA)
 
-  // over the limit: the upload says which limit, nothing is added
+  const boundary = 32 * 1024 * 1024
+  const bytes = Buffer.alloc(boundary + 1, 0xfe)
+  bytes[boundary] = 42
   await fromDevice(async () => { await editor.getByTestId('aiws-directory-upload').click(); await page.getByTestId('aiws-directory-add-device').click() },
-    [{ name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(33 * 1024 * 1024) }])
-  const big = editor.locator('[data-testid="aiws-directory-upload-job"][data-name="big.bin"]')
-  await expect(big).toHaveAttribute('data-state', 'failed')
-  await expect(big.getByTestId('aiws-directory-upload-status')).toContainText('32 MiB')
-  await editor.locator('.aiws-photo-jobs summary').click()
-  await big.getByTestId('aiws-directory-upload-dismiss').click()
-  await expect(big).toHaveCount(0)
+    [{ name: 'big.bin', mimeType: 'application/octet-stream', buffer: bytes }])
+  await expect(member(editor, 'big.bin')).toBeVisible({ timeout: 30_000 })
+  const big = (await membersOf(api, ws.workspace_id, dirId))['big.bin']
+  expect(big.size).toBe(bytes.length)
+  const part = await fetch(`${api.base}/asset/${ws.workspace_id}/${big.object_id}`, { headers: { authorization: `Bearer ${ALICE}`, range: 'bytes=-2' } })
+  expect(part.status).toBe(206)
+  expect(Buffer.from(await part.arrayBuffer())).toEqual(bytes.subarray(-2))
 
   // an upload held on the wire shows its row; cancelling it adds nothing
   let release = () => {}
@@ -159,7 +161,7 @@ test('DIR-02 a directory Block from the insert catalog on a free canvas: add fro
   expect((await membersOf(api, ws.workspace_id, dirId))['归档']).toEqual({ kind: 'folder', added_by: 'alice' })
   expect(await directories()).toBe(1)
   await member(editor, 'b (2).txt').dragTo(member(editor, '归档'))
-  await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a (2).txt', 'a.txt', 'b.txt', '归档', '归档/b (2).txt'])
+  await expect.poll(async () => Object.keys(await membersOf(api, ws.workspace_id, dirId)).sort()).toEqual(['a (2).txt', 'a.txt', 'b.txt', 'big.bin', '归档', '归档/b (2).txt'])
 })
 
 test('DIR-03 a member\'s link opens its folder and previews it in the directory Block', async ({ page, context, api }) => {

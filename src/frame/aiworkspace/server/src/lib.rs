@@ -84,7 +84,9 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_commit_bytes: 8 * 1024 * 1024, max_wait_ms: 30_000, max_asset_bytes: 32 * 1024 * 1024, max_media_bytes: 2 << 30, max_package_bytes: 2 << 30,
+        let settings = buckyos_api::AiWorkspaceSettings::default();
+        Limits { max_commit_bytes: settings.max_commit_bytes as usize, max_wait_ms: settings.max_wait_ms,
+                 max_asset_bytes: settings.max_asset_bytes, max_media_bytes: settings.max_media_bytes, max_package_bytes: 2 << 30,
                  workspace_quota_bytes: None, history_retention_ms: aiworkspace_store::workspace::HISTORY_RETENTION_MS, traffic_quota_bytes: None, public_base: None, web_dir: None,
                  fetch_private: false, zone_root: None, agent_gateway: None, preinstalled_dir: None }
     }
@@ -1173,7 +1175,7 @@ async fn import_asset_object(state: &Arc<AppState>, params: &Value, caller: &Cal
 /// be cropped (logged): the picture as it came.
 fn in_aspect(st: &Arc<AppState>, workspace: &str, caller: &Caller, staged: Value, aspect: (u32, u32)) -> Value {
     let media_type = staged["media_type"].as_str().unwrap_or_default();
-    if !media_type.starts_with("image/") {
+    if !media_type.starts_with("image/") || staged["size"].as_u64().unwrap_or(0) > aiworkspace_core::canonical::MAX_CHUNK_SIZE {
         return staged;
     }
     if let (Some(w), Some(h)) = (staged["image"]["width"].as_u64(), staged["image"]["height"].as_u64()) {

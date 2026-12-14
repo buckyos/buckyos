@@ -57,6 +57,21 @@ test('FP-01 a file object from the toolbar and from the catalog, then a replacem
   await expect.poll(async () => assetBytes(api, ws.workspace_id, placed.source_id)).toEqual(replacement)
 })
 
+test('the insert catalog stores a local file larger than a single chunk', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, `large file ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await page.getByTestId('aiws-tool-catalog').click()
+  await page.getByTestId('aiws-catalog-search').fill('文件')
+  await page.getByTestId('aiws-catalog-entry-block-asset').click()
+  const buffer = Buffer.alloc(32 * 1024 * 1024 + 1, 0xfe)
+  buffer[buffer.length - 1] = 42
+  await chooseFromDevice(page, () => page.getByTestId('aiws-catalog-file').click(), { name: 'large.bin', mimeType: 'application/octet-stream', buffer })
+  await page.getByTestId('aiws-catalog-insert').click()
+  await expect.poll(async () => (await assetCells(api, ws.workspace_id)).length, { timeout: 30_000 }).toBe(1)
+  const [cell] = await assetCells(api, ws.workspace_id)
+  expect((await assetBytes(api, ws.workspace_id, cell.source_id)).equals(buffer)).toBe(true)
+})
+
 test('FP-02 an SVG shape read from a Zone file; a .pikg import only offers packages; a local file as well', async ({ page, api }) => {
   const ws = await api.freeCanvas(ALICE, `fp-02 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)

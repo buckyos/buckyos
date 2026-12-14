@@ -117,6 +117,8 @@ sudo /opt/buckyos/bin/node-updater/node_updater export \
      --result /root/verify-result.json
    ```
 
+如果 `inspect` 结果中 `service-settings` 的 `action` 是 `convert`，说明导入时会迁移旧版工作区设置。工作区 v1 的普通文件上限若为旧默认值 32 MiB，迁移到 v2 后会更新为 16 GiB。其他上限和设置保持原值。
+
 导入时先写数据，最后写身份；中途失败会回到空节点，可以直接重做。`--stop` 先停掉刚安装的服务，`--start-after` 导入后启动。`--mode` 必须写，`interactive` 在需要时询问，`silent` 不询问。
 
 关于所有者确认：导入需要一份所有者签名的恢复证明（`--owner-proof`），证明这次恢复得到了所有者同意。BuckyOS App 恢复时会自动生成它，有效期 10 分钟。在服务器上用命令行恢复时，操作者已经拥有 root 权限，可以用 `--skip-owner-check` 跳过。

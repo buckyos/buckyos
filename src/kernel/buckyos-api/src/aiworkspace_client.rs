@@ -107,7 +107,7 @@ pub fn aiworkspace_bucket_decls() -> HashMap<String, bucket_store::BucketDecl> {
     .expect("aiworkspace bucket declarations")
 }
 
-pub const AIWORKSPACE_SETTINGS_SCHEMA: &str = "buckyos.aiworkspace.settings.v1";
+pub const AIWORKSPACE_SETTINGS_SCHEMA: &str = "buckyos.aiworkspace.settings.v2";
 
 /// `services/aiworkspace/settings`. Seeded by the scheduler boot builder with
 /// defaults (insert_json_if_absent, so user edits survive re-boot).
@@ -121,7 +121,7 @@ pub struct AiWorkspaceSettings {
     pub max_ops: u64,
     /// Upper bound of `doc.wait_changes` long polling, in milliseconds.
     pub max_wait_ms: u64,
-    /// Upper bound of one uploaded asset, in bytes (single chunk in this phase).
+    /// Upper bound of one uploaded asset, in bytes.
     pub max_asset_bytes: u64,
     /// Upper bound of one uploaded audio or video asset (played by Range from `asset.stream_url`), in bytes.
     pub max_media_bytes: u64,
@@ -211,7 +211,7 @@ impl Default for AiWorkspaceSettings {
             max_commit_bytes: 8 * 1024 * 1024,
             max_ops: 10_000,
             max_wait_ms: 30_000,
-            max_asset_bytes: 32 * 1024 * 1024,
+            max_asset_bytes: AIWORKSPACE_STORAGE_QUOTA_MIB << 20,
             max_media_bytes: 2 << 30,
             wish: AiWorkspaceWishSettings::default(),
             quota_bytes: None,
