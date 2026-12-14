@@ -226,8 +226,8 @@
     {
       "kind": "model_driver",
       "id": "openai",
-      "content_obj_id": "cfgcontent:a5e9901065fec3c2fe19778c03197af80061a4e725a92d1c3ad93787bd20f6f3",
-      "iat": 1796504818
+      "content_obj_id": "cfgcontent:245c21ce594391c2105b9f9d36e1ad15bc2e89d26d191e556a3fe8d673d58ad7",
+      "iat": 1797224963
     },
     {
       "kind": "model_driver",
@@ -436,14 +436,14 @@
     {
       "kind": "provider_rules",
       "id": "openai",
-      "content_obj_id": "cfgcontent:40284a5651ab1aa18d792f070fb10520900cbf233aa6a5f795a36422d00d3dfe",
-      "iat": 1796430740
+      "content_obj_id": "cfgcontent:bc7b331c8e264fd277d3bd85c66d01b7b277f0c7fb654203cbdb0e2f61013744",
+      "iat": 1797224352
     },
     {
       "kind": "provider_rules",
       "id": "openrouter",
-      "content_obj_id": "cfgcontent:60fa92329847a75e16a69bd53ed6fd1a1837953c73f92aa5937b978df4976cbe",
-      "iat": 1796113151
+      "content_obj_id": "cfgcontent:8e7c75eaf9dff9835dd0fceb9c4f44d1538796214987e6bae216ebe030379eb1",
+      "iat": 1797224462
     },
     {
       "kind": "provider_rules",

@@ -117,6 +117,8 @@ fn builtin_llm_token_limits_are_positive_and_missing_limits_are_documented() {
         ("kimi", "kimi-k2.7-code-highspeed", "max_output_tokens"),
         ("kimi", "kimi-k2.8-preview", "max_output_tokens"),
         ("mistral", "voxtral-small-24b-2507", "max_output_tokens"),
+        ("openai", "gpt-6.3-astra-healthcare", "max_context_tokens"),
+        ("openai", "gpt-6.3-astra-healthcare", "max_output_tokens"),
         ("xai", "grok-4.7", "max_output_tokens"),
         ("qwen", "qwen2-5-72b-20240919", "max_context_tokens"),
         ("qwen", "qwen2-5-72b-20240919", "max_output_tokens"),
@@ -134,7 +136,7 @@ fn builtin_llm_token_limits_are_positive_and_missing_limits_are_documented() {
     .collect();
     assert_eq!(
         missing, documented,
-        "Check official model limits and design/aicc/driver_metadata_review_20260926.md"
+        "Check official model limits and the driver_metadata_review records in design/aicc"
     );
 }
 
@@ -272,7 +274,11 @@ fn z01_z02_real_openai_catalog_and_empty_specifications_need_no_provider() {
     let catalog = compile(vec![serde_json::from_value(openai_document()).unwrap()]).unwrap();
     assert!(catalog.provider_rules("openai").is_none());
     assert!(catalog.known_provider("openai").is_none());
-    assert_eq!(catalog.model_driver("openai").unwrap().specs.len(), 6);
+    let specs = &catalog.model_driver("openai").unwrap().specs;
+    assert_eq!(specs.len(), 7);
+    assert!(specs
+        .iter()
+        .any(|spec| spec.id == "gpt-healthcare" && spec.direct_only));
     let model = catalog.llm_model("openai", "gpt-5.6-sol").unwrap();
     assert_eq!(model.family, "llm.gpt-5-6-sol");
     assert_eq!(model.semantics.weight, 56.0);

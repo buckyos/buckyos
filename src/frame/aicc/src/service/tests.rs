@@ -1763,7 +1763,7 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
             .model_drivers()
             .map(|driver| driver.specs.len())
             .sum::<usize>(),
-        57
+        58
     );
     // The directory carries every LLM item of the default tree unchanged.
     let tree = crate::model::llm_tests::builtin_logical_tree();
@@ -2805,6 +2805,16 @@ async fn model_metadata_sources_replace_whole_documents_and_publish_trees_atomic
     for model in document["models"].as_array_mut().unwrap() {
         if model["llm"]["spec"] == "gpt-pro" {
             model["llm"]["spec"] = json!("gpt-renamed");
+        }
+        if let Some(bindings) = model
+            .pointer_mut("/llm/additional_specs")
+            .and_then(Value::as_array_mut)
+        {
+            for binding in bindings {
+                if binding["spec"] == "gpt-pro" {
+                    binding["spec"] = json!("gpt-renamed");
+                }
+            }
         }
     }
     inputs.sources.lock().await.system_config = vec![file(MetadataSource::SystemConfig, &document)];

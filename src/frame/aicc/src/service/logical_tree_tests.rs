@@ -662,7 +662,46 @@ fn table_pool(registry: &crate::model::ModelRegistry, usecase: &str) -> Vec<Stri
     pool
 }
 
-/// The essential-model table of 2026-11-30: the US column is the default
+#[test]
+fn astra_6_3_binds_each_gpt_spec_and_keeps_healthcare_direct_only() {
+    let catalog = crate::model::llm_tests::builtin_catalog();
+    let astra = "gpt-6.3-astra";
+    let healthcare = "gpt-6.3-astra-healthcare";
+    let stocks = [
+        crate::model::llm_tests::inventory(
+            "openai", astra, astra, "normal", &["low", "medium", "high", "xhigh", "max"],
+        ),
+        crate::model::llm_tests::inventory("openai", healthcare, healthcare, "special", &[]),
+    ];
+    let registry = assemble_registry(&catalog, &stocks, None).unwrap();
+    let full = table_registry(|_| true);
+    for (path, effort) in [
+        ("llm.gpt-nano", "low"),
+        ("llm.gpt-mini", "low"),
+        ("llm.gpt-standard", "medium"),
+        ("llm.gpt-pro", "high"),
+        ("llm.gpt-codex", "xhigh"),
+        ("llm.gpt-max", "max"),
+        ("llm.gpt-6-3-astra", "medium"),
+        ("llm.swift", "low"),
+        ("llm.summarize", "low"),
+        ("llm.chat", "medium"),
+        ("llm.code", "high"),
+        ("llm.plan", "xhigh"),
+        ("llm.research", "xhigh"),
+    ] {
+        assert_eq!(table_pool(&registry, path), [format!("{astra}:{effort}")], "{path}");
+        assert_eq!(table_pool(&full, path), [format!("{astra}:{effort}")], "full {path}");
+    }
+    assert!(table_pool(&registry, "llm.gpt-nano:none").is_empty());
+    assert_eq!(table_pool(&registry, "llm.gpt-healthcare"), [format!("{healthcare}:native")]);
+    let special = assemble_registry(&catalog, &stocks[1..], None).unwrap();
+    for path in ["llm.chat", "llm.plan", "llm.fallback"] {
+        assert!(table_pool(&special, path).is_empty(), "{path}");
+    }
+}
+
+/// The essential-model table with the GPT-6.3 defaults: the US column is the default
 /// with every vendor reachable, the global column the default when OpenAI,
 /// Anthropic, Google and xAI cannot be used (KYC).
 #[test]
@@ -677,21 +716,21 @@ fn the_default_tree_follows_the_essential_model_table() {
     };
     let one = |model: &str| vec![model.to_owned()];
     for (usecase, us_pool, global_pool) in [
-        ("llm.chat", one("gpt-6.2-sol:medium"), deepseek("high")),
+        ("llm.chat", one("gpt-6.3-astra:medium"), deepseek("high")),
         (
             "llm.plan",
-            one("gpt-6.2-astra:xhigh"),
+            one("gpt-6.3-astra:xhigh"),
             vec!["kimi-k3.1-pro:max".to_owned(), "qwen4-max:high".to_owned()],
         ),
-        ("llm.code", one("gpt-6.2-sol:high"), deepseek("high")),
-        ("llm.write", one("gpt-6.1-terra:high"), deepseek("high")),
-        ("llm.find", one("gpt-6.1-terra:low"), one("qwen3.5-4b:thinking")),
-        ("llm.research", one("gpt-6.2-sol:xhigh"), one("qwen4-max:high")),
-        ("llm.explore", one("gpt-6.1-terra:medium"), deepseek("high")),
-        ("llm.translate", one("gpt-6.1-terra:low"), one("qwen3.8-flash:low")),
-        ("llm.summarize", one("gpt-6.1-terra:low"), one("qwen3.5-4b:thinking")),
-        ("llm.swift", one("gpt-6.1-terra:low"), deepseek("none")),
-        ("llm.vision", one("gpt-6.1-terra:low"), one("qwen3.8-flash:low")),
+        ("llm.code", one("gpt-6.3-astra:high"), deepseek("high")),
+        ("llm.write", one("gpt-6.3-astra:high"), deepseek("high")),
+        ("llm.find", one("gpt-6.3-astra:low"), one("qwen3.5-4b:thinking")),
+        ("llm.research", one("gpt-6.3-astra:xhigh"), one("qwen4-max:high")),
+        ("llm.explore", one("gpt-6.3-astra:medium"), deepseek("high")),
+        ("llm.translate", one("gpt-6.3-astra:low"), one("qwen3.8-flash:low")),
+        ("llm.summarize", one("gpt-6.3-astra:low"), one("qwen3.5-4b:thinking")),
+        ("llm.swift", one("gpt-6.3-astra:low"), deepseek("none")),
+        ("llm.vision", one("gpt-6.3-astra:low"), one("qwen3.8-flash:low")),
         ("llm.media", one("gemini-4-hydrogen:low"), one("qwen3.8-omni-flash:low")),
     ] {
         assert_eq!(table_pool(&us, usecase), us_pool, "US {usecase}");
