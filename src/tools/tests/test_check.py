@@ -1,7 +1,10 @@
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -91,3 +94,94 @@ class WorkflowServiceTests(unittest.TestCase):
             [p.pid for p in check.find_processes(processes, check.PROCESS_ALIASES["workflow"])],
             [1],
         )
+
+
+class LogChurnTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.log_root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_logs(self, service_dir: str, names: list[str], age_secs: float = 0) -> Path:
+        log_dir = self.log_root / service_dir
+        log_dir.mkdir(exist_ok=True)
+        mtime = time.time() - age_secs
+        for name in names:
+            path = log_dir / name
+            path.write_text("log\n")
+            os.utime(path, (mtime, mtime))
+        return log_dir
+
+    def churn_titles(self) -> list[str]:
+        return [d.title for d in check.analyze_logs(self.log_root) if "restarting" in d.title]
+
+    def test_pid_comes_after_service_name(self):
+        cases = {
+            "scheduler.123.log": "123",
+            "scheduler.123.r20261209_075744_406625.log": "123",
+            "scheduler.123.r20261210_032428_559563.log": "123",
+            "scheduler.123.r20261210_225021_450469.log": "123",
+            "scheduler.123.r20261210_225021_450469.restart-0001.log": "123",
+            "node_daemon.254979.log": "254979",
+            "node_daemon.254979.r20261213_054235_567033.log": "254979",
+            "system_config_service.42.log": "42",
+            "my.app.77.log": "77",
+            "scheduler_123.log": "123",
+            "node-daemon-456.log": "456",
+        }
+        for name, pid in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(check.extract_pid_from_log_name(Path(name)), pid)
+
+    def test_unknown_names_have_no_pid(self):
+        for name in [
+            "scheduler.log",
+            "current.log",
+            "scheduler.r20261209_075744_406625.log",
+            "scheduler.123.r20261209.log",
+            "scheduler.123.log.2026-12-10",
+            "scheduler_panic_9f86d081884c7d659a2feaa0c55ad015.log",
+            "scheduler_panic_12345678901234567890123456789012.log",
+        ]:
+            with self.subTest(name=name):
+                self.assertIsNone(check.extract_pid_from_log_name(Path(name)))
+
+    def test_rotations_of_one_process_are_not_restarts(self):
+        self.write_logs("scheduler", [
+            "scheduler.123.log",
+            "scheduler.123.r20261209_075744_406625.log",
+            "scheduler.123.r20261210_032428_559563.log",
+            "scheduler.123.r20261210_225021_450469.log",
+            "scheduler.123.r20261210_225021_450469.restart-0001.log",
+        ])
+        self.assertEqual(self.churn_titles(), [])
+
+    def test_three_recent_processes_are_reported(self):
+        self.write_logs("scheduler", ["scheduler.121.log", "scheduler.122.log", "scheduler.123.log"])
+        self.write_logs("node_daemon", [
+            "node_daemon.7.log",
+            "node_daemon.8.r20261213_054235_567033.log",
+            "node_daemon.9.log",
+        ])
+        self.assertEqual(self.churn_titles(), [
+            "scheduler may be restarting repeatedly",
+            "node_daemon may be restarting repeatedly",
+        ])
+
+    def test_legacy_names_are_still_counted(self):
+        self.write_logs("node-daemon", ["node_daemon_1.log", "node_daemon_2.log", "node-daemon-3.log"])
+        self.assertEqual(self.churn_titles(), ["node_daemon may be restarting repeatedly"])
+
+    def test_processes_that_stopped_long_ago_are_not_restarts(self):
+        self.write_logs("scheduler", ["scheduler.121.log", "scheduler.122.log"], age_secs=3 * 24 * 3600)
+        self.write_logs("scheduler", [
+            "scheduler.123.log",
+            "scheduler.123.r20261213_054235_567033.log",
+        ])
+        self.assertEqual(self.churn_titles(), [])
+
+    def test_two_recent_processes_are_not_reported(self):
+        self.write_logs("scheduler", ["scheduler.122.log", "scheduler.123.log"])
+        self.assertEqual(self.churn_titles(), [])
