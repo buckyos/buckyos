@@ -3,10 +3,10 @@ use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult, RPCSessionToken};
 use buckyos_api::{
     get_buckyos_api_runtime, is_aiworkspace_host_label, is_system_delegation_target,
     is_system_login_target, token_auth_method, token_session_ceiling,
-    validate_verify_hub_token_claims, zone_document_hostname, AccessDenial, AppId, AppInstanceId,
-    AuthTarget, BuckyOSRuntime, ControlPanelClient, CurrentIdentity, DelegateUserSessionResult,
-    DenyReason, LoginByPasswordResponse, SessionCeiling, SessionScope, SystemServiceId, TokenPair,
-    TokenPrincipalKind, TokenUse, UserSettings, UserState, UserType,
+    validate_verify_hub_token_claims, zone_document_hostname, AccessDenial, AppDeploymentState,
+    AppId, AppInstanceId, AuthTarget, BuckyOSRuntime, ControlPanelClient, CurrentIdentity,
+    DelegateUserSessionResult, DenyReason, LoginByPasswordResponse, SessionCeiling, SessionScope,
+    SystemServiceId, TokenPair, TokenPrincipalKind, TokenUse, UserSettings, UserState, UserType,
     AIWORKSPACE_GATEWAY_APP_KEY, AIWORKSPACE_UNIQUE_ID, CONTROL_PANEL_SERVICE_UNIQUE_ID,
 };
 use buckyos_http_server::{server_err, ServerError, ServerErrorCode, ServerResult, StreamInfo};
@@ -19,6 +19,8 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 const GATEWAY_SSO_SESSION_COOKIE: &str = "buckyos_session_token";
 const GATEWAY_SSO_REFRESH_COOKIE: &str = "buckyos_refresh_token";
@@ -27,6 +29,8 @@ const PENDING_SSO_LOGIN_TTL_SECS: u64 = 60;
 const DESKTOP_SYS_HOST_KEY: &str = "sys";
 const MAX_SAFE_JSON_INTEGER_U64: u64 = (1u64 << 53) - 1;
 pub(super) const PREPARE_APP_LAUNCH_METHOD: &str = "auth.prepare_app_launch";
+/// How long one look at an App's web service on this node waits for an answer.
+const APP_WEB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Serialize)]
 struct AuthLoginResponse {
@@ -63,10 +67,69 @@ const ANY_SESSION_METHODS: [&str; 4] = ["auth.current_identity", "user.invite.ac
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum AppLaunchResult {
-    Ready { callback_url: String },
+    Ready {
+        callback_url: String,
+    },
+    /// The App's web service does not answer yet; nothing was issued. Ask again.
+    Starting,
+    /// Waiting will not open the App: its nodes could not deploy or start it, or it is stopped.
+    NotRunning {
+        state: AppDeploymentState,
+    },
     SourceSessionInactive,
     AccessDenied,
     InvalidTarget,
+}
+
+/// Where the Gateway of this node sends an App host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppWebRoute {
+    /// The Gateway serves the App's files itself (a static web App).
+    Gateway,
+    /// A port on this node.
+    Local(u16),
+    /// Another node.
+    Remote,
+    /// No route yet: a new App the Gateway of this node has not picked up.
+    Missing,
+}
+
+impl AppWebRoute {
+    fn from_gateway_info(gateway_info: &Value, app_key: &str) -> Self {
+        let Some(app_info) = gateway_info
+            .get("app_info")
+            .and_then(|apps| apps.get(app_key))
+        else {
+            return Self::Missing;
+        };
+        if app_info.get("dir_pkg_id").is_some() {
+            return Self::Gateway;
+        }
+        let this_node = gateway_info
+            .pointer("/node_info/this_node_id")
+            .and_then(Value::as_str);
+        let node = app_info.get("node_id").and_then(Value::as_str);
+        match app_info
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+        {
+            Some(port) if node.is_some() && node == this_node => Self::Local(port),
+            _ => Self::Remote,
+        }
+    }
+
+    /// The launch once the web service does not answer, from the deployment the nodes report. An instance on
+    /// another node cannot be asked from here, so its report of running is taken.
+    fn waiting(self, state: AppDeploymentState) -> Option<AppLaunchResult> {
+        match state {
+            AppDeploymentState::DeployFailed
+            | AppDeploymentState::StartFailed
+            | AppDeploymentState::Stopped => Some(AppLaunchResult::NotRunning { state }),
+            AppDeploymentState::Running if self == Self::Remote => None,
+            _ => Some(AppLaunchResult::Starting),
+        }
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -299,6 +362,8 @@ impl ControlPanelServer {
     fn app_launch_status_name(result: &AppLaunchResult) -> &'static str {
         match result {
             AppLaunchResult::Ready { .. } => "ready",
+            AppLaunchResult::Starting => "starting",
+            AppLaunchResult::NotRunning { .. } => "not_running",
             AppLaunchResult::SourceSessionInactive => "source_session_inactive",
             AppLaunchResult::AccessDenied => "access_denied",
             AppLaunchResult::InvalidTarget => "invalid_target",
@@ -312,13 +377,47 @@ impl ControlPanelServer {
         params: &PrepareAppLaunchParams,
     ) -> Result<AppLaunchResult, RPCErrors> {
         let runtime = get_buckyos_api_runtime()?;
+        let zone_host = Self::sso_zone_host(runtime)?;
         let resolved = Self::resolve_sso_auth_target(
             params.redirect_url.as_str(),
-            Self::sso_zone_host(runtime)?.as_str(),
+            zone_host.as_str(),
             !runtime.force_https,
             runtime.node_gateway_port,
         );
-        let Some(resolved) = Self::resolve_app_launch_target(params, resolved)? else {
+        let app = match params
+            .app_instance_id
+            .as_deref()
+            .map(str::parse::<AppInstanceId>)
+        {
+            Some(Ok(app_instance_id)) => Self::parse_sso_redirect_url(
+                params.redirect_url.as_str(),
+                zone_host.as_str(),
+                !runtime.force_https,
+                runtime.node_gateway_port,
+            )
+            .ok()
+            .filter(|(_, _, is_zone_root)| !is_zone_root)
+            .map(|(_, app_key, _)| (app_instance_id, app_key)),
+            _ => None,
+        };
+        let route = match &app {
+            Some((_, app_key)) => Some(AppWebRoute::from_gateway_info(
+                &Self::read_node_gateway_info()?,
+                app_key,
+            )),
+            None => None,
+        };
+        let resolved = Self::resolve_app_launch_target(params, resolved)?;
+        if let (Some((app_instance_id, app_key)), Some(route)) = (&app, route) {
+            if resolved.is_some() || route == AppWebRoute::Missing {
+                if let Some(waiting) =
+                    Self::app_launch_wait(user_id, app_instance_id, app_key, route).await?
+                {
+                    return Ok(waiting);
+                }
+            }
+        }
+        let Some(resolved) = resolved else {
             return Ok(AppLaunchResult::InvalidTarget);
         };
         let verify_hub_client = runtime.get_verify_hub_client().await?;
@@ -350,6 +449,69 @@ impl ControlPanelServer {
         Ok(AppLaunchResult::Ready {
             callback_url: Self::sso_callback_url(&resolved, nonce)?,
         })
+    }
+
+    /// Before any session is issued, the App's web service must answer: `None` once it does (the Gateway serves a
+    /// static App itself; a port on this node is asked over HTTP, as the Gateway will). Otherwise the launch waits
+    /// or fails on what the nodes report. A user who may not use the App learns nothing of its state.
+    async fn app_launch_wait(
+        user_id: &str,
+        app_instance_id: &AppInstanceId,
+        app_key: &str,
+        route: AppWebRoute,
+    ) -> Result<Option<AppLaunchResult>, RPCErrors> {
+        match route {
+            AppWebRoute::Gateway => return Ok(None),
+            AppWebRoute::Local(port) if Self::app_web_port_answers(port).await => return Ok(None),
+            _ => {}
+        }
+        let resolver = Self::app_availability_resolver().await?;
+        let installation = match resolver.resolve_installation(app_instance_id).await {
+            Ok(installation) => installation,
+            Err(RPCErrors::KeyNotExist(_)) => return Ok(Some(AppLaunchResult::InvalidTarget)),
+            Err(error) => return Err(error),
+        };
+        if route == AppWebRoute::Missing
+            && !crate::app_servcie_mgr::app_web_hosts(&installation)
+                .iter()
+                .any(|host| host.eq_ignore_ascii_case(app_key))
+        {
+            return Ok(Some(AppLaunchResult::InvalidTarget));
+        }
+        match resolver.check_user(user_id, app_instance_id).await {
+            Ok(decision) if decision.allowed => {}
+            Ok(_) | Err(RPCErrors::KeyNotExist(_) | RPCErrors::NoPermission(_)) => {
+                return Ok(Some(AppLaunchResult::AccessDenied));
+            }
+            Err(error) => return Err(error),
+        }
+        let deployment = crate::app_servcie_mgr::app_deployment(&installation.spec).await?;
+        Ok(route.waiting(deployment.state))
+    }
+
+    /// Any HTTP answer counts, and so does a request the service took and is still working on: the Gateway waits for
+    /// it too. A port forwarder takes the connection before the service behind it listens, then drops it, so an open
+    /// port alone does not.
+    async fn app_web_port_answers(port: u16) -> bool {
+        static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+        let client = CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_max_idle_per_host(0)
+                .connect_timeout(APP_WEB_PROBE_TIMEOUT)
+                .timeout(APP_WEB_PROBE_TIMEOUT)
+                .build()
+                .map_err(|error| warn!("app web probe client unavailable: {error}"))
+                .ok()
+        });
+        let Some(client) = client else {
+            return true;
+        };
+        match client.get(format!("http://127.0.0.1:{port}/")).send().await {
+            Ok(_) => true,
+            Err(error) => error.is_timeout() && !error.is_connect(),
+        }
     }
 
     /// `None` when the URL is not this Zone's Gateway route of exactly the requested target — the App
@@ -1249,14 +1411,22 @@ impl ControlPanelServer {
 
         let (url, app_key, is_zone_root) =
             Self::parse_sso_redirect_url(redirect_url, &zone_host, allow_http, gateway_port)?;
+        Self::resolve_sso_auth_target_from_gateway_info(
+            &url,
+            &app_key,
+            is_zone_root,
+            &Self::read_node_gateway_info()?,
+        )
+    }
+
+    fn read_node_gateway_info() -> Result<Value, RPCErrors> {
         let gateway_info_path = gateway_etc_dir().join("node_gateway_info.json");
         let content = std::fs::read_to_string(gateway_info_path.as_path()).map_err(|error| {
             RPCErrors::ReasonError(format!("read node_gateway_info.json failed: {}", error))
         })?;
-        let value: Value = serde_json::from_str(content.as_str()).map_err(|error| {
+        serde_json::from_str(content.as_str()).map_err(|error| {
             RPCErrors::ReasonError(format!("parse node_gateway_info.json failed: {}", error))
-        })?;
-        Self::resolve_sso_auth_target_from_gateway_info(&url, &app_key, is_zone_root, &value)
+        })
     }
 
     fn parse_sso_redirect_url(

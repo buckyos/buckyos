@@ -66,7 +66,9 @@ AppDoc 的 `app_type` 还有一个取值 `service`，表示系统内置服务的
 2. 调度器在一个事务里提交应用规格 `users/<用户>/apps/<AppId>/spec`、应用注册表 `system/app_registry` 和安装记录，再推导出节点配置、服务信息、权限策略和网关配置。
 3. `dapp` 和 `model` 的实例写进节点配置，节点上的 node-daemon 按配置下载包、部署、启动，并上报运行状态（过程见 [内核流程：调度器的驱动力](flow-scheduler-loop.md)）。`web` 没有进程，调度器不为它放置实例，只为它生成各节点的网关条目和权限，它的规格状态停在 `new`。
 
-“安装完成”表示调度器已经发布了配置，不等实例真正起来；部署和运行的进展用 `buckyos app status` 查看。升级不自动回滚：系统保留上一个版本的包，`buckyos app rollback` 可以回到上一个版本，数据不回退。
+“安装完成”表示调度器已经发布了配置，不等实例真正起来；部署和运行的进展用 `buckyos app status` 查看。
+
+从桌面打开应用时，系统先确认应用的 Web 入口能响应，再签发登录、跳转到应用页面。网关自己提供文件的静态应用直接打开；实例在 Control Panel 所在节点上的，Control Panel 向网关转发的同一个本机端口发一个 HTTP 请求，收到任何应答就算就绪（端口转发在容器里的服务监听之前就接受连接，只看端口是否打开不够）；实例在其他节点上的，以节点上报的运行状态为准。应用还在启动时，桌面显示“正在启动”，退避重试，最多等 30 秒，就绪后自动进入原来要打开的页面；等待期间不签发会话。部署失败、启动失败或已停止的应用直接说明原因，超时也一样，都提供“重试”和“查看诊断”（打开应用服务里这个应用的详情）。没有权限、目标不对的情况不等待。升级不自动回滚：系统保留上一个版本的包，`buckyos app rollback` 可以回到上一个版本，数据不回退。
 
 非 App 类由各自的落地方接收：`aiws` 包经 control-panel 核对指纹后转给 aiworkspace，装进用户的库；`agent_skills` 由那个 Agent 的服务先出计划再安装，只能装进主人是管理员的 Agent，由主人或主人的读写 Agent 安装；`ext_tools` 先原样存进 Zone 的仓库 repo-service，管理员启用后，各节点自己安装。
 
@@ -150,6 +152,8 @@ AppDoc 里声明应用需要的额外权限（`permissions`）。目前由系统
 - `src/frame/control_panel/src/app_install_frontdoor.rs`：安装前门与“谁能装”（`require_package_actor`）
 - `src/frame/control_panel/src/app_install_planner.rs`：安装计划与默认权限
 - `src/frame/control_panel/src/pre_install_reconciler.rs`：预装
+- `src/frame/control_panel/src/sys_auth_backend.rs`：打开应用前的就绪检查 `app_launch_wait`
+- `src/frame/desktop/src/app/web-frame/launch.ts`：桌面打开应用时的等待与超时
 - `src/frame/control_panel/src/agent_mgr.rs`：Agent 模板与 Agent 的构造
 - `src/kernel/scheduler/src/app.rs`：运行方式的决定 `app_run_mode`
 - `src/kernel/scheduler/src/system_config_agent.rs`：静态网页应用的网关条目、应用与 Agent 的权限策略

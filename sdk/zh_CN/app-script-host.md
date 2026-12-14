@@ -163,6 +163,8 @@ BuckyOS 的 TypeScript SDK（npm 包 `buckyos`）可以把它的构建产物复�
 
 网关把 `https://<子域名>.<Zone 域名>/` 的请求转发到这个端口。应用不需要自己处理 TLS 和证书。
 
+准备好处理请求之后再开始监听。用户从桌面打开应用时，桌面会等这个端口应答 HTTP 请求（任何状态码都算）再进入应用，最多等 30 秒；登录服务、初始化数据库这类启动工作放在监听之前，不会让用户看到网关错误，但超过 30 秒还没监听，用户会看到“还没有启动完成”。
+
 访问系统服务走本节点的 NodeGateway：`http://$BUCKYOS_HOST_GATEWAY:3180/kapi/<服务名>`。系统服务之间用 kRPC 协议，挂在 `/kapi/<service_name>` 下，过程见 [kRPC 端到端](../../doc/zh_CN/flow-krpc.md)。
 
 ### 目录

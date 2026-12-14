@@ -155,6 +155,6 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     return true
   })
   if (!src) return <p>{t('webFrame.unableToOpen', undefined, { app: title })}</p>
-  if (!frameUrl) return <AppLaunchStatus outcome={appLaunch.outcome} title={title} onRetry={appLaunch.retry} />
+  if (!frameUrl) return <AppLaunchStatus outcome={appLaunch.outcome} title={title} app={app.appInstanceId ?? app.id} onRetry={appLaunch.retry} />
   return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => { if (request) openPreview({ source: request.source, session: request.session }) }} />
 }

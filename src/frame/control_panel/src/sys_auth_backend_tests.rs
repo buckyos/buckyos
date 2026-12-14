@@ -509,6 +509,13 @@ fn app_launch_result_status_is_the_wire_discriminant() {
             },
             json!({"status": "ready", "callback_url": "https://files.example.test/sso_callback?nonce=1"}),
         ),
+        (AppLaunchResult::Starting, json!({"status": "starting"})),
+        (
+            AppLaunchResult::NotRunning {
+                state: AppDeploymentState::StartFailed,
+            },
+            json!({"status": "not_running", "state": "start_failed"}),
+        ),
         (
             AppLaunchResult::SourceSessionInactive,
             json!({"status": "source_session_inactive"}),
@@ -530,6 +537,109 @@ fn app_launch_result_status_is_the_wire_discriminant() {
         response.result,
         RPCResult::Success(value) if value == json!({"status": "source_session_inactive"})
     ));
+}
+
+#[test]
+fn app_web_route_is_where_the_gateway_of_this_node_sends_the_host() {
+    let info = json!({
+        "node_info": {"this_node_id": "ood1"},
+        "app_info": {
+            "files": {"app_id": "filebrowser", "app_instance_id": "filebrowser@alice", "app_owner_user_id": "alice", "node_id": "ood1", "port": 10081},
+            "notes": {"app_id": "notes", "app_instance_id": "notes@alice", "app_owner_user_id": "alice", "node_id": "node2", "port": 10082},
+            "editor": {"app_id": "editor", "app_instance_id": "editor@alice", "app_owner_user_id": "alice", "dir_pkg_id": "all.web.editor"},
+            "odd": {"app_id": "odd", "app_instance_id": "odd@alice", "app_owner_user_id": "alice", "node_id": "ood1", "port": 70000}
+        }
+    });
+    let route = |key: &str| AppWebRoute::from_gateway_info(&info, key);
+    assert_eq!(route("files"), AppWebRoute::Local(10081));
+    assert_eq!(route("notes"), AppWebRoute::Remote);
+    assert_eq!(route("editor"), AppWebRoute::Gateway);
+    assert_eq!(route("odd"), AppWebRoute::Remote);
+    assert_eq!(route("gomoku"), AppWebRoute::Missing);
+    assert_eq!(
+        AppWebRoute::from_gateway_info(&json!({"app_info": info["app_info"].clone()}), "files"),
+        AppWebRoute::Remote
+    );
+}
+
+#[test]
+fn a_launch_waits_while_the_app_starts_and_stops_waiting_when_it_cannot() {
+    use AppDeploymentState::*;
+    for route in [
+        AppWebRoute::Local(10081),
+        AppWebRoute::Remote,
+        AppWebRoute::Missing,
+    ] {
+        for state in [DeployFailed, StartFailed, Stopped] {
+            assert_eq!(
+                route.waiting(state),
+                Some(AppLaunchResult::NotRunning { state }),
+                "{route:?} {state:?}"
+            );
+        }
+        for state in [ConfigPublished, Deployed, Unknown] {
+            assert_eq!(
+                route.waiting(state),
+                Some(AppLaunchResult::Starting),
+                "{route:?} {state:?}"
+            );
+        }
+    }
+    // a running container whose service on this node does not answer yet is still starting
+    assert_eq!(
+        AppWebRoute::Local(10081).waiting(Running),
+        Some(AppLaunchResult::Starting)
+    );
+    assert_eq!(
+        AppWebRoute::Missing.waiting(Running),
+        Some(AppLaunchResult::Starting)
+    );
+    assert_eq!(AppWebRoute::Remote.waiting(Running), None);
+}
+
+#[tokio::test]
+async fn only_an_http_answer_makes_the_app_port_ready() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = |answer: Option<&'static [u8]>| async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    match answer {
+                        Some(answer) => {
+                            let mut request = [0u8; 1024];
+                            let _ = stream.read(&mut request).await;
+                            if answer.is_empty() {
+                                tokio::time::sleep(APP_WEB_PROBE_TIMEOUT * 2).await;
+                            }
+                            let _ = stream.write_all(answer).await;
+                        }
+                        None => drop(stream),
+                    }
+                });
+            }
+        });
+        port
+    };
+    let answering = listener(Some(
+        b"HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n",
+    ))
+    .await;
+    assert!(ControlPanelServer::app_web_port_answers(answering).await);
+    // a service still working on the request: the Gateway would wait for it as well
+    let busy = listener(Some(b"")).await;
+    assert!(ControlPanelServer::app_web_port_answers(busy).await);
+    // what a port forwarder does while the service behind it does not listen yet
+    let forwarder = listener(None).await;
+    assert!(!ControlPanelServer::app_web_port_answers(forwarder).await);
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    assert!(!ControlPanelServer::app_web_port_answers(closed).await);
 }
 
 #[test]

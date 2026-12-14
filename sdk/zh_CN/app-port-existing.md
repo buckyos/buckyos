@@ -121,7 +121,7 @@ npx buckyos pikg info ./dapp_dist/hello-docker-0.1.0.pikg
 
 ## 端口与入口
 
-`service_endpoints.www.inner_port` 是程序在容器里监听的端口。程序必须监听 `0.0.0.0`，不能只监听 `127.0.0.1`，否则端口映射到不了它。
+`service_endpoints.www.inner_port` 是程序在容器里监听的端口。程序必须监听 `0.0.0.0`，不能只监听 `127.0.0.1`，否则端口映射到不了它。用户从桌面打开应用时，桌面会等这个端口应答 HTTP 请求再进入应用，最多等 30 秒，所以程序启动时的初始化放在监听之前即可。
 
 节点上的端口由调度器分配，不用你管：`www` 入口的节点端口是 `10000 + 16 × 应用序号`（序号在安装时分配，完整规则见[路径与端口](enterprise/paths-and-ports.md)），node-daemon 用 `-p <节点端口>:<inner_port>` 启动容器，网关再把 `<主机名>.<Zone 域名>` 的请求转到节点端口。主机名的分配规则和静态网页应用相同：默认是应用名，Zone 所有者以外的用户是 `<应用名>-<用户>`，以 `app status` 输出的 `web_hosts` 为准，见[静态网页应用](app-static-web.md)。
 

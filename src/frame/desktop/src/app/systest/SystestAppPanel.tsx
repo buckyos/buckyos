@@ -95,7 +95,7 @@ export function SystestAppPanel({ app, windowId, themeMode }: AppContentLoaderPr
   }
 
   if (launch.outcome?.kind !== 'ready') {
-    return <AppLaunchStatus outcome={launch.outcome} title={appText(app).title} onRetry={launch.retry} />
+    return <AppLaunchStatus outcome={launch.outcome} title={appText(app).title} app={app.appInstanceId ?? app.id} onRetry={launch.retry} />
   }
 
   return (

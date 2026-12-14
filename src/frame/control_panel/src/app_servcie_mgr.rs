@@ -154,6 +154,21 @@ async fn load_doc_state(
     ))
 }
 
+/// One App instance's deployment, as `apps.status` reports it.
+pub(crate) async fn app_deployment(
+    spec: &AppServiceSpec,
+) -> Result<AppDeploymentStatus, RPCErrors> {
+    let client = ControlPanelServer::app_service_system_config_client().await?;
+    let (reports, evidence) = load_node_reports(&client, spec).await?;
+    Ok(deployment_of(
+        spec,
+        &scheduled_instances_of(&load_node_configs(&client).await?, spec),
+        &reports,
+        &evidence,
+        buckyos_get_unix_timestamp(),
+    ))
+}
+
 /// The lifecycle facts an App card carries: `deployment` (I6) and `doc_state` (M5).
 async fn card_lifecycle(
     client: &SystemConfigClient,
@@ -277,7 +292,7 @@ fn policy_guest_allowed(policy: &AppAvailabilityPolicy) -> bool {
     })
 }
 
-fn app_web_hosts(installation: &ResolvedAppInstallation) -> Vec<String> {
+pub(crate) fn app_web_hosts(installation: &ResolvedAppInstallation) -> Vec<String> {
     let mut service_names = installation
         .spec
         .spec_config
