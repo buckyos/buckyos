@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
-  "baseline_revision": "2026-11-16.1",
-  "checked_at": "2026-11-16",
+  "baseline_revision": "2026-12-13.1",
+  "checked_at": "2026-12-13",
   "canonical_api_types": [
     "decision",
     "llm",
@@ -460,6 +460,80 @@
         }
       ],
       "rules": [
+        {
+          "model_pattern": "gpt-6.3-astra",
+          "status": "active",
+          "source_status": "official_catalog_runtime_membership",
+          "api_types": [
+            "llm",
+            "vision.ocr",
+            "vision.caption",
+            "image.txt2img",
+            "image.img2img",
+            "agent.computer_use"
+          ],
+          "methods": [
+            "chat.completions.create",
+            "vision.ocr",
+            "vision.caption",
+            "images.generate",
+            "image.img2img",
+            "agent.computer_use"
+          ],
+          "input_kinds": [
+            "text",
+            "image",
+            "document"
+          ],
+          "output_kinds": [
+            "text",
+            "json",
+            "tool_call",
+            "image",
+            "computer_action"
+          ],
+          "request_defaults": {
+            "image.txt2img": {
+              "n": 1,
+              "size": "1024x1024",
+              "quality": "low"
+            },
+            "image.img2img": {
+              "output": {
+                "size": "1024x1024"
+              }
+            }
+          },
+          "document_formats": [
+            "pdf"
+          ],
+          "source_urls": [
+            "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+            "https://developers.openai.com/api/reference/resources/responses/methods/create"
+          ],
+          "evidence_summary": "GPT-6.3 Astra supports text and image input, structured output, tool calls, image generation and computer use through Responses."
+        },
+        {
+          "model_pattern": "gpt-6.3-astra-healthcare",
+          "status": "active",
+          "source_status": "official_catalog_runtime_membership",
+          "api_types": [
+            "llm"
+          ],
+          "methods": [
+            "chat.completions.create"
+          ],
+          "input_kinds": [
+            "text"
+          ],
+          "output_kinds": [
+            "text"
+          ],
+          "source_urls": [
+            "https://developers.openai.com/api/docs/changelog"
+          ],
+          "evidence_summary": "Approved organizations can use GPT-6.3 Astra Healthcare through Responses. This contract covers text with native reasoning and permits web search."
+        },
         {
           "model_pattern": "gpt-6.1-sol",
           "status": "active",
@@ -2483,6 +2557,34 @@
         "preview_allowlist": "Private/preview models require account access and aliases are resolved before physical-model coverage."
       },
       "rules": [
+        {
+          "model_pattern": "openai/gpt-6.3-astra",
+          "status": "active",
+          "source_status": "openrouter_models_api_runtime_membership_intersected_with_publisher_capability",
+          "api_types": [
+            "llm",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "methods": [
+            "chat.completions.create",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "input_kinds": [
+            "text",
+            "image"
+          ],
+          "output_kinds": [
+            "text",
+            "json",
+            "tool_call"
+          ],
+          "source_urls": [
+            "https://openrouter.ai/openai/gpt-6.3-astra"
+          ],
+          "evidence_summary": "OpenRouter serves GPT-6.3 Astra through Responses with text and image inputs and five reasoning effort levels."
+        },
         {
           "model_pattern": "z-ai/glm-5.3-flash",
           "status": "active",
