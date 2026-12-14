@@ -28,8 +28,8 @@ export const en: Record<string, string> = {
   'aiworkspace.scene.fixAll': 'Some items still need attention: {{fields}}',
   'aiworkspace.scene.note': 'What you entered goes into the new workspace as it is: people join its group, places and tips become rows of its tables. No wish block runs.',
   'aiworkspace.scene.schemaChip': 'Fill in: {{title}}',
-  'aiworkspace.scene.filter.label': 'Show',
-  'aiworkspace.scene.filter.all': 'All templates',
+  'aiworkspace.scene.filter.label': 'Filter by scene',
+  'aiworkspace.scene.filter.all': 'All scenes',
 }
 
 export const zh: Record<string, string> = {
@@ -60,6 +60,6 @@ export const zh: Record<string, string> = {
   'aiworkspace.scene.fixAll': '还有几项需要处理：{{fields}}',
   'aiworkspace.scene.note': '你填的内容会原样放进新工作区：人加入它的组，地点和提示写成表格的行。不会运行许愿格。',
   'aiworkspace.scene.schemaChip': '需要填写：{{title}}',
-  'aiworkspace.scene.filter.label': '显示',
-  'aiworkspace.scene.filter.all': '全部模板',
+  'aiworkspace.scene.filter.label': '按场景筛选',
+  'aiworkspace.scene.filter.all': '所有场景',
 }

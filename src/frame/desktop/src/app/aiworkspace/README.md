@@ -699,17 +699,22 @@ sent by reference (`assetUploader`, Q22).
   changes”, then upgrades in one Commit. “Add from my library” offers the upgrade for an identity already here (and
   on `EXT_IDENT_EXISTS`), marks packages newer than this host (`needs_newer`, manifest > 3) and lists templates.
 - **Templates** (Q32): Export → “Save as template…” (`SaveTemplateDialog.tsx`: Surfaces, id, title, params, tables
-  that start empty) into the library (`ext.install { from: { templates } }`) or as a `.pikg` (`ext.pack { templates }`);
-  the New dialog's template tab lists the library's templates beside the built-in ones with a parameter form
-  (`ext.create_from_template`).
-- **Scene templates** (notepads/aiws-scene-template-schema-todo.md S13, S14): a template with `data` is marked with
-  its schema's title and the list can show only one schema's templates; “Continue” opens `ui/shell/sceneWizard.tsx`,
-  which reads `ext.template_schema` and walks the template's `wizard.steps` (else one step per top-level property):
+  that start empty) into the library (`ext.install { from: { templates } }`) or as a `.pikg` (`ext.pack { templates }`).
+  New workspace opens a three-column gallery (`ui/shell/NewFromTemplate.tsx`) with a separate blank workspace option.
+  On phones, the whole flow occupies a full page with the host's title row. Back goes one step at a time
+  and returns to the previous screen from the gallery or blank workspace form. Desktop keeps the dialog.
+  The All filter includes workspace and uncategorized library templates alongside the four built-in demos. The topic filters use
+  `meta.topic` (`travel` or `demo`) and recognize the official team-trip schema family as travel. The gallery can also
+  filter by schema and search larger libraries. Picking a card opens its details. Ordinary templates take parameters
+  and the name there. Confirming creates the workspace (`ext.create_from_template` for library templates).
+- **Scene templates** (notepads/aiws-scene-template-schema-todo.md S13, S14): for a template with `data`,
+  `ui/shell/sceneWizard.tsx` loads `ext.template_schema` when its details open, previews the remaining steps and
+  walks the template's `data.wizard.steps` (else one per top-level property) within the same creation flow. Fields include
   a person picker (this Zone's accounts from `ws.list_subjects`, contacts, or a typed DID or name), two dates, a
   place's name and address, lists that grow, plain inputs for the rest. Each step is checked with
   `buckyos/aiws_scene` (ajv, the template's own schema documents) before it goes on; the service's
   `TEMPLATE_DATA_INVALID` problems lead back to the first step that has one. The last step takes the parameters and
-  the name. Phone: one column, 40 px inputs, the actions sticky at the bottom.
+  the name. The phone stacks fields in one column and keeps the actions below the scrolling form.
 
 ## What is implemented
 

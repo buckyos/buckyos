@@ -1,7 +1,13 @@
 /* The scene template wizard (ui/shell/sceneWizard.tsx): steps of fields, people, dates and places. */
-.aiws-scene-head { display: flex; flex-direction: column; gap: 2px; }
-.aiws-scene-head > b { font-size: 15px; font-weight: 600; }
-.aiws-scene-dots { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.aiws-new-wizard .aiws-scene { min-height: 0; gap: 12px; overflow-wrap: anywhere; }
+.aiws-scene-head { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
+.aiws-scene-head h2 { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 0; outline: none; }
+.aiws-scene-head > span { flex: none; font-size: 12px; }
+.aiws-scene-body { display: flex; flex-direction: column; gap: 14px; min-height: 72px; overflow: auto; overscroll-behavior: contain; margin: 0 -5px; padding: 5px; }
+.aiws-scene-body > p { margin: 0; }
+.aiws-root .aiws-scene-body .aiws-field > input:not([type='checkbox']), .aiws-root .aiws-scene-body select { min-height: 36px; padding-inline: 10px; }
+.aiws-scene-body .aiws-muted, .aiws-scene-body .aiws-field { font-size: 13px; }
+.aiws-scene-dots { display: flex; flex: none; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .aiws-scene-dots > li { flex: 1; height: 3px; border-radius: 2px; background: var(--cp-border); }
 .aiws-scene-dots > li.is-done { background: color-mix(in srgb, var(--cp-accent) 45%, var(--cp-border)); }
 .aiws-scene-dots > li.is-active { background: var(--cp-accent); }
@@ -21,11 +27,10 @@
 .aiws-scene-person > .aiws-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .aiws-scene-suggestions { display: flex; flex-direction: column; border: 1px solid var(--cp-border); border-radius: 10px; overflow: hidden; }
 .aiws-root .aiws-scene-suggestions > button { justify-content: flex-start; text-align: left; border: none; border-radius: 0; padding: 8px 10px; }
-.aiws-scene-actions { justify-content: space-between; }
-.aiws-template-schema-filter { display: flex; align-items: center; gap: 8px; }
-/* a phone: one column, fingers' sizes, the actions at the bottom of the sheet */
+.aiws-new-wizard .aiws-scene-actions { flex: none; padding-top: 14px; border-top: 1px solid var(--cp-border); justify-content: space-between; }
+.aiws-root .aiws-scene-actions button { min-height: 36px; border-radius: 8px; padding: 6px 16px; font-weight: 500; }
+/* a phone: one column, fingers' sizes, the actions at the bottom of the page */
 .aiws-scene.is-phone .aiws-scene-row { flex-direction: column; align-items: stretch; }
 .aiws-scene.is-phone input, .aiws-scene.is-phone select, .aiws-scene.is-phone textarea { min-height: 40px; font-size: 16px; }
-.aiws-scene.is-phone .aiws-scene-actions { position: sticky; bottom: -20px; padding: 8px 0 12px; background: var(--cp-surface-opaque, var(--cp-surface)); }
-.aiws-scene.is-phone .aiws-scene-actions > button { flex: 1; min-height: 44px; }
+.aiws-root .aiws-scene.is-phone .aiws-scene-actions > button { min-height: 44px; }
 .aiws-root .aiws-scene.is-phone .aiws-scene-chosen > li > button, .aiws-root .aiws-scene.is-phone .aiws-scene-suggestions > button { min-height: 44px; }

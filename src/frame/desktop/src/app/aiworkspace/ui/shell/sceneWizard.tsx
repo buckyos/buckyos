@@ -5,11 +5,15 @@
  * and switches, lists that grow and shrink. Each step is checked on the spot with the template's own schema documents
  * (`buckyos/aiws_scene`, the same answers as the service), and the service checks the whole again when it creates. */
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SceneValidator } from 'buckyos/aiws_scene'
 import { ServiceFailure, unwrap, type AiwsClient } from '../../api/client'
 import { describeError } from '../../api/session'
-import type { Json, LibraryTemplate, SceneProblem, SceneWizardStep, Subject, TemplateParam, TemplateSchemaInfo } from '../../api/types'
+import type { Json, WorkspaceSummary, SceneProblem, SceneWizardStep, Subject, TemplateParam, TemplateSchemaInfo } from '../../api/types'
+import { createDemoWorkspace, TemplateFailure } from '../../api/demos'
+import { createSampleWorkspace } from '../../api/sample'
+import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
+import { templateValues, type WorkspaceTemplate } from './workspaceTemplates'
 import { fetchUserList } from '../../../../api/user_mgr'
 import { useNetworkResource } from '../../../../components/network/hooks'
 import { useAiwsText } from '../../useAiwsText'
@@ -56,141 +60,206 @@ function personFromText(text: string, people: Candidate[]): JsonObject {
 
 // ---- the wizard
 
-export function SceneWizard({ client, pkgId, template, onBack, onOpen }: {
+export function TemplateParams({ params, values, onChange }: { params?: Record<string, TemplateParam>; values: Record<string, string>; onChange: (next: Record<string, string>) => void }) {
+  return (
+    <>
+      {Object.entries(params ?? {}).map(([key, p]) => (
+        <label key={key} className="aiws-field">{p.title ?? key}
+          {p.type === 'boolean'
+            ? <input type="checkbox" data-testid={`aiws-template-param-${key}`} checked={(values[key] ?? String(p.default ?? false)) === 'true'} onChange={(event) => onChange({ ...values, [key]: String(event.target.checked) })} />
+            : <input type={p.type === 'number' ? 'number' : 'text'} data-testid={`aiws-template-param-${key}`} value={values[key] ?? (p.default === undefined ? '' : String(p.default))} onChange={(event) => onChange({ ...values, [key]: event.target.value })} />}
+        </label>
+      ))}
+    </>
+  )
+}
+
+export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   client: AiwsClient
-  pkgId: string
-  template: LibraryTemplate
+  item: WorkspaceTemplate
+  cover: ReactNode
   onBack: () => void
   onOpen: (workspaceId: string) => void
 }) {
-  const { t } = useAiwsText()
+  const { t, tNode } = useAiwsText()
+  const { template, pkgId } = item
+  const name = template.title || template.id
+  const scene = !!template.data
   const phone = usePhone()
   const [info, setInfo] = useState<TemplateSchemaInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [data, setData] = useState<Json>({})
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useState(-1)
   const [shown, setShown] = useState<SceneProblem[]>([])
   const [title, setTitle] = useState('')
   const [params, setParams] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
-  const people = usePeople(client)
+  const [failure, setFailure] = useState<{ text: string; workspace?: WorkspaceSummary } | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
 
   useEffect(() => {
+    if (!scene || !pkgId) return
     let live = true
-    void client.extTemplateSchema(pkgId, template.id).then((r) => {
+    void client.extTemplateSchema(pkgId, template.id).then(unwrap).then((result) => {
       if (!live) return
-      try { setInfo(unwrap(r)) } catch (error) { setLoadError(describeError(error)) }
-    }, (error) => { if (live) setLoadError(describeError(error)) })
+      if (!result.schema) throw new Error('INVALID_SCHEMA')
+      setInfo(result)
+    }).catch((error) => { if (live) setLoadError(describeError(error)) })
     return () => { live = false }
-  }, [client, pkgId, template.id])
+  }, [client, scene, pkgId, template.id, attempt])
 
+  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }) }, [step])
   const validator = useMemo(() => {
     if (!info?.schema) return null
     try { return new SceneValidator(info.schema.documents) } catch { return null }
   }, [info])
   const steps = useMemo(() => (info ? stepsOf(info) : []), [info])
   const url = info?.schema?.url ?? ''
-  const root = (info?.schema?.dereferenced ?? {}) as Schema
-  const last = step >= steps.length // the final page: name, parameters, create
-
-  if (loadError) {
-    return (
-      <div className="aiws-form" data-testid="aiws-scene-wizard">
-        <div className="aiws-error" role="alert">{t('aiworkspace.scene.loadFailed', { error: loadError })}</div>
-        <div className="aiws-dialog-actions"><button type="button" onClick={onBack}>{t('aiworkspace.scene.back')}</button></div>
-      </div>
-    )
-  }
-  if (!info || !validator) return <div className="aiws-muted" data-testid="aiws-scene-wizard" data-state="loading">{t('aiworkspace.scene.loading')}</div>
-
+  const detail = step === -1
+  const last = !scene || step >= steps.length
+  const current = steps[step]
+  const declared = info?.params ?? template.params
   const stepFields = (i: number) => (steps[i]?.fields ?? []).map(fieldPointer)
-  const problemsOf = (i: number) => validator.problemsAt(url, data, stepFields(i))
-  const next = () => {
-    const problems = problemsOf(step)
-    setShown(problems)
-    if (problems.length === 0) { setStep(step + 1); setFailure(null) }
+  const back = () => {
+    if (busy) return
+    if (detail) { onBack(); return }
+    setShown([])
+    setFailure(null)
+    setStep(step - 1)
   }
-  /** Back to the first step with one of these problems, marked. */
+  useMobileBackHandler(phone ? back : null)
+
+  const next = () => {
+    if (!validator) return
+    const problems = detail ? [] : validator.problemsAt(url, data, stepFields(step))
+    setShown(problems)
+    if (!problems.length) { setStep(step + 1); setFailure(null) }
+  }
   const showProblems = (problems: SceneProblem[]) => {
     const at = steps.findIndex((_, i) => problems.some((p) => stepFields(i).some((f) => within(p, f))))
     setShown(problems)
     if (at >= 0) setStep(at)
-    setFailure(t('aiworkspace.scene.fixAll', { fields: problems.map((p) => p.pointer || '/').join(', ') }))
+    setFailure({ text: t('aiworkspace.scene.fixAll', { fields: problems.map((p) => p.pointer || '/').join(', ') }) })
   }
   const create = async () => {
-    const problems = validator.problems(url, data)
-    if (problems.length > 0) { showProblems(problems); return }
+    if (busy || (scene && !validator)) return
+    const problems = validator?.problems(url, data) ?? []
+    if (problems.length) { showProblems(problems); return }
     setBusy(true)
     setFailure(null)
-    const declared = info.params ?? {}
-    const typed = Object.fromEntries(Object.entries(declared).map(([k, p]) => [k, paramValue(params[k], p)]))
+    const typed = templateValues(declared, params)
+    const workspaceTitle = title.trim() || name
     try {
-      const made = unwrap(await client.extCreateFromTemplate(pkgId, template.id, title.trim() || template.title, Object.keys(typed).length ? typed : undefined, data))
+      const made = item.builtin === 'sample' ? await createSampleWorkspace(client, workspaceTitle)
+        : item.builtin ? await createDemoWorkspace(client, item.builtin, workspaceTitle)
+          : unwrap(await client.extCreateFromTemplate(item.pkgId, template.id, workspaceTitle, Object.keys(typed).length ? typed : undefined, scene ? data : undefined))
       onOpen(made.workspace_id)
     } catch (error) {
       setBusy(false)
-      const listed = error instanceof ServiceFailure && Array.isArray(error.data?.problems) ? (error.data?.problems as SceneProblem[]) : null
-      if (listed?.length) showProblems(listed)
-      else setFailure(t('aiworkspace.shell.new.createFailed', { error: describeError(error) }))
+      const listed = error instanceof ServiceFailure && Array.isArray(error.data?.problems) ? (error.data.problems as SceneProblem[]) : null
+      if (scene && listed?.length) showProblems(listed)
+      else if (error instanceof TemplateFailure) setFailure({ text: t('aiworkspace.shell.new.template.incomplete', { error: error.message }), workspace: error.workspace })
+      else setFailure({ text: t('aiworkspace.shell.new.createFailed', { error: describeError(error) }) })
+    }
+  }
+  const removePartial = async (workspace: WorkspaceSummary) => {
+    try {
+      unwrap(await client.wsDelete({ workspace_id: workspace.workspace_id }))
+      setFailure({ text: t('aiworkspace.shell.new.template.partialDeleted', { name: workspace.title }) })
+    } catch (error) {
+      setFailure({ text: t('aiworkspace.shell.new.template.deleteFailed', { error: describeError(error) }), workspace })
     }
   }
 
-  const progress = t('aiworkspace.scene.step', { n: Math.min(step + 1, steps.length + 1), total: steps.length + 1 })
-  const current = steps[step]
+  const partial = failure?.workspace
+  const total = scene ? steps.length + 3 : 2
+  const page = step + 3
+  const progress = t('aiworkspace.scene.step', { n: page, total })
+  const schemaError = loadError || (info && !validator ? 'INVALID_SCHEMA' : null)
   return (
-    <form className={`aiws-form aiws-scene${phone ? ' is-phone' : ''}`} data-testid="aiws-scene-wizard" data-step={step} data-state="ready"
-      noValidate onSubmit={(event) => { event.preventDefault(); if (last) void create(); else next() }}>
+    <form className={`aiws-form aiws-scene${phone ? ' is-phone' : ''}`} data-testid={detail ? 'aiws-template-detail' : 'aiws-scene-wizard'} data-step={step}
+      data-state={schemaError ? 'error' : scene && !validator ? 'loading' : 'ready'}
+      onKeyDown={(event) => { if (phone && event.key === 'Escape') { event.stopPropagation(); back() } }}
+      noValidate={scene} onSubmit={(event) => { event.preventDefault(); if (last) void create(); else next() }}>
       <div className="aiws-scene-head">
-        <span className="aiws-muted" data-testid="aiws-scene-progress">{progress}</span>
-        <b>{last ? t('aiworkspace.scene.finishStep') : current.title}</b>
-        {!last && current.description && <span className="aiws-muted">{current.description}</span>}
+        <h2 ref={heading} tabIndex={-1}>{detail ? t('aiworkspace.shell.new.template.details') : last ? t('aiworkspace.scene.finishStep') : current.title}</h2>
+        {(!scene || validator) && <span className="aiws-muted" data-testid="aiws-scene-progress">{progress}</span>}
       </div>
-      <ol className="aiws-scene-dots" aria-hidden="true">
-        {[...steps, null].map((_, i) => <li key={i} className={i === step ? 'is-active' : i < step ? 'is-done' : ''} />)}
-      </ol>
-      {!last && current.fields.map((f) => {
-        const pointer = fieldPointer(f)
-        const s = schemaAt(root, pointer)
-        if (!s) return null
-        const label = typeof f === 'string' ? undefined : f.title
-        const hint = typeof f === 'string' ? undefined : f.description
-        return (
-          <Field key={pointer} schema={s} pointer={pointer} label={label} hint={hint} value={getAt(data, pointer)} problems={shown}
-            people={people} required={isRequired(root, pointer)} onChange={(v) => { setData((d) => setAt(d, pointer, v)); setShown((list) => list.filter((p) => !within(p, pointer))) }} />
-        )
-      })}
-      {last && (
-        <>
-          {Object.entries(info.params ?? {}).map(([key, p]) => (
-            <label key={key} className="aiws-field">{p.title ?? key}
-              {p.type === 'boolean'
-                ? <input type="checkbox" data-testid={`aiws-template-param-${key}`} checked={(params[key] ?? String(p.default ?? false)) === 'true'} onChange={(event) => setParams({ ...params, [key]: String(event.target.checked) })} />
-                : <input type={p.type === 'number' ? 'number' : 'text'} data-testid={`aiws-template-param-${key}`} value={params[key] ?? (p.default === undefined ? '' : String(p.default))} onChange={(event) => setParams({ ...params, [key]: event.target.value })} />}
-            </label>
-          ))}
+      {(!scene || validator) && <ol className="aiws-scene-dots" aria-hidden="true">
+        {Array.from({ length: total }, (_, i) => <li key={i} className={i + 1 === page ? 'is-active' : i + 1 < page ? 'is-done' : ''} />)}
+      </ol>}
+      <div key={step} className="aiws-scene-body">
+        {detail && <>
+          <div className="aiws-template-summary">
+            {cover}
+            <div>
+              <h3>{name}</h3>
+              <div className="aiws-muted">{pkgId ? `${t('aiworkspace.shell.new.template.fromLibrary')} · ${pkgId}` : t('aiworkspace.shell.new.template.builtIn')}</div>
+            </div>
+          </div>
+          {template.description && <p className="aiws-template-description">{template.description}</p>}
+          {item.preview && <p className="aiws-muted">{item.preview}</p>}
+          {schemaError ? <div role="alert" className="aiws-error">
+            {t('aiworkspace.scene.loadFailed', { error: schemaError })}{' '}
+            <button type="button" onClick={() => { setLoadError(null); setAttempt(attempt + 1) }}>{t('aiworkspace.common.retry')}</button>
+          </div> : scene && !info ? <div role="status" className="aiws-muted">{t('aiworkspace.scene.loading')}</div> : null}
+          {info && <ol className="aiws-template-steps" start={3}>
+            {steps.map((s, i) => <li key={i}>{s.title}</li>)}
+            <li>{t('aiworkspace.scene.finishStep')}</li>
+          </ol>}
+        </>}
+        {!detail && !last && info?.schema && <>
+          {current.description && <p className="aiws-muted">{current.description}</p>}
+          <SceneFields client={client} current={current} root={info.schema.dereferenced} data={data} problems={shown} onChange={(pointer, v) => {
+            setData((d) => setAt(d, pointer, v))
+            setShown((list) => list.filter((p) => !within(p, pointer)))
+          }} />
+        </>}
+        {last && <>
+          <TemplateParams params={declared} values={params} onChange={setParams} />
           <label className="aiws-field">{t('aiworkspace.shell.new.template.name')}
-            <input data-testid="aiws-template-workspace-title" placeholder={template.title} value={title} onChange={(event) => setTitle(event.target.value)} />
+            <input aria-label={t('aiworkspace.shell.new.workspace.titleInput')} data-testid="aiws-template-workspace-title" placeholder={name} value={title} onChange={(event) => setTitle(event.target.value)} />
           </label>
-          <div className="aiws-muted">{t('aiworkspace.scene.note')}</div>
-        </>
-      )}
-      {failure && <div className="aiws-error" role="alert" data-testid="aiws-scene-failure">{failure}</div>}
+          <div className="aiws-muted">{scene ? t('aiworkspace.scene.note') : tNode('aiworkspace.shell.new.template.note', { workspace: <b>{t('aiworkspace.shell.new.template.noteWorkspace')}</b> })}</div>
+        </>}
+        {failure && <div className="aiws-error" role="alert" data-testid={scene ? 'aiws-scene-failure' : 'aiws-template-failure'}>
+          {failure.text}
+          {partial && <>
+            <button type="button" onClick={() => onOpen(partial.workspace_id)}>{t('aiworkspace.shell.new.template.openPartial')}</button>
+            <button type="button" onClick={() => void removePartial(partial)}>{t('aiworkspace.shell.new.template.deletePartial')}</button>
+          </>}
+        </div>}
+      </div>
       <div className="aiws-dialog-actions aiws-scene-actions">
-        <button type="button" data-testid="aiws-scene-back" disabled={busy} onClick={() => { setShown([]); setFailure(null); if (step === 0) onBack(); else setStep(step - 1) }}>{t('aiworkspace.scene.back')}</button>
-        {last
-          ? <button type="submit" className="is-primary" data-testid="aiws-scene-create" disabled={busy}>{busy ? t('aiworkspace.shell.new.template.creating') : t('aiworkspace.shell.new.template.create')}</button>
-          : <button type="submit" className="is-primary" data-testid="aiws-scene-next">{t('aiworkspace.scene.next')}</button>}
+        <button type="button" data-testid={detail ? 'aiws-template-back' : 'aiws-scene-back'} disabled={busy} onClick={back}>{t('aiworkspace.scene.back')}</button>
+        <button type="submit" className="is-primary" data-testid={detail ? 'aiws-create-template' : last ? 'aiws-scene-create' : 'aiws-scene-next'} disabled={busy || (scene && !validator)}>
+          {busy ? t('aiworkspace.shell.new.template.creating') : last ? t('aiworkspace.shell.new.template.create') : detail ? t('aiworkspace.scene.continue') : t('aiworkspace.scene.next')}
+        </button>
       </div>
     </form>
   )
 }
 
-function paramValue(typed: string | undefined, p: TemplateParam): Json {
-  const text = typed ?? (p.default === undefined ? '' : String(p.default))
-  if (p.type === 'number') { const n = Number(text); return Number.isFinite(n) ? n : text }
-  if (p.type === 'boolean') return text === 'true'
-  return text
+function SceneFields({ client, current, root, data, problems, onChange }: {
+  client: AiwsClient
+  current: SceneWizardStep
+  root: Schema
+  data: Json
+  problems: SceneProblem[]
+  onChange: (pointer: string, value: Json | undefined) => void
+}) {
+  return current.fields.map((f) => {
+    const pointer = fieldPointer(f)
+    const s = schemaAt(root, pointer)
+    if (!s) return null
+    const label = typeof f === 'string' ? undefined : f.title
+    const hint = typeof f === 'string' ? undefined : f.description
+    return (
+      <Field key={pointer} schema={s} pointer={pointer} label={label} hint={hint} value={getAt(data, pointer)} problems={problems}
+        client={client} required={isRequired(root, pointer)} onChange={(v) => onChange(pointer, v)} />
+    )
+  })
 }
 
 /** Is the property at `pointer` required by its parent? */
@@ -209,7 +278,7 @@ interface FieldProps {
   value: Json | undefined
   onChange: (value: Json | undefined) => void
   problems: SceneProblem[]
-  people: Candidate[]
+  client: AiwsClient
   label?: string
   hint?: string
   required?: boolean
@@ -247,7 +316,7 @@ function Labelled({ label, hint, required, pointer, problems, children, group }:
 
 function Field(props: FieldProps) {
   const { t } = useAiwsText()
-  const { pointer, value, onChange, problems, people } = props
+  const { pointer, value, onChange, problems, client } = props
   const schema = norm(props.schema)
   const label = props.label ?? (typeof schema.title === 'string' ? schema.title : tokens(pointer).at(-1) ?? '')
   const kind = kindOf(schema)
@@ -258,7 +327,7 @@ function Field(props: FieldProps) {
   const common = { label, hint, required: props.required, pointer, problems }
   switch (kind) {
     case 'party':
-      return <Labelled {...common} group><PeoplePicker pointer={pointer} value={isObject(value) ? [value] : []} single people={people} onChange={(list) => onChange(list[0])} /></Labelled>
+      return <Labelled {...common} group><PeoplePicker pointer={pointer} value={isObject(value) ? [value] : []} single client={client} onChange={(list) => onChange(list[0])} /></Labelled>
     case 'date-range': {
       const v = isObject(value) ? value : {}
       const set = (key: string, d: string) => onChange(setObjectField(v, key, d))
@@ -285,13 +354,13 @@ function Field(props: FieldProps) {
       const items = (schema.items ?? {}) as Schema
       const list = Array.isArray(value) ? value : []
       if (kindOf(items) === 'party') {
-        return <Labelled {...common} group><PeoplePicker pointer={pointer} value={list.filter(isObject)} people={people} onChange={(next) => onChange(next)} /></Labelled>
+        return <Labelled {...common} group><PeoplePicker pointer={pointer} value={list.filter(isObject)} client={client} onChange={(next) => onChange(next)} /></Labelled>
       }
       return (
         <Labelled {...common} group>
           {list.map((item, i) => (
             <div key={i} className="aiws-scene-item" data-testid={`aiws-scene-item-${id}-${i}`}>
-              <Field schema={items} pointer={`${pointer}/${i}`} value={item} problems={problems} people={people} label={t('aiworkspace.scene.item', { n: i + 1 })}
+              <Field schema={items} pointer={`${pointer}/${i}`} value={item} problems={problems} client={client} label={t('aiworkspace.scene.item', { n: i + 1 })}
                 onChange={(v) => onChange(list.map((x, j) => (j === i ? (v ?? null) : x)))} />
               <button type="button" className="aiws-scene-remove" data-testid={`aiws-scene-remove-${id}-${i}`} onClick={() => onChange(list.filter((_, j) => j !== i))}>{t('aiworkspace.scene.remove')}</button>
             </div>
@@ -306,7 +375,7 @@ function Field(props: FieldProps) {
       return (
         <Labelled {...common} group>
           {orderedProperties(schema).map(([key, s]) => (
-            <Field key={key} schema={s} pointer={`${pointer}/${escapeToken(key)}`} value={v[key]} problems={problems} people={people} required={required.includes(key)}
+            <Field key={key} schema={s} pointer={`${pointer}/${escapeToken(key)}`} value={v[key]} problems={problems} client={client} required={required.includes(key)}
               onChange={(next) => { const merged = setAt(v, `/${escapeToken(key)}`, next) as JsonObject; onChange(Object.keys(merged).length ? merged : undefined) }} />
           ))}
         </Labelled>
@@ -337,8 +406,9 @@ function Field(props: FieldProps) {
 }
 
 /** People: the chosen ones (removable), and a field that finds a Zone account or a contact, or takes a DID or a name. */
-function PeoplePicker({ pointer, value, people, single, onChange }: { pointer: string; value: JsonObject[]; people: Candidate[]; single?: boolean; onChange: (next: JsonObject[]) => void }) {
+function PeoplePicker({ pointer, value, client, single, onChange }: { pointer: string; value: JsonObject[]; client: AiwsClient; single?: boolean; onChange: (next: JsonObject[]) => void }) {
   const { t } = useAiwsText()
+  const people = usePeople(client)
   const [text, setText] = useState('')
   const id = testIdOf(pointer)
   const chosen = (c: Candidate) => value.some((v) => (c.user_id && v.user_id === c.user_id) || (c.did && v.did === c.did))

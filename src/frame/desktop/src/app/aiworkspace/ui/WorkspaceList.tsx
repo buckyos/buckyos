@@ -248,11 +248,11 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
           {category && <FilterButton category={category} prefs={prefs} tags={visibleWorkspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} />}
           <button type="button" className="aiws-home-icon" aria-label={t('aiworkspace.common.refresh')} title={t('aiworkspace.common.refresh')} data-testid="aiws-home-refresh" onClick={refresh}><RefreshCw size={16} /></button>
           {!restricted && <button type="button" data-testid="aiws-home-import" onClick={startImport}><Import size={16} /> {t('aiworkspace.home.import')}</button>}
-          {!restricted && <button type="button" className="is-primary" data-testid="aiws-new" onClick={() => setCreating('workspace')}><Plus size={16} /> {t('aiworkspace.core.list.new')}</button>}
+          {!restricted && <button type="button" className="is-primary" data-testid="aiws-new" onClick={() => setCreating('template')}><Plus size={16} /> {t('aiworkspace.core.list.new')}</button>}
         </header>
       )}
       {!offline && !phone && tabs}
-      <div ref={scroller} className="aiws-home-scroll">
+      <div ref={scroller} className="aiws-home-scroll" inert={phone && creating !== null}>
         {message && <div className={message.kind === 'error' ? 'aiws-error' : 'aiws-warning'} role={message.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-list-message">{message.text}</div>}
         {busy && <div className="aiws-muted" role="status" data-testid="aiws-list-busy">{busyText}</div>}
         {list.error && <div className="aiws-error" role="alert" data-testid="aiws-list-error">{t('aiworkspace.core.list.loadFailed', { error: list.error })}</div>}
@@ -276,9 +276,9 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
             )}
       </div>
       {phone && !restricted && (
-        <div className="aiws-home-fabs">
+        <div className="aiws-home-fabs" inert={creating !== null}>
           <button type="button" className="aiws-home-fab" data-testid="aiws-home-import" aria-label={t('aiworkspace.home.import')} title={t('aiworkspace.home.import')} onClick={startImport}><Import size={22} /></button>
-          <button type="button" className="aiws-home-fab is-primary" data-testid="aiws-new" aria-label={t('aiworkspace.core.list.new')} title={t('aiworkspace.core.list.new')} onClick={() => setCreating('workspace')}><Plus size={24} /></button>
+          <button type="button" className="aiws-home-fab is-primary" data-testid="aiws-new" aria-label={t('aiworkspace.core.list.new')} title={t('aiworkspace.core.list.new')} onClick={() => setCreating('template')}><Plus size={24} /></button>
         </div>
       )}
       {sheet && category && <FilterSheet category={category} prefs={prefs} tags={visibleWorkspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} onClose={() => setSheet(false)} />}

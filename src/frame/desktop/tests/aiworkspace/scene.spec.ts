@@ -48,7 +48,7 @@ async function installWorkshop(api: Api, pkg: string) {
   expect(made.status, JSON.stringify(made)).toBe('accepted')
   await api.rpc(ALICE, 'acl.set_group', { workspace_id: ws.workspace_id, group_id: 'participants', title: 'Companions' })
   const template = {
-    id: 'workshop', title: 'Workshop', category: 'workspace', schemas: [schema],
+    id: 'workshop', title: 'Workshop', category: 'workspace', meta: { topic: 'travel' }, schemas: [schema],
     params: { team_name: { type: 'string', title: 'Team', default: 'Our team' } },
     data: {
       schema: WORKSHOP,
@@ -70,10 +70,21 @@ async function openWizard(page: Page, pkg: string) {
   await page.goto('/workspace')
   await expect(page.getByTestId('aiws-list')).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
   await page.getByTestId('aiws-new').click()
-  await page.getByTestId('aiws-new-tab-template').click()
+  await expect(page.getByTestId('aiws-new-tab-template')).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId(`aiws-template-schema-${pkg}-workshop`)).toBeVisible({ timeout: 30_000 })
+  await page.getByTestId('aiws-template-category-travel').click()
+  await expect(page.getByTestId(`aiws-template-lib-${pkg}-workshop`)).toBeVisible()
+  await expect(page.getByTestId('aiws-template-sample')).toHaveCount(0)
+  await page.getByTestId('aiws-template-category-all').click()
   await page.getByTestId('aiws-template-schema-filter').selectOption(WORKSHOP)
-  await expect(page.getByTestId('aiws-template-group-builtin')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-template-sample')).toHaveCount(0)
+  await page.getByTestId(`aiws-template-lib-${pkg}-workshop`).click()
+  const detail = page.getByTestId('aiws-template-detail')
+  await expect(detail.getByRole('listitem')).toHaveText(['Where and when', 'Who participates', 'Meeting rooms', '命名并创建'])
+  await expect(detail.getByTestId('aiws-scene-progress')).toHaveText('第 2 步，共 6 步')
+  await expect(page.getByTestId('aiws-template-workspace-title')).toHaveCount(0)
+  await page.getByTestId('aiws-template-back').click()
+  await expect(page.getByTestId('aiws-template-schema-filter')).toHaveValue(WORKSHOP)
   await page.getByTestId(`aiws-template-lib-${pkg}-workshop`).click()
   await page.getByTestId('aiws-create-template').click()
   const wizard = page.getByTestId('aiws-scene-wizard')
@@ -179,11 +190,13 @@ test('a scene template on a desktop: marked and filtered in the New dialog, its 
   const pkg = `workshop-e2e-${Date.now()}`
   await installWorkshop(api, pkg)
   await openWizard(page, pkg)
-  // back from the first step returns to the list, the choice kept
+  await page.getByTestId('aiws-scene-place-name-venue').fill('Osaka')
   await page.getByTestId('aiws-scene-back').click()
   await expect(page.getByTestId('aiws-scene-wizard')).toHaveCount(0)
   await page.getByTestId('aiws-create-template').click()
   await expect(page.getByTestId('aiws-scene-wizard')).toHaveAttribute('data-state', 'ready')
+  await expect(page.getByTestId('aiws-scene-place-name-venue')).toHaveValue('Osaka')
+  await page.getByTestId('aiws-scene-place-name-venue').clear()
   await fillAndCreate(page, api, false)
 })
 
@@ -197,6 +210,7 @@ test.describe('on a phone', () => {
     await installWorkshop(api, pkg)
     const wizard = await openWizard(page, pkg)
     const viewport = page.viewportSize()!
+    expect(await page.getByTestId('aiws-new-page').boundingBox()).toEqual({ x: 0, y: 0, ...viewport })
     const box = (await wizard.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1)
@@ -208,6 +222,46 @@ test.describe('on a phone', () => {
     const next = (await page.getByTestId('aiws-scene-next').boundingBox())!
     expect(next.height).toBeGreaterThanOrEqual(43)
     expect(next.y + next.height).toBeLessThanOrEqual(viewport.height)
+    expect(next.y + next.height).toBeGreaterThan(viewport.height - 32)
     await fillAndCreate(page, api, true)
   })
+})
+
+test('a large gallery scrolls in three columns and keeps the search and position across details', async ({ page, api }) => {
+  const pkg = `gallery-${Date.now()}`
+  const ws = await api.freeCanvas(ALICE, pkg)
+  const templates = Array.from({ length: 24 }, (_, i) => ({
+    surfaces: ['free'], template: { id: `route-${i}`, category: 'workspace', title: `Route ${i}`, description: `Itinerary for ${pkg}/${i}`, meta: { topic: 'travel' } },
+  }))
+  const result = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: ws.workspace_id, templates }, package: { name: pkg, version: '1.0.0' } })
+  expect(result.templates, JSON.stringify(result)).toHaveLength(templates.length)
+  try {
+    await page.setViewportSize({ width: 390, height: 680 })
+    await asUser(page, ALICE)
+    await page.goto('/workspace')
+    await page.getByTestId('aiws-new').click()
+    await page.getByTestId('aiws-template-category-travel').click()
+    const gallery = page.getByTestId('aiws-new-page')
+    const search = gallery.getByRole('searchbox')
+    await search.fill(pkg)
+    const list = gallery.getByTestId('aiws-template-list')
+    const cards = list.getByRole('button')
+    await expect(cards).toHaveCount(templates.length)
+    const last = cards.last()
+    await last.scrollIntoViewIfNeeded()
+    const top = await list.evaluate((el) => el.scrollTop)
+    expect(top).toBeGreaterThan(0)
+    await expect(last.locator('b')).toBeInViewport({ ratio: 1 })
+    await last.click()
+    await expect(gallery.getByTestId('aiws-template-detail')).toContainText('Itinerary for')
+    await gallery.getByTestId('aiws-template-back').click()
+    await expect(search).toHaveValue(pkg)
+    await expect(last).toBeFocused()
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(top)
+    await search.fill(`${pkg}/17`)
+    await expect(cards).toHaveText(['Route 17'])
+    await expect(cards).toBeInViewport({ ratio: 1 })
+  } finally {
+    await api.rpc(ALICE, 'ext.uninstall', { pkg_id: pkg })
+  }
 })

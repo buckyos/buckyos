@@ -20,9 +20,11 @@
   width: 100%; max-width: none; height: 100%; max-height: none; border: none; border-radius: 0;
   padding: calc(12px + var(--aiws-dialog-top, var(--aiws-inset-top))) 16px calc(12px + var(--aiws-dialog-bottom, var(--aiws-inset-bottom)));
 }
-.aiws-modal-backdrop[data-phone] {
+.aiws-modal-backdrop[data-phone], .aiws-new-wizard.is-phone {
   --aiws-dialog-top: calc(var(--aiws-inset-top) + var(--aiws-view-top, 0px));
   --aiws-dialog-bottom: max(var(--aiws-inset-bottom), var(--aiws-view-bottom, 0px));
+}
+.aiws-modal-backdrop[data-phone] {
   padding: calc(12px + var(--aiws-dialog-top)) max(12px, env(safe-area-inset-right)) calc(12px + var(--aiws-dialog-bottom)) max(12px, env(safe-area-inset-left));
   align-items: center;
   overflow: hidden;
@@ -30,14 +32,29 @@
 .aiws-modal-backdrop[data-phone] > .aiws-dialog { max-height: 100%; overscroll-behavior: contain; padding: 16px; gap: 10px; overflow-wrap: anywhere; }
 .aiws-root .aiws-modal-backdrop[data-phone] .aiws-dialog-close { width: 44px; height: 44px; margin-block: -8px; }
 .aiws-modal-backdrop[data-phone] .aiws-dialog-head > b { font-size: 17px; }
-.aiws-root .aiws-modal-backdrop[data-phone] .aiws-new-dialog > .aiws-tabs button { flex: 1 1 auto; justify-content: center; min-height: 44px; font-size: 15px; }
-.aiws-root .aiws-modal-backdrop[data-phone] .aiws-new-dialog .aiws-field > input:not([type='radio']):not([type='checkbox']) {
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-dialog .aiws-table-preview { overflow-x: auto; }
+
+/* New owns the window under the system title row. Only the gallery or step body scrolls
+   at normal heights. In a very short viewport the page itself can still scroll. */
+.aiws-new-wizard.is-phone {
+  position: absolute; inset: 0; z-index: 70; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 14px; overflow: auto; overscroll-behavior: contain;
+  background: var(--cp-surface-opaque, var(--cp-bg)); overflow-wrap: anywhere;
+  padding: calc(12px + var(--aiws-dialog-top)) max(16px, env(safe-area-inset-right))
+           calc(12px + var(--aiws-dialog-bottom)) max(16px, env(safe-area-inset-left));
+}
+.aiws-new-wizard.is-phone > .aiws-template-list { flex: 1 1 0; }
+.aiws-new-wizard.is-phone > .aiws-form { flex: 1 0 auto; }
+.aiws-new-wizard.is-phone > .aiws-form > .aiws-dialog-actions { margin-top: auto; }
+.aiws-new-wizard.is-phone > .aiws-scene { flex: 1 1 0; min-height: 192px; }
+.aiws-new-wizard.is-phone .aiws-scene-body { flex: 1 1 auto; }
+.aiws-root .aiws-new-wizard.is-phone > .aiws-tabs button { min-height: 44px; font-size: 15px; }
+.aiws-root .aiws-new-wizard.is-phone .aiws-field > input:not([type='radio']):not([type='checkbox']) {
   width: 100%; min-height: 44px; padding-inline: 10px; font-size: 16px; border-radius: 8px;
 }
-.aiws-root .aiws-modal-backdrop[data-phone] .aiws-new-dialog > .aiws-form > .aiws-dialog-actions > button[type='submit'] {
+.aiws-root .aiws-new-wizard.is-phone > .aiws-form > .aiws-dialog-actions > button[type='submit'] {
   flex: 1; min-height: 44px; justify-content: center; font-size: 16px; border-radius: 8px;
 }
-.aiws-root .aiws-workspace[data-phone='true'] .aiws-dialog .aiws-table-preview { overflow-x: auto; }
 
 /* ---- the context window (§6.4) */
 .aiws-ctxwin { position: absolute; z-index: 21; display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 16px); box-sizing: border-box; padding: 6px 6px 4px; border-radius: 14px; box-shadow: var(--cp-shadow); }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
 import { devices, type Page } from '@playwright/test'
-import { test, expect, fitAll, mainMenu, openWorkspacePage, setCanvasMode, Api } from './fixtures'
+import { test, expect, asUser, fitAll, mainMenu, openWorkspacePage, setCanvasMode, Api } from './fixtures'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 const alice = 'tok-alice', bob = 'tok-bob'
@@ -68,6 +68,38 @@ test.beforeAll(async () => {
     expect(await library(bob)).toEqual([])
   }
   expect(await library(alice)).toContainEqual(expect.objectContaining({ pkg_id, version }))
+})
+
+test('Team trip in New workspace: Travel, details, the four declared pages, then create', async ({ page, api }) => {
+  await asUser(page, alice)
+  await page.goto('/workspace')
+  await page.getByTestId('aiws-new').click()
+  await page.getByTestId('aiws-template-category-travel').click()
+  await expect(page.getByTestId('aiws-template-sample')).toHaveCount(0)
+  await page.getByTestId('aiws-template-lib-team-trip.buckyos.bns.did-team-trip').click()
+  const detail = page.getByTestId('aiws-template-detail')
+  await expect(detail).toContainText('shared itinerary')
+  await expect(detail.getByRole('listitem')).toHaveText(['Destination and optional dates', 'Who goes', 'Team tips', 'Where we stay', '命名并创建'])
+  await page.getByTestId('aiws-create-template').click()
+  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 3 步，共 7 步')
+  await page.getByTestId('aiws-scene-place-name-destination').fill('Kyoto')
+  await page.getByTestId('aiws-scene-next').click()
+  await page.getByTestId('aiws-scene-people-input-members').fill('Sato')
+  await page.getByTestId('aiws-scene-people-add-members').click()
+  await page.getByTestId('aiws-scene-next').click()
+  await expect(page.getByTestId('aiws-scene-add-notes')).toBeVisible()
+  await page.getByTestId('aiws-scene-next').click()
+  await expect(page.getByTestId('aiws-scene-add-lodging')).toBeVisible()
+  await page.getByTestId('aiws-scene-next').click()
+  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 7 步，共 7 步')
+  await page.getByTestId('aiws-template-workspace-title').fill('Kyoto trip')
+  await page.getByTestId('aiws-scene-create').click()
+  await expect(page.getByTestId('aiws-workspace')).toBeVisible({ timeout: 30_000 })
+  const workspace_id = await page.getByTestId('aiws-workspace').getAttribute('data-workspace-id')
+  const info = await api.rpc(alice, 'ws.get_info', { workspace_id })
+  expect(info.title).toBe('Kyoto trip')
+  expect(info.template_data.schema).toBe('https://ndn.buckyos.org/schemas/team-trip/v0.json')
+  expect(JSON.stringify((await api.table(alice, workspace_id!, { source_id: 'roster' })).rows)).toContain('Sato')
 })
 
 test('TR00–04, O01, B01, C07 · real template, isolated sources, projected visits and stable pages', async ({ api, page }) => {

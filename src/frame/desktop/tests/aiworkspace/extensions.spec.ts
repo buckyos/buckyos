@@ -712,7 +712,7 @@ test('PIKG G: the library records how a package came, a newer version is offered
   // a workspace template is not offered for a canvas; a canvas template is not offered for a new workspace
   await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-new')
   await page.getByTestId('aiws-new-tab-template').click()
-  await expect(page.getByTestId('aiws-template-group-builtin')).toBeVisible()
+  await expect(page.getByTestId('aiws-template-sample')).toBeVisible()
   await expect(page.getByTestId(`aiws-template-lib-${pkg}-board-g`)).toHaveCount(0)
   await page.getByTestId('aiws-new-dialog').getByRole('button', { name: '关闭', exact: true }).click()
 

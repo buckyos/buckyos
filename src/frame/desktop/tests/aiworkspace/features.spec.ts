@@ -718,6 +718,7 @@ test('a new table from the UI: add record, boolean / multi-select / datetime / n
   await openApp(page, ALICE)
   // New → blank workspace: created and opened at once
   await page.getByTestId('aiws-new').click()
+  await page.getByTestId('aiws-new-tab-workspace').click()
   await page.getByLabel('工作区标题', { exact: true }).fill(title)
   await page.getByTestId('aiws-create').click()
   await expect(page.getByTestId('aiws-workspace')).toBeVisible({ timeout: 30_000 })

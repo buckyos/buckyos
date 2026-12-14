@@ -1,15 +1,12 @@
-/* Shell dialogs (UI improvement §6.2, §10, §11): the unified "New" dialog (canvas / workspace /
- * template), export, import, keyboard help and the leave check. The New
- * dialog also serves the workspace list, where only the workspace and template tabs exist. */
+/* Shell dialogs (UI improvement §6.2, §10, §11): New (a full page on phones), export, import,
+ * keyboard help and the leave check. On the workspace list New offers workspaces and templates. */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import { unwrap, type AiwsClient } from '../../api/client'
-import { createDemoWorkspace, TemplateFailure } from '../../api/demos'
-import { createSampleWorkspace } from '../../api/sample'
 import { describeError, uploadWorkspacePackage } from '../../api/session'
-import type { ExportResult, Json, LibraryPackage, LibraryTemplate, TemplateParam, WorkspaceSummary } from '../../api/types'
+import type { ExportResult, LibraryPackage } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
 import type { AiwsText } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
@@ -22,17 +19,16 @@ import { useWorkspacePackageExport, type PackageMode } from '../home/exportPacka
 import { useOverlayMounted } from './popover'
 import { categoryLabel } from '../extensions/packages'
 import { usePhone } from './shellContext'
-import { SceneWizard } from './sceneWizard'
+import { NewFromTemplate } from './NewFromTemplate'
+import { TemplateParams } from './sceneWizard'
+import { libraryKey, templateValues, type LibraryChoice } from './workspaceTemplates'
 
-export function Modal({ label, testId, onClose, children, className = '', modal = true }: { label: string; testId?: string; onClose: () => void; children: ReactNode; className?: string; modal?: boolean }) {
-  useOverlayMounted(modal)
-  const phone = usePhone() && modal
-  const backdrop = useRef<HTMLDivElement>(null)
-  useMobileHeader(phone ? {} : null, undefined, { cover: true, keepTitle: true })
-  useMobileBackHandler(phone ? onClose : null)
+/** The keyboard can shrink or pan the visible part of the window without resizing the app. */
+function usePhoneViewport(phone: boolean) {
+  const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const viewport = window.visualViewport
-    const layer = backdrop.current
+    const layer = ref.current
     if (!phone || !viewport || !layer) return
     const fit = () => {
       const bounds = layer.getBoundingClientRect()
@@ -47,6 +43,15 @@ export function Modal({ label, testId, onClose, children, className = '', modal 
       viewport.removeEventListener('scroll', fit)
     }
   }, [phone])
+  return ref
+}
+
+export function Modal({ label, testId, onClose, children, className = '', modal = true }: { label: string; testId?: string; onClose: () => void; children: ReactNode; className?: string; modal?: boolean }) {
+  useOverlayMounted(modal)
+  const phone = usePhone() && modal
+  const backdrop = usePhoneViewport(phone)
+  useMobileHeader(phone ? {} : null, undefined, { cover: true, keepTitle: true })
+  useMobileBackHandler(phone ? onClose : null)
   const box = (
     <div className={`aiws-dialog ${className}`} role="dialog" aria-modal={modal} aria-label={label} data-testid={testId}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
@@ -62,13 +67,19 @@ export function Modal({ label, testId, onClose, children, className = '', modal 
 
 export type NewTab = 'canvas' | 'workspace' | 'template'
 
-/** Text keys: the title, description and preview are read in the current language when shown. */
-const TEMPLATES = [
-  { id: 'sample' as const, title: 'aiworkspace.shell.template.sample.title', description: 'aiworkspace.shell.template.sample.description', preview: 'aiworkspace.shell.template.sample.preview' },
-  { id: 'quarterly' as const, title: 'aiworkspace.shell.template.quarterly.title', description: 'aiworkspace.shell.template.quarterly.description', preview: 'aiworkspace.shell.template.quarterly.preview' },
-  { id: 'film' as const, title: 'aiworkspace.shell.template.film.title', description: 'aiworkspace.shell.template.film.description', preview: 'aiworkspace.shell.template.film.preview' },
-  { id: 'longread' as const, title: 'aiworkspace.shell.template.longread.title', description: 'aiworkspace.shell.template.longread.description', preview: 'aiworkspace.shell.template.longread.preview' },
-]
+/** The host draws the only title row. TemplateWizard handles Back before this page does. */
+function NewPage({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useOverlayMounted()
+  useMobileHeader({ title }, undefined, { cover: true })
+  useMobileBackHandler(onClose)
+  const viewport = usePhoneViewport(true)
+  return (
+    <section ref={viewport} className="aiws-new-wizard is-phone" aria-label={title} data-testid="aiws-new-page"
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
+      {children}
+    </section>
+  )
+}
 
 export function NewDialog({ client, store, initialTab, folderId, templatePackage, onClose, onCreatedSurface, onOpenWorkspace }: {
   client: AiwsClient
@@ -84,19 +95,40 @@ export function NewDialog({ client, store, initialTab, folderId, templatePackage
   onOpenWorkspace: (workspaceId: string) => void
 }) {
   const { t } = useAiwsText()
+  const phone = usePhone()
   const canCanvas = Boolean(store?.session.info().capabilities.includes('structure') || (store && folderId && store.outline.get(folderId)?.capabilities.includes('structure')))
   const [tab, setTab] = useState<NewTab>(initialTab === 'canvas' && !canCanvas ? 'workspace' : initialTab)
-  const tabs: NewTab[] = store ? ['canvas', 'workspace', 'template'] : ['workspace', 'template']
-  const label: Record<NewTab, string> = { canvas: t('aiworkspace.shell.new.tab.canvas'), workspace: t('aiworkspace.shell.new.tab.workspace'), template: t('aiworkspace.shell.new.tab.template') }
-  return (
-    <Modal label={t('aiworkspace.shell.new.title')} testId="aiws-new-dialog" onClose={onClose} className="aiws-new-dialog">
-      <div className="aiws-dialog-head"><b>{t('aiworkspace.shell.new.title')}</b><span className="aiws-grow" /><button type="button" className="aiws-tool aiws-tool-small aiws-dialog-close" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} onClick={onClose}><X size={16} aria-hidden="true" /></button></div>
-      <div className="aiws-tabs" role="tablist" aria-label={t('aiworkspace.shell.new.tabs')}>
-        {tabs.map((item) => <button key={item} type="button" role="tab" aria-selected={tab === item} data-testid={`aiws-new-tab-${item}`} disabled={item === 'canvas' && !canCanvas} title={item === 'canvas' && !canCanvas ? t('aiworkspace.shell.noStructurePermission') : undefined} onClick={() => setTab(item)}>{label[item]}</button>)}
-      </div>
+  const tabs: NewTab[] = store ? ['template', 'workspace', 'canvas'] : ['template', 'workspace']
+  const label: Record<NewTab, string> = {
+    canvas: t('aiworkspace.shell.new.tab.canvas'),
+    workspace: t('aiworkspace.shell.new.tab.workspace'),
+    template: t('aiworkspace.shell.new.template.choose'),
+  }
+  const heading = tab === 'canvas' ? t('aiworkspace.shell.new.title') : t('aiworkspace.home.newCard')
+  const choices = (
+    <div className="aiws-tabs" role="tablist" aria-label={t('aiworkspace.shell.new.tabs')}>
+      {tabs.map((item) => (
+        <button key={item} type="button" role="tab" autoFocus={tab === 'template' && tab === item} aria-selected={tab === item}
+          data-testid={`aiws-new-tab-${item}`} disabled={item === 'canvas' && !canCanvas}
+          title={item === 'canvas' && !canCanvas ? t('aiworkspace.shell.noStructurePermission') : undefined} onClick={() => setTab(item)}>
+          {label[item]}
+        </button>
+      ))}
+    </div>
+  )
+  const content = (
+    <>
+      {tab !== 'template' && choices}
       {tab === 'canvas' && store && <NewCanvas store={store} folderId={folderId} onDone={(id) => { onClose(); onCreatedSurface?.(id) }} />}
       {tab === 'workspace' && <NewWorkspace client={client} onOpen={(id) => { onClose(); onOpenWorkspace(id) }} />}
-      {tab === 'template' && <NewFromTemplate client={client} onlyPackage={templatePackage} onOpen={(id) => { onClose(); onOpenWorkspace(id) }} />}
+      {tab === 'template' && <NewFromTemplate tabs={choices} client={client} onlyPackage={templatePackage} onOpen={(id) => { onClose(); onOpenWorkspace(id) }} />}
+    </>
+  )
+  if (phone) return <NewPage title={heading} onClose={onClose}>{content}</NewPage>
+  return (
+    <Modal label={heading} testId="aiws-new-dialog" onClose={onClose} className="aiws-new-wizard">
+      <div className="aiws-dialog-head"><b>{heading}</b><span className="aiws-grow" /><button type="button" className="aiws-tool aiws-tool-small aiws-dialog-close" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} onClick={onClose}><X size={16} aria-hidden="true" /></button></div>
+      {content}
     </Modal>
   )
 }
@@ -151,7 +183,7 @@ function NewCanvas({ store, folderId, onDone }: { store: WorkspaceStore; folderI
     setBusy(true)
     setError(null)
     try {
-      const values = Object.fromEntries(Object.entries(choice.template.params ?? {}).map(([k, p]) => [k, templateParamValue(params[k], p)]))
+      const values = templateValues(choice.template.params, params)
       const r = await store.session.extAddFromTemplate({ pkg_id: choice.pkgId, template_id: choice.template.id, parent_id: folder, ...(title.trim() ? { title: title.trim() } : {}), ...(Object.keys(values).length ? { params: values } : {}) })
       // HTML controls the template brought run only once a manager of this workspace trusts them (S3, M16)
       const pkg = library.find((p) => p.pkg_id === choice.pkgId)
@@ -185,7 +217,7 @@ function NewCanvas({ store, folderId, onDone }: { store: WorkspaceStore; folderI
       {chosenTemplate && (
         <>
           {chosenTemplate.template.description && <div className="aiws-muted">{chosenTemplate.template.description}</div>}
-          <TemplateParams template={chosenTemplate.template} values={params} onChange={setParams} />
+          <TemplateParams params={chosenTemplate.template.params} values={params} onChange={setParams} />
         </>
       )}
       {!chosenTemplate && <fieldset className="aiws-field">
@@ -230,162 +262,6 @@ function NewWorkspace({ client, onOpen }: { client: AiwsClient; onOpen: (workspa
       {!phone && <div className="aiws-muted">{t('aiworkspace.shell.new.workspace.note')}</div>}
       {error && <div className="aiws-error" role="alert" data-testid="aiws-new-error">{error}</div>}
       <div className="aiws-dialog-actions"><button type="submit" className="is-primary" data-testid="aiws-create" disabled={busy}>{busy ? t('aiworkspace.shell.new.workspace.creating') : t('aiworkspace.shell.new.workspace.create')}</button></div>
-    </form>
-  )
-}
-
-/** A template of the user's library (扩展控件 P3, Q32), offered beside the built-in ones. */
-type LibraryChoice = { pkgId: string; template: LibraryTemplate }
-const libraryKey = (c: LibraryChoice) => `lib:${c.pkgId}#${c.template.id}`
-
-/** A parameter as typed, as the template declares it. */
-function templateParamValue(typed: string | undefined, p: TemplateParam): Json {
-  const text = typed ?? (p.default === undefined ? '' : String(p.default))
-  if (p.type === 'number') { const n = Number(text); return Number.isFinite(n) ? n : text }
-  if (p.type === 'boolean') return text === 'true'
-  return text
-}
-
-/** The parameters of a library template, filled in before it is used. */
-function TemplateParams({ template, values, onChange }: { template: LibraryTemplate; values: Record<string, string>; onChange: (next: Record<string, string>) => void }) {
-  return (
-    <>
-      {Object.entries(template.params ?? {}).map(([key, p]) => (
-        <label key={key} className="aiws-field">{p.title ?? key}
-          {p.type === 'boolean'
-            ? <input type="checkbox" data-testid={`aiws-template-param-${key}`} checked={(values[key] ?? String(p.default ?? false)) === 'true'} onChange={(event) => onChange({ ...values, [key]: String(event.target.checked) })} />
-            : <input type={p.type === 'number' ? 'number' : 'text'} data-testid={`aiws-template-param-${key}`} value={values[key] ?? (p.default === undefined ? '' : String(p.default))} onChange={(event) => onChange({ ...values, [key]: event.target.value })} />}
-        </label>
-      ))}
-    </>
-  )
-}
-
-function NewFromTemplate({ client, onlyPackage, onOpen }: { client: AiwsClient; onlyPackage?: string; onOpen: (workspaceId: string) => void }) {
-  const { t, tNode } = useAiwsText()
-  const [chosen, setChosen] = useState<string>('sample')
-  // the package the installer just installed: its workspace templates, the first one chosen; or why it has none here
-  const [only, setOnly] = useState<string | null>(onlyPackage ?? null)
-  const [onlyState, setOnlyState] = useState<'loading' | 'ok' | 'canvas_only' | 'missing'>('loading')
-  const [title, setTitle] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<{ text: string; workspace: WorkspaceSummary | null } | null>(null)
-  const [library, setLibrary] = useState<LibraryChoice[]>([])
-  const [params, setParams] = useState<Record<string, string>>({})
-  // a scene template (S13, S14): filled in through its wizard; the list can show only the templates of one schema
-  const [wizard, setWizard] = useState(false)
-  const [schemaFilter, setSchemaFilter] = useState('')
-  useEffect(() => {
-    let live = true
-    void client.extListLibrary().then((r) => {
-      if (!live || !r.ok) return
-      // only templates of a whole workspace create one (N2); a canvas template is added to a workspace instead
-      const usable = r.packages.flatMap((pkg) => (pkg.templates ?? []).filter((template) => template.category === 'workspace' || template.category == null).map((template) => ({ pkgId: pkg.pkg_id, template })))
-      setLibrary(usable)
-      if (onlyPackage) {
-        const first = usable.find((c) => c.pkgId === onlyPackage)
-        if (first) { setChosen(libraryKey(first)); setOnlyState('ok') } else setOnlyState(r.packages.some((pkg) => pkg.pkg_id === onlyPackage) ? 'canvas_only' : 'missing')
-      }
-    }, () => undefined)
-    return () => { live = false }
-  }, [client, onlyPackage])
-  const template = TEMPLATES.find((item) => item.id === chosen) ?? TEMPLATES[0]
-  const fromLibrary = library.find((c) => libraryKey(c) === chosen) ?? null
-  const paramValue = (key: string, p: TemplateParam): Json => templateParamValue(params[key], p)
-  // the built-in templates (M19: part of this app, not library packages), then the library's by category
-  const schemas = [...new Map(library.flatMap((c) => (c.template.data ? [[c.template.data.schema, c.template.data.title || c.template.data.schema] as const] : []))).entries()]
-  const shown = (only ? library.filter((c) => c.pkgId === only) : library).filter((c) => !schemaFilter || c.template.data?.schema === schemaFilter)
-  const groups = [
-    { id: 'workspace', title: t('aiworkspace.ext.category.workspace'), items: shown.filter((c) => c.template.category === 'workspace') },
-    { id: 'none', title: t('aiworkspace.ext.category.none'), items: shown.filter((c) => c.template.category == null) },
-  ].filter((g) => g.items.length > 0)
-  const create = async () => {
-    if (fromLibrary?.template.data) { setWizard(true); return }
-    setBusy(true)
-    setFailure(null)
-    const name = title.trim() || (fromLibrary ? fromLibrary.template.title : t(template.title))
-    try {
-      const created = fromLibrary
-        ? unwrap(await client.extCreateFromTemplate(fromLibrary.pkgId, fromLibrary.template.id, name, Object.fromEntries(Object.entries(fromLibrary.template.params ?? {}).map(([k, p]) => [k, paramValue(k, p)]))))
-        : template.id === 'sample' ? await createSampleWorkspace(client, name) : await createDemoWorkspace(client, template.id, name)
-      onOpen(created.workspace_id)
-    } catch (error) {
-      setFailure(error instanceof TemplateFailure ? { text: t('aiworkspace.shell.new.template.incomplete', { error: error.message }), workspace: error.workspace } : { text: t('aiworkspace.shell.new.createFailed', { error: describeError(error) }), workspace: null })
-      setBusy(false)
-    }
-  }
-  const removePartial = async (workspace: WorkspaceSummary) => {
-    try { unwrap(await client.wsDelete({ workspace_id: workspace.workspace_id })); setFailure({ text: t('aiworkspace.shell.new.template.partialDeleted', { name: workspace.title }), workspace: null }) } catch (error) { setFailure({ text: t('aiworkspace.shell.new.template.deleteFailed', { error: describeError(error) }), workspace }) }
-  }
-  if (wizard && fromLibrary?.template.data) {
-    return <SceneWizard client={client} pkgId={fromLibrary.pkgId} template={fromLibrary.template} onBack={() => setWizard(false)} onOpen={onOpen} />
-  }
-  const scene = !!fromLibrary?.template.data
-  return (
-    <form className="aiws-form" onSubmit={(event) => { event.preventDefault(); void create() }}>
-      {schemas.length > 0 && (
-        <label className="aiws-template-schema-filter">{t('aiworkspace.scene.filter.label')}
-          <select data-testid="aiws-template-schema-filter" value={schemaFilter} onChange={(event) => {
-            const next = event.target.value
-            setSchemaFilter(next)
-            const first = library.find((c) => c.template.data?.schema === next)
-            if (next && first) setChosen(libraryKey(first))
-          }}>
-            <option value="">{t('aiworkspace.scene.filter.all')}</option>
-            {schemas.map(([url, name]) => <option key={url} value={url} title={url}>{name}</option>)}
-          </select>
-        </label>
-      )}
-      {only && (
-        <div className={onlyState === 'ok' || onlyState === 'loading' ? 'aiws-muted' : 'aiws-warning'} role="status" data-testid="aiws-template-package" data-state={onlyState}>
-          {onlyState === 'canvas_only' ? t('aiworkspace.shell.new.template.packageCanvasOnly', { pkg: only })
-            : onlyState === 'missing' ? t('aiworkspace.shell.new.template.packageMissing', { pkg: only })
-              : t('aiworkspace.shell.new.template.packageOnly', { pkg: only })}
-          {' '}<button type="button" className="aiws-link" data-testid="aiws-template-show-all" onClick={() => { setOnly(null); if (onlyState !== 'ok') setChosen('sample') }}>{t('aiworkspace.shell.new.template.showAll')}</button>
-        </div>
-      )}
-      <div className="aiws-template-list" role="radiogroup" aria-label={t('aiworkspace.shell.new.tab.template')}>
-        {!only && !schemaFilter && <div className="aiws-template-group" data-testid="aiws-template-group-builtin">{t('aiworkspace.shell.new.template.builtIn')}</div>}
-        {!only && !schemaFilter && TEMPLATES.map((item) => (
-          <label key={item.id} className={`aiws-template${chosen === item.id ? ' is-active' : ''}`} data-testid={`aiws-template-${item.id}`}>
-            <input type="radio" name="aiws-template" checked={chosen === item.id} onChange={() => setChosen(item.id)} />
-            <span className="aiws-template-text">
-              <span className="aiws-template-title"><b>{t(item.title)}</b></span>
-              <span>{t(item.description)}</span>
-              <span className="aiws-muted">{t(item.preview)}</span>
-            </span>
-          </label>
-        ))}
-        {groups.map((group) => [
-          <div key={`g-${group.id}`} className="aiws-template-group" data-testid={`aiws-template-group-${group.id}`}>{t('aiworkspace.shell.new.template.fromLibraryGroup', { category: group.title })}</div>,
-          ...group.items.map((c) => (
-            <label key={libraryKey(c)} className={`aiws-template${chosen === libraryKey(c) ? ' is-active' : ''}`} data-testid={`aiws-template-lib-${c.pkgId}-${c.template.id}`}>
-              <input type="radio" name="aiws-template" checked={chosen === libraryKey(c)} onChange={() => { setChosen(libraryKey(c)); setParams({}) }} />
-              <span className="aiws-template-text">
-                <span className="aiws-template-title"><b>{c.template.title || c.template.id}</b><span className="aiws-chip" title={c.pkgId}>{t('aiworkspace.shell.new.template.fromLibrary')}</span>
-                  {c.template.data && <span className="aiws-chip" title={c.template.data.schema} data-testid={`aiws-template-schema-${c.pkgId}-${c.template.id}`}>{t('aiworkspace.scene.schemaChip', { title: c.template.data.title || c.template.data.schema })}</span>}</span>
-                {c.template.description && <span>{c.template.description}</span>}
-                <span className="aiws-muted">{c.pkgId}</span>
-              </span>
-            </label>
-          )),
-        ])}
-      </div>
-      {fromLibrary && !scene && <TemplateParams template={fromLibrary.template} values={params} onChange={setParams} />}
-      {!scene && <label className="aiws-field">{t('aiworkspace.shell.new.template.name')}<input aria-label={t('aiworkspace.shell.new.workspace.titleInput')} data-testid="aiws-template-workspace-title" placeholder={fromLibrary ? fromLibrary.template.title : t(template.title)} value={title} onChange={(event) => setTitle(event.target.value)} /></label>}
-      <div className="aiws-muted">{tNode('aiworkspace.shell.new.template.note', { workspace: <b>{t('aiworkspace.shell.new.template.noteWorkspace')}</b> })}</div>
-      {failure && (
-        <div className="aiws-error" role="alert" data-testid="aiws-template-failure">
-          {failure.text}
-          {failure.workspace && (
-            <>
-              <button type="button" onClick={() => onOpen(failure.workspace?.workspace_id ?? '')}>{t('aiworkspace.shell.new.template.openPartial')}</button>
-              <button type="button" onClick={() => { if (failure.workspace) void removePartial(failure.workspace) }}>{t('aiworkspace.shell.new.template.deletePartial')}</button>
-            </>
-          )}
-        </div>
-      )}
-      <div className="aiws-dialog-actions"><button type="submit" className="is-primary" data-testid="aiws-create-template" disabled={busy || ((only !== null || schemaFilter !== '') && groups.length === 0)}>{busy ? t('aiworkspace.shell.new.template.creating') : scene ? t('aiworkspace.scene.continue') : t('aiworkspace.shell.new.template.create')}</button></div>
     </form>
   )
 }

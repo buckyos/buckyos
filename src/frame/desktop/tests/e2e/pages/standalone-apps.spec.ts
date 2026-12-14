@@ -226,6 +226,7 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
     if (method === 'user.set_prefs') { prefs = { ...prefs, ...params.merge }; revision += 1 }
     const result = method === 'ws.list' && params.joined_zones ? { ok: true, joined: joined ? [shared] : [] }
       : method === 'ws.list' ? { ok: true, workspaces: [mine] }
+      : method === 'ext.list_library' ? { ok: true, packages: [] }
       : method === 'session.list_open' ? { ok: true, sessions: [] } : { ok: true, prefs, revision }
     await route.fulfill({ json: { result } })
   })
@@ -280,22 +281,30 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
   await expect(cards).toHaveCount(1)
   await expect(cards).toContainText('My notes')
   await page.getByTestId('aiws-new').click()
-  const dialog = page.getByTestId('aiws-new-dialog')
-  await expect(dialog.getByRole('textbox')).toBeFocused()
-  await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({ back: true, search: null, second_row: null, menu: [] })
+  const wizard = page.getByTestId('aiws-new-page')
+  await expect(wizard).toBeVisible()
+  expect(await wizard.boundingBox()).toEqual({ x: 0, y: 0, width: 402, height: 874 })
+  await wizard.getByTestId('aiws-template-sample').click()
+  await expect(wizard.getByTestId('aiws-template-detail')).toBeVisible()
+  expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
+  await expect(wizard.getByTestId('aiws-template-sample')).toBeVisible()
+  await wizard.getByTestId('aiws-new-tab-workspace').click()
+  await expect(wizard.getByRole('textbox')).toBeFocused()
+  await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({ title: 'New workspace', back: true, search: null, second_row: null, menu: [] })
   await page.evaluate(() => {
     const view = window.visualViewport!
     Object.defineProperty(view, 'height', { configurable: true, value: 432 })
     view.dispatchEvent(new Event('resize'))
   })
-  await expect.poll(async () => (await dialog.boundingBox())!.y).toBeGreaterThanOrEqual(166)
+  const tab = wizard.getByTestId('aiws-new-tab-template')
+  await expect.poll(async () => (await tab.boundingBox())!.y).toBeGreaterThanOrEqual(166)
   await tell(page, 'frame.insets', { top: 112, bottom: 0 })
-  await dialog.getByRole('textbox').fill('Trip')
+  await wizard.getByRole('textbox').fill('Trip')
   const submit = page.getByTestId('aiws-create')
   await expect.poll(async () => { const rect = (await submit.boundingBox())!; return rect.y + rect.height }).toBeLessThanOrEqual(432)
-  await expect(dialog.getByTestId('aiws-new-tab-template')).toBeInViewport({ ratio: 1 })
+  await expect(tab).toBeInViewport({ ratio: 1 })
   expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
-  await expect(dialog).toHaveCount(0)
+  await expect(wizard).toHaveCount(0)
   await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({ back: false, second_row: { kind: 'tabs' } })
 })
 

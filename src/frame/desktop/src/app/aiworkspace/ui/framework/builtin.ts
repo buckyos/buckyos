@@ -102,7 +102,7 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
   // ---- 工作区
   // a restricted session (Limited account, External DID) creates no workspace
   { id: 'ws.new', label: () => aiwsT('aiworkspace.framework.ws.new'), phone: true, visible: (ctx) => member(ctx) && !ctx.shell.identity.restricted,
-    menu: { group: 'workspace', order: 10, id: 'new' }, run: ({ shell }) => shell.openDialog({ kind: 'new', tab: 'workspace' }) },
+    menu: { group: 'workspace', order: 10, id: 'new' }, run: ({ shell }) => shell.openDialog({ kind: 'new', tab: 'template' }) },
   { id: 'ws.open', label: () => aiwsT('aiworkspace.shell.menu.openWorkspace'), phone: true, visible: member,
     menu: { group: 'workspace', order: 20, id: 'open-workspace', hint: () => aiwsT('aiworkspace.shell.menu.openWorkspaceHint') }, run: ({ shell }) => shell.close() },
   { id: 'ws.home', label: () => aiwsT('aiworkspace.shell.menu.home'), visible: (ctx) => member(ctx) && ctx.shell.home !== null,

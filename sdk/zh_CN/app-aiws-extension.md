@@ -455,6 +455,8 @@ buckyos aiws template export --workspace $WS --surfaces <画布 id> --id team-bo
 - `--data`：额外带上的数据实体；`--meta`：附加信息。
 - `--install`：同时存进你自己的控件库，`pkg_id` 是 `--name`。
 
+Desktop 的“新建工作区”会按主题展示模板卡片。工作区模板可用 `--meta '{"topic":"travel"}'` 进入“旅游”，用 `--meta '{"topic":"demo"}'` 进入“Demo”。所有可用的工作区模板都在“全部”中。未指定已知主题时，使用官方 `team-trip` 系列 schema 的模板归入“旅游”。模板的 `category` 仍决定它能用于新建工作区还是添加画布。
+
 导出结果是 `templates/<id>/`（`snapshot.json`、`objects/`、`chunks/`）加上清单里 `workspace_templates` 的一项，控件随包。装包本身不会创建工作区。使用：
 
 ```bash
@@ -566,7 +568,7 @@ buckyos aiws template schema team-kit#team-trip                                 
 buckyos aiws template create team-kit#team-trip --title "京都四月" --data trip.json
 ```
 
-Desktop 的“从模板新建”遇到这样的模板会打开向导：人从本 Zone 的账号和联系人里选，也能直接输入 DID 或名字。工作区信息里记着这次的数据（`template_data`，schema 和数据对象的 ObjId）。
+Desktop 的“从模板新建”先展示卡片。点开后，详情页显示模板的 `description` 和后续步骤。点“继续”，向导依次渲染 `data.wizard.steps` 声明的页面，逐页校验，最后填写参数和工作区名称。返回详情后再继续会保留已填数据。人可以从本 Zone 的账号和联系人里选，也能直接输入 DID 或名字。工作区信息里记着这次的数据（`template_data`，schema 和数据对象的 ObjId）。
 
 ### 旅期未定的场景
 
@@ -652,7 +654,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 - `src/frame/aiworkspace/store/src/template/migration.rs` 负责旧工作区匹配、预览和提交
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/pages.ts` 和 `ContextAction.tsx` 负责从工作区定义建页及显示上下文动作
 - `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 演示如何构建、绑定和导出整套控件与模板
-- `src/frame/desktop/src/app/aiworkspace/ui/shell/sceneWizard.tsx`：场景模板的向导
+- `src/frame/desktop/src/app/aiworkspace/ui/shell/` 下的 `workspaceTemplates.ts`、`NewFromTemplate.tsx` 和 `sceneWizard.tsx` 负责工作区模板分类、卡片、详情和创建向导
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/`：Desktop 一侧：声明式解释器（`declarative.tsx`）、HTML 运行时和宿主接口（`htmlRuntime.ts`、`bridge.ts`）、事件与动作（`events.ts`、`actions.ts`）、“工作区控件”对话框（`ExtensionsDialog.tsx`）、定义为控件（`DefineControlDialog.tsx`）、保存为模板（`SaveTemplateDialog.tsx`）
 - `src/frame/desktop/src/i18n/aiworkspace/ext.ts`：上述界面的文字
 - `../buckyos-websdk/src/aiws_ext.ts`：源码检查、内容摘要、构建文件打包、骨架生成
