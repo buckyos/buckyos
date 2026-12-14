@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/permission-and-privacy.md blob: 91efb71fa9216d28466c1f88913f8272ccde2345 -->
+<!-- source: doc/zh_CN/permission-and-privacy.md blob: 797daf235fbf2cfa05ed3144c825ccb2c147a056 -->
 # Autorisations et confidentialité
 
 Cet article explique comment BuckyOS répond à deux questions : qui a envoyé une requête et a-t-elle le droit d’agir ; où sont stockées les données des utilisateurs, qui peut les lire et ce qui sort de la Zone. Il s’adresse aux ingénieurs qui écrivent des applications ou des services système sur BuckyOS, ou qui doivent évaluer la sécurité d’une Zone. Après lecture, vous saurez : quels types d’identité existent dans une Zone, comment verify-hub émet et rafraîchit les jetons de session, d’où vient la politique RBAC, comment elle s’applique et avec quel délai, en quoi diffèrent les autorisations du propriétaire, des utilisateurs ordinaires, des Agents, des applications et des appareils, et où passent les limites des données des utilisateurs à l’intérieur et à l’extérieur de la Zone. Pour l’identité, la connexion et le RBAC dans BuckyOS, cet article fait référence ; les autres articles ne traitent que de ce qui les concerne.
@@ -49,7 +49,7 @@ La politique RBAC est elle-même une donnée de system-config (la source de vér
 
 Pour la résolution et la vérification des DID et des documents DID, voir [Couche protocolaire : l’Internet libre](protocol-open-internet.md).
 
-`root` n’est pas un compte qui peut se connecter. `users/root/settings` sert seulement à désigner le propriétaire de la Zone, et verify-hub refuse d’émettre la moindre session pour `root`. Les opérations qui exigent le plus haut privilège, comme la réécriture de la configuration de démarrage de la Zone, sont signées directement avec la clé privée du propriétaire. Au quotidien, le propriétaire utilise le premier compte administrateur créé lors de l’activation ; son `user_id` est enregistré dans `system/zone_owner_user_id`.
+`root` n’est pas un compte qui peut se connecter. `users/root/settings` sert seulement à désigner le propriétaire de la Zone, et verify-hub refuse d’émettre la moindre session pour `root`. Les opérations qui exigent le plus haut privilège, comme la réécriture de la configuration de démarrage de la Zone, sont signées directement avec la clé privée du propriétaire. Au quotidien, le propriétaire utilise le premier compte administrateur créé lors de l’activation ; son `user_id` est enregistré dans `system/zone_owner_user_id`. En cas d’oubli du mot de passe, le propriétaire peut signer avec sa clé privée une assertion sudo à usage unique et la transmettre à `sudo_by_jwt` de verify-hub. La session sudo obtenue lui permet de réinitialiser son mot de passe sans connaître l’ancien (voir la section sur sudo ci-dessous).
 
 ### Contenu d’un jeton de session
 
@@ -82,7 +82,7 @@ Une connexion donne une paire de jetons : un jeton de session de 15 minutes et 
 - Les familles de sessions établies par connexion fédérée par DID ou par assertion inter-Zones durent au plus 30 jours ; ensuite, il faut se reconnecter.
 - Après la suspension d’un compte, la révocation d’une invitation ou la déconnexion de l’utilisateur, les jetons de session déjà émis restent utilisables jusqu’à leur expiration, soit au plus environ 15 minutes.
 
-verify-hub est un service à instance unique ; `sessions.db` n’existe que sur le nœud où il s’exécute et n’est pas synchronisé entre plusieurs OOD.
+verify-hub est un service à instance unique ; `sessions.db` n’existe que sur le nœud où il s’exécute et n’est pas synchronisé entre plusieurs OOD. En mode WAL, la validation des transactions n’attend pas une synchronisation distincte sur disque. Les rafraîchissements ne s’accumulent donc pas quand le disque est occupé. Une coupure de courant peut faire perdre les derniers rafraîchissements. Au prochain refus, les clients qui ont reçu ces nouveaux jetons doivent se reconnecter. Les services système le font automatiquement avec la clé privée de l’appareil.
 
 ### Méthodes de connexion
 
@@ -105,7 +105,9 @@ Quand un utilisateur ouvre une application dans le Desktop (interface web), le p
 
 Les opérations sensibles exigent une session sudo. L’utilisateur saisit à nouveau son mot de passe, et verify-hub émet un jeton de session avec `sudo: true`, valable 3 minutes par défaut et 30 minutes au plus, sans jeton de rafraîchissement ; `aud` permet d’en restreindre l’usage. Lors du contrôle RBAC, c’est seulement quand les autorisations propres de l’utilisateur ne suffisent pas qu’un second contrôle est fait avec le principal `su_<user_id>`. Les comptes Limited ne peuvent pas utiliser sudo.
 
-Exemples actuels qui exigent sudo : installer, mettre à niveau, ramener à la version précédente et désinstaller des applications dans le panneau de configuration (ce qui exige aussi d’être administrateur de la Zone) ; changer le mot de passe ; changer le domaine de la Zone ; accéder aux fichiers de l’hôte sous « cet ordinateur » ou monter des répertoires locaux dans Fichiers (ouvert seulement au propriétaire de la Zone) ; et écrire `system/buckyos_dev_config`.
+Le compte du propriétaire peut aussi utiliser `sudo_by_jwt` sans mot de passe. Le portefeuille signe une assertion avec la clé privée du propriétaire. Il fixe `iss` à `root`, `purpose` à `sudo`, `sub` à la valeur de `system/zone_owner_user_id`, `zone` au DID de la Zone locale et `appid` à la cible voulue. L’assertion reste valable 5 minutes au maximum et chaque `jti` ne peut servir qu’une fois. verify-hub vérifie la signature avec la clé publique du propriétaire dans ZoneDocument, contrôle ces champs et émet la même session sudo avec la méthode de connexion `assertion`. Il rejette les autres comptes, les autres Zones et les signatures d’appareils. `login_by_jwt` refuse aussi ces assertions. En cas d’oubli, le portefeuille utilise cette méthode pour remplacer le mot de passe du compte par celui du portefeuille.
+
+Le panneau de configuration exige sudo pour installer, mettre à niveau, restaurer une version précédente ou désinstaller une application. Ces opérations exigent aussi les droits d’administration de la Zone. Il faut sudo pour changer son mot de passe ou, pour un administrateur, réinitialiser celui d’un autre utilisateur. Seul le propriétaire peut modifier le mot de passe de son compte propriétaire. Il faut aussi sudo pour modifier le domaine de la Zone, accéder aux fichiers de l’hôte sous « cet ordinateur » ou monter des répertoires locaux dans Fichiers (deux opérations réservées au propriétaire), et écrire dans `system/buckyos_dev_config`.
 
 ### Sessions restreintes
 
@@ -119,8 +121,9 @@ Les sessions des comptes Limited et d’External portent `restricted: true` et u
 | `homestation` | La lecture et les commentaires dans HomeStation |
 | `aicc` | Les appels d’IA, le quota de l’utilisateur |
 | `msg_inbox` | Uniquement pour la livraison de messages entre Zones |
+| `aiworkspace_list` | Uniquement pour lister les espaces de travail IA que le DID a rejoints dans d’autres Zones |
 
-Les sessions Limited portent les cinq premiers ; External ne porte que `msg_group`, `aiworkspace` et `homestation`. system-config a son propre filtre pour les sessions restreintes : elles ne peuvent que lire les `settings` de l’utilisateur et lire et écrire son `profile` ; External ne peut rien lire. Quand une session restreinte est réémise pour une application, ses limites sont héritées.
+Les sessions Limited portent les cinq premiers scopes. Une connexion External ordinaire accorde `msg_group`, `aiworkspace` et `homestation`. Les sessions émises sur assertion inter-Zones sont limitées au service cible. Dans system-config, les comptes restreints peuvent seulement lire leurs propres `settings` et lire et modifier leur propre `profile`. Les sessions External ne peuvent rien lire. Une session émise pour une application hérite des limites de la session restreinte d’origine.
 
 ### Le rôle de la passerelle dans la connexion
 
@@ -143,7 +146,7 @@ La disponibilité d’une application (« Qui peut l’utiliser ? » dans les
 Il existe deux chemins entre deux Zones, et tous deux respectent la règle « les jetons ne traversent pas les Zones » : un jeton de l’autre Zone n’est valable que dans cette Zone.
 
 - La connexion fédérée par DID dans le navigateur (voir le tableau ci-dessus). Une fois que l’utilisateur a donné son accord, la Zone d’origine enregistre ce consentement (`users/<id>/federation_app_consents`) ; les seules informations de profil transmises à l’autre partie sont le DID, le nom affiché et l’avatar.
-- Les assertions inter-Zones entre services. Un service de la Zone source signe avec la clé privée de l’appareil local une assertion : « l’appareil D, agissant pour le principal P, veut accéder au service S de la Zone cible », valable 60 secondes au plus. Le verify-hub de la Zone cible (`login_by_cross_zone_assertion`) vérifie d’abord que l’appareil peut agir pour ce principal (le principal l’a signée lui-même, le document du principal liste cet appareil, ou l’appareil appartient à la Zone d’origine du principal), puis émet une session de sa propre Zone. Seuls trois services cibles figurent sur la liste blanche : pour `msg-center` et `homestation`, il émet une session External ; pour `aicc`, il n’émet une session de compte qu’à un DID de l’autre Zone déjà lié à un compte de cette Zone, et cette session n’est ouverte qu’à `aicc`. Pour les requêtes arrivées par un tunnel rtcp, l’appareil pair du tunnel et l’appareil de l’assertion doivent en outre appartenir à la même Zone.
+- Les assertions inter-Zones entre services. Un service de la Zone source signe avec la clé privée de l’appareil local une assertion : « l’appareil D, agissant pour le principal P, veut accéder au service S de la Zone cible », valable 60 secondes au plus. Le verify-hub de la Zone cible (`login_by_cross_zone_assertion`) vérifie d’abord que l’appareil peut agir pour ce principal (le principal l’a signée lui-même, le document du principal liste cet appareil, ou l’appareil appartient à la Zone d’origine du principal), puis émet une session de sa propre Zone. La liste blanche comprend `msg-center`, `homestation`, `aiworkspace` et `aicc`. Les trois premiers utilisent des sessions External. Pour `aiworkspace`, le seul scope est `aiworkspace_list`. La page d’accueil des espaces de travail trouve les autres Zones grâce aux consentements de connexion par DID enregistrés par l’utilisateur. Chaque Zone vérifie que l’utilisateur est toujours membre. Il faut toujours se connecter à cette Zone pour ouvrir un espace de travail. Pour `aicc`, la Zone cible n’émet une session de compte qu’à un DID de l’autre Zone déjà lié à un compte local, avec le seul scope `aicc`. Pour les requêtes passant par un tunnel rtcp, l’appareil pair du tunnel et celui de l’assertion doivent aussi appartenir à la même Zone.
 
 ## Autorisation : RBAC
 
@@ -255,7 +258,7 @@ Deux composants du noyau échappent à ces contrôles : le point d’entrée HT
 | --- | --- | --- | --- | --- | --- |
 | Enregistrement de compte | Oui | Oui | Oui | Non | Non |
 | Rôle RBAC | `admin` | `users` | `limited` | Aucun | Aucun |
-| Session | Ordinaire | Ordinaire | Restreinte, cinq scopes | Restreinte, trois scopes | Aucune |
+| Session | Ordinaire | Ordinaire | Restreinte, cinq scopes | Restreinte selon la méthode de connexion et la cible | Aucune |
 | sudo | `su_admin`, toutes les ressources | `su_users`, pas d’autorisations supplémentaires | Non | Non | Non |
 | Gérer les utilisateurs, installer des applications | Oui | Non | Non | Non | Non |
 | Applications utilisables | Celles qu’il a installées, plus celles que d’autres lui ouvrent | Celles que leur installateur lui ouvre | Celles que leur installateur lui ouvre | Celles auxquelles il est invité | Celles qui autorisent l’accès anonyme |
@@ -330,7 +333,7 @@ Par défaut, les données des utilisateurs restent dans la Zone. Les voies suiva
 - Les liens de partage : partager un fichier ou un dossier dans Fichiers donne un lien de la forme `share.<zone>/s/<token>`. Ce qui est partagé est un instantané pris à la création ; les modifications ultérieures du fichier d’origine n’affectent pas le lien. Un lien peut avoir un mot de passe, une date d’expiration et une option autorisant ou non le téléchargement, et peut être arrêté à tout moment ; les mots de passe erronés sont limités en fréquence ; les enregistrements d’accès sont conservés 90 jours. Le serveur ne stocke que les empreintes du jeton et du mot de passe.
 - Les objets publics : les services système peuvent enregistrer des objets comme publics, que n’importe qui peut alors lire par identifiant d’objet via `/ndn/` ; des objets précis peuvent aussi être lus avec un jeton de capacité `bkt_` (voir [Protocole CYFS : le nouveau Content Network](cyfs-protocol.md)).
 - Le contenu publié dans HomeStation : livré aux autres Zones selon son public (public, abonnés, amis, groupes de contacts, DID désignés) (voir [Couche protocolaire : (Agent) Content Network](protocol-content-network.md)).
-- Les invitations : les espaces de travail IA et les groupes peuvent envoyer des invitations ciblées (à un DID précis) ou ouvertes, avec éventuellement une durée de validité et un nombre maximal de personnes ; les espaces de travail peuvent aussi autoriser des visiteurs anonymes. La session d’un invité n’est valable que pour cette ressource.
+- Les invitations : les espaces de travail IA et les groupes peuvent envoyer des invitations ciblées (à un DID précis) ou ouvertes, avec éventuellement une durée de validité et un nombre maximal de personnes ; les espaces de travail peuvent aussi autoriser des visiteurs anonymes. La session d’un invité n’est valable que pour cette ressource. Un DID d’une autre Zone figurant directement dans un groupe de l’espace de travail n’a pas besoin d’invitation préalable. Quand le membre se connecte avec ce DID sur la page de l’espace, celui-ci émet une invitation ciblée au nom du propriétaire et l’accepte. La session ne vaut que pour cet espace et prend fin lorsque le membre quitte le groupe.
 - Les applications qui autorisent l’accès anonyme : une fois que l’installateur a autorisé `guest`, n’importe qui peut ouvrir l’application.
 - La communication entre Zones : les messages envoyés à d’autres Zones, la synchronisation des groupes, et le DID, le nom affiché et l’avatar transmis lors d’une connexion inter-Zones.
 - Les appels d’IA : avec des modèles dans le cloud, les invites et les pièces jointes sont envoyées au fournisseur configuré (la partie qui fournit les appels de modèles) ; avec uniquement des modèles locaux, rien ne sort de la Zone. Les enregistrements d’utilisation d’AICC (le point d’entrée unifié de la Zone pour les appels d’IA) ne conservent que qui, par quelle application, a appelé quel modèle et avec combien de tokens, pas le contenu.
@@ -361,7 +364,7 @@ Par défaut, les données des utilisateurs restent dans la Zone. Les voies suiva
 - `src/kernel/scheduler/src/executor_auth.rs` : règles d’autorisation des exécuteurs de commandes des nœuds
 - `src/kernel/node_daemon/src/app_loader.rs` : montages des conteneurs des applications et des Agents
 - `src/rootfs/etc/boot_gateway.yaml` : `check_oauth` de la passerelle, en-têtes protégés, `public.<zone>`, routage des services
-- `src/frame/control_panel/src/user_mgr.rs` : création et suppression d’utilisateurs, changement de type
+- `src/frame/control_panel/src/user_mgr.rs` : création et suppression d’utilisateurs, changement de type et vérification des droits de modification des mots de passe (`password_change_allowed`). Seul le propriétaire peut modifier le mot de passe de son compte propriétaire.
 - `src/frame/control_panel/src/app_servcie_mgr.rs`, `src/frame/control_panel/src/app_installer.rs` : modification et réinitialisation des politiques de disponibilité des applications
 - `src/frame/control_panel/src/app_install_frontdoor.rs` : l’installation d’applications exige un administrateur
 - `src/frame/control_panel/src/sso_entry.rs`, `sso_settings.rs`, `oauth.rs`, `federation.rs`, `exclusive_invite.rs`, `app_login.rs`, `resource_share.rs` : inscription libre, paramètres SSO, OAuth externe, fédération par DID, invitations exclusives, connexion par l’application, partage de ressources

@@ -424,6 +424,28 @@ fn member_invitations_follow_explicit_membership() {
 }
 
 #[test]
+fn workspace_list_tracks_accepted_and_revoked_did_invitations() {
+    let env = env();
+    let id = new_ws(&env, "shared workspace");
+    let handle = env.svc.workspace(&id).unwrap();
+    let did = "did:web:invited.example";
+    let visible = || env.svc.list_workspaces(&Caller::external(did)).unwrap()["workspaces"].clone();
+    let mut ws = handle.lock().unwrap();
+    group(&mut ws, "readers", &[], &["read"]);
+    let (entry_id, secret, _) = ws.share_request(&alice(), "share", &json!({}), "readers", ENTRY_DID_LOGIN, None, None).unwrap();
+    let local = split_entry_id(&entry_id).unwrap().1;
+    let entry = ws.check_share_callback(local, &secret, true).unwrap();
+    ws.share_grant(local, &entry, did, false).unwrap();
+    drop(ws);
+    assert_eq!(visible(), json!([]));
+    handle.lock().unwrap().share_grant(local, &entry, did, true).unwrap();
+    assert_eq!(visible()[0]["workspace_id"], id);
+    assert_eq!(env.svc.list_workspaces(&Caller::external("did:web:other.example")).unwrap()["workspaces"], json!([]));
+    handle.lock().unwrap().close_entry(&alice(), local, true).unwrap();
+    assert_eq!(visible(), json!([]));
+}
+
+#[test]
 fn registered_grants_reserve_capacity_and_keep_independent_sources() {
     let env = env();
     let id = new_ws(&env, "shared workspace");

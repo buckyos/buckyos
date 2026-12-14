@@ -41,6 +41,7 @@ class StandaloneFrame {
   private client: AppFrameClient | null = null
   private handlers: FrameHandlers | null = null
   private listeners = new Set<() => void>()
+  private focusListeners = new Set<() => void>()
   private title: { title: string; dirty: boolean } | null = null
   private appearance: FrameAppearance | null = null
   /** The page's answer while it asks its user, and whether the client was told to wait for it. */
@@ -61,6 +62,11 @@ class StandaloneFrame {
 
   getPage = (): StandalonePageValue => this.page
 
+  onFocus(listener: () => void) {
+    this.focusListeners.add(listener)
+    return () => { this.focusListeners.delete(listener) }
+  }
+
   getAppearance = (): FrameAppearance | null => (this.handlers?.ownAppearance ? null : this.appearance)
 
   /** How much of the page the client's header and bars cover (also on the document as `--buckyos-inset-*`). */
@@ -79,6 +85,7 @@ class StandaloneFrame {
         onInit: (init) => this.initialized(init),
         onBeforeClose: (reason) => this.beforeClose(reason),
         onBack: () => this.handlers?.back() ?? false,
+        onFocus: (focused) => { if (focused) this.focusListeners.forEach((listener) => listener()) },
         onTheme: (theme) => this.setAppearance(theme.mode, this.appearance?.locale),
         onLocale: (locale) => this.setAppearance(this.appearance?.theme ?? 'light', matchSupportedLocale(locale) ?? undefined),
         onHeaderEvent: (event) => this.handlers?.headerEvent?.(event),

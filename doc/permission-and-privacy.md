@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/permission-and-privacy.md blob: 91efb71fa9216d28466c1f88913f8272ccde2345 -->
+<!-- source: doc/zh_CN/permission-and-privacy.md blob: 797daf235fbf2cfa05ed3144c825ccb2c147a056 -->
 # Permissions and privacy
 
 This article explains how BuckyOS answers two questions: who sent a request and whether it is allowed; and where user data is stored, who can read it, and what leaves the Zone. It is written for engineers who write apps or system services on BuckyOS, or who need to assess the security of a Zone. After reading it you will know: what kinds of identity exist in a Zone, how verify-hub issues and refreshes session tokens, where RBAC policy comes from, how it takes effect and with how much delay, how the permissions of the owner, regular users, Agents, apps and devices differ, and where the boundaries of user data lie inside and outside the Zone. This article is the reference for identity, login and RBAC in BuckyOS; other articles cover only the parts that concern them.
@@ -49,7 +49,7 @@ The RBAC policy itself is data in system-config (the Zone's KV source of truth),
 
 For how DIDs and DID Documents are resolved and verified, see [Protocol layer: the Free Internet](protocol-open-internet.md).
 
-`root` is not an account that can log in. `users/root/settings` only marks the owner of the Zone, and verify-hub refuses to issue any session for `root`. Operations that need the highest privilege, such as rewriting the Zone's boot configuration, are signed directly with the owner private key. For everyday use the owner uses the first administrator account created at activation; its `user_id` is recorded in `system/zone_owner_user_id`.
+`root` is not an account that can log in. `users/root/settings` only marks the owner of the Zone, and verify-hub refuses to issue any session for `root`. Operations that need the highest privilege, such as rewriting the Zone's boot configuration, are signed directly with the owner private key. For everyday use the owner uses the first administrator account created at activation; its `user_id` is recorded in `system/zone_owner_user_id`. If the owner forgets the password, they can sign a one-time sudo assertion with the owner private key and send it to verify-hub’s `sudo_by_jwt`. The resulting sudo session lets them reset the password without the old one (see the sudo section below).
 
 ### What is in a session token
 
@@ -82,7 +82,7 @@ One login yields a pair of tokens: a session token for 15 minutes and a refresh 
 - Session families established through DID federated login or a cross-Zone assertion last at most 30 days, after which the user must log in again.
 - After an account is suspended, an invitation is revoked or the user logs out, session tokens already issued remain usable until they expire, for at most about 15 minutes.
 
-verify-hub is a single-instance service; `sessions.db` exists only on the node where it runs and is not synchronized between OODs.
+verify-hub is a single-instance service; `sessions.db` exists only on the node where it runs and is not synchronized between OODs. In WAL mode, commits do not wait for a separate disk flush, so refreshes do not queue up when the disk is busy. A power loss may discard the last few refreshes. Clients holding those new refresh tokens must sign in again when their next refresh is rejected. System services do so automatically with the device private key.
 
 ### Login methods
 
@@ -105,7 +105,9 @@ When a user opens an app in the Desktop (web UI), Control Panel uses the user's 
 
 Sensitive operations need a sudo session. The user enters the password again, and verify-hub issues a session token with `sudo: true`, valid for 3 minutes by default and at most 30 minutes, with no refresh token; `aud` can be used to restrict what it is for. In the RBAC check, only when the user's own permissions are not enough is a second check done with the principal `su_<user_id>`. Limited accounts cannot sudo.
 
-Current examples that need sudo: installing, upgrading, rolling back and uninstalling apps in Control Panel (the user must also be a Zone administrator); changing the password; changing the Zone domain; accessing the host's files under "this computer" or mounting local directories in Files (open only to the Zone owner); and writing `system/buckyos_dev_config`.
+The owner account can also use `sudo_by_jwt` without a password. The wallet signs an assertion with the owner private key. It sets `iss` to `root`, `purpose` to `sudo`, `sub` to the value of `system/zone_owner_user_id`, `zone` to the local Zone DID and `appid` to the intended target. The assertion is valid for at most 5 minutes and each `jti` can be used once. verify-hub checks the signature with the owner public key in ZoneDocument, verifies these fields and issues the same sudo session with sign-in method `assertion`. It rejects other accounts, other Zones and device signatures. `login_by_jwt` also rejects these assertions. If the owner forgets the password, the wallet uses this method to reset it to the wallet password.
+
+Control Panel requires sudo to install, upgrade, roll back or uninstall apps. These operations also require Zone administrator privileges. Changing your password and resetting another user’s password as an administrator both require sudo. Only the owner can change the owner account password. Sudo is also required to change the Zone domain, access host files under “This computer” or mount local directories in Files (both owner-only), and write to `system/buckyos_dev_config`.
 
 ### Restricted sessions
 
@@ -119,8 +121,9 @@ Sessions of Limited accounts and of External carry `restricted: true` and a set 
 | `homestation` | Reading and commenting in HomeStation |
 | `aicc` | AI calls, the user's own quota |
 | `msg_inbox` | Only for cross-Zone message delivery |
+| `aiworkspace_list` | Only for listing AI workspaces the DID has joined across Zones |
 
-Limited sessions carry the first five; External carries only `msg_group`, `aiworkspace` and `homestation`. system-config has its own gate for restricted sessions: they may only read the user's own `settings` and read and write the user's own `profile`; External can read nothing. When a restricted session is reissued for an app, its limits are inherited.
+Limited sessions carry the first five scopes. A regular External sign-in grants `msg_group`, `aiworkspace` and `homestation`. Sessions issued from cross-Zone assertions are scoped to the target service. In system-config, restricted accounts can only read their own `settings` and read and write their own `profile`. External sessions cannot read anything. An app session inherits the limits of the restricted session it was issued from.
 
 ### The gateway's role in login
 
@@ -143,7 +146,7 @@ App availability ("Who can use it" in an app's settings in the Desktop) answers 
 There are two paths between two Zones, and both follow "tokens do not cross Zones": a token from the other Zone is valid only in that Zone.
 
 - DID federated login in the browser (see the table above). After the user consents, the home Zone records the consent (`users/<id>/federation_app_consents`); the only profile data given to the other side is the DID, the display name and the avatar.
-- Cross-Zone assertions between services. A service in the source Zone uses the local device private key to sign an assertion: "device D, acting for principal P, wants to access service S in the target Zone", valid for at most 60 seconds. The target Zone's verify-hub (`login_by_cross_zone_assertion`) first checks that the device may act for this principal (the principal signed it itself, the principal's document lists this device, or the device belongs to the principal's home Zone), then issues a session of its own Zone. Only three target services are on the allowlist: for `msg-center` and `homestation` it issues an External session; for `aicc` it issues an account session only to a DID in the other Zone that is already bound to an account of this Zone, and that session is open only to `aicc`. For requests that come through an rtcp tunnel, the peer device of the tunnel and the device in the assertion must also belong to the same Zone.
+- Cross-Zone assertions between services. A service in the source Zone uses the local device private key to sign an assertion: "device D, acting for principal P, wants to access service S in the target Zone", valid for at most 60 seconds. The target Zone's verify-hub (`login_by_cross_zone_assertion`) first checks that the device may act for this principal (the principal signed it itself, the principal's document lists this device, or the device belongs to the principal's home Zone), then issues a session of its own Zone. The allowlist includes `msg-center`, `homestation`, `aiworkspace` and `aicc`. The first three use External sessions. For `aiworkspace` the only scope is `aiworkspace_list`. The workspace home page finds other Zones through the user’s saved DID sign-in consents. Each Zone checks current membership. Opening a workspace still requires signing in to that Zone. For `aicc`, the target Zone issues an account session only to a DID in the other Zone already bound to a local account, with only the `aicc` scope. For requests through an rtcp tunnel, the tunnel peer and the device in the assertion must also belong to the same Zone.
 
 ## Authorization: RBAC
 
@@ -255,7 +258,7 @@ Two kernel components bypass these checks: the HTTP entry point `/kapi/kevent/*`
 | --- | --- | --- | --- | --- | --- |
 | Account record | Yes | Yes | Yes | No | No |
 | RBAC role | `admin` | `users` | `limited` | None | None |
-| Session | Regular | Regular | Restricted, five scopes | Restricted, three scopes | None |
+| Session | Regular | Regular | Restricted, five scopes | Restricted by sign-in method and target | None |
 | sudo | `su_admin`, all resources | `su_users`, no extra permissions | No | No | No |
 | Manage users, install apps | Yes | No | No | No | No |
 | Which apps they can use | Their own installs, plus apps others allow them | Apps whose installer allows them | Apps whose installer allows them | Apps they are invited to | Apps that allow anonymous access |
@@ -330,7 +333,7 @@ User data stays inside the Zone by default. The following ways let data leave th
 - Share links: sharing a file or folder in Files gives a link of the form `share.<zone>/s/<token>`. What is shared is a snapshot taken at creation; later changes to the original file do not affect the link. A link can have a password, an expiry and a setting for whether downloads are allowed, and can be stopped at any time; wrong passwords are rate-limited; access records are kept for 90 days. The server stores only digests of the token and the password.
 - Public objects: system services can register objects as public, and anyone can read them by object ID through `/ndn/`; specific objects can also be read with a `bkt_` capability token (see [CYFS protocol: the new Content Network](cyfs-protocol.md)).
 - Content published in HomeStation: delivered to other Zones according to its audience (public, followers, friends, contact groups, specific DIDs) (see [Protocol layer: (Agent) Content Network](protocol-content-network.md)).
-- Invitations: AI workspaces and groups can send directed invitations (to one specific DID) or open invitations, with an optional expiry and a limit on the number of people; workspaces can also allow anonymous visitors. An invitee's session is valid only for that resource.
+- Invitations: AI workspaces and groups can send directed invitations (to one specific DID) or open invitations, with an optional expiry and a limit on the number of people; workspaces can also allow anonymous visitors. An invitee's session is valid only for that resource. A DID from another Zone listed directly in a workspace group needs no invitation in advance. When the member signs in with that DID on the workspace page, the workspace issues a directed invitation on the owner’s behalf and accepts it. The session only covers that workspace and expires when the member leaves the group.
 - Apps that allow anonymous access: once the installer allows `guest`, anyone can open the app.
 - Cross-Zone communication: messages sent to other Zones, group synchronization, and the DID, display name and avatar handed over at cross-Zone login.
 - AI calls: when cloud models are used, prompts and attachments are sent to the configured provider (the party that serves model calls); with only local models, nothing leaves the Zone. The usage records of AICC (the Zone's unified entry point for AI calls) only keep who, through which app, called which model and how many tokens, not the content.
@@ -361,7 +364,7 @@ User data stays inside the Zone by default. The following ways let data leave th
 - `src/kernel/scheduler/src/executor_auth.rs`: authorization rules for node command executors
 - `src/kernel/node_daemon/src/app_loader.rs`: container mounts for apps and Agents
 - `src/rootfs/etc/boot_gateway.yaml`: the gateway's `check_oauth`, protected headers, `public.<zone>`, service routes
-- `src/frame/control_panel/src/user_mgr.rs`: creating users, deleting users, changing types
+- `src/frame/control_panel/src/user_mgr.rs`: creating users, deleting users, changing types, and checking who can change passwords (`password_change_allowed`). Only the owner can change the owner account password.
 - `src/frame/control_panel/src/app_servcie_mgr.rs`, `src/frame/control_panel/src/app_installer.rs`: changing and resetting app availability policies
 - `src/frame/control_panel/src/app_install_frontdoor.rs`: installing apps requires an administrator
 - `src/frame/control_panel/src/sso_entry.rs`, `sso_settings.rs`, `oauth.rs`, `federation.rs`, `exclusive_invite.rs`, `app_login.rs`, `resource_share.rs`: self-registration, SSO settings, external OAuth, DID federation, exclusive invites, app-mediated login, resource sharing

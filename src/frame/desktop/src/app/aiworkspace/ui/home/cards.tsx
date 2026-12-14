@@ -6,7 +6,8 @@
  * from the workspace id, so cards tell apart. */
 
 import type { CSSProperties } from 'react'
-import { LayoutDashboard, MoreHorizontal, Plus, WifiOff } from 'lucide-react'
+import { ExternalLink, LayoutDashboard, MoreHorizontal, Plus, WifiOff } from 'lucide-react'
+import { ObjectAvatar } from '../../../../presentation/ObjectIcon'
 import type { Transport } from '../../api/transport'
 import type { WorkspaceListItem } from '../../api/types'
 import type { PreparedHint } from '../../offline/holder'
@@ -31,12 +32,44 @@ function Cover({ id, offline = false }: { id: string; offline?: boolean }) {
   return <span className="aiws-home-cover" aria-hidden="true" style={{ '--aiws-home-hue': hueOf(id) } as CSSProperties}><Icon size={22} /></span>
 }
 
-export function WorkspaceCard({ workspace, transport, me, openedAt, prepared, opening, busy, restricted, offlineReason, onOpen, actions }: {
+function PhoneCaption({ workspace, owner, prepared }: { workspace: WorkspaceListItem; owner: string | null; prepared: boolean }) {
+  const { t, intl, dateTime } = useAiwsText()
+  const modified = workspace.updated_at && new Date(workspace.updated_at)
+  const now = new Date()
+  const at = modified && (modified.toDateString() === now.toDateString()
+    ? modified.toLocaleTimeString(intl, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    : modified.toLocaleDateString(intl, { month: 'numeric', day: 'numeric', year: modified.getFullYear() === now.getFullYear() ? undefined : '2-digit' }))
+  const when = modified ? t('aiworkspace.home.modified', { at: dateTime(modified) }) : undefined
+  const tags = [
+    ...(workspace.tags ?? []),
+    ...((workspace.live_sessions ?? 0) > 0 ? [t('aiworkspace.home.liveChip')] : []),
+    ...(prepared ? [t('aiworkspace.core.list.preparedChip')] : []),
+    ...(workspace.public ? [t('aiworkspace.home.publicChip')] : []),
+  ].join(' · ')
+  return (
+    <>
+      {workspace.zone_host && <span className="aiws-home-source" dir="ltr"><ExternalLink size={13} aria-hidden="true" /><span data-testid="aiws-home-zone">{workspace.zone_host}</span></span>}
+      <span className="aiws-home-caption">
+        {owner && <ObjectAvatar title={owner} icons={[workspace.owner_avatar]} size={32} className="aiws-home-owner-avatar" testId="aiws-home-owner" />}
+        <span className="aiws-home-caption-copy">
+          <span className="aiws-home-card-title aiws-user-text" title={workspace.title}>{workspace.title}</span>
+          <span className="aiws-home-caption-meta">
+            {tags && <span className="aiws-home-tags" title={tags}>{tags}</span>}
+            {at && <time dateTime={workspace.updated_at ?? undefined} aria-label={when} title={when} data-testid="aiws-home-modified">{at}</time>}
+          </span>
+        </span>
+      </span>
+    </>
+  )
+}
+
+export function WorkspaceCard({ workspace, transport, me, phone, openedAt, prepared, opening, busy, restricted, offlineReason, onOpen, actions }: {
   workspace: WorkspaceListItem
   /** The home's transport: the cover's bytes come through it. */
   transport: Transport
   /** Who I am (the owner is named when it is someone else). */
   me: string | null
+  phone: boolean
   /** When I last opened it ("Recent" shows it instead of the modification). */
   openedAt?: string
   prepared: boolean
@@ -53,6 +86,7 @@ export function WorkspaceCard({ workspace, transport, me, openedAt, prepared, op
   const can = (capability: string) => workspace.capabilities.includes(capability as never)
   const role = roleOf(workspace, me)
   const owner = !isMine(workspace, me) && workspace.owner_principal ? workspace.owner_principal : null
+  const zone = workspace.zone_host
   const live = (workspace.live_sessions ?? 0) > 0
   const published = workspace.public === true
   const menu = (): MenuItem[] => [
@@ -65,15 +99,16 @@ export function WorkspaceCard({ workspace, transport, me, openedAt, prepared, op
     ...(can('manage') ? [{ id: 'sep', separator: true }, { id: 'delete', label: t('aiworkspace.core.list.delete'), danger: true, disabled: busy, run: actions.remove, testId: 'aiws-delete' }] : []),
   ]
   return (
-    <div className="aiws-home-card" data-testid="aiws-workspace-card" data-workspace-id={workspace.workspace_id} data-role={role} data-opening={opening || undefined}>
+    <div className="aiws-home-card aiws-home-workspace" data-testid="aiws-workspace-card" data-workspace-id={workspace.workspace_id} data-role={role} data-opening={opening || undefined}>
       <button type="button" className="aiws-home-card-main" data-testid="aiws-open" disabled={opening} onClick={onOpen}>
-        <CoverPicture transport={transport} cover={workspace.cover} className="aiws-home-cover" style={{ '--aiws-home-hue': hueOf(workspace.workspace_id) } as CSSProperties}>
+        <CoverPicture transport={transport} cover={zone ? null : workspace.cover} preview={workspace.cover_preview} className="aiws-home-cover" style={{ '--aiws-home-hue': hueOf((zone ?? '') + workspace.workspace_id) } as CSSProperties}>
           <LayoutDashboard size={22} />
         </CoverPicture>
-        <span className="aiws-home-card-body">
+        {phone ? <PhoneCaption workspace={workspace} owner={owner} prepared={prepared} /> : <span className="aiws-home-card-body">
           <span className="aiws-home-card-title aiws-user-text">{workspace.title}</span>
           <span className="aiws-home-card-info">
-            {owner && <span className="aiws-user-text" data-testid="aiws-home-owner">{t('aiworkspace.home.owner', { name: owner })}</span>}
+            {zone ? <span dir="ltr" data-testid="aiws-home-zone">{zone}</span>
+              : owner && <span className="aiws-user-text" data-testid="aiws-home-owner">{t('aiworkspace.home.owner', { name: owner })}</span>}
             {openedAt ? <span data-testid="aiws-home-opened">{t('aiworkspace.home.lastOpened', { at: dateTime(openedAt) })}</span>
               : workspace.updated_at && <span data-testid="aiws-home-modified">{t('aiworkspace.home.modified', { at: dateTime(workspace.updated_at) })}</span>}
             <span data-testid="aiws-home-role">{t(ROLE_KEY[role])}</span>
@@ -87,11 +122,11 @@ export function WorkspaceCard({ workspace, transport, me, openedAt, prepared, op
               {live && <span className="aiws-chip aiws-chip-ok" data-testid="aiws-home-live-chip" title={t('aiworkspace.home.liveChipTitle', { count: workspace.live_sessions ?? 0 })}>{t('aiworkspace.home.liveChip')}</span>}
             </span>
           )}
-        </span>
+        </span>}
       </button>
-      <MenuButton items={menu} floating align="end" className="aiws-home-card-more" label={t('aiworkspace.home.more')} testId="aiws-home-card-more" menuTestId="aiws-home-card-menu">
+      {!zone && <MenuButton items={menu} floating align="end" className="aiws-home-card-more" label={t('aiworkspace.home.more')} testId="aiws-home-card-more" menuTestId="aiws-home-card-menu">
         <MoreHorizontal size={18} />
-      </MenuButton>
+      </MenuButton>}
     </div>
   )
 }

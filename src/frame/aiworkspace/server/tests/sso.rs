@@ -169,6 +169,15 @@ async fn restricted_classes_entries_and_denials() {
     let listed = |v: Value| v["workspaces"].as_array().unwrap().iter().map(|w| w["workspace_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(listed(srv.rpc("tok-lim", "ws.list", json!({})).await), vec![id.clone()]);
     assert_eq!(listed(srv.rpc("tok-ext", "ws.list", json!({})).await), Vec::<String>::new());
+    let cards = srv.rpc("tok-lim", "ws.list", json!({"avatars":true})).await;
+    assert_eq!(cards["avatars"], json!({}));
+    assert_eq!(listed(cards), vec![id.clone()]);
+    for token in ["tok-alice", "tok-ext", "tok-app"] {
+        let denied = srv.raw(Some(token), "ws.list", json!({"memberships_only":true})).await;
+        assert_eq!(krpc_denial(&denied).reason, buckyos_api::DenyReason::SessionKindNotAllowed);
+        let joined = srv.rpc(token, "ws.list", json!({"joined_zones":true})).await;
+        assert_eq!(joined, json!({"ok":true, "joined":[], "unavailable_zones":0}));
+    }
 
     // a share entry leads into a group (R8): methods as created, public description without a session
     srv.rpc("tok-alice", "acl.set_group", json!({ "workspace_id": id, "group_id": "visitors" })).await;

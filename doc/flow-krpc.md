@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/flow-krpc.md blob: e5966bacaf99eb619335fff576b7c81a8f9974d9 -->
+<!-- source: doc/zh_CN/flow-krpc.md blob: fe2bbcacd182bd67454e527b92a00d03ade8cd6d -->
 # Kernel flow: kRPC end to end
 
 Almost every call between services in BuckyOS uses kRPC: the Desktop in the browser calls Control Panel, an app in a container calls MessageHub, a system service reads and writes system-config. This article follows one real call from start to finish: how the caller gets a session token, how the request finds a service instance through NodeGateway, what the message looks like, how the server verifies the token and runs the RBAC check, and what comes back on success and on failure. It is written for developers who write system services or who need to find out "why a call failed". After reading it you should be able to read a kRPC message, and know whether to look at the token, the gateway or the server-side authorization when a call fails.
@@ -45,7 +45,7 @@ Kernel services and frame services are also started by node-daemon. Their assert
 
 ### Renewal
 
-The buckyos-api runtime runs a keepalive every 5 seconds: when the session token is about to expire, it exchanges the refresh token for a new pair; when the refresh token has also expired and the process can log in with the device private key, it signs a new assertion and logs in again. In the browser, the SDK calls `/sso_refresh` again when needed.
+The buckyos-api runtime checks the session every 5 seconds. It exchanges the refresh token for a new pair when about a third of the session token’s lifetime remains. For a 15-minute token, the `jti` staggers refreshes across services that start together, leaving 5 to 7.5 minutes. Each request can take up to 10 seconds. After a timeout or connection failure the runtime keeps the current token and retries with backoff. It treats renewal as failed only if it still has no new token with 30 seconds left. If the refresh token has expired and the process can sign in with the device private key, it signs a new assertion and signs in again. If the session token has already expired when a call starts, for example after the machine wakes, the runtime tries to renew it once before sending the call. In the browser, the SDK calls `/sso_refresh` when needed.
 
 ## Step 2: find the service
 
@@ -140,7 +140,7 @@ When calling a service in another Zone, a token from this Zone is not valid ther
 
 - **Where the token comes from**: this node uses the device private key to sign a cross-Zone login assertion (valid for at most 60 seconds) on behalf of a user or Agent DID it hosts, and sends it to `login_by_cross_zone_assertion` on the target Zone's verify-hub, which returns a token pair issued by the target Zone. The client caches them per (Zone, service, principal).
 - **Transport**: it first tries the local gateway's SOCKS entry point `127.0.0.1:3186` and reaches the other side over rtcp; when rtcp cannot connect, it uses HTTPS to `https://<zone host>` instead and retries rtcp every 5 minutes.
-- **Authorization**: the target service can only be one of `msg-center`, `homestation` and `aicc`. For the first two, the subject of the token is an external DID with no local account; it is a restricted session and can only call methods the target service explicitly opens. For `aicc`, the target Zone only issues a session for an account of its own to a DID that is already bound to that account.
+- **Authorization**. The target Zone issues restricted External sessions for `msg-center`, `homestation` and `aiworkspace`. The principal is an external DID and can only call methods the target service explicitly opens. For `aiworkspace`, the session can only list workspaces that DID has joined. For `aicc`, the target Zone issues an account session only to a DID already bound to that account in the Zone.
 
 The implementation is `CrossZoneClient` in `buckyos-api`. For the rules of cross-Zone login, see the "Cross-Zone" section of [Permissions and privacy](permission-and-privacy.md).
 

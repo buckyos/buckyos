@@ -13,9 +13,10 @@ import { transportAssetReader } from '../media/previewGrant'
 import { useAssetStill, useShownBox } from '../media/rendition'
 
 /** The cover area of a card: the picture once loaded, else `children` (the placeholder). */
-export function CoverPicture({ transport, cover, className, style, children }: {
+export function CoverPicture({ transport, cover, preview, className, style, children }: {
   transport: Transport
   cover: HomeCover | null | undefined
+  preview?: string | null
   className: string
   style?: CSSProperties
   children: ReactNode
@@ -39,8 +40,9 @@ export function CoverPicture({ transport, cover, className, style, children }: {
   const reader = cover ? transportAssetReader(transport, cover.workspace_id) : null
   const still = useAssetStill(reader, cover ? { object_id: cover.object_id, media_type: cover.media_type } : null, 'cover', near === key || !lazy ? measured : null)
   const [broken, setBroken] = useState<string | null>(null)
-  const url = still.status === 'ready' && broken !== still.url ? still.url : null
-  const state = !key ? 'none' : url ? 'shown' : still.status === 'error' || still.status === 'ready' ? 'failed' : 'loading'
+  const source = preview ?? (still.status === 'ready' ? still.url : null)
+  const url = broken === source ? null : source
+  const state = url ? 'shown' : !key && !preview ? 'none' : source || still.status === 'error' ? 'failed' : 'loading'
   return (
     <span ref={ref} className={`${className}${state === 'shown' ? ' has-picture' : ''}`} style={style} aria-hidden="true" data-testid="aiws-home-cover" data-cover={state}>
       {url

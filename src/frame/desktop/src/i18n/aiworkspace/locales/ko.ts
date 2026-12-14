@@ -2479,6 +2479,7 @@ const text: Record<string, string> = {
   'aiworkspace.home.tab.all': '모든 워크스페이스',
   'aiworkspace.home.tab.sessions': '모든 공개 강의',
   'aiworkspace.home.loading': '불러오는 중…',
+  'aiworkspace.home.zonesUnavailable': '다른 Zone의 일부 작업 공간을 불러오지 못했습니다.',
   'aiworkspace.home.newCard': '새 워크스페이스',
   'aiworkspace.home.newCardHint': '빈 문서 또는 템플릿으로 시작',
   'aiworkspace.home.more': '더 보기',

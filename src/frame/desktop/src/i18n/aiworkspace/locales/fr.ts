@@ -2550,6 +2550,7 @@ const text: Record<string, string> = {
   'aiworkspace.home.tab.all': 'Tous les espaces de travail',
   'aiworkspace.home.tab.sessions': 'Tous les cours publics',
   'aiworkspace.home.loading': 'Chargement…',
+  'aiworkspace.home.zonesUnavailable': 'Certains espaces de travail d’autres Zones n’ont pas pu être chargés.',
   'aiworkspace.home.newCard': 'Nouvel espace de travail',
   'aiworkspace.home.newCardHint': 'Vide, ou à partir d’un modèle',
   'aiworkspace.home.more': 'Plus d’actions',

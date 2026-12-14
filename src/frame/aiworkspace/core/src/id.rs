@@ -81,7 +81,7 @@ pub fn is_workspace_id(s: &str) -> bool {
         return false;
     }
     let (date, code) = b[WORKSPACE_ID_PREFIX.len()..].split_at(4);
-    let month = (date[2] - b'0') as u32 * 10 + (date[3].wrapping_sub(b'0')) as u32;
+    let month = date[2].wrapping_sub(b'0') as u32 * 10 + date[3].wrapping_sub(b'0') as u32;
     date.iter().all(u8::is_ascii_digit) && (1..=12).contains(&month) && code.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
@@ -133,7 +133,7 @@ mod tests {
         for ok in ["ws_26110000", "ws_2611zzzz", "ws_0001a0b3", "ws_9912a0b3"] {
             assert!(is_workspace_id(ok), "{ok}");
         }
-        for bad in ["ws_2600a0b3", "ws_2613a0b3", "ws_2611A0B3", "ws_2611a0b", "ws_2611a0b3x", "2611a0b3", "ws_pxmyr26jfiyascwlkxwfy5nfn2", "ws_26x1a0b3", ""] {
+        for bad in ["ws_2600a0b3", "ws_2613a0b3", "ws_2611A0B3", "ws_2611a0b", "ws_2611a0b3x", "2611a0b3", "ws_pxmyr26jfiyascwlkxwfy5nfn2", "ws_26x1a0b3", "ws_26/1a0b3", ""] {
             assert!(!is_workspace_id(bad), "{bad}");
         }
     }

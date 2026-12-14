@@ -1,5 +1,5 @@
-/* The home (UI framework PRD §9): a fixed top bar and categories over a scrolling grid of cards; on a phone one
-   column of compact horizontal cards under the system's title row (its title, search, the categories as its second
+/* The home (UI framework PRD §9): a fixed top bar and categories over a scrolling grid of cards; on a phone two
+   columns of cards under the system's title row (its title, search, the categories as its second
    row: mobile-app-frame TODO T4.2) and floating New / Import buttons (§9.4). */
 
 .aiws-root .aiws-list.aiws-home { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
@@ -28,7 +28,6 @@
 /* many cards (§9.3): every card is in the list, the browser lays out and paints only the faces near the screen (on
    the face, not the card: the containment would also hold the ⋯ menu, which is fixed to the window) */
 .aiws-home-grid > .aiws-home-card > .aiws-home-card-main { content-visibility: auto; contain-intrinsic-block-size: auto 170px; }
-.aiws-home.is-phone .aiws-home-grid > .aiws-home-card > .aiws-home-card-main { contain-intrinsic-block-size: auto 48px; }
 .aiws-home-card:hover { border-color: var(--aiws-selected-border); box-shadow: 0 4px 14px color-mix(in srgb, var(--cp-shadow) 12%, transparent); }
 .aiws-home-card.is-new { border-style: dashed; background: transparent; }
 .aiws-home-card[data-opening] { opacity: 0.7; }
@@ -82,24 +81,47 @@
 .aiws-home-sheet-grip { width: 36px; height: 4px; border-radius: 2px; background: var(--cp-border); margin: -4px auto 4px; }
 
 /* floating New / Import (a phone): above the host's bottom bars, or the safe area where there are none */
-.aiws-home-fabs { position: absolute; right: 16px; bottom: calc(16px + var(--aiws-inset-bottom)); z-index: 20; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.aiws-home-fabs { position: absolute; right: 16px; bottom: calc(16px + var(--aiws-inset-bottom)); z-index: 20; display: flex; align-items: center; gap: 12px; }
 .aiws-root .aiws-home .aiws-home-fab { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; box-shadow: var(--cp-panel-shadow); }
 .aiws-root .aiws-home .aiws-home-fab.is-primary { width: 56px; height: 56px; }
 
-/* a phone: one column of compact horizontal cards — a small cover left, title and facts right, ⋯ at the end. The cards
-   run under the immersive title row (they start below it) and end above the floating buttons. */
-.aiws-home.is-phone .aiws-home-scroll { padding: calc(8px + var(--aiws-inset-top)) 12px calc(136px + var(--aiws-inset-bottom)); }
-.aiws-home.is-phone .aiws-home-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.aiws-home.is-phone .aiws-home-card { flex-direction: row; align-items: stretch; }
-.aiws-root .aiws-home.is-phone .aiws-home-card-main { flex-direction: row; align-items: center; gap: 12px; padding: 8px 48px 8px 8px; }
-.aiws-home.is-phone .aiws-home-cover { width: 48px; height: 48px; border-radius: 10px; }
-.aiws-home.is-phone .aiws-home-card-body { flex: 1 1 auto; padding: 0; gap: 2px; }
-.aiws-home.is-phone .aiws-home-card-go { align-self: center; margin: 0; flex: none; }
-.aiws-home.is-phone .aiws-home-card.is-new { flex-direction: column; }
-.aiws-root .aiws-home.is-phone .aiws-home-new-template { margin: -8px 0 4px 68px; }
-/* (centred without a transform: the ⋯ menu is fixed, and a transformed ancestor would contain it) */
-.aiws-home.is-phone .aiws-home-card > .aiws-anchor { top: 0; bottom: 0; right: 2px; align-items: center; }
-.aiws-root .aiws-home.is-phone .aiws-home-card-more { width: 44px; height: 44px; background: none; }
+.aiws-home.is-phone .aiws-home-scroll { padding: calc(12px + var(--aiws-inset-top)) 12px calc(88px + var(--aiws-inset-bottom)); }
+.aiws-home-ownership { display: flex; gap: 4px; flex: none; }
+.aiws-root .aiws-home-ownership > button { min-height: 44px; justify-content: center; flex: 1 1 auto; min-width: 44px; border: 0; background: none; color: var(--cp-muted); border-radius: 10px; overflow-wrap: anywhere; }
+.aiws-root .aiws-home-ownership > button[aria-pressed='true'] { color: var(--cp-text); font-weight: 600; background: var(--aiws-selected-bg); }
+.aiws-home.is-phone .aiws-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.aiws-home.is-phone .aiws-home-card { min-height: clamp(182px, 50vw, 232px); }
+.aiws-home.is-phone .aiws-home-card:active { border-color: var(--cp-accent); }
+.aiws-home.is-phone .aiws-home-cover { height: clamp(72px, 21vw, 112px); }
+.aiws-home.is-phone .aiws-home-cover > svg { width: 28px; height: 28px; }
+.aiws-home.is-phone .aiws-home-card-body { padding: 10px; overflow-wrap: anywhere; }
+.aiws-home.is-phone .aiws-home-card-title { font-size: 16px; }
+.aiws-root .aiws-home.is-phone .aiws-home-workspace .aiws-home-card-main { position: relative; overflow: hidden; justify-content: flex-end; }
+.aiws-home.is-phone .aiws-home-workspace .aiws-home-cover { position: absolute; inset: 0; height: 100%; border-radius: inherit; }
+.aiws-home.is-phone .aiws-home-workspace .aiws-home-cover:not(.has-picture) {
+  background: linear-gradient(140deg, hsl(var(--aiws-home-hue) 40% 68%), hsl(calc(var(--aiws-home-hue) + 20) 38% 39%));
+  color: rgb(255 255 255 / 0.8);
+}
+.aiws-home.is-phone .aiws-home-workspace .aiws-home-cover > svg { width: 36px; height: 36px; margin-bottom: 32px; stroke-width: 1.5; }
+.aiws-home-caption { position: relative; display: flex; align-items: center; gap: 8px; padding: 38px 10px 11px; color: white;
+  background: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.6) 42%, rgb(0 0 0 / 0.78)); }
+.aiws-home-owner-avatar { flex: none; box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.8); }
+.aiws-home-caption-copy { min-width: 0; flex: 1; }
+.aiws-home-caption .aiws-home-card-title, .aiws-home-tags, .aiws-home-source > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-home-caption-meta { margin-top: 3px; display: flex; gap: 6px; align-items: baseline; font-size: 12px; line-height: 16px; min-height: 16px; }
+.aiws-home-caption-meta time { flex: none; font-variant-numeric: tabular-nums; }
+.aiws-home-tags + time { margin-inline-start: auto; }
+.aiws-home-tags { min-width: 0; }
+.aiws-home-source { display: flex; align-items: center; gap: 5px; position: absolute; top: 9px; left: 9px; max-width: calc(100% - 18px);
+  padding: 3px 7px; border-radius: 7px; background: rgb(0 0 0 / 0.55); color: white; font-size: 12px; }
+.aiws-home-source > svg { flex: none; }
+.aiws-home.is-phone .aiws-home-card-info { gap: 2px 8px; }
+.aiws-home.is-phone .aiws-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.aiws-home.is-phone .aiws-home-card.is-new { grid-column: 1 / -1; }
+.aiws-home.is-phone .aiws-home-card.is-new .aiws-home-card-info { display: none; }
+.aiws-root .aiws-home.is-phone .aiws-home-new-template { margin: 0; min-height: 44px; padding: 4px 10px; width: 100%; text-align: start; }
+.aiws-home.is-phone .aiws-home-card > .aiws-anchor { top: 3px; right: 3px; }
+.aiws-root .aiws-home.is-phone .aiws-home-card-more { width: 44px; height: 44px; }
 
 @media (pointer: coarse) {
   .aiws-root .aiws-home .aiws-home-icon { min-width: 44px; height: 44px; }

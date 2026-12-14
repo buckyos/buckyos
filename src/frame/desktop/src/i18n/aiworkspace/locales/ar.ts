@@ -3692,6 +3692,7 @@ const text: Record<string, string> = {
   "aiworkspace.home.tab.all": "جميع مساحات العمل",
   "aiworkspace.home.tab.sessions": "جميع الفئات العامة",
   "aiworkspace.home.loading": "جارٍ التحميل…",
+  "aiworkspace.home.zonesUnavailable": "تعذر تحميل بعض مساحات العمل من مناطق أخرى.",
   "aiworkspace.home.newCard": "مساحة عمل جديدة",
   "aiworkspace.home.newCardHint": "فارغ ، أو ابدأ من قالب",
   "aiworkspace.home.more": "إجراءات أخرى",

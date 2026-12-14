@@ -248,6 +248,17 @@ async fn rendition(nfs: &Nfs, at: Option<&str>, source: Option<Value>, edge: u64
     result
 }
 
+pub(crate) async fn cover_still(nfs: &Nfs, object_id: &str) -> Option<String> {
+    let result = rendition(nfs, None, Some(json!({ "obj_id": object_id })), EDGES[0]).await;
+    let response = rendition_response(nfs, result).await;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    let media = response.headers().get(header::CONTENT_TYPE)?.to_str().ok()?.to_owned();
+    let bytes = axum::body::to_bytes(response.into_body(), 160 * 1024).await.ok()?;
+    Some(format!("data:{media};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 /// The rendition's bytes, or what stands for them.
 async fn rendition_response(nfs: &Nfs, r: WsResult<Rendition>) -> Response {
     match r {

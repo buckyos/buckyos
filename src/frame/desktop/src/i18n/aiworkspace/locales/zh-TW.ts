@@ -2479,6 +2479,7 @@ const text: Record<string, string> = {
   'aiworkspace.home.tab.all': '所有工作區',
   'aiworkspace.home.tab.sessions': '所有公開課',
   'aiworkspace.home.loading': '載入中…',
+  'aiworkspace.home.zonesUnavailable': '部分其他 Zone 的工作區暫時無法載入。',
   'aiworkspace.home.newCard': '新增工作區',
   'aiworkspace.home.newCardHint': '空白，或從範本開始',
   'aiworkspace.home.more': '更多操作',

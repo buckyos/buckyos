@@ -18,7 +18,7 @@ export function roleOf(workspace: WorkspaceListItem, me: string | null): Role {
 }
 
 export function isMine(workspace: WorkspaceListItem, me: string | null): boolean {
-  return Boolean(me) && workspace.owner_principal === me
+  return !workspace.zone_host && (workspace.owner === true || (Boolean(me) && workspace.owner_principal === me))
 }
 
 export const ROLE_KEY: Readonly<Record<Role, string>> = {
@@ -76,14 +76,14 @@ export function filterWorkspaces(list: readonly WorkspaceListItem[], prefs: Home
   const { owner, permission, offline } = prefs.workspaces
   return list.filter((ws) => {
     if (prefs.workspaces.tag && !ws.tags?.includes(prefs.workspaces.tag)) return false
-    if (offline && !facts.prepared.has(ws.workspace_id)) return false
+    if (offline && (ws.zone_host || !facts.prepared.has(ws.workspace_id))) return false
     if (permission !== 'all') {
       const role = roleOf(ws, facts.me)
       const editable = role === 'owner' || role === 'editor'
       if (permission === 'edit' ? !editable : editable) return false
     }
     if (owner !== 'all' && (owner === 'mine') !== isMine(ws, facts.me)) return false
-    return matches(query, [ws.title, ...(ws.tags ?? []), isMine(ws, facts.me) ? null : ws.owner_principal])
+    return matches(query, [ws.title, ws.zone_host, ...(ws.tags ?? []), isMine(ws, facts.me) ? null : ws.owner_principal])
   })
 }
 
@@ -122,7 +122,7 @@ export function recentItems(workspaces: readonly WorkspaceListItem[] | undefined
   }
   const out: RecentItem[] = []
   for (const workspace of workspaces ?? []) {
-    const at = latest(`workspace:${workspace.workspace_id}`, workspace.opened_at)
+    const at = workspace.zone_host ? workspace.opened_at : latest(`workspace:${workspace.workspace_id}`, workspace.opened_at)
     if (at) out.push({ kind: 'workspace', at, workspace })
   }
   for (const session of sessions ?? []) {

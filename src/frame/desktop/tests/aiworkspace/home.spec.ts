@@ -373,7 +373,35 @@ test.describe('the home on a phone', () => {
   const { defaultBrowserType, ...pixel } = devices['Pixel 7']
   test.use(pixel)
 
-  test('§15-30 one column, no horizontal scroll, five cards a screen; title, search and categories in the one title row, filters from its menu and from the bottom; floating New and Import (the Zone first)', async ({ page, api }) => {
+  test('All workspaces updates on return after joining and leaving a group through the account DID', async ({ page, api }) => {
+    const token = 'tok-foot'
+    const mine = await api.rpc(token, 'ws.create', { title: tagOf(31) })
+    await api.rpc(token, 'ws.get_info', { workspace_id: mine.workspace_id, record_open: true })
+    const shared = await api.rpc(BOB, 'ws.create', { title: tagOf(32) })
+    const group = { workspace_id: shared.workspace_id, group_id: 'readers' }
+    await api.rpc(BOB, 'acl.set_group', group)
+    await api.rpc(BOB, 'acl.set', { workspace_id: shared.workspace_id, changes: [{ subject: '@readers', allow: ['read'] }] })
+    await asUser(page, token)
+    await page.goto('/workspace')
+    await expect(page.getByTestId('aiws-list')).toHaveAttribute('data-category', 'all')
+    await expect(card(page, mine.workspace_id)).toBeVisible()
+    await expect(card(page, shared.workspace_id)).toHaveCount(0)
+    await api.rpc(BOB, 'acl.members', { ...group, add: ['did:bns:foot'] })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(card(page, shared.workspace_id).getByTestId('aiws-home-owner').getByRole('img', { name: 'bob' })).toBeVisible()
+    await expect(card(page, mine.workspace_id).getByTestId('aiws-home-owner')).toHaveCount(0)
+    await expect(card(page, shared.workspace_id)).toHaveAttribute('data-role', 'viewer')
+    await page.getByRole('button', { name: '共享给我的' }).tap()
+    await expect(card(page, mine.workspace_id)).toHaveCount(0)
+    await expect(card(page, shared.workspace_id)).toBeVisible()
+    await page.getByRole('button', { name: '全部', exact: true }).tap()
+    await expect(card(page, mine.workspace_id)).toBeVisible()
+    await api.rpc(BOB, 'acl.members', { ...group, remove: ['did:bns:foot'] })
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    await expect(card(page, shared.workspace_id)).toHaveCount(0)
+  })
+
+  test('§15-30 two columns, no horizontal scroll; title, search and categories in the one title row, filters from its menu and from the bottom; floating New and Import (the Zone first)', async ({ page, api }) => {
     test.setTimeout(150_000)
     const tag = tagOf(30)
     const made: string[] = []
@@ -404,11 +432,12 @@ test.describe('the home on a phone', () => {
     await expect(tabs.getByRole('tab', { name: '所有工作区' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('aiws-workspace-card')).toHaveCount(9)
 
-    // one column of cards as wide as the screen allows, nothing scrolls sideways, at least five on one screen
     const boxes = await page.getByTestId('aiws-workspace-card').evaluateAll((cards) => cards.map((c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, bottom: r.bottom } }))
-    expect(new Set(boxes.map((b) => Math.round(b.x))).size).toBe(1)
-    expect(boxes[0].w).toBeGreaterThan(viewport.width - 40)
-    expect(boxes.filter((b) => b.y >= 0 && b.bottom <= viewport.height).length).toBeGreaterThanOrEqual(5)
+    expect(new Set(boxes.map((b) => Math.round(b.x))).size).toBe(2)
+    expect(boxes[0].y).toBe(boxes[1].y)
+    expect(boxes[0].x + boxes[0].w).toBeLessThan(boxes[1].x)
+    expect(boxes[0].bottom - boxes[0].y).toBeGreaterThanOrEqual(160)
+    expect(boxes[2].y).toBeGreaterThan(boxes[0].bottom)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     expect(await list.locator('.aiws-home-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     // the cards start below the title row and scroll under it
@@ -435,10 +464,16 @@ test.describe('the home on a phone', () => {
     expect(fabBox.y + fabBox.height).toBeGreaterThan(viewport.height - 120)
     await fab.tap()
     await expect(page.getByTestId('aiws-new-dialog')).toBeVisible()
+    await expect(tabs).toHaveCount(0)
+    await expect(page.getByTestId('aiws-new-dialog').getByRole('textbox')).toBeFocused()
+    await expect(page.getByTestId('aiws-new-dialog').getByRole('textbox')).toHaveCSS('font-size', '16px')
+    await page.getByTestId('aiws-new-tab-template').tap()
+    await expect(page.getByTestId('aiws-template-sample')).toBeVisible()
     await page.getByTestId('aiws-new-dialog').getByRole('button', { name: '关闭', exact: true }).tap()
+    await expect(tabs).toBeVisible()
     // floating Import: the system file picker opens on the Zone; the package chosen there is imported
     await chooseFromZone(page, async () => {
-      await page.getByTestId('aiws-home-import').tap()
+      await page.getByTestId('aiws-home-import').locator('svg.lucide-import').tap()
       const { dialog } = await openedPicker(page)
       await expect(dialog.getByTestId('select-locations')).toBeVisible()
     }, { name: 'phone.zip', mimeType: 'application/zip', buffer: bytes })

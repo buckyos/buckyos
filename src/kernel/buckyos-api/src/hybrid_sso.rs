@@ -73,6 +73,8 @@ pub enum SessionScope {
     MsgGroup,
     #[serde(rename = "aiworkspace")]
     AiWorkspace,
+    #[serde(rename = "aiworkspace_list")]
+    AiWorkspaceList,
     #[serde(rename = "homestation")]
     HomeStation,
     /// AICC inference, the caller's model list and own quota; what a Limited
@@ -84,10 +86,11 @@ pub enum SessionScope {
 }
 
 impl SessionScope {
-    pub const ALL: [SessionScope; 6] = [
+    pub const ALL: [SessionScope; 7] = [
         SessionScope::AccountSelf,
         SessionScope::MsgGroup,
         SessionScope::AiWorkspace,
+        SessionScope::AiWorkspaceList,
         SessionScope::HomeStation,
         SessionScope::Aicc,
         SessionScope::MsgInbox,
@@ -98,6 +101,7 @@ impl SessionScope {
             Self::AccountSelf => "account_self",
             Self::MsgGroup => "msg_group",
             Self::AiWorkspace => "aiworkspace",
+            Self::AiWorkspaceList => "aiworkspace_list",
             Self::HomeStation => "homestation",
             Self::Aicc => "aicc",
             Self::MsgInbox => "msg_inbox",

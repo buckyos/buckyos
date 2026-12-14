@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/flow-krpc.md blob: e5966bacaf99eb619335fff576b7c81a8f9974d9 -->
+<!-- source: doc/zh_CN/flow-krpc.md blob: fe2bbcacd182bd67454e527b92a00d03ade8cd6d -->
 # Flux du noyau : kRPC de bout en bout
 
 Dans BuckyOS, presque tous les appels entre services passent par kRPC : le Desktop dans le navigateur appelle le panneau de configuration, une application dans un conteneur appelle MessageHub, un service système lit et écrit dans system-config. Cet article suit un appel réel du début à la fin : comment l’appelant obtient un jeton de session, comment la requête trouve une instance du service en passant par NodeGateway, à quoi ressemble le message, comment le serveur vérifie le jeton et effectue le contrôle RBAC, et ce qui est renvoyé en cas de succès ou d’échec. Il s’adresse aux développeurs qui écrivent des services système ou qui doivent comprendre « pourquoi un appel a échoué ». Après lecture, vous devriez savoir lire un message kRPC et savoir par quel maillon commencer en cas d’échec : le jeton, la passerelle ou l’autorisation côté serveur.
@@ -45,7 +45,7 @@ Les services du noyau et les services de cadre sont eux aussi lancés par node-d
 
 ### Renouvellement
 
-Le runtime buckyos-api effectue un maintien en vie toutes les 5 secondes : quand le jeton de session va expirer, il échange le jeton de rafraîchissement contre une nouvelle paire ; quand le jeton de rafraîchissement a lui aussi expiré et que le processus peut se connecter avec la clé privée de l’appareil, il signe une nouvelle assertion et se reconnecte. Côté navigateur, c’est le SDK qui rappelle `/sso_refresh` quand il en a besoin.
+Le runtime buckyos-api vérifie la session toutes les 5 secondes. Il échange le jeton de rafraîchissement contre une nouvelle paire lorsqu’il reste environ un tiers de la durée de validité du jeton de session. Pour un jeton de 15 minutes, le `jti` échelonne les renouvellements des services démarrés ensemble entre 5 et 7,5 minutes avant l’expiration. Chaque requête peut prendre jusqu’à 10 secondes. Après un délai dépassé ou un échec de connexion, le runtime conserve le jeton en cours et espace les tentatives. Il ne considère le renouvellement comme un échec que s’il n’a toujours pas de nouveau jeton 30 secondes avant l’expiration. Si le jeton de rafraîchissement a aussi expiré et que le processus peut se connecter avec la clé privée de l’appareil, il signe une nouvelle assertion et se reconnecte. Si le jeton de session a déjà expiré au moment de l’appel, par exemple à la sortie de veille, le runtime tente de le renouveler une fois avant d’envoyer l’appel. Côté navigateur, le SDK appelle `/sso_refresh` au besoin.
 
 ## Étape 2 : trouver le service
 
@@ -140,7 +140,7 @@ Pour appeler un service d’une autre Zone, le jeton de cette Zone n’y est pas
 
 - **Origine du jeton** : ce nœud signe avec la clé privée de l’appareil une assertion de connexion inter-Zones (valable 60 secondes au plus) pour le compte d’un DID d’utilisateur ou d’Agent qu’il héberge, et l’envoie à `login_by_cross_zone_assertion` sur le verify-hub de la Zone cible, qui renvoie une paire de jetons émise par la Zone cible. Le client les met en cache par (Zone, service, principal).
 - **Transport** : il passe d’abord par l’entrée SOCKS de la passerelle locale, `127.0.0.1:3186`, et atteint l’autre côté via rtcp ; quand rtcp ne peut pas se connecter, il utilise HTTPS vers `https://<zone host>` et réessaie rtcp toutes les 5 minutes.
-- **Autorisation** : le service cible ne peut être que l’un de `msg-center`, `homestation` et `aicc`. Pour les deux premiers, le sujet du jeton est un DID externe sans compte local ; c’est une session restreinte, qui ne peut appeler que les méthodes que le service cible ouvre explicitement. Pour `aicc`, la Zone cible n’émet une session pour l’un de ses comptes qu’à un DID déjà lié à ce compte.
+- **Autorisation**. La Zone cible émet des sessions External restreintes pour `msg-center`, `homestation` et `aiworkspace`. Le principal est un DID externe qui ne peut appeler que les méthodes explicitement ouvertes par le service cible. Pour `aiworkspace`, la session permet uniquement de lister les espaces de travail que ce DID a rejoints. Pour `aicc`, la Zone cible n’émet une session pour l’un de ses comptes qu’à un DID déjà lié à ce compte.
 
 L’implémentation est `CrossZoneClient` dans `buckyos-api`. Les règles de la connexion inter-Zones sont dans la section « Entre Zones » de [Autorisations et confidentialité](permission-and-privacy.md).
 

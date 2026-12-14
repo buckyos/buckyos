@@ -11,6 +11,7 @@ pub mod control;
 pub mod crop;
 pub mod directory;
 pub mod ext;
+mod joined;
 pub mod media;
 pub mod mixer;
 pub mod methods;
@@ -125,6 +126,7 @@ pub struct AppState {
     pub reminders: notices::Reminders,
     /// Uploads under way through the directory control, and the file facts it read (目录控件 TODO §3.2), in memory.
     pub directory: directory::DirState,
+    cross_zone: tokio::sync::OnceCell<buckyos_api::CrossZoneClient>,
 }
 
 impl AppState {
@@ -175,6 +177,7 @@ impl AppState {
         Arc::new(AppState { svc, auth, contacts: Arc::new(contacts::RuntimeContacts), limits, wish: wish::WishRuntime::new(wish), shows: show::Shows::default(), heads, acls, ndm_gateway: std::sync::OnceLock::new(), library,
                             rooms: session::Rooms::default(), media: media::Media::default(), streams: stream::Streams::default(),
                             presence: presence::Presence::default(),
+                            cross_zone: tokio::sync::OnceCell::new(),
                             notifier: Arc::new(notices::RuntimeNotifier), reminders: notices::Reminders::default(), directory: directory::DirState::default() })
     }
 
@@ -441,7 +444,11 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         (false, Some(token)) => match Caller::guest(token) {
             // a link's visitor: a guest token instead of a session (reaches `public` grants and guest entries only)
             Some(guest) => Some(guest),
-            None => match state.auth.authenticate(token).await {
+            None => match if method == "ws.list" && params["memberships_only"] == true {
+                joined::authenticate(&state, token).await
+            } else {
+                state.auth.authenticate(token).await
+            } {
                 Ok(c) => Some(c),
                 Err(AuthError::Invalid(e)) => return rpc_error(seq, &e),
                 Err(AuthError::Denied(d)) => {
@@ -464,7 +471,9 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
             .and_then(Value::as_str)
             .or_else(|| params.get("entry_id").and_then(Value::as_str).and_then(split_entry_id).map(|(ws, _)| ws))
             .or(courseware.as_deref());
-        prepare_caller(&state, c, &method, workspace_id).await;
+        if method != "ws.list" || params["joined_zones"] != true {
+            prepare_caller(&state, c, &method, workspace_id).await;
+        }
         if matches!(method.as_str(), "ws.get_info" | "doc.undo" | "doc.redo") || (matches!(method.as_str(), "doc.commit" | "doc.prepare") &&
             (params.get("staged").is_some() || params["operations"].as_array().is_some_and(|ops| ops.iter().any(|op| op["op"] == "table.put_footprint")))) {
             let _ = state.auth.load_did(c).await;
@@ -503,6 +512,10 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         }
     } else if method == "doc.wait_changes" {
         wait_changes(&state, &params, caller.as_ref().expect("authenticated above")).await
+    } else if method == "ws.list" && params["joined_zones"] == true {
+        joined::list(&state, caller.as_ref().expect("authenticated above")).await
+    } else if method == "ws.list" && (params["avatars"] == true || params["memberships_only"] == true) {
+        joined::home_cards(&state, caller.as_ref().expect("authenticated above"), params["memberships_only"] == true).await
     } else if method == "ws.issue_share" {
         share::issue(&state,&params,caller.as_ref().expect("authenticated above")).await
     } else if method == "share.member_invite" {

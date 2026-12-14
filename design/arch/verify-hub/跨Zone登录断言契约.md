@@ -75,7 +75,7 @@ JWT，`alg=EdDSA`。header `kid = <设备 DID>#<key id>`（如 `did:web:ood1.ali
 
 ### 4.2 签发的会话
 
-target 分两类（`buckyos_api::cross_zone_session_kind`）。`msg-center`、`homestation` 签 External 家族（混合 SSO §2.1），不映射本 Zone 账号：
+target 分两类（`buckyos_api::cross_zone_session_kind`）。`msg-center`、`homestation`、`aiworkspace` 签 External 家族（混合 SSO §2.1），不映射本 Zone 账号：
 
 | 项 | 值 |
 | --- | --- |
@@ -106,6 +106,7 @@ target 白名单与可请求 scope：
 | --- | --- | --- |
 | `system:msg-center` | External | `msg_inbox`（`PUT/GET /kapi/msg-center/<did>/inbox`，跨 Zone 专用）、`msg_group`（`/kapi/msg-center/groups/...` 群同步 HTTP 路径；与联合登录 External 同一 scope，即同一 DID 的成员能力） |
 | `system:homestation` | External | `homestation`（与联合登录 External 同一 scope：协议读取、评论、`/home/<user>/inbox` 投递） |
+| `system:aiworkspace` | External | `aiworkspace_list`（只允许在开启 DID 登录时用 `ws.list { memberships_only: true }` 查询该 DID 参与的工作区，进入工作区仍需正常登录） |
 | `system:aicc` | 绑定账号 | `aicc`（AICC 推理、模型列表、本账号的 `policy.status` / `credit.account.get`；能用什么由 AICC 用户策略与 `provider_access` 决定） |
 
 ### 4.3 RTCP 一致性校验

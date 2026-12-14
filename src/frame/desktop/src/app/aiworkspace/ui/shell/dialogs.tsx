@@ -2,8 +2,9 @@
  * template), export, import, keyboard help and the leave check. The New
  * dialog also serves the workspace list, where only the workspace and template tabs exist. */
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import { unwrap, type AiwsClient } from '../../api/client'
 import { createDemoWorkspace, TemplateFailure } from '../../api/demos'
 import { createSampleWorkspace } from '../../api/sample'
@@ -25,6 +26,27 @@ import { SceneWizard } from './sceneWizard'
 
 export function Modal({ label, testId, onClose, children, className = '', modal = true }: { label: string; testId?: string; onClose: () => void; children: ReactNode; className?: string; modal?: boolean }) {
   useOverlayMounted(modal)
+  const phone = usePhone() && modal
+  const backdrop = useRef<HTMLDivElement>(null)
+  useMobileHeader(phone ? {} : null, undefined, { cover: true, keepTitle: true })
+  useMobileBackHandler(phone ? onClose : null)
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport
+    const layer = backdrop.current
+    if (!phone || !viewport || !layer) return
+    const fit = () => {
+      const bounds = layer.getBoundingClientRect()
+      layer.style.setProperty('--aiws-view-top', `${Math.max(0, viewport.offsetTop - bounds.top)}px`)
+      layer.style.setProperty('--aiws-view-bottom', `${Math.max(0, bounds.bottom - viewport.offsetTop - viewport.height)}px`)
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+    }
+  }, [phone])
   const box = (
     <div className={`aiws-dialog ${className}`} role="dialog" aria-modal={modal} aria-label={label} data-testid={testId}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
@@ -32,7 +54,7 @@ export function Modal({ label, testId, onClose, children, className = '', modal 
     </div>
   )
   if (!modal) return box
-  return <div className="aiws-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>{box}</div>
+  return <div ref={backdrop} className="aiws-modal-backdrop" data-phone={phone || undefined} onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>{box}</div>
 }
 
 
@@ -187,6 +209,7 @@ function NewCanvas({ store, folderId, onDone }: { store: WorkspaceStore; folderI
 
 function NewWorkspace({ client, onOpen }: { client: AiwsClient; onOpen: (workspaceId: string) => void }) {
   const { t } = useAiwsText()
+  const phone = usePhone()
   const [title, setTitle] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -204,7 +227,7 @@ function NewWorkspace({ client, onOpen }: { client: AiwsClient; onOpen: (workspa
   return (
     <form className="aiws-form" onSubmit={(event) => { event.preventDefault(); void create() }}>
       <label className="aiws-field">{t('aiworkspace.shell.new.name')}<input autoFocus aria-label={t('aiworkspace.shell.new.workspace.titleInput')} placeholder={t('aiworkspace.shell.new.workspace.defaultName')} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-      <div className="aiws-muted">{t('aiworkspace.shell.new.workspace.note')}</div>
+      {!phone && <div className="aiws-muted">{t('aiworkspace.shell.new.workspace.note')}</div>}
       {error && <div className="aiws-error" role="alert" data-testid="aiws-new-error">{error}</div>}
       <div className="aiws-dialog-actions"><button type="submit" className="is-primary" data-testid="aiws-create" disabled={busy}>{busy ? t('aiworkspace.shell.new.workspace.creating') : t('aiworkspace.shell.new.workspace.create')}</button></div>
     </form>

@@ -3116,6 +3116,27 @@ fn login_error(result: Result<TokenPair>) -> CrossZoneLoginError {
 }
 
 #[tokio::test]
+async fn cross_zone_workspace_listing_cannot_open_a_workspace() {
+    setup_test_environment().await;
+    let hub = cross_zone_hub();
+    let request = |scopes| CrossZoneLoginRequest {
+        assertion: cross_zone_assertion("did:web:ood1.bob.example", "aiworkspace"),
+        scopes,
+    };
+    let pair = hub.handle_login_by_cross_zone_assertion(request(vec![])).await.unwrap();
+    assert_eq!(decoded(&pair.session_token).sub.as_deref(), Some("did:web:bob.example"));
+    assert!(token_is_external(&decoded(&pair.session_token)));
+    let expected = SessionCeiling::restricted([SessionScope::AiWorkspaceList]);
+    assert_eq!(ceiling_of(&pair.session_token), expected);
+    let renewed = hub.handle_refresh_token(&pair.refresh_token).await.unwrap();
+    assert_eq!(ceiling_of(&renewed.session_token), expected);
+    assert_eq!(
+        login_error(hub.handle_login_by_cross_zone_assertion(request(vec![SessionScope::AiWorkspace])).await),
+        CrossZoneLoginError::TargetNotAllowed
+    );
+}
+
+#[tokio::test]
 async fn cross_zone_assertion_signs_a_narrow_external_family() {
     setup_test_environment().await;
     let hub = cross_zone_hub();

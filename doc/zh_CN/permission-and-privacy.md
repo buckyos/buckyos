@@ -120,8 +120,9 @@ Limited 账号和 External 的会话带 `restricted: true` 和一组 `scopes`。
 | `homestation` | HomeStation 的读取和评论 |
 | `aicc` | AI 调用、本人额度 |
 | `msg_inbox` | 只用于跨 Zone 投递消息 |
+| `aiworkspace_list` | 只用于跨 Zone 查询该 DID 加入的 AI 工作区 |
 
-Limited 的会话带前五项；External 只带 `msg_group`、`aiworkspace`、`homestation`。system-config 对受限会话单独设闸：只允许读本人的 `settings`、读写本人的 `profile`，External 什么都读不到。受限会话换发到应用时，上限随之继承。
+Limited 会话带前五项。普通 External 登录带 `msg_group`、`aiworkspace`、`homestation`。跨 Zone 断言签发的会话按目标服务限定范围。system-config 只允许受限账号读本人的 `settings`、读写本人的 `profile`，External 什么都读不到。受限会话换发到应用时，上限随之继承。
 
 ### 网关在登录里的角色
 
@@ -144,7 +145,7 @@ Limited 的会话带前五项；External 只带 `msg_group`、`aiworkspace`、`h
 两个 Zone 之间有两条路径，都遵守“令牌不跨 Zone”：对方 Zone 的令牌只在对方 Zone 有效。
 
 - 浏览器里的 DID 联合登录（见上表）。归属 Zone 在用户同意后记下同意记录（`users/<id>/federation_app_consents`），交给对方的资料只有 DID、显示名和头像。
-- 服务之间的跨 Zone 断言。来源 Zone 的服务用本节点设备私钥签一份断言：“设备 D 代表主体 P，要访问目标 Zone 的服务 S”，有效期不超过 60 秒。目标 Zone 的 verify-hub（`login_by_cross_zone_assertion`）先检查设备能否代表这个主体（主体自己签的、主体文档列出了这台设备，或设备属于主体的归属 Zone），再签发本 Zone 的会话。目标服务只有白名单里的三个：`msg-center`、`homestation` 签 External 会话；`aicc` 只给对方 Zone 里已经绑定了本 Zone 账号的 DID 签账号会话，而且只开放 `aicc`。经 rtcp 隧道来的请求，还要求隧道对端设备和断言里的设备属于同一个 Zone。
+- 服务之间的跨 Zone 断言。来源 Zone 的服务用本节点设备私钥签一份断言：“设备 D 代表主体 P，要访问目标 Zone 的服务 S”，有效期不超过 60 秒。目标 Zone 的 verify-hub（`login_by_cross_zone_assertion`）先检查设备能否代表这个主体（主体自己签的、主体文档列出了这台设备，或设备属于主体的归属 Zone），再签发本 Zone 的会话。目标服务白名单包括 `msg-center`、`homestation`、`aiworkspace` 和 `aicc`。前三个使用 External 会话，其中 `aiworkspace` 只开放 `aiworkspace_list`。工作区首页按用户保存的 DID 登录授权查找其他 Zone，由对方核对当前成员资格。打开工作区时仍需在对方 Zone 登录。`aicc` 只给对方 Zone 里已经绑定了本 Zone 账号的 DID 签账号会话，而且只开放 `aicc`。经 rtcp 隧道来的请求，还要求隧道对端设备和断言里的设备属于同一个 Zone。
 
 ## 授权：RBAC
 
@@ -256,7 +257,7 @@ RBAC 只回答“这类主体能不能碰这类资源”。RBAC 拒绝，服务�
 | --- | --- | --- | --- | --- | --- |
 | 账号记录 | 有 | 有 | 有 | 无 | 无 |
 | RBAC 角色 | `admin` | `users` | `limited` | 无 | 无 |
-| 会话 | 普通 | 普通 | 受限，五个 scope | 受限，三个 scope | 无 |
+| 会话 | 普通 | 普通 | 受限，五个 scope | 受限，按登录方式和目标限定 scope | 无 |
 | sudo | `su_admin`，全部资源 | `su_users`，无额外权限 | 不能 | 不能 | 不能 |
 | 管理用户、安装应用 | 可以 | 不可以 | 不可以 | 不可以 | 不可以 |
 | 能用哪些应用 | 自己装的，加上别人放行的 | 安装者放行的 | 安装者放行的 | 被邀请的 | 允许匿名的 |

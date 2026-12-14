@@ -42,6 +42,9 @@ export interface ClonedFrom {
 /** One card of the home page (`ws.list`, UI 框架 PRD §9.2, K6). The caller's role follows from `capabilities`
  * (`roleOf` in state/settings.ts). */
 export interface WorkspaceListItem extends WorkspaceSummary {
+  zone_host?: string
+  owner_avatar?: string | null
+  cover_preview?: string | null
   name?: string
   /** Who owns it (a principal). */
   owner_principal?: string | null

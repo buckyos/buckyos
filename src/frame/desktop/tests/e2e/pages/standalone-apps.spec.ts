@@ -210,6 +210,80 @@ test('a client that draws the header of this version gets all of it, and the pag
   await expect(page.getByTestId('mobile-app-header')).toHaveCount(0)
 })
 
+test('iOS workspace home refreshes memberships on return and keeps New between the header and keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 874 })
+  await inClient(page, { env: { platform: 'ios' }, init: { shellCapabilities: HEADER_V2, insets: { top: 166, bottom: 34 } } })
+  await page.addInitScript(() => localStorage.setItem('aiworkspace.dev', JSON.stringify({ token: 'tok-alice' })))
+  const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII='
+  const mine = { workspace_id: 'ws_2612abcd', title: 'My notes', owner_principal: 'alice', owner: true, capabilities: ['read', 'manage'] }
+  const shared = { workspace_id: mine.workspace_id, zone_host: 'other.example', title: 'Team notes', owner_principal: 'alice', capabilities: ['read'],
+    owner_avatar: pixel, cover_preview: pixel, tags: ['Design', 'A very long tag to truncate'], updated_at: '2026-11-05T12:30:00Z' }
+  let joined = false
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const { method, params } = route.request().postDataJSON()
+    const result = method === 'ws.list' && params.joined_zones ? { ok: true, joined: joined ? [shared] : [] }
+      : method === 'ws.list' ? { ok: true, workspaces: [mine] }
+      : method === 'session.list_open' ? { ok: true, sessions: [] } : { ok: true, prefs: {}, revision: 1 }
+    await route.fulfill({ json: { result } })
+  })
+  await page.goto('/workspace')
+  const cards = page.getByTestId('aiws-workspace-card')
+  await expect(cards).toHaveCount(1)
+  await tell(page, 'frame.focusChanged', { focused: false })
+  joined = true
+  await tell(page, 'frame.focusChanged', { focused: true })
+  await expect(cards).toHaveCount(2)
+  const remote = cards.filter({ hasText: 'Team notes' })
+  await expect(remote).toHaveAttribute('data-role', 'viewer')
+  await expect(remote.getByTestId('aiws-home-zone')).toHaveText('other.example')
+  await expect(remote.getByTestId('aiws-home-card-more')).toHaveCount(0)
+  await expect(cards.filter({ hasText: 'My notes' }).getByTestId('aiws-home-owner')).toHaveCount(0)
+  await expect(remote.getByTestId('aiws-home-owner').locator('img')).toHaveAttribute('alt', 'alice')
+  await expect(remote.getByTestId('aiws-home-cover-picture')).toBeVisible()
+  await expect(remote.getByTestId('aiws-home-modified')).toHaveAttribute('datetime', shared.updated_at)
+  const face = (await remote.getByTestId('aiws-home-cover').boundingBox())!
+  const title = (await remote.locator('.aiws-home-card-title').boundingBox())!
+  const tags = (await remote.locator('.aiws-home-tags').boundingBox())!
+  const time = (await remote.getByTestId('aiws-home-modified').boundingBox())!
+  expect(face.height).toBeGreaterThanOrEqual((await remote.boundingBox())!.height - 2)
+  expect(title.y).toBeGreaterThan(face.y + face.height / 2)
+  expect(tags.y).toBeGreaterThan(title.y)
+  expect(tags.y).toBeCloseTo(time.y, 0)
+  expect(tags.x + tags.width).toBeLessThan(time.x)
+  expect(time.y + time.height).toBeLessThan(face.y + face.height)
+  await page.evaluate(() => {
+    window.open = (url, target, features) => {
+      document.body.dataset.opened = JSON.stringify([url, target, features])
+      return null
+    }
+  })
+  await remote.getByTestId('aiws-open').click()
+  await expect(page.locator('body')).toHaveAttribute('data-opened', JSON.stringify(['https://aiws-2612abcd.other.example/team-notes?lang=en', '_blank', 'noopener,noreferrer']))
+  joined = false
+  await tell(page, 'frame.focusChanged', { focused: false })
+  await tell(page, 'frame.focusChanged', { focused: true })
+  await expect(cards).toHaveCount(1)
+  await expect(cards).toContainText('My notes')
+  await page.getByTestId('aiws-new').click()
+  const dialog = page.getByTestId('aiws-new-dialog')
+  await expect(dialog.getByRole('textbox')).toBeFocused()
+  await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({ back: true, search: null, second_row: null, menu: [] })
+  await page.evaluate(() => {
+    const view = window.visualViewport!
+    Object.defineProperty(view, 'height', { configurable: true, value: 432 })
+    view.dispatchEvent(new Event('resize'))
+  })
+  await expect.poll(async () => (await dialog.boundingBox())!.y).toBeGreaterThanOrEqual(166)
+  await tell(page, 'frame.insets', { top: 112, bottom: 0 })
+  await dialog.getByRole('textbox').fill('Trip')
+  const submit = page.getByTestId('aiws-create')
+  await expect.poll(async () => { const rect = (await submit.boundingBox())!; return rect.y + rect.height }).toBeLessThanOrEqual(432)
+  await expect(dialog.getByTestId('aiws-new-tab-template')).toBeInViewport({ ratio: 1 })
+  expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({ back: false, second_row: { kind: 'tabs' } })
+})
+
 test('a client that draws the header goes back from a page of Settings to its list', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await inClient(page, { init: { shellCapabilities: HEADER_V2 } })

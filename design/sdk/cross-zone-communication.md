@@ -154,7 +154,7 @@ verify-hub 使用 `X-Cyfs-Rtcp-Device` 做一致性检查：允许同一设备�
 
 ### 4.4 Target 签发什么 Token
 
-`msg-center` 和 `homestation` 的登录结果沿用 External 会话家族，不为外部主体自动创建本地账号：
+`msg-center`、`homestation` 和 `aiworkspace` 的登录结果沿用 External 会话家族，不为外部主体自动创建本地账号：
 
 - `sub` 保留完整主体 DID；当前 `principal_kind=user`，包括以 Agent DID 登录的情况。
 - `external=true`、`restricted=true`，携带允许的 `scopes`、`target`、签发 `zone`。
@@ -174,6 +174,7 @@ verify-hub 使用 `X-Cyfs-Rtcp-Device` 做一致性检查：允许同一设备�
 | --- | --- | --- |
 | `system:msg-center` | External | `msg_inbox`、`msg_group` |
 | `system:homestation` | External | `homestation` |
+| `system:aiworkspace` | External | `aiworkspace_list`，仅限 `ws.list { memberships_only: true }` 查询本 DID 的工作区 |
 | `system:aicc` | 绑定账号 | `aicc` |
 
 `CrossZoneClient` 当前请求空 scope 列表，表示取得该 target 允许的全部 scope。新增服务不能只把 service 字符串传给客户端：还需设计该服务的开放能力、调整 `cross_zone_target_scopes`（签账号会话的 target 还要调整 `cross_zone_session_kind`），并在服务端实现相应授权。

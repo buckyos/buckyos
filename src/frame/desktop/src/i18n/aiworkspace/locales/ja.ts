@@ -2479,6 +2479,7 @@ const text: Record<string, string> = {
   'aiworkspace.home.tab.all': 'すべてのワークスペース',
   'aiworkspace.home.tab.sessions': 'すべての公開授業',
   'aiworkspace.home.loading': '読み込み中…',
+  'aiworkspace.home.zonesUnavailable': '他の Zone の一部のワークスペースを読み込めませんでした。',
   'aiworkspace.home.newCard': '新しいワークスペース',
   'aiworkspace.home.newCardHint': '空白から、またはテンプレートから開始',
   'aiworkspace.home.more': 'その他の操作',

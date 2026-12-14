@@ -18,7 +18,24 @@
 .aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop):not(:has(> .aiws-bind-dialog)) { padding: 0; align-items: stretch; }
 .aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop) > .aiws-dialog:not(.aiws-bind-dialog) {
   width: 100%; max-width: none; height: 100%; max-height: none; border: none; border-radius: 0;
-  padding: calc(12px + env(safe-area-inset-top)) 16px calc(12px + env(safe-area-inset-bottom));
+  padding: calc(12px + var(--aiws-dialog-top, var(--aiws-inset-top))) 16px calc(12px + var(--aiws-dialog-bottom, var(--aiws-inset-bottom)));
+}
+.aiws-modal-backdrop[data-phone] {
+  --aiws-dialog-top: calc(var(--aiws-inset-top) + var(--aiws-view-top, 0px));
+  --aiws-dialog-bottom: max(var(--aiws-inset-bottom), var(--aiws-view-bottom, 0px));
+  padding: calc(12px + var(--aiws-dialog-top)) max(12px, env(safe-area-inset-right)) calc(12px + var(--aiws-dialog-bottom)) max(12px, env(safe-area-inset-left));
+  align-items: center;
+  overflow: hidden;
+}
+.aiws-modal-backdrop[data-phone] > .aiws-dialog { max-height: 100%; overscroll-behavior: contain; padding: 16px; gap: 10px; overflow-wrap: anywhere; }
+.aiws-root .aiws-modal-backdrop[data-phone] .aiws-dialog-close { width: 44px; height: 44px; margin-block: -8px; }
+.aiws-modal-backdrop[data-phone] .aiws-dialog-head > b { font-size: 17px; }
+.aiws-root .aiws-modal-backdrop[data-phone] .aiws-new-dialog > .aiws-tabs button { flex: 1 1 auto; justify-content: center; min-height: 44px; font-size: 15px; }
+.aiws-root .aiws-modal-backdrop[data-phone] .aiws-new-dialog .aiws-field > input:not([type='radio']):not([type='checkbox']) {
+  width: 100%; min-height: 44px; padding-inline: 10px; font-size: 16px; border-radius: 8px;
+}
+.aiws-root .aiws-modal-backdrop[data-phone] .aiws-new-dialog > .aiws-form > .aiws-dialog-actions > button[type='submit'] {
+  flex: 1; min-height: 44px; justify-content: center; font-size: 16px; border-radius: 8px;
 }
 .aiws-root .aiws-workspace[data-phone='true'] .aiws-dialog .aiws-table-preview { overflow-x: auto; }
 

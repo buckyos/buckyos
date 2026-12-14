@@ -30,6 +30,7 @@ pub fn cross_zone_target_scopes(target: &AuthTarget) -> Option<&'static [crate::
             // Group sync acts as a federated External member would (`msg_group`).
             "msg-center" => Some(&[MsgInbox, MsgGroup]),
             "homestation" => Some(&[HomeStation]),
+            "aiworkspace" => Some(&[AiWorkspaceList]),
             // Another Zone's AICC using this Zone's AICC as a Provider.
             "aicc" => Some(&[Aicc]),
             _ => None,
@@ -1069,6 +1070,8 @@ pub(crate) mod tests {
         use crate::SessionScope;
         let target = |key: &str| AuthTarget::from_canonical_key(key).unwrap();
         assert_eq!(cross_zone_target_scopes(&target("system:aicc")), Some(&[SessionScope::Aicc][..]));
+        assert_eq!(cross_zone_target_scopes(&target("system:aiworkspace")), Some(&[SessionScope::AiWorkspaceList][..]));
+        assert_eq!(cross_zone_session_kind(&target("system:aiworkspace")), Some(CrossZoneSessionKind::External));
         assert_eq!(cross_zone_session_kind(&target("system:aicc")), Some(CrossZoneSessionKind::Account));
         for key in ["system:msg-center", "system:homestation"] {
             assert_eq!(cross_zone_session_kind(&target(key)), Some(CrossZoneSessionKind::External), "{key}");

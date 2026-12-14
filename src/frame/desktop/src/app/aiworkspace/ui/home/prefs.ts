@@ -2,7 +2,7 @@
  * next time on any device — the cross-workspace preference `home` (state/prefs.ts, K4). A session that keeps no
  * preferences (refused: a restricted account) keeps them in this browser instead, per service target and principal like
  * the home's other app-level records (state/recent.ts): key `aiworkspace.homePrefs`. Without a category kept, the home
- * starts on "Recent" when there is any, else on "All workspaces" (§9.1). */
+ * starts on "All workspaces" on phones and on "Recent" on desktop when there are recent items. */
 
 import { useCallback, useEffect, useState } from 'react'
 import type { Transport } from '../../api/transport'

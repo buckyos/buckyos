@@ -1550,6 +1550,20 @@ to another device). They follow the person into every Workspace and are never ex
 `ws.get_info { record_open: true }` (a Workspace session opening) records when the caller opened it there too; `ws.list`
 returns it as `opened_at`.
 
+**Joined workspaces in other Zones.** The home loads local `ws.list` and requests
+`ws.list { joined_zones: true }` separately. The latter returns `joined` cards keyed by `(zone_host, workspace_id)`
+and a count of `unavailable_zones`. The service looks up the caller's saved AI Workspace federation consents and
+uses the account's verified DID to query each Zone. No client-supplied DID, URL or invitation token is needed.
+The target accepts a cross-Zone External session with scope `aiworkspace_list` only for
+`ws.list { memberships_only: true }` while DID login is enabled. Its local membership checks decide which cards
+appear. The user opens the workspace on its own host and signs in there as usual. An invitation accepted without
+a saved federation consent cannot be discovered from the home Zone alone.
+
+On phones, `ws.list { avatars: true }` includes an `avatars` map of other owners' public inline avatars.
+For remote memberships the target also checks cover access and asks its file service for a 320 px still.
+The home service returns the optional `owner_avatar` and `cover_preview` as inline images on the joined cards.
+The target keeps the original assets and credentials.
+
 ## Storage
 
 Durable data schema: [BuckyOS AiWorkspace Durable Data Schema](<../../../design/workspace/BuckyOS AiWorkspace Durable Data Schema.md>).

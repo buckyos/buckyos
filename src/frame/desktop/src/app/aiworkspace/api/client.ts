@@ -31,7 +31,8 @@ export class AiwsClient {
   // ---- workspaces
   wsCreate(title: string) { return this.call<Result<WorkspaceSummary>>('ws.create', { title }) }
   /** The caller's Workspaces with what the home page's cards show (UI 框架 PRD §9.2, K6). */
-  wsList() { return this.call<Result<{ workspaces: WorkspaceListItem[] }>>('ws.list', {}) }
+  wsList(avatars = false) { return this.call<Result<{ workspaces: WorkspaceListItem[]; avatars?: Record<string, string> }>>('ws.list', avatars ? { avatars: true } : {}) }
+  wsListJoined() { return this.call<Result<{ joined?: WorkspaceListItem[]; unavailable_zones?: number }>>('ws.list', { joined_zones: true }) }
   /** `recordOpen`: a Workspace session opening — the service records when the caller opened it (`opened_at`, K6). */
   wsGetInfo(ws: Ws, opts?: { recordOpen?: boolean }) { return this.call<Result<WorkspaceInfo>>('ws.get_info', { ...ws, ...(opts?.recordOpen ? { record_open: true } : {}) }) }
   // ---- the caller's own preferences across Workspaces (UI 框架 PRD §4.6, K4): never part of a Workspace
