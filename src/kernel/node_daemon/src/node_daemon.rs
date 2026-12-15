@@ -15,7 +15,6 @@ use serde_json::{json, Value};
 
 use buckyos_api::*;
 use buckyos_kit::*;
-use cyfs_dns_provider::SystemDnsLookup;
 use cyfs_gateway_api::{SnClient, SnZoneInfoResp};
 use jsonwebtoken::{DecodingKey, EncodingKey};
 use name_client::*;
@@ -34,6 +33,7 @@ use crate::boot::{
     merge_zone_locker_bypass_into_gateway_config, write_boot_node_gateway_config,
     write_boot_node_gateway_info, zone_locker_bypass_hosts, NodeRole,
 };
+use crate::domain::lookup::domain_dns_lookup;
 use crate::domain::plan::SnNames;
 use crate::domain::remote::LocalOwnerKey;
 use crate::domain::runtime::{DomainRuntime, NodeFacts, RuntimeZone};
@@ -1197,7 +1197,7 @@ fn build_domain_runtime(
         .map(|names| {
             DomainService::new(
                 names,
-                SystemDnsLookup::new(),
+                domain_dns_lookup(),
                 Arc::new(DnsServices),
                 Arc::new(LocalOwnerKey {
                     owner_name: owner_name.clone(),

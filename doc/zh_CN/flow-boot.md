@@ -63,6 +63,8 @@ rtcp 是 BuckyOS 用设备 DID 认证的加密隧道协议，见[rtcp：基于 D
 
 自有域名的托管信息叫 `DomainHosting`，激活时写进启动配置，首次启动后保存在 system-config 的 `system/domain_hosting`。默认域名没有这一项。
 
+激活和运行时域名检查用公共 DNS over HTTPS（DoH）查找父域及其权威服务器。节点优先使用 `dns.alidns.com`，请求失败后尝试 `dns.google` 和 `cloudflare-dns.com`。权威记录检查仍直接向对应的权威服务器查询。
+
 ### 激活的提交
 
 激活页与激活服务之间的交互是：

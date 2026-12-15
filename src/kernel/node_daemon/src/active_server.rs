@@ -8,7 +8,6 @@ use buckyos_http_server::{
 };
 use buckyos_kit::*;
 use bytes::Bytes;
-use cyfs_dns_provider::SystemDnsLookup;
 use cyfs_gateway_api::{
     SnBnsPublishDocumentContent, SnBnsPublishDocumentReq, SnClient, SnDeviceOnlineReportReq,
     SnZoneInfoResp,
@@ -38,6 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::domain::check::{CheckReport, DomainBinding};
+use crate::domain::lookup::domain_dns_lookup;
 use crate::domain::plan::{validate_public_ips, DomainSetup, NetId, SnNames};
 use crate::domain::remote::{
     read_owner_document, AccountBinding, BnsOwnerKeys, SnChallenge,
@@ -2483,7 +2483,7 @@ pub async fn start_node_active_service() {
     };
     let domain = Arc::new(DomainService::new(
         SnNames::new(config.sn_base_host.as_str()),
-        SystemDnsLookup::new(),
+        domain_dns_lookup(),
         Arc::new(DnsServices),
         Arc::new(BnsOwnerKeys {
             bns_url: config.bns_url(),

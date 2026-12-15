@@ -5,6 +5,7 @@
 
 pub mod check;
 pub mod dns;
+pub(crate) mod lookup;
 pub mod plan;
 pub mod remote;
 pub mod runtime;
