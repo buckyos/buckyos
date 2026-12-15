@@ -8,7 +8,7 @@
 //   deno run -A make.ts [--bin <aiworkspace>]    the binary: --bin, $AIWS_BIN, else src/target/debug/aiworkspace
 //
 import { fileURLToPath } from "node:url";
-import { active, byDate, params, filter, mapConfig, tableConfig, stopFields, viewBinding } from "./src/overview.ts";
+import { active, byDate, params, filter, mapConfig, tableConfig, stopFields, planQuery } from "./src/overview.ts";
 import { tripArt } from "./art.ts";
 import { creation, setup, wizard } from "./src/creation.ts";
 
@@ -256,12 +256,12 @@ const migration = {
   cells: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, mode === "bar" ? { trip_bar: true } : { trip_panel: mode }])),
   surfaces: PAGES.map(p => p.id),
   defaults: {
-    "overview-table": ["card", "stop_fields", "item_fields"], "places-map": ["stop_fields", "item_fields"],
+    "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields"],
     "plan-1": ["stop_fields"], "itinerary-1": ["plan_fields"],
     "prep-photos": ["item_fields"], photos: ["item_fields"], "all-photos": ["item_fields"],
   },
   replace: { [OVERVIEW]: ["params", "toolbar"], "places-map": ["day", "stop_fields", "item_fields"], "overview-table": ["stop_fields", "item_fields"] },
-  copy_keys: { "overview-table": ["filter", "bindings"], "places-map": ["bindings"] }, remove: ["trip", "trip_day"],
+  copy_keys: { "overview-table": ["bindings", "on"] }, remove: ["trip", "trip_day"],
   pages: [
     { prefix: "trip-day-", marker: "trip_day", cell: "-nav", match: { trip_panel: "day" }, from: "organizer", inherit: { [PREP]: ["context_actions"], [OVERVIEW]: ["toolbar"] },
       within: { "-plan": { from: "overview-table", config: ["stop_fields", "item_fields"] }, "-photos": { from: "all-photos", config: ["item_fields"] } },
@@ -319,10 +319,34 @@ const activityBindings = { footprints: ref("footprints"), photos: ref("photos-d"
 const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("places") };
 const album = { item_fields, layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
-export function upgradeDefinitions() { return operations({}, []); }
+function itinerary() {
+  return { layout: { extend_to_bottom: ref("overview-table") }, blocks: [
+    cell("overview-table", OVERVIEW, "c", "plan", "行程", box(842, 0, 482, 650, "primary"), {
+      def_ref: ref(definition), bindings, on,
+      config: { mode: "plan", ...tableConfig, item_fields: { ...visit_fields, mine: true } },
+    }, "html"),
+    control("places-map", OVERVIEW, "b", "map", "行程地图", box(0, 0, 828, 650), {
+      places: [ref("places")], stops: planQuery, palette: ref("trip_routes"), choices: ref("choices"), footprints: ref("footprints"),
+    }, { ...mapConfig, item_fields, list: ref("overview-table") }),
+  ] };
+}
+
+export function upgradeDefinitions() {
+  return operations({}, [], { layout: {}, blocks: [
+    cell("overview-table", OVERVIEW, "c", "plan", "Plan", box(842, 0, 482, 650), {
+      bindings: activityBindings, sorts: byDate,
+      filter, config: { ...tableConfig, layout: "cards", item_fields: { ...visit_fields, mine: true }, card: { ...stopCard, date: "date", style: "media" } },
+      fields: Object.entries({ title: 130, date: 108, time: 72, period: 116, place: 128, effective_place: 128, origin: 128, destination: 128, group_ids: 84, kind: 84, duration_min: 80, place_cover: 94, location_text: 142, note: 160 }).map(([field_id, width]) => ({ field_id, width })),
+    }),
+    control("places-map", OVERVIEW, "b", "map", "行程地图", box(0, 0, 828, 650, "primary"), {
+      places: [ref("places")], stops: { ...ref("plan"), selector: { kind: "table_view", cell_id: "overview-table" } },
+      palette: ref("trip_routes"), choices: ref("choices"), footprints: ref("footprints"),
+    }, { ...mapConfig, item_fields }),
+  ] });
+}
 export function setDefinition(id: string) { definition = id; }
 
-function operations(theme: Op, assets: Op[]): Op[] {
+function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[] } = itinerary()): Op[] {
   const pages: Op[] = PAGES.flatMap((p, i) => [
     { op: "entity.create", entity_id: content(p.id), type_id: "buckyos.container", parent_id: "canvas-content", order_key: String.fromCharCode(98 + i),
       payload: { kind: "folder", title: p.title, system: "surface_content", surface_id: p.id } },
@@ -330,7 +354,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
       payload: { kind: "surface", layout: { mode: p.id === NOTES ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
         config: { context_actions: actions, interactive: true,
           ...(p.id === NOTES ? { theme: { creators: true } } : {}),
-          ...(p.id === OVERVIEW ? { params, toolbar } : {}) } } },
+          ...(p.id === OVERVIEW ? { params, toolbar, ...overview.layout } : {}) } } },
   ]);
   return [
     { op: "entity.create", entity_id: "trip-art", type_id: "buckyos.container", parent_id: "data", order_key: "t",
@@ -391,16 +415,9 @@ function operations(theme: Op, assets: Op[]): Op[] {
     ...wish("places-wish", "l", "餐厅建议", "根据团队饮食偏好，推荐行程附近餐厅并说明理由和地址，需要核实的信息单列。", ["trip", "tips", "places"], 540),
     ...wish("bookings-wish", "m", "核对清单", "按负责人列出仍需办理的行程和未覆盖人数，只列核对状态，不提供票据或个人信息。", ["trip", "plan", "bookings", "booking-links"], 1080),
     cell("prep-photos", PREP, "n", "photos-d", "共享素材", box(1640, 1480, 380, 300), { config: album, bindings: media }, "directory"),
-    cell("overview-table", OVERVIEW, "c", "plan", "Plan", box(842, 0, 482, 650), {
-      bindings: activityBindings, sorts: byDate,
-      filter, config: { ...tableConfig, layout: "cards", item_fields: { ...visit_fields, mine: true }, card: { ...stopCard, date: "date", style: "media" } },
-      fields: Object.entries({ title: 130, date: 108, time: 72, period: 116, place: 128, effective_place: 128, origin: 128, destination: 128, group_ids: 84, kind: 84, duration_min: 80, place_cover: 94, location_text: 142, note: 160 }).map(([field_id, width]) => ({ field_id, width })),
-    }),
-    control("places-map", OVERVIEW, "b", "map", "行程地图", box(0, 0, 828, 650, "primary"), {
-      places: [ref("places")], stops: viewBinding, palette: ref("trip_routes"), choices: ref("choices"), footprints: ref("footprints"),
-    }, { ...mapConfig, item_fields }),
+    ...overview.blocks,
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
-      phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 290, h: 52 } } }),
+      phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 210, h: 52 } } }),
     ...panel("coverage", ORDERS, "a", "预订核对", box(0, 0, 510, 760)),
     cell("bookings-1", ORDERS, "b", "bookings", "订单 · Bookings", box(530, 0, 850, 370, "primary")),
     cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
@@ -440,7 +457,7 @@ async function exportTemplate(base: string, nfs: string) {
   const info = await rpc(base, "ws.get_info", { workspace_id: ws });
   const component = {
     manifest_version: 7, ident: { author_did: "did:bns:buckyos", name: "journey" }, kind: "html", host_api: 8,
-    title: "Team trip", allow_no_source: true, default_size: { w: 560, h: 320 },
+    title: "Team trip", accepts: ["buckyos.table-source"], allow_no_source: true, default_size: { w: 560, h: 320 },
     bindings: Object.fromEntries(Object.keys(inputs).map(name => [name, { accepts: [["photos", "stamps"].includes(name) ? "buckyos.dir" : "buckyos.table-source"] }])),
     events: Object.fromEntries([...Object.keys(on), "orders", "overview", "notes", "album"].map(name => [name, { title: name, ...(["map", "table", "order", "locate", "preview", "edit"].includes(name)
       ? { params: { [name === "locate" ? "day" : name === "preview" ? "route" : "record"]: { type: "string" } } } : {}) }])),
@@ -450,13 +467,14 @@ async function exportTemplate(base: string, nfs: string) {
   const source = {
     "component.json": JSON.stringify(component, null, 2),
     "view.html": '<main id="app"></main>',
-    "style.css": src("panel.css") + "\n" + src("bar.css"),
+    "style.css": ["panel.css", "bar.css", "plan.css", "plan-route.css"].map(src).join("\n"),
     "behavior.js": [src("labels.js"), src("planning.js"), src("bookings.js"), src("pages.js"), src("organize.js"), src("panel.js"),
-      'if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(openDay){', src("bar.js"),
+      src("landscapes.js"), src("icons.js"), src("plan-model.js"), src("plan-route.js"), src("PlanController.js"),
+      'if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(openDay){', src("bar.js"),
       '})(openDay); } else { mount(); }'].join("\n"),
   };
   const build = await rpc(base, "ext.build", { workspace_id: ws, id_seed: TEMPLATE.id,
-    files: Object.entries(source).map(([name, text]) => ({ name, base64: btoa(String.fromCharCode(...new TextEncoder().encode(text))) })) });
+    files: Object.entries(source).map(([name, text]) => ({ name, base64: new TextEncoder().encode(text).toBase64() })) });
   if (typeof build.def_entity_id !== "string") throw new Error(JSON.stringify(build));
   definition = build.def_entity_id;
   const { images, art, palettes } = await tripArt();

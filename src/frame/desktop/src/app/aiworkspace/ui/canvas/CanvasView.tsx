@@ -293,7 +293,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const isFree = surface.layout?.mode === 'free'
   const mainRef = useRef<HTMLDivElement>(null)
   const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
-  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked)
+  const extend = surfaceLook.config.extend_to_bottom as { entity_id?: string } | undefined
+  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, extend?.entity_id)
   const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
   const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
   // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only

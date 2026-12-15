@@ -14,14 +14,15 @@ function picker(label, options, value, id) {
   node.value = value
   return node
 }
-function currentActions(id) {
+function currentActions(id, container = app, reload = refresh) {
   const stop = data('stops').find(r => r.record_id === id)
   if (!stop) return
   const ids = new Set([context.did, ...data('roster').map(r => r.values.did), ...data('stops').flatMap(r => strings(r.values.members))].filter(v => /^did:/.test(v)))
   const scopes = [['all', 'all', tr('全团', 'Everyone')], ...team.groups.map(g => ['group', g.group_id, g.title]),
     ...[...ids].map(did => ['member', did, did])]
   const title = tr('设为当前活动', 'Set current activity')
-  const choose = picker(title, scopes.map((s, i) => [String(i), s[2]]), '0', 'scope')
+  const mine = container !== app && context.did ? scopes.findIndex(s => s[0] === 'member' && s[1] === context.did) : 0
+  const choose = picker(title, scopes.map((s, i) => [String(i), s[2]]), String(Math.max(0, mine)), 'scope')
   const actions = el('span')
   function update() {
     const [scope_type, scope_id, label] = scopes[+choose.value]
@@ -30,14 +31,15 @@ function currentActions(id) {
       const values = { title: label, scope_type, scope_id, item }
       const op = existing ? change('current', existing, values) : insert('current', keyFor('current', scope_type, scope_id), values)
       await commit(title, [op])
-      await refresh()
+      await reload()
     }
     const linked = localId(existing?.values.item, 'stops')
-    actions.replaceChildren(button(title, () => set(localRef('stops', id)), 'set-current', !can('current') || linked === id))
+    const labelText = scope_type === 'member' && scope_id === context.did ? tr('设为我的当前活动', 'Set as my current activity') : title
+    actions.replaceChildren(button(labelText, () => set(localRef('stops', id)), 'set-current', !can('current') || linked === id))
     if (linked) actions.append(button(tr('清除', 'Clear'), () => set(null), 'clear-current', !can('current')))
   }
   choose.onchange = update
-  app.append(choose, actions)
+  container.append(choose, actions)
   update()
 }
 function editRoute(parent, row, initial, onSave) {

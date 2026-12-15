@@ -7,6 +7,12 @@
  * with the right `expect`s. A batch collects typed writes into one commit and one undo step. */
 
 import { siblingValues, treeNodes } from '../table/tree'
+import { FOOTPRINT_SCHEMA_ID } from 'buckyos'
+import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
+import type { VisitFields } from '../table/FootprintPanel'
+import type { PreviewFile } from '../directory/parts'
+import { uploadQueue } from '../directory/uploads'
+import type { DirectoryContent, PhotoRef } from '../directory/model'
 import { visibleGroups } from '../controls/schedule/presets'
 import { openPermissions } from '../permissions/requests'
 import { ALL_AUTO } from '@controls/placement'
@@ -18,9 +24,9 @@ import { readable } from '../canvas/reading'
 import { extensionParams, watchParams, readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
 import { unwrap } from '../../api/client'
-import { randomId } from '../../api/ids'
+import { bytesToBase64, randomId } from '../../api/ids'
 import type {
-  CellPayload, EntityEnvelope, FieldDef, Json, KeyedContent, Operation, QueryPage, QueryParams, QueryRow, RecordContent, Result, RichTextContent, Selector, StoredPlacement, TableSourceContent,
+  CellPayload, EntityEnvelope, FieldDef, Json, KeyedContent, Operation, QueryPage, QueryParams, QueryRow, RecordContent, Reference, Result, RichTextContent, Selector, StoredPlacement, TableSourceContent,
 } from '../../api/types'
 import { pathOf, resolvePath } from '../../api/paths'
 import { aiwsT, aiwsText } from '../../i18n'
@@ -33,7 +39,14 @@ import { assetInlineUrl, assetStillUrl, type StillFacts } from '../media/renditi
 import type { ShownBox } from '../media/rendition'
 import type { HostBridge } from './htmlRuntime'
 
+export type HtmlPanel =
+  | { kind: 'visit'; source: string; fields: VisitFields; item?: string }
+  | { kind: 'preview'; dir: string; files: PreviewFile[]; start: string }
+
 export interface BridgeTarget {
+  showPanel?: (panel: HtmlPanel) => void
+  pickPhotos?: () => Promise<File[]>
+  alive?: () => boolean
   openNote?: (id: string) => void
   openEntity?: (id: string) => void
   expand?: (height: number) => void
@@ -147,7 +160,7 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
     if (meta.type_id !== 'buckyos.table-source') throw new Error(aiwsT('aiworkspace.extension.notTable', { name }))
     return { b, meta: meta.content }
   }
-  const allRows = async (b: Binding, treeDate?: string): Promise<QueryRow[]> => {
+  const allRows = async (b: Binding, treeDate?: string, fields?: string[]): Promise<QueryRow[]> => {
     const rows: QueryRow[] = []
     const view = b.selector?.kind === 'table_view' ? String((b.selector as { cell_id?: string }).cell_id ?? '') : null
     if (view === '') throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
@@ -158,7 +171,7 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
     const choice = choiceKey ? store.userState.get(choiceKey) : undefined
     let cursor: string | undefined
     for (let page = 0; page < 60; page++) {
-      const params: QueryParams = { source_id: b.entity_id, limit: 1000,
+      const params: QueryParams = { source_id: b.entity_id, limit: 1000, ...(fields ? { fields } : {}),
         ...(treeDate ? { tree: true, sorts: [{ field_id: treeDate, direction: 'asc' as const }] } : {}),
         ...(view ? { view_id: view } : {}), ...(selected ? { surface_id: surface, params: { ...overrides, ...b.selector?.params }, filter: b.selector?.filter } : {}) }
       if (cursor) params.cursor = cursor
@@ -367,6 +380,14 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
   const interactive = target.interactive === true
   const writer = typedWriter(store, target.cell, bindings)
   const { binding, tableOf, allRows } = writer
+  const available = (id: string) => interactive && !action && target.alive?.() && readable(store.outline.get(target.cell.entity_id)) && readable(store.outline.get(id))
+  const whole = (value: unknown, id: string) => {
+    const ref = value as Reference | undefined
+    return ref?.entity_id === id && ref.workspace_id === undefined &&
+      (!ref.selector || ref.selector.kind === 'entity') && (!ref.version || ref.version.mode === 'live_head')
+  }
+  const source = target.payload.source_ref?.entity_id
+  const sourceTable = () => source && available(source) && whole(target.payload.source_ref, source) && store.outline.get(source)?.type_id === 'buckyos.table-source'
   const batches = new Map<string, { label: string; operations: Operation[] }>()
   const requireWrites = (entityId: string = target.cell.entity_id) => { if (!writeAllowed(store, target.mode, interactive, entityId)) throw new Error(aiwsT('aiworkspace.extension.writesNotAllowed', { mode: target.mode })) }
   const submit = async (operations: Operation[], label: string, preconditions?: Json[]): Promise<Json> => {
@@ -424,6 +445,63 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         if (note.type_id !== 'buckyos.annotation' || note.content.payload.kind !== 'note' || !readable(store.outline.get(value))) limit()
         target.openNote(value)
         return null
+      }
+      if (!action && name === 'preview' && target.showPanel) {
+        const { dir, names, start } = (value ?? {}) as Record<string, Json>
+        if (typeof dir !== 'string' || !available(dir) || store.outline.get(dir)?.type_id !== 'buckyos.dir' ||
+          !Array.isArray(names) || !names.every(n => typeof n === 'string') || typeof start !== 'string' || !names.includes(start)) return limit()
+        const bound = whole(target.payload.source_ref, dir) || Object.values(target.payload.bindings ?? {}).some(b => whole(b, dir))
+        if (!bound) {
+          if (!source || !sourceTable()) return limit()
+          const { fields } = (await store.readBatched<TableSourceContent>(source)).content
+          const refs = fields.filter(f => f.type === 'object_ref' && !f.ref_purpose && (!f.target_types || f.target_types.includes('buckyos.dir'))).map(f => f.field_id)
+          if (!refs.length) return limit()
+          const rows = await allRows({ entity_id: source }, undefined, refs)
+          if (!rows.some(row => refs.some(id => whole(row.values[id], dir)))) return limit()
+        }
+        const { members } = (await store.readBatched<DirectoryContent>(dir)).content.payload
+        const files = [...new Set(names)].flatMap(key => {
+          const member = members?.[key]
+          return member?.kind === 'file' ? [{ key, name: key, member }] : []
+        })
+        if (!available(dir) || (!bound && !sourceTable()) || !files.some(file => file.key === start)) return limit()
+        target.showPanel({ kind: 'preview', dir, files, start })
+        return null
+      }
+      if ((name === 'visit' || name === 'photos') && source && sourceTable()) {
+        const fields = target.payload.config?.item_fields as VisitFields | undefined
+        const item = typeof value === 'string' && value ? value : undefined
+        if (name === 'visit' && target.showPanel) {
+          const visits = binding('footprints').entity_id
+          const entity = store.outline.get(visits)
+          if (!available(visits) || !whole(bindings.footprints, visits) || entity?.schema_id !== FOOTPRINT_SCHEMA_ID ||
+            (value !== null && !item) || fields?.[item ? 'checkin' : 'mine'] !== true ||
+            (item && (entity.source || !entity.capabilities.includes('append')))) return limit()
+          if (item) await store.session.read<QueryRow>(source, { kind: 'table_record', record_id: item })
+          if (!available(source) || !available(visits)) return limit()
+          target.showPanel({ kind: 'visit', source, item, fields })
+          return null
+        }
+        if (name === 'photos' && item && target.pickPhotos) {
+          const dir = binding('photos').entity_id
+          const writable = () => {
+            const entity = store.outline.get(dir)
+            return available(dir) && whole(bindings.photos, dir) && entity?.type_id === 'buckyos.dir' && !entity.source && entity.capabilities.includes('append')
+          }
+          if (!writable()) return limit()
+          requireWrites(dir)
+          const files = await target.pickPhotos()
+          if (!files.length) return null
+          if (!writable() || !available(source)) return limit()
+          const row = (await store.session.read<QueryRow>(source, { kind: 'table_record', record_id: item })).content
+          if (!writable() || !available(source) || row.record_id !== item) return limit()
+          const places = bindings.places?.entity_id
+          const place = places && available(places) && whole(bindings.places, places) && recordAt(stopEndpoints(row, stopFields(fields)).start, places)
+          const ref = (entity_id: string, record_id: string): PhotoRef => ({ entity_id, selector: { kind: 'table_record', record_id } })
+          const link = { item: ref(source, item), ...(place ? { place: ref(places, place) } : {}) }
+          uploadQueue(store).add(dir, { entityId: dir, prefix: '' }, files.map(file => ({ file, name: file.name, mode: 'new', link })))
+          return null
+        }
       }
       if (name === 'copy') {
         const data = value as { text: string; agent?: boolean }
@@ -540,6 +618,21 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
           }
           for (const k of ['item_fields', 'place_fields', 'footprint_fields', 'timezone']) if (options[k]) query[k] = options[k]
           return await listDirectory(store, b.entity_id, query) as unknown as Json
+        }
+        case 'thumbnail': {
+          const { member, width, height } = (args ?? {}) as Record<string, Json>
+          if (!available(b.entity_id) || !whole(name === 'source' ? target.payload.source_ref : b, b.entity_id) ||
+            typeof member !== 'string' || store.outline.get(b.entity_id)?.type_id !== 'buckyos.dir') return limit()
+          const wanted = renditionOf({ purpose: 'thumbnail', width, height }, false)
+          const file = (await store.readBatched<DirectoryContent>(b.entity_id)).content.payload.members?.[member]
+          if (file?.kind !== 'file' || wanted?.purpose !== 'thumbnail') return null
+          const url = await assetStillUrl(sessionAssetReader(store.session), file, member, wanted.box)
+          if (!url) return null
+          const blob = await (await fetch(url)).blob()
+          if (!blob.type.startsWith('image/')) return null
+          const bytes = new Uint8Array(await blob.arrayBuffer())
+          if (!available(b.entity_id)) return null
+          return `data:${blob.type};base64,${bytesToBase64(bytes)}`
         }
         case 'fields': {
           const { meta } = await tableOf(name)

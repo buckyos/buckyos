@@ -119,6 +119,7 @@ function bootstrap(nonce: string, locale: string, version: number): string {
       rows: function(opts){ var o = opts || {}; var f = o.filter; if (typeof f === 'function') { var fn = f; o = Object.assign({}, o, { filter: null }); return q('rows', o).then(function(rows){ return rows.filter(fn); }); } return q('rows', o); },
       ${version >= 8 ? `records: function(opts){ return q('records', opts); },
       sibling: function(record, side, dateField){ return q('sibling', { record, side, dateField }); },
+      thumbnail: function(member, width, height){ return q('thumbnail', { member, width, height }); },
       listing: function(options){ return q('listing', options); },` : ''}
       fields: function(){ return q('fields'); },
       markdown: function(){ return q('markdown'); },
@@ -134,6 +135,9 @@ function bootstrap(nonce: string, locale: string, version: number): string {
     ${version >= 8 ? `groups: function(){ return call('input', { name: '', what: 'groups' }); },
     openPermissions: function(){ return call('command', { name: 'permissions' }); },
     openNote: function(id){ return call('command', { name: 'note', value: id }); },
+    openVisit: function(record){ return call('command', { name: 'visit', value: record }); },
+    addPhotos: function(record){ return call('command', { name: 'photos', value: record }); },
+    previewFiles: function(dir, names, start){ return call('command', { name: 'preview', value: { dir, names, start } }); },
     params: {
       get: function(){ return call('params', { action: 'get' }); },
       set: function(patch){ return call('params', { action: 'set', arg: patch }); },
@@ -368,7 +372,7 @@ export class HtmlRuntime {
   private async handle(type: string, payload: Json): Promise<Json> {
     const p = (payload ?? {}) as Record<string, Json>
     const need = <T>(f: T | undefined): T => { if (!f) throw new Error(aiwsT('aiworkspace.extension.notProvided', { type })); return f }
-    const v8 = ['params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling'].includes(String(p.what)))
+    const v8 = ['params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling', 'thumbnail'].includes(String(p.what)))
     if (v8 && this.version < 8) throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type }))
     if (this.version >= 8 && ['submit', 'write', 'command', 'page', 'snapshot', 'upload'].includes(type) &&
       (!this.gestured || !(this.bridge.context() as { interactive?: boolean } | null)?.interactive)) {
@@ -379,7 +383,11 @@ export class HtmlRuntime {
         if (p.action !== 'get' && p.action !== 'set' && p.action !== 'reset') throw new Error('Invalid parameter operation')
         return need(this.bridge.params)(p.action, p.arg ?? null)
       case 'page': return need(this.bridge.page)(p.spec, p.open === true)
-      case 'command': return need(this.bridge.command)(String(p.name), p.value ?? null)
+      case 'command':
+        if (['visit', 'photos', 'preview'].includes(String(p.name)) && !navigator.userActivation?.isActive) {
+          throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: String(p.name) }))
+        }
+        return need(this.bridge.command)(String(p.name), p.value ?? null)
       case 'expand':
         if (typeof p.height === 'number' && Number.isFinite(p.height)) this.bridge.expand?.(Math.max(0, Math.min(1200, p.height)))
         return null

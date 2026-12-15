@@ -101,7 +101,9 @@ D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也�
 
 在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。讨论和照片引用原来源。同行者在根上有导出权。启用记账的订单表中只填适合团队共享的报价和实付金额。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
 
-新建的旅行工作区在手机上默认打开 Overview 地图。左下角的查看条在同一张画布内切换地图与行程列表，两者共用 `aiws.params` 保存的个人筛选。点顶部画布标题切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
+新建旅行的 Overview 由 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 按日期和树序展示行程。`overview-table` 是 HTML 实例，`source_ref` 和 `bindings.stops` 都指向 `plan`。修改行程时读写这张表，保留记录 ID 和父子关系。筹备页的 `plan-1` 仍是编辑用的表格块。处理旧工作区时先读实例的 `view.type`，旧版 `overview-table` 可能仍为表格。
+
+手机默认全屏显示行程，点顶部行程标题选天，用左下角的查看条切换到地图。桌面并排显示两者。地图与行程通过 `aiws.params` 共用个人筛选，可按同一条 Plan 记录相互定位。点画布标题可切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
 
 `template create` 新建工作区，`ext.upgrade` 升级已有定义，二者都不会转换 0.1.8、0.1.9 里的富文本占位。旧旅行迁移时保留已有的 `config.reading`，建议先在副本上核对阅读排版、导航和数据。由管理员在目标工作区预览当前模板声明的转换并核对 `changes`、`warnings`。确认后使用同一份预览的三个版本值，发生冲突时重新预览。
 
@@ -167,7 +169,9 @@ done.onclick = () => aiws.record('task').set({ status: 'done' })     // 写入�
 
 ### 为活动议程配置个人筛选
 
-使用自定义筛选控件时，给相关参数的声明加 `expose:true`，`config.params.embedded:true` 可隐藏默认参数条。`host_api:8` 的 HTML 控件用 `aiws.params.get()` 读个人选择，用 `watch` 订阅后重新取值，点击时用 `set({session:2})` 或 `reset(["session"])`。表格和地图复用同一个 `table_view` 选择器。给地图声明 `stop_fields`，自定义照片来源使用 `item_fields`。模板还可声明 `open` 的画布、目标和记录绑定，以及 `config.context_actions` 的记录、日历或讨论入口。详见[控件开发指南](../../sdk/zh_CN/app-aiws-extension.md#在活动议程中切换场次)。
+使用自定义筛选控件时，给相关参数的声明加 `expose:true`，`config.params.embedded:true` 可隐藏默认参数条。`host_api:8` 的 HTML 控件用 `aiws.params.get()` 读个人选择，用 `watch` 订阅后重新取值，点击时用 `set({session:2})` 或 `reset(["session"])`。给地图声明 `stop_fields`，自定义照片来源使用 `item_fields`。模板还可声明 `open` 的画布、目标和记录绑定，以及 `config.context_actions` 的记录、日历或讨论入口。
+
+地图跟随表格块时用 `table_view`。要联动自定义 HTML 行程，给地图的 `bindings.stops` 配置 `table_query`，将地图的 `config.list` 指向同画布、同来源的 HTML 实例。实例在 `aiws.ready()` 前用 `aiws.on("record", ({record}) => reveal(record))` 接收定位请求。查询和筛选示例见[控件开发指南](../../sdk/zh_CN/app-aiws-extension.md#在活动议程中切换场次)。
 
 在画布的 `config.params` 中声明 `{"definitions":[{"id":"session","type":"number","options":[1,2],"default":1}]}`。表格视图的条件 `{"op":"cmp","field_id":"session","operator":"eq","value":{"$param":"session"}}` 在查询和分页前生效。用 `doc.read` 的 `table_view` 选择器传 `params:{"session":2}` 即可读第二场。`table_query` 还要带所属 `surface_id`。链接的 `p.session=2` 只覆盖当前窗口。选择全部时显式传 `null`，错误类型和已删除的声明需要修复，不能忽略出错条件。本人条件用 `{"$viewer":true}`，读者身份取自实际会话。
 

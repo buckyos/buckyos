@@ -22,17 +22,18 @@ export function requestRecordFocus(containerId: string, record: string, occurren
   else pending.set(containerId, focus)
 }
 
+export function onRecordFocus(containerId: string, listener: (focus: RecordFocus) => void) {
+  listeners.set(containerId, listener)
+  const waiting = pending.get(containerId)
+  if (waiting) { pending.delete(containerId); listener(waiting) }
+  return () => { if (listeners.get(containerId) === listener) listeners.delete(containerId) }
+}
+
 /** A body receives the requests for its control (the latest handler is called; a waiting request at once). */
 export function useRecordFocus(containerId: string, handler: (focus: RecordFocus) => void) {
   const ref = useRef(handler)
   useEffect(() => { ref.current = handler })
-  useEffect(() => {
-    const listener = (focus: RecordFocus) => ref.current(focus)
-    listeners.set(containerId, listener)
-    const waiting = pending.get(containerId)
-    if (waiting) { pending.delete(containerId); listener(waiting) }
-    return () => { if (listeners.get(containerId) === listener) listeners.delete(containerId) }
-  }, [containerId])
+  useEffect(() => onRecordFocus(containerId, focus => ref.current(focus)), [containerId])
 }
 
 /** The address of a record in a control: the Workspace page when the service names one, else this page's address. */

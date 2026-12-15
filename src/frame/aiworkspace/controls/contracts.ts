@@ -180,6 +180,7 @@ export function mapContract(): Record<string, unknown> {
         show_unreferenced: { type: 'boolean', default: false, title: 'Include places with no visits on the unfiltered map' },
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
+        list: { type: 'object', properties: { entity_id: { type: 'string' } }, required: ['entity_id'] },
         stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
         tile_url: { type: 'string', maxLength: 512, default: OSM_TILE_URL, title: 'Raster tile address (https, {z} {x} {y})' },

@@ -511,7 +511,7 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         };
         assert_eq!(viewport("trip-bar")["role"], "toolbar");
         assert_eq!(viewport("trip-bar")["phone"]["anchor"], "bottom-left");
-        for (id, fill) in [("places-map", "primary"), ("overview-table", "alternate"), ("bookings-1", "primary"), ("photos", "primary")] {
+        for (id, fill) in [("overview-table", "primary"), ("places-map", "alternate"), ("bookings-1", "primary"), ("photos", "primary")] {
             assert_eq!(viewport(id)["device"], "phone");
             assert_eq!(viewport(id)["fill"], fill);
         }
@@ -564,6 +564,16 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         for cell in ["plan-1", "overview-table"] {
             assert_eq!(srv.rpc("doc.read", json!({ "entity_id": cell })).await["content"]["payload"]["source_ref"]["entity_id"], "plan");
         }
+        let controller = srv.rpc("doc.read", json!({"entity_id": "overview-table"})).await;
+        let payload = &controller["content"]["payload"];
+        assert_eq!(payload["view"]["type"], "html");
+        assert_eq!(payload["config"]["mode"], "plan");
+        assert_eq!(payload["bindings"]["stops"]["entity_id"], "plan");
+        let map = srv.rpc("doc.read", json!({"entity_id": "places-map"})).await;
+        let payload = &map["content"]["payload"];
+        assert_eq!(payload["config"]["list"]["entity_id"], "overview-table");
+        assert_eq!(payload["bindings"]["stops"]["selector"]["kind"], "table_query");
+        assert_eq!(payload["bindings"]["stops"]["selector"]["tree"], true);
         assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "photos" })).await["content"]["payload"]["bindings"]["items"]["entity_id"], "plan");
         let groups = srv.rpc("acl.groups", json!({})).await;
         let companions = groups["groups"].as_array().unwrap().iter().find(|g| g["group_id"] == "companions").unwrap_or_else(|| panic!("{groups}")).clone();

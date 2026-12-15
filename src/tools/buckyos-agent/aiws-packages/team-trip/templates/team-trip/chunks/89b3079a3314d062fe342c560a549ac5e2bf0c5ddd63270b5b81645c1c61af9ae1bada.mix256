@@ -464,14 +464,15 @@ function picker(label, options, value, id) {
   node.value = value
   return node
 }
-function currentActions(id) {
+function currentActions(id, container = app, reload = refresh) {
   const stop = data('stops').find(r => r.record_id === id)
   if (!stop) return
   const ids = new Set([context.did, ...data('roster').map(r => r.values.did), ...data('stops').flatMap(r => strings(r.values.members))].filter(v => /^did:/.test(v)))
   const scopes = [['all', 'all', tr('全团', 'Everyone')], ...team.groups.map(g => ['group', g.group_id, g.title]),
     ...[...ids].map(did => ['member', did, did])]
   const title = tr('设为当前活动', 'Set current activity')
-  const choose = picker(title, scopes.map((s, i) => [String(i), s[2]]), '0', 'scope')
+  const mine = container !== app && context.did ? scopes.findIndex(s => s[0] === 'member' && s[1] === context.did) : 0
+  const choose = picker(title, scopes.map((s, i) => [String(i), s[2]]), String(Math.max(0, mine)), 'scope')
   const actions = el('span')
   function update() {
     const [scope_type, scope_id, label] = scopes[+choose.value]
@@ -480,14 +481,15 @@ function currentActions(id) {
       const values = { title: label, scope_type, scope_id, item }
       const op = existing ? change('current', existing, values) : insert('current', keyFor('current', scope_type, scope_id), values)
       await commit(title, [op])
-      await refresh()
+      await reload()
     }
     const linked = localId(existing?.values.item, 'stops')
-    actions.replaceChildren(button(title, () => set(localRef('stops', id)), 'set-current', !can('current') || linked === id))
+    const labelText = scope_type === 'member' && scope_id === context.did ? tr('设为我的当前活动', 'Set as my current activity') : title
+    actions.replaceChildren(button(labelText, () => set(localRef('stops', id)), 'set-current', !can('current') || linked === id))
     if (linked) actions.append(button(tr('清除', 'Clear'), () => set(null), 'clear-current', !can('current')))
   }
   choose.onchange = update
-  app.append(choose, actions)
+  container.append(choose, actions)
   update()
 }
 function editRoute(parent, row, initial, onSave) {
@@ -1020,7 +1022,791 @@ function mount() {
   return refresh()
 }
 
-if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(openDay){
+const dayArt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-90 0 572 132" preserveAspectRatio="none" aria-hidden="true">
+  <circle cx="386" cy="60" r="40" fill="#ffad24"/>
+  <path fill="#fff9df" d="M320 21h32a6 6 0 0 0-8-5 10 10 0 0 0-18 1q-6-1-6 4m109 15h49a10 10 0 0 0-14-6 12 12 0 0 0-23 1q-10-2-12 5"/>
+  <path fill="#efb286" d="m124 123 83-44 28 7 59-43 70 45 70-30 48 24v50H124z"/>
+  <path fill="#d88960" d="m294 43 70 45-47-13zM434 58l48 24v13z"/>
+  <path fill="#fff4cf" d="m266 63 28-20 31 20-19-4-6 4-10-5-7 6-4-4z"/>
+  <path fill="#8bad88" d="m104 132 103-43 49 13 37-18 62 30 55-21 72-24v63z"/>
+  <path fill="#407d68" d="M122 132c55-15 70-37 110-35 53 2 86 26 136 14 49-12 87-29 114-21v42Z"/>
+  <g transform="translate(19 0)"><g fill="none" stroke="#163e37" stroke-width="2.4">
+    <path d="M74-192Q112-41 166-3Q235 46 367-5Q436-32 505-192"/>
+    <path d="M231 18v14"/>
+    <path stroke-width="4" stroke-linecap="round" d="m225 17.5 12 .7"/>
+  </g>
+  <rect x="213" y="30" width="36" height="27" rx="7" fill="#133e38"/>
+  <path fill="#ffeaab" d="M217 45V37q0-3 3-3h9v11zm16 0V34h9q3 0 3 3v8z"/>
+  <path fill="#e8a333" d="M216 49h30a5 5 0 0 1-5 5h-20q-5 0-5-5"/>
+  </g><g stroke="#234d45" stroke-width="1.6" stroke-linecap="round" fill="none">
+    <path d="M346 39q5 0 7 4 2-5 7-6m-32-6q4 0 5.5 3 1-4 5-4m102-14q4 0 6 3 2-4 6-4"/>
+  </g>
+  <path fill="#963d2d" d="M345 60h24v10h13v10h13v10h14v10h15v10h16v13h-93z"/>
+  <path fill="#a7442e" d="M322 49h36v11h-36z"/>
+  <path fill="#cc542d" d="M308 49h34v11h16l34 62H214v-12h16v-10h15V90h16V80h15V70h15V60h17z"/>
+  <path fill="#a5422c" d="M291 69h74l1 2h-75zM276 79h94l1 2h-95zm-15 10h115l1 2H261zm-16 10h136l1 2H245zm-15 10h157l1 2H230z"/>
+  <path fill="#f7a24a" d="M307 49h35v3h-35zm0 9h35v2h-35z"/>
+  <path fill="#863623" d="M321 53h8v7h-8z"/>
+  <path fill="#ffd884" d="M317 60h18l29 62h-81z"/>
+  <path fill="none" stroke="#bd532a" stroke-width="2.7" d="M315 67h22m-26 7h29m-33 7h36m-40 7h44m-48 8h52m-56 8h60m-65 9h69"/>
+  <path fill="#863a28" d="M358 60h11l37 62h-14z"/>
+  <g fill="none" stroke="#153f35" stroke-width="10" stroke-linecap="round">
+    <path d="M207 120V77m0 23q-16 0-16-13v-4m16 26q14 0 14-10v-5M448 111V57m0 25q16 0 16-13V55m-16 41q-18 0-18-13V73"/>
+  </g>
+  <path fill="#143e34" d="M-90 132Q-45 132 0 123q33-13 91-3c61 10 84-15 126-8 40 7 49 17 116 13 68-3 98-23 149-26v33H-90z"/>
+  <path fill="#143e34" d="M173 124q-9-13-15-14 10 1 18 7l-5-13q8 5 10 13l8-15-3 15 14-8q-9 10-9 15M391 125q-5-11-15-14 9-1 18 7l-3-19q7 8 8 17 6-13 13-15l-8 17 16-5-11 12"/>
+</svg>`
+const nightArt = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-90 0 572 132" preserveAspectRatio="none" aria-hidden="true">
+  <circle cx="407" cy="39" r="24" fill="#ffe09b"/>
+  <circle cx="416" cy="30" r="22" fill="#42315e"/>
+  <g fill="#ffedb1">
+   <path d="m225 73 2 7 6 2-6 2-2 7-2-7-6-2 6-2zm215-59 1.8 5.4L447 21l-5.2 1.6L440 28l-1.8-5.4L433 21l5.2-1.6zm-70 17 1.5 4.5L376 37l-4.5 1.5L370 43l-1.5-4.5L364 37l4.5-1.5zM279 50l1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
+   <circle cx="214" cy="46" r="1.5"/><circle cx="266" cy="72" r="1.25"/><circle cx="246" cy="58" r="1.35"/><circle cx="362" cy="12" r="1.6"/><circle cx="386" cy="11" r="1"/><circle cx="458" cy="44" r="1.6"/><circle cx="432" cy="59" r="1.25"/><circle cx="328" cy="25" r="1.3"/><circle cx="305" cy="34" r="1.15"/><circle cx="354" cy="49" r="1"/><circle cx="471" cy="10" r="1.4"/><circle cx="207" cy="63" r="1"/>
+  </g>
+  <g transform="translate(85 -4) scale(.79 1)"><path d="M17-192Q82-37 145-2Q242 52 334-3Q398-41 474-192" fill="none" stroke="#ffe5ab" stroke-width="1.5"/>
+  <g stroke="#fff0c9" stroke-width="1.25">
+   <path fill="#ee7064" d="m166 8 18 7-6 14-3-4-5 1-3-4-6 1Z"/>
+   <path fill="#51b8a7" d="m192 17 19 4-3 15-4-4-5 2-4-4-6 2Z"/>
+   <path fill="#ffba47" d="m220 22 19 2-1 15-5-4-5 3-4-3-6 2Z"/>
+   <path fill="#e97188" d="m248 24 19-2 2 15-5-2-5 4-5-3-5 3Z"/>
+   <path fill="#53bcac" d="m276 20 19-5 4 15-6-1-4 4-6-2-4 4Z"/>
+   <path fill="#ffba47" d="m302 12 17-8 7 14-6-1-3 5-5-1-4 5Z"/>
+  </g>
+  </g><path fill="#9d698c" d="m125 132 116-52 42 16 60-38 41 23 46-20 52 16v55z"/>
+  <path fill="#694875" d="m147 132 72-29 48-7 25-13 45 14 84-10 61-28v73z"/>
+  <path fill="#ca6b60" d="M186 111h18v-10h20v9h17V99h26v-8h20v-5h26v42H186zm172-22h41v8h18V83h29v7h12v-7h24v48H358z"/>
+  <path fill="#ee9162" d="M205 102h19v28h-19zm46-4h17v30h-17zm167-15h18v37h-18z"/>
+  <g fill="#ffdd8c">
+    <path d="M210 107h4v5h-4zm7 0h4v5h-4zm30-3h3v6h-3zm8 0h4v6h-4zm7 0h3v6h-3zm160-16h4v5h-4zm7 0h4v5h-4zm14 8h4v5h-4z"/>
+    <path d="M279 96h4v6h-4zm27-7h4v5h-4zm158-2h5v5h-5z"/>
+  </g>
+  <g fill="#e99962"><path d="M322 100V78a23 23 0 0 1 46 0v22z"/><path d="M340 59V48h10v11Z"/></g>
+  <path d="M326 80q2-21 19-24-9 9-9 24zm20 0V56q10 7 11 24z" fill="#ffe197"/>
+  <path d="M346 56q23 4 22 25h-9q-1-19-13-25" fill="#be5252"/>
+  <path d="M338 50q0-8 7-8t7 8z" fill="#ffc151"/>
+  <path d="M345 43V35m-3 3h6" fill="none" stroke="#ffdc8c" stroke-width="1.8"/>
+  <path fill="#b94f51" d="M300 79h89v45h-89z"/>
+  <path fill="#f7af6b" d="M323 97l21-17 23 17v31h-44z"/>
+  <path fill="#713a59" d="M337 125v-15a8 8 0 0 1 16 0v15z"/>
+  <circle cx="345" cy="94" r="4" fill="#fff0aa"/>
+  ${[298,370].map((x,i)=>`<g transform="translate(${x} ${i?0:2})">
+    <path fill="#da6850" d="M0 121V70h4V57h13v13h5v51z"/><path fill="#ffb666" d="M0 121V71h4V57h10v64z"/>
+    <path d="M2 58q0-8 8-11 8 3 8 11z" fill="#ffcd69"/>
+    <path fill="#fff2ac" d="M6 69v-6a3 3 0 1 1 6 0v6zm-2 18v-9a3.5 3.5 0 0 1 7 0v9zm0 17v-8a3.5 3.5 0 0 1 7 0v8z"/>
+    <path d="M-1 71h24M-1 90h24m-24 17h24" stroke="#9d4649" stroke-width="3"/>
+    <path d="M10 49v-7m-3 3h6" stroke="#ffe599" stroke-width="1.5"/>
+  </g>`).join('')}
+  <path d="M-90 132Q-45 132 0 119q84-11 133-3c36 7 58-10 90 0l36 5 4-14h17v-7h9v11h26v11h49v-10h30V97h14v8h14v10l60-21v38H-90z" fill="#302747"/>
+  <path d="M204 125V88m0 13q-12 0-12-12v-4m12 27q12 0 12-12v-5M452 106V64m0 23q13 0 13-10V67m-13 32q-14 0-14-12v-8" fill="none" stroke="#302747" stroke-width="8" stroke-linecap="round"/>
+  <path d="M-90 132Q-45 132 0 125q84-9 166-2t136 2q128-6 180-22v29H-90z" fill="#211e39"/>
+  <path d="M233 120h4v5h-4zm37-8h4v5h-4zm8 0h4v5h-4zm8 4h4v4h-4zm113-14h5v6h-5zm7 6h4v5h-4z" fill="#fbc36c"/>
+</svg>`
+const townArt=nightArt
+  .replace(/<circle cx="407"[\s\S]*?<g transform="translate\(85/, '<circle cx="417" cy="58" r="40" fill="#ffac38"/><g transform="translate(85')
+  .replaceAll('#9d698c','#e7a280').replaceAll('#694875','#c47755').replaceAll('#302747','#19483e').replaceAll('#211e39','#123b35')
+  .replaceAll('#fff0c9','#b86533').replaceAll('#ffe5ab','#824f37').replaceAll('#ffe599','#764136').replaceAll('#ffdc8c','#784833')
+const airArt=`<svg viewBox="-90 0 572 132" preserveAspectRatio="none" aria-hidden="true">
+<circle fill="#ffb331" cx="408" cy="60" r="39"/>
+<path fill="#fff" d="M210 45h58a10 10 0 0 0-12-6q-14-24-28 0-9-7-18 6M382 21h66q-5-10-16-5-13-19-29 0-14-4-21 5"/>
+<path fill="#91bfc9" d="M86 132 237 76l45 18 49-33 48 27 57-30 46 12v62Z"/>
+<path fill="#518cad" d="m151 132 112-50 47 14 32-16 54 11 86-29v70Z"/>
+<path d="M243 78q44-7 96-42" fill="none" stroke="#fff" stroke-width="3"/>
+<path fill="#1c5072" d="M306 38l8-4 15 3 16-9-29-9 10-5 39 4 17-8q14-5 15 0t-11 11l-19 9-19 26-10 4 10-23-23 9z"/>
+<path fill="#ffd480" d="M245 95h19v-9h19v11h13V77h8V65h6v12h12v37h33V84h34v43H245Z"/>
+<path d="M230 127v-25h29v-7h30v22h33v-16h15V77h23v16h16V76h8V57h16v17h7v22h21V81h32v37z" fill="#267585"/>
+<path d="M341 82h4v6h-4zm9 0h4v6h-4zm38-18h8v4h-8zm0 9h8v4h-8zm-5 12h4v5h-4zm10 0h4v5h-4zM439 86h6v5h-6zm11 0h6v5h-6zM265 99h4v6h-4z" fill="#f9dea1"/>
+<path fill="none" stroke-linecap="round" stroke="#153f47" stroke-width="9" d="M211 120V77m0 24q-16 0-16-18m16 26q14 0 14-16m229 12V53m0 25q-14 0-14-16m14 26q16 0 16-21"/>
+<path d="M-90 132Q-45 132 0 127q96-15 153-5c47 6 66-26 123-6 50 16 113-19 206-21v37H-90z" fill="#153f47"/>
+</svg>`
+
+const planPaths = {
+  ChevronUp: 'm6 15 6-6 6 6', ChevronDown: 'm6 9 6 6 6-6', ChevronRight: 'm9 6 6 6-6 6', Check: 'm4 13 5 5L20 6',
+  X: 'M6 6l12 12M18 6 6 18', ArrowRight: 'M3 12h18m-7-7 7 7-7 7',
+  Utensils: 'M3 3v5a4 4 0 0 0 8 0V3M7 3v18M20 21V3q-5 3-5 11h5',
+  ShoppingBag: 'M4 6h16l1 15H3ZM9 9V5a3 3 0 0 1 6 0v4', Flag: 'M5 21V4q4-3 8-1t7 0v10q-4 2-7 0t-8 1',
+  BedDouble: 'M3 20V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14M3 17h18M3 11h18M12 5v6',
+  Landmark: 'm12 3 10 5H2zM5 11v7m5-7v7m4-7v7m5-7v7M2 21h20',
+  Plane: 'm3 7 10 2 5-5q3-3 4 0 0 1-2 3l-5 5 2 10-3-1-4-7-4 4v3l-4-4h3l4-5-7-3z',
+  Bus: 'M3 16V7q0-3 3-3h12q3 0 3 3v9q0 3-3 3H6q-3 0-3-3M3 12h18M6 19v2m12-2v2M7 15h1m8 0h1',
+  TrainFront: 'M5 14V6q0-4 7-4t7 4v8q0 4-4 4H9q-4 0-4-4M5 11h14M12 3v8M9 18l-3 4m9-4 3 4M8 14h1m6 0h1',
+  Footprints: 'M4 13q-3-7 1-10 5-2 5 6v4zM5 16h5a2.5 2.5 0 0 1-5 0M14 16v-4q0-8 5-6 4 3 1 10zM14 19h5a2.5 2.5 0 0 1-5 0',
+  Car: 'M4 10l2-5h12l2 5m-17 0h18v8H3ZM6 14h1m10 0h1M5 18v2m14-2v2',
+  Bike: 'M9 16a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0m13 0a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M5 16l5-8 3 8-6 0m6 0 3-8H8m11 8-4-12h-3',
+  Route: 'M7 18h10a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h10M7 18a2.5 2.5 0 1 0 0 .1M22 6a2.5 2.5 0 1 0 0 .1',
+  Map: 'm3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zm6-2v16m6-14v16',
+  MapPin: 'M12 22S4 14 4 10a8 8 0 1 1 16 0c0 4-8 12-8 12m3-12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  ImagePlus: 'M20 12v8H4V4h8m4 2h6m-3-3v6M4 18l6-6 4 4 2-2 4 4M9 8h.1',
+  FileText: 'M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h4',
+  Ellipsis: 'M5 12h.5m6.5 0h.5m6.5 0h.5', List: 'M4 6h.1M8 6h13M4 12h.1M8 12h13M4 18h.1M8 18h13',
+  Users: 'M14 8a4 4 0 1 0-8 0 4 4 0 1 0 8 0M2 21v-2q0-4 8-4t8 4v2m0-16a4 4 0 0 1 0 7m2 4q2 1 2 5',
+}
+function planIcon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', '18')
+  svg.setAttribute('height', '18')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', name === 'Ellipsis' ? '3' : '1.9')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('stroke-linecap', 'round')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', planPaths[name])
+  svg.append(path)
+  return svg
+}
+
+function planDays(rows, summary, baseDate, selection) {
+  const ms = 86400000
+  const base = Date.parse((baseDate || summary.start_date || '') + 'T00:00:00Z')
+  const number = value => {
+    const n = /^D-?\d+$/.test(value) ? +value.slice(1) : (Date.parse(value + 'T00:00:00Z') - base) / ms
+    return Number.isSafeInteger(n) ? n : null
+  }
+  const date = n => {
+    const d = new Date(base + n * ms)
+    return n != null && Number.isFinite(+d) ? d : null
+  }
+  const key = value => {
+    const n = number(value)
+    return n == null ? value || 'none' : 'D' + n
+  }
+  const end = Math.min(999, rows.reduce((n, r) => Math.max(n, number(r.values.date) ?? 0),
+    Math.max(number(summary.end_date) ?? 0, number(selection) ?? 0, /^\d+$/.test(summary.days) ? +summary.days - 1 : 0)))
+  const days = new Set(Array.from({ length: end + 1 }, (_, i) => 'D' + i))
+  for (const r of rows) if (r.values.date) days.add(key(r.values.date))
+  const keys = [...days].sort((a, b) => (number(a) ?? Infinity) - (number(b) ?? Infinity) || a.localeCompare(b))
+  return { keys, end, key, date, number, base }
+}
+
+function planSelection(rows, params, routes, groups, fields, places, roster, days) {
+  const route = routes.find(row => row.record_id === params.route)?.values
+  const filters = [params, ...(params.route ? [route?.filter] : [])]
+  if (filters.some(query => !query || query !== params && routeIssue(query, groups, fields, places) ||
+    ['kind', 'activity', 'group'].some((k, i) => query[k] && !optionsOf(fields, ['kind', 'activity_tags', 'group_ids'][i]).some(o => o.option_id === query[k])) ||
+    query.group && !groups.some(g => g.group_id === query.group))) return []
+  const aliases = identityMap(roster)
+  const locations = new Map(places.map(p => [p.record_id, placeTags(p.values.tags)]))
+  return rows.filter(({ values: v }) => filters.every(q =>
+    (!q.day || q.day === 'all' || days.key(v.date) === days.key(q.day)) &&
+    (!q.kind || v.kind === q.kind) && (!q.activity || v.activity_tags?.includes(q.activity)) &&
+    (!q.tag || locations.get(localId(v.effective_place, 'places'))?.includes(q.tag)) &&
+    (!q.legacy_route || v.route === q.legacy_route) &&
+    (!q.group || v.audience === 'all' || v.audience === 'members' && v.group_ids?.includes(q.group)) &&
+    (!q.member || matchMember(v, q.member, groups, aliases))))
+}
+
+function planMembers(roster, pointers, groups, rows) {
+  const activities = new Map(rows.map(r => [r.record_id, r]))
+  const members = new Map()
+  const people = new Map()
+  const add = (did, user, title) => {
+    const me = did ? did === context.did : !!user && user === context.principal
+    if (me) did = context.did
+    const id = did || user || title
+    if (!id || members.has(id)) return
+    const name = title || (me ? tr('我', 'Me') : did || user)
+    const member = { name, me, stops: [] }
+    members.set(id, member)
+    const myGroups = groups.map(g => ({ ...g, member: me ? g.member : g.members?.some(m => m === user || m === did) }))
+    const ids = new Set(scopedCurrent(pointers, myGroups, did).map(r => localId(r.values.item, 'stops')))
+    for (const stop of ids) {
+      const row = activities.get(stop)
+      if (!row) continue
+      member.stops.push(row)
+      if (!people.has(stop)) people.set(stop, [])
+      people.get(stop).push(member)
+    }
+  }
+  for (const { values: v } of roster) add(v.did, v.user_id, v.title)
+  if (context.did) add(context.did, context.principal)
+  for (const { values: v } of pointers) if (v.scope_type === 'member' && v.item) add(v.scope_id)
+  return { people, members: [...members.values()].sort((a, b) => Number(b.me) - Number(a.me)) }
+}
+
+function memberFace(member) {
+  const initial = Array.from(member.name.trim())[0] || '?'
+  const face = el('span', initial)
+  face.setAttribute('aria-hidden', 'true')
+  face.className = 'member-face'
+  face.style.setProperty('--hue', initial.codePointAt(0) * 137 % 360)
+  return face
+}
+
+function memberList(parent, members, go) {
+  if (!members.length) parent.append(el('p', tr('暂无同行者', 'No travellers yet')))
+  for (const member of members) {
+    const name = member.name + (member.me ? tr('（我）', ' (me)') : '')
+    for (const row of member.stops.length ? member.stops : [null]) {
+      const line = button('', () => go(row), null, !row)
+      line.className = 'member-stop'
+      line.append(memberFace(member), el('b', name), el('span', row
+        ? [row.values.date, row.values.title].filter(Boolean).join(' · ') : tr('未设置当前活动', 'No current activity')))
+      if (row) line.append(planIcon('ChevronRight'))
+      parent.append(line)
+    }
+  }
+}
+
+function planRoute(rows, { open, groups, places, base, zone, people, visited, toggle, members, detail, icon }) {
+  const part = (tag, cls, ...content) => {
+    const node = document.createElement(tag)
+    node.className = cls
+    node.append(...content)
+    return node
+  }
+  const span = (cls, ...content) => part('span', cls, ...content)
+  const join = (...parts) => parts.filter(Boolean).join(' · ')
+  const place = ref => places.get(localId(ref, 'places'))
+  const periods = { morning: tr('上午', 'AM'), noon: tr('中午', 'Noon'), afternoon: tr('下午', 'PM'), evening: tr('傍晚', 'Eve'), night: tr('夜间', 'Night') }
+  const symbols = { meal: 'Utensils', shop: 'ShoppingBag', meeting: 'Flag', lodging: 'BedDouble', visit: 'Landmark', plane: 'Plane', bus: 'Bus', metro: 'TrainFront' }
+  const kinds = { meal: tr('用餐', 'Meal'), shop: tr('购物', 'Shop'), lodging: tr('住宿', 'Stay') }
+  const moves = { walking: ['Footprints', tr('步行', 'Walk')], driving: ['Car', tr('驾车', 'Drive')], bicycling: ['Bike', tr('骑行', 'Cycle')] }
+  const minutes = n => n + tr(' 分钟', ' min')
+  function duration(n) {
+    if (!Number.isFinite(n) || n <= 0) return ''
+    if (n < 120 && n !== 60) return minutes(n)
+    return Math.floor(n / 60) + tr(' 小时', ' h') + (n % 60 ? ' ' + minutes(n % 60) : '')
+  }
+  function category(v) {
+    if (v.kind !== 'transport') {
+      const shop = (v.place_category || place(v.effective_place || v.origin || v.place)?.category) === 'shop'
+      return shop && v.kind === 'visit' ? 'shop' : v.kind || 'visit'
+    }
+    const method = (v.method || '').toLowerCase()
+    if (['飞机', '航班', 'flight', 'plane', 'air'].includes(method)) return 'plane'
+    if (['地铁', 'metro', 'subway', 'train', '火车'].includes(method)) return 'metro'
+    if (['公交', 'transit', 'bus'].includes(method)) return /^(地铁|metro\b)/i.test(v.title) ? 'metro' : 'bus'
+    if (method === '步行') return 'walking'
+    if (method === '驾车') return 'driving'
+    if (method === '骑行') return 'bicycling'
+    return Object.hasOwn(moves, method) ? method : 'transport'
+  }
+  function journeyClock(v) {
+    try {
+      const start = plannedTime(v, base, zone)
+      if (start == null || !Number.isFinite(v.duration_min) || v.duration_min <= 0) return { start }
+      const end = start + v.duration_min
+      const fmt = new Intl.DateTimeFormat('en-GB', {
+        timeZone: v.end_tz || v.start_tz || zone, year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      })
+      const p = Object.fromEntries(fmt.formatToParts(end * 60000).map(t => [t.type, t.value]))
+      const delta = (Date.UTC(+p.year, +p.month - 1, +p.day) - Date.parse(resolveRelDate(v.date, { base: { date: base } }))) / 86400000
+      return { start, end, arrival: p.hour + ':' + p.minute + (delta ? (delta > 0 ? ' +' : ' ') + delta + tr('天', 'd') : '') }
+    } catch { return {} }
+  }
+  function transport(v, type, expanded, chevron, arrival) {
+    const origin = place(v.origin)?.title || tr('起点待补', 'Start TBD')
+    const dest = place(v.destination)?.title || tr('终点待补', 'End TBD')
+    const metres = v.walk?.metres
+    const distance = type === 'walking' && Number.isFinite(metres) && metres >= 0
+      ? metres >= 1000 ? +(metres / 1000).toFixed(2) + tr(' 公里', ' km') : metres + tr(' 米', ' m') : v.transfer
+    const meta = join(duration(v.duration_min), distance)
+    if (moves[type]) {
+      const [symbol, name] = moves[type]
+      const move = span('short-move', span('move-label', icon(symbol), join(name, meta || v.title), chevron))
+      if (expanded) {
+        if (meta) move.append(span('move-title', v.title))
+        move.append(span('path', origin, icon('ArrowRight'), dest))
+      }
+      return move
+    }
+    if (type === 'plane') {
+      const endpoint = (name, time) => {
+        const match = name.match(/^(.+)\s([A-Z]{3})(?:\s(.+))?$/)
+        const label = match ? span('', match[2], part('small', '', [match[1], match[3]].filter(Boolean).join(' '))) : span('', name)
+        return span('airport', part('strong', '', time || '—'), label)
+      }
+      const ticket = span('ticket',
+        span('topline', part('b', '', tr('航班 ', 'Flight ') + v.title), span('', tr('当地时间', 'Local time')), chevron),
+        span('flight', endpoint(origin, v.time), span('sky', icon('Plane')), endpoint(dest, arrival)))
+      if (meta) ticket.append(span('flight-meta', meta))
+      return ticket
+    }
+    const title = type === 'transport' ? join(v.method, v.title) : v.title
+    return span('service', span('topline', part('b', '', title), span('', meta), chevron),
+      span('path', origin, icon('ArrowRight'), dest))
+  }
+  const transit = type => type === 'bus' || type === 'metro'
+  function stations(v, via, arrival) {
+    const stops = part('div', 'all-stops')
+    const stop = (label, name, time) => stops.append(part('div', '', span('', label), name, part('time', '', time || '')))
+    stop(tr('上车', 'Board'), place(v.origin)?.title || '—', v.time)
+    for (const name of via) stop(tr('途经', 'Via'), name)
+    stop(tr('下车', 'Exit'), place(v.destination)?.title || '—', arrival)
+    return stops
+  }
+  function marker(at, symbol, checked) {
+    if (at.size) {
+      const here = [...at].sort((a, b) => Number(b.me) - Number(a.me))
+      const faces = span('marker people')
+      for (const member of here.slice(0, 2)) {
+        const face = memberFace(member)
+        face.classList.add('face')
+        if (member.me) face.classList.add('mine')
+        faces.append(face)
+      }
+      if (here.length > 2) faces.append(part('small', '', '+' + (here.length - 2)))
+      const button = part('button', 'avatars', faces)
+      button.title = here.map(p => p.name + (p.me ? tr('（我）', ' (me)') : '')).join('、')
+      button.setAttribute('aria-label', tr('查看成员位置', 'Member positions') + ' · ' + button.title)
+      button.onclick = () => members()
+      return button
+    }
+    if (checked) {
+      const check = span('marker symbol checked', icon('Check'))
+      check.title = tr('已打卡', 'Checked in')
+      return check
+    }
+    return symbol ? span('marker symbol', icon(symbol)) : span('marker')
+  }
+  const roots = [], tree = new Map()
+  for (const row of rows) {
+    const parent = tree.get(localId(row.values.parent, 'stops'))
+    const here = parent?.collapsed || new Set()
+    const entry = { row, children: [], here, collapsed: parent?.collapsed || (!open.has(row.record_id) && here) }
+    for (const person of people.get(row.record_id) || []) here.add(person)
+    tree.set(row.record_id, entry)
+    if (parent) parent.children.push(entry)
+    else roots.push(entry)
+  }
+  const branch = v => v.audience === 'members' && v.group_ids?.length === 1 ? v.group_ids[0] : ''
+  const branches = idsOf(roots.map(({ row }) => branch(row.values)))
+  const split = branches.length === 2
+  function list(entries, depth = 0) {
+    const ol = part('ol', depth ? 'subway' : 'entries')
+    let previous
+    const activeBranches = new Set()
+    for (const { row, children, here } of entries) {
+      const { record_id: id, values: v } = row
+      const expanded = open.has(id)
+      const current = [...here].some(p => p.me)
+      const type = category(v)
+      const travel = v.kind === 'transport'
+      const clock = type === 'plane' || transit(type) ? journeyClock(v) : {}
+      const lane = !depth && split ? branches.indexOf(branch(v)) : -1
+      const merge = entire(v) && activeBranches.size === 2
+      if (lane >= 0) activeBranches.add(lane)
+      else activeBranches.clear()
+      const item = part('li', ['item', type, depth ? 'child' : 'main-item', current && 'current', merge && 'join',
+        moves[type] && 'compact', expanded && 'expanded'].filter(Boolean).join(' '))
+      item.dataset.id = id
+      item.dataset.recordId = id
+      item.dataset.lane = lane
+      if (depth) item.style.setProperty('--depth', Math.min(depth, 3))
+      if (previous && transit(type) && previous.to && previous.to === localId(v.origin, 'places') && branch(v) === previous.group) {
+        const change = part('div', 'change', icon('Route'), join(place(v.origin)?.title, tr('换乘', 'Transfer')))
+        if (clock.start != null && previous.end != null && clock.start >= previous.end) change.append(span('', minutes(clock.start - previous.end)))
+        item.append(change)
+      }
+      previous = transit(type) && { to: localId(v.destination, 'places'), group: branch(v), end: clock.end }
+      const button = part('button', 'main-button')
+      button.setAttribute('aria-expanded', String(expanded))
+      if (current) button.setAttribute('aria-current', 'step')
+      button.onclick = () => toggle(id)
+      const chevron = icon(expanded ? 'ChevronUp' : 'ChevronDown')
+      const copy = span('copy')
+      const count = children.filter(c => c.row.values.kind !== 'transport').length
+      if (travel) {
+        if (moves[type]) button.setAttribute('aria-label', join(v.title, duration(v.duration_min)))
+        copy.append(transport(v, type, expanded, chevron, clock.arrival))
+      } else {
+        const first = span('first-line', part('strong', '', v.title))
+        if (current && !depth) first.append(span('now', tr('当前', 'Now')))
+        if (kinds[type] && !depth) first.append(span('kind', kinds[type]))
+        if (v.needs_booking) first.append(span('tag', tr('需预订', 'Book ahead')))
+        if (!count && duration(v.duration_min)) first.append(span('length', duration(v.duration_min)))
+        copy.append(first)
+      }
+      const location = place(v.effective_place || v.origin || v.place)?.title || v.location_text
+      const label = merge ? tr('两组会合', 'Meet up') : entire(v) ? '' : v.audience === 'pending' ? tr('待核对', 'Verify') :
+        [...strings(v.group_ids).map(g => groupLabel(groups, g)), v.member_names].filter(Boolean).join('、') || tr('指定成员', 'Selected members')
+      const sub = count ? join(tr('子行程 · ' + count + ' 站', count + ' stops'), duration(v.duration_min)) :
+        !travel && !depth && location !== v.title ? location : ''
+      const brief = !travel && !depth && v.note && v.note.length <= 6
+      if (sub || label || brief || (travel || depth) && current) {
+        const caption = span('secondary')
+        if ((travel || depth) && current) caption.append(span('now', tr('当前活动', 'Now')))
+        if (label) caption.append(part('strong', '', label))
+        if (sub || brief) caption.append((label ? ' · ' : '') + join(sub, brief && v.note))
+        copy.append(caption)
+      }
+      button.append(copy)
+      if (!travel) button.append(span('toggle', chevron))
+      const summary = part('div', 'summary')
+      if (!depth && type !== 'plane') summary.append(span(v.time ? 'when appointed' : 'when', v.time || periods[v.period] || ''))
+      const symbol = !depth && !merge && (type !== 'visit' || children.length) && symbols[type]
+      summary.append(marker(here, symbol, visited.has(id)), button)
+      item.append(summary)
+      if (expanded) {
+        if (children.length) item.append(list(children, depth + 1))
+        const via = transit(type) && v.note?.match(/^途经[：:\s]*(.+)$/)?.[1].split(/[、，,]/).filter(Boolean)
+        const info = detail(row, !!(brief || via?.length))
+        info.classList.add('route-detail')
+        if (transit(type)) info.prepend(stations(v, via || [], clock.arrival))
+        item.append(info)
+      }
+      ol.append(item)
+    }
+    return ol
+  }
+  const tracks = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  tracks.classList.add('tracks')
+  tracks.setAttribute('aria-hidden', 'true')
+  return part('section', split ? 'plan-route split' : 'plan-route', tracks, list(roots))
+}
+
+function drawPlanTracks(section) {
+  const tracks = section.querySelector('.tracks')
+  const origin = tracks.getBoundingClientRect()
+  if (!origin.width) return
+  const x = parseFloat(getComputedStyle(section).getPropertyValue('--rail'))
+  const points = Array.from(section.querySelectorAll('.main-item'), item => {
+    const box = item.querySelector('.marker').getBoundingClientRect()
+    return { x: box.left + box.width / 2 - origin.left, y: box.top + box.height / 2 - origin.top,
+      lane: Number(item.dataset.lane), color: getComputedStyle(item).getPropertyValue('--track'), current: item.classList.contains('current') }
+  })
+  const paths = document.createDocumentFragment()
+  const add = (d, color = 'var(--track)', dashed = false) => {
+    const path = document.createElementNS(tracks.namespaceURI, 'path')
+    path.setAttribute('d', d)
+    path.setAttribute('stroke', color)
+    if (dashed) path.setAttribute('stroke-dasharray', '4 7')
+    paths.append(path)
+  }
+  let y = 0
+  for (let i = 0; i < points.length;) {
+    const point = points[i]
+    if (point.lane < 0) {
+      const start = point.current ? Math.max(y, point.y - 30) : point.y
+      add(`M${x} ${y}V${start}`)
+      y = point.y
+      if (point.current) {
+        y += 22
+        add(`M${x} ${start}V${y}`, point.color, true)
+      }
+      i++
+      continue
+    }
+    const first = i
+    while (i < points.length && points[i].lane >= 0) i++
+    const branch = points.slice(first, i)
+    const fork = Math.max(y, point.y - 40)
+    const end = points[i] ? points[i].y - 15 : null
+    if (fork > y) add(`M${x} ${y}V${fork}`)
+    for (const lane of [0, 1]) {
+      const line = branch.filter(p => p.lane === lane)
+      if (!line.length) continue
+      const dx = line[0].x - x
+      const curve = `M${x} ${fork}c0 10 ${dx} 10 ${dx} 20`
+      const tail = end == null ? `V${line.at(-1).y}` : `V${end - 20}c0 10 ${-dx} 10 ${-dx} 20`
+      add(curve + tail, line[0].color)
+    }
+    y = end
+  }
+  tracks.replaceChildren(paths)
+}
+
+function PlanController() {
+  document.body.className = 'plan-controller'
+  app.dataset.testid = 'trip-plan'
+  const header = el('header')
+  const scroll = el('div', null, 'itinerary')
+  scroll.className = 'itinerary'
+  const dialog = el('dialog')
+  app.append(header, scroll, dialog)
+  const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
+  const weekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
+  const observer = new ResizeObserver(entries => {
+    for (const { target } of entries) if (target.isConnected) drawPlanTracks(target)
+  })
+  const expanded = new Set()
+  const saved = aiws.userState.get('itinerary').catch(() => null)
+  let model, params, signature, pending, timer, sequence = 0, revision = 0
+  const save = () => {
+    if (context.mode !== 'print' && signature) aiws.userState.set('itinerary', {
+      signature, top: scroll.scrollTop, expanded: [...expanded],
+    }).catch(error)
+  }
+  scroll.onscroll = () => { clearTimeout(timer); timer = setTimeout(save, 120) }
+  function action(label, icon, onClick, id) {
+    const b = button(label, onClick, id)
+    b.prepend(planIcon(icon))
+    return b
+  }
+  function popup(title, content, dropdown = false) {
+    const heading = el('div')
+    const close = action('', 'X', () => dialog.close())
+    close.setAttribute('aria-label', tr('关闭', 'Close'))
+    heading.append(el('b', title), close)
+    dialog.setAttribute('aria-label', title)
+    dialog.className = dropdown ? 'picker' : ''
+    dialog.replaceChildren(heading, content)
+    dialog.showModal()
+  }
+  dialog.onclick = e => {
+    if (e.target === dialog) dialog.close()
+  }
+  dialog.onclose = () => header.querySelector('button')?.setAttribute('aria-expanded', 'false')
+
+  function dayInfo(key) {
+    const { days, byDay, summary } = model
+    const items = byDay.get(key) || []
+    const date = days.date(days.number(key)) || (/^\d{4}-\d\d-\d\d$/.test(key) && Number.isFinite(Date.parse(key)) && new Date(key))
+    const label = key === 'all' ? allTitle() : key === 'none' ? tr('未安排', 'Unscheduled') : key
+    const highlight = items.find(({ values: v }) => ['visit', 'meeting'].includes(v.kind)) || items[0]
+    const flight = items.find(r => r.values.kind === 'transport' && /^(flight|air|plane|飞机|航班)$/i.test(r.values.method))
+    const arrival = model.places.get(localId(flight?.values.destination, 'places'))?.title
+    const theme = flight ? 'air' :
+      new Set(items.flatMap(r => strings(r.values.group_ids))).size > 1 ? 'night' :
+      items.some(r => r.values.kind === 'meal' || r.values.place_category === 'shop') ? 'town' : 'sun'
+    const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
+      arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
+      theme === 'night' ? tr('分组出游', 'Group outings') : highlight?.values.title || tr('当天没有安排', 'No activities')
+    const when = date ? stamp.format(date) + ' ' + weekday.format(date) : label
+    return { when, title, theme, caption: [date && key.startsWith('D') ? key : '', summary.destination].filter(Boolean).join(' · ') }
+  }
+  function chooseDay() {
+    const list = el('div')
+    list.className = 'day-list'
+    for (const key of ['all', ...model.days.keys, 'none']) {
+      const { when, title, theme } = dayInfo(key)
+      const b = button('', async () => {
+        dialog.close()
+        await aiws.params.set({ day: key })
+      }, 'day-' + key)
+      b.className = theme
+      b.append(el('time', when), el('span', when === title ? '' : title))
+      b.setAttribute('aria-pressed', String(key === model.day))
+      if (key === model.day) b.append(planIcon('Check'))
+      list.append(b)
+    }
+    popup(tr('选择日期', 'Choose a day'), list, true)
+    header.querySelector('button').setAttribute('aria-expanded', 'true')
+    list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
+  }
+  function banner() {
+    const { when, title, caption, theme } = dayInfo(model.day)
+    header.className = theme
+    const scene = el('div')
+    scene.className = 'scene'
+    scene.innerHTML = { sun: dayArt, air: airArt, night: nightArt, town: townArt }[theme]
+    const day = button('', chooseDay, 'choose-day')
+    day.setAttribute('aria-haspopup', 'dialog')
+    day.setAttribute('aria-expanded', 'false')
+    const small = el('small')
+    small.append(el('time', when === title ? tr('行程', 'Itinerary') : when))
+    if (caption) small.append(el('span', caption))
+    const b = el('b')
+    b.append(el('span', title), planIcon('ChevronDown'))
+    day.append(small, b)
+    day.title = [when, title].join(' · ')
+    header.replaceChildren(scene, day)
+  }
+
+  function showMembers() {
+    const list = el('div')
+    memberList(list, model.members, async row => {
+      dialog.close()
+      if (model.visible.has(row.record_id)) return reveal(row.record_id)
+      pending = row.record_id
+      await aiws.params.set({ day: model.days.key(row.values.date), group: '', member: '', route: '', tag: '', kind: '', activity: '' })
+    })
+    popup(tr('同行者的当前活动', 'Travellers’ activities'), list)
+  }
+  function options(row) {
+    const list = el('div')
+    list.className = 'options'
+    if (can('current')) currentActions(row.record_id, list, () => { dialog.close(); return reload() })
+    if (can('stops')) list.append(button(tr('在筹备中编辑', 'Edit in Prepare'), () => aiws.emit('edit', { record: row.record_id }), 'edit'))
+    if (bindings.footprints?.capabilities.includes('read')) list.append(button(tr('我的足迹', 'My visits'), () => {
+      dialog.close()
+      return aiws.openVisit()
+    }, 'my-visits'))
+    popup(row.values.title, list)
+  }
+  async function documents(info, id) {
+    try {
+      const dir = await aiws.read(id)
+      if (dir.type_id !== 'buckyos.dir' || !info.isConnected) return
+      const files = Object.entries(dir.content.payload.members || {}).filter(([, m]) => m.kind === 'file')
+      for (const [name, file] of files) {
+        const b = action('', 'FileText', () => aiws.previewFiles(id, files.map(f => f[0]), name))
+        b.className = 'document'
+        b.append(el('b', name), el('small', file.size ? Math.ceil(file.size / 1024) + ' KB' : ''), planIcon('ChevronRight'))
+        info.append(b)
+      }
+    } catch {}
+  }
+  function album(photos) {
+    const gallery = el('div')
+    gallery.className = 'recent'
+    const preview = name => aiws.previewFiles(source('photos').entity_id, photos, name)
+    const heading = action(tr('最近上传', 'Recent photos'), 'ImagePlus', () => preview(photos[0]))
+    heading.append(el('small', photos.length + tr(' 张', '')), planIcon('ChevronRight'))
+    gallery.append(heading)
+    for (const name of photos.slice(0, 3)) {
+      const b = button(name, () => preview(name))
+      b.setAttribute('aria-label', name)
+      aiws.input('photos').thumbnail(name, 140, 140).then(url => {
+        if (!url || !b.isConnected) return
+        const img = el('img')
+        img.alt = name
+        img.src = url
+        b.replaceChildren(img)
+      }).catch(() => {})
+      gallery.append(b)
+    }
+    return gallery
+  }
+  function detail(row, noteShown) {
+    const info = el('div')
+    const { record_id: id, values: v } = row
+    if (!noteShown && v.note) info.append(el('p', v.note))
+    if (v.place_address) info.append(el('p', v.place_address))
+    if (v.materials?.entity_id) {
+      const docs = el('div')
+      info.append(docs)
+      documents(docs, v.materials.entity_id)
+    }
+    const photos = model.photos.get(id)
+    if (photos?.length) info.append(album(photos))
+    const actions = el('div')
+    actions.className = 'station-actions'
+    if (v.effective_place || v.origin || v.place || v.destination) actions.append(
+      action(tr('地图', 'Map'), 'MapPin', () => { save(); return aiws.emit('map', { record: id }) }, 'map'))
+    if (bindings.footprints?.capabilities.includes('append')) actions.append(
+      action(model.visited.has(id) ? tr('已打卡', 'Visited') : tr('打卡', 'Check in'), 'Footprints', () => aiws.openVisit(id), 'checkin'))
+    if (bindings.photos?.capabilities.includes('append')) actions.append(
+      action(tr('照片', 'Photos'), 'ImagePlus', () => aiws.addPhotos(id), 'add-photos'))
+    const more = action('', 'Ellipsis', () => options(row), 'more')
+    more.setAttribute('aria-label', tr('更多活动操作', 'More actions'))
+    actions.append(more)
+    info.append(actions)
+    return info
+  }
+  const target = id => scroll.querySelector('[data-id="' + CSS.escape(id) + '"] > .summary .main-button')
+  function toggle(id) {
+    if (expanded.has(id)) expanded.delete(id)
+    else expanded.add(id)
+    render()
+    target(id)?.focus({ preventScroll: true })
+    save()
+  }
+  function reveal(id) {
+    if (!model?.visible.has(id)) { pending = id; return }
+    pending = ''
+    let row = model.visible.get(id)
+    const ancestors = new Set()
+    while (row && !ancestors.has(row.record_id)) {
+      ancestors.add(row.record_id)
+      expanded.add(row.record_id)
+      row = model.visible.get(localId(row.values.parent, 'stops'))
+    }
+    render()
+    const b = target(id)
+    b?.scrollIntoView({ block: 'center' })
+    if (b && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      b.animate([{ backgroundColor: '#e4f1eb' }, { backgroundColor: 'transparent' }], 1200)
+    }
+    save()
+  }
+  function render(top = scroll.scrollTop) {
+    observer.disconnect()
+    banner()
+    const content = document.createDocumentFragment()
+    for (const [day, items] of model.sections) {
+      const { when, theme } = dayInfo(day)
+      if (model.day === 'all') {
+        const date = el('h3', when + (model.days.number(day) != null && when !== day ? ' · ' + day : ''))
+        date.className = theme
+        content.append(date)
+      }
+      const route = planRoute(items, { ...model, icon: planIcon, open: expanded, detail, toggle, members: showMembers })
+      route.classList.add(theme)
+      content.append(route)
+      observer.observe(route)
+    }
+    if (!model.visible.size) {
+      const empty = el('div')
+      empty.className = 'empty'
+      empty.append(planIcon('Route'), el('b', tr('当天没有安排', 'No activities')))
+      if (Object.entries(params).some(([k, v]) => k !== 'day' && v)) empty.append(
+        button(tr('清除筛选', 'Clear filters'), () => aiws.params.reset(['group', 'member', 'route', 'tag', 'kind', 'activity'])))
+      content.append(empty)
+    }
+    scroll.replaceChildren(content)
+    scroll.scrollTop = top
+  }
+  function project(next, restore) {
+    const { days, rows, routes, groups, fields, locations, roster } = model
+    params = next
+    model.day = days.key(params.day || 'all')
+    model.route = routes.find(r => r.record_id === params.route)?.values
+    const visible = planSelection(rows, params, routes, groups, fields, locations, roster, days)
+    model.visible = new Map(visible.map(r => [r.record_id, r]))
+    model.sections = Map.groupBy(visible, r => days.key(r.values.date))
+    const key = JSON.stringify(params)
+    if (restore && restore.signature === key) for (const id of restore.expanded ?? []) expanded.add(id)
+    const top = signature === key ? scroll.scrollTop : restore?.signature === key ? restore.top : 0
+    signature = key
+    if (pending && model.visible.has(pending)) reveal(pending)
+    else render(top)
+  }
+  async function refresh() {
+    if (!model) return
+    const ticket = ++revision
+    const [next, restore] = await Promise.all([aiws.params.get(), saved])
+    if (ticket === revision) project(next, !signature && restore)
+  }
+  async function reload() {
+    const ticket = ++sequence
+    const optional = name => aiws.input(name).records().catch(() => [])
+    try {
+      const [table, stops, trip, choices, locations, roster, pointers, routes, acl, footprints, listing] = await Promise.all([
+        read(source('stops').entity_id), aiws.input('stops').records({ dateField: 'date' }), optional('trip'), optional('choices'),
+        optional('places'), optional('roster'), optional('current'), optional('routes'), aiws.groups().catch(() => ({ groups: [] })),
+        optional('footprints'), aiws.input('photos').listing().catch(() => null),
+      ])
+      if (ticket !== sequence) return
+      const summary = trip.find(r => r.record_id === 'summary')?.values || {}
+      const rows = chosenRows(stops, choices)
+      const days = planDays(stops, summary, table.base?.date, params?.day)
+      const photos = new Map()
+      for (const [name, file] of Object.entries(listing?.members || {}).sort((a, b) => Date.parse(b[1].added_at) - Date.parse(a[1].added_at))) {
+        const id = localId(file.link?.item, 'stops')
+        if (!id || file.kind !== 'file' || !/^(image|video)(\/|$)/.test(file.media || file.media_type || '')) continue
+        if (!photos.has(id)) photos.set(id, [])
+        photos.get(id).push(name)
+      }
+      const visited = new Set(footprints.filter(r => context.did && r.values.actor === context.did &&
+        ['self', 'signed'].includes(r.values.attribution)).map(r => localId(r.values.item, 'stops')))
+      team = acl
+      allRows.set(source('current').entity_id, pointers)
+      allRows.set(source('stops').entity_id, stops)
+      allRows.set(source('roster').entity_id, roster)
+      model = {
+        rows, days, summary, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
+        base: table.base?.date || summary.start_date, zone: table.base?.tz || summary.timezone || 'UTC',
+        byDay: Map.groupBy(rows, r => days.key(r.values.date)), places: new Map(locations.map(r => [r.record_id, r.values])),
+        ...planMembers(roster, pointers, acl.groups, rows),
+      }
+      await refresh()
+    } catch (e) {
+      if (ticket !== sequence) return
+      header.replaceChildren()
+      scroll.replaceChildren(el('p', e.message), button(tr('重试', 'Retry'), reload))
+    }
+  }
+  aiws.on('record', ({ record }) => reveal(record))
+  aiws.params.watch(() => refresh().catch(error))
+  for (const name of ['stops', 'trip', 'places', 'choices', 'routes', 'current', 'roster', 'footprints', 'photos']) aiws.watch(name, reload)
+  reload().finally(() => aiws.ready())
+}
+
+if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(openDay){
 ;(() => {
   document.body.className = 'journey-bar'
   const app = document.getElementById('app')
@@ -1179,32 +1965,34 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
     if (!data || !params) return
     const { rows, places, groups, summary, routes, currentRows, notices, roster } = data
     const zone = data.base?.tz || summary.timezone || 'UTC'
-    const base = Date.parse((data.base?.date || summary.start_date || '') + 'T00:00:00Z')
-    const number = value => {
-      if (/^D-?\d+$/.test(value)) return Number(value.slice(1))
-      const offset = (Date.parse(value + 'T00:00:00Z') - base) / dayMs
-      return Number.isInteger(offset) ? offset : null
-    }
-    const date = n => Number.isFinite(base) ? new Date(base + n * dayMs) : null
+    const days = planDays(rows, summary, data.base?.date, params.day)
+    const { base, number, date, end } = days
     const label = n => 'D' + n + (date(n) ? ' · ' + stamp.format(date(n)) : '')
     const selected = number(params.day)
-    const end = Math.min(999, rows.reduce((n, row) => Math.max(n, number(row.values.date) ?? 0),
-      Math.max(0, selected ?? 0, number(summary.end_date) ?? 0)))
-    const dates = Array.from({ length: end + 1 }, (_, n) => ['D' + n, label(n)])
-    const day = selected != null ? 'D' + selected : params.day || 'all'
+    const dates = days.keys.map(key => [key, number(key) == null ? key : label(number(key))])
+    const day = days.key(params.day || 'all')
     const ranges = [['all', text('全程', 'Whole trip')], ['none', unscheduled]]
     const controls = node('div', '', 'bar')
     controls.className = 'bar'
     const toggle = key => { panel = panel === key ? '' : key; render(false) }
     const nowButton = button(text('当前行程', 'Now'), 'now', () => toggle('now'), panel === 'now')
     const dayLabel = text('显示日期', 'Day')
-    if (phone) {
+    const travellers = text('同行者的当前活动', 'Travellers’ activities')
+    const { members } = planMembers(roster, currentRows, team.groups, chosenRows(rows, groups))
+    const people = button('', 'members', () => toggle('members'), panel === 'members')
+    people.className = 'travellers'
+    people.setAttribute('aria-label', travellers)
+    people.title = travellers
+    if (members.length) people.append(...members.slice(0, 4).map(memberFace))
+    else people.append(planIcon('Users'))
+    if (phone && toMap) controls.append(people)
+    else if (phone) {
       const strip = node('div', '', 'dates')
       strip.className = 'dates'
       strip.setAttribute('role', 'group')
       strip.setAttribute('aria-label', dayLabel)
-      dates.forEach(([value, title], n) => {
-        const d = date(n)
+      dates.forEach(([value, title]) => {
+        const d = date(number(value))
         const short = d ? (d.getUTCMonth() + 1) + '/' + d.getUTCDate() : value
         const b = button(short, 'day-' + value, () => select(value), day === value)
         b.title = title
@@ -1213,7 +2001,7 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
       })
       controls.append(strip)
     } else {
-      controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton)
+      controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton, people)
     }
     const state = states().find(([key]) => key === summary.status)?.[1] || states()[0][1]
     if (!phone) controls.append(node('span', state, 'status'))
@@ -1250,12 +2038,13 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
     if (phone && !reading) {
       const mode = button(toMap ? text('地图', 'Map') : text('行程', 'Plan'), 'switch', () => aiws.emit(toMap ? 'map' : 'table', {}))
       mode.className = 'mode'
+      mode.prepend(planIcon(toMap ? 'Map' : 'List'))
       controls.append(mode)
     }
     const body = node('section', '', 'panel-' + panel)
     if (panel) {
       const head = node('header')
-      head.append(node('strong', panel === 'filters' ? filterLabel : nowButton.textContent),
+      head.append(node('strong', panel === 'filters' ? filterLabel : panel === 'members' ? travellers : nowButton.textContent),
         button(text('关闭', 'Close'), 'close', () => toggle(panel)))
       body.append(head)
     }
@@ -1296,8 +2085,12 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
         resize()
       }))
       body.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
-      if (phone) body.append(nowButton)
+      if (phone) body.append(nowButton, ...(toMap ? [] : [people]))
     }
+    if (panel === 'members') memberList(body, members, async row => {
+      await update({ day: days.key(row.values.date), member: '', group: '', route: '', tag: '', kind: '', activity: '' }, true)
+      await aiws.emit('table', { record: row.record_id })
+    })
     if (panel === 'now') {
       const now = status(rows, groups, number, base, zone, Date.now())
       body.append(node('b', now.today == null ? text('出发日未定。', 'Departure date is undecided.') : label(now.today) + ' · ' + zone))
@@ -1341,7 +2134,7 @@ if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(open
       if (phone) body.append(open)
       else controls.append(open)
     }
-    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '')
+    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '') + (toMap ? ' itinerary-mode' : '')
     const scroll = keepScroll && app.querySelector('section')?.scrollTop
     app.replaceChildren(controls, ...(panel ? [body] : []))
     if (notices.length) {

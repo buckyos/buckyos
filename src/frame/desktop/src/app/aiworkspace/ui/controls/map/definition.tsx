@@ -62,6 +62,7 @@ export const mapControl: ContainerDefinition = {
     type: 'object',
     properties: {
       day: { type: ['integer', 'string', 'object'] }, show_unreferenced: { type: 'boolean' }, lines: { type: 'boolean' }, routes: MAP_ROUTES_SCHEMA, stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA, travel_mode: { enum: [...TRAVEL_MODES] },
+      list: { type: 'object', properties: { entity_id: { type: 'string' } }, required: ['entity_id'] },
       tile_url: { type: 'string', maxLength: 512 }, tile_attribution: { type: 'string', maxLength: 256 }, colors: { type: 'object' },
     },
   },

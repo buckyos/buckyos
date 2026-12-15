@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:84bfb65ffb72e89448a0b97b394a1a710c6fa971e96300888299ceb688e546e2",
+      "digest": "sha256:e6b3d5b32392a46eab3610966bbc6081959b0bdd36d50b1401793685dea30ed4",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -98,7 +98,7 @@
         }
       },
       "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
-      "digest": "sha256:e237dacf456e45664f1c26dc63b8fc784b874ecab3f28f58ef7caf2426558240",
+      "digest": "sha256:a310ddbbe5d9e635772db806d43599ac5fb104455ba44d836e1786afefbbe517",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -124,11 +124,8 @@
           },
           "copy_keys": {
             "overview-table": [
-              "filter",
-              "bindings"
-            ],
-            "places-map": [
-              "bindings"
+              "bindings",
+              "on"
             ]
           },
           "defaults": {
@@ -139,9 +136,9 @@
               "plan_fields"
             ],
             "overview-table": [
-              "card",
               "stop_fields",
-              "item_fields"
+              "item_fields",
+              "filter_presets"
             ],
             "photos": [
               "item_fields"

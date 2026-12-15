@@ -7,6 +7,9 @@
   "kind": "html",
   "host_api": 8,
   "title": "Team trip",
+  "accepts": [
+    "buckyos.table-source"
+  ],
   "allow_no_source": true,
   "default_size": {
     "w": 560,

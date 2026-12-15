@@ -6,8 +6,8 @@ const host = {
   context: { config: {}, principal: "bob", did: "did:bns:bob" },
   bindings: { stops: { entity_id: "plan" }, places: { entity_id: "places" }, choices: { entity_id: "choices" } },
 };
-const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime } = new Function(
-  "aiws", src("pages") + "\n" + src("planning") + "\nreturn {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime}",
+const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers } = new Function(
+  "aiws", src("pages") + "\n" + src("planning") + "\n" + src("plan-model") + "\nreturn {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers}",
 )(host);
 
 const row = (record_id: string, values: object) => ({ record_id, values: { date: "D1", audience: "all", ...values } });
@@ -65,4 +65,31 @@ Deno.test("known memberships, pending identities and explicit current precedence
   assert.deepEqual(scopedCurrent([all, a, b, mine], groups, null), [a, b]);
   assert.deepEqual(scopedCurrent([all, a, b, mine], [], null), [all]);
   assert.deepEqual(scopedCurrent([row("all", { item: null })], [], null), []);
+});
+
+Deno.test("the controller intersects route and personal filters without changing tree order", () => {
+  const all = row("a", { date: "2027-03-25", kind: "visit" });
+  const mine = row("b", { audience: "members", members: ["bob"], kind: "visit" });
+  const rows = [mine, row("c", { kind: "meal" }), all, row("d", { date: "", kind: "visit" })];
+  const days = planDays(rows, { start_date: "2027-03-24", end_date: "2027-03-26" });
+  assert.deepEqual(days.keys, ["D0", "D1", "D2"]);
+  const routes = [row("sights", { filter: { kind: "visit" } })];
+  const fields = [{ field_id: "kind", options: [{ option_id: "visit" }] }];
+  const select = (query: object) => planSelection(rows, query, routes, groups, fields, [], [], days);
+  assert.deepEqual(select({ day: "D1", route: "sights", member: host.context.did }), [mine, all]);
+  assert.deepEqual(select({ day: "D1", route: "sights", member: "alice" }), [all]);
+  assert.deepEqual(select({ day: "none" }), [rows[3]]);
+  assert.deepEqual(select({ route: "missing" }), []);
+});
+
+Deno.test("an individual marker supersedes group and team defaults, including for the current viewer", () => {
+  const roster = [row("a", { title: "Alice", user_id: "alice" }), row("b", { title: "Bob", user_id: "bob" })];
+  const pointers = [["all", "all", "meal"], ["group", "b", "tea"], ["member", host.context.did, "park"]]
+    .map(([scope_type, scope_id, id]) => row(id, { scope_type, scope_id, item: localRef("stops", id) }));
+  const { members, people } = planMembers(roster, pointers, groups, pointers);
+  assert.equal(members.length, 2);
+  assert.equal(members[0].me, true);
+  assert.deepEqual(people.get("park"), [members[0]]);
+  assert.deepEqual(people.get("meal"), [members[1]]);
+  assert.equal(people.has("tea"), false);
 });

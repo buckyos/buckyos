@@ -166,6 +166,7 @@ export class RecordSet {
         const page = await this.store.session.query({
           source_id: this.sourceId, limit: PAGE, consistency: 'best_effort', ...(cursor ? { cursor } : {}),
           ...(view ? { view_id: view, fields: source.content.fields.map(f => f.field_id) } : {}),
+          ...(selector?.kind === 'table_query' ? { tree: selector.tree, sorts: selector.sorts } : {}),
           ...(surface ? { params: { ...overrides, ...selector?.params }, surface_id: surface } : {}),
           ...(filter ? { filter } : {}),
         })

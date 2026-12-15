@@ -60,7 +60,7 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
   return area
 }
 
-export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: string, enabled: boolean, canLayout: boolean) {
+export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: string, enabled: boolean, canLayout: boolean, extendToBottom?: string) {
   const store = useStore()
   const { t } = useAiwsText()
   const version = useOutlineVersion()
@@ -78,8 +78,16 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the outline is mutable and publishes a revision
     [enabled, store, surfaceId, version, device])
   const { safe, bars } = useSafeArea(main, roots.length > 0)
-  const boxes = useMemo(() => arrangeViewport(roots.filter((r) => !hidden.has(r.entity_id)).map((r) =>
-    ({ id: r.entity_id, viewport: viewportFor(r.placement.viewport, device)! })), safe, bars, fullscreen), [roots, hidden, safe, bars, device, fullscreen])
+  const boxes = useMemo(() => {
+    const items = roots.filter(r => !hidden.has(r.entity_id)).map(r =>
+      ({ id: r.entity_id, viewport: viewportFor(r.placement.viewport, device)! }))
+    const placed = arrangeViewport(items, safe, bars, fullscreen)
+    if (device === 'phone' && fullscreen && fullscreen === extendToBottom) {
+      const box = placed.get(fullscreen)
+      if (box) placed.set(fullscreen, { ...box, h: safe.y + safe.h - box.y })
+    }
+    return placed
+  }, [roots, hidden, safe, bars, device, fullscreen, extendToBottom])
   const back = useCallback(() => exitFullscreen(store, surfaceId, fullscreen), [store, surfaceId, fullscreen])
   const supported = store.session.info().protocol_version === PROTOCOL_VERSION && store.core.protocol_version?.() === PROTOCOL_VERSION
   const editable = (e: EntityEnvelope) => canLayout && supported && e.capabilities.includes('structure') && !e.locked && e.struct_rev !== undefined

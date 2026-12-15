@@ -151,7 +151,7 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
-| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling`、`groups`、`openPermissions`、`openNote`、记录定位、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover` |
+| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
 
@@ -194,6 +194,36 @@ render()
 `records()` 保留记录 ID、版本和按字段 ID 索引的值。`set` 只更新传入项，`reset()` 还原所有开放项。个人选择存在 `surface:<id>/params`，`?id=agenda&p.session=2` 只影响当前窗口。改共享默认值及其他画布配置通常需要 `structure`，背景和纸张大小沿用 `update`。修改 Cell 或容器的 `bindings`、`on`、`def_ref` 也需要 `structure`。根配置需要 `manage`。
 
 参数声明的字符串 `all_value` 表示跳过条件，`empty_value` 让等值条件匹配空字段。`and` 或 `or` 条件组可写 `when:{"$param":"team"}`，参数未设或取全部时跳过整组。若 `venue` 引用会场表，条件 `{"op":"cmp","field_id":"venue","operator":"in","value":{"$param":"tag","lookup_tokens":"labels"}}` 在可读会场的 `labels` 列中精确匹配标签。权限始终按实际查看者计算。声明失效或类型错误时先修正声明。
+
+### 联动 HTML 行程和地图
+
+Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 把 `overview-table` 的 `source_ref` 和 `bindings.stops` 都指向 `plan`。HTML 通过 `aiws.input("stops").records({dateField:"date"})` 取得树序记录，按个人参数筛选。地图的 `bindings.stops` 直接查询同一张表。下面的例子仅保留地图联动所需的配置。
+
+```json
+{
+  "bindings": {
+    "places": [{ "entity_id": "places" }],
+    "stops": {
+      "entity_id": "plan",
+      "selector": { "kind": "table_query", "tree": true, "sorts": [{ "field_id": "date", "direction": "asc" }] }
+    }
+  },
+  "config": {
+    "list": { "entity_id": "overview-table" },
+    "stop_fields": { "title": "title", "date": "date", "place": "place", "view_order": true }
+  }
+}
+```
+
+地图的 `config.list` 指向同一画布中以该表为来源的 HTML 实例。地图将列表的 `config.filter_presets` 与 `selector.filter` 取交集，并复用列表的照片和足迹绑定。列表脚本需自行应用相同条件，跳过仅作上下文的祖先行。完整示例见 [overview.ts](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/overview.ts)。使用 `table_view` 时，地图仍跟随 `cell_id` 指定的表格块。
+
+点地图中某次到访，或通过 `open` 将记录定位到 HTML 实例时，宿主发送 `record` 事件。请在 `aiws.ready()` 前注册 `aiws.on("record", ({record, occurrence, nonce}) => reveal(record))`。`record` 是记录 ID，`occurrence` 是重复事件的原始开始时间或 `null`，`nonce` 是本次请求的序号。数据尚未到达时先记住 ID，渲染后再展开父项并滚动到目标。
+
+在普通 HTML 实例的运行态，可使用下面的接口。绑定应指向本工作区内可读的完整实体。打开面板、预览和上传需要用户操作。
+
+- `aiws.openVisit(recordId)` 打开打卡面板，`aiws.openVisit()` 打开我的足迹。实例以活动表为 `source_ref`，将 `footprints` 绑定到 `buckyos.footprint@1` 表，并分别开启 `config.item_fields.checkin` 和 `mine`。足迹表的 `item` 字段应引用该活动表。打卡需要足迹表的 `append` 权限和本人确认。
+- `aiws.addPhotos(recordId)` 让用户选文件，加入 `photos` 目录的上传队列并关联该活动。需要目录的 `append` 权限。绑定 `places` 且能确定起点时也会关联地点。
+- `await aiws.input("photos").thumbnail(name, 140, 140)` 返回目录成员的缩略图数据 URL，无缩略图时返回 `null`。`aiws.previewFiles(dirId, names, start)` 在宿主中预览文件，`start` 是 `names` 中的一个文件名。目录需直接绑定，或由来源表的 `object_ref` 字段引用。
 
 ### 由已导入的控件创建场次页
 
@@ -659,6 +689,8 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
   {"x":864,"y":84,"w":480,"h":640,"viewport":{"anchor":"top-left","w":480,"h":640,"device":"phone","fill":"alternate"}}
 ]
 ```
+
+若要让行程滚动到悬浮工具栏下方，在 Surface 的 `config` 中加入 `"extend_to_bottom":{"entity_id":"overview-table"}`。仅当指定的 Block 在手机上全屏显示时，宿主才把它的下沿延伸到安全区域底部。控件应给末尾内容留出足够的滚动空间。Team Trip 将行程设为 `primary`，地图设为 `alternate`，地图仍为工具栏留出空间。
 
 自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 `toolbar` 将控件放在普通浮动块上方。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。
 

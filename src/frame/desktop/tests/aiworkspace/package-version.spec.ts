@@ -87,15 +87,17 @@ test('Explicit definition upgrade and an independent booking rule change on one 
   await openWorkspacePage(page, viewer, workspace_id)
   const day = frame.contentFrame().getByTestId('aiws-schedule-day')
   await day.selectOption('D1')
-  const table = page.getByTestId('aiws-block-overview-table')
-  await expect(table).toContainText('Private route')
+  const overview = page.getByTestId('aiws-block-overview-table').frameLocator('iframe.aiws-html-frame')
+  const activity = overview.getByTestId('trip-itinerary').locator('.item[data-id="r"]')
+  await expect(activity).toContainText('Private route')
   await expect.poll(async () => (await api.rpc(viewer, 'ws.get_user_state', { workspace_id })).entries['surface:page-itinerary/params']?.day).toBe('D1')
   await page.reload()
   await expect(day).toHaveValue('D1')
+  await expect(activity).toContainText('Private route')
   expect(await api.headSeq(owner, workspace_id)).toBe(beforeRead)
   const revoked = await grant([{ subject: 'bob', resource: 'plan', deny: ['read'] }])
   expect(revoked.ok, JSON.stringify(revoked)).toBe(true)
-  await expect(table.filter({ hasText: 'Private route' })).toHaveCount(0)
+  await expect(activity).toBeHidden()
   await expect.poll(async () => {
     if (!await frame.count()) return true
     return frame.contentFrame().locator('body').evaluate(async () => {

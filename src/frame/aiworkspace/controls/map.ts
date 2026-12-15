@@ -639,7 +639,11 @@ The place field references a record in a bound places table. Multiple visits to 
 For alternative records, map \`choice\` to a reference into \`bindings.choices\` and \`selected\` to its reverse reference.
 Only the selected alternative joins navigation. \`route\` groups routes and \`period_hours\` orders named time slots.
 Bind stops with \`selector: { "kind": "table_view", "cell_id": "agenda" }\` to follow a saved table view,
-including its typed canvas parameters. The place tags field accepts text or
+including its typed canvas parameters. For a custom HTML list on the same surface, bind stops with a
+\`table_query\` selector including its filter, optional \`tree: true\` and \`sorts\`. Set \`config.list\` to
+\`{ "entity_id": "agenda" }\` where agenda has the same table as its source. The map uses the list's
+\`filter_presets\` and photo bindings and sends the selected visit to its \`aiws.on("record", handler)\`.
+The place tags field accepts text or
 multi-select options with labels, icons and colors. Set \`config.show_unreferenced\` to include places that have
 no visit in the entire table when no personal schedule filter is active. These pins do not join any route.
 

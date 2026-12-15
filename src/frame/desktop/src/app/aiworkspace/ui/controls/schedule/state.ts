@@ -66,19 +66,21 @@ export function useMapView(map: EntityEnvelope | undefined, stopsId?: string) {
   const store = useStore()
   const selector = stopsId ? map?.binding_selectors?.[stopsId] : undefined
   const tableId = selector?.kind === 'table_view' ? selector.cell_id : undefined
+  const list = map?.config?.list as { entity_id?: string } | undefined
+  const listId = selector?.kind === 'table_query' && typeof list?.entity_id === 'string' ? list.entity_id : tableId
   const selection = useLinkedRecord(stopsId ? map?.entity_id : undefined, stopsId)
   const { surfaceId, params } = selection
-  const version = useVersion('e:' + tableId)
+  const local = !!listId && surfaceOf(store, listId) === surfaceId
+  const version = useVersion('e:' + listId)
   const view = useLoad(useCallback(async () => {
-    if (!tableId) return null
-    const table = await store.readBatched<KeyedContent<CellPayload>>(tableId)
-    const payload = table.content.payload
-    if (payload.view.type !== 'table' || payload.source_ref?.entity_id !== stopsId) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
-    return { tableId, version, refs: payload.bindings, presets: payload.config?.filter_presets }
-  }, [store, tableId, version, stopsId]))
-  const local = tableId && surfaceOf(store, tableId) === surfaceId
+    if (!listId) return null
+    const { payload } = (await store.readBatched<KeyedContent<CellPayload>>(listId)).content
+    const valid = tableId ? payload.view?.type === 'table' : local && payload.view?.type === 'html'
+    if (!valid || payload.source_ref?.entity_id !== stopsId) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
+    return { listId, version, refs: payload.bindings, presets: payload.config?.filter_presets }
+  }, [store, listId, tableId, local, version, stopsId]))
   const preset = usePresetFilter(local ? view.data?.presets : undefined, params.values)
-  const loading = preset.loading || selection.loading || !!(tableId && !view.error && (view.data?.tableId !== tableId || view.data.version !== version))
+  const loading = preset.loading || selection.loading || !!(listId && !view.error && (view.data?.listId !== listId || view.data.version !== version))
   const refs = local && !loading && !view.error ? view.data?.refs : undefined
   const day = map?.config?.day
   const dayValue = paramExpression(day) ? params.values[day.$param] : day
@@ -86,6 +88,7 @@ export function useMapView(map: EntityEnvelope | undefined, stopsId?: string) {
     ...selection, preset, loading, error: selection.error || view.error,
     filtered: params.definitions.some(d => params.values[d.id] != null && params.values[d.id] !== d.all_value),
     day: typeof dayValue === 'string' ? dayValue : undefined,
-    refs, itemFields: map?.config?.item_fields, mapId: map?.entity_id, stopsId, placesId: boundIds(map?.bindings?.places)[0], tableId: local ? tableId : undefined,
+    refs, itemFields: map?.config?.item_fields, mapId: map?.entity_id, stopsId, placesId: boundIds(map?.bindings?.places)[0],
+    tableId: local ? tableId : undefined, listId: local ? listId : undefined,
   }
 }

@@ -7,22 +7,28 @@
 
 import { useContext, useEffect, useRef, useState } from 'react'
 import { FileCode2, Play } from 'lucide-react'
+import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import type { Json } from '../../api/types'
 import { aiwsT } from '../../i18n'
-import { useStore, WorkspaceUiContext } from '../../state/hooks'
+import { useEntity, useStore, useWriteAccess, WorkspaceUiContext } from '../../state/hooks'
 import { serverClock } from '../../state/serverClock'
 import { useAiwsText } from '../../useAiwsText'
 import { AssetBlobImage } from './AssetBlobImage'
 import { useBudgetSlot } from '../blocks/budget'
 import { blockRegistry, type BlockDefinition, type RenderContext } from '../blocks/registry'
 import { cellOp } from '../blocks/ops'
-import { makeBridge } from './bridge'
+import { makeBridge, type HtmlPanel } from './bridge'
+import { PreviewPane } from '../directory/parts'
+import { sessionAssetReader } from '../media/previewGrant'
+import { useOverlayMounted } from '../shell/popover'
+import { Visits } from '../table/FootprintActions'
 import { EventNote } from './EventNote'
 import { raiseEvent } from './events'
 import { useShell } from '../shell/shellContext'
 import { canChatWithAgent } from '../jarvis/open'
-import { ReadingContext } from '../canvas/reading'
+import { readable, ReadingContext } from '../canvas/reading'
 import { useFullscreen } from '../canvas/fullscreen'
+import { onRecordFocus } from '../controls/data/focus'
 import { HtmlRuntime } from './htmlRuntime'
 import { onForwardedAction } from './actions'
 import { PrintFragmentContext } from '../../print/renderer/context'
@@ -166,19 +172,29 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
   const reading = useContext(ReadingContext)
   const fullscreen = useFullscreen(useStore(), context.cell.parent_id ?? '')
   const [height, expand] = useState(0)
-  const bindingKey = JSON.stringify([context.payload.bindings, context.payload.on, context.action, context.payload.config, context.cell.capabilities])
+  const bindingKey = JSON.stringify([context.payload.source_ref, context.payload.bindings, context.payload.on, context.action, context.payload.config, context.cell.capabilities])
   const store = useStore()
   const { t } = useAiwsText()
   const hostRef = useRef<HTMLDivElement>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const runtimeRef = useRef<HtmlRuntime | null>(null)
+  const [panel, showPanel] = useState<HtmlPanel>()
+  const close = () => showPanel(undefined)
+  const preview = panel?.kind === 'preview' ? panel : null
+  const directory = useEntity(preview?.dir ?? '')
+  const photos = useEntity(context.payload.source_ref ? context.payload.bindings?.photos?.entity_id ?? '' : '')
+  const picker = useRef<HTMLInputElement>(null)
+  const upload = useWriteAccess(photos, 'append')
+  const previewOpen = !!preview && readable(directory)
+  useMobileBackHandler(previewOpen ? close : null)
+  useOverlayMounted(!failure && (previewOpen || panel?.kind === 'visit'))
   const source = context.documentDefinition
   const html = source?.kind === 'html' ? source.html : undefined
   const htmlKey = html ? JSON.stringify(html) : ''
   const isolated = html?.api_version === 8
   useEffect(() => {
-    if (isolated) return store.session.subscribeAcl(() => setAttempt(n => n + 1))
+    if (isolated) return store.session.subscribeAcl(() => { showPanel(undefined); setAttempt(n => n + 1) })
   }, [store, isolated])
   const cellId = context.cell.entity_id
   const mode = context.mode
@@ -193,7 +209,18 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     if (!cell) return
     // `emit` of this runtime only: a rebuild remounts with the new `html`, the old runtime's late events are dropped
     const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
-    const runtime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand, openNote: ui?.showAnnotations,
+    const runtime: HtmlRuntime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand, openNote: ui?.showAnnotations,
+      showPanel, alive: () => runtime.alive,
+      pickPhotos: () => new Promise<File[]>(resolve => {
+        const input = picker.current
+        if (!input || input.disabled) throw new Error(t('aiworkspace.table.readOnly.noAppend'))
+        input.oncancel = () => resolve([])
+        input.onchange = () => {
+          resolve(input.disabled ? [] : Array.from(input.files ?? []))
+          input.value = ''
+        }
+        input.showPicker()
+      }),
       extra: { phone, reading, fullscreen, action: context.action ?? null, agent: canChatWithAgent(identity) } }))
     runtimeRef.current = runtime
     let cancelled = false
@@ -203,11 +230,16 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     const offClock = clock.subscribe(() => runtime.pushClock(clock.now() - Date.now()))
     // declared actions forwarded to the running HTML (H2): the request `action:<id>`
     let offForward: () => void = () => undefined
+    let offRecord: () => void = () => undefined
     runtime.mount(host).then(() => {
+      if (cancelled) return
       runtime.pushClock(clock.now() - Date.now())
+      if (isolated && !context.action && context.source?.type_id === 'buckyos.table-source') {
+        offRecord = onRecordFocus(cellId, focus => { void runtime.request('record', { ...focus }).catch(() => undefined) })
+      }
       offForward = onForwardedAction(cellId, (id) => { void runtime.request(`action:${id}`, null).catch((error: unknown) => store.notify('error', error instanceof Error ? error.message : String(error))) })
     }).catch((error: unknown) => { if (!cancelled) setFailure(error instanceof Error ? error.message : String(error)) })
-    return () => { cancelled = true; offClock(); offForward(); runtime.dispose(); if (runtimeRef.current === runtime) runtimeRef.current = null }
+    return () => { cancelled = true; offClock(); offForward(); offRecord(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen])
   // the instance's properties as they change reach the running extension (H1)
@@ -228,6 +260,12 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     <div className="aiws-html-active" data-api={html.api_version} data-expanded={height > 0 || undefined}
       style={height ? { height: Math.min(height, window.innerHeight * .8) } : undefined} data-testid={`aiws-html-active-${context.cell.entity_id}`}>
       <div ref={hostRef} className="aiws-html-host" />
+      {isolated && !context.action && readable(photos) && <input ref={picker} hidden type="file" multiple accept="image/*,video/*" disabled={!upload.editable} data-testid="aiws-html-photos" />}
+      {panel?.kind === 'visit' && context.payload.bindings?.footprints && <Visits key={panel.item ?? 'mine'} source={panel.source} item={panel.item}
+        fields={panel.fields} bindings={context.payload.bindings} cellId={cellId} close={close} />}
+      {previewOpen && <PreviewPane immersive files={preview.files} start={preview.start}
+        allowExport={directory.capabilities.includes('export')} reader={sessionAssetReader(store.session)} onRate={null}
+        onShown={() => {}} onClose={close} actions={() => null} error={null} raters={0} displayName={id => id ?? ''} />}
       <EventNote cellId={cellId} />
       {!context.live && <div className="aiws-html-bar"><span className="aiws-muted">{t('aiworkspace.extension.html.mounted', { name: source?.title ?? context.payload.def_ref?.entity_id ?? '' })}</span><button type="button" className="aiws-link" onClick={deactivate}>{t('aiworkspace.extension.html.stop')}</button></div>}
     </div>

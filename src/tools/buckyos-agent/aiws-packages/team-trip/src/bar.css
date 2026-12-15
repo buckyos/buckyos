@@ -56,3 +56,17 @@ body.journey-bar {
 .journey-bar .route-editor label { display: grid; grid-template-columns: minmax(76px, 1fr) 2fr; }
 .journey-bar .route-editor input { color: inherit; background: var(--paper); border: 1px solid var(--line); padding: 6px; min-width: 0; }
 .journey-bar .bar > span { flex: none; }
+.journey-bar .bar .mode { display: grid; place-content: center; justify-items: center; gap: 1px; font-size: 12px; }
+.journey-bar .travellers { display: flex; align-items: center; justify-content: center; }
+.journey-bar .bar .travellers { padding: 0 10px; min-width: 40px; }
+.journey-bar .phone.itinerary-mode .bar { justify-content: space-between; gap: 2px; }
+.journey-bar .phone.itinerary-mode .bar .travellers { flex: 1; border: 0; padding: 0 4px; }
+.journey-bar .phone .bar .restore { min-width: 24px; max-width: 24px; }
+.journey-bar .phone .bar .mode { min-width: 42px; padding: 0 5px; }
+.journey-bar .phone .bar button:not(.restore,.mode,.travellers) { max-width: 62px; }
+.journey-bar .phone .bar .travellers .member-face { width: 21px; height: 21px; font-size: 11px; }
+.journey-bar .travellers .member-face + .member-face { margin-left: -7px; }
+.journey-bar .phone section { padding: 7px; }
+.journey-bar .phone label { font-size: 12px; }
+.journey-bar .phone label select { flex-basis: 58%; }
+.journey-bar .phone .notice button { padding: 4px; font-size: 12px; }

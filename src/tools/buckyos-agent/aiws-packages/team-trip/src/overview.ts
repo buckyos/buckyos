@@ -49,4 +49,4 @@ export const filter = { op: "and", args: [
 export const byDate = [{ field_id: "date", direction: "asc" }];
 export const mapConfig = { day: { $param: "day" }, stop_fields: stopFields };
 export const tableConfig = { tree_date_field: "date", stop_fields: stopFields, filter_presets: presets, empty_text: "当天没有安排" };
-export const viewBinding = { entity_id: "plan", selector: { kind: "table_view", cell_id: "overview-table" } };
+export const planQuery = { entity_id: "plan", selector: { kind: "table_query", tree: true, sorts: byDate, filter } };

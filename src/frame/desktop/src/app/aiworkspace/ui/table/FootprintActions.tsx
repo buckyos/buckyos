@@ -28,7 +28,7 @@ export function FootprintActions({ bindings, source, cellId, fields, item, close
   </>
 }
 
-function Visits({ bindings, source, cellId, fields, item, close }: Props & { item?: string; close: () => void }) {
+export function Visits({ bindings, source, cellId, fields, item, close }: Props & { item?: string; close: () => void }) {
   const phone = usePhone()
   useMobileBackHandler(phone ? close : null)
   const text = useAiwsText()

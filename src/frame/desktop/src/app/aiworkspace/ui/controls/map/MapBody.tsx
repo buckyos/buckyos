@@ -39,7 +39,7 @@ import { bindControl } from '../data/binding'
 import { DATA_COLORS } from '../data/colors'
 import { anchorOf, ControlMenu, ControlPanel, type AnchorRect, type MenuItem } from '../data/ControlPopover'
 import { bindDialogs } from '../data/dialogBus'
-import { copyRecordLink, openControlPage, recordAnchor, useRecordFocus } from '../data/focus'
+import { copyRecordLink, openControlPage, recordAnchor, requestRecordFocus, useRecordFocus } from '../data/focus'
 import { localPoint, LONG_PRESS_MS, type Point } from '../data/gestures'
 import { registerControlKeys } from '../data/keys'
 import { paint, projectedAt, ProjectedView } from '../data/ProjectedView'
@@ -139,7 +139,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const schedule = useMapView(container, stopsId)
   const visits = useProjectedRecords(schedule.error || schedule.loading ? undefined : stopsId, schedule.tableId, schedule.preset.filter, container, schedule.preset.params)
   const withExtras = view.show_unreferenced === true && !schedule.filtered && !schedule.loading && !schedule.error && !visits.loading && !visits.error
-  const { snapshot: unfiltered } = useRecords(withExtras && schedule.tableId ? stopsId : undefined)
+  const { snapshot: unfiltered } = useRecords(withExtras && schedule.listId ? stopsId : undefined)
   const { snapshot: choices } = useRecords(choicesId, container)
   const fieldMap = useMemo(() => stopFields(config.stop_fields), [config.stop_fields])
   const ordered = !!stopsId && !!fieldMap.view_order
@@ -157,11 +157,11 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     [available, stopsId, visits, choices.rows, choicesId, fieldMap])
   const places = useMemo(() => {
     if (!projection) return available
-    const all = schedule.tableId ? unfiltered : visits
+    const all = schedule.listId ? unfiltered : visits
     if (!withExtras || all.loading || all.error || !all.fields.some(f => f.field_id === fieldMap.place && f.ref_purpose === 'record')) return projection.places
     const extras = unreferencedPlaces(available, all.rows, fieldMap.place, fieldMap)
     return [...projection.places, ...extras.filter(p => !projection.visits.has(p.key))]
-  }, [available, projection, fieldMap, withExtras, unfiltered, visits, schedule.tableId])
+  }, [available, projection, fieldMap, withExtras, unfiltered, visits, schedule.listId])
   const byKey = useMemo(() => new Map(places.map((p) => [p.key, p])), [places])
   const groups = useMemo(() => projection?.routes ?? dayGroups(places), [places, projection])
   const colorConfig = config.colors
@@ -522,10 +522,11 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const loading = schedule.loading || visits.loading || choices.loading || sourceIds.some((id) => snapshots.get(id)?.loading)
   const selectVisit = (id: string) => {
     setPopover(null)
-    if (!schedule.tableId) { ui.openEntity(stopsId); return }
+    if (!schedule.listId) { ui.openEntity(stopsId); return }
     schedule.select(id, 'map')
+    if (!schedule.tableId) requestRecordFocus(schedule.listId, id)
     if (reading) readingTarget(store, schedule.surfaceId, null)
-    else if (phone) showFullscreen(store, schedule.tableId)
+    else if (phone) showFullscreen(store, schedule.listId)
   }
   const listVisits = (rows: typeof visits.rows) => rows.map(row => {
     const v = row.values

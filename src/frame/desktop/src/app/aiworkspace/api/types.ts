@@ -334,6 +334,8 @@ export interface Selector {
   kind: string
   cell_id?: string
   filter?: FilterNode | null
+  tree?: boolean
+  sorts?: SortSpec[]
   params?: Record<string, Json>
   surface_id?: string
   record_id?: string

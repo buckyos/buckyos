@@ -156,32 +156,34 @@
     if (!data || !params) return
     const { rows, places, groups, summary, routes, currentRows, notices, roster } = data
     const zone = data.base?.tz || summary.timezone || 'UTC'
-    const base = Date.parse((data.base?.date || summary.start_date || '') + 'T00:00:00Z')
-    const number = value => {
-      if (/^D-?\d+$/.test(value)) return Number(value.slice(1))
-      const offset = (Date.parse(value + 'T00:00:00Z') - base) / dayMs
-      return Number.isInteger(offset) ? offset : null
-    }
-    const date = n => Number.isFinite(base) ? new Date(base + n * dayMs) : null
+    const days = planDays(rows, summary, data.base?.date, params.day)
+    const { base, number, date, end } = days
     const label = n => 'D' + n + (date(n) ? ' · ' + stamp.format(date(n)) : '')
     const selected = number(params.day)
-    const end = Math.min(999, rows.reduce((n, row) => Math.max(n, number(row.values.date) ?? 0),
-      Math.max(0, selected ?? 0, number(summary.end_date) ?? 0)))
-    const dates = Array.from({ length: end + 1 }, (_, n) => ['D' + n, label(n)])
-    const day = selected != null ? 'D' + selected : params.day || 'all'
+    const dates = days.keys.map(key => [key, number(key) == null ? key : label(number(key))])
+    const day = days.key(params.day || 'all')
     const ranges = [['all', text('全程', 'Whole trip')], ['none', unscheduled]]
     const controls = node('div', '', 'bar')
     controls.className = 'bar'
     const toggle = key => { panel = panel === key ? '' : key; render(false) }
     const nowButton = button(text('当前行程', 'Now'), 'now', () => toggle('now'), panel === 'now')
     const dayLabel = text('显示日期', 'Day')
-    if (phone) {
+    const travellers = text('同行者的当前活动', 'Travellers’ activities')
+    const { members } = planMembers(roster, currentRows, team.groups, chosenRows(rows, groups))
+    const people = button('', 'members', () => toggle('members'), panel === 'members')
+    people.className = 'travellers'
+    people.setAttribute('aria-label', travellers)
+    people.title = travellers
+    if (members.length) people.append(...members.slice(0, 4).map(memberFace))
+    else people.append(planIcon('Users'))
+    if (phone && toMap) controls.append(people)
+    else if (phone) {
       const strip = node('div', '', 'dates')
       strip.className = 'dates'
       strip.setAttribute('role', 'group')
       strip.setAttribute('aria-label', dayLabel)
-      dates.forEach(([value, title], n) => {
-        const d = date(n)
+      dates.forEach(([value, title]) => {
+        const d = date(number(value))
         const short = d ? (d.getUTCMonth() + 1) + '/' + d.getUTCDate() : value
         const b = button(short, 'day-' + value, () => select(value), day === value)
         b.title = title
@@ -190,7 +192,7 @@
       })
       controls.append(strip)
     } else {
-      controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton)
+      controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton, people)
     }
     const state = states().find(([key]) => key === summary.status)?.[1] || states()[0][1]
     if (!phone) controls.append(node('span', state, 'status'))
@@ -227,12 +229,13 @@
     if (phone && !reading) {
       const mode = button(toMap ? text('地图', 'Map') : text('行程', 'Plan'), 'switch', () => aiws.emit(toMap ? 'map' : 'table', {}))
       mode.className = 'mode'
+      mode.prepend(planIcon(toMap ? 'Map' : 'List'))
       controls.append(mode)
     }
     const body = node('section', '', 'panel-' + panel)
     if (panel) {
       const head = node('header')
-      head.append(node('strong', panel === 'filters' ? filterLabel : nowButton.textContent),
+      head.append(node('strong', panel === 'filters' ? filterLabel : panel === 'members' ? travellers : nowButton.textContent),
         button(text('关闭', 'Close'), 'close', () => toggle(panel)))
       body.append(head)
     }
@@ -273,8 +276,12 @@
         resize()
       }))
       body.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
-      if (phone) body.append(nowButton)
+      if (phone) body.append(nowButton, ...(toMap ? [] : [people]))
     }
+    if (panel === 'members') memberList(body, members, async row => {
+      await update({ day: days.key(row.values.date), member: '', group: '', route: '', tag: '', kind: '', activity: '' }, true)
+      await aiws.emit('table', { record: row.record_id })
+    })
     if (panel === 'now') {
       const now = status(rows, groups, number, base, zone, Date.now())
       body.append(node('b', now.today == null ? text('出发日未定。', 'Departure date is undecided.') : label(now.today) + ' · ' + zone))
@@ -318,7 +325,7 @@
       if (phone) body.append(open)
       else controls.append(open)
     }
-    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '')
+    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '') + (toMap ? ' itinerary-mode' : '')
     const scroll = keepScroll && app.querySelector('section')?.scrollTop
     app.replaceChildren(controls, ...(panel ? [body] : []))
     if (notices.length) {
