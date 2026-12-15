@@ -213,6 +213,18 @@ if (aiws.outline?.set) {
 
 每个节点有全树唯一且稳定的字符串 `id` 和非空 `title`，可带 `subtitle`、`color`（`#RRGGBB`）、`badge`（数字或短日期字符串）、`icon`（`route` 或 `calendar`）、`selected` 和 `children`。点箭头只展开或折叠。点行关闭抽屉，回调收到节点 ID，宿主保留当前全屏目标。用同一方法更新树和回调。调用 `await aiws.outline.clear()`、卸载当前实例、撤去读取权限或切换画布后还原默认目录。大纲只存在于当前窗口，不写入工作区。
 
+需要并列视图时，在同一次注册中增加 `tabs`。顶层 `title` 和 `nodes` 构成第一个标签页，其他标签页分别提供唯一的 `id`、`title`、`nodes` 和可选的空态文字 `empty`。节点 ID 在所有标签页中唯一，激活时共用同一个回调。给节点设置 `lines` 可显示固定四行高的卡片，第一行显示标题，下面最多显示三行文字。切换标签不触发节点回调。
+
+```js
+await aiws.outline.set({
+  title: "行程大纲",
+  nodes: [{ id: "all", title: "全程" }],
+  tabs: [{ id: "places", title: "地点列表", empty: "暂无地点", nodes: [
+    { id: "place-park", title: "公园", lines: ["景点 · D1", "南门", "周一闭园"] }
+  ] }]
+}, onActivate)
+```
+
 ### 联动 HTML 行程和地图
 
 Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 把 `overview-table` 的 `source_ref` 和 `bindings.stops` 都指向 `plan`。HTML 通过 `aiws.input("stops").records({dateField:"date"})` 取得树序记录，按个人参数筛选。地图的 `bindings.stops` 直接查询同一张表。下面的例子仅保留地图联动所需的配置。
@@ -240,7 +252,8 @@ Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-
 手机全屏地图可设置 `config.phone_overview: true` 和 `config.phone_presenter: {"entity_id":"trip-bar"}`，指定同一画布上可提供展示状态的 HTML 实例。该实例可在检测到 `aiws.mapPresentation` 时调用 `await aiws.mapPresentation(mapId, state, onAction)`。每次更新传入完整的 `state`，传 `null` 可清除。地图和大纲的注册分别随实例失效。
 
 - `state.colors` 把日键映射到 `#RRGGBB`。有相对日序时使用 `D0`、`D1` 等，否则沿用日期。未安排使用 `none`。
-- `records` 是当前范围可见的记录 ID 数组，供快捷操作筛选。`focus: {record, number}` 让地图区分同一记录的多个端点，`number` 是全程序号。
+- `records` 是当前范围可见的记录 ID 数组，供快捷操作筛选。`focus: {record, number}` 让地图区分同一记录的多个端点，`number` 是全程唯一的内部到访序号。地图、列表和大纲的可见站号每天从 1 开始，子活动不占号。
+- 需查看地点记录时，先传入 `focus: {place: recordId}`，再发出指向该地图、设置了 `reveal: true` 且不带行程记录的 `open` 事件。宿主从地图绑定的第一个地点来源读取该记录，打开详情并保留当前筛选。没有坐标时视野不变。
 - `travel: true` 且可定位 `current` 指定的记录时，地图显示当前站和进度。手机地图的「当前位置」按钮只定位设备，不更改 `current`，也不触发 `onAction`。`currentLabel`、`setLabel` 和 `clearLabel` 分别提供标记和操作文字。仅在本人可操作时传对应按钮文字。点按钮触发 `onAction(recordId, "set" | "clear")`，由模板核对权限并提交。
 
 在普通 HTML 实例的运行态，可使用下面的接口。绑定应指向本工作区内可读的完整实体。打开面板、预览和上传需要用户操作。

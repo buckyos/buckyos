@@ -1,4 +1,4 @@
-export interface StopRow { record_id: string; values: Record<string, unknown>; tree?: { context?: boolean } }
+export interface StopRow { record_id: string; values: Record<string, unknown>; tree?: { depth?: number; context?: boolean } }
 const visitRoles = ['title', 'date', 'time', 'period', 'duration_min', 'order', 'route', 'place', 'location_text', 'choice', 'selected', 'tags', 'timezone'] as const
 const roles = [...visitRoles,
   'origin', 'destination', 'exit_lat', 'exit_lon', 'kind', 'segment_kind', 'method', 'path', 'walk', 'walk_asset', 'audience', 'all_value',

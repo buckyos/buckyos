@@ -182,10 +182,10 @@
       const title = model.places.get(place)?.title || v.title || v.location_text || place
       const when = v.time || (zh ? period[v.period] : v.period)
       const id = 'visit-' + record + '-' + (numbers.get(record)[0] === number ? 'start' : 'end')
-      add(day, { id, title, badge: String(number), color: colors[day],
+      add(day, { id, title, badge: String(visit.dayNumber), color: colors[day],
         subtitle: [when, position === number && currentLabel].filter(Boolean).join(' · ') }, visit)
     }
-    const unscheduledRows = all.filter(row => !row.values.date)
+    const unscheduledRows = all.filter(row => !row.values.date && !isSubactivity(row))
     for (const { record_id, values } of unscheduledRows) {
       if (!numbers.get(record_id)?.length) add('none', { id: 'row-' + record_id, title: values.title || unscheduled },
         { day: 'none', record: record_id })
@@ -212,10 +212,17 @@
     })
     publishMap = publish
     publish()?.catch(() => { if (publishMap === publish) publishMap = null })
-    aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes }, async id => {
+    const tabs = [planPlacesTab(places, rows, days)]
+    aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes, tabs }, async id => {
       if (data !== active || params !== selection) return
       const target = targets.get(id)
       try {
+        if (id.startsWith('place-')) {
+          const place = id.slice('place-'.length)
+          if (!model.places.has(place)) return
+          await publishMap?.({ place })
+          return await aiws.emit('map', {})
+        }
         if (!target) return await select(id)
         if (day !== 'all' && day !== target.day) await select(target.day)
         if (target.number) {

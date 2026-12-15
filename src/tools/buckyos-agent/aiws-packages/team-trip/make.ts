@@ -7,7 +7,7 @@
 //
 //   deno run -A make.ts [--bin <aiworkspace>]    the binary: --bin, $AIWS_BIN, else src/target/debug/aiworkspace
 //
-import { mapVisits } from "../../../../frame/aiworkspace/controls/map.ts";
+import { isSubactivity, mapVisits } from "../../../../frame/aiworkspace/controls/map.ts";
 import { fileURLToPath } from "node:url";
 import { active, byDate, params, filter, mapConfig, tableConfig, stopFields, planQuery } from "./src/overview.ts";
 import { tripArt } from "./art.ts";
@@ -473,7 +473,7 @@ async function exportTemplate(base: string, nfs: string) {
     "view.html": '<main id="app"></main>',
     "style.css": ["panel.css", "bar.css", "plan.css", "plan-route.css"].map(src).join("\n"),
     "behavior.js": [src("labels.js"), src("planning.js"), src("bookings.js"), src("pages.js"), src("organize.js"), src("panel.js"),
-      src("landscapes.js"), src("icons.js"), mapVisits.toString(), src("plan-model.js"), src("plan-route.js"), src("PlanController.js"),
+      src("landscapes.js"), src("icons.js"), isSubactivity.toString(), mapVisits.toString(), src("plan-model.js"), src("plan-route.js"), src("PlanController.js"),
       'if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(openDay){', src("bar.js"),
       '})(openDay); } else { mount(); }'].join("\n"),
   };

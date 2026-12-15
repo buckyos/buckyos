@@ -1161,6 +1161,10 @@ function planIcon(name) {
   return svg
 }
 
+function isSubactivity(row) {
+  const parent = row.values.parent;
+  return (row.tree?.depth ?? 0) > 0 || parent?.selector?.kind === 'table_record' && !!parent.selector.record_id;
+}
 function mapVisits(rows, fields, key) {
   const visits = [];
   const numbers = new Map();
@@ -1195,8 +1199,9 @@ function mapVisits(rows, fields, key) {
     return Date.parse(b) - Date.parse(a) === 86400000;
   };
   let previous;
-  for (const { record_id: record, values, tree } of rows){
-    if (tree?.context || numbers.has(record)) continue;
+  for (const row of rows){
+    const { record_id: record, values, tree } = row;
+    if (tree?.context || isSubactivity(row) || numbers.has(record)) continue;
     const day = key(String(values[fields.date] ?? ''));
     const segment = !!fields.segment_kind && values[fields.kind] === fields.segment_kind;
     const first = values[fields.origin] ?? (segment ? undefined : values[fields.place]);
@@ -1210,6 +1215,7 @@ function mapVisits(rows, fields, key) {
         ...at,
         day,
         number: visits.length + 1,
+        dayNumber: 0,
         record,
         records: [
           record
@@ -1255,6 +1261,11 @@ function mapVisits(rows, fields, key) {
       segment,
       scope
     } : undefined;
+  }
+  const counts = new Map();
+  for (const visit of visits){
+    visit.dayNumber = (counts.get(visit.day) ?? 0) + 1;
+    counts.set(visit.day, visit.dayNumber);
   }
   return {
     visits,
@@ -1334,6 +1345,51 @@ function planProjection(rows, params, routes, groups, fields, locations, roster,
     colors[key] = palette[(n % palette.length + palette.length) % palette.length]
   }
   return { all, visible, visits, numbers, colors }
+}
+
+function planPlacesTab(places, chosen, days) {
+  const scheduled = new Map()
+  const children = new Set()
+  const { visits } = mapVisits(chosen, cfg.stop_fields, days.key)
+  for (const { source, place, day } of visits) {
+    if (source !== bindings.places.entity_id) continue
+    if (!scheduled.has(place)) scheduled.set(place, new Set())
+    const date = days.date(days.number(day))
+    scheduled.get(place).add(date ? planStamp.format(date) : day === 'none' ? tr('日期未定', 'Date TBD') : day)
+  }
+  for (const row of chosen) {
+    if (!isSubactivity(row)) continue
+    const v = row.values
+    for (const ref of [v.origin || (v.kind !== 'transport' && v.place), v.destination]) {
+      const id = localId(ref, 'places')
+      if (id) children.add(id)
+    }
+  }
+  const categories = new Map([
+    ['sight', tr('景点', 'Sight')], ['food', tr('餐饮', 'Food')], ['lodging', tr('住宿', 'Lodging')],
+    ['transport', tr('交通', 'Transport')], ['shop', tr('购物', 'Shopping')], ['other', tr('其他', 'Other')],
+  ])
+  const clean = s => typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''
+  const nodes = places.map(({ record_id: id, values: v }) => {
+    const title = clean(v.title) || tr('未命名地点', 'Untitled place')
+    const status = scheduled.has(id) ? [...scheduled.get(id)].join(' · ') :
+      children.has(id) ? tr('子活动', 'Subactivity') : v.candidate ? tr('候选', 'Candidate') : tr('未列入行程', 'Not in itinerary')
+    const seen = new Set([title])
+    const unique = value => {
+      const s = clean(value)
+      if (!s || seen.has(s)) return ''
+      seen.add(s)
+      return s
+    }
+    const area = v.area || v.region || v.ext?.area || v.ext?.region || v.ext?.locality
+    const meta = [categories.get(v.category) || v.category, area, status].map(unique).filter(Boolean).join(' · ')
+    const address = unique(v.address)
+    const notes = [v.note, v.ext?.intro, v.ext?.tips].flatMap(strings).flatMap(s => s.split('\n')).map(unique)
+    const tags = placeTags(v.tags).map(unique).filter(Boolean).join(' · ')
+    const point = Number.isFinite(v.lat) && Number.isFinite(v.lon) ? v.lat.toFixed(5) + ', ' + v.lon.toFixed(5) : ''
+    return { id: 'place-' + id, title, lines: [meta, address, ...notes, tags, point].filter(Boolean).slice(0, 3) }
+  })
+  return { id: 'places', title: tr('地点列表', 'Places'), empty: tr('暂无地点', 'No places yet'), nodes }
 }
 
 function planMembers(roster, pointers, groups, rows) {
@@ -1548,7 +1604,7 @@ function planRoute(rows, { open, groups, places, base, zone, people, visited, to
       const chevron = icon(expanded ? 'ChevronUp' : 'ChevronDown')
       const copy = span('copy')
       const markers = (visits?.get(id) || []).map(visit => {
-        const badge = span('visit-number', String(visit.number))
+        const badge = span('visit-number', String(visit.dayNumber))
         badge.style.background = colors[visit.day]
         return badge
       })
@@ -2120,10 +2176,10 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
       const title = model.places.get(place)?.title || v.title || v.location_text || place
       const when = v.time || (zh ? period[v.period] : v.period)
       const id = 'visit-' + record + '-' + (numbers.get(record)[0] === number ? 'start' : 'end')
-      add(day, { id, title, badge: String(number), color: colors[day],
+      add(day, { id, title, badge: String(visit.dayNumber), color: colors[day],
         subtitle: [when, position === number && currentLabel].filter(Boolean).join(' · ') }, visit)
     }
-    const unscheduledRows = all.filter(row => !row.values.date)
+    const unscheduledRows = all.filter(row => !row.values.date && !isSubactivity(row))
     for (const { record_id, values } of unscheduledRows) {
       if (!numbers.get(record_id)?.length) add('none', { id: 'row-' + record_id, title: values.title || unscheduled },
         { day: 'none', record: record_id })
@@ -2150,10 +2206,17 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     })
     publishMap = publish
     publish()?.catch(() => { if (publishMap === publish) publishMap = null })
-    aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes }, async id => {
+    const tabs = [planPlacesTab(places, rows, days)]
+    aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes, tabs }, async id => {
       if (data !== active || params !== selection) return
       const target = targets.get(id)
       try {
+        if (id.startsWith('place-')) {
+          const place = id.slice('place-'.length)
+          if (!model.places.has(place)) return
+          await publishMap?.({ place })
+          return await aiws.emit('map', {})
+        }
         if (!target) return await select(id)
         if (day !== 'all' && day !== target.day) await select(target.day)
         if (target.number) {

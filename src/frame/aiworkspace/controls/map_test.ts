@@ -1,7 +1,7 @@
 import { assert, assertEquals } from './test_assert.ts'
 import { stopFields } from './stops.ts'
 import {
-  dayGroups, mapDayFilter, mapVisits, projectStops, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
+  dayGroups, isSubactivity, mapDayFilter, mapVisits, projectStops, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
   mapRoutes, matchesStops, routeArc, routeGeometry, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, walkingResponse, walkingTotal, withDayWalks, zoomCamera, type NavStop,
 } from './map.ts'
 
@@ -288,6 +288,7 @@ Deno.test('map overview: seven visits keep their day colours, numbers, arrival p
   const all = overview(rows, 'two')
   assertEquals(all.places.map(p => p.id), ['a', 'b', 'c', 'd', 'e', 'f', 'g'])
   assertEquals(all.places.map(p => p.visit?.record), ['one', 'two', 'three', 'four', 'five', 'six', 'seven'])
+  assertEquals(all.places.map(p => p.visit?.dayNumber), [1, 2, 1, 2, 1, 2, 3])
   assertEquals(all.places.filter(p => p.visit?.current).map(p => p.visit?.number), [2])
   assertEquals(all.arrows.map(a => [a.arrival, a.color]), [
     [2, palette.D0], [3, palette.D1], [5, palette.D2], [6, palette.D2], [7, palette.D2],
@@ -299,6 +300,7 @@ Deno.test('map overview: seven visits keep their day colours, numbers, arrival p
   assertEquals(done(overview(rows, 'five', 'all', false)), [])
   assertEquals(done(overview(rows, 'invalid')), [])
   const second = overview(rows, 'five', dates[1])
+  assertEquals(second.places.map(p => p.visit?.dayNumber), [1, 2])
   assertEquals(second.places.map(p => [p.visit?.number, p.visit?.color, p.visit?.current]), [[3, palette.D1, false], [4, palette.D1, false]])
   assertEquals(second.arrows, [])
   assertEquals(done(second), [4])
@@ -329,11 +331,54 @@ Deno.test('map overview: repeated visits, selected alternatives, shared transfer
   assertEquals(all.arrows.map(a => [a.arrival, a.completed]), [[2, true], [5, false]])
   assertEquals(all.segments.map(r => [r.arrival, r.method, r.color, r.completed]), [[3, 'flight', palette.D0, true], [4, 'transit', palette.D1, false]])
   assertEquals(overview(rows, '', 'D1').segments, [])
-  const inline = Function('return ' + mapVisits.toString())() as typeof mapVisits
+  const inline = Function(isSubactivity.toString() + '\nreturn ' + mapVisits.toString())() as typeof mapVisits
   const sequence = inline([...all.confirmed], fields, when => when)
   assertEquals(sequence.numbers.get('to-hub'), [2, 3])
   assertEquals(sequence.numbers.get('home'), [3, 4])
   assertEquals(sequence.visits.map(v => v.record), all.places.map(p => p.visit?.record))
+})
+
+Deno.test('map overview: top-level visits stay connected across nested activities, child transfers and filtered parents', () => {
+  const parent = { ...placeRef('park', 'agenda'), version: { mode: 'live_head' } }
+  const children = [
+    stop('flowers', 'D0', 'e', { parent }),
+    { ...stop('path', 'D0', undefined, { type: 'journey', from: placeRef('e'), to: placeRef('f') }), tree: { depth: 1 } },
+    { ...stop('note', 'D0'), tree: { depth: 2 } },
+  ]
+  const park = { ...stop('park', 'D0', 'a', { parent: null }), tree: { depth: 0 } }
+  const context = { ...park, tree: { depth: 0, context: true } }
+  const rows = [context, park, ...children, stop('lunch', 'D0', 'b'),
+    stop('ride', 'D0', undefined, { type: 'journey', from: placeRef('b'), to: placeRef('c') }),
+    stop('nested', 'D0', 'g', { parent: placeRef('ride', 'agenda') }), stop('hotel', 'D0', 'c')]
+  const all = overview(rows, 'flowers')
+  assertEquals(all.places.map(p => [p.visit?.record, p.visit?.dayNumber, p.visit?.current]),
+    [['park', 1, false], ['lunch', 2, false], ['hotel', 3, false]])
+  assertEquals(all.arrows.map(a => a.arrival), [2])
+  assertEquals(all.segments.map(s => [s.record, s.arrival]), [['ride', 3]])
+  assertEquals(all.missing, [])
+  assertEquals([...all.targets.keys()], ['park', 'lunch', 'ride', 'hotel'])
+  assertEquals([...all.confirmed].map(r => r.record_id), rows.slice(1).map(r => r.record_id))
+  const matched = [context, ...children]
+  assertEquals(overview(matched).places, [])
+  assertEquals(mapVisits(matched, fields, when => when).numbers.size, 0)
+  const plain = projectStops(venues, rows, [], 'agenda', 'options', fields, dayNumber, () => null)
+  assert(plain.targets.has('flowers'))
+  assert(plain.segments.some(s => s.record === 'path'))
+})
+
+Deno.test('map overview: a shared overnight arrival takes the new day before labels are assigned', () => {
+  const rows = [
+    stop('night', 'D0', undefined, { type: 'journey', from: placeRef('a'), to: placeRef('b') }),
+    stop('breakfast', dates[1], 'b'), stop('garden', 'D1', 'c'), stop('later', '', 'd'),
+    stop('repeated', dates[0], 'a'), stop('unscheduled', '', 'b'),
+  ]
+  const all = overview(rows, 'breakfast')
+  assertEquals(all.places.map(p => [p.visit?.day, p.visit?.dayNumber, p.visit?.number]), [
+    ['D0', 1, 1], ['D1', 1, 2], ['D1', 2, 3], ['none', 1, 4], ['D0', 2, 5], ['none', 2, 6],
+  ])
+  assertEquals(all.segments.map(s => [s.arrival, s.color, s.completed]), [[2, palette.D1, true]])
+  assertEquals(overview(rows, '', 'D1').places.map(p => p.visit?.dayNumber), [1, 2])
+  assertEquals(overview(rows, '', 'D0').places.map(p => p.visit?.number), [1, 5])
 })
 
 Deno.test('map overview: parallel groups, unknown scope, gaps, absent references and unlocated stops break the route', () => {

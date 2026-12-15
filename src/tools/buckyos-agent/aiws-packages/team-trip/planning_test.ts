@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { isSubactivity, mapVisits } from "../../../../frame/aiworkspace/controls/map.ts";
+import { stopFields } from "./src/overview.ts";
 
 const src = (file: string) => Deno.readTextFileSync(new URL("./src/" + file + ".js", import.meta.url));
 const host = {
   locale: "zh",
-  context: { config: {}, principal: "bob", did: "did:bns:bob" },
+  context: { config: { stop_fields: stopFields }, principal: "bob", did: "did:bns:bob" },
   bindings: { stops: { entity_id: "plan" }, places: { entity_id: "places" }, choices: { entity_id: "choices" } },
 };
-const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers } = new Function(
-  "aiws", src("pages") + "\n" + src("planning") + "\n" + src("plan-model") + "\nreturn {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers}",
-)(host);
+const model = new Function("aiws", [src("pages"), src("planning"), isSubactivity.toString(), mapVisits.toString(), src("plan-model"),
+  "return {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab}",
+].join("\n"));
+const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab } = model(host);
 
 const row = (record_id: string, values: object) => ({ record_id, values: { date: "D1", audience: "all", ...values } });
 const places = [
@@ -80,6 +83,57 @@ Deno.test("the controller intersects route and personal filters without changing
   assert.deepEqual(select({ day: "D1", route: "sights", member: "alice" }), [all]);
   assert.deepEqual(select({ day: "none" }), [rows[3]]);
   assert.deepEqual(select({ route: "missing" }), []);
+});
+
+Deno.test("daily badges restart while visit focus identifies the whole trip and never counts a child", () => {
+  const rows = [
+    row("first", { date: "D0", place: place("home") }),
+    row("child", { date: "D0", place: place("park"), parent: localRef("stops", "first") }),
+    row("park", { date: "2027-03-25", place: place("park") }),
+    row("ride", { kind: "transport", origin: place("park"), destination: place("dinner") }),
+    row("dinner", { place: place("dinner") }),
+    row("later", { date: "", place: place("home") }),
+  ];
+  const days = planDays(rows, { start_date: "2027-03-24" });
+  const { visits, numbers, visible } = planProjection(rows, { day: "D1" }, [], [], [], places, [], days);
+  assert.deepEqual(visible, rows.slice(2, 5));
+  assert.deepEqual(visits.map(({ day, dayNumber, number }: { day: string; dayNumber: number; number: number }) => [day, dayNumber, number]),
+    [["D0", 1, 1], ["D1", 1, 2], ["D1", 2, 3], ["none", 1, 4]]);
+  assert.deepEqual(numbers.get("ride"), [2, 3]);
+  assert.equal(numbers.has("child"), false);
+});
+
+Deno.test("the places tab keeps unselected alternatives, child locations and other days apart from personal filters", () => {
+  const locations = [
+    row("a", { title: "艺术馆", category: "sight", address: "美术街 7 号", note: "艺术馆\n周一闭馆", tags: ["周一闭馆", "美术"] }),
+    row("b", { title: "庭院", address: "庭院", tags: "花园,花园" }),
+    row("c", { title: "旅店", category: "lodging", candidate: true, ext: { area: "城西" } }),
+    row("d", { title: "咖啡店", category: "food" }),
+    row("e", { title: "广场" }),
+    row("f", { title: "车站" }),
+  ];
+  const choice = localRef("choices", "evening");
+  const rows = chosenRows([
+    row("tour", { place: place("a") }),
+    row("tour2", { place: place("a") }),
+    row("walk", { parent: localRef("stops", "tour"), kind: "transport", origin: place("a"), destination: place("b") }),
+    row("stay", { choice, place: place("c") }),
+    row("drink", { choice, place: place("d"), date: "D2", audience: "members", members: ["alice"] }),
+    row("ride", { date: "", kind: "transport", destination: place("f") }),
+  ], [row("evening", { selected: localRef("stops", "drink") })]);
+  const days = planDays(rows, {});
+  const { visible } = planProjection(rows, { day: "D1", member: "bob" }, [], [], [], locations, [], days);
+  assert.equal(visible.length, 3);
+  assert.deepEqual(planPlacesTab(locations, rows, days).nodes, [
+    { id: "place-a", title: "艺术馆", lines: ["景点 · D1", "美术街 7 号", "周一闭馆"] },
+    { id: "place-b", title: "庭院", lines: ["子活动", "花园"] },
+    { id: "place-c", title: "旅店", lines: ["住宿 · 城西 · 候选"] },
+    { id: "place-d", title: "咖啡店", lines: ["餐饮 · D2"] },
+    { id: "place-e", title: "广场", lines: ["未列入行程"] },
+    { id: "place-f", title: "车站", lines: ["日期未定"] },
+  ]);
+  const english = model({ ...host, locale: "en" });
+  assert.deepEqual(english.planPlacesTab([], [], days), { id: "places", title: "Places", empty: "No places yet", nodes: [] });
 });
 
 Deno.test("an individual marker supersedes group and team defaults, including for the current viewer", () => {

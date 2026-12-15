@@ -44,7 +44,7 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
       update()
     }
     const structure = new MutationObserver(watch)
-    structure.observe(host, { childList: true })
+    structure.observe(host, { childList: true, attributes: true, attributeFilter: ['data-edge-to-edge'] })
     for (const zone of host.querySelectorAll('.aiws-chrome-top,.aiws-chrome-left,.aiws-status-dock')) {
       structure.observe(zone, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] })
     }

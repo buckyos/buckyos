@@ -8,7 +8,7 @@
 import { readable, readingTarget } from '../canvas/reading'
 import { showFullscreen } from '../canvas/fullscreen'
 import { extensionParams, surfaceOf } from '../controls/schedule/params'
-import { locateRecord } from '../controls/schedule/state'
+import { locatePresentedPlace, locateRecord } from '../controls/schedule/state'
 import { requestRecordFocus } from '../controls/data/focus'
 import { randomId } from '../../api/ids'
 import type { BlockDefPayload, EntityEnvelope, EventBindings, EventHandler, Json, KeyedContent, Operation } from '../../api/types'
@@ -198,6 +198,8 @@ async function runHandlers(args: RaiseArgs, entityId: string, payload: InstanceP
           if (!rows.some(r => r.record_id === h.record)) throw denied()
           if (h.reveal) await locateRecord(store, surface, b.entity_id, h.record, id)
           if (!h.reveal || (dest.view_type === 'html' && dest.source_id === b.entity_id)) requestRecordFocus(id, h.record)
+        } else if (h.reveal && args.phone && dest.kind === 'map') {
+          await locatePresentedPlace(store, surface, entityId, id)
         }
         if (h.params) await extensionParams(store, id, 'set', h.params)
         if (args.alive && !args.alive()) return false

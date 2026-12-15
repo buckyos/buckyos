@@ -376,11 +376,17 @@ export interface MapOverview {
 
 export interface MapVisit {
   number: number
+  dayNumber: number
   record: string
   records: string[]
   source: string
   place: string
   day: string
+}
+
+export function isSubactivity(row: StopRow): boolean {
+  const parent = row.values.parent as { selector?: { kind?: string; record_id?: string } } | undefined
+  return (row.tree?.depth ?? 0) > 0 || (parent?.selector?.kind === 'table_record' && !!parent.selector.record_id)
 }
 
 export function mapVisits(rows: readonly StopRow[], fields: StopFields, key: (when: string) => string) {
@@ -409,8 +415,9 @@ export function mapVisits(rows: readonly StopRow[], fields: StopFields, key: (wh
     return Date.parse(b) - Date.parse(a) === 86400000
   }
   let previous: { end: MapVisit; segment: boolean; scope: string[] | null } | undefined
-  for (const { record_id: record, values, tree } of rows) {
-    if (tree?.context || numbers.has(record)) continue
+  for (const row of rows) {
+    const { record_id: record, values, tree } = row
+    if (tree?.context || isSubactivity(row) || numbers.has(record)) continue
     const day = key(String(values[fields.date] ?? ''))
     const segment = !!fields.segment_kind && values[fields.kind] === fields.segment_kind
     const first = values[fields.origin] ?? (segment ? undefined : values[fields.place])
@@ -421,7 +428,7 @@ export function mapVisits(rows: readonly StopRow[], fields: StopFields, key: (wh
     const connected = previous && adjacent(previous.end.day, day) && prior?.length !== 0 && scope?.length !== 0 &&
       (!scope || !prior || scope.some(id => prior.includes(id))) ? previous.end : undefined
     const add = (at: { source: string; place: string }) => {
-      const visit = { ...at, day, number: visits.length + 1, record, records: [record] }
+      const visit = { ...at, day, number: visits.length + 1, dayNumber: 0, record, records: [record] }
       visits.push(visit)
       return visit
     }
@@ -449,6 +456,11 @@ export function mapVisits(rows: readonly StopRow[], fields: StopFields, key: (wh
     if (end && end !== start) stops.push(end.number)
     numbers.set(record, stops)
     previous = end ? { end, segment, scope } : undefined
+  }
+  const counts = new Map<string, number>()
+  for (const visit of visits) {
+    visit.dayNumber = (counts.get(visit.day) ?? 0) + 1
+    counts.set(visit.day, visit.dayNumber)
   }
   return { visits, numbers, links }
 }
@@ -503,7 +515,7 @@ function projectViewStops<P extends PlaceItem & { sourceId: string; key: string 
     }
     for (const row of confirmed) {
       if (filter && keyOf(textOf(row.values[fields.date])) !== filter) confirmed.delete(row)
-      else if (!targets.has(row.record_id)) missing.push(row)
+      else if (sequence.numbers.has(row.record_id) && !targets.has(row.record_id)) missing.push(row)
     }
     for (const { from, to, record } of sequence.links) {
       const a = points.get(from.number), b = points.get(to.number)
@@ -811,9 +823,13 @@ references. On days without segments, dotted arrows only indicate sequence. Conf
 \`group_ids\` and \`members\` to break that sequence across parallel groups. Set \`order_label\` for a custom legend.
 
 For an ordered view with a linked list, \`config.phone_overview: true\` enables a full-screen phone map.
-Each visit has its own number in the filtered sequence across all days. An explicit segment shares its endpoints
-with adjacent visits. Other adjacent visits on the same or consecutive days have schematic arcs, except across
-gaps or parallel groups. A day selection retains the original numbers and only shows links within the day.
+Visit labels start at 1 each day in the filtered itinerary. Unscheduled visits have their own sequence.
+Only top-level activities contribute visits. Subactivities and ancestors shown only for context leave the
+route between top-level activities intact. An explicit segment shares its endpoints with adjacent visits.
+Other adjacent visits on the same or consecutive days have schematic arcs, except across gaps or parallel
+groups. A day selection keeps the same labels and only shows links within the day.
+Places without top-level visits in the full selected plan appear as subtle pins. They never affect the fitted
+view or route. Hiding visits with a day or member filter does not turn their places into unplanned pins.
 Set \`config.phone_presenter\` to the reference of an HTML control on this canvas supplying day colours and progress.
 Tapping a pin opens visit details without changing progress. Set \`config.phone_prepare_walks\` to label
 the action for requesting an unprepared walking path from these details.

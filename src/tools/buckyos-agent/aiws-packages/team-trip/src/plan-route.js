@@ -158,7 +158,7 @@ function planRoute(rows, { open, groups, places, base, zone, people, visited, to
       const chevron = icon(expanded ? 'ChevronUp' : 'ChevronDown')
       const copy = span('copy')
       const markers = (visits?.get(id) || []).map(visit => {
-        const badge = span('visit-number', String(visit.number))
+        const badge = span('visit-number', String(visit.dayNumber))
         badge.style.background = colors[visit.day]
         return badge
       })

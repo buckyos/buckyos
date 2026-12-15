@@ -13,7 +13,7 @@ import { PARAMS_CONTROL } from './params.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 7, params: 1 }
+export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 8, params: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {

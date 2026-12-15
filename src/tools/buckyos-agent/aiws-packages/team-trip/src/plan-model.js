@@ -72,6 +72,51 @@ function planProjection(rows, params, routes, groups, fields, locations, roster,
   return { all, visible, visits, numbers, colors }
 }
 
+function planPlacesTab(places, chosen, days) {
+  const scheduled = new Map()
+  const children = new Set()
+  const { visits } = mapVisits(chosen, cfg.stop_fields, days.key)
+  for (const { source, place, day } of visits) {
+    if (source !== bindings.places.entity_id) continue
+    if (!scheduled.has(place)) scheduled.set(place, new Set())
+    const date = days.date(days.number(day))
+    scheduled.get(place).add(date ? planStamp.format(date) : day === 'none' ? tr('日期未定', 'Date TBD') : day)
+  }
+  for (const row of chosen) {
+    if (!isSubactivity(row)) continue
+    const v = row.values
+    for (const ref of [v.origin || (v.kind !== 'transport' && v.place), v.destination]) {
+      const id = localId(ref, 'places')
+      if (id) children.add(id)
+    }
+  }
+  const categories = new Map([
+    ['sight', tr('景点', 'Sight')], ['food', tr('餐饮', 'Food')], ['lodging', tr('住宿', 'Lodging')],
+    ['transport', tr('交通', 'Transport')], ['shop', tr('购物', 'Shopping')], ['other', tr('其他', 'Other')],
+  ])
+  const clean = s => typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''
+  const nodes = places.map(({ record_id: id, values: v }) => {
+    const title = clean(v.title) || tr('未命名地点', 'Untitled place')
+    const status = scheduled.has(id) ? [...scheduled.get(id)].join(' · ') :
+      children.has(id) ? tr('子活动', 'Subactivity') : v.candidate ? tr('候选', 'Candidate') : tr('未列入行程', 'Not in itinerary')
+    const seen = new Set([title])
+    const unique = value => {
+      const s = clean(value)
+      if (!s || seen.has(s)) return ''
+      seen.add(s)
+      return s
+    }
+    const area = v.area || v.region || v.ext?.area || v.ext?.region || v.ext?.locality
+    const meta = [categories.get(v.category) || v.category, area, status].map(unique).filter(Boolean).join(' · ')
+    const address = unique(v.address)
+    const notes = [v.note, v.ext?.intro, v.ext?.tips].flatMap(strings).flatMap(s => s.split('\n')).map(unique)
+    const tags = placeTags(v.tags).map(unique).filter(Boolean).join(' · ')
+    const point = Number.isFinite(v.lat) && Number.isFinite(v.lon) ? v.lat.toFixed(5) + ', ' + v.lon.toFixed(5) : ''
+    return { id: 'place-' + id, title, lines: [meta, address, ...notes, tags, point].filter(Boolean).slice(0, 3) }
+  })
+  return { id: 'places', title: tr('地点列表', 'Places'), empty: tr('暂无地点', 'No places yet'), nodes }
+}
+
 function planMembers(roster, pointers, groups, rows) {
   const activities = new Map(rows.map(r => [r.record_id, r]))
   const members = new Map()

@@ -337,6 +337,13 @@ test('an interactive phone outline updates, folds and clears on its own canvas',
           { id: 'chapter', title: '景物', badge: '2', subtitle: '一页', color: '#123456', selected: selected === 'chapter' }
         ] },
         { id: 'reset', title: '重置' }
+      ], tabs: selected === 'book' ? [] : [
+        { id: 'notes', title: '摘录', nodes: [
+          { id: 'quote', title: '一段摘录', lines: ['片段', '长句'.repeat(50), '结语'] },
+          { id: 'brief', title: '一句话', lines: ['片段'] },
+          ...Array.from({ length: 15 }, (_, i) => ({ id: 'note-' + i, title: '笔记 ' + i, lines: [] }))
+        ] },
+        { id: 'reviews', title: '评论', empty: '还没有评论', nodes: [] }
       ] }, id => {
         output.textContent = id
         return id === 'reset' ? aiws.outline.clear() : render(id)
@@ -377,6 +384,7 @@ test('an interactive phone outline updates, folds and clears on its own canvas',
     expect(refused).toBe(true)
     await toggle.tap()
     await expect(tree).toHaveAccessibleName('章节')
+    await expect(tree.getByRole('tablist')).toHaveCount(0)
     await expect(tree.getByTestId('aiws-phone-outline-book')).toHaveAttribute('aria-current', 'location')
     await expect(chapter).toContainText('景物一页')
     await expect(chapter.locator('b')).toHaveCSS('background-color', 'rgb(18, 52, 86)')
@@ -390,6 +398,29 @@ test('an interactive phone outline updates, folds and clears on its own canvas',
     await expect(page.locator('.aiws-canvas-main')).toHaveAttribute('data-fullscreen', 'book')
     await toggle.tap()
     await expect(chapter).toHaveAttribute('aria-current', 'location')
+    await tree.getByRole('button', { name: '折叠“正文”' }).tap()
+    const primary = tree.getByRole('tab', { name: '章节' })
+    const notes = tree.getByRole('tab', { name: '摘录' })
+    await expect(primary).toHaveAttribute('aria-selected', 'true')
+    await primary.press('End')
+    await expect(tree.getByRole('status')).toHaveText('还没有评论')
+    await page.keyboard.press('ArrowLeft')
+    await expect(notes).toBeFocused()
+    const card = tree.getByTestId('aiws-phone-outline-quote')
+    await expect(card.locator('strong')).toHaveText('一段摘录')
+    await expect(card.locator('small')).toHaveCount(3)
+    await expect(card.locator('small').nth(1)).toHaveCSS('text-overflow', 'ellipsis')
+    await expect(card).toHaveCSS('height', '100px')
+    await expect(tree.getByTestId('aiws-phone-outline-brief')).toHaveCSS('height', '100px')
+    const panel = tree.getByRole('tabpanel', { name: '摘录' })
+    await panel.evaluate(el => { el.scrollTop = 420 })
+    await primary.tap()
+    await expect(chapter).toHaveCount(0)
+    await notes.tap()
+    await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBe(420)
+    await card.tap()
+    await expect(output).toHaveText('quote')
+    await toggle.tap()
     await tree.getByTestId('aiws-phone-outline-reset').tap()
     await expect(output).toHaveText('reset')
     await toggle.tap()

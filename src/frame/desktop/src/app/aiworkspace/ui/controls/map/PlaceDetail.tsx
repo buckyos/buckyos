@@ -52,8 +52,8 @@ export function VisitPins({ pins, selected, current, containerId, onOpen }: {
     const id = place.sourceId + '/' + place.id
     const key = seen.has(id) ? place.key : id
     seen.add(id)
-    return <div key={place.key} role="button" tabIndex={0} aria-label={[visit.number, placeTitle(t, place), visit.current && current].filter(Boolean).join(' · ')}
-      data-proj={containerId + '~pin~' + key} data-item={place.key} data-node="pin" data-place={place.id} data-number={visit.number} data-visit={visit.record}
+    return <div key={place.key} role="button" tabIndex={0} aria-label={[place.date || visit.day, visit.dayNumber, placeTitle(t, place), visit.current && current].filter(Boolean).join(' · ')}
+      data-proj={containerId + '~pin~' + key} data-item={place.key} data-node="pin" data-place={place.id} data-number={visit.dayNumber} data-visit={visit.record}
       data-current={visit.current || undefined} className={'aiws-map-visit' + (selected === place.key ? ' is-selected' : '')}
       style={{ left: x, top: y, color: visit.color }}
       onClick={e => { if (!e.detail) onOpen(place, e.currentTarget) }}
@@ -61,7 +61,7 @@ export function VisitPins({ pins, selected, current, containerId, onOpen }: {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onOpen(place, e.currentTarget) }
       }}>
       <span className="aiws-map-visit-number" data-proj={containerId + '~num~' + key} data-item={place.key} data-node="num"
-        style={{ background: visit.color }}>{visit.number}</span>
+        style={{ background: visit.color }}>{visit.dayNumber}</span>
       {extra > 0 && <small>+{extra}</small>}
       {label && <span className="aiws-map-visit-label" style={{ left: label.x - x + 22, top: label.y - y + 22, width: label.w }}>
         {visit.current ? <b style={{ background: visit.color }}>{current}</b> : <Icon size={13} aria-hidden="true" />}

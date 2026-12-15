@@ -166,7 +166,10 @@ test.describe('phone toolbar', () => {
     }
     const filters = async () => {
       await button('members').tap()
+      await expect(page.getByTestId('aiws-floating-trip-bar').locator('.aiws-html-active[data-expanded]')).toBeVisible()
+      await expect(button('filters')).toBeInViewport({ ratio: 0.99 })
       await button('filters').tap()
+      await expect(button('panel-filters')).toBeInViewport()
       await expect(button('day-none')).toHaveCount(0)
       await expect(button('day-all')).toHaveCount(0)
     }
@@ -190,7 +193,6 @@ test.describe('phone toolbar', () => {
     await range('all', 'D8')
     await expect(pin(page, 'garden')).toBeVisible()
     await filters()
-    await expect(button('panel-filters')).toBeInViewport()
     await button('member').selectOption('bob')
     await button('route').selectOption('north')
     await button('tag').selectOption('花')

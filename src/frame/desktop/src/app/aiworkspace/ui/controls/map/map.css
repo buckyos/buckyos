@@ -156,6 +156,11 @@
 .aiws-map-sequence { position: absolute; left: 10px; bottom: 3px; background: #ffffffe6; color: #333; pointer-events: none;
   padding: 1px 6px; font-size: 11px; line-height: 16px; border-radius: 4px; }
 
+.aiws-map-candidate { position: absolute; display: grid; place-items: center; width: 36px; height: 40px; transform: translate(-50%, -75%); cursor: pointer; color: #667789; opacity: .76; }
+.aiws-map-candidate svg { fill: currentColor; stroke: white; stroke-width: 1.6; filter: drop-shadow(0 1px 1.5px #24385270); }
+.aiws-map-candidate svg circle { fill: white; }
+.aiws-map-candidate:is(:hover, :focus-visible, .is-selected) { color: var(--cp-accent); opacity: 1; z-index: 1; }
+.aiws-map-candidate.is-selected svg { transform: scale(1.25); transform-origin: bottom; }
 .aiws-map-visit { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; transform: translate(-50%, -50%); cursor: pointer; border-radius: 50%; z-index: 2; }
 .aiws-map-visit-number { display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0 3px; border: 2px solid white; border-radius: 99px; box-shadow: 0 2px 5px #15263a42;
   color: white; font: 700 15px/1 system-ui, sans-serif; box-sizing: border-box; font-variant-numeric: tabular-nums; }
