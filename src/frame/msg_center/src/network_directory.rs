@@ -204,12 +204,31 @@ impl NameServiceDirectory {
                 answer => default = Some(answer),
             }
         }
-        for doc_type in [name_lib::DidDocType::Owner, name_lib::DidDocType::Device] {
-            match resolve(Some(doc_type)).await {
-                Ok(doc) => return profile(doc),
-                Err(DirectoryError::Timeout) => return Err(DirectoryError::Timeout),
-                Err(_) => {}
+        match resolve(Some(name_lib::DidDocType::Owner)).await {
+            Ok(doc) => {
+                let mut found = profile(doc)?;
+                if found.kind == LookupKind::User {
+                    if let Ok(published) = resolve(Some(name_lib::DidDocType::User))
+                        .await
+                        .and_then(|doc| doc.to_json_value().map_err(|e| DirectoryError::NotFound(e.to_string())))
+                    {
+                        if let Some(name) = text(&published, &["display_name", "displayName", "name"]) {
+                            found.name = Some(name);
+                        }
+                        if let Some(avatar) = text(&published, &["avatar"]) {
+                            found.avatar = Some(avatar);
+                        }
+                    }
+                }
+                return Ok(found);
             }
+            Err(DirectoryError::Timeout) => return Err(DirectoryError::Timeout),
+            Err(_) => {}
+        }
+        match resolve(Some(name_lib::DidDocType::Device)).await {
+            Ok(doc) => return profile(doc),
+            Err(DirectoryError::Timeout) => return Err(DirectoryError::Timeout),
+            Err(_) => {}
         }
         let default = match default {
             Some(answer) => answer,
@@ -600,16 +619,39 @@ mod tests {
         let did = DID::new("web", "owner.example");
         let mut requested = Vec::new();
         let profile = NameServiceDirectory::fetch_with_resolver(&did, |doc_type| {
-            requested.push(doc_type);
-            std::future::ready(Ok(EncodedDocument::JsonLd(json!({
-                "id": did, "entity_type": "owner", "name": "Owner"
-            }))))
+            requested.push(doc_type.clone());
+            std::future::ready(if doc_type == Some(DidDocType::User) {
+                Err(DirectoryError::NotFound("no profile".into()))
+            } else {
+                Ok(EncodedDocument::JsonLd(json!({
+                    "id": did, "entity_type": "owner", "name": "Owner", "avatar": "https://a/owner.png"
+                })))
+            })
         })
         .await
         .unwrap();
-        assert_eq!(requested, vec![Some(DidDocType::Owner)]);
+        assert_eq!(requested, vec![Some(DidDocType::Owner), Some(DidDocType::User)]);
         assert_eq!(profile.kind, LookupKind::User);
         assert_eq!(profile.name.as_deref(), Some("Owner"));
+        assert_eq!(profile.avatar.as_deref(), Some("https://a/owner.png"));
+    }
+
+    #[tokio::test]
+    async fn a_person_is_described_by_the_profile_their_zone_publishes() {
+        let did = DID::new("bns", "bob");
+        let profile = NameServiceDirectory::fetch_with_resolver(&did, |doc_type| {
+            std::future::ready(Ok(EncodedDocument::JsonLd(match doc_type {
+                Some(DidDocType::User) => json!({"did": "did:bns:bob", "display_name": "Bob B.", "avatar": "data:image/jpeg;base64,Qk9C"}),
+                _ => json!({"id": "did:bns:bob", "entity_type": "owner", "name": "bob", "display_name": "bob",
+                    "binded_zone_list": ["did:web:bob.example"]}),
+            })))
+        })
+        .await
+        .unwrap();
+        assert_eq!(profile.kind, LookupKind::User);
+        assert_eq!(profile.name.as_deref(), Some("Bob B."));
+        assert_eq!(profile.avatar.as_deref(), Some("data:image/jpeg;base64,Qk9C"));
+        assert_eq!(profile.zone.as_deref(), Some("bob.example"));
     }
 
     #[tokio::test]

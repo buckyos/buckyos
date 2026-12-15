@@ -98,7 +98,7 @@ Agent 的 DID 和承载它的应用不是一回事：Agent 有自己的 DID 和�
 BuckyOS 的系统服务和 cyfs-gateway 用同一个解析器：buckyos-base 仓库的 `name-client`，入口是 `resolve_did(did, doc_type)` 及带选项的 `resolve_did_ex`。它按下面的顺序找答案：
 
 1. 本机 locker：本机管理员或测试框架写入的固定答案，作用类似 `/etc/hosts`。
-2. Zone locker：本 Zone 的解析器，地址是本机 NodeGateway `127.0.0.1:3180`。对 Zone 自己的名字，它的回答是最终的；对 Zone 外的名字，除非 Zone 的管理侧在 system-config 的 `resolver/cache/` 下为它登记了答案，否则回答“没有意见”，解析器继续往下查。
+2. Zone locker：本 Zone 的解析器，地址是本机 NodeGateway `127.0.0.1:3180`。对 Zone 自己的名字，它的回答是最终的；对 Zone 外的名字，除非 Zone 的管理侧在 system-config 的 `resolver/cache/` 下为它登记了答案，否则回答“没有意见”，解析器继续往下查。`user` 类型的公开资料是例外，它替 Zone 内去对方的 Zone 取，见下文。
 3. 本地缓存。
 4. 按 DID 方法注册的来源，分三档：权威（authority）、受信（trust）、普通（normal）。权威来源的回答直接采纳；普通来源只提供候选，必须验证通过才采纳。默认不注册受信来源。`owner` 类型的文档只向权威来源查询，不用普通来源。
 
@@ -120,7 +120,7 @@ GET /.well-known/<doc_type>.json               按类型取文档（BuckyOS 扩�
 
 解析接口的信封里，`didDocumentMetadata.buckyos.documentStatus` 给出状态：`active`、`missing`（权威方明确回答从未发布）、`revoked`、`expired`、`migrated` 等。状态码也有约定：`200` 表示有文档；`404` 带 `missing` 是权威的否定回答；`410` 表示已吊销或已删除（`revoked`、`tombstoned`）；`503` 表示这个解析器对该名字没有意见，客户端应该换别的来源；`did:dev` 这类密钥类 DID 返回 `400`；带 `versionId` 或 `versionTime` 的历史版本查询，不支持的一方返回 `501`，不会拿当前版本冒充历史版本。
 
-每个 Zone 都运行一个这样的解析器。它挂在 system-config 服务上（`src/kernel/sys_config_service/src/zone_did_resolver.rs`），通过 ZoneGateway 对外提供，数据来自 system-config：所有者和用户文档在 `users/<user>/doc`，设备在 `devices/<name>/doc` 和 `devices/<name>/info`，Agent 文档从 `users/<owner>/agents/<agent_id>/spec` 里的 `AgentSpec` 取出，Zone 文档来自 `boot/config`。可以在任何一个节点上直接查询：
+每个 Zone 都运行一个这样的解析器。它挂在 system-config 服务上（`src/kernel/sys_config_service/src/zone_did_resolver.rs`），通过 ZoneGateway 对外提供，数据来自 system-config：所有者和用户文档在 `users/<user>/doc`，用户的公开资料（`user` 类型）是 `users/<user>/profile` 里公开的字段，设备在 `devices/<name>/doc` 和 `devices/<name>/info`，Agent 文档从 `users/<owner>/agents/<agent_id>/spec` 里的 `AgentSpec` 取出，Zone 文档来自 `boot/config`。可以在任何一个节点上直接查询：
 
 ```bash
 curl 'http://127.0.0.1:3180/1.0/identifiers/did:web:test.buckyos.io?type=zone'
@@ -145,7 +145,9 @@ Zone 解析器提供的 Agent 文档是未签名的 JSON。`did:web` Zone 的解
 
 ### 公开资料与 DID Object
 
-联系人、群成员列表等地方展示一个人时，`name-client` 的 `resolve_user_profile` 先解析 `owner` 文档，再取 `user` 类型的公开资料，合并后返回，并标明每个字段来自哪里。
+联系人、群成员列表等地方展示一个人时，显示名和头像先看 `user` 类型的公开资料，没有再看 `owner` 文档。`owner` 文档里的显示名是激活时写的，Zone 不能替所有者重签，改名和换头像只能经公开资料传出去。Desktop 和 msg-center 按这个顺序取；`name-client` 的 `resolve_user_profile` 也合并两者并标明每个字段来自哪里，但它以 `owner` 文档优先。
+
+公开资料由用户所在的 Zone 发布。解析器回答资料时写上回答的时刻作为 `iat`，`name-client` 靠它比较新旧，不带 `iat` 的文档不收。别的 Zone 的服务和浏览器只问自己 Zone 的解析器，由它去对方的 Zone 取：主机名按对方 DID 绑定的 Zone 算出，请求 `https://<主机>/1.0/identifiers/<did>?type=user`，带 `BuckyOS-Resolve-Proxied: 1` 头，对方见到这个头就不再转取。只接受 `200`、`active`、文档 id 等于所查 DID 的回答，按 `UserProfile` 只保留已知字段。真实性来自对方主机的 HTTPS，资料只用来展示，不参与任何校验。取到的资料在内存里缓存 10 分钟；对方明确回答没有资料的也记 10 分钟；对方暂时不可达时旧资料最多再用 24 小时，其间每分钟最多重试一次。什么都取不到时照旧回答“没有意见”。所以一个人换了头像，别的 Zone 最长约 10 分钟后看到，msg-center 的联系人目录另有 10 分钟缓存。
 
 DID 不只用于人和设备。路径型的 `did:web`（例如 `did:web:myhome.com:devices:cam01`）可以标识任意对象：它的 DID 文档叫 DID Object Card，指向一份 DID Object Profile，Profile 用 W3C Web of Things 描述的一个受限子集声明对象有哪些属性、动作和事件。这样 Agent 操作的是经过 DID 验证、能力有声明的对象，而不是任意 URL。`name-lib` 里有 Card 和 Profile 的类型，`name-client` 有对应的客户端 `DIDObjectClient`。命令行的 `buckyos obj read` 直接用 HTTP 取 Card 和 Profile 并展示；`buckyos obj call` 把调用交给 Agent 工具的 xcall，由它经 `DIDObjectClient` 调用动作。
 
@@ -267,6 +269,7 @@ rtcp 已经用在两个地方：Zone 内节点之间的路由（调度器生成�
 - buckyos-base 仓库 `src/name-client/`：解析器 `resolve_did` / `resolve_did_ex`、来源注册、验证与 Zone 托管签名、`BnsProvider`、`WebProvider`、`DnsProvider`、公开资料合并、DID Object 客户端
 - buckyos-base 仓库 `src/buckyos-kit/src/machine_config.rs`：`machine.json` 的 `bns_host`、`web3_bridge` 默认值
 - `src/kernel/sys_config_service/src/zone_did_resolver.rs`：Zone 的 DID 解析器（`/1.0/identifiers/`、`/.well-known/`）
+- `src/kernel/sys_config_service/src/foreign_profile.rs`：去别的 Zone 取用户公开资料及其缓存
 - `src/kernel/node_daemon/src/active_server.rs`：激活时的密钥派生、名字映射、向 BNS 发布文档
 - `src/kernel/buckyos-api/src/domain_hosting.rs`、`src/kernel/node_daemon/src/domain/`：自有域名的三种配置方式、`_pkx` 归属证明与解析记录
 - `src/kernel/node_daemon/src/zone_boot_resolve.rs`：启动时 Zone 文档的解析与本地验签

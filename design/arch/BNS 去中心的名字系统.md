@@ -801,5 +801,5 @@ did:bns:bob在 OwnerConfig中配置 face url (cyfs:///$objid) 和 binded zone: d
 然后根据其 owner_config 的 binded zone，去尝试拼接一个链接 `cyfs://zhicong.me/ndn/$objid`
 通过这个链接去下载这个头像
 
-通过 https://bob.zhicong.me/.well-known/doc.json 也能得到一个非上链的profile(UserInfo),可以定义更多的实时信息
-如果通过 http://bob.zhicong.me/.well-known/doc.json 访问，这个就必须是一个JWT（有必要的签名），密钥用的是 key@zone
+通过 https://bob.zhicong.me/.well-known/user.json 也能得到一个非上链的profile(UserInfo),可以定义更多的实时信息
+如果通过 http://bob.zhicong.me/.well-known/user.json 访问，这个就必须是一个JWT（有必要的签名），密钥用的是 key@zone

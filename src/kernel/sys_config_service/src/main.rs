@@ -1,4 +1,5 @@
 use system_config::{kv_provider, sled_provider};
+mod foreign_profile;
 mod install_info;
 mod zone_did_resolver;
 
@@ -1652,6 +1653,17 @@ async fn service_main() {
         std::time::Duration::from_secs(30),
     ));
     init_by_boot_document().await.unwrap();
+    let web3_bridge = BuckyOSMachineConfig::load_machine_config()
+        .unwrap_or_default()
+        .web3_bridge;
+    let name_config = name_client::NameClientConfig {
+        enable_zone_locker: false,
+        cache_backend: name_client::CacheBackend::Memory,
+        ..Default::default()
+    };
+    if let Err(error) = name_client::init_name_lib_ex(&web3_bridge, name_config).await {
+        warn!("name lib init failed, profiles of other Zones cannot be fetched: {error}");
+    }
 
     let server = SystemConfigServer::new();
     const SYSTEM_CONFIG_SERVICE_MAIN_PORT: u16 = 3200;

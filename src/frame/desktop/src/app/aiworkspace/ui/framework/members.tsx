@@ -21,6 +21,7 @@ import { useShell } from '../shell/shellContext'
 import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import { useCurrentUser } from '../../../../presentation/currentUser'
 import { hueStyle, initial } from './faces'
+import { useDirectory, type Directory } from '../permissions/aclData'
 import './framework.css'
 
 /** Registers this window with the Workspace's presence while mounted (nothing drawn). */
@@ -49,9 +50,14 @@ function useSelf() {
   return { principal, guest, name, face, guestName, setGuestName }
 }
 
-function Face({ member }: { member: PresenceMember }) {
+function Face({ member, directory }: { member: PresenceMember; directory: Directory }) {
   const { t } = useAiwsText()
-  return <>{member.guest ? t('aiworkspace.shell.identity.guestInitial') : initial(presenceName(member))}</>
+  if (member.guest) return <>{t('aiworkspace.shell.identity.guestInitial')}</>
+  return <ObjectImage icons={[directory.avatar(member.principal)]} className="aiws-avatar-img" fallback={initial(memberName(member, directory))} />
+}
+
+function memberName(member: PresenceMember, directory: Directory) {
+  return member.guest ? presenceName(member) : directory.userName(member.principal) ?? presenceName(member)
 }
 
 /** The avatar stack of the collaboration zone; a click opens the online members. */
@@ -60,6 +66,7 @@ export function AvatarStack() {
   const { t } = useAiwsText()
   const presence = usePresence()
   const self = useSelf()
+  const directory = useDirectory()
   const { open, toggle, close, bindAnchor, bindTrigger } = usePopover()
   const others = presence.members.filter((m) => !m.self)
   const max = shell.phone ? 1 : STACK_SIZE[shell.size]
@@ -74,9 +81,9 @@ export function AvatarStack() {
         {self.face}
       </button>
       {shownOthers.map((m) => (
-        <button key={m.principal} type="button" className="aiws-avatar is-other" style={hueStyle(m.principal)} aria-label={presenceName(m)} title={presenceName(m)}
+        <button key={m.principal} type="button" className="aiws-avatar is-other" style={hueStyle(m.principal)} aria-label={memberName(m, directory)} title={memberName(m, directory)}
           aria-haspopup="dialog" aria-expanded={open} data-testid="aiws-avatar-other" data-principal={m.principal} onClick={toggle}>
-          <Face member={m} />
+          <Face member={m} directory={directory} />
         </button>
       ))}
       {hidden > 0 && (
@@ -149,6 +156,7 @@ function MembersList({ onDone, headless = false }: { onDone: () => void; headles
   useOutlineVersion()
   const presence = usePresence()
   const self = useSelf()
+  const directory = useDirectory()
   const manager = store.session.info().capabilities.includes('manage')
   const surfaceTitle = (id: string | null) => {
     const surface = id ? store.outline.get(id) : undefined
@@ -209,9 +217,9 @@ function MembersList({ onDone, headless = false }: { onDone: () => void; headles
           const group = presenceGroupLabel(m)
           return (
             <div key={m.principal} className="aiws-member-row" data-testid="aiws-member-row" data-principal={m.principal}>
-              <span className="aiws-avatar is-static is-other" style={hueStyle(m.principal)} aria-hidden="true"><Face member={m} /></span>
+              <span className="aiws-avatar is-static is-other" style={hueStyle(m.principal)} aria-hidden="true"><Face member={m} directory={directory} /></span>
               <span className="aiws-member-main">
-                <b className="aiws-user-text">{presenceName(m)}</b>
+                <b className="aiws-user-text">{memberName(m, directory)}</b>
                 <span className="aiws-member-meta">
                   {group && <span className="aiws-chip" data-testid="aiws-member-group">{group}</span>}
                   {where(m)}

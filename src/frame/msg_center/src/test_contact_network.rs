@@ -1791,3 +1791,140 @@ async fn message_signers_follow_the_shared_custody_table() {
         assert_eq!(outcome, case.outcome, "{} for {}", case.device, case.principal);
     }
 }
+
+async fn contact_settles(c: &MessageCenter, owner: &DID, peer: &DID, expect: impl Fn(&Contact) -> bool) -> Contact {
+    for _ in 0..100 {
+        if let Some(found) = contact(c, owner, peer).await.filter(|found| expect(found)) {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("contact {} of {} never settled: {:?}", peer.to_string(), owner.to_string(), contact(c, owner, peer).await);
+}
+
+#[tokio::test]
+async fn contacts_of_other_zones_follow_the_profile_their_zone_publishes() {
+    let alice = user("alice", "a.example");
+    let bob = user("bob", "b.example");
+    let (a, _ta) = open("zone-a", "a.example", &[alice.clone()]).await;
+    let (b, _tb) = open("zone-b", "b.example", &[bob.clone()]).await;
+    let directory = StaticDirectory::with(vec![
+        (alice.clone(), LookupKind::User, "Alice", "a.example"),
+        (bob.clone(), LookupKind::User, "Bob", "b.example"),
+    ]);
+    let set_avatar = |did: &DID, avatar: Option<&str>| {
+        directory.0.lock().unwrap().get_mut(&did.to_string()).unwrap().avatar = avatar.map(str::to_string);
+    };
+    set_avatar(&alice, Some("data:image/png;base64,QTE="));
+    set_avatar(&bob, Some("data:image/png;base64,QjE="));
+    a.directory.set(directory.clone());
+    b.directory.set(directory.clone());
+    let documents = Arc::new(documents(&[(&ZONE_A, vec![alice.clone()]), (&ZONE_B, vec![bob.clone()])]));
+    let _link = link(&a, &b, &documents).await;
+
+    let too_large = format!("data:image/jpeg;base64,{}", "A".repeat(32 * 1024 - 22));
+    a.contact_mgr
+        .upsert_zone_user_contacts(
+            vec![crate::contact_mgr::ZoneUserContactSeed {
+                did: alice.clone(),
+                name: "Alice".into(),
+                avatar: Some(too_large),
+                note: None,
+                bindings: Vec::new(),
+                tags: Vec::new(),
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+    send_request(&a, &alice, &bob).await;
+    assert_eq!(pump(&a).await, 1);
+    assert_eq!(requests(&b, &bob).await[0].peer_avatar, None);
+    let seen = contact_settles(&b, &bob, &alice, |c| c.avatar.as_deref() == Some("data:image/png;base64,QTE=")).await;
+    assert_eq!(seen.avatar.as_deref(), Some("data:image/png;base64,QTE="));
+    assert_eq!(seen.name, "Alice");
+
+    let incoming = requests(&b, &bob).await;
+    respond(&b, &bob, &incoming[0].request_id, "accept").await;
+    assert_eq!(pump(&b).await, 1);
+    let seen = contact_settles(&a, &alice, &bob, |c| c.avatar.is_some()).await;
+    assert_eq!(seen.avatar.as_deref(), Some("data:image/png;base64,QjE="));
+    assert_eq!(seen.name, "Bob");
+
+    set_avatar(&bob, Some("data:image/png;base64,QjI="));
+    directory.0.lock().unwrap().get_mut(&bob.to_string()).unwrap().name = Some("Robert".into());
+    listed(&a, &alice).await;
+    let seen = contact_settles(&a, &alice, &bob, |c| c.avatar.as_deref() == Some("data:image/png;base64,QjI=")).await;
+    assert_eq!(seen.name, "Bob");
+
+    set_avatar(&bob, None);
+    listed(&a, &alice).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(contact(&a, &alice, &bob).await.unwrap().avatar.as_deref(), Some("data:image/png;base64,QjI="));
+
+    rpc(&a, "contact.remove_friend", json!({"did": bob, "contact_mgr_owner": alice})).await.unwrap();
+    set_avatar(&bob, Some("data:image/png;base64,QjM="));
+    listed(&a, &alice).await;
+    let seen = contact_settles(&a, &alice, &bob, |c| c.avatar.as_deref() == Some("data:image/png;base64,QjM=")).await;
+    assert_eq!(seen.friend_state, FriendState::None);
+}
+
+#[tokio::test]
+async fn an_acceptance_brings_the_picture_of_who_accepted() {
+    let alice = user("alice", "a.example");
+    let bob = user("bob", "b.example");
+    let (a, _ta) = open("zone-a", "a.example", &[alice.clone()]).await;
+    let (b, _tb) = open("zone-b", "b.example", &[bob.clone()]).await;
+    let directory = StaticDirectory::with(vec![
+        (alice.clone(), LookupKind::User, "Alice", "a.example"),
+        (bob.clone(), LookupKind::User, "Bob", "b.example"),
+    ]);
+    directory.0.lock().unwrap().get_mut(&bob.to_string()).unwrap().avatar = Some("data:image/png;base64,T0xE".into());
+    a.directory.set(directory.clone());
+    b.directory.set(directory.clone());
+    let documents = Arc::new(documents(&[(&ZONE_A, vec![alice.clone()]), (&ZONE_B, vec![bob.clone()])]));
+    let _link = link(&a, &b, &documents).await;
+    let largest = format!("data:image/jpeg;base64,{}", "B".repeat(32 * 1024 - 23));
+    b.contact_mgr
+        .upsert_zone_user_contacts(
+            vec![crate::contact_mgr::ZoneUserContactSeed {
+                did: bob.clone(),
+                name: "Bob".into(),
+                avatar: Some(largest.clone()),
+                note: None,
+                bindings: Vec::new(),
+                tags: Vec::new(),
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+
+    send_request(&a, &alice, &bob).await;
+    assert_eq!(pump(&a).await, 1);
+    let incoming = requests(&b, &bob).await;
+    respond(&b, &bob, &incoming[0].request_id, "accept").await;
+    assert_eq!(pump(&b).await, 1);
+    let seen = contact_settles(&a, &alice, &bob, |c| c.friend_state == FriendState::Friend).await;
+    assert_eq!(seen.avatar.as_deref(), Some(largest.as_str()));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(contact(&a, &alice, &bob).await.unwrap().avatar.as_deref(), Some(largest.as_str()));
+}
+
+#[test]
+fn a_hint_replaces_an_older_avatar_but_not_a_name_the_owner_gave() {
+    let did = user("bob", "b.example");
+    let mut contact = Contact {
+        name: "My Bob".into(),
+        avatar: Some("old".into()),
+        ..serde_json::from_value(json!({"did": did, "name": did, "source": "auto_inferred", "is_verified": false,
+            "bindings": [], "access_level": "stranger", "created_at": 1, "updated_at": 1})).unwrap()
+    };
+    crate::friend_service::follow_profile(&mut contact, &buckyos_api::FriendProfileHint { name: Some("Bob".into()), avatar: Some("new".into()) });
+    assert_eq!((contact.name.as_str(), contact.avatar.as_deref()), ("My Bob", Some("new")));
+    crate::friend_service::follow_profile(&mut contact, &buckyos_api::FriendProfileHint { name: None, avatar: None });
+    assert_eq!(contact.avatar.as_deref(), Some("new"));
+    contact.name = did.to_string();
+    crate::friend_service::follow_profile(&mut contact, &buckyos_api::FriendProfileHint { name: Some("Bob".into()), avatar: None });
+    assert_eq!(contact.name, "Bob");
+}
