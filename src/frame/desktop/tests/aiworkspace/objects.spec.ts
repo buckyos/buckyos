@@ -2,7 +2,7 @@
  * selection box with rotation, the icon near toolbar, in-place editing, locking and the version check. */
 
 import { devices, type Page } from '@playwright/test'
-import { blockCenter, fitAll, openCanvas, setCanvasMode, test, expect, wishCard, wishStageEnded, wishStep, zoomIn, type Api } from './fixtures'
+import { blockCenter, fitAll, openCanvas, openProperties, setCanvasMode, test, expect, wishCard, wishStageEnded, wishStep, zoomIn, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const SHOTS = 'test-results/aiworkspace-objects'
@@ -201,7 +201,15 @@ test('OX05/OX11 notes: typing starts editing, the colour and size come from the 
   await page.getByTestId('aiws-near-note-size').click()
   await page.getByTestId('aiws-near-note-size-l').click()
   await expect(note.locator('.aiws-note')).toHaveAttribute('data-size', 'l')
-  // reply: an annotation whose target is the note; the note counts it and opens the filtered panel
+  await openProperties(page)
+  const looks = page.getByTestId('aiws-props-panel').getByTestId('aiws-note-looks')
+  await expect(looks.getByRole('button')).toHaveCount(6)
+  const pin = looks.getByRole('button').filter({ has: page.locator('[data-look="pin"]') })
+  await pin.click()
+  await expect(pin).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(async () => (await api.read(ALICE, ws.workspace_id, 'note-1')).content.payload.style).toMatchObject({ look: 'pin', size: 'l', color: '#dbe8ff' })
+  await page.getByTestId('aiws-props-close').click()
+  await expect(note.locator('.aiws-note')).toHaveAttribute('data-look', 'pin')
   await page.getByTestId('aiws-near-note-reply').click()
   await expect(page.getByTestId('aiws-annotations-filter')).toContainText('记得核对华南的成本!')
   await page.getByLabel('评论内容').fill('已核对，没问题')
@@ -209,6 +217,8 @@ test('OX05/OX11 notes: typing starts editing, the colour and size come from the 
   await expect(page.getByTestId('aiws-note-replies-note-1').locator('.aiws-message-count')).toHaveText('1')
   const reply = (await api.outline(ALICE, ws.workspace_id)).find((e: { type_id: string; target_id?: string }) => e.type_id === 'buckyos.annotation' && e.target_id === 'note-1')
   expect(reply).toBeTruthy()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-discussion')).toHaveCount(0)
   await page.getByTestId('aiws-note-replies-note-1').click()
   await expect(page.getByTestId('aiws-annotations-filter')).toBeVisible()
   await expect(page.getByTestId('aiws-annotation')).toHaveCount(1)

@@ -292,27 +292,17 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
     run: ({ store, shell }) => { publishToHomeStation(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null, shell.home === null) } },
   { id: 'collab.members', label: () => aiwsT('aiworkspace.framework.collab.members'), icon: 'users', phone: true,
     menu: { group: 'collab', order: 20, id: 'members' }, run: ({ shell }) => shell.openPermissions() },
-  // 评论 (Q14): the comment function (`comment` capability); a free canvas also takes notes from the collaboration zone
-  { id: 'collab.comment', label: () => aiwsT('aiworkspace.shell.view.annotate'), icon: 'comment', phone: true,
-    menu: { group: 'collab', order: 30, id: 'annotate', separator: true }, zone: { zone: 'collab', order: 30, testId: 'aiws-annotate-start' },
+  { id: 'collab.comment', label: () => aiwsT('aiworkspace.shell.view.addNote'), icon: 'note',
+    zone: { zone: 'collab', order: 30, testId: 'aiws-annotate-start' },
+    visible: ({ canvas }) => Boolean(canvas?.addNote),
+    reason: ({ canvas }) => canvas?.addNote?.reason ?? null,
+    run: ({ canvas }) => canvas?.addNote?.run() },
+  { id: 'collab.annotate', label: () => aiwsT('aiworkspace.shell.view.annotate'), icon: 'comment', phone: true,
+    menu: { group: 'collab', order: 30, id: 'annotate', separator: true },
     visible: ({ canvas }) => Boolean(canvas?.comment),
-    reason: ({ canvas }) => {
-      const a = canvas?.comment
-      return a && a.reason !== null && (!a.note || a.note.reason !== null) ? a.reason : null
-    },
-    tip: ({ canvas }) => {
-      const a = canvas?.comment
-      return a?.active ? aiwsT('aiworkspace.shell.view.annotatePick') : a?.note ? aiwsT('aiworkspace.shell.view.annotateOrNote') : a?.reason ?? aiwsT('aiworkspace.shell.view.annotateHint')
-    },
+    reason: ({ canvas }) => canvas?.comment?.reason ?? null,
+    tip: ({ canvas }) => aiwsT(canvas?.comment?.active ? 'aiworkspace.shell.view.annotatePick' : 'aiworkspace.shell.view.annotateHint'),
     pressed: ({ canvas }) => Boolean(canvas?.comment?.active),
-    candidates: ({ canvas }) => {
-      const a = canvas?.comment
-      if (!a?.note || a.active) return []
-      return [
-        { id: 'annotate-object', testId: 'aiws-annotate-object', label: aiwsT('aiworkspace.shell.view.annotateObject'), reason: a.reason, run: a.run },
-        { id: 'annotate-note', testId: 'aiws-annotate-note', label: aiwsT('aiworkspace.shell.view.addNote'), reason: a.note.reason, explain: true, run: a.note.run },
-      ]
-    },
     run: ({ canvas }) => { if (canvas?.comment && canvas.comment.reason === null) canvas.comment.run() } },
   { id: 'collab.show', label: () => aiwsT('aiworkspace.shell.startShowMore'), icon: 'presentation', phone: true, explain: true,
     menu: { group: 'collab', order: 40, id: 'start-presentation', testId: 'aiws-top-play', separator: true },

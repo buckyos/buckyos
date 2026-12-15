@@ -18,6 +18,8 @@
 .aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop):not(:has(> .aiws-bind-dialog)) { padding: 0; align-items: stretch; }
 .aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop) > .aiws-dialog:not(.aiws-bind-dialog) {
   width: 100%; max-width: none; height: 100%; max-height: none; border: none; border-radius: 0;
+}
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop) > .aiws-dialog:not(.aiws-bind-dialog, .aiws-discussion) {
   padding: calc(12px + var(--aiws-dialog-top, var(--aiws-inset-top))) 16px calc(12px + var(--aiws-dialog-bottom, var(--aiws-inset-bottom)));
 }
 .aiws-modal-backdrop[data-phone], .aiws-new-wizard.is-phone {

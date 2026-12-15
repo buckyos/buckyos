@@ -94,9 +94,7 @@ test('UI-P02 three floating toolbars and the bottom-right status area, no naviga
     const status = boxes[3]
     expect(area.x + area.width - (status.x + status.width)).toBeLessThan(20)
     expect(area.y + area.height - (status.y + status.height)).toBeLessThan(20)
-    // the side drawer (here the comments, from 评论 → 评论对象): layout width when wide, a drawer otherwise; it always closes
-    await page.getByTestId('aiws-annotate-start').click()
-    await page.getByTestId('aiws-annotate-object').click()
+    await mainMenu(page, 'aiws-menu-collab', 'aiws-menu-annotate')
     await expect(page.getByTestId('aiws-side-panel')).toBeVisible()
     await expect(page.getByTestId('aiws-side-panel')).toHaveClass(width === 0 || width >= 1100 ? /aiws-side(?! is-drawer)/ : /is-drawer/)
     await page.keyboard.press('Escape')
@@ -109,6 +107,24 @@ test('UI-P02 three floating toolbars and the bottom-right status area, no naviga
   const target = await page.getByTestId('aiws-canvas-block-blk-kpi').boundingBox()
   await page.mouse.click(target!.x + target!.width / 2, target!.y + target!.height / 2)
   await expect(page.getByTestId('aiws-selection-blk-kpi')).toBeVisible()
+})
+
+test('the collaboration toolbar adds a sticky note with one click, even with a block selected', async ({ page, api }) => {
+  const ws = await api.demo(ALICE, 'quarterly', `toolbar note ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await page.getByTestId('aiws-canvas-block-blk-kpi').click()
+  await expect(page.getByTestId('aiws-selection-blk-kpi')).toBeVisible()
+  const addNote = page.getByTestId('aiws-annotate-start')
+  await expect(addNote).toHaveAccessibleName('添加便签')
+  await expect(addNote).toHaveAttribute('data-icon', 'note')
+  await expect(addNote).toHaveAttribute('title', '添加便签')
+  const notes = async () => (await cells(api, ws.workspace_id, 'sf-analysis')).filter((cell: { view_type: string }) => cell.view_type === 'note')
+  const before = await notes()
+  await addNote.click()
+  await expect(page.getByLabel('便签内容')).toBeFocused()
+  await expect(page.getByTestId('aiws-annotate-start-list')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-side-panel')).toHaveCount(0)
+  expect(await notes()).toHaveLength(before.length + 1)
 })
 
 test('UI-P03 rename in place: Enter one commit, Esc none, a concurrent rename keeps my input; the preset icon is shared', async ({ page, api, browser }) => {
@@ -360,8 +376,9 @@ test('UI-P08 view mode hides creation, the data-source view keeps the session; p
   await expect(page.getByTestId('aiws-menu-insert')).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('aiws-main-menu')).toBeFocused()
-  // annotations stay available in view mode
-  await expect(page.getByTestId('aiws-annotate-start')).toBeEnabled()
+  await page.getByTestId('aiws-annotate-start').click()
+  await expect(page.getByTestId('aiws-note-draft')).toBeVisible()
+  await page.getByTestId('aiws-side-close').click()
   // path editing (第三期规划 §7.1); without a presentation path there is nothing to show yet, and the menu says why
   await mainMenu(page, 'aiws-menu-surface', 'aiws-menu-canvas-mode', 'aiws-mode-presentation_edit')
   await expect(page.getByTestId('aiws-path-editor').or(page.getByTestId('aiws-presentation-placeholder'))).toBeVisible()

@@ -1,7 +1,9 @@
-import { useContext, type CSSProperties, type ReactNode } from 'react'
-import { Pin } from 'lucide-react'
-import type { Json } from '../../api/types'
-import { useStore } from '../../state/hooks'
+import { useCallback, useContext, useState, type CSSProperties, type ReactNode } from 'react'
+import { Check, Pin } from 'lucide-react'
+import type { AnnotationContent, Json } from '../../api/types'
+import { useLoad, useStore, useVersion } from '../../state/hooks'
+import type { RenderContext } from '../blocks/registry'
+import { markOf, setNoteKey, who } from './model'
 import { useWorkspaceSettings } from '../../state/settings'
 import { useAiwsText } from '../../useAiwsText'
 import { ThemeContext } from '../canvas/theme'
@@ -100,11 +102,33 @@ export function Paper({ id, style, free, rotated, children, preview }: {
   </div>
 }
 
-export function LookPicker({ value, onChange }: { value: string; onChange: (name: string) => void }) {
+export function NoteLookInspector({ source, readOnlyReason }: RenderContext) {
   const { looks } = useLooks()
   const store = useStore()
-  return <div className="aiws-note-looks">{[...looks].map(([id, look]) =>
-    <button type="button" key={id} aria-pressed={id === value} onClick={() => { store.userState.set('ui:note-look', id); onChange(id) }}>
+  const { t } = useAiwsText()
+  const [busy, setBusy] = useState(false)
+  const noteId = source?.entity_id ?? ''
+  const load = useCallback(() => store.readBatched<AnnotationContent>(noteId), [store, noteId])
+  const read = useLoad(load, useVersion('e:' + noteId))
+  if (read.error) return <div role="alert">{read.error}</div>
+  if (!read.data || read.data.entity_id !== noteId || !source) return null
+  const note = markOf(read.data)
+  const canChange = source.capabilities.includes('manage') || (who(note) === store.session.principal && source.capabilities.includes('comment'))
+  const reason = readOnlyReason ?? (!canChange ? t('aiworkspace.blocks.note.noPermission') : undefined)
+  const style = note.payload.style
+  const selected = typeof style?.look === 'string' && looks.has(style.look) ? style.look : 'sticky'
+  const change = async (look: string) => {
+    if (reason || busy || selected === look) return
+    setBusy(true)
+    try {
+      const result = await store.submit({ editId: 'note:' + noteId, label: t('aiworkspace.blocks.note.look'),
+        operations: [setNoteKey(note, 'style', { ...style, look })] })
+      if (result.status === 'accepted' || result.status === 'saved_locally') store.userState.set('ui:note-look', look)
+    } finally { setBusy(false) }
+  }
+  return <div className="aiws-note-looks" data-testid="aiws-note-looks" title={reason}>{[...looks].map(([id, look]) =>
+    <button type="button" key={id} disabled={!!reason || busy} aria-label={look.title} aria-pressed={id === selected} onClick={() => void change(id)}>
       <span><Paper preview free rotated id={id} style={{ look: id }}><b>Aa</b></Paper></span>{look.title}
+      {id === selected && <Check size={14} aria-hidden="true" />}
     </button>)}</div>
 }

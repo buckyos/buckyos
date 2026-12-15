@@ -358,14 +358,72 @@ test('UI-M04 notes on a phone: a public link guest long-presses blank canvas, wr
   expect([sheet.body, sheet.kind, sheet.author]).toEqual(['手机上的便签', 'note', principal])
   // the drawer closes on a phone: the note is on the canvas
   await expect(page.getByTestId('aiws-side-panel')).toHaveCount(0)
-  await expect(page.getByTestId(`aiws-note-${placed.source_id}`)).toContainText('手机上的便签')
+  const paper = page.getByTestId(`aiws-note-${placed.source_id}`)
+  await expect(paper).toContainText('手机上的便签')
   await page.screenshot({ path: 'test-results/aiworkspace-mobile/m04-placed.png' })
 
-  // the menu's 评论 (协作) comments on what is selected — the new note —, in the comments sheet
+  await settled(page)
+  const bounds = (await paper.boundingBox())!
+  const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+  await fingers.down(center)
+  await page.waitForTimeout(650)
+  await fingers.move({ x: center.x + 40, y: center.y + 20 })
+  await fingers.up()
+  await expect.poll(async () => (await notes())[0].placement.x).toBeGreaterThan(placed.placement.x)
   await expect(page.getByTestId(`aiws-selection-${placed.entity_id}`)).toBeVisible()
   await phoneMenu(page, 'aiws-menu-collab', 'aiws-menu-annotate')
-  await expect(page.locator('[data-testid="aiws-side-panel"][data-tab="annotations"]')).toBeVisible()
+  await expect(page.getByTestId('aiws-discussion')).toContainText('手机上的便签')
+  await expect(page.getByTestId('aiws-discussion')).not.toContainText(principal!)
+  await expect(page.getByTestId('aiws-side-panel')).toHaveCount(0)
   await page.screenshot({ path: 'test-results/aiworkspace-mobile/m04-annotate.png' })
+})
+
+test('a sticky note on a phone pans with a swipe, moves after a hold and opens its discussion on tap', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, 'Hold to move ' + Date.now())
+  const placement = { x: 120, y: 120, w: 220, h: 160 }
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'n', type_id: 'buckyos.annotation', parent_id: 'free-content', order_key: 'a', payload: { kind: 'note', body: '记得带上材料' } },
+    { op: 'entity.create', entity_id: 'card', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement, payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'n' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openOnPhone(page, ws.workspace_id)
+  await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-mode', 'view')
+  await expect(page.getByTestId('aiws-note-n')).toBeVisible()
+  const fingers = await Fingers.of(page)
+  const center = { x: 230, y: 200 }
+  const start = (await settled(page)).toScreen(center)
+  await fingers.drag(page, [start], [{ x: start.x + 35, y: start.y }])
+  const cam = await settled(page)
+  const from = cam.toScreen(center)
+  expect(from.x).toBeGreaterThan(start.x + 20)
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(made.seq)
+  await fingers.down(from)
+  await page.waitForTimeout(650)
+  const preview = { x: from.x + 40, y: from.y + 30 }
+  await fingers.move(preview)
+  await fingers.down(preview, { x: from.x - 60, y: from.y })
+  await fingers.up()
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(made.seq)
+  await fingers.down(from)
+  await page.waitForTimeout(650)
+  await fingers.move({ x: from.x - 50, y: from.y + 40 })
+  await fingers.up()
+  await expect(page.getByTestId('aiws-context-menu')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-discussion')).toHaveCount(0)
+  await expect.poll(() => api.headSeq(ALICE, ws.workspace_id)).toBe(made.seq + 1)
+  const moved = (await api.outline(ALICE, ws.workspace_id)).find((e: { entity_id: string }) => e.entity_id === 'card').placement
+  expect(moved).toMatchObject({ w: placement.w, h: placement.h })
+  expect(Math.abs(moved.x - placement.x + 50 / cam.zoom)).toBeLessThan(2)
+  expect(Math.abs(moved.y - placement.y - 40 / cam.zoom)).toBeLessThan(2)
+  await page.getByTestId('aiws-ctxwin-inspector').tap()
+  const looks = page.getByTestId('aiws-note-looks')
+  await looks.getByRole('button').filter({ has: page.locator('[data-look="tape"]') }).tap()
+  await expect(page.getByTestId('aiws-note-n')).toHaveAttribute('data-look', 'tape')
+  await page.getByTestId('aiws-props-close').tap()
+  await page.getByTestId('aiws-note-replies-n').tap()
+  await expect(page.getByTestId('aiws-discussion')).toContainText('记得带上材料')
+  await page.getByTestId('aiws-annotations-filter-clear').tap()
+  await expect(page.getByTestId('aiws-discussion')).toHaveCount(0)
 })
 
 test('UI-M05 a mind map on a phone (脑图 R14): read and fold only — a tap selects a node, its fold handle folds the branch, nothing is written', async ({ page, api }) => {

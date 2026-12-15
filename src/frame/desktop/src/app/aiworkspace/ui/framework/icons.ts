@@ -3,7 +3,7 @@
 
 import {
   CalendarPlus, Code, Database, Ellipsis, FlaskConical, Link2, MessageSquarePlus, Play, Plus, Presentation, Signpost, Sparkles, Star,
-  Users, WandSparkles, Zap, type LucideIcon,
+  StickyNote, Users, WandSparkles, Zap, type LucideIcon,
 } from 'lucide-react'
 
 export const ACTION_ICONS: Readonly<Record<string, LucideIcon>> = {
@@ -13,6 +13,7 @@ export const ACTION_ICONS: Readonly<Record<string, LucideIcon>> = {
   macro: Zap,
   wand: WandSparkles,
   comment: MessageSquarePlus,
+  note: StickyNote,
   share: Link2,
   users: Users,
   data: Database,

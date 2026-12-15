@@ -50,34 +50,105 @@
 .aiws-root .aiws-record-notes.is-row { position: sticky; right: 0; align-self: center; margin-inline-start: auto; flex-shrink: 0; z-index: 1 }
 .aiws-root .aiws-record-notes.is-card { max-width: 100%; justify-content: space-between; margin-top: 5px }
 .aiws-root .aiws-note-start { position: absolute; z-index: 9; right: 18px; bottom: 54px; width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 24px; line-height: 1; background: var(--cp-accent); color: white; box-shadow: 0 3px 10px #0003 }
-.aiws-side-body:has(.aiws-discussion) { overflow: hidden; padding-bottom: 6px }
-.aiws-discussion, .aiws-note-fields { display: flex; flex-direction: column; gap: 9px; min-width: 0; overflow-wrap: anywhere }
-.aiws-discussion { height: 100%; min-height: 0 }
-.aiws-thread-scroll, .aiws-thread-list, .aiws-ballot { overflow-y: auto; min-height: 0; scrollbar-width: thin; overscroll-behavior: contain }
-.aiws-thread-list { display: grid; gap: 4px; max-height: 36%; flex-shrink: 0 }
-.aiws-thread-scroll { flex: 1; padding: 4px }
-.aiws-thread-scroll article { margin-top: 12px; padding: 10px 0 2px; border-top: 1px solid #85858540 }
-.aiws-thread-scroll article small { margin-inline-start: 5px }
-.aiws-thread-scroll .aiws-note-body { margin-block: 6px 10px; line-height: 1.55 }
-.aiws-note-actions { flex-wrap: wrap; margin-block: 10px }
-.aiws-note-fields input:not([type=checkbox]), .aiws-note-fields textarea, .aiws-note-fields select, .aiws-discussion textarea { min-width: 0; width: 100%; box-sizing: border-box }
+.aiws-note-fields { display: flex; flex-direction: column; gap: 9px; min-width: 0; overflow-wrap: anywhere }
+.aiws-note-fields input:not([type=checkbox]), .aiws-note-fields textarea, .aiws-note-fields select { min-width: 0; width: 100%; box-sizing: border-box }
 .aiws-note-fields textarea { resize: vertical; font: inherit }
 .aiws-note-picker .aiws-record-picker { max-height: 210px; overflow-y: auto }
-.aiws-note-looks { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; padding-block: 8px }
-.aiws-root .aiws-note-looks button { display: grid; place-items: center; gap: 3px; font-size: 12px }
-.aiws-note-looks button[aria-pressed=true] { outline: 2px solid var(--cp-accent) }
-.aiws-note-looks button > span { position: relative; height: 72px; width: 96px }
-.aiws-root .aiws-note-looks .aiws-paper { width: 240px; height: 174px; transform: scale(.4); transform-origin: 0 0; align-items: center; justify-content: center; font: 50px Georgia }
-.aiws-ballot { border-top: 1px solid #85858540 }
-.aiws-ballot label { display: flex; align-items: center; min-height: 40px; gap: 6px; font-size: 13px }
-.aiws-ballot label > span:first-of-type { flex: 1 }
-.aiws-ballot input { width: 18px; height: 18px; flex-shrink: 0 }
-.aiws-reply { flex: none; position: relative; padding: 5px 0 }
+.aiws-note-looks { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; padding: 5px 2px }
+.aiws-root .aiws-note-looks button { position: relative; min-width: 0; display: grid; justify-items: center; gap: 6px; padding: 10px 3px 6px; border-radius: 10px; font-size: 12px; overflow-wrap: anywhere }
+.aiws-root .aiws-note-looks button[aria-pressed=true] { border-color: var(--cp-accent); box-shadow: 0 0 0 1px var(--cp-accent); background: var(--aiws-selected-bg) }
+.aiws-note-looks button > svg { position: absolute; top: 4px; right: 4px; color: white; background: var(--cp-message-self-bg); border-radius: 50%; padding: 2px; box-sizing: content-box }
+.aiws-note-looks button > span { position: relative; height: 60px; width: 82px; direction: ltr }
+.aiws-root .aiws-note-looks .aiws-paper { width: 240px; height: 174px; transform: scale(.34); transform-origin: 0 0; align-items: center; justify-content: center; font: 50px Georgia }
 .aiws-note-mentions { display: flex; flex-wrap: wrap; gap: 3px }
-.aiws-reply .aiws-note-mentions { position: absolute; bottom: 100%; z-index: 1 }
 .aiws-workspace[data-phone=true] .aiws-side[data-tab=annotations] { inset: auto 0 var(--aiws-visible-bottom, 0px); width: 100%; max-width: none; height: min(82dvh, calc(100% - var(--aiws-visible-bottom, 0px))); border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom) }
-.aiws-workspace[data-phone=true] .aiws-ballot label { min-height: 46px }
 .aiws-workspace[data-phone=true] .aiws-note-fields textarea { font-size: 16px }
+
+.aiws-root .aiws-modal-backdrop:has(> .aiws-discussion) {
+  align-items: center; padding: 16px; z-index: 90; background: rgb(12 18 28 / .32);
+}
+.aiws-root .aiws-modal-backdrop > .aiws-dialog.aiws-discussion {
+  width: min(580px, 100%); height: min(670px, 100%); max-height: 100%; overflow: hidden; padding: 0;
+  background: var(--cp-surface-2-opaque); border-radius: 20px; box-shadow: 0 18px 80px #10152233;
+}
+.aiws-discussion-inner { min-height: 0; display: flex; flex: 1; flex-direction: column; overflow-wrap: anywhere; container-type: inline-size }
+.aiws-discussion-head { display: flex; flex: none; align-items: center; gap: 10px; padding: 12px 14px 12px 22px; background: var(--cp-surface-opaque); border-bottom: 1px solid var(--cp-border) }
+.aiws-discussion-head > svg { color: var(--aiws-warning-ink); fill: var(--aiws-mark-strong) }
+.aiws-discussion-head strong { flex: 1; font-size: 16px }
+.aiws-discussion-head .aiws-note-face { width: 24px; height: 24px; box-shadow: 0 0 0 2px var(--cp-surface-opaque) }
+.aiws-root .aiws-discussion-head button, .aiws-root .aiws-message-tools button, .aiws-root .aiws-note-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0; color: var(--cp-muted); border: none; background: none; border-radius: 8px;
+}
+.aiws-root .aiws-discussion-head button { width: 34px; height: 34px; border-radius: 50% }
+.aiws-thread-scroll, .aiws-thread-list { flex: 1; overflow-y: auto; min-height: 0; scrollbar-width: thin; overscroll-behavior: contain; padding: 18px 22px 24px }
+.aiws-thread-list { display: flex; flex-direction: column; gap: 8px }
+.aiws-root .aiws-thread-list button { display: grid; justify-items: start; text-align: start; gap: 8px; padding: 14px; border-radius: 12px; font-size: 15px }
+.aiws-thread-list button > span:last-child { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.aiws-thread-status { margin: auto; color: var(--cp-muted) }
+.aiws-thread-origin {
+  padding: 16px 18px; border: 1px solid color-mix(in srgb, var(--aiws-mark-line) 22%, var(--cp-border));
+  background: color-mix(in srgb, #ffce45 10%, var(--cp-surface-opaque)); border-radius: 14px;
+}
+.aiws-thread-origin > .aiws-note-body { font-size: 16px; line-height: 1.65; margin-top: 9px }
+.aiws-thread-origin .aiws-note-result { margin-top: 12px; color: var(--cp-text); font-size: 14px }
+.aiws-discussion .aiws-note-sig { font-weight: 600; font-size: 13px }
+.aiws-discussion .aiws-note-sig time { font-size: 11px; color: var(--cp-muted); opacity: 1; font-weight: 400; font-variant-numeric: tabular-nums }
+.aiws-discussion .aiws-note-sig .aiws-note-face { width: 26px; height: 26px; box-shadow: none }
+.aiws-note-actions { flex-wrap: wrap; border-top: 1px solid var(--cp-border); gap: 2px 6px; margin: 14px 0 -7px; padding-top: 7px }
+.aiws-note-actions:empty { display: none }
+.aiws-root .aiws-note-actions button { color: var(--aiws-toolbar-muted); min-height: 32px; padding: 3px 6px; font-size: 13px }
+.aiws-root .aiws-note-actions button:hover:not(:disabled), .aiws-root .aiws-message-tools button:hover:not(:disabled) { background: var(--aiws-selected-bg); color: var(--cp-accent) }
+.aiws-thread-origin > .aiws-note-fields { margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--cp-surface-opaque) }
+.aiws-root .aiws-discussion .aiws-note-fields :is(input:not([type=checkbox]),select,textarea) { padding: 8px 10px; border-radius: 8px }
+.aiws-root .aiws-discussion .aiws-note-fields button { min-height: 32px }
+.aiws-ballot { display: grid; gap: 7px; margin-top: 14px }
+.aiws-ballot > b { font-size: 12px; color: var(--cp-muted) }
+.aiws-ballot label { position: relative; isolation: isolate; overflow: hidden; background: var(--cp-surface-opaque); border: 1px solid var(--cp-border); border-radius: 9px; display: flex; align-items: center; min-height: 42px; gap: 10px; font-size: 14px; padding: 6px 12px; cursor: pointer }
+.aiws-ballot label[data-selected=true] { border-color: var(--cp-accent) }
+.aiws-ballot label > i { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--aiws-pressed-bg); z-index: -1 }
+.aiws-ballot label > span:first-of-type { min-width: 0; flex: 1 }
+.aiws-ballot input { width: 17px; height: 17px; flex-shrink: 0; margin: 0 }
+.aiws-message { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; margin-top: 14px }
+.aiws-message[data-self=true] { align-items: flex-end }
+.aiws-message-meta, .aiws-message-tools { display: flex; align-items: center; gap: 4px; max-width: 100% }
+.aiws-message[data-self=true] :is(.aiws-message-meta, .aiws-note-sig) { flex-direction: row-reverse }
+.aiws-root .aiws-message-tools button { width: 28px; height: 28px; border-radius: 50% }
+.aiws-message-bubble { min-width: 0; max-width: 82%; font-size: 15px; line-height: 1.5 }
+.aiws-message-bubble small { display: flex; align-items: center; gap: 5px; font-size: 13px }
+.aiws-message-bubble small svg { flex: none }
+.aiws-message-bubble small + div { margin-top: 6px }
+.aiws-message-edit { width: 85% }
+.aiws-reply {
+  flex: none; display: flex; position: relative; align-items: flex-end; gap: 8px; margin: 0 18px 16px; padding: 5px 5px 5px 15px;
+  border: 1px solid var(--cp-border); background: var(--cp-surface-opaque); border-radius: 24px; box-shadow: 0 2px 6px #10152209;
+}
+.aiws-reply:focus-within { border-color: var(--aiws-selected-border); box-shadow: 0 0 0 3px var(--cp-focus-ring) }
+.aiws-root .aiws-reply textarea, .aiws-root .aiws-reply textarea:focus-visible {
+  flex: 1; width: 100%; min-width: 0; min-height: 36px; max-height: min(124px, 22dvh); resize: none; field-sizing: content;
+  font-size: 15px; line-height: 22px; padding: 7px 0; background: transparent; border: 0; box-shadow: none;
+}
+.aiws-root .aiws-reply button[type=submit] { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; color: var(--cp-message-self-text); background: var(--cp-message-self-bg) }
+.aiws-root .aiws-reply button[type=submit]:disabled { color: var(--cp-muted); background: var(--cp-surface-3); opacity: 1 }
+.aiws-root .aiws-reply button[type=submit]:hover:not(:disabled) { background: color-mix(in srgb, var(--cp-message-self-bg), var(--cp-text) 14%) }
+.aiws-reply .aiws-note-mentions { position: absolute; inset: auto 0 calc(100% + 8px); padding: 8px; border: 1px solid var(--cp-border); border-radius: 14px; background: var(--cp-surface-opaque); box-shadow: var(--cp-panel-shadow); z-index: 1 }
+@media (hover: hover) and (pointer: fine) {
+  .aiws-message:not(:hover):not(:focus-within) .aiws-message-tools { opacity: 0 }
+}
+@container (max-width: 460px) {
+  .aiws-thread-scroll { padding: 14px 12px 20px }
+  .aiws-thread-origin { padding: 14px }
+  .aiws-message-bubble { max-width: 90%; font-size: 16px }
+  .aiws-reply { margin: 0 12px 12px }
+  .aiws-discussion-head { padding: 8px 10px 8px 16px }
+}
+.aiws-root .aiws-modal-backdrop[data-phone] > .aiws-dialog.aiws-discussion {
+  padding: 0 env(safe-area-inset-right) var(--aiws-dialog-bottom) env(safe-area-inset-left);
+}
+.aiws-modal-backdrop[data-phone] .aiws-discussion-head { padding-top: calc(8px + var(--aiws-dialog-top)) }
+.aiws-root .aiws-workspace[data-phone=true] .aiws-discussion :is(.aiws-reply textarea, .aiws-note-fields input) { font-size: 16px }
+.aiws-root .aiws-workspace[data-phone=true] .aiws-discussion-head button { width: 44px; height: 44px }
+.aiws-root .aiws-workspace[data-phone=true] .aiws-note-actions button { min-height: 40px }
+.aiws-root .aiws-workspace[data-phone=true] .aiws-message-tools button { width: 34px; height: 34px }
 @media print {
   .aiws-root .aiws-paper { box-shadow: none; break-inside: avoid }
   .aiws-root .aiws-paper .aiws-note-body { -webkit-line-clamp: unset; mask-image: none }

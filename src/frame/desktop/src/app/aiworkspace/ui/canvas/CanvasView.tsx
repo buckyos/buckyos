@@ -28,7 +28,7 @@ import { describeError } from '../../api/session'
 import { readGuestName } from '../../state/guest'
 import { useWorkspaceSettings } from '../../state/settings'
 import { atTarget, getNotes, moveNote, type NotePost, type StartNote } from '../notes/model'
-import type { PlaceNote } from '../notes/Discussion'
+import { Discussion, type PlaceNote } from '../notes/Discussion'
 import { randomId } from '../../api/ids'
 import type { AssetContent, AssetPayload, CellPayload, EntityEnvelope, Json, KeyedContent, Operation, Placement } from '../../api/types'
 import { aiwsT } from '../../i18n'
@@ -451,9 +451,22 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     return () => observer.disconnect()
   }, [])
 
+  const canMoveNote = useCallback((id: string) => {
+    const block = laid.get(id)
+    return phone && isFree && mode === 'view' && !readOnlyNow && !shell.guide && !surface.locked && !annotatePick &&
+      block?.entity.view_type === 'note' && !block.locked && !block.node &&
+      (surface.capabilities.includes('structure') || block.entity.capabilities.includes('structure'))
+  }, [phone, isFree, mode, readOnlyNow, shell.guide, surface, annotatePick, laid])
+
   // ---- layout commits: one gesture, one commit (§8.2)
   const commitLayout = useCallback((changes: LayoutChange[]) => {
-    if (!policy.layout) return
+    if (!policy.layout) {
+      const [move] = changes
+      if (changes.length !== 1 || move.parentId || !canMoveNote(move.id)) return
+      const placement = store.outline.get(move.id)?.placement
+      if (placement?.x === undefined || move.placement.x === undefined) return
+      changes = [{ id: move.id, placement: { ...placement, x: move.placement.x, y: move.placement.y } }]
+    }
     if (changes.some((c) => c.parentId && c.parentId !== surfaceId && store.outline.get(c.id)?.placement?.viewport)) {
       store.notify('info', aiwsT('aiworkspace.float.detach'))
       return
@@ -491,7 +504,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const label = moved > 0 ? (moved === 1 ? aiwsT(changes[0].parentId === surfaceId ? 'aiworkspace.canvas.layout.moveIntoCanvas' : 'aiworkspace.canvas.layout.moveIntoGroup') : aiwsT('aiworkspace.canvas.layout.moveRegrouped', { count: changes.length, moved }))
       : changes.length === 1 ? aiwsT('aiworkspace.canvas.moveNamedLabel', { name: laid.get(changes[0].id)?.entity.title ?? changes[0].id }) : aiwsT('aiworkspace.canvas.layout.moveBlocks', { count: changes.length })
     void store.submit({ editId: `layout:${surfaceId}:${randomId().slice(0, 8)}`, label, operations: ops })
-  }, [store, laid, policy.layout, surfaceId])
+  }, [store, laid, policy.layout, surfaceId, canMoveNote])
 
   /** Nodes re-hung inside their control (脑图方案 §7.2): laid out again where they now hang, one commit. */
   const moveNodes = useCallback((moves: NodeMove[]) => {
@@ -713,6 +726,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   const addNote = (world: { x: number; y: number } | null, parentId?: string) => {
     if (!noteEntry || noteReason) { store.notify('info', noteReason ?? t('aiworkspace.canvas.noNoteEntry')); return }
+    setAttach(null)
+    setAnnotatePick(false)
     if (policy.editContent && isFree) { void insert({ entry: noteEntry }, world, parentId); return }
     const selected = selection.size === 1 ? store.outline.get([...selection][0]) : undefined
     openDraft({ world, parent: parentId ?? (!isFree ? selected?.parent_id ?? undefined : undefined), after: selected?.entity_id })
@@ -758,8 +773,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') return false
     setNoteDraft(null)
     if (free && dest.entity_id === surfaceId) setSelectionState(new Set([blockId]))
+    if (start || phone) setSide(null)
     if (start) ui.showAnnotations(id)
-    else if (phone) setSide(null)
     return true
   }
   const placeNote: PlaceNote = async (note, detach) => {
@@ -2030,8 +2045,6 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       setAnnotatePick((value) => !value)
       shell.setSide('annotations')
     },
-    // a free canvas also takes notes from here (they are annotations)
-    note: { reason: noteReason, run: () => addNote(null) },
   }
   const commands: CanvasCommands = {
     readingStyle: available && (!settings.writeReason || surface.capabilities.includes('structure')) ? () => setStyling(true) : undefined,
@@ -2051,6 +2064,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     exportDrawio: exportCommand,
     view: isFree && !reading ? { camera, fitAll, fitSelection, hasSelection: selection.size > 0 } : null,
     canvasTabs: CANVAS_SIDE_TABS,
+    addNote: { reason: noteReason, run: () => addNote(null) },
     comment: annotateCommand,
     ink: phone && isFree ? { reason: inkAllowed ? null : phoneInkReason, run: () => chooseTool('pen') } : null,
   }
@@ -2059,10 +2073,10 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       // properties are the floating properties panel now (UI 框架 PRD §10.2)
       case 'inspector': return null
       case 'relations': return single?.source_id ? <RelationsPanel entityId={single.source_id} /> : <div className="aiws-muted">{t('aiworkspace.canvas.side.noDataSelection')}</div>
-      case 'annotations': return <AnnotationsPanel parentId={surface.content_folder_id ?? null} place={placeNote} noteDraft={noteDraft ? { save: saveNoteDraft, start: noteDraft.start, cancel: () => setNoteDraft(null) } : null}
+      case 'annotations': return <AnnotationsPanel parentId={surface.content_folder_id ?? null} noteDraft={noteDraft ? { save: saveNoteDraft, start: noteDraft.start, cancel: () => setNoteDraft(null) } : null}
         existing={existing && { structure: surface.capabilities.includes('structure'), cancel: () => setExisting(undefined), pick: (sourceId) => {
           if (noteEntry) void insert({ entry: noteEntry, sourceId }, existing.world ?? null, existing.parent, undefined, existing.after).then((ok) => {
-            if (ok) { setExisting(undefined); ui.showAnnotations(sourceId) }
+            if (ok) { setExisting(undefined); setSide(null); ui.showAnnotations(sourceId) }
           })
         } }} />
     }
@@ -2076,7 +2090,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     <BudgetContext.Provider value={budget}>
     <ThemeContext.Provider value={theme}>
     <RunModeContext.Provider value={runContext}>
-      <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode}>
+      <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode} inert={!!ui.annotationFilter}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
           <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
             // a drop takes what a paste takes, at the drop point (剪贴板规范 §4): dragover looks at the types only; a drop an
@@ -2101,7 +2115,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {reading ? <ReadingSurface style={themeStyle} surface={surface} layout={layout} target={body} mode={mode} positions={positions}/> : isFree ? (
               <EditorToolbarContext.Provider value={toolbarSink}>
               <RenderHost surfaceId={surfaceId} mode={mode} camera={camera} laid={laid} index={index} selection={selection} onSelectionChange={setSelection} editing={editing} onEditingChange={setEditing}
-                canLayout={canLayoutBlock} onCommitLayout={commitLayout} onMoveNodes={moveNodes} onOpenEntity={ui.openEntity} gesturesPaused={Boolean(menu || picker || catalog || overlayOpen)} hidden={timedHidden.size ? timedHidden : undefined}
+                canLayout={canLayoutBlock} canMoveNote={canMoveNote} onCommitLayout={commitLayout} onMoveNodes={moveNodes} onOpenEntity={ui.openEntity} gesturesPaused={Boolean(menu || picker || catalog || overlayOpen)} hidden={timedHidden.size ? timedHidden : undefined}
                 tool={tool} placing={placing ? { ...entrySize(placing.entry), label: placingTitle } : null}
                 ink={inkTool ? { style: inkStyleOf(inkPrefs), touchLock: inkPrefs.touchLock, control: inkControl, fingers: phone && !penSeen } : null}
                 onPlace={(world) => {
@@ -2250,6 +2264,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
           <SidePanel tabs={sideTabs} render={sideContent} />
         </div>
       </div>
+      {ui.annotationFilter && <Discussion key={ui.annotationFilter} id={ui.annotationFilter} place={placeNote} />}
     </RunModeContext.Provider>
     </ThemeContext.Provider>
     </BudgetContext.Provider>

@@ -551,7 +551,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.blocks.note.attachTo': '贴到…',
   'aiworkspace.blocks.note.detach': '取下来',
   'aiworkspace.blocks.note.deleteThread': '这张便签有 {{count}} 条回复，一起删除？',
-  'aiworkspace.blocks.note.look': '风格',
+  'aiworkspace.blocks.note.look': '显示风格',
   'aiworkspace.blocks.note.sticky': '便利贴',
   'aiworkspace.blocks.note.magnet': '磁贴',
   'aiworkspace.blocks.note.pin': '图钉卡片',

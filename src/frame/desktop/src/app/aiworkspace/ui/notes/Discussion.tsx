@@ -1,5 +1,7 @@
 import { ContextAction } from '../extensions/ContextAction'
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowLeft, ChartNoAxesColumn, CheckCheck, CircleCheck, CircleStop, CornerDownLeft, Pencil, Pin, PinOff, RotateCcw, Send, StickyNote, Trash2, X } from 'lucide-react'
+import { bubbleStyle } from '../../../../components/conversation/history/bubble'
 import type { NotePoll, NoteResolution, Operation } from '../../api/types'
 import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { readGuestName } from '../../state/guest'
@@ -7,9 +9,9 @@ import { useAiwsText } from '../../useAiwsText'
 import { annotationOp } from '../creators'
 import { commentsIn } from '../annotationInfo'
 import { ShellContext } from '../shell/shellContext'
+import { Modal } from '../shell/dialogs'
 import { Participants, Result, Signature } from './Card'
 import { ChooseRecord, MessageInput, PollFields } from './Composer'
-import { LookPicker } from './Looks'
 import { atTarget, getNotes, markOf, newPoll, setNoteKey, tally, who } from './model'
 
 export type PlaceNote = (note: AnnotationMark, detach?: boolean) => Promise<boolean>
@@ -22,23 +24,32 @@ function useSaveNote() {
   }
 }
 
-function Reply({ reply, poll }: { reply: AnnotationMark; poll?: NotePoll }) {
+function Reply({ reply, poll, continued }: { reply: AnnotationMark; poll?: NotePoll; continued: boolean }) {
   const { t, list } = useAiwsText()
   const store = useStore()
   const save = useSaveNote()
   const [draft, edit] = useState<string>()
   const { entityId, payload: p } = reply
-  const own = who(reply) === store.session.principal && reply.envelope.capabilities.includes('comment')
-  return <article data-testid="aiws-annotation" data-annotation-id={entityId}>
-    <Signature note={reply} full />
-    {p.vote && <small>{p.vote.length ? t('aiworkspace.blocks.note.chose', { names: list(poll?.options.filter((o) => p.vote?.includes(o.id)).map((o) => o.text) ?? []) }) : t('aiworkspace.blocks.note.withdrew')}</small>}
-    {draft === undefined ? <div className="aiws-note-body">{p.body}</div> : <>
-      <MessageInput value={draft} onChange={edit} label={t('aiworkspace.shell.annotations.body')} />
-      <button type="button" disabled={!draft.trim()} onClick={async () => { if (await save(entityId, t('aiworkspace.common.edit'), setNoteKey(reply, 'body', draft.trim()))) edit(undefined) }}>{t('aiworkspace.common.save')}</button>
-      <button type="button" onClick={() => edit(undefined)}>{t('aiworkspace.common.cancel')}</button>
-    </>}
-    {own && !!p.body && draft === undefined && <button type="button" className="aiws-link" onClick={() => edit(p.body)}>{t('aiworkspace.common.edit')}</button>}
-    {(own || reply.envelope.capabilities.includes('manage')) && <button type="button" className="aiws-link" onClick={() => void save(entityId, t('aiworkspace.common.delete'), { op: 'entity.delete', entity_id: entityId, expect: { rev: reply.envelope.life_rev } })}>{t('aiworkspace.common.delete')}</button>}
+  const self = who(reply) === store.session.principal
+  const editable = self && reply.envelope.capabilities.includes('comment')
+  return <article className="aiws-message" data-self={self} data-testid="aiws-annotation" data-annotation-id={entityId}>
+    <div className="aiws-message-meta">
+      <Signature note={reply} full />
+      {draft === undefined && <div className="aiws-message-tools">
+        {editable && !!p.body && <button type="button" aria-label={t('aiworkspace.common.edit')} title={t('aiworkspace.common.edit')} onClick={() => edit(p.body)}><Pencil size={14} /></button>}
+        {(editable || reply.envelope.capabilities.includes('manage')) && <button type="button" aria-label={t('aiworkspace.common.delete')} title={t('aiworkspace.common.delete')} onClick={() => void save(entityId, t('aiworkspace.common.delete'), { op: 'entity.delete', entity_id: entityId, expect: { rev: reply.envelope.life_rev } })}><Trash2 size={14} /></button>}
+      </div>}
+    </div>
+    {draft === undefined ? <div className="aiws-message-bubble" style={bubbleStyle(self, continued)}>
+      {p.vote && <small><CheckCheck size={15} />{p.vote.length ? t('aiworkspace.blocks.note.chose', { names: list(poll?.options.filter((o) => p.vote?.includes(o.id)).map((o) => o.text) ?? []) }) : t('aiworkspace.blocks.note.withdrew')}</small>}
+      {p.body && <div className="aiws-note-body">{p.body}</div>}
+    </div> : <div className="aiws-note-fields aiws-message-edit">
+      <MessageInput value={draft} onChange={edit} label={t('aiworkspace.shell.annotations.body')} focus />
+      <div className="aiws-note-row">
+        <button type="button" onClick={() => edit(undefined)}>{t('aiworkspace.common.cancel')}</button>
+        <button type="button" className="is-primary" disabled={!draft.trim()} onClick={async () => { if (await save(entityId, t('aiworkspace.common.edit'), setNoteKey(reply, 'body', draft.trim()))) edit(undefined) }}>{t('aiworkspace.common.save')}</button>
+      </div>
+    </div>}
   </article>
 }
 
@@ -59,7 +70,13 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   const [changed, change] = useState<string[]>()
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
-  const end = useRef<HTMLDivElement>(null)
+  const scroll = useRef<HTMLDivElement>(null)
+  const follow = useRef(ui.discussion?.tool === 'reply')
+  const input = useRef<HTMLFormElement>(null)
+  useLayoutEffect(() => {
+    const box = scroll.current
+    if (box && follow.current) box.scrollTop = box.scrollHeight
+  }, [replies.length])
   const author = who(note) === store.session.principal
   const manage = envelope.capabilities.includes('manage')
   const update = envelope.capabilities.includes('update') || manage
@@ -68,7 +85,7 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   const canReply = ui.annotate && commentsIn(store, folder)
   const onPage = surface && store.outline.descendants(surface.entity_id).some((e) => e.source_id === id)
   const attached = p.target && ui.byId.get(p.target.entity_id)?.type_id === 'buckyos.cell'
-  const { options, votes } = tally(poll, replies)
+  const { options, votes, voters } = tally(poll, replies)
   const last = votes.get(store.session.principal ?? '') ?? []
   const selected = changed ?? last
   const leaders = options.filter((o) => o.voters.length === Math.max(...options.map((x) => x.voters.length)))
@@ -80,74 +97,79 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
     setTool('resolution')
   }
   const write = async (key: string, value: unknown, expected?: number) => {
-    if (await save(id, t(key === 'style' ? 'aiworkspace.blocks.note.look' : key === 'resolution' ? 'aiworkspace.blocks.note.result' : 'aiworkspace.blocks.note.poll'), setNoteKey(note, key, value, expected))) setTool('')
+    if (await save(id, t(key === 'resolution' ? 'aiworkspace.blocks.note.result' : 'aiworkspace.blocks.note.poll'), setNoteKey(note, key, value, expected))) setTool('')
     else if (key === 'resolution') setConflict(true)
   }
+  const canSend = !busy && (!!body.trim() || (!!changed && !!poll && !poll.closed))
   const submit = async () => {
-    if (busy || (!body.trim() && changed === undefined)) return
+    if (!canSend) return
     const op = annotationOp(store.core, store.outline.childrenOf(folder), folder, { target: { entity_id: id }, label: p.body }, body.trim(), shell?.identity.guest ? readGuestName() : undefined)
     if (changed && poll && !poll.closed) (op.payload as Record<string, unknown>).vote = changed
     setBusy(true)
     try {
       if (await save(id, t('aiworkspace.blocks.note.reply'), op)) {
-        setBody('')
-        change(undefined)
-        requestAnimationFrame(() => end.current?.scrollIntoView({ block: 'nearest' }))
+        setBody((current) => current === body ? '' : current)
+        change((current) => current === changed ? undefined : current)
+        follow.current = true
+        if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+        if (!shell?.phone) input.current?.querySelector('textarea')?.focus()
       }
     } finally { setBusy(false) }
   }
   const stale = conflict || rev !== base
   return <>
-    <div className="aiws-thread-scroll">
-      <Signature note={note} full />
-      <div className="aiws-note-body">{p.body}</div>
-      {poll && <div className="aiws-ballot">
-        <b>{t(poll.closed ? 'aiworkspace.blocks.note.closed' : poll.multiple ? 'aiworkspace.blocks.note.multiple' : 'aiworkspace.blocks.note.poll')}</b>
-        {options.map((o) => <label key={o.id}>
-          <input type={poll.multiple ? 'checkbox' : 'radio'} name={'vote-' + id} disabled={poll.closed || !canReply} checked={selected.includes(o.id)}
-            onChange={() => change(!poll.multiple ? [o.id] : selected.includes(o.id) ? selected.filter((v) => v !== o.id) : [...selected, o.id])} />
-          <span>{o.text}</span><Participants notes={o.voters} /><b>{o.voters.length}</b>
-        </label>)}
-        {canReply && !poll.closed && selected.length > 0 && <button type="button" className="aiws-link" onClick={() => change(last.length ? [] : undefined)}>{t('aiworkspace.blocks.note.withdraw')}</button>}
-      </div>}
-      <Result note={note} full />
-      {surface && resolution?.ref && p.target?.selector?.kind === 'table_record' && <ContextAction kind="discussion" surface={surface.entity_id}
-        source={p.target.entity_id} record={p.target.selector.record_id} note={id}/>}
-      <div className="aiws-note-actions">
-        {update && <>
-          <button type="button" onClick={() => resolve()}>{t(resolution ? 'aiworkspace.blocks.note.editResult' : 'aiworkspace.blocks.note.resolve')}</button>
-          {resolution && <button type="button" onClick={() => void write('resolution', undefined)}>{t('aiworkspace.blocks.note.reopen')}</button>}
-          {!poll?.closed && <button type="button" onClick={() => { setPoll(poll ?? newPoll()); setTool('poll') }}>{t(poll ? 'aiworkspace.blocks.note.poll' : 'aiworkspace.blocks.note.addPoll')}</button>}
-          {poll && !poll.closed && <button type="button" onClick={() => void write('poll', { ...poll, closed: true })}>{t('aiworkspace.blocks.note.closePoll')}</button>}
-          {poll && <button type="button" onClick={() => leaders.length === 1 ? resolve(leaders[0]) : setTool('winner')}>{t('aiworkspace.blocks.note.asResult')}</button>}
-        </>}
-        {(author || manage) && <button type="button" onClick={() => setTool('look')}>{t('aiworkspace.blocks.note.look')}</button>}
-        {place && !onPage && (author || surface?.capabilities.includes('structure')) && <button type="button" onClick={() => void place(note)}>{t('aiworkspace.blocks.note.place')}</button>}
-        {place && attached && author && <button type="button" onClick={() => void place(note, true)}>{t('aiworkspace.blocks.note.detach')}</button>}
+    <div className="aiws-thread-scroll" ref={scroll} onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}>
+      <section className="aiws-thread-origin">
+        <Signature note={note} full />
+        <div className="aiws-note-body">{p.body || t('aiworkspace.blocks.note.empty')}</div>
+        {poll && <div className="aiws-ballot">
+          <b>{t(poll.closed ? 'aiworkspace.blocks.note.closed' : poll.multiple ? 'aiworkspace.blocks.note.multiple' : 'aiworkspace.blocks.note.poll')}</b>
+          {options.map((o) => <label key={o.id} data-selected={selected.includes(o.id)}>
+            <i style={{ width: `${o.voters.length * 100 / Math.max(1, voters)}%` }} />
+            <input type={poll.multiple ? 'checkbox' : 'radio'} name={'vote-' + id} disabled={poll.closed || !canReply} checked={selected.includes(o.id)}
+              onChange={() => change(!poll.multiple ? [o.id] : selected.includes(o.id) ? selected.filter((v) => v !== o.id) : [...selected, o.id])} />
+            <span>{o.text}</span><Participants notes={o.voters} /><b>{o.voters.length}</b>
+          </label>)}
+          {canReply && !poll.closed && selected.length > 0 && <button type="button" className="aiws-link" onClick={() => change(last.length ? [] : undefined)}>{t('aiworkspace.blocks.note.withdraw')}</button>}
+        </div>}
+        <Result note={note} full />
+        {surface && resolution?.ref && p.target?.selector?.kind === 'table_record' && <ContextAction kind="discussion" surface={surface.entity_id}
+          source={p.target.entity_id} record={p.target.selector.record_id} note={id}/>}
+        <div className="aiws-note-actions">
+          {update && <>
+            <button type="button" onClick={() => resolve()}><CircleCheck size={15}/>{t(resolution ? 'aiworkspace.blocks.note.editResult' : 'aiworkspace.blocks.note.resolve')}</button>
+            {resolution && <button type="button" onClick={() => void write('resolution', undefined)}><RotateCcw size={15}/>{t('aiworkspace.blocks.note.reopen')}</button>}
+            {!poll?.closed && <button type="button" onClick={() => { setPoll(poll ?? newPoll()); setTool('poll') }}><ChartNoAxesColumn size={15}/>{t(poll ? 'aiworkspace.blocks.note.poll' : 'aiworkspace.blocks.note.addPoll')}</button>}
+            {poll && !poll.closed && <button type="button" onClick={() => void write('poll', { ...poll, closed: true })}><CircleStop size={15}/>{t('aiworkspace.blocks.note.closePoll')}</button>}
+            {poll && <button type="button" onClick={() => leaders.length === 1 ? resolve(leaders[0]) : setTool('winner')}><CornerDownLeft size={15}/>{t('aiworkspace.blocks.note.asResult')}</button>}
+          </>}
+          {place && !onPage && (author || surface?.capabilities.includes('structure')) && <button type="button" onClick={() => void place(note)}><Pin size={15}/>{t('aiworkspace.blocks.note.place')}</button>}
+          {place && attached && author && <button type="button" onClick={() => void place(note, true)}><PinOff size={15}/>{t('aiworkspace.blocks.note.detach')}</button>}
+        </div>
+        {tool === 'winner' && leaders.map((o) => <button key={o.id} type="button" onClick={() => resolve(o)}>{o.text}</button>)}
+        {tool === 'poll' && update && !poll?.closed && <div className="aiws-note-fields">
+          <PollFields poll={draftPoll} change={setPoll} voted={votes.size > 0} />
+          <button type="button" disabled={draftPoll?.options.some((o) => !o.text.trim()) || (!draftPoll && !poll)} onClick={() => void write('poll', draftPoll)}>{t('aiworkspace.common.save')}</button>
+          <button type="button" onClick={() => setTool('')}>{t('aiworkspace.common.cancel')}</button>
+        </div>}
+        {tool === 'resolution' && update && <div className="aiws-note-fields">
+          <input autoFocus aria-label={t('aiworkspace.blocks.note.result')} maxLength={500} value={draft.text ?? ''} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+          <ChooseRecord value={draft.ref} change={(ref) => setDraft({ ...draft, ref })} />
+          {stale && <div role="alert">{t('aiworkspace.blocks.note.conflict')}<Result note={note} full /></div>}
+          <button type="button" disabled={!draft.text?.trim() && !draft.ref} onClick={() => {
+            if (stale) { setBase(rev); setConflict(false); return }
+            void write('resolution', { ...(draft.text?.trim() ? { text: draft.text.trim() } : {}), ...(draft.ref ? { ref: draft.ref } : {}) }, base)
+          }}>{t(stale ? 'aiworkspace.blocks.note.confirm' : 'aiworkspace.common.save')}</button>
+          <button type="button" onClick={() => setTool('')}>{t('aiworkspace.common.cancel')}</button>
+        </div>}
+      </section>
+      <div role="log" aria-label={t('aiworkspace.blocks.note.discussion')}>
+        {replies.map((reply, i) => <Reply key={reply.entityId} reply={reply} poll={poll} continued={i > 0 && who(replies[i - 1]) === who(reply)} />)}
       </div>
-      {tool === 'look' && (author || manage) && <LookPicker value={String(p.style?.look ?? 'sticky')} onChange={(look) => void write('style', { ...p.style, look })} />}
-      {tool === 'winner' && leaders.map((o) => <button key={o.id} type="button" onClick={() => resolve(o)}>{o.text}</button>)}
-      {tool === 'poll' && update && !poll?.closed && <div className="aiws-note-fields">
-        <PollFields poll={draftPoll} change={setPoll} voted={votes.size > 0} />
-        <button type="button" disabled={draftPoll?.options.some((o) => !o.text.trim()) || (!draftPoll && !poll)} onClick={() => void write('poll', draftPoll)}>{t('aiworkspace.common.save')}</button>
-        <button type="button" onClick={() => setTool('')}>{t('aiworkspace.common.cancel')}</button>
-      </div>}
-      {tool === 'resolution' && update && <div className="aiws-note-fields">
-        <input autoFocus aria-label={t('aiworkspace.blocks.note.result')} maxLength={500} value={draft.text ?? ''} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
-        <ChooseRecord value={draft.ref} change={(ref) => setDraft({ ...draft, ref })} />
-        {stale && <div role="alert">{t('aiworkspace.blocks.note.conflict')}<Result note={note} full /></div>}
-        <button type="button" disabled={!draft.text?.trim() && !draft.ref} onClick={() => {
-          if (stale) { setBase(rev); setConflict(false); return }
-          void write('resolution', { ...(draft.text?.trim() ? { text: draft.text.trim() } : {}), ...(draft.ref ? { ref: draft.ref } : {}) }, base)
-        }}>{t(stale ? 'aiworkspace.blocks.note.confirm' : 'aiworkspace.common.save')}</button>
-        <button type="button" onClick={() => setTool('')}>{t('aiworkspace.common.cancel')}</button>
-      </div>}
-      {replies.map((reply) => <Reply key={reply.entityId} reply={reply} poll={poll} />)}
-      <div ref={end} />
     </div>
-    {canReply && <form aria-label={t('aiworkspace.blocks.note.replyAnchor')} className="aiws-note-fields aiws-reply" onSubmit={(e) => { e.preventDefault(); void submit() }}>
-      <MessageInput label={t('aiworkspace.shell.annotations.body')} value={body} onChange={setBody} focus={tool === 'reply'} />
-      <button type="submit" data-testid="aiws-annotation-save" disabled={busy || (!body.trim() && (!changed || poll?.closed))}>{t('aiworkspace.blocks.note.send')}</button>
+    {canReply && <form ref={input} aria-label={t('aiworkspace.blocks.note.replyAnchor')} className="aiws-reply" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+      <MessageInput label={t('aiworkspace.shell.annotations.body')} placeholder={t('aiworkspace.blocks.note.replyAnchor')} value={body} onChange={setBody} focus={tool === 'reply'} sendOnEnter={!shell?.phone} />
+      <button type="submit" aria-label={t('aiworkspace.blocks.note.send')} title={t('aiworkspace.blocks.note.send')} data-testid="aiws-annotation-save" disabled={!canSend}><Send size={18} /></button>
     </form>}
   </>
 }
@@ -169,22 +191,35 @@ export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
   const all = [...new Map([...(extra.data ?? []), ...ui.annotations].map((n) => [n.entityId, n])).values()]
   const notes = group ? atTarget(all, id, record) : all.filter((n) => n.entityId === id)
   const current = notes.length === 1 ? notes[0] : notes.find((n) => n.entityId === expanded)
-  useEffect(() => {
-    const view = window.visualViewport
-    const resize = () => document.documentElement.style.setProperty('--aiws-visible-bottom', Math.max(0, innerHeight - (view?.height ?? innerHeight) - (view?.offsetTop ?? 0)) + 'px')
-    resize()
-    view?.addEventListener('resize', resize)
-    view?.addEventListener('scroll', resize)
-    return () => { view?.removeEventListener('resize', resize); view?.removeEventListener('scroll', resize) }
+  const replies = current ? atTarget(all, current.entityId) : []
+  const close = () => ui.showAnnotations(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const previous = document.activeElement
+    const button = closeButton.current
+    if (!button?.closest('[role="dialog"]')?.contains(previous)) button?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement) requestAnimationFrame(() => {
+        if (previous.isConnected && document.activeElement === document.body) previous.focus({ preventScroll: true })
+      })
+    }
   }, [])
-  return <div className="aiws-discussion" data-testid="aiws-annotations-filter">
-    <div className="aiws-note-row"><b>{t('aiworkspace.blocks.note.discussion')}</b>
-      <button type="button" className="aiws-link" data-testid="aiws-annotations-filter-clear" onClick={() => ui.showAnnotations(null)}>{t('aiworkspace.shell.annotations.showAll')}</button>
+  const title = t('aiworkspace.blocks.note.discussion')
+  return <Modal label={title} testId="aiws-discussion" className="aiws-discussion" onClose={close}>
+    <div className="aiws-discussion-inner" data-testid="aiws-annotations-filter">
+      <header className="aiws-discussion-head">
+        {current && notes.length > 1
+          ? <button type="button" aria-label={t('aiworkspace.shell.annotations.showAll')} onClick={() => expand(undefined)}><ArrowLeft size={19} /></button>
+          : <StickyNote size={20} aria-hidden="true" />}
+        <strong>{title}</strong>
+        {current && <Participants notes={[current, ...replies]} />}
+        <button type="button" ref={closeButton} aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-annotations-filter-clear" onClick={close}><X size={19} /></button>
+      </header>
+      {notes.length > 1 && !current && <div className="aiws-thread-list">{notes.map((n) => <button type="button" key={n.entityId} onClick={() => expand(n.entityId)}>
+        <Signature note={n} full /><span>{n.payload.body?.split('\n')[0] || t('aiworkspace.blocks.note.empty')}</span>
+      </button>)}</div>}
+      {current && <Thread key={current.entityId} note={current} replies={replies} place={place} />}
+      {!notes.length && <div className="aiws-thread-status" role="status">{extra.error ?? t(extra.loading ? 'aiworkspace.blocks.loading' : 'aiworkspace.shell.workspace.targetGone')}</div>}
     </div>
-    {notes.length > 1 && <div className="aiws-thread-list">{notes.map((n) => <button type="button" key={n.entityId} onClick={() => expand(n.entityId)}>
-      <Signature note={n} />{n.payload.body?.split('\n')[0]}
-    </button>)}</div>}
-    {current && <Thread key={current.entityId} note={current} replies={atTarget(all, current.entityId)} place={place} />}
-    {!notes.length && !extra.loading && <span>{t('aiworkspace.shell.workspace.targetGone')}</span>}
-  </div>
+  </Modal>
 }

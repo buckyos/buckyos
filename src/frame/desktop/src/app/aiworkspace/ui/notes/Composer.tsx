@@ -9,11 +9,10 @@ import { usePeople } from '../people'
 import { ShellContext } from '../shell/shellContext'
 import { RecordPicker, useRecordTitle } from '../table/recordRefs'
 import { discussionRecords, proximity } from './scope'
-import { LookPicker } from './Looks'
 import { newPoll, recordTarget, type NotePost } from './model'
 
-export function MessageInput({ value, onChange, label, focus, max = 4000 }: {
-  value: string; onChange: (value: string) => void; label: string; focus?: boolean; max?: number
+export function MessageInput({ value, onChange, label, focus, max = 4000, sendOnEnter, placeholder }: {
+  value: string; onChange: (value: string) => void; label: string; focus?: boolean; max?: number; sendOnEnter?: boolean; placeholder?: string
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
   const [cursor, setCursor] = useState(0)
@@ -27,7 +26,13 @@ export function MessageInput({ value, onChange, label, focus, max = 4000 }: {
       setCursor(prefix.length)
       requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(prefix.length, prefix.length) })
     }}>{person.name} @{person.id}</button>)}</div>}
-    <textarea ref={input} aria-label={label} placeholder={label} autoFocus={focus} rows={2} value={value} maxLength={max}
+    <textarea ref={input} aria-label={label} placeholder={placeholder ?? label} autoFocus={focus} rows={placeholder ? 1 : 2} value={value} maxLength={max}
+      onKeyDown={(e) => {
+        if (sendOnEnter && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !names.length) {
+          e.preventDefault()
+          e.currentTarget.form?.requestSubmit()
+        }
+      }}
       onSelect={(e) => setCursor(e.currentTarget.selectionStart)} onChange={(e) => { setCursor(e.target.selectionStart); onChange(e.target.value) }} />
   </>
 }
@@ -87,9 +92,8 @@ export function Composer({ post, cancel, about, start = false }: {
   const [poll, setPoll] = useState<NotePoll>()
   const [target, setTarget] = useState(about)
   const [all, setAll] = useState(start)
-  const [look, setLook] = useState(store.userState.get<string>('ui:note-look'))
   const [busy, setBusy] = useState(false)
-  const style = look ?? (value.theme as { note_look?: string })?.note_look ?? 'sticky'
+  const style = store.userState.get<string>('ui:note-look') ?? (value.theme as { note_look?: string })?.note_look ?? 'sticky'
   return <form className="aiws-note-fields" data-testid="aiws-note-draft" onSubmit={(e) => {
     e.preventDefault()
     if (!body.trim() || busy) return
@@ -99,7 +103,6 @@ export function Composer({ post, cancel, about, start = false }: {
     <MessageInput label={t(start ? 'aiworkspace.blocks.note.question' : 'aiworkspace.shell.annotations.noteBody')} value={body} onChange={setBody} focus max={all ? 3995 : 4000} />
     <ChooseRecord page value={target} change={setTarget} />
     <PollFields poll={poll} change={setPoll} />
-    <details><summary>{t('aiworkspace.blocks.note.look')}</summary><LookPicker value={style} onChange={setLook} /></details>
     {start && <label><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> {t('aiworkspace.blocks.note.notify')}</label>}
     <div className="aiws-note-row">
       <button type="button" onClick={cancel}>{t('aiworkspace.common.cancel')}</button>

@@ -9,7 +9,6 @@ import { useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { annotationOp } from '../creators'
 import { anchorStatus, annotationLabel, revealAnnotation } from '../annotationInfo'
-import { Discussion, type PlaceNote } from '../notes/Discussion'
 import { Composer, MessageInput } from '../notes/Composer'
 import { ExistingNotes } from '../notes/Targets'
 import { Signature } from '../notes/Card'
@@ -19,10 +18,10 @@ import { ShellContext } from './shellContext'
 /** A note being written before it is placed (view mode, a phone): `save` places it with this text. */
 export interface NoteDraft { save: (post: NotePost) => Promise<boolean>; start?: StartNote; cancel: () => void }
 
-export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, place, existing }: { existing?: { pick: (id: string) => void; cancel: () => void; structure: boolean }; place?: PlaceNote; parentId: string | null; draft?: CapturedAnchor | null; onDraftDone?: () => void; noteDraft?: NoteDraft | null }) {
+export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, existing }: { existing?: { pick: (id: string) => void; cancel: () => void; structure: boolean }; parentId: string | null; draft?: CapturedAnchor | null; onDraftDone?: () => void; noteDraft?: NoteDraft | null }) {
   const store = useStore()
   const { t } = useAiwsText()
-  const { annotations: all, annotate, activeAnnotation, setActiveAnnotation, draft: uiDraft, clearDraft, annotationFilter, showAnnotations } = useWorkspaceUi() as ReturnType<typeof useWorkspaceUi> & { draft?: CapturedAnchor | null; clearDraft?: () => void }
+  const { annotations: all, annotate, activeAnnotation, setActiveAnnotation, draft: uiDraft, clearDraft, showAnnotations } = useWorkspaceUi() as ReturnType<typeof useWorkspaceUi> & { draft?: CapturedAnchor | null; clearDraft?: () => void }
   const [body, setBody] = useState('')
   const guest = useContext(ShellContext)?.identity.guest ?? false
   const pending = draft ?? uiDraft ?? null
@@ -33,7 +32,6 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, plac
   const target = parentId ?? 'data'
   if (existing) return <ExistingNotes {...existing} />
   if (noteDraft) return <Composer post={noteDraft.save} cancel={noteDraft.cancel} about={noteDraft.start?.about} start={!!noteDraft.start} />
-  if (annotationFilter && !pending) return <Discussion key={annotationFilter} id={annotationFilter} place={place} />
   const annotations = all.filter((n) => store.outline.get(n.payload.target?.entity_id ?? '')?.type_id !== 'buckyos.annotation')
   return (
     <div className="aiws-annotations" data-testid="aiws-annotations">

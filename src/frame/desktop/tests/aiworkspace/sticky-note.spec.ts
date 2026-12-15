@@ -45,6 +45,8 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
     await page.getByTestId('aiws-note-draft-save').click()
     const thread = page.getByTestId('aiws-annotations-filter')
     await expect(thread).toContainText('哪天评审？')
+    await expect(page.getByTestId('aiws-discussion')).toHaveAttribute('aria-modal', 'true')
+    await expect(page.getByTestId('aiws-side-panel')).toHaveCount(0)
     await thread.getByRole('radio').first().check()
     await thread.locator('textarea').fill('上午更好')
     await page.getByTestId('aiws-annotation-save').click()
@@ -88,8 +90,7 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
     await page.getByTestId('aiws-start-note').click()
     const draft = page.getByTestId('aiws-note-draft')
     await draft.locator('textarea').fill('中午吃啥？\n原推荐店可能赶不上')
-    await draft.locator('summary').click()
-    await expect(draft.locator('.aiws-note-looks button')).toHaveCount(7)
+    await expect(draft.locator('.aiws-note-looks')).toHaveCount(0)
     await page.getByTestId('aiws-note-draft-save').click()
     const panel = page.getByTestId('aiws-annotations-filter')
     await expect(panel).toContainText('@all')
@@ -113,6 +114,39 @@ for (const phone of [false, true]) test.describe(phone ? 'phone' : 'desktop', ()
     await expect(paper).toContainText('12:30 车站东口集合')
   })
 
+})
+
+test('sticky note details show the full note, peer messages and my multiline reply in a dialog', async ({ api, page }) => {
+  const ws = await api.freeCanvas(alice, 'Discussion ' + Date.now())
+  const body = '下周评审前请大家补齐材料。\n\n周一整理方案\n周二汇总反馈\n周三走查\n周四评审\n\n评审结束后在这里更新结论。'
+  const made = await api.commit(alice, ws, [
+    { op: 'entity.create', entity_id: 'agenda', type_id: 'buckyos.annotation', parent_id: 'free-content', order_key: 'a', payload: { kind: 'note', body } },
+    { op: 'entity.create', entity_id: 'card', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 120, y: 120, w: 220, h: 160 }, payload: { view: { type: 'note' }, source_ref: { entity_id: 'agenda' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await api.rpc(alice, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', allow: ['read', 'comment'] }] })
+  const peer = await api.commit('tok-bob', ws, [
+    { op: 'entity.create', entity_id: 'feedback', type_id: 'buckyos.annotation', parent_id: 'free-content', order_key: 'b',
+      payload: { kind: 'note', target: { entity_id: 'agenda' }, body: '方案已经更新了，周四几点开始？' } },
+  ])
+  expect(peer.status, JSON.stringify(peer)).toBe('accepted')
+  await openWorkspacePage(page, alice, ws.workspace_id)
+  await page.getByTestId('aiws-note-replies-agenda').click()
+  const dialog = page.getByRole('dialog', { name: '讨论' })
+  const original = dialog.locator('.aiws-thread-origin .aiws-note-body')
+  await expect(original).toHaveText(body)
+  expect(await original.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true)
+  await expect(dialog.getByRole('log').locator('[data-self=false]')).toContainText('周四几点开始？')
+  const input = dialog.getByLabel('评论内容')
+  await input.fill('周四下午两点。')
+  await input.press('Shift+Enter')
+  await input.pressSequentially('14:00')
+  await input.press('Enter')
+  await expect(dialog.locator('[data-self=true] .aiws-note-body')).toHaveJSProperty('textContent', '周四下午两点。\n14:00')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('')
+  await input.press('Escape')
+  await expect(dialog).toHaveCount(0)
 })
 
 test('a record discussion respects table filters and retains a concurrent resolution draft', async ({ api, page }) => {
@@ -142,6 +176,7 @@ test('a record discussion respects table filters and retains a concurrent resolu
   await panel.getByText('确认保留我的输入').click()
   await panel.getByText('保存', { exact: true }).click()
   await expect(panel.locator('.aiws-note-result')).toContainText('稍后复核')
+  await panel.getByTestId('aiws-annotations-filter-clear').click()
   await all.getByTestId('aiws-table-menu-cell-all-tasks').click()
   await page.getByTestId('aiws-ctl-menu-table-layout-cards').click()
   await expect(all.locator('.aiws-record-notes.is-card')).toContainText('稍后复核')

@@ -40,6 +40,7 @@ import { OfficeImportHost } from '../import/ImportOfficeDialog'
 import { BindDialogHost } from '../controls/data/BindDialogs'
 import { PermissionsHost } from '../permissions'
 import { FrameworkHost } from '../framework/FrameworkHost'
+import { Discussion } from '../notes/Discussion'
 import { expandStatus, personalZoneShown, resetPersonalLayout, setPersonalZone } from '../framework/personal'
 import { useUserPrefs } from '../../state/prefs'
 import { isDataControl } from '@controls/contract'
@@ -360,13 +361,11 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     setDraft(null)
     setDiscussion({ record, tool })
     setAnnotationFilter(targetId)
-    if (targetId && store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
-  }, [store])
+  }, [])
   useEffect(() => {
     if (!loaded || !target?.annotation) return
-    setSide('annotations')
     if (!phone && !target.surfaceId) store.userState.set('mode', 'sources')
-  }, [loaded, target, setSide, phone, store])
+  }, [loaded, target, phone, store])
   const renderCell = useCallback((cellId: string, depth: number) => {
     const embedded = store.outline.get(cellId)
     if (!embedded || embedded.deleted) return <div className="aiws-warning">{t('aiworkspace.shell.workspace.embedMissing', { id: cellId })}</div>
@@ -425,6 +424,8 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   }, [store])
 
   const workspaceInfo = store.session.info()
+  const controlPage = pageControl && store.outline.get(pageControl) ? pageControl : null
+  const discussionOutsideCanvas = !showSession && (mode === 'sources' || controlPage || !activeSurface) ? annotationFilter : null
   return (
     <div ref={rootRef} className="aiws-workspace" data-testid="aiws-workspace" data-workspace-id={store.session.workspaceId} data-session-id={store.session.sessionId} data-top-mode={mode} data-size={size} data-phone={phone ? 'true' : undefined}>
       {phone && <PhoneShellRow title={store.session.info().title} onBack={back} />}
@@ -432,11 +433,12 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
         {loadError && !loaded && <div className="aiws-error" role="alert">{t('aiworkspace.shell.workspace.loadError', { error: loadError })}</div>}
         {loaded && (
           <WorkspaceUiContext.Provider value={ui}>
-            <div className="aiws-stage">
+            <div className="aiws-stage" inert={!!discussionOutsideCanvas}>
               {showSession ? <StageView session={showSession} client={client} onExit={endShow} /> : mode === 'sources' ? (
                 <DataModeStage onActive={setSelected} />
-              ) : pageControl && store.outline.get(pageControl) ? <ControlPage containerId={pageControl} onBack={() => setPageChoice(null)} /> : <CanvasView focus={focus} />}
+              ) : controlPage ? <ControlPage containerId={controlPage} onBack={() => setPageChoice(null)} /> : <CanvasView focus={focus} />}
             </div>
+            {discussionOutsideCanvas && <Discussion key={discussionOutsideCanvas} id={discussionOutsideCanvas} />}
             {startRequest && !showSession && (
               <StartShowDialog initialPathId={startRequest.pathId} initialStepId={startRequest.stepId} onClose={() => setStartRequest(null)} transport={client.transport}
                 onStart={async (pathId, stepId) => {

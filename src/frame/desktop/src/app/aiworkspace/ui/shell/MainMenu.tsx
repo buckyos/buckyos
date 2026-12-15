@@ -14,9 +14,7 @@ import type { SideTab } from './shellContext'
 
 export interface Command { reason: string | null; run: () => void }
 
-/** 评论 (Q14): comment on the selection or pick a target; a free canvas also takes notes (`note`). `active`: a target is
- * being picked (the same command cancels the pick). */
-export interface CommentCommand { reason: string | null; active: boolean; run: () => void; note?: Command | null }
+export interface CommentCommand extends Command { active: boolean }
 
 /** What the open canvas offers the menus and tool zones (absent in data mode and without a Surface). */
 export interface CanvasCommands {
@@ -46,6 +44,7 @@ export interface CanvasCommands {
   /** Free Surfaces only. */
   view: { camera: Camera; fitAll: () => void; fitSelection: () => void; hasSelection: boolean } | null
   canvasTabs: SideTab[]
+  addNote?: Command
   comment?: CommentCommand | null
   /** 手写 on a phone's free canvas (UI 框架 PRD §6.3): absent where there is no writing (a flow page, a computer). */
   ink?: Command | null

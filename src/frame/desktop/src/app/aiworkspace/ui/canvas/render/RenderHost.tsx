@@ -141,6 +141,7 @@ export interface RenderHostProps {
   onEditingChange: (id: string | null, caretAt?: CanvasCaret) => void
   /** Can this user move, resize and rotate the Block (the canvas's editors: all; a commenter: its own notes)? */
   canLayout: (id: string) => boolean
+  canMoveNote?: (id: string) => boolean
   onCommitLayout: (changes: LayoutChange[]) => void
   /** Nodes re-hung inside their control, or Blocks dragged onto a node, by one drag (one commit). */
   onMoveNodes?: (moves: NodeMove[]) => void
@@ -328,7 +329,7 @@ export function RenderHost(props: RenderHostProps) {
   const [settled, setSettled] = useState(0)
   const pointerTypeRef = useRef('mouse')
   const tableTouch = useRef(false)
-  const ignoreTableClick = useRef(false)
+  const ignoreTouchClick = useRef(false)
   const pointer = usePointerType()
   const shellPhone = useContext(ShellContext)?.phone ?? false
   const sizes = HANDLES[pointer]
@@ -778,7 +779,7 @@ export function RenderHost(props: RenderHostProps) {
           const l = laid.get(id)
           if (!l) continue
           // dropped into a group (a lane, a container) it joins it; dragged out of its group it leaves it (draw.io 导入 TODO §2.2)
-          const parent = l.connector ? l.parentId : dropParent(l, drag.dx, drag.dy, moving)
+          const parent = l.connector || !policy.layout ? l.parentId : dropParent(l, drag.dx, drag.dy, moving)
           changes.push(parent !== l.parentId ? { id, parentId: parent, placement: movedPlacement(laid, l, drag.dx, drag.dy, parent) } : { id, placement: movedPlacement(laid, l, drag.dx, drag.dy) })
         }
         if (changes.length > 0) props.onCommitLayout(changes)
@@ -860,13 +861,13 @@ export function RenderHost(props: RenderHostProps) {
       if (!cancel && drag.moved && drag.label) props.onConnectorChange?.(drag.id, { kind: 'label', label: drag.label })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers it calls are rebuilt with `laid` / `props`, which are listed
-  }, [laid, selection, props, camera, index, strokeCells])
+  }, [laid, selection, props, camera, index, strokeCells, policy.layout])
 
   // ---- writing: the writing area takes every press first — Blocks, editors and handles get none
   const onPointerDownCapture = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!inkOn) {
       if (!touch.fingers()) {
-        ignoreTableClick.current = false
+        ignoreTouchClick.current = false
         tableTouch.current = event.pointerType === 'touch' && Boolean((event.target as Element).closest('[data-table-interactive] .aiws-table-scroll'))
       }
       return
@@ -903,7 +904,7 @@ export function RenderHost(props: RenderHostProps) {
   }
 
   /** The mouse path: place, draw a line, pan, move, or marquee. */
-  const beginPointer = (event: PointerStart) => {
+  const beginPointer = (event: PointerStart, heldNote?: string) => {
     const p = screenPoint(event)
     const w = camera.toWorld(p.x, p.y)
     if (props.placing && event.button === 0 && !spaceHeld.current) {
@@ -958,12 +959,12 @@ export function RenderHost(props: RenderHostProps) {
       // control's root moves its control
       const stroke = laid.get(id)?.entity.ink_stroke
       const unit = (stroke ? strokeCells.get(stroke) : undefined) ?? [id]
-      const ids = policy.layout ? topLevel(laid, new Set((wasSelected && !additive ? [...selection] : unit).map(pressTarget))).filter((moved) => !laid.get(moved)?.locked && canLayout(moved)) : []
+      const ids = heldNote === id ? [id] : policy.layout ? topLevel(laid, new Set((wasSelected && !additive ? [...selection] : unit).map(pressTarget))).filter((moved) => !laid.get(moved)?.locked && canLayout(moved)) : []
       const affected = ids.flatMap((moved) => [moved, ...descendantsOf(moved)])
       const touching = linesTouching(affected)
-      if (!wasSelected && !additive) props.onSelectionChange(new Set([id]))
+      if (heldNote || (!wasSelected && !additive)) props.onSelectionChange(new Set([id]))
       // Blocks of the canvas (not lines, pen strokes or nodes) may be dropped onto a node to hang under it (脑图方案 §7.2)
-      const hangable = ids.length > 0 && ids.every((moved) => { const l = laid.get(moved); return Boolean(l && !l.node && !l.connector && l.entity.view_type !== 'ink') })
+      const hangable = !heldNote && ids.length > 0 && ids.every((moved) => { const l = laid.get(moved); return Boolean(l && !l.node && !l.connector && l.entity.view_type !== 'ink') })
       // re-routed lines are repainted, not translated
       dragRef.current = { kind: 'move', ids, affected: affected.filter((a) => !touching.includes(a)), lines: touching, shifted: new Set(affected), startX: event.clientX, startY: event.clientY, dx: 0, dy: 0, moved: false, clicked: id, additive, wasSelected, hangable, hang: null }
       return
@@ -1395,14 +1396,25 @@ export function RenderHost(props: RenderHostProps) {
       delegateEnd: finishDrag,
       moving: (on) => {
         // a second finger on a phone's writing: the stroke of the first is dropped, the two pan and zoom
-        if (on && tableTouch.current) ignoreTableClick.current = true
+        if (on && tableTouch.current) ignoreTouchClick.current = true
         if (on && input.busy() && input.byTouch()) input.cancel()
         setDragging(on); worldRef.current?.classList.toggle('is-moving', on)
       },
       tap: tapAt,
       doubleTap: doubleTapAt,
       twoFingerTap: (p) => camera.animateTo(camera.zoomedAt(p.x, p.y, 0.5)),
-      longPress: openMenuAt,
+      longPress: (p, event) => {
+        if (props.gesturesPaused || dragRef.current) return false
+        const world = camera.toWorld(p.x, p.y)
+        const hit = asTarget(hitAt(world.x, world.y))
+        ignoreTouchClick.current = true
+        if (hit && props.canMoveNote?.(hit.id) && props.tool === 'select' && !props.placing && !spaceHeld.current) {
+          beginPointer(event, hit.id)
+          return true
+        }
+        openMenuAt(p)
+        return false
+      },
     }
     touch.setActions(actions)
   })
@@ -1792,7 +1804,7 @@ export function RenderHost(props: RenderHostProps) {
         if (event.pointerType !== 'touch') finishDrag(true)
       }}
       onLostPointerCapture={(event) => input.lost(event.pointerId)}
-      onClickCapture={(event) => { if (inkOn || (event.detail && ignoreTableClick.current)) { event.stopPropagation(); event.preventDefault() } }}
+      onClickCapture={(event) => { if (inkOn || (event.detail && ignoreTouchClick.current)) { event.stopPropagation(); event.preventDefault() } }}
       onDragStart={(event) => { if (inkOn || !insideEditor(event.target)) event.preventDefault() }}
       onContextMenu={onContextMenu}
       onPointerLeave={() => {

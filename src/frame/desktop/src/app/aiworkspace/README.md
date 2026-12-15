@@ -17,9 +17,11 @@ File/folder import is available in the data tree and canvas insert catalog. `Onl
 ## Sticky notes and discussions
 
 A `note` Block (version 2, reads version 1) shows an annotation on a free canvas or a flow page.
-Insert a note to start a discussion. A canvas or workspace can opt into the floating **+** shortcut with
-`toolbar.zones.quick` as shown below. Its notification switch appends `@all` to the body. **Details** opens the
-thread, the ballot and the reply field. The author or a member with update rights can close voting, pick a
+Click the sticky note icon in the upper right to add a note directly. On a phone in free canvas view, swipe to pan
+or hold a movable note for half a second before dragging it. Choose the display style in the note's properties.
+A canvas or workspace can opt into the floating **+** shortcut with `toolbar.zones.quick` as shown below.
+Its notification switch appends `@all` to the body. **Details** opens a chat dialog with the full note,
+ballot and replies. The author or a member with update rights can close voting, pick a
 winner and save or reopen a resolution. A place reference opens directions. The same note can appear in several
 places. A commenter may place their own note, while placing another person's note requires `structure`.
 Removing the last placement asks before deleting replies. Undo restores the thread.
@@ -133,7 +135,7 @@ ui/
   WorkspaceView.tsx       store context + shell; registers the shipped Block definitions
   shell/                  WorkspaceShell (top-level views, active Surface, right panel, dialogs, layout preferences),
                           MainToolbar (icon, name, Surface switcher, data source, main menu, collaboration),
-                          MainMenu (the function index), ViewToolbar (annotation, zoom and view navigation,
+                          MainMenu (the function index), ViewToolbar (sticky notes, zoom and view navigation,
                           identity, share link), StatusSummary (the bottom-right status area: save / sync /
                           connection, persistent alerts and notices; the 修改状态 panel), SidePanel, dialogs (New, export, import, help, leave check),
                           popover.tsx (popovers and keyboard menus), shellContext.ts, panels, annotations panel
@@ -404,7 +406,7 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   closing a workspace pauses the restore for the rest of the app session; the main menu's "在新标签页中打开"
   opens the workspace and its Surface in a tab. A gone Surface falls back to the first readable one and says so.
 - **Chrome.** The canvas fills the window; the main toolbar (top left), the view toolbar (top right: add
-  annotation, zoom ▾ with presets / fit, identity, share) and the vertical object toolbar float in screen space
+  sticky note, zoom ▾ with presets / fit, identity, share) and the vertical object toolbar float in screen space
   (`camera.setInsets` keeps fitting and centring out from under them). The object toolbar has fifteen fixed buttons
   (select, pen | text, rich text, media, table, mind map, shape, connector, frame, wish, note, insert… | undo, redo);
   select, table and shape carry a corner mark and open a second column beside the toolbar (select / pan; table,

@@ -18,6 +18,7 @@ import { standardTableOp } from 'buckyos'
 import { aiwsT, sdkLocale } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
 import { NoteCard } from '../notes/Card'
+import { NoteLookInspector } from '../notes/Looks'
 import { markOf } from '../notes/model'
 import { readGuestName } from '../../state/guest'
 import { useEdit, useLoad, useStore, useVersion, useWorkspaceUi } from '../../state/hooks'
@@ -426,7 +427,6 @@ function guestAuthorName(store: WorkspaceStore): { author_name?: string } {
   return name ? { author_name: name } : {}
 }
 
-/** Change the note's look (`style` of the annotation: the author's, or anyone's with `manage`). */
 /** The note's style with `patch` (its data, not the Block's configuration). */
 async function noteStyleOps(store: WorkspaceStore, context: RenderContext, patch: Record<string, Json>): Promise<Operation[]> {
   const noteId = context.source?.entity_id
@@ -450,12 +450,12 @@ const note: BlockDefinition = {
   type: 'note', version: 2, get title() { return aiwsT('aiworkspace.blocks.note.title') }, accepts: ['buckyos.annotation'], allowNoSource: false,
   defaultSize: { w: 220, h: 160 }, cost: { editor: false, html: false }, icon: StickyNote,
   traits: { typeToEdit: true, flowUntitled: true },
-  Static: NoteStatic, Editor: NoteEditorView,
+  Static: NoteStatic, Editor: NoteEditorView, Inspector: NoteLookInspector,
+  get inspectorTitle() { return aiwsT('aiworkspace.blocks.note.look') },
   chrome: 'none', resize: { aspect: 'locked' },
   catalog: { group: 'text', get description() { return aiwsT('aiworkspace.blocks.note.description') }, needs: 'none', editAfterInsert: true, standard: true, toolPicker: 10 },
   actions: [
     { id: 'edit', get label() { return aiwsT('aiworkspace.blocks.note.edit') }, modes: ['edit'], needs: ['comment'], onSource: true, run: (context) => context.activateEditor(), key: 'Enter' },
-    { id: 'note-look', primary: true, get label() { return aiwsT('aiworkspace.blocks.note.look') }, modes: ['edit'], when: (c, s) => !!c.source && (c.source.created_by === s.session.principal || c.source.capabilities.includes('manage')), run: (c) => c.showAnnotations(c.source!.entity_id, undefined, 'look') },
     { id: 'note-poll', primary: true, get label() { return aiwsT('aiworkspace.blocks.note.poll') }, modes: ['edit', 'view'], when: (c) => !!c.source?.capabilities.includes('update'), run: (c) => c.showAnnotations(c.source!.entity_id, undefined, 'poll') },
     { id: 'note-reply', icon: Reply, primary: true, get label() { return aiwsT('aiworkspace.blocks.note.reply') }, modes: ['edit', 'view'], when: (context) => Boolean(context.annotate), run: replyTo },
   ],

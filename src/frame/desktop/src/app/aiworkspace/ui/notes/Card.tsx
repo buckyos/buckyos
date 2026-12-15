@@ -2,10 +2,12 @@ import { useCallback, useContext, useState, type ReactNode } from 'react'
 import { navigateHere } from '@controls/navigation'
 import { placeItem, PLACE_SCHEMA_ID } from '@controls/map'
 import type { NoteRef, QueryRow } from '../../api/types'
+import { isGuestPrincipal } from '../../api/transport'
+import { guestLabel } from '../../state/guest'
 import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { hueStyle } from '../framework/faces'
-import { FaceImage, usePeople } from '../people'
+import { FaceImage, usePeople, type People } from '../people'
 import { useRecordTitle } from '../table/recordRefs'
 import { requestRecordFocus } from '../controls/data/focus'
 import { ShellContext } from '../shell/shellContext'
@@ -22,12 +24,17 @@ export function Stamp({ at }: { at?: number | null }) {
   return <time title={dateTime(at)}>{today ? time(at) : day === now.toDateString() ? t('aiworkspace.blocks.note.yesterday') : date(at)}</time>
 }
 
+function authorName(people: People, note: AnnotationMark) {
+  const id = who(note)
+  return people.nameOf(id, note.payload.author_name?.trim() || (isGuestPrincipal(id) ? guestLabel(id) : undefined))
+}
+
 export function Participants({ notes, count }: { notes: AnnotationMark[]; count?: number }) {
   const people = usePeople()
   const { t } = useAiwsText()
   const unique = [...new Map(notes.map((n) => [who(n), n])).values()]
   if (!unique.length) return null
-  const name = (n: AnnotationMark) => people.nameOf(who(n), n.payload.author_name)
+  const name = (n: AnnotationMark) => authorName(people, n)
   return <span className="aiws-participants" title={unique.map(name).join(', ')} data-count={unique.length}>
     {unique.slice(0, 5).map((n, i) => <span key={who(n)} className="aiws-note-face" style={hueStyle(who(n))} aria-label={name(n)}>
       {i === 4 && unique.length > 5 ? '…' : <FaceImage id={who(n)} people={people} name={name(n)} />}
@@ -39,8 +46,8 @@ export function Participants({ notes, count }: { notes: AnnotationMark[]; count?
 export function Signature({ note, full }: { note: AnnotationMark; full?: boolean }) {
   const [show, setShow] = useState(false)
   const people = usePeople()
-  return <span className="aiws-note-sig" onClick={(e) => { e.stopPropagation(); setShow(!show) }}>
-    <Participants notes={[note]} />{(full || show) && <span>{people.nameOf(who(note), note.payload.author_name)}</span>}<Stamp at={note.envelope.created_at} />
+  return <span className="aiws-note-sig" onClick={full ? undefined : (e) => { e.stopPropagation(); setShow(!show) }}>
+    <Participants notes={[note]} />{(full || show) && <span>{authorName(people, note)}</span>}<Stamp at={note.envelope.created_at} />
   </span>
 }
 
@@ -65,6 +72,7 @@ export function RecordLink({ target, about }: { target: NoteRef; about?: boolean
   return <button type="button" className="aiws-link" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => {
     e.stopPropagation()
     const cell = ui.entities.find((b) => b.source_id === table || Object.values(b.bindings ?? {}).flat().includes(table))
+    if (ui.annotationFilter) ui.showAnnotations(null)
     requestRecordFocus(cell?.entity_id ?? table, id)
     ui.openEntity(cell?.entity_id ?? table)
   }}>{about ? t('aiworkspace.blocks.note.about', { name: title ?? '…' }) : title}</button>
@@ -107,7 +115,9 @@ export function NoteCard({ note, free, print, rotated, children, onEdit, attache
       </div>}
       <Result note={note} print={print} />
     </div>
-    {!print && <button type="button" className="aiws-note-more" data-testid={'aiws-note-replies-' + id} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); open() }}>
+    {!print && <button type="button" className="aiws-note-more" data-testid={'aiws-note-replies-' + id}
+      onPointerDown={(e) => { if (!free || !shell?.phone || e.pointerType !== 'touch') e.stopPropagation() }}
+      onClick={(e) => { e.stopPropagation(); open() }}>
       {t('aiworkspace.blocks.note.details')}<Participants notes={people} count={messages} />
     </button>}
     {children}
