@@ -538,7 +538,13 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     const p = places.find(x => x.sourceId === card.source && x.id === card.record) ?? byKey.get(card.source + '/' + card.record)
     if (p) {
       setLocatedCard(card)
-      focusPlace(p)
+      if (located(p)) {
+        setPendingDetail(null)
+        setPopover(null)
+        setPicking(null)
+        setSelected(p.key)
+        moveTo({ lat: p.lat, lon: p.lon, zoom: cam.zoom })
+      }
     }
   }
   useRecordFocus(containerId, (focus) => {

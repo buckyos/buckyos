@@ -2,17 +2,55 @@ import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { Json } from '../../api/types'
 import { Emitter } from '../../state/emitter'
 
+export type OutlineImageRef = { binding: string, record: string, field: string } | { binding: string, member: string }
+
 type OutlineRow = {
   id: string
   title: string
   subtitle?: string
   lines?: string[]
+  image?: OutlineImageRef
+  tags?: string[]
+  marks?: { label: string, color: string }[]
+  disabled: boolean
   badge?: string
   color?: string
   icon?: 'route' | 'calendar'
   selected: boolean
   depth: number
   branch: boolean
+}
+
+const isLabel = (value: Json): value is string => typeof value === 'string' && !!value.trim()
+const isColor = (value: Json): value is string => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value)
+
+function parseImage(image: Json): OutlineImageRef | undefined {
+  if (image == null) return
+  if (typeof image === 'object' && !Array.isArray(image) && isLabel(image.binding)) {
+    const { binding, record, field, member } = image
+    if (isLabel(member)) return { binding, member }
+    if (isLabel(record) && isLabel(field)) return { binding, record, field }
+  }
+  throw new Error('An outline image needs a bound record field or a bound member')
+}
+
+function parseFilters(filters: Json) {
+  if (filters == null) return []
+  if (!Array.isArray(filters)) throw new Error('Invalid outline filters')
+  return filters.map(group => {
+    if (!group || typeof group !== 'object' || Array.isArray(group) || !isLabel(group.title) || !Array.isArray(group.options)) {
+      throw new Error('Invalid outline filter group')
+    }
+    const ids = new Set<string>()
+    const options = group.options.map(option => {
+      if (!option || typeof option !== 'object' || Array.isArray(option) || !isLabel(option.id) || ids.has(option.id) || !isLabel(option.title)) {
+        throw new Error('Each filter option needs a unique id and title')
+      }
+      ids.add(option.id)
+      return { id: option.id, title: option.title }
+    })
+    return { title: group.title, options }
+  })
 }
 
 function parseOutline(spec: Json) {
@@ -29,9 +67,15 @@ function parseOutline(spec: Json) {
       rows.push({
         id, title, depth, selected: selected === true, branch: Array.isArray(children) && children.length > 0,
         lines: Array.isArray(lines) ? lines.slice(0, 3).filter(line => typeof line === 'string') : undefined,
+        image: parseImage(node.image),
+        tags: Array.isArray(node.tags) ? node.tags.filter(isLabel) : undefined,
+        marks: Array.isArray(node.marks) ? node.marks.flatMap(mark =>
+          mark && typeof mark === 'object' && !Array.isArray(mark) && isLabel(mark.label) && isColor(mark.color)
+            ? [{ label: mark.label, color: mark.color }] : []) : undefined,
+        disabled: node.disabled === true,
         subtitle: typeof subtitle === 'string' ? subtitle : undefined,
         badge: typeof badge === 'string' ? badge : undefined,
-        color: typeof color === 'string' && /^#[\da-f]{6}$/i.test(color) ? color : undefined,
+        color: isColor(color) ? color : undefined,
         icon: icon === 'route' || icon === 'calendar' ? icon : undefined,
       })
       if (children != null) walk(children, depth + 1, rows)
@@ -40,7 +84,7 @@ function parseOutline(spec: Json) {
   }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Invalid outline')
   const title = typeof spec.title === 'string' ? spec.title : ''
-  const tabs = [{ id: '', title, empty: '', rows: walk(spec.nodes) }]
+  const tabs = [{ id: '', title, empty: '', rows: walk(spec.nodes), filters: parseFilters(null) }]
   if (Array.isArray(spec.tabs)) {
     for (const tab of spec.tabs) {
       if (!tab || typeof tab !== 'object' || Array.isArray(tab)) throw new Error('Invalid outline tab')
@@ -48,14 +92,19 @@ function parseOutline(spec: Json) {
       if (typeof id !== 'string' || !id || tabs.some(t => t.id === id) || typeof title !== 'string' || !title.trim()) {
         throw new Error('Each outline tab needs a unique id and title')
       }
-      tabs.push({ id, title, empty: typeof empty === 'string' ? empty : '', rows: walk(nodes) })
+      tabs.push({ id, title, empty: typeof empty === 'string' ? empty : '', rows: walk(nodes), filters: parseFilters(tab.filters) })
     }
   }
   if (tabs.length === 1 && !tabs[0].rows.length) throw new Error('Empty outline')
   return { title, tabs }
 }
 
-type Registration = ReturnType<typeof parseOutline> & { activate(id: string): void }
+type Registration = ReturnType<typeof parseOutline> & {
+  activate(id: string): void
+  imageSource?: (name: string) => string | undefined
+  selections: ReadonlyMap<string, string[]>
+  filter(tab: string, values: string[]): void
+}
 
 export class CanvasOutline {
   readonly surfaceId: string
@@ -63,13 +112,23 @@ export class CanvasOutline {
 
   private readonly events = new Emitter()
   private current: Registration | null = null
+  private selections = new Map<string, string[]>()
   readonly subscribe = this.events.subscribe
   readonly snapshot = () => this.current
 
-  set(spec: Json, notify: (id: string) => void) {
-    const entry: Registration = {
+  set(spec: Json, notify: (id: string) => void, imageSource?: Registration['imageSource']) {
+    let entry: Registration = {
       ...parseOutline(spec),
+      imageSource,
       activate: id => { if (this.current === entry) notify(id) },
+      selections: this.selections,
+      filter: (id, values) => {
+        if (this.current !== entry) return
+        this.selections = new Map(this.selections).set(id, values)
+        entry = { ...entry, selections: this.selections }
+        this.current = entry
+        this.events.emit()
+      },
     }
     this.current = entry
     this.events.emit()

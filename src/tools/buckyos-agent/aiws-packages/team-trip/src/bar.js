@@ -94,9 +94,18 @@
   }
   const toMap = fullscreen === aiws.context.config.table?.entity_id
   const compact = phone && !reading
-  let data, params, panel = '', publishMap
+  let data, params, panel = '', publishMap, album
   let outline = compact && !!aiws.outline?.set
   let generation = 0, paramRev = 0, noticeIndex = 0, paused = false
+  async function placePhotos(active) {
+    if (!outline || !bindings.photos?.capabilities.includes('read') || !active.places.some(r => !r.values.cover)) return
+    const task = album ??= aiws.input('photos').listing().catch(() => null)
+    const listing = await task
+    if (!outline || data !== active || task !== album) return
+    const previous = active.photos
+    active.photos = planPlacePhotos(active.rows, listing?.members || {})
+    if (previous?.size || active.photos.size) active.showOutline?.()
+  }
   async function reload() {
     const current = ++generation
     data = undefined
@@ -121,6 +130,7 @@
       allRows.set(source('roster').entity_id, roster)
       data = { rows, places, groups, routes, currentRows, notices, roster, summary: summary.find(r => r.record_id === 'summary')?.values || {}, base }
       await refresh()
+      if (generation === current && data) placePhotos(data)
     } catch (error) {
       if (generation === current) { data = undefined; failure(error) }
     }
@@ -212,14 +222,14 @@
     })
     publishMap = publish
     publish()?.catch(() => { if (publishMap === publish) publishMap = null })
-    const tabs = [planPlacesTab(places, rows, days)]
-    aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes, tabs }, async id => {
+    let tab
+    const activate = async id => {
       if (data !== active || params !== selection) return
       const target = targets.get(id)
       try {
         if (id.startsWith('place-')) {
           const place = id.slice('place-'.length)
-          if (!model.places.has(place)) return
+          if (!tab.nodes.some(node => node.id === id && !node.disabled)) return
           await publishMap?.({ place })
           return await aiws.emit('map', {})
         }
@@ -230,12 +240,17 @@
         }
         await aiws.emit(target.number ? 'map' : 'table', { record: target.record })
       } catch (e) { error(e) }
-    }).catch(() => {
-      if (data !== active || params !== selection) return
-      outline = false
-      aiws.outline.clear().catch(error)
-      render()
-    })
+    }
+    active.showOutline = () => {
+      tab = planPlacesTab(places, rows, days, colors, active.photos)
+      aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes, tabs: [tab] }, activate).catch(() => {
+        if (data !== active || params !== selection) return
+        outline = false
+        aiws.outline.clear().catch(error)
+        render()
+      })
+    }
+    active.showOutline()
   }
   function render(keepScroll = true) {
     if (!data || !params) return
@@ -416,6 +431,10 @@
     if ((!compact || toMap) && !panel && !paused && data?.notices.length > 1 && !document.hidden) { noticeIndex++; render() }
   }, 6000)
   aiws.params.watch(refresh)
+  if (outline) aiws.watch('photos', () => {
+    album = undefined
+    if (data) placePhotos(data)
+  })
   for (const name of ['stops', 'trip', 'places', 'choices', 'routes', 'current', 'notices', 'roster', '$notes']) aiws.watch(name, reload)
   addEventListener('keydown', event => { if (event.key === 'Escape') { panel = ''; render() } })
   new ResizeObserver(resize).observe(app)

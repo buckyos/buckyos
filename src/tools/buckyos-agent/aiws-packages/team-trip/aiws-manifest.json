@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:e8ed10918bc8b591bc083bcfb7bd2f25ce605ec4a9869c8c51ea2d511a6ea5ab",
+      "digest": "sha256:cf38f69860cd6d915a68e934af079972df647fe0e1e10a15ea531020105af4e4",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -98,7 +98,7 @@
         }
       },
       "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
-      "digest": "sha256:115bddc92d36f7d7b318b1aad476f2f1479fc12e05e015b6bbc4cad11cc57f6f",
+      "digest": "sha256:538a2e8fdf3cff1d65208614f2beb7f168c2edb95baa34f8057b1ce63c4f31ce",
       "id": "team-trip",
       "meta": {
         "migration": {

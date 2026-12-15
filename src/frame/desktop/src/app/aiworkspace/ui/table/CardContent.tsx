@@ -27,7 +27,7 @@ export function CardValue({ row, field, base, fallback }: { row: QueryRow; field
   return <CellDisplay def={field} value={value} shown={shownValue(field, value, base, true)} />
 }
 
-function Picture({ value }: { value: Json }) {
+export function CardPicture({ value }: { value: Json }) {
   const store = useStore()
   const ref = value as { entity_id?: string; workspace_id?: string }
   const entity = useEntity(!ref.workspace_id && typeof ref.entity_id === 'string' ? ref.entity_id : '')
@@ -66,7 +66,7 @@ export function CardContent({ row, fields, photo, base, singleDay, actionButton,
   </span>
   // `compact` is text only; `media` and `cover` place the same picture, and a card without a style is as it ever was
   return <div className="aiws-card-body" data-mode={fields.mode} data-style={fields.style}>
-    {fields.style === 'compact' ? null : fields.thumbnail && picture ? <Picture value={picture} /> :
+    {fields.style === 'compact' ? null : fields.thumbnail && picture ? <CardPicture value={picture} /> :
       photo && <Thumb kind="file" name={photo.name} member={photo.member} />}
     <div className="aiws-card-main">
       {timing && <div className="aiws-card-start"><time>{timing}</time>{action}</div>}

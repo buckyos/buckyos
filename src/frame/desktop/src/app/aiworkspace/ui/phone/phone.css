@@ -169,6 +169,31 @@
   content: ''; position: absolute; inset: auto 9px 2px; height: 3px; border-radius: 2px; background: var(--cp-accent);
 }
 .aiws-phone-tree-tabs button:focus-visible { outline-offset: -2px; }
+.aiws-phone-tree-filters { display: flex; flex-wrap: wrap; gap: 0 8px; margin-bottom: 7px; }
+.aiws-phone-tree-chips {
+  display: flex; gap: 6px; flex: 0 0 100%; min-width: 0; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+.aiws-root .aiws-phone-tree-chips button {
+  flex: 1 0 auto; padding-inline: 11px; border-radius: 24px; font-size: 13px; white-space: nowrap; font-weight: 550;
+  border-block: 5px solid transparent; background: var(--cp-surface-2) padding-box; outline-offset: -3px;
+}
+.aiws-root .aiws-phone-tree-chips button[aria-pressed="true"] {
+  background: var(--aiws-primary-bg) padding-box; color: var(--aiws-on-primary); font-weight: 650;
+}
+.aiws-phone-tree-select { position: relative; flex: 1 1 40%; min-width: 0; }
+.aiws-root .aiws-phone-tree-select select {
+  width: 100%; height: 44px; padding-inline: 11px 28px; appearance: none; font-size: 13px; text-overflow: ellipsis;
+  border: 0; border-radius: 9px; background: none;
+}
+.aiws-phone-tree-select::before {
+  content: ''; position: absolute; inset: 4px 0; border: 1px solid var(--cp-border); border-radius: 9px; pointer-events: none;
+}
+.aiws-phone-tree-select > svg {
+  position: absolute; inset-inline-end: 9px; top: 50%; transform: translateY(-50%); color: var(--cp-muted); pointer-events: none;
+}
+.aiws-phone-tree-select:has([data-active])::before { border-color: var(--cp-accent); }
+.aiws-phone-tree-select select[data-active] { font-weight: 650; }
+.aiws-phone-tree-select select[data-active] + svg { color: var(--cp-accent); }
 .aiws-root .aiws-phone-tree-row button[data-card] {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 23px repeat(3, 18px);
   height: calc(100% - 8px); padding: 8px 12px; gap: 1px; align-self: flex-start; box-sizing: border-box;
@@ -179,3 +204,38 @@
 .aiws-phone-card-head strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 650; }
 .aiws-phone-card-head small { max-width: 42%; font-size: 12px; }
 .aiws-phone-tree[data-custom] .aiws-phone-tree-row button[data-card] > small { max-width: 100%; font-size: 13px; line-height: 18px; }
+
+.aiws-root .aiws-phone-tree-row button[data-photo] {
+  position: relative; display: block; overflow: hidden; padding: 0; border: 0; border-radius: 13px; outline-offset: -3px;
+}
+.aiws-root .aiws-phone-tree-row button[data-photo]:disabled { opacity: 1; }
+.aiws-phone-tree-row button[data-photo]:disabled .aiws-phone-card-photo { filter: saturate(.22); }
+.aiws-phone-tree-row button[data-photo]:active:not(:disabled) .aiws-phone-card-photo { filter: brightness(.8); }
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-photo { position: absolute; inset: 0; display: block; }
+.aiws-phone-card-photo > :is(svg, .aiws-dir-thumb) {
+  position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; background: transparent;
+}
+.aiws-phone-card-photo > .aiws-dir-thumb > svg { display: none; }
+.aiws-phone-card-photo > .aiws-dir-thumb > img { width: 100%; height: 100%; object-fit: cover; }
+.aiws-phone-card-photo::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(180deg, transparent 20%, rgb(8 16 30 / 22%) 42%, rgb(8 16 30 / 82%) 100%);
+}
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-marks {
+  position: absolute; inset: 8px 9px auto; display: flex; gap: 4px;
+}
+.aiws-phone-card-mark {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 21px; font-weight: 700;
+  padding-inline: 7px; border-radius: 7px; background: #263347; color: white; font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 0 0 20px rgb(0 0 0 / 22%), 0 1px 4px rgb(0 0 0 / 24%); text-shadow: 0 1px 2px #0004;
+}
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-caption {
+  display: block; position: absolute; inset: auto 12px 8px; color: white; text-shadow: 0 1px 4px #0009;
+}
+.aiws-phone-card-caption strong {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; line-height: 24px; font-weight: 700;
+}
+.aiws-phone-tree-row .aiws-phone-card-caption small { font-size: 12px; line-height: 18px; color: #f2f5fc; }
+.aiws-phone-tree-row button[data-photo][aria-current]::after {
+  content: ''; position: absolute; inset: 0; border: 3px solid var(--cp-accent); border-radius: inherit;
+}

@@ -9,9 +9,9 @@ const host = {
   bindings: { stops: { entity_id: "plan" }, places: { entity_id: "places" }, choices: { entity_id: "choices" } },
 };
 const model = new Function("aiws", [src("pages"), src("planning"), isSubactivity.toString(), mapVisits.toString(), src("plan-model"),
-  "return {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab}",
+  "return {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab, planPlacePhotos}",
 ].join("\n"));
-const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab } = model(host);
+const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab, planPlacePhotos } = model(host);
 
 const row = (record_id: string, values: object) => ({ record_id, values: { date: "D1", audience: "all", ...values } });
 const places = [
@@ -105,11 +105,11 @@ Deno.test("daily badges restart while visit focus identifies the whole trip and 
 
 Deno.test("the places tab keeps unselected alternatives, child locations and other days apart from personal filters", () => {
   const locations = [
-    row("a", { title: "艺术馆", category: "sight", address: "美术街 7 号", note: "艺术馆\n周一闭馆", tags: ["周一闭馆", "美术"] }),
-    row("b", { title: "庭院", address: "庭院", tags: "花园,花园" }),
-    row("c", { title: "旅店", category: "lodging", candidate: true, ext: { area: "城西" } }),
+    row("a", { title: "艺术馆", lat: 0, lon: 0, cover: { entity_id: "cover" }, category: "sight", address: "美术街 7 号", note: "艺术馆\n周一闭馆", tags: ["周一闭馆", "美术"] }),
+    row("b", { title: "庭院", lat: 0.1, lon: 1.2, address: "庭院", tags: "花园" }),
+    row("c", { title: "旅店", lat: 2, lon: 3, category: "lodging", candidate: true, ext: { area: "城西" } }),
     row("d", { title: "咖啡店", category: "food" }),
-    row("e", { title: "广场" }),
+    row("e", { title: "广场", lat: 91, lon: 0 }),
     row("f", { title: "车站" }),
   ];
   const choice = localRef("choices", "evening");
@@ -119,21 +119,65 @@ Deno.test("the places tab keeps unselected alternatives, child locations and oth
     row("walk", { parent: localRef("stops", "tour"), kind: "transport", origin: place("a"), destination: place("b") }),
     row("stay", { choice, place: place("c") }),
     row("drink", { choice, place: place("d"), date: "D2", audience: "members", members: ["alice"] }),
+    row("return", { date: "D2", place: place("a") }),
     row("ride", { date: "", kind: "transport", destination: place("f") }),
   ], [row("evening", { selected: localRef("stops", "drink") })]);
   const days = planDays(rows, {});
-  const { visible } = planProjection(rows, { day: "D1", member: "bob" }, [], [], [], locations, [], days);
+  const { visible, colors } = planProjection(rows, { day: "D1", member: "bob" }, [], [], [], locations, [], days);
   assert.equal(visible.length, 3);
-  assert.deepEqual(planPlacesTab(locations, rows, days).nodes, [
-    { id: "place-a", title: "艺术馆", lines: ["景点 · D1", "美术街 7 号", "周一闭馆"] },
-    { id: "place-b", title: "庭院", lines: ["子活动", "花园"] },
-    { id: "place-c", title: "旅店", lines: ["住宿 · 城西 · 候选"] },
-    { id: "place-d", title: "咖啡店", lines: ["餐饮 · D2"] },
-    { id: "place-e", title: "广场", lines: ["未列入行程"] },
-    { id: "place-f", title: "车站", lines: ["日期未定"] },
+  const photos = new Map([["a", "art.png"], ["b", "garden.jpg"]]);
+  const { filters, nodes } = planPlacesTab(locations, rows, days, colors, photos);
+  const [art, garden, hotel, cafe, square, station] = nodes;
+  assert.equal(nodes.length, locations.length);
+  assert.deepEqual(filters.map((f: { title: string }) => f.title), ["全部", "全部分类", "全部日期"]);
+  assert.deepEqual(filters[0].options, [{ id: "status-planned", title: "大纲内" }, { id: "status-unplanned", title: "大纲外" }]);
+  assert.deepEqual(filters[2].options, [
+    { id: "day-D1", title: "D1" }, { id: "day-D2", title: "D2" }, { id: "day-none", title: "日期未定" },
   ]);
-  const english = model({ ...host, locale: "en" });
-  assert.deepEqual(english.planPlacesTab([], [], days), { id: "places", title: "Places", empty: "No places yet", nodes: [] });
+  assert.deepEqual(art, {
+    id: "place-a", title: "艺术馆", lines: ["景点", "美术街 7 号"], disabled: false, image: { binding: "places", record: "a", field: "cover" },
+    tags: ["status-planned", "category-sight", "day-D1", "day-D2"],
+    marks: [{ label: "D1", color: colors.D1 }, { label: "D2", color: colors.D2 }],
+  });
+  assert.deepEqual(garden.tags, ["status-unplanned", "category-none", "day-D1"]);
+  assert.deepEqual(garden.marks, [{ label: "D1", color: colors.D1 }]);
+  assert.deepEqual(garden.image, { binding: "photos", member: "garden.jpg" });
+  assert.deepEqual(garden.lines, ["子活动 · 未分类", "花园"]);
+  assert.deepEqual(hotel.lines, ["候选 · 住宿 · 城西"]);
+  assert.deepEqual(hotel.tags, ["status-unplanned", "category-lodging"]);
+  assert.deepEqual(cafe.tags, ["status-planned", "category-food", "day-D2"]);
+  assert.equal(cafe.disabled, true);
+  assert.match(cafe.lines[0], /暂无坐标/);
+  assert.equal(square.disabled, true);
+  assert.deepEqual(square.image, { binding: "places", record: "e", field: "cover" });
+  assert.deepEqual(station.marks, [{ label: "日期未定", color: colors.none }]);
+  assert.deepEqual(station.tags, ["status-planned", "category-none", "day-none"]);
+  const english = model({ ...host, locale: "en" }).planPlacesTab([], [], days, colors);
+  assert.equal(english.title, "Places");
+  assert.equal(english.empty, "No places yet");
+  assert.deepEqual(english.filters[0].options.map((o: { title: string }) => o.title), ["In outline", "Other"]);
+});
+
+Deno.test("album images match an explicit place or a single unambiguous activity location", () => {
+  const item = (id: string) => localRef("stops", id);
+  const rows = [
+    row("tour", { place: place("a") }),
+    row("walk", { kind: "transport", origin: place("b"), destination: place("c") }),
+    row("child", { parent: item("tour"), place: place("d") }),
+  ];
+  const image = { kind: "file", media: "image" };
+  const photos = planPlacePhotos(rows, {
+    "cover.heic": { ...image, link: { place: place("a") } },
+    "artist.jpg": { ...image, link: { item: item("tour") } },
+    "walking.png": { ...image, link: { item: item("walk") } },
+    "garden.webp": { kind: "file", media_type: "image/webp", link: { item: item("child") } },
+    "wrong-place.jpg": { ...image, link: { place: item("tour"), item: item("child") } },
+    "foreign.jpg": { ...image, link: { item: place("walk") } },
+    "movie.mov": { kind: "file", media: "video", link: { place: place("e") } },
+    "road.heic": { ...image, link: { item: item("walk"), place: place("c") } },
+    "station.jpeg": { ...image, place: "f" },
+  });
+  assert.deepEqual(photos, new Map([["a", "artist.jpg"], ["c", "road.heic"], ["d", "garden.webp"], ["f", "station.jpeg"]]));
 });
 
 Deno.test("an individual marker supersedes group and team defaults, including for the current viewer", () => {

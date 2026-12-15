@@ -427,7 +427,11 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       const valid = () => local(cellId) && available(canvas.surfaceId) && (!mapId || local(mapId) && canPresentMap(store, cellId, mapId))
       if (!valid()) return limit()
       const notify: typeof activate = (id, method) => { if (valid()) activate(id, method) }
-      const remove = mapId ? presentMap(store, mapId, spec, notify) : canvas.set(spec, notify)
+      const imageSource = (name: string) => {
+        const b = name === 'source' ? target.payload.source_ref : bindings[name]
+        if (b?.entity_id && whole(b, b.entity_id) && valid() && available(b.entity_id)) return b.entity_id
+      }
+      const remove = mapId ? presentMap(store, mapId, spec, notify) : canvas.set(spec, notify, imageSource)
       const unwatch = store.outline.subscribe(() => { if (!valid()) remove() })
       return () => { unwatch(); remove() }
     } : undefined,

@@ -72,49 +72,96 @@ function planProjection(rows, params, routes, groups, fields, locations, roster,
   return { all, visible, visits, numbers, colors }
 }
 
-function planPlacesTab(places, chosen, days) {
-  const scheduled = new Map()
-  const children = new Set()
-  const { visits } = mapVisits(chosen, cfg.stop_fields, days.key)
-  for (const { source, place, day } of visits) {
-    if (source !== bindings.places.entity_id) continue
-    if (!scheduled.has(place)) scheduled.set(place, new Set())
-    const date = days.date(days.number(day))
-    scheduled.get(place).add(date ? planStamp.format(date) : day === 'none' ? tr('日期未定', 'Date TBD') : day)
+function planPlacePhotos(rows, members) {
+  const byItem = new Map()
+  for (const { record_id: id, values: v } of rows) {
+    const start = localId(v.origin || (v.kind !== 'transport' && v.place), 'places')
+    const end = localId(v.destination, 'places')
+    if (!start || (v.destination || v.kind === 'transport') && start !== end) continue
+    byItem.set(id, start)
   }
+  const photos = new Map()
+  const scores = new Map()
+  for (const [name, file] of Object.entries(members)) {
+    if (file.kind !== 'file') continue
+    const media = file.media || file.media_type
+    if (media ? !/^image(\/|$)/i.test(media) : !/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(name)) continue
+    const link = file.link
+    const direct = link?.place ? localId(link.place, 'places') : file.place
+    const item = link?.item ? localId(link.item, 'stops') : file.item
+    if (link?.place && !direct || link?.item && !item) continue
+    const place = direct || byItem.get(item)
+    if (!place) continue
+    const common = /^image\/(jpe?g|png|webp)$/i.test(file.media_type) || /\.(jpe?g|png|webp)$/i.test(name)
+    const score = Number(common) * 2 + Number(!!direct)
+    if (score <= (scores.get(place) ?? -1)) continue
+    photos.set(place, name)
+    scores.set(place, score)
+  }
+  return photos
+}
+
+function planPlacesTab(places, chosen, days, colors, photos) {
+  const scheduled = new Map()
+  const add = (id, day) => {
+    if (!id) return
+    if (!scheduled.has(id)) scheduled.set(id, new Set())
+    scheduled.get(id).add(day)
+  }
+  const { visits } = mapVisits(chosen, cfg.stop_fields, days.key)
+  for (const { source, place, day } of visits) if (source === bindings.places.entity_id) add(place, day)
+  const outlined = new Set(scheduled.keys())
   for (const row of chosen) {
     if (!isSubactivity(row)) continue
     const v = row.values
-    for (const ref of [v.origin || (v.kind !== 'transport' && v.place), v.destination]) {
-      const id = localId(ref, 'places')
-      if (id) children.add(id)
-    }
+    const day = days.key(v.date)
+    add(localId(v.origin || (v.kind !== 'transport' && v.place), 'places'), day)
+    add(localId(v.destination, 'places'), day)
   }
   const categories = new Map([
     ['sight', tr('景点', 'Sight')], ['food', tr('餐饮', 'Food')], ['lodging', tr('住宿', 'Lodging')],
     ['transport', tr('交通', 'Transport')], ['shop', tr('购物', 'Shopping')], ['other', tr('其他', 'Other')],
+    ['none', tr('未分类', 'Uncategorized')],
   ])
+  const kinds = new Set(), dates = new Set()
+  const order = new Map([...days.keys, 'none'].map((day, i) => [day, i]))
+  const dayLabel = day => day === 'none' ? tr('日期未定', 'Date TBD') : day
   const clean = s => typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''
   const nodes = places.map(({ record_id: id, values: v }) => {
     const title = clean(v.title) || tr('未命名地点', 'Untitled place')
-    const status = scheduled.has(id) ? [...scheduled.get(id)].join(' · ') :
-      children.has(id) ? tr('子活动', 'Subactivity') : v.candidate ? tr('候选', 'Candidate') : tr('未列入行程', 'Not in itinerary')
-    const seen = new Set([title])
-    const unique = value => {
-      const s = clean(value)
-      if (!s || seen.has(s)) return ''
-      seen.add(s)
-      return s
-    }
+    const disabled = !Number.isFinite(v.lat) || Math.abs(v.lat) > 90 || !Number.isFinite(v.lon) || Math.abs(v.lon) > 180
+    const kind = clean(v.category) || 'none'
+    if (!categories.has(kind)) categories.set(kind, kind)
+    kinds.add(kind)
+    const planned = outlined.has(id)
+    const status = planned ? '' : scheduled.has(id) ? tr('子活动', 'Subactivity') :
+      v.candidate ? tr('候选', 'Candidate') : tr('未列入行程', 'Not in itinerary')
+    const tags = [planned ? 'status-planned' : 'status-unplanned', 'category-' + kind]
+    const marks = [...(scheduled.get(id) || [])].sort((a, b) => order.get(a) - order.get(b)).map(day => {
+      dates.add(day)
+      tags.push('day-' + day)
+      return { label: dayLabel(day), color: colors[day] }
+    })
     const area = v.area || v.region || v.ext?.area || v.ext?.region || v.ext?.locality
-    const meta = [categories.get(v.category) || v.category, area, status].map(unique).filter(Boolean).join(' · ')
-    const address = unique(v.address)
-    const notes = [v.note, v.ext?.intro, v.ext?.tips].flatMap(strings).flatMap(s => s.split('\n')).map(unique)
-    const tags = placeTags(v.tags).map(unique).filter(Boolean).join(' · ')
-    const point = Number.isFinite(v.lat) && Number.isFinite(v.lon) ? v.lat.toFixed(5) + ', ' + v.lon.toFixed(5) : ''
-    return { id: 'place-' + id, title, lines: [meta, address, ...notes, tags, point].filter(Boolean).slice(0, 3) }
+    const meta = [disabled && tr('暂无坐标', 'No coordinates'), status, categories.get(kind), area].map(clean)
+    const lines = [...new Set(meta)].filter(s => s && s !== title).join(' · ')
+    const detail = [v.address, v.note, v.ext?.intro, v.ext?.tips, v.tags].flatMap(strings).map(clean).find(s => s && s !== title && !meta.includes(s))
+    const member = !v.cover && photos?.get(id)
+    const image = member ? { binding: 'photos', member } : { binding: 'places', record: id, field: 'cover' }
+    return { id: 'place-' + id, title, lines: [lines, detail].filter(Boolean), tags, marks, disabled, image }
   })
-  return { id: 'places', title: tr('地点列表', 'Places'), empty: tr('暂无地点', 'No places yet'), nodes }
+  const filters = [
+    { title: tr('全部', 'All'), options: [
+      { id: 'status-planned', title: tr('大纲内', 'In outline') },
+      { id: 'status-unplanned', title: tr('大纲外', 'Other') },
+    ] },
+    { title: tr('全部分类', 'All categories'), options: [...categories].filter(([id]) => kinds.has(id)).map(([id, title]) => ({ id: 'category-' + id, title })) },
+    { title: tr('全部日期', 'All dates'), options: [...order.keys()].filter(day => dates.has(day)).map(day => {
+      const date = days.date(days.number(day))
+      return { id: 'day-' + day, title: date ? day + ' · ' + planStamp.format(date) : dayLabel(day) }
+    }) },
+  ]
+  return { id: 'places', title: tr('地点列表', 'Places'), empty: tr('暂无地点', 'No places yet'), filters, nodes }
 }
 
 function planMembers(roster, pointers, groups, rows) {

@@ -553,9 +553,10 @@ test.describe('M01–02', () => {
     expect(await api.headSeq(bob, ws.workspace_id)).toBe(before)
   })
 
-  test('the places tab includes every place and extra pins leave the daily route and fit unchanged', async ({ api, page }) => {
+  test('the places tab filters photo cards and centers the map without changing the daily route or fit', async ({ api, page }) => {
     const ws = await create(api, true)
     const place = (id: string) => ref('places', id)
+    const photo = await api.uploadAsset(alice, ws.workspace_id, PNG)
     const rows = [
       { record_id: 'station', values: { title: '中央车站', lat: 35.006, lon: 135.752 } },
       { record_id: 'park', values: { title: '河畔公园', lat: 35, lon: 135.74 } },
@@ -567,6 +568,10 @@ test.describe('M01–02', () => {
     ]
     const inserted = await api.commit(alice, ws, [
       { op: 'table.insert_records', source_id: 'places', records: rows },
+      { op: 'table.insert_records', source_id: 'place_media', records: [
+        { record_id: 'cover', values: { title: '车站封面', role: 'cover', place: place('station'), image: { entity_id: 'art-kyoto-hero' } } },
+      ] },
+      { op: 'dir.set_member', entity_id: 'photos-d', name: 'tea.png', member: { kind: 'file', object_id: photo.object_id }, expect: { rev: 0 } },
       { op: 'table.insert_records', source_id: 'plan', records: [
         item(0, '抵达', 'D0', { place: place('station') }),
         item(1, '散步', 'D1', { place: place('park') }),
@@ -575,6 +580,10 @@ test.describe('M01–02', () => {
       ] },
     ])
     expect(inserted.status, JSON.stringify(inserted)).toBe('accepted')
+    const { members } = await api.rpc(alice, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos-d' })
+    const linked = await api.commit(alice, ws, [{ op: 'dir.link', entity_id: 'photos-d', name: 'tea.png',
+      expect: { rev: members['tea.png'].rev }, link: { place: photoTarget('places', 'cafe') } }])
+    expect(linked.status, JSON.stringify(linked)).toBe('accepted')
     const head = await api.headSeq(alice, ws.workspace_id)
     await openWorkspacePage(page, alice, ws.workspace_id)
     await expect(itinerary(page).locator('.visit-number')).toHaveText(['1', '1', '2'])
@@ -588,19 +597,52 @@ test.describe('M01–02', () => {
     }
     await cards()
     const cafe = outlineItem(page, 'place-cafe')
-    await expect(page.locator('[data-card="true"]')).toHaveCount(rows.length)
+    const tree = page.getByTestId('aiws-phone-tree')
+    const photos = tree.locator('[data-photo="true"]')
+    const gallery = outlineItem(page, 'place-gallery')
+    const park = outlineItem(page, 'place-park')
+    const station = outlineItem(page, 'place-station')
+    const outside = tree.getByRole('button', { name: '大纲外' })
+    const category = tree.getByRole('combobox', { name: '全部分类' })
+    const date = tree.getByRole('combobox', { name: '全部日期' })
+    await expect(photos).toHaveCount(rows.length)
     await expect(cafe.locator('strong')).toHaveText('茶馆')
-    await expect(cafe.locator('small')).toHaveText([/未列入行程/, '河街 3 号', '周一休息'])
-    await expect(outlineItem(page, 'place-gallery')).toContainText('子活动')
+    await expect(cafe.locator('small')).toHaveText('未列入行程 · 餐饮')
+    await expect(cafe).toHaveAccessibleName(/河街 3 号/)
+    await expect(gallery).toContainText('子活动')
+    await expect(park.locator('.aiws-phone-card-mark')).toHaveText('D1')
+    await expect(gallery.locator('.aiws-phone-card-mark')).toHaveCSS('background-color', 'rgb(235, 138, 57)')
+    await expect(station.locator('.aiws-phone-card-mark')).toHaveText('D0')
+    await expect(cafe.locator('.aiws-phone-card-mark')).toHaveCount(0)
+    for (const card of [station, cafe]) {
+      await expect.poll(() => card.locator('img').evaluateAll(images => (images[0] as HTMLImageElement)?.naturalWidth ?? 0)).toBeGreaterThan(0)
+    }
+    await expect(park.locator('.aiws-phone-card-photo > svg')).toBeVisible()
     await picture(page, 'map-place-list')
+    await tree.getByRole('button', { name: '大纲内' }).tap()
+    await expect(photos).toHaveCount(3)
+    await date.selectOption('day-D1')
+    await expect(photos).toHaveCount(2)
+    await outside.tap()
+    await expect(photos).toHaveCount(1)
+    await expect(gallery).toBeVisible()
+    await category.selectOption('category-food')
+    await expect(photos).toHaveCount(0)
+    await expect(tree.getByRole('status')).toBeVisible()
+    await date.selectOption('')
+    await expect(photos).toHaveCount(1)
+    await tree.getByRole('tab', { name: '行程大纲' }).tap()
+    await expect(outlineItem(page, 'D1')).toHaveAttribute('aria-current', 'location')
+    await tree.getByRole('tab', { name: '地点列表' }).tap()
+    await expect(category).toHaveValue('category-food')
     await cafe.tap()
     const detail = page.getByTestId('aiws-map-detail')
     const map = page.getByTestId('aiws-map-places-map')
-    await expect(detail).toContainText('茶馆')
+    await expect(tree).toHaveCount(0)
     await expect(mapTool(page, 'fit')).toHaveAccessibleName('适配当前行程')
     await expect(map).toHaveAttribute('data-center', '35.00300,135.76400')
+    await expect(detail).toHaveCount(0)
     await expect(page.getByTestId('aiws-map-set-current')).toHaveCount(0)
-    await page.keyboard.press('Escape')
     await expect(schedule(page, 'switch')).toHaveAccessibleName('行程路线')
     await expect(page.getByTestId('aiws-quick')).toBeInViewport()
     await mapTool(page, 'fit').tap()
@@ -619,23 +661,26 @@ test.describe('M01–02', () => {
     await expect(detail).toContainText('茶馆')
     await page.keyboard.press('Escape')
     await cards()
+    await expect(outside).toHaveAttribute('aria-pressed', 'true')
+    await expect(category).toHaveValue('category-food')
+    await category.selectOption('')
     await outlineItem(page, 'place-far').tap()
-    await expect(detail).toContainText('远郊小镇')
+    await expect(map).toHaveAttribute('data-center', '34.00000,133.00000')
+    await expect(map).toHaveAttribute('data-zoom', zoom)
     await expect(candidate('far')).toBeInViewport()
-    await page.keyboard.press('Escape')
+    await expect(detail).toHaveCount(0)
     await mapTool(page, 'fit').tap()
     await expect(map).toHaveAttribute('data-center', center)
     await expect(map).toHaveAttribute('data-zoom', zoom)
     await cards()
-    await outlineItem(page, 'place-unknown').tap()
-    await expect(detail).toContainText('待定民宿')
+    await expect(outlineItem(page, 'place-unknown')).toBeDisabled()
+    await expect(outlineItem(page, 'place-unknown')).toContainText('暂无坐标')
     await expect(map).toHaveAttribute('data-center', center)
-    await page.keyboard.press('Escape')
-    await cards()
-    await outlineItem(page, 'place-station').tap()
-    await expect(detail).toContainText('中央车站')
+    await tree.getByRole('button', { name: '全部', exact: true }).tap()
+    await station.tap()
     await expect(map).toHaveAttribute('data-center', '35.00600,135.75200')
-    await page.keyboard.press('Escape')
+    await expect(map).toHaveAttribute('data-zoom', zoom)
+    await expect(detail).toHaveCount(0)
     await mapTool(page, 'fit').tap()
     await expect(candidate('station')).toHaveCount(0)
     await expect(map).toHaveAttribute('data-center', center)
@@ -645,6 +690,52 @@ test.describe('M01–02', () => {
     await expect(page.locator('.aiws-map-visit-number')).toHaveText(['1', '2'])
     await expect(detail).toHaveCount(0)
     expect(await api.headSeq(alice, ws.workspace_id)).toBe(head)
+  })
+
+  test('place cards keep their filters and drop the thumbnail when album access ends', async ({ api, page }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    await page.addInitScript(() => { if (window === top) localStorage.setItem('buckyos.prototype.theme.v1', 'dark') })
+    const ws = await create(api)
+    const { workspace_id } = ws
+    const photo = await api.uploadAsset(alice, workspace_id, PNG)
+    const file = { entity_id: 'photos-d', name: 'river.png' }
+    const added = await api.commit(alice, ws, [
+      { op: 'dir.set_member', ...file, member: { kind: 'file', object_id: photo.object_id }, expect: { rev: 0 } },
+    ])
+    expect(added.status).toBe('accepted')
+    const { members } = await api.rpc(alice, 'dir.list', { workspace_id, entity_id: file.entity_id })
+    const linked = await api.commit(alice, ws, [
+      { op: 'dir.link', ...file, expect: { rev: members[file.name].rev }, link: { item: photoTarget('plan', 'i2') } },
+    ])
+    expect(linked.status, JSON.stringify(linked)).toBe('accepted')
+    const open = async () => {
+      await openWorkspacePage(page, bob, workspace_id)
+      await expect(itinerary(page)).toBeVisible()
+      await openOutline(page)
+      await page.getByRole('tab', { name: '地点列表' }).tap()
+    }
+    await open()
+    const category = page.getByRole('combobox', { name: '全部分类' })
+    await category.selectOption('category-sight')
+    const card = outlineItem(page, 'place-p1')
+    await expect(card.locator('img')).toBeVisible()
+    await picture(page, 'map-place-narrow')
+    await page.setViewportSize({ width: 844, height: 390 })
+    await expect(category).toHaveValue('category-sight')
+    await expect(card).toBeInViewport({ ratio: 0.98 })
+    await picture(page, 'map-place-landscape')
+    const acl = await api.rpc(alice, 'acl.set', { workspace_id, changes: [
+      { subject: '@companions', resource: 'photos-d', deny: ['read', 'append', 'update', 'delete', 'export', 'structure', 'comment'] },
+    ] })
+    expect(acl.ok, JSON.stringify(acl)).toBe(true)
+    await expect(card.locator('img')).toHaveCount(0)
+    await open()
+    await expect(card).toBeVisible()
+    await expect(card.locator('.aiws-phone-card-photo > svg')).toBeVisible()
+    await expect(card.locator('img')).toHaveCount(0)
+    await card.tap()
+    await expect(page.getByTestId('aiws-map-places-map')).toHaveAttribute('data-center', '35.00000,135.78000')
+    await expect(page.getByTestId('aiws-map-detail')).toHaveCount(0)
   })
 
   test('seven visits keep daily numbering, walking geometry and personal progress across days', async ({ api, page }) => {

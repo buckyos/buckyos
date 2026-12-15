@@ -341,6 +341,7 @@ test('an interactive phone outline updates, folds and clears on its own canvas',
         { id: 'notes', title: '摘录', nodes: [
           { id: 'quote', title: '一段摘录', lines: ['片段', '长句'.repeat(50), '结语'] },
           { id: 'brief', title: '一句话', lines: ['片段'] },
+          { id: 'unbound', title: '插图', image: { binding: 'missing', member: 'photo.png' } },
           ...Array.from({ length: 15 }, (_, i) => ({ id: 'note-' + i, title: '笔记 ' + i, lines: [] }))
         ] },
         { id: 'reviews', title: '评论', empty: '还没有评论', nodes: [] }
@@ -379,9 +380,10 @@ test('an interactive phone outline updates, folds and clears on its own canvas',
     const refused = await output.evaluate(async () => {
       const { outline } = (window as unknown as { aiws: { outline: { set: (options: object) => Promise<void> } } }).aiws
       const node = { id: 'duplicate', title: 'duplicate' }
-      return outline.set({ nodes: [node, node] }).then(() => false, () => true)
+      return Promise.all([[node, node], [{ ...node, image: 'https://example.invalid/img.png' }]].map(nodes =>
+        outline.set({ nodes }).then(() => false, () => true)))
     })
-    expect(refused).toBe(true)
+    expect(refused).toEqual([true, true])
     await toggle.tap()
     await expect(tree).toHaveAccessibleName('章节')
     await expect(tree.getByRole('tablist')).toHaveCount(0)
@@ -412,6 +414,9 @@ test('an interactive phone outline updates, folds and clears on its own canvas',
     await expect(card.locator('small').nth(1)).toHaveCSS('text-overflow', 'ellipsis')
     await expect(card).toHaveCSS('height', '100px')
     await expect(tree.getByTestId('aiws-phone-outline-brief')).toHaveCSS('height', '100px')
+    const unbound = tree.getByTestId('aiws-phone-outline-unbound')
+    await expect(unbound.locator('.aiws-phone-card-photo > svg')).toBeVisible()
+    await expect(unbound.locator('img')).toHaveCount(0)
     const panel = tree.getByRole('tabpanel', { name: '摘录' })
     await panel.evaluate(el => { el.scrollTop = 420 })
     await primary.tap()
