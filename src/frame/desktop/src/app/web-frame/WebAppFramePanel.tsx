@@ -150,10 +150,9 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     const top = [...runtime.windows].filter(w => w.state !== 'minimized').sort((a, b) => b.zIndex - a.zIndex)[0]
     host.current?.setFocused(top?.id === windowId)
   }, [runtime.windows, windowId, frameUrl])
-  useMobileBackHandler(() => {
+  useMobileBackHandler(header.back ? () => {
     void host.current?.back().then(handled => { if (!handled && windowId) desktopUIStore.closeWindow(windowId) }).catch(() => { if (windowId) desktopUIStore.closeWindow(windowId) })
-    return true
-  })
+  } : null)
   if (!src) return <p>{t('webFrame.unableToOpen', undefined, { app: title })}</p>
   if (!frameUrl) return <AppLaunchStatus outcome={appLaunch.outcome} title={title} app={app.appInstanceId ?? app.id} onRetry={appLaunch.retry} />
   return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => { if (request) openPreview({ source: request.source, session: request.session }) }} />

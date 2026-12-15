@@ -18,7 +18,11 @@ import { systemAppAddress } from './address'
 import { standaloneFrame } from './frame'
 
 /** An installed App with a site of its own, not one of the desktop's. */
-export const hasOwnSite = (app: DesktopAppItem) => Boolean(app.webHosts?.length)
+const hasOwnSite = (app: DesktopAppItem) => Boolean(app.webHosts?.length)
+
+export function mobileSiteTarget(app: DesktopAppItem) {
+  return hasOwnSite(app) ? app.manifest.mobileBrowserOpen ?? 'tab' : undefined
+}
 
 /** The address an installed web App has of its own. */
 function webAppAddress(app: DesktopAppItem, path: string | undefined): string | null {

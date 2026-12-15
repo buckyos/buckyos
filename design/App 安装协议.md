@@ -166,7 +166,8 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
         "resizable": { "type": "boolean" },
         "allow_minimize": { "type": "boolean" },
         "allow_maximize": { "type": "boolean" },
-        "mobile_header": { "enum": ["immersive", "standard"] }
+        "mobile_header": { "enum": ["immersive", "standard"] },
+        "mobile_browser_open": { "enum": ["desktop", "tab"] }
       }
     },
     "presentation": {
@@ -384,6 +385,9 @@ PackageMeta 分别绑进 `zone/control-panel/_/packages` 与 `package_objects`�
 | `resizable` | `true` | `false` 即固定大小 |
 | `allow_minimize`、`allow_maximize` | `true` | 窗口按钮 |
 | `mobile_header` | `immersive` | 手机上的标题行：`immersive`（全面屏）浮在页面上，页面从屏幕顶边开始，用 `--buckyos-inset-top` 留白；`standard` 有整条底色，页面从它下方开始。见 websdk `SDK.md`“移动端的 Header” |
+| `mobile_browser_open` | 由宿主决定 | 只用于手机浏览器 Desktop 中有独立站点的应用。`desktop` 使用桌面内窗口，`tab` 直接打开应用站点。省略时沿用现有的站点打开方式。 |
+
+在手机浏览器里，直接打开站点时，用户点击会打开新标签页，无用户手势的链接在当前页跳转。选择 `desktop` 时，Desktop 按 `instance` 和窗口路径复用窗口，切换应用和最小化时保留页面。用户也可以从标题栏的“更多”菜单在新标签页打开站点。应用仍须允许所在 Zone 的 Desktop 嵌入页面。电脑桌面和原生客户端忽略此字段。
 
 control-panel `apps.list` 和 `apps.details` 的 summary 用 `window` 原样带出声明，没有声明时为 `null`。
 

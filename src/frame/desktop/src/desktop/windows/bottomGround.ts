@@ -23,12 +23,12 @@ const SAMPLE_DELAY_MS = 150
  * seems to run to the bottom edge instead of ending above a band of another colour. It is taken again whenever the
  * window's content changes (another page, a viewer over it) and when the viewport does.
  */
-export function useBottomGround(windowRef: RefObject<HTMLElement | null>, inset: number): string | null {
+export function useBottomGround(windowRef: RefObject<HTMLElement | null>, inset: number, hidden = false): string | null {
   const [ground, setGround] = useState<string | null>(null)
 
   useEffect(() => {
     const element = windowRef.current
-    if (!element) return
+    if (!element || hidden) return
     let timer = 0
     const sample = () => {
       timer = 0
@@ -58,18 +58,18 @@ export function useBottomGround(windowRef: RefObject<HTMLElement | null>, inset:
       observer.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [inset, windowRef])
+  }, [inset, windowRef, hidden])
 
   // Below the viewport only the document's background shows: iOS takes it from the body (a moment later), not the root.
   useEffect(() => {
-    if (!ground || !viewportGap()) return
+    if (hidden || !ground || !viewportGap()) return
     const targets = [document.documentElement, document.body]
     const before = targets.map((target) => target.style.backgroundColor)
     targets.forEach((target) => { target.style.backgroundColor = ground })
     return () => {
       targets.forEach((target, index) => { target.style.backgroundColor = before[index] })
     }
-  }, [ground])
+  }, [ground, hidden])
 
   return ground
 }

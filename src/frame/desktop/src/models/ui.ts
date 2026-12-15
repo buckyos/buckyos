@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { AppWindowDeclaration } from 'buckyos/open-app'
 import { supportedLocales } from '../../../../apps/shared/locale'
 export { matchSupportedLocale, supportedLocales, type SupportedLocale } from '../../../../apps/shared/locale'
 
@@ -141,6 +142,7 @@ export interface WindowManifest {
   allowClose: boolean
   allowFullscreen: boolean
   mobileStatusBarMode: MobileStatusBarMode
+  mobileBrowserOpen?: AppWindowDeclaration['mobile_browser_open']
   titleBarMode: 'system' | 'custom'
   placement: 'inplace' | 'new-container'
   contentPadding?: 'default' | 'none'

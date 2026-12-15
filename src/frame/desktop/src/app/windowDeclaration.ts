@@ -16,10 +16,11 @@ export function windowDeclarationOf(manifest: WindowManifest): AppWindowDeclarat
     allow_minimize: manifest.allowMinimize,
     allow_maximize: manifest.allowMaximize,
     mobile_header: manifest.mobileStatusBarMode,
+    ...(manifest.mobileBrowserOpen ? { mobile_browser_open: manifest.mobileBrowserOpen } : {}),
   }
 }
 
-type DeclaredManifest = Pick<WindowManifest, 'defaultMode' | 'instance' | 'resizable' | 'allowMinimize' | 'allowMaximize' | 'mobileStatusBarMode' | 'desktopWindow'>
+type DeclaredManifest = Pick<WindowManifest, 'defaultMode' | 'instance' | 'resizable' | 'allowMinimize' | 'allowMaximize' | 'mobileStatusBarMode' | 'mobileBrowserOpen' | 'desktopWindow'>
 
 export function windowManifestOf(declaration: AppWindowDeclaration): DeclaredManifest {
   const { width, height, min_width: minWidth, min_height: minHeight } = declaration
@@ -30,6 +31,7 @@ export function windowManifestOf(declaration: AppWindowDeclaration): DeclaredMan
     allowMinimize: declaration.allow_minimize,
     allowMaximize: declaration.allow_maximize,
     mobileStatusBarMode: declaration.mobile_header,
+    ...(declaration.mobile_browser_open ? { mobileBrowserOpen: declaration.mobile_browser_open } : {}),
     ...(width || height || minWidth || minHeight ? { desktopWindow: { ...(width ? { width } : {}), ...(height ? { height } : {}), ...(minWidth ? { minWidth } : {}), ...(minHeight ? { minHeight } : {}) } } : {}),
   }
 }

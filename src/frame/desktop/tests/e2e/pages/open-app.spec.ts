@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { routeAppHost, routeAppSdk } from '../fixtures/desktop'
+import { openFromAllApps, routeAppHost, routeAppSdk } from '../fixtures/desktop'
 
 // The notes App as the desktop frames it: it shows its address and opens other apps when told to.
 const FIXTURE = `<!doctype html><title>Notes</title><output id="href"></output><output id="hash"></output><pre id="init"></pre><pre id="reply"></pre><input id="draft"><script type="module">
@@ -9,8 +9,10 @@ const FIXTURE = `<!doctype html><title>Notes</title><output id="href"></output><
   const client = new AppFrameClient({
     shellOrigin: 'http://127.0.0.1:4173',
     onInit: init => { document.querySelector('#init').textContent = JSON.stringify(init) },
+    onBack: () => { client.setHeader({ back: false }); return true },
     onBeforeClose: () => document.querySelector('#draft').value ? 'deny' : 'allow',
   });
+  window.showBack = () => client.setHeader({ back: true });
   window.openApp = request => { void client.openApp(request).then(reply => { document.querySelector('#reply').textContent = JSON.stringify(reply) }) };
 </script>`
 
@@ -24,6 +26,73 @@ async function openNotes(page: Page, query = '', window?: object) {
   await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(window ? JSON.stringify({ window }) : '1')}&open-app=notes-fixture${query}`)
   await expect(frame(page).locator('#init')).toContainText('"windowId"')
 }
+
+test('phone: a desktop Web App keeps its page across the taskbar, minimize and relaunch', async ({ page, context }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  const callbacks = await routeAppHost(page, /http:\/\/notes-fixture\.localhost:4173\//, FIXTURE)
+  await routeAppSdk(page)
+  const declaration = { instance: 'single', mobile_browser_open: 'desktop', mobile_header: 'standard' }
+  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window: declaration }))}`)
+  await openFromAllApps(page, 'notes-fixture')
+  const app = frame(page)
+  await expect(app.locator('#init')).toContainText('"formFactor":"mobile"')
+  await expect(page.getByTestId('mobile-app-header')).toHaveAttribute('data-kind', 'standard')
+  const box = await page.getByTestId('web-app-frame').boundingBox()
+  expect(box!.y).toBeGreaterThan(0)
+  expect(box!.y + box!.height).toBeLessThanOrEqual(812)
+  await app.locator('#draft').fill('move 17')
+  await app.locator('#draft').evaluate(() => (window as unknown as { showBack: () => void }).showBack())
+  await page.getByTestId('mobile-header-back').click()
+  await expect(page.getByTestId('mobile-header-avatar')).toBeVisible()
+  await page.getByTestId('mobile-header-minimize').click()
+  await expect(page.getByTestId('web-app-frame')).toBeHidden()
+  await openFromAllApps(page, 'notes-fixture')
+  await expect(app.locator('#draft')).toHaveValue('move 17')
+  await page.getByTestId('mobile-header-avatar').click()
+  await openFromAllApps(page, 'messagehub')
+  await expect(page.getByTestId('web-app-frame')).toBeHidden()
+  await expect(page.locator('[data-window-id]:visible')).toHaveAttribute('data-window-id', /\|messagehub\|/)
+  await expect(page.getByTestId('message-composer').or(page.getByTestId('entity-list-scroller')).first()).toBeVisible()
+  if (await page.getByTestId('mobile-header-back').isVisible()) await page.getByTestId('mobile-header-back').click()
+  await page.getByTestId('mobile-header-avatar').click()
+  const task = page.getByTestId('mobile-taskbar').getByTestId('taskbar-app-notes-fixture')
+  await task.click()
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(1)
+  await expect(page.getByTestId('web-app-frame')).toBeVisible()
+  await expect(app.locator('#draft')).toHaveValue('move 17')
+  expect(callbacks).toHaveLength(1)
+  expect(context.pages()).toHaveLength(1)
+  await app.locator('#draft').fill('')
+  await openFrom(page, { app: 'notes-fixture', path: '/play/42' })
+  await expect(app.locator('#href')).toHaveText('/play/42')
+  await page.getByTestId('mobile-header-avatar').click()
+  await task.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Close window' }).click()
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
+})
+
+test('phone: the shell can open a non-embeddable site in a tab at the requested path', async ({ page, context }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  const site = /^http:\/\/notes-fixture\.localhost:4173\//
+  await context.route(site, (route) => route.fulfill({
+    contentType: 'text/html', headers: { 'Content-Security-Policy': "frame-ancestors 'none'" }, body: '<main>Standalone</main>',
+  }))
+  const window = { mobile_browser_open: 'desktop' }
+  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window }))}&open-app=notes-fixture&path=%2Fplay%2F42`)
+  await expect(page.getByTestId('web-app-frame')).toBeVisible()
+  await expect(frame(page).locator('main')).toHaveCount(0)
+  await page.getByTestId('mobile-header-more').click()
+  const opened = context.waitForEvent('page')
+  await page.getByRole('menuitem', { name: 'Open in new tab' }).click()
+  const tab = await opened
+  await expect(tab).toHaveURL('http://notes-fixture.localhost:4173/play/42')
+  await expect(tab.locator('main')).toHaveText('Standalone')
+})
+
+test('a tab preference only changes how a phone browser opens the app', async ({ page }) => {
+  await openNotes(page, '', { mobile_browser_open: 'tab' })
+  await expect(frame(page).locator('#init')).toContainText('"formFactor":"desktop"')
+})
 
 test('the frame tells an App how it is shown and lets it open a page of another app', async ({ page }) => {
   const hash = '#/notes/42?tab=a%2Fb&bfp=app-value'

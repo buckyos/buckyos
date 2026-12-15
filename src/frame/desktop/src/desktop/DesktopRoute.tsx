@@ -34,7 +34,7 @@ import GridLayoutBase, { getCompactor } from 'react-grid-layout'
 import { calcGridColWidth, type PositionParams } from 'react-grid-layout/core'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { standaloneFrame } from '../app/standalone/frame'
-import { hasOwnSite, openSiteTab, openStandaloneWindow } from '../app/standalone/host'
+import { mobileSiteTarget, openSiteTab, openStandaloneWindow } from '../app/standalone/host'
 import type { Swiper as SwiperInstance } from 'swiper'
 import { Pagination } from 'swiper/modules'
 import { Swiper, SwiperSlide } from 'swiper/react'
@@ -453,11 +453,9 @@ export function DesktopRoute() {
     store.setWindowOpener(openStandaloneWindow)
     return () => { store.setWindowOpener(null); stopScroll(); disconnect() }
   }, [inMobileClient, store])
-  // A phone browser keeps the system apps in its sheets, switched from the taskbar; an installed App opens its own site
-  // in a tab of its own.
   useEffect(() => {
     if (!isMobile || inMobileClient) return
-    store.setWindowOpener(openSiteTab, hasOwnSite)
+    store.setWindowOpener(openSiteTab, (app) => mobileSiteTarget(app) === 'tab')
     return () => store.setWindowOpener(null)
   }, [isMobile, inMobileClient, store])
   useEffect(() => {
@@ -792,9 +790,11 @@ export function DesktopRoute() {
 
   // Memoised inside the store on (apps, windows) identity.
   const windowLayerModel = store.getWindowLayerModel()
-  const topMobileWindow = windowLayerModel.topWindow
-  const activeMobileApp =
-    formFactor === 'mobile' && topMobileWindow ? topMobileWindow.app : undefined
+  const topMobileWindow = isMobile ? windowLayerModel.topWindow : undefined
+  const mobileSheets = isMobile ? windowLayerModel.windows.filter(({ id, app }) =>
+    id === topMobileWindow?.id || (!inMobileClient && mobileSiteTarget(app) === 'desktop'),
+  ) : []
+  const activeMobileApp = topMobileWindow?.app
   // On desktop the launcher grid starts below the floating avatar; the phone's pages start below its title row.
   const workspaceTopPadding =
     formFactor === 'mobile' ? mobileHomeTop + mobileLauncherGap : safeArea.top + desktopAvatarRowHeight
@@ -807,14 +807,6 @@ export function DesktopRoute() {
     360,
   )
   const shouldLockDesktopViewport = formFactor === 'desktop'
-  const topMobileWindowId = topMobileWindow?.id
-  const handleMinimizeTopMobileWindow = useMemo(
-    () =>
-      isMobile && topMobileWindowId
-        ? () => minimizeWindow(topMobileWindowId)
-        : undefined,
-    [isMobile, topMobileWindowId, minimizeWindow],
-  )
   // The browser's bar takes the colour of the top of the page: the title row's ground for a standard App.
   useThemeColor(
     isMobile && !clientTab
@@ -891,12 +883,15 @@ export function DesktopRoute() {
                     taskbarApps={taskbarApps}
                     user={currentUser}
                   />
-                  {activeMobileApp && topMobileWindow && handleMinimizeTopMobileWindow ? (
+                  {activeMobileApp && topMobileWindow ? (
                     <MobileWindowHeader
                       app={activeMobileApp}
                       connectionState={connectionState}
                       mainWindow={!topMobileWindow.windowPath}
-                      onMinimize={handleMinimizeTopMobileWindow}
+                      onMinimize={() => minimizeWindow(topMobileWindow.id)}
+                      onOpenTab={!inMobileClient && mobileSiteTarget(activeMobileApp) === 'desktop'
+                        ? () => openSiteTab(activeMobileApp, { path: topMobileWindow.path, launch: topMobileWindow.launch })
+                        : undefined}
                       onOpenSidebar={toggleSidebar}
                       safeTop={mobileSafeTop}
                       user={currentUser}
@@ -1014,12 +1009,14 @@ export function DesktopRoute() {
                 />
               )}
 
-              {isMobile && topMobileWindow && (
+              {mobileSheets.map((sheet) => (
                 <MobileWindowSheet
+                  key={sheet.id}
+                  hidden={sheet.id !== topMobileWindow?.id}
                   activityLog={activityLog}
-                  app={topMobileWindow.app}
-                  windowId={topMobileWindow.id}
-                  launch={topMobileWindow.launch}
+                  app={sheet.app}
+                  windowId={sheet.id}
+                  launch={sheet.launch}
                   deadZone={resolvedDeadZone}
                   safeAreaBottom={safeArea.bottom}
                   safeTop={mobileSafeTop}
@@ -1030,7 +1027,7 @@ export function DesktopRoute() {
                   themeMode={themeMode}
                   windowAppearance={windowAppearance}
                 />
-              )}
+              ))}
             </MobileNavProvider>
           ) : null}
 

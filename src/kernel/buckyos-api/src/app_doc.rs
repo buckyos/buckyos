@@ -614,6 +614,13 @@ pub enum AppMobileHeader {
     Standard,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppMobileBrowserOpen {
+    Desktop,
+    Tab,
+}
+
 pub const APP_WINDOW_MAX_SIZE: u32 = 16384;
 
 /// How the Shell and the client show the App (`window`). An absent field is the
@@ -644,9 +651,10 @@ pub struct AppWindowDeclaration {
     /// Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_maximize: Option<bool>,
-    /// Default `standard`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobile_header: Option<AppMobileHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile_browser_open: Option<AppMobileBrowserOpen>,
 }
 
 impl AppWindowDeclaration {

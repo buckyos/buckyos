@@ -139,14 +139,21 @@ fn app_doc_window_declaration_round_trips_and_is_checked() {
         "width": 960, "height": 640, "min_width": 420, "min_height": 280,
         "resizable": false, "allow_minimize": true, "allow_maximize": false,
         "mobile_header": "standard",
+        "mobile_browser_open": "desktop",
     });
     let mut body = plain_json.clone();
     body["window"] = declared.clone();
     let doc: AppDoc = serde_json::from_value(body.clone()).unwrap();
     doc.validate().unwrap();
     assert_eq!(doc.window.as_ref().unwrap().instance, Some(AppWindowInstance::Multi));
+    assert_eq!(doc.window.as_ref().unwrap().mobile_browser_open, Some(AppMobileBrowserOpen::Desktop));
     assert_eq!(serde_json::to_value(&doc).unwrap(), body);
     assert_ne!(doc.gen_obj_id().0, plain.gen_obj_id().0);
+    body["window"]["mobile_browser_open"] = json!("tab");
+    let tab: AppDoc = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(tab.window.as_ref().unwrap().mobile_browser_open, Some(AppMobileBrowserOpen::Tab));
+    assert_eq!(serde_json::to_value(&tab).unwrap(), body);
+    assert_ne!(tab.gen_obj_id().0, doc.gen_obj_id().0);
 
     // what is absent stays absent: the ObjectId is the one of the published body
     let mut partial = plain_json.clone();
@@ -159,6 +166,7 @@ fn app_doc_window_declaration_round_trips_and_is_checked() {
         json!({ "default_mode": "fullscreen" }),
         json!({ "mobile_header": "none" }),
         json!({ "mobile_header": "compact" }),
+        json!({ "mobile_browser_open": "windowed" }),
         json!({ "width": "960" }),
         json!({ "opacity": 1 }),
     ] {

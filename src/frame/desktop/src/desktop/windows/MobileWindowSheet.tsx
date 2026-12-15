@@ -31,6 +31,7 @@ export function MobileWindowSheet(props: {
   activityLog: string[]
   app?: DesktopAppItem
   windowId?: string
+  hidden?: boolean
   launch?: WindowLaunch
   deadZone: LayoutState['deadZone']
   layoutState: LayoutState
@@ -64,6 +65,7 @@ function Sheet({
   themeMode,
   windowAppearance,
   windowId,
+  hidden,
   launch,
 }: Parameters<typeof MobileWindowSheet>[0] & { app: DesktopAppItem }) {
   const chrome = useWindowChrome(windowId)
@@ -77,7 +79,7 @@ function Sheet({
   const bottom = safeAreaBottom + deadZone.bottom
   const hasFullBleedContent = app.manifest.contentPadding === 'none'
   // The strip kept clear of the home indicator (and the dead zone) takes the colour of the App's bottom edge.
-  const ground = useBottomGround(windowRef, bottom)
+  const ground = useBottomGround(windowRef, bottom, hidden)
 
   // The title row's fade and an immersive second row follow the App's main scroller (or any it scrolls).
   const scroller = chrome.scroller
@@ -96,7 +98,7 @@ function Sheet({
   const insets = { '--buckyos-inset-top': `${insetTop}px`, '--buckyos-inset-bottom': '0px' } as CSSProperties
 
   return (
-    <div ref={windowRef} data-window-id={windowId} data-header-kind={kind} className="fixed inset-0 z-40 overflow-hidden bg-[color:color-mix(in_srgb,var(--cp-bg)_94%,var(--cp-surface))]">
+    <div ref={windowRef} hidden={hidden} inert={hidden} data-window-id={windowId} data-header-kind={kind} className="fixed inset-0 z-40 overflow-hidden bg-[color:color-mix(in_srgb,var(--cp-bg)_94%,var(--cp-surface))]">
       {ground && bottom ? (
         <div aria-hidden="true" data-testid="mobile-window-bottom-ground" className="pointer-events-none absolute inset-x-0 bottom-0" style={{ height: bottom, background: ground }} />
       ) : null}
@@ -143,7 +145,7 @@ function Sheet({
           </div>
         </div>
       </WindowDialogProvider>
-      <ShellTransferLayer />
+      {!hidden && <ShellTransferLayer />}
     </div>
   )
 }

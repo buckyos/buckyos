@@ -1158,11 +1158,20 @@ test('phone: My Agent opens the setup wizard below the title row', async ({ page
   expect((await rect(steps)).top).toBeGreaterThanOrEqual(headerMetrics.controlRow)
 })
 
-// An installed App on a phone browser has a tab of its own; the desktop's own apps stay over the home, switched from
-// the taskbar.
 const NOTES_SITE = /^http:\/\/notes-fixture\.localhost:4173\//
 const NOTES_PAGE = '<main data-testid="notes-site">Notes</main>'
 const withNotesApp = `/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window: {} }))}`
+
+test('phone: an explicit tab preference opens a site from All apps even with a standard header', async ({ page, context }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await context.route(NOTES_SITE, (route) => route.fulfill({ contentType: 'text/html', body: NOTES_PAGE }))
+  const window = { mobile_browser_open: 'tab', mobile_header: 'standard' }
+  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window }))}`)
+  const opened = context.waitForEvent('page')
+  await openFromAllApps(page, 'notes-fixture')
+  await expect((await opened).getByTestId('notes-site')).toBeVisible()
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
+})
 
 test('phone: an installed App opens its own site in a new tab when a tap asks for it', async ({ page, context }) => {
   await page.setViewportSize({ width: 375, height: 812 })

@@ -4,6 +4,7 @@ import {
   createBackendAppDefinitionMapper,
 } from '../../src/app/backend-apps.ts'
 import type { AppDefinition } from '../../src/models/ui.ts'
+import { windowDeclarationOf } from '../../src/app/windowDeclaration.ts'
 import { appDisplayText } from '../../src/presentation/appText.ts'
 
 function assertEquals<T>(actual: T, expected: T, message: string) {
@@ -223,4 +224,9 @@ Deno.test('an App window follows its AppDoc declaration, and what it does not de
   )
   const undeclared = toDefinition(summary({ web_hosts: ['notes'], window: null })).manifest
   assertEquals([undeclared.instance, undeclared.resizable, undeclared.allowMaximize], [undefined, undefined, true], 'undeclared window')
+  assertEquals('mobile_browser_open' in windowDeclarationOf(undeclared), false, 'no implicit browser choice')
+  for (const choice of ['desktop', 'tab']) {
+    const { manifest } = toDefinition(summary({ web_hosts: ['notes'], window: { mobile_browser_open: choice } }))
+    assertEquals(windowDeclarationOf(manifest).mobile_browser_open, choice, 'mobile browser choice')
+  }
 })

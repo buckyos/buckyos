@@ -58,6 +58,7 @@ export function MobileWindowHeader({
   connectionState,
   mainWindow,
   onMinimize,
+  onOpenTab,
   onOpenSidebar,
   safeTop,
   user,
@@ -68,6 +69,7 @@ export function MobileWindowHeader({
   /** Not one of the extra windows of a `multi` App: its root page shows the avatar. */
   mainWindow: boolean
   onMinimize: () => void
+  onOpenTab?: () => void
   onOpenSidebar: () => void
   safeTop: number
   user: CurrentUser | null
@@ -79,8 +81,11 @@ export function MobileWindowHeader({
   const chrome = useWindowChrome(windowId)
   const transfer = useFrontWindowTransferCommands()
   const systemItems = useMemo<HeaderSystemItem[]>(
-    () => transfer.map((command) => ({ id: `transfer.${command.key}`, label: t(command.labelKey), run: command.run })),
-    [transfer, t],
+    () => [
+      ...(onOpenTab ? [{ id: 'open-tab', label: t('filebrowser.menu.openNewTab'), run: onOpenTab }] : []),
+      ...transfer.map((command) => ({ id: `transfer.${command.key}`, label: t(command.labelKey), run: command.run })),
+    ],
+    [transfer, t, onOpenTab],
   )
   const model = headerModel({ ...chrome.header, menu: chrome.menu }, {
     kind: headerKind(app.manifest.mobileStatusBarMode),

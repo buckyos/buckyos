@@ -11,7 +11,7 @@ function declaredWindow() {
 }
 export const contentFixtureApps = (base: AppDefinition): AppDefinition[] => ['notes', 'reader'].map(name => ({
   ...base, id: `${name}-fixture`, appInstanceId: `${name}.fixture.bns.did@owner`,
-  labelKey: name, summaryKey: '', text: { title: `${name === 'notes' ? 'Notebook' : 'Reader'} Fixture` }, tier: 'external', webHosts: [`${name}-fixture`],
+  labelKey: name, summaryKey: '', text: { title: `${name === 'notes' ? 'Notebook' : 'Reader'} Fixture` }, tier: 'sdk', webHosts: [`${name}-fixture`],
   ...(name === 'notes' ? { manifest: { ...base.manifest, ...declaredWindow() } } : {}),
 }))
 const registry: ContentRegistry = { schema_version: 1, handlers: Object.fromEntries(['notes', 'reader'].map(name => {

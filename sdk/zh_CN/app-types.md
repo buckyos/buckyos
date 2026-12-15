@@ -47,6 +47,20 @@ npx buckyos pikg info dapp_dist/<名字>-<版本>.pikg   # 离线校验包
 
 `pikg init` 写两个文件：`dapp_meta/app.json`（应用元数据，会成为 AppDoc）和 `dapp_meta/pikg.json`（子包从哪里来）；AiWorkspace 扩展、Skills 等类型的源码目录还不存在时，它另外写一个骨架。`dapp_meta/` 要提交到版本库；`dapp_dist/` 每次构建重新生成。应用的标识由 `--owner` 和名字推出：名字 `notes`、所有者 `did:bns:alice`，得到 App DID `did:bns:notes.alice`，AppId 是 `notes.alice.bns.did`。需要证明发布者身份时用 `pikg sign` 签名。以上步骤都不需要运行中的 Zone。
 
+### 在手机浏览器中打开 Web 应用
+
+有独立站点的应用可以在 `dapp_meta/app.json` 中声明手机浏览器的打开方式。例如，下面的应用在 Desktop 内打开，用户从任务栏切回时可以继续使用原来的页面。
+
+```json
+{
+  "window": { "mobile_browser_open": "desktop", "instance": "single" }
+}
+```
+
+应用站点需要允许 Desktop 嵌入。用户可以从标题栏的“更多”菜单选择“在新标签页中打开”。将 `mobile_browser_open` 设为 `"tab"` 或省略它时，点击应用会直接打开新标签页，无用户手势的链接在当前页跳转。`mobile_header` 只控制标题栏样式。电脑桌面和原生手机客户端沿用各自的打开方式。
+
+### 安装应用
+
 安装命令按类型不同：
 
 | 类型 | 命令行安装 |
@@ -207,6 +221,7 @@ npx buckyos skill install dapp_dist/<名字>-<版本>.pikg --agent <AgentId>
 - buckyos-websdk `cli/modules/aiws.ts`、`src/aiws_ext.ts`：`buckyos aiws` 的扩展控件命令和打包检查
 - buckyos-websdk `cli/modules/skill.ts`：`buckyos skill` 命令
 - `src/kernel/buckyos-api/src/app_doc.rs`：AppDoc、`service_config_tips`、`service_endpoints`
+- `src/frame/desktop/src/desktop/DesktopRoute.tsx`、`src/frame/desktop/src/app/standalone/host.ts` 和 buckyos-websdk `src/open_app.ts` 负责窗口声明和手机浏览器启动
 - `src/kernel/buckyos-api/src/pikg_trust.rs`：版本规则、安全等级、内容类别、风险等级
 - `src/kernel/buckyos-api/src/product.rs`、`src/product/`：产品版本和准入规则（Lite 版）
 - `src/kernel/scheduler/src/app.rs`：脚本应用在容器里还是原生运行（`app_run_mode`）
