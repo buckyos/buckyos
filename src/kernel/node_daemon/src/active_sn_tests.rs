@@ -4,7 +4,7 @@
 use super::*;
 use crate::domain::check::ItemStatus;
 use crate::domain::testing::*;
-use cyfs_dns_provider::{DnsAnswer, DnsLookup, DnsLookupResult, RecordType};
+use cyfs_dns_provider::{DnsAnswer, DnsLookup, DnsLookupResult, RecordType, SystemDnsLookup};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
