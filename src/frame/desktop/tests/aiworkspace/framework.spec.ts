@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Page } from '@playwright/test'
-import { core, expect, mainMenu, openCanvas, openStatus, test, wishStep, type Api } from './fixtures'
+import { core, expect, mainMenu, openCanvas, openStatus, test, wishStep, zoomIn, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -301,6 +301,38 @@ test('§15-6 宏: two macros on the canvas drop down — wishes holding a progra
   await page.keyboard.press('Escape')
 })
 
+test('the status dot tracks pending preferences while the connection stays live', async ({ page, api }) => {
+  const ws = await showWorkspace(api, `status sync ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const status = page.getByTestId('aiws-status')
+  const dot = status.locator('.aiws-dot')
+  await expect(status).toHaveText('')
+  const initial = await dot.evaluate(el => getComputedStyle(el).backgroundColor)
+  const ink = await status.evaluate(el => getComputedStyle(el).color)
+  let blockWrites = true
+  await page.route('**/kapi/aiworkspace', route => {
+    if (blockWrites && route.request().postDataJSON()?.method === 'ws.set_user_state') return route.abort('connectionreset')
+    return route.continue()
+  })
+  await zoomIn(page)
+  await expect(status).toHaveText('待同步')
+  await expect(status.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  await expect(status).toHaveAttribute('data-tone', 'warning')
+  await expect(dot).not.toHaveCSS('background-color', initial)
+  const label = status.getByTestId('aiws-userstate-sync')
+  await expect(label).toHaveCSS('color', ink)
+  await expect(label).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await status.click()
+  const detail = page.getByTestId('aiws-status-connection').getByText(/视口、面板偏好/)
+  await expect(detail).toBeVisible()
+  blockWrites = false
+  await zoomIn(page)
+  await expect(status).toHaveText('')
+  await expect(dot).toHaveCSS('background-color', initial)
+  await expect(detail).toHaveCount(0)
+  await status.click()
+})
+
 test('§15-8 the status bar: the online count and the commit state collapsed; in place it opens what needs attention, the connection and the work log, by itself on a new problem; alerts stay; a canvas configuration hides zones, never the alerts nor the status bar (Q28)', async ({ page, api }) => {
   const ws = await showWorkspace(api, `f08 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
@@ -366,7 +398,8 @@ test('§15-8 the status bar: the online count and the commit state collapsed; in
   ])).status).toBe('accepted')
   await page.keyboard.press('Enter')
   await expect(panel).toBeVisible()
-  await expect(status.getByText('需要处理 1')).toBeVisible()
+  await expect(status).toHaveText('待处理')
+  await expect(status).toHaveAttribute('data-tone', 'danger')
   await expect(page.getByTestId('aiws-status-attention').getByTestId('aiws-edit-entry')).toHaveAttribute('data-state', 'needs_attention')
   await page.keyboard.press('Escape')
   // the canvas layer of the toolbar configuration (§4.6): it hides the collaboration zone and an object of the tool

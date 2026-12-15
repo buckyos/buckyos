@@ -1,5 +1,4 @@
-/* The wish runs under way in this window, in the status bar (许愿格交互升级 §3.8; state/runLog.ts). Collapsed, one run
- * is one line — the wish, the stage, what it is doing, the time it has taken — and more are counted. The status panel's
+/* The wish runs under way in this window, in the status bar (许愿格交互升级 §3.8; state/runLog.ts). The status panel's
  * "运行中", above the work log, has a block for each, as the work log has its uploads: the stage, what it is doing, the
  * time, the tool calls and trial runs, the model, the latest lines, and a cancel on the right. A click on a block goes to
  * the wish: its Block on the current canvas, else the Block the run started from, else any, else its editor in the
@@ -44,30 +43,6 @@ function locateWish(store: WorkspaceStore, run: WishRunView, openEntity: (entity
   const block = (surface ? blocks.find((b) => store.outline.ancestors(b.entity_id).includes(surface)) : undefined)
     ?? blocks.find((b) => b.entity_id === started) ?? blocks[0]
   openEntity(block ? block.entity_id : run.wish_id)
-}
-
-/** The collapsed status bar's part: one run as a line, more counted. */
-export function RunningStatus() {
-  const runs = useRunLog()
-  const { t } = useAiwsText()
-  if (runs.length === 0) return null
-  if (runs.length === 1) return <RunLine entry={runs[0]} />
-  return <span className="aiws-status-progress" data-testid="aiws-status-running" data-count={runs.length}>{t('aiworkspace.worklog.status.running', { count: runs.length })}</span>
-}
-
-function RunLine({ entry }: { entry: RunLogRun }) {
-  const store = useStore()
-  const { t } = useAiwsText()
-  useOutlineVersion()
-  const now = useNow()
-  const { run } = entry
-  const text = [wishName(store, run.wish_id, t('aiworkspace.runlog.untitled')), runStageText(run.stage), runDoingText(run), elapsedText(now - Date.parse(run.created_at))]
-    .filter(Boolean).join(' · ')
-  return (
-    <span className="aiws-status-progress aiws-status-run" data-testid="aiws-status-run" data-run-id={run.run_id} data-wish={run.wish_id} data-stage={run.stage} data-phase={entry.phase} title={text}>
-      {text}
-    </span>
-  )
 }
 
 /** "运行中" of the status panel; absent while nothing runs. */

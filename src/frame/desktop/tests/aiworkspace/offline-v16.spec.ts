@@ -27,7 +27,7 @@ test('V16 a second tab is not a second writer: online direct, read-only without 
   // the lock is taken: this window does not open the replica at all
   await expect(second.getByTestId('aiws-mode')).toHaveAttribute('data-mode', 'direct')
   await expect(second.getByTestId('aiws-mode')).toHaveAttribute('data-reason', 'not_holder')
-  await expect(second.getByTestId('aiws-mode')).toContainText('此窗口未启用离线')
+  await expect(second.getByTestId('aiws-mode')).toHaveText('仅在线')
   const locks = await second.evaluate(async (name) => (await navigator.locks.query()).held?.filter((lock) => lock.name === name).length, `aiworkspace-replica:${ws.workspace_id}`)
   expect(locks).toBe(1)
   // online it edits directly through the backend; the holder sees the change through the change stream
@@ -45,10 +45,17 @@ test('V16 a second tab is not a second writer: online direct, read-only without 
   await expect(second.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
   await expect(second.getByTestId('aiws-table-cell-all-tasks').getByTestId('aiws-cell-task-41-owner')).toContainText('第二窗口直连')
 
+  let lastQuery = Date.now()
+  second.on('request', request => {
+    if (request.url().endsWith('/kapi/aiworkspace') && request.postDataJSON()?.method === 'doc.query') lastQuery = Date.now()
+  })
+  await expect.poll(() => Date.now() - lastQuery, { intervals: [100] }).toBeGreaterThan(500)
   // ---- the backend becomes unreachable
   await net.down()
   await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'offline', { timeout: 40_000 })
   await expect(second.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'offline', { timeout: 40_000 })
+  await expect(page.getByTestId('aiws-status')).toHaveText('离线')
+  await expect(second.getByTestId('aiws-status')).toHaveText('只读')
   // the non-holder is read-only and says why
   await expect(second.getByTestId('aiws-direct-readonly')).toContainText('只读')
   const blocked = second.getByTestId('aiws-table-cell-all-tasks').getByTestId('aiws-cell-task-40-owner')
@@ -58,6 +65,7 @@ test('V16 a second tab is not a second writer: online direct, read-only without 
   const held = await editCell(page, 'task-40', '负责人', 'owner', '持有者离线修改')
   await expect(held).toHaveAttribute('data-state', 'saved_locally')
   expect((await saveSummary(page)).pending).toBe(1)
+  await expect(page.getByTestId('aiws-status')).toHaveText('离线')
 
   // ---- the holder closes: the lock is released and the other window may take over on the user's action (still offline)
   await page.close()

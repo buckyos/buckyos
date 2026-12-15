@@ -454,10 +454,10 @@ test('§5 15: a stage under way is a line of the status bar; the status panel sh
   await openCanvas(page, ALICE, ws.workspace_id)
   const card = wishCard(page, WISH)
   await card.getByTestId('aiws-wish-next').click()
-  // the collapsed status bar: one line for the one run
   const line = page.getByTestId('aiws-status-run')
   await expect(line).toHaveAttribute('data-wish', WISH, { timeout: 20_000 })
   await expect(line).toHaveAttribute('data-stage', 'analyze')
+  await expect(page.getByTestId('aiws-status')).toHaveText('运行中')
   await expect(card).toHaveAttribute('data-running', 'analyze')
   await expect(card.getByTestId('aiws-wish-status')).toHaveAttribute('data-kind', 'running')
   await expect(card.getByTestId('aiws-wish-next')).toHaveAttribute('data-action', 'cancel')

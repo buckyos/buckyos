@@ -16,12 +16,13 @@ import { EDIT_STATE_LABEL } from '../../state/edits'
 import { unwrap } from '../../api/client'
 import { describeError } from '../../api/session'
 import { useAppCache, useEdits, useSessionStatus, useShowLock, useStore } from '../../state/hooks'
+import { useRunLog } from '../../state/runLog'
 import { useAiwsText } from '../../useAiwsText'
 import '../framework/framework.css'
 import { OnlineCount } from '../framework/members'
 import { useStatusExpanded } from '../framework/personal'
 import { useActiveUploads } from '../framework/activity'
-import { RunningSection, RunningStatus } from '../framework/RunningRuns'
+import { RunningSection } from '../framework/RunningRuns'
 import { WorkLogSection } from '../framework/WorkLog'
 import { JarvisButton } from '../jarvis/JarvisPanel'
 import { EditsPanel } from './panels'
@@ -39,14 +40,20 @@ function useConnection() {
   const { t } = useAiwsText()
   const status = useSessionStatus()
   const sessionMode = store.session.mode()
-  const readOnlyDirect = sessionMode.kind === 'direct' && sessionMode.reason !== 'not_prepared' && status.kind === 'offline'
+  const modeWarning = sessionMode.kind === 'direct' && sessionMode.reason !== 'not_prepared' ? sessionMode.reason : null
+  const readOnlyDirect = modeWarning !== null && status.kind === 'offline'
   const cause = status.kind === 'offline' && status.zoneUnreachable ? t('aiworkspace.shell.conn.zoneUnreachable') : t('aiworkspace.shell.conn.serverUnreachable')
   const text = status.kind === 'live' ? t('aiworkspace.shell.conn.live')
     : status.kind === 'connecting' ? t('aiworkspace.shell.conn.connecting')
       : status.kind === 'stopped' ? t('aiworkspace.shell.conn.stopped')
         : sessionMode.kind === 'replica' ? t('aiworkspace.shell.conn.offlineReplica', { cause })
           : readOnlyDirect ? t('aiworkspace.shell.conn.offlineReadOnly', { cause }) : t('aiworkspace.shell.conn.offlineRetrying', { cause })
-  return { status, sessionMode, readOnlyDirect, text }
+  return { status, sessionMode, modeWarning, readOnlyDirect, text }
+}
+
+function useUserSync() {
+  const { userState } = useStore()
+  return useSyncExternalStore(userState.subscribe, () => userState.syncState)
 }
 
 function StatusSummary({ ref, open, onToggle }: { ref: Ref<HTMLButtonElement>; open: boolean; onToggle: () => void }) {
@@ -54,32 +61,52 @@ function StatusSummary({ ref, open, onToggle }: { ref: Ref<HTMLButtonElement>; o
   const shell = useShell()
   const { t } = useAiwsText()
   const counts = useSaveCounts()
-  const { status, sessionMode, text } = useConnection()
-  const replica = store.session.offline
-  const pendingCount = replica?.pending().length ?? 0
-  useSyncExternalStore(store.userState.subscribe, store.userState.snapshot)
-  const userSync = store.userState.syncState
-  const modeWarning = sessionMode.kind === 'direct' && sessionMode.reason !== 'not_prepared'
+  const { status, sessionMode, modeWarning, readOnlyDirect, text } = useConnection()
+  const pendingCount = store.session.offline?.pending().length ?? 0
+  const userSync = useUserSync()
   const uploads = useActiveUploads()
+  const runs = useRunLog()
+  const single = runs.length === 1 ? runs[0] : undefined
+
+  function summary(): {
+    tone: 'success' | 'warning' | 'danger' | 'accent'
+    label: string
+    detail?: string
+    source?: 'save' | 'sync' | 'mode' | 'busy' | 'uploads' | 'runs'
+  } {
+    if (status.kind === 'stopped') return { tone: 'danger', label: t('aiworkspace.shell.status.stopped'), detail: text }
+    if (counts.needs_attention) return { tone: 'danger', label: t('aiworkspace.shell.status.attention'), detail: EDIT_STATE_LABEL.needs_attention, source: 'save' }
+    if (status.kind === 'offline') return { tone: 'danger', label: t(readOnlyDirect ? 'aiworkspace.home.role.read' : 'aiworkspace.shell.status.offline'), detail: text }
+    if (counts.unsaved) return { tone: 'warning', label: EDIT_STATE_LABEL.unsaved, source: 'save' }
+    if (status.kind === 'connecting') return { tone: 'warning', label: text }
+    if (counts.saved_locally) return { tone: 'warning', label: t('aiworkspace.shell.status.userSync'), detail: EDIT_STATE_LABEL.saved_locally, source: 'save' }
+    if (userSync === 'offline') return { tone: 'warning', label: t('aiworkspace.shell.status.userSync'), detail: t('aiworkspace.shell.status.userSyncTitle'), source: 'sync' }
+    if (shell.offlineBusy) return { tone: 'accent', label: t('aiworkspace.runlog.doing.working'), detail: shell.offlineBusy, source: 'busy' }
+    if (modeWarning) {
+      const reason = t(modeWarning === 'not_holder' ? 'aiworkspace.shell.status.notHolder' : 'aiworkspace.shell.status.offlineUnavailable')
+      return { tone: 'warning', label: t('aiworkspace.shell.status.onlineOnly'), detail: reason, source: 'mode' }
+    }
+    if (uploads) return { tone: 'accent', label: t('aiworkspace.worklog.upload.sending'), detail: t('aiworkspace.worklog.status.uploads', { count: uploads }), source: 'uploads' }
+    if (runs.length) return { tone: 'accent', label: t('aiworkspace.runlog.title'), detail: t('aiworkspace.worklog.status.running', { count: runs.length }), source: 'runs' }
+    return { tone: 'success', label: '', detail: text }
+  }
+
+  const { tone, label, detail = label, source } = summary()
   return (
-    <button ref={ref} type="button" className={`aiws-status${counts.needs_attention > 0 ? ' is-attention' : ''}`} aria-expanded={open} aria-controls="aiws-status-panel" aria-label={t('aiworkspace.shell.status.label')}
-      title={t(open ? 'aiworkspace.framework.status.collapse' : 'aiworkspace.framework.status.expand')} data-testid="aiws-status" onClick={onToggle}>
-      <span className={`aiws-conn aiws-conn-${status.kind}`} data-testid="aiws-conn" data-status={status.kind} data-zone-unreachable={status.kind === 'offline' ? String(status.zoneUnreachable) : undefined} title={text}>
-        <span className="aiws-dot" aria-hidden="true" />{status.kind !== 'live' && <span>{text}</span>}
+    <button ref={ref} type="button" className="aiws-status" data-tone={tone} aria-expanded={open} aria-controls="aiws-status-panel" aria-label={t('aiworkspace.shell.status.label')}
+      aria-description={detail} title={t(open ? 'aiworkspace.framework.status.collapse' : 'aiworkspace.framework.status.expand')} data-testid="aiws-status" onClick={onToggle}>
+      <span className="aiws-conn" data-testid="aiws-conn" data-status={status.kind} data-zone-unreachable={status.kind === 'offline' ? String(status.zoneUnreachable) : undefined} title={detail}>
+        <span className="aiws-dot" aria-hidden="true" />{!source && label && <span>{label}</span>}
       </span>
-      <span className="aiws-chip aiws-chip-warn" hidden={!modeWarning} data-testid="aiws-mode" data-mode={sessionMode.kind}
-        data-reason={sessionMode.kind === 'direct' ? sessionMode.reason : undefined} title={modeWarning ? sessionMode.detail : undefined}>
-        {modeWarning && t(sessionMode.reason === 'not_holder' ? 'aiworkspace.shell.status.notHolder' : 'aiworkspace.shell.status.offlineUnavailable')}
-      </span>
-      <span className="aiws-save-summary" data-testid="aiws-save-summary" data-unsaved={counts.unsaved} data-local={counts.saved_locally} data-attention={counts.needs_attention} data-pending={pendingCount}>
-        {counts.needs_attention > 0 && <span className="aiws-state aiws-state-needs_attention">{EDIT_STATE_LABEL.needs_attention} {counts.needs_attention}</span>}
-        {counts.unsaved > 0 && <span className="aiws-state aiws-state-unsaved">{EDIT_STATE_LABEL.unsaved} {counts.unsaved}</span>}
-        {counts.saved_locally > 0 && <span className="aiws-state aiws-state-saved_locally">{EDIT_STATE_LABEL.saved_locally} {counts.saved_locally}</span>}
-      </span>
-      {userSync === 'offline' && <span className="aiws-muted" data-testid="aiws-userstate-sync" data-sync={userSync} title={t('aiworkspace.shell.status.userSyncTitle')}>{t('aiworkspace.shell.status.userSync')}</span>}
-      {shell.offlineBusy && <span className="aiws-muted" data-testid="aiws-offline-busy">{shell.offlineBusy}</span>}
-      {uploads > 0 && <span className="aiws-status-progress" data-testid="aiws-status-uploads" data-count={uploads}>{t('aiworkspace.worklog.status.uploads', { count: uploads })}</span>}
-      <RunningStatus />
+      <span data-testid="aiws-mode" data-mode={sessionMode.kind} data-reason={sessionMode.kind === 'direct' ? sessionMode.reason : undefined}
+        title={sessionMode.kind === 'direct' ? sessionMode.detail : undefined}>{source === 'mode' && label}</span>
+      <span data-testid="aiws-save-summary" data-unsaved={counts.unsaved} data-local={counts.saved_locally} data-attention={counts.needs_attention} data-pending={pendingCount}
+        title={detail}>{source === 'save' && label}</span>
+      {source === 'sync' && <span data-testid="aiws-userstate-sync" data-sync={userSync} title={detail}>{label}</span>}
+      {source === 'busy' && <span data-testid="aiws-offline-busy" title={detail}>{label}</span>}
+      {source === 'uploads' && <span data-testid="aiws-status-uploads" data-count={uploads} title={detail}>{label}</span>}
+      {source === 'runs' && <span data-testid={single ? 'aiws-status-run' : 'aiws-status-running'} data-count={runs.length} data-run-id={single?.run.run_id}
+        data-wish={single?.run.wish_id} data-stage={single?.run.stage} data-phase={single?.phase} title={detail}>{label}</span>}
     </button>
   )
 }
@@ -156,13 +183,15 @@ function ConnectionDetail() {
   const store = useStore()
   const shell = useShell()
   const { t, tNode } = useAiwsText()
-  const { status, sessionMode, text } = useConnection()
+  const { status, sessionMode, modeWarning, text } = useConnection()
+  const userSync = useUserSync()
   const unsavedInputs = useSyncExternalStore(store.subscribeUnsaved, store.unsavedSnapshot)
   const replica = store.session.offline
   const pendingCount = replica?.pending().length ?? 0
   const workspaceId = store.session.workspaceId
+  const showDetails = status.kind !== 'live' || modeWarning !== null || userSync === 'offline' || shell.offlineBusy !== null
   return (
-    <details data-testid="aiws-status-connection">
+    <details data-testid="aiws-status-connection" open={showDetails}>
       <summary data-testid="aiws-status-connection-toggle">{t('aiworkspace.framework.status.connection')}</summary>
       <div>
         <div>{tNode('aiworkspace.shell.detail.connection', { state: <b>{text}</b> })}</div>
@@ -186,7 +215,8 @@ function ConnectionDetail() {
             </button>
           )}
         </div>
-        {store.userState.syncState === 'offline' && <div className="aiws-muted">{t('aiworkspace.shell.detail.userSync')}</div>}
+        {shell.offlineBusy && <div className="aiws-muted">{shell.offlineBusy}</div>}
+        {userSync === 'offline' && <div className="aiws-muted">{t('aiworkspace.shell.detail.userSync')}</div>}
       </div>
     </details>
   )

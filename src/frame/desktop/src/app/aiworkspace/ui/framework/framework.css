@@ -43,7 +43,6 @@
 .aiws-status-dock > .aiws-status-row { --aiws-status-height: 28px; flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 4px; max-width: 100%; }
 .aiws-status-bubble, .aiws-root button.aiws-status-chat { pointer-events: auto; box-sizing: border-box; border-radius: 999px; color: var(--cp-muted); box-shadow: 0 1px 4px rgb(0 0 0 / 0.08); }
 .aiws-status-bubble { display: flex; align-items: center; min-width: 0; }
-.aiws-status-bubble:has(.is-attention) { border-color: var(--cp-danger); }
 .aiws-status-bubble > .aiws-anchor { flex: none; }
 .aiws-root button.aiws-status, .aiws-root button.aiws-status-online {
   display: inline-flex; align-items: center; justify-content: center; height: calc(var(--aiws-status-height) - 2px);
@@ -52,12 +51,14 @@
 .aiws-root button.aiws-status { gap: 4px; min-width: calc(var(--aiws-status-height) - 2px); overflow: hidden; justify-content: safe center; }
 .aiws-root button.aiws-status-online { padding-left: 2px; font-variant-numeric: tabular-nums; }
 .aiws-status .aiws-dot { width: 6px; height: 6px; }
-.aiws-status .aiws-conn { min-width: 6px; }
-.aiws-status .aiws-conn > span + span, .aiws-status > .aiws-muted, .aiws-status-progress { overflow: hidden; text-overflow: ellipsis; }
-.aiws-status > [hidden], .aiws-save-summary:empty { display: none; }
-.aiws-status .aiws-chip, .aiws-status .aiws-state { margin: 0; }
+.aiws-status[data-tone='success'] .aiws-dot { background: var(--cp-success); }
+.aiws-status[data-tone='warning'] .aiws-dot { background: var(--cp-warning); }
+.aiws-status[data-tone='danger'] .aiws-dot { background: var(--cp-danger); }
+.aiws-status[data-tone='accent'] .aiws-dot { background: var(--cp-accent); }
+.aiws-status .aiws-conn { display: inline-flex; align-items: center; gap: 4px; min-width: 6px; }
+.aiws-status .aiws-conn > span + span, .aiws-status > span:not(.aiws-conn) { overflow: hidden; text-overflow: ellipsis; }
+.aiws-status > span:empty { display: none; }
 .aiws-root button.aiws-status-chat { display: grid; place-items: center; flex: none; width: var(--aiws-status-height); height: var(--aiws-status-height); padding: 0; background: var(--cp-surface-opaque, var(--cp-surface)); }
-.aiws-status .aiws-status-progress { color: var(--cp-accent); }
 
 /* ---- the work log of the status panel (§4.5) */
 .aiws-worklog { display: flex; flex-direction: column; gap: 4px; }

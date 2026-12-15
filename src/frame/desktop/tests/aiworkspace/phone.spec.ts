@@ -540,6 +540,7 @@ test('UI-PH45 §4.5 the phone\'s status bar opens its panel from the bottom; the
   const ws = await sampleWithCanvas(api, `ph45 ${Date.now()}`)
   await openOnPhone(page, ws.workspace_id)
   const viewport = page.viewportSize()!
+  await expect(page.getByTestId('aiws-status')).toHaveText('')
   await page.getByTestId('aiws-status').tap()
   const panel = page.getByTestId('aiws-status-detail')
   await expect(panel).toBeVisible()
@@ -561,8 +562,8 @@ test('UI-PH45 §4.5 the phone\'s status bar opens its panel from the bottom; the
   await expect(panel).toHaveCount(0)
   // a comment on a Block from its context window: the comments come up from the bottom
   const fingers = await Fingers.of(page)
-  const b = await settledBox(page, 'aiws-canvas-block-blk-table')
-  await fingers.tap({ x: b.x + b.width / 2, y: b.y + 30 })
+  const b = await settledBox(page, 'aiws-canvas-block-blk-shape')
+  await fingers.tap({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
   await page.getByTestId('aiws-ctxwin').getByTestId('aiws-ctxwin-annotate').tap()
   const side = page.getByTestId('aiws-side-panel')
   await expect(side).toHaveAttribute('data-tab', 'annotations')

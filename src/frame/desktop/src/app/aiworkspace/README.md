@@ -412,8 +412,9 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   select, table and shape carry a corner mark and open a second column beside the toolbar (select / pan; table,
   calendar, to-do and the standard tables; the basic shapes merged with the shape library). Pinned extensions follow
   "insert…". On desktop and phone, a compact bubble floats at the bottom right beside the Agent chat icon.
-  It shows the connection dot, any pending changes or activity, and the online count (K2). The count opens the member
-  list. The dot opens status details, including the connection and recent work log (K3, `ui/framework/WorkLog.tsx`).
+  The dot is green when idle. Otherwise it changes color and shows one short label for the most urgent issue or
+  activity. The label and bubble keep their usual colors. The online count (K2) opens the member list. The dot and
+  label open details about pending changes, the connection, running tasks and recent work (K3, `ui/framework/WorkLog.tsx`).
   Alerts and notices stack above the bubble. The collaboration zone also has the avatar stack and members panel
   (`ui/framework/members.tsx`); `FrameworkHost` registers every open window (on a phone too).
   The right panel shows one tab at a time (属性 / 引用与依赖 / 批注 / 协作 / 修改状态): layout width when the
