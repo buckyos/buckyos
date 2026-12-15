@@ -221,8 +221,9 @@ export interface OfflineControls {
   subscribeSubmissions(listener: (event: SubmissionEvent) => void): () => void
   /** Why the replica database is unusable right now (Worker gone, quota, transaction error), or null. */
   storageProblem(): string | null
-  /** Remove a submission that was not sent yet (undo / "discard my input"). No network. Resolves with its operations. */
-  discardPending(key: string, options?: { force?: boolean }): Promise<Operation[] | null>
+  /** Remove a submission that was not sent yet (undo / "discard my input"). No network. Resolves with what it would
+   * have done: its operations and the read-set preconditions it was to apply under (a redo submits both again). */
+  discardPending(key: string, options?: { force?: boolean }): Promise<{ operations: Operation[]; preconditions?: unknown[] } | null>
   /** Put a refused submission back into the send queue unchanged (same key). */
   requeuePending(key: string): Promise<void>
   /** Pending submissions and drafts as stored in the replica database. */
@@ -274,8 +275,8 @@ export interface WorkspaceSession {
   /** A table view's rows (`view_id` and/or `source_id`, with filter, sorts, group): evaluated on the replica when this tab
    * holds it, compiled to SQL and run by the service otherwise — the same rows either way. */
   query(params: QueryParams): Promise<QueryPage>
-  /** `doc.query { sql }` (核心 API 调整 §3.4): runs on the service only. A replica session asks with its confirmed head
-   * (`expect_head`) and refuses while it has local changes not yet confirmed, or offline. */
+  /** `doc.query { sql }` (核心 API 调整 §3.4): on the service, or — a replica session — on the replica's own SQLite,
+   * over what this tab shows (its unsaved changes included), offline too. */
   sql(params: SqlParams): Promise<SqlResult>
   getCollabState(entityId: string): Promise<CollabState>
   /** Dependency-based freshness of results and wishes (computed by the core, phase two §7.5). */
@@ -687,7 +688,8 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
         sourceQuery: async (p) => unwrap(await this.client.sourceQuery(this.ws, p)),
         readView: async (sourceId, { view_id, ...p }) => {
           delete p.source_id
-          const selector = view_id ? { ...p, kind: 'table_view', cell_id: view_id } : { ...p, kind: 'table_query' }
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+          const selector = view_id ? { ...p, tz, kind: 'table_view', cell_id: view_id } : { ...p, tz, kind: 'table_query' }
           return (await this.read<QueryPage>(sourceId, selector)).content
         },
         viewSql: (table, fields, view, projection) => core.view_sql(table, fields, view, projection),

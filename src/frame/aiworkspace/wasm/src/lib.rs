@@ -290,6 +290,132 @@ pub fn wish_needs_analysis(payload_json: &str) -> Result<bool, JsError> {
     Ok(aiworkspace_core::wish::needs_analysis(p.as_object().ok_or_else(|| JsError::new("payload must be an object"))?))
 }
 
+/// The reader's zones: a time without a zone of its own is the wall clock of the zone the query names, the browser's
+/// own without one.
+struct ViewerZones(Option<String>);
+
+impl aiworkspace_core::reldate::Zones for ViewerZones {
+    fn instant_ms(&self, tz: Option<&str>, day: i64, minute: i64) -> i64 {
+        JsZones.instant_ms(tz.or(self.0.as_deref()), day, minute)
+    }
+}
+
+/// The functions a replica registers on its SQLite, `[[name, arguments]]`; each is [`sql_call`]. The collation is
+/// `aiws_dec` ([`sql_collate_dec`]).
+#[wasm_bindgen]
+pub fn sql_functions() -> String {
+    json!(aiworkspace_core::sqlfn::FUNCTIONS).to_string()
+}
+
+/// One of the `aiws_*` SQL functions — the service's implementation (`aiworkspace_core::sqlfn`). Arguments and
+/// result: `null`, a `bigint` (INTEGER), a `number` (REAL), a `string` (TEXT).
+#[wasm_bindgen]
+pub fn sql_call(name: &str, args: Vec<JsValue>) -> JsValue {
+    use aiworkspace_core::sqlfn::SqlValue;
+    let args: Vec<SqlValue> = args
+        .into_iter()
+        .map(|v| {
+            if let Some(text) = v.as_string() {
+                SqlValue::Text(text)
+            } else if v.is_bigint() {
+                i64::try_from(v).map(SqlValue::Integer).unwrap_or(SqlValue::Null)
+            } else {
+                v.as_f64().map(SqlValue::Real).unwrap_or(SqlValue::Null)
+            }
+        })
+        .collect();
+    match aiworkspace_core::sqlfn::call(name, &args, &|viewer| Box::new(ViewerZones(viewer.map(str::to_string)))) {
+        SqlValue::Null => JsValue::NULL,
+        SqlValue::Integer(i) => JsValue::from(i),
+        SqlValue::Real(r) => JsValue::from_f64(r),
+        SqlValue::Text(t) => JsValue::from_str(&t),
+    }
+}
+
+/// The collation `aiws_dec`: decimal texts by value.
+#[wasm_bindgen]
+pub fn sql_collate_dec(a: &str, b: &str) -> i32 {
+    aiworkspace_core::value::cmp_decimal(a, b) as i32
+}
+
+/// The rules of one connection of a replica's SQLite (`aiworkspace_core::sqlauth`, the service's own): the host
+/// installs [`authorize`](SqlSession::authorize) as the connection's authorizer and lets the session run statements.
+#[wasm_bindgen]
+pub struct SqlSession {
+    state: std::cell::RefCell<aiworkspace_core::sqlauth::AuthState>,
+    exec: js_sys::Function,
+    check: js_sys::Function,
+    nonce: String,
+    made: std::cell::Cell<u32>,
+}
+
+fn js_message(e: &JsValue) -> String {
+    js_sys::Reflect::get(e, &JsValue::from_str("message")).ok().and_then(|m| m.as_string()).or_else(|| e.as_string()).unwrap_or_else(|| "SQLite error".to_string())
+}
+
+#[wasm_bindgen]
+impl SqlSession {
+    /// `stored_json`: the names of the tables and views the database really has; `nonce`: an unguessable text;
+    /// `exec(sql)` runs statements that return nothing; `check(sql)` prepares one statement and returns `[columns,
+    /// readonly, parameters]` or throws what SQLite said.
+    #[wasm_bindgen(constructor)]
+    pub fn new(stored_json: &str, nonce: &str, exec: js_sys::Function, check: js_sys::Function) -> Result<SqlSession, JsError> {
+        let stored = parse(stored_json)?.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_ascii_lowercase).collect();
+        let state = aiworkspace_core::sqlauth::AuthState { stored, layer: aiworkspace_core::sqlview::Stored::REPLICA, ..Default::default() };
+        Ok(SqlSession { state: std::cell::RefCell::new(state), exec, check, nonce: nonce.to_string(), made: std::cell::Cell::new(0) })
+    }
+
+    /// SQLite's authorizer callback: its action code and four texts → may the statement do it?
+    pub fn authorize(&self, code: i32, a: Option<String>, b: Option<String>, database: Option<String>, accessor: Option<String>) -> bool {
+        use aiworkspace_core::sqlauth::Action;
+        let action = match code {
+            21 => Action::Select,
+            20 => Action::Read { table: a.as_deref().unwrap_or(""), column: b.as_deref().unwrap_or("") },
+            31 => Action::Function(b.as_deref().unwrap_or("")),
+            33 => Action::Recursive,
+            _ => Action::Other,
+        };
+        let mut state = self.state.borrow_mut();
+        let ok = aiworkspace_core::sqlauth::authorize(&mut state, action, database.as_deref(), accessor.as_deref());
+        if !ok && state.denied.is_none() {
+            state.denied = Some(format!("{action:?}"));
+        }
+        ok
+    }
+
+    /// Turn the rules on while the caller's statement runs.
+    pub fn enforce(&self, on: bool) {
+        self.state.borrow_mut().enforcing = on;
+    }
+
+    fn next_nonce(&self) -> String {
+        self.made.set(self.made.get() + 1);
+        format!("aiws_{}_{}", self.nonce, self.made.get())
+    }
+}
+
+impl aiworkspace_core::sqlauth::SqlHost for SqlSession {
+    fn exec(&self, sql: &str) -> aiworkspace_core::WsResult<()> {
+        self.exec.call1(&JsValue::NULL, &JsValue::from_str(sql)).map(|_| ()).map_err(|e| WsError::io(js_message(&e)))
+    }
+    fn check(&self, sql: &str) -> Result<aiworkspace_core::sqlauth::Prepared, aiworkspace_core::sqlauth::Refused> {
+        use aiworkspace_core::sqlauth::{Prepared, Refused};
+        let out = self.check.call1(&JsValue::NULL, &JsValue::from_str(sql)).map_err(|e| {
+            let message = js_message(&e);
+            Refused { detail: message.clone(), message }
+        })?;
+        let out = js_sys::Array::from(&out);
+        Ok(Prepared {
+            columns: js_sys::Array::from(&out.get(0)).iter().filter_map(|c| c.as_string()).collect(),
+            readonly: out.get(1).as_bool().unwrap_or(false),
+            parameters: out.get(2).as_f64().unwrap_or(0.0) as usize,
+        })
+    }
+    fn auth(&self, f: &mut dyn FnMut(&mut aiworkspace_core::sqlauth::AuthState)) {
+        f(&mut self.state.borrow_mut())
+    }
+}
+
 /// The offline replica: confirmed layer + pending submissions (design §6.3).
 #[wasm_bindgen]
 pub struct Replica {
@@ -424,7 +550,7 @@ impl Replica {
             None => None,
         };
         let access = Access::full(&self.inner.principal);
-        read::read_in(&self.inner.working, &access, entity_id, selector.as_ref(), &JsZones).map(|v| v.to_string()).map_err(fail)
+        read::read(&self.inner.working, &access, entity_id, selector.as_ref()).map(|v| v.to_string()).map_err(fail)
     }
 
     /// `doc.list_annotations` on the working view: `{ target_ids?, parent_id? }`.
@@ -436,68 +562,53 @@ impl Replica {
         Ok(json!({ "ok": true, "annotations": annotations, "head_seq": self.inner.confirmed_seq }).to_string())
     }
 
-    /// `doc.query` on the working view (embedded tables only; URL tables need the network). A table view Block of a
-    /// tree table (`view_id`, unless the Block says `tree: false`) and a request with `tree: true` read the tree: the
-    /// rows in tree order, each with `tree: { depth, has_children, context? }`. Relative dates are computed from the
-    /// table's base date as the replica has it, in the browser's zones.
-    pub fn query(&self, params_json: &str) -> Result<String, JsError> {
-        use aiworkspace_core::filter::{run_query_in, QuerySpec};
-        use aiworkspace_core::model::ReadCtx;
+    // ---- table queries: SQL on the replica's own SQLite (Table 内核与扩展 TODO P0.5) ----
+
+    /// The records the pending submissions wrote, as rows of `table_records` (JSON array): the replica keeps them in
+    /// `temp.aiws_overlay`, and every logical table reads the confirmed rows under them.
+    pub fn overlay(&self) -> String {
+        Value::Array(self.inner.overlay_rows()).to_string()
+    }
+
+    /// Every record of the working view, as rows of `table_records` (JSON array): for a replica without a database
+    /// of its own (a print, a replay), which loads them into an in-memory SQLite to query its tables.
+    pub fn record_rows(&self) -> String {
+        Value::Array(self.inner.record_rows()).to_string()
+    }
+
+    /// Admit `doc.query { sql, params?, tables?, max_rows?, tz? }` on the session's connection: the logical tables
+    /// the statement names are created there from the working view, the statement is prepared under the rules.
+    /// → `{ max_rows, args, columns }`; the caller runs the statement with the rules on, then asks [`sql_reads`].
+    pub fn sql_prepare(&self, session: &SqlSession, params_json: &str) -> Result<String, JsError> {
         let p = parse(params_json)?;
+        let access = Access::full(&self.inner.principal);
+        let tz = p.get("tz").and_then(Value::as_str).map(str::to_string);
+        let q = aiworkspace_core::sqlauth::prepare(session, &self.inner.working, &access, &p, tz.as_deref(), None, None, &|| session.next_nonce()).map_err(fail)?;
+        Ok(json!({ "max_rows": q.max_rows, "args": q.args, "columns": q.columns }).to_string())
+    }
+
+    /// What the statement read and what its tables' view parts could not do: `{ read, diagnostics }`.
+    pub fn sql_reads(&self, session: &SqlSession) -> String {
+        let access = Access::full(&self.inner.principal);
+        let (read, diagnostics) = aiworkspace_core::sqlauth::reads(session, &self.inner.working, &access);
+        json!({ "read": read, "diagnostics": diagnostics }).to_string()
+    }
+
+    /// The filter of a view with its parameters bound (`$param`, `$viewer`, `when`), as `doc.read` with a table
+    /// selector binds it: `at` is the table Block (or the canvas) the parameters are read at. → `{ filter, params }`.
+    pub fn bind_filter(&self, source_id: &str, at: &str, filter_json: &str, params_json: Option<String>) -> Result<String, JsError> {
+        use aiworkspace_core::model::ReadCtx;
+        let access = Access::full(&self.inner.principal);
         let m = &self.inner.working;
-        let mut spec = QuerySpec {
-            row_order: p.get("row_order").and_then(Value::as_object).cloned(),
-            limit: p.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize,
-            cursor: p.get("cursor").and_then(Value::as_str).map(str::to_string),
-            best_effort: true,
-            with_meta: true,
-            ..Default::default()
+        m.entity(source_id).map_err(fail)?.filter(|e| e.alive()).ok_or_else(|| fail(WsError::not_found("table not found")))?;
+        let live = aiworkspace_core::filter::live_fields(m, source_id).map_err(fail)?.into_iter().map(|f| (f.field_id, f.def)).collect();
+        let mut filter = Some(parse(filter_json)?).filter(|f| !f.is_null());
+        let overrides = match params_json {
+            Some(t) => Some(parse(&t)?),
+            None => None,
         };
-        let mut source_id = p.get("source_id").and_then(Value::as_str).map(str::to_string);
-        if let Some(view) = p.get("view_id").and_then(Value::as_str) {
-            let cell = m.entity(view).map_err(fail)?.ok_or_else(|| fail(WsError::not_found("view not found")))?;
-            source_id = cell.payload.get("source_ref").and_then(|r| r["entity_id"].as_str()).map(str::to_string);
-            spec.filter = cell.payload.get("filter").filter(|f| !f.is_null()).cloned();
-            spec.sorts = cell.payload.get("sorts").and_then(Value::as_array).cloned().unwrap_or_default();
-            spec.group = cell.payload.get("group").and_then(|g| g["field_id"].as_str()).map(str::to_string);
-            spec.row_order = cell.payload.get("row_order").and_then(Value::as_object).cloned();
-            spec.tree = cell.payload.get("tree") != Some(&Value::Bool(false));
-        }
-        if let Some(t) = p.get("tree").and_then(Value::as_bool) {
-            spec.tree = t;
-        }
-        if let Some(extra) = p.get("filter").filter(|f| !f.is_null()) {
-            spec.filter = Some(match spec.filter.take() {
-                Some(f) => json!({ "op": "and", "args": [f, extra] }),
-                None => extra.clone(),
-            });
-        }
-        if let Some(s) = p.get("sorts").and_then(Value::as_array) {
-            spec.sorts = s.clone();
-        }
-        if let Some(g) = p.get("group").and_then(Value::as_str) {
-            spec.group = Some(g.to_string());
-        }
-        aiworkspace_core::filter::group_params(&p, &mut spec).map_err(fail)?;
-        let source_id = source_id.ok_or_else(|| fail(WsError::invalid_op("source_id or view_id required")))?;
-        let source = m.entity(&source_id).map_err(fail)?.filter(|e| e.alive()).ok_or_else(|| fail(WsError::not_found("table not found")))?;
-        if aiworkspace_core::types::is_url_table(&source) {
-            return Err(fail(WsError::new(aiworkspace_core::Code::DependencyUnavailable, "URL query tables are not available offline")));
-        }
-        if spec.filter.as_ref().is_some_and(aiworkspace_core::params::dynamic) {
-            let mut selector = p.clone();
-            selector["kind"] = if let Some(id) = p["view_id"].as_str() {
-                selector["cell_id"] = json!(id);
-                json!("table_view")
-            } else { json!("table_query") };
-            let mut out = aiworkspace_core::params::read_table(m, &Access::full(&self.inner.principal), &source, &selector, &JsZones).map_err(fail)?;
-            out["ok"] = json!(true);
-            return Ok(out.to_string());
-        }
-        let mut out = run_query_in(m, &source, &spec, &JsZones).map_err(fail)?;
-        out["ok"] = json!(true);
-        out["source_id"] = json!(source_id);
-        Ok(out.to_string())
+        let applied = aiworkspace_core::params::bind(m, &access, at, &live, &mut filter, overrides.as_ref(), false).map_err(fail)?;
+        Ok(json!({ "filter": filter, "params": applied.values }).to_string())
     }
 
     /// Full-history snapshot of a rich text in the *confirmed* layer (the editor's confirmed document).

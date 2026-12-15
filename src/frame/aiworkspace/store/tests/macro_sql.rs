@@ -1,10 +1,11 @@
 //! `aiws.sql` of a macro (AI Native 第一期 §2.3): one SELECT over the declared table inputs only, each a logical
 //! table named by its input name whose columns are `_id` and the declared fields under the names the macro was coded
-//! with (core `sqlview::manifest_table_ddl`, store `sql::execute_views`, `Stage::macro_sql`). A view or query input is
+//! with (core `sqlview::manifest_projection`, store `sql::execute_views`, `Stage::macro_sql`). A view or query input is
 //! the rows it selects; other tables, kernel tables and writes are refused.
 
 mod common;
-use aiworkspace_core::sqlview::{manifest_table_ddl, ViewDef};
+use aiworkspace_core::sqlview::{manifest_projection, ViewDef};
+use aiworkspace_store::sql::GivenView;
 use aiworkspace_store::wish::context::{Stage, StageKind, StageOptions};
 use aiworkspace_store::workspace::Workspace;
 use common::*;
@@ -218,7 +219,7 @@ fn a_stored_macro_reads_by_its_coding_names() {
     assert!(st.macro_sql("SELECT 1", None, &cols(&[("big", &[("n", "数")])])).unwrap_err().detail.contains("big is not an input of this run"));
 }
 
-/// The pieces under `macro_sql`: `manifest_table_ddl` builds one logical table from `(field_id, name)` pairs (a gone
+/// The pieces under `macro_sql`: `manifest_projection` shapes one logical table from `(field_id, name)` pairs (a gone
 /// field has no column, a system column's name gets `#field`, a view keeps its rows), and `execute_views` runs a query
 /// over exactly the tables it is given.
 #[test]
@@ -232,34 +233,37 @@ fn manifest_tables_and_execute_views() {
     let table = snap.entity("orders").unwrap().unwrap();
     let columns = vec![("customer".to_string(), "_rev".to_string()), ("gone".to_string(), "旧字段".to_string()), ("amount".to_string(), "额".to_string())];
     let east = ViewDef::of_params(&json!({ "filter": { "op": "cmp", "field_id": "region", "operator": "eq", "value": "south" } }));
-    let ddl = manifest_table_ddl(&ctx, &snap.access, &table, "t", &columns, Some(&east)).unwrap();
-    let all = manifest_table_ddl(&ctx, &snap.access, &table, "u", &columns[..1], None).unwrap();
-    let run = |q: &str, views: Vec<(String, String, String)>| aiworkspace_store::sql::execute_views(snap.conn(), &ctx, &snap.access, &json!({ "sql": q }), snap.head_seq, views);
+    let given = |name: &str, columns: &[(String, String)], view: Option<&ViewDef>| {
+        let (projection, condition) = manifest_projection(&ctx, &snap.access, &table, columns, view).unwrap();
+        GivenView { name: name.to_string(), table: table.clone(), projection, condition }
+    };
+    let ddl = given("t", &columns, Some(&east));
+    let all = given("u", &columns[..1], None);
+    let run = |q: &str, views: Vec<GivenView>| aiworkspace_store::sql::execute_views(snap.conn(), &ctx, &snap.access, &json!({ "sql": q }), snap.head_seq, views);
     for (creator, count) in [("alice", 20), ("bob", 0)] {
         let filter = ViewDef::of_params(&json!({"filter":{"op":"cmp","field_id":"_created_by","operator":"eq","value":creator}}));
-        let select = manifest_table_ddl(&ctx, &snap.access, &table, "sales", &columns, Some(&filter)).unwrap();
-        let views = vec![("sales".into(), "orders".into(), select)];
+        let views = vec![given("sales", &columns, Some(&filter))];
         assert_eq!(run("SELECT count(*) FROM sales", views.clone()).unwrap()["rows"][0][0], count);
         assert_eq!(run("SELECT _created_by FROM sales", views.clone()).unwrap_err().sub, Some("SQL_ERROR"));
         assert_eq!(run("SELECT principal FROM main.commits", views).unwrap_err().sub, Some("SQL_NOT_ALLOWED"));
     }
-    let r = run("SELECT * FROM t ORDER BY _id", vec![("t".into(), "orders".into(), ddl.clone())]).unwrap();
+    let r = run("SELECT * FROM t ORDER BY _id", vec![ddl.clone()]).unwrap();
     assert_eq!(r["columns"], json!(["_id", "_rev#field", "_rev#field#raw", "额", "额#raw"]), "{r}");
     assert_eq!(ids(&r), ["o00", "o04", "o08", "o12", "o16"], "the view's rows");
     assert_eq!(r["rows"][0], json!(["o00", "客户0", "客户0", 100.5, "100.50"]));
     assert_eq!(r["head_seq"], json!(snap.head_seq));
     // two tables, joined; the read set names both
-    let r = run("SELECT count(*) FROM t JOIN u ON t._id = u._id", vec![("t".into(), "orders".into(), ddl.clone()), ("u".into(), "orders".into(), all.clone())]).unwrap();
+    let r = run("SELECT count(*) FROM t JOIN u ON t._id = u._id", vec![ddl.clone(), all.clone()]).unwrap();
     assert_eq!(r["rows"][0][0], 5);
     assert_eq!(r["read"].as_array().unwrap().iter().map(|x| x["table"].as_str().unwrap()).collect::<Vec<_>>(), ["t", "u"]);
     // nothing else: no table is made up for a name the query uses, kernel tables and writes are refused
-    assert_eq!(run("SELECT * FROM orders", vec![("t".into(), "orders".into(), ddl.clone())]).unwrap_err().code.as_str(), "NOT_FOUND");
+    assert_eq!(run("SELECT * FROM orders", vec![ddl.clone()]).unwrap_err().code.as_str(), "NOT_FOUND");
     assert_eq!(run("SELECT * FROM \"/data/其他\"", vec![]).unwrap_err().code.as_str(), "NOT_FOUND");
-    assert_eq!(run("SELECT * FROM table_records", vec![("t".into(), "orders".into(), ddl.clone())]).unwrap_err().sub, Some("SQL_NOT_ALLOWED"));
-    assert_eq!(run("DELETE FROM t", vec![("t".into(), "orders".into(), ddl.clone())]).unwrap_err().code.as_str(), "INVALID_OPERATION");
-    assert_eq!(run("SELECT count(*) FROM t", vec![("t".into(), "orders".into(), ddl.clone())]).unwrap()["rows"][0][0], 5, "nothing was deleted");
+    assert_eq!(run("SELECT * FROM table_records", vec![ddl.clone()]).unwrap_err().sub, Some("SQL_NOT_ALLOWED"));
+    assert_eq!(run("DELETE FROM t", vec![ddl.clone()]).unwrap_err().code.as_str(), "INVALID_OPERATION");
+    assert_eq!(run("SELECT count(*) FROM t", vec![ddl.clone()]).unwrap()["rows"][0][0], 5, "nothing was deleted");
     // the budgets of `execute` hold: rows truncate
-    let r = aiworkspace_store::sql::execute_views(snap.conn(), &ctx, &snap.access, &json!({ "sql": "SELECT _id FROM u", "max_rows": 3 }), snap.head_seq, vec![("u".into(), "orders".into(), all)]).unwrap();
+    let r = aiworkspace_store::sql::execute_views(snap.conn(), &ctx, &snap.access, &json!({ "sql": "SELECT _id FROM u", "max_rows": 3 }), snap.head_seq, vec![all]).unwrap();
     assert_eq!((r["rows"].as_array().unwrap().len(), r["truncated"].as_bool()), (3, Some(true)));
 }
 

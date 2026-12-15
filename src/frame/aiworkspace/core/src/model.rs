@@ -58,18 +58,22 @@ pub const POLICY_LOCK: &str = "lock_required";
 pub const MEMBERS_KEY: &str = "#members";
 /// The document format this release writes. 1.1: viewport placements. 1.2 (基础控件 TODO §5, 树形表格 TODO §5, 待办与日历
 /// TODO §5): record reference fields (`ref_table`), `person` fields, option `color` / `icon`, a table's `tree` and
-/// `base_date`, a table view's `tree`, relative dates and times (`D<n>`, `D<n>T<HH:MM>`). A content root says the
-/// lowest format that can read it ([`FORMAT_VIEWPORT`], [`BASE_FORMAT`]): content that uses none of the additions
-/// still loads on an older release.
-pub const FORMAT_VERSION: &str = "1.2";
+/// `base_date`, a table view's `tree`, relative dates and times (`D<n>`, `D<n>T<HH:MM>`). 1.3: canvas parameters. 1.4
+/// (Table 内核与扩展 TODO E7): a table's view part (`view`, `data_mode: "view"`) and its own display defaults
+/// (`config`); a cell no longer holds a formula (`{ "$formula" }` of the older formats reads as an empty cell). A
+/// content root says the lowest format that can read it ([`FORMAT_PARAMS`], [`FORMAT_RECORDS`], [`FORMAT_VIEWPORT`],
+/// [`BASE_FORMAT`]): content that uses none of the additions still loads on an older release.
+pub const FORMAT_VERSION: &str = "1.4";
 pub const FORMAT_PARAMS: &str = "1.3";
+/// Content with what 1.2 added and nothing newer.
+pub const FORMAT_RECORDS: &str = "1.2";
 /// Content with a viewport placement and nothing of 1.2.
 pub const FORMAT_VIEWPORT: &str = "1.1";
 pub const BASE_FORMAT: &str = "1.0";
 
 /// A content root or a package of `version` is read by this release.
 pub fn format_supported(version: &str) -> bool {
-    matches!(version, FORMAT_PARAMS | FORMAT_VERSION | FORMAT_VIEWPORT | BASE_FORMAT)
+    matches!(version, FORMAT_VERSION | FORMAT_PARAMS | FORMAT_RECORDS | FORMAT_VIEWPORT | BASE_FORMAT)
 }
 /// 1.1: Block-controls (`mindmap` containers, `"auto"` placement components, Blocks under Blocks inside a control,
 /// `slot`; 脑图方案 R12). 1.2: finding, reading and querying (核心 API 调整): `doc.list`, `doc.find`, `doc.read { as,
@@ -334,10 +338,25 @@ pub struct RichTextState {
     pub doc: LoroDoc,
 }
 
+/// How a page of a table's rows is cut (`doc.read` with a table selector).
+#[derive(Debug, Clone, Default)]
+pub struct TablePage {
+    pub limit: usize,
+    pub offset: usize,
+    /// The reader's IANA zone: relative times without a zone of their own are its wall clock.
+    pub tz: Option<String>,
+}
+
 /// Read-only view used while planning. One instance sees one consistent state.
 pub trait ReadCtx {
     fn record_creator(&self, seq: u64) -> WsResult<Option<String>> { Ok(self.commit_info(seq)?.map(|(principal, _)| principal)) }
     fn commit_info(&self, _seq: u64) -> WsResult<Option<(String, i64)>> { Ok(None) }
+    /// The rows a view of `table` selects, read through its logical table: `{ rows, total, as_tree, groups?,
+    /// diagnostics }`, `groups` (`[{ key, count }]`) in key order. Only a context over SQLite answers (Table 内核与扩展
+    /// TODO P0.5: every table query runs SQL); a replica runs the compiled SQL on its own SQLite.
+    fn table_page(&self, _access: &crate::access::Access, _table: &EntityRow, _view: &crate::sqlview::ViewDef, _page: &TablePage) -> WsResult<Value> {
+        Err(crate::WsError::new(crate::Code::DependencyUnavailable, "table queries run on SQLite"))
+    }
     fn entity(&self, id: &str) -> WsResult<Option<EntityRow>>;
     fn edge(&self, child: &str) -> WsResult<Option<TreeEdge>>;
     /// All edges under `parent`, ordered by `(order_key, child_id)`; includes deleted entities.

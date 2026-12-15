@@ -252,7 +252,9 @@ async function pageSpec(day) {
     config.theme = { creators: true }
     cell('plan', 'table', 'stops', { title, bindings: { footprints: source('footprints'), choices: source('choices'), photos: source('photos'), places: source('places') },
       config: { layout: 'cards', stop_order: true, fixed_day: day, stop_fields: cfg.stop_fields, item_fields: cfg.item_fields,
-        card: { mode: 'grouped', title: 'title', time: 'time', period: 'period', place: 'place', location: 'location_text', summary: 'note', action: 'open', group: 'group', common: '共同' } },
+        card: { mode: 'grouped', style: 'cover', title: 'title', time: 'time', period: 'period', place: 'place', location: 'location_text', summary: 'note', action: 'open', group: 'group', common: '共同',
+          thumbnail: 'place_cover',
+          appearance: { accent: { field_id: 'period' }, heading: { field_id: 'period', cases: { evening: 'serif', night: 'serif' }, default: 'sans' }, radius: 14 } } },
       fields: ['title', 'time', 'period', 'route', 'place', 'location_text', 'members', 'choice', 'note', 'group'].map(field_id => ({ field_id })),
       filter: { op: 'cmp', field_id: 'date', operator: 'eq', value } })
     const records = new Set((await aiws.input('stops').records()).filter(r => r.values.date === value).map(r => r.record_id))

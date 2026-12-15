@@ -1,13 +1,13 @@
-/* The rows of a table view for a session without a replica (核心 API 调整 §3.5): the service answers only text and SQL
- * queries, so the view's saved definition (filter, sorts, group, manual order — plus what the caller adds) is compiled
- * to SQL here by the core's one compiler (WASM `view_sql`, the same the service and the stages use) and run with
- * `doc.query { sql }`. A tab holding the replica evaluates the same definition locally with the core's evaluator; the
- * two give the same rows in the same order (aiworkspace store tests/sql.rs). URL tables keep their remote query
- * (`doc.source_query`). Paging is by offset (`best_effort`, as the scrolling views always read). A tree table is read
- * as its tree (the compiler's recursive query: `_depth`, `_has_children`, `_context` after the record) unless the view
- * is flat or grouped; a table with a base date is compiled with the date this session read.
+/* The rows of a table view (核心 API 调整 §3.5; Table 内核与扩展 TODO P0.5): a view's saved definition (filter, sorts,
+ * group, manual order — plus what the caller adds) is compiled to SQL here by the core's one compiler (WASM `view_sql`,
+ * the same the service and the stages use) and run as `doc.query { sql }` — on the service by a session without a
+ * replica, on the replica's own SQLite by the Worker of a tab that holds one (the same logical tables, rules and
+ * functions, over the working view). URL tables keep their remote query (`doc.source_query`). Paging is by offset
+ * (`best_effort`, as the scrolling views always read). A tree table is read as its tree (the compiler's recursive
+ * query: `_depth`, `_has_children`, `_context` after the record) unless the view is flat or grouped; a table with a
+ * base date is compiled with the date this session read.
  *
- * No imports but types: the session passes its client and the WASM compiler, tests their own. */
+ * No imports but types: the session passes its client and the WASM compiler, the Worker its database, tests their own. */
 
 import type { FilterNode, Json, QueryPage, QueryParams, QueryRow, SortSpec, SqlParams, SqlResult } from './types'
 
@@ -18,7 +18,10 @@ export interface TableQueryDeps {
   read(entityIds: string[]): Promise<({ error?: ServiceError } & Record<string, unknown>)[]>
   sql(params: SqlParams): Promise<SqlResult>
   sourceQuery(params: QueryParams): Promise<QueryPage>
+  /** A view whose filter has parameters, read where they can be bound (`doc.read` with a table selector). */
   readView?(sourceId: string, params: QueryParams): Promise<QueryPage>
+  /** …or the filter with its parameters bound here (`at`: the view Cell, else the canvas the parameters are read at). */
+  bind?(sourceId: string, at: string, filter: FilterNode, params?: Record<string, Json>): Promise<{ filter: FilterNode | null; params: Record<string, Json> }>
   /** The core's `view_sql` (WASM). */
   viewSql(table: string, fieldsJson: string, viewJson: string, projection: 'records' | 'display'): string
   /** The reader's IANA zone: relative times without an offset or a zone of their own are this zone's wall clock. */
@@ -84,10 +87,18 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
   }
   if (table.type_id !== 'buckyos.table-source') throw deps.fail({ code: 'INVALID_OPERATION', detail: `${sourceId} is not a table source` })
   const saved = cell?.content.payload ?? {}
-  const filter = intersectFilters((saved.filter ?? null) as FilterNode | null, params.filter ?? null)
-  if (hasParameters(filter)) {
-    if (!deps.readView) throw deps.fail({ code: 'INVALID_OPERATION', sub_code: 'VIEW_BROKEN' })
-    return deps.readView(sourceId, params)
+  let filter = intersectFilters((saved.filter ?? null) as FilterNode | null, params.filter ?? null)
+  let applied: Record<string, Json> | null = null
+  if (table.content.payload.data_mode !== 'url_query' && filter && (hasParameters(filter) || params.params)) {
+    if (deps.bind) {
+      const bound = await deps.bind(sourceId, params.view_id ?? params.surface_id ?? '', filter, params.params)
+      filter = bound.filter
+      applied = bound.params
+    } else if (deps.readView) {
+      return deps.readView(sourceId, params)
+    } else {
+      throw deps.fail({ code: 'INVALID_OPERATION', sub_code: 'VIEW_BROKEN' })
+    }
   }
   const sorts = (params.sorts ?? (saved.sorts as unknown as SortSpec[] | undefined) ?? []) as SortSpec[]
   const group = params.group ?? ((saved.group as { field_id?: string } | undefined)?.field_id ?? undefined)
@@ -96,7 +107,7 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
       limit: params.limit ?? 100, ...(params.cursor ? { cursor: params.cursor } : {}), ...(params.consistency ? { consistency: params.consistency } : {}) })
     return { ...page, total: page.total ?? page.rows.length, source_id: sourceId }
   }
-  // a manual order counts only without sorts (the compiler and the evaluator alike)
+  // a manual order counts only without sorts
   // the fields a row carries: the caller's, else the view's (values, revs and meta of the others are left out)
   const shownFields = params.fields ?? (saved.fields as { field_id?: string }[] | undefined)?.map((f) => f.field_id).filter((f): f is string => typeof f === 'string')
   const rowOrder = cell ? saved.row_order : params.row_order
@@ -122,6 +133,8 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
   // a tree view's three columns follow the record
   const rows = page.rows.map((r) => {
     const row = JSON.parse(String(r[0])) as QueryRow
+    // a row of a query's result is no record: it has no versions of its own
+    row.revs ??= {}
     if (r.length >= 4) row.tree = { depth: Number(r[1] ?? 0), has_children: Boolean(r[2]), ...(r[3] ? { context: true } : {}) }
     return row
   })
@@ -134,8 +147,11 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
     consistency: 'best_effort',
     content_rev: table.content_rev,
     source_id: sourceId,
-    ...(c.diagnostics && c.diagnostics.length ? { diagnostics: c.diagnostics } : {}),
+    ...(applied ? { params: applied } : {}),
   }
+  // what the view could not apply, then what the table's own view part could not compute
+  const diagnostics = [...(c.diagnostics ?? []), ...(page.diagnostics ?? [])]
+  if (diagnostics.length) out.diagnostics = diagnostics
   if (groups) {
     let list = groups.rows.map((r) => ({ key: String(r[0] ?? ''), count: Number(r[1] ?? 0) }))
     if (params.group_order === 'count_desc') list = [...list].sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))

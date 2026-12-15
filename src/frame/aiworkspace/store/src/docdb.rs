@@ -208,6 +208,10 @@ impl SqlCtx<'_> {
 }
 
 impl ReadCtx for SqlCtx<'_> {
+    fn table_page(&self, access: &aiworkspace_core::access::Access, table: &EntityRow, view: &aiworkspace_core::sqlview::ViewDef, page: &aiworkspace_core::model::TablePage) -> WsResult<Value> {
+        let rows = crate::sql::view_page(self.conn, self, access, table, view, Some(page.limit), page.offset, page.tz.as_deref())?;
+        Ok(serde_json::json!({ "rows": rows.records, "total": rows.total, "as_tree": rows.as_tree, "groups": rows.groups, "diagnostics": rows.diagnostics }))
+    }
     fn record_creator(&self, seq: u64) -> WsResult<Option<String>> {
         let mut st = self.conn.prepare_cached("SELECT coalesce(json_extract(attribution_json, '$.judged_as'), principal) FROM commits WHERE seq = ?1").map_err(db_err)?;
         st.query_row([seq], |r| r.get(0)).optional().map_err(db_err)

@@ -337,7 +337,7 @@ fn an_asset_uploaded_after_the_replica_was_made_is_noted_and_then_plans_locally(
 
 #[test]
 fn sparse_order_pages_over_a_thousand_records_match_the_replica() {
-    use aiworkspace_core::filter::{run_query, QuerySpec};
+    use common::memquery::{run_query, QuerySpec};
     use aiworkspace_core::model::ReadCtx;
     use aiworkspace_core::sqlview::{compile_view, Projection, ViewDef};
 

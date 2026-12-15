@@ -12,6 +12,11 @@ export class Replica {
      */
     apply_remote(events_json: string): string;
     /**
+     * The filter of a view with its parameters bound (`$param`, `$viewer`, `when`), as `doc.read` with a table
+     * selector binds it: `at` is the table Block (or the canvas) the parameters are read at. → `{ filter, params }`.
+     */
+    bind_filter(source_id: string, at: string, filter_json: string, params_json?: string | null): string;
+    /**
      * Full-history snapshot of a rich text in the *confirmed* layer (the editor's confirmed document).
      */
     collab_snapshot(entity_id: string): Uint8Array;
@@ -48,20 +53,23 @@ export class Replica {
      */
     note_asset(object_id: string, media_type: string, size: number): void;
     outline(): string;
+    /**
+     * The records the pending submissions wrote, as rows of `table_records` (JSON array): the replica keeps them in
+     * `temp.aiws_overlay`, and every logical table reads the confirmed rows under them.
+     */
+    overlay(): string;
     pending(): string;
     /**
      * Rich text updates of still-undecided pending submissions for one entity, in order
      * (base64): confirmed snapshot + these = the working document.
      */
     pending_richtext_updates(entity_id: string): string;
-    /**
-     * `doc.query` on the working view (embedded tables only; URL tables need the network). A table view Block of a
-     * tree table (`view_id`, unless the Block says `tree: false`) and a request with `tree: true` read the tree: the
-     * rows in tree order, each with `tree: { depth, has_children, context? }`. Relative dates are computed from the
-     * table's base date as the replica has it, in the browser's zones.
-     */
-    query(params_json: string): string;
     read(entity_id: string, selector_json?: string | null): string;
+    /**
+     * Every record of the working view, as rows of `table_records` (JSON array): for a replica without a database
+     * of its own (a print, a replay), which loads them into an in-memory SQLite to query its tables.
+     */
+    record_rows(): string;
     /**
      * `doc.relations` on the working view.
      */
@@ -70,6 +78,16 @@ export class Replica {
      * Restore persisted pending submissions: `[{ idempotency_key, request, state, result? }]`.
      */
     restore_pending(rows_json: string): void;
+    /**
+     * Admit `doc.query { sql, params?, tables?, max_rows?, tz? }` on the session's connection: the logical tables
+     * the statement names are created there from the working view, the statement is prepared under the rules.
+     * → `{ max_rows, args, columns }`; the caller runs the statement with the rules on, then asks [`sql_reads`].
+     */
+    sql_prepare(session: SqlSession, params_json: string): string;
+    /**
+     * What the statement read and what its tables' view parts could not do: `{ read, diagnostics }`.
+     */
+    sql_reads(session: SqlSession): string;
     /**
      * Plan a local Commit on the working view. Returns `{ status: "saved_locally", ... }`
      * or the same conflict/rejected result the backend would give.
@@ -82,6 +100,29 @@ export class Replica {
      */
     take_confirmed_delta(): string;
     readonly confirmed_seq: number;
+}
+
+/**
+ * The rules of one connection of a replica's SQLite (`aiworkspace_core::sqlauth`, the service's own): the host
+ * installs [`authorize`](SqlSession::authorize) as the connection's authorizer and lets the session run statements.
+ */
+export class SqlSession {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * SQLite's authorizer callback: its action code and four texts → may the statement do it?
+     */
+    authorize(code: number, a?: string | null, b?: string | null, database?: string | null, accessor?: string | null): boolean;
+    /**
+     * Turn the rules on while the caller's statement runs.
+     */
+    enforce(on: boolean): void;
+    /**
+     * `stored_json`: the names of the tables and views the database really has; `nonce`: an unguessable text;
+     * `exec(sql)` runs statements that return nothing; `check(sql)` prepares one statement and returns `[columns,
+     * readonly, parameters]` or throws what SQLite said.
+     */
+    constructor(stored_json: string, nonce: string, exec: Function, check: Function);
 }
 
 /**
@@ -164,6 +205,23 @@ export function richtext_schema(): string;
  */
 export function richtext_to_markdown(ast_json: string): string;
 
+/**
+ * One of the `aiws_*` SQL functions — the service's implementation (`aiworkspace_core::sqlfn`). Arguments and
+ * result: `null`, a `bigint` (INTEGER), a `number` (REAL), a `string` (TEXT).
+ */
+export function sql_call(name: string, args: any[]): any;
+
+/**
+ * The collation `aiws_dec`: decimal texts by value.
+ */
+export function sql_collate_dec(a: string, b: string): number;
+
+/**
+ * The functions a replica registers on its SQLite, `[[name, arguments]]`; each is [`sql_call`]. The collation is
+ * `aiws_dec` ([`sql_collate_dec`]).
+ */
+export function sql_functions(): string;
+
 export function validate_surface_params(config_json: string, patch_json: string): void;
 
 export function verify_object(id: string, canonical_text: string): void;
@@ -200,6 +258,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_replica_free: (a: number, b: number) => void;
+    readonly __wbg_sqlsession_free: (a: number, b: number) => void;
     readonly canonical_json: (a: number, b: number, c: number) => void;
     readonly chunk_id: (a: number, b: number, c: number) => void;
     readonly clone_id: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -213,6 +272,7 @@ export interface InitOutput {
     readonly order_key_between: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly protocol_version: (a: number) => void;
     readonly replica_apply_remote: (a: number, b: number, c: number, d: number) => void;
+    readonly replica_bind_filter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly replica_collab_snapshot: (a: number, b: number, c: number, d: number) => void;
     readonly replica_confirmed_rows: (a: number, b: number) => void;
     readonly replica_confirmed_seq: (a: number) => number;
@@ -226,12 +286,15 @@ export interface InitOutput {
     readonly replica_next_to_send: (a: number, b: number) => void;
     readonly replica_note_asset: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly replica_outline: (a: number, b: number) => void;
+    readonly replica_overlay: (a: number, b: number) => void;
     readonly replica_pending: (a: number, b: number) => void;
     readonly replica_pending_richtext_updates: (a: number, b: number, c: number, d: number) => void;
-    readonly replica_query: (a: number, b: number, c: number, d: number) => void;
     readonly replica_read: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly replica_record_rows: (a: number, b: number) => void;
     readonly replica_relations: (a: number, b: number, c: number, d: number) => void;
     readonly replica_restore_pending: (a: number, b: number, c: number, d: number) => void;
+    readonly replica_sql_prepare: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly replica_sql_reads: (a: number, b: number, c: number) => void;
     readonly replica_submit_local: (a: number, b: number, c: number, d: number) => void;
     readonly replica_take_confirmed_delta: (a: number, b: number) => void;
     readonly richtext_block_index: (a: number, b: number, c: number) => void;
@@ -241,6 +304,12 @@ export interface InitOutput {
     readonly richtext_diff: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly richtext_schema: (a: number) => void;
     readonly richtext_to_markdown: (a: number, b: number, c: number) => void;
+    readonly sql_call: (a: number, b: number, c: number, d: number) => any;
+    readonly sql_collate_dec: (a: number, b: number, c: number, d: number) => number;
+    readonly sql_functions: (a: number) => void;
+    readonly sqlsession_authorize: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => number;
+    readonly sqlsession_enforce: (a: number, b: number) => void;
+    readonly sqlsession_new: (a: number, b: number, c: number, d: number, e: number, f: any, g: any) => void;
     readonly validate_surface_params: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly verify_object: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly view_sql: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
@@ -255,6 +324,7 @@ export interface InitOutput {
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_export6: (a: number) => void;
+    readonly __wbindgen_export7: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

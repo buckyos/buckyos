@@ -7,7 +7,9 @@
 import { ServiceFailure } from '../api/client'
 import type { WorkspaceSession } from '../api/session'
 import type { AiwsCore } from '../api/wasm'
-import type { ChangesPage, CommitEvent, CommitOutcome, EntityEnvelope, Json } from '../api/types'
+import type { TableQueryDeps } from '../api/tableQuery'
+import type { ChangesPage, CommitEvent, CommitOutcome, EntityEnvelope, Json, QueryPage, QueryParams } from '../api/types'
+import { MemoryTables } from '../offline/memoryTables'
 import type { AiwsClient } from '../api/client'
 import { unwrap } from '../api/client'
 import type { SessionApi } from './api'
@@ -61,6 +63,7 @@ export class ReplayEngine {
   private readonly core: AiwsCore
   private readonly principal: string
   private replica: Replica
+  private readonly tables: MemoryTables
   private readonly listeners = new Set<(event: CommitEvent) => void>()
   private readonly resetListeners = new Set<() => void>()
   /** `commit_seq → t_rel_ms` of the Commits the viewer may see on the time line. */
@@ -72,6 +75,7 @@ export class ReplayEngine {
     this.principal = principal
     this.data = data
     this.replica = this.fresh()
+    this.tables = new MemoryTables(core)
     this.commitTimes = data.events.filter((e) => e.type === 'commit' && e.commit_seq).map((e) => ({ seq: e.commit_seq!, t: e.t_rel_ms })).sort((a, b) => a.seq - b.seq)
     // the session ends at its end: what came later (people opening the replay) is not part of it
     const end = data.events.find((e) => e.type === 'session.end')
@@ -130,8 +134,11 @@ export class ReplayEngine {
     return r
   }
 
-  query(params: unknown): unknown {
-    return JSON.parse(engine(() => this.replica.query(JSON.stringify(params))))
+  query(params: QueryParams): Promise<QueryPage> {
+    const read: TableQueryDeps['read'] = async (ids) => ids.map((id) => {
+      try { return this.read<unknown>(id) as unknown as Record<string, unknown> } catch (error) { return { error: { code: error instanceof ServiceFailure ? error.code : 'NOT_FOUND', detail: String(error) } } }
+    })
+    return this.tables.query(this.replica, this.seq, read, params)
   }
 
   /** The room at `t`: the stage, the pointer and camera of the moment, reactions of the last seconds. */
@@ -219,7 +226,7 @@ export function replaySession(direct: WorkspaceSession, replay: ReplayEngine): W
     readMany: async (targets: { entity_id: string; selector?: unknown }[]) => targets.map((t) => {
       try { return replay.read(t.entity_id, t.selector) } catch (error) { return { error: { code: error instanceof ServiceFailure ? error.code : 'NOT_FOUND', detail: String(error) } } }
     }),
-    query: async (params: unknown) => replay.query(params),
+    query: (params: QueryParams) => replay.query(params),
     sql: async () => { throw new ServiceFailure({ code: 'UNSUPPORTED_VERSION', detail: 'a replay reads recorded states: SQL runs on the live Workspace only' }) },
     listAnnotations: async () => [],
     freshness: async () => [],

@@ -354,6 +354,22 @@ impl Replica {
         Some(p)
     }
 
+    /// The records the pending submissions wrote — those of the working view the confirmed layer does not hold as
+    /// they are — as rows of `table_records`: what a replica lays over its confirmed rows so that SQL reads the
+    /// working view (Table 内核与扩展 TODO P0.5).
+    pub fn overlay_rows(&self) -> Vec<Value> {
+        if self.pending.iter().all(|p| p.provisional_seq.is_none()) {
+            return Vec::new();
+        }
+        self.working.records.iter().filter(|(key, row)| self.confirmed.records.get(*key) != Some(*row)).map(|(_, row)| record_row(row)).collect()
+    }
+
+    /// Every record of the working view, as rows of `table_records`: the tables of a replica that has no database
+    /// of its own (a print, a replay), for the SQLite it queries them in.
+    pub fn record_rows(&self) -> Vec<Value> {
+        self.working.records.values().map(record_row).collect()
+    }
+
     pub fn pending_json(&self) -> Value {
         json!(self.pending.iter().map(Pending::to_json).collect::<Vec<_>>())
     }

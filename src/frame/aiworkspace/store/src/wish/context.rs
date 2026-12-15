@@ -1595,8 +1595,8 @@ impl Stage {
                 let at = s["cell_id"].as_str().or_else(|| s["surface_id"].as_str()).unwrap_or("");
                 aiworkspace_core::params::resolve(&ctx, &self.snap.access, &table, at, def, s.get("params"))?;
             }
-            let ddl = aiworkspace_core::sqlview::manifest_table_ddl(&ctx, &self.snap.access, &table, name, cols, view.as_ref())?;
-            views.push((name.clone(), i.entity_id.clone(), ddl));
+            let (projection, condition) = aiworkspace_core::sqlview::manifest_projection(&ctx, &self.snap.access, &table, cols, view.as_ref())?;
+            views.push(crate::sql::GivenView { name: name.clone(), table, projection, condition });
         }
         let mut p = json!({ "sql": query });
         if let Some(x) = params.filter(|x| !x.is_null()) {

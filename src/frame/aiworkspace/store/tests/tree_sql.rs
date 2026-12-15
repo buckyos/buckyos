@@ -1,12 +1,10 @@
 //! Tree views, relative dates, people and record references in SQL (树形表格 TODO H3, H7; 待办与日历 TODO R3, R5): the
-//! compiled view SQL against the core evaluator row for row — the tree order with its depth, children and context
+//! rows of the compiled view SQL (recorded: `fixtures/vectors/views/`) — the tree order with its depth, children and context
 //! columns over good and broken data, conditions, sorts and groups over relative values with a known and an unknown
 //! base date and in the reader's zone — and what an Agent writes by hand (`WITH RECURSIVE`, `"<field>@rel"`, `tz`).
 
 mod common;
-use aiworkspace_core::filter::{run_query_in, QuerySpec};
 use aiworkspace_core::sqlview::{compile_view, Projection, ViewDef};
-use aiworkspace_store::zones::TzZones;
 use aiworkspace_store::{CommitOpts, Workspace};
 use common::*;
 use serde_json::{json, Value};
@@ -110,23 +108,6 @@ fn forest(ws: &mut Workspace, n: usize, order_field: bool) {
 
 type TreeRow = (String, i64, bool, bool);
 
-/// The evaluator's rows of a view: `(id, depth, has_children, context)` (flat rows: depth −1), its total and groups.
-fn evaluated(ws: &Workspace, view: &Value, viewer: Option<&str>) -> (Vec<TreeRow>, u64, Option<Value>) {
-    let def = ViewDef::of_params(view);
-    let spec = QuerySpec { limit: 100_000, best_effort: true, filter: def.filter.clone(), sorts: def.sorts.clone(), group: def.group.clone(), row_order: def.row_order.clone(), tree: def.as_tree, ..Default::default() };
-    let out = ws.read_ctx(|ctx| run_query_in(ctx, &ctx.entity("plan")?.unwrap(), &spec, &TzZones::of(viewer))).unwrap();
-    let rows = out["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            let t = &r["tree"];
-            (r["record_id"].as_str().unwrap().to_string(), t["depth"].as_i64().unwrap_or(-1), t["has_children"] == json!(true), t["context"] == json!(true))
-        })
-        .collect();
-    (rows, out["total"].as_u64().unwrap(), out.get("groups").cloned())
-}
-
 /// The same view through its compiled SQL, as `doc.query` runs it for alice.
 fn compiled(ws: &Workspace, view: &Value, viewer: Option<&str>) -> (Vec<TreeRow>, u64, Option<Value>, String) {
     let access = ws.access(&alice()).unwrap();
@@ -174,15 +155,12 @@ fn compiled(ws: &Workspace, view: &Value, viewer: Option<&str>) -> (Vec<TreeRow>
     (rows, total, groups, c.sql)
 }
 
-fn same(ws: &Workspace, view: Value, viewer: Option<&str>) -> Vec<TreeRow> {
-    let (want, total, groups) = evaluated(ws, &view, viewer);
-    let (got, count, sql_groups, sql) = compiled(ws, &view, viewer);
-    assert_eq!(got, want, "{view} (tz {viewer:?})\n{sql}");
-    assert_eq!(count, total, "{view}: count");
-    if let Some(g) = groups {
-        assert_eq!(sql_groups, Some(g), "{view}: groups");
-    }
-    want
+/// The rows of a view — `(id, depth, has_children, context)` (flat rows: depth −1) — with its count and groups, as
+/// recorded under `key`.
+fn same(ws: &Workspace, golden: &mut common::memquery::Golden, key: &str, view: Value, viewer: Option<&str>) -> Vec<TreeRow> {
+    let (got, count, groups, _) = compiled(ws, &view, viewer);
+    golden.check(&format!("{key} {view} {viewer:?}"), json!({ "rows": got, "total": count, "groups": groups }));
+    got
 }
 
 fn cmp(field: &str, operator: &str, value: Value) -> Value {
@@ -190,7 +168,8 @@ fn cmp(field: &str, operator: &str, value: Value) -> Value {
 }
 
 #[test]
-fn tree_views_match_the_evaluator_over_good_and_broken_data() {
+fn tree_views_over_good_and_broken_data() {
+    let mut golden = common::memquery::Golden::open("tree");
     for order_field in [true, false] {
         let env = env();
         let h = workspace(&env);
@@ -230,7 +209,7 @@ fn tree_views_match_the_evaluator_over_good_and_broken_data() {
         ];
         let mut shown = Vec::new();
         for v in views {
-            shown.push(same(&ws, v, None));
+            shown.push(same(&ws, &mut golden, if order_field { "ordered" } else { "unordered" }, v, None));
         }
         // what the rules say, read off the whole tree
         let all = &shown[0];
@@ -358,7 +337,8 @@ fn date_views() -> Vec<Value> {
 }
 
 #[test]
-fn relative_dates_match_the_evaluator_with_and_without_a_base_date() {
+fn relative_dates_with_and_without_a_base_date() {
+    let mut golden = common::memquery::Golden::open("reldate");
     for (base, viewer) in [
         (json!({ "date": "2027-03-24" }), None),
         (json!({ "date": "2027-03-24" }), Some("Asia/Shanghai")),
@@ -372,7 +352,7 @@ fn relative_dates_match_the_evaluator_with_and_without_a_base_date() {
         create_plan(&mut ws, false, Some(base.clone()));
         dated(&mut ws);
         for v in date_views() {
-            same(&ws, v, viewer);
+            same(&ws, &mut golden, &base.to_string(), v, viewer);
         }
     }
 }

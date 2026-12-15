@@ -490,7 +490,7 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 }
 ```
 
-标题和 `details` 可取可读表格的字段或记录数，支持 `prefix`、`suffix` 和 `separator`。字段不可读时用静态标题。导航文案、图标和图位由模板提供。`target` 必须属于指定画布，`phone:"separate"` 让手机通过导航单独打开。每个直接子 Cell 或数据控件只能在区域中出现一次。`columns` 为等宽两列。`nav` 可以切换画布或指定主体，标题栏和系统状态区仍由 Desktop 控制。表格的 `config.card` 可写成 `{"mode":"grouped","title":"subject","time":"starts","group":"room","common":"全场","summary":"abstract","action":"open"}`。角色填可见字段 ID。可选模式为 `timeline`、`grouped` 和 `summary`。备用时段用 `period`，状态用 `status`，显式图片字段用 `thumbnail`。缺少匹配的标题列时回到普通卡片。记录引用与人员可作分组字段。
+标题和 `details` 可取可读表格的字段或记录数，支持 `prefix`、`suffix` 和 `separator`。字段不可读时用静态标题。导航文案、图标和图位由模板提供。`target` 必须属于指定画布，`phone:"separate"` 让手机通过导航单独打开。每个直接子 Cell 或数据控件只能在区域中出现一次。`columns` 为等宽两列。`nav` 可以切换画布或指定主体，标题栏和系统状态区仍由 Desktop 控制。表格的 `config.card` 可写成 `{"mode":"grouped","title":"subject","time":"starts","group":"room","common":"全场","summary":"abstract","action":"open"}`。角色填可见字段 ID。可选模式为 `timeline`、`grouped` 和 `summary`。备用时段用 `period`，状态用 `status`，显式图片字段用 `thumbnail`。缺少匹配的标题列时回到普通卡片。卡片的 `style`、`appearance` 和表上的默认卡片见“表的视图部分与表上的定义”。记录引用与人员可作分组字段。
 
 根 `config.theme` 由有 `manage` 权限的人修改。画布同名属性按需覆盖，Block 的 `config.look` 只采用 `styles[name].for` 与其类型匹配的样式，最后叠加实例 `config.tokens`。支持十六进制六位颜色 `paper/ink/card/primary/accent/border`、字号 `size`、间距 `spacing`、圆角 `radius` 和阴影 `shadow`。标题和正文字族可在 `tokens.heading/body` 选 `serif/sans/mono`，或在 `fonts.heading/body` 填 `{"family":"Travel","url":"https://example.org/travel.woff2"}`。外部字体按需请求，不写入包。打印只用本地字体及后备字族。
 
@@ -630,6 +630,62 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 
 `AGENT.md` 告诉 Agent 这个控件是做什么的、什么时候用、绑定什么数据、属性和事件的含义。Agent 没有 Desktop，靠 CLI 和这份自述使用控件：从库里找到控件、读自述、引入工作区、放到画布上。HTML 控件如果自己决定绑定（`on_bind: "script"`），要在自述里写清楚 `place` 时该给哪些 `--bind`。写法参照示例里每个控件目录下的 `AGENT.md`。
 
+## 表的视图部分与表上的定义
+
+模板和扩展包里的表可以带两样声明，都写在表的 payload 里，用 `entity.set_keys` 修改（键 `view`、`config`，需要表的 `structure`）。WebSDK 的 `tableView(table, view)`、`tableConfig(table, config)` 生成这两个操作，命令行是 `buckyos aiws table view|config <表> [--json …|--json-file …|--off]`，不带定义时打印当前值。导出模板、克隆工作区时，定义里的表引用和资产引用按新 ID 重映射，SQL 和别名不变。这些格式属于文档格式 1.4。
+
+### 视图部分
+
+```json
+{
+  "view": {
+    "tables": { "places": { "entity_id": "places" }, "media": { "entity_id": "place_media" } },
+    "columns": {
+      "place_address": "(SELECT l.address FROM places AS l WHERE l._id = self.place)",
+      "place_cover": "(SELECT m.\"image#raw\" FROM media AS m WHERE m.place = self.place AND m.\"role#raw\" = 'cover' AND m.\"image#raw\" IS NOT NULL ORDER BY m.priority DESC NULLS LAST, m._id ASC LIMIT 1)"
+    }
+  }
+}
+```
+
+- `tables` 给出别名和它绑定的表。只能绑定有记录的表，最多一层：被绑定的表若自己有派生列，这里读不到那些列。绑定期间被绑定的表不能删除。
+- 有记录的表写 `columns`：键是本表已登记的字段 ID，值是一个按记录求值的表达式，结果类型要和字段类型相符。`self` 是本条记录。列按字段 ID 读，`_id` 是记录 ID；记录引用列读出的是被引用记录的 ID；`"<字段>#raw"` 读存储值（选项 ID、规范引用），不带 `#raw` 读显示值。派生列不能写入，也不能被本表的其他派生列引用。注意临时查询（`doc.query`、`buckyos aiws sql`）按字段的显示名读列，视图部分按字段 ID 读，改字段名不影响视图部分。
+- 没有记录的表在创建时写 `data_mode: "view"`，视图部分写 `sql`（一条 SELECT）和 `row_key`（标识一行的结果列）。结果列要和表登记的字段一一对应。这种表只读，不能和 `embedded` 互相转换。
+- 被绑定的表在一条查询里只读一次，按行查找（如 `WHERE m.place = self.place`）由引擎自动建索引，不必为性能改写成连接。查询上限是 2 秒、5000 行、4 MiB，超时报 `LIMIT_EXCEEDED`。1000 条行程配 1000 条素材、两个派生列时，服务端和浏览器副本读一页都在 0.3 秒以内。
+- 保存时内核检查语句：只读、只读绑定的表、不读另一张查询表、不读自己。不合规的提交被拒绝。读的人看不到某张绑定表时，派生列为空并带 `view_dependency` 诊断；查询表整张报 `DEPENDENCY_UNAVAILABLE`。
+- 单元格公式（`{"$formula": …}`）已经删除，写入会被拒绝；旧包里的公式单元格导入后是空的。
+
+### 表上的定义
+
+```json
+{
+  "config": {
+    "layout": "cards",
+    "card": { "mode": "summary", "style": "cover", "title": "title", "summary": "address", "status": "category", "thumbnail": "cover" },
+    "form": "place-edit",
+    "forms": [{
+      "id": "place-edit", "title": "地点", "schema_id": "buckyos.place@1",
+      "fields": ["title", "category", "address", { "editor": "map-point", "title": "位置", "fields": { "lat": "lat", "lon": "lon" } }, "note"]
+    }],
+    "displays": [{
+      "id": "restaurants", "title": "餐厅", "schema_id": "buckyos.place@1",
+      "filter": { "op": "cmp", "field_id": "category", "operator": "eq", "value": "food" },
+      "sorts": [{ "field_id": "title", "direction": "asc" }], "fixed": ["sorts"],
+      "config": { "layout": "cards", "card": { "mode": "summary", "style": "media", "title": "title", "summary": "address", "thumbnail": "cover" } },
+      "form": "place-edit", "create_defaults": { "category": "food" }
+    }]
+  }
+}
+```
+
+- `layout` 和 `card` 是绑定这张表的表格块的默认值，块自己的 `config.layout`、`config.card` 优先。`layout` 取 `grid`、`cards` 或 `board`（看板，需要一个单选字段；`config.board.field` 指定分栏字段，缺省用卡片的 `status` 字段，再缺省用第一个单选字段）。
+- `forms` 最多 32 份，`id` 唯一。`fields` 按顺序列出字段 ID，或 `{ "group": "标题", "fields": [...] }` 分组，或 `{ "editor": "map-point", "fields": { "lat": …, "lon": … } }` 把纬度和经度合成一个输入，在临时地图上选点，两个值在一次提交里一起写。`create`、`edit` 可分别给出新建和编辑用的字段列表。必填且没有默认值的字段即使没列出，新建时也会被问到。派生列和提交者字段不会出现在输入里。`form` 是默认表单的 `id`；表格块的 `config.form` 可改选另一份。地图控件编辑地点时用地点表的默认表单。
+- `displays` 最多 32 份。一份展示定义是过滤、排序、`fixed`（`["sorts"]` 表示读者的个人排序不替换它）、块配置（`layout`、`card`）、表单和新建默认值（`create_defaults`，新建时预填，用户可改）。在块上选用展示定义是把它写进这个块（`filter`、`sorts` 和 `config.display/fixed/form/create_defaults/layout/card`），不是活引用：表上的定义以后再改，已经选用的块不变。
+- 定义写在表自己的 `config` 里，按这张表的字段 ID 书写。引用的字段不存在、过滤或默认值用了字段没有的选项时，这份展示定义不可选并列出缺的字段；表单里对不上的条目被略过，成对输入对不上时退回逐个字段输入。`schema_id` 说明定义是为哪种标准表写的。要把一份定义用到字段 ID 不同的同类表上（比如把“餐厅”搬到场馆表），先用 `src/frame/aiworkspace/controls/tabledefs.ts` 的 `bindRoles`、`bindDefinition` 把角色换成那张表的字段 ID 再写入；宿主第一期不自动做这一步。
+- 卡片的 `style` 取 `compact`（只有文字，不请求图片）、`media`（小图在旁）或 `cover`（16∶9 大图在上）；不写 `style` 的旧卡片保持原样。`thumbnail` 是本行的图片引用字段，可以是派生列。图片读不到时收起图片区；`thumbnail` 为空的记录显示它关联的照片。
+- 卡片的 `appearance` 可写 `accent`、`primary`、`border`、`ink`、`card`（颜色：`#rrggbb`，或 `{ "field_id": "period" }` 取该记录在这个单选字段上所选选项自己的颜色）、`heading`、`body`（`sans`、`serif`、`mono`）、`size`（12–28）、`radius`（0–32）、`spacing`（4–32）、`shadow`（0–20）。字体和数值可以按记录变化：`{ "field_id": "period", "cases": { "evening": "serif" }, "default": "sans" }`。超出范围的数值被夹到范围内，引用不到的字段被忽略；对比度不够时宿主改用主题里可读的颜色。
+- 定义只引用字段，不带代码。第一期的单元格显示、卡片和表单都是声明式的。
+
 ## 足迹表与卡片
 
 先检查 `ws.get_info` 的 `footprint_version`。值为 1 时可用 WebSDK 的 `standardTableOp("footprint", args)` 建表，或用 `footprintFields("zh", { place: "places", item: "itinerary-events" })` 声明本地关联。用 `ndn.buildFootprint` 构造正文，提交 `addFootprint(sourceId, object, { expect, place, item })` 返回的操作。首次写入用 `"absent"`，更正带上一版本 ID 和原版扩展。客户端不能指定提交者和核验状态。只对已授权的本人数据调用 `personalFootprints` 去重。向外提供副本时用 `redactFootprint` 去掉原件与敏感字段，再计算新 ID。
@@ -642,7 +698,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 
 外部对象用 `importFootprint(sourceId, object, footprintId, { jwt })` 导入。服务端可从 `did:dev` 提取 Ed25519 公钥，验证签名、署名与正文 ID。无可用公钥时省略 `jwt`，导入结果标为来源未核验。验签失败的请求会被拒绝。
 
-表格的 `config.layout` 可选 `grid` 或 `cards`。`item_style` 缺省或为 `default` 时使用普通卡片，`auto` 使用推荐样式。足迹表支持 `footprint.passport`、`footprint.timeline`，地点表支持 `place.compact`。这些内置样式依赖源表完整 schema 和可见列，使用时只需要配置。
+表格的 `config.layout` 可选 `grid`、`cards` 或 `board`。`item_style` 缺省或为 `default` 时使用普通卡片，`auto` 使用推荐样式。足迹表支持 `footprint.passport`、`footprint.timeline`，地点表支持 `place.compact`。这些内置样式依赖源表完整 schema 和可见列，使用时只需要配置。
 
 ## 对应实现
 
@@ -653,6 +709,8 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 - buckyos-websdk `src/aiws_scene.ts`：同一套校验（ajv），Desktop 向导和 CLI 共用
 - `src/frame/aiworkspace/server/src/ext.rs`、`src/frame/aiworkspace/store/src/ext.rs`：`ext.*` 方法：构建、导出、打包、安装、引入、升级、模板
 - `src/frame/aiworkspace/core/src/types.rs`：定义实体的校验、`manifest_version`、HTML 代码的信任标记
+- `src/frame/aiworkspace/core/src/sqlview.rs`、`sqlauth.rs`：表的视图部分和 SQL 的读取规则；`types.rs` 的 `check_table_config` 检查表上的定义
+- `src/frame/aiworkspace/controls/cards.ts`、`tabledefs.ts`：卡片的字段映射、样式和外观，表单和展示定义的解析
 - `src/frame/aiworkspace/server/tests/ext.rs`：构建示例控件的测试
 - `src/frame/aiworkspace/examples/registration/` 提供活动报名、场次联动和建页示例
 - `src/frame/aiworkspace/store/src/template/migration.rs` 负责旧工作区匹配、预览和提交

@@ -134,3 +134,17 @@
 
 /* a printed page (no tiles there): the places by day */
 .aiws-map-print { flex: 1 1 auto; overflow: hidden; padding: 0 12px 12px; }
+
+/* a point chosen for a form: beside the record panel on a computer, the whole screen on a phone */
+.aiws-point-picker { position: absolute; inset: 0 min(420px, calc(100% - 24px)) 0 0; z-index: 76; display: flex; flex-direction: column; min-height: 0; background: var(--cp-surface-opaque, var(--cp-surface)); border-right: 1px solid var(--cp-border); }
+.aiws-point-picker.is-phone { inset: 0; z-index: 80; border: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.aiws-point-picker-head { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 8px 6px 12px; box-sizing: border-box; border-bottom: 1px solid var(--cp-border); }
+.aiws-point-picker-head > b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.aiws-point-pin { position: absolute; transform: translate(-50%, -100%); z-index: 3; pointer-events: none; color: var(--cp-danger, #d92d20); filter: drop-shadow(0 1px 2px rgb(0 0 0 / 40%)); }
+.aiws-point-pin > svg { display: block; fill: currentColor; stroke: white; }
+.aiws-point-other { position: absolute; transform: translate(-50%, -50%); z-index: 2; pointer-events: none; width: 10px; height: 10px; border-radius: 50%; box-sizing: border-box; border: 2px solid white; background: #6b7280; }
+.aiws-point-picker-foot { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; padding: 10px 12px; border-top: 1px solid var(--cp-border); font-size: 13px; }
+.aiws-point-picker-foot > label { display: grid; gap: 3px; color: var(--cp-muted); }
+.aiws-root .aiws-point-picker-foot input { width: 9.5em; min-height: 32px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.aiws-point-picker-actions { display: flex; gap: 8px; margin-inline-start: auto; }
+.aiws-root .aiws-point-picker-actions button { min-height: 34px; padding: 4px 14px; }

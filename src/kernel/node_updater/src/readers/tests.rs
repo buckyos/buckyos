@@ -662,7 +662,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let version = |db: &Connection| db.query_row(
         "SELECT value FROM workspace_meta WHERE key='format_version'", [], |r| r.get::<_, String>(0)
     ).unwrap();
-    assert_eq!(version(&staged), "1.2");
+    assert_eq!(version(&staged), "1.4");
     assert_eq!(version(&doc), "1.0");
     // a 1.1 document converts the same way
     let note = r##"{"kind":"note","body":"旧便签","style":{"color":"#dbe8ff","size":"l"}}"##;
@@ -675,9 +675,39 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let changes = run(root.path(), work.path()).unwrap();
     assert_eq!(changes.len(), 1);
     let upgraded = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
-    assert_eq!(version(&upgraded), "1.2");
+    assert_eq!(version(&upgraded), "1.4");
     assert_eq!(upgraded.query_row("SELECT payload_json FROM entities WHERE entity_id='old-note'", [], |r| r.get::<_, String>(0)).unwrap(), note);
+    // a 1.2 document: its formula cells are empty in 1.4, every other value is as it was
     doc.execute("UPDATE workspace_meta SET value='1.2' WHERE key='format_version'", []).unwrap();
+    doc.execute(
+        "INSERT INTO entities (entity_id,type_id,schema_version,payload_json,created_seq,meta_rev,content_rev,life_rev) VALUES ('budget','buckyos.table-source',1,'{}',1,1,1,1)",
+        [],
+    ).unwrap();
+    let formula = r#"{"$formula":{"lang":"aiws","version":"1","expr":"price * n"}}"#;
+    for (record, values, meta) in [
+        ("r1", format!(r#"{{"title":"门票","price":"30.00","n":2,"total":{formula}}}"#), "{}".to_string()),
+        ("r2", r#"{"title":"\"$formula\" 只是文字","total":"60.00"}"#.to_string(), r#"{"total":{"derived":{"program":"formula","formula":"price * n","by":"alice"}},"n":{"derived":{"program":"macro","run_id":"x"}}}"#.to_string()),
+        ("r3", r#"{"title":"午饭","ext":{"$formula":{"lang":"aiws"},"other":1}}"#.to_string(), "{}".to_string()),
+    ] {
+        doc.execute(
+            "INSERT INTO table_records (source_id,record_id,values_json,revs_json,meta_json,created_seq,rev) VALUES ('budget',?1,?2,'{}',?3,1,1)",
+            [record, values.as_str(), meta.as_str()],
+        ).unwrap();
+    }
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    let upgraded = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    assert_eq!(version(&upgraded), "1.4");
+    let record = |db: &Connection, id: &str| -> (serde_json::Value, serde_json::Value) {
+        let (v, m): (String, String) = db.query_row("SELECT values_json, meta_json FROM table_records WHERE record_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        (serde_json::from_str(&v).unwrap(), serde_json::from_str(&m).unwrap())
+    };
+    assert_eq!(record(&upgraded, "r1").0, serde_json::json!({ "title": "门票", "price": "30.00", "n": 2 }));
+    assert_eq!(record(&upgraded, "r2"), (serde_json::json!({ "title": "\"$formula\" 只是文字", "total": "60.00" }), serde_json::json!({ "n": { "derived": { "program": "macro", "run_id": "x" } } })));
+    assert_eq!(record(&upgraded, "r3").0, serde_json::json!({ "title": "午饭", "ext": { "$formula": { "lang": "aiws" }, "other": 1 } }), "an object that only holds such a key is a value");
+    assert!(record(&doc, "r1").0["total"].is_object(), "the live database is not touched");
+    doc.execute_batch("DELETE FROM table_records; DELETE FROM entities WHERE entity_id='budget'; UPDATE workspace_meta SET value='1.4' WHERE key='format_version'").unwrap();
     assert!(probe().unwrap().is_empty());
     local
         .execute_batch("INSERT INTO entry_acceptances VALUES ('share', 'member', 0, 1)")

@@ -1616,6 +1616,7 @@ pub fn plan_commit<'a>(
     if env.schema_checks {
         crate::tree::check_records(&p).map_err(|(e, i)| reject(e, Some(i)))?;
         crate::standard::check_base_dates(&p).map_err(|(e, i)| reject(e, Some(i)))?;
+        crate::tableview::check_views(&p).map_err(|e| reject(e, None))?;
     }
     crate::types::check_open_targets(&p).map_err(|e| reject(e, None))?;
     crate::types::check_reading(&p).map_err(|e| reject(e, None))?;

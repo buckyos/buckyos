@@ -398,11 +398,26 @@ export interface FieldDef {
   values_rev: number
 }
 
+/** A table's view part (Table 内核与扩展 TODO P0.1): the tables it reads (`tables`: alias → table, with the columns it
+ * names: column → field), and either columns computed per record of its own (`columns`: field → SQL expression over `self` and the
+ * aliases) or — a table without records of its own, `data_mode: "view"` — the SELECT that gives its rows (`sql`, with
+ * `row_key`: the result columns that identify a row). `options`: the select field of a bound table whose options a
+ * computed select column shows. */
+export interface TableViewPart {
+  tables?: Record<string, { entity_id: string; columns?: Record<string, string> }>
+  columns?: Record<string, string>
+  sql?: string
+  row_key?: string[]
+  options?: Record<string, { table: string; field_id: string }>
+}
+
 export interface TableSourceContent {
   fields: FieldDef[]
   key_revs: Record<string, number>
   members_rev: number
-  payload: { title_field_id?: string; description?: string; data_mode?: string; tree?: TreeDecl; base_date?: BaseDateDecl }
+  /** `data_mode`: `embedded` (records of its own; the default), `url_query` (rows at a data source) or `view` (rows are
+   * the result of `view.sql`: read-only). */
+  payload: { title_field_id?: string; description?: string; data_mode?: string; tree?: TreeDecl; base_date?: BaseDateDecl; view?: TableViewPart; config?: Record<string, Json> }
   record_count: number
   /** Present when the table declares a base date. */
   base?: TableBase
@@ -1056,6 +1071,8 @@ export interface SqlResult {
   truncated: boolean
   read: { table: string; entity_id: string; path: string; content_rev: number | null }[]
   head_seq: number
+  /** What the view parts of the tables read could not compute (a derived column whose table the reader cannot read is empty). */
+  diagnostics?: Diagnostic[]
 }
 
 export interface CollabState {

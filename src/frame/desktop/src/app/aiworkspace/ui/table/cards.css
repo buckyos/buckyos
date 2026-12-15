@@ -31,8 +31,10 @@
 .aiws-mapped-cards .aiws-table-card-item { position: relative; }
 .aiws-mapped-cards .aiws-table-card-item + .aiws-table-card-item { border-block-start: 1px dashed var(--cards-border); }
 .aiws-root .aiws-mapped-cards [role='button'].aiws-table-card {
-  height: auto; min-height: 46px; padding: 9px 11px; text-align: start; border: none;
-  font-size: inherit; color: inherit; background: transparent; cursor: pointer; gap: 5px;
+  --card-pad-y: var(--card-spacing, 9px); --card-pad-x: var(--card-spacing, 11px);
+  height: auto; min-height: 46px; padding: var(--card-pad-y) var(--card-pad-x); text-align: start; border: none;
+  font-size: var(--card-size, inherit); font-family: var(--card-body, inherit); color: var(--card-ink, inherit); background: var(--card-bg, transparent); cursor: pointer; gap: 5px;
+  border-radius: var(--card-radius, 0); box-shadow: var(--card-shadow, none);
 }
 .aiws-root .aiws-mapped-cards [role='button'].aiws-table-card:is(:focus-visible,:hover,.is-selected) {
   background: color-mix(in srgb, var(--cards-primary) 7%, transparent);
@@ -51,8 +53,8 @@
 .aiws-reading .aiws-table-heading .aiws-table-bar { flex: none; gap: 1px; margin: 0; }
 .aiws-reading .aiws-table-heading .aiws-table-tool > svg { width: 15px; height: 15px; }
 .aiws-reading .aiws-mapped-cards .aiws-card-main { gap: 1px; }
-.aiws-root .aiws-reading .aiws-mapped-cards [role='button'].aiws-table-card { padding: 8px 10px; }
-.aiws-card-main strong { font-size: 1.06em; font-weight: 650; }
+.aiws-root .aiws-reading .aiws-mapped-cards [role='button'].aiws-table-card { --card-pad-y: var(--card-spacing, 8px); --card-pad-x: var(--card-spacing, 10px); }
+.aiws-card-main strong { font-size: 1.06em; font-weight: 650; font-family: var(--card-heading, inherit); }
 .aiws-card-main time { color: var(--cards-accent); font-size: .88em; font-weight: 650; font-variant-numeric: tabular-nums; }
 .aiws-card-place, .aiws-card-tail, .aiws-card-tail > span { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .aiws-card-place { font-size: .9em; color: var(--cards-primary); }
@@ -75,3 +77,26 @@
 @media (pointer: coarse) {
   .aiws-root .aiws-mapped-cards .aiws-card-group { min-height: 44px; }
 }
+/* one record's look (Table 内核与扩展 TODO E3.1): `media` — a 4:3 picture beside the text, the text on a line of its own
+   when the card is narrow; `cover` — a 16:9 picture across the top, the text under it, never on it */
+.aiws-card-body[data-style='media'] :is(.aiws-dir-thumb, .aiws-cell-image) { width: min(7.5em, 40%); }
+.aiws-card-body[data-style='cover'] { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; }
+.aiws-card-body[data-style='cover'] :is(.aiws-dir-thumb, .aiws-cell-image) {
+  width: auto; aspect-ratio: 16/9; border-radius: 0; margin: calc(-1 * var(--card-pad-y, 9px)) calc(-1 * var(--card-pad-x, 11px)) 0;
+}
+.aiws-card-body[data-style='cover'] .aiws-card-main { flex: none; }
+.aiws-card-body[data-style='cover'] .aiws-card-tail { align-self: flex-start; }
+.aiws-root .aiws-mapped-cards [role='button'].aiws-table-card:has(> .aiws-card-body[data-style='cover']) { overflow: hidden; }
+/* a picture that cannot be read takes no room */
+.aiws-card-body[data-style] .aiws-dir-thumb[data-thumb='error'] { display: none; }
+.aiws-card-look { display: grid; gap: 8px; margin: 0; padding: 8px; border: 1px solid var(--cp-border); border-radius: 8px; }
+.aiws-card-look > legend { padding: 0 4px; font-size: 12px; color: var(--cp-muted); }
+.aiws-card-example { --cards-border: var(--cp-border); --cards-accent: var(--cp-accent); --cards-primary: var(--cp-accent); display: grid; gap: 6px; }
+.aiws-card-example > .aiws-muted { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.aiws-card-sample {
+  --card-pad-y: var(--card-spacing, 9px); --card-pad-x: var(--card-spacing, 11px); padding: var(--card-pad-y) var(--card-pad-x); overflow: hidden;
+  color: var(--card-ink, inherit); background: var(--card-bg, transparent); font-family: var(--card-body, inherit); font-size: var(--card-size, inherit);
+  border: 1px solid var(--cards-border); border-radius: var(--card-radius, 8px); box-shadow: var(--card-shadow, none);
+}
+.aiws-table-display-save { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.aiws-root .aiws-table-display-save > input { flex: 1 1 8em; min-width: 0; min-height: 30px; }

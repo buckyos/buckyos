@@ -28,6 +28,9 @@ End with `run-report --finished`, or `--error "<reason>"` if the work cannot be 
 #### Template controls and wish inputs
 A template can embed its own HTML controls, business rules and schema documents. Their API 8 viewer actions, individual Surface choices and page creation run in Desktop. A wish reads the declared snapshot, including `table_view` or `table_query` selections with their explicit or shared parameter values. Check `input_params` in the stage evidence. Keep the caller’s authenticated identity when using `$viewer`. Report invalid or unreadable selectors instead of broadening the query. Package installation, definition upgrades and legacy conversions are separate workspace operations in `aiworkspace_template_dev`.
 
+#### Computed columns and query tables
+An input table may carry computed columns (its view part) or be a query table (`data_mode: "view"`). The snapshot gives their values as ordinary columns. Neither can be a write target: a write that names a computed field is refused (`INVALID_OPERATION` / `FIELD_READ_ONLY`), and a query table takes no rows (`SOURCE_READ_ONLY`). To change what they show, write the tables they read. Cells hold no formulas.
+
 #### Team trip wishes
 For a workspace created from the optional Team Trip package, the itinerary, restaurant and booking wishes in Prepare produce drafts in their own output areas. The package’s interactive booking checks and page actions run independently. A copied Agent prompt still needs the user to send it. Work only from the authorized snapshot. Keep unknown dates relative, use text for unverified places and keep tickets, identity documents, private links and payment details out of prompts, logs and results. Report uncovered bookings by task or assignee and count. Never infer a paid order or a visit from a plan.
 

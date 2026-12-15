@@ -1,4 +1,4 @@
-/* 内核架构改进 M5: the draft protocol of a form Block (D13), formulas shown evaluated and materialized on request (D18),
+/* 内核架构改进 M5: the draft protocol of a form Block (D13), a cell takes no formula (Table 内核与扩展 TODO P0.4),
  * duplicating a canvas with same-canvas semantics and pinning own data into the data tree (D05). */
 import { expect, expectAllCommitted, openCanvas, openWorkspace, test } from './fixtures'
 
@@ -43,27 +43,25 @@ test('T5-1: a note draft recorded with its idempotency key — an accepted submi
   await expect.poll(async () => (await api.rpc(ALICE, 'ws.get_user_state', { workspace_id: ws.workspace_id })).entries['block:note-b/draft:body'] ?? null).toBeNull()
 })
 
-test('T5-3: a $formula value is shown evaluated and materialized into a derived value on request', async ({ page, api }) => {
+test('T5-3: a cell takes no formula: a computed column belongs to the table\'s view part', async ({ page, api }) => {
   const ws = await api.demo(ALICE, 'quarterly', `formula ${Date.now()}`)
   const cell = await api.cell(ALICE, ws.workspace_id, 'sales', 's-1', 'target')
-  await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'sales', values: [{ record_id: 's-1', field_id: 'target', value: { $formula: { lang: 'aiws', version: '1', expr: '销售额 - 成本' } }, expect: { rev: cell.rev } }] }])
-  expect((await api.cell(ALICE, ws.workspace_id, 'sales', 's-1', 'target')).value).toEqual({ $formula: { lang: 'aiws', version: '1', expr: '销售额 - 成本' } })
+  const refused = await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'sales', values: [{ record_id: 's-1', field_id: 'target', value: { $formula: { lang: 'aiws', version: '1', expr: '销售额 - 成本' } }, expect: { rev: cell.rev } }] }])
+  expect(refused.status, JSON.stringify(refused)).toBe('rejected')
+  expect((await api.cell(ALICE, ws.workspace_id, 'sales', 's-1', 'target')).value).toEqual(cell.value)
+  // the same number as a column the table computes for every record: shown, not edited
+  const added = await api.commit(ALICE, ws, [
+    { op: 'table.add_field', source_id: 'sales', field: { field_id: 'margin', name: '毛利', type: 'number' } },
+    { op: 'entity.set_keys', entity_id: 'sales', keys: [{ key: 'view', value: { columns: { margin: 'self.revenue - self.cost' } }, expect: { rev: 0 } }] },
+  ])
+  expect(added.status, JSON.stringify(added)).toBe('accepted')
   await openWorkspace(page, ALICE, ws.workspace_id)
   await page.getByTestId('aiws-top-sources').click()
   await page.getByTestId('aiws-tree-sales').click()
-  const shown = page.getByTestId('aiws-cell-s-1-target')
+  const shown = page.getByTestId('aiws-cell-s-1-margin')
   await expect(shown).toContainText('52000')
-  // a formula is not edited in place; "materialize" is in the record's ⋯ (UI 框架 PRD §7.3)
   await expect(shown).toHaveAttribute('data-editable', 'false')
-  await shown.hover()
-  await page.getByTestId('aiws-row-handle-s-1').click()
-  await page.getByTestId('aiws-row-menu-s-1').click()
-  await page.getByTestId('aiws-ctl-menu-open-record').click()
-  await page.getByTestId('aiws-table-record-more').click()
-  await page.getByTestId('aiws-ctl-menu-record-materialize-target').click()
-  await expect.poll(async () => (await api.cell(ALICE, ws.workspace_id, 'sales', 's-1', 'target')).value).toBe(52000)
-  const record = (await api.rpc(ALICE, 'doc.read', { workspace_id: ws.workspace_id, entity_id: 'sales', selector: { kind: 'table_record', record_id: 's-1' } })).content
-  expect(record.meta?.target?.derived?.program, JSON.stringify(record)).toBe('formula')
+  await expect(page.getByTestId('aiws-cell-s-1-target')).toHaveAttribute('data-editable', 'true')
 })
 
 test('T5-4: duplicating a canvas clones its own data and references shared data; own data can be pinned into the data tree', async ({ page, api }) => {

@@ -302,7 +302,7 @@ impl FieldDef {
         Ok(())
     }
 
-    /// `v` as this field's default, in canonical form; refused on a field no default fits and for `null` or a formula.
+    /// `v` as this field's default, in canonical form; refused on a field no default fits and for `null`.
     pub fn default_value(&self, v: &Value) -> WsResult<Value> {
         let bad = |m: &str| Err(WsError::invalid_schema(format!("field {}: {m}", self.field_id)));
         if self.submitter {
@@ -316,9 +316,6 @@ impl FieldDef {
         }
         if v.is_null() {
             return bad("a default is never null (remove the default instead)");
-        }
-        if is_formula(v) {
-            return bad("a default is a value, not a formula");
         }
         self.normalize(v).map_err(|e| WsError { detail: format!("default: {}", e.detail), ..e })
     }
@@ -356,10 +353,6 @@ impl FieldDef {
     pub fn normalize_in(&self, v: &Value, relative: bool) -> WsResult<Value> {
         if self.ty == FieldType::Json {
             return self.normalize_json(v);
-        }
-        if is_formula(v) {
-            // a formula of this field's return type (D18): saved as given, evaluated by readers, never here
-            return check_formula(v).map(|_| v.clone()).map_err(|m| WsError::invalid_schema(format!("field {}: {m}", self.field_id)));
         }
         if v.is_null() {
             return if self.nullable {
@@ -457,13 +450,12 @@ impl FieldDef {
         Ok(Value::Array(items.into_iter().filter(|s| seen.insert(s.clone())).map(Value::String).collect()))
     }
 
-    /// An object or array, stored as given; a `{ "$formula" }` object is refused (a formula computes no extension fields).
+    /// An object or array, stored as given.
     fn normalize_json(&self, v: &Value) -> WsResult<Value> {
         let bad = |m: &str| WsError::invalid_schema(format!("field {}: {m}", self.field_id));
         match v {
             Value::Null if self.nullable => Ok(Value::Null),
             Value::Null => Err(WsError::invalid_schema(format!("field {} is not nullable", self.field_id))),
-            Value::Object(_) if is_formula(v) => Err(bad("a json field holds no formula")),
             Value::Object(_) | Value::Array(_) => {
                 check_json_tree(v, 1).map_err(|m| WsError::limit(format!("field {}: {m}", self.field_id)))?;
                 let len = crate::canonical::canonical_json(v).map_err(|e| bad(&e.detail))?.len();
@@ -893,32 +885,10 @@ pub fn reference_from_canonical(v: &Value) -> WsResult<Value> {
     Ok(Value::Object(out))
 }
 
-/// `{ "$formula": { lang, version, expr } }` — the one value shape a typed key may hold instead of a value
-/// of its type (内核架构改进 D18): kept verbatim, not evaluated by the backend, treated as empty by sorting,
-/// filtering and uniqueness.
-pub fn is_formula(v: &Value) -> bool {
-    v.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("$formula"))
-}
-
-pub const FORMULA_EXPR_MAX_CHARS: usize = 4096;
-
-pub fn check_formula(v: &Value) -> Result<(), String> {
-    let f = v.get("$formula").and_then(Value::as_object).ok_or("$formula must be an object")?;
-    for k in f.keys() {
-        if !matches!(k.as_str(), "lang" | "version" | "expr") {
-            return Err(format!("$formula: unknown key {k}"));
-        }
-    }
-    if f.get("lang").and_then(Value::as_str) != Some("aiws") {
-        return Err("$formula.lang must be \"aiws\"".into());
-    }
-    if !f.get("version").and_then(Value::as_str).is_some_and(|s| !s.is_empty() && s.len() <= 16) {
-        return Err("$formula.version must be a short string".into());
-    }
-    match f.get("expr").and_then(Value::as_str) {
-        Some(e) if !e.trim().is_empty() && e.chars().count() <= FORMULA_EXPR_MAX_CHARS => Ok(()),
-        _ => Err(format!("$formula.expr must be a non-empty string of at most {FORMULA_EXPR_MAX_CHARS} characters")),
-    }
+/// `{ "$formula": … }`: a cell formula of the formats before 1.4. Nothing writes one any more; where an older
+/// package or an older Commit is read, the cell is empty (Table 内核与扩展 TODO P0.4).
+pub fn legacy_formula(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| o.len() == 1 && o.get("$formula").is_some_and(Value::is_object))
 }
 
 pub fn reference_entity_id(v: &Value) -> Option<&str> {
@@ -1232,10 +1202,8 @@ mod tests {
         assert_eq!(j.normalize(&Value::Null).unwrap(), Value::Null);
         let strict = def(json!({"field_id":"ext","name":"ext","type":"json"}));
         assert!(strict.normalize(&Value::Null).is_err());
-        // an object only, never a formula
         assert_eq!(j.normalize(&json!(["team"])).unwrap(), json!(["team"]));
-        for bad in [json!("{}"), json!(3), json!(true),
-            json!({"$formula":{"lang":"aiws","version":"1","expr":"1"}})] {
+        for bad in [json!("{}"), json!(3), json!(true)] {
             assert_eq!(j.normalize(&bad).unwrap_err().code, Code::InvalidSchema, "{bad} must be refused");
         }
         // 16 KiB canonical, 8 levels

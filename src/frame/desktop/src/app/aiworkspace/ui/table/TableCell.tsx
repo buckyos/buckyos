@@ -7,7 +7,6 @@ import { contactRecordHref } from '../../links'
 import { EDIT_STATE_LABEL } from '../../state/edits'
 import { useEdit, useStore, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { asFormula, formulaResult } from '../formula'
 import { ConflictBox } from './ConflictBox'
 import { ValueEditor } from '../ValueEditor'
 import { UNSET, emptyInput, formatValue, type Input } from '../values'
@@ -34,7 +33,7 @@ interface TableCellProps extends TableGridProps {
   onTreeKey?: (recordId: string, action: 'indent' | 'outdent') => void
 }
 
-export function TableCell({ showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, fields, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
+export function TableCell({ showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const editId = cellEditId(sourceId, row.record_id, field.field_id)
@@ -60,13 +59,10 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
 
   const mine = entry?.mine === null ? emptyInput(field) : entry?.mine
   const current = pending ? (mine === UNSET ? undefined : mine) : value
-  // a formula (D18) is shown evaluated over this row; the kernel keeps the formula itself, "materialize" is in the record's ⋯
-  const formula = !pending ? asFormula(value) : null
-  const formulaValue = formula ? formulaResult(formula, row.values, fields) : null
-  const allowsInput = !formula && !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose))
+  const allowsInput = !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose))
   const editable = canEdit && allowsInput
   const disabled = !(editable || (activateCells && allowsInput))
-  const shown = pending ? shownValue(field, current, base, phone) : formula ? (formulaValue === null ? `= ${formula.$formula.expr}` : String(formulaValue)) : shownValue(field, value, base, phone)
+  const shown = shownValue(field, pending ? current : value, base, phone)
   // a date of a table with a base date takes what is typed (`-3`, `D0 9:15`); a plain date has its picker only
   const dated = field.type === 'date' || field.type === 'datetime'
   const place = colIndex === 0 && tree ? row.tree : undefined
@@ -147,19 +143,19 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
           onCommit={async (input) => { const ok = await write(input, editing.baseRev); setEditing(null); return ok }}
           onTab={(back) => onTab(rowIndex, colIndex, back)}
         />
-      ) : field.type === 'boolean' && !formula ? (
+      ) : field.type === 'boolean' ? (
         <label className="aiws-cell-check">
           <input ref={valueRef as RefObject<HTMLInputElement>} type="checkbox" checked={ticked ?? current === true} aria-disabled={disabled} {...cellAttrs}
             onChange={(event) => { if (!editable) return; const next = event.target.checked; setTicked(next); void write(next, row.revs[field.field_id] ?? 0).finally(() => setTicked(null)) }} onKeyDown={onCellKey} />
         </label>
-      ) : field.ref_purpose && !formula ? (
+      ) : field.ref_purpose ? (
         <div ref={valueRef as RefObject<HTMLDivElement>} role="button" aria-disabled={disabled} className="aiws-cell-value aiws-ref-value" onClick={tap}
           onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); tap() } else onCellKey(event) }} {...cellAttrs}><ReferenceDisplay field={field} value={current} /></div>
       ) : href && !editable ? (
         <a href={href} target="_blank" rel="noreferrer" className="aiws-cell-value" onKeyDown={onCellKey} {...cellAttrs}>{shown}</a>
       ) : (
-        <button ref={valueRef as RefObject<HTMLButtonElement>} type="button" className="aiws-cell-value" aria-disabled={disabled} onClick={tap} onKeyDown={onCellKey} title={formula ? t('aiworkspace.table.cell.formulaTitle', { formula: formula.$formula.expr }) : editable ? shown || undefined : undefined} {...cellAttrs}>
-          <CellDisplay def={field} value={formula ? undefined : current} shown={shown} />
+        <button ref={valueRef as RefObject<HTMLButtonElement>} type="button" className="aiws-cell-value" aria-disabled={disabled} onClick={tap} onKeyDown={onCellKey} title={editable ? shown || undefined : undefined} {...cellAttrs}>
+          <CellDisplay def={field} value={current} shown={shown} />
         </button>
       )}
       {place && tree?.onAddChild && !editing && !phone && (
@@ -168,7 +164,6 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
       )}
       {resizeColumn && !editing && <span className="aiws-grid-resize is-column" aria-hidden="true" onPointerDown={resizeColumn} />}
       {!editing && href && editable && <a href={href} target="_blank" rel="noreferrer" aria-label={t('aiworkspace.blockui.openLink')}><ExternalLink size={14} /></a>}
-      {!editing && formula && <span className="aiws-chip" data-testid="aiws-cell-formula" title={t('aiworkspace.table.cell.formulaTitle', { formula: formula.$formula.expr })}>{t('aiworkspace.table.record.formula')}</span>}
       {!editing && meta?.derived && !resultTable && (
         <span className="aiws-chip aiws-chip-derived" data-testid="aiws-derived" title={t('aiworkspace.data.cell.derivedBy', { program: meta.derived.program ?? t('aiworkspace.data.cell.processingProgram') })}>
           {t('aiworkspace.data.cell.derived')}

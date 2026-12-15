@@ -75,7 +75,7 @@ fn a_default_is_a_canonical_value_of_the_type() {
         (json!({ "type": "multi_select", "options": opts(), "max_items": 1, "default": ["a", "b"] }), "at most 1 options"),
         (json!({ "type": "date", "default": "2026-02-30" }), "YYYY-MM-DD"),
         (json!({ "type": "text", "nullable": true, "default": null }), ""),
-        (json!({ "type": "number", "default": { "$formula": { "lang": "aiws", "version": "1", "expr": "1+1" } } }), "not a formula"),
+        (json!({ "type": "number", "default": { "$formula": { "lang": "aiws", "version": "1", "expr": "1+1" } } }), "expected number"),
         (json!({ "type": "text", "submitter": true, "default": "x" }), "submitter field has no default"),
         (json!({ "type": "text", "unique": true, "default": "x" }), "unique field has no default"),
         (json!({ "type": "object_ref", "default": { "entity_id": "t" } }), "object_ref field has no default"),

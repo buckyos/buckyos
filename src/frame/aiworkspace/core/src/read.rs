@@ -135,10 +135,6 @@ fn record_json(r: &RecordRow, live: &BTreeMap<String, FieldDef>) -> Value {
 
 /// Content of an entity or of a part of it named by `selector`.
 pub fn read(ctx: &dyn ReadCtx, access: &Access, entity_id: &str, selector: Option<&Value>) -> WsResult<Value> {
-    read_in(ctx, access, entity_id, selector, &crate::reldate::UtcZones)
-}
-
-pub fn read_in(ctx: &dyn ReadCtx, access: &Access, entity_id: &str, selector: Option<&Value>, zones: &dyn crate::reldate::Zones) -> WsResult<Value> {
     let e = readable_entity(ctx, access, entity_id)?;
     if !e.alive() {
         return Err(WsError::deleted(format!("entity {entity_id} is deleted")));
@@ -148,7 +144,7 @@ pub fn read_in(ctx: &dyn ReadCtx, access: &Access, entity_id: &str, selector: Op
             return Err(WsError::invalid_op("table selector requires a readable table"));
         }
         let mut out = envelope(ctx, access, &e)?;
-        out["content"] = crate::params::read_table(ctx, access, &e, s, zones)?;
+        out["content"] = crate::params::read_table(ctx, access, &e, s)?;
         return Ok(out);
     }
     read_row(ctx, access, e, selector)

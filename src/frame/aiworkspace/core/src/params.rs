@@ -1,7 +1,7 @@
 use crate::access::Access;
-use crate::filter::{self, QuerySpec};
+use crate::filter;
 use crate::id::is_valid_id;
-use crate::model::{EntityRow, JsonMap, ReadCtx, TYPE_CELL, TYPE_TABLE};
+use crate::model::{EntityRow, JsonMap, ReadCtx, TablePage, TYPE_CELL, TYPE_TABLE};
 use crate::sqlview::ViewDef;
 use crate::value::{self, FieldDef, FieldType, ReferencePurpose};
 use crate::{read, reldate, types, Code, WsError, WsResult};
@@ -455,7 +455,24 @@ pub fn resolve(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, at: &str, 
     bind(ctx, access, at, &live, &mut view.filter, params, false)
 }
 
-pub fn read_table(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, s: &Value, zones: &dyn reldate::Zones) -> WsResult<Value> {
+/// A table read as its selector asks (`table_view { cell_id }` or `table_query`, with `filter`, `sorts`, `fields`,
+/// `group`, `tree`, `row_order`, `params`, `limit`, `cursor`, `consistency`, `group_order`, `group_limit`, `tz`): the
+/// view with its parameters bound, and how the page is cut.
+pub struct TableRead {
+    pub view: ViewDef,
+    pub applied: Applied,
+    pub limit: usize,
+    pub cursor: Option<String>,
+    pub best_effort: bool,
+    /// `group_order: "count_desc"`: groups by count, most first, ties by key (控件机制 TODO G21).
+    pub group_by_count: bool,
+    /// `group_limit`: the first N groups after ordering.
+    pub group_limit: Option<usize>,
+    /// The reader's IANA zone.
+    pub tz: Option<String>,
+}
+
+pub fn table_read(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, s: &Value) -> WsResult<TableRead> {
     if types::is_url_table(table) {
         return Err(WsError::new(Code::DependencyUnavailable, "a URL table needs a source query"));
     }
@@ -471,7 +488,7 @@ pub fn read_table(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, s: &Val
         }
         (id, ViewDef::of_cell(&c))
     } else {
-        (s["surface_id"].as_str().unwrap_or(""), ViewDef::default())
+        (s["surface_id"].as_str().unwrap_or(""), ViewDef { row_order: s.get("row_order").and_then(Value::as_object).cloned(), ..Default::default() })
     };
     if let Some(extra) = s.get("filter").filter(|v| !v.is_null()) {
         view.filter = Some(match view.filter {
@@ -485,31 +502,117 @@ pub fn read_table(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, s: &Val
         .map_or(Some(100), Value::as_u64)
         .filter(|n| (1..=1000).contains(n))
         .ok_or_else(|| WsError::invalid_op("limit must be 1..1000"))?;
-    let mut spec = QuerySpec {
-        filter: view.filter,
-        fields: s
-            .get("fields")
-            .map(|v| serde_json::from_value(v.clone()).map_err(|_| WsError::invalid_op("fields must be strings")))
-            .transpose()?
-            .or(view.fields),
-        sorts: s
-            .get("sorts")
-            .map(|v| v.as_array().cloned().ok_or_else(|| WsError::invalid_op("sorts must be an array")))
-            .transpose()?
-            .unwrap_or(view.sorts),
-        group: s["group"].as_str().map(str::to_string).or(view.group),
-        tree: s["tree"].as_bool().unwrap_or(view.as_tree),
-        row_order: view.row_order,
+    if let Some(fields) = s.get("fields") {
+        view.fields = Some(serde_json::from_value(fields.clone()).map_err(|_| WsError::invalid_op("fields must be strings"))?);
+    }
+    if let Some(sorts) = s.get("sorts") {
+        view.sorts = sorts.as_array().cloned().ok_or_else(|| WsError::invalid_op("sorts must be an array"))?;
+    }
+    if let Some(group) = s["group"].as_str() {
+        view.group = Some(group.to_string());
+    }
+    if let Some(tree) = s["tree"].as_bool() {
+        view.as_tree = tree;
+    }
+    let group_by_count = match s.get("group_order") {
+        None | Some(Value::Null) => false,
+        Some(v) if v == "count_desc" => true,
+        Some(_) => return Err(WsError::invalid_op("group_order must be count_desc")),
+    };
+    let group_limit = match s.get("group_limit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .filter(|n| (1..=filter::MAX_GROUP_LIMIT).contains(n))
+                .ok_or_else(|| WsError::limit(format!("group_limit must be 1..{}", filter::MAX_GROUP_LIMIT)))? as usize,
+        ),
+    };
+    Ok(TableRead {
+        view,
+        applied,
         limit: limit as usize,
         cursor: s["cursor"].as_str().map(str::to_string),
         best_effort: s["consistency"] == "best_effort",
-        with_meta: true,
-        base: reldate::resolve_base(ctx, Some(access), table)?,
-        ..Default::default()
+        group_by_count,
+        group_limit,
+        tz: s["tz"].as_str().map(str::to_string),
+    })
+}
+
+/// The groups of a page in the order asked: by key, or by count (most first, ties by key), the first `limit`.
+pub fn order_groups(mut groups: Vec<Value>, by_count: bool, limit: Option<usize>) -> Vec<Value> {
+    if by_count {
+        groups.sort_by(|a, b| b["count"].as_u64().cmp(&a["count"].as_u64()).then_with(|| a["key"].as_str().cmp(&b["key"].as_str())));
+    }
+    if let Some(n) = limit {
+        groups.truncate(n);
+    }
+    groups
+}
+
+/// `doc.read` of a table with a table selector: one page of the rows the view selects, read through the table's
+/// logical table ([`ReadCtx::table_page`]). Pages are cut by offset; the cursor pins the query and, unless the read is
+/// `best_effort`, the versions of the table and of the tables its view part reads (`SNAPSHOT_EXPIRED` once one moved).
+pub fn read_table(ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, s: &Value) -> WsResult<Value> {
+    use base64::Engine;
+    let q = table_read(ctx, access, table, s)?;
+    let mut stamp = vec![table.content_rev, table.meta_rev];
+    for (_, id) in crate::tableview::bound_tables(table) {
+        if let Some(e) = ctx.entity(&id)? {
+            stamp.extend([e.content_rev, e.meta_rev]);
+        }
+    }
+    let types: BTreeMap<String, u64> = filter::live_fields(ctx, &table.entity_id)?.into_iter().map(|f| (f.field_id, f.type_rev)).collect();
+    let digest = crate::canonical::sha256_hex(
+        crate::canonical::canonical_json(&json!({ "f": q.view.filter, "s": q.view.sorts, "g": q.view.group, "m": q.view.row_order, "c": q.view.fields,
+                                                  "t": types, "tree": q.view.as_tree, "tz": q.tz }))?
+            .as_bytes(),
+    )[..16]
+        .to_string();
+    let offset = match &q.cursor {
+        Some(c) => {
+            let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(c)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .ok_or_else(|| WsError::invalid_op("bad cursor"))?;
+            if raw["d"] != json!(digest) {
+                return Err(WsError::new(Code::SnapshotExpired, "cursor does not match this query or schema"));
+            }
+            if !q.best_effort && raw["r"] != json!(stamp) {
+                return Err(WsError::new(Code::SnapshotExpired, "source changed during consistent paging"));
+            }
+            raw["o"].as_u64().ok_or_else(|| WsError::invalid_op("bad cursor"))? as usize
+        }
+        None => 0,
     };
-    filter::group_params(s, &mut spec)?;
-    let mut page = filter::run_query_in(ctx, table, &spec, zones)?;
-    page["params"] = Value::Object(applied.values);
-    page["source_id"] = json!(table.entity_id);
-    Ok(page)
+    let mut page = ctx.table_page(access, table, &q.view, &TablePage { limit: q.limit, offset, tz: q.tz.clone() })?;
+    let rows = page["rows"].take();
+    let count = rows.as_array().map_or(0, Vec::len);
+    let total = page["total"].as_u64().unwrap_or(0);
+    let as_tree = page["as_tree"] == json!(true);
+    let mut out = json!({
+        "rows": rows,
+        "total": total,
+        "content_rev": table.content_rev,
+        "consistency": if q.best_effort { "best_effort" } else { "snapshot" },
+        "params": Value::Object(q.applied.values),
+        "source_id": table.entity_id,
+    });
+    if as_tree {
+        out["tree"] = json!(crate::tree::decl_of(table).as_ref().map(crate::tree::TreeDecl::to_value));
+    }
+    // a tree's page also holds the ancestors of its matches, which `total` does not count: it goes on while pages
+    // come back full
+    if if as_tree { count == q.limit } else { ((offset + count) as u64) < total } {
+        let raw = json!({ "r": stamp, "d": digest, "o": offset + count });
+        out["next_cursor"] = json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.to_string()));
+    }
+    if let Value::Array(groups) = page["groups"].take() {
+        out["groups"] = json!(order_groups(groups, q.group_by_count, q.group_limit));
+    }
+    if page["diagnostics"].as_array().is_some_and(|d| !d.is_empty()) {
+        out["diagnostics"] = page["diagnostics"].take();
+    }
+    Ok(out)
 }

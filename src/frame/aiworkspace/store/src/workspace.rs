@@ -554,6 +554,36 @@ pub(crate) fn backfill_names(doc: &Connection) -> WsResult<()> {
     }
 }
 
+/// The data change of document format 1.4 (Table 内核与扩展 TODO P0.4), for the Node Updater's reader: a cell that
+/// held a formula (`{ "$formula": … }`, formats up to 1.2) is empty, and the provenance a materialized formula left
+/// on a cell (`meta.derived.program: "formula"`) is dropped. Returns the records it changed.
+pub fn empty_formula_cells(doc: &Connection) -> WsResult<usize> {
+    let rows: Vec<(String, String, String, String)> = {
+        let mut st = doc
+            .prepare("SELECT source_id, record_id, values_json, meta_json FROM table_records WHERE values_json LIKE '%\"$formula\"%' OR meta_json LIKE '%\"formula\"%'")
+            .map_err(db_err)?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+    };
+    let mut changed = 0;
+    for (source, record, values, meta) in rows {
+        let parse = |text: &str| serde_json::from_str::<Value>(text).ok().and_then(|v| v.as_object().cloned()).ok_or_else(|| WsError::io(format!("record {source}/{record} is not readable")));
+        let (mut v, mut m) = (parse(&values)?, parse(&meta)?);
+        let before = (v.len(), m.len());
+        v.retain(|_, x| !aiworkspace_core::value::legacy_formula(x));
+        m.retain(|_, x| x["derived"]["program"] != json!("formula"));
+        if (v.len(), m.len()) != before {
+            doc.execute(
+                "UPDATE table_records SET values_json = ?1, meta_json = ?2 WHERE source_id = ?3 AND record_id = ?4",
+                rusqlite::params![Value::Object(v).to_string(), Value::Object(m).to_string(), source, record],
+            )
+            .map_err(db_err)?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 /// This release recognizes one persistent workspace format.
 pub fn validate_workspace_storage(doc: &Connection, local: &Connection) -> WsResult<()> {
     let storage = meta_get(doc, "storage_schema_version")?;

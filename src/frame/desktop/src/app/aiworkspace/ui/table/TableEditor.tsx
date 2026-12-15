@@ -12,17 +12,18 @@
 
 import { stopFields } from '@controls/stops'
 import { cardFields } from '@controls/cards'
+import { boardField, createValues, displayPatch, displayProblems, effectiveSorts, resolveDisplay, resolveForm, type DisplayDef } from '@controls/tabledefs'
 import { footprintFields } from 'buckyos'
 import { useDiscussionRecords } from '../notes/scope'
 import { createPortal } from 'react-dom'
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease, LayoutGrid, ListChecks, ListFilter, ListTree, Lock, MoreHorizontal, Plus, Rows3, X } from 'lucide-react'
+import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease, Kanban, LayoutGrid, ListChecks, ListFilter, ListTree, Lock, MoreHorizontal, Plus, Rows3, X } from 'lucide-react'
 import { LockScope } from '../blocks/editors'
 import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
 import { TableBlockContext } from './TableBlockContext'
 import { TableHeading } from './TableHeading'
-import { tableAppearance, cleanRowHeights, itemStyles } from './appearance'
+import { tableAppearance, cleanRowHeights, inheritedConfig, itemStyles } from './appearance'
 import { placeRow, rowOrderOp } from './rowOrder'
 import { insertRecordOp, missingRecordFields } from './insert'
 import { randomId } from '../../api/ids'
@@ -49,7 +50,7 @@ import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePag
 import { PhoneEditBar } from './EditBar'
 import { FilterSortPanel } from './FilterPanel'
 import {
-  blockColumns, conditionText, conditionsOf, listedOf, personalColumns, personalOf, personalView, recordTitle, sortText, titleFieldOf, withoutCondition,
+  blockColumns, conditionText, conditionsOf, layoutsFor, listedOf, personalColumns, personalOf, personalView, recordTitle, sortText, titleFieldOf, withoutCondition,
   type Column, type ColumnEntry, type PersonalColumns, type SessionView, type TableEditorSize, type TableLayout,
 } from './model'
 import { publishTableCurrent } from './current'
@@ -57,6 +58,7 @@ import { TableRecordPanel, type RecordPanelState } from './RecordPanel'
 import { ReadingContext } from '../canvas/reading'
 import { TableCards } from './TableCards'
 import { CardSetup } from './CardContent'
+import { TableBoard } from './TableBoard'
 import { TravelContext, travelMode } from './recordRefs'
 import { TableGrid, type CellRef, type TableGridProps } from './TableGrid'
 import { ConfirmPop, TableMenu, TablePop, anchorOf, usePop, type MenuItem } from './TablePop'
@@ -154,9 +156,16 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   const dynamic = !sourceMode && (hasParameters(payload.filter) || hasParameters(sessionView.filter))
   const bound = useViewParams(dynamic ? cellId : undefined)
   const paused = schedule.loading || Boolean(schedule.error) || bound.loading || (!schema && !!(previous.filter || previous.sorts))
-  const sessionKey = JSON.stringify({ ...sessionView, ...(dynamic ? { params: bound.overrides, version: bound.version } : {}), filter: intersectFilters(sessionView.filter, hasFixed ? null : fixed) })
+  // a display may fix its order (`config.fixed`): the reader's own sorts then order what the fixed ones leave equal
+  const fixedSorts = !sourceMode && sessionView.sorts?.length && Array.isArray(payload.config?.fixed) && payload.config.fixed.includes('sorts')
+    ? effectiveSorts(payload.sorts ?? [], sessionView.sorts, payload.config.fixed) : sessionView.sorts
+  const sessionKey = JSON.stringify({ ...sessionView, sorts: fixedSorts, ...(dynamic ? { params: bound.overrides, version: bound.version } : {}), filter: intersectFilters(sessionView.filter, hasFixed ? null : fixed) })
   const ordered = (payload.config?.stop_order === true && !!mapped.date) && !sessionView.sorts?.length && !payload.sorts?.length && !asTree && !payload.group && !rowOrder
   const orderSpec = ordered && source.data ? JSON.stringify([mapped, source.data.content.base, source.data.content.fields.map(f => f.field_id)]) : ''
+  // a table with a view part shows what its bound tables hold: their changes re-read it, and so does every change of
+  // its own (a computed column is not in the record a single re-read returns)
+  const viewPart = source.data?.content.payload.view
+  const dependsKey = viewPart ? Object.values(viewPart.tables ?? {}).map((bound) => bound.entity_id).sort().join('\n') : null
   const { pager, viewportRef } = useMemo(() => {
     const saved = JSON.parse(savedKey) as [FilterNode | null, SortSpec[] | null, unknown, RowOrder | null]
     const session = JSON.parse(sessionKey) as SessionView & Pick<PagerQuery, 'params'>
@@ -166,13 +175,14 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
       params: session.params,
       ...(orderSpec ? { compare: chronological(fields, base), fields: allFields } : {}),
       viewId: sourceMode ? undefined : cellId, sourceId, rowOrder: sourceMode ? saved[3] ?? undefined : undefined, filter: session.filter, sorts: session.sorts,
-      orderDependsOnData: Boolean(orderSpec || saved[0] || (saved[1] && saved[1].length > 0) || session.filter || (session.sorts && session.sorts.length > 0)),
+      orderDependsOnData: Boolean(dependsKey !== null || orderSpec || saved[0] || (saved[1] && saved[1].length > 0) || session.filter || (session.sorts && session.sorts.length > 0)),
+      ...(dependsKey ? { depends: dependsKey.split('\n') } : {}),
       ...(sourceMode && treeKey ? { tree: !flat } : {}),
       // a tree's rows move when a parent or an order key changes; its limit counts the matches, not the path to them
       ...(asTree ? { treeFields: treeKey.split('/').filter(Boolean), matchLimit: rowLimit } : {}),
     }
     return { pager: new TablePager(store.session, query), viewportRef: { current: { left: 0, top: 0 } } }
-  }, [store, cellId, sourceId, savedKey, sessionKey, sourceMode, treeKey, flat, asTree, rowLimit, paused, orderSpec])
+  }, [store, cellId, sourceId, savedKey, sessionKey, sourceMode, treeKey, flat, asTree, rowLimit, paused, orderSpec, dependsKey])
   const rows = useSyncExternalStore(pager.subscribe, pager.snapshot)
   const limited = rowLimit !== null && rows.matched > rowLimit
   const shown = limited && !rows.tree ? { ...rows, rows: rows.rows.slice(0, rowLimit), total: rowLimit, done: rows.done || rows.rows.length >= rowLimit } : rows
@@ -259,10 +269,13 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   }, [baseKey, pager])
   const directReason = useReadOnlyReason()
   const device = phone ? 'phone' : 'desktop'
-  const config = sourceMode ? pref?.config : payload.config
+  // the table's own defaults (its layout, its card) under what this Block — or, at the table itself, this person — says
+  const tableConfig = source.data?.content.payload.config
+  const ownConfig = sourceMode ? pref?.config : payload.config
+  const config = useMemo(() => inheritedConfig(tableConfig, ownConfig), [tableConfig, ownConfig])
   const appearance = useMemo(() => tableAppearance(config), [config])
   const layoutKey = reading && config?.card ? 'readingLayout' : 'layout'
-  const layout: TableLayout = pref?.[layoutKey]?.[device] ?? (layoutKey === 'readingLayout' ? 'cards' : appearance.layout ?? (phone ? 'cards' : 'grid'))
+  const askedLayout: TableLayout = pref?.[layoutKey]?.[device] ?? (layoutKey === 'readingLayout' ? 'cards' : appearance.layout ?? (phone ? 'cards' : 'grid'))
   const setLayout = (next: TableLayout) => writePref({ [layoutKey]: { ...pref?.[layoutKey], [device]: next } })
 
   // ---- what is open
@@ -298,10 +311,21 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const card = useMemo(() => asTree ? null : cardFields(config?.card, entries.filter(entry => entry.shown).map(entry => entry.field), (payload.group ? { field: payload.group.field_id, common: '' } : undefined)),
     [asTree, config?.card, entries, payload.group])
   const titleField = fields ? titleFieldOf(fields, source.data?.content.payload.title_field_id) : undefined
+  // a mode the shown fields cannot give (a board without a select field, a tree) is the grid: the same rows
+  const shownFields = useMemo(() => entries.filter((entry) => entry.shown).map((entry) => entry.field), [entries])
+  const layouts = useMemo(() => layoutsFor(shownFields, asTree), [shownFields, asTree])
+  const boardBy = useMemo(() => (layouts.includes('board') ? boardField(config, shownFields) : undefined), [layouts, config, shownFields])
+  const layout: TableLayout = layouts.includes(askedLayout) && (askedLayout !== 'board' || boardBy) ? askedLayout : 'grid'
+  // the record form and what a new record starts with: this Block's (a display names them), else the table's default
+  const form = useMemo(() => resolveForm(tableConfig, sourceMode ? undefined : payload.config, null), [tableConfig, sourceMode, payload.config])
 
   // ---- what may be done here, and why not
   const caps = source.data?.capabilities ?? []
-  const external = Boolean(entity?.source ?? source.data?.source)
+  // rows that are not this table's own records — at a data source, or the result of the table's query — are not edited here
+  const queryTable = source.data?.content.payload.data_mode === 'view'
+  const external = Boolean(entity?.source ?? source.data?.source) || queryTable
+  const computedKey = Object.keys(source.data?.content.payload.view?.columns ?? {}).join('\n')
+  const computed = useMemo(() => new Set(computedKey ? computedKey.split('\n') : []), [computedKey])
   const canWriteContent = !external && !readOnly
   const schemaId = source.data?.schema_id ?? entity?.schema_id
   const isFootprint = schemaId === 'buckyos.footprint@1'
@@ -312,10 +336,11 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const canAppend = canWriteContent && (!isFootprint || supportsFootprints) && caps.some((capability) => capability === 'append' || capability === 'update')
   const canDelete = canWriteContent && (!isFootprint || supportsFootprints) && caps.includes('delete')
   const allowCell = isFootprint ? (row: QueryRow, fieldId: string) => !footprintColumns.has(fieldId) && row.values.attribution === 'self'
-    && row.values.added_by === store.session.principal && row.values.actor === store.session.info().did : undefined
+    && row.values.added_by === store.session.principal && row.values.actor === store.session.info().did
+    : computed.size > 0 ? (_row: QueryRow, fieldId: string) => !computed.has(fieldId) : undefined
   const canStructure = canWriteContent && caps.includes('structure')
   const canEditView = (interactiveStatic ? block?.readOnlyReason === null : !readOnly) && !sourceMode && cell.capabilities.includes('update')
-  const reason = readOnlyReason ?? directReason ?? (external ? t('aiworkspace.table.readOnly.external')
+  const reason = readOnlyReason ?? directReason ?? (queryTable ? t('aiworkspace.table.readOnly.query') : external ? t('aiworkspace.table.readOnly.external')
     : source.data && !caps.some((capability) => capability === 'update' || capability === 'append') ? t('aiworkspace.table.readOnly.noPermission') : null)
   const columnsReason = sourceMode ? null : canEditView ? null : t('aiworkspace.table.readOnly.noView')
   const structureReason = canStructure ? null : reason ?? t('aiworkspace.table.readOnly.noStructure')
@@ -390,6 +415,50 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       ? { op: 'entity.unset_keys', entity_id: cellId, keys: [{ key: 'row_limit', expect: { rev: cell.content.key_revs.row_limit ?? 0 } }] }
       : { op: 'entity.set_keys', entity_id: cellId, keys: [{ key: 'row_limit', value: limit, expect: { rev: cell.content.key_revs.row_limit ?? 0 } }] }],
   })
+
+  // ---- the table's displays (Table 内核与扩展 TODO E1, E3): a Block is bound to one by writing what it says into the Block
+  const displayKey = JSON.stringify(tableConfig?.displays ?? [])
+  const displays = useMemo(() => {
+    const list = JSON.parse(displayKey) as DisplayDef[]
+    return list.filter((d) => d && typeof d.id === 'string').map((d) => ({ id: d.id, title: d.title ?? d.id, problem: fields ? displayProblems(d, fields).join(', ') : '' }))
+  }, [displayKey, fields])
+  const applyDisplay = async (id: string) => {
+    const display = resolveDisplay(tableConfig, id)
+    if (!display || sourceMode || !canEditView) return
+    const current = await store.session.read<KeyedContent<CellPayload>>(cellId)
+    const revs = current.content.key_revs
+    const patch = displayPatch(display, (current.content.payload.config ?? {}) as Record<string, unknown>)
+    const keys = [{ key: 'config', value: patch.config as Json, expect: { rev: revs.config ?? 0 } }, { key: 'sorts', value: patch.sorts as Json, expect: { rev: revs.sorts ?? 0 } },
+      ...(patch.filter ? [{ key: 'filter', value: patch.filter as Json, expect: { rev: revs.filter ?? 0 } }] : [])]
+    const outcome = await store.submit({ editId: `view:${cellId}`, label: t('aiworkspace.table.display.apply', { name: display.title ?? display.id }), operations: [
+      { op: 'entity.set_keys', entity_id: cellId, keys },
+      ...(!patch.filter && current.content.payload.filter ? [{ op: 'entity.unset_keys' as const, entity_id: cellId, keys: [{ key: 'filter', expect: { rev: revs.filter ?? 0 } }] }] : []),
+    ] })
+    if (!accepted(outcome)) store.notify('error', outcomeReason(outcome))
+  }
+  /** Write the table's `config` (its displays, its defaults): a change of the table's definition. */
+  const saveTableConfig = async (change: (config: Record<string, Json>) => Record<string, Json>, more: Operation[] = []) => {
+    const current = await store.session.read<TableSourceContent>(sourceId)
+    const next = change({ ...current.content.payload.config })
+    const outcome = await store.submit({ editId: `table:${sourceId}:config`, label: t('aiworkspace.table.properties'), operations: [
+      { op: 'entity.set_keys', entity_id: sourceId, keys: [{ key: 'config', value: next, expect: { rev: current.content.key_revs.config ?? 0 } }] }, ...more,
+    ] })
+    if (!accepted(outcome)) throw new Error(outcomeReason(outcome))
+  }
+  /** This Block's filter, order, layout and card as a display of the table; the Block is bound to it. */
+  const saveDisplay = async (title: string) => {
+    const id = randomId('d')
+    const own = (payload.config ?? {}) as Record<string, Json>
+    const display = {
+      id, title, ...(payload.filter ? { filter: payload.filter } : {}), ...(payload.sorts?.length ? { sorts: payload.sorts } : {}),
+      config: { layout, ...(config?.card ? { card: config.card } : {}) },
+      ...(own.fixed ? { fixed: own.fixed } : {}), ...(own.form ? { form: own.form } : {}), ...(own.create_defaults ? { create_defaults: own.create_defaults } : {}),
+    } as unknown as Json
+    await saveTableConfig((table) => ({ ...table, displays: [...(Array.isArray(table.displays) ? table.displays : []), display] }),
+      [{ op: 'entity.set_keys', entity_id: cellId, keys: [{ key: 'config', value: { ...own, display: id }, expect: { rev: cell.content.key_revs.config ?? 0 } }] }])
+  }
+  // what a record added here starts with: the display's declared values, never read back out of the filter
+  const starts = useMemo(() => (fields && !sourceMode ? createValues(fields, payload.config, {}, (field) => computed.has(field.field_id)) as Record<string, Json> : {}), [fields, sourceMode, payload.config, computed])
 
   type Side = 'before' | 'after'
   const sorted = Boolean((sessionView.sorts?.length ?? 0) || payload.sorts?.length || payload.config?.stop_order)
@@ -494,9 +563,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     if (!canAppend || !fields || inserting.current || record?.kind === 'new') return null
     anchor.current = null
     unfold([parentId])
-    if (missingRecordFields(store.core, fields, schemaId, values).length) { setRecord({ kind: 'new', preset: values }); return null }
+    if (form || missingRecordFields(store.core, fields, schemaId, { ...starts, ...values }).length) { setRecord({ kind: 'new', preset: values }); return null }
     inserting.current = true
-    const failed = await insert(unresolved.current?.id ?? randomId('r'), values).then((outcome) => (accepted(outcome) ? null : outcomeReason(outcome)), describeError)
+    const failed = await insert(unresolved.current?.id ?? randomId('r'), { ...starts, ...values }).then((outcome) => (accepted(outcome) ? null : outcomeReason(outcome)), describeError)
     inserting.current = false
     return failed
   }
@@ -524,8 +593,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       // next to a row of a tree: its sibling, by the table's own order where it has one
       const beside = anchorId && asTree ? await tree.siblingValues(anchorId, side) : {}
       anchor.current = anchorId && !(asTree && decl?.order_field) ? { id: anchorId, side, index } : null
-      if (missingRecordFields(store.core, fields, schemaId, beside).length) { setRecord({ kind: 'new', preset: beside }); return }
-      await insert(unresolved.current?.id ?? randomId('r'), beside)
+      // a table with a record form adds through it; without one a row is added at once, with what the display declares
+      if (form || missingRecordFields(store.core, fields, schemaId, { ...starts, ...beside }).length) { setRecord({ kind: 'new', preset: beside }); return }
+      await insert(unresolved.current?.id ?? randomId('r'), { ...starts, ...beside })
     }
     catch (e) { store.notify('error', String(e)) }
     finally { inserting.current = false }
@@ -649,6 +719,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     layout === 'grid'
       ? { id: 'table-layout-cards', label: t('aiworkspace.table.layout.showCards'), icon: <LayoutGrid size={14} />, run: () => setLayout('cards') }
       : { id: 'table-layout-grid', label: t('aiworkspace.table.layout.showGrid'), icon: <Rows3 size={14} />, run: () => setLayout('grid') },
+    ...(layout !== 'board' && boardBy ? [{ id: 'table-layout-board', label: t('aiworkspace.table.layout.showBoard'), icon: <Kanban size={14} />, run: () => setLayout('board') }] : []),
     ...(allowRow ? [{ id: 'table-add', label: t('aiworkspace.table.newRecord'), icon: <Plus size={14} />, run: () => { void insertRow() } }] : []),
     ...(phone && canFields ? [{ id: 'table-fields', label: t('aiworkspace.data.table.fields'), icon: <Columns3 size={14} />, run: () => togglePanel('fields') }] : []),
     { id: 'table-select', label: t('aiworkspace.table.selection.start'), icon: <ListChecks size={14} />, run: () => setSelection(new Set()) },
@@ -811,7 +882,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         onClick={(event) => pops.open('menu', event.currentTarget)}><MoreHorizontal size={15} aria-hidden="true" /></button>
     </div>
   )
-  const heading = <TableHeading setupCards={!asTree && (canEditView || sourceMode) ? at => pops.openAt('cards', at) : undefined} layout={layout} setLayout={setLayout} fields={fields.length} records={source.data.content.record_count} source={entity?.title ?? entity?.name ?? sourceId}
+  const heading = <TableHeading setupCards={!asTree && (canEditView || sourceMode) ? at => pops.openAt('cards', at) : undefined} layout={layout} setLayout={setLayout} layouts={boardBy ? layouts : layouts.filter((mode) => mode !== 'board')}
+    displays={sourceMode ? undefined : displays} display={typeof payload.config?.display === 'string' ? payload.config.display : undefined}
+    applyDisplay={canEditView ? (id) => { void applyDisplay(id).catch((e) => store.notify('error', describeError(e))) } : undefined}
+    saveDisplay={canEditView && canStructure && !sourceMode ? saveDisplay : undefined} fields={fields.length} records={source.data.content.record_count} source={entity?.title ?? entity?.name ?? sourceId}
     styles={styles} itemStyle={appearance.itemStyle} defaultLayout={appearance.layout} reason={reason} showHeader={appearance.showHeader} style={appearance.style}
     setAppearance={canEditView || sourceMode ? (patch) => { void saveAppearance(patch).catch((e) => store.notify('error', String(e))) } : undefined}
     title={block ? <BlockTitle cell={block.cell} title={title} canRename={canRename}
@@ -888,6 +962,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           {brokenFilter && canEditView && <button type="button" onClick={() => { void clearSaved('filter') }}>{t('aiworkspace.data.table.removeBrokenFilter')}</button>}
           {!brokenFilter && <button type="button" onClick={() => pager.refresh()}>{t('aiworkspace.common.retry')}</button>}
         </div>
+      ) : layout === 'board' && boardBy ? (
+        <TableBoard tableId={tableId} by={boardBy} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} card={card} rows={shown} pager={pager}
+          scrollRef={scrollRef} maxHeight={maxHeight} highlight={highlight} base={base}
+          onOpen={(id) => { if (compact && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} />
       ) : layout === 'cards' ? (
         <TableCards card={card} reading={reading} singleDay={fixedDay !== null || schedule.params.definitions.some(d => d.type === 'date' && schedule.params.values[d.id] != null && schedule.params.values[d.id] !== d.all_value)}
           bindings={payload.bindings} itemFields={payload.config?.item_fields}
@@ -966,11 +1044,15 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {pops.pop?.kind === 'cards' && (
         <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.card.fields')} testId="aiws-card-setup-panel" width={370}>
-          <CardSetup current={config?.card} row={shown.rows[0]} fields={columns.map(c => c.field)} base={base} save={async value => {
-            await saveAppearance(value ? { card: value, item_style: 'default' } : { card: null })
-            setLayout('cards')
-            pops.close()
-          }} />
+          <CardSetup current={config?.card} own={ownConfig?.card !== undefined} rows={shown.rows} fields={columns.map(c => c.field)} base={base}
+            scopes={[sourceMode ? 'personal' : 'block', ...(canStructure ? ['table' as const] : [])]} save={async (value, scope) => {
+              if (scope === 'table') {
+                // the table's default card: every Block of the table that names no card of its own shows it
+                await saveTableConfig((table) => { const next = { ...table }; if (value) next.card = value as unknown as Json; else delete next.card; return next })
+              } else await saveAppearance(value ? { card: value as unknown as Json, item_style: 'default' } : { card: null })
+              if (value) setLayout('cards')
+              pops.close()
+            }} />
         </TablePop>
       )}
       {pops.pop?.kind === 'base-date' && (
@@ -981,7 +1063,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       {tree.overlays}
       {record && (
         <TableRecordPanel bindings={payload.bindings} itemFields={payload.config?.item_fields} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
-          canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base}
+          canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base} computed={computed} queryTable={queryTable} form={form} starts={starts}
           tree={decl ? { decl, onMove: tree.place ? (recordId, parent) => tree.place?.([recordId], { parent }) : undefined } : null}
           onAskDelete={tree.askDelete ? (recordId, at) => tree.askDelete?.([recordId], at) : undefined}
           onOpen={(recordId) => setRecord({ kind: 'edit', recordId })} onClose={() => setRecord(null)} />

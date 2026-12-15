@@ -1,11 +1,19 @@
 import type { Json } from '../../api/types'
 import type { WorkspaceSession } from '../../api/session'
+import { isTableLayout, type TableLayout } from './model'
 
 export const ROW_HEIGHT = 34
 export const MIN_ROW_HEIGHT = 28
 export const MAX_ROW_HEIGHT = 320
 
 export type GridStyle = 'grid' | 'striped' | 'lines'
+
+/** What a table gives every Block of it that says nothing itself (Table 内核与扩展 TODO E1, E3.1): its default layout
+ * and card. The Block's own configuration — or this person's, at the table itself — comes over it. */
+export function inheritedConfig(table: Record<string, Json> | undefined, own: Record<string, Json> | null | undefined): Record<string, Json> | undefined {
+  if (!table || (table.layout === undefined && table.card === undefined)) return own ?? undefined
+  return { ...(table.layout === undefined ? {} : { layout: table.layout }), ...(table.card === undefined ? {} : { card: table.card }), ...own }
+}
 
 export function tableAppearance(config: Record<string, Json> = {}) {
   const style: GridStyle = config.grid_style === 'striped' || config.grid_style === 'lines' ? config.grid_style : 'grid'
@@ -14,7 +22,7 @@ export function tableAppearance(config: Record<string, Json> = {}) {
   if (heights && typeof heights === 'object' && !Array.isArray(heights)) {
     for (const [id, px] of Object.entries(heights)) if (typeof px === 'number' && Number.isFinite(px)) rowHeights[id] = Math.max(MIN_ROW_HEIGHT, Math.min(px, MAX_ROW_HEIGHT))
   }
-  const layout: 'cards' | 'grid' | undefined = config.layout === 'cards' || config.layout === 'grid' ? config.layout : undefined
+  const layout: TableLayout | undefined = isTableLayout(config.layout) ? config.layout : undefined
   const itemStyle = typeof config.item_style === 'string' ? config.item_style : 'default'
   return { layout, itemStyle, style, showHeader: config.show_header !== false, rowHeights }
 }

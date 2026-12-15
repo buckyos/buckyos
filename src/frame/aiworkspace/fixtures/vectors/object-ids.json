@@ -188,14 +188,8 @@
         "name": "f",
         "type": "number"
       },
+      "error": "INVALID_SCHEMA",
       "input": {
-        "$formula": {
-          "expr": "sum(n) * 2",
-          "lang": "aiws",
-          "version": "1"
-        }
-      },
-      "output": {
         "$formula": {
           "expr": "sum(n) * 2",
           "lang": "aiws",
@@ -213,7 +207,7 @@
       "input": {
         "$formula": {
           "expr": "1",
-          "lang": "excel",
+          "lang": "aiws",
           "version": "1"
         }
       }

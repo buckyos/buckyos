@@ -926,10 +926,15 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
         let local = Database::copy(ctx, &dir.join("local.sqlite"))?
             .ok_or_else(|| ctx.unsupported(dir.display(), "workspace local DB missing"))?;
         let upgraded = doc.conn.execute(
-            // 1.2 only adds (record references, people, option looks, trees, base dates): older documents are 1.2 as they are
-            "UPDATE workspace_meta SET value='1.2' WHERE key='format_version' AND value IN ('1.0', '1.1')",
+            // 1.1 to 1.4 only add (viewport placements; record references, people, option looks, trees, base dates;
+            // a table's view part and display defaults), and 1.4 takes cell formulas away: an older document is 1.4
+            // once its formula cells are empty
+            "UPDATE workspace_meta SET value='1.4' WHERE key='format_version' AND value IN ('1.0', '1.1', '1.2')",
             [],
         ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
+        if upgraded {
+            aiworkspace_store::workspace::empty_formula_cells(&doc.conn).map_err(|e| ctx.unsupported(dir.display(), e))?;
+        }
         aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
             .map_err(|e| ctx.unsupported(dir.display(), e))?;
         let stored_id = doc

@@ -1,12 +1,35 @@
 import { useCallback, useState } from 'react'
 import { recordRefId } from 'buckyos'
-import type { TableSourceContent } from '../../api/types'
+import type { FieldDef, Json, TableSourceContent } from '../../api/types'
 import { useLoad, useOutlineVersion, useStore, useVersion, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { requestRecordFocus } from '../controls/data/focus'
 import { recordTitle, titleFieldOf } from './model'
+import { RecordRefDisplay } from './recordRefs'
 
 type Link = { id: string; source: string; record: string; title: string; field: string }
+
+/** A record reference of a row of a query table (Table 内核与扩展 TODO P0.2): the record the row was made from, and
+ * the way to it — the table it belongs to, where it can be edited. */
+export function OriginalRecord({ field, value, onClose }: { field: FieldDef; value: Json; onClose: () => void }) {
+  const { t } = useAiwsText()
+  const store = useStore()
+  const ui = useWorkspaceUi()
+  const table = field.ref_table
+  const record = recordRefId(value, table)
+  const entity = table ? store.outline.get(table) : undefined
+  if (!table || !record || !entity || entity.deleted || !entity.capabilities.includes('read')) return <RecordRefDisplay field={field} value={value} />
+  const open = () => {
+    const cell = ui.entities.find(e => !e.deleted && e.view_type === 'table' && e.source_id === table && e.capabilities.includes('read'))
+    onClose()
+    requestRecordFocus(cell?.entity_id ?? 'source:' + table, record)
+    ui.openEntity(cell?.entity_id ?? table)
+  }
+  return <span className="aiws-record-original">
+    <RecordRefDisplay field={field} value={value} />
+    <button type="button" className="aiws-link" data-testid="aiws-record-original" onClick={open}>{t('aiworkspace.table.record.openOriginal')}</button>
+  </span>
+}
 
 export function RecordLinks({ sourceId, recordId, onOpen, onClose }: {
   sourceId: string; recordId: string; onOpen: (id: string) => void; onClose: () => void

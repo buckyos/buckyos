@@ -23,6 +23,13 @@ pub fn dispatch(p: &mut Planner, name: &str, op: &Value) -> OpResult {
             return Err(WsError::invalid_schema("footprint projection fields are fixed"));
         }
     }
+    if let Some(src) = op["source_id"].as_str().map(|sid| p.ov.entity(sid)).transpose()?.flatten().filter(crate::tableview::is_view_table) {
+        // its rows are a query's result: only the declaration of the result columns is the table's own
+        if !matches!(name, "table.add_field" | "table.update_field" | "table.delete_field" | "table.restore_field" | "table.add_option" | "table.update_option" | "table.delete_option") || op.get("backfill").is_some_and(|b| !b.is_null()) {
+            return Err(WsError::sub(Code::InvalidOperation, "SOURCE_READ_ONLY", format!("table {} has no records of its own (data_mode view): its rows are read-only", src.entity_id))
+                .with_data(json!({ "entity_id": src.entity_id })));
+        }
+    }
     match name {
         "table.put_footprint" | "table.import_footprint" => footprint::put(p, op, name == "table.import_footprint"),
         "table.insert_records" => insert_records(p, op),
@@ -72,6 +79,16 @@ fn source(p: &mut Planner, op: &Value, data_write: bool) -> WsResult<EntityRow> 
     }
     p.need_lock(&e);
     Ok(e)
+}
+
+/// A derived column (`view.columns`) is computed where the table is read: no write names it.
+fn derived_read_only(sid: &str, fid: &str) -> WsError {
+    WsError::sub(Code::InvalidOperation, "FIELD_READ_ONLY", format!("field {fid} is a derived column of table {sid}: its value comes from the table's view part")).with_data(json!({ "entity_id": sid, "field_id": fid }))
+}
+
+/// What was written under an older format is being read: a package, a Commit replayed, an undo of one.
+fn reads_older(p: &Planner) -> bool {
+    p.env.import || p.env.replay || p.env.internal
 }
 
 fn live_field(p: &Planner, source_id: &str, field_id: &str) -> WsResult<FieldRow> {
@@ -172,7 +189,7 @@ fn check_unique(p: &Planner, source_id: &str, def: &FieldDef) -> WsResult<()> {
     let mut dup: Vec<String> = Vec::new();
     p.ov.scan_records(source_id, &mut |r| {
         if r.alive() {
-            if let Some(v) = r.values.get(&def.field_id).filter(|v| !v.is_null() && !crate::value::is_formula(v)) {
+            if let Some(v) = r.values.get(&def.field_id).filter(|v| !v.is_null()) {
                 // canonical values of unique-capable types compare by their JSON text
                 let key = match def.ty {
                     FieldType::Number => v.as_f64().map(|f| f.to_string()).unwrap_or_default(),
@@ -266,14 +283,9 @@ fn check_submitter_change(p: &Planner, sid: &str, fid: &str) -> WsResult<()> {
 /// derived cell keeps the provenance and flags a manual override.
 fn apply_meta(p: &Planner, rec: &mut RecordRow, field_id: &str, derived: Option<&Value>) {
     let by_program = matches!(p.env.origin.as_str(), "program" | "agent") && p.env.run_id.is_some();
-    // a materialized formula (内核架构改进 D18, T5-3) is a reproducible computation: its provenance is the formula
-    let by_formula = derived.is_some_and(|d| d["program"] == json!("formula") && d["formula"].is_string());
-    if by_program || by_formula {
+    if by_program {
         let mut d = derived.and_then(Value::as_object).cloned().unwrap_or_default();
         d.insert("run_id".into(), json!(p.env.run_id));
-        if by_formula && !by_program {
-            d.insert("by".into(), json!(p.env.principal));
-        }
         rec.meta.insert(field_id.to_string(), json!({ "derived": d }));
     } else if let Some(m) = rec.meta.get_mut(field_id) {
         if m.get("derived").is_some() && p.env.origin == "human" {
@@ -338,6 +350,7 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
     let sub = fields.values().find(|f| f.def.submitter).map(|f| f.field_id.clone()).filter(|_| service_fills(p));
     let seq = p.seq();
     let relative = crate::reldate::has_base(&src);
+    let derived = crate::tableview::derived_ids(&src);
     let (mut touched_fields, mut inverse, mut norm_records) = (BTreeSet::new(), Vec::new(), Vec::new());
     for (i, r) in records.iter().enumerate() {
         let rid = get_str(r, "record_id")?;
@@ -368,6 +381,12 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
                 .ok_or_else(|| WsError::invalid_schema(format!("unknown field {fid}")).at(format!("/records/{i}/values/{fid}")))?;
             if sub.as_deref() == Some(fid.as_str()) {
                 return Err(WsError::invalid_op(SUBMITTER_FILLED).at(format!("/records/{i}/values/{fid}")));
+            }
+            if derived.contains(fid) && !p.env.replay {
+                return Err(derived_read_only(&sid, fid).at(format!("/records/{i}/values/{fid}")));
+            }
+            if reads_older(p) && value::legacy_formula(v) {
+                continue;
             }
             let n = norm_value(p, &sid, &f.def, v, relative).map_err(|e| e.at(format!("/records/{i}/values/{fid}")))?;
             if f.def.ty == FieldType::ObjectRef && !n.is_null() {
@@ -472,6 +491,7 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
     let mut ok = check_type_revs(p, &sid, op)?;
     let seq = p.seq();
     let relative = crate::reldate::has_base(&src);
+    let derived = crate::tableview::derived_ids(&src);
     let mut field_cache: BTreeMap<String, FieldRow> = BTreeMap::new();
     let (mut restore_set, mut restore_unset, mut norm_items) = (Vec::new(), Vec::new(), Vec::new());
     let mut touched_fields = BTreeSet::new();
@@ -487,6 +507,9 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
         }
         if sub.as_deref() == Some(fid) && service_fills(p) {
             return Err(WsError::invalid_op(SUBMITTER_FILLED).at(format!("/values/{i}")));
+        }
+        if derived.contains(fid) && !unset && !p.env.replay {
+            return Err(derived_read_only(&sid, fid).at(format!("/values/{i}")));
         }
         if own_only {
             check_own(p, &sid, sub.as_deref().unwrap_or_default(), rid).map_err(|e| e.at(format!("/values/{i}")))?;
@@ -511,8 +534,9 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
             ok = false;
             continue;
         }
-        if unset {
-            if f.def.required {
+        let formula = !unset && reads_older(p) && item.get("value").is_some_and(value::legacy_formula);
+        if unset || formula {
+            if f.def.required && !formula {
                 return Err(WsError::invalid_schema(format!("field {fid} is required and cannot be unset")).at(format!("/values/{i}")));
             }
             if old.is_none() {

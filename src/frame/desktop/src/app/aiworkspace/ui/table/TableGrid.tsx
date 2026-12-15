@@ -8,7 +8,6 @@ import { useStore, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useCoarse } from '../datamode/hooks'
 import type { PagerSnapshot, TablePager } from '../tablePager'
-import { asFormula } from '../formula'
 import type { RelBase } from '../reldates'
 import { FIELD_TYPE_LABEL, SORTABLE, emptyInput, formatValue } from '../values'
 import { MAX_ROW_HEIGHT, MIN_ROW_HEIGHT, ROW_HEIGHT } from './appearance'
@@ -591,7 +590,7 @@ export function TableGrid(props: TableGridProps) {
     const field = props.fields.find((f) => f.field_id === fieldId)
     if (!row || !field) return []
     const value = row.values[fieldId]
-    const clearable = props.editable && (!props.allowCell || props.allowCell(row,fieldId)) && value !== undefined && !asFormula(value) && !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose)) && !(field.required && !field.nullable)
+    const clearable = props.editable && (!props.allowCell || props.allowCell(row,fieldId)) && value !== undefined && !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose)) && !(field.required && !field.nullable)
     const commented = props.annotations.some((mark) => mark.payload.target?.entity_id === props.sourceId && mark.payload.target.selector?.kind === 'table_cell'
       && mark.payload.target.selector.record_id === recordId && mark.payload.target.selector.field_id === fieldId)
     return [

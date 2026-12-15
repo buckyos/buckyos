@@ -7,6 +7,11 @@
  * plus the client tables below. The working view is never stored: it is the confirmed layer with
  * the pending submissions replayed by the engine (first-phase document §11-12).
  *
+ * Table queries run as SQL on this database (Table 内核与扩展 TODO P0.5), as they do on the service: the
+ * logical tables, the rules of what a statement may read and the `aiws_*` functions are the service's
+ * own code (WASM). The records the pending submissions wrote are kept in the temporary table
+ * `aiws_overlay`; a logical table reads the confirmed rows under them, so a query reads the working view.
+ *
  * Rules this file enforces:
  *   - a local edit is answered `saved_locally` only after the transaction that inserted its
  *     `pending_submissions` row has committed; if that fails the engine is rolled back too;
@@ -17,9 +22,11 @@
 
 import sqlite3InitModule, { type Database, type SAHPoolUtil, type Sqlite3Static, type SqlValue } from '@sqlite.org/sqlite-wasm'
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url'
-import initCore, { Replica } from '../wasm/aiworkspace_wasm.js'
+import initCore, { Replica, SqlSession, sql_call, sql_collate_dec, sql_functions, view_sql } from '../wasm/aiworkspace_wasm.js'
 import coreWasmUrl from '../wasm/aiworkspace_wasm_bg.wasm?url'
-import type { AnnotationContent, CommitEvent, CommitRequest, EntityEnvelope, FreshnessInfo, Json, ListAnnotationsParams, QueryPage, QueryParams, RelationsInfo, Selector, WorkspaceInfo } from '../api/types'
+import type { TableQueryDeps } from '../api/tableQuery'
+import type { AnnotationContent, CommitEvent, CommitRequest, EntityEnvelope, FreshnessInfo, Json, ListAnnotationsParams, QueryPage, QueryParams, RelationsInfo, Selector, SqlParams, WorkspaceInfo } from '../api/types'
+import { installLocalSql, localQuery, localSql, type LocalSqlEnv, writeRecords } from './localSql'
 import {
   CLIENT_SCHEMA,
   type AssetRow, type InitResult, type LocalExport, type LocalRefused, type LocalSaved, type PendingMeta, type PendingRow, type PendingState,
@@ -232,6 +239,24 @@ function storedPending(): { idempotency_key: string; request: CommitRequest; sta
   })
 }
 
+// ---- table queries: SQL on this database (`localSql.ts`)
+
+/** The engine's working view moved since `aiws_overlay` was written. */
+let overlayStale = true
+
+function sqlEnv(): LocalSqlEnv {
+  if (!sqlite3) throw new Error('storage is not initialised')
+  if (overlayStale) {
+    writeRecords(database(), 'temp.aiws_overlay', JSON.parse(core().overlay()) as Row[])
+    overlayStale = false
+  }
+  return {
+    sqlite3, db: database(), core: { SqlSession, sql_call, sql_collate_dec, sql_functions, view_sql }, replica: core(),
+    fail: (error) => new EngineError(error),
+    creationUnavailable: () => aiwsT('aiworkspace.core.replica.creationUnavailable'),
+  }
+}
+
 /** Database rows → engine. The only way the engine comes into existence. */
 function loadEngine() {
   const current = readMeta()
@@ -245,6 +270,7 @@ function loadEngine() {
   engine(() => next.restore_pending(JSON.stringify(storedPending())))
   replica = next
   meta = current
+  overlayStale = true
 }
 
 function pendingRows(): PendingRow[] {
@@ -306,6 +332,9 @@ function openDatabase() {
   if (!pool) throw new Error('storage is not initialised')
   db = new pool.OpfsSAHPoolDb(DB_NAME)
   run('PRAGMA foreign_keys = OFF')
+  if (!sqlite3) throw new Error('storage is not initialised')
+  installLocalSql(sqlite3, db, { SqlSession, sql_call, sql_collate_dec, sql_functions, view_sql })
+  overlayStale = true
 }
 
 type Handlers = { [K in keyof ReplicaApi]: (...args: Parameters<ReplicaApi[K]>) => ReturnType<ReplicaApi[K]> | Promise<ReturnType<ReplicaApi[K]>> }
@@ -415,8 +444,13 @@ const handlers: Handlers = {
     return annotations.map((entry) => ({ ...annotationTimes(entry), head_seq: core().confirmed_seq }))
   },
 
-  query(params: QueryParams) {
-    return JSON.parse(engine(() => core().query(JSON.stringify(params)))) as QueryPage
+  query(params: QueryParams): Promise<QueryPage> {
+    const read: TableQueryDeps['read'] = async (ids) => handlers.readMany(ids.map((entity_id) => ({ entity_id }))) as Awaited<ReturnType<TableQueryDeps['read']>>
+    return localQuery(sqlEnv(), read, params)
+  },
+
+  sql(params: SqlParams) {
+    return localSql(sqlEnv(), params)
   },
 
   freshness(entityIds: string[]) {
@@ -436,6 +470,7 @@ const handlers: Handlers = {
 
   submit(request: CommitRequest, pendingMeta: PendingMeta | null): LocalSaved | LocalRefused {
     const result = JSON.parse(engine(() => core().submit_local(JSON.stringify(request)))) as { status: string; provisional_seq?: number }
+    overlayStale = true
     if (result.status !== 'saved_locally') return result as LocalRefused
     const key = request.idempotency_key
     const createdAt = new Date().toISOString()
@@ -461,6 +496,7 @@ const handlers: Handlers = {
 
   mark(key: string, state: PendingState, result: Json | null) {
     engine(() => core().mark(key, state, result === null ? undefined : JSON.stringify(result)))
+    overlayStale = true
     const rows = pendingRows()
     try {
       transaction(() => writePendingStates(rows))
@@ -473,6 +509,7 @@ const handlers: Handlers = {
 
   epochMismatch(detail: string) {
     engine(() => core().epoch_mismatch(detail))
+    overlayStale = true
     const rows = pendingRows()
     try {
       transaction(() => writePendingStates(rows))
@@ -490,6 +527,7 @@ const handlers: Handlers = {
       throw new EngineError({ code: 'IN_FLIGHT', detail: aiwsT('aiworkspace.core.worker.inFlight') })
     }
     core().discard(key)
+    overlayStale = true
     const rows = pendingRows()
     try {
       transaction(() => writePendingStates(rows))
@@ -505,6 +543,7 @@ const handlers: Handlers = {
     let applied: { confirmed_seq: number; settled: string[] }
     try {
       applied = JSON.parse(engine(() => core().apply_remote(JSON.stringify(events)))) as { confirmed_seq: number; settled: string[] }
+      overlayStale = true
     } catch (error) {
       // a batch may have been applied in part: memory must not run ahead of the database
       loadEngine()
