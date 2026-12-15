@@ -38,7 +38,25 @@ function centralArea(size: Size, insets: Insets) {
   return { w, h, extra, flank: 190 }
 }
 
-export function fitVisits(points: LatLon[], size: Size, insets: Insets) {
+export function visitTools(size: Size, insets: Insets): StickerBox {
+  const button = 44, gap = 8
+  const column = 4 * button + 2 * gap
+  const wrap = size.h - insets.top - insets.bottom < column + 2 * gap
+  const w = wrap ? 2 * button + gap : button
+  return { x: size.w - insets.right - 12 - w, y: insets.top + gap, w, h: wrap ? w : column }
+}
+
+export function underTools(point: Point, tools: StickerBox) {
+  return point.x + 36 > tools.x && point.y - 22 < tools.y + tools.h && point.y + 22 > tools.y
+}
+
+export function fitVisits(points: LatLon[], size: Size, insets: Insets, tools: StickerBox) {
+  const fitted = fitArea(points, size, insets)
+  if (!points.some(p => underTools(screenPoint(fitted, size, p.lat, p.lon), tools))) return fitted
+  return fitArea(points, size, { ...insets, right: size.w - tools.x })
+}
+
+function fitArea(points: LatLon[], size: Size, insets: Insets) {
   const { top, bottom, left, right } = insets
   const { w, h, extra, flank } = centralArea(size, insets)
   const fit = fitCamera(points, { w, h }, { padding: Math.min(36, h / 7), maxZoom: 16 })
@@ -49,7 +67,7 @@ export function fitVisits(points: LatLon[], size: Size, insets: Insets) {
   return panCamera(fit, (left - right) / 2, (top - bottom) / 2)
 }
 
-export function visitLayout(places: Place[], cam: Camera, size: Size, insets: Insets, selected: string | null, arrows: SequenceArrow[], routes: MapRoute[]) {
+export function visitLayout(places: Place[], cam: Camera, size: Size, insets: Insets, selected: string | null, arrows: SequenceArrow[], routes: MapRoute[], tools: StickerBox) {
   const { left, top } = insets
   const { extra, flank } = centralArea(size, insets)
   const radius = size.w <= 350 || size.h <= 460 ? 14 : 17
@@ -73,6 +91,7 @@ export function visitLayout(places: Place[], cam: Camera, size: Size, insets: In
     })
   }
   const occupied: StickerBox[] = pins.map(({ x, y }) => ({ x: x - radius, y: y - radius, w: 2 * radius, h: 2 * radius }))
+  occupied.push(tools)
   const fits = ({ x, y, w, h }: StickerBox, round = false) => x >= left + 4 && x + w <= right - 4 && y >= top + 4 &&
     y + h <= bottom - 4 + (x >= left + flank && x + w <= right - flank ? extra : 0) &&
     !occupied.some((b, i) => round && i < pins.length

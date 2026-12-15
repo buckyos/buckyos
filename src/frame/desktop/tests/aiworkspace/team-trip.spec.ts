@@ -373,6 +373,7 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
 
 test.describe('M01–02', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+  const mapTool = (page: Page, id: string) => page.getByTestId('aiws-map-' + id + '-places-map')
   for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
     test(`phone companion opens the map and follows a stop at ${width} × ${height}`, async ({ api, page }) => {
       await page.setViewportSize({ width, height })
@@ -429,7 +430,7 @@ test.describe('M01–02', () => {
       await expect(map).toBeVisible()
       const view = page.getByTestId('aiws-map-view-places-map')
       await expect.poll(() => view.boundingBox()).toEqual({ x: 0, y: 0, width, height })
-      await expect(view.locator('.aiws-map-tools, .aiws-map-go')).toHaveCount(0)
+      await expect(view.locator('.aiws-map-go')).toHaveCount(0)
       await expect(page.getByTestId('aiws-map-credit-places-map')).toBeInViewport()
       await expect(schedule(page, 'dates')).toHaveCount(0)
       await expect(toolbar).toHaveAttribute('data-anchor', 'bottom-left')
@@ -458,6 +459,21 @@ test.describe('M01–02', () => {
       expect(left.height).toBe(44)
       expect(left.y + left.height / 2).toBeCloseTo(right.y + right.height / 2, 0)
       expect(add.y + add.height).toBeLessThan(right.y)
+      for (const id of ['zoomin', 'zoomout', 'fit', 'show-location']) {
+        const button = mapTool(page, id)
+        await expect(button).toBeInViewport({ ratio: 0.99 })
+        await button.tap({ trial: true })
+        const box = (await button.boundingBox())!
+        expect(box.y, id).toBeGreaterThanOrEqual(row.y + row.height)
+        expect(box.y + box.height <= add.y || box.x + box.width <= add.x || add.x + add.width <= box.x, id).toBe(true)
+      }
+      await expect(page.locator('.aiws-map-visit')).toHaveCount(2)
+      const zoom = async () => Number(await page.getByTestId('aiws-map-places-map').getAttribute('data-zoom'))
+      const fitted = await zoom()
+      await mapTool(page, 'zoomin').tap()
+      await expect.poll(zoom).toBeGreaterThan(fitted)
+      await mapTool(page, 'zoomout').tap()
+      await expect.poll(zoom).toBe(fitted)
       await picture(page, 'phone-' + width)
       await page.locator('[data-proj="places-map~num~places/p1"]').tap()
       await expect(page.getByTestId('aiws-stop-i2')).toBeVisible()
@@ -481,6 +497,60 @@ test.describe('M01–02', () => {
       expect(await api.headSeq(bob, ws.workspace_id)).toBe(before)
     })
   }
+
+  test('phone location waits for a tap, retries after denial and fits the trip again', async ({ api, page, context }) => {
+    const ws = await create(api)
+    const before = await api.headSeq(bob, ws.workspace_id)
+    await context.grantPermissions([])
+    await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: PNG }))
+    await page.addInitScript(() => {
+      if (window !== top) return
+      const geo = navigator.geolocation
+      const locate = geo.getCurrentPosition.bind(geo)
+      geo.getCurrentPosition = (...args) => {
+        performance.mark('getCurrentPosition')
+        locate(...args)
+      }
+    })
+    const requests = () => page.evaluate(() => performance.getEntriesByName('getCurrentPosition').length)
+    await openWorkspacePage(page, bob, ws.workspace_id)
+    await schedule(page, 'switch').tap()
+    const map = page.getByTestId('aiws-map-places-map')
+    const locate = mapTool(page, 'show-location')
+    const marker = mapTool(page, 'location')
+    const error = map.getByRole('alert')
+    await expect(pin(page, 'p2')).toBeVisible()
+    const center = (await map.getAttribute('data-center'))!
+    const zoom = (await map.getAttribute('data-zoom'))!
+    expect(await requests()).toBe(0)
+    await expect(marker).toHaveCount(0)
+    await locate.tap()
+    await expect(error).toContainText('请允许此网站使用位置')
+    await expect(error).toBeInViewport({ ratio: 0.99 })
+    expect((await error.boundingBox())!.y).toBeGreaterThanOrEqual((await phoneRow(page).boundingBox())!.height)
+    await expect(marker).toHaveCount(0)
+    await expect(map).toHaveAttribute('data-center', center)
+    await context.grantPermissions(['geolocation'])
+    await context.setGeolocation({ latitude: 35.001, longitude: 135.761 })
+    await locate.tap()
+    await expect(marker).toBeInViewport({ ratio: 0.99 })
+    await expect(map).toHaveAttribute('data-center', '35.00100,135.76100')
+    await expect(page.getByTestId('aiws-map-consent')).toHaveCount(0)
+    await expect(error).toHaveCount(0)
+    expect(await requests()).toBe(2)
+    await mapTool(page, 'fit').tap()
+    await expect(map).toHaveAttribute('data-center', center)
+    await expect(map).toHaveAttribute('data-zoom', zoom)
+    await page.setViewportSize({ width: 568, height: 320 })
+    await expect(async () => {
+      const location = (await locate.boundingBox())!
+      const quick = (await page.getByTestId('aiws-quick').boundingBox())!
+      expect(location.y + location.height).toBeLessThanOrEqual(quick.y)
+    }).toPass({ timeout: 5000 })
+    await locate.tap()
+    await expect(map).toHaveAttribute('data-center', '35.00100,135.76100')
+    expect(await api.headSeq(bob, ws.workspace_id)).toBe(before)
+  })
 
   test('seven visits keep numbering, walking geometry and personal progress across days', async ({ api, page }) => {
     const ws = await create(api, true, { start_date: '2027-12-19', end_date: '2027-12-21' })

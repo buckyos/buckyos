@@ -141,7 +141,7 @@ buckyos aiws sql 'SELECT count(*) FROM v' --view events-view --param session=nul
 
 联动自定义 HTML 行程时，地图用 `bindings.stops.selector` 声明 `table_query` 及 `filter`，树表可加 `tree:true`、`sorts:[{"field_id":"date","direction":"asc"}]` 和 `config.stop_fields.view_order:true`。地图的 `config.list` 指向同画布的 HTML 实例，例如 Team Trip 的 `{"entity_id":"overview-table"}`。实例的 `source_ref` 和 `bindings.stops` 都指向 `plan`。地图复用实例的 `config.filter_presets` 和照片绑定，并向实例发送 `record` 定位请求。HTML 自行按同样的个人参数筛选。已有 `table_view` 仍以 `cell_id` 指定的表格块为准。
 
-手机全屏行程地图使用第 7 版地图契约。启用 `config.phone_overview`，把 `config.phone_presenter` 指向同画布的 HTML 实例，令 `config.day` 引用个人日期参数。用 `aiws.params.set({day})` 切换范围，保留组、成员、路线和标签。地图在完整筛选结果中按到访编号，再截取日期。仅当起点出口、途经点和终点入口都匹配时才展示保存的步行折线。
+手机全屏行程地图使用第 7 版地图契约。宿主提供缩放、适配和「当前位置」。用户点按后才请求定位，坐标不写入行程，也不用于推断当前活动。启用 `config.phone_overview`，把 `config.phone_presenter` 指向同画布的 HTML 实例，令 `config.day` 引用个人日期参数。用 `aiws.params.set({day})` 切换范围，保留组、成员、路线和标签。地图在完整筛选结果中按到访编号，再截取日期。仅当起点出口、途经点和终点入口都匹配时才展示保存的步行折线。
 
 检测到 `aiws.mapPresentation` 后，指定的实例可调用 `aiws.mapPresentation(mapId, {records, colors, current, travel, currentLabel, setLabel, clearLabel}, onAction)`。把 `toolbar.zones.quick.selection.map` 指向该图，让快捷操作使用当前范围的记录 ID 列表 `records`。`colors` 按日键给出十六进制颜色。模板负责解析当前活动和旅行阶段，进度不明确时省略 `current`。仅在允许写入时提供按钮文字，在 `onAction(record, action)` 里处理 `set` 和 `clear`，提交时检查原记录版本。见 Team Trip 的 `src/bar.js` 和 `src/plan-model.js`。
 

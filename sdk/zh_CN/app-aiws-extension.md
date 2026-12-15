@@ -235,13 +235,13 @@ Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-
 
 地图的 `config.list` 指向同一画布中以该表为来源的 HTML 实例。地图将列表的 `config.filter_presets` 与 `selector.filter` 取交集，并复用列表的照片和足迹绑定。列表脚本需自行应用相同条件，跳过仅作上下文的祖先行。完整示例见 [overview.ts](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/overview.ts)。使用 `table_view` 时，地图仍跟随 `cell_id` 指定的表格块。
 
-点地图中某次到访，或通过 `open` 将记录定位到 HTML 实例时，宿主发送 `record` 事件。请在 `aiws.ready()` 前注册 `aiws.on("record", ({record, occurrence, nonce}) => reveal(record))`。`record` 是记录 ID，`occurrence` 是重复事件的原始开始时间或 `null`，`nonce` 是本次请求的序号。数据尚未到达时先记住 ID，渲染后再展开父项并滚动到目标。
+点手机行程地图上的站号打开详情。点详情中的行程记录，或通过 `open` 将记录定位到 HTML 实例时，宿主发送 `record` 事件。请在 `aiws.ready()` 前注册 `aiws.on("record", ({record, occurrence, nonce}) => reveal(record))`。`record` 是记录 ID，`occurrence` 是重复事件的原始开始时间或 `null`，`nonce` 是本次请求的序号。数据尚未到达时先记住 ID，渲染后再展开父项并滚动到目标。
 
 手机全屏地图可设置 `config.phone_overview: true` 和 `config.phone_presenter: {"entity_id":"trip-bar"}`，指定同一画布上可提供展示状态的 HTML 实例。该实例可在检测到 `aiws.mapPresentation` 时调用 `await aiws.mapPresentation(mapId, state, onAction)`。每次更新传入完整的 `state`，传 `null` 可清除。地图和大纲的注册分别随实例失效。
 
 - `state.colors` 把日键映射到 `#RRGGBB`。有相对日序时使用 `D0`、`D1` 等，否则沿用日期。未安排使用 `none`。
 - `records` 是当前范围可见的记录 ID 数组，供快捷操作筛选。`focus: {record, number}` 让地图区分同一记录的多个端点，`number` 是全程序号。
-- `travel: true` 且可定位 `current` 指定的记录时，地图显示当前站和进度。`currentLabel`、`setLabel` 和 `clearLabel` 分别提供标记和操作文字。仅在本人可操作时传对应按钮文字。点按钮触发 `onAction(recordId, "set" | "clear")`，由模板核对权限并提交。
+- `travel: true` 且可定位 `current` 指定的记录时，地图显示当前站和进度。手机地图的「当前位置」按钮只定位设备，不更改 `current`，也不触发 `onAction`。`currentLabel`、`setLabel` 和 `clearLabel` 分别提供标记和操作文字。仅在本人可操作时传对应按钮文字。点按钮触发 `onAction(recordId, "set" | "clear")`，由模板核对权限并提交。
 
 在普通 HTML 实例的运行态，可使用下面的接口。绑定应指向本工作区内可读的完整实体。打开面板、预览和上传需要用户操作。
 

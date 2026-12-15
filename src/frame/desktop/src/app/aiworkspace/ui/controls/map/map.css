@@ -171,6 +171,15 @@
 .aiws-map-visit-switch button { display: inline-flex; align-items: center; gap: 4px; }
 .aiws-map-visit-switch button[aria-pressed="true"] { border-color: var(--cp-accent); }
 .aiws-root .aiws-ctl-sheet :is(.aiws-map-progress, .aiws-map-visit-switch, .aiws-map-detail.is-visit) :is(button, a) { min-height: 44px; }
+.aiws-map.is-overview .aiws-map-tools { right: auto; gap: 8px; max-height: none; }
+.aiws-map.is-overview .aiws-map-btn { width: 44px; height: 44px; }
+.aiws-map.is-overview .aiws-map-locate { color: var(--cp-accent); border-radius: 50%; }
+.aiws-map.is-overview .aiws-map-locate svg { width: 22px; height: 22px; }
+.aiws-map.is-overview .aiws-map-location-error {
+  position: absolute; z-index: 5; padding: 4px 6px 4px 12px; border-radius: 10px;
+  background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: 0 1px 4px #0003;
+}
+.aiws-map.is-overview .aiws-map-location-error button { width: 44px; height: 44px; flex: none; }
 .aiws-map.is-overview .aiws-map-credit { right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom); font-size: 10px; line-height: 12px; }
 .aiws-map.is-overview .aiws-dc-note { position: absolute; z-index: 4; left: 4px; right: 4px; text-align: center; background: var(--cp-surface-opaque, var(--cp-surface)); }
 .aiws-map.is-overview .aiws-map-arrow { background: none; border: none; box-shadow: none; }

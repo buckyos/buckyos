@@ -55,7 +55,7 @@ import { useControlView } from '../data/viewState'
 import { submitData } from '../data/write'
 import { controlInputProps, type ControlBodyProps } from '../registry'
 import { groupLabel, optionLabel, PlaceDetail, PlaceEdit, PlaceRows, placeTitle, VisitPins, type Place } from './PlaceDetail'
-import { fitVisits, visitLayout } from './visitLayout'
+import { fitVisits, underTools, visitLayout, visitTools } from './visitLayout'
 import { RouteLines } from './RouteLines'
 import { RoutePanel, RouteRows } from './RoutePanel'
 import { LocationPanel, LocationPins, type LocationPanelState } from './SharedLocations'
@@ -272,8 +272,9 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (overview && projection) for (const { start, end } of projection.arrows) points.push(start, end)
     return points.length ? [...mapPins, ...points] : mapPins
   }, [showLines, shownRoutes, mapPins, overview, projection])
-  const fitted = useMemo(() => overview ? fitVisits(fitPoints, viewSize, insets)
-    : fitCamera(fitPoints, viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [fitPoints, viewSize, phone, overview, insets])
+  const tools = useMemo(() => overview ? visitTools(viewSize, insets) : undefined, [overview, viewSize, insets])
+  const fitted = useMemo(() => tools ? fitVisits(fitPoints, viewSize, insets, tools)
+    : fitCamera(fitPoints, viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [fitPoints, viewSize, phone, tools, insets])
   const [moved, setMoved] = useState<{ filter: string; cam: Camera } | null>(null)
   const cam = moved && moved.filter === filterKey ? moved.cam : fitted
   const moveTo = (next: Camera) => setMoved({ filter: filterKey, cam: next })
@@ -297,9 +298,9 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (overview && requestedStop.from === 'extension') setPendingDetail(requestedPlace.key)
     if (located(requestedPlace) && requestedStop.from !== 'map') {
       if (!overview) moveTo({ lat: requestedPlace.lat, lon: requestedPlace.lon, zoom: Math.max(cam.zoom, 15) })
-      else if (moved?.filter === filterKey) {
+      else if (tools && moved?.filter === filterKey) {
         const point = screenPoint(cam, viewSize, requestedPlace.lat, requestedPlace.lon)
-        if (point.x < insets.left + 22 || point.x > viewSize.w - insets.right - 22 ||
+        if (underTools(point, tools) || point.x < insets.left + 22 || point.x > viewSize.w - insets.right - 22 ||
           point.y < insets.top + 22 || point.y > viewSize.h - insets.bottom - 22) setMoved(null)
       }
     }
@@ -634,7 +635,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const tiles = visibleTiles(cam, viewSize)
   const devicePoint = deviceLocation && !locating ? deviceLocation : null
   const here = devicePoint && screenPoint(cam, viewSize, devicePoint.lat, devicePoint.lon)
-  const layout = overview ? visitLayout(shownLocated, cam, viewSize, insets, selected, projection?.arrows ?? [], shownRoutes) : undefined
+  const layout = tools && visitLayout(shownLocated, cam, viewSize, insets, selected, projection?.arrows ?? [], shownRoutes, tools)
   const pinNodes: ProjectedNode[] = []
   const anchors: { key: string; id: string; sourceId: string; at: Point }[] = []
   const pins = [...shownLocated].sort((a, b) => (b.lat ?? 0) - (a.lat ?? 0))
@@ -686,7 +687,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       {!overview && header}
       {errors.length > 0 && <div className="aiws-dc-note aiws-error" style={overview ? { top: insets.top } : undefined} role="alert">{t('aiworkspace.datactl.readFailed', { error: errors[0]! })}</div>}
       {locationError && (
-        <div className="aiws-map-location-error" role="alert">
+        <div className="aiws-map-location-error" role="alert"
+          style={tools && { top: tools.y, left: insets.left + 12, right: viewSize.w - tools.x + 8 }}>
           {t(locationError)}
           <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.common.close')}
             onClick={() => setLocationError(null)}><X size={15} aria-hidden="true" /></button>
@@ -732,7 +734,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
             <button type="button" onClick={() => setPicking(null)}>{t('aiworkspace.common.cancel')}</button>
           </div>
         )}
-        {!overview && <div className="aiws-map-tools">
+        <div className="aiws-map-tools" style={tools && { top: tools.y, left: tools.x, width: tools.w, height: tools.h }}>
           <div className="aiws-map-zoom">
             <button type="button" className="aiws-map-btn" {...controlInputProps(active)} aria-label={t('aiworkspace.map.zoomIn')} title={`${t('aiworkspace.map.zoomIn')} (+)`} data-testid={`aiws-map-zoomin-${containerId}`}
               onClick={() => zoomAt(1)}><Plus size={16} aria-hidden="true" /></button>
@@ -741,11 +743,11 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           </div>
           <button type="button" className="aiws-map-btn is-alone" {...controlInputProps(active)} aria-label={t('aiworkspace.map.fit')} title={t('aiworkspace.map.fit')} data-testid={`aiws-map-fit-${containerId}`}
             onClick={fit}><Expand size={15} aria-hidden="true" /></button>
-          <button type="button" className="aiws-map-btn is-alone" {...controlInputProps(active, !locating)} aria-label={locationLabel} title={locationLabel}
+          <button type="button" className="aiws-map-btn is-alone aiws-map-locate" {...controlInputProps(active, !locating)} aria-label={locationLabel} title={locationLabel}
             aria-busy={locating} data-testid={`aiws-map-show-location-${containerId}`} onClick={(e) => showLocation(anchorOf(e.currentTarget))}>
             {locating ? <Loader2 className="motion-safe:animate-spin" size={17} aria-hidden="true" /> : <LocateFixed size={18} aria-hidden="true" />}
           </button>
-        </div>}
+        </div>
         {!overview && dayShown && dayLegs.length === 1 && (
           <a className="aiws-map-go" href={dayLegs[0].url} target="_blank" rel="noopener" data-testid={`aiws-map-navigate-day-${containerId}`}>
             <Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateDay')}
