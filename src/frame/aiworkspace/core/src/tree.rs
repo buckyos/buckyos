@@ -239,7 +239,7 @@ pub fn ordered_records(ctx: &dyn ReadCtx, table: &EntityRow, decl: &TreeDecl) ->
     })?;
     let placed = {
         let ids: Vec<&str> = rows.iter().map(|r| r.record_id.as_str()).collect();
-        let parents: Vec<Option<&str>> = rows.iter().map(|r| parent_id(r.values.get(&decl.parent_field).filter(|v| !crate::value::is_formula(v)), &table.entity_id)).collect();
+        let parents: Vec<Option<&str>> = rows.iter().map(|r| parent_id(r.values.get(&decl.parent_field), &table.entity_id)).collect();
         let orders: Vec<Option<&str>> = rows.iter().map(|r| decl.order_field.as_ref().and_then(|f| r.values.get(f)).and_then(Value::as_str)).collect();
         let matched = vec![true; rows.len()];
         arrange(&ids, &parents, &matched, &mut |a, b| {
@@ -286,7 +286,7 @@ pub fn check_records(p: &Planner) -> Result<(), (WsError, usize)> {
         let Some(field) = p.ov.field(sid, fid).map_err(at)?.filter(|f| f.alive()) else { continue };
         let Some(rec) = p.ov.record(sid, rid).map_err(at)?.filter(|r| r.alive()) else { continue };
         let Some(target_table) = field.def.ref_table.as_deref().filter(|_| field.def.ref_purpose == Some(ReferencePurpose::Record)) else { continue };
-        let value = rec.values.get(fid).filter(|v| !v.is_null() && !crate::value::is_formula(v));
+        let value = rec.values.get(fid).filter(|v| !v.is_null());
         if let (Some(v), true) = (value, exists) {
             let target = crate::value::reference_record_id(v).unwrap_or("");
             if !p.ov.record(target_table, target).map_err(at)?.is_some_and(|r| r.alive()) {

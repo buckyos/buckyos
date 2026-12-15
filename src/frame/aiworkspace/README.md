@@ -93,10 +93,16 @@ cargo test -p aiworkspace           # V23 + crash recovery — against the real 
 # standard tables and Workspace names: core tests/standard.rs (record rules on final values, undo, replay without them),
 # `--lib standard` (the RRULE subset); store tests/names.rs (ws.ensure under concurrency, conflicts, delete, packages)
 # tree tables and relative dates (notepads/aiws-tree-table-todo.md, notepads/aiws-todo-calendar-todo.md): core
-# tests/tree.rs and tests/reldate.rs (admission, the read rules, the evaluator; the shared vectors
-# fixtures/vectors/tree.json and reldate.json — AIWS_REGEN=1 rewrites them, the websdk answers the same files); store
-# tests/tree_sql.rs (the compiled tree view against the evaluator) and tests/reldate_vectors.rs (the SQL functions and
-# the IANA zones against the vectors); server tests/notices.rs (reminders of relative due dates and of assignees)
+# tests/tree.rs and tests/reldate.rs (admission; the shared vectors fixtures/vectors/tree.json and reldate.json —
+# AIWS_REGEN=1 rewrites them, the websdk answers the same files); store tests/read_tree.rs, read_reldate.rs,
+# read_currency.rs, read_vote.rs, read_standard.rs and read_params.rs (the read rules: a table read is SQL, so they
+# run on SQLite), tests/tree_sql.rs and tests/sql.rs (the rows, counts and groups of the compiled views, recorded in
+# fixtures/vectors/views/ — AIWS_REGEN=1 rewrites them) and tests/reldate_vectors.rs (the SQL functions and the IANA
+# zones against the vectors); server tests/notices.rs (reminders of relative due dates and of assignees)
+# a table's view part (notepads/aiws-table-extension-todo.md): core `--lib tableview`, `--lib sqlfn`, `--lib sqlauth`;
+# store tests/tableview.rs (computed columns, query tables, one layer, what stays read-only); node_updater
+# `workspaces` (documents of older formats, formula cells); Desktop tests/aiworkspace/table-view-part.spec.ts (the
+# replica's SQLite against the service, offline reads of unsaved changes)
 ```
 
 ## The two trees (phase two §4)
@@ -164,7 +170,7 @@ The value type `json` (控件机制 TODO G8, versions unchanged): a field `{ typ
 
 A `multi_select` field may declare `max_items` (1–1000): a value with more distinct options is `INVALID_SCHEMA` (“at most N options”). Setting or lowering it with `table.update_field { changes: { max_items } }` (`null` removes it) re-scans the live records like `required`.
 
-**Field defaults** (UI 框架 PRD §7.3; versions unchanged). A field may declare `default`: a value of its type, stored in canonical form (`"9.5"` of a scale-2 decimal is `"9.50"`, a currency amount gets the field's currency) — never `null`, never a `{ "$formula" }`, never on a `submitter`, `unique` or `object_ref` field, nor on a record property (`INVALID_SCHEMA`, the detail says why). `table.insert_records` gives every record the defaults of the fields it does not name, for every writer (the Desktop, an Agent, `buckyos aiws`, an importer, a control's handler); a field it names keeps what it gives — `null` too, where the field is nullable — and internal writes (undo, package import, replay) keep what was recorded. The filled values are in the normalized operation, so the Commit's log and the replicas see them. A required field with a default may be left out. Set or change it with `table.add_field { field: { …, default } }` or `table.update_field { changes: { default } }` (`null` removes it; judged under the definition as changed, so turning `unique` on, or lowering `max_items` below the default, is refused); stored values never change — existing records get a new field's value only from `backfill`. `table.migrate_field` converts the default as it converts a value and reports it (`report.default { value, converted, convertible }`): one that does not convert fails the migration, or is removed with `on_failure: unset`. `table.delete_option` counts the default as a use — `reject_if_used` refuses (“option … is the field's default”, `data { used_by, default: true }`), `unset` removes the option from it (an emptied list is no default), `replace_with` puts the replacement there; undo puts it back.
+**Field defaults** (UI 框架 PRD §7.3; versions unchanged). A field may declare `default`: a value of its type, stored in canonical form (`"9.5"` of a scale-2 decimal is `"9.50"`, a currency amount gets the field's currency) — never `null`, never on a `submitter`, `unique` or `object_ref` field, nor on a record property (`INVALID_SCHEMA`, the detail says why). `table.insert_records` gives every record the defaults of the fields it does not name, for every writer (the Desktop, an Agent, `buckyos aiws`, an importer, a control's handler); a field it names keeps what it gives — `null` too, where the field is nullable — and internal writes (undo, package import, replay) keep what was recorded. The filled values are in the normalized operation, so the Commit's log and the replicas see them. A required field with a default may be left out. Set or change it with `table.add_field { field: { …, default } }` or `table.update_field { changes: { default } }` (`null` removes it; judged under the definition as changed, so turning `unique` on, or lowering `max_items` below the default, is refused); stored values never change — existing records get a new field's value only from `backfill`. `table.migrate_field` converts the default as it converts a value and reports it (`report.default { value, converted, convertible }`): one that does not convert fails the migration, or is removed with `on_failure: unset`. `table.delete_option` counts the default as a use — `reject_if_used` refuses (“option … is the field's default”, `data { used_by, default: true }`), `unset` removes the option from it (an emptied list is no default), `replace_with` puts the replacement there; undo puts it back.
 
 **Standard business tables** (控件机制 TODO G8–G10, [schemas/standard-tables.md](schemas/standard-tables.md)): a table whose `schema_id` is `buckyos.todo@1`, `buckyos.calendar@1`, `buckyos.place@1` or `buckyos.footprint@1` has standard fields with fixed ids and types and the business rules of that document, checked at admission and, for footprints, on import and replay ([core/src/standard.rs](core/src/standard.rs), schema class, see “Validator classes”). The record rules judge every record a Commit inserted, changed or restored once, on its **final** values after the whole Commit (moving `start` and `end` together, or turning a timed event into an all-day one over a `table.set_values` and a `table.unset_values`, is one change; its undo replays the inverse operations in another order); a failure is `INVALID_SCHEMA` naming the record and field (`data: { entity_id, record_id, field_id }`) and the last operation that touched the record (`op_index`). `null` counts as absent. Of `ext`, only the keys the document gives a meaning are checked (an RRULE outside the subset is refused with a message naming the part); other keys pass.
 
@@ -1768,7 +1774,7 @@ paths and session entities) or `unavailable` (`reason: binary | too_large`). Per
 **Display values** (body, the display columns of SQL): select → label; multi_select → labels joined `; ` (SQL: a JSON
 array of labels); object_ref → `<title> (<path>)` (SQL: the path), `~<id>` when unreadable; currency → `<code>
 <amount>` (SQL: the amount as REAL, the code in `<name>#currency`); decimal → the stored string (SQL: REAL); boolean →
-`true` / `false` (SQL: 1 / 0); date, datetime, text → as stored; json → compact JSON; formulas and empties → empty. The
+`true` / `false` (SQL: 1 / 0); date, datetime, text → as stored; json → compact JSON; empties → empty. The
 `etag` covers the field definitions and the referenced entities' versions: renaming an option or a referenced entity
 changes the body, not the record.
 
@@ -1828,11 +1834,19 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   path, content_rev }]` (the tables actually read, with their versions), `head_seq`. Comparisons, ordering and NULLs
   are SQLite's; the functions `aiws_dec_cmp(a, b)`, `aiws_label`, `aiws_labels`, `aiws_pick` and the collation
   `aiws_dec` (exact decimal order) are there for the compiled views. `expect_head: { epoch, seq }` refuses a Workspace
-  at another head (`SNAPSHOT_EXPIRED` / `HEAD_MISMATCH`): the Desktop sends its confirmed head and runs no SQL while it
-  has unconfirmed changes (R16). SQL runs on the service and on a wish stage's snapshot, never on a browser replica.
+  at another head (`SNAPSHOT_EXPIRED` / `HEAD_MISMATCH`). SQL runs on the service, on a wish stage's snapshot and — the
+  same statement, the same answer — on a browser replica's own SQLite (sqlite-wasm; Table 内核与扩展 TODO P0.5): the
+  logical tables, the admission of a statement and the authorizer's rules are one implementation
+  (`core/src/sqlauth.rs`, behind the `SqlHost` a store or a replica gives it), the `aiws_*` functions another
+  (`core/src/sqlfn.rs`). A replica holds the confirmed records in `table_records` and the records its pending
+  submissions wrote in the temporary table `aiws_overlay`; a logical table reads the confirmed rows under them, so a
+  query — a table view's or `doc.query`'s — reads the working view, offline too. The Commit log is not in a replica:
+  `_created_by` / `_created_at` there are `DEPENDENCY_UNAVAILABLE` / `CREATION_UNAVAILABLE`. A print and a session
+  replay, which have no database, load their records into a SQLite in memory for the same queries.
 - **Table views as SQL.** A table view Block keeps its definition (`filter`, `sorts`, `group`, `row_order`,
-  `fields`); `sqlview::compile_view` turns it into the SELECT that gives the rows, the order and the group counts of
-  the evaluator (`filter::run_query`, kept for the browser replica, R16) — `store/tests/sql.rs` holds them side by side.
+  `fields`); `sqlview::compile_view` turns it into the SELECT that gives the rows, the order and the group counts.
+  Every table read runs it — the Desktop's views, `doc.read` with a table selector, a replica (there is no second
+  evaluator) — and `store/tests/sql.rs` and `tree_sql.rs` hold the rows it gives.
   Without explicit sorts, records follow `created_seq`, then `record_id`. A view's `row_order` maps
   each moved record ID to `<16-digit hex creation sequence>!<anchor record ID>!<fraction>`.
   The unmoved anchor occupies fraction `h`. A live anchor supplies its actual creation sequence after replica rebase.
@@ -1878,8 +1892,12 @@ that comparison. Unknown parameters, incompatible types and obsolete explicit op
 the default for a person parameter. Selecting another person leaves permissions unchanged.
 
 Use `doc.read` on the table with `selector: {kind:"table_view", cell_id, params?, limit?, cursor?}` or
-`{kind:"table_query", surface_id?, filter?, params?, limit?, cursor?}`. The response has `content.rows`,
-`total`, `next_cursor` and the applied `params`. A dynamic filter runs before paging. The Desktop sends personal
+`{kind:"table_query", surface_id?, filter?, sorts?, fields?, group?, row_order?, tree?, tz?, params?, limit?, cursor?}`.
+The response has `content.rows`, `total`, `next_cursor`, the applied `params` and, when the table's view part could
+not compute something, `diagnostics`. The read is the view's compiled SQL over the table's logical table (computed
+columns included). A dynamic filter runs before paging. A cursor belongs to the view it was given for and to the
+versions of the table and of the tables its view part reads: after a change of either the next page is
+`SNAPSHOT_EXPIRED` (ask again from the start), unless the read says `consistency: "best_effort"`. The Desktop sends personal
 choices for interactive reads. A wish uses shared defaults or its explicit overrides, records the values in
 `input_params` in the stage evidence and tracks the Surface configuration in the read set.
 The CLI accepts `read events --view events-view --param session=2` and
@@ -1887,6 +1905,67 @@ The CLI accepts `read events --view events-view --param session=2` and
 
 Parameterized controls and dynamic table filters raise the minimum exported content format to 1.3.
 The existing directory presets and the original schedule configuration keep their previous formats.
+
+### A table's view part (format 1.4)
+
+A table is two parts (Table 内核与扩展 TODO P0.1–P0.5): its body — fields and records — and `payload.view`, written in
+SQL over the tables it is bound to. There is no other derived-data object and no cell formula.
+
+```jsonc
+// a table with records: columns computed per record
+"view": {
+  "tables": { "places": { "entity_id": "places" },
+              "media": { "entity_id": "place_media", "columns": { "name": "title", "place": "place" } } },
+  "columns": { "place_address": "(SELECT l.address FROM places AS l WHERE l._id = self.place)" },
+  "options": { "place_kind": { "table": "places", "field_id": "category" } }
+}
+// a table without records (`data_mode: "view"`): its rows are a query's result
+"data_mode": "view",
+"view": { "tables": { "stops": { "entity_id": "plan" } }, "row_key": ["place"],
+          "sql": "SELECT min(\"place#raw\") AS place, COUNT(*) AS visits FROM stops WHERE stops.place IS NOT NULL GROUP BY stops.place" }
+```
+
+- `tables`: alias → a table of this Workspace with records of its own (`embedded`), at most 16. The alias is the name
+  the SQL uses; its columns are the bound table's fields by field id (`<field_id>` the shown value, `"<field_id>#raw"`
+  the stored one, `_id` the record id — not the display names an ad-hoc `doc.query` reads), or — with
+  `columns: { <column>: <field_id> }` — only the named fields under the given names. A bound table is a strong
+  reference (`bind`): it is not deleted while bound. One layer: a view part reads neither a query table, nor a table
+  through another view part's columns, nor its own table.
+- `columns` (a table with records): `<field_id>: <expression>` — a scalar SQL expression per record, over `self` (the
+  record's own stored columns) and the aliases. The field is declared in `fields` like any other; its value is the
+  expression's, cast to the field's type (a value that does not fit is empty). It is read, filtered, sorted and
+  grouped like a stored field; `table.insert_records` / `table.set_values` on it are `INVALID_OPERATION`. The body's
+  other fields are written as ever.
+- `sql` with `row_key` (`data_mode: "view"`): one SELECT over the aliases; its result columns are the table's fields
+  (by field id, `"<id>#raw"` for the stored form), `row_key` names the result columns that identify a row (its `_id`).
+  Such a table has no records: record operations are `INVALID_OPERATION`, and it is not converted to or from a table
+  with records.
+- `options`: a select column the view computes shows the options of the named bound field.
+- A bound table the reader cannot read (or that is gone, or has no data yet): under its alias a computed column finds
+  no row, so it is empty, the read carries the diagnostic `{ kind: "view_dependency", entity_id, alias, target, reason }`
+  (`reason`: `unreadable`, `missing`, `not a table with records`, `without data yet`), and the rest of the table
+  reads; an expression that fails otherwise leaves its column empty with `{ kind: "view_column", field_id, message }`.
+  A query table is `DEPENDENCY_UNAVAILABLE` as a whole, with the same `data`. The SQL of a view part is checked when it is written (one
+  expression or one SELECT, no comment, no parameter, no statement separator; it must prepare against the bound
+  tables) and reads what the reader may read, nothing else.
+- Cost: a bound table is read once per statement (`WITH <alias> AS MATERIALIZED (…)`) and SQLite indexes that copy for
+  the lookups of the rows, so `WHERE m.place = self.place` is a search, not a scan of the bound table per record.
+  Measured with 1 000 stops, 1 000 pictures and 200 places, two computed columns (an address by record id; the best
+  cover by place, role and priority), debug builds: the service counts every computed value in about 50 ms and reads a
+  filtered, sorted page of 200 in about 170 ms; the replica's sqlite-wasm (desktop Chromium) takes about 75 ms and
+  270 ms (`store/tests/tableview.rs` `a_thousand_visits_read_a_thousand_pictures_in_time`, Desktop
+  `table-view-part.spec.ts` TVP-3). Before the copy was kept, the same reads ran past the 2 s limit. A query over the
+  limit is `LIMIT_EXCEEDED` with `data: { limit: "time", max_ms }`.
+- `payload.config` of a table holds what it says about itself — `layout` and `card` (what a table view Block shows
+  when its own `config` says nothing), `forms` with `form` the default one, and `displays` — checked for shape only
+  (`check_table_config`: names of 1–64 bytes, lists of at most 32 with unique ids, 64 KiB); what the entries mean is
+  `controls/tabledefs.ts` (forms, displays) and `controls/cards.ts` (a card's `style` and `appearance`), read the
+  same by the Desktop and by packages. A Block is bound to a display by copying it (`displayPatch`: `filter`, `sorts`
+  and `config.display/fixed/form/create_defaults/layout/card`), so every reader reads the Block as any other.
+  Changing `view` or `config` needs `structure`.
+- Cell formulas (`{ "$formula": … }`) are gone: a value is data, a computation is a computed column. A document of an
+  older format is upgraded with its formula cells empty (`node_updater`), and a package of an older format imports
+  the same way.
 
 ### Tree tables, base dates, people (format 1.2)
 
@@ -1921,8 +2000,9 @@ by the view's sorts, then the order field, then the view's manual order, then cr
 
 - a table view opts in: `tree: { parent_field, order_field? }` in the view given to `sqlview::compile_view` (WASM
   `view_sql`) gives the rows in tree order with `_depth` (0 for a root), `_has_children` and `_context` (1: shown only
-  as the ancestor of a record the filter keeps; not counted by `count_sql`). The replica's evaluator (`query` with
-  `tree`) gives the same rows, each with `tree: { depth, has_children, context? }`. A grouped view is flat, with the
+  as the ancestor of a record the filter keeps; not counted by `count_sql`). A table read (`doc.read` with a table
+  selector and `tree: true`, the Desktop's `query`) gives these rows, each with `tree: { depth, has_children,
+  context? }`. A grouped view is flat, with the
   diagnostic `TREE_WITH_GROUP`;
 - a table's body text lists the records in tree order, the title column indented two spaces per level; a wish input's
   table pages carry `_depth` and `_context` and a `Tree:` line;
@@ -2176,7 +2256,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | table-source | `plan_table.rs` `required` / `nullable` checks (insert, set/unset, add/update/migrate field) | primitive | required values present, nulls only where allowed, tightening (`required`, `nullable`, `max_items`) re-scans the live records (`INVALID_OPERATION`, `data { field_id, violating_records, total }`; `unique`: `UNIQUE_VIOLATION`); restoring a required field over records created meanwhile is `SCHEMA_CONFLICT` |
 | table-source | `plan_table.rs` submitter (`insert_records`, `set_values`, `unset_values`, `delete_records`, `restore_records`, `add_field`, `update_field`, `restore_field`; `init_entity`) | primitive | at most one `submitter` field, `text` only; the service fills it, clients never write it (undo, import, replay keep it); one live record per submitter (`SUBMITTER_EXISTS`, `UNIQUE_VIOLATION` on internal paths); without `update` / `delete` an `append` holder writes only its own records; set or cleared only on an empty table (`SCHEMA_CONFLICT`) |
 | table-source | `FieldDef::normalize` (`max_items`) | primitive | a `multi_select` value holds at most `max_items` options (`INVALID_SCHEMA`) |
-| table-source | `FieldDef::default_value`; `plan_table.rs` `insert_records`, `update_field`, `migrate_field`, `delete_option` | primitive | a default is a canonical value of the field's type, not null or a formula, not on a submitter, unique or object_ref field; filled into the fields an insert does not give (not on internal writes); converted by a migration, kept in step with option deletion |
+| table-source | `FieldDef::default_value`; `plan_table.rs` `insert_records`, `update_field`, `migrate_field`, `delete_option` | primitive | a default is a canonical value of the field's type, not null, not on a submitter, unique or object_ref field; filled into the fields an insert does not give (not on internal writes); converted by a migration, kept in step with option deletion |
 | table-source | `plan_table.rs` `check_body` | primitive | a record body is a live rich text under this table and the body of no other record |
 | table-source | `plan_table.rs` `delete_field` / `migrate_field` | primitive | the title field cannot be deleted and stays a text field |
 | table-source (standard) | `standard::check_table` (from `validate_schema`) | schema | `schema_id` `buckyos.todo@1` / `buckyos.calendar@1` / `buckyos.place@1` / `buckyos.footprint@1` must be created with every standard field in its type; `title_field_id` is `title`; a user `schema_id` is `<namespace>.<name>@<major>` outside `buckyos.`, a table created with a defined one has its fields; a Zone source names `def.primary_key` |

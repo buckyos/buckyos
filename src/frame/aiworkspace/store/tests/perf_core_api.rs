@@ -266,7 +266,8 @@ fn core_api_acceptance() {
         let ddl = ws.read_ctx(|ctx| {
             let access = aiworkspace_core::access::Access::full("alice");
             Ok::<_, aiworkspace_core::WsError>([("big", "大表"), ("dept", "部门")].iter().map(|(id, name)| {
-                aiworkspace_core::sqlview::logical_table_ddl(ctx, &access, &ctx.entity(id).unwrap().unwrap(), name).unwrap()
+                let logical = aiworkspace_core::sqlview::logical(ctx, &access, &ctx.entity(id).unwrap().unwrap(), None, true, aiworkspace_core::sqlview::Stored::DOCUMENT, "aiws_perf").unwrap();
+                format!("CREATE TEMP VIEW {} AS {}", aiworkspace_core::sqlview::ident(name), logical.select(&Default::default()).unwrap().0)
             }).collect::<Vec<_>>().join(";\n"))
         }).unwrap();
         std::fs::write(std::path::Path::new(&dir).join("views.sql"), ddl).unwrap();
@@ -321,15 +322,6 @@ fn core_api_acceptance() {
         sql_max = sql_max.max(max);
         r.at_most(&format!("Desktop render of a {what}"), max, VIEW_RENDER_MS);
         r.row(&format!("Desktop render of a {what}: page+count(+groups)"), format!("{p50:>8.1} / {max:>8.1}   total {}", page.1["rows"][0][0]));
-        // the evaluator (a replica tab) gives the same first page
-        let ids: Vec<String> = page.0["rows"].as_array().unwrap().iter().map(|row| serde_json::from_str::<Value>(row[0].as_str().unwrap()).unwrap()["record_id"].as_str().unwrap().to_string()).collect();
-        let def = ViewDef::of_cell(cell);
-        let spec = aiworkspace_core::filter::QuerySpec { limit: 100, best_effort: true, filter: def.filter.clone(), sorts: def.sorts.clone(), group: def.group.clone(), fields: def.fields.clone(), ..Default::default() };
-        let t = Instant::now();
-        let want = ws.read_ctx(|ctx| aiworkspace_core::filter::run_query(ctx, &ctx.entity("big")?.unwrap(), &spec)).unwrap();
-        r.row("  evaluator, same view, first page", format!("{:>8.1}", ms(t)));
-        let want: Vec<String> = want["rows"].as_array().unwrap().iter().map(|x| x["record_id"].as_str().unwrap().to_string()).collect();
-        assert_eq!(ids, want, "{what}: SQL and the evaluator give different rows");
     }
 
     // budgets: rows truncate, bytes and time refuse with a structured error — never a silent cut

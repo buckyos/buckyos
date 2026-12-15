@@ -1,8 +1,7 @@
 //! SQL over the logical tables (核心 API 调整 §3.4, §3.5; design draft §7): the authorizer, the budgets, the read set,
-//! and the compiled view SQL against the core evaluator (`filter::run_query`) row for row.
+//! and the rows, counts and groups of the compiled view SQL (recorded: `fixtures/vectors/views/`).
 
 mod common;
-use aiworkspace_core::filter::{run_query, QuerySpec};
 use aiworkspace_core::sqlview::ViewDef;
 use common::*;
 use serde_json::{json, Value};
@@ -155,35 +154,24 @@ fn compiled_views_match_the_evaluator() {
         json!({ "group": "month" }),
         json!({ "row_order": { "o05": "0000000000000000!wish!a", "o03": "0000000000000000!wish!b", "o30": "0000000000000000!wish!c" } }),
     ];
-    let ctx_ids = |ws: &aiworkspace_store::Workspace, v: &Value| -> (Vec<String>, Option<Value>) {
-        let mut spec = QuerySpec { limit: 1000, best_effort: true, ..Default::default() };
-        let def = ViewDef::of_params(v);
-        spec.filter = def.filter.clone();
-        spec.sorts = def.sorts.clone();
-        spec.group = def.group.clone();
-        spec.row_order = def.row_order.clone();
-        let rows = ws.read_ctx(|ctx| run_query(ctx, &ctx.entity("orders")?.unwrap(), &spec)).unwrap();
-        (rows["rows"].as_array().unwrap().iter().map(|r| r["record_id"].as_str().unwrap().to_string()).collect(), rows.get("groups").cloned())
-    };
+    let mut golden = common::memquery::Golden::open("orders");
     for v in views {
-        let (want, groups) = ctx_ids(&ws, &v);
         let fields = ws.read_ctx(|ctx| aiworkspace_core::filter::live_fields(ctx, "orders")).unwrap();
         let c = aiworkspace_core::sqlview::compile_view("\"/data/销售/订单\"", &fields, &ViewDef::of_params(&v), aiworkspace_core::sqlview::Projection::Display).unwrap();
         let got = ids_of(&ws.query(&alice(), &json!({ "sql": c.sql, "params": c.params })).unwrap());
-        assert_eq!(got, want, "{v}\n{}", c.sql);
         let n = sql(&ws, &alice(), &c.count_sql).unwrap()["rows"][0][0].as_u64().unwrap();
-        assert_eq!(n as usize, want.len(), "{v}");
-        if let Some(g) = groups {
-            let q = sql(&ws, &alice(), c.group_sql.as_ref().unwrap()).unwrap();
-            let got: Vec<Value> = q["rows"].as_array().unwrap().iter().map(|r| json!({ "key": r[0], "count": r[1] })).collect();
-            assert_eq!(Value::Array(got), g, "{v}\n{}", c.group_sql.unwrap());
-        }
+        assert_eq!(n as usize, got.len(), "{v}");
+        let groups = c.group_sql.as_ref().map(|g| {
+            let q = sql(&ws, &alice(), g).unwrap();
+            q["rows"].as_array().unwrap().iter().map(|r| json!({ "key": r[0], "count": r[1] })).collect::<Vec<Value>>()
+        });
+        golden.check(&v.to_string(), json!({ "ids": got, "groups": groups }));
     }
 }
 
-/// A view's `fields` keep only those fields in the records the compiled SQL returns, as the evaluator does.
+/// A view's `fields` keep only those fields in the records the compiled SQL returns.
 #[test]
-fn view_fields_project_records_as_the_evaluator_does() {
+fn view_fields_project_records() {
     let env = env();
     let id = env.svc.create_workspace(&alice(), "SQL", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
     let h = env.svc.workspace(&id).unwrap();
@@ -191,18 +179,18 @@ fn view_fields_project_records_as_the_evaluator_does() {
     table(&mut ws);
     let v = json!({ "fields": ["customer", "amount", "gone"], "sorts": [{ "field_id": "amount", "direction": "desc" }] });
     let def = ViewDef::of_params(&v);
-    let mut spec = QuerySpec { limit: 1000, best_effort: true, fields: def.fields.clone(), sorts: def.sorts.clone(), ..Default::default() };
-    spec.with_meta = true;
-    let want = ws.read_ctx(|ctx| run_query(ctx, &ctx.entity("orders")?.unwrap(), &spec)).unwrap();
     let fields = ws.read_ctx(|ctx| aiworkspace_core::filter::live_fields(ctx, "orders")).unwrap();
     let c = aiworkspace_core::sqlview::compile_view("\"/data/销售/订单\"", &fields, &def, aiworkspace_core::sqlview::Projection::Records).unwrap();
     assert_eq!(c.diagnostics, vec![json!({ "key": "fields", "code": "FIELD_DELETED", "field_id": "gone" })]);
     let got = sql(&ws, &alice(), &c.sql).unwrap();
     let rows: Vec<Value> = got["rows"].as_array().unwrap().iter().map(|r| serde_json::from_str(r[0].as_str().unwrap()).unwrap()).collect();
-    let want = want["rows"].as_array().unwrap();
+    // the same rows as the view without `fields`, each cut to the two fields
+    let all = aiworkspace_core::sqlview::compile_view("\"/data/销售/订单\"", &fields, &ViewDef::of_params(&json!({ "sorts": v["sorts"] })), aiworkspace_core::sqlview::Projection::Records).unwrap();
+    let want: Vec<Value> = sql(&ws, &alice(), &all.sql).unwrap()["rows"].as_array().unwrap().iter().map(|r| serde_json::from_str(r[0].as_str().unwrap()).unwrap()).collect();
     assert_eq!(rows.len(), want.len());
-    for (g, w) in rows.iter().zip(want) {
-        assert_eq!((&g["record_id"], &g["values"], &g["revs"]), (&w["record_id"], &w["values"], &w["revs"]), "{}", c.sql);
+    for (g, w) in rows.iter().zip(&want) {
+        let cut = |part: &Value| -> Value { part.as_object().unwrap().iter().filter(|(k, _)| *k == "customer" || *k == "amount").map(|(k, x)| (k.clone(), x.clone())).collect::<serde_json::Map<_, _>>().into() };
+        assert_eq!((&g["record_id"], &g["values"], &g["revs"]), (&w["record_id"], &cut(&w["values"]), &cut(&w["revs"])), "{}", c.sql);
         let keys: Vec<&String> = g["values"].as_object().unwrap().keys().collect();
         assert!(keys.iter().all(|k| *k == "customer" || *k == "amount"), "{g}");
     }

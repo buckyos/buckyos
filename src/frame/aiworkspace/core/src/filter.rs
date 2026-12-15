@@ -1,13 +1,11 @@
-//! Controlled filter AST, sorting and table queries (design doc §2.5.4, §3.5.3).
-//! This Rust evaluator is the semantic authority; any SQL pushdown must be
-//! proven row-for-row equal to it.
+//! Controlled filter AST and sorting (design doc §2.5.4, §3.5.3): what a filter and a sort mean for one row. Table
+//! queries run as SQL on both ends (`sqlview`, Table 内核与扩展 TODO P0.5); the row evaluator here judges single rows
+//! (unique checks, a record against a view, the photo index).
 
-use crate::canonical::{canonical_json, sha256_hex};
 use crate::error::{Code, WsError, WsResult};
-use crate::model::{EntityRow, FieldRow, JsonMap, ReadCtx, RecordRow};
-use crate::reldate::{self, Base, RelCtx, UtcZones, Zones};
+use crate::model::{FieldRow, JsonMap, ReadCtx};
+use crate::reldate::{self, Base, RelCtx, UtcZones};
 use crate::value::{self, FieldDef, FieldType, ReferencePurpose};
-use base64::Engine;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -234,11 +232,11 @@ fn is_empty_value(def: &FieldDef, v: Option<&Value>) -> bool {
     }
 }
 
-/// The value of a field as conditions, sorts and groups read it: a formula (D18) is empty — the backend never
-/// evaluates it — and so is a value of another shape than the field's (a record reference that names no record of the
-/// field's table, a person field holding something else): replay and import do not judge, readers do.
+/// The value of a field as conditions, sorts and groups read it: a value of another shape than the field's is empty (a
+/// record reference that names no record of the field's table, a person field holding something else): replay and
+/// import do not judge, readers do.
 pub fn cell_of<'a>(def: &FieldDef, values: &'a JsonMap) -> Option<&'a Value> {
-    let v = values.get(&def.field_id).filter(|v| !v.is_null() && !value::is_formula(v))?;
+    let v = values.get(&def.field_id).filter(|v| !v.is_null())?;
     let ok = match def.ty {
         FieldType::ObjectRef if def.ref_purpose == Some(ReferencePurpose::Record) => record_of(def, v).is_some(),
         FieldType::Person if def.multiple => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
@@ -373,8 +371,8 @@ pub fn compare_rows(sorts: &[SortKey], a: (&JsonMap, &str), b: (&JsonMap, &str))
 /// what they compute to; those that cannot be computed come first, by day and clock (待办与日历 TODO R3).
 pub fn compare_sorts(sorts: &[SortKey], a: &JsonMap, b: &JsonMap, rel: Option<&RelCtx>) -> Ordering {
     for s in sorts {
-        let va = a.get(&s.def.field_id).filter(|v| !v.is_null() && !value::is_formula(v));
-        let vb = b.get(&s.def.field_id).filter(|v| !v.is_null() && !value::is_formula(v));
+        let va = a.get(&s.def.field_id).filter(|v| !v.is_null());
+        let vb = b.get(&s.def.field_id).filter(|v| !v.is_null());
         let o = match (va, vb) {
             (None, None) => Ordering::Equal,
             (None, Some(_)) => Ordering::Greater,
@@ -398,352 +396,13 @@ pub fn compare_sorts(sorts: &[SortKey], a: &JsonMap, b: &JsonMap, rel: Option<&R
     Ordering::Equal
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct QuerySpec {
-    pub filter: Option<Value>,
-    /// `[{ field_id, direction }]`
-    pub sorts: Vec<Value>,
-    pub fields: Option<Vec<String>>,
-    pub group: Option<String>,
-    pub row_order: Option<JsonMap>,
-    pub limit: usize,
-    pub cursor: Option<String>,
-    pub best_effort: bool,
-    pub with_meta: bool,
-    /// `group_order: "count_desc"`: groups by count, most first, ties by key (控件机制 TODO G21).
-    pub group_by_count: bool,
-    /// `group_limit`: the first N groups after ordering.
-    pub group_limit: Option<usize>,
-    /// Read a table that declares a tree as that tree (树形表格 TODO H3, H4): what a tree view shows. Without it the
-    /// rows are a list.
-    pub tree: bool,
-    /// The table's base date as the reader has it (待办与日历 TODO R3); `None`: read here, with every reference followed
-    /// (a replica holds what its reader may read).
-    pub base: Option<Base>,
-}
-
-/// `group_order` / `group_limit` of `doc.query` (G21).
-pub fn group_params(params: &Value, spec: &mut QuerySpec) -> WsResult<()> {
-    spec.group_by_count = match params.get("group_order") {
-        None | Some(Value::Null) => false,
-        Some(v) if v == "count_desc" => true,
-        Some(_) => return Err(WsError::invalid_op("group_order must be count_desc")),
-    };
-    spec.group_limit = match params.get("group_limit") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_u64()
-                .filter(|n| (1..=MAX_GROUP_LIMIT).contains(n))
-                .ok_or_else(|| WsError::limit(format!("group_limit must be 1..{MAX_GROUP_LIMIT}")))? as usize,
-        ),
-    };
-    Ok(())
-}
-
 pub fn live_fields(ctx: &dyn ReadCtx, source_id: &str) -> WsResult<Vec<FieldRow>> {
-    Ok(ctx.fields(source_id)?.into_iter().filter(|f| f.alive()).collect())
-}
-
-fn row_json(r: &RecordRow, live: &BTreeMap<String, FieldDef>, proj: Option<&Vec<String>>, with_meta: bool) -> Value {
-    let keep = |k: &String| live.contains_key(k) && proj.map_or(true, |p| p.contains(k));
-    let values: JsonMap = r.values.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let revs: JsonMap = r.revs.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), json!(v))).collect();
-    let mut out = json!({ "record_id": r.record_id, "created_seq": r.created_seq, "rev": r.rev, "values": values, "revs": revs });
-    let m = out.as_object_mut().unwrap();
-    if with_meta {
-        let meta: JsonMap = r.meta.iter().filter(|(k, _)| keep(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-        if !meta.is_empty() {
-            m.insert("meta".into(), Value::Object(meta));
-        }
+    let mut fields: Vec<FieldRow> = ctx.fields(source_id)?.into_iter().filter(|f| f.alive()).collect();
+    // a select column a view part computes shows the options `view.options` names (Table 内核与扩展 TODO P0.1)
+    if let Some(table) = ctx.entity(source_id)?.filter(|t| t.payload.get(crate::tableview::VIEW_KEY).is_some_and(|v| v.get("options").is_some())) {
+        crate::tableview::resolve_options(ctx, &table, &mut fields)?;
     }
-    if let Some(b) = &r.body_entity_id {
-        m.insert("body_ref".into(), json!({ "entity_id": b, "version": { "mode": "live_head" } }));
-    }
-    out
-}
-
-/// [`run_query_in`] where every zone is UTC.
-pub fn run_query(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec) -> WsResult<Value> {
-    run_query_in(ctx, source, spec, &UtcZones)
-}
-
-/// Baseline query: scan the source, filter and sort in Rust, keyset-paginate.
-/// Snapshot consistency: the cursor pins `content_rev`; if the source moved the
-/// call fails with `SNAPSHOT_EXPIRED` instead of pretending offsets are stable.
-///
-/// With `spec.tree` a table that declares a tree is read as one (unless the query groups): the rows that pass
-/// the filter and the ancestors of each, in tree order, every row with `tree: { depth, has_children, context? }`;
-/// `total` counts the rows that pass, pages are cut by offset. `zones` turns the wall clocks of relative times into
-/// instants.
-pub fn run_query_in(ctx: &dyn ReadCtx, source: &EntityRow, spec: &QuerySpec, zones: &dyn Zones) -> WsResult<Value> {
-    let fields = live_fields(ctx, &source.entity_id)?;
-    let live: BTreeMap<String, FieldDef> = fields.iter().map(|f| (f.field_id.clone(), f.def.clone())).collect();
-    let mut diagnostics = Vec::new();
-    let compiled = match &spec.filter {
-        Some(f) if !f.is_null() => Some(compile(f, &live)?),
-        _ => None,
-    };
-    if spec.sorts.len() > MAX_SORTS {
-        return Err(WsError::invalid_op("at most 4 sorts"));
-    }
-    let mut sorts = Vec::new();
-    for s in &spec.sorts {
-        let fid = s.get("field_id").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("sort needs field_id"))?;
-        let desc = match s.get("direction").and_then(Value::as_str).unwrap_or("asc") {
-            "asc" => false,
-            "desc" => true,
-            _ => return Err(WsError::invalid_op("sort direction must be asc or desc")),
-        };
-        match live.get(fid) {
-            Some(def) if def.ty.sortable() => sorts.push(SortKey { def: def.clone(), desc }),
-            Some(_) => return Err(WsError::invalid_op(format!("field {fid} is not sortable"))),
-            // dangling sort entries do not change the row set: skip and report
-            None => diagnostics.push(json!({ "key": "sorts", "code": "FIELD_DELETED", "field_id": fid })),
-        }
-    }
-    let proj: Option<Vec<String>> = spec.fields.as_ref().map(|p| {
-        p.iter()
-            .filter(|f| {
-                let ok = live.contains_key(*f);
-                if !ok {
-                    diagnostics.push(json!({ "key": "fields", "code": "FIELD_DELETED", "field_id": f }));
-                }
-                ok
-            })
-            .cloned()
-            .collect()
-    });
-    let base = match (&spec.base, reldate::has_base(source)) {
-        (_, false) => None,
-        (Some(b), true) => Some(b.clone()),
-        (None, true) => reldate::resolve_base(ctx, None, source)?,
-    };
-    let rel = base.as_ref().map(|base| RelCtx { base, zones });
-    let mut tree = crate::tree::decl_of(source).filter(|d| spec.tree && live.get(&d.parent_field).is_some_and(|f| crate::tree::is_parent_field(f, &source.entity_id)));
-    if tree.is_some() && spec.group.is_some() {
-        // a grouped view is flat: tree and groups are not shown together
-        diagnostics.push(json!({ "key": "tree", "code": "TREE_WITH_GROUP" }));
-        tree = None;
-    }
-    let group_def = match &spec.group {
-        Some(g) => match live.get(g) {
-            Some(d) if matches!(d.ty, FieldType::Select | FieldType::MultiSelect | FieldType::Boolean | FieldType::Date) => Some(d.clone()),
-            Some(_) => return Err(WsError::invalid_op("group supports select, multi_select, boolean and date fields")),
-            None => {
-                diagnostics.push(json!({ "key": "group", "code": "FIELD_DELETED", "field_id": g }));
-                None
-            }
-        },
-        None => None,
-    };
-
-    let type_revs: BTreeMap<&str, u64> = fields.iter().map(|f| (f.field_id.as_str(), f.type_rev)).collect();
-    let digest = sha256_hex(
-        canonical_json(&json!({ "f": spec.filter, "s": spec.sorts, "g": spec.group, "m": spec.row_order, "t": type_revs,
-                                "tree": tree.as_ref().map(crate::tree::TreeDecl::to_value), "base": base.as_ref().map(Base::to_json) }))?
-            .as_bytes(),
-    )[..16]
-        .to_string();
-    let cursor = match &spec.cursor {
-        Some(c) => {
-            let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(c)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                .ok_or_else(|| WsError::invalid_op("bad cursor"))?;
-            if raw["d"] != json!(digest) {
-                return Err(WsError::new(Code::SnapshotExpired, "cursor does not match this query or schema"));
-            }
-            if !spec.best_effort && raw["r"] != json!(source.content_rev) {
-                return Err(WsError::new(Code::SnapshotExpired, "source changed during consistent paging"));
-            }
-            Some(raw)
-        }
-        None => None,
-    };
-
-    // among siblings of a tree the manual order breaks the ties the sorts and the order field leave
-    let manual = if sorts.is_empty() || tree.is_some() { spec.row_order.as_ref() } else { None };
-    let mut rows: Vec<RecordRow> = Vec::new();
-    let mut matched: Vec<bool> = Vec::new();
-    let by_creator = spec.filter.as_ref().is_some_and(uses_creator);
-    let mut creators = BTreeMap::new();
-    ctx.scan_records(&source.entity_id, &mut |r| {
-        if r.alive() {
-            let mut with_creator;
-            let values = if by_creator {
-                let creator = match creators.entry(r.created_seq) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(ctx.record_creator(r.created_seq)?
-                        .ok_or_else(|| WsError::new(Code::DependencyUnavailable, "record creation history unavailable"))?),
-                };
-                with_creator = r.values.clone();
-                with_creator.insert("_created_by".into(), json!(creator));
-                &with_creator
-            } else { &r.values };
-            let hit = compiled.as_ref().map_or(true, |c| eval_in(c, values, rel.as_ref()));
-            // a tree needs every record: the ancestors of a match are shown with it
-            if hit || tree.is_some() {
-                rows.push(r.clone());
-                matched.push(hit);
-            }
-        }
-        Ok(true)
-    })?;
-    let mut positions = BTreeMap::new();
-    for (id, v) in manual.into_iter().flatten() {
-        let Some(rank) = v.as_str() else { continue };
-        let mut parts = rank.split('!');
-        let (Some(seq), Some(anchor), Some(fraction)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let anchor = if seq == "0000000000000000" { None } else { ctx.record(&source.entity_id, anchor)?.filter(RecordRow::alive) };
-        let rank = match anchor {
-            Some(r) => format!("{:016x}!{}!{fraction}", r.created_seq, r.record_id),
-            None => rank.to_owned(),
-        };
-        positions.insert(id.as_str(), rank);
-    }
-    let key = |seq: u64, id: &str| positions.get(id).cloned().unwrap_or_else(|| crate::order_key::base_row_key(seq, id));
-    let mut placed: Option<Vec<crate::tree::Placed>> = None;
-    if let Some(decl) = &tree {
-        let ids: Vec<&str> = rows.iter().map(|r| r.record_id.as_str()).collect();
-        let parents: Vec<Option<&str>> = rows.iter().map(|r| crate::tree::parent_id(r.values.get(&decl.parent_field).filter(|v| !value::is_formula(v)), &source.entity_id)).collect();
-        let keys: Vec<String> = rows.iter().map(|r| key(r.created_seq, &r.record_id)).collect();
-        let order_of = |r: &RecordRow| decl.order_field.as_ref().and_then(|f| r.values.get(f)).and_then(Value::as_str).map(str::to_string);
-        let orders: Vec<Option<String>> = rows.iter().map(order_of).collect();
-        // siblings: the view's sorts, the declared order field (empties last), the manual order, creation
-        let mut before = |a: usize, b: usize| {
-            compare_sorts(&sorts, &rows[a].values, &rows[b].values, rel.as_ref())
-                .then_with(|| match (&orders[a], &orders[b]) {
-                    (Some(x), Some(y)) => x.cmp(y),
-                    (Some(_), None) => Ordering::Less,
-                    (None, Some(_)) => Ordering::Greater,
-                    (None, None) => Ordering::Equal,
-                })
-                .then_with(|| keys[a].cmp(&keys[b]))
-                .then_with(|| ids[a].cmp(ids[b]))
-        };
-        placed = Some(crate::tree::arrange(&ids, &parents, &matched, &mut before));
-    } else if !sorts.is_empty() {
-        rows.sort_by(|a, b| compare_sorts(&sorts, &a.values, &b.values, rel.as_ref()).then_with(|| a.record_id.cmp(&b.record_id)));
-    } else if !positions.is_empty() {
-        rows.sort_by_cached_key(|r| (key(r.created_seq, &r.record_id), r.record_id.clone()));
-    } else {
-        rows.sort_by(|a, b| a.created_seq.cmp(&b.created_seq).then_with(|| a.record_id.cmp(&b.record_id)));
-    }
-    let total = matched.iter().filter(|m| **m).count();
-    if let Some(placed) = placed {
-        // pages of a tree are cut by offset (a row's place depends on its ancestors, not on its own values)
-        let start = match &cursor {
-            Some(c) => c["o"].as_u64().ok_or_else(|| WsError::invalid_op("bad cursor"))? as usize,
-            None => 0,
-        }
-        .min(placed.len());
-        let end = (start + spec.limit.max(1)).min(placed.len());
-        let page: Vec<Value> = placed[start..end]
-            .iter()
-            .map(|p| {
-                let mut row = row_json(&rows[p.index], &live, proj.as_ref(), spec.with_meta);
-                row["tree"] = json!({ "depth": p.depth, "has_children": p.has_children });
-                if p.context {
-                    row["tree"]["context"] = json!(true);
-                }
-                row
-            })
-            .collect();
-        let mut out = json!({
-            "rows": page,
-            "total": total,
-            "content_rev": source.content_rev,
-            "consistency": if spec.best_effort { "best_effort" } else { "snapshot" },
-            "tree": tree.as_ref().map(crate::tree::TreeDecl::to_value),
-        });
-        if end < placed.len() {
-            let raw = json!({ "r": source.content_rev, "d": digest, "o": end });
-            out["next_cursor"] = json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.to_string()));
-        }
-        if !diagnostics.is_empty() {
-            out["diagnostics"] = json!(diagnostics);
-        }
-        return Ok(out);
-    }
-
-    let mut groups = None;
-    if let Some(gd) = &group_def {
-        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-        // a date groups under what it computes to (as written while it cannot be computed)
-        let dated = |s: &str| match (&rel, gd.ty) {
-            (Some(rel), FieldType::Date) => reldate::group_key(FieldType::Date, s, rel),
-            _ => s.to_string(),
-        };
-        let key = |v: Option<&Value>| match v {
-            None | Some(Value::Null) => String::new(),
-            Some(Value::String(s)) => dated(s),
-            Some(v) => v.to_string(),
-        };
-        for r in &rows {
-            match r.values.get(&gd.field_id) {
-                // a list counts once under each of its elements, an empty one under ""
-                Some(Value::Array(a)) if !a.is_empty() => {
-                    for x in a {
-                        *counts.entry(key(Some(x))).or_default() += 1;
-                    }
-                }
-                Some(Value::Array(_)) => *counts.entry(String::new()).or_default() += 1,
-                v => *counts.entry(key(v)).or_default() += 1,
-            }
-        }
-        let mut list: Vec<(String, u64)> = counts.into_iter().collect();
-        if spec.group_by_count {
-            list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        }
-        if let Some(n) = spec.group_limit {
-            list.truncate(n);
-        }
-        groups = Some(list.into_iter().map(|(k, n)| json!({ "key": k, "count": n })).collect::<Vec<_>>());
-    }
-
-    let start = match &cursor {
-        Some(c) => {
-            let last_vals = c["k"].as_object().cloned().unwrap_or_default();
-            let last_id = c["id"].as_str().unwrap_or("").to_string();
-            if sorts.is_empty() {
-                let last = key(c["seq"].as_u64().unwrap_or_default(), &last_id);
-                rows.partition_point(|r| key(r.created_seq, &r.record_id).cmp(&last).then_with(|| r.record_id.cmp(&last_id)) != Ordering::Greater)
-            } else {
-                rows.partition_point(|r| compare_sorts(&sorts, &r.values, &last_vals, rel.as_ref()).then_with(|| r.record_id.cmp(&last_id)) != Ordering::Greater)
-            }
-        }
-        None => 0,
-    };
-    let limit = spec.limit.max(1);
-    let end = (start + limit).min(total);
-    let page = &rows[start..end];
-    let mut out = json!({
-        "rows": page.iter().map(|r| row_json(r, &live, proj.as_ref(), spec.with_meta)).collect::<Vec<_>>(),
-        "total": total,
-        "content_rev": source.content_rev,
-        "consistency": if spec.best_effort { "best_effort" } else { "snapshot" },
-    });
-    let m = out.as_object_mut().unwrap();
-    if end < total {
-        let last = &page[page.len() - 1];
-        let k: JsonMap = sorts
-            .iter()
-            .filter_map(|s| last.values.get(&s.def.field_id).map(|v| (s.def.field_id.clone(), v.clone())))
-            .collect();
-        let raw = json!({ "r": source.content_rev, "d": digest, "k": k, "id": last.record_id, "seq": last.created_seq });
-        m.insert(
-            "next_cursor".into(),
-            json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.to_string())),
-        );
-    }
-    if let Some(g) = groups {
-        m.insert("groups".into(), json!(g));
-    }
-    if !diagnostics.is_empty() {
-        m.insert("diagnostics".into(), json!(diagnostics));
-    }
-    Ok(out)
+    Ok(fields)
 }
 
 #[cfg(test)]

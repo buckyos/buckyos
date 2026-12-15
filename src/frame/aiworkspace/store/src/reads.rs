@@ -5,7 +5,6 @@ use crate::urlsource::{SourceQuery, SourceRegistry};
 use crate::workspace::{Caller, Workspace};
 use aiworkspace_core::model::ReadCtx;
 use aiworkspace_core::access::{Access, Cap};
-use aiworkspace_core::filter::QuerySpec;
 use aiworkspace_core::model::*;
 use aiworkspace_core::read;
 use aiworkspace_core::value::{canonical_reference, normalize_reference, reference_entity_id, reference_from_canonical, reference_is_local};
@@ -129,8 +128,7 @@ impl Workspace {
     pub fn read(&self, caller: &Caller, entity_id: &str, selector: Option<&Value>) -> WsResult<Value> {
         let access = self.require_ws_any(caller)?;
         let now = self.now();
-        let zones = crate::zones::TzZones::default();
-        let mut v = read::read_in(&self.ctx(&now), &access, entity_id, selector, &zones)?;
+        let mut v = read::read(&self.ctx(&now), &access, entity_id, selector)?;
         self.decorate(&mut v, &now);
         v["head_seq"] = json!(self.head_seq);
         Ok(v)
@@ -489,8 +487,8 @@ impl Workspace {
         f(&self.ctx(&now))
     }
 
-    /// The live records of a local table in `record_id` order, as `doc.read` gives a record (internal callers, e.g.
-    /// the session notes; the evaluator of the core, not SQL).
+    /// The live records of a local table in creation order, as `doc.read` gives a record (internal callers, e.g. the
+    /// session notes).
     pub fn table_rows(&self, caller: &Caller, source_id: &str, limit: usize) -> WsResult<Vec<Value>> {
         let access = self.require_ws_any(caller)?;
         let now = self.now();
@@ -502,8 +500,7 @@ impl Workspace {
         if types::data_pending(&source) {
             return Err(WsError::sub(Code::InvalidOperation, "DATA_PENDING", format!("{source_id} is a data source without valid data yet")));
         }
-        let page = aiworkspace_core::filter::run_query(&ctx, &source, &QuerySpec { limit: limit.max(1), best_effort: true, ..Default::default() })?;
-        Ok(page["rows"].as_array().cloned().unwrap_or_default())
+        Ok(crate::sql::view_page(&self.doc, &ctx, &access, &source, &Default::default(), Some(limit.max(1)), 0, None)?.records)
     }
 
     pub fn scan_table_values(&self, caller: &Caller, source_id: &str, mut visit: impl FnMut(Option<&str>, &str, Value) -> bool) -> WsResult<()> {
@@ -543,17 +540,11 @@ impl Workspace {
         if limit == 0 || limit > QUERY_LIMIT_MAX {
             return Err(WsError::limit(format!("limit must be 1..{QUERY_LIMIT_MAX}")));
         }
-        let spec = QuerySpec {
+        let reference = source.payload.get("source_ref").cloned().unwrap_or(Value::Null);
+        let q = SourceQuery {
             filter: params.get("filter").filter(|f| !f.is_null()).cloned(),
             sorts: params.get("sorts").and_then(Value::as_array).cloned().unwrap_or_default(),
             fields: params.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()),
-            ..Default::default()
-        };
-        let reference = source.payload.get("source_ref").cloned().unwrap_or(Value::Null);
-        let q = SourceQuery {
-            filter: spec.filter,
-            sorts: spec.sorts,
-            fields: spec.fields,
             limit,
             cursor: params.get("cursor").and_then(Value::as_str).map(str::to_string),
             require_snapshot: params.get("consistency").and_then(Value::as_str) == Some("snapshot"),

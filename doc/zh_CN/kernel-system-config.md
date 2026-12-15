@@ -23,7 +23,7 @@ BuckyOS 把控制面的状态集中写进一个 KV 存储，所有内核组件�
 
 system-config 是一个独立进程，源码在 `src/kernel/sys_config_service/`。它运行在 OOD 上，由 node-daemon 启动并看护。
 
-- 它以 kRPC（系统服务之间的 RPC 协议）提供服务，路径是 `/kapi/system_config`，端口 3200。同一端口的根路径上还挂着 Zone 的 DID 解析服务，回答 Zone 内设备、用户等 DID 文档的查询。
+- 它以 kRPC（系统服务之间的 RPC 协议）提供服务，路径是 `/kapi/system_config`，端口 3200。同一端口的根路径上还挂着 Zone 的 DID 解析服务，回答 Zone 内设备、用户等 DID 文档的查询。别的 Zone 用户的公开资料（`type=user`），它替 Zone 内去对方的 Zone 取，在内存里缓存 10 分钟。
 - 数据保存在嵌入式数据库 sled 里，目录是 `$BUCKYOS_ROOT/local/system_config/`（`$BUCKYOS_ROOT` 默认是 `/opt/buckyos`）。
 - 值一律是字符串。系统通常写 JSON，也有 JWT（签名过的 DID 文档）和 PEM（私钥）。值的结构由写入它的组件约定；除了少数键（例如 `users/<user>/profile`，见后文“权限”），system-config 不检查值的内容。
 - 前缀 `__meta/` 留给服务自己用：`__meta/schema_version` 记录存储格式版本（当前是 `1`，打开已有数据库时版本不符就拒绝启动），`__meta/revision/<key>` 记录每个键的修订号。客户端不能读写这个前缀，列目录时也看不到它。
@@ -64,7 +64,7 @@ Rust 代码通过 `SystemConfigClient`（`src/kernel/buckyos-api/src/system_conf
 | `devices/<node>/doc` | 设备的 DID 文档（JWT） | node-daemon 启动时登记 | DID 解析、身份校验 |
 | `devices/<node>/info` | 设备运行信息：CPU、内存、GPU、IP、网络观测等 | node-daemon，每 30 秒 | 调度器据此构造节点 |
 | `users/<user>/settings` | 账号主数据：类型、状态、所属组、密码哈希 | 初始化、Control Panel | 调度器、登录流程 |
-| `users/<user>/doc`、`users/<user>/profile` | 用户 DID 文档（账号与 DID 的唯一绑定）；用户资料 | Control Panel；用户自己可改 profile | 登录、身份校验 |
+| `users/<user>/doc`、`users/<user>/profile` | 用户 DID 文档（账号与 DID 的唯一绑定）；用户资料，其中公开的部分由 DID 解析以 `type=user` 发布 | Control Panel；用户自己可改 profile | 登录、身份校验、DID 解析 |
 | `users/<user>/apps/<app>/spec` | 应用的期望状态 | 安装流程、Control Panel、调度器 | 调度器 |
 | `users/<user>/apps/<app>/install_record` | 安装记录 | 安装流程 | Control Panel |
 | `users/<user>/apps/<app>/settings` | 应用自己的设置 | 应用自己、管理界面 | 应用自己 |
@@ -162,6 +162,7 @@ system-config 只有一个服务进程和一个数据库，服务端对存储加
 - `src/kernel/sys_config_service/src/kv_provider.rs`：存储接口
 - `src/kernel/sys_config_service/src/install_info.rs`：`system/buckyos_info` 的维护
 - `src/kernel/sys_config_service/src/zone_did_resolver.rs`：同端口上的 Zone DID 解析
+- `src/kernel/sys_config_service/src/foreign_profile.rs`：去别的 Zone 取用户公开资料及其缓存
 - `src/kernel/buckyos-api/src/system_config.rs`：`SystemConfigClient`、客户端缓存、事务编码
 - `src/kernel/buckyos-api/src/rbac_config.rs`：默认 RBAC 模型和策略、策略加载与同步
 - `src/kernel/buckyos-api/src/runtime.rs`：system-config 地址选择、`get_my_settings` / `update_my_settings`、服务侧鉴权

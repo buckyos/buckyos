@@ -512,12 +512,10 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     return this.replica.call('freshness', entityIds)
   }
   relations(entityId: string) { return this.replica.call('relations', entityId) }
-  /** SQL runs on the service (R16): at this tab's confirmed head and with no local change pending, so it reads what
-   * this tab shows; otherwise refused (offline) or `SNAPSHOT_EXPIRED` (the caller synchronizes and asks again). */
-  async sql(params: SqlParams) {
-    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.sql'))
-    if (this.rows.length > 0) throw new ServiceFailure({ code: 'SNAPSHOT_EXPIRED', sub_code: 'LOCAL_CHANGES', detail: aiwsT('aiworkspace.core.replica.sqlLocalChanges'), retryable: true })
-    return this.direct.sql({ ...params, expect_head: { epoch: this.epoch, seq: this.confirmedSeq } })
+  /** SQL runs on the replica's own SQLite (Table 内核与扩展 TODO P0.5): it reads what this tab shows, this device's
+   * unsaved changes included, online or not. */
+  sql(params: SqlParams) {
+    return this.replica.call('sql', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, ...params })
   }
 
   async listVersions(entityId: string) {
@@ -687,12 +685,13 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     return this.direct.undoCommit(commitId, options)
   }
 
-  private discardPending(key: string, force: boolean): Promise<Operation[] | null> {
+  private discardPending(key: string, force: boolean): Promise<{ operations: Operation[]; preconditions?: unknown[] } | null> {
     return this.exclusive(async () => {
       const result = await this.replica.call('discard', key, !force)
       this.clearStorageIssue()
       this.adopt(result.pending)
-      return result.removed ? result.removed.request.operations : null
+      const request = result.removed?.request
+      return request ? { operations: request.operations, ...(request.preconditions?.length ? { preconditions: request.preconditions } : {}) } : null
     })
   }
 

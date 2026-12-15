@@ -17,6 +17,8 @@ interface TestHooks {
   replica?: { failTransactions(kind: 'quota' | 'error', count: number): Promise<void>; killWorker(): void }
   /** The render probe reads what the canvas mounted (phase two §9.5). */
   canvas?: { surfaceId: string; blocks: number; mounted: number; hidden: number; placeholders: number; editors: number; html: number; zoom: number; mode: string; ink?: { busy: boolean; waiting: number; erasing: number } }
+  /** Table reads of the open workspace as its session answers them (a replica session: from its own SQLite). */
+  tables?: { query(params: unknown): Promise<unknown>; sql(params: unknown): Promise<unknown> }
   /** Commit counter of the open workspace (gesture = one commit). */
   commits?: number
   /** The outline model's current entities (incremental structure, phase two §9.3). */

@@ -3140,9 +3140,41 @@ pub fn check_query_reference(v: &Value) -> WsResult<()> {
     }
 }
 
+/// A table's own display defaults (Table 内核与扩展 TODO E1, E3.1): what a table Block of it shows when it says nothing
+/// itself — `layout`, `card` (the card definition), `form` (the record form) and `displays` (named display
+/// definitions). Objects the clients read; the kernel keeps their size and shape only.
+fn check_table_config(c: &Value) -> WsResult<()> {
+    let o = c.as_object().ok_or_else(|| bad("table config must be an object"))?;
+    check_keys(o, &["layout", "card", "form", "forms", "displays"], "table config")?;
+    for k in ["layout", "form"] {
+        if o.get(k).is_some_and(|l| !l.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)) {
+            return Err(bad(format!("table config.{k} must be a name of 1-64 bytes")));
+        }
+    }
+    if o.get("card").is_some_and(|v| !v.is_object()) {
+        return Err(bad("table config.card must be an object"));
+    }
+    for k in ["forms", "displays"] {
+        if let Some(list) = o.get(k) {
+            let list = list.as_array().filter(|a| a.len() <= 32).ok_or_else(|| bad(format!("table config.{k} must be a list of at most 32 definitions")))?;
+            let mut seen = BTreeSet::new();
+            for d in list {
+                let id = d.get("id").and_then(Value::as_str).filter(|id| is_valid_id(id)).ok_or_else(|| bad(format!("table config.{k}: every definition needs an id")))?;
+                if !seen.insert(id) {
+                    return Err(bad(format!("table config.{k}: id {id:?} is given twice")));
+                }
+            }
+        }
+    }
+    if c.to_string().len() > 64 * 1024 {
+        return Err(WsError::limit("table config is larger than 64 KiB"));
+    }
+    Ok(())
+}
+
 /// Validator class: primitive (`title_field_id` names a live text field, `data_mode` fixed); schema for `description` and the `url_query` reference.
 fn validate_table_meta(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>) -> WsResult<()> {
-    check_keys(&e.payload, &["title_field_id", "description", "data_mode", "source_ref", "source", "data_version", "tree", "base_date"], "table")?;
+    check_keys(&e.payload, &["title_field_id", "description", "data_mode", "source_ref", "source", "data_version", "tree", "base_date", "view", "config"], "table")?;
     opt_text(&e.payload, "description", 4000)?;
     // the shape of the two declarations (format 1.2); what they name is judged at admission (`table_schema`)
     for (key, normalize) in [(crate::tree::TREE_KEY, crate::tree::normalize_decl as fn(&Value) -> WsResult<Value>), (crate::reldate::BASE_DATE_KEY, crate::reldate::normalize_base_decl)] {
@@ -3177,7 +3209,35 @@ fn validate_table_meta(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
             e.payload.remove("data_mode"); // default is omitted
         }
         "url_query" => check_query_reference(e.payload.get("source_ref").ok_or_else(|| bad("url_query table needs source_ref"))?)?,
-        _ => return Err(bad("data_mode must be embedded or url_query")),
+        crate::tableview::MODE_VIEW => {
+            for k in ["source_ref", "source", "data_version", crate::tree::TREE_KEY] {
+                if e.payload.contains_key(k) {
+                    return Err(bad(format!("a table without records (data_mode view) has no {k}")));
+                }
+            }
+            if !e.payload.get(crate::tableview::VIEW_KEY).is_some_and(Value::is_object) {
+                return Err(bad("a table without records (data_mode view) needs view.sql"));
+            }
+        }
+        _ => return Err(bad("data_mode must be embedded, url_query or view")),
+    }
+    match e.payload.get(crate::tableview::VIEW_KEY) {
+        None => {}
+        Some(Value::Null) => {
+            e.payload.remove(crate::tableview::VIEW_KEY);
+        }
+        Some(_) if mode == "url_query" => return Err(bad("a URL table has no view part")),
+        Some(v) => {
+            let n = crate::tableview::normalize(v, &mode)?;
+            e.payload.insert(crate::tableview::VIEW_KEY.to_string(), n);
+        }
+    }
+    match e.payload.get("config") {
+        None => {}
+        Some(Value::Null) => {
+            e.payload.remove("config");
+        }
+        Some(c) => check_table_config(c)?,
     }
     if let Some(t) = e.payload.get("title_field_id") {
         let fid = t.as_str().ok_or_else(|| bad("title_field_id must be a string"))?;
@@ -3258,7 +3318,7 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
             // so are the declarations every reader of the table follows: its tree and its base date
             if let Some(b) = before {
                 let moved = |k: &str| has(k) && b.payload.get(k) != e.payload.get(k);
-                if has("source_ref") || moved(crate::tree::TREE_KEY) || moved(crate::reldate::BASE_DATE_KEY) {
+                if has("source_ref") || moved(crate::tree::TREE_KEY) || moved(crate::reldate::BASE_DATE_KEY) || moved(crate::tableview::VIEW_KEY) || moved("config") {
                     p.require(&e.entity_id, Cap::Structure)?;
                 }
             }
@@ -3679,6 +3739,10 @@ pub fn entity_refs(e: &EntityRow) -> WsResult<BTreeSet<RefEdge>> {
                 let mut edge = RefEdge::local(&e.entity_id, "", "bind", "");
                 edge.dst_query_json = crate::canonical::canonical_json(q)?;
                 out.insert(edge);
+            }
+            for (alias, id) in crate::tableview::bound_tables(e) {
+                let s = selector_string(&json!({ "kind": "view_table", "alias": alias }));
+                out.insert(RefEdge::local(&e.entity_id, &s, "bind", &id));
             }
         }
         TYPE_DIR => dir_refs(e, &mut out),

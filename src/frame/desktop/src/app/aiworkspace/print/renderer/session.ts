@@ -5,9 +5,11 @@
 import type { PrintPackage } from '@print/package.ts'
 import { ServiceFailure } from '../../api/client'
 import type { ReadOk, SessionMode, SessionStatus, WorkspaceSession } from '../../api/session'
+import type { TableQueryDeps } from '../../api/tableQuery'
 import type { CollabState, CommitOutcome, EntityEnvelope, QueryPage, QueryParams, RelationsInfo, Selector, WorkspaceInfo } from '../../api/types'
 import type { AiwsCore } from '../../api/wasm'
 import { aiwsT } from '../../i18n'
+import { MemoryTables } from '../../offline/memoryTables'
 import { printAssetUrl } from './assets'
 
 type Replica = InstanceType<AiwsCore['Replica']>
@@ -40,6 +42,7 @@ export class PrintSession implements WorkspaceSession {
   readonly principal: string
   readonly offline = null
   private readonly replica: Replica
+  private readonly tables: MemoryTables
   private readonly pkg: PrintPackage
   private readonly wsInfo: WorkspaceInfo
 
@@ -48,6 +51,7 @@ export class PrintSession implements WorkspaceSession {
     this.workspaceId = pkg.workspace_id
     this.principal = pkg.principal
     this.replica = engine(() => new core.Replica(pkg.principal, pkg.workspace_id, pkg.epoch, JSON.stringify(pkg.rows), pkg.head_seq, 1))
+    this.tables = new MemoryTables(core)
     this.wsInfo = {
       settings: { theme: { ...pkg.job.theme, styles: pkg.job.note_styles ?? {} }, fonts: pkg.job.fonts } as WorkspaceInfo['settings'],
       workspace_id: pkg.workspace_id, title: pkg.title, epoch: pkg.epoch, head_seq: pkg.head_seq, capabilities: ['read'],
@@ -101,7 +105,7 @@ export class PrintSession implements WorkspaceSession {
   /** Comments and annotations are not printed (Q7). */
   async listAnnotations() { return [] }
   async query(params: QueryParams): Promise<QueryPage> {
-    return JSON.parse(engine(() => this.replica.query(JSON.stringify(params)))) as QueryPage
+    return this.tables.query(this.replica, 0, (ids) => this.readMany(ids.map((entity_id) => ({ entity_id }))) as ReturnType<TableQueryDeps['read']>, params)
   }
   sql() { return this.refuse() }
   async getCollabState(entityId: string): Promise<CollabState> {

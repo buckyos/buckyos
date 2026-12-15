@@ -48,6 +48,21 @@ buckyos aiws table tree "/data/tasks" --parent parent --workspace $WS           
 buckyos aiws table base-date "/data/tasks" --date 2027-03-24 --name 出发日 --workspace $WS  # 日期可以写成 D-3
 ```
 
+要算出来的值不写公式，也不写同步脚本，写成表的视图部分。先加一个普通字段，再给它一个按记录求值的 SQL 表达式；表达式里 `self` 是本条记录，绑定的表用别名，列按字段 ID 读：
+
+```bash
+buckyos aiws table field-add "/data/plan" --name 地点地址 --type text --workspace $WS      # 输出里有 field_id，下面写作 place_address
+buckyos aiws table view "/data/plan" --workspace $WS --json '{
+  "tables": { "places": { "entity_id": "places" } },
+  "columns": { "place_address": "(SELECT l.address FROM places AS l WHERE l._id = self.place)" } }'
+buckyos aiws table view "/data/plan" --workspace $WS      # 读回定义、派生列和诊断
+buckyos aiws cat "/data/plan" --workspace $WS             # 派生列和普通列一样出现在结果里
+```
+
+派生列只读，跟着绑定的表变，所有视图、控件、Agent 和离线副本读到同一个值。整张表都来自查询时（比如“每个地点的到访次数”），建表时写 `data_mode: "view"`，视图部分给 `sql` 和 `row_key`；这种表没有自己的记录，只读。保存时内核检查 SQL：只能读，只能读绑定的表，不能读另一张查询表。检查不过的提交被拒绝并说明原因，所以写错的定义进不了工作区。
+
+表还可以说明自己怎样显示和录入（`buckyos aiws table config <表> --json …`）：默认的显示模式和卡片、表单定义（问哪些字段、哪两个字段在地图上一起选）、起了名字的展示定义（过滤、排序、卡片、新建默认值）。这些都是声明，界面由宿主生成；格式见[扩展开发文档](../../sdk/zh_CN/app-aiws-extension.md)的“表的视图部分与表上的定义”。
+
 字段的类型、必填、唯一、默认值由内核在每次写入时校验，不管写入来自界面、Agent、导入还是控件。货币字段带币种，金额是精确小数；待办、日历和地点有内核登记的标准表 `buckyos.todo@1`、`buckyos.calendar@1`、`buckyos.place@1`，业务规则（如开始时间不晚于结束时间）由内核检查。Agent 不需要写校验代码，也写不出绕过校验的数据。
 
 改结构不需要迁移脚本：`table.migrate_field` 按规则转换已有的值，并报告哪些值转换不了。每次写入都是一个 Commit，带幂等键；覆盖类的修改要带上读到的版本，别人已经改过就冲突，不会静默覆盖。Agent 写错了，`doc.undo` 可以撤销。

@@ -129,6 +129,11 @@ fn uses_format_1_2(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
     })
 }
 
+/// Does the entity hold what format 1.4 added: a table's view part or its own display defaults?
+fn uses_format_1_4(e: &EntityRow) -> bool {
+    e.type_id == TYPE_TABLE && (e.payload.contains_key(crate::tableview::VIEW_KEY) || e.payload.contains_key("config") || crate::tableview::is_view_table(e))
+}
+
 /// The hashed `content` of one entity (design doc §3.x "物化").
 pub fn entity_content(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink) -> WsResult<Value> {
     entity_content_for(ctx, e, sink, false)
@@ -391,6 +396,7 @@ fn materialize_stripped(
     let (mut lines, mut objects, mut unresolved, mut excluded) = (Vec::new(), BTreeMap::new(), Vec::new(), 0);
     let mut newest = false;
     let mut parameters = false;
+    let mut views = false;
     let entities = shared_entities(ctx)?;
     for (e, edge) in &entities {
         let parent_ok = edge.as_ref().map_or(true, |x| included.contains(&x.parent_id));
@@ -402,6 +408,7 @@ fn materialize_stripped(
     }
     for (e, edge) in entities.into_iter().filter(|(e, _)| included.contains(&e.entity_id)) {
         parameters |= crate::params::requires_format(&e);
+        views |= uses_format_1_4(&e);
         newest = newest || uses_format_1_2(ctx, &e)? || edge.as_ref().and_then(|x| x.placement.as_ref())
             .and_then(|p| p.get("viewport")).is_some_and(|v| {
                 ["device", "phone", "fill"].iter().any(|k| v.get(*k).is_some())
@@ -468,10 +475,12 @@ fn materialize_stripped(
     unresolved.sort_by_key(|v| v.to_string());
     unresolved.dedup();
     // the lowest format that reads this content: what it uses decides, not the release that wrote it
-    let format_version = if parameters {
+    let format_version = if views {
+        FORMAT_VERSION
+    } else if parameters {
         FORMAT_PARAMS
     } else if newest {
-        FORMAT_VERSION
+        FORMAT_RECORDS
     } else if lines.iter().any(|e| e["placement"].get("viewport").is_some()) {
         FORMAT_VIEWPORT
     } else {

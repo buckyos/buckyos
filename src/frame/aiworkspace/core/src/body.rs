@@ -146,7 +146,7 @@ pub fn relative_text(def: &FieldDef, s: &str, base: &crate::reldate::Base) -> Op
 
 /// The text of a stored value as people see it. `refs` gives a referenced entity's text (`title (path)`).
 pub fn display_value(def: &FieldDef, v: Option<&Value>, refs: &mut dyn FnMut(&Value) -> String) -> String {
-    let Some(v) = v.filter(|v| !v.is_null() && !crate::value::is_formula(v)) else { return String::new() };
+    let Some(v) = v.filter(|v| !v.is_null()) else { return String::new() };
     // a reference to a record reads as the record's id, as the SQL column gives it
     if def.ty == FieldType::ObjectRef && def.ref_table.is_some() {
         if let Some(rid) = crate::value::reference_record_id(v) {

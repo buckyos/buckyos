@@ -10,7 +10,6 @@ import { Check } from 'lucide-react'
 import type { CellPayload, FieldDef, KeyedContent, QueryRow, TableBase, TableSourceContent } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { asFormula, formulaResult } from '../../ui/formula'
 import { blockColumns, toneOf, type Column } from '../../ui/table/model'
 import { MIN_ROW_HEIGHT, ROW_HEIGHT, tableAppearance } from '../../ui/table/appearance'
 import { optionPillStyle } from '../../ui/statusLook'
@@ -24,15 +23,10 @@ const PAGE = 1000
 /** Rows beyond this are not printed (a table this long is a data export, not a page). */
 const MAX_ROWS = 20_000
 
-interface TableData { appearance: ReturnType<typeof tableAppearance>; title: string; columns: Column[]; rows: QueryRow[]; fields: FieldDef[]; base: TableBase | null }
+interface TableData { appearance: ReturnType<typeof tableAppearance>; title: string; columns: Column[]; rows: QueryRow[]; base: TableBase | null }
 
-function Value({ field, row, fields, base }: { field: FieldDef; row: QueryRow; fields: FieldDef[]; base: TableBase | null }) {
+function Value({ field, row, base }: { field: FieldDef; row: QueryRow; base: TableBase | null }) {
   const value = row.values[field.field_id]
-  const formula = asFormula(value)
-  if (formula) {
-    const result = formulaResult(formula, row.values, fields)
-    return <>{result === null ? `= ${formula.$formula.expr}` : String(result)}</>
-  }
   if (field.ref_purpose) return <ReferenceDisplay field={field} value={value} print />
   if (field.type === 'person') return <PeopleDisplay value={value} />
   if (field.type === 'boolean') return value === true ? <Check size={14} aria-label={formatValue(field, value)} /> : null
@@ -81,12 +75,12 @@ export function PrintTable({ cellId, width, height }: { cellId: string; width: n
       cursor = page.next_cursor ?? null
       if (!cursor || page.rows.length === 0) break
     }
-    return { columns, rows, fields, base: source.content.base ?? null, appearance: tableAppearance(payload.config), title: payload.title ?? source.title ?? source.name ?? '' }
+    return { columns, rows, base: source.content.base ?? null, appearance: tableAppearance(payload.config), title: payload.title ?? source.title ?? source.name ?? '' }
   }, [store, cellId, wanted])
   const data = useLoad(load)
   if (data.error) return <div className="aiws-print-blank" />
   if (!data.data) return <div className="aiws-block-loading" data-testid={`aiws-block-loading-${cellId}`}>{t('aiworkspace.blocks.loading')}</div>
-  const { columns, rows, fields, base, appearance, title } = data.data
+  const { columns, rows, base, appearance, title } = data.data
   // the view's widths, narrowed together when they do not fit the page
   const total = columns.reduce((sum, c) => sum + c.width, 0)
   const scale = total > width ? width / total : 1
@@ -104,7 +98,7 @@ export function PrintTable({ cellId, width, height }: { cellId: string; width: n
             style={{ height: appearance.rowHeights[row.record_id] ?? ROW_HEIGHT, ...(row.tree?.context ? { opacity: 0.55 } : {}) }}>
             {columns.map((c, col) => (
               <td key={c.field.field_id} data-type={c.field.type} style={col === 0 && row.tree?.depth ? { paddingInlineStart: row.tree.depth * TREE_INDENT + 6 } : undefined}>
-                <Value field={c.field} row={row} fields={fields} base={base} />
+                <Value field={c.field} row={row} base={base} />
               </td>
             ))}
           </tr>

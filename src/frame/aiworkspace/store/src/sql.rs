@@ -1,6 +1,6 @@
 //! `doc.query { sql }` (核心 API 调整 R3, R12, §3.4; design draft §7): one read-only SELECT run by SQLite itself on
 //! the document database, over the logical tables of the local tables the caller may read. Nothing is translated:
-//! the only layer is the temporary view of each table (`sqlview::logical_table_ddl`), created on the query's
+//! the only layer is the temporary view of each table (`sqlview::logical`), created on the query's
 //! connection the first time the query names it (`"/data/销售"`, `"~<entity_id>"`, an entity id, or an alias of
 //! `tables`). An authorizer admits SELECT, reads through those views, functions and recursive CTEs (`WITH RECURSIVE`:
 //! the descendants of a record of a tree table, 树形表格 TODO H7); everything else — the kernel tables, writes, ATTACH,
@@ -8,31 +8,26 @@
 //! ends runs into the time limit). The live Workspace runs it on a fresh read-only connection, a wish stage on its
 //! snapshot's. `tz` (an IANA name) is the caller's zone: relative times without an offset on a table whose base date
 //! names none are that zone's wall clock (UTC without `tz`).
+//!
+//! A table with a view part (Table 内核与扩展 TODO P0.1) brings SQL of its own. It reads the stored rows through
+//! private views the engine makes — the table's own body, the body of each table it binds — and every fragment of it
+//! is prepared with only those readable before it becomes part of the table's view: what it cannot name it cannot
+//! read, whoever queries.
 
 use crate::docdb::db_err;
 use aiworkspace_core::access::Access;
 use aiworkspace_core::model::*;
-use aiworkspace_core::sqlview::{ident, logical_table_ddl_in};
+use aiworkspace_core::sqlauth::{Action, AuthState, Prepared, Refused, SqlHost};
+pub use aiworkspace_core::sqlauth::{GivenView, Names, MAX_MILLIS, MAX_RESULT_BYTES, MAX_SQL_BYTES, MAX_TABLES, ROWS_DEFAULT, ROWS_MAX};
 use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-pub const MAX_SQL_BYTES: usize = 16 * 1024;
-pub const ROWS_DEFAULT: usize = 1000;
-pub const ROWS_MAX: usize = 5000;
-pub const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_MILLIS: u64 = 2000;
-/// Logical tables one query may name.
-pub const MAX_TABLES: usize = 64;
-
-/// Functions a query may not call (the bundled SQLite has no file functions; these are the rest of the risky ones).
-const DENIED_FUNCTIONS: &[&str] = &["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer", "sqlite_offset"];
 
 /// Register the functions and the collation the logical tables and the compiled views use.
 pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
@@ -94,6 +89,33 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
         }
     })?;
     conn.create_collation("aiws_dec", |a, b| aiworkspace_core::value::cmp_decimal(a, b))?;
+    // what a view part's SQL gave, as the stored value of a field (Table 内核与扩展 TODO P0.1)
+    let sql_value = |v: ValueRef<'_>| -> aiworkspace_core::sqlfn::SqlValue {
+        use aiworkspace_core::sqlfn::SqlValue;
+        match v {
+            ValueRef::Integer(i) => SqlValue::Integer(i),
+            ValueRef::Real(r) => SqlValue::Real(r),
+            ValueRef::Text(t) => SqlValue::Text(String::from_utf8_lossy(t).into_owned()),
+            _ => SqlValue::Null,
+        }
+    };
+    let sql_result = |v: aiworkspace_core::sqlfn::SqlValue| -> rusqlite::types::Value {
+        use aiworkspace_core::sqlfn::SqlValue;
+        match v {
+            SqlValue::Null => rusqlite::types::Value::Null,
+            SqlValue::Integer(i) => rusqlite::types::Value::Integer(i),
+            SqlValue::Real(r) => rusqlite::types::Value::Real(r),
+            SqlValue::Text(t) => rusqlite::types::Value::Text(t),
+        }
+    };
+    conn.create_scalar_function("aiws_cast", 3, det, move |ctx| {
+        let scale = match ctx.get_raw(2) {
+            ValueRef::Integer(i) => Some(i),
+            _ => None,
+        };
+        Ok(sql_result(aiworkspace_core::sqlfn::cast(&sql_value(ctx.get_raw(0)), text_of(ctx.get_raw(1)).as_deref().unwrap_or(""), scale)))
+    })?;
+    conn.create_scalar_function("aiws_key", 1, det, move |ctx| Ok(aiworkspace_core::sqlfn::key(&sql_value(ctx.get_raw(0)))))?;
     // relative dates and times (待办与日历 TODO R3, R5), the core's own algorithm:
     // aiws_rel(value, 'date' | 'time', base_day, tz, viewer_tz) — what the value computes to, NULL while it cannot be
     conn.create_scalar_function("aiws_rel", 5, det, move |ctx| {
@@ -123,22 +145,6 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
 /// Added to the time-limit error of a query that read more than one logical table (aiws-core-api-design.md §7.3).
 const JOIN_HINT: &str = "; to join large tables, put the smaller side in WITH x AS MATERIALIZED (SELECT …) so it can be indexed";
 
-#[derive(Default)]
-struct AuthState {
-    /// The caller's statement is being prepared or run: only then the rules apply (the service's own reads on the
-    /// same connection — resolving tables, creating the logical tables — are not the caller's).
-    enforcing: bool,
-    /// Logical tables created on this connection: view name → entity id.
-    views: BTreeMap<String, String>,
-    sources: BTreeMap<String, String>,
-    /// Views the query read through.
-    read: BTreeSet<String>,
-    denied: Option<String>,
-    /// The tables and views this connection really has (every schema, lower case): what a name without a schema must
-    /// not turn out to be.
-    stored: BTreeSet<String>,
-}
-
 /// Every table and view of the connection's schemas, and the schema tables themselves.
 fn stored_tables(conn: &Connection) -> WsResult<BTreeSet<String>> {
     let mut out: BTreeSet<String> = ["sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema"].iter().map(|s| s.to_string()).collect();
@@ -155,43 +161,41 @@ fn stored_tables(conn: &Connection) -> WsResult<BTreeSet<String>> {
 
 fn authorize(state: &Mutex<AuthState>, a: AuthContext<'_>) -> Authorization {
     let mut s = state.lock().unwrap();
-    if !s.enforcing {
-        return Authorization::Allow;
-    }
-    let verdict = match a.action {
-        AuthAction::Select => true,
-        AuthAction::Read { table_name, column_name } => {
-            let source = a.accessor.and_then(|name| s.sources.get(name));
-            let via = source.cloned().or_else(|| a.accessor.filter(|v| s.views.contains_key(*v)).map(str::to_string));
-            let ok = match (a.database_name, table_name) {
-                (Some("main"), "table_records") => source.is_some(),
-                (Some("main"), "commits") => source.is_some() && matches!(column_name, "seq" | "principal" | "accepted_at" | "attribution_json"),
-                (Some("temp"), t) => s.views.contains_key(t) || s.sources.get(t).is_some_and(|name| a.accessor == Some(name.as_str())),
-                // table-valued functions (json_each, json_tree) over values the query already has
-                (_, "json_each" | "json_tree") => true,
-                // a table named without a schema of which no column is read (`SELECT count(*) FROM x`): a CTE or a
-                // named subquery of the query itself — it holds what the query read, and that was authorized where it
-                // was read. A table the database really has is not one (a CTE that takes such a name is refused too)
-                (None, t) if column_name.is_empty() => !s.stored.contains(&t.to_ascii_lowercase()),
-                _ => false,
-            };
-            if let Some(v) = via.filter(|_| ok) {
-                s.read.insert(v);
-            }
-            ok
-        }
-        AuthAction::Function { function_name } => !DENIED_FUNCTIONS.contains(&function_name.to_ascii_lowercase().as_str()),
-        // WITH RECURSIVE reads what the query may read anyway; the time, row and byte limits bound it
-        AuthAction::Recursive => true,
-        _ => false,
+    let action = match a.action {
+        AuthAction::Select => Action::Select,
+        AuthAction::Read { table_name, column_name } => Action::Read { table: table_name, column: column_name },
+        AuthAction::Function { function_name } => Action::Function(function_name),
+        AuthAction::Recursive => Action::Recursive,
+        _ => Action::Other,
     };
-    if verdict {
+    if aiworkspace_core::sqlauth::authorize(&mut s, action, a.database_name, a.accessor) {
         Authorization::Allow
     } else {
         if s.denied.is_none() {
             s.denied = Some(format!("{:?}", a.action));
         }
         Authorization::Deny
+    }
+}
+
+/// The connection as the core creates logical tables on it.
+struct Host<'a> {
+    conn: &'a Connection,
+    state: &'a Mutex<AuthState>,
+}
+
+impl SqlHost for Host<'_> {
+    fn exec(&self, sql: &str) -> WsResult<()> {
+        self.conn.execute_batch(sql).map_err(db_err)
+    }
+    fn check(&self, sql: &str) -> Result<Prepared, Refused> {
+        self.conn
+            .prepare(sql)
+            .map(|st| Prepared { columns: st.column_names().iter().map(|c| c.to_string()).collect(), readonly: st.readonly(), parameters: st.parameter_count() })
+            .map_err(|e| Refused { message: sqlite_message(&e), detail: e.to_string() })
+    }
+    fn auth(&self, f: &mut dyn FnMut(&mut AuthState)) {
+        f(&mut self.state.lock().unwrap())
     }
 }
 
@@ -219,112 +223,19 @@ fn sql_param(v: &Value) -> rusqlite::types::Value {
     }
 }
 
-/// The name SQLite could not find, from its message.
-fn missing_table(e: &rusqlite::Error) -> Option<String> {
-    let msg = e.to_string();
-    let i = msg.find("no such table: ")?;
-    let name = msg[i + "no such table: ".len()..].trim();
-    Some(name.strip_prefix("main.").unwrap_or(name).to_string())
-}
-
-/// Is `sql` one statement (a `;` only at its end)? Quotes (`'…'`, `"…"`, `` `…` ``, `[…]`) and comments are skipped.
-fn single_statement(sql: &str) -> bool {
-    let b = sql.as_bytes();
-    let mut i = 0;
-    let mut ended = false;
-    while i < b.len() {
-        let c = b[i];
-        if ended && !c.is_ascii_whitespace() && c != b';' {
-            if c == b'-' && b.get(i + 1) == Some(&b'-') {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if c == b'/' && b.get(i + 1) == Some(&b'*') {
-                i = sql[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
-                continue;
-            }
-            return false;
-        }
-        match c {
-            b'\'' | b'"' | b'`' => {
-                let close = c;
-                i += 1;
-                while i < b.len() {
-                    if b[i] == close {
-                        if b.get(i + 1) == Some(&close) {
-                            i += 2;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            b'[' => {
-                while i < b.len() && b[i] != b']' {
-                    i += 1;
-                }
-            }
-            b'-' if b.get(i + 1) == Some(&b'-') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i = sql[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 1);
-            }
-            b';' => ended = true,
-            _ => {}
-        }
-        i += 1;
+/// What SQLite said of a statement it would not prepare, without the statement.
+fn sqlite_message(e: &rusqlite::Error) -> String {
+    match e {
+        rusqlite::Error::SqlInputError { msg, .. } => msg.clone(),
+        rusqlite::Error::SqliteFailure(_, Some(msg)) => msg.clone(),
+        other => other.to_string(),
     }
-    true
 }
 
-fn is_alias(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_alphabetic() || b[0] == b'_') && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_') && !s.to_ascii_lowercase().starts_with("sqlite_")
-}
-
-/// Names a caller of [`execute`] adds to paths and ids (a wish stage's handles, `@T1`).
-pub type Names<'a> = Option<&'a dyn Fn(&str) -> Option<String>>;
-
-/// A local table the caller may read, for a name the query used.
-fn table_for(ctx: &dyn ReadCtx, access: &Access, name: &str, names: Names) -> WsResult<EntityRow> {
-    let id = match names.and_then(|f| f(name)) {
-        Some(id) => aiworkspace_core::path::resolve(ctx, access, &id),
-        None => aiworkspace_core::path::resolve(ctx, access, name),
-    }
-    .map_err(|_| WsError::not_found(format!("no table {name:?}")))?;
-    let e = ctx.entity(&id)?.filter(|e| e.alive() && e.type_id == TYPE_TABLE && e.degraded().is_none()).ok_or_else(|| WsError::not_found(format!("no table {name:?}")))?;
-    if aiworkspace_core::types::is_url_table(&e) {
-        return Err(WsError::sub(Code::InvalidOperation, "NOT_MATERIALIZED", format!("{name} is a URL table: its rows are remote (doc.source_query)")));
-    }
-    if aiworkspace_core::types::data_pending(&e) {
-        return Err(WsError::sub(Code::InvalidOperation, "DATA_PENDING", format!("{name} is a data source without valid data yet: its first sync has not succeeded"))
-            .with_data(json!({ "entity_id": e.entity_id })));
-    }
-    Ok(e)
-}
-
-/// Create the logical table `name` of `table` on the connection.
-fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow, tz: Option<&str>, condition: &str) -> WsResult<()> {
-    let ddl = logical_table_ddl_in(ctx, access, table, name, tz)?;
-    install_view(conn, state, name, &table.entity_id, &ddl, condition)
-}
-
-fn install_view(conn: &Connection, state: &Mutex<AuthState>, name: &str, entity_id: &str, ddl: &str, condition: &str) -> WsResult<()> {
-    let source = crate::workspace::random_id("aiws_");
-    let prefix = format!("CREATE TEMP VIEW {} AS ", ident(name));
-    let query = ddl.strip_prefix(&prefix).ok_or_else(|| WsError::invalid_op("invalid logical table definition"))?;
-    let private = ident(&source);
-    conn.execute_batch(&format!("CREATE TEMP VIEW {private} AS {query}; {prefix}SELECT * FROM temp.{private}{condition}")).map_err(db_err)?;
-    let mut auth = state.lock().unwrap();
-    auth.sources.insert(source, name.to_string());
-    auth.views.insert(name.to_string(), entity_id.to_string());
-    Ok(())
+/// Create the logical table `name` of `table` on the connection: `SELECT <projection> FROM <the table> AS b<condition>`.
+#[allow(clippy::too_many_arguments)]
+fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow, tz: Option<&str>, projection: &str, condition: &str) -> WsResult<()> {
+    aiworkspace_core::sqlauth::create_view(&Host { conn, state }, ctx, access, name, table, tz, projection, condition, &crate::workspace::random_id("aiws_"))
 }
 
 fn drop_views(conn: &Connection) -> WsResult<()> {
@@ -345,29 +256,13 @@ pub fn execute(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &V
     run(conn, ctx, access, params, head_seq, names, None)
 }
 
-/// Run `params.sql` over exactly the logical tables in `views` (`(name, entity_id, CREATE TEMP VIEW …)`, made by the
-/// caller — a macro's declared inputs, AI Native 第一期 §2.3); any other table name is unknown.
-pub fn execute_views(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, head_seq: u64, views: Vec<(String, String, String)>) -> WsResult<Value> {
+/// Run `params.sql` over exactly the logical tables in `views` (a macro's declared inputs, AI Native 第一期 §2.3); any
+/// other table name is unknown.
+pub fn execute_views(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, head_seq: u64, views: Vec<GivenView>) -> WsResult<Value> {
     run(conn, ctx, access, params, head_seq, None, Some(views))
 }
 
-fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, head_seq: u64, names: Names, prepared: Option<Vec<(String, String, String)>>) -> WsResult<Value> {
-    let sql = params.get("sql").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("sql must be a string"))?;
-    if sql.len() > MAX_SQL_BYTES {
-        return Err(WsError::limit(format!("sql is longer than {MAX_SQL_BYTES} bytes")));
-    }
-    if !single_statement(sql) {
-        return Err(WsError::sub(Code::InvalidOperation, "SQL_NOT_ALLOWED", "one statement only"));
-    }
-    let max_rows = match params.get("max_rows") {
-        None | Some(Value::Null) => ROWS_DEFAULT,
-        Some(v) => v.as_u64().filter(|n| *n >= 1 && *n as usize <= ROWS_MAX).ok_or_else(|| WsError::limit(format!("max_rows must be 1..{ROWS_MAX}")))? as usize,
-    };
-    let args: Vec<rusqlite::types::Value> = match params.get("params") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(a)) => a.iter().map(sql_param).collect(),
-        Some(_) => return Err(WsError::invalid_op("params must be an array (positional)")),
-    };
+fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, head_seq: u64, names: Names, prepared: Option<Vec<GivenView>>) -> WsResult<Value> {
     let tz = match params.get("tz") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| WsError::invalid_op("tz must be an IANA time zone name")).and_then(|s| crate::zones::parse_tz(s).map(|_| s))?),
@@ -377,37 +272,6 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
     // a double-quoted name is a column or an error, never a string: a renamed or undeclared field must not read as text
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false).map_err(db_err)?;
     let state = Arc::new(Mutex::new(AuthState { stored: stored_tables(conn)?, ..Default::default() }));
-    let restricted = prepared.is_some() || params.get("tables").is_some_and(|t| !t.is_null());
-    if let Some(views) = prepared {
-        for (name, entity_id, ddl) in views {
-            install_view(conn, &state, &name, &entity_id, &ddl, "")?;
-        }
-    } else if let Some(tables) = params.get("tables").filter(|t| !t.is_null()) {
-        // aliases first: only these tables then, under these names
-        let tables = tables.as_object().ok_or_else(|| WsError::invalid_op("tables must be { alias: path or entity_id }"))?;
-        if tables.len() > MAX_TABLES {
-            return Err(WsError::limit(format!("at most {MAX_TABLES} tables")));
-        }
-        for (alias, target) in tables {
-            if !is_alias(alias) {
-                return Err(WsError::invalid_op(format!("table alias {alias:?} must match ^[A-Za-z_][A-Za-z0-9_]{{0,63}}$")));
-            }
-            let (t, condition) = if let Some(id) = target["cell_id"].as_str() {
-                let cell = aiworkspace_core::read::readable_entity(ctx, access, id)?;
-                if !cell.alive() || cell.type_id != aiworkspace_core::model::TYPE_CELL || cell.payload.get("view").and_then(|v| v["type"].as_str()) != Some("table") {
-                    return Err(WsError::invalid_op("tables.cell_id must refer to a table view"));
-                }
-                let source = cell.payload.get("source_ref").and_then(aiworkspace_core::value::reference_entity_id).ok_or_else(|| WsError::invalid_op("missing table binding"))?;
-                let table = table_for(ctx, access, source, None)?;
-                let condition = aiworkspace_core::sqlview::table_view_where(ctx, access, &table, &cell, target.get("params"), tz)?;
-                (table, condition)
-            } else {
-                let name = target.as_str().ok_or_else(|| WsError::invalid_op("tables values are paths, entity ids or table views"))?;
-                (table_for(ctx, access, name, names)?, String::new())
-            };
-            create_view(conn, &state, ctx, access, alias, &t, tz, &condition)?;
-        }
-    }
     let deadline = Instant::now() + Duration::from_millis(MAX_MILLIS);
     let timed_out = Arc::new(Mutex::new(false));
     {
@@ -426,101 +290,60 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
         );
     }
     let result = (|| -> WsResult<Value> {
-        let mut created = 0usize;
+        let host = Host { conn, state: &state };
+        let q = aiworkspace_core::sqlauth::prepare(&host, ctx, access, params, tz, names, prepared, &|| crate::workspace::random_id("aiws_"))?;
+        let args: Vec<rusqlite::types::Value> = q.args.iter().map(sql_param).collect();
+        let n = q.columns.len();
         let enforce = |on: bool| state.lock().unwrap().enforcing = on;
-        let mut stmt = loop {
-            state.lock().unwrap().denied = None;
-            enforce(true);
-            let prepared = conn.prepare(sql);
-            enforce(false);
-            match prepared {
-                Ok(s) => break s,
-                Err(e) => {
-                    if let Some(name) = missing_table(&e).filter(|_| !restricted) {
-                        created += 1;
-                        if created > MAX_TABLES {
-                            return Err(WsError::limit(format!("a query names at most {MAX_TABLES} tables")));
-                        }
-                        let t = table_for(ctx, access, &name, names)?;
-                        create_view(conn, &state, ctx, access, &name, &t, tz, "")?;
-                        continue;
-                    }
-                    if let Some(name) = missing_table(&e) {
-                        return Err(WsError::not_found(format!("no table {name:?}")));
-                    }
-                    let denied = state.lock().unwrap().denied.take();
-                    return Err(match denied {
-                        Some(what) => WsError::sub(Code::InvalidOperation, "SQL_NOT_ALLOWED", format!("only reading the logical tables is allowed ({what})")),
-                        None => WsError::sub(Code::InvalidOperation, "SQL_ERROR", e.to_string()),
-                    });
-                }
-            }
-        };
-        if !stmt.readonly() {
-            return Err(WsError::sub(Code::InvalidOperation, "SQL_NOT_ALLOWED", "only a SELECT is allowed"));
-        }
-        if stmt.parameter_count() != args.len() {
-            return Err(WsError::invalid_op(format!("the query has {} parameters, {} given", stmt.parameter_count(), args.len())));
-        }
-        let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
-        let n = columns.len();
         enforce(true);
         let stepped = (|| -> WsResult<(Vec<Value>, bool)> {
-        let mut rows = stmt.query(rusqlite::params_from_iter(args.iter())).map_err(|e| WsError::sub(Code::InvalidOperation, "SQL_ERROR", e.to_string()))?;
-        let mut out: Vec<Value> = Vec::new();
-        let mut bytes = 0usize;
-        let mut truncated = false;
-        loop {
-            let row = match rows.next() {
-                Ok(Some(r)) => r,
-                Ok(None) => break,
-                Err(e) => {
-                    if *timed_out.lock().unwrap() {
-                        // a join on a logical table's column compares JSON values row by row; a materialized side can be indexed
-                        let hint = if state.lock().unwrap().read.len() > 1 { JOIN_HINT } else { "" };
-                        return Err(WsError::limit(format!("the query ran longer than {MAX_MILLIS} ms{hint}")).with_data(json!({ "limit": "time", "max_ms": MAX_MILLIS })));
+            let failed = |e: rusqlite::Error| WsError::sub(Code::InvalidOperation, "SQL_ERROR", e.to_string());
+            let mut stmt = conn.prepare(params["sql"].as_str().unwrap_or_default()).map_err(failed)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(args.iter())).map_err(failed)?;
+            let mut out: Vec<Value> = Vec::new();
+            let mut bytes = 0usize;
+            let mut truncated = false;
+            loop {
+                let row = match rows.next() {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    Err(e) => {
+                        if *timed_out.lock().unwrap() {
+                            // a join on a logical table's column compares JSON values row by row; a materialized side can be indexed
+                            let hint = if state.lock().unwrap().read.len() > 1 { JOIN_HINT } else { "" };
+                            return Err(WsError::limit(format!("the query ran longer than {MAX_MILLIS} ms{hint}")).with_data(json!({ "limit": "time", "max_ms": MAX_MILLIS })));
+                        }
+                        return Err(failed(e));
                     }
-                    return Err(WsError::sub(Code::InvalidOperation, "SQL_ERROR", e.to_string()));
-                }
-            };
-            if out.len() == max_rows {
-                truncated = true;
-                break;
-            }
-            let mut cells = Vec::with_capacity(n);
-            for i in 0..n {
-                let v = json_of(row.get_ref(i).map_err(db_err)?);
-                bytes += match &v {
-                    Value::String(s) => s.len() + 2,
-                    _ => 8,
                 };
-                cells.push(v);
+                if out.len() == q.max_rows {
+                    truncated = true;
+                    break;
+                }
+                let mut cells = Vec::with_capacity(n);
+                for i in 0..n {
+                    let v = json_of(row.get_ref(i).map_err(db_err)?);
+                    bytes += match &v {
+                        Value::String(s) => s.len() + 2,
+                        _ => 8,
+                    };
+                    cells.push(v);
+                }
+                if bytes > MAX_RESULT_BYTES {
+                    return Err(WsError::limit(format!("the result is larger than {} bytes", MAX_RESULT_BYTES)).with_data(json!({ "limit": "bytes", "max_bytes": MAX_RESULT_BYTES })));
+                }
+                out.push(Value::Array(cells));
             }
-            if bytes > MAX_RESULT_BYTES {
-                return Err(WsError::limit(format!("the result is larger than {} bytes", MAX_RESULT_BYTES)).with_data(json!({ "limit": "bytes", "max_bytes": MAX_RESULT_BYTES })));
-            }
-            out.push(Value::Array(cells));
-        }
-        Ok((out, truncated))
+            Ok((out, truncated))
         })();
         enforce(false);
         let (out, truncated) = stepped?;
-        // collected first: reading the entities below goes through this connection, whose authorizer takes the lock
-        let read_views: Vec<(String, String)> = {
-            let s = state.lock().unwrap();
-            s.read.iter().filter_map(|v| s.views.get(v).map(|id| (v.clone(), id.clone()))).collect()
-        };
-        let read: Vec<Value> = {
-            read_views
-                .into_iter()
-                .map(|(name, id)| {
-                    let e = ctx.entity(&id).ok().flatten();
-                    json!({ "table": name, "entity_id": id, "path": aiworkspace_core::path::path_of(ctx, access, &id).unwrap_or_default(),
-                            "content_rev": e.map(|e| e.content_rev) })
-                })
-                .collect()
-        };
-        Ok(json!({ "columns": columns, "rows": out, "truncated": truncated, "read": read, "head_seq": head_seq }))
+        let (read, diagnostics) = aiworkspace_core::sqlauth::reads(&host, ctx, access);
+        let mut result = json!({ "columns": q.columns, "rows": out, "truncated": truncated, "read": read, "head_seq": head_seq });
+        if !diagnostics.is_empty() {
+            result["diagnostics"] = Value::Array(diagnostics);
+        }
+        Ok(result)
     })();
     conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     conn.progress_handler(0, None::<fn() -> bool>);
@@ -529,21 +352,44 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
     result
 }
 
+/// A page of the native records a view selects ([`view_page`]).
+pub struct ViewRows {
+    pub records: Vec<Value>,
+    /// The rows the view selects (of a tree: the matches, not the ancestors shown with them).
+    pub total: u64,
+    /// `[{ key, count }]` per value of the view's group field, in key order.
+    pub groups: Option<Vec<Value>>,
+    /// The rows are a tree's: each has `tree`.
+    pub as_tree: bool,
+    pub diagnostics: Vec<Value>,
+}
+
 /// The native records (`doc.read`'s record form) a saved view or an ad hoc view of `table` selects, in its order,
 /// through the compiled view SQL on `conn` (trusted, internal: a wish stage's inputs and table reads). Returns the
 /// page from `offset` (all rows without `limit`), the row count and the compiler's diagnostics. A view that shows the
 /// table as its tree (`ViewDef::as_tree`) gives the rows in tree order, each with `tree: { depth, has_children,
 /// context? }`: the matches and the ancestors of each (the count is of the matches).
 pub fn view_records(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, view: &aiworkspace_core::sqlview::ViewDef, limit: Option<usize>, offset: usize) -> WsResult<(Vec<Value>, u64, Vec<Value>)> {
+    let page = view_page(conn, ctx, access, table, view, limit, offset, None)?;
+    Ok((page.records, page.total, page.diagnostics))
+}
+
+/// [`view_records`] for a reader in the zone `tz` (an IANA name), with the counts of the view's groups.
+#[allow(clippy::too_many_arguments)]
+pub fn view_page(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, table: &EntityRow, view: &aiworkspace_core::sqlview::ViewDef, limit: Option<usize>, offset: usize, tz: Option<&str>) -> WsResult<ViewRows> {
     use aiworkspace_core::sqlview::{compile_view, ident, Projection};
     register_functions(conn).map_err(db_err)?;
     drop_views(conn)?;
     let name = "__view_records";
-    let ddl = logical_table_ddl_in(ctx, access, table, name, None)?;
-    conn.execute_batch(&ddl).map_err(db_err)?;
-    let result = (|| -> WsResult<(Vec<Value>, u64, Vec<Value>)> {
-        let fields = aiworkspace_core::filter::live_fields(ctx, &table.entity_id)?;
-        let view = &view.clone().of_table(ctx, access, table, None)?;
+    let state = Arc::new(Mutex::new(AuthState { stored: stored_tables(conn)?, ..Default::default() }));
+    {
+        let st = state.clone();
+        conn.authorizer(Some(move |a: AuthContext<'_>| authorize(&st, a)));
+    }
+    let result = (|| -> WsResult<ViewRows> {
+        create_view(conn, &state, ctx, access, name, table, tz, "*", "")?;
+        let fields = aiworkspace_core::sqlview::table_fields(ctx, table)?;
+        let view = &view.clone().of_table(ctx, access, table, tz)?;
         let v = compile_view(&ident(name), &fields, view, Projection::Records)?;
         let total: u64 = conn.query_row(&v.count_sql, [], |r| r.get::<_, i64>(0)).map_err(db_err)? as u64;
         let sql = match limit {
@@ -574,21 +420,32 @@ pub fn view_records(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, table
                 Ok(rec)
             })
             .collect::<WsResult<Vec<_>>>()?;
-        Ok((records, total, v.diagnostics))
+        let groups = match &v.group_sql {
+            Some(sql) => {
+                let mut st = conn.prepare(sql).map_err(db_err)?;
+                let list = st
+                    .query_map([], |r| {
+                        let key = match r.get_ref(0)? {
+                            ValueRef::Null => String::new(),
+                            ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                            ValueRef::Integer(i) => i.to_string(),
+                            ValueRef::Real(x) => x.to_string(),
+                            ValueRef::Blob(_) => String::new(),
+                        };
+                        Ok(json!({ "key": key, "count": r.get::<_, i64>(1)? }))
+                    })
+                    .map_err(db_err)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(db_err)?;
+                Some(list)
+            }
+            None => None,
+        };
+        let mut diagnostics = v.diagnostics;
+        diagnostics.extend(state.lock().unwrap().diagnostics.iter().cloned());
+        Ok(ViewRows { records, total, groups, as_tree: tree_columns, diagnostics })
     })();
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
     let _ = drop_views(conn);
     result
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn one_statement() {
-        assert!(super::single_statement("SELECT 1"));
-        assert!(super::single_statement("SELECT 1; "));
-        assert!(super::single_statement("SELECT ';' FROM \"a;b\" -- x; y\n"));
-        assert!(super::single_statement("SELECT 1; -- done"));
-        assert!(!super::single_statement("SELECT 1; SELECT 2"));
-        assert!(!super::single_statement("SELECT 1;/* */DELETE FROM x"));
-    }
 }

@@ -10,7 +10,25 @@ import type { TablePager } from '../tablePager'
 import { relativeShown, type RelBase } from '../reldates'
 import { UNSET, editText, emptyInput, formatValue, operatorsFor, parseInput, SORTABLE, type Input, type ValueDef } from '../values'
 
-export type TableLayout = 'grid' | 'cards'
+/** The display modes of the table editor (Table 内核与扩展 TODO E3): each draws the rows of the same view — the same
+ * filter, order, selection and rights — its own way. `needs`: what the shown fields must have for the mode to be
+ * offered (a board groups by a select field). A Block that asks for a mode this build does not have, or one its table
+ * cannot give, is shown as the grid. */
+export const TABLE_LAYOUTS = [
+  { id: 'grid', label: 'aiworkspace.table.gridLabel' },
+  { id: 'cards', label: 'aiworkspace.table.layout.cards' },
+  { id: 'board', label: 'aiworkspace.table.layout.board', needs: 'select' },
+] as const
+export type TableLayout = (typeof TABLE_LAYOUTS)[number]['id']
+
+export function isTableLayout(value: unknown): value is TableLayout {
+  return TABLE_LAYOUTS.some((mode) => mode.id === value)
+}
+
+/** The modes a view of these shown fields can take; a tree is not laid out as a board. */
+export function layoutsFor(fields: readonly FieldDef[], tree: boolean): TableLayout[] {
+  return TABLE_LAYOUTS.filter((mode) => !('needs' in mode) || (!tree && fields.some((field) => field.type === mode.needs))).map((mode) => mode.id)
+}
 /** Where the editor sits (§7.1): a Block's box, a data-mode tab, a phone's whole screen. */
 export type TableEditorSize = 'embedded' | 'tab' | 'fullscreen'
 

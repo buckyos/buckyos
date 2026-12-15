@@ -2,6 +2,8 @@
 //! Shared helpers: a service on a temp folder with a controllable clock, and
 //! the `project-workspace` fixture replayed through the service interface.
 
+pub mod memquery;
+
 use aiworkspace_store::objects::ObjectStore;
 use aiworkspace_store::workspace::{Caller, CommitOpts, Workspace};
 use aiworkspace_store::Service;

@@ -190,18 +190,17 @@ fn an_inline_link_never_blocks_deleting_its_target() {
 }
 
 #[test]
-fn opaque_entities_and_formulas_are_kept_verbatim_and_schema_checks_run_only_at_admission() {
+fn opaque_entities_are_kept_verbatim_and_schema_checks_run_only_at_admission() {
     use aiworkspace_core::access::Access;
     use aiworkspace_core::plan::plan_commit;
     use aiworkspace_core::testkit::MemWorkspace as W;
     let mut ws = W::new();
     ws.ok(json!([table("t", DATA_ID)]));
-    // a formula sits in a typed cell, is read back as given, and counts as empty for uniqueness
-    let seq = ws.ok(json!([{ "op": "table.insert_records", "source_id": "t", "records": [
-        { "record_id": "r1", "values": { "title": "a", "n": { "$formula": { "lang": "aiws", "version": "1", "expr": "1 + 1" } } } },
-        { "record_id": "r2", "values": { "title": "b", "n": { "$formula": { "lang": "aiws", "version": "1", "expr": "1 + 1" } } } }] }]));
-    assert_eq!(ws.store.records[&("t".to_string(), "r1".to_string())].values["n"]["$formula"]["expr"], "1 + 1");
-    assert_eq!(code(&ws.fail(json!([{ "op": "table.set_values", "source_id": "t", "values": [{ "record_id": "r1", "field_id": "n", "value": { "$formula": { "lang": "aiws", "version": "1" } }, "expect": { "rev": seq } }] }]))), "INVALID_SCHEMA");
+    // a cell holds a value of its field's type: the `$formula` object of format 1.2 is refused like any other object
+    let formula = json!({ "$formula": { "lang": "aiws", "version": "1", "expr": "1 + 1" } });
+    assert_eq!(code(&ws.fail(json!([{ "op": "table.insert_records", "source_id": "t", "records": [{ "record_id": "r1", "values": { "title": "a", "n": formula } }] }]))), "INVALID_SCHEMA");
+    let seq = ws.ok(json!([{ "op": "table.insert_records", "source_id": "t", "records": [{ "record_id": "r1", "values": { "title": "a", "n": 1 } }] }]));
+    assert_eq!(code(&ws.fail(json!([{ "op": "table.set_values", "source_id": "t", "values": [{ "record_id": "r1", "field_id": "n", "value": formula, "expect": { "rev": seq } }] }]))), "INVALID_SCHEMA");
     // admission refuses a Viewport out of its Schema; the same operation replays (schema_checks off) as an opaque row
     let bad = json!([{ "op": "entity.create", "entity_id": "vp", "type_id": TYPE_VIEWPORT, "parent_id": SHOWS_ID, "order_key": "a",
         "payload": { "surface_ref": { "entity_id": "nope" }, "center": { "x": 0, "y": 0 }, "zoom": 99 } }]);

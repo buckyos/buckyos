@@ -5,7 +5,7 @@ import type { Schema } from 'prosemirror-model'
 import type { ReadOk, SubmissionEvent, WorkspaceSession } from '../api/session'
 import { ServiceFailure } from '../api/client'
 import { testHooks } from '../api/testHooks'
-import type { CommitConflict, CommitOutcome, CommitRejected, EntityEnvelope, Json, Operation, Placement, StoredPlacement } from '../api/types'
+import type { CommitConflict, CommitOutcome, CommitRejected, EntityEnvelope, Json, Operation, Placement, QueryParams, SqlParams, StoredPlacement } from '../api/types'
 import type { PendingMeta, PendingRow } from '../offline/protocol'
 import { richTextSchemaDef, type AiwsCore } from '../api/wasm'
 import { aiwsT } from '../i18n'
@@ -136,6 +136,7 @@ export class WorkspaceStore {
     if (hooks) {
       hooks.replica = offline?.test ?? undefined
       hooks.outline = () => this.outline.all()
+      hooks.tables = { query: (params) => session.query(params as QueryParams), sql: (params) => session.sql(params as SqlParams) }
       hooks.commits = 0
       hooks.activity = activityTestHooks(this)
     }

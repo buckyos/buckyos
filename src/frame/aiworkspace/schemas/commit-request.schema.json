@@ -594,38 +594,6 @@
     }
    }
   },
-  "formula_value": {
-   "type": "object",
-   "additionalProperties": false,
-   "required": [
-    "$formula"
-   ],
-   "properties": {
-    "$formula": {
-     "type": "object",
-     "additionalProperties": false,
-     "required": [
-      "lang",
-      "version",
-      "expr"
-     ],
-     "properties": {
-      "lang": {
-       "const": "aiws"
-      },
-      "version": {
-       "type": "string",
-       "maxLength": 16
-      },
-      "expr": {
-       "type": "string",
-       "maxLength": 4096
-      }
-     }
-    }
-   },
-   "description": "A formula in place of a value of the field's type (内核架构改进 D18): saved as given, evaluated by readers (the Desktop) and never by the backend; results to be read by others are materialized by an ordinary Commit with a derived record. Sorting, filtering and `unique` treat it as empty."
-  },
   "set_props": {
    "description": "entity.set_props (扩展控件 P2, Q28): per-property writes of one object key. Each property is the version cell p:<key>.<name> (selector entity_prop); null removes it.",
    "type": "object",
@@ -857,7 +825,7 @@
        },
        "values": {
         "type": "object",
-        "description": "field_id → value of the field's type (README “Field types”: a select's option_id, a decimal string, `{ amount, currency }`, a reference object, `{ \"$formula\": … }`). Not the display form: the websdk's `tableInsert` / `tableSet` and `buckyos aiws table` turn field names and option labels into ids."
+        "description": "field_id → value of the field's type (README “Field types”: a select's option_id, a decimal string, `{ amount, currency }`, a reference object). Not the display form: the websdk's `tableInsert` / `tableSet` and `buckyos aiws table` turn field names and option labels into ids."
        },
        "body_ref": {
         "description": "The record's body: a rich text entity of the same table's content (reference object or entity id); null for none."
@@ -879,7 +847,7 @@
     },
     "derived": {
      "type": "object",
-     "description": "Provenance of values written by a program (`origin` program / agent with a run) or a materialized formula (`{ program: \"formula\", formula }`); stored per cell as `meta.derived`."
+     "description": "Provenance of values written by a program (`origin` program / agent with a run); stored per cell as `meta.derived`."
     }
    }
   },
@@ -941,7 +909,7 @@
     },
     "derived": {
      "type": "object",
-     "description": "Provenance of values written by a program (`origin` program / agent with a run) or a materialized formula (`{ program: \"formula\", formula }`); stored per cell as `meta.derived`."
+     "description": "Provenance of values written by a program (`origin` program / agent with a run); stored per cell as `meta.derived`."
     }
    }
   },
@@ -996,7 +964,7 @@
     },
     "derived": {
      "type": "object",
-     "description": "Provenance of values written by a program (`origin` program / agent with a run) or a materialized formula (`{ program: \"formula\", formula }`); stored per cell as `meta.derived`."
+     "description": "Provenance of values written by a program (`origin` program / agent with a run); stored per cell as `meta.derived`."
     }
    }
   },
@@ -1159,7 +1127,7 @@
        "maximum": 1000
       },
       "default": {
-       "description": "What a new record holds when its insert does not give this field: a value of the field's type (not null, not a formula); not on submitter, unique or object_ref fields. Existing records are not changed (backfill does that)."
+       "description": "What a new record holds when its insert does not give this field: a value of the field's type (not null); not on submitter, unique or object_ref fields. Existing records are not changed (backfill does that)."
       }
      }
     },

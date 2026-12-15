@@ -1714,6 +1714,14 @@ impl MessageCenter {
                     }
                     Self::publish_box_changed_event(record, "upsert");
                 }
+                if crate::friend_service::friend_data(&stored_msg).is_some_and(|d| {
+                    (d.action == buckyos_api::FRIEND_ACTION_REQUEST || d.action == buckyos_api::FRIEND_ACTION_ACCEPT)
+                        && d.profile_hint.as_ref().and_then(|h| h.avatar.as_ref()).is_none()
+                }) {
+                    for recipient in result.delivered_recipients.iter() {
+                        self.spawn_follow_published_profile(recipient, &stored_msg.from);
+                    }
+                }
             }
         }
         Ok(result)
@@ -3684,10 +3692,16 @@ impl MsgCenterHandler for MessageCenter {
         self.authorize_contact_scope(&ctx, contact_mgr_owner.as_ref(), false)
             .await?;
         if !self.user_reads_system_scope(&ctx, contact_mgr_owner.as_ref()).await? {
-            return self
+            let contacts = self
                 .contact_mgr
-                .list_contacts(query, contact_mgr_owner)
-                .await;
+                .list_contacts(query, contact_mgr_owner.clone())
+                .await?;
+            if let Some(owner) = contact_mgr_owner.as_ref() {
+                for contact in contacts.iter().filter(|c| c.source != buckyos_api::ContactSource::Shared) {
+                    self.spawn_follow_published_profile(owner, &contact.did);
+                }
+            }
+            return Ok(contacts);
         }
         // The system scope holds every Zone account for routing; a user sees
         // the Zone's users through its own projected address book only.

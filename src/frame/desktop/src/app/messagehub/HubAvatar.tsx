@@ -66,13 +66,15 @@ export function HubAvatar({
 }) {
   const glyph = size >= 64 ? 32 : size >= 46 ? 20 : size >= 38 ? 17 : size >= 28 ? 15 : Math.max(10, Math.round(size * 0.6))
   const person = type === 'person' && !systemNotify
+  const published = useDidPresentation(person && !avatar && did && /^did:(bns|web):/u.test(did) ? did : undefined, 'user')
+  const picture = avatar || published?.icons[0]
   const tone = systemNotify ? 'var(--cp-accent)' : person ? senderTone(did ?? name) : typeColors[type]
   const fallbackIcon = systemNotify ? <Bell size={glyph} /> : person && size >= INITIAL_MIN_SIZE ? undefined : <TypeGlyph type={type} size={glyph} />
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }} data-testid="hub-avatar" data-avatar={avatar ? 'image' : 'default'}>
+    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }} data-testid="hub-avatar" data-avatar={picture ? 'image' : 'default'}>
       <ObjectAvatar
         title={name}
-        icons={[avatar]}
+        icons={[picture]}
         size={size}
         tone={tone}
         fallbackIcon={fallbackIcon}
@@ -130,9 +132,11 @@ export function MemberAvatar({
 
 /** A sender's own picture, else the initial of their name (an Agent: its glyph) on their colour. */
 export function SenderPicture({ did, type = 'person', name, avatar, size }: { did: string; type?: EntityType; name: string; avatar?: string; size: number }) {
+  const published = useDidPresentation(type === 'person' && !avatar && /^did:(bns|web):/u.test(did) ? did : undefined, 'user')
+  const picture = avatar || published?.icons[0]
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }} data-testid="hub-avatar" data-avatar={avatar ? 'image' : 'default'}>
-      <ObjectAvatar title={name} icons={[avatar]} size={size} tone={senderTone(did)} fallbackIcon={type === 'agent' ? <Bot size={Math.round(size * 0.5)} /> : undefined} decorative />
+    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }} data-testid="hub-avatar" data-avatar={picture ? 'image' : 'default'}>
+      <ObjectAvatar title={name} icons={[picture]} size={size} tone={senderTone(did)} fallbackIcon={type === 'agent' ? <Bot size={Math.round(size * 0.5)} /> : undefined} decorative />
     </span>
   )
 }

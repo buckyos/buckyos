@@ -72,8 +72,10 @@ use http_body_util::{combinators::BoxBody, BodyExt, Full};
 use jsonwebtoken::jwk::Jwk;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::time::Instant;
 use url::form_urlencoded;
 
+use crate::foreign_profile::{fetch_home_profile, home_zone_host, FOREIGN_PROFILES, PROXIED_HEADER};
 use crate::SYS_STORE;
 
 const AGENT_DOC_TYPE: &str = "agent";
@@ -416,6 +418,42 @@ impl ZoneDidResolver {
         let owner_doc = OwnerDocument::decode(&encoded, None)
             .map_err(|e| format!("{} corrupt: {}", path, e))?;
         Ok(Some((owner_doc, encoded)))
+    }
+
+    async fn load_public_profile(
+        &self,
+        user_id: &str,
+        subject: Option<&DID>,
+    ) -> Result<Option<(DID, Value)>, String> {
+        let path = format!("users/{}/profile", user_id);
+        let Some(raw) = self.store_get(path.as_str()).await? else {
+            return Ok(None);
+        };
+        let profile: UserPrivateProfile =
+            serde_json::from_str(&raw).map_err(|e| format!("{} corrupt: {}", path, e))?;
+        let mut public = profile.to_public_profile();
+        if let Some(subject) = subject {
+            public.did = subject.clone();
+        }
+        let value = serde_json::to_value(&public)
+            .map_err(|e| format!("serialize public profile of {} failed: {}", user_id, e))?;
+        Ok(Some((public.did, value)))
+    }
+
+    fn profile_active(mut profile: Value, did: DID) -> ZoneAnswer {
+        profile["iat"] = json!(buckyos_kit::buckyos_get_unix_timestamp());
+        Self::active(EncodedDocument::JsonLd(profile), &DidDocType::User, Some(did), true)
+    }
+
+    async fn profile_answer(&self, user_id: &str, subject: Option<&DID>) -> Option<ZoneAnswer> {
+        match self.load_public_profile(user_id, subject).await {
+            Ok(Some((did, profile))) => Some(Self::profile_active(profile, did)),
+            Ok(None) => None,
+            Err(e) => {
+                warn!("ZoneDidResolver public profile of {} unusable: {}", user_id, e);
+                None
+            }
+        }
     }
 
     async fn load_agent_doc(
@@ -869,7 +907,7 @@ impl ZoneDidResolver {
 
     // ---------------- 解析主流程 ----------------
 
-    async fn resolve(&self, name: &str, doc_type: &DidDocType) -> ZoneAnswer {
+    async fn resolve(&self, name: &str, doc_type: &DidDocType, fetch_foreign: bool) -> ZoneAnswer {
         // zone 身份不可用（未初始化 / store 故障 / 配置损坏）时这个 cache 语义上
         // 就是不可用：503 让客户端回退自己的解析管线，而不是 500 堵死一切。
         let zone = match self.load_zone_identity().await {
@@ -925,9 +963,13 @@ impl ZoneDidResolver {
                         ))
                     }
                 };
+                let subject = DID::is_did(name).then(|| DID::from_str(name).ok()).flatten();
                 match self.cache_lookup(&canonical, doc_type).await {
                     Ok(Some(answer)) => Self::guard_cache_hit(&zone, answer),
-                    Ok(None) => self.resolve_in_zone(&zone, short.as_str(), doc_type).await,
+                    Ok(None) => {
+                        self.resolve_in_zone(&zone, short.as_str(), subject.as_ref(), doc_type)
+                            .await
+                    }
                     Err(e) => {
                         error!("ZoneDidResolver cache lookup for {} failed: {}", short, e);
                         ZoneAnswer::Internal(e)
@@ -936,7 +978,7 @@ impl ZoneDidResolver {
             }
             Ok(Target::Foreign(did)) => match self.cache_lookup(&did, doc_type).await {
                 Ok(Some(answer)) => Self::guard_cache_hit(&zone, answer),
-                Ok(None) => self.resolve_foreign(&zone, &did, doc_type).await,
+                Ok(None) => self.resolve_foreign(&zone, &did, doc_type, fetch_foreign).await,
                 Err(e) => {
                     error!(
                         "ZoneDidResolver cache lookup for {} failed: {}",
@@ -992,6 +1034,7 @@ impl ZoneDidResolver {
         &self,
         zone: &ZoneIdentity,
         short: &str,
+        subject: Option<&DID>,
         doc_type: &DidDocType,
     ) -> ZoneAnswer {
         // zone 命名空间内（*.zone_host / 裸短名）的绑定是结构性的：miss 是权威 Missing；
@@ -1005,9 +1048,13 @@ impl ZoneDidResolver {
                 .load_device_doc(short)
                 .await
                 .map(|doc| doc.map(|encoded| Self::active(encoded, doc_type, None, true))),
-            DidDocType::Owner | DidDocType::User => {
-                return self.resolve_in_zone_owner(zone, short, doc_type).await
+            DidDocType::User => {
+                if let Some(answer) = self.profile_answer(short, subject).await {
+                    return answer;
+                }
+                return self.resolve_in_zone_owner(zone, short, doc_type).await;
             }
+            DidDocType::Owner => return self.resolve_in_zone_owner(zone, short, doc_type).await,
             DidDocType::Custom(ref t) if t == AGENT_DOC_TYPE => self
                 .load_in_zone_agent_doc(zone, short)
                 .await
@@ -1124,6 +1171,7 @@ impl ZoneDidResolver {
         zone: &ZoneIdentity,
         did: &DID,
         doc_type: &DidDocType,
+        fetch_foreign: bool,
     ) -> ZoneAnswer {
         // zone 对 zone 外名字唯一能做的贡献：cache override（在 resolve 里已查过）
         // 或 store 里恰好持有该主体的文档（zone 成员的 owner doc、按真实 DID 注册
@@ -1139,14 +1187,36 @@ impl ZoneDidResolver {
                 if zone.is_zone_owner(did) {
                     return self.resolve_zone_owner(zone, did, doc_type).await;
                 }
-                self.load_owner_doc(did.id.as_str())
+                let member = self
+                    .load_owner_doc(did.id.as_str())
                     .await
                     .ok()
                     .flatten()
-                    .filter(|(owner_doc, _)| owner_doc.id == *did)
-                    .map(|(owner_doc, encoded)| {
-                        Self::active(encoded, doc_type, Some(owner_doc.id), true)
-                    })
+                    .filter(|(owner_doc, _)| owner_doc.id == *did);
+                match member {
+                    Some(_) if *doc_type == DidDocType::User => {
+                        match self.profile_answer(did.id.as_str(), Some(did)).await {
+                            Some(answer) => Some(answer),
+                            None => member.map(|(owner_doc, encoded)| {
+                                Self::active(encoded, doc_type, Some(owner_doc.id), true)
+                            }),
+                        }
+                    }
+                    Some((owner_doc, encoded)) => {
+                        Some(Self::active(encoded, doc_type, Some(owner_doc.id), true))
+                    }
+                    None if *doc_type == DidDocType::User && fetch_foreign => {
+                        let own_zone = zone.zone_doc.id.clone();
+                        FOREIGN_PROFILES
+                            .get(did, Instant::now, || async move {
+                                let host = home_zone_host(did, &own_zone).await?;
+                                fetch_home_profile(&format!("https://{}", host), did).await
+                            })
+                            .await
+                            .map(|profile| Self::profile_active(profile, did.clone()))
+                    }
+                    None => None,
+                }
             }
             DidDocType::Custom(ref t) if t == AGENT_DOC_TYPE => self
                 .load_agent_doc(did)
@@ -1186,12 +1256,20 @@ impl ZoneDidResolver {
         did: &DID,
         doc_type: &DidDocType,
     ) -> ZoneAnswer {
-        let loaded = match self.store_get(ZONE_OWNER_USER_ID_KEY).await {
-            Ok(Some(raw)) => match buckyos_api::validate_zone_owner_user_id(&raw) {
-                Ok(user_id) => self.load_owner_doc(user_id.as_str()).await,
-                Err(e) => Err(e),
-            },
+        let user_id = match self.store_get(ZONE_OWNER_USER_ID_KEY).await {
+            Ok(Some(raw)) => buckyos_api::validate_zone_owner_user_id(&raw),
             Ok(None) => Err(format!("{ZONE_OWNER_USER_ID_KEY} is not set")),
+            Err(e) => Err(e),
+        };
+        if *doc_type == DidDocType::User {
+            if let Ok(user_id) = &user_id {
+                if let Some(answer) = self.profile_answer(user_id.as_str(), Some(did)).await {
+                    return answer;
+                }
+            }
+        }
+        let loaded = match user_id {
+            Ok(user_id) => self.load_owner_doc(user_id.as_str()).await,
             Err(e) => Err(e),
         };
         match loaded {
@@ -1555,6 +1633,7 @@ impl HttpServer for ZoneDidResolver {
             );
         }
 
+        let fetch_foreign = req.headers().get(PROXIED_HEADER).is_none();
         // GET /1.0/identifiers/{did}?type={doc_type}[&versionId={iat}|&versionTime={iat}]
         let path = req.uri().path().to_string();
         if path.starts_with("/1.0/identifiers/") {
@@ -1576,7 +1655,10 @@ impl HttpServer for ZoneDidResolver {
                     "zone resolver keeps no historical index ({:?})",
                     version
                 )),
-                Ok((typ, None)) => self.resolve(did_str.as_str(), &parse_doc_type(typ)).await,
+                Ok((typ, None)) => {
+                    self.resolve(did_str.as_str(), &parse_doc_type(typ), fetch_foreign)
+                        .await
+                }
             };
             let (status, content_type, body) = Self::answer_to_response(did_str.as_str(), answer);
             return build_resp(status, content_type, body);
@@ -1619,7 +1701,7 @@ impl HttpServer for ZoneDidResolver {
                 format!("did:web:{}", host)
             };
 
-            let answer = self.resolve(did_str.as_str(), &doc_type).await;
+            let answer = self.resolve(did_str.as_str(), &doc_type, fetch_foreign).await;
             let (status, content_type, body) =
                 Self::answer_to_static_response(did_str.as_str(), answer, jwt_only);
             return build_resp(status, content_type, body);

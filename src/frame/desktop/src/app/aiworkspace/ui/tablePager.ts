@@ -22,6 +22,8 @@ export interface PagerQuery {
   compare?: (a: QueryRow, b: QueryRow) => number
   fields?: string[]
   viewId?: string; rowOrder?: RowOrder; sourceId: string; filter: FilterNode | null; sorts: SortSpec[] | null; orderDependsOnData: boolean
+  /** The tables the table's view part reads: a change of one changes what this table shows. */
+  depends?: readonly string[]
   /** Read a tree table as its tree or flat (a table without a Block; a Block's view says so itself). */
   tree?: boolean
   /** The fields a tree is made of (parent, order): a change of one moves rows. */
@@ -310,6 +312,8 @@ export class TablePager {
   }
 
   private onChange(event: CommitEvent) {
+    const depends = this.query.depends
+    if (depends?.length && (event.touched ?? []).some((item) => depends.includes(item.entity_id))) { this.refresh(); return }
     const touched = (event.touched ?? []).filter((item) => item.entity_id === this.query.sourceId)
     if (touched.length === 0) return
     const cellsOnly = touched.every((item) => item.selector?.kind === 'table_cell' && item.change === 'value')

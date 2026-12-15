@@ -24,6 +24,7 @@
 | 入口 | 承接的工作 | 主 TODO 继续跟进 |
 | --- | --- | --- |
 | [Team Trip 分层修正](aiws-team-trip-layering-todo.md) | 业务控件回到模板包，验证无包运行、独立安装和旧实例转换 | B1–B4、B19、B23–B24 的通用接口及非旅行模板回归 |
+| [Table 扩展机制](aiws-table-extension-todo.md) | 可复用的字段编辑器、记录表单、卡片和命名视图，地点输入与 Map 双向选点 | B1–B5、B14、B19 的查询一致性、草稿提交与跨模板复用 |
 | [悬浮 Block](aiws-floating-block-todo.md)、[团队旅游 TR03–TR06](aiws-team-trip-template-todo.md) | B1–B4、B14–B15 的查看条、个人切换、地图和手机主体 | 通用参数、视图复用、分组和卡片 |
 | [表格交互](aiws-table-grid-interaction-todo.md)、[树形表格](aiws-tree-table-todo.md) | B4–B5、B13 的编辑、引用和父子结构 | 引用反查、人员字段和个人视图 |
 | [待办与日历](aiws-todo-calendar-todo.md) | B6、B8、B13、B22 的负责人、相对时间、子任务和状态外观 | Plan 投影由 TR07 接续，其他控件复用人员和选项外观 |

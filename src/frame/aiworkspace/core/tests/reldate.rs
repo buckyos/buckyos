@@ -3,11 +3,9 @@
 //! (B22) the to-do control stands on.
 
 use aiworkspace_core::access::{Access, Cap, CapSet};
-use aiworkspace_core::filter::{run_query, QuerySpec};
 use aiworkspace_core::model::*;
 use aiworkspace_core::reldate::{self, Base};
 use aiworkspace_core::testkit::MemWorkspace;
-use aiworkspace_core::value::record_reference;
 use serde_json::{json, Value};
 
 fn code(v: &Value) -> &str {
@@ -82,14 +80,7 @@ fn set_key(ws: &MemWorkspace, id: &str, key: &str, value: Option<Value>) -> Valu
     }
 }
 
-fn ids(ws: &MemWorkspace, source: &str, spec: QuerySpec) -> Vec<String> {
-    let out = run_query(&ws.store, &ws.store.entities[source], &QuerySpec { limit: 1000, ..spec }).unwrap();
-    out["rows"].as_array().unwrap().iter().map(|r| r["record_id"].as_str().unwrap().to_string()).collect()
-}
 
-fn cmp(field: &str, operator: &str, value: Value) -> Option<Value> {
-    Some(json!({ "op": "cmp", "field_id": field, "operator": operator, "value": value }))
-}
 
 /// A to-do table `prep` whose base date is written on it.
 fn prep(date: Option<&str>) -> MemWorkspace {
@@ -235,62 +226,6 @@ fn the_base_date_stays_while_relative_values_do() {
 }
 
 #[test]
-fn conditions_and_sorts_follow_the_computed_dates() {
-    let mut ws = prep(Some("2027-03-24"));
-    ws.ok(json!([{ "op": "table.insert_records", "source_id": "prep", "records": [
-        { "record_id": "a", "values": { "title": "a", "status": "todo", "due": "D-3" } },
-        { "record_id": "b", "values": { "title": "b", "status": "todo", "due": "2027-03-22" } },
-        { "record_id": "c", "values": { "title": "c", "status": "todo", "due": "D0", "at": "D0T09:15" } },
-        { "record_id": "d", "values": { "title": "d", "status": "todo", "due": "2027-03-10", "at": "2027-03-24T08:00:00Z" } },
-        { "record_id": "e", "values": { "title": "e", "status": "todo" } },
-        { "record_id": "f", "values": { "title": "f", "status": "todo", "due": "D-10", "at": "D-1T23:00+09:00" } },
-    ] }]));
-    let due = |ws: &MemWorkspace, op: &str, v: Value| ids(ws, "prep", QuerySpec { filter: cmp("due", op, v), ..Default::default() });
-    // a known base date: every value is its computed date, whichever way it is written, on either side
-    assert_eq!(due(&ws, "lte", json!("D-3")), ["a", "d", "f"]);
-    assert_eq!(due(&ws, "lte", json!("2027-03-21")), ["a", "d", "f"]);
-    assert_eq!(due(&ws, "eq", json!("2027-03-21")), ["a"]);
-    assert_eq!(due(&ws, "eq", json!("D-2")), ["b"]);
-    assert_eq!(due(&ws, "ne", json!("D-2")), ["a", "c", "d", "f"], "an empty cell is not `ne`");
-    assert_eq!(due(&ws, "in", json!(["D0", "2027-03-14"])), ["c", "f"]);
-    assert_eq!(due(&ws, "gt", json!("D-3")), ["b", "c"]);
-    let sorted = |ws: &MemWorkspace, field: &str, dir: &str| ids(ws, "prep", QuerySpec { sorts: vec![json!({ "field_id": field, "direction": dir })], ..Default::default() });
-    assert_eq!(sorted(&ws, "due", "asc"), ["d", "f", "a", "b", "c", "e"]);
-    assert_eq!(sorted(&ws, "due", "desc"), ["c", "b", "a", "f", "d", "e"]);
-    // times: UTC for a reader without a zone
-    assert_eq!(ids(&ws, "prep", QuerySpec { filter: cmp("at", "gt", json!("2027-03-24T08:30:00Z")), ..Default::default() }), ["c"]);
-    assert_eq!(sorted(&ws, "at", "asc"), ["f", "d", "c", "a", "b", "e"]);
-    // groups are the computed dates
-    let groups = run_query(&ws.store, &ws.store.entities["prep"], &QuerySpec { limit: 100, group: Some("due".into()), ..Default::default() }).unwrap();
-    let keys: Vec<&str> = groups["groups"].as_array().unwrap().iter().filter_map(|g| g["key"].as_str()).collect();
-    assert!(keys.contains(&"2027-03-21") && keys.contains(&"2027-03-24") && !keys.iter().any(|k| k.starts_with('D')), "{groups}");
-
-    // an unknown base date: relative values compare among themselves, concrete ones among themselves, never across
-    ws.ok(json!([set_key(&ws, "prep", "base_date", Some(json!({ "date": null, "name": "出发日" })))]));
-    assert_eq!(due(&ws, "lte", json!("D-3")), ["a", "f"]);
-    assert_eq!(due(&ws, "lte", json!("2027-03-22")), ["b", "d"]);
-    assert_eq!(due(&ws, "eq", json!("D-3")), ["a"]);
-    assert_eq!(due(&ws, "ne", json!("D-3")), ["c", "f"], "a concrete date is neither equal nor unequal to a relative one");
-    assert_eq!(due(&ws, "ne", json!("2027-03-22")), ["d"]);
-    assert_eq!(due(&ws, "in", json!(["D0", "2027-03-10"])), ["c", "d"]);
-    // relative values first, by day; then the concrete ones; empty cells last
-    assert_eq!(sorted(&ws, "due", "asc"), ["f", "a", "c", "d", "b", "e"]);
-    assert_eq!(sorted(&ws, "due", "desc"), ["b", "d", "c", "a", "f", "e"]);
-    assert_eq!(sorted(&ws, "at", "asc"), ["f", "c", "d", "a", "b", "e"]);
-    let groups = run_query(&ws.store, &ws.store.entities["prep"], &QuerySpec { limit: 100, group: Some("due".into()), ..Default::default() }).unwrap();
-    let keys: Vec<&str> = groups["groups"].as_array().unwrap().iter().filter_map(|g| g["key"].as_str()).collect();
-    assert!(keys.contains(&"D-3") && keys.contains(&"2027-03-22"), "{groups}");
-    // the reader's own base date (what a replica was given) decides
-    let own = QuerySpec { base: Some(Base::known("2027-03-24")), filter: cmp("due", "lte", json!("D-3")), ..Default::default() };
-    assert_eq!(ids(&ws, "prep", own), ["a", "d", "f"]);
-
-    // a relative operand on a table without a base date compiles, and matches nothing
-    ws.ok(json!([table("plain", None, todo_fields(), None), insert("plain", "p", json!({ "title": "p", "status": "todo", "due": "2027-03-01" }))]));
-    assert!(ids(&ws, "plain", QuerySpec { filter: cmp("due", "lte", json!("D5")), ..Default::default() }).is_empty());
-    assert!(ids(&ws, "plain", QuerySpec { filter: cmp("due", "ne", json!("D5")), ..Default::default() }).is_empty());
-}
-
-#[test]
 fn a_calendar_event_is_relative_as_a_whole() {
     let mut ws = MemWorkspace::new();
     ws.ok(json!([table("cal", Some("buckyos.calendar@1"), calendar_fields(), Some(json!({ "date": null, "name": "出发日" })))]));
@@ -321,71 +256,6 @@ fn a_calendar_event_is_relative_as_a_whole() {
     let rel = reldate::RelCtx { base: &base, zones: &reldate::UtcZones };
     assert_eq!(reldate::resolve_text(aiworkspace_core::value::FieldType::Datetime, "D0T22:30+09:00", &rel).as_deref(), Some("2027-03-24T13:30:00.000Z"));
     assert_eq!(reldate::resolve_text(aiworkspace_core::value::FieldType::Datetime, "D1T06:10+08:00", &rel).as_deref(), Some("2027-03-24T22:10:00.000Z"));
-}
-
-#[test]
-fn a_todo_table_may_carry_a_parent_and_people() {
-    let mut ws = MemWorkspace::new();
-    // the optional standard fields have their standard shape when a table has them
-    let with = |extra: Value| {
-        let mut f = todo_fields();
-        f.as_array_mut().unwrap().push(extra);
-        f
-    };
-    for bad in [
-        json!({ "field_id": "parent", "name": "Parent", "type": "text", "nullable": true }),
-        json!({ "field_id": "parent", "name": "Parent", "type": "object_ref", "nullable": true }),
-        json!({ "field_id": "parent", "name": "Parent", "type": "object_ref", "ref_purpose": "record", "ref_table": "elsewhere", "nullable": true }),
-        json!({ "field_id": "assignee", "name": "Assignee", "type": "text", "nullable": true }),
-    ] {
-        let f = ws.fail(json!([table("todo", Some("buckyos.todo@1"), with(bad.clone()), None)]));
-        assert!(matches!(code(&f), "INVALID_SCHEMA" | "REFERENCE_BROKEN"), "{bad}: {f}");
-    }
-    // an old table gets them later: the field and the declaration in one Commit
-    ws.ok(json!([table("todo", Some("buckyos.todo@1"), todo_fields(), None)]));
-    let f = ws.fail(json!([{ "op": "table.add_field", "source_id": "todo", "field": { "field_id": "assignee", "name": "Assignee", "type": "text", "nullable": true } }]));
-    assert_eq!(code(&f), "INVALID_SCHEMA", "{f}");
-    ws.ok(json!([
-        { "op": "table.add_field", "source_id": "todo", "field": { "field_id": "parent", "name": "Parent", "type": "object_ref", "ref_purpose": "record", "ref_table": "todo", "nullable": true } },
-        set_key(&ws, "todo", "tree", Some(json!({ "parent_field": "parent", "order_field": "order" }))),
-        { "op": "table.add_field", "source_id": "todo", "field": { "field_id": "assignee", "name": "Assignee", "type": "person", "multiple": true, "nullable": true } },
-    ]));
-    ws.ok(json!([
-        insert("todo", "fly", json!({ "title": "买机票", "status": "todo" })),
-        insert("todo", "compare", json!({ "title": "比较航班", "status": "todo", "parent": "fly", "assignee": ["did:bns:bob", "did:bns:carol", "did:bns:bob"] })),
-        insert("todo", "pay", json!({ "title": "付款", "status": "done", "parent": "fly", "assignee": "did:bns:alice" })),
-    ]));
-    assert_eq!(value(&ws, "todo", "compare", "parent"), record_reference("todo", "fly"));
-    assert_eq!(value(&ws, "todo", "compare", "assignee"), json!(["did:bns:bob", "did:bns:carol"]), "each person once, in the order given");
-    assert_eq!(value(&ws, "todo", "pay", "assignee"), json!(["did:bns:alice"]));
-    for bad in [json!(""), json!(7), json!(["a b"]), json!({ "id": "x" })] {
-        let f = ws.fail(json!([set(&ws, "todo", "pay", "assignee", bad.clone())]));
-        assert_eq!(code(&f), "INVALID_SCHEMA", "{bad}: {f}");
-    }
-    // a parent and its children close independently
-    ws.ok(json!([set(&ws, "todo", "fly", "status", json!("done"))]));
-    assert_eq!(value(&ws, "todo", "compare", "status"), json!("todo"));
-    // people are read as a set
-    let who = |ws: &MemWorkspace, op: &str, v: Value| ids(ws, "todo", QuerySpec { filter: cmp("assignee", op, v), ..Default::default() });
-    assert_eq!(who(&ws, "eq", json!("did:bns:bob")), ["compare"]);
-    assert_eq!(who(&ws, "ne", json!("did:bns:bob")), ["pay"], "an empty cell is not `ne`");
-    assert_eq!(who(&ws, "in", json!(["did:bns:alice", "did:bns:carol"])), ["compare", "pay"]);
-    assert_eq!(who(&ws, "has_all", json!(["did:bns:bob", "did:bns:carol"])), ["compare"]);
-    assert_eq!(who(&ws, "has_any", json!(["did:bns:alice", "did:bns:dave"])), ["pay"]);
-    assert_eq!(ids(&ws, "todo", QuerySpec { filter: Some(json!({ "op": "cmp", "field_id": "assignee", "operator": "is_empty" })), ..Default::default() }), ["fly"]);
-    // a single-person field holds one id
-    ws.ok(json!([{ "op": "table.add_field", "source_id": "todo", "field": { "field_id": "reviewer", "name": "Reviewer", "type": "person", "nullable": true } }]));
-    ws.ok(json!([set(&ws, "todo", "fly", "reviewer", json!("did:bns:carol"))]));
-    assert_eq!(value(&ws, "todo", "fly", "reviewer"), json!("did:bns:carol"));
-    let f = ws.fail(json!([set(&ws, "todo", "fly", "reviewer", json!(["did:bns:carol"]))]));
-    assert_eq!(code(&f), "INVALID_SCHEMA", "{f}");
-    // a to-do's due date and its parent's are not compared
-    ws.ok(json!([set_key(&ws, "todo", "base_date", Some(json!({ "date": "2027-03-24" })))]));
-    ws.ok(json!([set(&ws, "todo", "fly", "due", json!("D-9")), set(&ws, "todo", "compare", "due", json!("D-3"))]));
-    // the optional fields may be deleted again (the declaration first), their types may not change
-    let field = |ws: &MemWorkspace, id: &str| ws.store.fields[&("todo".to_string(), id.to_string())].def_rev;
-    ws.ok(json!([{ "op": "table.delete_field", "source_id": "todo", "field_id": "reviewer", "expect": { "rev": field(&ws, "reviewer") } }]));
-    ws.ok(json!([{ "op": "table.delete_field", "source_id": "todo", "field_id": "assignee", "expect": { "rev": field(&ws, "assignee") } }]));
 }
 
 #[test]

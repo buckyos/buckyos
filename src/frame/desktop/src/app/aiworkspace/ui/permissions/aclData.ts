@@ -3,8 +3,9 @@
  * write answers), and the names of principals (Zone users from control-panel, system user groups from the service).
  * Permission operations run online only: never queued, never on the document's undo stack. */
 
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { iconCandidates } from '../../../../presentation/model'
+import { didPresentationLoader, presentationStore } from '../../../../presentation/store'
 import { fetchUserList } from '../../../../api/user_mgr'
 import { unwrap } from '../../api/client'
 import type { WorkspaceSession } from '../../api/session'
@@ -158,6 +159,14 @@ function zoneProfiles(session: WorkspaceSession) {
 }
 
 const EMPTY_DIRECTORY: Directory = { candidates: [], agents: new Set(), userName: () => null, avatar: () => undefined, sysGroupName: () => null }
+const PUBLISHED_PERSON = /^(did:(bns|web):|[a-z0-9][a-z0-9_-]*$)/u
+
+function publishedPerson(id: string) {
+  if (!PUBLISHED_PERSON.test(id)) return undefined
+  const found = presentationStore.get(id)
+  if (!found) queueMicrotask(() => void presentationStore.ensure(id, didPresentationLoader(id, 'user', 'en')))
+  return found?.status === 'resolved' ? found : undefined
+}
 
 export function useDirectory(): Directory {
   const { session } = useStore()
@@ -178,7 +187,17 @@ export function useDirectory(): Directory {
     }
   }, [session])
   const loaded = useLoad(load)
-  return loaded.data ?? EMPTY_DIRECTORY
+  const [published, setPublished] = useState(0)
+  useEffect(() => presentationStore.subscribe(() => setPublished((n) => n + 1)), [])
+  return useMemo(() => {
+    const base = loaded.data ?? EMPTY_DIRECTORY
+    return {
+      ...base,
+      userName: (id: string) => base.userName(id) ?? publishedPerson(id)?.title ?? null,
+      avatar: (id: string) => base.avatar(id) ?? publishedPerson(id)?.icons[0],
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `published` re-reads the presentation cache
+  }, [loaded.data, published])
 }
 
 /** The current value of `info()` re-read when the permissions move. */

@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 #[test]
 fn version_queries_use_version_id_and_version_time_only() {
@@ -127,6 +128,133 @@ async fn booted_zone_device_document_fixture() {
     let other: Jwk = serde_json::from_value(other).unwrap();
     let other = jsonwebtoken::DecodingKey::from_jwk(&other).unwrap();
     assert!(DeviceDocument::decode(&served, Some(&other)).is_err());
+}
+
+#[test]
+fn a_zone_publishes_the_public_profiles_of_its_users() {
+    let root = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "zone_did_resolver::tests::public_profile_fixture",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("BUCKYOS_ROOT", root.path())
+        .env("BUCKYOS_TEST_PUBLIC_PROFILE", "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success() && text.contains("1 passed"), "{text}");
+}
+
+async fn get(path: &str, host: Option<&str>, proxied: bool) -> (StatusCode, Value) {
+    let mut request = http::Request::builder().uri(path);
+    if let Some(host) = host {
+        request = request.header(http::header::HOST, host);
+    }
+    if proxied {
+        request = request.header(PROXIED_HEADER, "1");
+    }
+    let response = ZoneDidResolver {}
+        .serve_request(
+            request
+                .body(
+                    http_body_util::Full::new(bytes::Bytes::new())
+                        .map_err(|never| match never {})
+                        .boxed(),
+                )
+                .unwrap(),
+            StreamInfo::default(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+#[ignore = "subprocess fixture of a_zone_publishes_the_public_profiles_of_its_users"]
+async fn public_profile_fixture() {
+    if std::env::var_os("BUCKYOS_TEST_PUBLIC_PROFILE").is_none() {
+        return;
+    }
+    let (owner_pem, owner_public) = name_lib::generate_ed25519_key_pair();
+    let owner_key = jsonwebtoken::EncodingKey::from_ed_pem(owner_pem.as_bytes()).unwrap();
+    let owner_jwk: Jwk = serde_json::from_value(owner_public).unwrap();
+    let alice = DID::new("bns", "alice");
+    let sam = DID::new("web", "sam.home.example.com");
+    let mut zone = ZoneDocument::new(DID::new("web", "home.example.com"), alice.clone(), owner_jwk.clone());
+    zone.hostname = "home.example.com".to_string();
+    let zone_jwt = zone.encode(Some(&owner_key)).unwrap().to_string();
+    let owner_doc = |id: &DID, name: &str| {
+        serde_json::to_string(&OwnerDocument::new(id.clone(), name.to_string(), name.to_string(), owner_jwk.clone())).unwrap()
+    };
+    let alice_doc = owner_doc(&alice, "alice");
+    let mut alice_profile = UserPrivateProfile::from(UserProfile::decode(
+        &EncodedDocument::JsonLd(json!({"did": "did:bns:alice", "display_name": "Alice A.", "avatar": "data:image/png;base64,QUxJQ0U="})),
+        None,
+    ).unwrap());
+    alice_profile.private_extra.insert("system_contact".to_string(), json!({"secret": true}));
+    let mut sam_profile = UserPrivateProfile::from(UserProfile::decode(
+        &EncodedDocument::JsonLd(json!({"did": sam.to_string(), "display_name": "Sam", "avatar": "data:image/png;base64,U0FN"})),
+        None,
+    ).unwrap());
+    sam_profile.privacy.fields.insert("avatar".to_string(), ProfilePrivacyRule::private());
+    {
+        let store = SYS_STORE.lock().await;
+        store.create("boot/config", &serde_json::to_string(&ZoneConfig::new(zone_jwt)).unwrap()).await.unwrap();
+        store.create(ZONE_OWNER_USER_ID_KEY, "\"alice\"").await.unwrap();
+        store.create("users/alice/doc", &alice_doc).await.unwrap();
+        store.create("users/alice/profile", &serde_json::to_string(&alice_profile).unwrap()).await.unwrap();
+        store.create("users/sam/doc", &owner_doc(&sam, "sam")).await.unwrap();
+        store.create("users/sam/profile", &serde_json::to_string(&sam_profile).unwrap()).await.unwrap();
+        store.create("users/dan/doc", &owner_doc(&DID::new("web", "dan.home.example.com"), "dan")).await.unwrap();
+    }
+
+    let (status, body) = get("/1.0/identifiers/did:bns:alice?type=user", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["didDocument"]["did"], "did:bns:alice");
+    assert_eq!(body["didDocument"]["display_name"], "Alice A.");
+    assert_eq!(body["didDocument"]["avatar"], "data:image/png;base64,QUxJQ0U=");
+    assert!(body["didDocument"].get("private_extra").is_none() && body["didDocument"].get("system_contact").is_none());
+    assert_eq!(body["didDocumentMetadata"]["buckyos"]["docType"], "user");
+    assert_eq!(body["didDocumentMetadata"]["buckyos"]["documentStatus"], "active");
+    assert!(body["didDocumentMetadata"]["buckyos"]["docHash"].as_str().is_some_and(|h| h.starts_with("sha256:")));
+    let parsed = name_client::ParsedDocument::parse(&EncodedDocument::JsonLd(body["didDocument"].clone())).unwrap();
+    parsed.matches(&DID::from_str("did:bns:alice").unwrap(), &DidDocType::User).unwrap();
+    assert!(parsed.revision().is_some());
+
+    let (status, body) = get("/1.0/identifiers/did:bns:alice?type=owner", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["didDocument"], serde_json::from_str::<Value>(&alice_doc).unwrap());
+
+    let (status, body) = get("/1.0/identifiers/did:web:sam.home.example.com?type=user", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["didDocument"]["did"], "did:web:sam.home.example.com");
+    assert_eq!(body["didDocument"]["display_name"], "Sam");
+    assert!(body["didDocument"].get("avatar").is_none());
+
+    let (status, body) = get("/1.0/identifiers/dan?type=user", None, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["didDocument"]["id"], "did:web:dan.home.example.com");
+    assert_eq!(body["didDocument"]["name"], "dan");
+
+    let (status, body) = get("/.well-known/user.json", Some("sam.home.example.com"), false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["did"], "did:web:sam.home.example.com");
+    assert_eq!(body["display_name"], "Sam");
+    assert!(body.get("didDocument").is_none());
+
+    for proxied in [false, true] {
+        let (status, _) = get("/1.0/identifiers/did:bns:nobody?type=user", None, proxied).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
 
 const TEST_JWK: &str =

@@ -5,7 +5,7 @@
  * the save state and a conflict shown under the field. The same form edits a table's record and a `buckyos.record`. A
  * new record's form collects the values and the host writes them in one Commit. */
 
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import type { Json, OptionDef } from '../../api/types'
 import { EDIT_STATE_LABEL, type EditEntry } from '../../state/edits'
 import { useEdit, useEntity, useStore } from '../../state/hooks'
@@ -69,7 +69,7 @@ export interface FormField {
   editId: string
   /** Why the field cannot be edited here, or null. */
   locked: string | null
-  /** Shown instead of the value and never edited (a formula's result). */
+  /** Shown instead of the value and never edited (a contact's link for a reader who cannot edit). */
   display?: ReactNode
   /** Drawn instead of the type's control: the host edits the value itself (a tree's parent, shown as its path). */
   control?: ReactNode
@@ -342,12 +342,28 @@ export function LiveField({ field, write, autoFocus }: { field: FormField; write
   )
 }
 
+/** What a form definition changes of the rows (Table 内核与扩展 TODO E1, E2): `replace` draws a field's row itself
+ * (undefined: the plain row; null: no row — the field is part of another's editor), `groups` names the group a field
+ * begins. */
+export interface FormParts<F> { replace?: (field: F) => ReactNode | null | undefined; groups?: Record<string, string> }
+
+function FormRows<F extends { id: string }>({ fields, parts, row }: { fields: readonly F[]; parts?: FormParts<F>; row: (field: F, index: number) => ReactNode }) {
+  return <>{fields.map((field, index) => {
+    const own = parts?.replace?.(field)
+    const group = parts?.groups?.[field.id]
+    return own === null ? null : <Fragment key={field.id}>
+      {group && <div className="aiws-record-group" role="heading" aria-level={3}>{group}</div>}
+      {own ?? row(field, index)}
+    </Fragment>
+  })}</>
+}
+
 /** Every field of one record, one above the other. */
-export function RecordForm({ fields, write, testId, autoFocusFirst }: { fields: FormField[]; write: FieldWrite; testId?: string; autoFocusFirst?: boolean }) {
+export function RecordForm({ fields, write, testId, autoFocusFirst, parts }: { fields: FormField[]; write: FieldWrite; testId?: string; autoFocusFirst?: boolean; parts?: FormParts<FormField> }) {
   const firstEditable = fields.find((field) => field.locked === null && field.display === undefined)?.id
   return (
     <div className="aiws-record-form" data-testid={testId}>
-      {fields.map((field) => <LiveField key={field.id} field={field} write={write} autoFocus={autoFocusFirst && field.id === firstEditable} />)}
+      <FormRows fields={fields} parts={parts} row={(field) => <LiveField field={field} write={write} autoFocus={autoFocusFirst && field.id === firstEditable} />} />
     </div>
   )
 }
@@ -355,13 +371,14 @@ export function RecordForm({ fields, write, testId, autoFocusFirst }: { fields: 
 // ---- a new record: the values are collected and written together
 
 /** `fallback`: the field's default (§7.3), shown filled in; the service gives it to a field the insert leaves out, so a
- * field emptied here gets it too. */
-export interface DraftFieldDef { id: string; name: string; def: ValueDef; testId: string; fallback?: Json; base?: RelBase | null; sourceId?: string }
+ * field emptied here gets it too. `start`: the value the entry gives a new record (a display's `create_defaults`, what
+ * the caller prefills): shown filled in and written unless it is changed; emptied, the field is left out. */
+export interface DraftFieldDef { id: string; name: string; def: ValueDef; testId: string; fallback?: Json; start?: Json; base?: RelBase | null; sourceId?: string }
 
 export function useDraftRecord(fields: readonly DraftFieldDef[]) {
   const [drafts, setDrafts] = useState<Record<string, Raw>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const rawFor = (field: DraftFieldDef): Raw => drafts[field.id] ?? rawOf(field.def, field.fallback)
+  const rawFor = (field: DraftFieldDef): Raw => drafts[field.id] ?? rawOf(field.def, field.start ?? field.fallback)
   const set = (id: string, raw: Raw) => {
     setDrafts((previous) => ({ ...previous, [id]: raw }))
     setErrors((previous) => {
@@ -375,7 +392,8 @@ export function useDraftRecord(fields: readonly DraftFieldDef[]) {
   const invalid: Record<string, string> = {}
   for (const field of fields) {
     const raw = drafts[field.id]
-    if (raw === undefined || isEmptyRaw(raw) || (field.fallback !== undefined && sameRaw(raw, rawOf(field.def, field.fallback)))) continue
+    if (raw === undefined) { if (field.start !== undefined) values[field.id] = field.start; continue }
+    if (isEmptyRaw(raw) || (field.start === undefined && field.fallback !== undefined && sameRaw(raw, rawOf(field.def, field.fallback)))) continue
     const parsed = inputOf(field.def, raw)
     if (!parsed.ok) invalid[field.id] = parsed.error
     else if (parsed.value !== UNSET) values[field.id] = parsed.value
@@ -385,28 +403,28 @@ export function useDraftRecord(fields: readonly DraftFieldDef[]) {
 }
 
 /** The fields of a new record: nothing is written until the host adds it. */
-export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = true }: { fields: readonly DraftFieldDef[]; draft: ReturnType<typeof useDraftRecord>; ariaLabel: (name: string) => string; autoFocusFirst?: boolean }) {
+export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = true, parts }: { fields: readonly DraftFieldDef[]; draft: ReturnType<typeof useDraftRecord>; ariaLabel: (name: string) => string; autoFocusFirst?: boolean; parts?: FormParts<DraftFieldDef> }) {
   const { t } = useAiwsText()
   return (
     <div className="aiws-record-form" data-testid="aiws-table-new-form">
-      {fields.map((field, index) => {
+      <FormRows fields={fields} parts={parts} row={(field, index) => {
         const id = `aiws-new-${field.id}`
         const error = draft.errors[field.id]
         const raw = draft.rawFor(field)
         return (
-          <div key={field.id} className="aiws-record-row" data-testid={field.testId} data-invalid={error ? 'true' : undefined} data-type={field.def.type}>
+          <div className="aiws-record-row" data-testid={field.testId} data-invalid={error ? 'true' : undefined} data-type={field.def.type}>
             <FieldLabel field={field} htmlFor={id} />
             <div className="aiws-record-control">
               <ValueControl id={id} def={field.def} raw={raw} ariaLabel={ariaLabel(field.name)} base={field.base} sourceId={field.sourceId} autoFocus={autoFocusFirst && index === 0} deferChoices
                 onChange={(next) => draft.set(field.id, next)} onCommit={(next) => draft.set(field.id, next)} />
             </div>
-            {field.fallback !== undefined && isEmptyRaw(raw) && (
+            {field.fallback !== undefined && field.start === undefined && isEmptyRaw(raw) && (
               <div className="aiws-muted aiws-record-error" data-testid="aiws-table-field-default">{t('aiworkspace.fielddefault.emptyTakes', { value: formatValue(field.def, field.fallback, field.base) })}</div>
             )}
             {error && <div className="aiws-error aiws-record-error" role="alert" data-testid="aiws-table-field-error">{error}</div>}
           </div>
         )
-      })}
+      }} />
     </div>
   )
 }

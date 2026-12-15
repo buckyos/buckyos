@@ -117,9 +117,10 @@ const TITLE = { field_id: "title", name: "Title", type: "text", required: true }
 const TZ = "Asia/Tokyo";
 const BASE = { ref: { ...ref("trip"), selector: { kind: "table_cell", record_id: "summary", field_id: "start_date" } }, tz: TZ };
 const PERIODS = ["morning", "noon", "afternoon", "evening", "night"];
+const PERIOD_COLORS = ["amber", "green", "blue", "purple", "gray"];
 const PLAN = [
   TITLE, { field_id: "date", name: "Day", type: "date", nullable: true },
-  { ...select("period", PERIODS), options: opt(PERIODS).map((o, i) => ({ ...o, label: ["上午", "中午", "下午", "傍晚", "夜间"][i] + " · " + o.label })) }, ...cols("time"), amount("duration_min"),
+  { ...select("period", PERIODS), options: opt(PERIODS).map((o, i) => ({ ...o, label: ["上午", "中午", "下午", "傍晚", "夜间"][i] + " · " + o.label, color: PERIOD_COLORS[i] })) }, ...cols("time"), amount("duration_min"),
   relation("place", "Place", "places"), ...cols("location_text", "group", "route"),
   { ...select("audience", ["all", "members", "pending"]), default: "all" }, people("members"), ...cols("member_names"),
   relation("choice", "Alternatives", "choices"), amount("order"),
@@ -128,7 +129,58 @@ const PLAN = [
   select("charge", ["unknown", "free", "paid"]), ...cols("method", "note", "start_tz", "end_tz", "transfer"),
   relation("origin", "Origin", "places"), relation("destination", "Destination", "places"),
   { field_id: "materials", name: "Materials", type: "object_ref", nullable: true },
+  { field_id: "place_address", name: "Place address", type: "text", nullable: true },
+  { field_id: "place_cover", name: "Place cover", type: "object_ref", ref_purpose: "image", nullable: true },
 ];
+// the pictures of a place: one row per picture, and the cover of a place is the first `cover` row by priority
+const PLACE_MEDIA = [
+  TITLE, { field_id: "place", name: "Place", type: "object_ref", ref_purpose: "record", ref_table: "places", required: true },
+  { ...select("role", ["cover", "gallery"]), default: "cover" }, amount("priority"),
+  { field_id: "image", name: "Image", type: "object_ref", ref_purpose: "image", nullable: true },
+];
+const COVER_FIELD = { field_id: "cover", name: "Cover", type: "object_ref", ref_purpose: "image", nullable: true };
+/** The cover of the place `of` (an expression of the reading table): no layer of views reads another, so each table
+ * that shows a cover says this itself. */
+const coverOf = (of: string) =>
+  `(SELECT m."image#raw" FROM media AS m WHERE m.place = ${of} AND m."role#raw" = 'cover' AND m."image#raw" IS NOT NULL ORDER BY m.priority DESC NULLS LAST, m._id ASC LIMIT 1)`;
+const VIEWS: Record<string, Op> = {
+  plan: { tables: { places: ref("places"), media: ref("place_media") },
+    columns: { place_address: "(SELECT l.address FROM places AS l WHERE l._id = self.place)", place_cover: coverOf("self.place") } },
+  places: { tables: { media: ref("place_media") }, columns: { cover: coverOf("self._id") } },
+};
+const look = { accent: { field_id: "period" }, heading: { field_id: "period", cases: { evening: "serif", night: "serif" }, default: "sans" }, radius: 14 };
+const stopCard = { mode: "grouped", title: "title", time: "time", period: "period", summary: "note", place: "place", location: "location_text",
+  group: "group", common: "共同", action: "open", thumbnail: "place_cover", appearance: look };
+const eq = (field_id: string, value: unknown) => ({ op: "cmp", field_id, operator: "eq", value });
+/** What each table says about itself (Table 内核与扩展 TODO E1–E4): its forms, the ways it is shown, its card. */
+const CONFIGS: Record<string, Op> = {
+  plan: {
+    form: "stop",
+    forms: [{ id: "stop", title: "行程 · Stop", fields: ["title", "date", "period", "time", "place", "location_text", "kind", "needs_booking", "group", "note"] }],
+    displays: [
+      { id: "by-day", title: "按天 · By day", sorts: [{ field_id: "date", direction: "asc" }, { field_id: "order", direction: "asc" }], fixed: ["sorts"],
+        config: { layout: "cards", card: { ...stopCard, date: "date", style: "media" } } },
+      { id: "meals", title: "餐饮 · Meals", filter: eq("kind", "meal"), sorts: [{ field_id: "date", direction: "asc" }],
+        config: { layout: "cards", card: { ...stopCard, date: "date", mode: "summary", style: "compact" } }, create_defaults: { kind: "meal" } },
+      { id: "needs-booking", title: "需预订 · Needs booking", filter: eq("needs_booking", true), sorts: [{ field_id: "date", direction: "asc" }],
+        config: { layout: "grid" }, create_defaults: { needs_booking: true } },
+    ],
+  },
+  places: {
+    form: "place-edit",
+    forms: [{ id: "place-edit", title: "地点 · Place", schema_id: "buckyos.place@1",
+      fields: ["title", "category", "address", { editor: "map-point", title: "位置 · Location", fields: { lat: "lat", lon: "lon" } }, "note", "url", "tags"] }],
+    displays: [{ id: "restaurants", title: "餐厅 · Restaurants", schema_id: "buckyos.place@1", filter: eq("category", "food"), sorts: [{ field_id: "title", direction: "asc" }],
+      config: { layout: "cards", card: { mode: "summary", style: "media", title: "title", summary: "address", status: "category", thumbnail: "cover" } },
+      form: "place-edit", create_defaults: { category: "food" } }],
+    card: { mode: "summary", style: "cover", title: "title", summary: "address", status: "category", thumbnail: "cover", action: "open" },
+  },
+  bookings: {
+    form: "order",
+    forms: [{ id: "order", title: "订单 · Order", fields: ["title", "kind", "date", "service_time", "status", "assignee", "members", "currency", "quote", "paid"] }],
+    card: { mode: "summary", style: "compact", title: "title", date: "date", time: "service_time", status: "status", action: "open" },
+  },
+};
 const BOOKINGS = [
   TITLE, select("kind", ["lodging", "transport", "ticket", "restaurant", "other"]),
   { field_id: "date", name: "Service date", type: "date", nullable: true },
@@ -201,6 +253,7 @@ const table = (id: string, page: string, order: string, name: string, fields: Fi
   ...(schema ? { schema_id: schema } : {}), payload: { title_field_id: fields[0].field_id, fields,
     ...(["plan", "todos", "itinerary-events"].includes(id) ? { base_date: BASE } : {}),
     ...(id === "todos" ? { tree: { parent_field: "parent", order_field: "order" } } : {}),
+    ...(CONFIGS[id] ? { config: CONFIGS[id] } : {}),
   },
 });
 const box = (x: number, y: number, w: number, h: number, fill = "alternate") => ({
@@ -260,10 +313,12 @@ function operations(theme: Op, assets: Op[]): Op[] {
     { op: "table.insert_records", source_id: "trip", records: [{ record_id: "summary", values: {
       title: "Trip to {{data:/destination/name}}", destination: "{{data:/destination/name}}", start_date: "{{data:/dates/start_date}}", end_date: "{{data:/dates/end_date}}", timezone: TZ } }] },
     table("roster", PREP, "c", "Travellers", [TITLE, ...cols("user_id", "did")]),
-    table("places", PREP, "d", "Places", [...PLACE, ...cols("tags")], "buckyos.place@1"),
+    table("places", PREP, "d", "Places", [...PLACE, ...cols("tags"), COVER_FIELD], "buckyos.place@1"),
     table("choices", PREP, "e", "Alternatives", [TITLE]),
     table("plan", PREP, "f", "Plan", PLAN),
     { op: "table.add_field", source_id: "choices", field: relation("selected", "Selected plan", "plan") },
+    table("place_media", PREP, "fm", "Place media", PLACE_MEDIA),
+    ...Object.entries(VIEWS).map(([entity_id, value]) => ({ op: "entity.set_keys", entity_id, keys: [{ key: "view", value, expect: { rev: 0 } }] })),
     table("itinerary-events", PREP, "g", "Independent events", CALENDAR, "buckyos.calendar@1"),
     table("todos", PREP, "h", "Travel tasks", [...TODO, relation("parent", "Parent", "todos"), people("assignee")], "buckyos.todo@1"),
     { op: "table.insert_records", source_id: "todos", records: tasks },
@@ -280,6 +335,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
     cell("plan-1", PREP, "d", "plan", "Plan · 行程", box(0, 340, 1180, 540), { config: { stop_order: true, stop_fields: stopFields }, bindings: { footprints: ref("footprints") } }),
     cell("places-1", PREP, "e", "places", "地点 · Places", box(1200, 0, 640, 440)),
     cell("choices-1", PREP, "f", "choices", "候选 · Alternatives", box(1200, 460, 640, 220)),
+    cell("place-media-1", PREP, "fm", "place_media", "地点素材 · Place media", box(1860, 0, 480, 440)),
     control("todos-1", PREP, "g", "todo", "行前与收尾", box(0, 900, 560, 560), { items: ref("todos") }),
     control("itinerary-1", PREP, "h", "calendar", "日历", box(580, 900, 900, 560), {
       events: [ref("itinerary-events")], todo: [ref("todos")], plans: [ref("plan")], choices: [ref("choices")], footprints: ref("footprints"),
@@ -292,10 +348,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
     cell("prep-photos", PREP, "n", "photos-d", "共享素材", box(1640, 1480, 380, 300), { config: album, bindings: media }, "directory"),
     cell("overview-table", OVERVIEW, "c", "plan", "Plan", box(842, 0, 482, 650), {
       bindings: { footprints: ref("footprints"), photos: ref("photos-d"), places: ref("places") },
-      filter, config: { ...tableConfig, layout: "cards", item_fields, card: {
-        mode: "grouped", title: "title", date: "date", time: "time", period: "period", summary: "note", place: "place", location: "location_text",
-        group: "group", common: "共同", action: "open",
-      } },
+      filter, config: { ...tableConfig, layout: "cards", item_fields, card: { ...stopCard, date: "date", style: "media" } },
       fields: Object.entries({ title: 130, date: 108, time: 72, period: 116, place: 128, group: 84, route: 76, location_text: 142, note: 160 }).map(([field_id, width]) => ({ field_id, width })),
     }),
     control("places-map", OVERVIEW, "b", "map", "行程地图", box(0, 0, 828, 650, "primary"), {
@@ -304,9 +357,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
       phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 290, h: 52 } } }),
     ...panel("coverage", ORDERS, "a", "预订缺口与费用", box(0, 0, 510, 760)),
-    cell("bookings-1", ORDERS, "b", "bookings", "订单 · 仅填办理进度", box(530, 0, 850, 370, "primary"), {
-      config: { card: { mode: "summary", title: "title", date: "date", time: "service_time", status: "status", action: "open" } },
-    }),
+    cell("bookings-1", ORDERS, "b", "bookings", "订单 · 仅填办理进度", box(530, 0, 850, 370, "primary")),
     cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
     cell("expenses-1", ORDERS, "d", "expenses", "预算与实际", box(530, 780, 850, 460)),
     control("bookings-todos", ORDERS, "e", "todo", "待办 · Tasks", box(0, 780, 510, 460), { items: ref("todos") }),
