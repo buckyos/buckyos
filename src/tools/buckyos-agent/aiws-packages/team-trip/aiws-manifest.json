@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:0d9425851a7b6fb35aa9a65721b88e96f39ca700b3cc1be81be363675aca8092",
+      "digest": "sha256:1e02e4a679efbe82fb8e8dafb67fb353ab2217421d9d4bf8adca96c5bdc87967",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -95,7 +95,7 @@
         }
       },
       "description": "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
-      "digest": "sha256:a77f244ff1c1ccf9d1f0c9d7765b45b8a10bcf6824e3412f260b5c2a74564dcd",
+      "digest": "sha256:48801f6c395ad322f6b90d929af0431d8a27dc5fbb138fe105fe7e169594bcc1",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -108,6 +108,9 @@
             },
             "organizer": {
               "trip_panel": "prepare"
+            },
+            "planning": {
+              "trip_panel": "planning"
             },
             "prep-orders": {
               "trip_panel": "orders"
@@ -135,7 +138,6 @@
             "overview-table": [
               "card",
               "stop_fields",
-              "stop_order",
               "item_fields"
             ],
             "photos": [
@@ -146,89 +148,11 @@
               "item_fields"
             ],
             "plan-1": [
-              "stop_order",
               "stop_fields"
             ],
             "prep-photos": [
               "item_fields"
             ]
-          },
-          "fallback_filters": {
-            "overview-table": {
-              "filter": {
-                "args": [
-                  {
-                    "field_id": "date",
-                    "op": "cmp",
-                    "operator": "eq",
-                    "value": {
-                      "$param": "day"
-                    }
-                  },
-                  {
-                    "args": [
-                      {
-                        "field_id": "title",
-                        "op": "cmp",
-                        "operator": "eq",
-                        "value": ""
-                      },
-                      {
-                        "field_id": "title",
-                        "op": "cmp",
-                        "operator": "eq",
-                        "value": "-"
-                      }
-                    ],
-                    "op": "and",
-                    "when": {
-                      "$param": "group"
-                    }
-                  },
-                  {
-                    "args": [
-                      {
-                        "field_id": "audience",
-                        "op": "cmp",
-                        "operator": "eq",
-                        "value": "all"
-                      },
-                      {
-                        "field_id": "members",
-                        "op": "cmp",
-                        "operator": "eq",
-                        "value": {
-                          "$param": "member"
-                        }
-                      }
-                    ],
-                    "op": "or",
-                    "when": {
-                      "$param": "member"
-                    }
-                  },
-                  {
-                    "field_id": "route",
-                    "op": "cmp",
-                    "operator": "eq",
-                    "value": {
-                      "$param": "route"
-                    }
-                  },
-                  {
-                    "field_id": "place",
-                    "op": "cmp",
-                    "operator": "in",
-                    "value": {
-                      "$param": "tag",
-                      "lookup_tokens": "tags"
-                    }
-                  }
-                ],
-                "op": "and"
-              },
-              "when_missing": "group"
-            }
           },
           "pages": [
             {
@@ -261,7 +185,6 @@
                 "-plan": {
                   "config": [
                     "stop_fields",
-                    "stop_order",
                     "item_fields"
                   ],
                   "from": "overview-table"
@@ -302,7 +225,6 @@
           "replace": {
             "overview-table": [
               "stop_fields",
-              "stop_order",
               "item_fields"
             ],
             "page-itinerary": [

@@ -5,7 +5,7 @@
  * of places into days and the navigation links (one small function per provider). The Desktop draws and drives it. */
 
 import type { ControlDescriptor } from './catalog.ts'
-import { recordAt, selectedStops, stopOrder, textOf, type StopFields, type StopRow } from './stops.ts'
+import { recordAt, selectedStops, shareScope, stopEndpoints, stopOrder, textOf, visibleStops, type StopFields, type StopRow } from './stops.ts'
 import type { Template } from './projection.ts'
 
 export const MAP_KIND = 'map'
@@ -154,6 +154,7 @@ export interface PlaceItem {
   address: string | null
   lat: number | null
   lon: number | null
+  exit?: { lat: number | null; lon: number | null }
   category: string | null
   day: number | null
   date: string | null
@@ -166,11 +167,14 @@ const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null)
 const coord = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max ? v : null)
 
 /** A place record's values as the map reads them (out-of-range values count as absent). */
-export function placeItem(recordId: string, values: Record<string, unknown>): PlaceItem {
+export function placeItem(recordId: string, values: Record<string, unknown>, fields?: StopFields): PlaceItem {
   const day = typeof values.day === 'number' && Number.isInteger(values.day) && values.day >= 1 ? values.day : null
   const url = str(values.url)
+  const lat = fields?.exit_lat ? values[fields.exit_lat] : null
+  const lon = fields?.exit_lon ? values[fields.exit_lon] : null
   return {
     id: recordId, title: str(values.title) ?? '', address: str(values.address), lat: coord(values.lat, 90), lon: coord(values.lon, 180),
+    ...(lat == null && lon == null ? {} : { exit: { lat: coord(lat, 90), lon: coord(lon, 180) } }),
     category: str(values.category), day, date: str(values.date), order: str(values.order), note: str(values.note),
     url: url && /^https?:\/\//.test(url) ? url : null,
   }
@@ -200,7 +204,7 @@ export function byOrder(a: PlaceItem, b: PlaceItem): number {
   return a.title.localeCompare(b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 }
 
-export interface DayGroup<T extends PlaceItem = PlaceItem> { key: string; day: number | null; date: string | null; places: T[]; navigation?: NavStop[] }
+export interface DayGroup<T extends PlaceItem = PlaceItem> { key: string; day: number | null; date: string | null; places: T[]; navigation?: NavStop[]; disconnected?: boolean }
 
 /** The places by day — day 1, 2, … then dated ones by date, then those not planned — each day in its order. */
 export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T>[] {
@@ -218,12 +222,14 @@ export function dayGroups<T extends PlaceItem>(places: readonly T[]): DayGroup<T
     .sort((a, b) => rank(a) - rank(b) || (a.day ?? 0) - (b.day ?? 0) || (a.date ?? '').localeCompare(b.date ?? ''))
 }
 
-export function unreferencedPlaces<P extends { key: string }>(places: readonly P[], allVisits: readonly StopRow[], field: string): P[] {
+export function unreferencedPlaces<P extends { key: string }>(places: readonly P[], allVisits: readonly StopRow[], field: string, fields?: StopFields): P[] {
   const used = new Set<string>()
   for (const row of allVisits) {
-    const value = row.values[field]
-    const table = textOf((value as { entity_id?: string } | null)?.entity_id)
-    if (table) used.add(table + '/' + recordAt(value, table))
+    const ends = fields?.view_order ? stopEndpoints(row, fields) : null
+    for (const value of ends ? [ends.start, ends.end] : [row.values[field]]) {
+      const table = textOf((value as { entity_id?: string } | null)?.entity_id)
+      if (table) used.add(table + '/' + recordAt(value, table))
+    }
   }
   return places.filter(p => !used.has(p.key))
 }
@@ -232,6 +238,7 @@ export function projectStops<P extends PlaceItem & { sourceId: string; key: stri
   places: readonly P[], rows: readonly R[], groups: readonly StopRow[], source: string, choices: string, fields: StopFields,
   day: (s: string) => number | null, date: (s: string) => string | null,
 ) {
+  if (fields.view_order) return projectViewStops(places, rows, groups, source, choices, fields, day, date)
   const byKey = new Map(places.map(p => [p.key, p]))
   const confirmed = new Set(selectedStops(rows, groups, source, choices, fields.choice, fields.selected))
   const pins = new Map<string, P>()
@@ -272,7 +279,7 @@ export function projectStops<P extends PlaceItem & { sourceId: string; key: stri
       })
     }
   }
-  return { places: [...pins.values()], visits, confirmed, targets, missing, routes }
+  return { places: [...pins.values()], visits, confirmed, targets, missing, routes, segments: [] as MapRoute[], arrows: [] as SequenceArrow[] }
 }
 
 // ---- navigation: a place, or a day in order, handed to a maps app (one small function per provider)
@@ -328,17 +335,21 @@ export type WalkState = Walk | 'pending' | 'failed' | 'missing' | 'idle'
 export interface RouteSegment {
   from: RouteStop | null
   to: RouteStop | null
-  mode: TravelMode
+  mode?: TravelMode
   line: string
   path: LatLon[]
   walk?: WalkState
 }
 export interface MapRoute {
+  record?: string
+  input?: string
+  asset?: string
   index: number
   group: string
   from: RoutePlace | null
   to: RoutePlace | null
-  mode: TravelMode
+  mode?: TravelMode
+  method?: string
   segments: RouteSegment[]
 }
 
@@ -346,6 +357,101 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const validMode = (v: unknown): v is TravelMode => TRAVEL_MODES.includes(v as TravelMode)
 const validPoint = (v: unknown): v is LatLon & { title?: unknown } => object(v) && coord(v.lat, 90) !== null && coord(v.lon, 180) !== null
 const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+
+export interface SequenceArrow { group: string; start: LatLon; end: LatLon }
+
+function projectViewStops<P extends PlaceItem & { sourceId: string; key: string }, R extends StopRow>(
+  places: readonly P[], rows: readonly R[], groups: readonly StopRow[], source: string, choices: string, fields: StopFields,
+  day: (s: string) => number | null, date: (s: string) => string | null,
+) {
+  const byKey = new Map(places.map(p => [p.key, p]))
+  const pins = new Map<string, P>()
+  const visits = new Map<string, R[]>()
+  const targets = new Map<string, P>()
+  const missing: R[] = []
+  const confirmed = new Set(selectedStops(visibleStops(rows), groups, source, choices, fields.choice, fields.selected))
+  const byDay = new Map<string, DayGroup<P> & { route: string; navigation: NavStop[] }>()
+  const explicit = new Set<string>()
+  const segments: MapRoute[] = []
+  const arrows: SequenceArrow[] = []
+  let previous: { key: string; row: R; end: P | null } | undefined
+  for (const row of confirmed) {
+    const when = textOf(row.values[fields.date])
+    const dateInfo = { day: day(when), date: date(when) }
+    const key = dayKey(dateInfo)
+    const resolve = (value: unknown): P | null => {
+      const id = textOf((value as { entity_id?: string } | null)?.entity_id)
+      const place = byKey.get(id + '/' + recordAt(value, id))
+      return place ? { ...place, ...dateInfo } : null
+    }
+    const endpoints = stopEndpoints(row, fields)
+    const first = resolve(endpoints.start), last = resolve(endpoints.end)
+    const target = first ?? last
+    if (target) targets.set(row.record_id, target)
+    if (!first || !last) missing.push(row)
+    const stops = [first, last].filter((p, i): p is P => !!p && (!i || p.key !== first?.key))
+    for (const p of stops) {
+      if (!pins.has(p.key)) pins.set(p.key, p)
+      const list = visits.get(p.key) ?? []
+      list.push(row)
+      visits.set(p.key, list)
+    }
+    const start = endpoints.segment ? exitPoint(first) : first
+    const end = endpoints.segment ? last : exitPoint(last)
+    const group = byDay.get(key) ?? { ...dateInfo, key, places: [], route: '', navigation: [] }
+    group.places.push(...stops)
+    const address = textOf(row.values[fields.location_text])
+    const connected = previous?.key === key && shareScope(previous.row, row, fields)
+    if (!key || (!connected && group.navigation.length) || (!address && (!start || !end))) group.disconnected = true
+    if (start) group.navigation.push(start)
+    else if (address) group.navigation.push({ address, title: address })
+    if (end && (end.key !== start?.key || start.lat !== end.lat || start.lon !== end.lon)) group.navigation.push(end)
+    byDay.set(key, group)
+    if (endpoints.segment) {
+      explicit.add(key)
+      segments.push(routeOfStop(row, fields, start, end, key, segments.length))
+    } else if (key && connected && start && located(start) && previous?.end && located(previous.end)) {
+      arrows.push({ group: key, start: previous.end, end: start })
+    }
+    previous = { key, row, end }
+  }
+  return { places: [...pins.values()], visits, confirmed, targets, missing, routes: [...byDay.values()], segments,
+    arrows: arrows.filter(arrow => !explicit.has(arrow.group)) }
+}
+
+export function exitPoint<P extends PlaceItem>(place: P | null): P | null {
+  return place?.exit ? { ...place, ...place.exit } : place
+}
+
+function routeOfStop(row: StopRow, fields: StopFields, from: RoutePlace | null, to: RoutePlace | null, group: string, index: number): MapRoute {
+  const method = textOf(row.values[fields.method])
+  const mapped = fields.method_modes?.[method] ?? method
+  const mode = validMode(mapped) ? mapped : undefined
+  const value = row.values[fields.path]
+  const path = object(value) ? value.points : value ?? []
+  const valid = Array.isArray(path) && path.every(validPoint)
+  const segment: RouteSegment = { from, to, mode, line: textOf(row.values[fields.title]), path: mode === 'walking' && valid ? path : [] }
+  const record = row.record_id
+  const route: MapRoute = { index, group, record, from, to, mode, method, segments: [segment] }
+  if (mode !== 'walking' || !from || !to) return route
+  if (!valid) {
+    segment.walk = 'failed'
+    return route
+  }
+  const points = segmentPoints(segment)
+  if (!points.length) return route
+  route.input = JSON.stringify([record, mode, from.sourceId, from.id, to.sourceId, to.id, points.map(({ lat, lon }) => [lat, lon])])
+  const stored = row.values[fields.walk]
+  if (object(stored) && stored.input === route.input) {
+    const walk = readWalk(stored)
+    if (walk && matchesStops(walk, points)) segment.walk = walk
+    else if (!stored.points) {
+      const asset = row.values[fields.walk_asset]
+      if (object(asset) && !asset.workspace_id && textOf(asset.entity_id)) route.asset = textOf(asset.entity_id)
+    }
+  }
+  return route
+}
 
 export function readWalk(value: unknown): Walk | undefined {
   if (!object(value) || !positive(value.metres) || !positive(value.seconds)) return
@@ -536,6 +642,32 @@ Bind stops with \`selector: { "kind": "table_view", "cell_id": "agenda" }\` to f
 including its typed canvas parameters. The place tags field accepts text or
 multi-select options with labels, icons and colors. Set \`config.show_unreferenced\` to include places that have
 no visit in the entire table when no personal schedule filter is active. These pins do not join any route.
+
+## Visits in view order
+
+Set \`stop_fields.view_order: true\` for an ordered view of activities. Map \`origin\`, \`destination\`, \`kind\` and
+\`method\` to visit fields. Set \`segment_kind\` to the option ID that identifies explicit travel segments. Enter
+a travel mode per segment. Optional \`method_modes\` maps local mode names to travel modes, e.g.
+\`{ "foot": "walking" }\`. The view order takes precedence over time fields. The map omits context ancestors,
+unselected alternatives and duplicate record IDs, and numbers pins in first-visit order. Place category option
+colours apply to pins. With \`bindings.palette\`, \`route_param\` names the personal parameter holding its record ID and
+\`route_color\` names its hex colour column. Set \`default_color\` for the default route.
+
+Map \`exit_lat\` / \`exit_lon\` to optional place columns. The pin and entrance are the place coordinates. The exit
+defaults to that entrance. Ordinary visits start at the origin or place entrance, and leave at the destination
+or same place exit. Segments start at the origin exit and finish at the destination entrance. Each needs both
+references. On days without segments, dotted arrows only indicate sequence. Configure \`audience\`, \`all_value\`,
+\`group_ids\` and \`members\` to break that sequence across parallel groups. Set \`order_label\` for a custom legend.
+
+Map \`path\` to a JSON waypoint array and \`walk\` to a JSON result column. Map \`walk_asset\` to an object reference
+targeting buckyos.asset-ref for geometry over 16 KiB. Set \`prepare_walks\` to a button label on an editing map.
+Only pressing the button sends walking coordinates to the configured routing service. The result stores points,
+metres, seconds and an input key covering the record, mode, references and coordinates. For larger results,
+the cell holds the summary and the asset holds the full JSON up to the offline asset limit of 8 MiB.
+Browsing reads matching results without contacting the routing service or writing to the table.
+Unprepared walks have no route geometry or estimate. For the same estimates in a table's mapped cards,
+set the same \`stop_fields\` on its cell and bind \`places\` and any \`choices\` there as single references.
+The estimate does not change the duration entered by the person.
 
 ## Routes
 

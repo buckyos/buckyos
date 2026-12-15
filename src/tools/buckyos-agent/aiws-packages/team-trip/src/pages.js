@@ -47,13 +47,13 @@ async function pageSpec(day) {
     config.toolbar = structuredClone(cfg.toolbar)
     config.toolbar.zones.quick.selection.value = value
     config.theme = { creators: true }
-    cell('plan', 'table', 'stops', { title, bindings: { footprints: source('footprints'), choices: source('choices'), photos: source('photos'), places: source('places') },
-      config: { layout: 'cards', stop_order: true, fixed_day: day, stop_fields: cfg.stop_fields, item_fields: cfg.item_fields,
-        card: { mode: 'grouped', style: 'cover', title: 'title', time: 'time', period: 'period', place: 'place', location: 'location_text', summary: 'note', action: 'open', group: 'group', common: '共同',
+    cell('plan', 'table', 'stops', { title, sorts: [{ field_id: 'date', direction: 'asc' }], bindings: { stamps: source('stamps'), footprints: source('footprints'), choices: source('choices'), photos: source('photos'), places: source('places') },
+      config: { layout: 'cards', tree_date_field: 'date', fixed_day: day, stop_fields: cfg.stop_fields, item_fields: cfg.visit_fields,
+        card: { mode: 'timeline', style: 'cover', title: 'title', time: 'time', period: 'period', place: 'effective_place', location: 'location_text', summary: 'note', action: 'open', status: 'kind',
           thumbnail: 'place_cover',
           appearance: { accent: { field_id: 'period' }, heading: { field_id: 'period', cases: { evening: 'serif', night: 'serif' }, default: 'sans' }, radius: 14 } } },
-      fields: ['title', 'time', 'period', 'route', 'place', 'location_text', 'members', 'choice', 'note', 'group'].map(field_id => ({ field_id })),
-      filter: { op: 'cmp', field_id: 'date', operator: 'eq', value } })
+      fields: ['title', 'date', 'time', 'period', 'duration_min', 'kind', 'place', 'effective_place', 'origin', 'destination', 'place_cover', 'location_text', 'members', 'choice', 'note', 'group_ids'].map(field_id => ({ field_id })),
+      filter: { op: 'and', args: [cfg.active, { op: 'cmp', field_id: 'date', operator: 'eq', value }] } })
     const records = new Set((await aiws.input('stops').records()).filter(r => r.values.date === value).map(r => r.record_id))
     for (const note of await linkedNotes()) {
       if (records.has(note.id)) cell('note-' + blocks.length, 'note', null, { source_ref: { entity_id: note.entity_id } })

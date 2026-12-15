@@ -1,6 +1,8 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { ArrowUpRight, MapPin } from 'lucide-react'
 import { acceptsCardRole, cardFields, cardLook, cardRoles, CARD_STYLES, type CardAppearance, type CardConfig, type CardFamily, type CardFields, type CardRole } from '@controls/cards'
+import { walkingTotal, type MapRoute } from '@controls/map'
+import { walkingSummary } from '../controls/map/walkingText'
 import { PlaceLink, RecordRefDisplay } from './recordRefs'
 import type { AssetContent, FieldDef, Json, QueryRow } from '../../api/types'
 import { useEntity, useLoad, useStore, useVersion } from '../../state/hooks'
@@ -40,22 +42,26 @@ function Picture({ value }: { value: Json }) {
     member={{ kind: 'file', object_id: asset.object_id, media_type: entity?.media_type ?? undefined, size: asset.size }} />
 }
 
-export function CardContent({ row, fields, photo, base, singleDay }: {
+export function CardContent({ row, fields, photo, base, singleDay, actionButton, fold, route, minutes }: {
+  fold?: ReactNode; route?: MapRoute; minutes?: Json
+  actionButton?: ReactNode
   row: QueryRow; fields: Fields; photo?: PreviewFile; base?: RelBase | null; singleDay?: boolean
 }) {
-  const { t, locale } = useAiwsText()
+  const language = useAiwsText()
+  const { t, locale } = language
   const get = (field?: FieldDef) => field && row.values[field.field_id]
   const text = (field?: FieldDef) => field && !empty(get(field)) ? shownValue(field, get(field), base, true).trim() : ''
   const period = text(fields.period)
   const bilingual = fields.period?.type === 'select' && /^(\p{Script=Han}+) · (\p{Script=Latin}+)$/u.exec(period)
   const time = text(fields.time) || (bilingual && bilingual[2].toLowerCase() === get(fields.period) ? bilingual[locale.startsWith('zh') ? 1 : 2] : period)
   const date = !singleDay && fields.mode === 'summary' && text(fields.date)
-  const timing = [date, time || ((fields.time || fields.period) && t('aiworkspace.table.card.unspecified'))].filter(Boolean).join(' · ')
+  const duration = typeof minutes === 'number' && minutes > 0 && t('aiworkspace.map.minutes', { n: minutes })
+  const timing = [date, time || (!duration && (fields.time || fields.period) && t('aiworkspace.table.card.unspecified')), duration].filter(Boolean).join(' · ')
   const place = empty(get(fields.place)) ? fields.location : fields.place
   const address = place?.type === 'text' && text(place)
   const showStatus = !empty(get(fields.status))
   const picture = get(fields.thumbnail)
-  const action = fields.action && <span className="aiws-card-action" title={t('aiworkspace.blocks.note.details')}>
+  const action = actionButton || fields.action && <span className="aiws-card-action" title={t('aiworkspace.blocks.note.details')}>
     <span>{t('aiworkspace.blocks.note.details')}</span><ArrowUpRight size={15} aria-hidden="true" />
   </span>
   // `compact` is text only; `media` and `cover` place the same picture, and a card without a style is as it ever was
@@ -65,10 +71,19 @@ export function CardContent({ row, fields, photo, base, singleDay }: {
     <div className="aiws-card-main">
       {timing && <div className="aiws-card-start"><time>{timing}</time>{action}</div>}
       <div className="aiws-card-start">
-        <strong><CardValue row={row} field={fields.title} base={base} fallback={t('aiworkspace.table.record.untitled')} /></strong>
+        {fold}<strong><CardValue row={row} field={fields.title} base={base} fallback={t('aiworkspace.table.record.untitled')} /></strong>
         {!timing && action}
       </div>
-      {!empty(get(place)) && <span className="aiws-card-place">
+      {route ? <>
+        <span className="aiws-card-place">
+          <MapPin size={13} aria-hidden="true" />
+          <span>{route.from?.title || t('aiworkspace.map.missingPlace')} → {route.to?.title || t('aiworkspace.map.missingPlace')}</span>
+          {route.to && <PlaceLink place={route.to} mode={route.mode} />}
+        </span>
+        <span className="aiws-card-route" data-testid="aiws-card-route">{route.mode ? t(`aiworkspace.map.mode.${route.mode}`) : route.method || t('aiworkspace.map.missingMode')}
+          {route.mode === 'walking' && ' · ' + (route.input && !route.segments[0].walk ? t('aiworkspace.map.walkIdle') : walkingSummary(language, walkingTotal(route.segments)))}
+        </span>
+      </> : !empty(get(place)) && <span className="aiws-card-place">
         <MapPin size={13} aria-hidden="true" />
         {address ? <PlaceLink place={{ address }} text={address === text(fields.title) ? t('aiworkspace.map.navigateHere') : address} />
           : place?.ref_purpose === 'record' ? <RecordRefDisplay field={place} value={get(place)} shownTitle={text(fields.title)} />

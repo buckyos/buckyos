@@ -60,6 +60,14 @@ function useLooks() {
   return { looks, fonts: value.fonts }
 }
 
+export function LookPicker({ value, change }: { value: string; change: (name: string) => void }) {
+  const { t } = useAiwsText()
+  const { looks } = useLooks()
+  return <label>{t('aiworkspace.blocks.note.look')} <select value={value} onChange={e => change(e.target.value)}>
+    {[...looks].map(([id, look]) => <option key={id} value={id}>{look.title}</option>)}
+  </select></label>
+}
+
 function Ornament({ item, fix }: { item: Picture; fix?: boolean }) {
   const src = usePicture(item.asset)
   if (!src) return null
@@ -78,14 +86,14 @@ export function Paper({ id, style, free, rotated, children, preview }: {
   const look = looks.get(name)!
   const bg = look.tint && color(style?.color) ? String(style?.color) : look.background
   const fg = contrast(bg, look.color) ? look.color : luminance(bg) > 0.18 ? '#161616' : '#ffffff'
-  const art = free && look.background_image
+  const art = look.background_image
   const src = usePicture(art ? art.asset : undefined)
   const surface = name === 'postcard' ? postcard : name === 'bubble' ? bubble : src
   const slice = art && validInsets(art.slice) ? art.slice.join(' ') : undefined
   const box: CSSProperties = {
     color: fg, backgroundColor: bg, fontFamily: look.font && fonts?.[look.font] ? look.font : undefined,
     rotate: free && !rotated && look.tilt !== false ? `${tilt(id)}deg` : undefined,
-    padding: free && validInsets(look.inset) ? look.inset.map((n) => Math.min(48, n) + 'px').join(' ') : undefined,
+    padding: (art || free) && validInsets(look.inset) ? look.inset.map((n) => Math.min(48, n) + 'px').join(' ') : undefined,
     ...(!free && (look.fix || look.decoration?.length || name === 'tape') ? { paddingTop: 32, paddingBottom: look.decoration?.length ? 32 : undefined } : {}),
     borderRadius: !art && Number.isFinite(look.radius) ? look.radius : undefined,
     boxShadow: !art && Number.isFinite(look.shadow) ? `0 3px ${Math.min(40, look.shadow!)}px #0003` : undefined,

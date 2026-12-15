@@ -12,13 +12,20 @@ export type FieldLike = { field_id: string; type: string; name?: string; ref_pur
  * or a titled group of entries. */
 export type FormItem = string | { editor: string; fields: Record<string, string>; title?: string } | { group: string; fields: FormItem[] }
 /** `fields`: what the form asks, in order; `create` / `edit` / `detail`: the entries of that use, when they differ. */
-export interface FormDef { id: string; title?: string; schema_id?: string; fields: FormItem[]; create?: FormItem[]; edit?: FormItem[]; detail?: FormItem[] }
+export interface FormDef {
+  id: string; title?: string; schema_id?: string; fields: FormItem[]; create?: FormItem[]; edit?: FormItem[]; detail?: FormItem[]
+  /** A record picker can suggest a title when the new record still has none. */
+  prefill_title_from?: string
+  person_source?: { field: string; source: { entity_id: string }; did: string; name: string }
+  /** Optional owner-managed stamp for a place. Only files of the configured stamp directory can be assigned. */
+  stamp?: { field: string; directory: { entity_id: string }; prompt?: string }
+}
 export interface DisplayDef {
   id: string; title?: string; schema_id?: string
   filter?: unknown; sorts?: { field_id: string; direction: 'asc' | 'desc' }[]
   /** What a reader's own choices do not replace: the filter stays (theirs is added to it), the order stays first. */
   fixed?: ('filter' | 'sorts')[]
-  config?: { layout?: string; card?: Record<string, unknown> }
+  config?: { layout?: string; card?: Record<string, unknown>; tree_date_field?: string }
   form?: string
   /** The values a record added through this display starts with. Declared, never derived from the filter. */
   create_defaults?: Record<string, unknown>
@@ -171,12 +178,34 @@ export function bindDefinition<T extends FormDef | DisplayDef>(def: T, bound: Re
   }
   const out: Record<string, unknown> = { ...def }
   for (const key of ['fields', 'create', 'edit', 'detail'] as const) if (Array.isArray(out[key])) out[key] = items(out[key] as FormItem[])
+  if (typeof out.prefill_title_from === 'string') {
+    const source = field(out.prefill_title_from)
+    if (source) out.prefill_title_from = source
+    else delete out.prefill_title_from
+  }
+  if ('person_source' in def && def.person_source) {
+    const target = field(def.person_source.field)
+    if (target) out.person_source = { ...def.person_source, field: target }
+    else delete out.person_source
+  }
+  if ('stamp' in def && def.stamp) {
+    const target = field(def.stamp.field)
+    if (target) out.stamp = { ...def.stamp, field: target }
+    else delete out.stamp
+  }
   if ('filter' in out) out.filter = tree(out.filter)
   if (Array.isArray(out.sorts)) out.sorts = tree(out.sorts)
   if (out.create_defaults && typeof out.create_defaults === 'object') {
     out.create_defaults = Object.fromEntries(Object.entries(out.create_defaults as Record<string, unknown>).flatMap(([name, v]) => { const id = field(name); return id ? [[id, v]] : [] }))
   }
-  const config = out.config as DisplayDef['config'] | undefined
+  let config = out.config as DisplayDef['config'] | undefined
+  if (config?.tree_date_field) {
+    const id = field(config.tree_date_field)
+    config = { ...config }
+    if (id) config.tree_date_field = id
+    else delete config.tree_date_field
+    out.config = config
+  }
   if (config?.card) {
     const card: Record<string, unknown> = {}
     for (const [key, v] of Object.entries(config.card)) {
@@ -212,6 +241,8 @@ export function displayProblems(display: DisplayDef, fields: readonly FieldLike[
     for (const key of ['args', 'arg', 'when']) if (key in o) walk(o[key])
   }
   walk(display.filter)
+  const day = display.config?.tree_date_field
+  if (day && field(day)?.type !== 'date') problems.add(day)
   for (const sort of display.sorts ?? []) field(sort.field_id)
   for (const [id, value] of Object.entries(display.create_defaults ?? {})) option(field(id), value)
   for (const [key, value] of Object.entries(display.config?.card ?? {})) {
@@ -225,14 +256,16 @@ export function displayProblems(display: DisplayDef, fields: readonly FieldLike[
  * the Block's configuration stays. */
 export function displayPatch(display: DisplayDef, blockConfig: Record<string, unknown> = {}): { filter: unknown; sorts: unknown[]; config: Record<string, unknown> } {
   const config: Record<string, unknown> = { ...blockConfig, display: display.id }
-  for (const key of ['layout', 'card'] as const) {
+  for (const key of ['layout', 'card', 'tree_date_field'] as const) {
     if (display.config?.[key] !== undefined) config[key] = display.config[key]
   }
   for (const [key, value] of [['fixed', display.fixed?.length ? display.fixed : undefined], ['form', display.form], ['create_defaults', display.create_defaults]] as const) {
     if (value === undefined) delete config[key]
     else config[key] = value
   }
-  return { filter: display.filter ?? null, sorts: display.sorts ?? [], config }
+  const day = config.tree_date_field
+  const sorts = typeof day === 'string' && day ? [{ field_id: day, direction: 'asc' }] : display.sorts ?? []
+  return { filter: display.filter ?? null, sorts, config }
 }
 
 /** The values a new record starts with (E2): what the caller prefills, over the display's `create_defaults`; the

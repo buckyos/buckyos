@@ -936,3 +936,46 @@ test('B4 A personal filter and sort apply before paging and ignore removed field
   await expect.poll(() => viewState(api, ws, key)).toEqual({ layout })
   expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
 })
+
+test('A1 a dated tree keeps manual order and moves a whole folded subtree across days in a single commit', async ({ page, api }) => {
+  const ws = await treeWorkspace(api, 'dated tree ' + Date.now(), {
+    base: { name: 'Start', date: null },
+    records: [
+      { record_id: 'later', values: { title: '09:00', due: 'D2', order: 'c' } },
+      { record_id: 'first', values: { title: '15:00', due: 'D2', order: 'b' } },
+      { record_id: 'nested', values: { title: '35 min', due: 'D2', parent: under('first'), order: 'a' } },
+      { record_id: 'target', values: { title: 'D10', due: 'D10', order: 'b' } },
+      { record_id: 'blank', values: { title: 'Unscheduled', order: 'a' } },
+    ],
+    view: { config: { tree_date_field: 'due' }, sorts: [{ field_id: 'due', direction: 'asc' }] },
+  })
+  const original = ['first:0', 'nested:1', 'later:0', 'target:0', 'blank:0']
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await expect.poll(() => rowIds(page)).toEqual(original)
+  await fold(page, 'first').click()
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  await rowMenu(page, 'first', 'tree-move-to')
+  await option(page.getByTestId('aiws-tree-move-pop'), 'target').click()
+  await expect.poll(async () => (await values(api, ws)).nested.due).toBe('D10')
+  const moved = await values(api, ws)
+  expect(moved.first.due).toBe('D10')
+  expect(moved.first.parent).toMatchObject(under('target'))
+  expect(moved.nested.parent).toMatchObject(under('first'))
+  expect(moved.later.due).toBe('D2')
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head + 1)
+  await page.reload()
+  await expect.poll(() => rowIds(page)).toEqual(['later:0', 'target:0', 'first:1', 'blank:0'])
+  await fold(page, 'first').click()
+  await cell(page, 'first', 'due').locator('[data-col]').focus()
+  await page.keyboard.type('D0', { delay: 80 })
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await values(api, ws)).nested.due).toBe('D0')
+  await expect.poll(() => rowIds(page)).toEqual(original)
+  expect((await values(api, ws)).first.parent).toBeUndefined()
+  await rowMenu(page, 'later', 'tree-add-child')
+  await expect.poll(async () => Object.keys(await values(api, ws)).length).toBe(6)
+  const child = Object.values(await values(api, ws)).find(r => (r.parent as {selector?: {record_id?:string}})?.selector?.record_id === 'later')
+  expect(child?.due).toBe('D2')
+  expect(child?.order).toMatch(/^[a-z0-9]+$/)
+  await expectAllCommitted(page)
+})

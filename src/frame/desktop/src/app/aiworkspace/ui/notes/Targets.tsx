@@ -5,6 +5,10 @@ import { useAiwsText } from '../../useAiwsText'
 import { blockRegistry } from '../blocks/registry'
 import { recordAnchor } from '../controls/data/focus'
 import { ShellContext } from '../shell/shellContext'
+import { PlaceStamp } from '../table/PlaceStamp'
+import { AnnotationDraft } from './Composer'
+import { Paper } from './Looks'
+import { useNoteLook } from './scope'
 import { NoteCard, Participants, Signature } from './Card'
 import { atTarget, getNotes, who } from './model'
 
@@ -66,7 +70,6 @@ export function Attached({ block, flow }: { block: EntityEnvelope; flow?: boolea
 
 export function RecordNotes({ table, record, mode = 'detail' }: { table: string; record: string; mode?: 'row' | 'card' | 'detail' }) {
   const ui = useWorkspaceUi()
-  const { t } = useAiwsText()
   const notes = atTarget(ui.annotations, table, record)
   const newest = notes.at(-1)
   const replies = notes.flatMap((note) => atTarget(ui.annotations, note.entityId))
@@ -74,9 +77,30 @@ export function RecordNotes({ table, record, mode = 'detail' }: { table: string;
     {mode === 'card' && <span>{newest.payload.body?.split('\n')[0]} {newest.payload.resolution?.text}</span>}
     <Participants notes={[...notes, ...replies]} count={replies.filter((n) => n.payload.body?.trim()).length} />
   </button> : null
+  return <RecordDiscussion key={JSON.stringify([table, record])} table={table} record={record} notes={notes} />
+}
+
+function RecordDiscussion({ table, record, notes }: { table: string; record: string; notes: AnnotationMark[] }) {
+  const ui = useWorkspaceUi()
+  const { t } = useAiwsText()
+  const shell = useContext(ShellContext)
+  const suggestion = useNoteLook(table)
+  const parent = shell?.topMode === 'canvas' ? shell.activeSurface?.content_folder_id : ui.byId.get(table)?.parent_id
+  const [draft, compose] = useState<ReturnType<typeof recordAnchor>>()
+  const title = suggestion?.title ?? t('aiworkspace.blocks.note.discussion')
   return <div className="aiws-note-fields aiws-record-discussions">
-    <b>{t('aiworkspace.blocks.note.discussion')}</b>
-    {notes.map((n) => <button type="button" key={n.entityId} onClick={() => ui.showAnnotations(n.entityId)}><Signature note={n} /> {n.payload.body?.split('\n')[0]} {n.payload.resolution?.text}</button>)}
-    {ui.annotate && <button type="button" className="aiws-link" onClick={() => ui.annotate?.(recordAnchor(table, record, t('aiworkspace.blocks.note.discussion')))}>+ {t('aiworkspace.blocks.note.start')}</button>}
+    <b>{title}</b>
+    {notes.map(n => <button type="button" key={n.entityId} onClick={() => ui.showAnnotations(n.entityId)}>
+      {n.payload.style?.look || suggestion ? <Paper preview id={n.entityId} style={{ look: suggestion?.id ?? 'sticky', ...n.payload.style }}>
+        <Signature note={n} /><span>{n.payload.body}</span>{n.payload.resolution?.text}
+      </Paper> : <><Signature note={n} /> {n.payload.body?.split('\n')[0]} {n.payload.resolution?.text}</>}
+    </button>)}
+    {ui.annotate && (draft && parent ? <AnnotationDraft pending={draft} target={parent} done={() => compose(undefined)} /> :
+      <button type="button" className="aiws-link" onClick={() => {
+        const target = recordAnchor(table, record, title)
+        if (suggestion && parent) compose(target)
+        else ui.annotate?.(target)
+      }}>+ {t('aiworkspace.blocks.note.start')}</button>)}
+    <PlaceStamp table={table} record={record} />
   </div>
 }

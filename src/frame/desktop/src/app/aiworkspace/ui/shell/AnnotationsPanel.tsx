@@ -2,18 +2,16 @@
  * under a parent (a Surface's content folder, the selected data). New annotations are allowed with
  * the `comment` capability in edit and view mode alike (D13). */
 
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import type { CapturedAnchor } from '../../anchors/registry'
-import { authorLabel, readGuestName } from '../../state/guest'
+import { authorLabel } from '../../state/guest'
 import { useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { annotationOp } from '../creators'
 import { anchorStatus, annotationLabel, revealAnnotation } from '../annotationInfo'
-import { Composer, MessageInput } from '../notes/Composer'
+import { AnnotationDraft, Composer } from '../notes/Composer'
 import { ExistingNotes } from '../notes/Targets'
 import { Signature } from '../notes/Card'
 import { who, type NotePost, type StartNote } from '../notes/model'
-import { ShellContext } from './shellContext'
 
 /** A note being written before it is placed (view mode, a phone): `save` places it with this text. */
 export interface NoteDraft { save: (post: NotePost) => Promise<boolean>; start?: StartNote; cancel: () => void }
@@ -22,8 +20,6 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, exis
   const store = useStore()
   const { t } = useAiwsText()
   const { annotations: all, annotate, activeAnnotation, setActiveAnnotation, draft: uiDraft, clearDraft, showAnnotations } = useWorkspaceUi() as ReturnType<typeof useWorkspaceUi> & { draft?: CapturedAnchor | null; clearDraft?: () => void }
-  const [body, setBody] = useState('')
-  const guest = useContext(ShellContext)?.identity.guest ?? false
   const pending = draft ?? uiDraft ?? null
   const done = onDraftDone ?? clearDraft ?? (() => undefined)
   const selected = useRef<HTMLDivElement>(null)
@@ -37,18 +33,7 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, exis
     <div className="aiws-annotations" data-testid="aiws-annotations">
       <div className="aiws-panel-title">{t('aiworkspace.shell.side.annotations')} <span className="aiws-muted">{annotations.length}</span></div>
       {pending && (
-        <form className="aiws-annotation-draft" onSubmit={(event) => {
-          event.preventDefault()
-          if (body.trim() === '') return
-          void store.submit({ editId: `annotation:new`, label: t('aiworkspace.shell.annotations.editLabel', { target: pending.label }), mine: body, hasMine: true, operations: [annotationOp(store.core, store.outline.childrenOf(target), target, pending, body.trim(), guest ? readGuestName() : undefined)] })
-            .then((outcome) => { if (outcome.status === 'accepted' || outcome.status === 'saved_locally') { setBody(''); done() } })
-        }}>
-          <div data-testid="aiws-annotation-draft-target">{t('aiworkspace.shell.annotations.target', { target: pending.label })}</div>
-          {pending.context?.quote && pending.range && <div className="aiws-annotation-quote">{pending.context.quote.exact}</div>}
-          <MessageInput label={t('aiworkspace.shell.annotations.body')} value={body} onChange={setBody} focus />
-          <button type="submit" data-testid="aiws-annotation-save">{t('aiworkspace.shell.annotations.save')}</button>
-          <button type="button" onClick={() => { setBody(''); done() }}>{t('aiworkspace.common.cancel')}</button>
-        </form>
+        <AnnotationDraft pending={pending} target={target} done={done} />
       )}
       {annotations.length === 0 && !pending && (
         <div className="aiws-muted">{annotate ? t('aiworkspace.shell.annotations.emptyHint') : t('aiworkspace.shell.annotations.empty')}</div>

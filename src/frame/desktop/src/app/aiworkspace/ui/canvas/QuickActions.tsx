@@ -2,7 +2,7 @@ import { useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Json } from '../../api/types'
 import { QuickForm, type FormItem } from './QuickForm'
-import { recordAt } from '@controls/stops'
+import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
 import { useReadOnlyReason, useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useRecords } from '../controls/data/records'
@@ -16,7 +16,7 @@ import './quick.css'
 
 type Ref = { entity_id: string }
 export type SelectionSpec = { source: Ref; title: string; field: string; param: string; value?: string; all?: string; empty?: string;
-  label?: string; place?: Ref; place_field: string; place_title: string; mirror?: { prefix: string; strip: string; after: string } }
+  kind?: string; segment_kind?: string; origin?: string; destination?: string; stamp?: string; label?: string; place?: Ref; place_field: string; place_title: string; mirror?: { prefix: string; strip: string; after: string } }
 export type QuickItem = FormItem | { action: 'note' | 'upload' | 'footprint'; target?: Ref; title?: string; args?: StartNote; bindings?: Record<string, Ref> }
 
 export function QuickActions({ selection, surfaceId, items, params, onNote, canNote }: {
@@ -45,7 +45,13 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
   const selected = options.find(r => r.record_id === record)
   const group = selection && selected?.values[selection.field]
   const mirrorId = mirror && typeof group === 'string' && group.startsWith(mirror.strip) ? mirror.prefix + group.slice(mirror.strip.length) : undefined
-  const place = selection?.place ? recordAt(selected?.values[selection.place_field], selection.place.entity_id) : ''
+  const visitFields = selection && (selection.stamp || selection.origin || selection.destination)
+    ? { place: selection.place_field, kind: selection.kind, segment_kind: selection.segment_kind, origin: selection.origin, destination: selection.destination, stamp: selection.stamp } : undefined
+  const visitSource = footprint?.target && ui.byId.get(footprint.target.entity_id)
+  const visitReason = !store.session.info().did ? t('aiworkspace.foot.identity') :
+    !visitSource?.capabilities.includes('append') || visitSource.source ? t('aiworkspace.table.readOnly.noAppend') : ''
+  const start = selected && visitFields ? stopEndpoints(selected, stopFields(visitFields)).start : selection && selected?.values[selection.place_field]
+  const place = selection?.place ? recordAt(start, selection.place.entity_id) : ''
   const placeTitle = selection && places.rows.find(row => row.record_id === place)?.values[selection.place_title]
   const queue = uploadQueue(store)
   useSyncExternalStore(queue.subscribe, queue.snapshot)
@@ -64,8 +70,8 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
       return dir && dir.type_id === 'buckyos.dir' && !dir.deleted && !dir.source && dir.capabilities.includes('read') && dir.capabilities.includes('append')
     }
     if (item.action === 'note') return target.kind === 'surface' && target.capabilities.includes('comment')
-    return target.capabilities.includes('append') && (item.action === 'upload' && target.type_id === 'buckyos.dir' ||
-      item.action === 'footprint' && target.schema_id === 'buckyos.footprint@1' && !!store.session.info().did)
+    if (item.action === 'footprint') return target.schema_id === 'buckyos.footprint@1' && (!!visitFields || !visitReason)
+    return target.capabilities.includes('append') && item.action === 'upload' && target.type_id === 'buckyos.dir'
   })
   if (!enabled.length) return null
   const active = form && enabled.find(({ item }) => form.key === JSON.stringify(item))?.item
@@ -78,14 +84,14 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
         <option value="">{selection.label || '—'}</option>
         {options.map(row => <option key={row.record_id} value={row.record_id}>{String(row.values[selection.field] ?? '')} {String(row.values[selection.title])}</option>)}
       </select>}
-      {enabled.map(({ item, index }) => <button type="button" key={index} disabled={item.action === 'form' && !params} data-testid={'aiws-quick-' + item.action} onClick={() => {
+      {enabled.map(({ item, index }) => <button type="button" key={index} disabled={(item.action === 'form' && !params) || (item.action === 'footprint' && !!visitReason)} data-testid={'aiws-quick-' + item.action} onClick={() => {
         if (item.action === 'upload') { input.current?.click(); return }
         if (item.action === 'footprint') setFoot(true)
         if (item.action === 'form') setForm({ key: JSON.stringify(item), params: { ...params } })
         if (item.action === 'note') onNote({ ...item.args, surface: item.target?.entity_id,
           ...(selection && selected ? { mirrorId, after: mirror?.after, about: recordTarget(selection.source.entity_id, selected.record_id) } : {}) })
         setMenu(false)
-      }}>{label(item)}</button>)}
+      }}>{label(item)}{item.action === 'footprint' && visitReason && <small> · {visitReason}</small>}</button>)}
       {dir && <input ref={input} hidden type="file" multiple accept="image/*,video/*" data-testid="aiws-quick-files" onChange={e => {
         const link = selected && selection ? { item: photoRef(selection.source.entity_id, selected.record_id),
           ...(place && selection.place ? { place: photoRef(selection.place.entity_id, place) } : {}) } : undefined
@@ -96,10 +102,11 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
         {(job.state === 'failed' || job.state === 'paused') && <button onClick={() => queue.retry(job.id)}>{t('aiworkspace.common.retry')}</button>}</span>)}
     </div>}
     {form && active?.action === 'form' && <QuickForm key={form.key} item={active} title={label(active)} params={form.params} onClose={() => setForm(undefined)} />}
-    {footprint?.action === 'footprint' && footprint.target && foot && enabled.some(({ item }) => item.action === 'footprint') && createPortal(
+    {footprint?.action === 'footprint' && footprint.target && foot && !visitReason && enabled.some(({ item }) => item.action === 'footprint') && createPortal(
       <div className={'aiws-table-record' + (phone ? ' is-phone' : '')} role="dialog" data-testid="aiws-quick-visit" onPointerDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') setFoot(false) }}>
         {visits.error || (visits.loading ? '…' : <FootprintPanel sourceId={footprint.target.entity_id} surfaceId={surfaceId} state={{ kind: 'new' }}
-          preset={{ itemId: selected?.record_id ?? '', placeId: place, place: placeTitle ? { name: String(placeTitle) } : {} }}
+          preset={{ itemId: selected?.record_id ?? '', placeId: place, place: placeTitle ? { name: String(placeTitle) } : {},
+            fields: visitFields }}
           fields={[...visits.fields]} onClose={() => setFoot(false)} canAppend canDelete={false}
           bindings={footprint.bindings ?? {}} />)}
       </div>, document.querySelector('.aiws-root') ?? document.body)}

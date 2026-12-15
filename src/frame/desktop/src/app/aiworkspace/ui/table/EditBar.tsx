@@ -11,8 +11,8 @@ import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import type { TablePager } from '../tablePager'
 import type { RelBase } from '../reldates'
-import { UNSET, type Input } from '../values'
-import { cellAnchor, cellEditId, writeOperation } from './model'
+import type { Input } from '../values'
+import { cellAnchor, cellEditId, writeCell } from './model'
 import { EditState, ValueControl, useLiveValue, type FormField } from './RecordForm'
 
 /** How much of the layout viewport the on-screen keyboard covers (the visual viewport is smaller by that much). */
@@ -48,11 +48,7 @@ export function PhoneEditBar({ host, sourceId, field, row, pager, base, onClose,
     editId: cellEditId(sourceId, row.record_id, field.field_id), locked: null, testId: 'aiws-table-edit-bar-field', base, sourceId, recordId: row.record_id,
   }
   const write = async (_: FormField, input: Input, baseRev: number) => {
-    const outcome = await store.submit({
-      editId: form.editId, label: `${field.name} · ${row.record_id}`, mine: input === UNSET ? null : input, hasMine: true,
-      operations: [writeOperation(sourceId, field, row.record_id, input, baseRev)],
-    })
-    if (outcome.status === 'accepted') pager.patchLocal(row.record_id, field.field_id, input === UNSET ? undefined : input, outcome.seq)
+    await writeCell(store, pager, sourceId, field, row.record_id, input, baseRev)
   }
   const live = useLiveValue(form, write)
   const done = () => { if (live.commit()) onClose() }

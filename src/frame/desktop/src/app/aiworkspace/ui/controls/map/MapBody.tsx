@@ -42,11 +42,12 @@ import { bindDialogs } from '../data/dialogBus'
 import { copyRecordLink, openControlPage, recordAnchor, useRecordFocus } from '../data/focus'
 import { localPoint, LONG_PRESS_MS, type Point } from '../data/gestures'
 import { registerControlKeys } from '../data/keys'
-import { projectedAt, ProjectedView } from '../data/ProjectedView'
+import { paint, projectedAt, ProjectedView } from '../data/ProjectedView'
 import { MapStickers } from '../schedule/LinkedPhotos'
 import { useMapView } from '../schedule/state'
 import { showFullscreen } from '../../canvas/fullscreen'
 import { ReadingContext, readingTarget } from '../../canvas/reading'
+import { optionToken } from '../../statusLook'
 import { RecordNotes } from '../../notes/Targets'
 import { useRecordSets, useProjectedRecords, useRecords } from '../data/records'
 import { useControlView } from '../data/viewState'
@@ -136,16 +137,21 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const stopsId = boundIds(bindings.stops)[0]
   const choicesId = boundIds(bindings.choices)[0]
   const schedule = useMapView(container, stopsId)
-  const visits = useProjectedRecords(schedule.error || schedule.loading ? undefined : stopsId, schedule.tableId, null, container)
+  const visits = useProjectedRecords(schedule.error || schedule.loading ? undefined : stopsId, schedule.tableId, schedule.preset.filter, container, schedule.preset.params)
   const withExtras = view.show_unreferenced === true && !schedule.filtered && !schedule.loading && !schedule.error && !visits.loading && !visits.error
   const { snapshot: unfiltered } = useRecords(withExtras && schedule.tableId ? stopsId : undefined)
   const { snapshot: choices } = useRecords(choicesId, container)
   const fieldMap = useMemo(() => stopFields(config.stop_fields), [config.stop_fields])
+  const ordered = !!stopsId && !!fieldMap.view_order
+  const paletteId = ordered && fieldMap.route_param ? textOf(schedule.params.values[fieldMap.route_param]) : ''
+  const { snapshot: palette } = useRecords(paletteId ? boundIds(bindings.palette)[0] : undefined, container)
+  const chosenColor = textOf(palette.rows.find(row => row.record_id === paletteId)?.values[fieldMap.route_color])
+  const routeColor = ordered ? [chosenColor, fieldMap.default_color].find(color => HEX.test(color)) : undefined
   const available = useMemo(() => {
     const out: Place[] = []
-    for (const id of sourceIds) for (const row of snapshots.get(id)?.rows ?? []) out.push({ ...placeItem(row.record_id, row.values), key: `${id}/${row.record_id}`, sourceId: id, row })
+    for (const id of sourceIds) for (const row of snapshots.get(id)?.rows ?? []) out.push({ ...placeItem(row.record_id, row.values, fieldMap), key: `${id}/${row.record_id}`, sourceId: id, row })
     return out
-  }, [sourceIds, snapshots])
+  }, [sourceIds, snapshots, fieldMap])
   const projection = useMemo(() => stopsId ? projectStops(available, visits.rows, choices.rows, stopsId, choicesId ?? '', fieldMap,
     date => relativeDayNumber('date', date, { base: visits.base }), date => resolveRelDate(date, { base: visits.base })) : null,
     [available, stopsId, visits, choices.rows, choicesId, fieldMap])
@@ -153,9 +159,9 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (!projection) return available
     const all = schedule.tableId ? unfiltered : visits
     if (!withExtras || all.loading || all.error || !all.fields.some(f => f.field_id === fieldMap.place && f.ref_purpose === 'record')) return projection.places
-    const extras = unreferencedPlaces(available, all.rows, fieldMap.place)
+    const extras = unreferencedPlaces(available, all.rows, fieldMap.place, fieldMap)
     return [...projection.places, ...extras.filter(p => !projection.visits.has(p.key))]
-  }, [available, projection, fieldMap.place, withExtras, unfiltered, visits, schedule.tableId])
+  }, [available, projection, fieldMap, withExtras, unfiltered, visits, schedule.tableId])
   const byKey = useMemo(() => new Map(places.map((p) => [p.key, p])), [places])
   const groups = useMemo(() => projection?.routes ?? dayGroups(places), [places, projection])
   const colorConfig = config.colors
@@ -165,12 +171,13 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     const out = new Map<string, string>()
     let dated = 0
     for (const g of groups) {
-      if (g.day !== null) out.set(g.key, own(String(g.day)) ?? DAY_COLORS[((projection ? dated++ : g.day - 1) + DAY_COLORS.length) % DAY_COLORS.length])
+      if (routeColor) out.set(g.key, routeColor)
+      else if (g.day !== null) out.set(g.key, own(String(g.day)) ?? DAY_COLORS[((projection ? dated++ : g.day - 1) + DAY_COLORS.length) % DAY_COLORS.length])
       else if (g.date) out.set(g.key, own(g.date) ?? DAY_COLORS[dated++ % DAY_COLORS.length])
       else out.set(g.key, UNPLANNED_COLOR)
     }
     return out
-  }, [groups, colorConfig, projection])
+  }, [groups, colorConfig, projection, routeColor])
   /** Each place's day and its number in it (1, 2, … in order; none when not planned). */
   const placing = useMemo(() => {
     const out = new Map<string, { group: string; number: string }>()
@@ -179,15 +186,23 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     })
     return out
   }, [groups])
-  const colorOf = (p: Place) => colors.get(placing.get(p.key)?.group ?? '') ?? UNPLANNED_COLOR
+  const colorTokenOf = (p: Place) => {
+    if (ordered) {
+      const field = snapshots.get(p.sourceId)?.fields.find(f => f.field_id === 'category')
+      return optionToken(field?.options?.find(o => o.option_id === p.category)?.color) ?? UNPLANNED_COLOR
+    }
+    return colors.get(placing.get(p.key)?.group ?? '') ?? UNPLANNED_COLOR
+  }
+  const colorOf = (p: Place) => paint(colorTokenOf(p)) ?? UNPLANNED_COLOR
   const numberOf = (p: Place) => placing.get(p.key)?.number ?? (projection?.visits.has(p.key) ? '?' : '')
   const requested = projection ? null : mapDayFilter(view.day)
   const filter = requested !== null && groups.some((g) => g.key === requested) ? requested : null
   const shownGroups = useMemo(() => (filter === null ? groups : groups.filter((g) => g.key === filter)), [groups, filter])
   const routes = useMemo(() => {
+    if (ordered && projection) return projection.segments
     const list = projection ? [] : mapRoutes(config.routes, places)
     return travelMode === 'walking' ? withDayWalks(list, groups) : list
-  }, [config.routes, places, groups, travelMode, projection])
+  }, [config.routes, places, groups, travelMode, projection, ordered])
   const visibleRoutes = useMemo(() => filter === null || printing ? routes : routes.filter((r) => r.group === filter), [routes, filter, printing])
   const showLines = view.lines !== false
   const shownPlaces = useMemo(() => {
@@ -213,7 +228,9 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   // ---- session state
   const [selected, setSelected] = useState<string | null>(null)
   const [popover, setPopover] = useState<Popover | null>(null)
-  const { planned: shownRoutes, retry, usesPublicRouting } = useWalkingRoutes(visibleRoutes, !printing && (showLines || popover?.kind === 'routes'))
+  const editor = ordered && fieldMap.walk && fieldMap.prepare_walks && writable(stopsId) && !printing
+    ? { source: stopsId, fields: fieldMap, rows: visits.rows, places: available } : undefined
+  const { planned: shownRoutes, retry, prepare, usesPublicRouting } = useWalkingRoutes(visibleRoutes, !printing && (showLines || popover?.kind === 'routes'), editor)
   const walks = useMemo(() => walkingTotal(shownRoutes.flatMap((r) => r.segments)), [shownRoutes])
   const [picking, setPicking] = useState<Picking | null>(null)
   const [pendingDetail, setPendingDetail] = useState<string | null>(null)
@@ -347,7 +364,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     const rect = (el as HTMLElement | null | undefined)?.getBoundingClientRect()
     setPopover({ kind: 'detail', key: p.key, anchor: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height } : anchorOf(viewEl ?? rootRef.current) })
   }
-  const legsOf = (g: DayGroup<Place>) => navigationLegs(g.navigation ?? g.places.map(stopOf), { platform, mode: travelMode })
+  const legsOf = (g: DayGroup<Place>) => g.disconnected ? [] : navigationLegs(g.navigation ?? g.places.map(stopOf), { platform, mode: travelMode })
   const legLabel = (g: DayGroup<Place>, leg: { from: number | null; to: number }, i: number) => {
     const at = (i: number) => (g.navigation ?? g.places)[i].title || t('aiworkspace.map.untitled')
     const to = at(leg.to)
@@ -503,19 +520,20 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   if (!sourceIds.length) return <div className="aiws-dc aiws-map"><UnboundSource containerId={containerId} /></div>
   const errors = [schedule.error, visits.error, choices.error, unfiltered.error, ...sourceIds.map((id) => snapshots.get(id)?.error)].filter(Boolean)
   const loading = schedule.loading || visits.loading || choices.loading || sourceIds.some((id) => snapshots.get(id)?.loading)
+  const selectVisit = (id: string) => {
+    setPopover(null)
+    if (!schedule.tableId) { ui.openEntity(stopsId); return }
+    schedule.select(id, 'map')
+    if (reading) readingTarget(store, schedule.surfaceId, null)
+    else if (phone) showFullscreen(store, schedule.tableId)
+  }
   const listVisits = (rows: typeof visits.rows) => rows.map(row => {
     const v = row.values
     const f = fieldMap
     const period = optionLabel(visits.fields, f.period, textOf(v[f.period]))
     return <div className="aiws-schedule-stop" key={row.record_id}>
       <button type="button" data-testid={'aiws-stop-' + row.record_id} aria-pressed={schedule.selected?.record === row.record_id}
-        onClick={() => {
-          setPopover(null)
-          if (!schedule.tableId) { ui.openEntity(stopsId); return }
-          schedule.select(row.record_id, 'map')
-          if (reading) readingTarget(store, schedule.surfaceId, null)
-          else if (phone) showFullscreen(store, schedule.tableId)
-        }}>
+        onClick={() => selectVisit(row.record_id)}>
         <b>{[projection?.confirmed.has(row) ? '' : t('aiworkspace.map.alternative'), textOf(v[f.title]), textOf(v[f.route])].filter(Boolean).join(' · ')}</b>
         <span>{[textOf(v[f.date]), period, textOf(v[f.time]), textOf(v[f.location_text])].filter(Boolean).join(' · ')}</span>
       </button>
@@ -585,11 +603,16 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (s.x < -PIN_SIZE.w || s.x > viewSize.w + PIN_SIZE.w || s.y < -8 || s.y > viewSize.h + PIN_SIZE.h) continue
     if (schedule.enabled && s.x >= 0 && s.x <= viewSize.w && s.y >= 0 && s.y <= viewSize.h) anchors.push({ key: p.key, id: p.id, sourceId: p.sourceId, at: s })
     const rect = { x: s.x - PIN_SIZE.w / 2, y: s.y - PIN_SIZE.h, w: PIN_SIZE.w, h: PIN_SIZE.h }
-    pinNodes.push(...instantiate(containerId, PIN_TEMPLATE, { key: p.key, scope: { item: { number: numberOf(p), color: colorOf(p), stroke: selected === p.key ? 'text' : '#ffffff' } } }, rect))
+    pinNodes.push(...instantiate(containerId, PIN_TEMPLATE, { key: p.key, scope: { item: { number: numberOf(p), color: colorTokenOf(p), stroke: selected === p.key ? 'text' : '#ffffff' } } }, rect))
   }
   const dayShown = filter !== null || (projection && shownGroups.length === 1) ? shownGroups[0] : undefined
   const dayLegs = dayShown && !shownRoutes.some((r) => r.index >= 0) ? legsOf(dayShown) : []
-  const walkAction = walks.failed > 0 ? (
+  const walkAction = prepare ? (
+    <button type="button" className="aiws-dc-ghostbtn" {...controlInputProps(active, walks.pending === 0)} data-testid={'aiws-prepare-walks-' + containerId}
+      title={usesPublicRouting ? t('aiworkspace.map.walkSend') : undefined} onClick={prepare}>
+      {walks.failed ? t('aiworkspace.map.walkRetry') : fieldMap.prepare_walks}
+    </button>
+  ) : !ordered && walks.failed > 0 ? (
     <button type="button" className="aiws-dc-ghostbtn" {...controlInputProps(active)} onClick={retry}>
       {t('aiworkspace.map.walkRetry')}
     </button>
@@ -635,7 +658,11 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
               style={{ left: tile.left, top: tile.top, width: tile.size, height: tile.size }} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
           ))}
         </div>
-        {showLines && <RouteLines containerId={containerId} cam={cam} size={viewSize} groups={shownGroups} routes={shownRoutes} colors={colors} mode={travelMode} pins={devicePoint ? [...mapPins, devicePoint] : mapPins} />}
+        {showLines && <RouteLines containerId={containerId} cam={cam} size={viewSize} groups={shownGroups} routes={shownRoutes} colors={colors} mode={travelMode}
+          sequence={ordered ? projection?.arrows : undefined} onSelect={ordered && !picking && active ? selectVisit : undefined} pins={devicePoint ? [...mapPins, devicePoint] : mapPins} />}
+        {ordered && showLines && !!projection?.arrows.length && <span className="aiws-map-sequence" data-testid="aiws-map-sequence">
+          {fieldMap.order_label || t('aiworkspace.map.sequence')}
+        </span>}
         {projection && schedule.enabled && !picking && <MapStickers schedule={schedule} pins={anchors} visits={projection.visits} size={viewSize} />}
         {pinNodes.map((n) => <ProjectedView key={n.id} node={n} className={selected === n.item ? 'is-selected' : undefined} />)}
         {!picking && <LocationPins cam={cam} size={viewSize} locations={locations} active={active} open={setPopover} />}
@@ -750,14 +777,14 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       )}
       {popover?.kind === 'routes' && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.routes')} width={400} testId={`aiws-map-popover-${containerId}`}>
-          {projection ? projection.routes.map(g => (
+          {projection && (!ordered || !shownRoutes.length) ? projection.routes.map(g => (
             <div key={g.key} className="aiws-schedule-current">
               <b>{[groupLabel(t, g, dateFmt), g.route].filter(Boolean).join(' · ')}</b>
-              <span>{g.navigation.map(p => p.title || t('aiworkspace.map.untitled')).join(' → ')}</span>
+              <span>{g.navigation.map(p => p.title || t('aiworkspace.map.untitled')).join(g.disconnected ? ' · ' : ' → ')}</span>
               {legsOf(g).map((leg, i) => <a className="aiws-link" key={i} href={leg.url} target="_blank" rel="noopener">{legLabel(g, leg, i)}</a>)}
             </div>
           )) : <RoutePanel containerId={containerId} routes={shownRoutes} colors={colors} places={places} filter={filter} groups={shownGroups} dateFmt={dateFmt}
-            configured={config.routes} canEdit={canBind} walkAction={walkAction} defaultMode={travelMode} onShow={(points) => {
+            configured={config.routes} canEdit={canBind && !projection} walkAction={walkAction} defaultMode={travelMode} onShow={(points) => {
               if (!showLines) ctl.set({ lines: true })
               moveTo(fitCamera(points, viewSize, { padding: phone ? 40 : 56, maxZoom: 17 }))
               setPopover(null)

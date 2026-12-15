@@ -1,7 +1,8 @@
 import { useLayoutEffect } from 'react'
 import { located, placeItem, type LatLon } from '@controls/map'
 import type { QueryRow } from '../../api/types'
-import { useStore } from '../../state/hooks'
+import { useWorkspaceSettings } from '../../state/settings'
+import { useEntity, useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 
 type Listed = () => [string, string][]
@@ -46,4 +47,14 @@ export function proximity(store: WorkspaceStore) {
     return Math.sin((p.lat - here.lat) * rad / 2) ** 2 +
       Math.cos(here.lat * rad) * Math.cos(p.lat * rad) * Math.sin((p.lon - here.lon) * rad / 2) ** 2
   }
+}
+
+/** A schema may suggest a look when a note is about one of its records. */
+export function useNoteLook(table?: string) {
+  const { value } = useWorkspaceSettings()
+  const schema = useEntity(table ?? '')?.schema_id
+  const theme = value.theme as { note_looks?: Record<string, string>; styles?: Record<string, { for?: string; title?: string }> } | undefined
+  const id = schema && theme?.note_looks?.[schema]
+  const style = id && theme?.styles?.[id]
+  return id && style && style.for === 'note' && typeof style.title === 'string' ? { id, title: style.title } : null
 }

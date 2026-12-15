@@ -1,0 +1,164 @@
+{
+  "manifest_version": 7,
+  "ident": {
+    "author_did": "did:bns:buckyos",
+    "name": "journey"
+  },
+  "kind": "html",
+  "host_api": 8,
+  "title": "Team trip",
+  "allow_no_source": true,
+  "default_size": {
+    "w": 560,
+    "h": 320
+  },
+  "bindings": {
+    "routes": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "current": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "notices": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "trip": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "roster": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "places": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "choices": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "stops": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "todos": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "events": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "bookings": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "coverage": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "expenses": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "photos": {
+      "accepts": [
+        "buckyos.dir"
+      ]
+    },
+    "stamps": {
+      "accepts": [
+        "buckyos.dir"
+      ]
+    },
+    "footprints": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    }
+  },
+  "events": {
+    "preview": {
+      "title": "preview",
+      "params": {
+        "route": {
+          "type": "string"
+        }
+      }
+    },
+    "edit": {
+      "title": "edit",
+      "params": {
+        "record": {
+          "type": "string"
+        }
+      }
+    },
+    "map": {
+      "title": "map",
+      "params": {
+        "record": {
+          "type": "string"
+        }
+      }
+    },
+    "table": {
+      "title": "table",
+      "params": {
+        "record": {
+          "type": "string"
+        }
+      }
+    },
+    "locate": {
+      "title": "locate",
+      "params": {
+        "day": {
+          "type": "string"
+        }
+      }
+    },
+    "order": {
+      "title": "order",
+      "params": {
+        "record": {
+          "type": "string"
+        }
+      }
+    },
+    "orders": {
+      "title": "orders"
+    },
+    "overview": {
+      "title": "overview"
+    },
+    "notes": {
+      "title": "notes"
+    },
+    "album": {
+      "title": "album"
+    }
+  },
+  "entry": {
+    "html": "view.html",
+    "js": "behavior.js",
+    "css": "style.css"
+  }
+}

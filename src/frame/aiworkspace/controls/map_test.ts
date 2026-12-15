@@ -1,6 +1,7 @@
 import { assert, assertEquals } from './test_assert.ts'
+import { stopFields } from './stops.ts'
 import {
-  dayGroups, mapDayFilter, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
+  dayGroups, mapDayFilter, projectStops, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
   mapRoutes, matchesStops, routeArc, routeGeometry, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, walkingResponse, walkingTotal, withDayWalks, zoomCamera, type NavStop,
 } from './map.ts'
 
@@ -216,4 +217,38 @@ Deno.test('map: sticker offsets survive zoom, avoid another pin and collapse on 
   assert(moved.box.x + moved.box.w < blocked[0].x)
   assertEquals(placeSticker(at, size, [], saved), one)
   assertEquals(placeSticker(at, { w: 190, h: 200 }, []).compact, true)
+})
+
+Deno.test('map: walking from exits to entrances preserves only matching walks and excludes missing legs from totals', () => {
+  const fields = stopFields({ view_order: true, place: 'room', date: 'day', origin: 'from', destination: 'to', kind: 'type',
+    segment_kind: 'leg', method: 'mode', method_modes: { foot: 'walking' }, exit_lat: 'y', exit_lon: 'x', path: 'via', walk: 'walk', walk_asset: 'file' })
+  const room = (id: string, lat: number, extra = {}) => ({
+    ...placeItem(id, { title: 'Room', lat, lon: 0, ...extra }, fields), sourceId: 'rooms', key: 'rooms/' + id,
+  })
+  const ref = (record_id: string) => ({ entity_id: 'rooms', selector: { kind: 'table_record', record_id } })
+  const via = [{ lat: 0.015, lon: 0 }]
+  const leg = (from: string, to: string, patch = {}) => ({ record_id: from,
+    values: { from: ref(from), to: ref(to), mode: 'walking', day: 'D1', type: 'leg', ...patch } })
+  const project = (north: number | null, a = {}, b = {}) => projectStops(
+    [room('a', 0), room('b', .01, { y: north, x: 0 }), room('c', .03)],
+    [leg('a', 'b', a), leg('b', 'c', { via, ...b }), leg('c', 'a', { mode: 'transit' })], [], 'agenda', '', fields, () => 1, () => null)
+  const view = project(.012)
+  assertEquals(view.places.map(p => p.lat), [0, .01, .03])
+  assertEquals(view.segments.map(s => segmentPoints(s.segments[0]).map(p => p.lat)), [[0, .01], [.012, .015, .03], [.03, 0]])
+  const [a, b] = view.segments.map(route => ({ walk: { input: route.input, metres: 121, seconds: 100,
+    points: segmentPoints(route.segments[0]).map(({ lat, lon }) => ({ lat, lon })) } }))
+  const summary = (projection: typeof view) => walkingTotal(projection.segments.flatMap(route => route.segments))
+  assertEquals(summary(project(.012, a, b)).metres, 242)
+  assertEquals(summary(project(.012, a, { ...b, mode: 'foot' })).metres, 242)
+  const moved = project(.0121, a, b)
+  assertEquals(summary(moved).metres, 121)
+  assertEquals(routeGeometry(moved.segments[1].segments[0]), [])
+  assertEquals(summary(project(.012, a, { ...b, via: [{ lat: .01501, lon: 0 }] })).metres, 121)
+  assertEquals(summary(project(.012, a, { ...b, mode: 'driving' })).metres, 121)
+  assertEquals(summary(project(.012, a, { ...b, to: ref('a') })).metres, 121)
+  assertEquals(segmentPoints(project(null).segments[1].segments[0]), [])
+  const file = { entity_id: 'asset' }
+  const full = { file, walk: { input: b.walk.input, metres: 121, seconds: 100 } }
+  assertEquals(project(.012, a, full).segments[1].asset, 'asset')
+  assertEquals(project(.013, a, full).segments[1].asset, undefined)
 })

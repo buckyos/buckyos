@@ -9,7 +9,7 @@
 
 import { ServiceFailure } from '../api/client'
 import { describeError, type WorkspaceSession } from '../api/session'
-import type { CommitEvent, Diagnostic, FilterNode, Json, QueryParams, QueryRow, RowOrder, SortSpec } from '../api/types'
+import type { CommitEvent, Diagnostic, FilterNode, Json, QueryParams, QueryRow, RowOrder, SortSpec, TreeDecl } from '../api/types'
 import { aiwsT } from '../i18n'
 import { Emitter } from '../state/emitter'
 
@@ -28,6 +28,8 @@ export interface PagerQuery {
   tree?: boolean
   /** The fields a tree is made of (parent, order): a change of one moves rows. */
   treeFields?: readonly string[]
+  /** A dated tree view moves each record together with all of its descendants. */
+  datedTree?: { decl: TreeDecl; dateField: string; dateBase?: string | null }
   /** A tree view shows the first so many matching records, in tree order, with the path to each. */
   matchLimit?: number | null
 }
@@ -119,6 +121,7 @@ export class TablePager {
   }
 
   snapshot = (): PagerSnapshot => this.cached
+  get datedTree() { return this.query.datedTree }
 
   private build(): PagerSnapshot {
     const tree = this.rows[0]?.tree !== undefined
@@ -229,7 +232,7 @@ export class TablePager {
       }
     } catch (error) {
       if (generation !== this.generation) return
-      if (this.query.compare) { this.rows = []; this.total = 0; this.done = true }
+      if (this.query.compare || this.query.datedTree) { this.rows = []; this.total = 0; this.done = true }
       this.error = error instanceof ServiceFailure
         ? { code: error.code, subCode: error.subCode, text: error.message, data: error.data }
         : { code: 'UNAVAILABLE', text: describeError(error) }

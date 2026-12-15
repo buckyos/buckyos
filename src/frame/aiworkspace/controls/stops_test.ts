@@ -66,3 +66,56 @@ Deno.test('V03. A departure-day visit retains D0 separately from a regular day 1
   assertEquals(projection.places[0].day, 0)
   assertEquals(places[0].day, 44)
 })
+
+const visitFields = stopFields({
+  ...f, view_order: true, origin: 'from', destination: 'to', kind: 'type', segment_kind: 'leg',
+  exit_lat: 'exitY', exit_lon: 'exitX', audience: 'scope', all_value: 'everyone', group_ids: 'teams', members: 'invitees', method: 'mode',
+})
+const halls = [1, 2, 3, 4].map(i => {
+  const id = 'P' + i
+  return { ...placeItem(id, { title: 'Hall', lat: i, lon: 0, ...(i === 2 ? { exitY: 0, exitX: 1 } : {}) }, visitFields), sourceId: 'places', key: 'places/' + id }
+})
+const agenda = (rows: StopRow[]) => projectStops(halls, rows, choices, 'plan', 'choices', visitFields, day, () => null)
+const visit = (id: string, p: number, values = {}) => row(id, { date: 'D0', scope: 'everyone', place: ref('places', 'P' + p), ...values })
+
+Deno.test('View order preserves manual time conflicts, removes tree context, duplicates and alternatives with no selection', () => {
+  const input = [
+    { ...visit('parent', 1), tree: { context: true } },
+    visit('late', 2, { time: '15:00' }), visit('early', 3, { time: '09:00' }),
+    visit('child', 2, { duration: 45 }), visit('child', 2), visit('I5', 4, { choice: ref('choices', 'G1') }),
+  ]
+  assertEquals(ids([...input].sort(stopOrder(visitFields, day))), ids(input))
+  const view = agenda(input)
+  assertEquals(ids([...view.confirmed]), ['late', 'early', 'child'])
+  assertEquals(view.places.map(p => p.id), ['P2', 'P3'])
+  assertEquals(ids(view.visits.get('places/P2')!), ['late', 'child'])
+  assertEquals(view.routes[0].places.map(p => p.id), ['P2', 'P3', 'P2'])
+  assertEquals(view.arrows.map(({ start, end }) => [start.lat, start.lon, end.lat, end.lon]), [[0, 1, 3, 0], [3, 0, 2, 0]])
+})
+
+Deno.test('No sequence arrow crosses a day boundary, a missing visit or two parallel groups', () => {
+  const scoped = (id: string, place: number, team: string) => visit(id, place, { scope: 'teams', teams: [team] })
+  const view = agenda([
+    scoped('a', 1, 'one'), scoped('b', 2, 'two'), scoped('c', 3, 'two'), visit('missing', 5), visit('join', 1),
+    visit('tomorrow', 2, { date: 'D1' }), visit('unscheduled', 3, { date: '' }), visit('later', 4, { date: '' }),
+  ])
+  assertEquals(view.arrows.map(arrow => [arrow.group, arrow.start.lat, arrow.end.lat]), [['day:0', 0, 3]])
+  assertEquals(view.routes[0].disconnected, true)
+  assertEquals(ids(view.missing), ['missing'])
+})
+
+Deno.test('A leg only uses explicit endpoint references and never inherits a visit or a missing end', () => {
+  const view = agenda([
+    visit('begin', 1), visit('other', 4, { from: ref('places', 'P2'), to: ref('places', 'P3') }),
+    visit('open', 2, { type: 'leg', mode: 'walking', from: ref('places', 'P1') }),
+    visit('return', 2, { type: 'leg', mode: 'driving', to: ref('places', 'P3') }),
+    visit('custom', 2, { type: 'leg', mode: 'ferry', from: ref('places', 'P2'), to: ref('places', 'P1') }),
+  ])
+  assertEquals(view.targets.get('other')?.id, 'P2')
+  assertEquals(view.places.map(p => p.id), ['P1', 'P2', 'P3'])
+  assertEquals(view.segments.map(s => [s.from?.id ?? null, s.to?.id ?? null]), [['P1', null], [null, 'P3'], ['P2', 'P1']])
+  assertEquals(view.segments[2].mode, undefined)
+  assertEquals(view.segments[2].method, 'ferry')
+  assertEquals(ids(view.missing), ['open', 'return'])
+  assertEquals(view.arrows, [])
+})

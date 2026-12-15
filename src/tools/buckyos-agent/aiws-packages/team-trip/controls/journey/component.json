@@ -13,6 +13,21 @@
     "h": 320
   },
   "bindings": {
+    "routes": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "current": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "notices": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
     "trip": {
       "accepts": [
         "buckyos.table-source"
@@ -80,6 +95,22 @@
     }
   },
   "events": {
+    "preview": {
+      "title": "preview",
+      "params": {
+        "route": {
+          "type": "string"
+        }
+      }
+    },
+    "edit": {
+      "title": "edit",
+      "params": {
+        "record": {
+          "type": "string"
+        }
+      }
+    },
     "map": {
       "title": "map",
       "params": {

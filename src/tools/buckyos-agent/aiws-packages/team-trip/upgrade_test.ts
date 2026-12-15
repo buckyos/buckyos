@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { connect, mapRows, upgrade, upgradeFilter } from "./upgrade.ts";
+import { filter } from "./src/overview.ts";
+
+const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
+
+Deno.test("0.1.12 ordering, shared stops and ambiguous identities", () => {
+  const groups = [{ group_id: "a", title: "A" }, { group_id: "b", title: "B" }, { group_id: "c", title: "B" }];
+  const roster = [
+    row("alice", { user_id: "alice", did: "did:bns:alice" }),
+    row("bob", { user_id: "bob", did: "did:bns:bob" }),
+    row("other", { user_id: "bob", did: "did:bns:other" }),
+  ];
+  const result = mapRows([
+    row("meal", { group: "共同", time: "18:00" }),
+    row("b", { group: "A", time: "12:00", order: 3, route: "北线", members: ["alice", "did:bns:alice"] }),
+    row("a", { group: "a", period: "noon", order: 4, route: "北线" }),
+    row("c", { group: "B", period: "morning" }),
+    row("d", { members: ["bob"], time: "12:00", order: 4 }),
+    row("e", { member_names: "Alice", time: "12:00" }),
+  ], roster, groups, {});
+  assert.deepEqual(result.items.map(r => r.record_id), ["c", "b", "a", "d", "e", "meal"]);
+  const byId = Object.fromEntries(result.items.map(item => [item.record_id, item.next]));
+  assert.deepEqual(byId.b.group_ids, ["a"]);
+  assert.deepEqual(byId.b.members, ["did:bns:alice"]);
+  assert.equal(byId.a.audience, "members");
+  for (const id of ["c", "d", "e"]) assert.equal(byId[id].audience, "pending");
+  assert.equal(result.changes.some(c => c.record_id === "d" && c.field_id === "members"), false);
+  assert.deepEqual(result.shared, ["meal"]);
+  assert.deepEqual(result.routes.map(r => r.values.filter), [{ legacy_route: "北线" }]);
+  const days = mapRows([
+    row("later", { date: "D10", time: "07:00" }),
+    row("early", { date: "D2", time: "12:00" }),
+    row("first", { date: "2026-12-03", time: "09:00" }),
+  ], [], [], {}, "2026-12-01");
+  assert.deepEqual(days.items.map(r => r.record_id), ["first", "early", "later"]);
+});
+
+Deno.test("custom clauses survive switching to route presets", () => {
+  const custom = { op: "cmp", field_id: "kind", operator: "eq", value: "transport" };
+  const legacy = { op: "cmp", field_id: "route", operator: "eq", value: { $param: "route" } };
+  const old = { op: "and", args: [{ op: "and", args: [legacy, custom] }] };
+  assert.deepEqual(upgradeFilter(old), { op: "and", args: [...filter.args, custom] });
+});
+
+// Run only against start-backend.mjs with the preserved 0.1.12 package.
+// AIWS_UPGRADE_TEST_PORT=… AIWS_UPGRADE_NFS_PORT=… deno test --allow-env --allow-net upgrade_test.ts
+const port = Deno.permissions.querySync({ name: "env", variable: "AIWS_UPGRADE_TEST_PORT" }).state === "granted" &&
+  Deno.env.get("AIWS_UPGRADE_TEST_PORT");
+Deno.test({
+  name: "0.1.12 conversion with a live service, conflict, lost reply, copy, export and rollback",
+  ignore: !port,
+  async fn() {
+    const call = connect("http://127.0.0.1:" + port + "/kapi/aiworkspace", "tok-alice");
+    const { workspace_id } = await call("ext.create_from_template", {
+      pkg_id: "team-trip.buckyos.bns.did", template_id: "team-trip",
+      data: { destination: { name: "Kyoto" }, members: [{ name: "A", user_id: "alice" }] },
+    });
+    const ws = { workspace_id };
+    const read = (entity_id: string, target = ws) => call("doc.read", { ...target, entity_id });
+    const rows = async (entity_id: string, target = ws) => (await call("doc.read", {
+      ...target, entity_id, selector: { kind: "table_query", tree: false },
+    })).content.rows;
+    const info = () => call("ws.get_info", ws);
+    const { epoch, from_template } = await info();
+    assert.equal(from_template.version, "0.1.12");
+    const commit = async (operations: unknown[]) => {
+      const result = await call("doc.commit", { ...ws, epoch, protocol_version: "1.3",
+        idempotency_key: crypto.randomUUID(), operations });
+      assert.equal(result.status, "accepted", JSON.stringify(result));
+    };
+    const previous = await read("overview-table");
+    const organizer = (await read("organizer")).content.payload;
+    const toolbar = structuredClone(organizer.config.toolbar);
+    toolbar.zones.quick.selection.value = "D1";
+    const custom = { op: "cmp", field_id: "kind", operator: "eq", value: "visit" };
+    const oldFilter = { op: "and", args: [previous.content.payload.filter, custom] };
+    const oldDay = { op: "cmp", field_id: "date", operator: "eq", value: "D1" };
+    await commit([
+      { op: "table.insert_records", source_id: "places", records: [row("park", { title: "Park", lat: 0, lon: 0 })] },
+      { op: "table.insert_records", source_id: "plan", records: [
+        row("meal", { title: "Dinner", date: "D1", time: "18:00", group: "共同" }),
+        row("walk", { title: "Park", date: "D1", time: "11:00", place: "park", group: "unknown", route: "河线" }),
+      ] },
+      { op: "table.insert_records", source_id: "bookings", records: [row("ticket", { title: "Ticket" })] },
+      { op: "table.insert_records", source_id: "booking-links", records: [
+        row("link", { title: "Reserved", booking: "ticket", item: "walk" }),
+      ] },
+      { op: "entity.set_keys", entity_id: "overview-table", keys: [
+        { key: "filter", value: oldFilter, expect: { rev: previous.content.key_revs.filter } },
+      ] },
+      { op: "entity.create", entity_id: "trip-day-1-content", type_id: "buckyos.container",
+        parent_id: "canvas-content", order_key: "z",
+        payload: { kind: "folder", system: "surface_content", surface_id: "trip-day-1" } },
+      { op: "entity.create", entity_id: "trip-day-1", type_id: "buckyos.container", parent_id: "surfaces", order_key: "z",
+        payload: { kind: "surface", title: "Day 1", layout: { mode: "flow" }, content_folder_id: "trip-day-1-content",
+          config: { toolbar, context_actions: organizer.config.actions, custom: "retain" } } },
+      { op: "entity.create", entity_id: "trip-day-1-nav", type_id: "buckyos.cell", parent_id: "trip-day-1", order_key: "a",
+        payload: { ...organizer, config: { ...organizer.config, mode: "day", day: 1 } } },
+      { op: "entity.create", entity_id: "trip-day-1-plan", parent_id: "trip-day-1", type_id: "buckyos.cell",
+        order_key: "z", placement: { x: 0, y: 700, w: 300, h: 200 }, payload: {
+          view: { type: "table" }, source_ref: { entity_id: "plan" }, filter: oldDay,
+          config: { fixed_day: 1, layout: "cards", stop_order: true },
+        } },
+    ]);
+    const groups = await call("acl.groups", ws);
+    const start = await info();
+    const first = await upgrade(call, workspace_id);
+    assert.equal(first.status, "preview");
+    assert.equal((await info()).head_seq, start.head_seq);
+    assert.deepEqual((await read("overview-table")).content.payload.filter, oldFilter);
+    await commit([{ op: "table.set_values", source_id: "plan", values: [
+      { record_id: "walk", field_id: "note", value: "keep", expect: { rev: 0 } },
+    ] }]);
+    await assert.rejects(upgrade(call, workspace_id, first.digest), /Preview changed/);
+    const second = await upgrade(call, workspace_id);
+    await assert.rejects(upgrade(async (method, args) => {
+      if (method === "doc.commit") {
+        await commit([{ op: "table.set_values", source_id: "plan", values: [
+          { record_id: "meal", field_id: "time", value: "17:00", expect: { rev: start.head_seq } },
+        ] }]);
+      }
+      return call(method, args);
+    }, workspace_id, second.digest), /REVISION_CONFLICT/);
+    assert.equal((await read("plan")).content.payload.tree, undefined);
+    const preview = await upgrade(call, workspace_id);
+    let commit_id;
+    await assert.rejects(upgrade(async (method, args) => {
+      const result = await call(method, args);
+      if (method === "doc.commit") {
+        assert.equal(result.status, "accepted", JSON.stringify(result));
+        commit_id = result.commit_id;
+        throw Error("lost reply");
+      }
+      return result;
+    }, workspace_id, preview.digest), /lost reply/);
+    assert.equal((await upgrade(call, workspace_id, preview.digest)).status, "already_converted");
+    assert.equal((await info()).head_seq, preview.head_seq + 1);
+    assert.deepEqual(await call("acl.groups", ws), groups);
+    assert.deepEqual((await read("overview-table")).placement, previous.placement);
+    assert.deepEqual((await read("overview-table")).content.payload.filter.args.at(-1), custom);
+    const day = (await read("trip-day-1-plan")).content.payload;
+    assert.equal(day.config.fixed_day, 1);
+    assert.equal(day.config.stop_order, undefined);
+    assert.deepEqual(day.filter.args.at(-1), oldDay);
+    const surface = (await read("trip-day-1")).content.payload.config;
+    assert.equal(surface.custom, "retain");
+    assert.equal(surface.context_actions.record.length, 2);
+    assert.equal(surface.toolbar.zones.quick.selection.value, "D1");
+    const navigation = (await read("trip-day-1-nav")).content.payload;
+    assert.equal(navigation.config.mode, "day");
+    assert.equal(navigation.config.day, 1);
+    assert.equal(navigation.bindings.routes.entity_id, "trip_routes");
+    async function verify({ workspace_id }: Awaited<ReturnType<typeof call>>) {
+      const target = { workspace_id };
+      const activities = await rows("plan", target);
+      assert.equal(activities.length, 2);
+      const walk = activities.find((r: {record_id: string}) => r.record_id === "walk").values;
+      assert.equal(walk.note, "keep");
+      assert.equal(walk.audience, "pending");
+      assert.equal(walk.group, "unknown");
+      assert.equal(walk.place.selector.record_id, "park");
+      assert.equal(walk.place.workspace_id, undefined);
+      assert.equal((await rows("trip_routes", target)).length, 2);
+      assert.equal((await rows("booking-links", target))[0].values.item.selector.record_id, "walk");
+      assert.equal((await read("planning", target)).content.payload.bindings.routes.entity_id, "trip_routes");
+      assert.equal((await read("trip-day-1-plan", target)).content.payload.source_ref.entity_id, "plan");
+      assert.equal((await read("places-map", target)).content.payload.bindings.stops.selector.cell_id, "overview-table");
+    }
+    await verify(ws);
+    await verify(await call("ws.clone", ws));
+    const nfs = "http://127.0.0.1:" + Deno.env.get("AIWS_UPGRADE_NFS_PORT") + "/bucket/v1/";
+    const { download: d } = await call("doc.export", { ...ws, mode: "share", self_contained: true });
+    const data = await fetch(nfs + d.bucket_id + "/" + d.key + "?token=" + encodeURIComponent(d.token));
+    assert(data.ok);
+    const bucket_id = "user/aiworkspace/alice/exports", key = crypto.randomUUID() + ".bcanvas";
+    const upload = await fetch(nfs + bucket_id + "/" + key, { method: "PUT", body: await data.arrayBuffer() });
+    assert(upload.ok, await upload.text());
+    await verify(await call("ws.import", { bucket_id, key, semantics: "new" }));
+    const undo = await call("doc.undo", { ...ws, epoch, commit_id, idempotency_key: "rollback" });
+    assert.equal(undo.status, "accepted", JSON.stringify(undo.conflicts || undo.errors));
+    assert.equal((await read("plan")).content.payload.tree, undefined);
+    assert.deepEqual((await read("overview-table")).content.payload.filter, oldFilter);
+    assert.equal((await rows("plan")).length, 2);
+    const redo = await call("doc.undo", { ...ws, epoch, commit_id: undo.commit_id, idempotency_key: "redo" });
+    assert.equal(redo.status, "accepted", JSON.stringify(redo.conflicts || redo.errors));
+    await verify(ws);
+  },
+});

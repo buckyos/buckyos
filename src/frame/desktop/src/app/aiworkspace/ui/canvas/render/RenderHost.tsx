@@ -893,7 +893,7 @@ export function RenderHost(props: RenderHostProps) {
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     pointerTypeRef.current = event.pointerType
     const target = event.target as Element
-    const tableControl = target.closest('[data-table-interactive] :is([role="gridcell"], [role="columnheader"], button, select, input, [data-row-title])')
+    const tableControl = target.closest('[data-interactive-cards] .aiws-table-card, [data-table-interactive] :is([role="gridcell"], [role="columnheader"], button, select, input, [data-row-title])')
     if (tableControl && event.button === 0 && !spaceHeld.current && (!props.tool || props.tool === 'select') && !props.placing &&
       (event.pointerType !== 'touch' || !tableControl.closest('.aiws-table-scroll'))) return
     if (event.pointerType === 'touch') { touch.down(event.nativeEvent); return }

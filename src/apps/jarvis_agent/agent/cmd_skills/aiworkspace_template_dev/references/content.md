@@ -153,10 +153,12 @@ buckyos aiws read organizer --workspace "$WS"
 buckyos aiws read trip --selector '{"kind":"table_record","record_id":"summary"}' --workspace "$WS"
 buckyos aiws cat plan --workspace "$WS"
 buckyos aiws table add places --workspace "$WS" --values '{"_id":"river","Name":"Riverbank"}'
-buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"River walk","Day":"D1","period":"Morning","Place":"river","route":"East","order":1},{"_id":"meet","Title":"Regroup","Day":"D1","time":"15:00","Place":"river"},{"_id":"lunch","Title":"Find lunch"}]'
-buckyos aiws table set plan lunch --workspace "$WS" --values '{"Day":"D1","period":"Noon","location text":"Near the bridge"}'
+buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"River walk","Day":"D1","period":"morning","Place":"river","sort key":"b"},{"_id":"meet","Title":"Regroup","sort key":"f","Day":"D1","time":"15:00","Place":"river"},{"_id":"lunch","Title":"Find lunch","sort key":"d"}]'
+buckyos aiws table set plan lunch --workspace "$WS" --values '{"Day":"D1","period":"noon","location text":"Near the bridge"}'
 buckyos aiws read plan --workspace "$WS" --selector '{"kind":"table_record","record_id":"lunch"}'
 ```
+
+From 0.1.13, check the table's tree declaration. The keys in this example assume an empty table. Use the tree helpers for insertion among existing siblings. Keep children on their parent’s date. An appointment time can trigger a review but leaves the tree order intact. For a transfer use kind `transport`, an origin, a destination, a method and an optional duration. Keep points in `path` separate from the prepared walking result. Use `audience=members` with visible workspace group IDs and individual DIDs. Leave unresolved identities pending. Use `trip_routes` to save criteria against the same activities. Use IDs for group, activity tag and kind, and complete tokens for place tags. Only change travel status, scoped current activities and notices on explicit instructions.
 
 From package 0.1.12 on, a place's cover is a row of `place_media` (`Place` the place id, `role` `Cover`, a higher `priority` first, `Image` an image asset of the workspace): `plan` and `places` compute `Place cover` / `Cover` and `Place address` from it, so add or replace the media row and never write those columns. An omitted Day stays unscheduled. D1 is one day after D0, even while D0 is unknown. Store times as local `HH:MM`. Reuse a place ID for repeat visits. Use `location text` until the location is known, and add verified latitude and longitude together. Separate routes may run in parallel. For mutually exclusive alternatives create a `choices` row, set each candidate's `Alternatives` to that ID and set the group's `Selected plan` to one candidate's ID only after agreement. On a conflict reread before proposing an update. Retain the record IDs, bookings, discussions, original media and footprints when rescheduling.
 

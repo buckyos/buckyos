@@ -6,6 +6,8 @@
  * new record's form collects the values and the host writes them in one Commit. */
 
 import { Fragment, useRef, useState, type ReactNode } from 'react'
+import type { FormDef } from '@controls/tabledefs'
+import { useRecords } from '../controls/data/records'
 import type { Json, OptionDef } from '../../api/types'
 import { EDIT_STATE_LABEL, type EditEntry } from '../../state/edits'
 import { useEdit, useEntity, useStore } from '../../state/hooks'
@@ -136,7 +138,22 @@ function storedDate(type: 'date' | 'datetime', raw: Raw): string | null {
 /** People chosen in a list beside the field: one person is written when chosen, several when the list is closed. */
 function PersonControl({ def, raw, ariaLabel, disabled, id, onPick }: { def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; onPick: (raw: string) => void }) {
   const { t } = useAiwsText()
-  const people = usePeople()
+  const directory = usePeople()
+  const spec = (def as ValueDef & Pick<FormDef, 'person_source'>).person_source
+  const { snapshot } = useRecords(spec?.source?.entity_id)
+  const me = useStore().session.info().did
+  const names = new Map<string, string>()
+  if (spec) {
+    for (const row of snapshot.rows) {
+      const did = row.values[spec.did]
+      const name = row.values[spec.name]
+      if (typeof did === 'string' && did.startsWith('did:')) names.set(did, typeof name === 'string' ? name : did)
+    }
+    for (const p of directory.candidates) if (p.id.startsWith('did:')) names.set(p.id, p.name)
+    if (me && !names.has(me)) names.set(me, directory.nameOf(me))
+  }
+  const people = spec ? { ...directory, candidates: [...names].map(([id, name]) => ({ id, name: name === id ? id : name + ' · ' + id, kind: 'user' })),
+    nameOf: (id: string) => names.get(id) ?? directory.nameOf(id) } : directory
   const pops = usePop<'people'>()
   const stored = (typeof raw === 'string' ? raw : '').split(';').map((part) => part.trim()).filter(Boolean)
   const [picked, setPicked] = useState<string[] | null>(null)
@@ -166,7 +183,7 @@ function PersonControl({ def, raw, ariaLabel, disabled, id, onPick }: { def: Val
 }
 
 /** A record of a table chosen in a list beside the field. */
-function RecordRefControl({ def, raw, ariaLabel, disabled, id, recordId, onPick }: { def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; recordId?: string; onPick: (raw: string) => void }) {
+function RecordRefControl({ def, raw, ariaLabel, disabled, id, recordId, onPick, suggestTitle }: { def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; recordId?: string; onPick: (raw: string) => void; suggestTitle?: (title: string) => void }) {
   const { t } = useAiwsText()
   const pops = usePop<'record'>()
   const value = typeof raw === 'string' && raw ? JSON.parse(raw) as Json : undefined
@@ -182,7 +199,7 @@ function RecordRefControl({ def, raw, ariaLabel, disabled, id, recordId, onPick 
       {pops.pop && (
         <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={ariaLabel} testId="aiws-field-record-pop">
           <RecordPicker create tableId={table} value={current} noneLabel={t('aiworkspace.data.value.notSet')} moving={recordId ? [recordId] : undefined}
-            onPick={(next) => { pops.close(); onPick(next ? JSON.stringify(recordRef(table, next)) : '') }} />
+            onPick={(next, title) => { pops.close(); onPick(next ? JSON.stringify(recordRef(table, next)) : ''); if (title) suggestTitle?.(title) }} />
         </TablePop>
       )}
     </>
@@ -209,10 +226,11 @@ interface ControlProps {
   onCancel?: () => boolean
   /** Choices are kept until the host commits (a new record's form). */
   deferChoices?: boolean
+  suggestTitle?: (title: string) => void
 }
 
 /** The control of a value type: what a phone needs to enter it (date picker, number keyboard, option list, tick box). */
-export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, disabled, autoFocus, id, onFocus, onChange, onCommit, onCancel, deferChoices }: ControlProps) {
+export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, disabled, autoFocus, id, onFocus, onChange, onCommit, onCancel, deferChoices, suggestTitle }: ControlProps) {
   const { t } = useAiwsText()
   const choose = (next: Raw) => { onChange(next); if (!deferChoices) onCommit(next) }
   if ((def.type === 'date' || def.type === 'datetime') && base && sourceId) {
@@ -226,7 +244,7 @@ export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, di
   }
   if (def.type === 'person') return <PersonControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} onPick={choose} />
   if (def.type === 'object_ref' && def.ref_purpose === 'record') {
-    return <RecordRefControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} recordId={def.ref_table && def.ref_table === sourceId ? recordId : undefined} onPick={choose} />
+    return <RecordRefControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} recordId={def.ref_table && def.ref_table === sourceId ? recordId : undefined} onPick={choose} suggestTitle={suggestTitle} />
   }
   if (def.type === 'boolean') {
     return (
@@ -403,7 +421,7 @@ export function useDraftRecord(fields: readonly DraftFieldDef[]) {
 }
 
 /** The fields of a new record: nothing is written until the host adds it. */
-export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = true, parts }: { fields: readonly DraftFieldDef[]; draft: ReturnType<typeof useDraftRecord>; ariaLabel: (name: string) => string; autoFocusFirst?: boolean; parts?: FormParts<DraftFieldDef> }) {
+export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = true, parts, prefill }: { prefill?: { from: string; title: string }; fields: readonly DraftFieldDef[]; draft: ReturnType<typeof useDraftRecord>; ariaLabel: (name: string) => string; autoFocusFirst?: boolean; parts?: FormParts<DraftFieldDef> }) {
   const { t } = useAiwsText()
   return (
     <div className="aiws-record-form" data-testid="aiws-table-new-form">
@@ -416,6 +434,10 @@ export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = tru
             <FieldLabel field={field} htmlFor={id} />
             <div className="aiws-record-control">
               <ValueControl id={id} def={field.def} raw={raw} ariaLabel={ariaLabel(field.name)} base={field.base} sourceId={field.sourceId} autoFocus={autoFocusFirst && index === 0} deferChoices
+                suggestTitle={field.id === prefill?.from ? title => {
+                  const target = fields.find(f => f.id === prefill.title && f.def.type === 'text')
+                  if (target && !String(draft.rawFor(target)).trim()) draft.set(target.id, title)
+                } : undefined}
                 onChange={(next) => draft.set(field.id, next)} onCommit={(next) => draft.set(field.id, next)} />
             </div>
             {field.fallback !== undefined && field.start === undefined && isEmptyRaw(raw) && (

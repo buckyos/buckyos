@@ -10,6 +10,7 @@
  * arrows, what is folded being each person's own; its edits are in `TableTree`. A table with a base date
  * (待办与日历 TODO R4) shows and edits its dates as days counted from it. */
 
+import { usePresetFilter } from '../controls/schedule/presets'
 import { stopFields } from '@controls/stops'
 import { cardFields } from '@controls/cards'
 import { boardField, createValues, displayPatch, displayProblems, effectiveSorts, resolveDisplay, resolveForm, type DisplayDef } from '@controls/tabledefs'
@@ -22,6 +23,9 @@ import { LockScope } from '../blocks/editors'
 import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
 import { TableBlockContext } from './TableBlockContext'
+import { useRecordAction } from '../extensions/useContextAction'
+import { FootprintActions } from './FootprintActions'
+import type { VisitFields } from './FootprintPanel'
 import { TableHeading } from './TableHeading'
 import { tableAppearance, cleanRowHeights, inheritedConfig, itemStyles } from './appearance'
 import { placeRow, rowOrderOp } from './rowOrder'
@@ -64,7 +68,7 @@ import { TableGrid, type CellRef, type TableGridProps } from './TableGrid'
 import { ConfirmPop, TableMenu, TablePop, anchorOf, usePop, type MenuItem } from './TablePop'
 import { BaseDatePanel, treeOffOp, treeOnOps } from './TableSetup'
 import { outcomeReason, useTableTree } from './TableTree'
-import { rowsOutline } from './tree'
+import { datedInsert, readTreeSnapshot, rowsOutline, treeNodes } from './tree'
 import './table.css'
 import './tree.css'
 
@@ -143,23 +147,33 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   const flat = sourceMode ? pref?.tree === false : payload.tree === false
   const asTree = Boolean(decl) && !flat && !payload.group
   const treeKey = decl ? `${decl.parent_field}/${decl.order_field ?? ''}` : ''
+  const dateField = asTree && decl?.order_field ? schema?.find(field => field.field_id === payload.config?.tree_date_field && field.type === 'date')?.field_id : undefined
+  const tableBase = useTableBase(sourceId).base
+  const dateBase = dateField ? tableBase?.date : null
   // a Block may show only the first rows of its view (B7-3): a display limit, the data keeps every row
   const savedLimit = (payload as { row_limit?: unknown }).row_limit
   const rowLimit = !sourceMode && typeof savedLimit === 'number' ? savedLimit : null
   const savedKey = JSON.stringify([payload.filter ?? null, payload.sorts ?? null, payload.fields ?? null, rowOrder ?? null, payload.tree ?? null, payload.group ?? null])
   const fixedDay = !sourceMode && typeof payload.config?.fixed_day === 'number' && Number.isInteger(payload.config.fixed_day) ? payload.config.fixed_day : null
-  const mapped = stopFields(payload.config?.stop_fields ?? payload.config?.card)
+  const stopConfig = payload.config?.stop_fields ?? payload.config?.card
+  const mapped = useMemo(() => stopFields(stopConfig), [stopConfig])
+  const routeFields = mapped.view_order && payload.fields?.length && schema ? JSON.stringify([...new Set([
+    ...payload.fields.map(f => f.field_id),
+    ...[mapped.kind, mapped.choice, mapped.origin, mapped.destination, mapped.method, mapped.path, mapped.walk,
+      mapped.walk_asset, mapped.duration_min].filter(id => id && schema.some(f => f.field_id === id)),
+  ])]) : ''
   const schedule = useLinkedRecord(!sourceMode && (payload.config?.stop_fields || hasParameters(payload.filter)) ? cellId : undefined, sourceId)
   const fixed = fixedDay === null ? null : { op: 'cmp' as const, field_id: mapped.date, operator: 'eq', value: 'D' + fixedDay }
   const isFixed = (term: FilterNode | null) => fixed && term?.op === 'cmp' && term.field_id === fixed.field_id && term.operator === fixed.operator && term.value === fixed.value
   const hasFixed = fixed && conditionsOf(payload.filter).some(isFixed)
-  const dynamic = !sourceMode && (hasParameters(payload.filter) || hasParameters(sessionView.filter))
+  const dynamic = !sourceMode && (hasParameters(payload.filter) || hasParameters(sessionView.filter) || !!payload.config?.filter_presets)
   const bound = useViewParams(dynamic ? cellId : undefined)
-  const paused = schedule.loading || Boolean(schedule.error) || bound.loading || (!schema && !!(previous.filter || previous.sorts))
+  const preset = usePresetFilter(sourceMode ? null : payload.config?.filter_presets, bound.values)
+  const paused = preset.loading || schedule.loading || Boolean(schedule.error) || bound.loading || (!schema && !!(previous.filter || previous.sorts))
   // a display may fix its order (`config.fixed`): the reader's own sorts then order what the fixed ones leave equal
   const fixedSorts = !sourceMode && sessionView.sorts?.length && Array.isArray(payload.config?.fixed) && payload.config.fixed.includes('sorts')
     ? effectiveSorts(payload.sorts ?? [], sessionView.sorts, payload.config.fixed) : sessionView.sorts
-  const sessionKey = JSON.stringify({ ...sessionView, sorts: fixedSorts, ...(dynamic ? { params: bound.overrides, version: bound.version } : {}), filter: intersectFilters(sessionView.filter, hasFixed ? null : fixed) })
+  const sessionKey = JSON.stringify({ ...sessionView, sorts: dateField ? [{ field_id: dateField, direction: 'asc' }] : fixedSorts, ...(dynamic ? { params: { ...bound.overrides, ...preset.params }, version: bound.version } : {}), filter: intersectFilters(preset.filter, intersectFilters(sessionView.filter, hasFixed ? null : fixed)) })
   const ordered = (payload.config?.stop_order === true && !!mapped.date) && !sessionView.sorts?.length && !payload.sorts?.length && !asTree && !payload.group && !rowOrder
   const orderSpec = ordered && source.data ? JSON.stringify([mapped, source.data.content.base, source.data.content.fields.map(f => f.field_id)]) : ''
   // a table with a view part shows what its bound tables hold: their changes re-read it, and so does every change of
@@ -170,9 +184,12 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
     const saved = JSON.parse(savedKey) as [FilterNode | null, SortSpec[] | null, unknown, RowOrder | null]
     const session = JSON.parse(sessionKey) as SessionView & Pick<PagerQuery, 'params'>
     const [fields, base, allFields] = orderSpec ? JSON.parse(orderSpec) : []
+    const [parent_field, order_field] = treeKey.split('/')
     const query: PagerQuery = {
+      ...(dateField ? { datedTree: { decl: { parent_field, order_field }, dateField, dateBase } } : {}),
       paused,
       params: session.params,
+      ...(routeFields ? { fields: JSON.parse(routeFields) as string[] } : {}),
       ...(orderSpec ? { compare: chronological(fields, base), fields: allFields } : {}),
       viewId: sourceMode ? undefined : cellId, sourceId, rowOrder: sourceMode ? saved[3] ?? undefined : undefined, filter: session.filter, sorts: session.sorts,
       orderDependsOnData: Boolean(dependsKey !== null || orderSpec || saved[0] || (saved[1] && saved[1].length > 0) || session.filter || (session.sorts && session.sorts.length > 0)),
@@ -182,7 +199,7 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
       ...(asTree ? { treeFields: treeKey.split('/').filter(Boolean), matchLimit: rowLimit } : {}),
     }
     return { pager: new TablePager(store.session, query), viewportRef: { current: { left: 0, top: 0 } } }
-  }, [store, cellId, sourceId, savedKey, sessionKey, sourceMode, treeKey, flat, asTree, rowLimit, paused, orderSpec, dependsKey])
+  }, [store, cellId, sourceId, savedKey, sessionKey, sourceMode, treeKey, dateField, dateBase, flat, asTree, rowLimit, paused, orderSpec, dependsKey, routeFields])
   const rows = useSyncExternalStore(pager.subscribe, pager.snapshot)
   const limited = rowLimit !== null && rows.matched > rowLimit
   const shown = limited && !rows.tree ? { ...rows, rows: rows.rows.slice(0, rowLimit), total: rowLimit, done: rows.done || rows.rows.length >= rowLimit } : rows
@@ -227,7 +244,7 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   }, [schemaKey, pager])
 
   return {
-    parameterValues: bound.values,
+    tableBase, parameterValues: bound.values, stopFields: mapped.view_order ? mapped : undefined,
     schedule, fixedDay, fixed, isFixed, cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
     rowOrder, pager, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
   }
@@ -260,7 +277,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   } = data
   const entity = useEntity(sourceId)
   // the table's base date as this reader has it (null: it declares none); a change of it moves what dates compute to
-  const base = useTableBase(sourceId).base
+  const base = data.tableBase
   const baseKey = base ? `${base.date ?? ''}/${base.tz ?? ''}` : null
   const lastBase = useRef<string | null | undefined>(undefined)
   useEffect(() => {
@@ -308,8 +325,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const fields = source.data?.content.fields
   const entries: ColumnEntry[] = useMemo(() => (!fields ? [] : sourceMode ? personalColumns(fields, pref ?? {}) : blockColumns(fields, payload.fields)), [fields, sourceMode, pref, payload.fields])
   const columns: Column[] = entries.filter((entry) => entry.shown).map(({ field, width }) => ({ field, width }))
-  const card = useMemo(() => asTree ? null : cardFields(config?.card, entries.filter(entry => entry.shown).map(entry => entry.field), (payload.group ? { field: payload.group.field_id, common: '' } : undefined)),
-    [asTree, config?.card, entries, payload.group])
+  const card = useMemo(() => cardFields(config?.card, entries.filter(entry => entry.shown).map(entry => entry.field), (payload.group ? { field: payload.group.field_id, common: '' } : undefined)),
+    [config?.card, entries, payload.group])
   const titleField = fields ? titleFieldOf(fields, source.data?.content.payload.title_field_id) : undefined
   // a mode the shown fields cannot give (a board without a select field, a tree) is the grid: the same rows
   const shownFields = useMemo(() => entries.filter((entry) => entry.shown).map((entry) => entry.field), [entries])
@@ -451,7 +468,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     const own = (payload.config ?? {}) as Record<string, Json>
     const display = {
       id, title, ...(payload.filter ? { filter: payload.filter } : {}), ...(payload.sorts?.length ? { sorts: payload.sorts } : {}),
-      config: { layout, ...(config?.card ? { card: config.card } : {}) },
+      config: { layout, ...(config?.card ? { card: config.card } : {}), ...(pager.datedTree ? { tree_date_field: pager.datedTree.dateField } : {}) },
       ...(own.fixed ? { fixed: own.fixed } : {}), ...(own.form ? { form: own.form } : {}), ...(own.create_defaults ? { create_defaults: own.create_defaults } : {}),
     } as unknown as Json
     await saveTableConfig((table) => ({ ...table, displays: [...(Array.isArray(table.displays) ? table.displays : []), display] }),
@@ -484,6 +501,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     else setAddedOutside(pendingRow.id)
   }
   const prepareInsert = async (recordId: string, values: Record<string, Json>, definitions: NonNullable<typeof fields>): Promise<PendingInsert> => {
+    const dated = pager.datedTree
+    const snapshot = dated ? await readTreeSnapshot(store.session, sourceId) : null
+    if (dated && snapshot) values = datedInsert({ ...dated, sourceId, nodes: treeNodes(snapshot.rows, dated.decl, sourceId) }, values)
     const ops = [insertRecordOp(sourceId, definitions, recordId, values)]
     const target = anchor.current
     let personalRank: string | undefined
@@ -494,7 +514,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       if (sourceMode) personalRank = next[recordId]
       else ops.push(rowOrderOp(cell, next))
     }
-    const submission = { editId: `record:${sourceId}:${recordId}`, label: t('aiworkspace.data.record.add'), operations: ops, mine: values, hasMine: true }
+    const submission = { editId: `record:${sourceId}:${recordId}`, label: t('aiworkspace.data.record.add'), operations: ops, preconditions: snapshot?.preconditions, mine: values, hasMine: true }
     const expectedIndex = target ? (target.index ?? rows.rows.findIndex((r) => r.record_id === target.id)) + Number(target.side === 'after')
       : rows.rows.length || rows.done ? rows.total : source.data?.content.record_count ?? 0
     return { id: recordId, submission, personalRank, expectedIndex }
@@ -569,7 +589,23 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     inserting.current = false
     return failed
   }
+  const [visit, setVisit] = useState<string>()
+  const itemFields = payload.config?.item_fields as VisitFields | undefined
+  const checkin = itemFields?.checkin === true && payload.bindings?.footprints?.entity_id ? (id: string) => setVisit(id) : undefined
+  const actionTitle = useRecordAction(!sourceMode && block ? cellId : undefined, sourceId)
+  const rowActions = (id: string): MenuItem[] => {
+    const row = rows.rows.find(r => r?.record_id === id)
+    if (!row || row.tree?.context) return []
+    return [
+      ...(checkin ? [{ id: 'checkin', label: t('aiworkspace.foot.visitNow'), run: () => checkin(id) }] : []),
+      ...(actionTitle ? [{ id: 'record-action', label: actionTitle, run: () => {
+        if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: id })
+        else setRecord({ kind: 'edit', recordId: id })
+      } }] : []),
+    ]
+  }
   const tree = useTableTree({
+    rowActions,
     pager, cell, sourceId, sourceMode: Boolean(sourceMode), decl, shown: asTree, fields, titleField, rowOrder, sorted,
     canUpdate, canAppend, canDelete, canEditView, currentId,
     folded: (row) => isFolded(folding, row),
@@ -776,7 +812,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       const merged: FilterNode = payload.filter ? { op: 'and', args: [payload.filter, sessionView.filter] } : sessionView.filter
       keys.push({ key: 'filter', value: merged as unknown as Json, expect: { rev: cell.content.key_revs.filter ?? 0 } })
     }
-    if (sessionView.sorts) keys.push({ key: 'sorts', value: sessionView.sorts as unknown as Json, expect: { rev: cell.content.key_revs.sorts ?? 0 } })
+    if (!pager.datedTree && sessionView.sorts) keys.push({ key: 'sorts', value: sessionView.sorts as unknown as Json, expect: { rev: cell.content.key_revs.sorts ?? 0 } })
     if (keys.length === 0) return
     const outcome = await store.submit({ editId: `view:${cellId}`, label: t('aiworkspace.data.view.saveEdit', { name: payload.title ?? cellId }), operations: [{ op: 'entity.set_keys', entity_id: cellId, keys }] })
     if (outcome.status === 'accepted') setSessionView({ filter: null, sorts: null })
@@ -808,10 +844,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const embeddedFilter = (reading || (phone && size === 'fullscreen')) && schedule.params.embedded && hasParameters(payload.filter)
   const inlineTools = reading || embeddedFilter
   if (!embeddedFilter) conditionsOf(payload.filter).forEach((condition, index) => chips.push({ key: `sf${index}`, kind: 'saved', text: condition ? displayCondition(condition) : t('aiworkspace.data.table.savedFilter'), remove: canEditView && !isFixed(condition) ? () => removeSavedCondition(index) : null }))
-  for (const [index, sort] of (payload.sorts ?? []).entries()) chips.push({ key: `ss${index}`, kind: 'saved', text: sortText(fields, sort, t), remove: canEditView ? () => { void clearSaved('sorts') } : null })
+  if (!pager.datedTree) for (const [index, sort] of (payload.sorts ?? []).entries()) chips.push({ key: `ss${index}`, kind: 'saved', text: sortText(fields, sort, t), remove: canEditView ? () => { void clearSaved('sorts') } : null })
   conditionsOf(sessionView.filter).forEach((condition, index) => chips.push({ key: `tf${index}`, kind: 'session', text: condition ? displayCondition(condition) : t('aiworkspace.data.table.sessionConditions'),
     remove: () => setSessionView({ filter: sessionView.filter && sessionView.filter.op === 'and' ? withoutCondition(sessionView.filter, index) : null, sorts: sessionView.sorts }) }))
-  for (const [index, sort] of (sessionView.sorts ?? []).entries()) chips.push({ key: `ts${index}`, kind: 'session', text: sortText(fields, sort, t), remove: () => setSessionView({ filter: sessionView.filter, sorts: null }) })
+  if (!pager.datedTree) for (const [index, sort] of (sessionView.sorts ?? []).entries()) chips.push({ key: `ts${index}`, kind: 'session', text: sortText(fields, sort, t), remove: () => setSessionView({ filter: sessionView.filter, sorts: null }) })
   const noEditing = !canUpdate && !canAppend
   const showReason = !compact && reason !== null && noEditing
 
@@ -825,7 +861,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       base={base}
       sourceId={sourceId}
       hasSavedFilter={conditionsOf(payload.filter).some(c => !isFixed(c))}
-      hasSavedSorts={Boolean(payload.sorts && payload.sorts.length > 0)}
+      hasSavedSorts={Boolean(!pager.datedTree && payload.sorts && payload.sorts.length > 0)}
+      manualOrder={Boolean(pager.datedTree)}
       canSave={canEditView}
       onApply={(view) => { setSessionView(view); if (phone) setPanel('none') }}
       onSave={() => { void saveView() }}
@@ -890,6 +927,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     setAppearance={canEditView || sourceMode ? (patch) => { void saveAppearance(patch).catch((e) => store.notify('error', String(e))) } : undefined}
     title={block ? <BlockTitle cell={block.cell} title={title} canRename={canRename}
       select={flow ? undefined : selectTitle} finishRename={!flow && block.editorActive ? block.deactivateEditor : undefined} /> : <strong>{title}</strong>}>
+    {itemFields && payload.bindings?.footprints && (itemFields.mine || checkin) &&
+      <FootprintActions cellId={cellId} bindings={payload.bindings} source={sourceId} fields={itemFields} item={visit} close={() => setVisit(undefined)} />}
     {isFootprint && allowRow && <button type="button" className="aiws-table-btn" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
     {inlineTools && tableTools}
     {(compact || layout === 'cards' || !rows.total) && (!inlineTools || !tableTools) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
@@ -917,7 +956,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           recordId: td.dataset.recordId ?? row?.dataset.recordId, rowIndex: row ? Number(row.dataset.rowIndex) : undefined })
       } : undefined} className="aiws-table" data-testid={`aiws-table-${tableId}`} data-total={rows.total} data-loaded={rows.rows.length} data-compact={compact ? 'true' : 'false'}
       data-tree={asTree ? 'true' : decl ? 'flat' : undefined} data-matched={rows.matched} onPaste={compact ? undefined : tree.onPaste}
-      data-layout={layout} data-size={canvasGrid ? 'canvas' : size} data-phone={phone ? 'true' : undefined} data-selecting={selection ? 'true' : undefined}
+      data-layout={layout} data-interactive-cards={layout === 'cards' && block?.depth === 0 && (interactiveStatic || block.mode === 'view') ? '' : undefined} data-size={canvasGrid ? 'canvas' : size} data-phone={phone ? 'true' : undefined} data-selecting={selection ? 'true' : undefined}
       onFocusCapture={publishes ? (event) => { const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId; if (id) setFocusedRecord(id) } : undefined}>
       {flow ? flow.tableHeading && createPortal(heading, flow.tableHeading) : heading}
       {addedOutside && <div role="status">{t('aiworkspace.table.insertedElsewhere')} <button type="button" onClick={() => setRecord({ kind: 'edit', recordId: addedOutside })}>{t('aiworkspace.table.openInserted')}</button></div>}
@@ -965,9 +1004,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       ) : layout === 'board' && boardBy ? (
         <TableBoard tableId={tableId} by={boardBy} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} card={card} rows={shown} pager={pager}
           scrollRef={scrollRef} maxHeight={maxHeight} highlight={highlight} base={base}
-          onOpen={(id) => { if (compact && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} />
+          onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} />
       ) : layout === 'cards' ? (
-        <TableCards card={card} reading={reading} singleDay={fixedDay !== null || schedule.params.definitions.some(d => d.type === 'date' && schedule.params.values[d.id] != null && schedule.params.values[d.id] !== d.all_value)}
+        <TableCards stopFields={data.stopFields} onCheckin={checkin} card={card} reading={reading} singleDay={fixedDay !== null || schedule.params.definitions.some(d => d.type === 'date' && schedule.params.values[d.id] != null && schedule.params.values[d.id] !== d.all_value)}
           bindings={payload.bindings} itemFields={payload.config?.item_fields}
           foldedGroups={pref?.foldedGroups} onFoldGroup={(id, fold) => {
             const next = new Set(pref?.foldedGroups)
@@ -976,10 +1015,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
             writePref({ foldedGroups: next.size ? [...next] : undefined })
           }}
           highlight={highlight} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
-          selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (compact && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
+          selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
           phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu ?? undefined} />
       ) : (
-        <TableGrid highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
+        <TableGrid rowActions={rowActions} highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
           editable={isFootprint ? canAppend : canUpdate} allowCell={allowCell} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
           viewportRef={canvasGrid ? viewportRef : undefined} showHandles={!compact || interactiveStatic} selection={selection} onToggle={toggle} onToggleAll={toggleAll}
           onOpen={(id) => { if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }}
@@ -1008,7 +1047,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)}
           base={base} tree={tree.grid} onAskDeleteRows={!interactiveStatic && tree.askDelete ? tree.askDelete : undefined} />
       )}
-      {(!compact || reading) && !rows.error && !pending && rows.done && rows.total === 0 &&
+      {(!compact || reading || typeof payload.config?.empty_text === 'string') && !rows.error && !pending && rows.done && rows.total === 0 &&
         <div className="aiws-muted aiws-table-empty" data-testid={`aiws-table-empty-${tableId}`}>
           {isFootprint && itemStyle?.id === 'footprint.passport' && <b data-testid="aiws-passport-empty">{t('aiworkspace.foot.stamp')} · 0 </b>}
           {typeof payload.config?.empty_text === 'string' ? payload.config.empty_text :
@@ -1062,7 +1101,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {tree.overlays}
       {record && (
-        <TableRecordPanel bindings={payload.bindings} itemFields={payload.config?.item_fields} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
+        <TableRecordPanel onCheckin={checkin} bindings={payload.bindings} itemFields={payload.config?.item_fields} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
           canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base} computed={computed} queryTable={queryTable} form={form} starts={starts}
           tree={decl ? { decl, onMove: tree.place ? (recordId, parent) => tree.place?.([recordId], { parent }) : undefined } : null}
           onAskDelete={tree.askDelete ? (recordId, at) => tree.askDelete?.([recordId], at) : undefined}

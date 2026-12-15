@@ -68,7 +68,8 @@ export class RecordSet {
   private off: (() => void) | null = null
   private listeners = 0
   private generation = 0
-  private followsParams = false
+  private followsParams = true
+  private depends = new Set<string>()
   private reloadTimer: number | null = null
 
   private readonly store: WorkspaceStore
@@ -150,6 +151,7 @@ export class RecordSet {
     try {
       const source = await this.store.session.read<TableSourceContent>(this.sourceId)
       if (generation !== this.generation) return
+      this.depends = new Set(Object.values(source.content.payload.view?.tables ?? {}).map(t => t.entity_id))
       const selector = this.projection?.selector
       const view = this.projection?.viewId
       if (selector?.kind === 'table_view' && (!selector.cell_id || selector.cell_id !== view)) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
@@ -185,7 +187,7 @@ export class RecordSet {
       this.baseKey = decl ? (decl.ref ? JSON.stringify(decl.ref) : this.sourceId) : null
       this.keyRevs = source.content.key_revs
       this.rows = new Map(rows.map((r) => [r.record_id, r]))
-      this.order = rows.map((r) => r.record_id)
+      this.order = [...this.rows.keys()]
       this.served = new Map(rows.map((r) => [r.record_id, r.rev]))
       this.settleOverlays()
       this.error = null
@@ -204,7 +206,7 @@ export class RecordSet {
   }
 
   private onChange(event: CommitEvent) {
-    if (this.projection && (event.touched ?? []).some(item => item.entity_id === this.sourceId || item.entity_id === this.projection?.viewId || item.entity_id === this.projection?.surfaceId)) {
+    if (this.projection && (event.touched ?? []).some(item => item.entity_id === this.sourceId || item.entity_id === this.projection?.viewId || item.entity_id === this.projection?.surfaceId || this.depends.has(item.entity_id))) {
       this.generation += 1
       this.scheduleReload()
       return
@@ -329,12 +331,16 @@ export function useRecords(sourceId: string | null | undefined, anchor?: EntityE
   return { set, snapshot: rows === snapshot.rows ? snapshot : { ...snapshot, rows } }
 }
 
-export function useProjectedRecords(sourceId?: string, viewId?: string, filter?: FilterNode | null, anchor?: EntityEnvelope) {
+export function useProjectedRecords(sourceId?: string, viewId?: string, filter?: FilterNode | null, anchor?: EntityEnvelope, params?: Record<string, Json>) {
   const store = useStore()
   const id = anchor?.entity_id
   const selector = sourceId ? anchor?.binding_selectors?.[sourceId] : undefined
-  const key = JSON.stringify(filter ?? null)
-  const set = useMemo(() => sourceId ? project(store, sourceId, id, selector, viewId, JSON.parse(key)) : null, [store, sourceId, key, id, selector, viewId])
+  const key = JSON.stringify([filter ?? null, params])
+  const set = useMemo(() => {
+    const [extra, values] = JSON.parse(key)
+    const selected = selector && values ? { ...selector, params: { ...selector.params, ...values } } : selector
+    return sourceId ? project(store, sourceId, id, selected, viewId, extra) : null
+  }, [store, sourceId, key, id, selector, viewId])
   return useSyncExternalStore(set?.subscribe ?? noopSubscribe, set?.snapshot ?? emptySnapshot)
 }
 

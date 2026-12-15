@@ -41,7 +41,7 @@ function conditionOf(fields: readonly FieldDef[], row: Row): Condition | null {
   return { op: 'cmp', field_id: field.field_id, operator: operator.id, ...(value !== undefined ? { value } : {}) }
 }
 
-export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilter, hasSavedSorts, canSave, onApply, onSave, onClearSaved }: {
+export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilter, hasSavedSorts, manualOrder, canSave, onApply, onSave, onClearSaved }: {
   fields: FieldDef[]
   session: SessionView
   /** The table's base date as this reader has it (null: it declares none), and the table. */
@@ -49,6 +49,7 @@ export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilte
   sourceId?: string
   hasSavedFilter: boolean
   hasSavedSorts: boolean
+  manualOrder?: boolean
   canSave: boolean
   onApply: (view: SessionView) => void
   onSave: () => void
@@ -64,7 +65,7 @@ export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilte
   const apply = () => {
     const conditions = rows.map((row) => conditionOf(fields, row)).filter((c): c is Condition => c !== null)
     const filter: FilterNode | null = conditions.length === 0 ? null : conditions.length === 1 ? conditions[0] : { op: 'and', args: conditions }
-    onApply({ filter, sorts: sortField ? [{ field_id: sortField, direction }] : null })
+    onApply({ filter, sorts: !manualOrder && sortField ? [{ field_id: sortField, direction }] : null })
   }
   const clear = () => {
     onApply({ filter: null, sorts: null })
@@ -117,6 +118,7 @@ export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilte
           <Plus size={14} aria-hidden="true" />{t('aiworkspace.table.filter.addCondition')}
         </button>
       </div>
+      {!manualOrder && <>
       <div className="aiws-filter-title">{t('aiworkspace.data.filter.temporarySort')}</div>
       <div className="aiws-filter-row">
         <select aria-label={t('aiworkspace.data.filter.sortField')} value={sortField} onChange={(event) => setSortField(event.target.value)}>
@@ -127,6 +129,7 @@ export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilte
           <option value="asc">{t('aiworkspace.data.filter.ascending')}</option><option value="desc">{t('aiworkspace.data.filter.descending')}</option>
         </select>
       </div>
+      </>}
       <div className="aiws-filter-actions">
         <button type="button" className="is-primary" data-testid="aiws-filter-apply" onClick={apply}>{t('aiworkspace.data.filter.apply')}</button>
         <button type="button" data-testid="aiws-filter-clear" onClick={clear}>{t('aiworkspace.data.filter.clear')}</button>

@@ -46,6 +46,22 @@ Deno.test('A form asks its entries in order, pairs the coordinates, and never hi
   assertEquals(uses.entries.map(e => [e.kind, e.group ?? null]), [['field', '位置'], ['editor', '位置'], ['field', null], ['field', null]])
 })
 
+Deno.test('Two point editors stay independent, and optional place roles are rebound or dropped', () => {
+  const exit = { editor: 'map-point', fields: { lat: 'exit_lat', lon: 'exit_lon' } }
+  const spec: FormDef = { ...form, fields: [...form.fields!, exit], prefill_title_from: 'ref',
+    stamp: { field: 'seal', directory: { entity_id: 'library' } } }
+  const columns = [...places, ...['exit_lat', 'exit_lon'].map(field_id => ({ field_id, type: 'number' }))]
+  const points = formPlan(spec, columns, 'edit').entries.flatMap(entry => entry.kind === 'editor'
+    ? [[entry.fields.lat.field_id, entry.fields.lon.field_id]] : [])
+  assertEquals(points, [['lat', 'lon'], ['exit_lat', 'exit_lon']])
+  const roles = { ref: { types: ['object_ref'] }, seal: { types: ['text'] } }
+  const bound = bindDefinition(spec, { ref: 'place', seal: 'stamp_id' }, roles)
+  assertEquals(bound.prefill_title_from, 'place')
+  assertEquals(bound.stamp, { field: 'stamp_id', directory: { entity_id: 'library' } })
+  const omitted = bindDefinition(spec, {}, roles)
+  assert(!('prefill_title_from' in omitted) && !('stamp' in omitted))
+})
+
 Deno.test('A reusable definition binds by role to tables with other field ids', () => {
   const roles: Record<string, RoleSpec> = {
     title: { types: ['text'], required: true }, category: { types: ['select'], required: true, options: ['food'] }, address: { types: ['text'] },
@@ -166,6 +182,11 @@ Deno.test('A point is a pair: both or neither, in range, zero is a place', async
 
 Deno.test('A display is offered only where the table has what it names', async () => {
   const { displayProblems } = await import('./tabledefs.ts')
+  const dated: DisplayDef = { id: 'dates', config: { tree_date_field: 'day' }, sorts: [{ field_id: 'clock', direction: 'asc' }] }
+  const mapped = bindDefinition(dated, { day: 'date' }, { day: { types: ['date'] } })
+  assertEquals(mapped.config?.tree_date_field, 'date')
+  assertEquals(displayPatch(mapped).sorts, [{ field_id: 'date', direction: 'asc' }])
+  assertEquals(displayProblems(mapped, [{ field_id: 'date', type: 'text' }, { field_id: 'clock', type: 'text' }]), ['date'])
   assertEquals(displayProblems(display, places), [])
   const noFood = places.map(f => f.field_id === 'category' ? { ...f, options: [{ option_id: 'sight' }] } : f)
   assertEquals(displayProblems(display, noFood), ['category=food'])

@@ -30,9 +30,9 @@ const configure = (entity_id, props, revs) => ({
   op: 'entity.set_props', entity_id, props, key: 'config',
   expect: Object.fromEntries(Object.keys(props).map(k => [k, revs['p:config.' + k] ?? 0])),
 })
-async function commit(label, operations) {
-  const outcome = await aiws.submit(operations, label)
-  if (outcome.status !== 'accepted') throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
+async function commit(label, operations, guards) {
+  const outcome = await aiws.submit(operations, label, guards)
+  if (!['accepted', 'saved_locally'].includes(outcome.status)) throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
 }
 function orders() {
   const needs = bookingNeeds(bindings, rows, summary()?.values.start_date)
@@ -43,11 +43,12 @@ function orders() {
     row.dataset.state = item.status
     row.append(el('small', [item.date || item.stop.values.date, item.stop.values.time].filter(Boolean).join(' · ')),
       el('b', item.stop.values.title + ' · ' + t(item.status)))
+    if (item.verify) row.append(el('p', tr('名单待核对', 'Verify membership')))
     if (item.missing.length) row.append(el('p', t('remaining') + ' · ' + item.missing.join(', ')))
     for (const { order, link } of item.coverage) {
       row.append(button(order.values.title, () => aiws.emit('order', { record: order.record_id })),
         [order.values.date, order.values.service_time, strings(order.values.assignee).join(', ')].filter(Boolean).join(' · '))
-      if (can('coverage') && link.values.confirmed_version !== item.version) {
+      if (!item.verify && can('coverage') && link.values.confirmed_version !== item.version) {
         row.append(button(t('confirmPlan'), () => commit(t('confirmPlan'), [change('coverage', link, { confirmed_version: item.version })])))
       }
     }
@@ -112,7 +113,17 @@ function prepare() {
   if (!row) throw new Error(t('unavailable'))
   const current = draft || { row, start: row.values.start_date, end: row.values.end_date, zone: row.values.timezone }
   const saveButton = button(t('save'), save, 'save', !draft || !can('trip'))
-  app.append(el('strong', row.values.title))
+  const state = picker(tr('旅行状态', 'Trip status'), states(), row.values.status || 'preparing', 'status')
+  state.disabled = !can('trip')
+  state.onchange = async () => {
+    state.disabled = true
+    try {
+      await commit(state.selectedOptions[0].textContent, [change('trip', row, { status: state.value })])
+      await refresh()
+    }
+    catch (e) { state.disabled = false; state.value = row.values.status || 'preparing'; error(e) }
+  }
+  app.append(el('strong', row.values.title), state)
   for (const [key, label] of [['start', 'D0'], ['end', t('end')], ['zone', t('timezone')]]) {
     const field = el('label', label + ' ')
     const input = el('input', null, key)
@@ -238,6 +249,7 @@ async function finish(publish) {
 async function action(a) {
   if (a.kind === 'record' && a.source === source('todos').entity_id && a.record === cfg.task) return finish(false)
   if (a.source !== source('stops').entity_id) return
+  if (a.kind === 'record') return currentActions(a.record)
   if (a.kind === 'calendar') {
     const n = dayOf(a.date)
     if (n >= 0 && n <= 999) app.append(button(t('map') + ' · D' + n, () => aiws.emit('locate', { day: 'D' + n }), 'calendar-day'))
@@ -280,11 +292,18 @@ let generation = 0, dependencies
 async function refresh() {
   const ticket = ++generation
   try {
-    const values = await Promise.all(dependencies.map(name => aiws.input(name).records()))
+    const [values, groups, table] = await Promise.all([
+      Promise.all(dependencies.map(name => aiws.input(name).records(name === 'stops' ? { dateField: 'date' } : undefined))),
+      aiws.groups().catch(() => ({ complete: false, groups: [] })),
+      cfg.mode === 'planning' ? read(source('stops').entity_id) : null,
+    ])
     if (generation !== ticket) return
+    team = groups
+    planFields = table?.fields || []
     dependencies.forEach((name, i) => allRows.set(source(name).entity_id, values[i]))
     app.replaceChildren()
     if (context.action) await action(context.action)
+    else if (cfg.mode === 'planning') await planning(ticket)
     else if (cfg.mode === 'prepare') prepare()
     else if (cfg.mode === 'orders') orders()
     else if (cfg.mode === 'day') await dayPage()
@@ -299,10 +318,12 @@ function mount() {
   if (context.action) app.className = 'compact'
   else if (cfg.mode === 'day') new ResizeObserver(() => aiws.expand(app.offsetHeight)).observe(app)
   dependencies = {
-    calendar: ['trip'], record: ['todos'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
+    calendar: ['trip'], record: context.action?.source === source('stops').entity_id ? ['current', 'roster', 'stops'] : ['todos'],
+    planning: ['trip', 'stops', 'places', 'choices', 'routes', 'notices', 'roster'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
     finish: ['todos'], publish: ['todos', 'footprints', 'trip'],
   }[context.action?.kind || cfg.mode] || ['trip', 'stops', 'bookings', 'coverage', 'roster', cfg.mode === 'orders' ? 'expenses' : 'todos']
   for (const name of dependencies) aiws.watch(name, refresh)
+  if (cfg.mode === 'planning') aiws.watch('$notes', () => { if (tab === 'notices') refresh() })
   if (cfg.mode === 'publish') aiws.watch('$root', refresh)
   aiws.ready()
   refresh()

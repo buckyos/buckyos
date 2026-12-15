@@ -6,6 +6,9 @@
  * values (option labels, numbers) and typed writes; the host turns them into ordinary operations
  * with the right `expect`s. A batch collects typed writes into one commit and one undo step. */
 
+import { siblingValues, treeNodes } from '../table/tree'
+import { visibleGroups } from '../controls/schedule/presets'
+import { openPermissions } from '../permissions/requests'
 import { ALL_AUTO } from '@controls/placement'
 import { requestCoverDialog } from '../cover/cover'
 import { openJarvis } from '../jarvis/open'
@@ -31,6 +34,7 @@ import type { ShownBox } from '../media/rendition'
 import type { HostBridge } from './htmlRuntime'
 
 export interface BridgeTarget {
+  openNote?: (id: string) => void
   openEntity?: (id: string) => void
   expand?: (height: number) => void
   cell: EntityEnvelope
@@ -143,7 +147,7 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
     if (meta.type_id !== 'buckyos.table-source') throw new Error(aiwsT('aiworkspace.extension.notTable', { name }))
     return { b, meta: meta.content }
   }
-  const allRows = async (b: Binding): Promise<QueryRow[]> => {
+  const allRows = async (b: Binding, treeDate?: string): Promise<QueryRow[]> => {
     const rows: QueryRow[] = []
     const view = b.selector?.kind === 'table_view' ? String((b.selector as { cell_id?: string }).cell_id ?? '') : null
     if (view === '') throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
@@ -155,6 +159,7 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
     let cursor: string | undefined
     for (let page = 0; page < 60; page++) {
       const params: QueryParams = { source_id: b.entity_id, limit: 1000,
+        ...(treeDate ? { tree: true, sorts: [{ field_id: treeDate, direction: 'asc' as const }] } : {}),
         ...(view ? { view_id: view } : {}), ...(selected ? { surface_id: surface, params: { ...overrides, ...b.selector?.params }, filter: b.selector?.filter } : {}) }
       if (cursor) params.cursor = cursor
       const result: QueryPage = await store.session.query(params)
@@ -164,6 +169,7 @@ export function typedWriter(store: WorkspaceStore, anchor: EntityEnvelope, bindi
       cursor = result.next_cursor ?? undefined
       if (!cursor) break
     }
+    if (cursor) throw new Error(aiwsT('aiworkspace.map.incomplete'))
     return rows
   }
   /** The nearest container at or above `id`, walking up through Cells (a tree control's node holds Blocks). */
@@ -363,18 +369,19 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
   const { binding, tableOf, allRows } = writer
   const batches = new Map<string, { label: string; operations: Operation[] }>()
   const requireWrites = (entityId: string = target.cell.entity_id) => { if (!writeAllowed(store, target.mode, interactive, entityId)) throw new Error(aiwsT('aiworkspace.extension.writesNotAllowed', { mode: target.mode })) }
-  const submit = async (operations: Operation[], label: string): Promise<Json> => {
+  const submit = async (operations: Operation[], label: string, preconditions?: Json[]): Promise<Json> => {
     requireWrites()
     if (!Array.isArray(operations) || operations.length === 0) throw new Error(aiwsT('aiworkspace.extension.emptyOperations'))
     active()
     if (action) {
+      if (preconditions?.length) limit()
       for (const op of operations) {
         if (!['table.set_values', 'table.insert_records', 'table.delete_records'].includes(op.op) ||
           typeof op.source_id !== 'string' || !permitted.has(op.source_id)) limit()
         requireWrites(String(op.source_id))
       }
     }
-    const outcome = await store.submit({ editId: `ext:${target.cell.entity_id}:${Date.now()}`, label: label || aiwsT('aiworkspace.extension.editLabel', { name: target.payload.view.type }), operations })
+    const outcome = await store.submit({ editId: `ext:${target.cell.entity_id}:${Date.now()}`, label: label || aiwsT('aiworkspace.extension.editLabel', { name: target.payload.view.type }), operations, preconditions })
     return outcome as unknown as Json
   }
   /** Collect into a batch, or submit now. */
@@ -408,6 +415,16 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         requestCoverDialog()
         return null
       }
+      if (!action && name === 'permissions') {
+        openPermissions({ kind: 'workspace' })
+        return null
+      }
+      if (!action && name === 'note' && typeof value === 'string' && target.openNote) {
+        const note = await store.session.read<KeyedContent<{ kind: string }>>(value)
+        if (note.type_id !== 'buckyos.annotation' || note.content.payload.kind !== 'note' || !readable(store.outline.get(value))) limit()
+        target.openNote(value)
+        return null
+      }
       if (name === 'copy') {
         const data = value as { text: string; agent?: boolean }
         await navigator.clipboard.writeText(data.text)
@@ -431,6 +448,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       mode: target.mode,
       interactive,
       principal: store.session.principal,
+      did: store.session.info().did ?? null,
       workspace_id: store.session.workspaceId,
       ...(target.extra ?? {}),
     }),
@@ -451,7 +469,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       if (typeof p.sql !== 'string') throw new Error('aiws.query(sql, params?) takes one SQL SELECT (host API 6)')
       return (await store.session.sql({ sql: p.sql, ...(p.params ? { params: p.params } : {}) })) as unknown as Json
     },
-    submit: (operations, label) => submit(operations, label),
+    submit,
     upload: async (bytes, fileName, mediaType) => {
       if (action) limit()
       const blob = new Blob([bytes as BlobPart], mediaType ? { type: mediaType } : undefined)
@@ -498,12 +516,22 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     // ---- v2 reads
     input: async (name, what, args) => {
       active()
+      if (what === 'groups') return await visibleGroups(store.session)
       const b = binding(name)
-      const a = (args ?? {}) as { fields?: string[]; filter?: Record<string, Json> | null; sort?: string | string[]; limit?: number }
+      const a = (args ?? {}) as { dateField?: string; record?: string; side?: string; fields?: string[]; filter?: Record<string, Json> | null; sort?: string | string[]; limit?: number }
       switch (what) {
         case 'records':
           if (!readable(store.outline.get(b.entity_id))) throw new Error(aiwsT('aiworkspace.blocks.data.unreadable'))
-          return await allRows(b) as unknown as Json
+          return await allRows(b, typeof a.dateField === 'string' ? a.dateField : undefined) as unknown as Json
+        case 'sibling': {
+          const { meta } = await tableOf(name)
+          const decl = meta.payload.tree
+          if (!decl || !a.record || !['before', 'after'].includes(a.side ?? '')) throw new Error('Invalid tree position')
+          const sourceId = b.entity_id
+          const rows = await allRows({ entity_id: sourceId })
+          const nodes = treeNodes(rows, decl, sourceId)
+          return siblingValues({ sourceId, decl, nodes, dateField: a.dateField, dateBase: meta.base?.date }, a.record, a.side === 'before' ? 'before' : 'after')
+        }
         case 'listing': {
           const options = (args ?? {}) as Record<string, Json>
           const query: Record<string, Json> = {}
@@ -648,6 +676,11 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       return url ?? URL.createObjectURL(await store.session.fetchAsset(objectId))
     },
     watch: (name, notify) => {
+      if (name === '$notes' && !action) {
+        return store.session.subscribeChanges(event => {
+          if (event.touched?.some(t => store.outline.get(t.entity_id)?.type_id === 'buckyos.annotation' || !store.outline.get(t.entity_id))) notify()
+        })
+      }
       const b = name === '$root' ? { entity_id: 'root' } : bindings[name]
       if (!b) return null
       const view = b.selector?.kind === 'table_view' ? b.selector.cell_id : undefined

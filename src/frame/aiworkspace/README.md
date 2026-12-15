@@ -2012,6 +2012,15 @@ Deleting a record leaves its children roots (their parent names a deleted record
 (`aiws_tree.ts`: `treeOf`, `treeMoveOps`, `liftChildrenOps`, `outlineText`) delete a subtree or lift the children in one
 Commit. `buckyos aiws table tree <table> --parent <field> [--order <field>] | --off`.
 
+A tree Block can set `payload.config.tree_date_field` to a writable date field and declare
+`payload.sorts: [{ field_id: "<that field>", direction: "asc" }]`. This keeps dated roots in calendar order
+before pagination (numeric relative days, undated last), and siblings on one day in the tree's manual order.
+Desktop keeps this order while a personal filter is active. It copies the date on insertion under a parent,
+and changes the date of every descendant, including folded and filtered rows, on a move across days. Editing
+a child's date directly moves its branch to the roots of the new day. Each move checks the source revision
+and can be undone in one step. Other writers must keep a branch's date consistent and supply sibling keys
+with the websdk tree helpers. A tree without this setting keeps its usual sorting and editing rules.
+
 **Base dates and relative values.** A table may declare a base date, `payload.base_date` (`entity.set_keys`,
 `structure`): `{ date: "YYYY-MM-DD" | null, name?, tz? }` kept on the table, or `{ ref, name?, tz? }` pointing at one
 place of the Workspace — a `table_cell` of another table's record, or an `entity_prop` of a Block's or container's

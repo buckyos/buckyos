@@ -6,6 +6,7 @@ import { aiwsT } from '../../../i18n'
 import { Emitter } from '../../../state/emitter'
 import { useLoad, useStore, useVersion } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
+import { usePresetFilter } from './presets'
 import { paramExpression, readParams, surfaceOf, useSurfaceParams } from './params'
 
 type Choice = { record: string; source: string; from: 'map' | 'table' | 'extension'; params: string }
@@ -73,15 +74,16 @@ export function useMapView(map: EntityEnvelope | undefined, stopsId?: string) {
     const table = await store.readBatched<KeyedContent<CellPayload>>(tableId)
     const payload = table.content.payload
     if (payload.view.type !== 'table' || payload.source_ref?.entity_id !== stopsId) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
-    return { tableId, version, refs: payload.bindings }
+    return { tableId, version, refs: payload.bindings, presets: payload.config?.filter_presets }
   }, [store, tableId, version, stopsId]))
   const local = tableId && surfaceOf(store, tableId) === surfaceId
-  const loading = selection.loading || !!(tableId && !view.error && (view.data?.tableId !== tableId || view.data.version !== version))
+  const preset = usePresetFilter(local ? view.data?.presets : undefined, params.values)
+  const loading = preset.loading || selection.loading || !!(tableId && !view.error && (view.data?.tableId !== tableId || view.data.version !== version))
   const refs = local && !loading && !view.error ? view.data?.refs : undefined
   const day = map?.config?.day
   const dayValue = paramExpression(day) ? params.values[day.$param] : day
   return {
-    ...selection, loading, error: selection.error || view.error,
+    ...selection, preset, loading, error: selection.error || view.error,
     filtered: params.definitions.some(d => params.values[d.id] != null && params.values[d.id] !== d.all_value),
     day: typeof dayValue === 'string' ? dayValue : undefined,
     refs, itemFields: map?.config?.item_fields, mapId: map?.entity_id, stopsId, placesId: boundIds(map?.bindings?.places)[0], tableId: local ? tableId : undefined,

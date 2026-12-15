@@ -6,7 +6,7 @@
 
 import { Car, Globe, Map as MapIcon, Type } from 'lucide-react'
 import { isTileTemplate, MAP_CONTROL, MAP_KIND, MAP_ROUTES_SCHEMA, OSM_TILE_URL, PLACES_BINDING, TRAVEL_MODES } from '@controls/map'
-import { ITEM_FIELDS_SCHEMA, STOP_FIELDS_SCHEMA } from '@controls/stops'
+import { ITEM_FIELDS_SCHEMA, MAP_STOP_FIELDS_SCHEMA } from '@controls/stops'
 import { solveBox } from '@controls/solve'
 import type { Json, KeyedContent, Operation } from '../../../api/types'
 import { aiwsT } from '../../../i18n'
@@ -57,11 +57,11 @@ const fields: ConfigField[] = [
 ]
 
 export const mapControl: ContainerDefinition = {
-  kind: MAP_KIND, version: 5, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
+  kind: MAP_KIND, version: 6, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
   configSchema: {
     type: 'object',
     properties: {
-      day: { type: ['integer', 'string', 'object'] }, show_unreferenced: { type: 'boolean' }, lines: { type: 'boolean' }, routes: MAP_ROUTES_SCHEMA, stop_fields: STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA, travel_mode: { enum: [...TRAVEL_MODES] },
+      day: { type: ['integer', 'string', 'object'] }, show_unreferenced: { type: 'boolean' }, lines: { type: 'boolean' }, routes: MAP_ROUTES_SCHEMA, stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA, travel_mode: { enum: [...TRAVEL_MODES] },
       tile_url: { type: 'string', maxLength: 512 }, tile_attribution: { type: 'string', maxLength: 256 }, colors: { type: 'object' },
     },
   },

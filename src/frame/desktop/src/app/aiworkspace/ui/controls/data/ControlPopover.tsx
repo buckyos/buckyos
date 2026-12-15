@@ -49,26 +49,37 @@ export interface ControlPanelProps {
 function useBeside(ref: RefObject<HTMLDivElement | null>, anchor: AnchorRect, side: 'right' | 'below') {
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   useLayoutEffect(() => {
-    if (!ref.current) return
-    const panel = ref.current.getBoundingClientRect()
-    const bounds = portalRoot().getBoundingClientRect()
-    const vw = Math.min(window.innerWidth, bounds.right), vh = window.innerHeight
-    const margin = 8
-    let left: number, top: number
-    if (side === 'right' && anchor.left + anchor.width + 8 + panel.width <= vw - margin) {
-      left = anchor.left + anchor.width + 8
-      top = anchor.top
-    } else if (side === 'right' && anchor.left - 8 - panel.width >= margin) {
-      left = anchor.left - 8 - panel.width
-      top = anchor.top
-    } else {
-      left = anchor.left
-      top = anchor.top + anchor.height + 6
-      if (top + panel.height > vh - margin) top = anchor.top - 6 - panel.height
+    const element = ref.current
+    if (!element) return
+    const position = () => {
+      const panel = element.getBoundingClientRect()
+      const bounds = portalRoot().getBoundingClientRect()
+      const vw = Math.min(window.innerWidth, bounds.right), vh = window.innerHeight
+      const margin = 8
+      let left: number, top: number
+      if (side === 'right' && anchor.left + anchor.width + 8 + panel.width <= vw - margin) {
+        left = anchor.left + anchor.width + 8
+        top = anchor.top
+      } else if (side === 'right' && anchor.left - 8 - panel.width >= margin) {
+        left = anchor.left - 8 - panel.width
+        top = anchor.top
+      } else {
+        left = anchor.left
+        top = anchor.top + anchor.height + 6
+        if (top + panel.height > vh - margin) top = anchor.top - 6 - panel.height
+      }
+      left = Math.min(Math.max(margin, left), vw - margin - panel.width)
+      top = Math.min(Math.max(margin, top), vh - margin - panel.height)
+      setPos(previous => previous?.left === left && previous.top === top ? previous : { left, top })
     }
-    left = Math.min(Math.max(margin, left), vw - margin - panel.width)
-    top = Math.min(Math.max(margin, top), vh - margin - panel.height)
-    setPos({ left, top })
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(element)
+    window.addEventListener('resize', position)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+    }
   }, [ref, anchor.left, anchor.top, anchor.width, anchor.height, side])
   return pos
 }

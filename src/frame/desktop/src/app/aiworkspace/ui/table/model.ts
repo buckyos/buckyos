@@ -3,6 +3,7 @@
  * grid, the cards, the record form and the field manager. */
 
 import { isRelative } from 'buckyos'
+import { datedCellOps, readTreeSnapshot, treeNodes } from './tree'
 import type { CapturedAnchor } from '../../anchors/registry'
 import type { FieldDef, FilterNode, Json, Operation, QueryRow, SortSpec } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
@@ -73,9 +74,23 @@ export function shownValue(def: ValueDef, value: Json | undefined, base?: RelBas
 
 /** One value written (or cleared with `UNSET`) from the grid; the loaded row shows it once the service accepts it. */
 export async function writeCell(store: WorkspaceStore, pager: TablePager, sourceId: string, field: FieldDef, recordId: string, input: Input, baseRev: number) {
+  const operations = [writeOperation(sourceId, field, recordId, input, baseRev)]
+  const dated = pager.datedTree
+  let preconditions: unknown[] | undefined
+  if (dated && (field.field_id === dated.dateField || field.field_id === dated.decl.parent_field)) {
+    try {
+      const snapshot = await readTreeSnapshot(store.session, sourceId)
+      preconditions = snapshot.preconditions
+      const nodes = treeNodes(snapshot.rows, dated.decl, sourceId)
+      operations.push(...datedCellOps({ ...dated, sourceId, nodes }, recordId, field.field_id, input === UNSET ? null : input))
+    } catch (error) {
+      store.notify('error', error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
   const outcome = await store.submit({
     editId: cellEditId(sourceId, recordId, field.field_id), label: `${field.name} · ${recordId}`, mine: input === UNSET ? null : input, hasMine: true,
-    operations: [writeOperation(sourceId, field, recordId, input, baseRev)],
+    operations, preconditions,
   })
   if (outcome.status === 'accepted') pager.patchLocal(recordId, field.field_id, input === UNSET ? undefined : input, outcome.seq)
   return outcome.status === 'accepted' || outcome.status === 'saved_locally'

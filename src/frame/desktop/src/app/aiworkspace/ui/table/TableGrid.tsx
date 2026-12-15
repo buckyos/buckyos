@@ -116,6 +116,7 @@ export interface TableGridProps {
   onToggle: (recordId: string, on: boolean) => void
   onToggleAll: (on: boolean) => void
   onOpen: (recordId: string) => void
+  rowActions?: (id: string) => MenuItem[]
   annotatedRecords: ReadonlySet<string>
   phoneCell: CellRef | null
   onPhoneCell: (cell: CellRef | null) => void
@@ -415,7 +416,7 @@ export function TableGrid(props: TableGridProps) {
           const cell = found.querySelector<HTMLElement>('[role="gridcell"]')?.getBoundingClientRect()
           const over = cell ? Math.floor((across - cell.left) / (TREE_INDENT * (box.width / root.offsetWidth || 1))) + treeShift.shift : min
           const depth = Math.max(min, Math.min(max, over))
-          landing = { kind: 'between', above: loaded[index]?.record_id ?? null, depth }
+          landing = { kind: 'between', above: loaded[index]?.record_id ?? null, depth, anchor: id }
           setDrop((current) => current?.axis === 'row' && current.id === id && current.side === side && current.depth === depth ? current : { axis: 'row', id, side, depth })
         }
         if (scrolled) frame = requestAnimationFrame(update)
@@ -564,7 +565,7 @@ export function TableGrid(props: TableGridProps) {
     return [
       ...insertItems('row', id),
       ...treeItems(id),
-      ...(ids.length === 1 ? [openRecordItem(id)] : []),
+      ...(ids.length === 1 ? [openRecordItem(id), ...props.rowActions?.(id) ?? []] : []),
       ...(props.sorted && !tree ? [{ id: 'move-sorted', label: t('aiworkspace.table.grid.sorted'), disabled: t('aiworkspace.table.grid.sorted'), run: () => {} }] : []),
       ...(props.onCopy ? [{ id: 'copy-rows', label: ids.length === 1 ? t('aiworkspace.table.grid.copyRow') : t('aiworkspace.table.grid.copyRows', { count: ids.length }), run: () => props.onCopy?.(ids) }] : []),
       'separator', ...deleteRowsItem(id),
@@ -597,7 +598,7 @@ export function TableGrid(props: TableGridProps) {
       ...(props.onCopy ? [{ id: 'copy-cell', label: t('aiworkspace.table.grid.copyCell'), run: () => props.onCopy?.([recordId], [fieldId]) }] : []),
       ...(clearable ? [{ id: 'clear-cell', label: t('aiworkspace.table.grid.clearCell'), run: () => { void writeCell(store, pager, props.sourceId, field, recordId, emptyInput(field), row.revs[fieldId] ?? 0) } }] : []),
       ...(props.onAnnotate && !commented && !phone ? [{ id: 'comment-cell', label: t('aiworkspace.table.cell.comment'), run: () => props.onAnnotate?.(cellAnchor(props.sourceId, field, row)) }] : []),
-      openRecordItem(recordId),
+      openRecordItem(recordId), ...props.rowActions?.(recordId) ?? [],
       'separator', ...treeItems(recordId),
       'separator', ...insertItems('row', recordId), ...insertItems('column', fieldId),
       'separator', ...deleteRowsItem(recordId), ...deleteColumnsItem(fieldId),

@@ -8,6 +8,7 @@
 import { deflateSync } from 'node:zlib'
 import { devices, type Page } from '@playwright/test'
 import { Fingers } from './touchFingers'
+import { test as offlineTest, openDesktop, openCard, prepareOffline, serviceWorkerReady } from './offline-fixtures'
 import { openCanvas, openWorkspacePage, test, expect, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
@@ -860,4 +861,132 @@ test('B12 Table, detail and label navigate by place, without retaining a revoked
   await expect(hotel).not.toContainText('Hotel Granvia')
   await expect(label).not.toContainText('Tea ceremony')
   await expect(label.getByTestId('aiws-place-link')).toHaveCount(0)
+})
+
+offlineTest('MP19 a visit walk prepares once, ignores stale responses and reloads long geometry from workspace storage', async ({ page, api, net, context }) => {
+  await stubTiles(page)
+  const requests: number[][][] = []
+  let release = () => {}
+  const slow = new Promise<void>(resolve => { release = resolve })
+  await context.route('**/route/v1/foot/**', async route => {
+    const stops = new URL(route.request().url()).pathname.split('/').pop()!.split(';').map(p => p.split(',').map(Number))
+    requests.push(stops)
+    if (requests.length === 1) await slow
+    if (requests.length === 2) { await route.abort('timedout'); return }
+    const coordinates = requests.length === 3 ? [stops[0], ...Array.from({ length: 710 }, (_, i) => [135.76 + i / 50000, 34.99 + i / 50000]), ...stops.slice(1)] : stops
+    await route.fulfill({ json: { code: 'Ok', routes: [{ distance: 650, duration: 470, geometry: { type: 'LineString', coordinates } }] } })
+  })
+  const ws = await api.freeCanvas(ALICE, 'visit map ' + Date.now())
+  const ref = (record_id: string) => ({ entity_id: 'places', version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id } })
+  const stop_fields = { view_order: true, title: 'title', date: 'day', kind: 'type', segment_kind: 'leg', origin: 'from', destination: 'to', duration_min: 'minutes',
+    method: 'mode', exit_lat: 'north', exit_lon: 'east', path: 'via', walk: 'result', walk_asset: 'geometry', prepare_walks: 'Prepare', default_color: '#155577' }
+  const source = (entity_id: string, fields: unknown[], order_key: string) => ({
+    op: 'entity.create', type_id: 'buckyos.table-source', entity_id, order_key, parent_id: 'free-content',
+    payload: { title_field_id: 'title', fields },
+  })
+  const fields = (type: string, ...ids: string[]) => ids.map(field_id => ({ field_id, name: field_id, type, nullable: true }))
+  const setup = await api.commit(ALICE, ws, [
+    { ...source('places', [...FIELDS.map(f => f.options ? { ...f, options: f.options.map(o => ({ ...o, color: '#8a3818' })) } : f),
+      ...fields('number', 'north', 'east')], 'a'), schema_id: 'buckyos.place@1' },
+    source('agenda', [...fields('text', 'title', 'type', 'mode', 'day'), ...fields('json', 'result', 'via'), ...fields('number', 'minutes'),
+      ...fields('object_ref', 'from', 'to').map(f => ({ ...f, ref_table: 'places', ref_purpose: 'record' })),
+      { ...fields('object_ref', 'geometry')[0], target_types: ['buckyos.asset-ref'] }], 'b'),
+    { op: 'table.insert_records', source_id: 'places', records: [
+      { record_id: 'room', values: { title: 'Room', category: 'lodging', lat: 34.985, lon: 135.758, north: 34.99, east: 135.76 } },
+      { record_id: 'venue', values: { title: 'Hall', lat: 35.01, lon: 135.78, north: 35.02, east: 135.79 } },
+    ] },
+    { op: 'table.insert_records', source_id: 'agenda', records: [{ record_id: 'transfer', values: {
+      title: 'Meet', day: '2027-03-17', type: 'leg', from: ref('room'), to: ref('venue'), minutes: 35, mode: 'walking', via: [{ lat: 35, lon: 135.77 }],
+    } }] },
+    { op: 'entity.create', entity_id: 'agenda-cards', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 940, y: 20, w: 350, h: 520 },
+      payload: { view: { type: 'table' }, source_ref: { entity_id: 'agenda' }, bindings: { places: { entity_id: 'places' } },
+        fields: [{ field_id: 'title' }, { field_id: 'day' }], config: { layout: 'cards', stop_fields, card: { mode: 'timeline', title: 'title', date: 'day' } } } },
+    { op: 'entity.create', entity_id: 'map', type_id: 'buckyos.container', parent_id: 'free', order_key: 'b', placement: { x: 20, y: 20, w: 900, h: 620 },
+      payload: { kind: 'map', layout: { mode: 'data' }, bindings: { places: [{ entity_id: 'places' }],
+        stops: { entity_id: 'agenda', selector: { kind: 'table_view', cell_id: 'agenda-cards' } } }, config: { stop_fields } } },
+  ])
+  expect(setup.status, JSON.stringify(setup)).toBe('accepted')
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  const row = async () => (await api.table(ALICE, ws.workspace_id, { source_id: 'agenda' })).rows[0].values
+  const moveExit = async (value: number) => {
+    const room = (await api.table(ALICE, ws.workspace_id, { source_id: 'places' })).rows.find(r => r.record_id === 'room')!
+    const moved = await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'places', values: [
+      { record_id: 'room', field_id: 'north', value, expect: { rev: room.revs.north } },
+    ] }])
+    expect(moved.status).toBe('accepted')
+  }
+  await openDesktop(page, net, ALICE)
+  await openCard(page, ws.workspace_id)
+  const total = page.getByTestId('aiws-map-walk-total')
+  const prepare = page.getByTestId('aiws-prepare-walks-map')
+  const arrow = page.getByTestId('aiws-map-arrow-transfer')
+  const card = page.getByTestId('aiws-table-card')
+  const activate = async (page: Page) => {
+    const head = (await page.getByTestId('aiws-map-head-map').boundingBox())!
+    await page.mouse.click(head.x + head.width / 2, head.y + head.height / 2)
+    await expect(page.getByTestId('aiws-data-body-map')).toHaveAttribute('data-active', 'true')
+  }
+  await expect(total).toContainText('步行路线待规划')
+  await expect(pin(page, 'room').locator('path')).toHaveCSS('fill', 'rgb(138, 56, 24)')
+  await expect(card).toContainText('Room → Hall')
+  await expect(card.getByTestId('aiws-card-route')).toContainText('步行路线待规划')
+  expect(requests).toEqual([])
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+  await expect(arrow).toHaveCount(0)
+  await activate(page)
+  await expect(prepare).toBeEnabled()
+  await prepare.click()
+  await expect.poll(() => requests.length).toBe(1)
+  expect(requests[0]).toEqual([[135.76, 34.99], [135.77, 35], [135.78, 35.01]])
+  await moveExit(34.991)
+  await expect(prepare).toBeEnabled()
+  release()
+  await prepare.click()
+  await expect(total).toContainText('重新规划步行路线')
+  expect((await row()).result).toBeUndefined()
+  await prepare.click()
+  await expect(total).toContainText('650 米 · 约 8 分钟')
+  await expect(arrow).toHaveCSS('color', 'rgb(21, 85, 119)')
+  const direction = await arrow.evaluate(button => {
+    const m = new DOMMatrix(getComputedStyle(button).transform)
+    return [Math.sign(m.a), Math.sign(m.b)]
+  })
+  expect(direction).toEqual([1, -1])
+  await expect(card).toContainText('35 分钟')
+  await expect(card.getByTestId('aiws-card-route')).toContainText('650 米 · 约 8 分钟')
+  await arrow.click()
+  await expect(card).toHaveAttribute('data-current-stop', 'true')
+  const saved = await row()
+  expect(saved.minutes).toBe(35)
+  expect(saved.result).toMatchObject({ metres: 650, seconds: 470 })
+  expect(saved.result).not.toHaveProperty('points')
+  expect(saved.geometry).toHaveProperty('entity_id')
+  await prepareOffline(page, net, ALICE, ws.workspace_id)
+  await serviceWorkerReady(page)
+  await expect(total).toContainText('650 米 · 约 8 分钟')
+  await net.down()
+  await context.setOffline(true)
+  await page.close()
+  const cold = await context.newPage()
+  await openDesktop(cold, net, ALICE)
+  await openCard(cold, ws.workspace_id)
+  await expect(cold.getByTestId('aiws-mode')).toHaveAttribute('data-mode', 'replica')
+  await expect(cold.getByTestId('aiws-card-route')).toContainText('650 米 · 约 8 分钟')
+  await activate(cold)
+  await expect(cold.getByTestId('aiws-map-arrow-transfer')).toBeVisible()
+  expect(requests).toHaveLength(3)
+  await net.up()
+  await context.setOffline(false)
+  await moveExit(34.992)
+  await expect(cold.getByTestId('aiws-map-arrow-transfer')).toHaveCount(0)
+  await expect(cold.getByTestId('aiws-map-walk-total')).toContainText('步行路线待规划')
+  await expect(cold.getByTestId('aiws-card-route')).toContainText('步行路线待规划')
+  expect(requests).toHaveLength(3)
+  await cold.getByTestId('aiws-prepare-walks-map').click()
+  await expect(cold.getByTestId('aiws-map-walk-total')).toContainText('650 米 · 约 8 分钟')
+  await expect.poll(async () => (await row()).result).toMatchObject({ points: [
+    { lat: 34.992, lon: 135.76 }, { lat: 35, lon: 135.77 }, { lat: 35.01, lon: 135.78 },
+  ] })
+  expect((await row()).geometry).toBeUndefined()
+  expect(requests).toHaveLength(4)
 })

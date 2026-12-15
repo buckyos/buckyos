@@ -22,29 +22,35 @@ const names = (value) => typeof value === 'string' ? value.split(/[,，、\n]+/)
 const people = (v) => [...strings(v.members), ...names(v.member_names)]
 function bookingNeeds(trip, rows, start) {
   const orders = new Map(rows(trip.bookings.entity_id).map(r => [r.record_id, r]))
-  const roster = rows(trip.roster.entity_id).map(r => ({ id: String(r.values.user_id || r.values.did || r.values.title), name: String(r.values.title) }))
+  const aliases = identityMap(rows(trip.roster.entity_id))
+  const roster = rows(trip.roster.entity_id).map(r => ({ id: String(r.values.did || r.values.user_id || r.values.title), name: String(r.values.title) }))
   const links = rows(trip.coverage.entity_id)
   return rows(trip.stops.entity_id).filter(r => r.values.needs_booking).map(stop => {
     const v = stop.values
     const date = resolveRelDate(String(v.date ?? ''), { base: { date: start || null } })
-    const version = JSON.stringify([date || v.date, v.time, v.duration_min, v.place, v.audience, people(v), v.start_tz])
-    const wanted = v.audience === 'members' ? people(v) : v.audience === 'pending' ? [] : roster.map(m => m.id)
+    const groupIds = v.audience === 'members' ? idsOf(v.group_ids).sort() : []
+    const groups = groupIds.map(id => team.groups.find(g => g.group_id === id))
+    const verify = v.audience === 'pending' || groups.some(g => !g?.members)
+    const canonical = id => id.startsWith('did:') ? id : aliases.get(id) || id
+    const wanted = idsOf((v.audience === 'members' ? [...people(v), ...groups.flatMap(g => g?.members || [])] :
+      v.audience === 'pending' ? [] : roster.map(m => m.id)).map(canonical)).sort()
+    const version = JSON.stringify([date || v.date, v.time, v.duration_min, v.place, v.origin, v.destination, v.audience, groupIds, wanted, v.start_tz, v.end_tz])
     const coverage = links.flatMap(link => {
       if (recordAt(link.values.item, trip.stops.entity_id) !== stop.record_id) return []
       const order = orders.get(recordAt(link.values.booking, trip.bookings.entity_id) ?? '')
       if (!order) return []
       const service = order.values.date
-      const changed = !!link.values.confirmed_version && link.values.confirmed_version !== version
+      const changed = !verify && !!link.values.confirmed_version && link.values.confirmed_version !== version
       const rescheduled = !!order.values.service_time && !!v.time && order.values.service_time !== v.time
       const mismatch = !!date && typeof service === 'string' && (date < service ||
         Date.parse(date) - Date.parse(service) >= Math.max(1, Number(link.values.nights ?? 1)) * 86400000)
       return [{ link, order, review: order.values.status !== 'cancelled' && (changed || rescheduled || mismatch || order.values.status === 'review') }]
     })
     const confirmed = coverage.filter(c => ['booked', 'partial'].includes(String(c.order.values.status)))
-    const covered = new Set(confirmed.flatMap(c => people(c.order.values)))
+    const covered = new Set(confirmed.flatMap(c => people(c.order.values).map(canonical)))
     const missing = wanted.filter(id => !covered.has(id)).map(id => roster.find(m => m.id === id)?.name ?? id)
     const status = coverage.some(c => c.review) ? 'review' : !coverage.length ? 'missing' : coverage.every(c => c.order.values.status === 'cancelled')
-      ? 'cancelled' : !confirmed.length ? 'pending' : missing.length || !wanted.length ? 'partial' : 'booked'
-    return { stop, date, status, coverage, missing, version }
+      ? 'cancelled' : !confirmed.length ? 'pending' : verify || missing.length || !wanted.length ? 'partial' : 'booked'
+    return { stop, date, status, coverage, missing, version, verify }
   })
 }

@@ -7,13 +7,13 @@
  * a projection's role, `media`, a slot's `visible`); the board's columns, the time grid and pop-overs stay the host's. */
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
-import { ITEM_FIELDS_SCHEMA, STOP_FIELDS_SCHEMA } from './stops.ts'
+import { ITEM_FIELDS_SCHEMA, MAP_STOP_FIELDS_SCHEMA, STOP_FIELDS_SCHEMA } from './stops.ts'
 import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 import { PARAMS_CONTROL } from './params.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 5, params: 1 }
+export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 6, params: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -180,7 +180,7 @@ export function mapContract(): Record<string, unknown> {
         show_unreferenced: { type: 'boolean', default: false, title: 'Include places with no visits on the unfiltered map' },
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
-        stop_fields: STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA,
+        stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
         tile_url: { type: 'string', maxLength: 512, default: OSM_TILE_URL, title: 'Raster tile address (https, {z} {x} {y})' },
         tile_attribution: { type: 'string', maxLength: 256, title: `The tiles' credit, shown before "${OSM_ATTRIBUTION}"` },
@@ -190,6 +190,7 @@ export function mapContract(): Record<string, unknown> {
     user_state: ['day', 'lines', 'show_unreferenced'],
     bindings: {
       stops: { accepts: ['buckyos.table-source'], explicit: true, title: 'Visits' },
+      palette: { accepts: ['buckyos.table-source'], explicit: true, title: 'Route colours' },
       choices: { accepts: ['buckyos.table-source'], explicit: true, title: 'Choices' },
       footprints: { accepts: ['buckyos.table-source'], explicit: true, schema_id: 'buckyos.footprint@1', title: 'Footprints' },
       places: { accepts: ['buckyos.table-source'], schema_id: PLACE_SCHEMA_ID, required: true, many: true, title: 'Places', owned: 'created with the control' },
@@ -216,6 +217,8 @@ export function mapContract(): Record<string, unknown> {
       { id: 'share_location', title: 'With explicit confirmation, show your last location to all map readers including guests for 24 hours', writes: 'map.set_location { location: { lat, lon, avatar? } or null to withdraw }' },
       { id: 'routes', title: 'List, navigate and edit routes', writes: 'entity.set_props config.routes' },
       { id: 'plan_walks', title: 'Plan pedestrian paths and estimate walking distance and time', writes: 'nothing' },
+      { id: 'prepare_walks', title: 'Prepare walking routes for visits', when: 'stop_fields.view_order, walk and prepare_walks are configured, with write access',
+        writes: 'On request, save the routed walk and its input to the visit under read-set preconditions. Large paths use a workspace asset.' },
       { id: 'navigate_here', title: 'Navigate here', link: 'https://www.google.com/maps/dir/?api=1&destination=<lat,lon>' },
       { id: 'navigate_day', title: 'Navigate in order', link: 'Google Maps directions through the day\'s places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links' },
       { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>' },

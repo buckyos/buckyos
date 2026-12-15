@@ -21,8 +21,9 @@ async function create(api: Api, dated = true) {
   return {
     workspace_id,
     head: () => api.headSeq(alice, workspace_id),
-    insert: async (records: object[], places: object[] = []) => {
+    insert: async (records: object[], places: object[] = [], routes: object[] = []) => {
       const result = await api.commit(alice, { workspace_id, epoch }, [
+        ...(routes.length ? [{ op: 'table.insert_records', source_id: 'trip_routes', records: routes }] : []),
         ...(places.length ? [{ op: 'table.insert_records', source_id: 'places', records: places }] : []),
         { op: 'table.insert_records', source_id: 'plan', records },
       ])
@@ -103,7 +104,7 @@ test('member, route and exact place tags narrow both the itinerary and map witho
     },
   })), stops.map(({ id, tags }, index) => ({
     record_id: id, values: { title: '地点' + index, tags, lat: 35 + index * 0.01, lon: 135.78 - index * 0.01 },
-  })))
+  })), [{ record_id: 'river', values: { title: '河线', filter: { day: 'D1', tag: '樱花' } } }])
   const head = await trip.head()
   await page.clock.setFixedTime(new Date('2027-03-25T09:50:00+09:00'))
   await openWorkspacePage(page, alice, trip.workspace_id)
@@ -119,15 +120,15 @@ test('member, route and exact place tags narrow both the itinerary and map witho
   await control(page, 'filters').click()
   await control(page, 'member').selectOption('bob')
   await visible('museum', 'park', 'cafe')
-  await control(page, 'route').selectOption('河线')
-  await visible('park', 'cafe')
+  await control(page, 'route').selectOption('river')
+  await visible('park')
   await control(page, 'tag').selectOption('樱花')
   await visible('park')
   await page.reload()
   await expect(control(page, 'day')).toHaveValue('D1')
   await visible('park')
   expect((await api.rpc(alice, 'ws.get_user_state', { workspace_id: trip.workspace_id }))
-    .entries['surface:page-itinerary/params']).toMatchObject({ day: 'D1', member: 'bob', route: '河线', tag: '樱花' })
+    .entries['surface:page-itinerary/params']).toMatchObject({ day: 'D1', member: 'bob', route: 'river', tag: '樱花' })
   await control(page, 'now').click()
   await expect(control(page, 'go-studio')).toContainText('工坊体验')
   await expect(control(page, 'go-museum')).toHaveCount(0)
@@ -150,7 +151,7 @@ test.describe('phone toolbar', () => {
     ], [
       { record_id: 'garden', values: { title: '公园', tags: '花', lat: 35, lon: 135.78 } },
       { record_id: 'museum', values: { title: '博物馆', tags: '艺术', lat: 35.02, lon: 135.76 } },
-    ])
+    ], [{ record_id: 'north', values: { title: '北', filter: { day: 'D0' } } }])
     const head = await trip.head()
     await openWorkspacePage(page, alice, trip.workspace_id)
     const button = (id: string) => control(page, id)
@@ -185,7 +186,7 @@ test.describe('phone toolbar', () => {
     await expect(pin(page, 'garden')).toBeVisible()
     await button('filters').tap()
     await button('member').selectOption('bob')
-    await button('route').selectOption('北')
+    await button('route').selectOption('north')
     await button('tag').selectOption('花')
     await button('close').tap()
     await expect(button('filters')).toHaveAttribute('aria-pressed', 'true')

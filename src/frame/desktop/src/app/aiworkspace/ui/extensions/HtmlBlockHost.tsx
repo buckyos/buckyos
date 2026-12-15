@@ -9,7 +9,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { FileCode2, Play } from 'lucide-react'
 import type { Json } from '../../api/types'
 import { aiwsT } from '../../i18n'
-import { useStore } from '../../state/hooks'
+import { useStore, WorkspaceUiContext } from '../../state/hooks'
 import { serverClock } from '../../state/serverClock'
 import { useAiwsText } from '../../useAiwsText'
 import { AssetBlobImage } from './AssetBlobImage'
@@ -162,6 +162,7 @@ function HtmlView(context: RenderContext) {
 /** Mounted after activation (or by itself in view mode, `live`: nothing to stop or go back to): the real runtime. */
 function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) {
   const { phone, identity } = useShell()
+  const ui = useContext(WorkspaceUiContext)
   const reading = useContext(ReadingContext)
   const fullscreen = useFullscreen(useStore(), context.cell.parent_id ?? '')
   const [height, expand] = useState(0)
@@ -192,7 +193,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     if (!cell) return
     // `emit` of this runtime only: a rebuild remounts with the new `html`, the old runtime's late events are dropped
     const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
-    const runtime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand,
+    const runtime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand, openNote: ui?.showAnnotations,
       extra: { phone, reading, fullscreen, action: context.action ?? null, agent: canChatWithAgent(identity) } }))
     runtimeRef.current = runtime
     let cancelled = false

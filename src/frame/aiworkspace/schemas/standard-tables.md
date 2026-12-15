@@ -6,7 +6,7 @@ checks the business rules below at admission only (schema class, like the other 
 import never run them). The same definitions live in buckyos-websdk `src/aiws_schedule.ts` (`todoFields`,
 `calendarFields`, `placeFields`), which creates the tables; keep the two in step.
 
-A table is standard when its entity's `schema_id` is one of the three ids. Its **standard fields** keep their ids and types:
+A table is standard when its entity's `schema_id` is one of the four ids. Its **standard fields** keep their ids and types:
 creating such a table needs all of them (with these types; options of `status` may differ), `table.delete_field` refuses
 them, `table.update_field` / `table.migrate_field` cannot change their type. Other fields are free (the user may add
 columns). Rules on a standard field that a table lacks are skipped.
@@ -146,6 +146,12 @@ its title.
 Other records refer to a place minimally, by `ext.place` = `{ entity_id: <place table>, record_id: <place> }`: a
 calendar event (checked as above) or a booking in a table of its own.
 
+Optional form settings leave the standard fields unchanged. Each `map-point` editor writes or clears its
+latitude and longitude together. A second editor can use a separate pair of numeric fields for an exit.
+A default place form may declare `stamp: { field: "stamp_id", directory: { entity_id: "stamps" } }`.
+The text field on the place row refers to the selected image in an owner-managed directory marked
+`meta.footprint_stamps = true`. Changing this default leaves existing footprints intact.
+
 ## `buckyos.footprint@1`
 
 The WebSDK exports `footprintFields(locale, { place, item })` and `standardTableOp("footprint", args)`. Keep every projection column even when its value is optional. Set the title field to `title`.
@@ -160,8 +166,14 @@ The WebSDK exports `footprintFields(locale, { place, item })` and `standardTable
 | `place_name`, `title` | text | Name or address, original title or place name |
 | `tz`, `with_names`, `note`, `stamp` | text, optional values | Time zone, ordered companion names joined with 、, note, image ID |
 | `attachments` | json, optional value | Ordered array of file IDs |
-| `place`, `item` | optional object_ref columns | Local record references to place and calendar tables |
+| `place`, `item` | optional object_ref columns | Local record references to the place and activity tables |
 
 Use `table.put_footprint` with `source_id`, the full `object`, and `expect` set to `absent` or the previous cyfoot ID. Omit local links to preserve them or pass null to remove them. Only the author can correct the object. Custom fields survive corrections. Ordinary cell operations can edit local links and custom fields. An administrator may remove a row. `table.import_footprint` takes the claimed `footprint_id` in place of `expect`. An optional `jwt` must verify with the actor’s trusted Ed25519 key. The store resolves self-contained `did:dev` keys and checks the claims against the same ID. Omit the token to import from a DID whose key is unavailable. Imported unsigned objects are read-only, attributed to their original DID with the importer as submitter, and excluded from inference and statistics.
+
+An activity Table Block can bind `footprints`, `stamps` and `photos`. Its `config.item_fields.checkin` action
+uses the activity record ID to scope a draft. With `config.item_fields.mine` the timeline filters `actor`
+by the viewer’s DID and includes only `self` and `signed` records. The viewer’s principal is the submitter
+identity used to find available attachments. Sharing a new photo adds the uploaded object ID to the album
+and writes `dir.link` with the local activity and place selectors in the same commit as the footprint.
 
 The record key is the hex SHA-256 of the JCS array `["cyfoot",actor,visit_id,kind]`. Commit validation compares both endpoints in the final state. They must agree on the complete place snapshot and any two local place links. Departure may equal or follow arrival. Either endpoint may stand alone. A check-in occupies the visit alone. Time zones and itinerary schedule changes never shift an instant. The source schema and visible fields determine card eligibility. Use `config.layout = "cards"` with `item_style` set to `footprint.passport` or `footprint.timeline`.

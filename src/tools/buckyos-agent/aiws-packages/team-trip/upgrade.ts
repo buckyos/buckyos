@@ -1,0 +1,336 @@
+// Convert the *data* in a 0.1.12 instance. Installing a package and upgrading its
+// HTML definition are separate actions. All document changes share one Commit.
+import { isDeepStrictEqual as equal } from "node:util";
+import { setDefinition, upgradeDefinitions } from "./make.ts";
+import { active, filter, stopFields as defaults } from "./src/overview.ts";
+import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
+
+// doc.read returns different untyped JSON payloads for each entity and selector.
+// deno-lint-ignore no-explicit-any
+type Wire = Record<string, any>;
+type Row = { record_id: string; values: Wire; revs: Record<string, number> };
+type Group = { group_id: string; title: string };
+type RPC = (method: string, params?: Wire) => Promise<Wire>;
+
+export function connect(endpoint: string, token: string): RPC {
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
+    throw Error("Use HTTPS or a local loopback service.");
+  }
+  if (!token || url.username || url.password || url.search || url.hash) throw Error("Use AIWS_TOKEN for credentials.");
+  let seq = 0;
+  return async (method, params = {}) => {
+    const response = await fetch(url, {
+      method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method, params, sys: [++seq, token] }),
+    });
+    if (!response.ok) throw Error(method + " HTTP " + response.status);
+    const { result, error } = await response.json();
+    if (error || !result || result.ok === false) throw Error(method + " " + JSON.stringify(error || result));
+    return result;
+  };
+}
+
+async function allRows(rpc: RPC, entity_id: string): Promise<Row[]> {
+  const rows: Row[] = [];
+  let cursor;
+  do {
+    const { content } = await rpc("doc.read", { entity_id, selector: { kind: "table_query", tree: false, limit: 1000, cursor } });
+    rows.push(...content.rows);
+    cursor = content.next_cursor;
+    if (!cursor && rows.length !== content.total) throw Error("Incomplete read of " + entity_id);
+  } while (cursor);
+  return rows;
+}
+
+// Local accounts must have a single explicit DID in the roster. Display names,
+// membership in a group and the current viewer are never identity evidence.
+const did = (s: string) => /^did:[a-z0-9]+:[^\s]+$/.test(s);
+export function mapRows(rows: Row[], roster: Row[], groups: Group[], oldFields: Wire, baseDate?: string) {
+  const resolve = (id: string) => {
+    if (did(id)) return id;
+    const matches = new Set(roster.filter(r => r.values.user_id === id).map(r => textOf(r.values.did)));
+    const [one] = matches;
+    return matches.size === 1 && did(one) ? one : "";
+  };
+  // Reproduce the previous reader's day index, including an absolute date
+  // matching a relative day. Unresolved dates retain the old fallback order.
+  const compare = stopOrder(stopFields({ ...defaults, order: "order", ...oldFields, view_order: false }), date => {
+    if (/^D-?\d+$/.test(date)) return Number(date.slice(1));
+    const offset = Date.parse(date) - Date.parse(baseDate ?? "");
+    return Number.isFinite(offset) ? offset / 86_400_000 : null;
+  });
+  const changes: Wire[] = [];
+  const routeNames = new Set<string>();
+  const shared: string[] = [];
+  const items = rows.slice().sort(compare).map(({ record_id, values: v, revs }, index) => {
+    if (textOf(v.route)) routeNames.add(v.route);
+    const group = textOf(v.group);
+    const scoped = group && group !== "共同";
+    const matches = scoped ? groups.filter(g => g.group_id === group || g.title === group) : [];
+    const people = strings(v.members).map(resolve);
+    const review = !!(scoped && matches.length !== 1 || people.includes("") || textOf(v.member_names) ||
+      v.audience === "pending" || v.audience === "members" && !(scoped || people.length));
+    const next: Wire = {
+      sort_key: (index + 1).toString(36).padStart(7, "0") + "h",
+      audience: review ? "pending" : scoped || people.length ? "members" : "all",
+    };
+    if (!review && matches.length) next.group_ids = [matches[0].group_id];
+    if (!review && people.length) next.members = [...new Set(people)];
+    if (next.audience === "all" && !textOf(v.route)) shared.push(record_id);
+    for (const [field_id, value] of Object.entries(next)) {
+      if (!equal(value, v[field_id])) changes.push({ record_id, field_id, value, expect: { rev: revs[field_id] ?? 0 } });
+    }
+    return { record_id, date: v.date, title: v.title, before: {
+      group: v.group, audience: v.audience, members: v.members, member_names: v.member_names, route: v.route,
+    }, next, review };
+  });
+  // Match the old query exactly. A common activity without that text is
+  // reported separately so the owner can choose a group-based query instead.
+  const routes = [...routeNames].sort().map((title, i) => ({
+    record_id: "legacy-" + (i + 1),
+    values: { title, filter: { legacy_route: title }, color: "#087e73", description: "沿用原路线文本，请核对共同活动。" },
+  }));
+  return { items, changes, routes, shared };
+}
+
+const cmp = (field_id: string, value: unknown, operator = "eq") => ({ op: "cmp", field_id, operator, value });
+const legacyTerms = [
+  cmp("date", { $param: "day" }),
+  ...["group", "member"].map(id => ({
+    op: "or", when: { $param: id }, args: [
+      id === "group" ? cmp("group", "共同") : cmp("audience", "all"),
+      cmp(id === "group" ? "group" : "members", { $param: id }),
+    ],
+  })),
+  cmp("route", { $param: "route" }),
+  cmp("place", { $param: "tag", lookup_tokens: "tags" }, "in"),
+];
+
+// Replace only the stock top-level conjuncts. Extra and nested predicates
+// remain intact, including any condition a user added to the old Block.
+export function upgradeFilter(old: Wire | undefined) {
+  const args: Wire[] = [];
+  function collect(term: Wire) {
+    if (term.op === "and") term.args.forEach(collect);
+    else if (!legacyTerms.some(t => equal(t, term))) args.push(term);
+  }
+  if (old) collect(old);
+  return { op: "and", args: [...filter.args, ...args] };
+}
+
+function appendMissing(current: Wire[], target: Wire[], key: string) {
+  return [...current, ...target.filter(t => !current.some(c => c[key] === t[key]))];
+}
+
+function tableConfig(old: Wire, target: Wire) {
+  const config = { ...target, ...old };
+  for (const key of ["forms", "displays"]) {
+    const previous: Wire[] = old[key] ?? [];
+    config[key] = appendMissing(target[key] ?? [], previous, "id").map(item => {
+      const prior = previous.find(p => p.id === item.id);
+      return prior?.filter ? { ...item, filter: prior.filter } : item;
+    });
+  }
+  return config;
+}
+
+function blockUpdates(id: string, old: Wire, target: Wire) {
+  const updates: Wire = {};
+  const day = /^trip-day-\d+-plan$/.test(id);
+  const config = { ...old.config, ...target.config };
+  if (target.bindings) updates.bindings = { ...old.bindings, ...target.bindings };
+  if (target.on) updates.on = { ...old.on, ...target.on };
+  if (target.sorts) updates.sorts = target.sorts;
+  if (target.fields) updates.fields = appendMissing(old.fields ?? [], target.fields, "field_id");
+  if (target.config?.context_actions) {
+    const original = old.config?.context_actions;
+    const prior = original?.record;
+    const records = Array.isArray(prior) ? prior : prior ? [prior] : [];
+    config.context_actions = { ...target.config.context_actions, ...original,
+      record: [...records, ...target.config.context_actions.record.filter((action: Wire) =>
+        !records.some((r: Wire) => r.instance?.entity_id === action.instance.entity_id && r.source?.entity_id === action.source.entity_id))] };
+  }
+  if (target.config?.toolbar && old.config?.toolbar?.zones?.quick?.selection) {
+    const toolbar = structuredClone(old.config.toolbar);
+    toolbar.zones.quick.selection = { ...target.config.toolbar.zones.quick.selection, ...toolbar.zones.quick.selection };
+    config.toolbar = toolbar;
+  }
+  if (id === "overview-table") updates.filter = upgradeFilter(old.filter);
+  if (day) {
+    updates.filter = old.filter ? { op: "and", args: [active, old.filter] } : active;
+    config.card = { ...config.card, style: "cover" };
+    delete config.filter_presets;
+    delete config.item_fields.mine;
+  }
+  if (target.config?.tree_date_field) delete config.stop_order;
+  if (target.config?.params) {
+    config.params = { ...target.config.params,
+      definitions: appendMissing(target.config.params.definitions, old.config?.params?.definitions ?? [], "id") };
+  }
+  if (target.config?.mode) {
+    config.mode = old.config?.mode ?? config.mode;
+    config.task = old.config?.task ?? config.task;
+  }
+  if (old.config?.layout) config.layout = old.config.layout;
+  if (old.config?.theme) config.theme = old.config.theme;
+  if (target.config) updates.config = config;
+  return updates;
+}
+
+const newTables = ["trip_routes", "current_activities", "notices"];
+const newBlocks = ["planning", "prepare-map"];
+const existing = ["organizer", "trip-bar", "finish-trip", "prep-orders", "coverage", "overview-table", "places-map",
+  "plan-1", "itinerary-1", "page-itinerary", "page-prep", "page-bookings", "page-tips", "page-photos",
+  "prep-photos", "photos", "all-photos"];
+
+export async function upgrade(call: RPC, workspace_id: string, confirm?: string): Promise<Wire> {
+  const rpc: RPC = (method, params) => call(method, { workspace_id, ...params });
+  const { epoch, head_seq, acl_rev, from_template } = await rpc("ws.get_info");
+  const stamp = { workspace_id, epoch, head_seq, acl_rev };
+  if (from_template && from_template.template_id !== "team-trip") throw Error("Expected a Team trip instance.");
+  const ids = new Set<string>((await rpc("doc.outline")).entities.map((e: Wire) => e.entity_id));
+  const operations: Wire[] = [];
+  const preconditions: Wire[] = [];
+  async function read(entity_id: string) {
+    const { content_rev, content } = await rpc("doc.read", { entity_id });
+    preconditions.push({ target: { entity_id }, expect: { rev: content_rev } });
+    return content;
+  }
+  function patch(entity_id: string, old: Wire, update: Wire) {
+    const keys = Object.entries(update).filter(([k, v]) => !equal(old.payload[k], v))
+      .map(([key, value]) => ({ key, value, expect: { rev: old.key_revs[key] ?? 0 } }));
+    if (keys.length) operations.push({ op: "entity.set_keys", entity_id, keys });
+  }
+  const plan = await read("plan");
+  const added = [...newTables, ...newBlocks];
+  if (plan.payload.tree?.order_field === "sort_key" && added.every(id => ids.has(id))) {
+    return { ...stamp, status: "already_converted" };
+  }
+  if (plan.payload.tree || added.some(id => ids.has(id)) ||
+    ["parent", "sort_key", "group_ids"].some(id => plan.fields.some((f: Wire) => f.field_id === id))) {
+    throw Error("Conflicting tree, field or Block. Inspect this copy before conversion.");
+  }
+  const organizer = await read("organizer");
+  const definition = organizer.payload.def_ref?.entity_id;
+  if (!definition) throw Error("Expected a 0.1.12 organizer with an HTML definition.");
+  setDefinition(definition);
+  const definitions: Wire[] = upgradeDefinitions();
+  const create = (id: string) => structuredClone(definitions.find(op => op.op === "entity.create" && op.entity_id === id)!);
+  const acl = await rpc("acl.groups");
+  if (!acl.complete) throw Error("Preview with an account that can read all workspace groups.");
+  const groups: Group[] = acl.groups;
+  const overview = await read("overview-table");
+  await read("roster");
+  const mapped = mapRows(await allRows(rpc, "plan"), await allRows(rpc, "roster"), groups,
+    overview.payload.config?.stop_fields ?? {}, plan.base?.date);
+
+  for (const id of ["trip", "places", "plan"]) {
+    const old = id === "plan" ? plan : await read(id);
+    const target = create(id).payload;
+    for (const field of target.fields) {
+      const { field_id } = field;
+      const previous = old.fields.find((f: Wire) => f.field_id === field_id);
+      const change = { source_id: id, field_id };
+      if (!previous) {
+        if (field_id === "group_ids") {
+          const used = new Set(mapped.items.flatMap(i => i.next.group_ids ?? []));
+          field.options = appendMissing(field.options, groups.filter(g => used.has(g.group_id))
+            .map(g => ({ option_id: g.group_id, label: g.group_id })), "option_id");
+        }
+        const backfill = field.default == null ? {} : { backfill: field.default };
+        operations.push({ op: "table.add_field", source_id: id, field, ...backfill });
+        continue;
+      }
+      if (field.type !== previous.type || field.ref_table !== previous.ref_table) throw Error("Incompatible field " + id + "." + field_id);
+      let rev = previous.def_rev;
+      for (const option of field.options ?? []) {
+        const found = previous.options?.find((o: Wire) => o.option_id === option.option_id);
+        if (!found) {
+          operations.push({ op: "table.add_option", ...change, option, expect: { rev } });
+        } else if (field_id === "category" && option.color && !found.color) {
+          operations.push({ op: "table.update_option", ...change, option_id: found.option_id, color: option.color, expect: { rev } });
+        } else if (field_id === "kind" && found.label === option.option_id[0].toUpperCase() + option.option_id.slice(1)) {
+          operations.push({ op: "table.update_option", ...change, option_id: found.option_id, label: option.label, expect: { rev } });
+        } else continue;
+        rev = head_seq + 1;
+      }
+      if (field_id === "kind" && !previous.default) {
+        operations.push({ op: "table.update_field", ...change, changes: { default: field.default }, expect: { rev } });
+      }
+    }
+    const updates: Wire = {};
+    if (target.tree) updates.tree = target.tree;
+    if (target.config) updates.config = tableConfig(old.payload.config ?? {}, target.config);
+    if (id === "plan") {
+      const view = definitions.find(op => op.op === "entity.set_keys" && op.entity_id === id)!.keys[0].value;
+      updates.view = { ...old.payload.view, tables: { ...old.payload.view?.tables, ...view.tables },
+        columns: { ...old.payload.view?.columns, ...view.columns } };
+    }
+    patch(id, old, updates);
+  }
+  if (mapped.changes.length) operations.push({ op: "table.set_values", source_id: "plan", values: mapped.changes });
+
+  // These tables are shared by several existing Blocks. Keep them in Data so
+  // no newly created Block owns and cascades their deletion during doc.undo.
+  operations.push(...newTables.map(id => ({ ...create(id), parent_id: "data" })));
+  const all = definitions.find(op => op.op === "table.insert_records" && op.source_id === "trip_routes")!;
+  operations.push({ ...all, records: [...all.records, ...mapped.routes] });
+  operations.push(...newBlocks.map(create));
+
+  for (const id of ids) {
+    let from = id;
+    if (/^trip-day-\d+$/.test(id)) from = "page-itinerary";
+    else if (id === "page-memory") from = "page-prep";
+    else if (/^trip-day-\d+-plan$/.test(id)) from = "overview-table";
+    else if (/^(trip-day-\d+|page-memory)-nav$/.test(id)) from = "organizer";
+    else if (/^(trip-day-\d+-photos|page-memory-highlights)$/.test(id)) from = "all-photos";
+    else if (!existing.includes(id)) continue;
+    const old = id === "organizer" ? organizer : id === "overview-table" ? overview : await read(id);
+    const target = create(from).payload;
+    if (from === "page-itinerary" && id !== from) delete target.config.params;
+    if (target.def_ref && old.payload.def_ref?.entity_id !== definition) throw Error("Custom HTML definition on " + id);
+    if (target.source_ref && target.source_ref.entity_id !== old.payload.source_ref?.entity_id) {
+      throw Error("Unexpected source on " + id);
+    }
+    if (from === "all-photos" && id !== from) target.config = { item_fields: target.config.item_fields };
+    if (target.config?.tree_date_field && old.payload.group) {
+      operations.push({ op: "entity.unset_keys", entity_id: id, keys: [{ key: "group", expect: { rev: old.key_revs.group } }] });
+    }
+    patch(id, old, blockUpdates(id, old.payload, target));
+  }
+
+  const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
+    message: "Team trip 0.1.12 · Convert activities and saved routes", operations, preconditions };
+  const prepared = await rpc("doc.prepare", request);
+  if (prepared.status !== "ok") throw Error("Conversion refused " + JSON.stringify(prepared));
+  const digest = prepared.request_digest;
+  const latest = await rpc("ws.get_info");
+  if (!digest || latest.epoch !== epoch || latest.head_seq !== head_seq || latest.acl_rev !== acl_rev ||
+    confirm !== undefined && confirm !== digest) throw Error("Preview changed. Run again without --apply.");
+  if (confirm === undefined) {
+    return { ...stamp, status: "preview", digest, definition, add: added,
+      update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
+      fields: operations.filter(o => o.op === "table.add_field").map(o => o.source_id + "." + o.field.field_id),
+      items: mapped.items, routes: mapped.routes, check_shared: mapped.shared };
+  }
+  const result = await rpc("doc.commit", request);
+  if (result.status !== "accepted") throw Error("Conversion refused " + JSON.stringify(result));
+  return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition };
+}
+
+const usage = "AIWS_TOKEN=… deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint <https://host/kapi/aiworkspace> --workspace <id> [--apply <preview digest>]";
+if (import.meta.main) {
+  if (Deno.args.includes("--help")) console.log(usage);
+  else {
+    const args = new Map<string, string>();
+    for (let i = 0; i < Deno.args.length; i += 2) {
+      const [key, value] = Deno.args.slice(i, i + 2);
+      if (!value || args.has(key) || !["--workspace", "--endpoint", "--apply"].includes(key)) throw Error(usage);
+      args.set(key, value);
+    }
+    const token = Deno.env.get("AIWS_TOKEN"), endpoint = args.get("--endpoint"), id = args.get("--workspace");
+    if (!token || !endpoint || !id) throw Error(usage);
+    console.log(JSON.stringify(await upgrade(connect(endpoint, token), id, args.get("--apply")), null, 2));
+  }
+}

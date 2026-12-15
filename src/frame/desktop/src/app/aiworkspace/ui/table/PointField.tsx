@@ -47,7 +47,7 @@ export function PointDraft({ title, lat, lon, draft }: { title?: string; lat: Dr
   const set = (next: { lat: string; lon: string }) => { draft.set(lat.id, next.lat); draft.set(lon.id, next.lon) }
   const error = draft.errors[lat.id] ?? draft.errors[lon.id]
   return (
-    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId="aiws-record-point" required={lat.def.required || lon.def.required} typed={typed} onType={set}
+    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId={lat.id === 'lat' ? 'aiws-record-point' : 'aiws-record-point-' + lat.id} required={lat.def.required || lon.def.required} typed={typed} onType={set}
       onPick={(point) => set(pointText(point.lat, point.lon))}>
       {error && <div className="aiws-error aiws-record-error" role="alert" data-testid="aiws-table-field-error">{error}</div>}
     </PointRow>
@@ -90,7 +90,7 @@ export function PointLive({ title, lat, lon }: { title?: string; lat: FormField;
     } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
   }
   return (
-    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId="aiws-record-point" typed={shown} disabled={locked} onType={type} onPick={(point) => type(pointText(point.lat, point.lon))}>
+    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId={lat.id === 'lat' ? 'aiws-record-point' : 'aiws-record-point-' + lat.id} typed={shown} disabled={locked} onType={type} onPick={(point) => type(pointText(point.lat, point.lon))}>
       {stored.half && !typed && <div className="aiws-muted aiws-record-error" data-testid="aiws-record-point-half">{t('aiworkspace.table.form.pointBoth')}</div>}
       {error && <div className="aiws-error aiws-record-error" role="alert" data-testid="aiws-record-point-error">{error}</div>}
       {changed && <div className="aiws-record-point-actions">

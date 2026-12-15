@@ -151,7 +151,7 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
-| 8 | `aiws.params`、`input(name).records()` / `listing(options)`、记录定位、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover` |
+| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling`、`groups`、`openPermissions`、`openNote`、记录定位、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
 
@@ -223,6 +223,10 @@ async function openSession(number) {
 `seed` 长 1–56 个字符，使用 ASCII 小写字母、数字、下划线和连字符，以字母或数字开头。所有派生 ID 也要遵守这个规则，最长 64 个字符。画布使用 `seed` 作 ID，内容目录是 `<seed>-content`，1–512 个 Cell 各用 `<seed>-<id>`。`layout` 可选 `flow` 或 `free`，还可以传画布 `config` 和每个块的 `placement`。`source_ref` 和 `bindings` 使用调用实例原有绑定允许的可读来源。HTML 子块继承当前定义、绑定和事件。富文本块的 `text` 创建独立正文，ID 为 `<seed>-<id>-d`。所有创建操作同一次提交，服务逐项检查权限。重试时核对画布、内容目录、种子和控件定义。标识冲突时停止，已创建的页面保留人工修改。
 
 新建需要在线，已导入的页面可以在本地重开。宿主把 `aiws.page(spec)` 转成 `ext.add_from_template` 请求 `{workspace_id,instance_id,parent_id:"surfaces",id_seed,page:spec}`。`instance_id` 是当前 HTML 实例的 ID，`id_seed` 必须等于 `page.seed`。服务核对页面和子块的来源，复用模板建页、引用重映射和去重逻辑。RPC 沿用加页响应，`aiws.page` 返回画布 ID。
+
+对声明了树的表，`aiws.input(name).records({dateField:"day"})` 按日期和树序读取完整记录。用 `await aiws.input(name).sibling(recordId,"before","day")` 取得同级插入值，复核相邻行后再用 `aiws.submit(operations,label,preconditions)` 提交。上下文动作只允许对绑定的表做受限操作，不能追加前置条件。
+
+`aiws.context.principal` 是登录主体，`aiws.context.did` 可能为空。`await aiws.groups()` 返回当前调用者可见的组和 `complete`。每组带 `group_id`、`title`、本人是否属于该组的 `member` 和可读的 `members`。名单为 `null` 时保留未知状态。通过 `aiws.openPermissions()` 打开设置。使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
 
 普通控件可用 `aiws.expand(height)` 临时展开，`aiws.copy(text, true)` 把内容复制到剪贴板并在可用时打开 Agent 面板，用户核对后再发送。`aiws.context.manage` 为真时可用 `aiws.chooseCover()` 打开封面选择框。`aiws.bindings[name].capabilities` 可用来决定显示哪些按钮，最终权限以执行时服务端检查为准。
 
@@ -298,7 +302,7 @@ async function openSession(number) {
 
 点击记录后调用 `aiws.emit("focus",{record:row.record_id})`。版本 8 校验事件参数。目标必须是声明的可读画布本身或其直接子项。定位记录还要求目标使用该表，且记录属于绑定结果。`reveal` 可切换手机可见区域，`params` 可更新目标画布开放的个人参数。
 
-在画布 `config.context_actions` 中为 `record`、`calendar` 或 `discussion` 指定 `{"instance":{"entity_id":"signup-control"},"source":{"entity_id":"events"}}`。可加 `record_id` 限定单条记录。来源匹配、可读且 HTML 实例可信时，控件从 `aiws.context.action` 读取 `kind`、`source` 和适用的 `record`、`date`、`note`。模板决定按钮和处理规则。上下文动作中 `read` 只可读取实例绑定和当前批注，`submit` 限于绑定表的 `table.set_values`、`table.insert_records`、`table.delete_records`，不开放 SQL、浏览目录树、上传或保存快照。通用快速入口 `config.toolbar.zones.quick.items` 可分别声明 `form`、`upload`、`footprint`、`note` 及各自的 `target`，`selection` 通过来源、标题列、过滤列和参数名声明可关联记录。
+在画布 `config.context_actions` 中可以为同一种动作列出数组，按来源和可选的记录 ID 取首个匹配项。也可为 `record`、`calendar` 或 `discussion` 指定 `{"instance":{"entity_id":"signup-control"},"source":{"entity_id":"events"}}`。可加 `record_id` 限定单条记录。来源匹配、可读且 HTML 实例可信时，控件从 `aiws.context.action` 读取 `kind`、`source` 和适用的 `record`、`date`、`note`。模板决定按钮和处理规则。上下文动作中 `read` 只可读取实例绑定和当前批注，`submit` 限于绑定表的 `table.set_values`、`table.insert_records`、`table.delete_records`，不开放 SQL、浏览目录树、上传或保存快照。通用快速入口 `config.toolbar.zones.quick.items` 可分别声明 `form`、`upload`、`footprint`、`note` 及各自的 `target`，`selection` 通过来源、标题列、过滤列和参数名声明可关联记录。
 
 字符串里可以用 `{{event.<参数>}}` 和 `{{config.<键>}}`。在 Desktop 里，选中控件后属性面板的“交互”一节可以编辑这些处理。
 

@@ -1,30 +1,74 @@
 import { footprintActionKey } from './appearance'
+import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { addFootprint, footprintRecordId, footprintTimeChoices, ndn, recordRef, recordRefId, zonedParts } from 'buckyos'
-import { useStore } from '../../state/hooks'
+import { useEntity, useStore } from '../../state/hooks'
 import { workspacePageUrl } from '../../links'
 import { surfaceOf } from '../controls/schedule/params'
 import { useAiwsText } from '../../useAiwsText'
-import type { QueryRow } from '../../api/types'
+import type { Operation, QueryRow } from '../../api/types'
 import type { WorkspaceSession } from '../../api/session'
 import type { TableRecordPanelProps } from './RecordPanel'
 import { outcomeReason } from './TableTree'
 import { FootprintMedia } from './FootprintMedia'
-import { listDirectory } from '../directory/listing'
+import { recordTarget } from '../notes/model'
+import { readDirectory } from '../directory/ops'
+
+export type VisitFields = { checkin?: boolean; mine?: boolean; kind?: string; segment_kind?: string; place?: string; origin?: string; destination?: string; stamp?: string }
+type Files = [string, string][]
 
 type Draft = {
+  share?: boolean
   key: string; visit: string; kind: ndn.FootprintKind; at: string; tz: string; instant?: number
   place: ndn.Place; placeId: string; itemId: string; pair?: string; title: string; note: string
   companions: { name: string; did?: string }[]; stamp?: string; attachments: string[]
   files: { file: File; stamp: boolean }[]; uploaded?: { file: File; id: string; stamp: boolean }[]; expect: string
 }
+function endpoints(item: QueryRow | undefined, fields?: VisitFields, table?: string) {
+  if (!item || !fields || !table) return { from: '', to: '' }
+  const { start, end, segment } = stopEndpoints(item, stopFields(fields))
+  const from = recordAt(start, table), to = recordAt(end, table)
+  return { from, to: segment || to !== from ? to : '' }
+}
+
+function placePreset(id: string, places: QueryRow[], stamps: Files, field?: string) {
+  const v = places.find(p => p.record_id === id)?.values
+  const stamp = field && v?.[field]
+  const geo = typeof v?.lat === 'number' && Math.abs(v.lat) <= 90 && typeof v.lon === 'number' && Math.abs(v.lon) <= 180
+    ? { lat: v.lat, lon: v.lon } : undefined
+  return {
+    placeId: v ? id : '',
+    place: v ? { name: String(v.title || ''), address: typeof v.address === 'string' ? v.address : undefined, geo } : {},
+    stamp: typeof stamp === 'string' && stamps.some(([, objectId]) => stamp === objectId) ? stamp : undefined,
+  }
+}
+
+/** Share only on request. The two directory operations refer to the staged original, and either commit
+ * together with the footprint or leave the draft untouched. The idempotency key covers all three. */
+function sharePhotos(draft: Draft, directory: string, item?: string, place?: string): Operation[] {
+  const link = {
+    ...(item && draft.itemId ? { item: recordTarget(item, draft.itemId) } : {}),
+    ...(place && draft.placeId ? { place: recordTarget(place, draft.placeId) } : {}),
+  }
+  return draft.attachments.flatMap((id, i) => {
+    const upload = draft.uploaded?.find(u => u.id === id && !u.stamp && u.file.type.startsWith('image/'))
+    if (!upload) return []
+    const name = draft.key + '-' + i + (upload.file.name.match(/\.[a-z0-9]{1,8}$/i)?.[0] ?? '')
+    const member = { entity_id: directory, name, expect: { rev: 0 } }
+    return [
+      { op: 'dir.set_member', ...member, member: { kind: 'file', object_id: id } },
+      ...(Object.keys(link).length ? [{ op: 'dir.link', ...member, link }] : []),
+    ]
+  })
+}
+
 const localTime = (ms: number, tz: string) => {
   const p = zonedParts(ms, tz)
   return new Date(Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s, ms % 1000)).toISOString().slice(0, -1)
 }
-function initial(row?: QueryRow, object?: ndn.FootprintObject): Draft {
-  let tz = object ? object.tz ?? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+function initial(row?: QueryRow, object?: ndn.FootprintObject, zone?: string): Draft {
+  let tz = zone ?? (object ? object.tz ?? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
   try { new Intl.DateTimeFormat('en', { timeZone: tz }) } catch { tz = 'UTC' }
   const instant = object?.occurred_at_ms ?? Date.now()
   return { key: crypto.randomUUID(), visit: object?.visit_id ?? ndn.newFootprintVisitId(), kind: object?.kind ?? 'checkin',
@@ -76,18 +120,24 @@ async function read(session: WorkspaceSession, source: string, id: string) {
 export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fields, bindings, canAppend, canDelete, pager, preset }: Pick<TableRecordPanelProps,
   'sourceId' | 'state' | 'onClose' | 'fields' | 'bindings' | 'canAppend' | 'canDelete'> & {
     cellId?: string | null; surfaceId?: string
-    pager?: TableRecordPanelProps['pager']; preset?: Pick<Draft, 'itemId' | 'placeId' | 'place'>
+    pager?: TableRecordPanelProps['pager']; preset?: Pick<Draft, 'itemId' | 'placeId' | 'place'> & { fields?: VisitFields }
   }) {
   const store = useStore()
-  const initialPreset = useRef(preset)
+  const [initialPreset] = useState(preset)
   const { session } = store
   const { t } = useAiwsText()
   const info = session.info()
   const actor = info.did
   const id = state.kind === 'edit' ? state.recordId : ''
-  const scope = JSON.stringify([session.principal,session.workspaceId,info.epoch,sourceId,id])
+  const scope = JSON.stringify([session.principal, session.workspaceId, info.epoch, sourceId, id,
+    ...(initialPreset?.itemId ? [actor, initialPreset.itemId] : [])])
   const photoDir = bindings?.photos?.entity_id
   const stampDir = bindings?.stamps?.entity_id
+  const album = useEntity(photoDir ?? '')
+  const library = useEntity(stampDir ?? '')
+  const canShare = !!album && !album.deleted && !album.source && album.capabilities.includes('append') && album.capabilities.includes('read')
+  const canStamp = !!library && !library.deleted && library.capabilities.includes('read') &&
+    (library.capabilities.includes('export') || library.capabilities.includes('manage'))
   const [original, setOriginal] = useState<Awaited<ReturnType<typeof read>>>()
   const [draft, setDraft] = useState<Draft>()
   const [error, setError] = useState('')
@@ -106,36 +156,45 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
   }
   useEffect(() => {
     let active = true
+    const directory = async (dir: string | undefined, stamp: boolean): Promise<Files> => {
+      if (!dir) return []
+      const list = await readDirectory(store, dir).then(r => r.content.payload).catch(() => null)
+      const files: Files = []
+      if (!list || list.mount || (stamp && !list.meta?.footprint_stamps)) return files
+      for (const [name,m] of Object.entries(list.members ?? {})) {
+        if (m.kind !== 'file' || !ndn.isFileRef(m.object_id)) continue
+        if (stamp ? m.media_type?.startsWith('image/') && (!m.added_by || m.added_by === library?.created_by || m.added_by === session.principal)
+          : m.added_by === session.principal) files.push([name,m.object_id])
+      }
+      return files
+    }
     async function load() {
-      const data = id ? await read(session,sourceId,id) : undefined
-      const saved = await draftStorage(scope).catch(() => undefined)
+      const [data, saved, available, stops, stamps] = await Promise.all([
+        id ? read(session, sourceId, id) : undefined,
+        draftStorage(scope).catch(() => undefined),
+        choices(session, placeTable).catch(() => []),
+        choices(session, itemTable).catch(() => []),
+        directory(canStamp ? stampDir : undefined, true),
+      ])
       if (!active) return
+      setPlaces(available)
+      setItems(stops)
+      setStamps(stamps)
       setOriginal(data)
-      const fresh = initial(data?.row,data?.object)
+      const fresh = initial(data?.row, data?.object)
       if (saved && !saved.pair && saved.expect !== fresh.expect) setError(t('aiworkspace.foot.conflict'))
-      setDraft(saved ?? { ...fresh, ...initialPreset.current })
+      if (saved || !initialPreset) { setDraft(saved ?? fresh); return }
+      const { itemId, fields, placeId, place } = initialPreset
+      const item = stops.find(row => row.record_id === itemId)
+      const { from, to } = endpoints(item, fields, placeTable)
+      const preset = fields ? placePreset(from || to, available, stamps, fields.stamp) : { placeId, place }
+      setDraft({ ...fresh, itemId, ...preset })
     }
-    void load().catch(e => setError(String(e)))
-    const loadChoices = (source: string | undefined, set: (rows: QueryRow[]) => void, did?: string) => {
-      void choices(session, source, did).then(rows => { if (active) set(rows) }).catch(() => {})
-    }
-    loadChoices(placeTable, setPlaces)
-    loadChoices(itemTable, setItems)
-    if (actor) loadChoices(sourceId, setMine, actor)
-    for (const key of ['photos','stamps'] as const) {
-      const dir = key === 'photos' ? photoDir : stampDir
-      if (dir) void listDirectory(store,dir,{}).then(list => {
-        if (!active || !list) return
-        const files: [string,string][] = []
-        for (const [name,m] of Object.entries(list.members)) {
-          if (m.kind === 'file' && ndn.isFileRef(m.object_id) && (key === 'stamps' ? m.media_type?.startsWith('image/') : m.added_by === session.principal)) files.push([name,m.object_id])
-        }
-        if (key === 'photos') setPhotos(files)
-        else setStamps(files)
-      }).catch(() => {})
-    }
+    void load().catch(e => { if (active) setError(String(e)) })
+    if (actor) void choices(session, sourceId, actor).then(rows => { if (active) setMine(rows) }).catch(() => {})
+    void directory(photoDir, false).then(rows => { if (active) setPhotos(rows) })
     return () => { active = false }
-  }, [session, scope, actor, sourceId, id, placeTable, itemTable, store, photoDir, stampDir, t])
+  }, [session, scope, actor, sourceId, id, placeTable, itemTable, store, photoDir, stampDir, canStamp, library?.created_by, initialPreset, t])
 
   const at = draft?.at, zone = draft?.tz
   const times = useMemo(() => at && zone ? footprintTimeChoices(at, zone) : [], [at, zone])
@@ -151,18 +210,22 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
     setDraft(next)
     void persist(next)
   }
+  const { from, to } = endpoints(items.find(r => r.record_id === d.itemId), initialPreset?.fields, placeTable)
+  const pickPlace = (id: string) => {
+    const { place, placeId, stamp } = placePreset(id, places, stamps, initialPreset?.fields?.stamp)
+    change({ place: initialPreset?.fields ? place : { name: place.name, address: place.address }, placeId, ...(fresh && initialPreset?.fields?.stamp ? { stamp } : {}) })
+  }
   const other = d.kind === 'arrive' ? 'leave' : 'arrive'
   const paired = new Set(mine.filter(r => r.values.kind === d.kind && r.values.attribution !== 'unverified').map(r => r.values.visit_id))
   const candidates = mine.filter(r => r.values.attribution === 'self' && r.values.kind === other && r.values.added_by === session.principal &&
-    !paired.has(r.values.visit_id))
+    (!initialPreset?.itemId || recordRefId(r.values.item, itemTable) === initialPreset.itemId) && !paired.has(r.values.visit_id))
   const pair = async (recordId: string, kind: ndn.FootprintKind) => {
     if (!recordId) { change({ visit: ndn.newFootprintVisitId(), pair: undefined }); return }
     setBusy(true)
     try {
       const { row, object } = await read(session,sourceId,recordId)
       if (object.actor !== actor || row.values.attribution !== 'self') throw new Error(t('aiworkspace.foot.unverified'))
-      const instant = Date.now(), tz = object.tz ?? 'UTC'
-      change({ ...(d.expect === 'absent' ? {} : { ...initial(), tz, instant, at: localTime(instant,tz) }),
+      change({ ...(d.expect === 'absent' ? {} : initial(undefined, undefined, object.tz ?? 'UTC')),
         kind, pair: recordId, visit: object.visit_id, place: object.place, placeId: recordRefId(row.values.place) ?? '', itemId: recordRefId(row.values.item) ?? '' })
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
@@ -206,7 +269,8 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
         fresh ? undefined : original?.object)
       const links = { place: placeTable && d.placeId ? recordRef(placeTable,d.placeId) : null, item: itemTable && d.itemId ? recordRef(itemTable,d.itemId) : null }
       const op = addFootprint(sourceId, object, { ...links, expect: d.expect })
-      const operations = [op]
+      const operations: Operation[] = [op]
+      if (next.share && photoDir && canShare) operations.push(...sharePhotos(next, photoDir, itemTable, placeTable))
       if (!fresh && original && d.kind !== 'checkin' && (JSON.stringify(d.place) !== JSON.stringify(original.object.place) || d.placeId !== (recordRefId(original.row.values.place) ?? ''))) {
         const peer = mine.find(r => r.record_id === footprintRecordId({ ...object, kind: other }) && r.values.attribution === 'self')
         if (peer) {
@@ -256,14 +320,18 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
       <label>{t('aiworkspace.foot.zone')}<input value={d.tz} onChange={e => change({ tz: e.target.value, instant: undefined })} /></label>
       {times && times.length > 1 && <select aria-label="UTC" value={d.instant ?? ''} onChange={e => change({ instant: Number(e.target.value) })}>
         <option value="">UTC</option>{times.map(ms => <option value={ms} key={ms}>{new Date(ms).toISOString()}</option>)}</select>}
-      {placeTable && <label>{t('aiworkspace.foot.card')}<select disabled={!!d.pair} value={d.placeId} onChange={e => {
-        const v = places.find(r => r.record_id === e.target.value)?.values
-        change({ placeId: e.target.value, place: v ? { name: String(v.title), address: typeof v.address === 'string' ? v.address : undefined } : {} })
-      }}><option value="">—</option>{places.map(r => <option key={r.record_id} value={r.record_id}>{String(r.values.title)}</option>)}</select></label>}
+      {placeTable && (from || to) && <div className="aiws-foot-endpoints">
+        {([['from', from], ['to', to]] as const).map(([label, id]) => {
+          const row = id && places.find(p => p.record_id === id)
+          return row && <button key={label} type="button" aria-pressed={id === d.placeId} disabled={!!d.pair}
+            onClick={() => pickPlace(id)}>{t('aiworkspace.foot.' + label)} · {String(row.values.title)}</button>
+        })}
+      </div>}
+      {placeTable && <label>{t('aiworkspace.foot.card')}<select disabled={!!d.pair} value={d.placeId} onChange={e => pickPlace(e.target.value)}><option value="">—</option>{places.map(r => <option key={r.record_id} value={r.record_id}>{String(r.values.title)}</option>)}</select></label>}
       <label>{t('aiworkspace.foot.place')}<input data-testid="footprint-place" disabled={!!d.pair} value={d.place.name ?? ''} onChange={e => change({ place: { ...d.place, name: e.target.value } })} /></label>
       <label>{t('aiworkspace.foot.address')}<input disabled={!!d.pair} value={d.place.address ?? ''} onChange={e => change({ place: { ...d.place, address: e.target.value } })} /></label>
       {(point || d.place.geo) && <label><input type="checkbox" disabled={!!d.pair} checked={!!d.place.geo} onChange={e => change({ place: { ...d.place, geo: e.target.checked ? point : undefined } })} />{t('aiworkspace.foot.geo')} {(d.place.geo ?? point)?.lat}, {(d.place.geo ?? point)?.lon}</label>}
-      {itemTable && <label>{t('aiworkspace.foot.item')}<select value={d.itemId} onChange={e => change({ itemId: e.target.value })}>
+      {itemTable && <label>{t('aiworkspace.foot.item')}<select value={d.itemId} disabled={!!initialPreset?.itemId || !!d.pair} onChange={e => change({ itemId: e.target.value })}>
         <option value="">—</option>{items.map(r => <option key={r.record_id} value={r.record_id}>{String(r.values.title)}</option>)}</select></label>}
       {d.companions.map((c,i) => <div className="aiws-foot-person" key={i}>
         <input placeholder={t('aiworkspace.foot.companion')} value={c.name} onChange={e => change({ companions: d.companions.map((p,j) => i === j ? { ...p, name: e.target.value } : p) })} />
@@ -276,6 +344,9 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
         <label>{t('aiworkspace.foot.stamp')}<input type="file" accept="image/*" onChange={e => append(e.target.files,true)} /></label>
         {stamps.length > 0 && <div className="aiws-foot-files">{stamps.map(([name,file]) => <button type="button" key={name} title={name} aria-label={name} aria-pressed={d.stamp === file && !d.files.some(f => f.stamp)} disabled={!writable || busy} onClick={() => change({ stamp: file, files: d.files.filter(f => !f.stamp) })}><FootprintMedia id={file} /></button>)}</div>}
         <label>{t('aiworkspace.foot.files')}<input type="file" multiple accept="image/*,audio/*,video/*" onChange={e => append(e.target.files,false)} /></label>
+        {initialPreset?.fields && <label>{t('aiworkspace.foot.camera')}<input type="file" accept="image/*" capture="environment" onChange={e => append(e.target.files,false)} /></label>}
+        {canShare && (d.files.some(u => !u.stamp && u.file.type.startsWith('image/')) || d.uploaded?.some(u => !u.stamp && u.file.type.startsWith('image/') && d.attachments.includes(u.id))) &&
+          <label><input type="checkbox" data-testid="footprint-share" checked={!!d.share} onChange={e => change({ share: e.target.checked })} />{t('aiworkspace.foot.share')}</label>}
         {photos.length > 0 && <select aria-label={t('aiworkspace.foot.existing')} value="" onChange={e => change({ attachments: [...d.attachments,e.target.value] })}>
           <option value="" disabled>{t('aiworkspace.foot.existing')}</option>{photos.map(([name,file]) => <option key={name} value={file} disabled={d.attachments.includes(file)}>{name}</option>)}</select>}
       </>}

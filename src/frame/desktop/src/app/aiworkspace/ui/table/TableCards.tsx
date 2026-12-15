@@ -6,6 +6,9 @@
  * tree moves left for the deepest card on screen, and a long press opens the row's menu. */
 
 import { cardBands, cardLook, plainCardLines, readableLook, type CardBand, type CardFields, type Rgb } from '@controls/cards'
+import type { StopFields } from '@controls/stops'
+import type { MapRoute } from '@controls/map'
+import { useCardRoutes } from '../controls/map/usePreparedWalks'
 import { footprintDurations } from 'buckyos'
 import type { ItemStyle } from './appearance'
 import { styledItem } from './TableItem'
@@ -38,9 +41,11 @@ const LINE_HEIGHT = 24
 const PADDING = 22
 
 export interface TableCardsProps {
+  onCheckin?: (id: string) => void
   highlight?: string
   card?: CardFields<FieldDef> | null
   itemFields?: Json
+  stopFields?: StopFields
   bindings?: CellPayload['bindings']
   reading?: boolean
   singleDay?: boolean
@@ -70,7 +75,7 @@ export interface TableCardsProps {
 }
 
 export function TableCards(props: TableCardsProps) {
-  if (props.card && !props.tree && !props.itemStyle) return <MappedCards {...props} card={props.card} />
+  if (props.card && !props.itemStyle) return <MappedCards {...props} card={props.card} />
   return <StandardCards {...props} />
 }
 
@@ -175,15 +180,14 @@ function useCardColors(scrollRef: RefObject<HTMLDivElement | null>, on: boolean)
   return on ? colors : null
 }
 
-function Card({ highlight, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift, measure, colors }: TableCardsProps & {
-  duration?: number; photo?: PreviewFile; row: QueryRow; lines: FieldDef[]; style: CSSProperties; shift: TreeShift | null
+function Card({ onCheckin, stopFields, route, highlight, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift, measure, colors }: TableCardsProps & {
+  duration?: number; route?: MapRoute; photo?: PreviewFile; row: QueryRow; lines: FieldDef[]; style: CSSProperties; shift: TreeShift | null
   measure?: { index: number; ref: (node: HTMLDivElement | null) => void }; colors?: CardColors | null
 }) {
   const text = useAiwsText()
   const { t } = text
-  const custom = mapped && !tree && !itemStyle
-    ? <CardContent row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} />
-    : itemStyle && styledItem(itemStyle, row, columns, duration, text)
+  const checkin = onCheckin && !selection && !row.tree?.context && <button type="button" className="aiws-link aiws-card-checkin" data-testid="aiws-card-checkin"
+    onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCheckin(row.record_id) }}>{t('aiworkspace.foot.visitNow')}</button>
   const selected = Boolean(selection?.has(row.record_id))
   const place = tree ? row.tree : undefined
   const [card, bindCard] = useState<HTMLDivElement | null>(null)
@@ -194,27 +198,31 @@ function Card({ highlight, card: mapped, photo, singleDay, itemStyle, columns, d
   })
   const title = titleField ? formatValue(titleField, row.values[titleField.field_id], base) : ''
   const folded = Boolean(place?.has_children && tree?.folded(row))
+  const fold = place?.has_children && <button type="button" className="aiws-tree-fold" aria-expanded={!folded} data-testid={`aiws-tree-fold-${row.record_id}`}
+    aria-label={t(folded ? 'aiworkspace.table.tree.unfold' : 'aiworkspace.table.tree.fold', { name: title || row.record_id })}
+    onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); tree?.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
+  const custom = mapped && !itemStyle
+    ? <CardContent fold={fold} actionButton={checkin} row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} route={route}
+        minutes={stopFields?.duration_min && !row.tree?.context ? row.values[stopFields.duration_min] : undefined} />
+    : itemStyle && styledItem(itemStyle, row, columns, duration, text)
   // the look of this record: what the card's definition maps from its values, kept readable on this theme
   const shownFields = useMemo(() => columns.map((column) => column.field), [columns])
   const look = useMemo(() => {
-    if (!mapped?.appearance || tree || itemStyle) return null
+    if (!mapped?.appearance || itemStyle) return null
     const own = cardLook(mapped.appearance, row, shownFields)
     return lookStyle(colors ? readableLook(own, colors.theme, colors.of) : own)
-  }, [mapped, tree, itemStyle, row, shownFields, colors])
+  }, [mapped, itemStyle, row, shownFields, colors])
   return (
     <div role="listitem" className={`aiws-table-card-item${measure ? ' is-plain' : ''}`} style={{ ...style, ...look, ...(place ? { '--aiws-tree-depth': place.depth } : {}) } as CSSProperties}
       ref={measure?.ref} data-index={measure?.index} data-tree-depth={place ? place.depth : undefined} aria-level={place ? place.depth + 1 : undefined}>
       <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected || highlight === row.record_id ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-current-stop={highlight === row.record_id || undefined} data-testid="aiws-table-card" data-record-id={row.record_id}
         data-context={place?.context ? 'true' : undefined} aria-pressed={selection ? selected : undefined} {...press}>
-        {custom ? <>{selection && <span className="aiws-table-card-check" data-checked={selected} />}{custom}</> : <>
+        {custom ? <>
+          {selection && <span className="aiws-table-card-check" data-checked={selected} />}{custom}</> : <>
         <span className="aiws-table-card-title">
-          {place && (place.has_children ? (
-            <button type="button" className="aiws-tree-fold" aria-expanded={!folded} data-testid={`aiws-tree-fold-${row.record_id}`}
-              aria-label={t(folded ? 'aiworkspace.table.tree.unfold' : 'aiworkspace.table.tree.fold', { name: title || row.record_id })}
-              onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); tree?.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
-          ) : <span className="aiws-tree-fold" aria-hidden="true" />)}
+          {place && (fold || <span className="aiws-tree-fold" aria-hidden="true" />)}
           {selection && <span className="aiws-table-card-check" aria-hidden="true" data-checked={selected ? 'true' : 'false'} />}
-          <span className={title ? '' : 'aiws-muted'}>{title || t('aiworkspace.table.record.untitled')}</span>
+          <span className={title ? '' : 'aiws-muted'}>{title || t('aiworkspace.table.record.untitled')}</span>{checkin}
         </span>
         {lines.map((field) => {
           const value = row.values[field.field_id]
@@ -245,15 +253,17 @@ function activeCard(bands: CardBand<QueryRow>[], highlight?: string) {
 function MappedCards(props: TableCardsProps & { card: CardFields<FieldDef> }) {
   const { card: configured, tableId, rows, scrollRef, pager, singleDay, highlight, reading, foldedGroups, onFoldGroup } = props
   const card = useMemo(() => {
+    if (props.tree) return { ...configured, mode: 'timeline' as const }
     const group = configured.group?.field_id
     return configured.mode === 'grouped' && group && !rows.rows.some(row => {
       const value = row.values[group]
       return Array.isArray(value) ? value.length : value != null && value !== ''
     }) ? { ...configured, mode: 'timeline' as const } : configured
-  }, [configured, rows.rows])
+  }, [configured, rows.rows, props.tree])
   const { t } = useAiwsText()
   // a compact card is text: no picture is asked for
   const photos = useCardPhotos(props.sourceId, card.style === 'compact' ? undefined : props.bindings, rows.rows, props.itemFields)
+  const routes = useCardRoutes(props.sourceId, props.bindings, rows.rows, props.stopFields)
   const colors = useCardColors(scrollRef, Boolean(card.appearance))
   const [layout, setLayout] = useState<{ columns: 1 | 2; margin: number }>({ columns: 1, margin: 0 })
   useEffect(() => {
@@ -318,7 +328,7 @@ function MappedCards(props: TableCardsProps & { card: CardFields<FieldDef> }) {
             <span><CardValue field={card.group} row={group.rows[0]} fallback={t('aiworkspace.data.value.notSet')} /></span>
             <span>{group.count}</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>}
-          {expanded && group.rows.map(row => <Card key={row.record_id} {...props} card={card} row={row} photo={photos?.get(row.record_id)?.[0]} lines={[]} shift={null} style={{}} colors={colors} />)}
+          {expanded && group.rows.map(row => <Card key={row.record_id} {...props} card={card} row={row} route={routes.get(row.record_id)} photo={photos?.get(row.record_id)?.[0]} lines={[]} shift={null} style={{}} colors={colors} />)}
         </div>
       })}
     </div>

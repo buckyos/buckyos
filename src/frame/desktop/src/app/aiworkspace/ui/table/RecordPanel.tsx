@@ -24,10 +24,10 @@ import { useOverlayMounted } from '../shell/popover'
 import { usePhone } from '../shell/shellContext'
 import type { RelBase } from '../reldates'
 import type { TablePager } from '../tablePager'
-import { UNSET, type Input } from '../values'
+import type { Input } from '../values'
 import { formPlan, type FormDef } from '@controls/tabledefs'
 import { missingRecordFields } from './insert'
-import { cellEditId, recordTitle, writeOperation } from './model'
+import { cellEditId, recordTitle, writeCell } from './model'
 import { DraftRecordForm, RecordForm, useDraftRecord, type DraftFieldDef, type FormField } from './RecordForm'
 import { formParts, planFields } from './formParts'
 import { PointDraft, PointLive } from './PointField'
@@ -42,6 +42,7 @@ import { ParentPath } from './TableTree'
 export type RecordPanelState = { kind: 'edit'; recordId: string } | { kind: 'new'; preset?: Record<string, Json> }
 
 export interface TableRecordPanelProps {
+  onCheckin?: (id: string) => void
   itemFields?: Json
   bindings?: Record<string, { entity_id: string }>
   /** The workspace root the panel is placed in. */
@@ -111,7 +112,7 @@ function PanelHead({ title, onClose, children }: { title: string; onClose: () =>
   )
 }
 
-function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, itemFields, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, computed, queryTable, form, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
+function EditRecord({ onCheckin, recordId, sourceId, schemaId, cellId, bindings, itemFields, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, computed, queryTable, form, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
   const { t } = useAiwsText()
   const store = useStore()
   const surface = surfaceOf(store, cellId ?? undefined)
@@ -130,11 +131,7 @@ function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, itemFields
   const write = async (field: FormField, input: Input, baseRev: number) => {
     const def = fields.find((item) => item.field_id === field.id)
     if (!def) return
-    const outcome = await store.submit({
-      editId: field.editId, label: `${def.name} · ${recordId}`, mine: input === UNSET ? null : input, hasMine: true,
-      operations: [writeOperation(sourceId, def, recordId, input, baseRev)],
-    })
-    if (outcome.status === 'accepted') pager.patchLocal(recordId, def.field_id, input === UNSET ? undefined : input, outcome.seq)
+    await writeCell(store, pager, sourceId, def, recordId, input, baseRev)
   }
   // the keys that order a tree's siblings are not for people; a form definition says which fields, in which order
   const plan = formPlan(form ?? null, fields, 'edit', { skip: (field) => field.field_id === tree?.decl.order_field })
@@ -142,7 +139,7 @@ function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, itemFields
     const value = row.values[field.field_id]
     const href = canUpdate ? null : contactRecordHref(field.field_id, value)
     return {
-      id: field.field_id, name: field.name, def: field, value, rev: row.revs?.[field.field_id] ?? 0,
+      id: field.field_id, name: field.name, def: form?.person_source?.field === field.field_id ? { ...field, person_source: form.person_source } : field, value, rev: row.revs?.[field.field_id] ?? 0,
       editId: cellEditId(sourceId, recordId, field.field_id), testId: `aiws-record-field-${field.field_id}`, base, sourceId, recordId,
       locked: !canUpdate ? (readOnlyReason ?? '') : field.submitter || computed?.has(field.field_id) ? '' : null,
       // a tree's parent: the path down to this record, and the tree to choose another place from
@@ -185,8 +182,9 @@ function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, itemFields
       </PanelHead>
       <div className="aiws-table-record-body">
         {readOnlyReason && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-table-record-readonly">{readOnlyReason}</div>}
+        {row && !row.tree?.context && onCheckin && <button type="button" className="aiws-table-foot-btn" data-testid="aiws-record-checkin" onClick={() => onCheckin(recordId)}>{t('aiworkspace.foot.visitNow')}</button>}
         <RecordNotes table={sourceId} record={recordId} />
-        {row && surface && <ContextAction surface={surface} kind="record" source={sourceId} record={recordId} />}
+        {row && !row.tree?.context && surface && <ContextAction surface={surface} kind="record" source={sourceId} record={recordId} />}
         {row && cellId && (bindings?.photos || bindings?.footprints) && <VisitPhotos itemFields={itemFields} recordId={recordId} sourceId={sourceId} bindings={bindings} />}
         {row && bindings?.footprints?.entity_id && <LinkedFootprints source={bindings.footprints.entity_id} field="item" target={sourceId} id={recordId} />}
         {row && schemaId === PLACE_SCHEMA_ID && <PlaceLink place={placeItem(recordId, row.values)} text={t('aiworkspace.map.navigateHere')} />}
@@ -206,7 +204,7 @@ function EditRecord({ recordId, sourceId, schemaId, cellId, bindings, itemFields
   )
 }
 
-function NewRecord({ state, sourceId, fields, schemaId, canAppend, readOnlyReason, computed, form, starts, base, tree, onInsert, onClose }: TableRecordPanelProps) {
+function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, readOnlyReason, computed, form, starts, base, tree, onInsert, onClose }: TableRecordPanelProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const preset = state.kind === 'new' ? state.preset : undefined
@@ -217,7 +215,7 @@ function NewRecord({ state, sourceId, fields, schemaId, canAppend, readOnlyReaso
     given: { ...starts, ...preset },
   })
   const asked: DraftFieldDef[] = planFields(plan.entries)
-    .map((field) => ({ id: field.field_id, name: field.name, def: field, testId: `aiws-record-field-${field.field_id}`, fallback: field.default, start: starts?.[field.field_id], base, sourceId }))
+    .map((field) => ({ id: field.field_id, name: field.name, def: form?.person_source?.field === field.field_id ? { ...field, person_source: form.person_source } : field, testId: `aiws-record-field-${field.field_id}`, fallback: field.default, start: starts?.[field.field_id], base, sourceId }))
   const draft = useDraftRecord(asked)
   // what the entry gives a new record and the form does not show goes with it as it is
   const unseen = Object.fromEntries(Object.entries(starts ?? {}).filter(([id]) => !asked.some((field) => field.id === id)))
@@ -282,7 +280,7 @@ function NewRecord({ state, sourceId, fields, schemaId, canAppend, readOnlyReaso
       <form className="aiws-table-record-body" onSubmit={(event) => { event.preventDefault(); void add(false) }}>
         {!canAppend && <div className="aiws-muted aiws-table-record-note">{readOnlyReason ?? t('aiworkspace.table.readOnly.noAppend')}</div>}
         {visible.length === 0 && <div className="aiws-muted">{t('aiworkspace.data.record.noRequired')}</div>}
-        <DraftRecordForm key={round} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
+        <DraftRecordForm key={round} prefill={form?.prefill_title_from && titleField ? { from: form.prefill_title_from, title: titleField.field_id } : undefined} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
           parts={form ? formParts(plan.entries, (title, lat, lon) => <PointDraft title={title} lat={lat} lon={lon} draft={draft} />, (id) => asked.find((f) => f.id === id)) : undefined} />
         {!expanded && visible.length < asked.length && <button type="button" onClick={() => setExpanded(true)} data-testid="aiws-table-record-expand">{t('aiworkspace.table.record.expandFields')}</button>}
         {status && <div className={status.kind === 'error' ? 'aiws-error' : 'aiws-muted'} role={status.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-table-record-status">{status.text}</div>}

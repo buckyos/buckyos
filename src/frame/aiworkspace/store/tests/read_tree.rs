@@ -235,6 +235,34 @@ fn a_tree_view_orders_siblings_and_keeps_the_path() {
 }
 
 #[test]
+fn date_sorted_tree_keeps_manual_order_across_pages_before_a_base_date_is_known() {
+    let mut ws = MemWorkspace::new();
+    let mut op = table("t", Some(json!({ "parent_field": "parent", "order_field": "order" })));
+    op["payload"]["base_date"] = json!({ "date": null, "name": "Start" });
+    op["payload"]["fields"].as_array_mut().unwrap().push(json!({ "field_id": "day", "name": "Day", "type": "date", "nullable": true }));
+    ws.ok(json!([op, { "op": "table.insert_records", "source_id": "t", "records": [
+        { "record_id": "later", "values": { "title": "09:00", "order": "b", "day": "D2" } },
+        { "record_id": "ten", "values": { "title": "Early", "order": "a", "day": "D10" } },
+        { "record_id": "unknown", "values": { "title": "TBD", "order": "1" } },
+        { "record_id": "first", "values": { "title": "15:00", "order": "a", "day": "D2" } },
+        { "record_id": "child", "values": { "title": "No time", "day": "D2", "parent": "first", "n": 35 } },
+        { "record_id": "zero", "values": { "title": "Base", "order": "z", "day": "D0" } }
+    ] }]));
+    let spec = QuerySpec { tree: true, sorts: vec![json!({ "field_id": "day", "direction": "asc" })], limit: 2, ..Default::default() };
+    let mut page = spec.clone();
+    let mut rows = Vec::new();
+    loop {
+        let result = run_query(&ws.store, &ws.store.entities["t"], &page).unwrap();
+        rows.extend(result["rows"].as_array().unwrap().iter().map(|r| r["record_id"].as_str().unwrap().to_owned()));
+        page.cursor = result["next_cursor"].as_str().map(str::to_owned);
+        if page.cursor.is_none() { break; }
+    }
+    assert_eq!(rows, ["zero", "first", "child", "later", "ten", "unknown"]);
+    let matched = tree_rows(&ws, QuerySpec { filter: Some(json!({ "op": "cmp", "field_id": "n", "operator": "eq", "value": 35 })), ..spec });
+    assert_eq!(matched, [("first".into(), 0, true, true), ("child".into(), 1, false, false)]);
+}
+
+#[test]
 fn a_view_without_an_order_field_orders_siblings_by_its_own_row_order() {
     let mut ws = MemWorkspace::new();
     ws.ok(json!([table("t", Some(json!({ "parent_field": "parent" })))]));

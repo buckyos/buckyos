@@ -22,7 +22,7 @@ import type { CellRead } from './TableEditor'
 import type { GridTree } from './TableGrid'
 import { TableMenu, TablePop, usePop, type AnchorRect, type MenuItem } from './TablePop'
 import {
-  PASTE_LIMIT, childValues, deleteOnlyOps, deleteOp, deletePlan, dropPlace, indentChange, moveChange, outdentChange, outlineOps, outlineSize, readAllRows, siblingValues, treeNodes, viewNodes,
+  PASTE_LIMIT, childValues, deleteOnlyOps, deleteOp, deletePlan, dropPlace, indentChange, moveChange, outdentChange, outlineOps, outlineSize, readTreeSnapshot, siblingValues, treeNodes, viewNodes,
   type DeletePlan, type TreeChange, type TreeDrop, type TreeEdit,
 } from './tree'
 
@@ -39,6 +39,7 @@ export function outcomeReason(outcome: CommitOutcome): string {
 }
 
 export interface TableTreeArgs {
+  rowActions?: (id: string) => MenuItem[]
   pager: TablePager
   cell: CellRead
   sourceId: string
@@ -105,9 +106,10 @@ export function useTableTree(a: TableTreeArgs): TableTree {
   /** The whole table as its tree, read now: every sibling and the versions an edit is expected at. */
   const readEdit = async (): Promise<TreeEdit | null> => {
     if (!decl) return null
-    const rows = await readAllRows(store.session, sourceId)
+    const { rows, preconditions } = await readTreeSnapshot(store.session, sourceId)
     return {
-      sourceId, decl, nodes: treeNodes(rows, decl, sourceId, a.rowOrder), view: pager.loaded(), core: store.core, rowOrder: a.rowOrder,
+      sourceId, decl, nodes: treeNodes(rows, decl, sourceId, a.rowOrder), view: pager.snapshot().rows, core: store.core, rowOrder: a.rowOrder,
+      ...(pager.datedTree ? { dateField: pager.datedTree.dateField, dateBase: pager.datedTree.dateBase, preconditions } : {}),
       ordersRows: !decl.order_field && !a.sorted && (a.sourceMode || a.canEditView),
     }
   }
@@ -121,7 +123,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
       if (!change || change.operations.length === 0) { setNote(nothing); return }
       const operations = [...change.operations]
       if (change.rowOrder && !a.sourceMode) operations.push(rowOrderOp(a.cell, change.rowOrder))
-      const outcome = await store.submit({ editId: `tree:${sourceId}:${randomId().slice(0, 6)}`, label, operations })
+      const outcome = await store.submit({ editId: `tree:${sourceId}:${randomId().slice(0, 6)}`, label, operations, preconditions: edit?.preconditions })
       if (!accepted(outcome)) { setNote(t('aiworkspace.table.tree.failed', { reason: outcomeReason(outcome) })); return }
       if (change.rowOrder && a.sourceMode) a.writeRowOrder(change.rowOrder)
       setNote(null)
@@ -159,6 +161,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     const rows = only ? [asked.plan.top[0]] : asked.plan.all
     const outcome = await store.submit({
       editId: `records:${sourceId}:${randomId().slice(0, 6)}`, label: t('aiworkspace.table.selection.deleteEdit', { count: rows.length }),
+      preconditions: asked.edit.preconditions,
       operations: only ? deleteOnlyOps(asked.edit, asked.plan.top[0]) : [deleteOp(sourceId, asked.plan.all)],
     })
     if (accepted(outcome)) { setNote(null); a.onDeleted(rows.map((row) => row.record_id)) }
@@ -200,6 +203,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
   }
   const menuRow = menu ? pager.snapshot().rows.find((row) => row.record_id === menu.id) : undefined
   const menuItems: (MenuItem | 'separator')[] = !menu ? [] : [
+    ...a.rowActions?.(menu.id) ?? [],
     { id: 'tree-select', label: t('aiworkspace.table.selection.start'), run: () => a.onStartSelect(menu.id) },
     ...(grid?.onAddChild ? [{ id: 'tree-add-child', label: t('aiworkspace.table.tree.addChild'), run: () => addChild(menu.id) }] : []),
     ...(editable ? [

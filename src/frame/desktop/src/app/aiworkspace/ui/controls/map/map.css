@@ -148,3 +148,10 @@
 .aiws-root .aiws-point-picker-foot input { width: 9.5em; min-height: 32px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
 .aiws-point-picker-actions { display: flex; gap: 8px; margin-inline-start: auto; }
 .aiws-root .aiws-point-picker-actions button { min-height: 34px; padding: 4px 14px; }
+
+.aiws-map-view .aiws-map-arrow { position: absolute; display: grid; place-items: center; width: 22px; height: 22px;
+  background: #fff; border: 1px solid currentColor; padding: 0; border-radius: 50%; box-shadow: 0 1px 4px #0003; pointer-events: none; }
+.aiws-map-view button.aiws-map-arrow { cursor: pointer; pointer-events: auto; }
+.aiws-map-view button.aiws-map-arrow::after { content: ''; position: absolute; inset: -8px; }
+.aiws-map-sequence { position: absolute; left: 10px; bottom: 3px; background: #ffffffe6; color: #333; pointer-events: none;
+  padding: 1px 6px; font-size: 11px; line-height: 16px; border-radius: 4px; }

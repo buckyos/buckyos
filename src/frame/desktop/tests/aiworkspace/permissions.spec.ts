@@ -118,7 +118,8 @@ test('a canvas shared by path: the friend holds nothing on the Workspace and sti
     ...['notes', 'diagram'].map((resource) => ({ subject: 'bob', resource, allow: ['read'] })),
   ] })
   expect((await api.rpc(BOB, 'ws.get_info', { workspace_id: ws.workspace_id })).capabilities).toEqual([])
-  const bodies = async () => ((await api.rpc(ALICE, 'doc.list_annotations', { workspace_id: ws.workspace_id, target_ids: ['cell-notes', 'notes', 'cell-diagram'] })).annotations as { content: { payload: { body: string; range?: unknown } } }[])
+  // The Block menu attaches to that cell. A text selection anchors the range in its source.
+  const bodies = async () => ((await api.rpc(ALICE, 'doc.list_annotations', { workspace_id: ws.workspace_id, target_ids: ['cell-notes', 'notes', 'cell-diagram'] })).annotations as { content: { payload: { body: string; target: { entity_id: string }; range?: unknown } } }[])
     .map((a) => a.content.payload)
 
   await openWorkspacePage(page, BOB, ws.workspace_id, 'surface-main')
@@ -144,7 +145,7 @@ test('a canvas shared by path: the friend holds nothing on the Workspace and sti
   await saveComment(page, 'bob 对一句的评论')
   await expect.poll(bodies).toEqual(expect.arrayContaining([
     expect.objectContaining({ body: 'bob 对整段的评论', target: { entity_id: 'cell-notes' } }),
-    expect.objectContaining({ body: 'bob 对一句的评论', target: expect.objectContaining({ entity_id: 'notes' }), range: expect.objectContaining({ kind: 'richtext_text' }) }),
+    expect.objectContaining({ body: 'bob 对一句的评论', target: { entity_id: 'notes', selector: { kind: 'richtext_block', block_id: 'n-intro' } }, range: expect.objectContaining({ kind: 'richtext_text' }) }),
   ]))
 
   // a phone: the picture Block's ⋯ has "comment" too
@@ -165,6 +166,6 @@ test('a canvas shared by path: the friend holds nothing on the Workspace and sti
   await blockMenu(phone, 'cell-diagram', true)
   await phone.getByTestId('aiws-flow-block-menu').getByTestId('aiws-menu-annotate').tap()
   await saveComment(phone, 'bob 在手机上评论图片')
-  await expect.poll(bodies).toEqual(expect.arrayContaining([expect.objectContaining({ body: 'bob 在手机上评论图片' })]))
+  await expect.poll(bodies).toEqual(expect.arrayContaining([expect.objectContaining({ body: 'bob 在手机上评论图片', target: { entity_id: 'cell-diagram' } })]))
   await phoneContext.close()
 })

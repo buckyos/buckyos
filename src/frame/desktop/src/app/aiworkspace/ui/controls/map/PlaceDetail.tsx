@@ -117,7 +117,7 @@ export function PlaceEdit({ place, fields, canWrite, noWrite }: { place: Place; 
     locked: !canWrite ? noWrite : f.submitter || f.field_id in computed ? '' : null,
   }))
   return <RecordForm key={place.key} fields={formFields} write={write} testId={`aiws-map-form-${place.id}`} autoFocusFirst
-    parts={form ? formParts(plan.entries, (title, lat, lon) => <PointLive key={place.key} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id)) : undefined} />
+    parts={form ? formParts(plan.entries, (title, lat, lon) => <PointLive key={place.key + lat.id} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id)) : undefined} />
 }
 
 /** Places in a list, each with its number and colour (a day's, or the ones without a location). */

@@ -153,3 +153,5 @@
   .aiws-root .aiws-paper { box-shadow: none; break-inside: avoid }
   .aiws-root .aiws-paper .aiws-note-body { -webkit-line-clamp: unset; mask-image: none }
 }
+.aiws-root .aiws-record-discussions button:has(.aiws-paper) { padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
+.aiws-root .aiws-record-discussions .aiws-paper { height: auto; max-height: 16em; overflow: auto; }

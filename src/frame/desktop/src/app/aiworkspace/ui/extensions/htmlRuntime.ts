@@ -60,7 +60,7 @@ export interface HostBridge {
   context: () => Json
   read: (entityId: string, selector?: Json) => Promise<Json>
   query: (params: Json) => Promise<Json>
-  submit: (operations: Operation[], label: string) => Promise<Json>
+  submit: (operations: Operation[], label: string, preconditions?: Json[]) => Promise<Json>
   upload: (bytes: Uint8Array, fileName: string, mediaType?: string) => Promise<{ object_id: string; media_type: string; size: number }>
   snapshot: (dataUrl: string) => Promise<void>
   notify: (text: string) => void
@@ -117,7 +117,8 @@ function bootstrap(nonce: string, locale: string, version: number): string {
     return {
       name: name,
       rows: function(opts){ var o = opts || {}; var f = o.filter; if (typeof f === 'function') { var fn = f; o = Object.assign({}, o, { filter: null }); return q('rows', o).then(function(rows){ return rows.filter(fn); }); } return q('rows', o); },
-      ${version >= 8 ? `records: function(){ return q('records'); },
+      ${version >= 8 ? `records: function(opts){ return q('records', opts); },
+      sibling: function(record, side, dateField){ return q('sibling', { record, side, dateField }); },
       listing: function(options){ return q('listing', options); },` : ''}
       fields: function(){ return q('fields'); },
       markdown: function(){ return q('markdown'); },
@@ -130,7 +131,10 @@ function bootstrap(nonce: string, locale: string, version: number): string {
   function write(kind, name, args){ return call('write', { kind: kind, name: name, args: args || null, batch: currentBatch }); }
   var context = ${JSON.stringify('__CONTEXT__')};
   window.aiws = {
-    ${version >= 8 ? `params: {
+    ${version >= 8 ? `groups: function(){ return call('input', { name: '', what: 'groups' }); },
+    openPermissions: function(){ return call('command', { name: 'permissions' }); },
+    openNote: function(id){ return call('command', { name: 'note', value: id }); },
+    params: {
       get: function(){ return call('params', { action: 'get' }); },
       set: function(patch){ return call('params', { action: 'set', arg: patch }); },
       reset: function(keys){ return call('params', { action: 'reset', arg: keys }); },
@@ -154,7 +158,7 @@ function bootstrap(nonce: string, locale: string, version: number): string {
       if (${version} < 6 || typeof sql !== 'string') return Promise.reject(new Error('aiws.query(sql, params?) is host API 6: one SQL SELECT (declare host_api 6)'));
       return call('query', { sql: sql, params: params || null });
     },
-    submit: function(operations, label){ return call('submit', { operations: operations, label: label || '' }); },
+    submit: function(operations, label, preconditions){ return call('submit', { operations: operations, label: label || '', preconditions }); },
     upload: function(data, fileName, mediaType){
       var bytes = typeof data === 'string' ? new TextEncoder().encode(data) : (data instanceof ArrayBuffer ? new Uint8Array(data) : data);
       return call('upload', { bytes: Array.from(bytes), file_name: fileName || 'file', media_type: mediaType || null });
@@ -364,7 +368,7 @@ export class HtmlRuntime {
   private async handle(type: string, payload: Json): Promise<Json> {
     const p = (payload ?? {}) as Record<string, Json>
     const need = <T>(f: T | undefined): T => { if (!f) throw new Error(aiwsT('aiworkspace.extension.notProvided', { type })); return f }
-    const v8 = ['params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing'].includes(String(p.what)))
+    const v8 = ['params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling'].includes(String(p.what)))
     if (v8 && this.version < 8) throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type }))
     if (this.version >= 8 && ['submit', 'write', 'command', 'page', 'snapshot', 'upload'].includes(type) &&
       (!this.gestured || !(this.bridge.context() as { interactive?: boolean } | null)?.interactive)) {
@@ -381,7 +385,7 @@ export class HtmlRuntime {
         return null
       case 'read': return this.bridge.read(String(p.entity_id ?? ''), p.selector ?? undefined)
       case 'query': return this.bridge.query(payload)
-      case 'submit': return this.bridge.submit((p.operations as unknown as Operation[]) ?? [], String(p.label ?? ''))
+      case 'submit': return this.bridge.submit((p.operations as unknown as Operation[]) ?? [], String(p.label ?? ''), this.version >= 8 && Array.isArray(p.preconditions) ? p.preconditions : undefined)
       case 'upload': {
         const bytes = new Uint8Array(((p.bytes as number[]) ?? []).map((n) => n & 255))
         return this.bridge.upload(bytes, String(p.file_name ?? 'file'), typeof p.media_type === 'string' ? p.media_type : undefined) as unknown as Json

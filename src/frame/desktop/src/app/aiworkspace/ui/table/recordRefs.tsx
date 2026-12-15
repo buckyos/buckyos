@@ -211,7 +211,7 @@ export interface RecordPickerProps {
   create?: boolean
   allowed?: ReadonlySet<string>
   rank?: (row: QueryRow) => number
-  onPick: (recordId: string | null) => void
+  onPick: (recordId: string | null, title?: string) => void
 }
 
 /** The records of a table to choose one from: a search box, and the records in the table's order — indented when the
@@ -266,7 +266,7 @@ export function RecordPicker({ tableId, create, allowed, rank, value, noneLabel,
             <li key={id}>
               <button type="button" role="option" aria-selected={value === id} aria-disabled={why ? true : undefined} title={why ?? undefined} data-testid="aiws-record-option" data-record={id}
                 className={`aiws-record-option${value === id ? ' is-on' : ''}${why ? ' is-blocked' : ''}`} style={{ paddingInlineStart: 8 + (q ? 0 : n.depth) * 16 }}
-                onClick={() => { if (!why) onPick(id) }}>
+                onClick={() => { if (!why) onPick(id, titleField && formatValue(titleField, n.row.values[titleField.field_id])) }}>
                 {titleOf(n.row)}
               </button>
             </li>
@@ -280,7 +280,7 @@ export function RecordPicker({ tableId, create, allowed, rank, value, noneLabel,
   )
 }
 
-function CreateReference({ tableId, source, onPick, close }: { tableId: string; source: RecordSnapshot; onPick: (id: string) => void; close: () => void }) {
+function CreateReference({ tableId, source, onPick, close }: { tableId: string; source: RecordSnapshot; onPick: (id: string, title?: string) => void; close: () => void }) {
   const store = useStore()
   const { t } = useAiwsText()
   const [record] = useState(() => randomId('r'))
@@ -301,7 +301,10 @@ function CreateReference({ tableId, source, onPick, close }: { tableId: string; 
     try {
       const outcome = await store.submit({ editId: 'record:' + tableId + ':' + record, label: t('aiworkspace.data.record.add'),
         operations: [insertRecordOp(tableId, fields, record, draft.values)] })
-      if (outcome.status === 'accepted' || outcome.status === 'saved_locally') onPick(record)
+      if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
+        const title = source.titleField && draft.values[source.titleField]
+        onPick(record, typeof title === 'string' ? title : undefined)
+      }
       else setError(outcome.status === 'conflict' ? t('aiworkspace.datactl.conflict') : outcome.detail || t('aiworkspace.data.record.addFailed'))
     } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
   }

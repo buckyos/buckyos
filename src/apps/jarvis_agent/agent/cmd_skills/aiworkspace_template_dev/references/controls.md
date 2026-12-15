@@ -59,8 +59,10 @@ Use the live `trip/summary` row for subsequent changes. Review orders, published
 Declare `host_api:8` in a manifest 7 control. This frame runs with `allow-scripts` and a restricted resource policy. Use the host bridge and handle an older host’s static fallback. Verify `aiws.context.interactive` and the current binding’s capabilities before offering actions. Wait for a viewer action before requesting changes. The service checks the caller again.
 
 - Expose individual Surface parameters with `expose:true`. Use `aiws.params.get()` and subscribe with `aiws.params.watch(async () => render(await aiws.params.get()))`. `set({session:2})` and `reset(["session"])` change only this reader’s choices. `aiws.input("sessions").records()` reads record IDs, revisions and field-ID values through the bound selector.
+- For trees use `await aiws.input("sessions").records({dateField:"day"})`. A tree table Block can opt into date sections with `config.tree_date_field` and an ascending date sort. Set `stop_fields.view_order` on a bound map to preserve that order. Skip context-only ancestors in projections. Get insertion values with `await aiws.input("sessions").sibling(recordId,"before","day")`. Recheck adjacency, then pass record and table revision preconditions as the third argument to `aiws.submit` outside a context action.
+- Use `aiws.context.did` when present. Keep the login principal distinct. `await aiws.groups()` reports visible group IDs, names, membership and available rosters. A null roster means unknown. Open the workspace settings with `aiws.openPermissions()`. After `aiws.watch("$notes", refresh)`, check that each notice still refers to a readable note before displaying a headline. Open its discussion with `aiws.openNote(entityId)`.
 - Declare a typed event for a record ID. Map it in `on` to `{"kind":"open","surface":{"entity_id":"agenda"},"destination":{"entity_id":"events-view"},"binding":"sessions","record":"{{event.record}}","reveal":true}`. The target must belong to the declared Surface and use the binding’s source. `params` may set exposed target parameters. Check access again if a previously available target disappears.
-- A Surface can declare `config.context_actions` with a `record`, `calendar` or `discussion` entry `{instance:{entity_id},source:{entity_id},record_id?}`. A trusted HTML instance handles the matching `aiws.context.action` using `kind`, `source` and applicable `record`, `date` or `note`. Read only bound data or the current annotation. Direct submissions in an action can set values, add or remove rows in bound tables. The template supplies the meaning of each action. Quick items under `config.toolbar.zones.quick.items` can target a `form`, `upload`, `note` or `footprint` activity.
+- A Surface can declare `config.context_actions` with a `record`, `calendar` or `discussion` entry `{instance:{entity_id},source:{entity_id},record_id?,title?}`. An array selects the first matching source and optional record ID. Set `title` on a source-wide record entry for a row menu shortcut. A trusted HTML instance handles the matching `aiws.context.action` using `kind`, `source` and applicable `record`, `date` or `note`. Read only bound data or the current annotation. Direct submissions in an action can set values, add or remove rows in bound tables. The template supplies the meaning of each action. Quick items under `config.toolbar.zones.quick.items` can target a `form`, `upload`, `note` or `footprint` activity.
 - Use `aiws.confirm(text)` for review, `aiws.copy(text,true)` to copy a draft and open the Agent panel where available, and `aiws.chooseCover()` to bring up a manager’s picker. A copied prompt still needs the user to send it.
 
 #### Migrations, packages and templates
@@ -78,6 +80,16 @@ With `--workspace <ws> --parent <path or id>` (`ext.add_from_template`, structur
 
 #### Travel passport and timeline
 Point two Table Blocks at the same footprint source. Set `config.layout` to `cards` and `config.item_style` to `footprint.passport` or `footprint.timeline`. Sort the timeline by `occurred_at` ascending. Bind the album and stamp directories as `photos` and `stamps`. Bind `footprints` on the photo directory, map and calendar. A place table also accepts `place.compact`. Hidden required columns fall back to ordinary cards. Device preferences take priority over the Block layout.
+
+To add check-in actions to an activity Table Block, set `bindings.footprints` to the footprint table and include `bindings.photos` and `bindings.stamps` when available. Use entity references such as `{"entity_id":"visits"}`. The footprint table’s local `item` reference must target this activity table. Use the following Block configuration, adapting the field IDs to your tables.
+
+```json
+{"item_fields":{"checkin":true,"mine":true,"place":"place","origin":"origin","destination":"destination","kind":"kind","segment_kind":"transport","stamp":"stamp_id"}}
+```
+
+`checkin` adds the row, card and detail action. `mine` shows the viewer’s verified visits by DID. Moving activities use their two endpoints. Other activities prefer the origin and fall back to the place. On the activity form use `prefill_title_from:"place"` to suggest a title when the user picks a record and the new title is empty.
+
+In the default place form, set `stamp:{field:"stamp_id",directory:{entity_id:"stamps"},prompt:"{{title}} ({{category}}) {{features}}"}`. Declare the text field and create the owner’s directory with `meta.footprint_stamps:true`. The optional prompt lets the owner request an image through the Agent and review it before selecting it. The owner may also upload or reuse an image. For place notes, map `theme.note_looks["buckyos.place@1"]` to a named `theme.styles` entry with `for:"note"` and a title. Writers can change the suggested look.
 
 #### 画布参数和表格视图
 
@@ -122,3 +134,9 @@ buckyos aiws sql 'SELECT count(*) FROM v' --view events-view --param session=nul
 普通地图的 `config.day` 支持从 1 开始的正整数、`YYYY-MM-DD`、`"none"` 和 `"all"`。有基准日的表可以用 `D0` 和 `D-1`。自定义活动表用 `bindings.stops.selector` 关联 `table_view`，`config.stop_fields` 显式指定 `title`、`date`、`place`、`order` 等列。`period_hours` 把自定义的时段值映射到小时。完整地图可用 `show_unreferenced: true` 显示未引用地点。
 
 要同时显示某组和全场活动，给表格筛选写 `{"op":"or","when":{"$param":"team"},"args":[{"op":"cmp","field_id":"audience","operator":"eq","value":"everyone"},{"op":"cmp","field_id":"audience","operator":"eq","value":{"$param":"team"}}]}`。参数未选或为 `all_value` 时跳过该组。等值比较对 `empty_value` 匹配空字段。引用字段可用 `operator:"in"` 和 `value:{"$param":"tag","lookup_tokens":"labels"}` 匹配可读引用表的标签。选项列传选项 ID。
+
+#### 按已存条件筛选
+
+在表格 Block 的 `config.filter_presets` 中，用 `source:{entity_id}` 指向存放条件的表，用 `field` 指定 JSON 列，用 `param` 指定读者选择的记录 ID 参数。`table:{entity_id}` 指向被筛选的表。`rules` 的每个键只接收一个标量，规则用 `field` 指向本表列，`operator` 只允许 `eq` 或 `has_any`。选项用 `option:true` 校验，组用 `group:true` 校验。`include:{field,value,otherwise}` 同时保留公共行，并限制其余匹配行的范围值。可选的 `groups_of` 指定组列，`identities:{source:{entity_id},principal,did}` 只使用双向唯一的身份对应。表单可用 `person_source:{field,source:{entity_id},did,name}` 从可读的名册提供个人 DID 选择。
+
+Desktop 表格和跟随它的地图把这些条件作为附加 filter 与已存表视图取交集。条件列只保存标量值，操作符来自控件配置。引用失效时清除个人选择或修复来源。直接调用表查询 API 时由调用者传附加 filter。个人筛选不影响权限。

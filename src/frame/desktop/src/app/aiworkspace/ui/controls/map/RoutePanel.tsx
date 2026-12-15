@@ -42,7 +42,7 @@ export function RouteRows({ routes, colors, onShow, onEdit }: RouteListProps) {
     </>
   }
   return routes.map((r) => {
-    const Icon = icons[r.mode]
+    const Icon = r.mode ? icons[r.mode] : Navigation
     const paths = r.segments.map(routeGeometry)
     const stats = walkingTotal(r.segments)
     const single = r.segments.length === 1 && r.segments[0].mode === r.mode
@@ -54,7 +54,7 @@ export function RouteRows({ routes, colors, onShow, onEdit }: RouteListProps) {
           {onEdit && r.index >= 0 && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.map.editRoute')} onClick={() => onEdit(r)}><Pencil size={14} /></button>}
         </div>
         <div className="aiws-map-route-mode">
-          {t(`aiworkspace.map.mode.${r.mode}`)}
+          {r.mode ? t(`aiworkspace.map.mode.${r.mode}`) : r.method || t('aiworkspace.map.missingMode')}
           {single && r.segments[0].line && <> · {r.segments[0].line}</>}
           {stats.total > 0 && <strong className="aiws-map-distance"> · {r.mode !== 'walking' && t('aiworkspace.map.mode.walking') + ' '}{walkingSummary(text, stats)}</strong>}
           {r.segments.some((s) => s.mode !== 'walking' && !segmentPoints(s).length) && <> · {t('aiworkspace.map.routeIncomplete')}</>}
@@ -62,8 +62,8 @@ export function RouteRows({ routes, colors, onShow, onEdit }: RouteListProps) {
         {!single && (
           <ol className="aiws-map-segments">
             {r.segments.map((s, i) => {
-              const PartIcon = icons[s.mode]
-              return <li key={i}><PartIcon size={14} aria-hidden="true" /><strong>{s.line || t(`aiworkspace.map.mode.${s.mode}`)}</strong>
+              const PartIcon = s.mode ? icons[s.mode] : Navigation
+              return <li key={i}><PartIcon size={14} aria-hidden="true" /><strong>{s.line || (s.mode ? t(`aiworkspace.map.mode.${s.mode}`) : t('aiworkspace.map.missingMode'))}</strong>
                 {endpoints(s, paths[i], true)}
                 {s.mode === 'walking' && <small className="aiws-map-distance">{walkingSummary(text, walkingTotal([s]))}</small>}
               </li>

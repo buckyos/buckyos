@@ -364,3 +364,13 @@
 .aiws-pill > .aiws-status-icon, .aiws-record-control > .aiws-status-icon, .aiws-field-option > .aiws-status-icon { margin-inline-end: 4px; vertical-align: middle; }
 .aiws-record-control:has(> .aiws-place-link) > .aiws-field-pick { flex: 1; min-width: 0; }
 .aiws-foot-files button[aria-pressed=true] { outline: 2px solid var(--cp-accent); outline-offset: -2px; }
+.aiws-visit-panel { z-index: 78; }
+.aiws-root button.aiws-card-checkin { flex: none; padding: 2px 8px; min-height: 30px; border-radius: 6px; color: var(--cp-accent); background: var(--aiws-selected-bg); }
+.aiws-foot-endpoints { display: flex; flex-wrap: wrap; gap: 5px; }
+.aiws-foot-endpoints button { max-width: 100%; overflow-wrap: anywhere; }
+.aiws-root .aiws-foot-endpoints button[aria-pressed=true], .aiws-root .aiws-foot-files button[aria-pressed=true] { border-color: var(--cp-accent); }
+.aiws-root .aiws-foot-media dialog img { width: auto; height: auto; max-width: 80vw; max-height: 72vh; object-fit: contain; }
+.aiws-root .aiws-stamp-settings fieldset { display: grid; gap: 8px; border: 0; min-width: 0; margin: 0; padding: 8px 0; }
+.aiws-stamp-settings label { display: grid; gap: 4px; min-width: 0; }
+.aiws-stamp-settings input, .aiws-stamp-settings textarea { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.aiws-stamp-settings summary { cursor: pointer; }

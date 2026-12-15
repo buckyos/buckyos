@@ -7,7 +7,7 @@ import type { Column } from './model'
 import { footprintActionKey, type ItemStyle } from './appearance'
 import { FootprintMedia } from './FootprintMedia'
 
-export function styledItem(style: ItemStyle, row: QueryRow, columns: Column[], duration: number | undefined, text: AiwsUiText) {
+export function styledItem(style: ItemStyle, row: QueryRow, columns: Column[], duration: number | undefined, text: AiwsUiText, zoom = false) {
   const { t, intl } = text
   const visible = new Map(columns.map(c => [c.field.field_id, c.field]))
   const get = (k: string, type = 'text') => visible.get(k)?.type === type ? row.values[k] : undefined
@@ -47,6 +47,6 @@ export function styledItem(style: ItemStyle, row: QueryRow, columns: Column[], d
     {timeline && stay && <span>{stay}</span>}
     {!timeline && <span>{people}</span>}
     {title && title !== place && <span>{title}</span>}
-    {Array.isArray(attachments) && <div className="aiws-foot-files">{attachments.filter((v): v is string => typeof v === 'string' && ndn.isFileRef(v)).slice(0,9).map(id => <FootprintMedia key={id} id={id} />)}</div>}
+    {Array.isArray(attachments) && <div className="aiws-foot-files">{attachments.filter((v): v is string => typeof v === 'string' && ndn.isFileRef(v)).slice(0,9).map(id => <FootprintMedia zoom={zoom} key={id} id={id} />)}</div>}
   </div>
 }

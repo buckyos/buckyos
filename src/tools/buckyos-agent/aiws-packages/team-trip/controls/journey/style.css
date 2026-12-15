@@ -15,6 +15,11 @@ body.panel { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #213835; ba
 .panel article button, .panel section button { margin-inline-end: 6px; }
 .panel section label { display: block; margin-top: 10px; }
 .panel section p { margin-bottom: 8px; }
+.panel button[aria-pressed=true] { background: #086458; color: white; }
+.route-editor { padding: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+.route-editor label { flex: 1 1 180px; min-width: 0; font-size: 13px; }
+.route-editor :is(input, select) { display: block; width: 100%; }
+.route-editor input[type=color] { height: 32px; padding: 1px; }
 
 body.journey-bar {
   margin: 0; font: 14px/1.35 system-ui, sans-serif; color: #213835;
@@ -67,3 +72,10 @@ body.journey-bar {
 @media (prefers-color-scheme: dark) {
   body.journey-bar { color-scheme: dark; color: #e3f0ee; --paper: #192522; --line: #465954; --accent: #057467; --tint: #2b5149; }
 }
+.journey-bar .notice { display: flex; align-items: center; gap: 3px; padding: 0 6px 4px; flex: none; }
+.journey-bar .notice button:first-child { flex: 1; text-align: start; background: var(--tint); font-weight: 600; }
+.journey-bar .phone .notice { padding: 4px 4px 0; }
+.journey-bar .route-editor { display: grid; grid-template-columns: 1fr; padding: 4px; border: 1px solid var(--line); }
+.journey-bar .route-editor label { display: grid; grid-template-columns: minmax(76px, 1fr) 2fr; }
+.journey-bar .route-editor input { color: inherit; background: var(--paper); border: 1px solid var(--line); padding: 6px; min-width: 0; }
+.journey-bar .bar > span { flex: none; }

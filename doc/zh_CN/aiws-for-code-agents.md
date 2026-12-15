@@ -86,8 +86,8 @@ printf '%s' '{"destination":{"name":"京都"},"members":[{"name":"小林"}]}' |
 buckyos aiws read organizer --workspace "$WS"
 buckyos aiws read trip --selector '{"kind":"table_record","record_id":"summary"}' --workspace "$WS"
 buckyos aiws cat plan --workspace "$WS"
-buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"沿河散步","Day":"D1","period":"Morning","location text":"河边"},{"_id":"meal","Title":"午餐"}]'
-buckyos aiws table set plan meal --workspace "$WS" --values '{"Day":"D1","period":"Noon"}'
+buckyos aiws table add plan --workspace "$WS" --values '[{"_id":"walk","Title":"沿河散步","Day":"D1","sort key":"b","period":"morning","location text":"河边"},{"_id":"meal","Title":"午餐","sort key":"d"}]'
+buckyos aiws table set plan meal --workspace "$WS" --values '{"Day":"D1","period":"noon"}'
 buckyos aiws read plan --selector '{"kind":"table_record","record_id":"meal"}' --workspace "$WS"
 ```
 
@@ -105,6 +105,29 @@ buckyos aiws template migrate "$REF" --workspace "$WS"
 buckyos aiws template migrate "$REF" --workspace "$WS" \
   --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
 ```
+
+### 转换 0.1.12 的旅行副本
+
+使用同一版本的 Desktop、控件和源码。在原工作区导出自包含个人备份，用“新建”语义导入副本。把副本的工作区 ID 赋给 `WS`。安装 0.1.13 包，在仓库根目录执行以下命令。通过已导出的环境变量 `AIWS_TOKEN` 提供当前用户令牌，`AIWS_ENDPOINT` 指向该用户的工作区服务，例如 `https://host/kapi/aiworkspace`。
+
+```bash
+cd src/tools/buckyos-agent/aiws-packages/team-trip
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
+```
+
+[转换脚本](../../src/tools/buckyos-agent/aiws-packages/team-trip/upgrade.ts)默认只预览。检查 `items` 的旧值与新值、`review`、`routes`、`check_shared` 和将变动的字段、画布。把返回的 `definition` 赋给 `DEF`，把 `digest` 赋给 `DIGEST`。依次预览定义、确认数据转换、升级定义。
+
+```bash
+buckyos aiws ext-upgrade "$DEF" --workspace "$WS" --dry-run
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS" --apply "$DIGEST"
+buckyos aiws ext-upgrade "$DEF" --workspace "$WS"
+```
+
+有并发提交或权限变化时重新预览。断线后重跑预览，`already_converted` 表示表结构和数据已经转换。保存数据转换返回的 `commit_id`。仅撤销数据转换时可用 `doc.undo` 指向这个提交，重做时指向撤销提交。要整体回退到旧版控件和数据，另行导入转换前的完整备份。保留原工作区直到核对无误。
+
+“新建”副本只用于演练。副本保留组定义，组成员、个人授权、发布授权和匿名访问需另行核对。演练通过后如需保留原权限，在原工作区用原 ID 重新预览，核对新的摘要和定义 ID 后再确认。
+
+脚本保留活动 ID 和旧版日内次序。旧路线按原文本匹配，检查其共同活动后可改成组查询。无法明确对应的组、账号和姓名保留原值并标为待确认。已有主题保留，需要新攻略底纹时在阅读排版与主题中预览并导入插画。核对自定义视图、各日页面、讨论和订单后再投入使用。
 
 ## 界面：多数时候不用写
 
