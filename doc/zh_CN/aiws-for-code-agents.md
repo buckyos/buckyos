@@ -71,16 +71,22 @@ buckyos aiws cat "/data/plan" --workspace $WS             # 派生列和普通�
 
 ### 出发日待定的团队旅行
 
-先在调用者的库中查找支持该 schema 的模板。`team-trip` 是独立包，可预装或手动安装，包里包含业务 schema、控件和素材。拿到目的地和同行人名单即可创建工作区。旅期未定时省略整个 `dates`。若已确定，提供 `start_date`、`end_date` 两个 ISO 日期，结束日不得早于出发日。只提供名字的人列入名册，提供已核实的 `user_id` 或 `did` 的人还会加入同行者权限组。
+如果收到 Desktop 创建向导发来的任务，先从 `[aiworkspace context]` 里的 `obj://aiworkspace/<workspace_id>` 取出工作区 ID，赋给 `WS`。工作区已经建好，直接在其中读取并完善行程。再次运行 `template create` 会创建另一份工作区。
+
+需要从头创建时，先在调用者的库中查找支持该 schema 的模板。`team-trip` 是独立包，可预装或手动安装，包里包含业务 schema、控件和素材。从 0.1.14 起，可用预计月份、天数、团队描述和记账偏好创建。以下命令只创建并配置工作区，不向 Agent 发送消息。
 
 ```bash
 buckyos aiws template list --schema "https://ndn.buckyos.org/schemas/team-trip/v*"
 buckyos aiws template schema team-trip.buckyos.bns.did#team-trip
-printf '%s' '{"destination":{"name":"京都"},"members":[{"name":"小林"}]}' |
+printf '%s' '{"destination":{"name":"京都"},"month":"2027-04","days":"5","team_size":"4 位大人和 1 个婴儿","team_type":"家庭旅行，有老人，减少台阶","accounting":"on","currency":"JPY","note":"每天午后留时间休息"}' |
   buckyos aiws template create team-trip.buckyos.bns.did#team-trip --title "京都之行" --data -
 ```
 
-把返回的 `workspace_id` 赋给 `WS`。先读取筹备页 `organizer` 实例的 `content.payload.bindings`。`trip`、`stops`、`bookings` 分别指向摘要表、计划表和订单表。核对实际 ID 及摘要记录，读取已有计划，再按确认的范围写入。下面在新实例中增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
+把返回的 `workspace_id` 赋给 `WS`。`accounting` 设为 `"on"` 时需传三位大写货币代码，设为 `"off"` 时省略 `currency`，新工作区的订单表也会省去币种、报价和实付字段。已有名单时，仍可只传目的地和非空 `members` 数组。只提供名字的人列入名册，提供已核实的 `user_id` 或 `did` 的人还会加入同行者权限组。不要从团队描述推断账号。确切日期未定时省略整个 `dates`。若已确定，提供 `start_date`、`end_date` 两个 ISO 日期，结束日不得早于出发日。
+
+两种入口都先读取筹备页 `organizer` 实例的 `content.payload.bindings`。`trip`、`stops`、`bookings` 分别指向摘要表、计划表和订单表。核对权限、实际 ID、摘要和已有计划，保留手工修改。按向导任务先核实并补齐 `places`，再按预计天数从 D0 编排每日活动和交通，关联地点、标出预订需求，最后准备封面、地点配图和路线素材，调整整体风格。复查手机显示、地图和预订关联，返回页面链接与待核实事项。向导任务不授权代订、付款、邀请或对外发布。
+
+下面在新实例中增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
 
 ```bash
 buckyos aiws read organizer --workspace "$WS"
@@ -93,7 +99,7 @@ buckyos aiws read plan --selector '{"kind":"table_record","record_id":"meal"}' -
 
 D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也能按相对日安排行程。筹备、Overview、地图、日历和当天页面共用 Plan 记录。改期前在筹备页核对受影响的订单、日页和相对期限，保留订单票面日期、现场留言与已拍照片。
 
-在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。讨论和照片引用原来源。同行者在根上有导出权，公开表里只记办理进度。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
+在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。讨论和照片引用原来源。同行者在根上有导出权。启用记账的订单表中只填适合团队共享的报价和实付金额。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
 
 新建的旅行工作区在手机上默认打开 Overview 地图。左下角的查看条在同一张画布内切换地图与行程列表，两者共用 `aiws.params` 保存的个人筛选。点顶部画布标题切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
 
@@ -253,6 +259,7 @@ export default async function main(aiws) {
 - `src/frame/aiworkspace/server/src/source.rs`：数据源刷新与同步任务
 - `src/frame/aiworkspace/server/src/wish/`、`src/frame/aiworkspace/store/src/wish/`：许愿格的编排与运行记录
 - `src/frame/desktop/src/app/aiworkspace/`：浏览器执行器（`executor/`）与控件宿主（`ui/extensions/`）
+- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 和 `src/creation.ts` 定义团队旅行的模板、数据绑定和向导任务
 - `src/tools/buckyos-agent/commands/import_table.ts`：Agent 的表格导入命令
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令行与放置流程
 - `../buckyos-websdk/src/aiws_bind.ts`：放置时的默认绑定规则

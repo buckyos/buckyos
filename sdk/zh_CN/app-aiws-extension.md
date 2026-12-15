@@ -550,7 +550,12 @@ WebSDK 的 `extAddFromTemplate` 接受 `AiwsTemplateMigration`，返回 `AiwsTem
 ```json
 {
   "schema": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
-  "wizard": { "steps": [{ "title": "Where and when", "fields": ["/destination", "/dates"] }, { "title": "Who goes", "fields": ["/members"] }] },
+  "wizard": { "steps": [
+    { "title": "Where and when?", "fields": ["/destination", "/month", "/days"] },
+    { "title": "Who’s going?", "fields": ["/team_size", "/team_type"] },
+    { "title": "Bookings and expenses", "fields": ["/accounting", "/currency"] },
+    { "title": "Review your plans", "fields": ["/note"] }
+  ] },
   "bindings": [
     { "from": "/members", "to": "group", "group": "companions" },
     { "from": "/lodging", "to": "table", "table": "places", "fields": { "title": "/name", "address": "/address", "category": { "const": "lodging" } } }
@@ -560,23 +565,52 @@ WebSDK 的 `extAddFromTemplate` 接受 `AiwsTemplateMigration`，返回 `AiwsTem
 
 - `schema_obj_id`：定稿版本（`v1` 起）必须写，装包时按它核对文档；草案不写。
 - `wizard.steps`：Desktop 向导的步骤和每步的字段（JSON Pointer）。不写时每个顶层属性一步。
-- 新建时只做机械绑定，不运行许愿格：
+- 创建请求按模板绑定数据并应用初始配置，不运行许愿格。
   - 画布、表格里能写 `{{params.<名字>}}` 的地方，也能写 `{{data:/指针}}`；
   - `to: "group"`：把人（`user_id` 或 `did`）加进模板权限设计里的组，没有账号的人只记在数据里；
   - `to: "table"`：数组的每一项写成表里的一行，字段取项里的指针，或者常量 `{ "const": … }`。
 - 新建前在本地和服务端各校验一次，缺什么都报成 JSON Pointer 加原因，什么都不创建。`params` 也按声明的类型校验，不认识的名字会被拒绝。
 
 ```bash
-buckyos aiws template list --schema https://ndn.buckyos.org/schemas/team-trip/v*   # 按 schema 找模板，v* 是一个版本族
-buckyos aiws template schema team-kit#team-trip                                     # 要什么数据、向导怎么分步
-buckyos aiws template create team-kit#team-trip --title "京都四月" --data trip.json
+buckyos aiws template list --schema "https://ndn.buckyos.org/schemas/team-trip/v*"
+buckyos aiws template schema team-trip.buckyos.bns.did#team-trip
+buckyos aiws template create team-trip.buckyos.bns.did#team-trip --title "京都四月" --data trip.json
 ```
 
-Desktop 的“从模板新建”先展示卡片。点开后，详情页显示模板的 `description` 和后续步骤。点“继续”，向导依次渲染 `data.wizard.steps` 声明的页面，逐页校验，最后填写参数和工作区名称。返回详情后再继续会保留已填数据。人可以从本 Zone 的账号和联系人里选，也能直接输入 DID 或名字。工作区信息里记着这次的数据（`template_data`，schema 和数据对象的 ObjId）。
+Desktop 的“从模板新建”先展示卡片。普通场景模板的详情页显示 `description` 和后续步骤。点“继续”，向导依次渲染 `data.wizard.steps` 声明的页面，逐页校验，最后填写参数和工作区名称。返回详情后再继续会保留已填数据。人员字段支持本 Zone 的账号、联系人、DID 或名字。工作区信息的 `template_data` 记录 schema 和创建数据对象的 ObjId。
+
+### 向导提示和初始配置
+
+Team Trip 0.1.14 在随包导出的业务 schema 顶层增加 `x-buckyos:creation` 注解。`steps` 按 `data.wizard.steps` 的顺序提供本地化标题和说明，`fields` 以字段的 JSON Pointer 为键。每个字段需提供 `title`，用 `input` 选择控件，用 `initial` 指定初值。可用的控件有 `text`、`name`、`month`、`number`、`textarea`、`choice` 和 `currency`。向导默认要求填写每个可见字段，选填项需设 `optional: true`。`title_from` 指向建议工作区名称的来源，`title_suffix` 给出名称后缀。
+
+例如，`/currency` 通过 `when: "/accounting"` 和 `equals: "on"` 控制显示，通过 `from: "/destination/name"` 和 `aliases` 离线匹配默认货币。用户可覆盖建议，匹配不到或有歧义时需手动选择。必填和格式约束写在 JSON Schema 中，CLI 和服务也会校验。
+
+最后一步汇总输入并展示可展开的任务预览，其中包含 `prompt` 和 `{title, template, data}`。用户选择“给 Agent 创建（推荐）”时，Desktop 先调用 `ext.create_from_template`，再通过工作区的 Agent 对话发送任务说明、填写的 JSON 和含工作区 URI 的 `[aiworkspace context]`。重发时复用已建的工作区。“直接创建”、CLI 和单独调用创建接口均不发送消息。
+
+服务端在新建工作区时应用模板的 `meta.setup` 规则。每条规则按 `when` 指向的输入值与 `equals` 比较，匹配后按 ID 省去指定的块（`omit_cells`）和可选表字段（`omit_fields`），或按输入指针设置字段默认值（`defaults`）。例如，以下规则在关闭记账时移除费用块和订单表里的金额相关列，开启时为订单和费用设置默认货币。
+
+```json
+{
+  "setup": [
+    { "when": "/accounting", "equals": "off", "omit_cells": ["expenses-1"], "omit_fields": { "bookings": ["currency", "quote", "paid"] } },
+    { "when": "/accounting", "equals": "on", "defaults": { "bookings": { "currency": "/currency" }, "expenses": { "currency": "/currency" } } }
+  ]
+}
+```
 
 ### 旅期未定的场景
 
-`team-trip/v0` 可以先提交 `{"destination":{"name":"京都"},"members":[{"name":"甲"}]}`。确定日期后再修改实例摘要的出发日。创建时若提供 `dates`，其中的 `start_date` 与 `end_date` 都要填 ISO 日期。结束日早于起始日时，SDK 和服务均在 `/dates/end_date` 返回 `dateOrder`。工作区的 `template_data` 始终保留创建时的输入。
+在 `team-trip/v0` 中，`month` 为年月，`days` 是表示 1 至 999 天的字符串，`team_size` 和 `team_type` 保留自然语言。关闭记账时省略 `currency`，开启时传三位大写货币代码。下面是一份可用的 `trip.json`。
+
+```json
+{
+  "destination": { "name": "京都" }, "month": "2027-04", "days": "5",
+  "team_size": "两家共 6 人", "team_type": "带老人和婴儿的家庭旅行",
+  "accounting": "on", "currency": "JPY", "note": "午后留出休息时间"
+}
+```
+
+已有名单时也可以只提交 `{"destination":{"name":"京都"},"members":[{"name":"甲"}]}`。确定日期后再修改实例摘要的出发日。创建时若提供 `dates`，其中的 `start_date` 与 `end_date` 都要填 ISO 日期。结束日早于起始日时，SDK 和服务均在 `/dates/end_date` 返回 `dateOrder`。工作区的 `template_data` 始终保留创建时的输入。
 
 用普通表的一行表达一次到访，让行程、日历和待办表共用同一个 `base_date.ref`。日历控件第 4 版可通过 `bindings.plans` 读取普通表，通过 `bindings.choices` 读取候选组。这两项都要显式指定。例如，在已有日历和行程表的画布中放置日历控件时，可以传入以下参数。
 
@@ -719,8 +753,9 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 - `src/frame/aiworkspace/examples/registration/` 提供活动报名、场次联动和建页示例
 - `src/frame/aiworkspace/store/src/template/migration.rs` 负责旧工作区匹配、预览和提交
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/pages.ts` 和 `ContextAction.tsx` 负责从工作区定义建页及显示上下文动作
-- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 演示如何构建、绑定和导出整套控件与模板
-- `src/frame/desktop/src/app/aiworkspace/ui/shell/` 下的 `workspaceTemplates.ts`、`NewFromTemplate.tsx` 和 `sceneWizard.tsx` 负责工作区模板分类、卡片、详情和创建向导
+- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 演示如何构建、绑定和导出整套控件与模板，包内 `src/creation.ts` 提供向导注解和初始配置
+- `src/frame/aiworkspace/store/src/template.rs` 在创建工作区时应用模板的 `meta.setup` 规则
+- `src/frame/desktop/src/app/aiworkspace/ui/shell/` 下的 `workspaceTemplates.ts`、`NewFromTemplate.tsx`、`sceneBrief.ts` 和 `sceneWizard.tsx` 负责工作区模板分类、卡片、详情和创建向导
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/`：Desktop 一侧：声明式解释器（`declarative.tsx`）、HTML 运行时和宿主接口（`htmlRuntime.ts`、`bridge.ts`）、事件与动作（`events.ts`、`actions.ts`）、“工作区控件”对话框（`ExtensionsDialog.tsx`）、定义为控件（`DefineControlDialog.tsx`）、保存为模板（`SaveTemplateDialog.tsx`）
 - `src/frame/desktop/src/i18n/aiworkspace/ext.ts`：上述界面的文字
 - `../buckyos-websdk/src/aiws_ext.ts`：源码检查、内容摘要、构建文件打包、骨架生成

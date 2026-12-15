@@ -94,7 +94,17 @@
    "problems": [{ "pointer": "/dates/end_date", "keyword": "dateOrder" }]
   },
   {
-   "name": "missing: members",
+   "name": "valid: plan from a description without inviting anyone",
+   "data": { "destination": { "name": "京都" }, "month": "2027-04", "days": "6", "team_size": "四大一小", "team_type": "家庭游，有婴儿", "accounting": "on", "currency": "JPY", "note": "午后休息" },
+   "problems": []
+  },
+  {
+   "name": "valid: bookings without expenses",
+   "data": { "destination": { "name": "Kyoto" }, "month": "2027-04", "days": "1", "team_size": "about 8", "team_type": "classmates", "accounting": "off" },
+   "problems": []
+  },
+  {
+   "name": "missing: roster or planning details",
    "data": {
     "destination": {
      "name": "Kyoto",
@@ -137,8 +147,8 @@
    },
    "problems": [
     {
-     "pointer": "/members",
-     "keyword": "required"
+     "pointer": "",
+     "keyword": "anyOf"
     }
    ]
   },

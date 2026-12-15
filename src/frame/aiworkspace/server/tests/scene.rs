@@ -128,7 +128,7 @@ fn a_scene_template_from_install_to_a_bound_workspace() {
         let r = srv.rpc("ext.create_from_template", json!({ "pkg_id": "trip-kit", "template_id": "team-trip", "data": missing })).await;
         assert_eq!((r["error"]["code"].as_str(), r["error"]["sub_code"].as_str()), (Some("INVALID_SCHEMA"), Some("TEMPLATE_DATA_INVALID")), "{r}");
         let problems: Vec<(String, String)> = r["error"]["data"]["problems"].as_array().unwrap().iter().map(|p| (p["pointer"].as_str().unwrap().into(), p["keyword"].as_str().unwrap().into())).collect();
-        assert_eq!(problems, vec![("/dates/end_date".into(), "format".into()), ("/members".into(), "required".into())], "{r}");
+        assert_eq!(problems, vec![("".into(), "anyOf".into()), ("/dates/end_date".into(), "format".into())], "{r}");
         let r = srv.rpc("ext.create_from_template", json!({ "pkg_id": "trip-kit", "template_id": "team-trip" })).await;
         assert_eq!(r["error"]["sub_code"], "TEMPLATE_DATA_INVALID", "no data is empty data: {r}");
         // S9: parameters by their declared types, no unknown names
@@ -191,6 +191,61 @@ fn a_scene_template_from_install_to_a_bound_workspace() {
         let plain_ws = srv.rpc("ext.create_from_template", json!({ "pkg_id": "plain-kit", "template_id": "plain" })).await;
         srv.ws = plain_ws["workspace_id"].as_str().unwrap().to_string();
         assert_eq!(srv.rpc("ws.get_info", json!({})).await["template_data"], Value::Null);
+    })
+}
+
+#[test]
+fn scene_setup_applies_only_to_new_workspaces_matching_the_input() {
+    run_test(|| async move {
+        let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        let source = trip_source(&mut srv).await;
+        let form = json!({"id":"entry", "fields":["title", "address", {"group":"Location", "fields":["lat", "lon"]}], "create":["title", "address"]});
+        srv.commit(json!([{"op":"entity.set_keys", "entity_id":"places", "keys":[
+            {"key":"title_field_id", "value":"title", "expect":{"rev":0}},
+            {"key":"config", "value":{"form":"entry", "forms":[form]}, "expect":{"rev":0}}
+        ]}])).await;
+        let mut template = spec();
+        template["meta"] = json!({"setup":[
+            {"when":"/destination/country", "equals":"FR", "omit_cells":["tips-1"], "omit_fields":{"places":["address", "lat", "lon"]}},
+            {"when":"/destination/country", "equals":"JP", "defaults":{"places":{"address":"/destination/name"}}},
+            {"when":"/destination/country", "equals":"US", "omit_cells":["places"]},
+            {"when":"/destination/country", "equals":"DE", "omit_fields":{"places":["title"]}}
+        ]});
+        let installed = srv.rpc("ext.install", json!({"from":{"workspace_id":source, "templates":[{"surfaces":["sf"], "template":template}]},
+            "package":{"name":"setup-kit", "version":"1.0.0"}})).await;
+        assert_eq!(installed["templates"], json!(["team-trip"]), "{installed}");
+        for country in ["US", "DE", "FR", "JP", ""] {
+            srv.ws.clear();
+            let mut data = json!({"destination":{"name":"Town"}, "members":[{"name":"Guest"}]});
+            if !country.is_empty() {
+                data["destination"]["country"] = json!(country);
+            }
+            let before = count(&srv.rpc("ws.list", json!({})).await);
+            let made = srv.rpc("ext.create_from_template", json!({"pkg_id":"setup-kit", "template_id":"team-trip", "data":data})).await;
+            if matches!(country, "US" | "DE") {
+                assert_eq!(made["error"]["code"], "LIBRARY_PACKAGE_INVALID", "{made}");
+                assert_eq!(count(&srv.rpc("ws.list", json!({})).await), before);
+                continue;
+            }
+            srv.ws = made["workspace_id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+            let outline = srv.rpc("doc.outline", json!({})).await;
+            let contains = |id: &str| outline["entities"].as_array().unwrap().iter().any(|e| e["entity_id"] == id);
+            assert_eq!(contains("tips-1"), country != "FR");
+            assert!(contains("places-1"));
+            assert_eq!(srv.records("tips").await.len(), 0);
+            let table = srv.rpc("doc.read", json!({"entity_id":"places"})).await;
+            let fields = table["content"]["fields"].as_array().unwrap();
+            let edited = &table["content"]["payload"]["config"]["forms"][0];
+            if country == "FR" {
+                assert_eq!(fields.len(), 2);
+                assert_eq!(*edited, json!({"id":"entry", "fields":["title"], "create":["title"]}));
+            } else {
+                assert_eq!(fields.len(), 5);
+                assert_eq!(*edited, form);
+            }
+            srv.commit(json!([{"op":"table.insert_records", "source_id":"places", "records":[{"record_id":"new", "values":{"title":"Park"}}]}])).await;
+            assert_eq!(srv.records("places").await[0]["values"]["address"].as_str(), (country == "JP").then_some("Town"));
+        }
     })
 }
 
@@ -259,7 +314,7 @@ async fn add_theme_to_existing_workspace(srv: &mut Srv, pkg: &str) -> std::colle
     let mut apply = json!({"pkg_id":pkg,"template_id":"team-trip","theme_only":true,"parent_id":"data","expect_theme_rev":0,"dry_run":true});
     let preview = srv.rpc("ext.add_from_template", apply.clone()).await;
     assert_eq!(preview["created"], false, "{}", preview["error"]);
-    assert_eq!(preview["count"], 22);
+    assert_eq!(preview["count"], 23);
     assert_eq!(preview["theme"]["variant"], "plain");
     assert_eq!(preview["previews"].as_object().unwrap().len(), 2);
     assert!(preview["previews"]["kyoto"].as_str().unwrap().starts_with("data:image/webp;base64,"));
@@ -272,14 +327,15 @@ async fn add_theme_to_existing_workspace(srv: &mut Srv, pkg: &str) -> std::colle
     apply["expect_digest"] = preview["digest"].clone();
     let imported = srv.rpc("ext.add_from_template", apply.clone()).await;
     assert_eq!(imported["created"], true, "{}", imported["error"]);
-    assert_eq!(imported["count"], 22);
+    assert_eq!(imported["count"], 23);
+    assert_eq!(imported["ids"]["art-guide"], imported["theme"]["styles"]["placeGuide"]["background_image"]["asset"]);
     assert_eq!(imported["theme"]["variant"], "kyoto");
     assert_eq!(preview["theme"]["art"], imported["theme"]["art"]);
     assert_ne!(imported["theme"]["art"]["kyoto"]["hero"]["entity_id"], "art-kyoto-hero");
     assert_eq!(imported["theme"], srv.rpc("ws.get_info", json!({})).await["settings"]["theme"]);
     assert_eq!(manual, srv.records("places").await);
     let updated = srv.rpc("doc.outline", json!({})).await;
-    assert_eq!(updated["entities"].as_array().unwrap().len(), original["entities"].as_array().unwrap().len() + 23);
+    assert_eq!(updated["entities"].as_array().unwrap().len(), original["entities"].as_array().unwrap().len() + 24);
     assert_eq!(srv.rpc("doc.read",json!({"entity_id":"art-kyoto-hero"})).await["content"]["payload"]["title"], "User folder");
     let acl = srv.rpc("acl.query",json!({"by":"explain","principal":"viewer","resource":imported["theme"]["art"]["kyoto"]["hero"]["entity_id"]})).await;
     let granted = acl["effective"].as_array().unwrap();
@@ -305,7 +361,7 @@ async fn add_theme_to_existing_workspace(srv: &mut Srv, pkg: &str) -> std::colle
     apply["expect_theme_rev"] = root["content"]["key_revs"]["p:config.theme"].clone();
     apply.as_object_mut().unwrap().remove("variant");
     let kept = srv.rpc("ext.add_from_template", apply).await;
-    assert_eq!(kept["count"], 21, "{kept}");
+    assert_eq!(kept["count"], 22, "{kept}");
     assert_eq!(kept["theme"]["tokens"], custom["tokens"]);
     assert_eq!(kept["theme"]["art"]["kyoto"]["hero"], Value::Null);
     assert_eq!(kept["theme"]["variant"], "plain");
@@ -377,11 +433,39 @@ fn the_team_trip_package_makes_a_usable_workspace() {
 
         let added = add_theme_to_existing_workspace(&mut srv, &pkg).await;
 
-        // without members: nothing is made, the problem is named
         let mut short = trip();
         short.as_object_mut().unwrap().remove("members");
         let r = srv.rpc("ext.create_from_template", json!({ "pkg_id": pkg, "template_id": "team-trip", "data": short })).await;
-        assert_eq!(r["error"]["data"]["problems"][0]["pointer"], "/members", "{r}");
+        let missing = &r["error"]["data"]["problems"][0];
+        assert_eq!((missing["pointer"].as_str(), missing["keyword"].as_str()), (Some(""), Some("anyOf")), "{r}");
+
+        for accounting in ["on", "off"] {
+            let mut data = json!({"destination":{"name":"Kyoto"}, "month":"2027-04", "days":"5", "team_size":"Four adults and a baby",
+                "team_type":"Family", "note":"Avoid stairs", "accounting":accounting});
+            if accounting == "on" {
+                data["currency"] = json!("JPY");
+            }
+            let made = srv.rpc("ext.create_from_template", json!({"pkg_id":pkg, "template_id":"team-trip", "data":data})).await;
+            srv.ws = made["workspace_id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+            let summary = &srv.records("trip").await[0]["values"];
+            for key in ["month", "days", "team_size", "team_type", "note", "accounting"] {
+                assert_eq!(summary[key], data[key]);
+            }
+            assert_eq!(summary["start_date"], "");
+            assert!(srv.records("roster").await.is_empty());
+            let outline = srv.rpc("doc.outline", json!({})).await;
+            assert_eq!(outline["entities"].as_array().unwrap().iter().any(|e| e["entity_id"] == "expenses-1"), accounting == "on");
+            let table = srv.rpc("doc.read", json!({"entity_id":"bookings"})).await;
+            for field in ["currency", "quote", "paid"] {
+                assert_eq!(table["content"]["fields"].as_array().unwrap().iter().any(|f| f["field_id"] == field), accounting == "on");
+                assert_eq!(table["content"]["payload"]["config"]["forms"][0]["fields"].as_array().unwrap().contains(&json!(field)), accounting == "on");
+            }
+            for source in ["bookings", "expenses"] {
+                srv.commit(json!([{"op":"table.insert_records", "source_id":source, "records":[{"record_id":"new", "values":{"title":"Hotel"}}]}])).await;
+                assert_eq!(srv.records(source).await[0]["values"]["currency"], data["currency"]);
+            }
+            srv.ws.clear();
+        }
 
         let blank = srv.rpc("ext.create_from_template", json!({ "pkg_id": pkg, "template_id": "team-trip",
             "data": { "destination": { "name": "Kyoto" }, "members": [{ "name": "Friend" }] } })).await;
@@ -489,7 +573,8 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert_eq!((places[0]["category"].as_str(), places[0]["lat"].as_f64()), (Some("lodging"), Some(34.9853)), "{places:?}");
         assert_eq!(srv.records("tips").await.len(), 2);
         let summary = srv.records("trip").await;
-        assert_eq!(summary[0]["values"], json!({ "title": "Trip to Kyoto", "destination": "Kyoto", "start_date": "2027-04-03", "end_date": "2027-04-07", "timezone": "Asia/Tokyo" }));
+        assert_eq!(summary[0]["values"], json!({ "title": "Trip to Kyoto", "destination": "Kyoto", "start_date": "2027-04-03", "end_date": "2027-04-07", "timezone": "Asia/Tokyo",
+            "status":"preparing", "month":"", "days":"", "team_size":"", "team_type":"", "accounting":"", "currency":"", "note":"" }));
         assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "trip-1" })).await["content"]["payload"]["title"], "Kyoto");
         assert!(made["template_data"]["obj_id"].as_str().is_some_and(|o| o.starts_with("team-trip:")), "{made}");
         let album = srv.rpc("doc.read",json!({"entity_id":"photos"})).await;

@@ -35,8 +35,11 @@ async function commit(label, operations, guards) {
   if (!['accepted', 'saved_locally'].includes(outcome.status)) throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
 }
 function orders() {
-  const needs = bookingNeeds(bindings, rows, summary()?.values.start_date)
+  const trip = summary()?.values
+  const needs = bookingNeeds(bindings, rows, trip?.start_date)
   app.append(el('strong', t('reviewTitle')), el('p', t('privacy')))
+  const currency = cfg.accounting === 'on' ? String(trip?.currency || '').trim().toUpperCase() : ''
+  if (currency) app.append(el('p', tr('默认记账货币', 'Default currency') + ' · ' + currency, 'currency'))
   if (!needs.length) app.append(el('p', t('markBooking')))
   for (const item of needs) {
     const row = el('article', null, 'need-' + item.stop.record_id)
@@ -54,8 +57,9 @@ function orders() {
     }
     app.append(row)
   }
-  for (const [currency, v] of totals(data('bookings'), data('expenses'), bindings)) {
-    app.append(el('p', [currency, t('quote') + ' ' + (v.quoted ? v.quote : '—'), t('budget') + ' ' + v.budget, t('paid') + ' ' + v.paid].join(' · ')))
+  if (cfg.accounting === 'off') return
+  for (const [unit, v] of totals(data('bookings'), data('expenses'), bindings, currency)) {
+    app.append(el('p', [unit, t('quote') + ' ' + (v.quoted ? v.quote : '—'), t('budget') + ' ' + v.budget, t('paid') + ' ' + v.paid].join(' · ')))
   }
 }
 
@@ -317,14 +321,16 @@ function mount() {
   app.dataset.testid = 'trip-' + cfg.mode
   if (context.action) app.className = 'compact'
   else if (cfg.mode === 'day') new ResizeObserver(() => aiws.expand(app.offsetHeight)).observe(app)
+  const orderInputs = ['trip', 'stops', 'bookings', 'coverage', 'roster']
   dependencies = {
     calendar: ['trip'], record: context.action?.source === source('stops').entity_id ? ['current', 'roster', 'stops'] : ['todos'],
     planning: ['trip', 'stops', 'places', 'choices', 'routes', 'notices', 'roster'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
     finish: ['todos'], publish: ['todos', 'footprints', 'trip'],
-  }[context.action?.kind || cfg.mode] || ['trip', 'stops', 'bookings', 'coverage', 'roster', cfg.mode === 'orders' ? 'expenses' : 'todos']
+    orders: cfg.accounting === 'off' ? orderInputs : [...orderInputs, 'expenses'],
+  }[context.action?.kind || cfg.mode] || [...orderInputs, 'todos']
   for (const name of dependencies) aiws.watch(name, refresh)
   if (cfg.mode === 'planning') aiws.watch('$notes', () => { if (tab === 'notices') refresh() })
   if (cfg.mode === 'publish') aiws.watch('$root', refresh)
   aiws.ready()
-  refresh()
+  return refresh()
 }

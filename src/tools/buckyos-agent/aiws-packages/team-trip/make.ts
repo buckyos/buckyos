@@ -10,6 +10,7 @@
 import { fileURLToPath } from "node:url";
 import { active, byDate, params, filter, mapConfig, tableConfig, stopFields, viewBinding } from "./src/overview.ts";
 import { tripArt } from "./art.ts";
+import { creation, setup, wizard } from "./src/creation.ts";
 
 const HERE = new URL("./", import.meta.url);
 const at = (path: string) => new URL(path, HERE);
@@ -18,7 +19,7 @@ const SCHEMA = "https://ndn.buckyos.org/schemas/team-trip/v0.json";
 const TEMPLATE = {
   id: "team-trip",
   title: "Team trip",
-  description: "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
+  description: "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
   category: "workspace",
 };
 const COMPANIONS = "companions";
@@ -26,17 +27,9 @@ const COMPANIONS = "companions";
 const EVERYWHERE = ["read", "append", "update", "delete", "structure", "comment", "export"];
 const ON_PHOTOS = { allow: ["read", "append", "comment", "export"], deny: ["update", "delete", "structure"] };
 
-/** The data the template asks for (team-trip v0) and what is done with it: nothing but mechanical bindings. */
 const DATA = {
   schema: SCHEMA,
-  wizard: {
-    steps: [
-      { title: "Destination and optional dates", description: "You can set Day 0 later in Prepare.", fields: ["/destination", "/dates"] },
-      { title: "Who goes", description: "People with a BuckyOS account join the companions group; the others are only listed.", fields: ["/members"] },
-      { title: "Team tips", description: "Diets, mobility and anything else the plans should keep in mind.", fields: ["/notes"] },
-      { title: "Where we stay", fields: ["/lodging"] },
-    ],
-  },
+  wizard,
   bindings: [
     { from: "/members", to: "group", group: COMPANIONS },
     { from: "/members", to: "table", table: "roster", fields: { title: "/name", user_id: "/user_id", did: "/did" } },
@@ -302,7 +295,8 @@ const control = (id: string, page: string, order: string, kind: string, title: s
 const panel = (id: keyof typeof modes, page: string, order: string, title: string, placement: Op): Op[] => [
   { op: "entity.create", entity_id: id, type_id: "buckyos.cell", parent_id: page, order_key: order, placement,
     payload: { view: { type: "html" }, def_ref: ref(definition), title, bindings, on,
-      config: { mode: modes[id], task: "memory", overview: ref(OVERVIEW), table: ref("overview-table"), map: ref("places-map"), actions, toolbar, item_fields, visit_fields, active, stop_fields: stopFields } } },
+      config: { mode: modes[id], ...(modes[id] === "orders" ? { accounting: "{{data:/accounting}}" } : {}),
+        task: "memory", overview: ref(OVERVIEW), table: ref("overview-table"), map: ref("places-map"), actions, toolbar, item_fields, visit_fields, active, stop_fields: stopFields } } },
 ];
 const wish = (id: string, order: string, title: string, prompt: string, inputs: string[], x: number): Op[] => [
   { op: "entity.create", entity_id: id + "-w", type_id: "buckyos.wish", parent_id: content(PREP), order_key: order, name: title,
@@ -347,9 +341,11 @@ function operations(theme: Op, assets: Op[]): Op[] {
       theme: { ...theme, note_look: "sand", note_looks: { "buckyos.place@1": "placeGuide" }, styles: {
         placeGuide: { for: "note", title: "地点攻略", background: "#faf3df", color: "#34342d", inset: [16, 16, 16, 16], background_image: { asset: "art-guide", slice: [16, 16, 16, 16] } },
         sand: { for: "note", title: "旅途 · Travel", background: "#fff6d8", color: "#3a3000" } } } } },
-    table("trip", PREP, "b", "Trip summary", [...TRIP, ...cols("timezone")]),
+    table("trip", PREP, "b", "Trip summary", [...TRIP, ...cols("timezone", "month", "days", "team_size", "team_type", "accounting", "currency", "note")]),
     { op: "table.insert_records", source_id: "trip", records: [{ record_id: "summary", values: {
-      title: "Trip to {{data:/destination/name}}", destination: "{{data:/destination/name}}", start_date: "{{data:/dates/start_date}}", end_date: "{{data:/dates/end_date}}", timezone: TZ } }] },
+      title: "Trip to {{data:/destination/name}}", destination: "{{data:/destination/name}}", start_date: "{{data:/dates/start_date}}", end_date: "{{data:/dates/end_date}}", timezone: TZ,
+      month: "{{data:/month}}", days: "{{data:/days}}", team_size: "{{data:/team_size}}", team_type: "{{data:/team_type}}",
+      accounting: "{{data:/accounting}}", currency: "{{data:/currency}}", note: "{{data:/note}}" } }] },
     table("roster", PREP, "c", "Travellers", [TITLE, ...cols("user_id", "did")]),
     table("places", PREP, "d", "Places", [...PLACE, ...cols("tags", "default_stamp"), amount("end_lat"), amount("end_lon"),
       { field_id: "candidate", name: "候选", type: "boolean", default: false }, COVER_FIELD], "buckyos.place@1"),
@@ -373,7 +369,8 @@ function operations(theme: Op, assets: Op[]): Op[] {
     ...["photos", "stamps"].map((id, i) => ({ op: "entity.create", entity_id: id + "-d", type_id: "buckyos.dir", parent_id: content(PHOTOS),
       order_key: i ? "y" : "z", name: i ? "Trip stamps" : "Photos", payload: { members: {}, ...(i ? { meta: { footprint_stamps: true } } : {}) } })),
     ...panel("organizer", PREP, "a", "旅行设置 · Day · Agent", box(0, 0, 560, 320, "primary")),
-    cell("trip-1", PREP, "b", "trip", "{{data:/destination/name}}", box(580, 0, 600, 150), { fields: [{ field_id: "destination" }] }),
+    cell("trip-1", PREP, "b", "trip", "{{data:/destination/name}}", box(580, 0, 600, 150), {
+      fields: ["destination", "month", "days", "team_size", "team_type", "note", "accounting", "currency"].map(field_id => ({ field_id })) }),
     cell("roster-1", PREP, "c", "roster", "同行者", box(580, 170, 600, 150)),
     ...panel("planning", PREP, "ca", "旅游路线 · 团队 · 检查行程 · 通知", box(1860, 460, 560, 420)),
     cell("plan-1", PREP, "d", "plan", "Plan · 行程", box(0, 340, 1180, 540), { sorts: byDate, config: { tree_date_field: "date", stop_fields: stopFields, item_fields: visit_fields }, bindings: activityBindings }),
@@ -389,7 +386,7 @@ function operations(theme: Op, assets: Op[]): Op[] {
       events: [ref("itinerary-events")], todo: [ref("todos")], plans: [ref("plan")], choices: [ref("choices")], footprints: ref("footprints"),
     }, { plan_fields: { title: "title", date: "date", time: "time", period: "period", duration_min: "duration_min", timezone: "start_tz", choice: "choice", selected: "selected" } }),
     ...panel("finish-trip", PREP, "i", "完成旅行回忆页", box(1200, 700, 640, 180)),
-    ...panel("prep-orders", PREP, "j", "预订缺口与费用", box(1500, 900, 520, 560)),
+    ...panel("prep-orders", PREP, "j", "预订核对", box(1500, 900, 520, 560)),
     ...wish("itinerary-wish", "k", "行程建议", "参考团队偏好和酒店，按日期与树序手排活动，填预计时长，仅预约填时刻。路线活动填写起终点和方式，按工作区组 ID 设置参与范围。旅游路线仅保存查询。未核实位置只写文字，保留现有活动。", ["trip", "tips", "places", "plan"], 0),
     ...wish("places-wish", "l", "餐厅建议", "根据团队饮食偏好，推荐行程附近餐厅并说明理由和地址，需要核实的信息单列。", ["trip", "tips", "places"], 540),
     ...wish("bookings-wish", "m", "核对清单", "按负责人列出仍需办理的行程和未覆盖人数，只列核对状态，不提供票据或个人信息。", ["trip", "plan", "bookings", "booking-links"], 1080),
@@ -404,8 +401,8 @@ function operations(theme: Op, assets: Op[]): Op[] {
     }, { ...mapConfig, item_fields }),
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
       phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 290, h: 52 } } }),
-    ...panel("coverage", ORDERS, "a", "预订缺口与费用", box(0, 0, 510, 760)),
-    cell("bookings-1", ORDERS, "b", "bookings", "订单 · 仅填办理进度", box(530, 0, 850, 370, "primary")),
+    ...panel("coverage", ORDERS, "a", "预订核对", box(0, 0, 510, 760)),
+    cell("bookings-1", ORDERS, "b", "bookings", "订单 · Bookings", box(530, 0, 850, 370, "primary")),
     cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
     cell("expenses-1", ORDERS, "d", "expenses", "预算与实际", box(530, 780, 850, 460)),
     control("bookings-todos", ORDERS, "e", "todo", "待办 · Tasks", box(0, 780, 510, 460), { items: ref("todos") }),
@@ -490,8 +487,9 @@ async function exportTemplate(base: string, nfs: string) {
     { subject: `@${COMPANIONS}`, resource: "trip-art", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
     { subject: `@${COMPANIONS}`, resource: "stamps-d", allow: ["read", "export"], deny: ["append", "update", "delete", "structure"] },
   ] });
-  const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), data: ["trip-art"], template: { ...TEMPLATE, meta: { topic: "travel", migration }, data: DATA,
-    schemas: ["team-trip", "party", "place", "date-range"].map(id => JSON.parse(src("schemas/" + id + ".json"))) } });
+  const r = await rpc(base, "ext.export_template", { workspace_id: ws, surfaces: PAGES.map((p) => p.id), data: ["trip-art"], template: { ...TEMPLATE, meta: { topic: "travel", migration, setup }, data: DATA,
+    schemas: [{ ...JSON.parse(src("schemas/team-trip.json")), "x-buckyos:creation": creation },
+      ...["party", "place", "date-range"].map(id => JSON.parse(src("schemas/" + id + ".json")))] } });
   const ids = r.controls as string[];
   const files = new Map<string, Uint8Array>();
   for (const f of r.files as { path: string; base64: string }[]) files.set(f.path, Uint8Array.from(atob(f.base64), (c) => c.charCodeAt(0)));

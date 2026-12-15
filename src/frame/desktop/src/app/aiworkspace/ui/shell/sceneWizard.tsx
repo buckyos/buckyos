@@ -7,6 +7,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SceneValidator } from 'buckyos/aiws_scene'
+import { Sparkles } from 'lucide-react'
 import { ServiceFailure, unwrap, type AiwsClient } from '../../api/client'
 import { describeError } from '../../api/session'
 import type { Json, WorkspaceSummary, SceneProblem, SceneWizardStep, Subject, TemplateParam, TemplateSchemaInfo } from '../../api/types'
@@ -18,6 +19,10 @@ import { fetchUserList } from '../../../../api/user_mgr'
 import { useNetworkResource } from '../../../../components/network/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { usePhone } from './shellContext'
+import { CONTEXT_HEADER, objectUrl } from '../jarvis/context'
+import { conversationLaunch } from '../../launch'
+import { panelAgent, panelSession, sendToPanelSession, type PanelAgent } from '../jarvis/session'
+import { briefProblems, briefValues, fieldText, sceneBrief, visibleField, type BriefField, type SceneBrief } from './sceneBrief'
 import { escapeToken, isObject, kindOf, norm, orderedProperties, schemaAt, setAt, setObjectField, getAt, stepsOf, tokens, type JsonObject, type Schema } from './sceneData'
 import './sceneWizard.css'
 
@@ -81,7 +86,7 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   onBack: () => void
   onOpen: (workspaceId: string) => void
 }) {
-  const { t, tNode } = useAiwsText()
+  const { t, tNode, locale } = useAiwsText()
   const { template, pkgId } = item
   const name = template.title || template.id
   const scene = !!template.data
@@ -89,12 +94,14 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   const [info, setInfo] = useState<TemplateSchemaInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const [data, setData] = useState<Json>({})
-  const [step, setStep] = useState(-1)
+  const [entered, setData] = useState<Json>({})
+  const [index, setStep] = useState(-1)
   const [shown, setShown] = useState<SceneProblem[]>([])
   const [title, setTitle] = useState('')
   const [params, setParams] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState(false)
+  const [creating, setCreating] = useState<'agent' | 'direct' | null>(null)
+  const busy = creating !== null
+  const [pending, setPending] = useState<{ id: string; agent: PanelAgent; message: string } | null>(null)
   const [failure, setFailure] = useState<{ text: string; workspace?: WorkspaceSummary } | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -109,21 +116,29 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
     return () => { live = false }
   }, [client, scene, pkgId, template.id, attempt])
 
-  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }) }, [step])
   const validator = useMemo(() => {
     if (!info?.schema) return null
     try { return new SceneValidator(info.schema.documents) } catch { return null }
   }, [info])
   const steps = useMemo(() => (info ? stepsOf(info) : []), [info])
+  const brief = useMemo(() => validator ? sceneBrief(info, steps, locale) : null, [info, steps, locale, validator])
+  const data = useMemo(() => brief ? briefValues(brief, entered) : entered, [brief, entered])
+  const step = brief ? Math.max(0, index) : index
+  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }) }, [step])
   const url = info?.schema?.url ?? ''
   const detail = step === -1
-  const last = !scene || step >= steps.length
+  const last = !scene || step >= steps.length - (brief ? 1 : 0)
   const current = steps[step]
   const declared = info?.params ?? template.params
+  const base = brief?.titleFrom ? getAt(data, brief.titleFrom) : null
+  const suggested = brief && typeof base === 'string' && base.trim() ? base.trim() + brief.suffix : name
+  const workspaceTitle = title.trim() || suggested
+  const seed = brief ? [brief.prompt, JSON.stringify({ title: workspaceTitle, template: template.id, data }, null, 2)].join('\n\n') : ''
   const stepFields = (i: number) => (steps[i]?.fields ?? []).map(fieldPointer)
   const back = () => {
     if (busy) return
-    if (detail) { onBack(); return }
+    if (pending) { onOpen(pending.id); return }
+    if (detail || (brief && step === 0)) { onBack(); return }
     setShown([])
     setFailure(null)
     setStep(step - 1)
@@ -133,6 +148,7 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   const next = () => {
     if (!validator) return
     const problems = detail ? [] : validator.problemsAt(url, data, stepFields(step))
+    if (brief) problems.unshift(...briefProblems(brief.fields[step], data))
     setShown(problems)
     if (!problems.length) { setStep(step + 1); setFailure(null) }
   }
@@ -142,21 +158,51 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
     if (at >= 0) setStep(at)
     setFailure({ text: t('aiworkspace.scene.fixAll', { fields: problems.map((p) => p.pointer || '/').join(', ') }) })
   }
-  const create = async () => {
+  const change = (pointer: string, value: Json | undefined) => {
+    setData(d => setAt(d, pointer, value))
+    setShown(list => list.filter(p => !within(p, pointer)))
+    setFailure(null)
+  }
+  const deliver = async (request: NonNullable<typeof pending>) => {
+    setCreating('agent')
+    try {
+      await sendToPanelSession(request.agent, request.message)
+    } catch {
+      setPending(request)
+      setCreating(null)
+      return
+    }
+    conversationLaunch.workspaceId = request.id
+    onOpen(request.id)
+  }
+  const create = async (withAgent = false) => {
     if (busy || (scene && !validator)) return
     const problems = validator?.problems(url, data) ?? []
+    if (brief) problems.unshift(...briefProblems(brief.fields.flat(), data))
     if (problems.length) { showProblems(problems); return }
-    setBusy(true)
+    setCreating(withAgent ? 'agent' : 'direct')
     setFailure(null)
     const typed = templateValues(declared, params)
-    const workspaceTitle = title.trim() || name
     try {
+      let agent: PanelAgent | null = null
+      if (withAgent && brief) {
+        if (!await client.transport.isGuest() && !await client.transport.restricted()) agent = await panelAgent()
+        if (!agent) {
+          setCreating(null)
+          setFailure({ text: t('aiworkspace.jarvis.none') + ' ' + t('aiworkspace.jarvis.noneHint') })
+          return
+        }
+        await panelSession(agent)
+      }
       const made = item.builtin === 'sample' ? await createSampleWorkspace(client, workspaceTitle)
         : item.builtin ? await createDemoWorkspace(client, item.builtin, workspaceTitle)
           : unwrap(await client.extCreateFromTemplate(item.pkgId, template.id, workspaceTitle, Object.keys(typed).length ? typed : undefined, scene ? data : undefined))
-      onOpen(made.workspace_id)
+      if (agent) {
+        const message = [seed, '', CONTEXT_HEADER, 'workspace: ' + workspaceTitle + ' ' + objectUrl(made.workspace_id)].join('\n')
+        await deliver({ id: made.workspace_id, agent, message })
+      } else onOpen(made.workspace_id)
     } catch (error) {
-      setBusy(false)
+      setCreating(null)
       const listed = error instanceof ServiceFailure && Array.isArray(error.data?.problems) ? (error.data.problems as SceneProblem[]) : null
       if (scene && listed?.length) showProblems(listed)
       else if (error instanceof TemplateFailure) setFailure({ text: t('aiworkspace.shell.new.template.incomplete', { error: error.message }), workspace: error.workspace })
@@ -173,17 +219,17 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   }
 
   const partial = failure?.workspace
-  const total = scene ? steps.length + 3 : 2
-  const page = step + 3
+  const total = brief ? steps.length : scene ? steps.length + 3 : 2
+  const page = brief ? step + 1 : step + 3
   const progress = t('aiworkspace.scene.step', { n: page, total })
   const schemaError = loadError || (info && !validator ? 'INVALID_SCHEMA' : null)
   return (
-    <form className={`aiws-form aiws-scene${phone ? ' is-phone' : ''}`} data-testid={detail ? 'aiws-template-detail' : 'aiws-scene-wizard'} data-step={step}
+    <form className={`aiws-form aiws-scene${phone ? ' is-phone' : ''}${brief ? ' aiws-brief' : ''}`} data-testid={detail ? 'aiws-template-detail' : 'aiws-scene-wizard'} data-step={step}
       data-state={schemaError ? 'error' : scene && !validator ? 'loading' : 'ready'}
       onKeyDown={(event) => { if (phone && event.key === 'Escape') { event.stopPropagation(); back() } }}
-      noValidate={scene} onSubmit={(event) => { event.preventDefault(); if (last) void create(); else next() }}>
+      noValidate={scene} onSubmit={(event) => { event.preventDefault(); if (!last) next(); else if (!brief) void create() }}>
       <div className="aiws-scene-head">
-        <h2 ref={heading} tabIndex={-1}>{detail ? t('aiworkspace.shell.new.template.details') : last ? t('aiworkspace.scene.finishStep') : current.title}</h2>
+        <h2 ref={heading} tabIndex={-1}>{brief ? brief.pages[step].title : detail ? t('aiworkspace.shell.new.template.details') : last ? t('aiworkspace.scene.finishStep') : current.title}</h2>
         {(!scene || validator) && <span className="aiws-muted" data-testid="aiws-scene-progress">{progress}</span>}
       </div>
       {(!scene || validator) && <ol className="aiws-scene-dots" aria-hidden="true">
@@ -209,19 +255,25 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
             <li>{t('aiworkspace.scene.finishStep')}</li>
           </ol>}
         </>}
-        {!detail && !last && info?.schema && <>
+        {brief && !pending && <fieldset className="aiws-brief-fields" disabled={busy}>
+          {brief.pages[step].description && <p className="aiws-muted">{brief.pages[step].description}</p>}
+          {last && <BriefSummary brief={brief} data={data} />}
+          <BriefInputs fields={brief.fields[step]} data={data} entered={entered} problems={shown} onChange={change} />
+        </fieldset>}
+        {!brief && !detail && !last && info?.schema && <>
           {current.description && <p className="aiws-muted">{current.description}</p>}
-          <SceneFields client={client} current={current} root={info.schema.dereferenced} data={data} problems={shown} onChange={(pointer, v) => {
-            setData((d) => setAt(d, pointer, v))
-            setShown((list) => list.filter((p) => !within(p, pointer)))
-          }} />
+          <SceneFields client={client} current={current} root={info.schema.dereferenced} data={data} problems={shown} onChange={change} />
         </>}
-        {last && <>
+        {pending && <div role="alert" className="aiws-error" data-testid="aiws-scene-pending">{t('aiworkspace.scene.handoffFailed')}</div>}
+        {last && !pending && <>
           <TemplateParams params={declared} values={params} onChange={setParams} />
           <label className="aiws-field">{t('aiworkspace.shell.new.template.name')}
-            <input aria-label={t('aiworkspace.shell.new.workspace.titleInput')} data-testid="aiws-template-workspace-title" placeholder={name} value={title} onChange={(event) => setTitle(event.target.value)} />
+            <input aria-label={t('aiworkspace.shell.new.workspace.titleInput')} data-testid="aiws-template-workspace-title" disabled={busy} placeholder={suggested} value={title} onChange={(event) => setTitle(event.target.value)} />
           </label>
-          <div className="aiws-muted">{scene ? t('aiworkspace.scene.note') : tNode('aiworkspace.shell.new.template.note', { workspace: <b>{t('aiworkspace.shell.new.template.noteWorkspace')}</b> })}</div>
+          {brief ? <div className="aiws-brief-agent">
+            <p>{brief.summary}</p>
+            <details><summary>{t('aiworkspace.scene.agentTask')}</summary><pre data-testid="aiws-scene-seed">{seed}</pre></details>
+          </div> : <div className="aiws-muted">{scene ? t('aiworkspace.scene.note') : tNode('aiworkspace.shell.new.template.note', { workspace: <b>{t('aiworkspace.shell.new.template.noteWorkspace')}</b> })}</div>}
         </>}
         {failure && <div className="aiws-error" role="alert" data-testid={scene ? 'aiws-scene-failure' : 'aiws-template-failure'}>
           {failure.text}
@@ -232,13 +284,74 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
         </div>}
       </div>
       <div className="aiws-dialog-actions aiws-scene-actions">
-        <button type="button" data-testid={detail ? 'aiws-template-back' : 'aiws-scene-back'} disabled={busy} onClick={back}>{t('aiworkspace.scene.back')}</button>
-        <button type="submit" className="is-primary" data-testid={detail ? 'aiws-create-template' : last ? 'aiws-scene-create' : 'aiws-scene-next'} disabled={busy || (scene && !validator)}>
+        <button type="button" data-testid={detail ? 'aiws-template-back' : 'aiws-scene-back'} disabled={busy} onClick={back}>{t(pending ? 'aiworkspace.scene.openCreated' : 'aiworkspace.scene.back')}</button>
+        {pending ? <button type="button" className="is-primary" disabled={busy} onClick={() => void deliver(pending)}>{t('aiworkspace.scene.sendAgain')}</button>
+          : brief && last ? <div className="aiws-brief-create">
+            <button type="button" disabled={busy} data-testid="aiws-scene-create" onClick={() => void create()}>
+              {creating === 'direct' ? t('aiworkspace.shell.new.template.creating') : t('aiworkspace.scene.direct')}
+            </button>
+            <button type="button" className="is-primary" disabled={busy} data-testid="aiws-scene-agent" onClick={() => void create(true)}>
+              <Sparkles size={16} aria-hidden="true" />{creating === 'agent' ? t('aiworkspace.shell.new.template.creating') : t('aiworkspace.scene.withAgent')}
+            </button>
+          </div> : <button type="submit" className="is-primary" data-testid={detail ? 'aiws-create-template' : last ? 'aiws-scene-create' : 'aiws-scene-next'} disabled={busy || (scene && !validator)}>
           {busy ? t('aiworkspace.shell.new.template.creating') : last ? t('aiworkspace.shell.new.template.create') : detail ? t('aiworkspace.scene.continue') : t('aiworkspace.scene.next')}
-        </button>
+        </button>}
       </div>
     </form>
   )
+}
+
+function BriefSummary({ brief, data }: { brief: SceneBrief; data: Json }) {
+  return <dl className="aiws-brief-summary" data-testid="aiws-scene-review">
+    {brief.fields.slice(0, -1).flat().filter(f => visibleField(f, data)).map(f => {
+      const value = fieldText(f, data)
+      const label = f.choices.find(c => c.value === value)?.title ?? value
+      return <div key={f.pointer}><dt>{f.title}</dt><dd>{label || '—'}</dd></div>
+    })}
+  </dl>
+}
+
+function BriefInputs({ fields, data, entered, problems, onChange }: {
+  fields: BriefField[]
+  data: Json
+  entered: Json
+  problems: SceneProblem[]
+  onChange: (pointer: string, value: Json | undefined) => void
+}) {
+  const { t, intl } = useAiwsText()
+  return fields.filter(f => visibleField(f, data)).map(f => {
+    const { pointer, input, title, placeholder, required } = f
+    const value = fieldText(f, data)
+    const id = testIdOf(pointer)
+    const props = { label: title, pointer, problems, required }
+    const change = (v: string) => onChange(pointer, input === 'name' && v ? { name: v } : v)
+    const attrs = { placeholder, value, required, 'data-testid': 'aiws-scene-input-' + id }
+    if (input === 'choice') return <Labelled key={pointer} {...props} group>
+      <div className="aiws-brief-choices">
+        {f.choices.map(option => <label key={option.value}>
+          <input type="radio" name={id} value={option.value} checked={value === option.value} onChange={() => change(option.value)}
+            data-testid={attrs['data-testid'] + '-' + option.value} />
+          <span><b>{option.title}</b><span className="aiws-muted">{option.description}</span></span>
+        </label>)}
+      </div>
+    </Labelled>
+    if (input === 'currency') {
+      const currencies = Intl.supportedValuesOf('currency')
+      const names = new Intl.DisplayNames(intl, { type: 'currency' })
+      const hint = !value ? t('aiworkspace.scene.currencyUnknown') : !getAt(entered, pointer) ? t('aiworkspace.scene.currencyAuto') : undefined
+      return <Labelled key={pointer} {...props} hint={hint}>
+        <select {...attrs} onChange={e => change(e.target.value)}>
+          <option value="">{t('aiworkspace.scene.choose')}</option>
+          {currencies.map(code => <option key={code} value={code}>{code} · {names.of(code)}</option>)}
+        </select>
+      </Labelled>
+    }
+    return <Labelled key={pointer} {...props}>
+      {input === 'textarea' ? <textarea {...attrs} rows={3} onChange={e => change(e.target.value)} />
+        : <input {...attrs} type={input === 'month' ? 'month' : input === 'number' ? 'number' : 'text'}
+          {...(input === 'number' ? { min: 1, step: 1, inputMode: 'numeric' } : {})} onChange={e => change(e.target.value)} />}
+    </Labelled>
+  })
 }
 
 function SceneFields({ client, current, root, data, problems, onChange }: {

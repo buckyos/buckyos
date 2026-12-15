@@ -1,1 +1,0 @@
-{"content":{"fields":[{"field_id":"destination"}],"source_ref":{"entity_id":"trip","version":{"mode":"live_head"}},"title":"{{data:/destination/name}}","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

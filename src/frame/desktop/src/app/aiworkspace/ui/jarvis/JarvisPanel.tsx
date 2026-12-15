@@ -13,6 +13,8 @@ import { SessionConversation } from '../../../../components/conversation/Session
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
+import { conversationLaunch } from '../../launch'
+import { workspaceIdOfHost } from '../../links'
 import { dataTabsOf } from '../datamode/tabs'
 import { useShell } from '../shell/shellContext'
 import { panelContext, type PanelContext } from './context'
@@ -146,8 +148,23 @@ export function JarvisButton() {
 /** Mounted once by the workspace shell (FrameworkHost): the panel while it is open; not over a show. */
 export function JarvisHost() {
   const shell = useShell()
+  const workspaceId = useStore().session.workspaceId
+  const [requested] = useState(() => conversationLaunch.workspaceId === workspaceId ||
+    (workspaceIdOfHost() === workspaceId && new URLSearchParams(window.location.search).get('conversation') === '1'))
+  const allowed = canChatWithAgent(shell.identity)
   const open = useSyncExternalStore(jarvisPanel.emitter.subscribe, () => jarvisPanel.open)
-  useEffect(() => () => openJarvis(false), [])
+  useEffect(() => {
+    if (requested) {
+      conversationLaunch.workspaceId = ''
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('conversation')) {
+        url.searchParams.delete('conversation')
+        window.history.replaceState(window.history.state, '', url)
+      }
+      if (allowed) openJarvis()
+    }
+    return () => openJarvis(false)
+  }, [requested, allowed])
   if (!open || shell.topMode === 'show') return null
   return <JarvisPanel onClose={() => openJarvis(false)} />
 }

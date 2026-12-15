@@ -1,11 +1,11 @@
-function totals(orders, expenses, trip) {
+function totals(orders, expenses, trip, defaultCurrency) {
   const groups = new Map()
   const counted = new Set()
   for (const rows of [orders, expenses]) for (const row of rows) {
     const v = row.values
     const order = rows === orders ? row.record_id : recordAt(v.booking, trip.bookings.entity_id)
     const id = order ? 'order:' + order : 'expense:' + row.record_id
-    const currency = String(v.currency || '—').toUpperCase()
+    const currency = (String(v.currency || '').trim() || defaultCurrency || '—').toUpperCase()
     const group = groups.get(currency) ?? { paid: 0, budget: 0, quote: 0, quoted: 0 }
     if (typeof v.budget === 'number') group.budget += v.budget
     if (typeof v.quote === 'number') { group.quote += v.quote; group.quoted++ }

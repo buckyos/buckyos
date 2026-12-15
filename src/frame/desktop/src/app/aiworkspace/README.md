@@ -719,6 +719,11 @@ sent by reference (`assetUploader`, Q22).
   `buckyos/aiws_scene` (ajv, the template's own schema documents) before it goes on; the service's
   `TEMPLATE_DATA_INVALID` problems lead back to the first step that has one. The last step takes the parameters and
   the name. The phone stacks fields in one column and keeps the actions below the scrolling form.
+- A package can describe its creation flow in the schema's `x-buckyos:creation` annotation. For these templates
+  the first step opens immediately. The last step shows the answers, final inputs, workspace name and a preview
+  of the Agent request. Direct creation saves the data without contacting an Agent. Choosing the Agent sends the
+  brief and the new workspace URI in the viewer's AI Workspace conversation. If sending fails, the user can retry
+  with that same workspace or open it directly. Only a flag to open the conversation travels in the launch URL.
 
 ## What is implemented
 

@@ -47,6 +47,89 @@ fn invalid(detail: impl Into<String>) -> WsError {
     WsError::new(Code::LibraryPackageInvalid, detail)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupRule {
+    when: String,
+    equals: Value,
+    #[serde(default)]
+    omit_cells: Vec<String>,
+    #[serde(default)]
+    omit_fields: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    defaults: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+fn prune_form(items: &mut Vec<Value>, omitted: &BTreeSet<String>) {
+    items.retain_mut(|item| {
+        if let Some(id) = item.as_str() {
+            return !omitted.contains(id);
+        }
+        match item.get_mut("fields") {
+            Some(Value::Array(group)) => {
+                prune_form(group, omitted);
+                !group.is_empty()
+            }
+            Some(Value::Object(editor)) => !editor.values().filter_map(Value::as_str).any(|id| omitted.contains(id)),
+            _ => true,
+        }
+    });
+}
+
+fn setup_ops(ctx: &dyn ReadCtx, setup: &Value, data: &Value, ops: &mut Vec<Value>) -> WsResult<()> {
+    let rules: Vec<SetupRule> = serde_json::from_value(setup.clone()).map_err(|e| invalid(format!("meta.setup: {e}")))?;
+    let mut omitted = BTreeMap::<String, BTreeSet<String>>::new();
+    let valid_pointer = |s: &str| !s.is_empty() && crate::scene::is_pointer(s);
+    for rule in rules {
+        if !valid_pointer(&rule.when) || rule.equals.is_object() || rule.equals.is_array() || rule.defaults.values().flat_map(|d| d.values()).any(|p| !valid_pointer(p)) {
+            return Err(invalid("meta.setup: expected data pointers and a scalar comparison"));
+        }
+        if data.pointer(&rule.when) != Some(&rule.equals) {
+            continue;
+        }
+        for id in rule.omit_cells {
+            let cell = ctx.entity(&id)?.filter(|e| e.alive() && e.type_id == TYPE_CELL).ok_or_else(|| invalid(format!("meta.setup: {id} is not a cell")))?;
+            ops.push(json!({"op":"entity.delete", "entity_id":id, "subtree":"reject_if_children", "expect":{"rev":cell.life_rev}}));
+        }
+        for (table, ids) in rule.omit_fields {
+            omitted.entry(table).or_default().extend(ids);
+        }
+        for (table, fields) in rule.defaults {
+            for (id, pointer) in fields {
+                let Some(value) = data.pointer(&pointer) else { continue };
+                if !(value.is_string() || value.is_boolean() || value.is_number()) {
+                    return Err(invalid(format!("meta.setup: {pointer} must supply a scalar default")));
+                }
+                let field = ctx.field(&table, &id)?.filter(FieldRow::alive).ok_or_else(|| invalid(format!("meta.setup: unknown field {table}.{id}")))?;
+                ops.push(json!({"op":"table.update_field", "source_id":table, "field_id":id, "changes":{"default":value}, "expect":{"rev":field.def_rev}}));
+            }
+        }
+    }
+    for (table, ids) in omitted {
+        let source = ctx.entity(&table)?.filter(|e| e.alive() && e.type_id == TYPE_TABLE).ok_or_else(|| invalid(format!("meta.setup: {table} is not a table")))?;
+        let primary = aiworkspace_core::types::source_def(&source).and_then(|d| d["primary_key"].as_array());
+        for id in &ids {
+            let field = ctx.field(&table, id)?.filter(FieldRow::alive).ok_or_else(|| invalid(format!("meta.setup: unknown field {table}.{id}")))?;
+            if field.def.required || field.def.unique || field.def.submitter || source.payload.get("title_field_id").and_then(Value::as_str) == Some(id) || primary.is_some_and(|keys| keys.iter().any(|k| k == id)) {
+                return Err(invalid(format!("meta.setup: {table}.{id} is not an optional field")));
+            }
+            ops.push(json!({"op":"table.delete_field", "source_id":table, "field_id":id, "expect":{"rev":field.def_rev}}));
+        }
+        let Some(mut config) = source.payload.get("config").cloned() else { continue };
+        for form in config.get_mut("forms").and_then(Value::as_array_mut).into_iter().flatten() {
+            for usage in ["fields", "create", "edit", "detail"] {
+                if let Some(items) = form.get_mut(usage).and_then(Value::as_array_mut) {
+                    prune_form(items, &ids);
+                }
+            }
+        }
+        if source.payload.get("config") != Some(&config) {
+            ops.push(json!({"op":"entity.set_keys", "entity_id":table, "keys":[{"key":"config", "value":config, "expect":{"rev":source.key_rev("config")}}]}));
+        }
+    }
+    Ok(())
+}
+
 /// A template id: `[a-z0-9][a-z0-9-]{0,63}`.
 pub fn is_template_id(s: &str) -> bool {
     let b = s.as_bytes();
@@ -614,6 +697,9 @@ impl Workspace {
                 if !values.is_empty() {
                     ops.push(json!({ "op": "table.set_values", "source_id": e.entity_id, "values": values }));
                 }
+            }
+            if let (Some(setup), Some(data)) = (item.pointer("/meta/setup"), data) {
+                setup_ops(&ctx, setup, data, &mut ops)?;
             }
             for insert in bound.iter().flat_map(|b| b.inserts.iter()) {
                 let table = insert["source_id"].as_str().unwrap_or("");

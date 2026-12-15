@@ -82,7 +82,7 @@ const labels = {
     "partial": "部分办理",
     "booked": "已订齐",
     "reviewTitle": "预订核对",
-    "privacy": "只记录办理进度。证件、票据和确认码请私下保管。",
+    "privacy": "证件、票据和确认码请私下保管。",
     "markBooking": "在 Plan 勾选需要预订的行程。",
     "remaining": "待办",
     "confirmPlan": "核对当前方案",

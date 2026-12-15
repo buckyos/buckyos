@@ -84,36 +84,185 @@ test.beforeAll(async () => {
   expect(await library(alice)).toContainEqual(expect.objectContaining({ pkg_id, version }))
 })
 
-test('Team trip in New workspace: Travel, details, the four declared pages, then create', async ({ page, api }) => {
+const sceneInput = (page: Page, id: string) => page.getByTestId('aiws-scene-input-' + id)
+const nextStep = (page: Page) => page.getByTestId('aiws-scene-next').click()
+const previousStep = (page: Page) => page.getByTestId('aiws-scene-back').click()
+async function startBrief(page: Page, destination: string) {
   await asUser(page, alice)
   await page.goto('/workspace')
   await page.getByTestId('aiws-new').click()
   await page.getByTestId('aiws-template-category-travel').click()
   await expect(page.getByTestId('aiws-template-sample')).toHaveCount(0)
   await page.getByTestId('aiws-template-lib-team-trip.buckyos.bns.did-team-trip').click()
-  const detail = page.getByTestId('aiws-template-detail')
-  await expect(detail).toContainText('shared itinerary')
-  await expect(detail.getByRole('listitem')).toHaveText(['Destination and optional dates', 'Who goes', 'Team tips', 'Where we stay', '命名并创建'])
-  await page.getByTestId('aiws-create-template').click()
-  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 3 步，共 7 步')
-  await page.getByTestId('aiws-scene-place-name-destination').fill('Kyoto')
-  await page.getByTestId('aiws-scene-next').click()
-  await page.getByTestId('aiws-scene-people-input-members').fill('Sato')
-  await page.getByTestId('aiws-scene-people-add-members').click()
-  await page.getByTestId('aiws-scene-next').click()
-  await expect(page.getByTestId('aiws-scene-add-notes')).toBeVisible()
-  await page.getByTestId('aiws-scene-next').click()
-  await expect(page.getByTestId('aiws-scene-add-lodging')).toBeVisible()
-  await page.getByTestId('aiws-scene-next').click()
-  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 7 步，共 7 步')
+  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 1 步，共 4 步')
+  await sceneInput(page, 'destination').fill(destination)
+  await sceneInput(page, 'month').fill('2027-04')
+  await sceneInput(page, 'days').fill('0')
+  await nextStep(page)
+  await expect(page.getByTestId('aiws-scene-problem-days')).toBeVisible()
+  await sceneInput(page, 'days').fill('5')
+  const capture = destination === '京都和大阪' || page.viewportSize()?.width === 320
+  if (capture) await picture(page, 'wizard-destination-' + page.viewportSize()?.width)
+  await nextStep(page)
+  await sceneInput(page, 'team_size').fill('四大一小，可能再加一人')
+  await sceneInput(page, 'team_type').fill('家庭游，有老人和婴儿，少走台阶')
+  if (capture) await picture(page, 'wizard-team-' + page.viewportSize()?.width)
+  await nextStep(page)
+  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 3 步，共 4 步')
+}
+
+async function creationRequests(page: Page) {
+  const zone = await page.context().newPage()
+  await zone.goto('/workspace')
+  const messages = await zone.evaluate(async () => {
+    if (!(await indexedDB.databases()).some(db => db.name === 'messagehub-prototype-v1')) return []
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('messagehub-prototype-v1')
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    return new Promise<string[]>((resolve, reject) => {
+      const read = db.transaction('state').objectStore('state').get('snapshot')
+      read.onsuccess = () => {
+        const groups: { content: { content?: string } }[][] = Object.values(read.result.messages)
+        resolve(groups.flat().map(m => m.content.content || '').filter(text => text.includes('[aiworkspace context]')))
+      }
+      read.onerror = () => reject(read.error)
+    })
+  })
+  await zone.close()
+  return messages
+}
+
+test('Team trip wizard · direct creation preserves the brief, manual currency and booking defaults', async ({ page, api }) => {
+  await startBrief(page, '京都和大阪')
+  const currency = sceneInput(page, 'currency')
+  await expect(currency).toHaveCount(0)
+  await sceneInput(page, 'accounting-on').check()
+  await expect(currency).toHaveValue('JPY')
+  await picture(page, 'wizard-accounting')
+  await currency.selectOption('CNY')
+  await nextStep(page)
+  await expect(page.getByTestId('aiws-scene-progress')).toHaveText('第 4 步，共 4 步')
+  await sceneInput(page, 'note').fill('中午留出午睡时间')
+  await previousStep(page)
+  await expect(currency).toHaveValue('CNY')
+  await nextStep(page)
+  await expect(sceneInput(page, 'note')).toHaveValue('中午留出午睡时间')
+  for (const text of ['京都和大阪', '2027-04', '5', '四大一小', '有老人和婴儿', '需要记账', 'CNY']) {
+    await expect(page.getByTestId('aiws-scene-review')).toContainText(text)
+  }
   await page.getByTestId('aiws-template-workspace-title').fill('Kyoto trip')
+  await picture(page, 'wizard-review')
   await page.getByTestId('aiws-scene-create').click()
   await expect(page.getByTestId('aiws-workspace')).toBeVisible({ timeout: 30_000 })
   const workspace_id = await page.getByTestId('aiws-workspace').getAttribute('data-workspace-id')
   const info = await api.rpc(alice, 'ws.get_info', { workspace_id })
   expect(info.title).toBe('Kyoto trip')
   expect(info.template_data.schema).toBe('https://ndn.buckyos.org/schemas/team-trip/v0.json')
-  expect(JSON.stringify((await api.table(alice, workspace_id!, { source_id: 'roster' })).rows)).toContain('Sato')
+  const trip = (await api.table(alice, workspace_id!, { source_id: 'trip' })).rows[0].values
+  expect(trip).toMatchObject({ accounting: 'on', currency: 'CNY', note: '中午留出午睡时间', month: '2027-04', days: '5', start_date: '', end_date: '' })
+  expect((await api.table(alice, workspace_id!, { source_id: 'roster' })).rows).toHaveLength(0)
+  for (const id of ['bookings', 'expenses']) {
+    const table = (await api.read(alice, workspace_id!, id)).content
+    expect(table.fields.find((f: { field_id: string }) => f.field_id === 'currency').default).toBe('CNY')
+  }
+  await expect(page.getByTestId('aiws-jarvis')).toHaveCount(0)
+  expect(await creationRequests(page)).toEqual([])
+  await pick(page, 'page-bookings')
+  await expect(page.getByTestId('aiws-block-expenses-1')).toBeAttached()
+  await expect(control(page, 'coverage').getByTestId('trip-currency')).toContainText('CNY')
+})
+
+test('Team trip wizard · Agent receives the actual workspace, all requirements and no stale currency', async ({ page, api }) => {
+  await startBrief(page, 'Tokyo')
+  await sceneInput(page, 'accounting-on').check()
+  await expect(sceneInput(page, 'currency')).toHaveValue('JPY')
+  await previousStep(page)
+  await previousStep(page)
+  await sceneInput(page, 'destination').fill('巴黎')
+  await nextStep(page)
+  await nextStep(page)
+  await expect(sceneInput(page, 'currency')).toHaveValue('EUR')
+  await sceneInput(page, 'accounting-off').check()
+  await nextStep(page)
+  await sceneInput(page, 'note').fill('喜欢蓝色的水彩插画')
+  const seed = page.getByTestId('aiws-scene-seed')
+  await page.getByText('查看给 Agent 的任务').click()
+  await expect(seed).toBeVisible()
+  for (const text of ['巴黎', '2027-04', '"days": "5"', '四大一小', '家庭游', '"accounting": "off"', '蓝色的水彩插画', 'places', 'plan', '路线素材', '视觉风格']) {
+    await expect(seed).toContainText(text)
+  }
+  await expect(seed).not.toContainText('currency')
+  const preview = await seed.innerText()
+  await page.getByTestId('aiws-scene-agent').click()
+  const workspace = page.getByTestId('aiws-workspace')
+  await expect(workspace).toBeVisible({ timeout: 30_000 })
+  const id = (await workspace.getAttribute('data-workspace-id'))!
+  await expect(page.getByTestId('aiws-jarvis-conversation')).toBeVisible()
+  expect(page.url()).not.toContain('conversation=')
+  const messages = await creationRequests(page)
+  expect(messages).toHaveLength(1)
+  expect(messages[0]).toContain(preview)
+  expect(messages[0]).toContain('obj://aiworkspace/' + id)
+  expect((await api.rpc(alice, 'ws.get_info', { workspace_id: id })).title).toBe('巴黎之旅')
+  const bookings = (await api.read(alice, id, 'bookings')).content
+  expect(bookings.fields.map((f: { field_id: string }) => f.field_id)).not.toContain('currency')
+  expect(JSON.stringify(bookings.payload.config.forms)).not.toMatch(/"(currency|paid|quote)"/)
+  expect((await api.table(alice, id, { source_id: 'trip' })).rows[0].values).toMatchObject({ accounting: 'off', currency: '' })
+  await page.getByTestId('aiws-jarvis-close').click()
+  await pick(page, 'page-bookings')
+  await expect(page.getByTestId('aiws-block-bookings-1')).toBeAttached()
+  await expect(page.getByTestId('aiws-block-expenses-1')).toHaveCount(0)
+})
+
+test('Team trip wizard · retrying a failed Agent message reuses the workspace', async ({ page }) => {
+  await startBrief(page, '京都')
+  await nextStep(page)
+  let creations = 0
+  page.on('request', request => {
+    if (request.postData()?.includes('ext.create_from_template')) creations++
+  })
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (snapshot, key) {
+      const request = put.call(this, snapshot, key)
+      if (this.transaction.db.name === 'messagehub-prototype-v1' && key === 'snapshot'
+          && JSON.stringify(snapshot.messages).includes('[aiworkspace context]')) {
+        IDBObjectStore.prototype.put = put
+        this.transaction.abort()
+      }
+      return request
+    }
+  })
+  await page.getByTestId('aiws-scene-agent').click()
+  await expect(page.getByTestId('aiws-scene-pending')).toBeVisible()
+  await page.getByRole('button', { name: '重新发送' }).click()
+  const workspace = page.getByTestId('aiws-workspace')
+  await expect(workspace).toBeVisible({ timeout: 30_000 })
+  expect(creations).toBe(1)
+  const messages = await creationRequests(page)
+  expect(messages).toHaveLength(1)
+  expect(messages[0]).toContain('obj://aiworkspace/' + await workspace.getAttribute('data-workspace-id'))
+})
+
+test.describe('Team trip wizard · phone', () => {
+  test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 320, height: 700 } })
+  test('ambiguous destinations need a currency, both actions fit', async ({ page }) => {
+    await startBrief(page, '新加坡、吉隆坡')
+    await sceneInput(page, 'accounting-on').check()
+    await expect(sceneInput(page, 'currency')).toHaveValue('')
+    await nextStep(page)
+    await expect(page.getByTestId('aiws-scene-problem-currency')).toBeVisible()
+    await sceneInput(page, 'currency').selectOption('SGD')
+    await nextStep(page)
+    for (const id of ['aiws-scene-agent', 'aiws-scene-create']) {
+      const button = page.getByTestId(id)
+      await expect(button).toBeInViewport({ ratio: 1 })
+      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    }
+    await picture(page, 'wizard-phone')
+  })
 })
 
 test('TR00–04, O01, B01, C07 · real template, isolated sources, projected visits and stable pages', async ({ api, page }) => {

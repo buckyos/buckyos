@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"destination"},{"field_id":"month"},{"field_id":"days"},{"field_id":"team_size"},{"field_id":"team_type"},{"field_id":"note"},{"field_id":"accounting"},{"field_id":"currency"}],"source_ref":{"entity_id":"trip","version":{"mode":"live_head"}},"title":"{{data:/destination/name}}","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

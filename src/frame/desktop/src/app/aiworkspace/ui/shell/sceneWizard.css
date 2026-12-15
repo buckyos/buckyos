@@ -34,3 +34,39 @@
 .aiws-scene.is-phone input, .aiws-scene.is-phone select, .aiws-scene.is-phone textarea { min-height: 40px; font-size: 16px; }
 .aiws-root .aiws-scene.is-phone .aiws-scene-actions > button { min-height: 44px; }
 .aiws-root .aiws-scene.is-phone .aiws-scene-chosen > li > button, .aiws-root .aiws-scene.is-phone .aiws-scene-suggestions > button { min-height: 44px; }
+
+.aiws-brief .aiws-scene-head h2 { font-size: 19px; letter-spacing: -.02em; }
+.aiws-brief .aiws-scene-body { min-height: 0; line-height: 1.55; }
+.aiws-brief-fields { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: none; }
+.aiws-brief-fields, .aiws-brief .aiws-scene-body > * { flex-shrink: 0; }
+.aiws-brief p, .aiws-brief dl, .aiws-brief dd { margin: 0; }
+.aiws-brief .aiws-field { gap: 7px; min-width: 0; }
+.aiws-brief .aiws-field legend { margin-bottom: 7px; }
+.aiws-brief .aiws-field > :is(input, textarea, select) { min-width: 0; width: 100%; box-sizing: border-box; }
+.aiws-root .aiws-brief .aiws-field > textarea { resize: vertical; padding: 9px 10px; line-height: 1.55; }
+.aiws-brief-choices, .aiws-brief-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.aiws-brief-choices > label { display: flex; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid var(--cp-border); border-radius: 10px; cursor: pointer; }
+.aiws-brief-choices > label:has(:checked) { border-color: var(--cp-accent); background: color-mix(in srgb, var(--cp-accent) 6%, transparent); }
+.aiws-brief-choices > label > span { display: grid; gap: 4px; }
+.aiws-brief .aiws-brief-choices input { flex: none; margin: 3px 0 0; width: 15px; height: 15px; min-height: 0; accent-color: var(--cp-accent); }
+.aiws-brief-summary { font-size: 13px; background: var(--cp-surface-2); border-radius: 12px; padding: 14px 16px; }
+.aiws-brief-summary dt { font-size: 12px; color: var(--cp-muted); }
+.aiws-brief-summary dd { white-space: pre-wrap; font-weight: 500; }
+.aiws-brief-agent { font-size: 13px; line-height: 1.6; }
+.aiws-brief-agent summary { cursor: pointer; color: var(--cp-accent); margin-top: 4px; }
+.aiws-brief-agent pre { white-space: pre-wrap; font: inherit; border-inline-start: 2px solid var(--cp-border); padding-inline: 12px; }
+.aiws-brief-create { display: flex; gap: 8px; }
+.aiws-root .aiws-brief-create > button { min-height: 40px; display: inline-flex; gap: 6px; align-items: center; justify-content: center; }
+@container aiws-new (min-width: 500px) {
+  .aiws-brief[data-step="0"] .aiws-brief-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aiws-brief[data-step="0"] .aiws-brief-fields > :is(p, label:first-of-type) { grid-column: 1 / -1; }
+}
+@container aiws-new (max-width: 499px) {
+  .aiws-brief .aiws-scene-head h2 { font-size: 16px; }
+  .aiws-brief-choices { grid-template-columns: 1fr; }
+  .aiws-brief-summary { padding: 12px; gap: 8px 12px; }
+  .aiws-brief .aiws-scene-actions:has(.aiws-brief-create) { display: grid; grid-template-columns: 1fr 1fr; }
+  .aiws-brief-create { display: contents; }
+  .aiws-brief-create > .is-primary { grid-column: 1 / -1; grid-row: 1; }
+  .aiws-root .aiws-brief-create > button { min-height: 44px; padding: 7px 8px; white-space: normal; }
+}

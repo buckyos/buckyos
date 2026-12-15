@@ -146,7 +146,9 @@ The map's device location and avatar pins are separate from place records and ro
 Give walking endpoints and transfer stops accurate coordinates. The map plans dashed pedestrian paths with distance and time, including transfer walks in the daily totals. Only use `path` for required intermediate stops as ordered `{lat,lon}` points. Supply `walk: {points,metres,seconds}` on a walking route or segment only when a pedestrian router has provided the full geometry including both ends, distance and duration. Omit stale or unknown results. Other modes use arcs.
 
 #### Write a team trip's Plan
-Set `WS` to the workspace ID from `controls.md`. Read the `organizer` HTML instance’s `content.payload.bindings` to verify this workspace’s IDs. Here `stops` points to `plan`, `trip` to the table holding `summary` and `bookings` to the order table. Check capabilities and existing rows first. Run the inserts once in a new instance, after the organizer approves the additions.
+Set `WS` to the existing workspace ID in the message or the one returned by the creation command in `controls.md`. Read the `organizer` HTML instance’s `content.payload.bindings` to verify this workspace’s IDs. Here `stops` points to `plan`, `trip` to the table holding `summary` and `bookings` to the order table. Check capabilities and existing rows first. The examples below assume an empty plan. Run only the additions the organizer requested.
+
+For a 0.1.14 wizard request, read `month`, `days`, `team_size`, `team_type` and `note` from the summary. Use the description to plan the pace and breaks. Leave identities and invitations to the organizer. Verify local time zones, names, addresses and entrances before placing stops. Flag uncertain details. For five days plan D0 through D4, including transfers and durations. Mark `needs_booking` where appropriate. With `accounting=off` the order table omits `currency`, `quote` and `paid`. With `accounting=on` new orders and expense rows default to the selected currency. Check actual fields in older workspaces.
 
 ```bash
 buckyos aiws read organizer --workspace "$WS"

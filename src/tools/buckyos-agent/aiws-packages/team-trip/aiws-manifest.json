@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:1e02e4a679efbe82fb8e8dafb67fb353ab2217421d9d4bf8adca96c5bdc87967",
+      "digest": "sha256:84bfb65ffb72e89448a0b97b394a1a710c6fa971e96300888299ceb688e546e2",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -64,38 +64,41 @@
         "wizard": {
           "steps": [
             {
-              "description": "You can set Day 0 later in Prepare.",
+              "description": "Pick a month and duration. Set exact dates later in Prepare.",
               "fields": [
                 "/destination",
-                "/dates"
+                "/month",
+                "/days"
               ],
-              "title": "Destination and optional dates"
+              "title": "Where and when?"
             },
             {
-              "description": "People with a BuckyOS account join the companions group; the others are only listed.",
+              "description": "Describe the group in your own words. You can invite people later.",
               "fields": [
-                "/members"
+                "/team_size",
+                "/team_type"
               ],
-              "title": "Who goes"
+              "title": "Who’s going?"
             },
             {
-              "description": "Diets, mobility and anything else the plans should keep in mind.",
+              "description": "Both options track reservations, assignees and participants.",
               "fields": [
-                "/notes"
+                "/accounting",
+                "/currency"
               ],
-              "title": "Team tips"
+              "title": "Bookings and expenses"
             },
             {
               "fields": [
-                "/lodging"
+                "/note"
               ],
-              "title": "Where we stay"
+              "title": "Review your plans"
             }
           ]
         }
       },
-      "description": "Start with a destination and companions. Prepare the trip, follow a shared itinerary and map, check bookings, discuss plans in Notes and share photos. Add Day pages and a memory board when ready.",
-      "digest": "sha256:48801f6c395ad322f6b90d929af0431d8a27dc5fbb138fe105fe7e169594bcc1",
+      "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
+      "digest": "sha256:e237dacf456e45664f1c26dc63b8fc784b874ecab3f28f58ef7caf2426558240",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -245,6 +248,34 @@
             "page-photos"
           ]
         },
+        "setup": [
+          {
+            "equals": "off",
+            "omit_cells": [
+              "expenses-1"
+            ],
+            "omit_fields": {
+              "bookings": [
+                "currency",
+                "quote",
+                "paid"
+              ]
+            },
+            "when": "/accounting"
+          },
+          {
+            "defaults": {
+              "bookings": {
+                "currency": "/currency"
+              },
+              "expenses": {
+                "currency": "/currency"
+              }
+            },
+            "equals": "on",
+            "when": "/accounting"
+          }
+        ],
         "topic": "travel"
       },
       "requires": {
