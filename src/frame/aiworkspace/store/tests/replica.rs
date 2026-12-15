@@ -428,6 +428,7 @@ fn offline_footprints_preserve_the_body_its_author_and_opaque_extension_keys() {
     ok(&mut ws, &who, json!([footprints::create()]));
     let mut rep = bootstrap(&mut ws, &who, 173);
     let mut left = footprints::put("leave", 900000);
+    left["object"]["origin"] = json!({"app_id":"aiworkspace","workspace_id":id,"source_id":"foot"});
     left["object"]["x_fields"] = json!({"expect":{"rev":999999}});
     let saved = rep.submit_local(&local(&rep, "visit/1", json!([left])));
     assert_eq!(saved["status"], "saved_locally", "{saved}");

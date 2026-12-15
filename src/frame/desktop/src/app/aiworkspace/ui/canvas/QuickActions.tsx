@@ -98,7 +98,7 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
     {form && active?.action === 'form' && <QuickForm key={form.key} item={active} title={label(active)} params={form.params} onClose={() => setForm(undefined)} />}
     {footprint?.action === 'footprint' && footprint.target && foot && enabled.some(({ item }) => item.action === 'footprint') && createPortal(
       <div className={'aiws-table-record' + (phone ? ' is-phone' : '')} role="dialog" data-testid="aiws-quick-visit" onPointerDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') setFoot(false) }}>
-        {visits.error || (visits.loading ? '…' : <FootprintPanel sourceId={footprint.target.entity_id} state={{ kind: 'new' }}
+        {visits.error || (visits.loading ? '…' : <FootprintPanel sourceId={footprint.target.entity_id} surfaceId={surfaceId} state={{ kind: 'new' }}
           preset={{ itemId: selected?.record_id ?? '', placeId: place, place: placeTitle ? { name: String(placeTitle) } : {} }}
           fields={[...visits.fields]} onClose={() => setFoot(false)} canAppend canDelete={false}
           bindings={footprint.bindings ?? {}} />)}

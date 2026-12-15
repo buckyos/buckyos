@@ -237,6 +237,7 @@ impl Station {
                 let row = self.publish(&key, input).await?;
                 self.task_json(row).await?
             }
+            "publish.footprint" => self.publish_footprint(opt(p, "object")?, opt(p, "footprint_id")?, opt(p, "audience")?).await?,
             "publish.retry" => {
                 let row = self.retry_publish(&arg::<String>(p, "key")?).await?;
                 self.task_json(row).await?

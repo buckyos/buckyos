@@ -8,7 +8,7 @@ pub use ndn_lib::{
     feed_tag_dimension, feed_tag_value, is_http_url, validate_feed_mentions, validate_feed_user_status, FeedAct,
     FeedCommentType, FeedContent, FeedContentType, FeedKind, FeedMediaPart, FeedMentions, FeedObject, FeedReference,
     FeedSource, FeedUserStatus, FEED_MAX_MEDIA_PARTS, FEED_MAX_SOURCE_NAME, FEED_MAX_TAG_CHARS, FEED_TAG_LIMITS,
-    OBJ_TYPE_EVENT, OBJ_TYPE_FEED, OBJ_TYPE_MAIL, OBJ_TYPE_ORDER, OBJ_TYPE_PRODUCT,
+    OBJ_TYPE_EVENT, OBJ_TYPE_FEED, OBJ_TYPE_FOOTPRINT, OBJ_TYPE_MAIL, OBJ_TYPE_ORDER, OBJ_TYPE_PRODUCT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -188,7 +188,7 @@ fn serde_jcs_string(obj_type: &str, value: &Value) -> Result<String, String> {
             _ => Ok(()),
         }
     }
-    check(value, obj_type == OBJ_TYPE_FILE || obj_type == OBJ_TYPE_EVENT)?;
+    check(value, matches!(obj_type, OBJ_TYPE_FILE | OBJ_TYPE_EVENT | OBJ_TYPE_FOOTPRINT))?;
     let (_, jcs) = build_named_object_by_json("x", value);
     if jcs == "{}" && value.as_object().is_none_or(|m| !m.is_empty()) {
         return Err("object cannot be canonicalized".into());

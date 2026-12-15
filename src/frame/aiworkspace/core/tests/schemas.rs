@@ -311,7 +311,8 @@ fn helper_operations_have_parameter_schemas_the_planner_agrees_with() {
     let cell_rev = |r: &str, f: &str| ws.store.records[&("t".to_string(), r.to_string())].value_rev(f);
     let record_rev = |r: &str| ws.store.records[&("t".to_string(), r.to_string())].rev;
     let hash = |b: &str| ws.store.richtexts["d"].meta.block_index[b].hash.clone();
-    let body = json!({"v":1, "actor":"did:bns:alice", "visit_id":"a".repeat(32), "kind":"checkin", "occurred_at_ms":0, "place":{"name":"A"}});
+    let body = json!({"v":1, "actor":"did:bns:alice", "visit_id":"a".repeat(32), "kind":"checkin", "occurred_at_ms":0, "place":{"name":"A"},
+        "origin":{"url":"https://example.org/trip/visits#r1"}});
     let (oid, _) = aiworkspace_core::canonical::named_object("cyfoot", &body).unwrap();
     let built = vec![
         json!({"op":"table.put_footprint","source_id":"visits","object":body,"expect":"absent"}),

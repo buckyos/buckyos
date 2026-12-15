@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { footprintFields, importFootprint, ndn, readPersonalFootprints, standardTableOp } from 'buckyos'
 import { itemStyles, tableAppearance } from '../../src/app/aiworkspace/ui/table/appearance'
-import { expect, openWorkspace, test } from './fixtures'
+import { expect, openWorkspace, test, workspaceOrigin } from './fixtures'
 
 test('footprints share one table across two layouts and pair only visible visits', async ({ page, api }) => {
   const token = 'tok-foot'
@@ -52,6 +52,16 @@ test('footprints share one table across two layouts and pair only visible visits
   expect(rows).toHaveLength(2)
   expect(rows[0].values.visit_id).toBe(rows[1].values.visit_id)
   expect(rows[0].values.added_by).toBe('foot')
+  let arrivalUrl = ''
+  for (const { record_id, values } of rows) {
+    const { content } = await api.rpc(token, 'doc.read', { workspace_id: ws.workspace_id, entity_id: 'visits', selector: { kind: 'table_record', record_id } })
+    const origin = content.meta.footprint_id.origin
+    expect(origin).toMatchObject({ app_id: 'aiworkspace', workspace_id: ws.workspace_id, source_id: 'visits', record_id })
+    const url = new URL(origin.url)
+    expect(url.origin).toBe(workspaceOrigin(ws.workspace_id))
+    expect(Object.fromEntries(url.searchParams)).toEqual({ id: 'surface-main', block: 'passport', record: record_id })
+    if (values.kind === 'arrive') arrivalUrl = origin.url
+  }
   const scope = { workspace_id: ws.workspace_id, source_id: 'visits' }
   const personal = await readPersonalFootprints({ call: (method, params) => api.rpc(token, method, params) }, [scope, scope])
   expect(personal).toHaveLength(2)
@@ -63,7 +73,9 @@ test('footprints share one table across two layouts and pair only visible visits
   await expect(passport.getByTestId('aiws-table-card').filter({ hasText: '樱花公园' })).toHaveCount(2)
   await page.getByTestId('aiws-table-toggle-layout').filter({ visible: true }).last().click()
   await expect(timeline).toContainText('停留 1 小时 45 分')
-  await passport.getByTestId('aiws-table-card').first().click()
+  await page.goto(arrivalUrl)
+  await expect(form.getByTestId('footprint-place')).toHaveValue('樱花公园')
+  await expect(form.locator('select').first()).toHaveValue('arrive')
   page.once('dialog', dialog => dialog.accept())
   await form.getByRole('button', { name: '撤回这条足迹？' }).click()
   await expect(form).toBeHidden()
@@ -79,7 +91,8 @@ test('a footprint import must verify the signed claims against the actor and the
   expect(made.status, JSON.stringify(made)).toBe('accepted')
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   const actor = 'did:dev:' + publicKey.export({ format: 'jwk' }).x
-  const [object, id] = ndn.footprintObjectFromJsonChecked({ v: 1, actor, visit_id: 'a'.repeat(32), kind: 'checkin', occurred_at_ms: 1, place: { name: 'Kyoto' } })
+  const origin = { url: 'https://travel.example/trips/42?day=2#visit-7' }
+  const [object, id] = ndn.footprintObjectFromJsonChecked({ v: 1, actor, origin, visit_id: 'a'.repeat(32), kind: 'checkin', occurred_at_ms: 1, place: { name: 'Kyoto' } })
   const encode = (data: unknown) => Buffer.from(JSON.stringify(data)).toString('base64url')
   const text = encode({ alg: 'EdDSA', kid: actor + '#key' }) + '.' + encode(object)
   const jwt = text + '.' + sign(null, Buffer.from(text), privateKey).toString('base64url')
@@ -89,6 +102,8 @@ test('a footprint import must verify the signed claims against the actor and the
   expect(saved.status, JSON.stringify(saved)).toBe('accepted')
   const { rows } = await api.table(token, ws.workspace_id, { source_id: source })
   expect(rows[0].values).toMatchObject({ actor, added_by: 'foot', attribution: 'signed', footprint_id: id.toString() })
+  const { content } = await api.rpc(token, 'doc.read', { workspace_id: ws.workspace_id, entity_id: source, selector: { kind: 'table_record', record_id: rows[0].record_id } })
+  expect(content.meta.footprint_id.origin).toEqual(origin)
 })
 
 test('item styles need a compatible visible schema and never override tree layout', () => {

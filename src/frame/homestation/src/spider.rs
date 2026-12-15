@@ -577,7 +577,7 @@ impl Station {
             return Err(bad("homestation.capture.wrapped: only a record wrapped by the capture"));
         }
         if !crate::objects::is_record_type(&wrapped.obj_type) {
-            return Err(bad("homestation.capture.wrapped: obj_type is cyprod, cyorder, cyevent or cymail"));
+            return Err(bad("homestation.capture.wrapped: obj_type is cyprod, cyorder, cyevent, cymail or cyfoot"));
         }
         let (record_id, _) = crate::objects::check_record(&wrapped.obj_type, wrapped.object.clone()).map_err(|e| bad(format!("homestation.capture.wrapped: {e}")))?;
         if Some(&record_id) != wraps.as_ref() {

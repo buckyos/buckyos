@@ -323,6 +323,21 @@ pub struct Published {
     pub state: HeadState,
 }
 
+fn published_record(conn: &Conn, id: &str) -> HsResult<Option<Published>> {
+    let found: Option<(String, String)> = conn.query_row(
+        "SELECT f.entry, f.obj_id FROM feed_index f
+         JOIN published p ON p.owner=f.owner AND p.entry=f.entry
+         JOIN entry_versions v ON v.owner=f.owner AND v.entry=f.entry AND v.obj_id=f.obj_id
+         WHERE f.owner=?1 AND f.wraps=?2 AND p.kind='post' AND f.kind='post'
+         ORDER BY v.first_seen, v.rowid LIMIT 1",
+        params![conn.owner, id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    let Some((entry, id)) = found else { return Ok(None) };
+    let head = get_head(conn, &entry)?.ok_or_else(|| HsError::Internal("published record without head".into()))?;
+    Ok(Some(Published { entry, obj_id: Some(id), head_obj_id: head.head_obj_id, seq: head.seq, state: head.state }))
+}
+
 pub struct NewVersion {
     pub entry: String,
     pub kind: EntryKind,
@@ -360,6 +375,10 @@ impl Station {
 
     /// Create the entry with its first Head, or publish a new version on it (§16.4 编辑).
     pub async fn publish_version(&self, version: NewVersion) -> HsResult<Published> {
+        self.publish_version_with_record(version, None).await.map(|(result, _)| result)
+    }
+
+    async fn publish_version_with_record(&self, version: NewVersion, record: Option<StoredObject>) -> HsResult<(Published, bool)> {
         let obj = self.sign_object(version.obj_type, &version.claims)?;
         let entry = version.entry.clone();
         let key = self.entry_key(&entry)?;
@@ -376,6 +395,12 @@ impl Station {
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
+                if let Some(record) = &record {
+                    if let Some(previous) = published_record(&tx, &record.obj_id)? {
+                        return Ok((previous, false));
+                    }
+                    put_object(&tx, record, Some("self"), now)?;
+                }
                 let existing = get_entry(&tx, &version.entry)?;
                 let audience = match (&existing, version.audience) {
                     (Some(row), _) => row.audience.clone(),
@@ -410,11 +435,15 @@ impl Station {
                 let (head_obj_id, seq) =
                     write_own_head(&tx, &signer, &owner, &version.entry, HeadState::Active, Some(&obj.obj_id), restricted, now)?;
                 tx.commit()?;
-                Ok(Published { entry: version.entry, obj_id: Some(obj.obj_id), head_obj_id, seq, state: HeadState::Active })
+                Ok((Published { entry: version.entry, obj_id: Some(obj.obj_id), head_obj_id, seq, state: HeadState::Active }, true))
             })
             .await;
         let result = match result {
-            Ok(result) => result,
+            Ok((result, true)) => result,
+            Ok((result, false)) => {
+                self.settle_bindings(&entry).await;
+                return Ok((result, false));
+            }
             Err(e) => {
                 self.settle_bindings(&entry).await;
                 return Err(e);
@@ -423,7 +452,7 @@ impl Station {
         self.settle_public(&result.entry).await;
         self.bump(&["published", "profile"]);
         self.zone_touch(&result.entry, "head").await;
-        Ok(result)
+        Ok((result, true))
     }
 
     /// A new Head on an existing owner entry: withdraw it, or point it at a known version
@@ -1388,11 +1417,88 @@ impl Station {
         Ok(published)
     }
 
+    pub async fn publish_footprint(&self, object: Option<Value>, footprint_id: Option<String>, audience: Option<AudienceSpec>) -> HsResult<Value> {
+        let expected = footprint_id.as_deref().map(parse_obj_id).transpose().map_err(bad)?;
+        if expected.as_ref().is_some_and(|id| id.obj_type != OBJ_TYPE_FOOTPRINT) {
+            return Err(bad("footprint_id must be a cyfoot"));
+        }
+        let body = match object {
+            Some(body) => body,
+            None => {
+                let id = expected.as_ref().ok_or_else(|| bad("object or footprint_id required"))?.to_string();
+                self.db.call(move |c| get_object(c, &id)).await?.ok_or_else(|| HsError::NotFound("footprint not stored".into()))?.body
+            }
+        };
+        let (footprint, id) = ndn_lib::FootprintObject::from_json_value_checked(body.clone()).map_err(|e| bad(e.to_string()))?;
+        if expected.is_some_and(|expected| expected != id) {
+            return Err(bad("footprint_id does not match object"));
+        }
+        if footprint.actor != self.cfg.owner {
+            return Err(HsError::Forbidden("only the actor may publish a footprint".into()));
+        }
+        let audience = audience.unwrap_or_else(|| AudienceSpec::only(&self.cfg.owner));
+        audience.validate().map_err(bad)?;
+        let id = id.to_string();
+        let response = |post: Published, created: bool| json!({
+            "footprint_id": id, "entry": post.entry, "obj_id": post.obj_id, "state": post.state, "created": created
+        });
+        let lookup = id.clone();
+        if let Some(post) = self.db.call(move |c| published_record(c, &lookup)).await? {
+            return Ok(response(post, false));
+        }
+        for child in footprint.child_objs() {
+            self.check_registered(&child.to_string(), "file").await?;
+        }
+        self.store.put_fetched_object(&id, &canonical(&body)).await?;
+        let record = StoredObject {
+            obj_id: id.clone(),
+            obj_type: OBJ_TYPE_FOOTPRINT.into(),
+            body,
+            jwt: None,
+            signer: None,
+            publisher: Some(self.cfg.owner.clone()),
+            verified: true,
+            local_only: false,
+        };
+        let mut content = FeedContent::new(FeedContentType::Footprint, None);
+        content.title = footprint.title.or(footprint.place.name).or(footprint.place.address);
+        content.cover = footprint.stamp;
+        content.media = footprint.attachments.into_iter()
+            .filter(|file| Some(file) != content.cover.as_ref())
+            .map(|object| FeedMediaPart { object, alt: None })
+            .collect();
+        let post = FeedObject {
+            kind: FeedKind::Post,
+            publisher: self.cfg.owner.clone(),
+            iat: now_s(),
+            entry: Some(self.own_entry(EntryNamespace::Feed, &new_id("p"))),
+            wraps: Some(id.clone()),
+            content: Some(content),
+            act: None,
+            comment_type: None,
+            nonce: None,
+            references: vec![],
+            tags: vec![],
+            source: None,
+            link: None,
+            publication_category: None,
+            base_on: None,
+            mentions: None,
+            meta: Default::default(),
+        };
+        let (published, created) = self.publish_post_with_record(post, audience, None, Some(record)).await?;
+        Ok(response(published, created))
+    }
+
     pub async fn publish_post_object(&self, obj: FeedObject, audience: AudienceSpec, category: Option<String>) -> HsResult<Published> {
+        self.publish_post_with_record(obj, audience, category, None).await.map(|(result, _)| result)
+    }
+
+    async fn publish_post_with_record(&self, obj: FeedObject, audience: AudienceSpec, category: Option<String>, record: Option<StoredObject>) -> HsResult<(Published, bool)> {
         let entry = obj.entry.clone().ok_or_else(|| bad("post needs an entry"))?;
         let mentioned = obj.mentions.clone().map(|m| m.dids).unwrap_or_default();
-        let published = self
-            .publish_version(NewVersion {
+        let (published, created) = self
+            .publish_version_with_record(NewVersion {
                 entry: entry.clone(),
                 kind: EntryKind::Post,
                 audience: Some(audience.clone()),
@@ -1400,8 +1506,11 @@ impl Station {
                 category,
                 obj_type: OBJ_TYPE_FEED,
                 claims: obj.to_value(),
-            })
+            }, record)
             .await?;
+        if !created {
+            return Ok((published, false));
+        }
         let mut recipients = self.audience_recipients(&audience).await;
         if audience.is_public() {
             recipients.extend(self.collector_dids().await);
@@ -1411,7 +1520,7 @@ impl Station {
         recipients.dedup();
         let objects = vec![published.obj_id.clone().unwrap(), published.head_obj_id.clone()];
         self.enqueue_delivery(Some(&entry), &objects, &recipients, None, !audience.is_public()).await?;
-        Ok(published)
+        Ok((published, true))
     }
 
     /// Mentioned people the audience already lets read the post: a mention never widens it (P10).

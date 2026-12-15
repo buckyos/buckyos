@@ -672,6 +672,23 @@
     }
    }
   },
+  "footprint_origin": {
+   "type": "object",
+   "additionalProperties": false,
+   "anyOf": [{ "required": ["url"] }, { "required": ["app_id"] }],
+   "properties": {
+    "url": { "type": "string", "format": "uri", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@]+(?:[/?#]|$)", "maxLength": 2048 },
+    "app_id": { "$ref": "#/$defs/footprint_origin_id" },
+    "workspace_id": { "$ref": "#/$defs/footprint_origin_id" },
+    "source_id": { "$ref": "#/$defs/footprint_origin_id" },
+    "record_id": { "$ref": "#/$defs/footprint_origin_id" }
+   }
+  },
+  "footprint_origin_id": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 256
+  },
   "table_put_footprint": {
    "type": "object",
    "additionalProperties": false,
@@ -709,6 +726,7 @@
         "checkin"
        ]
       },
+      "origin": { "$ref": "#/$defs/footprint_origin" },
       "visit_id": {
        "pattern": "^[a-f0-9]{32}$"
       },
@@ -778,6 +796,7 @@
         "checkin"
        ]
       },
+      "origin": { "$ref": "#/$defs/footprint_origin" },
       "visit_id": {
        "pattern": "^[a-f0-9]{32}$"
       },

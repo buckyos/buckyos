@@ -634,6 +634,10 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 
 先检查 `ws.get_info` 的 `footprint_version`。值为 1 时可用 WebSDK 的 `standardTableOp("footprint", args)` 建表，或用 `footprintFields("zh", { place: "places", item: "itinerary-events" })` 声明本地关联。用 `ndn.buildFootprint` 构造正文，提交 `addFootprint(sourceId, object, { expect, place, item })` 返回的操作。首次写入用 `"absent"`，更正带上一版本 ID 和原版扩展。客户端不能指定提交者和核验状态。只对已授权的本人数据调用 `personalFootprints` 去重。向外提供副本时用 `redactFootprint` 去掉原件与敏感字段，再计算新 ID。
 
+新建足迹时可向 `ndn.buildFootprint` 传入 `origin`。普通网页只需传 `origin: { url: 'https://travel.example/trips/42#visit-7' }`，无需应用标识。请使用稳定的 HTTP(S) 绝对网址，避免写入登录令牌。网址中的查询参数和片段会随足迹一起保存和分享。
+
+`url` 和 `app_id` 至少填写一项，也可同时填写。AIWS 还填写 `workspace_id`、`source_id` 和 `record_id`。可用 `footprintRecordId({ actor, visit_id, kind })` 预先计算记录 ID。更正时把原对象作为第二个参数，导入时直接使用原对象。`redactFootprint` 生成的副本会去掉整个 `origin`。
+
 跨工作区汇总时，将本人明确授权的表传给 `readPersonalFootprints(client, [{ workspace_id, source_id }])`。SDK 核对各工作区的登录 DID 和源表 schema，按记录身份去重。同一身份有多个版本时保留输入顺序中最后一个已核验版本。
 
 外部对象用 `importFootprint(sourceId, object, footprintId, { jwt })` 导入。服务端可从 `did:dev` 提取 Ed25519 公钥，验证签名、署名与正文 ID。无可用公钥时省略 `jwt`，导入结果标为来源未核验。验签失败的请求会被拒绝。

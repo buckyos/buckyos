@@ -469,6 +469,10 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
     const visits = (await api.table(alice, ws.workspace_id, { source_id: 'footprints' })).rows
     expect(visits).toHaveLength(1)
     expect(visits[0].values).toMatchObject({ attribution: 'self', added_by: 'foot', item: { selector: { record_id: 'i7' } } })
+    const visit = await api.rpc('tok-foot', 'doc.read', { workspace_id: ws.workspace_id, entity_id: 'footprints', selector: { kind: 'table_record', record_id: visits[0].record_id } })
+    const origin = new URL(visit.content.meta.footprint_id.origin.url)
+    expect(origin.origin).toBe(new URL(peer.url()).origin)
+    expect(Object.fromEntries(origin.searchParams)).toEqual({ id: 'page-itinerary' })
     await day(page).selectOption('D1')
     await expect(page.getByTestId('aiws-map-sticker-places/p1')).toBeVisible()
     await picture(page, 'bridge')

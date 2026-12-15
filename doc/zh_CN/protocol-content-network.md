@@ -62,6 +62,8 @@ BuckyOS 现在的内容发布由 HomeStation 承担。HomeStation 是每个 Zone
 
 发表的单元是 Feed Object（对象类型 `cyfeed`），一经发表不可变。它的内容有两种来源：自包含（正文内联，图片等部件用对象 ID 引用），或者包裹（`wraps` 指向另一个对象，比如长文、视频、被转发的发表）；引用转发两者都有。内容引用只能是对象 ID；网址只能作为数据出现，比如原文出处 `source.original_url` 和卡片上的链接 `link`。这样一个对象 ID 就固定了一条发表的全部内容。
 
+本人可以通过 HomeStation 的 `publish.footprint` 接口发表足迹。动态以 `content.type = "footprint"` 和 `wraps` 指向一版完整的 `cyfoot`。默认仅本人可见。再次提交同一对象会返回原动态，不改变可见范围，也不会恢复已撤回的动态。扩大可见范围前请核对位置、同行人、来源网址及其参数、来源标识和原始附件。
+
 需要编辑、撤回的发表，在对象里声明一个可变入口，形如 `https://<zone>/home/<用户名>/feed/@/<键>`。入口的当前状态是一个独立的小对象 Head（`cyfhead`）：由发表者签名，带单调递增的 `seq`，状态是 `active`（指向当前版本）或 `withdrawn`。接收方只认已验证的最高 `seq`。没有声明入口的对象是终态对象，没有后续版本。
 
 ```text

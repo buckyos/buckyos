@@ -76,7 +76,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | `meta` | `key` | `schema_version` |
 | `settings` | `(owner, key)` | 用户设置 JSON（`user_settings`，含许可同意 `terms: {version, acceptedAt} \| null`、AI Thread `threads`（`[{id: 'th-…', name, query, created_at, updated_at, follow}]`，至多 50；`follow` 是 `null` 或持续跟进的设置 `{mode, template, kind, schedule?, prefs?, paper?, last?, since}`，见《HomeStation 协议与实现》§5.13）、筛选规则 `rules`（`[{id: 'r-…', list, when, scan?, by, rev, updated_at}]`，至多 200）、引用转发可附全文 `forwardFullText`（缺省 `true`，`prefs.set_forward_full_text`））、Thread 的负例 `negatives:<thread id>`（`[{obj_id, title, at}]`，至多 200）、评论认领标记 `claimed:<obj>`、收录游标 `collector_cursor:<did>`、`stream_compacted_through`；草稿 `draft:<id>`（`{id, mode, input, createdAt, updatedAt, scheduleAt?, state, error?, publishKey}`）、提及记录 `mention:<条目或 ObjId>`（`{objId, at, from}`）、不再提供给别人的本人版本 `hidden:<ObjId>`（值为条目） |
 | `objects` | `(owner, obj_id)` | 已验对象：`obj_type`、规范 JSON `body`、`jwt`、`signer`、`publisher`、`verified`、`local_only`、`origin`（self / fetch / upload / spider / named_store / push…）。关注内容撤回后，各版本的 `body` 换成占位（发表者、时间、入口、引用），`jwt` 清空，只被它们引用的附件描述删除 |
-| `feed_index` | `(owner, obj_id)` | Feed Object 可检索事实：publisher、kind、comment_type、content_type、entry、entry_valid、target、wraps、iat、category、text、tags |
+| `feed_index` | `(owner, obj_id)` | Feed Object 可检索事实含 publisher、kind、comment_type、content_type、entry、entry_valid、target、wraps、iat、category、text、tags。发布足迹时按 `(owner, wraps)` 查本人已发布的正文版本，联查 `published` 和 `entry_versions` 排除私人抓取及他人动态。事务中再次检查后写入足迹、Feed、索引和 Head。 |
 | `heads` | `(owner, entry)` | 每个入口最高 seq 的 Head、冲突、受限、档位 |
 | `entry_versions` | `(owner, entry, obj_id)` | 入口的已知版本 |
 | `published` | `(owner, entry)` | 本人条目：key、namespace（桶 key 前缀 `<namespace>/<key>` 由此得出）、kind、audience、category、target |

@@ -98,6 +98,7 @@ local_meta.show_clones：正在运行的演示克隆 id（JSON 数组，按文�
 
 `ws.get_info.footprint_version = 1` 表示支持足迹操作。沿用既有 Commit、字段定义、记录、对象引用和资源账本，SQLite 结构版本仍为 5。提交者字段的可选 `once` 缺省为真。普通表和旧照片关联表保持原有语义。
 
+- Desktop 新建足迹在正文 `origin` 写入 `app_id=aiworkspace`、`workspace_id`、`source_id` 和 `record_id`。有 `ws.get_info.public_base` 时，使用工作区的规范地址生成 `origin.url`。从表格创建时链接指向页面中的控件和记录，从快捷入口创建时链接指向所在页面。没有工作区地址时省略网址。记录 ID 只取决于当事人、访问标识和动作，构造来源不会造成循环引用。更正和导入保留原来源，包括其他网页只提供 `url` 的情况。
 - `table_records` 以表 ID 和身份键摘要定位一条事件。`meta.footprint_id` 保存相应正文，供离线回放、详情、校正和撤销使用。单元格只存版本 ID。服务校验完整对象与账号 DID，按最终状态检查配对。操作携带原文，复制端按已确认作者回放。
 - `refs` 的 `footprint/<record_id>` 以 `asset` 边指向正文和去重后的子文件。`assets` 保存对象大小、绑定和引用结束序号。正文在所有者的 `objects` 桶绑定 `<ws>/footprint/<cyfoot-id>` 的保留目录，媒体沿用 `assets` 桶。绑定前先在 `local_meta` 写 `pending_footprint/<cyfoot-id>`，正文写入有短租约。提交结束和重新打开工作区时核对账本，只撤销未提交的新绑定。撤回先断开活跃引用，历史到期后释放，快照和版本独立保留成员。
 - 可移植记录不携带接收端的 `added_by`、`attribution` 和正文缓存。对象及子文件沿内容根导出，缺件列在 `missing`。导入重新验算 ID 和投影，保留署名。签名凭证存入 `meta.attribution.jwt`，接收端用署名 `did:dev` 中的 Ed25519 公钥重新验签并核对正文 ID。验签失败时拒绝导入，无凭证的外部记录标为未核验。公开模板清空足迹记录。

@@ -86,11 +86,13 @@ fn footprint_package_contains_body_and_files_without_trusting_remote_identity() 
     let who = author();
     ok(&mut ws, &who, json!([create()]));
     let mut op = put("checkin", 1000);
+    op["object"]["origin"] = json!({"app_id":"aiworkspace","workspace_id":id,"source_id":"foot"});
     let png = ws.stage_asset(&who, b"\x89PNG\r\n\x1a\nabc").unwrap()["object_id"].clone();
     op["object"]["attachments"] = json!([png]);
     op["object"]["stamp"] = png.clone();
     let out = ok(&mut ws, &who, json!([op]));
     let oid = out["footprints"][0]["footprint_id"].as_str().unwrap();
+    assert_eq!(ndn_lib::FootprintObject::from_json_value_checked(op["object"].clone()).unwrap().1.to_string(), oid);
     assert!(ws.can_read_asset(&who, png.as_str().unwrap()).unwrap());
     let (_, _, files, _) = ws
         .ext_export_template(

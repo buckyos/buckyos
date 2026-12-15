@@ -122,6 +122,7 @@ pub fn record_search_text(kind: &str, body: &Value) -> String {
     let parts: Vec<String> = match kind {
         OBJ_TYPE_PRODUCT => [at(&["name"]), at(&["brand"])].into_iter().flatten().collect(),
         OBJ_TYPE_EVENT => [at(&["title"]), at(&["place", "name"]), at(&["place", "address"]), at(&["place", "locality"])].into_iter().flatten().collect(),
+        OBJ_TYPE_FOOTPRINT => [at(&["title"]), at(&["note"]), at(&["place", "name"]), at(&["place", "address"]), at(&["place", "locality"])].into_iter().flatten().collect(),
         OBJ_TYPE_ORDER => body
             .get("items")
             .and_then(Value::as_array)
@@ -531,7 +532,7 @@ pub fn object_id(kind: &str, body: &str) -> HsResult<String> {
 }
 
 /// The noun objects a FeedObject may wrap (`CYFS 标准对象` §19–§23).
-pub const RECORD_TYPES: [&str; 4] = [OBJ_TYPE_PRODUCT, OBJ_TYPE_ORDER, OBJ_TYPE_EVENT, OBJ_TYPE_MAIL];
+pub use ndn_lib::FEED_NOUN_TYPES as RECORD_TYPES;
 
 pub fn is_record_type(kind: &str) -> bool {
     RECORD_TYPES.contains(&kind)
@@ -543,11 +544,12 @@ pub fn check_record(kind: &str, value: Value) -> Result<(String, Vec<String>), S
         OBJ_TYPE_PRODUCT => ndn_lib::ProductObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
         OBJ_TYPE_ORDER => ndn_lib::OrderObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
         OBJ_TYPE_EVENT => ndn_lib::EventObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
+        OBJ_TYPE_FOOTPRINT => ndn_lib::FootprintObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
         OBJ_TYPE_MAIL => ndn_lib::MailObject::from_json_value_checked(value).map(|(o, id)| (id, o.child_objs())),
         other => return Err(format!("{other} is not a record type")),
     }
     .map_err(ndn_message)?;
-    Ok((id.to_string(), children.iter().map(ToString::to_string).collect()))
+    Ok((id.to_string(), children.iter().map(ObjId::to_string).collect()))
 }
 
 pub fn object_dependencies(id: &str, body: &str) -> HsResult<Vec<String>> {

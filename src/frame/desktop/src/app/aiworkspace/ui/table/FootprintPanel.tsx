@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { addFootprint, footprintRecordId, footprintTimeChoices, ndn, recordRef, recordRefId, zonedParts } from 'buckyos'
 import { useStore } from '../../state/hooks'
+import { workspacePageUrl } from '../../links'
+import { surfaceOf } from '../controls/schedule/params'
 import { useAiwsText } from '../../useAiwsText'
 import type { QueryRow } from '../../api/types'
 import type { WorkspaceSession } from '../../api/session'
@@ -71,8 +73,9 @@ async function read(session: WorkspaceSession, source: string, id: string) {
   return { row, object }
 }
 
-export function FootprintPanel({ sourceId, state, onClose, fields, bindings, canAppend, canDelete, pager, preset }: Pick<TableRecordPanelProps,
+export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fields, bindings, canAppend, canDelete, pager, preset }: Pick<TableRecordPanelProps,
   'sourceId' | 'state' | 'onClose' | 'fields' | 'bindings' | 'canAppend' | 'canDelete'> & {
+    cellId?: string | null; surfaceId?: string
     pager?: TableRecordPanelProps['pager']; preset?: Pick<Draft, 'itemId' | 'placeId' | 'place'>
   }) {
   const store = useStore()
@@ -187,7 +190,17 @@ export function FootprintPanel({ sourceId, state, onClose, fields, bindings, can
         setDraft(next)
         await persist(next)
       }
-      const object = ndn.buildFootprint({ actor, visit_id: d.visit, kind: d.kind, occurred_at_ms: ms,
+      const identity = { actor, visit_id: d.visit, kind: d.kind }
+      let origin = original?.object.origin
+      if (fresh) {
+        const record = footprintRecordId(identity)
+        const pageId = surfaceId ?? surfaceOf(store, cellId ?? undefined)
+        const page = pageId ? store.outline.get(pageId) : undefined
+        const url = workspacePageUrl(info.public_base, info.title,
+          page && { id: page.entity_id, title: page.title ?? page.name ?? '' }, cellId, cellId ? { record } : undefined)
+        origin = { app_id: 'aiworkspace', workspace_id: session.workspaceId, source_id: sourceId, record_id: record, ...(url ? { url } : {}) }
+      }
+      const object = ndn.buildFootprint({ ...identity, occurred_at_ms: ms, origin,
         tz: !fresh && !original?.object.tz && d.tz === 'UTC' ? undefined : d.tz,
         place: d.place, companions: d.companions, title: d.title, note: d.note, stamp: next.stamp, attachments: next.attachments },
         fresh ? undefined : original?.object)
